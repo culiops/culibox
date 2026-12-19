@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
@@ -31,13 +30,11 @@ func cliBoxSessions(ctx context.Context, l *boxLayer) func() []session.Info {
 	if l.vm.SetUp() {
 		if st, err := l.vm.Status(ctx); err == nil && st.Running {
 			lctx, cancel := context.WithTimeout(ctx, shareListTimeout)
-			bs, err := l.cli.ListBoxes(lctx, box.LabelInstance)
+			bs, err := runningBoxes(lctx, l.cli) // app step boxes too: the restart ends them
 			cancel()
 			if err == nil {
 				for _, b := range bs {
-					if b.State == "running" {
-						out = append(out, session.Info{Name: b.Name, Runtime: "box", Cwd: b.Workspace})
-					}
+					out = append(out, session.Info{Name: b.Name, Runtime: "box", Cwd: b.Workspace})
 				}
 			}
 		}

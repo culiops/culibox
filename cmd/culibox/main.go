@@ -27,6 +27,7 @@ import (
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/analytics"
+	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/auditlog"
 	"github.com/culiops/culibox/internal/auth"
 	"github.com/culiops/culibox/internal/awshost"
@@ -1077,6 +1078,18 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// for profile-based claude sessions that survived a daemon restart.
 	mgr.ResolveBins()
 
+	// The apps engine (E3): after the box layer, the broker and egress (each
+	// may be nil, and then the steps that need it are refused), and once the
+	// project manager holds the host's connections (live.Apply). It installs
+	// the project delete guard before the server takes a request. The web API
+	// (slice F1) takes appsEng.Svc and appsEng.Sched from here.
+	appsEng := startApps(appsDeps{
+		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
+		projects: pm,
+		headless: func(project string) error { _, err := lnch.HeadlessAuth(project); return err },
+		auth:     lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
+	})
+
 	rateLimitsFile := cfg.RateLimitsFile
 	if rateLimitsFile == "" {
 		rateLimitsFile = filepath.Join(home, ".claude", "abtop-rate-limits.json")
@@ -1439,6 +1452,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	go awaitShutdown(stop, shutdownSteps{
 		Stopping:      restarter.Stopping,
 		BeginShutdown: mgr.BeginShutdown,
+		StopApps:      appsEng.Begin,
+		WaitApps:      func() { appsEng.Wait(appsStopWait) },
 		DrainEgress:   drainEgress,
 		DetachAll:     mgr.DetachAll,
 		StopAnalytics: func() {

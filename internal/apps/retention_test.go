@@ -25,6 +25,13 @@ func retentionRun(t *testing.T, r *rig, instID, runID, state string, age time.Du
 	}
 	if state != store.StateRunning {
 		row.EndedAt = ended
+	} else {
+		// A running row is a claim; the instance is in trial (E5).
+		in, err := r.st.GetInstance(instID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Trigger, row.NeedsHash = store.TriggerTrial, in.NeedsHash
 	}
 	if err := r.st.InsertRun(row); err != nil {
 		t.Fatal(err)

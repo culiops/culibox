@@ -14,6 +14,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,10 @@ type StepBroker interface {
 	// EndStep ends the principal and releases what StepAccess took; once the
 	// box is gone.
 	EndStep(id string)
+	// SignedOut names, sorted, the connections the broker flagged as waiting on a
+	// sign-in because a mint of this principal found the host's SSO login over.
+	// Read it after the box is gone and before EndStep, which forgets it.
+	SignedOut(id string) []string
 }
 
 // reasonNoBroker is the need_unmet reason of an AWS step refused because no
@@ -70,8 +75,11 @@ const reasonNoBroker = "the credential broker is not available"
 type serviceBroker struct {
 	h     broker.Hooks
 	conns func(project string) ([]config.AWSConnection, error)
-	// accountOf is the account a connection mints for now (liveAccount).
+	// accountOf is the account a connection mints for now (ConnAccount).
 	accountOf func(config.AWSConnection) (string, error)
+	// signIn reads a connection's host sign-in (a local read of the token
+	// cache, no network); a seam for tests.
+	signIn func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn
 }
 
 // NewServiceBroker is the StepBroker of a running broker (its hooks) and the
@@ -81,7 +89,7 @@ func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSCo
 	if h.B == nil || conns == nil {
 		return nil
 	}
-	return &serviceBroker{h: h, conns: conns, accountOf: liveAccount}
+	return &serviceBroker{h: h, conns: conns, accountOf: ConnAccount}
 }
 
 // StepAccess resolves each connection by name in the project's config, read
@@ -96,6 +104,9 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
 	}
+	if err := s.signedIn(scs); err != nil {
+		return stepbox.BrokerAccess{}, err
+	}
 	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL})
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
@@ -104,6 +115,44 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 }
 
 func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
+
+// SignedOut is the broker's own record for the principal (Hooks.AWSConnState).
+func (s *serviceBroker) SignedOut(id string) []string {
+	names := slices.Sorted(maps.Keys(s.h.AWSConnState(id)))
+	return names
+}
+
+// SignedOutError: a connection the step needs has a host sign-in that has
+// lapsed (E4). The run ends auth at this step, with no retry: another attempt
+// meets the same token. The person signs in on the Credentials screen.
+type SignedOutError struct{ Connection string }
+
+func (e *SignedOutError) Error() string {
+	return fmt.Sprintf("runner: the AWS sign-in of connection %q has expired", e.Connection)
+}
+
+// signInReadTimeout bounds the local read of one connection's token cache.
+const signInReadTimeout = 2 * time.Second
+
+// signedIn refuses a grant for a connection whose sign-in is expired (cannot be
+// renewed) or was never made. A renewable one passes: the SDK refreshes it when
+// the mint asks. Anything it cannot tell (an unreadable cache, a profile the
+// config lacks) passes too, so the mint says what is wrong.
+func (s *serviceBroker) signedIn(scs []broker.StepConn) error {
+	read := s.signIn
+	if read == nil {
+		read = broker.SignInOfConn
+	}
+	for _, sc := range scs {
+		ctx, cancel := context.WithTimeout(context.Background(), signInReadTimeout)
+		st := read(ctx, sc.Conn, time.Now())
+		cancel()
+		if st.State == broker.SignInExpired || st.State == broker.SignInNever {
+			return &SignedOutError{Connection: sc.Conn.Name}
+		}
+	}
+	return nil
+}
 
 // stepConns resolves each of a step's connections by name in all (the
 // project's connections now). A connection that is gone, whose kind is not
@@ -142,10 +191,14 @@ func stepConns(all []config.AWSConnection, aws []StepAWS, accountOf func(config.
 	return scs, nil
 }
 
-// liveAccount is the AWS account a connection mints for now: its role's on
+// ConnAccount is the AWS account a connection mints for now: its role's on
 // assume_role, its source profile's sso_account_id on sso_direct (read from
-// the host's AWS files, as the broker's read-only gate reads it).
-func liveAccount(c config.AWSConnection) (string, error) {
+// the host's AWS files, as the broker's read-only gate reads it). The needs
+// adapter (cmd/culibox) fills needs.AWSConn.AccountID with it too, so the
+// account a person confirms and the one a step's grant checks (stepConns) come
+// from one derivation (N1); a second one that drifted would refuse every AWS
+// step.
+func ConnAccount(c config.AWSConnection) (string, error) {
 	if !c.SSODirect() {
 		if a := awsscope.AccountOf(c.RoleARN); a != "" {
 			return a, nil
@@ -158,7 +211,9 @@ func liveAccount(c config.AWSConnection) (string, error) {
 }
 
 // accountReadTimeout bounds reading an sso_direct connection's account from
-// the host's AWS files.
+// the host's AWS files where the SDK honours a context. The SDK's file open
+// does not; what keeps that from hanging is that it is only given regular
+// files of a bounded size (awshost.CheckedSharedFiles).
 const accountReadTimeout = 2 * time.Second
 
 // errNoBroker: the runner was given no broker.
@@ -184,16 +239,54 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
 		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit)})
 	if err != nil {
+		var out *SignedOutError
+		if errors.As(err, &out) {
+			// The person's sign-in lapsed: an auth failure, never retried (E4).
+			return nil, "", Outcome{Class: ClassAuth, Reason: signedOutReason(out.Connection), Err: err}, false
+		}
 		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's AWS access could not be set up", Err: err}, false
 	}
 	return &access, id, Outcome{}, true
 }
 
-// closeBroker ends a step's broker principal once its box is gone.
-func (e *CodeExecutor) closeBroker(id string) {
-	if id != "" {
-		e.broker.EndStep(id)
+// signedOutReason is the step's words when an AWS connection's sign-in is over.
+func signedOutReason(conns ...string) string {
+	q := make([]string, len(conns))
+	for i, c := range conns {
+		q[i] = fmt.Sprintf("%q", c)
 	}
+	return fmt.Sprintf("the AWS sign-in of connection %s has expired: sign in again, then the next run will work", strings.Join(q, ", "))
+}
+
+// closeBroker ends a step's broker principal once its box is gone, and returns
+// the connections the broker found signed out while the step ran (read before
+// the principal is forgotten).
+func (e *CodeExecutor) closeBroker(id string) (signedOut []string) {
+	if id == "" {
+		return nil
+	}
+	signedOut = e.broker.SignedOut(id)
+	e.broker.EndStep(id)
+	return signedOut
+}
+
+// signedOutOutcome turns the failure of a step into auth when the broker found
+// a connection of its principal signed out: a sign-in that ended mid-step, or
+// one that reads as renewable and cannot be (an ended IAM Identity Center
+// session still leaves a refresh token). The step's own failure is what the
+// person would otherwise see, a crash. A budget stop, a need that is unmet and
+// a failure that is not the tool giving up stay as they are. The caller does
+// not ask for a step CuliBox stopped (stepbox.Result.Stopped, or the run's
+// context cancelled): under R19 a stop is not a refused answer.
+func signedOutOutcome(o Outcome, signedOut []string) Outcome {
+	if o.OK() || len(signedOut) == 0 {
+		return o
+	}
+	switch o.Class {
+	case ClassCrash, ClassTimeout, ClassMissingFile:
+		return Outcome{Class: ClassAuth, Reason: signedOutReason(signedOut...), Err: o.Err}
+	}
+	return o
 }
 
 // notNarrowed: some connection the step may mint for cannot be limited to its

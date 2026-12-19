@@ -33,13 +33,16 @@ CREATE TABLE instances (
   acks TEXT NOT NULL DEFAULT '{}',            -- connection -> accepted full-access acknowledgement digest
   schedule_hhmm TEXT NOT NULL,
   ceiling_override TEXT NOT NULL DEFAULT '{}',
+  quiet_slot INTEGER NOT NULL DEFAULT 0,      -- latest schedule slot that passed with no row (turned off, not approved)
+  approved_hash TEXT NOT NULL DEFAULT '',     -- the needs hash the person approved a trial under; '' = in trial (E5)
+  approved_trial_run TEXT,                    -- the trial run that approval was given on; NULL = none
   created_at INTEGER NOT NULL,
   UNIQUE(project, app)
 );
 CREATE TABLE runs (
   id TEXT PRIMARY KEY,
   instance_id TEXT NOT NULL,
-  trigger TEXT NOT NULL,                      -- schedule | now | catch_up
+  trigger TEXT NOT NULL,                      -- schedule | now | catch_up | trial
   slot INTEGER,
   state TEXT NOT NULL,                        -- running | succeeded | failed | skipped | ...
   class TEXT NOT NULL DEFAULT '',
@@ -52,6 +55,7 @@ CREATE TABLE runs (
   cost_usd REAL NOT NULL DEFAULT 0,
   paid_requests TEXT NOT NULL DEFAULT '{}',
   tunnels TEXT NOT NULL DEFAULT '{}',
+  needs_hash TEXT NOT NULL DEFAULT '',        -- the instance's confirmed needs hash the run started under
   created_at INTEGER NOT NULL,
   started_at INTEGER,
   ended_at INTEGER,
@@ -68,6 +72,7 @@ CREATE TABLE steps (
   cost_usd REAL NOT NULL DEFAULT 0,
   paid_requests INTEGER NOT NULL DEFAULT 0,
   narrowed INTEGER NOT NULL DEFAULT 1,        -- 1: AWS credentials narrowed by an Allow-list policy; 0: sso_direct, not narrowable
+  paid_caps TEXT NOT NULL DEFAULT '',         -- JSON PaidCaps the step started with; '' = no paid source, or settled (R14)
   started_at INTEGER,
   ended_at INTEGER,
   PRIMARY KEY(run_id, step, attempt)
@@ -78,8 +83,10 @@ CREATE TABLE ledger (
   source TEXT NOT NULL,
   requests INTEGER NOT NULL,
   usd REAL NOT NULL,
-  PRIMARY KEY(instance_id, month, source)
+  trial INTEGER NOT NULL DEFAULT 0,           -- 1: charged by a trial run, which never uses up the backfill (E5)
+  PRIMARY KEY(instance_id, month, source, trial)
 );
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- store_id: random, made with the schema (Store.StoreID)
 CREATE INDEX runs_by_instance ON runs(instance_id, created_at);
 CREATE UNIQUE INDEX runs_one_running ON runs(instance_id) WHERE state = 'running';
 `

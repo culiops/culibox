@@ -12,6 +12,8 @@ import (
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
+
+	"github.com/culiops/culibox/internal/config"
 )
 
 // SignInState is what the host's own SSO token cache says about a source
@@ -52,6 +54,13 @@ const (
 type SignIn struct {
 	State SignInState
 	Until time.Time // the access token's expiry, when one was read
+	// Refreshable: the SDK can renew the token once it lapses (a session
+	// profile whose cache holds a refresh token, the client id and secret, and a
+	// live client registration). Set for a valid token as well as an expired one:
+	// SignedIn alone does not say whether the person must sign in again when it
+	// ends. A hint only; whether the refresh token itself is still good is only
+	// known by asking AWS.
+	Refreshable bool
 }
 
 func (s SignIn) String() string {
@@ -82,6 +91,17 @@ func SignInOf(ctx context.Context, profile string, now time.Time) SignIn {
 // profile is SignInNotSSO however it would otherwise resolve.
 func SignInOfDirect(ctx context.Context, profile string, now time.Time) SignIn {
 	return signInOf(ctx, profile, now, true)
+}
+
+// SignInOfConn is the sign-in of an AWS connection's source profile: the
+// stricter SignInOfDirect for an sso_direct connection (its mint requires a pure
+// IAM Identity Center profile), SignInOf otherwise. One place for both callers
+// that read a connection (the app scheduler's check and the step grant).
+func SignInOfConn(ctx context.Context, c config.AWSConnection, now time.Time) SignIn {
+	if c.SSODirect() {
+		return SignInOfDirect(ctx, c.SourceProfile, now)
+	}
+	return SignInOf(ctx, c.SourceProfile, now)
 }
 
 func signInOf(ctx context.Context, profile string, now time.Time, direct bool) SignIn {
@@ -158,6 +178,33 @@ func registrationLive(at string, now time.Time) bool {
 	return err == nil && now.Before(t)
 }
 
+// errNotRegular: a token cache path that is not a regular file.
+var errNotRegular = errors.New("not a regular file")
+
+// openCacheFile opens a token cache file for reading, only if it is a regular
+// file. O_NONBLOCK, because open(2) on a FIFO blocks until a writer shows up
+// and that would hang the credentials page (the SDK's own loader uses
+// os.ReadFile and would block on such a path too; this read must not). The
+// fstat after the open is the real guard: only a regular file is returned.
+// O_NONBLOCK has no effect on reads of a regular file. noFollow adds
+// O_NOFOLLOW: a link at the path is refused (the renew, which hands the path to
+// the SDK).
+func openCacheFile(path string, noFollow bool) (*os.File, error) {
+	flags := os.O_RDONLY | syscall.O_NONBLOCK
+	if noFollow {
+		flags |= syscall.O_NOFOLLOW
+	}
+	f, err := os.OpenFile(path, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errNotRegular
+	}
+	return f, nil
+}
+
 // tokenState reads the cache file for key (the sso_session name, or a legacy
 // profile's start URL) the way the SDK's own loader does, and judges it. A
 // session profile's expired token is renewable when the SDK has what it needs
@@ -167,12 +214,7 @@ func tokenState(key string, session bool, now time.Time) SignIn {
 	if err != nil {
 		return SignIn{State: SignInUnknown}
 	}
-	// O_NONBLOCK, because open(2) on a FIFO blocks until a writer shows up and
-	// that would hang the credentials page (the SDK's own loader uses
-	// os.ReadFile and would block on such a path too; this read must not).
-	// The fstat after the open is the real guard: only a regular file is read.
-	// O_NONBLOCK has no effect on reads of a regular file.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := openCacheFile(path, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return SignIn{State: SignInNever}
@@ -180,9 +222,6 @@ func tokenState(key string, session bool, now time.Time) SignIn {
 		return SignIn{State: SignInUnknown}
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return SignIn{State: SignInUnknown}
-	}
 	raw, err := io.ReadAll(io.LimitReader(f, ssoCacheMax+1))
 	if err != nil || len(raw) > ssoCacheMax {
 		return SignIn{State: SignInUnknown}
@@ -196,11 +235,12 @@ func tokenState(key string, session bool, now time.Time) SignIn {
 	if err != nil || exp.IsZero() {
 		return SignIn{State: SignInUnknown}
 	}
+	refreshable := session && t.RefreshToken != "" && t.ClientID != "" && t.ClientSecret != "" && registrationLive(t.RegistrationExpiresAt, now)
 	switch {
 	case now.Before(exp):
-		return SignIn{State: SignedIn, Until: exp}
-	case session && t.RefreshToken != "" && t.ClientID != "" && t.ClientSecret != "" && registrationLive(t.RegistrationExpiresAt, now):
-		return SignIn{State: SignInRenewable, Until: exp}
+		return SignIn{State: SignedIn, Until: exp, Refreshable: refreshable}
+	case refreshable:
+		return SignIn{State: SignInRenewable, Until: exp, Refreshable: true}
 	}
 	return SignIn{State: SignInExpired, Until: exp}
 }

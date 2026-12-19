@@ -654,3 +654,28 @@ func TestClaudeWordsLiveInAClaudeNamedFile(t *testing.T) {
 		t.Fatalf("agent_claude.go: %v", err)
 	}
 }
+
+// E5 fix round 1, Minor 1: an sso_direct connection whose account could not
+// be read (the host's AWS config) is not "no account": the source that uses it
+// is unmet, in words that send the person to the AWS config, so nothing waits
+// on a trial or a reconfirm for it. A connection the instance does not use
+// asks for nothing.
+func TestResolveUnreadAccountIsUnmet(t *testing.T) {
+	unread := AWSConn{Name: "sso-all", Kind: KindSSODirect, Region: "us-east-1", AccountUnknown: true}
+	want := Unmet{Kind: UnmetAccountUnread, Source: "demo", Connection: "sso-all", Fix: FixCheckAWSConfig,
+		Text: "Can't read the AWS account for sso-all; check the AWS config"}
+	for name, choices := range map[string]map[string]string{"one connection": nil, "chosen": {"demo": "sso-all"}} {
+		r := mustResolve(t, fixture(t), okProject(unread, connB), choices)
+		if choices == nil {
+			r = mustResolve(t, fixture(t), okProject(unread), nil)
+		}
+		if len(r.Unmet) != 1 || r.Unmet[0] != want {
+			t.Fatalf("%s: unmet %+v; want %+v", name, r.Unmet, want)
+		}
+	}
+	// Another source's connection, or a connection nobody chose, asks for
+	// nothing.
+	if r := mustResolve(t, fixture(t), okProject(unread, connB), map[string]string{"demo": "side-read"}); len(r.Unmet) != 0 {
+		t.Fatalf("an unread connection the source does not use: %+v", r.Unmet)
+	}
+}

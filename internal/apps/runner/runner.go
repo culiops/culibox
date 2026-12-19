@@ -75,6 +75,14 @@ type Config struct {
 	Audit   apps.Recorder
 	DataDir string
 	Now     func() time.Time // nil = time.Now
+	// Ready readies the box layer for a run (cmd/culibox: on macOS the box VM
+	// is started). It is asked before the claim, and only for a run that would
+	// start: after the refusals above, for an instance turned on and not
+	// paused whose project exists. trigger is the run's (Request.Trigger): a
+	// scheduled run (schedule, catch_up) does not start a box VM the person
+	// stopped by hand, and is refused with ErrVMOff (F5). Its error refuses
+	// the run with no row. nil: nothing to ready.
+	Ready func(ctx context.Context, in store.Instance, trigger string) error
 }
 
 var (
@@ -88,6 +96,13 @@ var ErrVersion = errors.New("runner: the app's version is not the one confirmed 
 
 // ErrNoApp: the catalog has no app of the instance's name; no run is claimed.
 var ErrNoApp = errors.New("runner: the app is not in the catalog")
+
+// ErrVMOff: the person stopped the box VM by hand and it is still off, so a
+// scheduled run (schedule or catch_up) does not start it (founder decision
+// F5). Config.Ready returns it; no run is claimed, and the scheduler records
+// the slot skipped (store.ClassSkippedVMOff). A Run now or Run trial still
+// starts the VM: the person pressed the button.
+var ErrVMOff = errors.New("box VM is off")
 
 // systemActor is the actor of the audit rows CuliBox writes itself; auditKind
 // is the kind of an app's rows (as internal/apps writes them).
@@ -118,15 +133,16 @@ func New(cfg Config) *Runner {
 // Request asks for one run.
 type Request struct {
 	InstanceID string
-	Trigger    string    // schedule | now | catch_up
+	Trigger    string    // schedule | now | catch_up | trial (store.TriggerTrial)
 	Slot       time.Time // the schedule slot it is for; zero for a run now
 }
 
 // Run claims a run of the instance and runs it to its end. Before the claim
 // it refuses an unknown instance (store.ErrNotFound), one turned off or paused
 // (store.ErrNotRunnable), one that already has a running run (store.ErrBusy),
-// an app the catalog no longer has (ErrNoApp) and a version that is not the
-// confirmed one (ErrVersion); none of those leaves a row. After the claim the
+// an app the catalog no longer has (ErrNoApp), a version that is not the
+// confirmed one (ErrVersion) and a box layer that cannot be readied
+// (Config.Ready's error); none of those leaves a row. After the claim the
 // run always ends in the store, and the ended row is returned. The error is
 // then only the store failing; the run failing is the row's state and class.
 func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
@@ -145,10 +161,17 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	if err != nil {
 		return store.Run{}, err
 	}
+	hash := in.NeedsHash
+	if req.Trigger == store.TriggerTrial {
+		hash = r.trialHash(in, app)
+	}
+	if err := r.ready(ctx, in, req.Trigger, hash); err != nil {
+		return store.Run{}, err
+	}
 	now := r.cfg.Now()
 	row := store.Run{
 		ID: newRunID(), InstanceID: in.ID, Trigger: req.Trigger, Slot: req.Slot,
-		State: store.StateRunning, AppVersion: app.Version, CreatedAt: now, StartedAt: now,
+		State: store.StateRunning, AppVersion: app.Version, NeedsHash: hash, CreatedAt: now, StartedAt: now,
 	}
 	// The claim, before anything else: a crash from here on leaves a running
 	// row that blocks the next run until the boot sweep ends it (§8 layer 6).
@@ -176,7 +199,58 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	if fatal != nil {
 		return x.row, fatal
 	}
-	return r.cfg.Store.GetRun(x.row.ID)
+	// The row is in the store already; when only the read-back fails the
+	// caller still gets the ended row, never an empty one it would take for a
+	// refusal before the claim.
+	got, err := r.cfg.Store.GetRun(x.row.ID)
+	if err != nil {
+		return x.row, err
+	}
+	return got, nil
+}
+
+// trialHash is the needs hash a trial runs under: the live one, the
+// instance's confirmed choices against the project as it is now (E5). The
+// scheduler allows a trial while the gate is closed, which includes an
+// approved instance whose project changed since; that trial is claimed under
+// the live hash (not the approved one) and its first step pauses the
+// instance for a reconfirm. When the live hash cannot be worked out the
+// stored one is used: the claim and the steps decide.
+func (r *Runner) trialHash(in store.Instance, app *catalog.App) string {
+	if r.cfg.Project == nil {
+		return in.NeedsHash
+	}
+	p, err := r.cfg.Project(in.Project)
+	if err != nil {
+		return in.NeedsHash
+	}
+	res, _, err := apps.LiveNeeds(app.Manifest, p, in)
+	if err != nil {
+		return in.NeedsHash
+	}
+	return res.NeedsHash
+}
+
+// ready asks Config.Ready for a run that would start. A run the claim
+// refuses (turned off, paused, not approved for hash, or a trial of an
+// approved hash) or whose steps are all refused (the project is gone) does
+// not ready the box layer: on macOS that would start the box VM for nothing.
+// It returns the claim's approval refusal itself, with no row. The store has
+// the last word at the claim either way.
+func (r *Runner) ready(ctx context.Context, in store.Instance, trigger, hash string) error {
+	if !in.Enabled || in.Paused != "" {
+		return nil
+	}
+	if err := store.ApprovalRefusal(trigger, hash, in.ApprovedHash, in.NeedsHash); err != nil {
+		return err
+	}
+	if r.cfg.Ready == nil {
+		return nil
+	}
+	if _, err := r.cfg.Project(in.Project); errors.Is(err, apps.ErrNoProject) {
+		return nil
+	}
+	return r.cfg.Ready(ctx, in, trigger)
 }
 
 // stepEnd is how a step ended, as the run sees it.
@@ -398,7 +472,8 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
+		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
+		Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -778,9 +853,14 @@ func stepSources(st manifest.Step, on []string) []string {
 	return nil
 }
 
-// unmetFor says whether u stops this step.
+// unmetFor says whether u stops this step. An unread account stops every
+// step: the needs hash then differs from the confirmed one, so a step that
+// went on would pause the instance for a reconfirm, which a config fix alone
+// would never end (E5 fix round 1).
 func unmetFor(m *manifest.Manifest, st manifest.Step, used []string, u needs.Unmet) bool {
 	switch u.Kind {
+	case needs.UnmetAccountUnread:
+		return true
 	case needs.UnmetAccount:
 		return st.Kind == "agent"
 	case needs.UnmetConnection:

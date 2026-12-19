@@ -43,7 +43,9 @@ type StepBox interface {
 type StepStore interface {
 	InsertStep(store.Step) error
 	UpdateStep(store.Step) error
-	AddLedger(instanceID, month, source string, requests int, usd float64) error
+	// ChargeStep settles a step: its charges and the end of its caps in one
+	// write, so the boot sweep never charges a settled step again.
+	ChargeStep(runID, step string, attempt int, instanceID, month string, trial bool, charges []store.Charge) error
 	MonthUSD(instanceID, month string) (float64, error)
 	HasLedger(instanceID, source string) (bool, error)
 }
@@ -115,6 +117,11 @@ type CodeStep struct {
 	// backfill cap for the whole run, however many of the run's steps use it.
 	// nil (a caller outside a run) reads the ledger now.
 	Charged map[string]bool
+	// Trial: the step is part of a supervised trial run (plan §8 A2). It
+	// never gets the backfill cap (every paid source is capped at its
+	// per_run_requests) and its charges never use the backfill up
+	// (AddTrialLedger), so the first approved run with a paid charge does.
+	Trial bool
 	// Hosts is everything the step's box may reach (its egress principal's
 	// whole allowlist): the declared hosts of the sources it uses, as the run
 	// resolved them against the project. None = no principal, no egress.
@@ -172,8 +179,11 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 	if err != nil && !errors.Is(err, errChoices) {
 		return CodeResult{}, err
 	}
+	// The caps go into the row before anything can start (R14): a CuliBox
+	// that stops before the step is settled is charged them at its next start
+	// (store.MarkOrphansCrashed).
 	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now,
-		NotNarrowed: notNarrowed(cs.AWS)}
+		NotNarrowed: notNarrowed(cs.AWS), PaidCaps: paidCaps(srcs, cs.Trial)}
 	if err := e.store.InsertStep(row); err != nil {
 		return CodeResult{}, err
 	}
@@ -221,6 +231,18 @@ type paidSource struct {
 	monthLeft int
 }
 
+// paidCaps is what the step row keeps of its paid sources; nil with none.
+func paidCaps(srcs []paidSource, trial bool) *store.PaidCaps {
+	if len(srcs) == 0 {
+		return nil
+	}
+	c := &store.PaidCaps{Trial: trial}
+	for _, s := range srcs {
+		c.Sources = append(c.Sources, store.PaidCap{Source: s.name, Cap: s.cap, USDPerRequest: s.price})
+	}
+	return c
+}
+
 // paidSources works out which paid sources the step gets and each one's cap
 // (R14): the run's cap (backfill while the source has no ledger row, else per_run_requests) less
 // what earlier steps were charged, or the month's remainder divided by the
@@ -249,17 +271,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 	}
 	sort.Strings(want)
 	month := now.Format("2006-01")
-	ceiling := 0.0
-	for _, n := range on {
-		if pa := m.Sources[n].PaidAPI; pa != nil {
-			ceiling += pa.PerMonthUSD
-		}
-	}
-	override := map[string]float64{}
-	_ = json.Unmarshal([]byte(cs.Instance.CeilingOverride), &override)
-	if v := override[month]; v > 0 {
-		ceiling = v
-	}
+	_, ceiling := apps.MonthCeiling(m, on, cs.Instance.CeilingOverride, month)
 
 	var out []paidSource
 	var spent float64
@@ -282,6 +294,9 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 		// is the backfill until a request of it has been paid for. The run
 		// decides it once (Charged), so all its steps share one cap.
 		charged, decided := cs.Charged[n]
+		if cs.Trial {
+			charged, decided = true, true
+		}
 		if !decided && cs.Charged == nil {
 			var err error
 			if charged, err = e.store.HasLedger(cs.Instance.ID, n); err != nil {
@@ -436,7 +451,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
 		Broker: ba, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
-	e.closeBroker(brokerID)
+	signedOut := e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
@@ -481,6 +496,12 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		}
 	} else {
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
+		// A step CuliBox itself stopped (res.Stopped, or the run's context
+		// cancelled) is not a refused answer (R19): it keeps its own class even
+		// with a connection signed out.
+		if ledgerErr == nil && !res.Stopped && ctx.Err() == nil {
+			result.Outcome = signedOutOutcome(result.Outcome, signedOut)
+		}
 	}
 	if ledgerErr != nil {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}
@@ -641,16 +662,17 @@ func (e *CodeExecutor) settlePaid(cs CodeStep, now time.Time, srcs []paidSource,
 	}
 	// Only a paid request makes a ledger row: a step that reported 0 leaves
 	// the source's backfill as it was (R14, round 2 ruling). A failed step
-	// with no readable count was charged its whole cap above.
-	month := now.Format("2006-01")
+	// with no readable count was charged its whole cap above. The step's caps
+	// end in the same write (even with nothing charged), so the boot sweep
+	// never charges it again; a trial's go to the trial ledger.
+	var charges []store.Charge
 	for _, s := range srcs {
 		if n := paid[s.name]; n > 0 {
-			if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
-				return paid, o, err
-			}
+			charges = append(charges, store.Charge{Source: s.name, Requests: n, USD: float64(n) * s.price})
 		}
 	}
-	return paid, o, nil
+	err := e.store.ChargeStep(cs.RunID, cs.Step.ID, cs.Attempt, cs.Instance.ID, now.Format("2006-01"), cs.Trial, charges)
+	return paid, o, err
 }
 
 // readPaid parses out/output.json's {"paid": {"<source>": N}}. counts holds

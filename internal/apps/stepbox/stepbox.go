@@ -1085,3 +1085,45 @@ func openDir(root *os.Root, rel string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// LeftoverRuns lists the run folders under .appsteps (<data>/boxstate), for
+// the boot sweep that removes the ones whose run is not running (RemoveRun):
+// the names that are a run id (16 lowercase hex) and a real folder. A link,
+// a file or any other name is never listed, so it never becomes a removal. A
+// missing folder is none; a .appsteps that is not a real folder is an error.
+func (r *Runner) LeftoverRuns() ([]string, error) {
+	root, err := os.OpenRoot(filepath.Join(r.opts.DataDir, shareDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	d, err := openDir(root, stepsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	var out []string
+	for {
+		ents, err := d.ReadDir(256)
+		for _, e := range ents {
+			// The entry's own type: a link is not a folder here.
+			if e.IsDir() && hex16RE.MatchString(e.Name()) {
+				out = append(out, e.Name())
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}

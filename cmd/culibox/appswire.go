@@ -1,0 +1,829 @@
+package main
+
+// The apps engine (slice E3): the instance service, the run store, the step
+// box runner, the runner and the scheduler, wired from what serve already
+// has. It starts after the box layer, the credential broker and the egress
+// proxy, and stops before egress and the broker (shutdownSteps.StopApps and
+// WaitApps).
+//
+// A missing dependency never stops serve and never lets a step run unfenced:
+// without the egress service the runner gets no egress seam and refuses every
+// step (need_unmet, R23); without the broker it gets no broker seam and
+// refuses every step that uses AWS; without a box layer it gets neither, so
+// nothing reaches docker. The web API (slice F1) picks up the engine's Svc and
+// Sched from serve (appsEng in main.go).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
+	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/datacompat"
+	"github.com/culiops/culibox/internal/egress"
+)
+
+// appsStopWait bounds how long shutdown waits for the apps engine after the
+// egress drain (WaitApps). The stop itself starts before the drain, so a
+// normal stop (cancel, docker rm -f of the running step boxes) is done by then;
+// the bound only matters when docker hangs. It is short because the darwin
+// shutdown has about 20 s in all before launchd's SIGKILL (egressDrainBound).
+// Past it serve goes on: the runs are ended crashed at the next start
+// (MarkOrphansCrashed) and their boxes swept, and a paid step that was not
+// settled yet is charged its whole cap then (R14). A run that settles in the
+// time left before the process exits clears its caps in the same write as its
+// charge (store.ChargeStep), so it is never charged twice.
+const appsStopWait = 5 * time.Second
+
+// appsRetentionEvery is how often the run-folder retention runs and
+// appsStepSweepEvery is how often leftover step boxes are swept.
+const (
+	appsRetentionEvery = 24 * time.Hour
+	appsStepSweepEvery = 30 * time.Minute
+)
+
+// errNoBoxLayer refuses every run when serve has no box layer.
+var errNoBoxLayer = errors.New("the box layer is not available, so app steps cannot run")
+
+// appsProjects is what the engine reads of the projects: the live merged
+// project (config seeds and the stored ones) with its bindings resolved
+// against the host's current connections, in one read, and the project delete
+// guard. *web.ProfileManager is the real one; GetWithBindings takes its lock
+// once (a save in between cannot pair one version of the project with
+// another's bindings), and it calls the delete guard with that lock held,
+// which is what makes Enable's project re-check (apps.Service.Enable) close
+// the delete race.
+type appsProjects interface {
+	GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool)
+	SetDeleteGuard(f func(name string) error)
+}
+
+// appsProject is the one needs.Project adapter (R13), for the Service and the
+// runner alike. It reads the project now: a project that is gone (deleted, or
+// a config seed removed) is apps.ErrNoProject, so the card says so and the
+// runner refuses. Its named AWS connections are the sources (a legacy inline
+// aws binding is not one); the egress ceiling is the proxy's own rule
+// (policyFor: unbound or egress_open is open, else egress.Effective);
+// headless says whether the project's account can run an agent unattended
+// (launcher.HeadlessAuth).
+func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
+	return func(name string) (needs.Project, error) {
+		p, bs, ok := pj.GetWithBindings(name)
+		if !ok {
+			return needs.Project{}, apps.ErrNoProject
+		}
+		out := needs.Project{Account: p.Account}
+		for _, c := range bs.AWSConns {
+			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
+		}
+		out.AccountHasToken = headless != nil && headless(name) == nil
+		if !bs.Any() || bs.EgressOpen {
+			out.EffectiveEgress = needs.Egress{Open: true}
+		} else {
+			out.EffectiveEgress = needs.Egress{Allow: egress.Effective(bs)}
+		}
+		return out, nil
+	}
+}
+
+// appsNeedsConn is one connection as needs sees it. AccountID is
+// runner.ConnAccount's, the derivation the step grant compares with (N1): any
+// other one would refuse every AWS step. "" when it cannot be read; for an
+// sso_direct connection (its account comes from the host's AWS config) that
+// is AccountUnknown too, which needs turns into an unmet with its own words.
+// The full-access acknowledgement's digest is set only for sso_direct (D4).
+func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
+	n := needs.AWSConn{Name: c.Name, Kind: needs.KindAssumeRole, Region: c.Region}
+	if c.SSODirect() {
+		n.Kind = needs.KindSSODirect
+		if c.FullAccessAck != nil {
+			n.FullAccessAck = c.FullAccessAck.Digest()
+		}
+	}
+	id, err := runner.ConnAccount(c)
+	switch {
+	case err == nil:
+		n.AccountID = id
+	case c.SSODirect():
+		n.AccountUnknown = true
+	}
+	return n
+}
+
+// appsConns is the broker seam's reader of a project's named AWS connections,
+// from the live config.
+func appsConns(pj appsProjects) func(string) ([]config.AWSConnection, error) {
+	return func(name string) ([]config.AWSConnection, error) {
+		_, bs, ok := pj.GetWithBindings(name)
+		if !ok {
+			return nil, apps.ErrNoProject
+		}
+		return bs.AWSConns, nil
+	}
+}
+
+// appsStepOptions are the step box runner's options: the box layer's docker,
+// image (the one stepVerify probes with), caps, memory, runtime and trust
+// bundle, and its state root, spelled exactly as the broker's (on macOS the
+// symlink-resolved VM root), so a step's broker mounts lie under it. The
+// network comes per step from the egress seam. Without a box layer there are
+// no step boxes (startApps refuses every run).
+func appsStepOptions(l *boxLayer, eg *egressService, cfg config.Config) stepbox.Options {
+	o := stepbox.Options{Instance: cfg.BoxInstance(), PidsLimit: cfg.BoxPidsLimit, TmpSize: cfg.BoxTmpSize, CPUs: cfg.BoxCPUs}
+	o.DockerBin, o.DockerArgs, o.Image, o.DataDir = l.dockerBin, l.dockerArgs, l.image, l.stateRoot
+	o.MemoryCap, o.Runtime, o.CABundle = l.boxes.MemoryCap, l.boxes.Runtime, l.boxes.CABundle
+	if eg != nil {
+		o.AddHosts = l.boxEgress(eg.Svc).AddHosts
+	}
+	return o
+}
+
+// appsEgress is the runner's egress seam: the egress service, its audit (the
+// tunnel counts) and the box layer's containment check for step boxes. nil
+// without either, and then every step is refused.
+func appsEgress(l *boxLayer, eg *egressService) runner.StepEgress {
+	if l == nil || eg == nil {
+		return nil
+	}
+	return runner.NewServiceEgress(eg.Svc, eg.Audit, l.stepVerify(eg.Svc, l.boxEgress(eg.Svc).AddHosts))
+}
+
+// appsBroker is the runner's broker seam, nil when the broker is not running:
+// then every step that uses AWS is refused.
+func appsBroker(b *brokerService, pj appsProjects) runner.StepBroker {
+	if b == nil {
+		return nil
+	}
+	return runner.NewServiceBroker(b.Hooks, appsConns(pj))
+}
+
+// appsDeps are what serve hands the engine. layer, egress and broker are nil
+// when they did not start.
+type appsDeps struct {
+	cfg      config.Config
+	dataDir  string // the data root: apps.db and the instance folders
+	layer    *boxLayer
+	egress   *egressService
+	broker   *brokerService
+	projects appsProjects
+	headless func(project string) error // launcher.HeadlessAuth, error only
+	auth     runner.AgentAuth           // the launcher
+	audit    apps.Recorder
+	catalog  *catalog.Catalog
+	logf     func(string, ...any)
+	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
+	ticker func(time.Duration) (<-chan time.Time, func())
+}
+
+// appsParts are the configs the engine is built from (tests read them).
+type appsParts struct {
+	svc   apps.Config
+	steps stepbox.Options // zero without a box layer
+	run   runner.Config   // Box and Store are set by startApps
+}
+
+func appsWiring(d appsDeps) appsParts {
+	project := appsProject(d.projects, d.headless)
+	var p appsParts
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project}
+	if d.layer != nil {
+		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
+	}
+	p.run = runner.Config{
+		Auth:    d.auth,
+		Egress:  appsEgress(d.layer, d.egress),
+		Broker:  appsBroker(d.broker, d.projects),
+		App:     d.catalog.Get,
+		Project: project,
+		Audit:   d.audit,
+		DataDir: d.dataDir,
+	}
+	if d.layer != nil {
+		p.run.Ready = appsReady(d.layer.appsPrepare, d.layer.vmOffByHand, d.logf)
+	}
+	return p
+}
+
+// appsApprovalLive is the live half of the scheduler's E5 gate (plan §8
+// amendment A2; apps.LiveApproval): the live needs hash, and the words of an
+// sso_direct account that cannot be read. It reads the project through the
+// one adapter (R13) but without the headless token check (the token is in no
+// needs hash; it only decides an unmet need, which the runner checks
+// itself). It reads the live project and its bindings (in memory) and, for an
+// sso_direct connection, its account from the host's AWS config files: local,
+// no network, and only from regular files of a bounded size
+// (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
+// hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
+// gate itself, only compares under it.
+func appsApprovalLive(pj appsProjects) func(store.Instance) apps.Live {
+	return apps.LiveApproval(appsProject(pj, nil))
+}
+
+// appsScheduleConfig is the scheduler's config. Resume is the new-month end of
+// a budget_ceiling pause: without it that pause only ends by a raise.
+func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, d appsDeps) schedule.Config {
+	return schedule.Config{
+		Store:  st,
+		Runner: rn,
+		App:    d.catalog.Get,
+		Resume: svc.ResumeIfNewMonth,
+		Audit:  d.audit,
+		Live:   appsApprovalLive(d.projects),
+		Gate:   apps.ApprovalDecision,
+		// The sign-in ahead of a slot (E4): the lead time is the setting, the
+		// connections are the instance's own from the live project, and the
+		// renew is the SDK's refresh of the host's cached SSO token.
+		SignInLead:  d.cfg.AppsSignInLead(),
+		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects)),
+		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
+			return broker.RenewSSO(ctx, c.SourceProfile)
+		},
+	}
+}
+
+// appsSignInConns returns the AWS connections an instance's next run uses: the
+// ones its confirmed choices bind (needs.ResolveConfirmedAcked, as the runner
+// resolves them), read from the live project and its live connections. A
+// project that is gone is apps.ErrNoProject.
+func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error)) func(store.Instance) ([]config.AWSConnection, error) {
+	return func(in store.Instance) ([]config.AWSConnection, error) {
+		m, err := apps.ConfirmedManifest(in)
+		if err != nil {
+			return nil, err
+		}
+		p, err := project(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		res, _, err := apps.LiveNeeds(m, p, in)
+		if err != nil {
+			return nil, err
+		}
+		all, err := conns(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		var out []config.AWSConnection
+		for _, st := range res.Sources {
+			if !st.On || !st.AWS {
+				continue
+			}
+			if c, ok := config.AWSConnByName(all, st.Connection); ok && !slices.ContainsFunc(out, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
+				out = append(out, c)
+			}
+		}
+		return out, nil
+	}
+}
+
+// appsEngine is the running engine. Svc and Sched are what the web API
+// (slice F1) uses; Sched is nil when the store is read-only (a newer
+// CuliBox's) or nothing could be built. A nil engine stops as a no-op.
+type appsEngine struct {
+	Store *store.Store
+	Svc   *apps.Service
+	Sched *schedule.Scheduler
+
+	runner schedule.Runner
+	logf   func(string, ...any)
+	// vmOff is the box layer's vmOffByHand (VMOffByHand); nil without one.
+	vmOff  func(context.Context) bool
+	closed atomic.Bool // Wait closed the store
+	ticker func(time.Duration) (<-chan time.Time, func())
+	cancel context.CancelFunc // the background passes
+	bg     sync.WaitGroup
+	once   sync.Once
+	done   chan struct{} // closed when the scheduler and the passes returned
+}
+
+// startApps opens the apps store and starts the engine. Before the scheduler
+// starts, runs a stopped CuliBox left running are ended failed/crash (a
+// running row would refuse every new claim of its instance), the instances
+// are compared with the catalog, and the project delete guard is installed.
+// The run retention runs at start and daily. It never fails serve: a store
+// that cannot be opened leaves an engine with no service, whose delete guard
+// refuses every project delete with the reason (whether a project has apps
+// cannot be read).
+func startApps(d appsDeps) *appsEngine {
+	logf := d.logf
+	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker}
+	if e.ticker == nil {
+		e.ticker = func(p time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTicker(p)
+			return t.C, t.Stop
+		}
+	}
+	db := filepath.Join(d.dataDir, "apps", "apps.db")
+	st, err := store.Open(db)
+	newer := errors.Is(err, datacompat.ErrNewer)
+	if err != nil && !newer {
+		logf("apps: the apps store cannot be opened (%v); apps do not run and projects cannot be deleted until it is fixed", err)
+		// The fix named covers a file CuliBox cannot read or write and a
+		// store an earlier build made (ErrMissingColumns). Moving a store
+		// aside is safe: the next start makes one with a new id, and
+		// sweepAppFolders never removes a folder made under another store.
+		d.projects.SetDeleteGuard(func(string) error {
+			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside with its -wal and -shm files. Then restart CuliBox", err, db)
+		})
+		close(e.done)
+		return e
+	}
+	e.Store = st
+	if d.layer != nil {
+		e.vmOff = d.layer.vmOffByHand
+	}
+	parts := appsWiring(d)
+	parts.svc.Store = st
+	e.Svc = apps.New(parts.svc)
+	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
+	if newer {
+		logf("apps: %v; apps are shown but do not run", err)
+		close(e.done)
+		return e
+	}
+	if o, err := st.MarkOrphansCrashedReport(time.Now()); err != nil {
+		logf("apps: ending the runs a stopped CuliBox left running: %v", err)
+	} else {
+		if o.Ended > 0 {
+			logf("apps: %d run(s) a stopped CuliBox left running ended as crashed", o.Ended)
+		}
+		// An interrupted paid step whose caps could not be read: its
+		// instance waits for the person's confirm (fail closed).
+		for _, id := range o.Paused {
+			logf("apps: instance %s paused: %s", id, store.ReasonPaidCapsUnreadable)
+			if err := e.Svc.RecordOrphanPause(id); err != nil {
+				logf("apps: the app_paused row of instance %s could not be written: %v", id, err)
+			}
+		}
+		// One that was paused already is not paused again, but the spend
+		// it could not count stays on record when that pause ends by itself.
+		// One whose instance row is gone has no app to pause or record on.
+		for _, id := range o.Unreadable {
+			if slices.Contains(o.Paused, id) {
+				continue
+			}
+			const uncounted = "apps: instance %s: a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted"
+			err := e.Svc.RecordUncountedSpend(id)
+			if errors.Is(err, store.ErrNotFound) {
+				logf(uncounted+"; the app instance is no longer in apps.db, so there is no app to pause or record it on", id)
+				continue
+			}
+			logf(uncounted+" (the app was paused already)", id)
+			if err != nil {
+				logf("apps: the app_paid_uncounted row of instance %s could not be written: %v", id, err)
+			}
+		}
+	}
+	if err := e.Svc.OnCatalogLoad(); err != nil {
+		logf("apps: comparing the app instances with the catalog: %v", err)
+	}
+	var sb *stepbox.Runner
+	switch {
+	case d.layer == nil:
+		// No containment: every run is refused before its claim, and each
+		// slot gets its row with the reason.
+		e.runner = refusingRunner{err: errNoBoxLayer}
+	default:
+		sb, err = stepbox.New(parts.steps)
+		if err != nil {
+			// Only a config the box layer refused too (a bad tmp size).
+			logf("apps: step boxes cannot run: %v", err)
+			e.runner = refusingRunner{err: err}
+			sb = nil
+		} else {
+			parts.run.Box, parts.run.Store = sb, st
+			e.runner = runner.New(parts.run)
+		}
+	}
+	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
+	// its own: step folders of runs not running, step socket dirs no step box
+	// holds, instance folders with no row.
+	if sb != nil {
+		// A VM folder apply ends the step boxes: it names the runs in progress.
+		d.layer.setAppRuns(e.runningNames)
+		sweepAppSteps(st, sb, logf)
+		cli := d.layer.cli
+		sweepStepSockets(d.layer.stateRoot, func(ctx context.Context) ([]box.BoxInfo, error) {
+			return cli.ListBoxes(ctx, stepbox.LabelStep)
+		}, logf)
+	}
+	sweepAppFolders(d.dataDir, st, logf)
+	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e.cancel = cancel
+	if sb != nil {
+		// Step boxes left by a crash: this instance's, by label, at start and
+		// then periodically (a running orphan goes only once it is older than
+		// twice the longest step limit, so a boot-only sweep would miss it).
+		var said logOnChange
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.every(ctx, appsStepSweepEvery, func() {
+				n, err := sb.Sweep(ctx)
+				switch {
+				case err != nil && ctx.Err() != nil:
+				case err != nil:
+					if said.changed(err.Error()) {
+						logf("apps: sweeping leftover step boxes: %v", err)
+					}
+				case n > 0:
+					said.changed("")
+					logf("apps: removed %d leftover step box(es)", n)
+				default:
+					said.changed("")
+				}
+			})
+		}()
+	}
+	days := d.cfg.AppsRetentionDays()
+	e.bg.Add(1)
+	go func() {
+		defer e.bg.Done()
+		e.every(ctx, appsRetentionEvery, func() { e.retention(ctx, st, d.dataDir, days) })
+	}()
+	e.Sched.Start()
+	return e
+}
+
+// every runs pass now and then every period until ctx ends.
+func (e *appsEngine) every(ctx context.Context, period time.Duration, pass func()) {
+	pass()
+	c, stop := e.ticker(period)
+	defer stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c:
+			pass()
+		}
+	}
+}
+
+// retention is one run-folder retention pass (days 0 keeps every folder).
+func (e *appsEngine) retention(ctx context.Context, st *store.Store, dataDir string, days int) {
+	if days <= 0 {
+		return
+	}
+	res, err := apps.SweepRetention(ctx, apps.RetentionConfig{Store: st, DataDir: dataDir, Days: days})
+	if err != nil && ctx.Err() != nil {
+		return // shutdown; the rest goes on the next start
+	}
+	if err != nil {
+		e.logf("apps: run retention removed %d folder(s), then: %v", res.Folders, err)
+	} else if res.Folders > 0 || res.Refused > 0 {
+		e.logf("apps: run retention removed %d run folder(s) older than %s (%d row(s) with an id this build never makes left alone)", res.Folders, retentionDays(days), res.Refused)
+	}
+}
+
+// Begin stops the engine without waiting: when it returns no run starts any
+// more (the scheduler is halted, a Run now is refused) and the running runs
+// and the background passes are cancelled; what they still do is waited for
+// in a goroutine (Wait). Safe to call more than once.
+func (e *appsEngine) Begin() {
+	if e == nil {
+		return
+	}
+	e.once.Do(func() {
+		if e.Sched == nil && e.cancel == nil {
+			return // done is closed already
+		}
+		if e.Sched != nil {
+			e.Sched.Halt()
+		}
+		if e.cancel != nil {
+			e.cancel()
+		}
+		go func() {
+			defer close(e.done)
+			if e.Sched != nil {
+				e.Sched.Stop()
+			}
+			e.bg.Wait()
+		}()
+	})
+}
+
+// Wait waits up to bound for what Begin started, then closes the store. Past
+// the bound the store stays open (a run may still write its end) and serve
+// goes on; the next start ends what is left.
+func (e *appsEngine) Wait(bound time.Duration) {
+	if e == nil {
+		return
+	}
+	select {
+	case <-e.done:
+	case <-time.After(bound):
+		e.logf("apps: the engine did not stop within %s; its runs are ended at the next start", bound)
+		return
+	}
+	if e.Store != nil {
+		e.closed.Store(true)
+		_ = e.Store.Close()
+	}
+}
+
+// runningNames names the runs in progress, as a VM restart's confirm and
+// audit row list what it ends: "app step <project>/<app>/<step>", or "app run
+// <project>/<app>" between two steps. A store that cannot be read is named
+// too, never taken for "nothing runs"; a stopped engine names none.
+func (e *appsEngine) runningNames() []string {
+	runs, err := e.Store.RunningRuns()
+	if err != nil {
+		if e.closed.Load() {
+			return nil // stopped: the store is closed
+		}
+		return []string{"app runs (the apps store cannot be read)"}
+	}
+	var out []string
+	for _, r := range runs {
+		name := "app run " + r.InstanceID
+		if in, err := e.Store.GetInstance(r.InstanceID); err == nil {
+			name = "app run " + in.Project + "/" + in.App
+		}
+		steps, _ := e.Store.ListSteps(r.ID)
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].State == store.StateRunning {
+				name = "app step " + strings.TrimPrefix(name, "app run ") + "/" + steps[i].Step
+				break
+			}
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// refusingRunner refuses every run before its claim (the scheduler records a
+// skipped row with the reason).
+type refusingRunner struct{ err error }
+
+func (r refusingRunner) Run(context.Context, runner.Request) (store.Run, error) {
+	return store.Run{}, fmt.Errorf("apps: step boxes cannot run: %w", r.err)
+}
+
+// appsSocketListWait bounds the docker listing the socket dir sweep asks for.
+const appsSocketListWait = 10 * time.Second
+
+// sweepAppSteps removes the step folders (<state>/boxstate/.appsteps/<run>) of
+// every run that is not running, through the step box runner (an os.Root on
+// boxstate, with a chmod pass first, so neither a planted link nor a folder a
+// step made unreadable stops or redirects it). Run ids come from
+// LeftoverRuns (16 hex, real folders only).
+func sweepAppSteps(st *store.Store, sb *stepbox.Runner, logf func(string, ...any)) {
+	ids, err := sb.LeftoverRuns()
+	if err != nil {
+		logf("apps: listing leftover step folders: %v", err)
+		return
+	}
+	n := 0
+	for _, id := range ids {
+		r, err := st.GetRun(id)
+		switch {
+		case err == nil && r.State == store.StateRunning:
+			continue
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			logf("apps: leftover step folder of run %s kept: %v", id, err)
+			continue
+		}
+		if err := sb.RemoveRun(id); err != nil {
+			logf("apps: removing the leftover step folder of run %s: %v", id, err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		logf("apps: removed the leftover step folders of %d run(s)", n)
+	}
+}
+
+// sweepStepSockets removes the broker socket dirs a crash left behind for app
+// step boxes: <stateRoot>/broker/b/<16 hex> (a session box's are 12 hex and
+// stay), real folders only, through an os.Root on the state root: the stale
+// socket "s", then the folder, which must then be empty (never RemoveAll). A
+// dir whose step box docker still lists (any state) stays; when docker cannot
+// be asked, every dir stays. Docker is asked only when there is a candidate.
+// Called before the scheduler starts, so no step of this process holds one.
+func sweepStepSockets(stateRoot string, list func(context.Context) ([]box.BoxInfo, error), logf func(string, ...any)) {
+	root, err := os.OpenRoot(stateRoot)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	rel := box.BrokerDirRel
+	if !rootRealDir(root, path.Dir(rel)) || !rootRealDir(root, rel) {
+		return
+	}
+	d, err := root.Open(rel)
+	if err != nil {
+		return
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		logf("apps: listing %s: %v", rel, err)
+		return
+	}
+	var cands []string
+	for _, e := range ents {
+		if e.IsDir() && hex16.MatchString(e.Name()) {
+			cands = append(cands, e.Name())
+		}
+	}
+	if len(cands) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), appsSocketListWait)
+	boxes, err := list(ctx)
+	cancel()
+	if err != nil {
+		logf("apps: leftover step socket dirs kept: the step boxes cannot be listed (%v)", err)
+		return
+	}
+	held := map[string]bool{}
+	for _, b := range boxes {
+		held[b.Name] = true
+	}
+	for _, c := range cands {
+		if held[box.StepNamePrefix+c] {
+			continue
+		}
+		dir := path.Join(rel, c)
+		if !rootRealDir(root, dir) {
+			continue
+		}
+		sock := path.Join(dir, "s")
+		if fi, err := root.Lstat(sock); err == nil && !fi.IsDir() {
+			if err := root.Remove(sock); err != nil {
+				logf("apps: removing the stale step socket %s: %v", sock, err)
+				continue
+			}
+		}
+		if err := root.Remove(dir); err != nil {
+			logf("apps: leftover step socket dir %s kept: %v", dir, err)
+		}
+	}
+}
+
+// sweepAppFolders removes the instance folders <data>/apps/<16 hex> that have
+// no instance row (a delete that stopped after the row went), through an
+// os.Root on <data>/apps. Real folders only; the store's own files
+// (apps.db*) and every other name stay. Called before the service takes a
+// request, so no Enable can be between its insert and its folder.
+//
+// Only a folder made under this store is one whose row a delete removed: its
+// marker (apps.InstanceMarker, written at Enable and removed last by Delete)
+// holds this store's id. A folder with no readable marker (an earlier build,
+// or apps.db was missing, empty, a link to nothing, or moved aside, so Open
+// made a new store) or another store's marker is kept and logged at every
+// start, saying which, never removed (slice E re-review N1).
+func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any)) {
+	root, err := os.OpenRoot(filepath.Join(dataDir, "apps"))
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		logf("apps: listing the instance folders: %v", err)
+		return
+	}
+	storeID, idErr := st.StoreID()
+	if idErr != nil {
+		logf("apps: instance folders with no instance are kept: %v", idErr)
+	}
+	for _, e := range ents {
+		name := e.Name()
+		if !e.IsDir() || !hex16.MatchString(name) || !rootRealDir(root, name) {
+			continue
+		}
+		_, err := st.GetInstance(name)
+		if !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				logf("apps: instance folder %s kept: %v", name, err)
+			}
+			continue
+		}
+		if idErr != nil {
+			continue
+		}
+		switch mark := folderStoreID(root, name); {
+		case mark == "":
+			logf("apps: instance folder %s kept: no marker for this apps.db; delete it by hand if you no longer need it", name)
+			continue
+		case mark != storeID:
+			logf("apps: instance folder %s kept: made by another apps.db; delete it by hand if you no longer need it", name)
+			continue
+		}
+		if err := root.RemoveAll(name); err != nil {
+			logf("apps: removing the instance folder %s, which has no instance: %v", name, err)
+			continue
+		}
+		logf("apps: removed the instance folder %s, which has no instance (a delete that did not finish)", name)
+	}
+}
+
+// folderStoreID reads the store id in an instance folder's marker, or ""
+// when it is not a regular file of at most 64 bytes (a link is never
+// followed) or cannot be read.
+func folderStoreID(root *os.Root, name string) string {
+	rel := filepath.Join(name, apps.InstanceMarker)
+	fi, err := root.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64 {
+		return ""
+	}
+	b, err := root.ReadFile(rel)
+	if err != nil || len(b) > 64 {
+		return ""
+	}
+	return string(b)
+}
+
+var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// manualRunWords names a run the person asked for, as the UI's button does.
+func manualRunWords(trigger string) string {
+	if trigger == schedule.TriggerTrial {
+		return "Run trial"
+	}
+	return "Run now"
+}
+
+// rootRealDir reports whether rel (in root) is a folder and not a link.
+func rootRealDir(root *os.Root, rel string) bool {
+	fi, err := root.Lstat(rel)
+	return err == nil && fi.IsDir()
+}
+
+// appsReady is the runner's Ready: the box layer readied for a run that would
+// start (runner.Config.Ready), through the Prepare path a boxed spawn uses (on
+// macOS the box VM is started, which the boot never does, D3, and the image
+// checked; on Linux the docker daemon and image checks).
+//   - A VM this call started is logged with the run's instance (the run id is
+//     made at the claim, after this).
+//   - The VM restarting for a folder apply refuses the run before its claim:
+//     the scheduler records the slot as missed and a Run now as not started,
+//     never a claimed run that then fails.
+//   - A scheduled run (schedule, catch_up) while the person has the box VM
+//     stopped by hand (offByHand, F5) is refused with runner.ErrVMOff and the
+//     VM is not started: the scheduler records the slot skipped_vm_off. A
+//     Run now or Run trial still starts it (the person pressed the button)
+//     and the mark stays: a run the person asked for is not the person
+//     starting the VM. The log says so.
+//   - A run cancelled meanwhile (Halt: CuliBox is stopping) is refused with
+//     the context's error, before its claim, whatever the prepare answered.
+//   - Any other failure is logged and the run goes on: the runner's fences
+//     then refuse its steps (need_unmet: the egress network cannot come up),
+//     so the run keeps its row and its reason.
+func appsReady(prepare func(context.Context) (bool, error), offByHand func(context.Context) bool, logf func(string, ...any)) func(context.Context, store.Instance, string) error {
+	return func(ctx context.Context, in store.Instance, trigger string) error {
+		asked := trigger == schedule.TriggerNow || trigger == schedule.TriggerTrial
+		offByHandNow := offByHand != nil && offByHand(ctx)
+		if offByHandNow && !asked {
+			logf("apps: a %s run of %s/%s (instance %s) was not started: the box VM was stopped by hand, and a scheduled run does not start it", trigger, in.Project, in.App, in.ID)
+			return runner.ErrVMOff
+		}
+		started, err := prepare(ctx)
+		switch {
+		case started && offByHandNow:
+			logf("apps: box VM started for a %s of %s/%s (instance %s); it was stopped by hand, and that mark stays (a run you ask for does not clear it)",
+				manualRunWords(trigger), in.Project, in.App, in.ID)
+		case started:
+			logf("apps: box VM started for an app run of %s/%s (instance %s)", in.Project, in.App, in.ID)
+		}
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil:
+			return nil
+		case errors.Is(err, box.ErrVMRestarting):
+			return err
+		}
+		logf("apps: readying the box layer for a run of %s/%s: %v (its steps are refused until it is ready)", in.Project, in.App, err)
+		return nil
+	}
+}

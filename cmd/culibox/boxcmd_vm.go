@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
@@ -88,16 +89,30 @@ func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning, stopped bool, runni
 	if !st.Running {
 		return false, st.Stopped, nil, nil
 	}
-	bs, err := l.cli.ListBoxes(ctx, box.LabelInstance)
+	running, err = runningBoxes(ctx, l.cli)
 	if err != nil {
 		return true, false, nil, fmt.Errorf("listing boxes failed (%v)", err)
 	}
-	for _, b := range bs {
-		if b.State == "running" {
-			running = append(running, b)
+	return true, false, running, nil
+}
+
+// runningBoxes lists the running boxes of the VM: the session boxes, and the
+// app step boxes (stepbox.LabelStep), every CuliBox instance's, since a VM
+// restart ends them all. Either listing failing is an error.
+func runningBoxes(ctx context.Context, cli box.CLIClient) ([]box.BoxInfo, error) {
+	var running []box.BoxInfo
+	for _, label := range []string{box.LabelInstance, stepbox.LabelStep} {
+		bs, err := cli.ListBoxes(ctx, label)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			if b.State == "running" {
+				running = append(running, b)
+			}
 		}
 	}
-	return true, false, running, nil
+	return running, nil
 }
 
 // liveBoxFolders names the workspace folders of the boxes a VM restart would
@@ -152,6 +167,11 @@ func noLiveBoxes(ctx context.Context, l *boxLayer, w io.Writer) (vmRunning, ok b
 // -force, a VM that reads as not running is left alone: colima status exits
 // non-zero for more than a stopped VM, and stopping on that reading could end
 // live sessions with nothing checked.
+//
+// Past its guard, a stop is the person's word that the VM stays off: it marks
+// the VM stopped by hand (F5), before colima stops it, so scheduled app runs
+// do not start it again; a VM already stopped is marked too. Starting the VM
+// by hand clears the mark.
 func boxStopVM(ctx context.Context, force bool, l *boxLayer, w io.Writer) int {
 	if !force {
 		running, ok := noLiveBoxes(ctx, l, w)
@@ -159,16 +179,27 @@ func boxStopVM(ctx context.Context, force bool, l *boxLayer, w io.Writer) int {
 			return 1
 		}
 		if !running {
+			markStoppedByHand(l, w)
 			fmt.Fprintln(w, "box VM is not running; nothing to stop (use -force to stop it anyway)")
 			return 0
 		}
 	}
+	markStoppedByHand(l, w)
 	if err := l.vm.Stop(ctx); err != nil {
 		fmt.Fprintf(w, "FAIL box VM stop: %v\n", err)
 		return 1
 	}
 	fmt.Fprintln(w, "box VM stopped")
 	return 0
+}
+
+// markStoppedByHand marks the VM stopped by hand for box stop; a mark that
+// cannot be written is a warning (the VM still stops; scheduled app runs may
+// then start it).
+func markStoppedByHand(l *boxLayer, w io.Writer) {
+	if err := l.setVMStoppedByHand(true); err != nil {
+		fmt.Fprintf(w, "WARN %v: scheduled app runs may start the box VM again\n", err)
+	}
 }
 
 // boxSetupVM provisions and starts the VM, builds the image, proves the
@@ -232,6 +263,8 @@ func boxSetupVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintf(w, "FAIL box VM: %v\n", err)
 		return 1
 	}
+	// The person started the VM: scheduled app runs may start it again (F5).
+	l.vmStartedByHand()
 	st, err := l.vm.Status(ctx)
 	if err != nil || !st.Running {
 		fmt.Fprintf(w, "FAIL box VM: not running after start (%v)\n", err)

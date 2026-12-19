@@ -1031,7 +1031,8 @@ func byteSize(b int64) string {
 const appKind = "app"
 
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
-// the same shape for confirm, upgrade, turn off, delete, ceiling raise and pause.
+// the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
+// Run now, Run trial and the approval of a trial.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
 func appParts(r rawRow) []Part {
@@ -1054,6 +1055,18 @@ func appParts(r rawRow) []Part {
 		head = "Raised the paid-API ceiling of app "
 	case "app_paused":
 		head = "Paused app "
+	case "app_resumed":
+		head = "Resumed app "
+	case "app_run_now":
+		head = "Run now of app " // the detail says started or refused
+	case "app_run_trial":
+		head = "Run trial of app " // the detail says started or refused
+	case "app_approved":
+		head = "Approved the trial of app " // the detail names the trial run and the needs hash
+	case "app_sign_in_needed":
+		head = "Sign-in needed for app " // the scheduler, once per slot
+	case "app_paid_uncounted":
+		head = "Paid requests not counted for app " // the boot sweep, an interrupted paid step of a paused app
 	default:
 		return nil
 	}

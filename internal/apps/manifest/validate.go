@@ -170,6 +170,11 @@ func (v *validator) schedule() {
 	default:
 		if _, err := cron.ParseStandard(s.Default); err != nil {
 			v.add("app.yaml", "schedule.default", "%q is not a valid cron line: %v", s.Default, err)
+		} else if !oneMinute(f[0]) {
+			// One minute value is exactly "at most once an hour": consecutive slots
+			// then differ by at least one hour, and two or more minute values put
+			// two slots inside one hour wherever the line fires.
+			v.add("app.yaml", "schedule.default", "%q runs more than once an hour: the minute must be one number (0-59)", s.Default)
 		}
 	}
 	if s.Missed != "catch_up_once" && s.Missed != "skip" {
@@ -845,4 +850,17 @@ func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 		return nil, err
 	}
 	return c.Compile(loc)
+}
+
+// oneMinute: the cron minute field is one number, 1-2 digits.
+func oneMinute(f string) bool {
+	if f == "" || len(f) > 2 {
+		return false
+	}
+	for _, c := range f {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

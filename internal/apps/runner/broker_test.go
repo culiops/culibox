@@ -3,6 +3,9 @@ package runner
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -438,8 +441,8 @@ func TestStepConnsRefuseAnotherAccount(t *testing.T) {
 		t.Fatalf("the confirmed account: %v", err)
 	}
 	// The real reader: an assume_role connection's account is its role's.
-	if a, err := liveAccount(main); err != nil || a != "123456789012" {
-		t.Fatalf("liveAccount = %q, %v", a, err)
+	if a, err := ConnAccount(main); err != nil || a != "123456789012" {
+		t.Fatalf("ConnAccount = %q, %v", a, err)
 	}
 }
 
@@ -517,4 +520,272 @@ func TestStepRefusedWhenTheConnectionMovesBeforeTheGrant(t *testing.T) {
 			t.Fatalf("check rows %+v", st)
 		}
 	})
+}
+
+// A step that needs a connection whose host sign-in has lapsed is an auth
+// failure at the grant, before its box runs: the person is asked to sign in,
+// and nothing retries (a retry would only meet the same expired token). A
+// sign-in the SDK can renew (renewable), a good one and a connection that is
+// not an SSO one start normally.
+func TestRunTimeExpiredIsAuthNoLoop(t *testing.T) {
+	newRig := func(t *testing.T, state broker.SignIn, asks *atomic.Int32) *runRig {
+		root, err := os.MkdirTemp("/tmp", "e4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+		h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
+		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
+			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
+				RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}}, nil
+		}).(*serviceBroker)
+		sb.signIn = func(_ context.Context, c config.AWSConnection, _ time.Time) broker.SignIn {
+			if c.SourceProfile != "host-main" {
+				t.Errorf("sign-in read for profile %q, want the connection's source profile", c.SourceProfile)
+			}
+			asks.Add(1)
+			return state
+		}
+		r := newRunRig(t)
+		cfg := r.runner.cfg
+		cfg.Broker = sb
+		r.runner = New(cfg)
+		return r
+	}
+	for _, st := range []broker.SignIn{{State: broker.SignInExpired}, {State: broker.SignInNever}} {
+		t.Run(string(st.State), func(t *testing.T) {
+			var asks atomic.Int32
+			r := newRig(t, st, &asks)
+			row := r.runNow()
+			if row.State != store.StateFailed || row.Class != string(ClassAuth) {
+				t.Fatalf("run %s/%s (%s); want failed/auth", row.State, row.Class, row.Reason)
+			}
+			collect := r.steps(row.ID)["collect"]
+			if len(collect) != 1 || collect[0].State != store.StateFailed || collect[0].Class != string(ClassAuth) ||
+				!strings.Contains(collect[0].Reason, "sign in") || !strings.Contains(collect[0].Reason, `"main"`) {
+				t.Fatalf("collect rows %+v; want one failed/auth row that asks to sign in", collect)
+			}
+			if r.callsOf("collect") != 0 || r.callsOf("think") != 0 {
+				t.Fatalf("calls %v: a box ran", r.calls)
+			}
+			if asks.Load() != 1 {
+				t.Fatalf("sign-in read %d times; want once, no loop", asks.Load())
+			}
+			if r.eg.liveCount() != 0 {
+				t.Fatal("the egress principal outlived the refusal")
+			}
+		})
+	}
+	for _, st := range []broker.SignIn{{State: broker.SignInRenewable}, {State: broker.SignedIn, Until: time.Now().Add(time.Hour)}, {State: broker.SignInNotSSO}} {
+		t.Run("starts on "+string(st.State), func(t *testing.T) {
+			var asks atomic.Int32
+			r := newRig(t, st, &asks)
+			row := r.runNow()
+			if r.callsOf("collect") != 1 {
+				t.Fatalf("run %s/%s (%s) calls %v; want the step to start", row.State, row.Class, row.Reason, r.calls)
+			}
+		})
+	}
+}
+
+// failMinter is the broker's minter when the host's sign-in is over: every
+// mint fails the way the real one does (err), and it counts the attempts.
+type failMinter struct {
+	err error
+	n   atomic.Int32
+}
+
+func (m *failMinter) Mint(context.Context, broker.MintInput) (broker.Creds, error) {
+	m.n.Add(1)
+	return broker.Creds{}, m.err
+}
+
+// nopRec drops the broker's audit rows.
+type nopRec struct{}
+
+func (nopRec) Record(broker.Row) error { return nil }
+
+// anyBox says every request came from the box it claims (the macOS address check).
+type anyBox struct{}
+
+func (anyBox) SourceOK(context.Context, string, netip.Addr) bool { return true }
+
+// A sign-in that reads as renewable passes the grant (the SDK refreshes it on
+// the mint), but the refresh can fail: an IAM Identity Center session that
+// ended still leaves a refresh token behind, and a session can lapse in the
+// middle of a step. The real broker, asked to mint inside the step, marks the
+// connection as waiting on a human sign-in; the step then ends as auth, not
+// crash, and nothing retries.
+func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
+	// play is what the step's box returns after its mint; cancel, when set,
+	// is called there too (CuliBox stopping mid-step).
+	type stepEnding struct {
+		res    stepbox.Result
+		cancel bool
+	}
+	runAs := func(t *testing.T, mintErr error, end stepEnding) (row store.Run, r *runRig, m *failMinter, h broker.Hooks, stepID string, status int) {
+		root, err := os.MkdirTemp("/tmp", "e4m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+		m = &failMinter{err: mintErr}
+		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, m, nopRec{})
+		b.SetBoxSource(anyBox{})
+		h = broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
+		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
+			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
+				RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}}, nil
+		}).(*serviceBroker)
+		// The grant sees a token the SDK can refresh.
+		sb.signIn = func(context.Context, config.AWSConnection, time.Time) broker.SignIn {
+			return broker.SignIn{State: broker.SignInRenewable, Until: time.Now().Add(-time.Hour), Refreshable: true}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r = newRunRig(t)
+		cfg := r.runner.cfg
+		cfg.Broker = sb
+		r.runner = New(cfg)
+		r.play["collect"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			tok, _ := envValue(s.Broker.Env, broker.TokenEnv)
+			stepID = "step-" + strings.TrimPrefix(s.Name, box.StepNamePrefix)
+			req := httptest.NewRequest(http.MethodPost, "/v1/credentials", strings.NewReader(`{"name":"main"}`))
+			req.RemoteAddr = "100.64.0.9:4000"
+			req.Header.Set("Authorization", "Bearer "+tok)
+			w := httptest.NewRecorder()
+			b.Handler().ServeHTTP(w, req)
+			status = w.Code
+			if end.cancel {
+				cancel()
+			}
+			return end.res, nil
+		}
+		row, err = r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+		if err != nil && row.ID == "" {
+			t.Fatalf("Run: %v", err)
+		}
+		return row, r, m, h, stepID, status
+	}
+	run := func(t *testing.T, mintErr error) (store.Run, *runRig, *failMinter, broker.Hooks, string, int) {
+		return runAs(t, mintErr, stepEnding{res: stepbox.Result{ExitCode: 1}}) // the step's tool gave up on the 5xx
+	}
+	t.Run("the broker marks the connection signed out", func(t *testing.T) {
+		row, r, m, h, stepID, status := run(t, broker.ErrSSOExpired)
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("the broker answered the step's mint with %d; want 503 (sign-in lapsed)", status)
+		}
+		if row.State != store.StateFailed || row.Class != string(ClassAuth) {
+			t.Fatalf("run %s/%s (%s); want failed/auth", row.State, row.Class, row.Reason)
+		}
+		collect := r.steps(row.ID)["collect"]
+		if len(collect) != 1 || collect[0].Class != string(ClassAuth) || !strings.Contains(collect[0].Reason, `"main"`) || !strings.Contains(collect[0].Reason, "sign in") {
+			t.Fatalf("collect rows %+v; want one failed/auth row naming the connection", collect)
+		}
+		if r.callsOf("collect") != 1 || m.n.Load() != 1 {
+			t.Fatalf("collect ran %d times, minted %d times; want once each (no retry loop)", r.callsOf("collect"), m.n.Load())
+		}
+		if r.eg.liveCount() != 0 {
+			t.Fatal("the egress principal outlived the step")
+		}
+		// The flag was read before the principal ended; ending it forgot it.
+		if cs := h.AWSConnState(stepID); len(cs) != 0 {
+			t.Fatalf("the broker still flags %v after the step", cs)
+		}
+	})
+	// R19: a step CuliBox itself stopped is not a refused answer, so a
+	// signed-out connection does not turn it into auth: the stop (Stopped),
+	// and any failure while the run's context is cancelled.
+	t.Run("a step CuliBox stopped stays a crash", func(t *testing.T) {
+		row, r, _, _, _, _ := runAs(t, broker.ErrSSOExpired, stepEnding{
+			res: stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true}})
+		got := r.steps(row.ID)["collect"]
+		if len(got) != 1 || got[0].Class != string(ClassCrash) || got[0].Reason != "CuliBox stopped the step" {
+			t.Fatalf("collect rows %+v; want one crash row with the stop's reason", got)
+		}
+	})
+	t.Run("a step that failed while the run was cancelled stays as it failed", func(t *testing.T) {
+		row, r, _, _, _, _ := runAs(t, broker.ErrSSOExpired, stepEnding{
+			res: stepbox.Result{ExitCode: -1, Fail: stepbox.FailTimeout, Reason: "the step ran past its time limit"}, cancel: true})
+		got := r.steps(row.ID)["collect"]
+		if len(got) != 1 || got[0].Class == string(ClassAuth) {
+			t.Fatalf("collect rows %+v; want one row, not auth", got)
+		}
+	})
+	t.Run("another mint failure stays a crash", func(t *testing.T) {
+		row, r, _, _, _, _ := run(t, &broker.MintError{Code: "AccessDenied", Detail: "not allowed"})
+		if row.State != store.StateFailed || row.Class != string(ClassCrash) {
+			t.Fatalf("run %s/%s (%s); want failed/crash", row.State, row.Class, row.Reason)
+		}
+		if got := r.steps(row.ID)["collect"]; len(got) != 1 || got[0].Class != string(ClassCrash) {
+			t.Fatalf("collect rows %+v", got)
+		}
+	})
+}
+
+func envValue(env []string, name string) (string, bool) {
+	for _, kv := range env {
+		if n, v, ok := strings.Cut(kv, "="); ok && n == name {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// The grant's own reader of a connection's sign-in judges an sso_direct
+// connection the stricter way (SignInOfDirect), as every sso_direct mint does:
+// its source profile must itself be an IAM Identity Center one. An assume_role
+// connection over the same profile is judged by the session it signs in with.
+func TestGrantSignInReadUsesTheDirectReadForSSODirect(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, "none-credentials"))
+	cfg := filepath.Join(home, "aws-config")
+	text := "[profile dev]\nsso_session = corp\nsso_account_id = 111111111111\nsso_role_name = R\nregion = us-east-1\n" +
+		"[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = us-east-1\n" +
+		"[profile role]\nrole_arn = arn:aws:iam::123456789012:role/R\nsource_profile = dev\n"
+	if err := os.WriteFile(cfg, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	// no token cache at all: signed out for any SSO profile ("never")
+	sb := &serviceBroker{}
+	role := config.AWSConnection{Name: "c", AWSBinding: config.AWSBinding{SourceProfile: "role"}}
+	direct := role
+	direct.Mode = config.AWSModeSSODirect
+	var out *SignedOutError
+	if err := sb.signedIn([]broker.StepConn{{Conn: role}}); !errors.As(err, &out) || out.Connection != "c" {
+		t.Fatalf("assume_role over a signed-out SSO profile: %v; want SignedOutError", err)
+	}
+	if err := sb.signedIn([]broker.StepConn{{Conn: direct}}); err != nil {
+		t.Fatalf("sso_direct on an assume-role profile: %v; want the direct read (not an SSO profile, left to the mint)", err)
+	}
+	pure := config.AWSConnection{Name: "d", AWSBinding: config.AWSBinding{SourceProfile: "dev", Mode: config.AWSModeSSODirect}}
+	if err := sb.signedIn([]broker.StepConn{{Conn: pure}}); !errors.As(err, &out) || out.Connection != "d" {
+		t.Fatalf("sso_direct on the SSO profile with no sign-in: %v; want SignedOutError", err)
+	}
+}
+
+// Only a step that failed as the tool giving up (crash, timeout, a missing
+// file) is turned into auth by a signed-out connection; a success, a budget
+// stop and an unmet need keep their class, and nothing flagged changes nothing.
+func TestSignedOutOutcomeOnlyRewritesToolFailures(t *testing.T) {
+	flagged := []string{"main"}
+	for _, c := range []Class{ClassCrash, ClassTimeout, ClassMissingFile} {
+		if got := signedOutOutcome(Outcome{Class: c, Reason: "x"}, flagged); got.Class != ClassAuth || !strings.Contains(got.Reason, `"main"`) {
+			t.Errorf("%s with a signed-out connection = %+v; want auth", c, got)
+		}
+		if got := signedOutOutcome(Outcome{Class: c, Reason: "x"}, nil); got.Class != c {
+			t.Errorf("%s with nothing flagged = %+v; want unchanged", c, got)
+		}
+	}
+	for _, c := range []Class{ClassOK, ClassBudgetHit, ClassNeedUnmet, ClassQuota, ClassCheckFailed, ClassDeniedTool} {
+		if got := signedOutOutcome(Outcome{Class: c}, flagged); got.Class != c {
+			t.Errorf("%s = %+v; want unchanged", c, got)
+		}
+	}
+	if got := signedOutOutcome(Outcome{Class: ClassCrash}, []string{"a", "b"}); !strings.Contains(got.Reason, `"a", "b"`) {
+		t.Errorf("reason %q should name both connections", got.Reason)
+	}
 }

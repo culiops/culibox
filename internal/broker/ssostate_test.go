@@ -152,3 +152,39 @@ func TestSignInOfUnreadable(t *testing.T) {
 		t.Fatalf("state = %q, want unknown", got.State)
 	}
 }
+
+// Refreshable says whether the SDK can renew the token once it lapses, for a
+// valid token as well as an expired one: a session profile with a refresh
+// token, a client id and secret, and a live client registration. A legacy
+// start-url profile never is. The field is not a state: SignedIn stays SignedIn.
+func TestSignInRefreshable(t *testing.T) {
+	soon, past := signInNow.Add(2*time.Hour), signInNow.Add(-time.Hour)
+	live := signInNow.Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	gone := signInNow.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	cases := []struct {
+		name               string
+		config             string
+		profile, key, body string
+		want               SignInState
+		fresh              bool
+	}{
+		{"valid, with refresh material", cfgSession, "dev", "corp", tokenJSON(soon, refreshable), SignedIn, true},
+		{"valid, no refresh material", cfgSession, "dev", "corp", tokenJSON(soon, ""), SignedIn, false},
+		{"valid, no client secret", cfgSession, "dev", "corp", tokenJSON(soon, `,"refreshToken":"r","clientId":"c"`), SignedIn, false},
+		{"valid, registration lapsed", cfgSession, "dev", "corp", tokenJSON(soon, refreshable+`,"registrationExpiresAt":"`+gone+`"`), SignedIn, false},
+		{"valid, registration live", cfgSession, "dev", "corp", tokenJSON(soon, refreshable+`,"registrationExpiresAt":"`+live+`"`), SignedIn, true},
+		{"expired, refreshable", cfgSession, "dev", "corp", tokenJSON(past, refreshable), SignInRenewable, true},
+		{"expired, not refreshable", cfgSession, "dev", "corp", tokenJSON(past, ""), SignInExpired, false},
+		{"legacy profile is never refreshable", cfgLegacy, "old", "https://old.awsapps.com/start", tokenJSON(soon, refreshable), SignedIn, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := ssoFixture(t, tc.config)
+			putToken(t, dir, tc.key, tc.body)
+			got := SignInOf(context.Background(), tc.profile, signInNow)
+			if got.State != tc.want || got.Refreshable != tc.fresh {
+				t.Fatalf("got state %q refreshable %v; want %q %v", got.State, got.Refreshable, tc.want, tc.fresh)
+			}
+		})
+	}
+}

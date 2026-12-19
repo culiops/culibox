@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
@@ -486,7 +487,10 @@ func TestDeleteNeedsFactsConfirm(t *testing.T) {
 func TestDeleteRefusedWhileRunning(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
 	in := r.enable(t, "proj")
-	r.st.InsertRun(store.Run{ID: "live", InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: "1.0.0", StartedAt: testNow})
+	if err := r.st.InsertRun(store.Run{ID: "live", InstanceID: in.ID, Trigger: store.TriggerTrial, State: store.StateRunning,
+		AppVersion: "1.0.0", NeedsHash: in.NeedsHash, StartedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
 	_, token, err := r.svc.DeleteFacts("proj", "fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -723,6 +727,7 @@ func TestRaiseCeiling(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
 	in := r.enable(t, "proj")
 	r.st.SetPaused(in.ID, "budget_ceiling", "monthly limit")
+	r.st.AddLedger(in.ID, "2026-12", "demo", 500, 5) // the month is at its ceiling
 	r.au.events = nil
 
 	// The fixture's ceiling is $5 a month; the raise is to twice that, this month only.
@@ -758,11 +763,14 @@ func TestRaiseCeiling(t *testing.T) {
 		t.Errorf("audit %+v", r.au.events)
 	}
 	// A different pause is not the ceiling's to clear.
-	r.st.SetPaused(in.ID, "need_reconfirm", "asks for more")
-	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err != nil {
+	r2 := newRig(t, fixtureCatalog(t, nil))
+	in2 := r2.enable(t, "proj")
+	r2.st.AddLedger(in2.ID, "2026-12", "demo", 500, 5)
+	r2.st.SetPaused(in2.ID, "need_reconfirm", "asks for more")
+	if err := r2.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+	if got, _ := r2.st.GetInstance(in2.ID); got.Paused != "need_reconfirm" || got.CeilingOverride != `{"2026-12":10}` {
 		t.Errorf("another pause was cleared: %+v", got)
 	}
 }
@@ -1167,4 +1175,221 @@ func TestLiveNeedsComparesWithTheConfirm(t *testing.T) {
 			t.Errorf("%s unreadable: same %v, err %v; want ErrStoredChoices", name, same, err)
 		}
 	}
+}
+
+// Slice F's card needs the month's money in one call: what is spent, the
+// ceiling that holds this month (raised or not), and what "raise" would set.
+// The pause class is the instance's own Paused.
+func TestBudgetExposesWhatTheCardNeeds(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	month := testNow.Format("2006-01")
+
+	near := func(got, want float64) bool { return got > want-1e-6 && got < want+1e-6 }
+	b, err := r.svc.Budget("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Month != month || !b.HasCeiling || !near(b.SpentUSD, 0) || !near(b.CeilingUSD, 5) || !near(b.BaseUSD, 5) || !near(b.RaiseToUSD, 10) || b.Raised {
+		t.Fatalf("fresh: %+v", b)
+	}
+
+	r.st.AddLedger(in.ID, month, "demo", 500, 5)
+	r.st.AddLedger(in.ID, "2026-11", "demo", 7, 0.07) // another month is not this month's spend
+	r.st.SetPaused(in.ID, PausedBudgetCeiling, "this month's paid-API limit is reached")
+	b, _ = r.svc.Budget("proj", "fixture")
+	if !near(b.SpentUSD, 5) || !near(b.CeilingUSD, 5) || b.Raised {
+		t.Fatalf("at the ceiling: %+v", b)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != PausedBudgetCeiling {
+		t.Fatalf("pause class %q", got.Paused)
+	}
+
+	// The raise is what the card's button sends: the ceiling is now the raised one.
+	if err := r.svc.RaiseCeiling("proj", "fixture", month, b.RaiseToUSD, "web"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = r.svc.Budget("proj", "fixture")
+	if !near(b.CeilingUSD, 10) || !near(b.BaseUSD, 5) || !near(b.RaiseToUSD, 10) || !b.Raised || !near(b.SpentUSD, 5) {
+		t.Fatalf("after the raise: %+v", b)
+	}
+
+	// An override of another month is not this month's: the ceiling stays the
+	// base and nothing is shown as raised.
+	r2 := newRig(t, fixtureCatalog(t, nil))
+	in2 := r2.enable(t, "proj")
+	r2.st.SetCeilingOverride(in2.ID, "2026-11", 20)
+	if b, _ := r2.svc.Budget("proj", "fixture"); !near(b.CeilingUSD, 5) || !near(b.BaseUSD, 5) || b.Raised {
+		t.Fatalf("with November's override: %+v", b)
+	}
+	// Raised means above the base: an override equal to it raises nothing.
+	r2.st.SetCeilingOverride(in2.ID, "2026-12", 5)
+	if b, _ := r2.svc.Budget("proj", "fixture"); !near(b.CeilingUSD, 5) || b.Raised {
+		t.Fatalf("with an override equal to the base: %+v", b)
+	}
+	// With no paid source on, there is no ceiling to show.
+	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, SourcesOn: "[]"})
+	if b, err := r.svc.Budget("proj", "fixture"); err != nil || b.HasCeiling || b.CeilingUSD != 0 || b.RaiseToUSD != 0 {
+		t.Fatalf("no paid source: %+v, %v", b, err)
+	}
+	if _, err := r.svc.Budget("proj", "nothing"); !errors.Is(err, ErrNoInstance) {
+		t.Fatalf("unknown app: %v", err)
+	}
+}
+
+func TestMonthCeiling(t *testing.T) {
+	m := &manifest.Manifest{Sources: map[string]manifest.Source{
+		"a": {PaidAPI: &manifest.PaidAPI{PerMonthUSD: 5}},
+		"b": {PaidAPI: &manifest.PaidAPI{PerMonthUSD: 3}},
+		"c": {},
+	}}
+	for _, c := range []struct {
+		name           string
+		on             []string
+		override       string
+		base, effectiv float64
+	}{
+		{"sum of the sources that are on", []string{"a", "b", "c"}, "{}", 8, 8},
+		{"a source that is off adds nothing", []string{"a"}, "{}", 5, 5},
+		{"this month's override", []string{"a"}, `{"2026-12":10}`, 5, 10},
+		{"another month's override", []string{"a"}, `{"2026-11":10}`, 5, 5},
+		{"unreadable override never raises", []string{"a"}, `{`, 5, 5},
+		{"a non-positive override never lowers", []string{"a"}, `{"2026-12":-1}`, 5, 5},
+		{"no paid source", []string{"c"}, "{}", 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base, eff := MonthCeiling(m, c.on, c.override, "2026-12")
+			if base != c.base || eff != c.effectiv {
+				t.Fatalf("base %v, effective %v; want %v, %v", base, eff, c.base, c.effectiv)
+			}
+		})
+	}
+}
+
+// RaiseCeiling raises only a ceiling the month has reached, and only once.
+func TestRaiseCeilingRefusesWhatNeedsNoRaise(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.st.SetPaused(in.ID, PausedBudgetCeiling, "monthly limit")
+	r.au.events = nil
+	r.st.AddLedger(in.ID, "2026-12", "demo", 490, 4.90)
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); !errors.Is(err, ErrNothingToRaise) {
+		t.Fatalf("with room left: %v", err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.CeilingOverride != "{}" || got.Paused != PausedBudgetCeiling || len(r.au.events) != 0 {
+		t.Fatalf("a refused raise changed %+v, audit %+v", got, r.au.events)
+	}
+	// At the ceiling it goes through; a second raise has nothing left to give.
+	r.st.AddLedger(in.ID, "2026-12", "demo", 10, 0.10)
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err != nil {
+		t.Fatal(err)
+	}
+	r.st.AddLedger(in.ID, "2026-12", "demo", 500, 5) // spent up to the raised $10
+	r.st.SetPaused(in.ID, PausedBudgetCeiling, "monthly limit")
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); !errors.Is(err, ErrCeilingAlreadyRaised) {
+		t.Fatalf("raised twice: %v", err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != PausedBudgetCeiling {
+		t.Fatalf("the pause was cleared by a refused raise: %+v", got)
+	}
+}
+
+// A budget_ceiling pause is the month's: once a new month has room it ends by
+// itself, audited. Nothing else that pauses an instance is touched.
+func TestResumeIfNewMonth(t *testing.T) {
+	const reason = "this month's paid-API limit is reached"
+	dec := testNow
+	jan := time.Date(2027, 1, 4, 7, 0, 0, 0, time.UTC)
+	setup := func(t *testing.T, kind string) (*rig, store.Instance) {
+		r := newRig(t, fixtureCatalog(t, nil))
+		in := r.enable(t, "proj")
+		r.st.AddLedger(in.ID, "2026-12", "demo", 500, 5) // December is at its ceiling
+		r.st.SetPaused(in.ID, kind, reason)
+		r.au.events = nil
+		in, _ = r.st.GetInstance(in.ID)
+		return r, in
+	}
+	t.Run("a new month clears the ceiling pause, audited", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		got, err := r.svc.ResumeIfNewMonth(in, jan)
+		if err != nil || got.Paused != "" || got.PauseReason != "" {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if stored, _ := r.st.GetInstance(in.ID); stored.Paused != "" {
+			t.Fatalf("stored %+v", stored)
+		}
+		if len(r.au.events) != 1 {
+			t.Fatalf("audit %+v", r.au.events)
+		}
+		e := r.au.events[0]
+		if e.Action != ActionResumed || e.Name != "proj/fixture" || e.Detail != "a new month started" {
+			t.Fatalf("audit row %+v", e)
+		}
+	})
+	t.Run("the same month stays paused", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		got, err := r.svc.ResumeIfNewMonth(in, dec)
+		if err != nil || got.Paused != PausedBudgetCeiling || len(r.au.events) != 0 {
+			t.Fatalf("got %+v, %v, audit %+v", got, err, r.au.events)
+		}
+		if stored, _ := r.st.GetInstance(in.ID); stored.Paused != PausedBudgetCeiling {
+			t.Fatalf("stored %+v", stored)
+		}
+	})
+	t.Run("less than one request of room stays paused", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		r.st.AddLedger(in.ID, "2027-01", "demo", 499, 4.995)
+		got, _ := r.svc.ResumeIfNewMonth(in, jan)
+		if got.Paused != PausedBudgetCeiling || len(r.au.events) != 0 {
+			t.Fatalf("got %+v, audit %+v", got, r.au.events)
+		}
+	})
+	t.Run("a month raised and spent again stays paused", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		r.st.AddLedger(in.ID, "2027-01", "demo", 500, 5)
+		if got, _ := r.svc.ResumeIfNewMonth(in, jan); got.Paused != PausedBudgetCeiling {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	for _, kind := range []string{PausedNeedReconfirm, "migration_failed"} {
+		t.Run(kind+" is never cleared", func(t *testing.T) {
+			r, in := setup(t, kind)
+			got, err := r.svc.ResumeIfNewMonth(in, jan)
+			if err != nil || got.Paused != kind || len(r.au.events) != 0 {
+				t.Fatalf("got %+v, %v, audit %+v", got, err, r.au.events)
+			}
+			if stored, _ := r.st.GetInstance(in.ID); stored.Paused != kind || stored.PauseReason != reason {
+				t.Fatalf("stored %+v", stored)
+			}
+		})
+	}
+	t.Run("a pause that changed since is not cleared", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		r.st.SetPaused(in.ID, PausedNeedReconfirm, "the project changed") // in is stale
+		got, _ := r.svc.ResumeIfNewMonth(in, jan)
+		if got.Paused != PausedNeedReconfirm || len(r.au.events) != 0 {
+			t.Fatalf("got %+v, audit %+v", got, r.au.events)
+		}
+		if stored, _ := r.st.GetInstance(in.ID); stored.Paused != PausedNeedReconfirm || stored.PauseReason != "the project changed" {
+			t.Fatalf("stored %+v", stored)
+		}
+	})
+	t.Run("an app with no paid source on has no ceiling to wait for", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, SourcesOn: "[]"})
+		if got, _ := r.svc.ResumeIfNewMonth(in, dec); got.Paused != "" || len(r.au.events) != 1 {
+			t.Fatalf("got %+v, audit %+v", got, r.au.events)
+		}
+	})
+	t.Run("with the audit down it stays paused", func(t *testing.T) {
+		r, in := setup(t, PausedBudgetCeiling)
+		r.au.failOn = ActionResumed
+		got, err := r.svc.ResumeIfNewMonth(in, jan)
+		if err == nil || got.Paused != PausedBudgetCeiling {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if stored, _ := r.st.GetInstance(in.ID); stored.Paused != PausedBudgetCeiling {
+			t.Fatalf("stored %+v", stored)
+		}
+	})
 }

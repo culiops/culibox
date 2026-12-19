@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -56,6 +58,16 @@ const (
 	ActionDelete       = "app_delete"
 	ActionCeilingRaise = "app_ceiling_raise"
 	ActionPaused       = "app_paused"
+	ActionResumed      = "app_resumed"
+	// ActionRunNow is a Run now click, started or refused (the scheduler
+	// writes it; the detail says which).
+	ActionRunNow = "app_run_now"
+	// ActionSignInNeeded is the scheduler noting, once per slot, that the cloud
+	// sign-in will not carry the next run (the detail has the words).
+	ActionSignInNeeded = "app_sign_in_needed"
+	// ActionPaidUncounted records an interrupted paid step whose spend could
+	// not be counted, on an instance that was paused already (boot sweep).
+	ActionPaidUncounted = "app_paid_uncounted"
 
 	// PausedNeedReconfirm is the pause an upgrade that asks for more causes.
 	PausedNeedReconfirm = "need_reconfirm"
@@ -88,7 +100,12 @@ var (
 	ErrCeilingMismatch = errors.New("the new monthly limit is not the one that was shown; nothing was saved")
 	ErrBadMonth        = errors.New("the limit can only be raised for the current month")
 	ErrNoCeiling       = errors.New("this app has no paid API turned on, so it has no monthly limit to raise")
-	ErrProjectHasApps  = errors.New("this project still has apps (turned on or off): delete the project's apps first")
+	// ErrNothingToRaise: this month still has room for a request, so the limit
+	// needs no raise. ErrCeilingAlreadyRaised: it was raised for this month and
+	// is reached again; the raise is once a month.
+	ErrNothingToRaise       = errors.New("this app has not reached its monthly limit, so there is nothing to raise")
+	ErrCeilingAlreadyRaised = errors.New("the monthly limit was already raised for this month")
+	ErrProjectHasApps       = errors.New("this project still has apps (turned on or off): delete the project's apps first")
 	// ErrStoredChoices: an instance's stored choices (picks, sources on, its
 	// own full-access acceptances) are not readable. Never read as "none".
 	ErrStoredChoices = errors.New("the stored choices could not be read")
@@ -162,6 +179,62 @@ func InstanceDir(dataDir, id string) (string, error) {
 }
 
 func (s *Service) instanceDir(id string) (string, error) { return InstanceDir(s.cfg.DataDir, id) }
+
+// InstanceMarker is the file in an instance folder that holds the id of the
+// apps store the instance was made under (store.StoreID). The boot sweep
+// removes a folder that has no instance row only when its marker names the
+// current store: a folder made under another store (apps.db missing, empty,
+// a link to nothing, or moved aside) is never taken for a deleted instance.
+// Instance folders are host-only (no VM share holds <data>/apps), so no box
+// can write one.
+const InstanceMarker = ".culibox-store"
+
+// markInstanceDir makes the instance folder (0700) and writes its marker,
+// through an os.Root on the folder.
+func (s *Service) markInstanceDir(id string) error {
+	dir, err := s.instanceDir(id)
+	if err != nil {
+		return err
+	}
+	storeID, err := s.cfg.Store.StoreID()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.WriteFile(InstanceMarker, []byte(storeID), 0o600)
+}
+
+// RecordUncountedSpend writes the app_paid_uncounted row of an instance
+// whose interrupted paid step had caps the boot's orphan sweep could not read
+// while the instance was paused already, so nothing paused it for that: the
+// uncounted spend stays on record when that pause ends by itself.
+// store.ErrNotFound for an unknown id.
+func (s *Service) RecordUncountedSpend(id string) error {
+	in, err := s.cfg.Store.GetInstance(id)
+	if err != nil {
+		return err
+	}
+	return s.record(ActionPaidUncounted, in.Project, in.App, systemActor,
+		"a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted; paused already ("+in.Paused+")")
+}
+
+// RecordOrphanPause writes the app_paused row of an instance the boot's
+// orphan sweep paused (store.ReasonPaidCapsUnreadable). store.ErrNotFound
+// for an unknown id.
+func (s *Service) RecordOrphanPause(id string) error {
+	in, err := s.cfg.Store.GetInstance(id)
+	if err != nil {
+		return err
+	}
+	return s.record(ActionPaused, in.Project, in.App, systemActor, store.ReasonPaidCapsUnreadable)
+}
 
 func auditName(project, app string) string { return project + "/" + app }
 
@@ -300,8 +373,9 @@ type resolved struct {
 }
 
 // resolve resolves the app's needs against the project, with the stored
-// choices of an existing instance under the new picks.
-func (s *Service) resolve(project, appName string, picks map[string]string) (*resolved, error) {
+// choices of an existing instance under the new picks, and the full-access
+// acceptances the person ticked (acked: connection names).
+func (s *Service) resolve(project, appName string, picks map[string]string, acked []string) (*resolved, error) {
 	app, err := s.app(appName)
 	if err != nil {
 		return nil, err
@@ -315,20 +389,30 @@ func (s *Service) resolve(project, appName string, picks map[string]string) (*re
 		return nil, err
 	}
 	ch := choices(existing, picks)
-	res, err := needs.Resolve(app.Manifest, p, ch)
+	res, err := needs.ResolveAcked(app.Manifest, p, ch, tickedAcks(p, acked))
 	if err != nil {
 		return nil, err
 	}
 	return &resolved{app: app, res: res, existing: existing, picks: ch}, nil
 }
 
-// Preview resolves what app would ask for in project with these picks (on top
-// of the choices already confirmed, if the instance exists). Its NeedsHash is
-// what Enable and Reconfirm bind to.
+// Preview is PreviewAcked with no full-access tick.
 func (s *Service) Preview(project, app string, picks map[string]string) (*needs.Resolution, error) {
+	return s.PreviewAcked(project, app, picks, nil)
+}
+
+// PreviewAcked resolves what app would ask for in project with these picks (on
+// top of the choices already confirmed, if the instance exists) and the
+// full-access acceptances the person ticked: acked names the sso_direct
+// connections whose warning (SourceState.AckRequired) the person accepted for
+// this app; a name with no acknowledgement in the project covers nothing. Its
+// NeedsHash, which covers the ticks, is what EnableAcked and ReconfirmAcked
+// bind to; they must be given the same ticks (slice D carry: the hash a
+// confirm stores is resolved with the acks it stores).
+func (s *Service) PreviewAcked(project, app string, picks map[string]string, acked []string) (*needs.Resolution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.resolve(project, app, picks)
+	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
 		return nil, err
 	}
@@ -376,10 +460,9 @@ func picksAndOn(res *needs.Resolution) (picks, on string) {
 }
 
 // acksJSON is the instance's full-access acceptances a resolution holds (JSON
-// object, connection to acknowledgement digest). A person's Preview, Enable and
-// Reconfirm resolve with none until slice F carries the person's tick, so they
-// store none: an earlier acceptance is never kept by a confirm that did not
-// show it.
+// object, connection to acknowledgement digest): only those the person ticked
+// on the summary the confirm binds to. An earlier acceptance is never kept by
+// a confirm that did not show it ticked.
 func acksJSON(res *needs.Resolution) string {
 	a := res.Acks
 	if a == nil {
@@ -387,6 +470,22 @@ func acksJSON(res *needs.Resolution) string {
 	}
 	b, _ := json.Marshal(a)
 	return string(b)
+}
+
+// tickedAcks maps each ticked connection to its current full-access
+// acknowledgement digest in the project. A name the project does not have, or
+// one with no acknowledgement, is left out (it covers nothing). nil for none.
+func tickedAcks(p needs.Project, acked []string) map[string]string {
+	var out map[string]string
+	for _, c := range p.AWSConnections {
+		if c.FullAccessAck != "" && slices.Contains(acked, c.Name) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[c.Name] = c.FullAccessAck
+		}
+	}
+	return out
 }
 
 // turnsOnUnconfirmed reports whether res has a source on that was not in the
@@ -513,15 +612,23 @@ func paramFits(typ string, v any) bool {
 	return false
 }
 
-// Enable turns app on in project, or on again when it was turned off (the same
-// instance, with its data and history). shownNeedsHash is the NeedsHash of the
-// Preview the person confirmed: a new resolution that gives another hash is
-// refused with ErrNeedsChanged. The audit row is written first; if that fails
-// nothing changes.
+// Enable is EnableAcked with no full-access tick.
 func (s *Service) Enable(project, app string, picks map[string]string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
+	return s.EnableAcked(project, app, picks, nil, params, shownNeedsHash, actor)
+}
+
+// EnableAcked turns app on in project, or on again when it was turned off (the
+// same instance, with its data and history). acked are the full-access ticks
+// (PreviewAcked) and shownNeedsHash the NeedsHash of the Preview the person
+// confirmed with them: a new resolution that gives another hash is refused
+// with ErrNeedsChanged. The ticks and that hash are what it stores. A new
+// instance starts in trial (E5); one turned on again keeps its approval only
+// while the hash is the approved one. The audit row is written first; if that
+// fails nothing changes.
+func (s *Service) EnableAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.resolve(project, app, picks)
+	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
 		return store.Instance{}, err
 	}
@@ -565,11 +672,34 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 	in := store.Instance{
 		ID: id, Project: project, App: app, Version: c.Version, Enabled: true,
 		ConfirmedNeeds: c.ConfirmedNeeds, NeedsHash: c.NeedsHash, Params: c.Params, Picks: c.Picks,
-		SourcesOn: c.SourcesOn, ScheduleHHMM: scheduleHHMM(r.app.Manifest.Schedule.Default),
+		SourcesOn: c.SourcesOn, Acks: c.Acks, ScheduleHHMM: scheduleHHMM(r.app.Manifest.Schedule.Default),
 		CreatedAt: s.cfg.Now(),
 	}
 	if err := s.cfg.Store.InsertInstance(in); err != nil {
 		return store.Instance{}, err
+	}
+	// A project delete between the project check above and this insert saw no
+	// instance and went through (its guard, CheckProjectDelete, runs under the
+	// project store's lock, which Project takes too). Asked again now, the
+	// project is either still there, and every later delete sees the instance,
+	// or gone, and the instance is taken back.
+	if _, err := s.project(project); errors.Is(err, ErrNoProject) {
+		// It only tightens, so it goes ahead even when its row cannot be
+		// written. The row comes once the delete is done, so the log does not
+		// end at app_enable and never claims a delete that failed (Delete
+		// writes nothing after a failed delete either).
+		if derr := s.cfg.Store.DeleteInstance(id); derr != nil {
+			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
+		}
+		if aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on"); aerr != nil {
+			return store.Instance{}, fmt.Errorf("%w (its new instance was removed, but the audit row could not be written: %v)", err, aerr)
+		}
+		return store.Instance{}, err
+	}
+	// Its folder and marker, once the instance stays (the take-back above
+	// leaves no folder). A failure only means a later sweep keeps the folder.
+	if err := s.markInstanceDir(id); err != nil {
+		log.Printf("apps: marking the folder of the new instance %s: %v", id, err)
 	}
 	return s.cfg.Store.GetInstance(id)
 }
@@ -593,11 +723,18 @@ func (s *Service) Disable(project, app, actor string) error {
 	return s.cfg.Store.SetEnabled(in.ID, false)
 }
 
-// Reconfirm confirms what an upgrade asks for. The instance must be waiting
-// (paused need_reconfirm); shownNeedsHash binds the confirm to the Preview the
-// person saw. params carries the answer to a setting the new version added and
-// the instance has no value for (nil when there is none).
+// Reconfirm is ReconfirmAcked with no full-access tick.
 func (s *Service) Reconfirm(project, app string, picks map[string]string, params map[string]any, shownNeedsHash, actor string) error {
+	return s.ReconfirmAcked(project, app, picks, nil, params, shownNeedsHash, actor)
+}
+
+// ReconfirmAcked confirms what an upgrade asks for. The instance must be
+// waiting (paused need_reconfirm); acked are the full-access ticks and
+// shownNeedsHash binds the confirm to the PreviewAcked the person saw with
+// them. params carries the answer to a setting the new version added and the
+// instance has no value for (nil when there is none). The approval is not
+// carried: when the hash changes the instance is in trial again (E5).
+func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.find(project, app)
@@ -607,7 +744,7 @@ func (s *Service) Reconfirm(project, app string, picks map[string]string, params
 	if in.Paused != PausedNeedReconfirm {
 		return ErrNotPaused
 	}
-	r, err := s.resolve(project, app, picks)
+	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
 		return err
 	}
@@ -650,18 +787,24 @@ func (s *Service) RaiseCeiling(project, app, month string, usd float64, actor st
 	}
 	var on []string
 	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
-	total := 0.0
-	for _, n := range on {
-		if pa := m.Sources[n].PaidAPI; pa != nil {
-			total += pa.PerMonthUSD
-		}
-	}
+	total, _ := MonthCeiling(m, on, "", month)
 	if !(total > 0) {
 		return ErrNoCeiling
 	}
 	want := 2 * total
 	if math.Abs(usd-want) > 0.005 {
 		return ErrCeilingMismatch
+	}
+	_, eff := MonthCeiling(m, on, in.CeilingOverride, month)
+	if eff > total+0.005 {
+		return ErrCeilingAlreadyRaised
+	}
+	spent, err := s.cfg.Store.MonthUSD(in.ID, month)
+	if err != nil {
+		return err
+	}
+	if monthRoom(m, on, eff, spent) {
+		return ErrNothingToRaise
 	}
 	if err := s.record(ActionCeilingRaise, project, app, actor, fmt.Sprintf("%s to $%.2f", month, want)); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
@@ -671,6 +814,132 @@ func (s *Service) RaiseCeiling(project, app, month string, usd float64, actor st
 	}
 	_, err = s.cfg.Store.ClearPaused(in.ID, PausedBudgetCeiling)
 	return err
+}
+
+// MonthCeiling is the paid-API ceiling of a month ("2006-01"): base is the
+// total of per_month_usd of the paid sources that are on, effective is what
+// holds that month, the month's raised ceiling (override is the instance's
+// ceiling_override JSON) when it has one above zero, else base. An override that
+// cannot be read never raises. The runner's caps, RaiseCeiling and the card all
+// read the ceiling here.
+func MonthCeiling(m *manifest.Manifest, sourcesOn []string, override, month string) (base, effective float64) {
+	for _, n := range sourcesOn {
+		if pa := m.Sources[n].PaidAPI; pa != nil {
+			base += pa.PerMonthUSD
+		}
+	}
+	raised := map[string]float64{}
+	_ = json.Unmarshal([]byte(override), &raised)
+	if v := raised[month]; v > 0 {
+		return base, v
+	}
+	return base, base
+}
+
+// monthRoom says whether the month still has room for a request of the
+// cheapest priced source that is on, the way the runner's cap works it out
+// (a month with less than one request of room starts no paid step).
+func monthRoom(m *manifest.Manifest, sourcesOn []string, ceiling, spent float64) bool {
+	price := 0.0
+	for _, n := range sourcesOn {
+		if pa := m.Sources[n].PaidAPI; pa != nil && pa.USDPerRequest > 0 && (price == 0 || pa.USDPerRequest < price) {
+			price = pa.USDPerRequest
+		}
+	}
+	return price > 0 && math.Floor((ceiling-spent)/price+1e-6) >= 1
+}
+
+// ResumeIfNewMonth ends a budget_ceiling pause once the month of now has room
+// again: the ceiling is a month's (spec §8 layer 5), so a new month starts with
+// its own. It clears only that pause (ClearPaused, and only while it is still
+// that one), with an app_resumed audit row; no other pause is touched. The
+// pause stays while the month of now has less than one request of room. It
+// returns the instance as it is after; the audit failing leaves it paused.
+func (s *Service) ResumeIfNewMonth(in store.Instance, now time.Time) (store.Instance, error) {
+	if in.Paused != PausedBudgetCeiling {
+		return in, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.cfg.Store.GetInstance(in.ID)
+	if err != nil {
+		return in, err
+	}
+	if cur.Paused != PausedBudgetCeiling {
+		return cur, nil // changed since the caller read it
+	}
+	m, err := ConfirmedManifest(cur)
+	if err != nil {
+		return cur, err
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(cur.SourcesOn), &on); err != nil {
+		return cur, fmt.Errorf("%w: sources on: %v", ErrStoredChoices, err)
+	}
+	month := now.Format("2006-01")
+	if base, ceiling := MonthCeiling(m, on, cur.CeilingOverride, month); base > 0 {
+		spent, err := s.cfg.Store.MonthUSD(cur.ID, month)
+		if err != nil {
+			return cur, err
+		}
+		if !monthRoom(m, on, ceiling, spent) {
+			return cur, nil
+		}
+	}
+	if err := s.record(ActionResumed, cur.Project, cur.App, systemActor, "a new month started"); err != nil {
+		return cur, fmt.Errorf("apps: the audit row could not be written, so the app stays paused: %w", err)
+	}
+	if _, err := s.cfg.Store.ClearPaused(cur.ID, PausedBudgetCeiling); err != nil {
+		return cur, err
+	}
+	return s.cfg.Store.GetInstance(cur.ID)
+}
+
+// Budget is a paid app's money for this month, for the card.
+type Budget struct {
+	Month      string  // "2006-01"
+	HasCeiling bool    // a paid source is on; false: nothing below applies
+	SpentUSD   float64 // the ledger's total for the month, all sources
+	CeilingUSD float64 // what holds this month: the manifest's, or the raised one
+	BaseUSD    float64 // the manifest's
+	// RaiseToUSD is always twice BaseUSD, raised or not. The raise is once a
+	// month: the card must not offer the button when Raised is true (a second
+	// raise is refused with ErrCeilingAlreadyRaised), nor when the app is not
+	// paused for the ceiling.
+	RaiseToUSD float64
+	Raised     bool // this month's ceiling is above the manifest's
+}
+
+// Budget returns this month's paid-API numbers of the project's app. The pause
+// class is the instance's own Paused (PausedBudgetCeiling at the ceiling).
+func (s *Service) Budget(project, app string) (Budget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return Budget{}, err
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return Budget{}, err
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(in.SourcesOn), &on); err != nil {
+		return Budget{}, fmt.Errorf("%w: sources on: %v", ErrStoredChoices, err)
+	}
+	month := s.cfg.Now().Format("2006-01")
+	base, eff := MonthCeiling(m, on, in.CeilingOverride, month)
+	b := Budget{Month: month}
+	if !(base > 0) {
+		return b, nil
+	}
+	spent, err := s.cfg.Store.MonthUSD(in.ID, month)
+	if err != nil {
+		return Budget{}, err
+	}
+	b.HasCeiling, b.SpentUSD, b.CeilingUSD, b.BaseUSD, b.RaiseToUSD = true, spent, eff, base, 2*base
+	b.Raised = eff > base+1e-9
+	return b, nil
 }
 
 // DeleteFacts gathers the numbers the delete warning shows and a token that is
@@ -759,11 +1028,85 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 	if err := s.cfg.Store.DeleteInstance(in.ID); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeInstanceDir(dir); err != nil {
 		return fmt.Errorf("apps: the app was deleted but its folder could not be fully removed: %w", err)
 	}
 	return nil
 }
+
+// removeInstanceDir removes an instance folder with its store marker
+// (InstanceMarker) last: every other entry first, through an os.Root on the
+// folder opened from an os.Root on its parent, then the marker, then the
+// folder. A delete that stops halfway (an entry that cannot go, a crash)
+// keeps the marker, so the next start's sweep finishes it. A folder that is
+// not there is nothing to remove; a link is removed, never followed, also
+// when it is swapped in after the check.
+func removeInstanceDir(dir string) error {
+	parent, id := filepath.Split(dir)
+	apps, err := os.OpenRoot(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer apps.Close()
+	fi, err := apps.Lstat(id)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return apps.Remove(id)
+	}
+	if instanceDirOpenHook != nil {
+		instanceDirOpenHook(id)
+	}
+	// Opened through the apps root, with a trailing slash: a link that
+	// leaves the apps folder is refused and a FIFO fails as not a folder
+	// instead of blocking the open. A link to another app's folder would
+	// still be followed, so the opened folder must be the one checked above.
+	root, err := apps.OpenRoot(id + "/")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if got, err := root.Stat("."); err != nil {
+		return err
+	} else if !os.SameFile(fi, got) {
+		return fmt.Errorf("apps: %s changed while it was being removed; nothing in it was removed", dir)
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if e.Name() == InstanceMarker {
+			continue
+		}
+		if err := root.RemoveAll(e.Name()); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...) // the marker stays
+	}
+	if err := root.Remove(InstanceMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// Removed by name through the apps root: never through a link put there.
+	return apps.Remove(id)
+}
+
+// instanceDirOpenHook, when set (tests only), runs between the check of an
+// instance folder and its open.
+var instanceDirOpenHook func(id string)
 
 // CheckProjectDelete is the project delete guard: ErrProjectHasApps while the
 // project has an app instance, turned on or off (its data and history live
@@ -783,10 +1126,14 @@ func (s *Service) CheckProjectDelete(project string) error {
 
 // OnCatalogLoad compares every instance with the catalog. An app whose new
 // version asks for more than the person confirmed pauses (need_reconfirm), at
-// load and not at run time; one that asks for the same or less is updated to the
-// new version with an app_upgrade audit row. An app no longer in the catalog and
-// an instance already at the catalog version are left alone. Errors are
-// collected per instance; the rest are still handled.
+// load and not at run time, and goes back to trial (its approval is cleared);
+// one that asks for the same or less is updated to the new version with an
+// app_upgrade audit row and keeps its approval. A new version also ends a
+// migration_failed pause (app_resumed), in the upgrade's own write: the new
+// version's migration runs at the next run. An upgrade that fails or waits for
+// a confirm leaves that pause or replaces it with need_reconfirm. An app no longer in the catalog and an instance already at the
+// catalog version are left alone. Errors are collected per instance; the rest
+// are still handled.
 func (s *Service) OnCatalogLoad() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -797,9 +1144,14 @@ func (s *Service) OnCatalogLoad() error {
 	var errs []error
 	for _, in := range list {
 		app, err := s.app(in.App)
+		if err != nil {
+			continue
+		}
 		// An instance at the catalog's version is left alone, unless it is waiting
 		// for a confirm: the catalog may be back at the version that was confirmed.
-		if err != nil || (app.Version == in.Version && in.Paused != PausedNeedReconfirm) {
+		// A wait for uncounted paid spend is the person's to end, never the
+		// catalog's: at the same version there is nothing to do or record.
+		if app.Version == in.Version && (in.Paused != PausedNeedReconfirm || in.PauseReason == store.ReasonPaidCapsUnreadable) {
 			continue
 		}
 		if err := s.upgradeLocked(in, app); err != nil {
@@ -814,12 +1166,12 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
 	if perr != nil || needs.Grows(old, app.Manifest) {
-		return s.pauseLocked(in, app, "needs to be confirmed again: v"+app.Version+" asks for more")
+		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", app.Version)
 	}
 	// A new setting without a default and without an answer cannot run: it waits.
 	params, perr := resolveParams(app.Manifest, in.Params, nil)
 	if perr != nil {
-		return s.pauseLocked(in, app, "needs a new setting answered: v"+app.Version)
+		return s.pauseLocked(in, "needs a new setting answered: v"+app.Version, "")
 	}
 	p, err := s.project(in.Project)
 	if err != nil {
@@ -848,7 +1200,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		return err
 	}
 	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
-		return s.pauseLocked(in, app, ReasonProjectChanged)
+		return s.pauseLocked(in, ReasonProjectChanged, "")
 	}
 	res, err := needs.ResolveConfirmedAcked(app.Manifest, p, picks, on, acks)
 	if err != nil {
@@ -866,23 +1218,62 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
 	}
+	// A catalog that is back to what was confirmed ends a wait it caused; a
+	// new version ends a migration_failed pause, since it may fix the
+	// migration (E5 carry). That one's app_resumed row is written first; if
+	// it fails the instance stays paused at its old version.
+	clear := PausedNeedReconfirm
+	if in.PauseReason == store.ReasonPaidCapsUnreadable {
+		// What an interrupted paid step spent is not counted: only the
+		// person's confirm ends that wait.
+		clear = ""
+	}
+	if in.Paused == PausedMigrationFailed {
+		if err := s.record(ActionResumed, in.Project, in.App, systemActor,
+			"v"+app.Version+" is a new version of the app: its state migration runs again at the next run"); err != nil {
+			return fmt.Errorf("the audit row could not be written, so the app stays paused: %w", err)
+		}
+		clear = PausedMigrationFailed
+	}
 	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
 		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
-		// A catalog that is back to what was confirmed ends a wait it caused.
-		ClearPaused: PausedNeedReconfirm,
+		ClearPaused: clear,
+		// It asks for nothing new: the approval moves to the new hash (plan §8
+		// A3). One cleared by a growth stays cleared.
+		CarryApproval: true,
 	})
 }
 
 // pauseLocked pauses the instance for a confirm (need_reconfirm), with an
-// app_paused audit row. A pause only tightens, so it holds even when its audit
-// row cannot be written; that error is returned. Already waiting: nothing.
-func (s *Service) pauseLocked(in store.Instance, app *catalog.App, reason string) error {
+// app_paused audit row. A growth (grownTo is the new version, which asks for
+// more; "" for none) also sends it back to trial: the approval is cleared in
+// the same write (plan §8 A3), so a later shrink back cannot reopen it. A
+// pause only tightens, so it holds even when its audit row cannot be written;
+// that error is returned. Already waiting: nothing but, on growth, the
+// approval cleared, with its own app_paused row.
+func (s *Service) pauseLocked(in store.Instance, reason, grownTo string) error {
+	growth := grownTo != ""
 	if in.Paused == PausedNeedReconfirm {
-		return nil // already waiting; the Preview shows the latest version
+		// Already waiting; the Preview shows the latest version.
+		if !growth || in.ApprovedHash == "" {
+			return nil
+		}
+		aerr := s.record(ActionPaused, in.Project, in.App, systemActor, "approval cleared: v"+grownTo+" asks for more")
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
+		if aerr != nil {
+			return fmt.Errorf("the approval was cleared, but the audit row could not be written: %w", aerr)
+		}
+		return nil
 	}
 	aerr := s.record(ActionPaused, in.Project, in.App, systemActor, reason)
-	if err := s.cfg.Store.SetPaused(in.ID, PausedNeedReconfirm, reason); err != nil {
+	set := s.cfg.Store.SetPaused
+	if growth {
+		set = s.cfg.Store.SetPausedClearingApproval
+	}
+	if err := set(in.ID, PausedNeedReconfirm, reason); err != nil {
 		return err
 	}
 	if aerr != nil {

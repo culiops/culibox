@@ -288,6 +288,10 @@ func (r *runRig) confirm() {
 		ClearPaused: apps.PausedNeedReconfirm}); err != nil {
 		r.t.Fatal(err)
 	}
+	// The person approves what they confirmed (E5): most tests run "now".
+	if ok, err := r.st.SetApproval(testInst, in.Version, res.NeedsHash, "trial-run"); !ok || err != nil {
+		r.t.Fatalf("SetApproval = %v %v", ok, err)
+	}
 }
 
 func (r *runRig) setProject(fn func(p *needs.Project)) {
@@ -1108,6 +1112,7 @@ func TestUnreadableStoredChoicesCrash(t *testing.T) {
 			if err := r.st.SetConfirmed(testInst, c); err != nil {
 				t.Fatal(err)
 			}
+			r.approve()
 			row := r.runNow()
 			wantRun(t, row, store.StateFailed, ClassCrash)
 			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassCrash, "")
@@ -1342,6 +1347,126 @@ func TestOutputSchemaCompiledOncePerStep(t *testing.T) {
 		wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
 		if r.callsOf("think") != 2 || compiles != 1 {
 			t.Fatalf("think ran %d times, schema compiled %d times, want 2 and 1", r.callsOf("think"), compiles)
+		}
+	})
+}
+
+// getRunFails is the run store whose read-back of the ended row fails.
+type getRunFails struct{ RunStore }
+
+func (getRunFails) GetRun(string) (store.Run, error) {
+	return store.Run{}, errors.New("the store went away")
+}
+
+// A run that ended and was written to the store returns its row even when the
+// read-back fails: the scheduler takes an empty row for a refusal before the
+// claim and would record the slot a second time.
+func TestRunReturnsItsRowWhenTheReadBackFails(t *testing.T) {
+	r := newRunRig(t)
+	r.runner.cfg.Store = getRunFails{r.st}
+	row, err := r.runner.Run(context.Background(), Request{InstanceID: testInst, Trigger: "now"})
+	if err == nil {
+		t.Fatal("the read-back failure was lost")
+	}
+	if row.ID == "" {
+		t.Fatal("an empty row came back with the error: the caller takes it for a refusal before the claim")
+	}
+	wantRun(t, row, store.StateSucceeded, ClassOK)
+	if got, gerr := r.st.GetRun(row.ID); gerr != nil || got.State != store.StateSucceeded {
+		t.Fatalf("stored run %+v, %v", got, gerr)
+	}
+}
+
+// §8 layer 5: the charge that brings the month to its ceiling pauses the
+// instance in the same run with an app_paused audit row naming the project and
+// app; the next run is refused, adds no second row, and a pause that was there
+// first is not replaced.
+func TestCeilingPausesWithAudit(t *testing.T) {
+	r := newRunRig(t)
+	r.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90)
+	r.play["collect"] = r.collectWith(`{"count":3,"paid":{"demo":10}}`)
+	row := r.runNow()
+	wantRun(t, row, store.StateSucceeded, ClassOK)
+	in := r.instance()
+	if in.Paused != apps.PausedBudgetCeiling || !strings.Contains(in.PauseReason, "paid-API limit") {
+		t.Fatalf("paused %q (%q)", in.Paused, in.PauseReason)
+	}
+	if len(r.audit.rows) != 1 {
+		t.Fatalf("audit %+v", r.audit.rows)
+	}
+	a := r.audit.rows[0]
+	if a.Action != apps.ActionPaused || a.Kind != "app" || a.Name != "demo/fixture" || a.Actor != "culibox" ||
+		!strings.Contains(a.Detail, "paid-API limit") {
+		t.Fatalf("audit row %+v", a)
+	}
+	if usd, _ := r.st.MonthUSD(testInst, "2026-12"); usd < 4.9999 || usd > 5.0001 {
+		t.Fatalf("month total %v, want the ceiling's 5", usd)
+	}
+	// The next run is refused before its claim: no row, no step, no second audit row.
+	before := len(r.calls)
+	if _, err := r.runner.Run(context.Background(), Request{InstanceID: testInst, Trigger: "schedule"}); !errors.Is(err, store.ErrNotRunnable) {
+		t.Fatalf("run while paused: %v", err)
+	}
+	if runs, _ := r.st.ListRuns(testInst, 0); len(runs) != 1 || len(r.calls) != before || len(r.audit.rows) != 1 {
+		t.Fatalf("runs %d, calls %v, audit %+v", len(runs), r.calls, r.audit.rows)
+	}
+
+	// A pause that is already there stays: the ceiling never replaces a reconfirm.
+	r2 := newRunRig(t)
+	r2.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90)
+	r2.play["collect"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		r2.st.SetPaused(testInst, apps.PausedNeedReconfirm, "the project changed")
+		return r2.collectWith(`{"count":3,"paid":{"demo":10}}`)(f, s)
+	}
+	r2.runNow()
+	if in := r2.instance(); in.Paused != apps.PausedNeedReconfirm || in.PauseReason != "the project changed" || len(r2.audit.rows) != 0 {
+		t.Fatalf("paused %q (%q), audit %+v; want the reconfirm kept and no ceiling row", in.Paused, in.PauseReason, r2.audit.rows)
+	}
+}
+
+// D9 and R14: a stop for the budget is never retried. A step over its run cap
+// ends the run budget_hit with one attempt and nothing after it; at the ceiling
+// the paid step never starts and the pause keeps the next run from starting.
+func TestNoRetryAfterBudgetStop(t *testing.T) {
+	t.Run("over the run cap", func(t *testing.T) {
+		r := newRunRig(t)
+		r.st.AddLedger(testInst, "2026-11", "demo", 0, 0) // not the first paid run: the cap is 20
+		r.play["collect"] = r.collectWith(`{"count":3,"paid":{"demo":21}}`)
+		row := r.runNow()
+		wantRun(t, row, store.StateFailed, ClassBudgetHit)
+		if r.callsOf("collect") != 1 || len(r.calls) != 1 {
+			t.Fatalf("calls %v, want collect once and nothing after", r.calls)
+		}
+		steps := r.steps(row.ID)
+		if len(steps["collect"]) != 1 || row.AgentRetries != 0 {
+			t.Fatalf("collect attempts %d, agent retries %d", len(steps["collect"]), row.AgentRetries)
+		}
+		wantStep(t, steps["think"], store.StateNotRun, "", "input step collect")
+		// Charged as reported, but not the ceiling: the instance is not paused.
+		if in := r.instance(); in.Paused != "" {
+			t.Fatalf("paused %q", in.Paused)
+		}
+		if usd, _ := r.st.MonthUSD(testInst, "2026-12"); usd < 0.2099 || usd > 0.2101 {
+			t.Fatalf("month total %v, want 0.21", usd)
+		}
+	})
+	t.Run("at the ceiling", func(t *testing.T) {
+		r := newRunRig(t)
+		r.st.AddLedger(testInst, "2026-12", "demo", 500, 5)
+		row := r.runNow()
+		wantRun(t, row, store.StateFailed, ClassBudgetHit)
+		if len(r.calls) != 0 {
+			t.Fatalf("calls %v", r.calls)
+		}
+		if steps := r.steps(row.ID); len(steps["collect"]) != 1 {
+			t.Fatalf("collect rows %d, want the one that says it did not start", len(steps["collect"]))
+		}
+		// Asking again, as a retry would, claims nothing.
+		if _, err := r.runner.Run(context.Background(), Request{InstanceID: testInst, Trigger: "schedule"}); !errors.Is(err, store.ErrNotRunnable) {
+			t.Fatalf("second run: %v", err)
+		}
+		if runs, _ := r.st.ListRuns(testInst, 0); len(runs) != 1 || len(r.calls) != 0 {
+			t.Fatalf("runs %d, calls %v", len(runs), r.calls)
 		}
 	})
 }

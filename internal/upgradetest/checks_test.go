@@ -3,6 +3,7 @@
 package upgradetest
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -258,6 +259,34 @@ func TestSessionIDsRuleAllowsOnlyGrowth(t *testing.T) {
 	moded.Mode = 0o644
 	if err := r.Check(before, moded); err == nil {
 		t.Fatal("a mode change was allowed")
+	}
+}
+
+func TestAllowRulesAllowTheAppsStore(t *testing.T) {
+	rules := DiffOptions{Rules: AllowRules("r", nil)}
+	file := func(mode fs.FileMode) Entry { return Entry{Type: "file", Mode: mode, Data: []byte("x")} }
+	after := Snapshot{
+		"r/apps":             {Type: "dir", Mode: 0o700},
+		"r/apps/apps.db":     file(0o600),
+		"r/apps/apps.db-wal": file(0o600),
+		"r/apps/apps.db-shm": file(0o600),
+	}
+	if got := Diff(Snapshot{}, after, rules); len(got) != 0 {
+		t.Errorf("the apps store was reported: %v", got)
+	}
+	// Only the folder and the database files are expected.
+	for name, snap := range map[string]Snapshot{
+		"a file named apps":     {"r/apps": file(0o600)},
+		"apps.db as a folder":   {"r/apps": {Type: "dir", Mode: 0o700}, "r/apps/apps.db": {Type: "dir", Mode: 0o700}},
+		"an open apps folder":   {"r/apps": {Type: "dir", Mode: 0o755}},
+		"an open apps.db":       {"r/apps/apps.db": file(0o644)},
+		"an instance folder":    {"r/apps/some-app": {Type: "dir", Mode: 0o700}},
+		"a file in an instance": {"r/apps/some-app/state.json": file(0o600)},
+		"another file in apps":  {"r/apps/other.db": file(0o600)},
+	} {
+		if got := Diff(Snapshot{}, snap, rules); len(got) == 0 {
+			t.Errorf("%s was allowed", name)
+		}
 	}
 }
 

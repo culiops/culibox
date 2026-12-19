@@ -1700,3 +1700,16 @@ func (m *ProfileManager) SetShares(f box.SharesFunc) {
 	m.shares = f
 	m.mu.Unlock()
 }
+
+// GetWithBindings is Get and DraftBindings in one hold of the lock: the
+// project and its bindings are of the same version (the apps engine's
+// project read).
+func (m *ProfileManager) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.getLocked(name)
+	if !ok {
+		return config.AgentConfig{}, config.Bindings{}, false
+	}
+	return p, m.draftBindingsLocked(p), true
+}

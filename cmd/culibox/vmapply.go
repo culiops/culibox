@@ -453,12 +453,14 @@ func (c *layerVMControl) live() []session.Info {
 	return out
 }
 
+// RunningBoxed names what a VM restart ends: the live boxed sessions, then
+// the app runs in progress (their step boxes run in the VM too).
 func (c *layerVMControl) RunningBoxed() []string {
 	out := []string{}
 	for _, i := range c.live() {
 		out = append(out, i.Name)
 	}
-	return out
+	return append(out, c.l.runningAppRuns()...)
 }
 
 func (c *layerVMControl) RunningCwds() []string {
@@ -497,6 +499,9 @@ func (c *layerVMControl) Apply(ctx context.Context, step func(name, state, sub s
 	if err != nil {
 		return err
 	}
+	// The apply started the VM at the person's word: no longer stopped by
+	// hand (F5).
+	c.l.vmStartedByHand()
 	step("check", "running", "")
 	if err := c.l.checkAfterApply(ctx); err != nil {
 		step("check", "failed", "")

@@ -12,7 +12,8 @@ type Class string
 const (
 	// ClassOK: the step met every part of the success rule.
 	ClassOK Class = "ok"
-	// ClassAuth: the agent account is not signed in or its token was refused.
+	// ClassAuth: the agent account is not signed in or its token was refused, or
+	// the host sign-in of an AWS connection a step needs has lapsed (E4).
 	// Never retried; the card asks the person to sign in.
 	ClassAuth Class = "auth"
 	// ClassDeniedTool: the agent asked for a tool it may not use (a non-empty

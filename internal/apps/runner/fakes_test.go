@@ -243,6 +243,9 @@ func (f *fakeBroker) EndStep(id string) {
 	delete(f.live, id)
 }
 
+// SignedOut: the fake's principals are never signed out.
+func (f *fakeBroker) SignedOut(string) []string { return nil }
+
 func (f *fakeBroker) boundTo(name string) (BrokerGrant, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
