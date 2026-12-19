@@ -48,7 +48,8 @@ func (o *openEvents) list() []string {
 }
 
 // recDocker records `docker rm -f` calls into the event log, with what was
-// still there when it ran.
+// still there when it ran. It answers the owner listing that precedes a removal
+// (docker ps by name and this instance's label) with the box asked for.
 type recDocker struct {
 	events *openEvents
 	state  func() string // what else exists at that moment
@@ -56,6 +57,14 @@ type recDocker struct {
 }
 
 func (d *recDocker) Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if slices.Contains(args, "ps") {
+		for _, a := range args {
+			if n, ok := strings.CutPrefix(a, "name=^"); ok {
+				_, _ = io.WriteString(stdout, n+"\n")
+			}
+		}
+		return nil
+	}
 	if len(args) >= 3 && args[len(args)-3] == "rm" && args[len(args)-2] == "-f" {
 		d.events.add("rmbox " + args[len(args)-1] + " " + d.state())
 		return d.rmErr

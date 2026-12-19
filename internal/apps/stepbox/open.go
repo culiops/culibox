@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -213,13 +215,47 @@ func (r *Runner) OpenArgs(ctx context.Context, o OpenBox) (argv, env []string, e
 // context bounded by 30 s: the session's own is done by then, and killing the
 // docker CLI does not end the box. A box that is already gone is not an error.
 // Only a step box's name (IsName) is accepted, so this can never take a session
-// box or a name that reads as a flag. The error is docker's, for a caller that
-// must know (OpenBox.Close reports it); the sweep catches what a failure leaves.
+// box or a name that reads as a flag. DEV and PROD share one docker daemon, so
+// the name is not enough: docker is asked for the box by name and by this
+// instance's LabelOwner (the filters the sweeps use), and only a box it lists is
+// removed. One that is another owner's is left alone and is not an error (there
+// is nothing of ours to remove); a listing that fails removes nothing and is
+// the error. The error is docker's, for a caller that must know
+// (OpenBox.Close reports it); the sweep catches what a failure leaves.
 func (r *Runner) RemoveBox(ctx context.Context, name string) error {
 	if !IsName(name) {
 		return fmt.Errorf("stepbox: %q is not an open box's name", name)
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
 	defer cancel()
+	mine, err := r.ownsBox(rctx, name)
+	if err != nil {
+		return fmt.Errorf("stepbox: asking docker who owns box %s: %w", name, err)
+	}
+	if !mine {
+		return nil
+	}
 	return r.remove(rctx, name)
 }
+
+// ownsBox is whether docker lists a box called name that carries this
+// instance's LabelOwner (any state).
+func (r *Runner) ownsBox(ctx context.Context, name string) (bool, error) {
+	out := &capWriter{max: 4096}
+	args := append(slices.Clone(r.opts.DockerArgs), "ps", "-a",
+		"--filter", "label="+LabelOwner+"="+r.opts.Instance,
+		"--filter", "name=^"+name,
+		"--format", "{{.Names}}")
+	if err := r.opts.Docker.Run(ctx, args, nil, nil, out, io.Discard); err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(string(out.b)), name), nil
+}
+
+// LeftoverOpens lists the open folders of this runner's data root (OpenFolders),
+// for the boot sweep.
+func (r *Runner) LeftoverOpens() ([]string, error) { return OpenFolders(r.opts.DataDir) }
+
+// RemoveOpen removes the open folder of id under this runner's data root
+// (RemoveOpenFolder: through an os.Root, never following a link).
+func (r *Runner) RemoveOpen(id string) error { return RemoveOpenFolder(r.opts.DataDir, id) }

@@ -553,6 +553,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// appOpenNoShellMsg refuses "+ Shell" on an app's Open session (or a row under
+// one): it runs in its own box with no folder of the user's, so a shell
+// "beside" it would be a box over no folder, listed as if it were in the open box.
+const appOpenNoShellMsg = "an Open session from an app run has no shell: it runs in its own box, with no folder of yours"
+
 // handleSpawnShell serves POST /api/sessions/{id}/shell: a quick shell in the
 // parent's working directory and tier, recorded as the parent's companion. The
 // body is ignored, so cwd, tier and parent can only come from the server's own
@@ -565,11 +570,6 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 // the shell (a newer one reused a freed id after a restart). When nothing alive
 // is left to belong to (the parent exited or is gone), the shell opens
 // unlinked in the target's own cwd and tier, as "+ Shell" always did.
-// appOpenNoShellMsg refuses "+ Shell" on an app's Open session (or a row under
-// one): it runs in its own box with no folder of the user's, so a shell
-// "beside" it would be a box over no folder, listed as if it were in the open box.
-const appOpenNoShellMsg = "an Open session from an app run has no shell: it runs in its own box, with no folder of yours"
-
 func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID string) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
