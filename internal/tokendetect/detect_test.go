@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -426,8 +425,9 @@ func TestDetectSiteTypedLoosely(t *testing.T) {
 
 func TestDetectSecretNeverLeaks(t *testing.T) {
 	var logs bytes.Buffer
+	prev := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(io.Discard) })
+	t.Cleanup(func() { log.SetOutput(prev) })
 	e := newEnv(t, router(map[string]int{apiHost + "/b/" + cloudID + "/me": 403, apiHost + "/g/" + cloudID + "/pages": 500}, tenantOK))
 	res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
 	var seen []string
@@ -771,4 +771,123 @@ func TestDetectShippedRecipe(t *testing.T) {
 			t.Fatalf("kind %q ask %v", res.Kind, res.Ask)
 		}
 	})
+}
+
+// plainClient is what a mis-wired Detector.Client could be: it follows
+// redirects, has no timeout, and counts CloseIdleConnections.
+type plainClient struct {
+	rt     http.RoundTripper
+	closed *atomic.Int64
+}
+
+func (p plainClient) RoundTrip(r *http.Request) (*http.Response, error) { return p.rt.RoundTrip(r) }
+func (p plainClient) CloseIdleConnections()                             { p.closed.Add(1) }
+
+func misWired(t *testing.T, h http.HandlerFunc, closed *atomic.Int64) tokendetect.Detector {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: certName},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return tokendetect.Detector{
+		Client: func(string) *http.Client { return &http.Client{Transport: plainClient{tr, closed}} },
+		Record: func(tokendetect.Row) error { return nil },
+	}
+}
+
+func TestDetectClosesIdleConnections(t *testing.T) {
+	var closed atomic.Int64
+	d := misWired(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tenantOK) }, &closed)
+	rec := testRecipe()
+	rec.Kinds = rec.Kinds[:1]
+	rec.Kinds[0].Probes = rec.Kinds[0].Probes[:1]
+	if _, err := d.Detect(context.Background(), rec, "Prov", testFields(), []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	// One lookup and one probe: each closed its client.
+	if closed.Load() != 2 {
+		t.Fatalf("CloseIdleConnections called %d times, want 2", closed.Load())
+	}
+}
+
+func TestDetectNeverFollowsRedirectWhateverTheClient(t *testing.T) {
+	var followed atomic.Int64
+	var closed atomic.Int64
+	d := misWired(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tenant":
+			fmt.Fprint(w, tenantOK)
+		case "/elsewhere":
+			followed.Add(1)
+		default:
+			http.Redirect(w, r, "https://"+apiHost+"/elsewhere", http.StatusFound)
+		}
+	}, &closed)
+	rec := testRecipe()
+	rec.Kinds = rec.Kinds[:1]
+	rec.Kinds[0].Probes = rec.Kinds[0].Probes[:1]
+	res, err := d.Detect(context.Background(), rec, "Prov", testFields(), []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if followed.Load() != 0 {
+		t.Fatal("the redirect was followed by a client that follows redirects")
+	}
+	if res.Kind != "" || !slices.Contains(lines(res), "could not check on "+siteHost+" (HTTP 302)") {
+		t.Fatalf("kind %q lines %q", res.Kind, lines(res))
+	}
+}
+
+func TestDetectBoundsAClientWithoutATimeout(t *testing.T) {
+	defer tokendetect.SetRequestTimeout(150 * time.Millisecond)()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var closed atomic.Int64
+	d := misWired(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}, &closed)
+	rec := testRecipe()
+	rec.Kinds = rec.Kinds[:1]
+	rec.Kinds[0].Probes = rec.Kinds[0].Probes[:1]
+	f := testFields()
+	f["cid"] = cloudID // typed: no lookup, the probe is the only request
+	start := time.Now()
+	res, err := d.Detect(context.Background(), rec, "Prov", f, []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("a request ran without a limit")
+	}
+	if res.Kind != "" || !slices.Contains(lines(res), "could not reach "+siteHost+"; choose the kind yourself") {
+		t.Fatalf("kind %q lines %q", res.Kind, lines(res))
+	}
+}
+
+func TestDetectWinnerDropsLookupFailureAndAsk(t *testing.T) {
+	// /tenant is 404 (lookup fails; beta and gamma are skipped, asking for
+	// cid), then alpha's probe is answered 200: nothing to show, nothing to ask.
+	e := newEnv(t, router(map[string]int{siteHost + "/a/one": 200}, ""))
+	rec := testRecipe()
+	rec.Kinds = []config.RecipeKind{rec.Kinds[1], rec.Kinds[2], rec.Kinds[0]} // alpha last
+	res, err := e.detector().Detect(context.Background(), rec, "Prov", testFields(), []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Kind != "alpha" {
+		t.Fatalf("kind %q", res.Kind)
+	}
+	if len(res.Outcomes) != 0 || len(res.Ask) != 0 {
+		t.Fatalf("outcomes %v ask %v, want none", lines(res), res.Ask)
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
@@ -31,6 +32,9 @@ import (
 
 // maxBody is the most of a response body this package reads.
 const maxBody = 64 << 10
+
+// requestTimeout bounds every request, whatever the client it is given does.
+var requestTimeout = 5 * time.Second
 
 // ErrAudit is the answer when a request could not be audited (or there is no
 // way to audit it): nothing further is sent, and the caller must not save.
@@ -206,7 +210,11 @@ func (d Detector) Detect(ctx context.Context, r config.TokenRecipe, providerLabe
 				return Result{}, err
 			}
 			if row.ErrClass == "" && row.Status/100 == 2 {
+				// A kind won: a failed lookup is no news, and nothing is to be
+				// asked (a scoped kind is no longer in question).
 				res.Kind = k.ID
+				res.Outcomes = nil
+				res.Ask = nil
 				return res, nil
 			}
 			tried = append(tried, probed{k, row})
@@ -277,6 +285,8 @@ func summarise(label string, tried []probed) []Outcome {
 // class of the failure and the body, read up to maxBody. With a user, the
 // secret goes in the Basic header. The body is the caller's to use or drop.
 func (d Detector) get(ctx context.Context, host, target, user string, secret []byte) (int, string, []byte) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return 0, "bad-host", nil
@@ -284,7 +294,13 @@ func (d Detector) get(ctx context.Context, host, target, user string, secret []b
 	if user != "" {
 		req.SetBasicAuth(user, string(secret))
 	}
-	resp, err := d.Client(host).Do(req)
+	c := d.Client(host)
+	defer c.CloseIdleConnections()
+	// A backstop: whatever client we were given, a redirect is never followed
+	// (it would carry the Authorization header on).
+	noRedirect := *c
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return 0, classify(err), nil
 	}
