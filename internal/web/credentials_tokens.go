@@ -397,12 +397,7 @@ func (s *Server) kindStep(w http.ResponseWriter, r *http.Request, req fromTempla
 // outcome line as the error and every line (and the lookup values to ask for)
 // under "detect". The value and the provider's bodies are never in it.
 func writeNoKind(w http.ResponseWriter, res tokendetect.Result) {
-	lines := []string{}
-	for _, o := range res.Outcomes {
-		if o.Line != "" {
-			lines = append(lines, o.Line)
-		}
-	}
+	lines := outcomeLines(res)
 	first := "could not tell which kind of token this is; choose the kind yourself"
 	if len(lines) > 0 {
 		first = lines[0]
@@ -412,6 +407,17 @@ func writeNoKind(w http.ResponseWriter, res tokendetect.Result) {
 		det["ask"] = res.Ask
 	}
 	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": first, "detect": det})
+}
+
+// outcomeLines are the non-empty lines of a detection's outcomes, never nil.
+func outcomeLines(res tokendetect.Result) []string {
+	lines := []string{}
+	for _, o := range res.Outcomes {
+		if o.Line != "" {
+			lines = append(lines, o.Line)
+		}
+	}
+	return lines
 }
 
 // probeFields are the fields a recipe's probes use (a URL part or the user), in
@@ -448,7 +454,12 @@ func probeFields(r config.TokenRecipe) []string {
 //   - the token's own: not done, the save goes on as today;
 //   - another: the entry is rebuilt from the recipe with the new kind and saved
 //     through ReplaceRecipeToken, the reply says so;
-//   - none: 422 as on create, the old value and entry are kept.
+//   - none, and the provider answered about the token on the token's own kind
+//     (refused, or short of a scope): 422 as on create, the old value and entry
+//     are kept;
+//   - none, and nothing the provider said judges the token (unreachable, a
+//     private address, a 5xx): not done, saved under the token's kind without a
+//     check; the reply carries "unchecked", the lines to show.
 func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry config.StaticToken, value []byte) (done bool, extra map[string]any, warned []string) {
 	old, ok := s.Creds.TokenEntry(entry.Name)
 	if !ok || old.Template == "" {
@@ -488,8 +499,21 @@ func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry c
 		return true, nil, nil
 	}
 	if res.Kind == "" {
-		writeNoKind(w, res)
-		return true, nil, nil
+		if slices.Contains(res.Answered, oldKind.ID) {
+			// The provider judged the token on its own kind's probe: refused or
+			// short of a scope. The old value stays.
+			writeNoKind(w, res)
+			return true, nil, nil
+		}
+		// Nothing the provider said judges the token (unreachable, a private
+		// address, an outage): rotation is not held hostage to the check. The
+		// new value is saved under the stored kind, as a same-kind win would,
+		// and the reply says it was not checked.
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra["unchecked"] = append(outcomeLines(res), "The new value is saved without a check, as a "+oldKind.Label+" like before.")
+		return false, extra, warned
 	}
 	if res.Kind == oldKind.ID {
 		return false, extra, warned

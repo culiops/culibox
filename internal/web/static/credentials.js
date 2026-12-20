@@ -4380,7 +4380,7 @@ function credErrDetect(e) {
   return d && typeof d === "object" ? { outcomes: (Array.isArray(d.outcomes) ? d.outcomes : []).filter((x) => typeof x === "string" && x), ask: (Array.isArray(d.ask) ? d.ask : []).filter((x) => typeof x === "string") } : null;
 }
 
-// credHold: after a save that has something to say (warnings, a changed kind) the form stays open with those lines and its
+// credHold: after a save that has something to say (warnings, a changed kind, a value saved unchecked) the form stays open with those lines and its
 // Save button reads Done: the token is saved already, so the next press only leaves, reporting what was saved. Leaving any
 // other way (Cancel, Esc) reports it too (credFormHeld). `made` is what the submit returns on leaving.
 // Nothing under `roots` can be edited meanwhile (an edit would be dropped by Done) and Cancel reads Close: the save cannot be undone here.
@@ -4700,6 +4700,8 @@ function credTokenEdit(entry) {
     const lines = [];
     if (res && typeof res.kind_changed === "string" && res.kind_changed) lines.push(CRED_KIND_CHANGED + res.kind_changed);
     if (res && Array.isArray(res.warnings)) lines.push(...res.warnings.filter((w) => typeof w === "string" && w));
+    // A new value the provider could not be asked about is saved under the token's kind without a check; the server says so.
+    if (res && Array.isArray(res.unchecked)) lines.push(...res.unchecked.filter((w) => typeof w === "string" && w));
     if (!lines.length) return true;
     notes.set(lines);
     credHold(true, [sec]);

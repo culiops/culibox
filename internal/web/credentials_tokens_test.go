@@ -2047,3 +2047,135 @@ func TestWarningAuditFailureKeepsTheSave(t *testing.T) {
 		t.Fatalf("not saved: %v", a.fx.vals.m)
 	}
 }
+
+// ---- #460 rework: a rotation never dead-ends when the check gets no answer ----
+
+// failHosts makes the detection client fail, as a transport error of the given
+// class, for each host in down, and leaves the others to the stub.
+func (a *tokenRoutes) failHosts(err error, down ...string) {
+	inner := a.srv.TokenDetect.Client
+	a.srv.TokenDetect.Client = func(host string) *http.Client {
+		if slices.Contains(down, host) {
+			return &http.Client{Transport: failingTransport{err}}
+		}
+		return inner(host)
+	}
+}
+
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
+
+// checkUnchecked fails unless the edit saved the new value under the same entry
+// (kind, env, egress as before) and said it was not checked.
+func (a *tokenRoutes) checkUnchecked(t *testing.T, code int, m map[string]any, raw string, cur config.StaticToken, closing string) {
+	t.Helper()
+	if code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if _, has := m["kind_changed"]; has {
+		t.Fatalf("the kind did not change: %s", raw)
+	}
+	lines, _ := m["unchecked"].([]any)
+	if len(lines) < 1 || lines[len(lines)-1] != closing {
+		t.Fatalf("unchecked = %v, want last line %q (%s)", lines, closing, raw)
+	}
+	if got := a.fx.file(t).StaticTokens; len(got) != 1 || !reflect.DeepEqual(got[0], cur) {
+		t.Fatalf("the entry changed:\n got %+v\nwant %+v", got, cur)
+	}
+	if string(a.fx.vals.m[cur.Name]) != "tok-2" {
+		t.Fatalf("the value was not replaced: %q", a.fx.vals.m[cur.Name])
+	}
+	if strings.Contains(raw, "tok-2") || strings.Contains(raw, "must never be shown") {
+		t.Fatalf("the reply carries a value or a body: %s", raw)
+	}
+}
+
+func TestEditNoAnswerSavesUncheckedWhenUnreachable(t *testing.T) {
+	for name, cause := range map[string]error{
+		"refused":  errors.New("connection refused"),
+		"deadline": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTokenRoutes(t)
+			cur := a.atlassianToken(t, classicOK)
+			rec := a.fx.rec
+			before := len(rec.events)
+			a.stubDetect(t, atlassianAnswers(classicOK))
+			a.failHosts(cause, "acme.atlassian.net", "api.atlassian.com")
+			code, m, raw := a.edit(t, cur, "tok-2")
+			a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Classic API token like before.")
+			var probes int
+			for _, ev := range rec.events[before:] {
+				if ev.Action == broker.CredDetected && strings.HasPrefix(ev.Detail, "probe ") {
+					probes++
+				}
+			}
+			if probes == 0 {
+				t.Fatalf("no audit row for the probes: %+v", rec.events[before:])
+			}
+		})
+	}
+}
+
+func TestEditNoAnswerSavesUncheckedOn503(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	a.stubDetect(t, func(host, path string) (int, string) {
+		if path == "/_edge/tenant_info" {
+			return 200, `{"cloudId":"` + testCloudID + `"}`
+		}
+		return 503, "must never be shown"
+	})
+	code, m, raw := a.edit(t, cur, "tok-2")
+	a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Classic API token like before.")
+	lines, _ := m["unchecked"].([]any)
+	if len(lines) < 2 || !strings.Contains(lines[0].(string), "HTTP 503") {
+		t.Fatalf("the outcome lines are missing: %v", lines)
+	}
+}
+
+func TestEditAnswered401OnTheStoredKindStaysRefused(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	// The site answers 401 (a wrong token); the gateway being down changes nothing.
+	a.stubDetect(t, atlassianAnswers())
+	a.failHosts(errors.New("connection refused"), "api.atlassian.com")
+	code, m, raw := a.edit(t, cur, "tok-bad")
+	if code != 422 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if _, has := m["unchecked"]; has {
+		t.Fatalf("a refused value is not saved unchecked: %s", raw)
+	}
+	a.untouched(t, cur, "tok-1")
+}
+
+func TestEditScopedGatewayDownClassicRefusesSavesUncheckedAsScoped(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, jiraOK)
+	if cur.Kind != "jira-scoped" {
+		t.Fatalf("setup: %+v", cur)
+	}
+	// The classic site answers 401 (as it does for any scoped token); the
+	// gateway, the stored kind's only host, times out.
+	a.stubDetect(t, atlassianAnswers())
+	a.failHosts(context.DeadlineExceeded, "api.atlassian.com")
+	code, m, raw := a.edit(t, cur, "tok-2")
+	a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Scoped API token for Jira like before.")
+}
+
+func TestEditUncheckedKeepsPrefixWarnings(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	a.stubDetect(t, func(string, string) (int, string) { return 503, "" })
+	a.failHosts(errors.New("connection refused"), "acme.atlassian.net", "api.atlassian.com")
+	sr := library.ShippedRecipes()["atlassian"]
+	if len(sr.Recipe.Warnings) == 0 {
+		t.Skip("the atlassian recipe has no prefix warning")
+	}
+	code, m, raw := a.edit(t, cur, sr.Recipe.Warnings[0].Prefix+"x")
+	if code != 200 || m["unchecked"] == nil || m["warnings"] == nil {
+		t.Fatalf("got %d %s", code, raw)
+	}
+}

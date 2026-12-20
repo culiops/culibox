@@ -4502,6 +4502,18 @@ test("kinds edit: a 422 with detect and a held save each scroll their first line
   });
 });
 
+test("kinds edit: a value saved without a check shows its lines, ignores non-strings and holds the form", async () => {
+  const lines = ["could not check on acme.atlassian.net (HTTP 503)", "The new value is saved without a check, as a Classic API token like before."];
+  const { p, body } = atlEdit(() => ({ names: ["atl"], unchecked: [...lines, "", 7, null] }));
+  await runSave(p);
+  for (const l of lines) assert.ok(body.textContent.includes(l), l);
+  assert.strictEqual(p.byId["cred-form-save"].textContent, "Done");
+  assert.strictEqual(p.byId["cred-form-cancel"].textContent, "Close");
+  const inputs = [...body.querySelectorAll("input"), ...body.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 3 && inputs.every((x) => x.disabled), "the edit fields are locked while the form waits for Done");
+  assert.strictEqual(fieldIn(body, "cte-value").value, "", "the value is cleared");
+});
+
 test("kinds: a plain successful save with no notices scrolls nothing, and neither does a form with no scrollIntoView", async () => {
   await withScrollLog(async (log) => {
     const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "classic" }));
