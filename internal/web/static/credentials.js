@@ -986,7 +986,11 @@ function awsErrText(e) {
 
 // Keys that carry a secret on its way to the server. They are stripped from
 // anything this module keeps (credKeep): a value lives in the input that holds
-// it until the request is sent, then in neither.
+// it until the request is sent, then in neither. One exception, on purpose: a token
+// add whose detection found no kind (422 with `detect`) leaves the pasted value in its
+// own password input, because the provider shows an API token only once and the user
+// has to pick the kind and save again. It is copied nowhere, and it is cleared on a
+// success, on every other error, and with the form.
 const CRED_SECRET_KEYS = ["values", "value", "private_key_value", "passphrase", "key"];
 
 // ghKeyID: the store id a pasted GitHub App key is saved under, as the server
@@ -996,6 +1000,9 @@ function ghKeyID(name) {
   return "gh-" + String(name || "").replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 57) + "-key";
 }
 
+// CRED_KIND_KEY: the reserved field key of a recipe's token kind select (config.RecipeKindKey). Its first option is Detect.
+const CRED_KIND_KEY = "kind";
+
 // templateForm: what the Add service token form asks for, from one catalog template.
 // A select starts on its first option; a field that carries `when` ({key, values}, from the
 // template) shows only while the field `key` has one of `values` (Sentry's URL: "Self-hosted"). `values` are the secrets to paste, in the template's order
@@ -1004,6 +1011,7 @@ function templateForm(t) {
   const tpl = t || {};
   const fields = (tpl.fields || []).map((f) => {
     const out = { key: f.key, label: f.label, kind: f.kind, options: f.options || [], def: f.kind === "select" && f.options && f.options.length ? f.options[0].value : "" };
+    if (typeof f.hint === "string" && f.hint) out.hint = f.hint;
     if (f.when && typeof f.when.key === "string" && Array.isArray(f.when.values)) out.when = { key: f.when.key, values: f.when.values.slice() };
     return out;
   });
@@ -1011,6 +1019,9 @@ function templateForm(t) {
     id: tpl.id || "", label: tpl.label || "", fields,
     values: (tpl.values || []).map((label, index) => ({ index, label })),
     defaultName: tpl.id && tpl.id !== "other" ? tpl.id : "",
+    valueHint: typeof tpl.value_hint === "string" ? tpl.value_hint : "",
+    // A recipe with token kinds has a select under the reserved key "kind" (Detect first): saving it can take a while.
+    kinded: fields.some((x) => x.key === CRED_KIND_KEY && x.kind === "select"),
   };
 }
 
@@ -1018,15 +1029,20 @@ function templateForm(t) {
 // is { name, label, prod, fields, values }. `entry` (a Library entry's name) makes the
 // body start from that entry's recipe: it sends `entry` and no `template`. The values are sent exactly as typed
 // (not trimmed: a stored value is verbatim) and the caller clears the inputs
-// afterwards; nothing here keeps them.
+// afterwards; nothing here keeps them. `form.ask` lists the fields the server asked for after a failed detection: each is
+// sent although its condition (`when`) is not met. The kind select's empty value ("" after a failed detection: the user has
+// not chosen) stays empty so the caller can refuse it; a kind that was never given is Detect.
 function fromTemplateBody(t, form, entry) {
   const f = templateForm(t);
   const given = (form && form.fields) || {};
+  const asked = (form && Array.isArray(form.ask)) ? form.ask : [];
   const resolved = {};
   for (const fd of f.fields) {
     let v = given[fd.key];
     if (fd.kind === "select") {
-      if (!fd.options.some((o) => o.value === v)) v = fd.def;
+      // The kind select's empty value stays empty: the user has not chosen (the caller refuses it).
+      const keepEmpty = fd.key === CRED_KIND_KEY && v === "";
+      if (!keepEmpty && !fd.options.some((o) => o.value === v)) v = fd.def;
     } else {
       v = v == null ? "" : String(v).trim();
     }
@@ -1034,7 +1050,7 @@ function fromTemplateBody(t, form, entry) {
   }
   const fields = {};
   for (const fd of f.fields) {
-    if (fd.when && !fd.when.values.includes(resolved[fd.when.key])) continue;
+    if (fd.when && !fd.when.values.includes(resolved[fd.when.key]) && !asked.includes(fd.key)) continue;
     fields[fd.key] = resolved[fd.key];
   }
   const vals = (form && form.values) || [];
@@ -3892,13 +3908,16 @@ function credUseNodes(entry, st) {
 //   GitHub App:  name, client ID, the private key (pasted, or a file path under Advanced)
 //   value:       an id and a value (Set), or the value alone (Replace)
 // A value is typed into a password field, read once when Save is pressed, sent,
-// and the field is emptied whatever the answer was. credForm (see credKeep) never
-// holds one; a value sits in its input and in the one request body, nowhere else.
+// and the field is emptied whatever the answer was, except after a token add whose kind
+// detection failed (see CRED_SECRET_KEYS). credForm (see credKeep) never holds one; a value
+// sits in its input and in the one request body, nowhere else.
 
 let credTemplates = null;
 let credFormSubmit = null;
 let credFormBusy = false;
 let credFormErrEl = null;
+// credFormHeld: what a form that stayed open to show a saved token's notes made (see credHold); null otherwise.
+let credFormHeld = null;
 
 async function credLoadTemplates() {
   if (!credTemplates) {
@@ -4195,6 +4214,7 @@ function credOpenForm(meta, crumbText, nodes, submit, opts) {
   credKeep(meta);
   credFormSubmit = submit;
   credFormBusy = false;
+  credFormHeld = null;
   credFormOpts = opts || null;
   // A framed host (opts.head, the drawer) has a header of its own and says a refused Save in its foot.
   const framed = !!(opts && opts.head);
@@ -4218,6 +4238,8 @@ function credOpenForm(meta, crumbText, nodes, submit, opts) {
   } else {
     const save = document.getElementById("cred-form-save");
     if (save) { save.textContent = meta.saveLabel || "Save"; save.disabled = false; }
+    const cancel = document.getElementById("cred-form-cancel");
+    if (cancel) cancel.textContent = "Cancel";
     credFormFoot(true);
   }
   if (host.parentElement) host.parentElement.scrollTop = 0;
@@ -4229,6 +4251,8 @@ async function credFormExit(made) {
   const opts = credFormOpts;
   // In a host the way out waits for a save in flight, so what it creates is reported.
   if (opts && credFormBusy) return;
+  if (made === undefined && credFormHeld) made = credFormHeld;
+  credFormHeld = null;
   if (opts) {
     credFlowDrop();
     credFlowDone(opts, made && made.names, made && made.kind);
@@ -4311,7 +4335,62 @@ function credSeg(fd, labelId, onChange) {
     for (const [o, b] of btns) { b.classList.toggle("on", o.value === cur); b.setAttribute("aria-checked", o.value === cur ? "true" : "false"); }
   }
   paint();
-  return { node: seg, get: () => cur };
+  // none: no button is chosen (a failed detection leaves the kind to the user).
+  return { node: seg, get: () => cur, none: () => { cur = ""; paint(); onChange(); } };
+}
+
+const CRED_CHECKING = "Checking the token\u2026";
+const CRED_PICK_KIND = "Choose the kind of token first.";
+const CRED_PICK_KIND_LINE = "Choose the kind of token and save again.";
+const CRED_NO_KIND_FOOT = "Could not find the token kind; see above.";
+const CRED_EDIT_NO_KIND_FOOT = "Could not check the new token; see above.";
+const CRED_CLOSE = "Close";
+const CRED_KIND_CHOOSE = "Choose\u2026";
+const CRED_EDIT_OTHER_KIND = "To use this token as a different kind on this site, delete it and add it again.";
+const CRED_KIND_CHANGED = "Token kind changed: ";
+
+// credNotes: the lines a token form shows under its fields, all drawn as text (the server's words are never markup):
+// the progress line while a save runs (a detection can take half a minute), the lines of a failed detection, and what
+// a saved token has to say (warnings, a changed kind). `node` goes in the form; the rest repaints it.
+function credNotes() {
+  const prog = credEl("p", "hint", CRED_CHECKING);
+  prog.hidden = true;
+  prog.setAttribute("role", "status");
+  const lines = credEl("div");
+  lines.setAttribute("role", "status");
+  const node = credEl("div", "fcol full");
+  node.append(prog, lines);
+  // The lines sit under a tall form, below the fold: the first one is brought into view, once per reply. Centred, not "nearest": at the bottom edge the sticky footer would cover it.
+  const set = (list) => {
+    lines.replaceChildren(...list.filter((x) => x).map((x) => credEl("p", "hint warnline", x)));
+    const first = Array.from(lines.children)[0];
+    if (first && typeof first.scrollIntoView === "function") first.scrollIntoView({ block: "center" });
+  };
+  return {
+    node,
+    progress: (on) => { prog.hidden = !on; },
+    set,
+    clear: () => lines.replaceChildren(),
+  };
+}
+
+// credErrDetect: the failed-detection body (a 422's `detect`) of an error from credSend, or null.
+function credErrDetect(e) {
+  const d = e && e.status === 422 && e.body && e.body.detect;
+  return d && typeof d === "object" ? { outcomes: (Array.isArray(d.outcomes) ? d.outcomes : []).filter((x) => typeof x === "string" && x), ask: (Array.isArray(d.ask) ? d.ask : []).filter((x) => typeof x === "string"), other: d.other_kind === true } : null;
+}
+
+// credHold: after a save that has something to say (warnings, a changed kind, a value saved unchecked) the form stays open with those lines and its
+// Save button reads Done: the token is saved already, so the next press only leaves, reporting what was saved. Leaving any
+// other way (Cancel, Esc) reports it too (credFormHeld). `made` is what the submit returns on leaving.
+// Nothing under `roots` can be edited meanwhile (an edit would be dropped by Done) and Cancel reads Close: the save cannot be undone here.
+function credHold(made, roots, label) {
+  credFormHeld = made;
+  const save = credSaveBtn();
+  if (save) save.textContent = label || "Done";
+  const cancel = credFormOpts ? (credFormBtns && credFormBtns.cancel) : document.getElementById("cred-form-cancel");
+  if (cancel) cancel.textContent = CRED_CLOSE;
+  for (const root of roots || []) for (const el of Array.from(root.querySelectorAll("input, select, textarea, button"))) el.disabled = true;
 }
 
 function credTokenDetails(t, taken, opts) {
@@ -4326,7 +4405,10 @@ function credTokenDetails(t, taken, opts) {
   const grid = credEl("div", "frow");
   const getters = {};
   const whens = [];
-  const refresh = () => { for (const [col, w] of whens) col.hidden = !w.values.includes(getters[w.key]()); };
+  // The fields a failed detection asked for: shown whatever the kind select says, and sent (fromTemplateBody `ask`).
+  const asked = new Set();
+  const refresh = () => { for (const [col, w, key] of whens) col.hidden = !asked.has(key) && !w.values.includes(getters[w.key]()); };
+  let kindNone = null;
   for (const fd of tf.fields) {
     let col;
     if (fd.kind === "select") {
@@ -4339,6 +4421,7 @@ function credTokenDetails(t, taken, opts) {
         const seg = credSeg(fd, labId, refresh);
         col.appendChild(seg.node);
         getters[fd.key] = seg.get;
+        if (fd.key === CRED_KIND_KEY) kindNone = seg.none;
       } else {
         const sel = document.createElement("select");
         sel.className = "fld";
@@ -4348,16 +4431,31 @@ function credTokenDetails(t, taken, opts) {
         sel.onchange = refresh;
         col.appendChild(sel);
         getters[fd.key] = () => sel.value;
+        // The empty choice is added when it is needed (after a failed detection), never offered at the start.
+        if (fd.key === CRED_KIND_KEY) {
+          kindNone = () => {
+            if (!Array.from(sel.children).some((o) => o.value === "")) {
+              const op = document.createElement("option");
+              op.value = "";
+              op.textContent = CRED_KIND_CHOOSE;
+              sel.insertBefore(op, sel.firstChild);
+            }
+            sel.value = "";
+            refresh();
+          };
+        }
       }
+      if (fd.hint) col.appendChild(credEl("p", "hint", fd.hint));
     } else {
-      const f = credField(uid + "-" + fd.key, fd.label, { full: true, placeholder: fd.kind === "url" ? "https://" : "" });
+      const f = credField(uid + "-" + fd.key, fd.label, { full: true, placeholder: fd.kind === "url" ? "https://" : "", hint: fd.hint });
       getters[fd.key] = () => f.inp.value;
       col = f.col;
     }
     grid.appendChild(col);
-    if (fd.when) whens.push([col, fd.when]);
+    if (fd.when) whens.push([col, fd.when, fd.key]);
   }
   refresh();
+  const notes = credNotes();
 
   const nm = credField(uid + "-name", "Name", { value: credUniqueName(tf.defaultName, taken, credTemplateSuffixes(t)), max: 63 });
   const lb = credField(uid + "-label", "Label", { placeholder: t.label, max: 32 });
@@ -4383,6 +4481,8 @@ function credTokenDetails(t, taken, opts) {
     const nodes = [];
     for (const v of tf.values) {
       const f = credSecretField(uid + "-v" + v.index, v.label, { hint: hintText(v.index) });
+      // The recipe's one line about the value (the scopes it needs) sits right under the input.
+      if (v.index === 0 && tf.valueHint) f.col.insertBefore(credEl("p", "hint", tf.valueHint), f.hint);
       valueEls.push(f.inp);
       hints.push(f.hint);
       nodes.push(f.col);
@@ -4401,16 +4501,35 @@ function credTokenDetails(t, taken, opts) {
   paintValues();
 
   // The sentence about what a stored token is goes at the foot of the form in the tab, and in the header (credOpenForm) in a framed host.
-  if (opts && opts.head) sec.append(h, grid);
-  else sec.append(h, grid, credEl("p", "honest", CRED_N3));
+  if (opts && opts.head) sec.append(h, grid, notes.node);
+  else sec.append(h, grid, notes.node, credEl("p", "honest", CRED_N3));
   return {
     node: sec,
+    kinded: tf.kinded,
+    notes,
+    // savedAs: "Saved as <label>." for the kind a save found, unless it is the recipe's first kind (the usual one).
+    // The words come from the form's own kind choices, never from the server's text.
+    savedAs: (id) => {
+      const kf = tf.fields.find((f) => f.key === CRED_KIND_KEY);
+      const real = kf ? kf.options.slice(1) : []; // the first option is Detect
+      const o = real.find((x) => x.value === id);
+      return o && o !== real[0] ? "Saved as " + o.label + "." : "";
+    },
     ready: () => credStoreReady(),
     collect: () => ({
       name: nm.inp.value, label: lb.inp.value, prod: prod.cb.checked,
       fields: Object.fromEntries(Object.keys(getters).map((k) => [k, getters[k]()])),
       values: valueEls.map((e) => e.value),
+      ask: [...asked],
     }),
+    // detectFailed: a 422 from a save with the kind on Detect. Each outcome line is said, the kind select goes to no choice
+    // (the user must pick), and each field the server asked for is shown.
+    detectFailed: (d) => {
+      notes.set([...d.outcomes, CRED_PICK_KIND_LINE]);
+      for (const k of d.ask) if (getters[k] && k !== CRED_KIND_KEY) asked.add(k);
+      if (kindNone) kindNone();
+      else refresh();
+    },
     clearValues: () => { for (const e of valueEls) valueFieldCleared(e); patWarn.textContent = ""; patWarn.hidden = true; },
   };
 }
@@ -4471,21 +4590,40 @@ async function credTokenAdd(group, startID, opts) {
   tilesSec.append(th, tiles);
 
   credOpenForm({ kind: "token-add", template: start.id, saveLabel: "Save" }, "Add service token", entry ? [detHost] : [tilesSec, detHost], async () => {
+    if (credFormHeld) return credFormHeld;
     const body = fromTemplateBody(cur, det.collect(), entry ? entry.name : "");
     if (!body.name) { credFormErr("Give the token a name."); return false; }
     if (!det.ready()) { credFormErr(CRED_STORE_FIRST); return false; }
     if (body.values.some((v) => v === "")) { credFormErr("Paste the value to store."); return false; }
+    // No choice is not Detect: after a failed detection the user picks the kind, and a Save without one says so.
+    if (det.kinded && body.fields[CRED_KIND_KEY] === "") { credFormErr(CRED_PICK_KIND); return false; }
     let res = null;
+    // A failed detection keeps the pasted token in its input (the provider shows it only once); nothing else does.
+    let keep = false;
+    det.notes.clear();
+    if (det.kinded) det.notes.progress(true);
     try {
       res = await credSend("POST", "/api/credentials/tokens/from-template", body);
     } catch (e) {
-      credFormErr(credErrText(e, "token"));
+      const d = credErrDetect(e);
+      if (d) { keep = true; det.detectFailed(d); credFormErr(CRED_NO_KIND_FOOT); }
+      else credFormErr(credErrText(e, "token"));
       return false;
     } finally {
-      det.clearValues();
+      det.notes.progress(false);
+      if (!keep) det.clearValues();
       body.values.fill("");
     }
-    return { names: (res && res.names) || [], kind: "token" };
+    const made = { names: (res && res.names) || [], kind: "token" };
+    const warnings = res && Array.isArray(res.warnings) ? res.warnings.filter((w) => typeof w === "string" && w) : [];
+    // Said only after a Detect: a kind the user chose by hand needs no telling.
+    const savedAs = det.kinded && body.fields[CRED_KIND_KEY] === "detect" && res && typeof res.kind === "string" ? det.savedAs(res.kind) : "";
+    if (!warnings.length && !savedAs) return made;
+    // The token is saved; what it has to say (the kind found, its warnings) is read before the form goes (no dialog, no countdown).
+    det.notes.set(["Saved " + made.names.join(", ") + ".", savedAs, ...warnings]);
+    // The provider tiles too: another provider's form would answer the Done press with this token's names.
+    credHold(made, [tilesSec, det.node]);
+    return false;
   }, opts);
   select(start);
 }
@@ -4535,20 +4673,39 @@ function credTokenEdit(entry) {
     hint: "The new value replaces the stored one under the same id and is never shown again. The field clears after you save.",
   });
   grid.append(mcol, lb.col, ds.col, prod.col, val.col);
-  sec.append(h, grid, credEl("p", "honest", CRED_N3));
+  const notes = credNotes();
+  sec.append(h, grid, notes.node, credEl("p", "honest", CRED_N3));
   credOpenForm({ kind: "token-edit", name: entry.name, saveLabel: "Save" }, "Edit " + entry.name, [sec], async () => {
+    if (credFormHeld) return credFormHeld;
     const body = tokenEditBody(saved, { label: lb.inp.value, description: ds.inp.value, prod: prod.cb.checked, value: val.inp.value });
-    let ok = false;
+    let res = null;
+    notes.clear();
+    // A new value of a token made from a recipe may be checked again; the page cannot tell which, so any new value says so.
+    if (body.value) notes.progress(true);
     try {
-      await credSend("PUT", "/api/credentials/tokens/" + encodeURIComponent(entry.name), body);
-      ok = true;
+      res = await credSend("PUT", "/api/credentials/tokens/" + encodeURIComponent(entry.name), body);
     } catch (e) {
-      credFormErr(credErrText(e, "token"));
+      // A refused check says each line; PUT takes no fields, so no input is asked for here, only the way to another kind.
+      const d = credErrDetect(e);
+      // The delete-and-add way out is advised only when another kind could not be tried: for want of a Cloud ID (the server
+      // asked for one) or because its host gave no answer (other_kind: the server dropped "choose the kind yourself"); a wrong value, a missing scope or an outage leave the stored token as it was, and it still works.
+      if (d) { notes.set(d.ask.length > 0 || d.other ? [...d.outcomes, CRED_EDIT_OTHER_KIND] : d.outcomes); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
+      else credFormErr(credErrText(e, "token"));
+      return false;
     } finally {
+      notes.progress(false);
       valueFieldCleared(val.inp);
       delete body.value;
     }
-    return ok;
+    const lines = [];
+    if (res && typeof res.kind_changed === "string" && res.kind_changed) lines.push(CRED_KIND_CHANGED + res.kind_changed);
+    if (res && Array.isArray(res.warnings)) lines.push(...res.warnings.filter((w) => typeof w === "string" && w));
+    // A new value the provider could not be asked about is saved under the token's kind without a check; the server says so.
+    if (res && Array.isArray(res.unchecked)) lines.push(...res.unchecked.filter((w) => typeof w === "string" && w));
+    if (!lines.length) return true;
+    notes.set(lines);
+    credHold(true, [sec]);
+    return false;
   });
 }
 

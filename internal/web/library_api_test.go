@@ -329,6 +329,21 @@ func TestLibraryAPIList(t *testing.T) {
 
 }
 
+// #460: an entry that leaves a token kind out says so on the wire, with its words; one that leaves none says nothing.
+func TestLibraryViewCarriesLeaveOut(t *testing.T) {
+	e := library.Entry{Name: "atlassian", Kind: library.KindMCP, Origin: library.OriginShipped, Source: library.Source{Type: "image"},
+		Needs: library.Needs{Provider: "atlassian", ProviderLabel: "Atlassian",
+			LeaveOut: []library.KindLeaveOut{{Kind: "confluence-scoped", Reason: "use the CLI: agentbox-env"}}}}
+	b, err := json.Marshal(libraryView(e, nil))
+	if err != nil || !strings.Contains(string(b), `"leave_out":[{"kind":"confluence-scoped","reason":"use the CLI: agentbox-env"}]`) {
+		t.Fatalf("%v %s", err, b)
+	}
+	e.Needs.LeaveOut = nil
+	if b, _ := json.Marshal(libraryView(e, nil)); strings.Contains(string(b), "leave_out") {
+		t.Fatalf("%s", b)
+	}
+}
+
 func decodeAny(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -1562,5 +1577,36 @@ func TestLibraryAPIListsACatalogAppReadOnly(t *testing.T) {
 	}
 	if w = g.call("GET", "/api/library/entries/app/weekly/update", ""); w.Code != 404 {
 		t.Errorf("an app has no update: %d %s", w.Code, w.Body)
+	}
+}
+
+// The Library token step and the Credentials tile are one form, so a recipe
+// with kinds shows the kind select, the cloud ID field and the hints in both
+// (#460).
+func TestLibraryEntryViewTokenFormHasKinds(t *testing.T) {
+	var atl library.Entry
+	for _, e := range library.Shipped() {
+		if e.Name == "atlassian" {
+			atl = e
+		}
+	}
+	v := libraryView(atl, nil)
+	if v.TokenForm == nil {
+		t.Fatal("shipped atlassian has no token_form")
+	}
+	var tile credtemplates.Template
+	for _, c := range credtemplates.All() {
+		if c.ID == "atlassian" {
+			tile = c
+		}
+	}
+	if !reflect.DeepEqual(*v.TokenForm, tile) {
+		t.Fatalf("token_form differs from the tile:\n got %+v\nwant %+v", v.TokenForm, tile)
+	}
+	b, _ := json.Marshal(v)
+	for _, want := range []string{`"key":"kind"`, `"value":"detect"`, `"key":"cloud_id"`, `"when":{"key":"kind","values":["jira-scoped","confluence-scoped"]}`, `"value_hint":`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("token_form lacks %s: %s", want, b)
+		}
 	}
 }

@@ -13,7 +13,6 @@ package credtemplates
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +37,8 @@ type Field struct {
 	// When, when set, shows the field only while the form's field When.Key has
 	// one of When.Values. It is derived from a token recipe's select options.
 	When *Cond `json:"when,omitempty"`
+	// Hint is one line shown under the field, from the recipe field's Hint.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Cond is the condition of a field that is asked for only for some answers to
@@ -56,6 +57,9 @@ type Template struct {
 	Group    string   `json:"group"`
 	Fields   []Field  `json:"fields"`
 	Values   []string `json:"values"`
+	// ValueHint is one line shown under the secret input, from the recipe
+	// value's Hint.
+	ValueHint string `json:"value_hint,omitempty"`
 }
 
 var (
@@ -137,14 +141,18 @@ func recipeTile(id string) Template {
 // fields, in order, as the Credentials tile derived from it, so the two never
 // differ. id is the tile id ("" for a Library entry with no tile). A field the
 // recipe asks for only for some options of its select carries When.
+//
+// A recipe with kinds ends with a "Token kind" select (Detect first, the
+// default, then each kind) and a text field per lookup, shown only for the
+// kinds whose config or probe parts use that lookup (#460).
 func RecipeForm(r config.TokenRecipe, id, provider, label string) Template {
-	t := Template{ID: id, Provider: provider, Label: label, Group: "tokens", Values: []string{r.Value.Label}, Fields: []Field{}}
+	t := Template{ID: id, Provider: provider, Label: label, Group: "tokens", Values: []string{r.Value.Label}, ValueHint: r.Value.Hint, Fields: []Field{}}
 	for _, f := range r.Fields {
 		kind := f.Kind
 		if kind == config.RecipeEmail {
 			kind = "text"
 		}
-		tf := Field{Key: f.Key, Label: f.Label, Kind: kind}
+		tf := Field{Key: f.Key, Label: f.Label, Kind: kind, Hint: f.Hint}
 		for _, o := range f.Options {
 			tf.Options = append(tf.Options, Option{Value: o.Value, Label: o.Label})
 		}
@@ -153,7 +161,44 @@ func RecipeForm(r config.TokenRecipe, id, provider, label string) Template {
 		}
 		t.Fields = append(t.Fields, tf)
 	}
+	if len(r.Kinds) > 0 {
+		t.Fields = append(t.Fields, kindFields(r)...)
+	}
 	return t
+}
+
+// kindFields are the form fields of a recipe with kinds: the kind select, then
+// one text field per lookup that some kind uses.
+func kindFields(r config.TokenRecipe) []Field {
+	sel := Field{Key: config.RecipeKindKey, Label: "Token kind", Kind: "select",
+		Options: []Option{{Value: config.RecipeKindDetect, Label: "Detect"}}}
+	for _, k := range r.Kinds {
+		sel.Options = append(sel.Options, Option{Value: k.ID, Label: k.Label})
+	}
+	out := []Field{sel}
+	for _, l := range r.Lookups {
+		var users []string
+		for _, k := range r.Kinds {
+			if kindUsesLookup(k, l.Key) {
+				users = append(users, k.ID)
+			}
+		}
+		if len(users) == 0 {
+			continue
+		}
+		out = append(out, Field{Key: l.Key, Label: l.Label, Kind: "text", When: &Cond{Key: config.RecipeKindKey, Values: users}})
+	}
+	return out
+}
+
+// kindUsesLookup reports whether a part of the kind's config rows or probe URLs
+// reads the lookup.
+func kindUsesLookup(k config.RecipeKind, key string) bool {
+	uses := func(parts []config.RecipePart) bool {
+		return slices.ContainsFunc(parts, func(p config.RecipePart) bool { return p.Lookup == key })
+	}
+	return slices.ContainsFunc(k.Config, func(c config.RecipeKindConfig) bool { return uses(c.Parts) }) ||
+		slices.ContainsFunc(k.Probes, func(p config.RecipeProbe) bool { return uses(p.URL) })
 }
 
 // TileID is the id of the Credentials tile derived from the Library entry of
@@ -215,8 +260,11 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	if !ok {
 		return nil, fmt.Errorf("unknown template %q", id)
 	}
+	// A recipe tile also takes the answers its recipe reads that the tile's form
+	// does not list: the kind and each lookup's value (#460).
+	sr, isRecipe := recipes[id]
 	for k := range fields {
-		if !slices.ContainsFunc(t.Fields, func(f Field) bool { return f.Key == k }) {
+		if !slices.ContainsFunc(t.Fields, func(f Field) bool { return f.Key == k }) && !(isRecipe && knownAnswer(sr.Recipe, k)) {
 			return nil, fmt.Errorf("template %s has no field %q", id, k)
 		}
 	}
@@ -237,8 +285,7 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	case "other":
 		out, err = buildOther(base, name, fields)
 	default:
-		sr, ok := recipes[id]
-		if !ok {
+		if !isRecipe {
 			return nil, fmt.Errorf("template %q has no builder", id)
 		}
 		// The tile's own label and prod flag are the caller's: BuildRecipe
@@ -356,35 +403,7 @@ func splitList(s string) []string {
 	return out
 }
 
-// httpsBase parses an https URL into its host, its port (0 for 443) and the
-// base URL to hand a program: scheme, host, optional port and path, no
-// trailing slash. Credentials, a query and a fragment are refused.
+// httpsBase is config.HTTPSBase: the form BuildRecipe normalises a url field to.
 func httpsBase(raw string) (host string, port int, base string, err error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", 0, "", errors.New("required")
-	}
-	u, perr := url.Parse(raw)
-	if perr != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return "", 0, "", errors.New("must be an https URL such as https://host.example.com")
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
-		return "", 0, "", errors.New("must not contain credentials, a query or a fragment")
-	}
-	host = strings.ToLower(u.Hostname())
-	if p := u.Port(); p != "" {
-		n, aerr := strconv.Atoi(p)
-		if aerr != nil || n < 1 || n > 65535 {
-			return "", 0, "", errors.New("invalid port")
-		}
-		if n != 443 {
-			port = n
-		}
-	}
-	base = "https://" + host
-	if port != 0 {
-		base += ":" + strconv.Itoa(port)
-	}
-	base += strings.TrimRight(u.EscapedPath(), "/")
-	return host, port, base, nil
+	return config.HTTPSBase(raw)
 }

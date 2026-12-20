@@ -5,16 +5,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/tokendetect"
 )
 
 // These routes are the first the web has that accept secret values. A value
@@ -129,6 +133,13 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	entry := req.Entry
+	if create && entry.Kind != "" {
+		// The kind is set by CuliBox from a shipped recipe, never by a client
+		// (#460): on a hand-made token it means nothing and would put the
+		// credentials file at version 2. An edit is checked in PutTokens.
+		writeErr(w, http.StatusBadRequest, errKindIsServerSet.Error())
+		return
+	}
 	if !create {
 		if entry.Name == "" {
 			entry.Name = name
@@ -149,19 +160,38 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 		}
 		values[entry.Name] = *req.Value
 	}
+	var extra map[string]any
+	var warned []string
+	if !create && req.Value != nil {
+		var done bool
+		if done, extra, warned = s.editRecipeValue(w, r, entry, *req.Value); done {
+			return
+		}
+	}
 	if err := s.Creds.PutTokens([]config.StaticToken{entry}, values, create); err != nil {
 		writeCredErr(w, err)
 		return
 	}
-	writeSaved(w, create, entry.Name)
+	s.auditWarned(entry.Name, warned)
+	writeSavedWith(w, create, extra, entry.Name)
 }
 
 func writeSaved(w http.ResponseWriter, create bool, names ...string) {
+	writeSavedWith(w, create, nil, names...)
+}
+
+// writeSavedWith is writeSaved plus the extra keys of a token made from a
+// recipe: "warnings" and "kind" (#460).
+func writeSavedWith(w http.ResponseWriter, create bool, extra map[string]any, names ...string) {
 	code := http.StatusOK
 	if create {
 		code = http.StatusCreated
 	}
-	writeJSON(w, code, map[string]any{"names": names})
+	body := map[string]any{"names": names}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, code, body)
 }
 
 // fromTemplateReq is the body of a token created from a catalog template, or
@@ -195,11 +225,37 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "give either a template or a library entry")
 		return
 	}
+	rc, err := s.recipeOf(req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	fields := req.Fields
+	var warnings, warned []string
+	var kindID string
+	if rc != nil {
+		if len(rc.recipe.Kinds) > 0 {
+			// Before any lookup or probe: a name that cannot be saved (malformed,
+			// taken, a seed) must not cost the provider a request.
+			if err := s.Creds.CheckNewTokenName(req.Name); err != nil {
+				writeCredErr(w, err)
+				return
+			}
+		}
+		var ok bool
+		if fields, kindID, ok = s.kindStep(w, r, req, rc); !ok {
+			return
+		}
+		if len(req.Values) == 1 {
+			warnings = tokendetect.PrefixWarnings(rc.recipe, req.Values[0])
+			warned = tokendetect.WarnedPrefixes(rc.recipe, req.Values[0])
+		}
+	}
 	var entries []config.StaticToken
-	var err error
-	if req.Entry != "" {
-		entries, err = s.buildFromEntry(req)
-	} else {
+	switch {
+	case rc != nil:
+		entries, err = credtemplates.BuildRecipe(rc.recipe, rc.provider, rc.label, rc.tile, req.Name, req.Label, req.Prod, fields)
+	default:
 		entries, err = credtemplates.Build(req.Template, req.Name, req.Label, req.Prod, req.Fields)
 	}
 	if err != nil {
@@ -225,13 +281,35 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 	for i, e := range entries {
 		names[i] = e.Name
 	}
-	writeSaved(w, true, names...)
+	s.auditWarned(names[0], warned)
+	extra := map[string]any{}
+	if len(warnings) > 0 {
+		extra["warnings"] = warnings
+	}
+	if kindID != "" {
+		extra["kind"] = kindID
+	}
+	writeSavedWith(w, true, extra, names...)
 }
 
-// buildFromEntry makes the token a Library MCP entry's recipe describes. The
-// entry gives the provider and its label; Template on the made token is the id
-// of the Credentials tile derived from that entry, or "".
-func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, error) {
+// recipeUse is a token recipe with what BuildRecipe takes besides it.
+type recipeUse struct {
+	recipe          config.TokenRecipe
+	provider, label string
+	tile            string // the Credentials tile id recorded as the token's Template, or ""
+}
+
+// recipeOf is the recipe a create from a Library entry or a recipe tile uses,
+// or nil when the request is for another template (which has no recipe). An
+// entry that cannot make a token is an error.
+func (s *Server) recipeOf(req fromTemplateReq) (*recipeUse, error) {
+	if req.Entry == "" {
+		sr, ok := library.ShippedRecipes()[req.Template]
+		if !ok {
+			return nil, nil
+		}
+		return &recipeUse{recipe: sr.Recipe, provider: sr.Provider, label: sr.Label, tile: req.Template}, nil
+	}
 	if s.Library == nil {
 		return nil, errors.New("the library is not available")
 	}
@@ -242,10 +320,359 @@ func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, erro
 		if e.Needs.Recipe == nil || e.Needs.Provider == "" {
 			return nil, fmt.Errorf("%q does not make a token here", req.Entry)
 		}
-		return credtemplates.BuildRecipe(*e.Needs.Recipe, e.Needs.Provider, e.Needs.ProviderLabel,
-			credtemplates.TileID(e.Name, e.Needs.Provider), req.Name, req.Label, req.Prod, req.Fields)
+		return &recipeUse{recipe: *e.Needs.Recipe, provider: e.Needs.Provider, label: e.Needs.ProviderLabel,
+			tile: credtemplates.TileID(e.Name, e.Needs.Provider)}, nil
 	}
 	return nil, fmt.Errorf("%q is not in the library", req.Entry)
+}
+
+// kindStep settles the kind of a token made from a recipe with kinds, before
+// BuildRecipe runs. It returns the fields to build with (kind and lookup values
+// filled in) and the kind id; ok is false once it has answered.
+//
+// Kind "" or "detect": every field but the lookups is checked first (a missing
+// email is the usual 400, with no request made), then tokendetect looks up the
+// values and probes each kind with the value exactly as it will be stored (the
+// store keeps the bytes as sent: valueCheck only refuses empty and oversize).
+// No kind answering is 422 and nothing is saved. A chosen kind: only the lookup
+// values it uses that are missing are looked up (the token is not sent); one
+// still missing, or typed and not fitting, is BuildRecipe's 400 on that key.
+func (s *Server) kindStep(w http.ResponseWriter, r *http.Request, req fromTemplateReq, rc *recipeUse) (map[string]string, string, bool) {
+	if len(rc.recipe.Kinds) == 0 {
+		return req.Fields, "", true
+	}
+	fields := maps.Clone(req.Fields)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	id := strings.TrimSpace(fields[config.RecipeKindKey])
+	if id != "" && id != config.RecipeKindDetect {
+		if k, ok := rc.recipe.Kind(id); ok {
+			if !s.fillLookups(w, r, req.Name, rc, k, fields) {
+				return nil, "", false
+			}
+		}
+		return fields, id, true
+	}
+
+	// Detect. The values are checked before anything is sent.
+	if len(req.Values) != 1 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("this template needs 1 value(s), got %d", len(req.Values)))
+		return nil, "", false
+	}
+	if !valueCheck(w, req.Values[0]) {
+		return nil, "", false
+	}
+	probe := maps.Clone(fields)
+	probe[config.RecipeKindKey] = rc.recipe.Kinds[0].ID
+	if _, err := credtemplates.BuildRecipe(rc.recipe, rc.provider, rc.label, rc.tile, req.Name, req.Label, req.Prod, probe); err != nil {
+		var fe *config.FieldError
+		// A lookup value is what detection is for.
+		if !errors.As(err, &fe) || !slices.ContainsFunc(rc.recipe.Lookups, func(l config.RecipeLookup) bool { return l.Key == fe.Path }) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return nil, "", false
+		}
+	}
+	d, ok := s.detector(w, req.Name)
+	if !ok {
+		return nil, "", false
+	}
+	res, err := d.Detect(r.Context(), rc.recipe, rc.label, fields, req.Values[0])
+	if err != nil {
+		s.detectFailed(w, err)
+		return nil, "", false
+	}
+	if res.Kind == "" {
+		writeNoKind(w, res)
+		return nil, "", false
+	}
+	fields[config.RecipeKindKey] = res.Kind
+	for k, v := range res.Values {
+		fields[k] = v
+	}
+	return fields, res.Kind, true
+}
+
+// writeNoKind answers a detection that found no kind: 422 with the first
+// outcome line as the error and every line (and the lookup values to ask for)
+// under "detect". The value and the provider's bodies are never in it.
+func writeNoKind(w http.ResponseWriter, res tokendetect.Result) {
+	writeNoKindReply(w, res, false)
+}
+
+// writeNoKindReply is writeNoKind; for an edit it first strips the advice only a
+// create form can act on (choose a kind, enter a value), and says so with
+// detect.other_kind so the form can give the edit's own way out.
+func writeNoKindReply(w http.ResponseWriter, res tokendetect.Result, edit bool) {
+	lines := outcomeLines(res)
+	first := "could not tell which kind of token this is" + tokendetect.AdviceChooseKind
+	stripped := false
+	if edit {
+		first, _ = tokendetect.StripAdvice(first)
+		for i, l := range lines {
+			var cut bool
+			if lines[i], cut = tokendetect.StripAdvice(l); cut {
+				stripped = true
+			}
+		}
+	}
+	if len(lines) > 0 {
+		first = lines[0]
+	}
+	det := map[string]any{"outcomes": lines}
+	if len(res.Ask) > 0 {
+		det["ask"] = res.Ask
+	}
+	if stripped {
+		det["other_kind"] = true
+	}
+	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": first, "detect": det})
+}
+
+// outcomeLines are the non-empty lines of a detection's outcomes, never nil.
+func outcomeLines(res tokendetect.Result) []string {
+	lines := []string{}
+	for _, o := range res.Outcomes {
+		if o.Line != "" {
+			lines = append(lines, o.Line)
+		}
+	}
+	return lines
+}
+
+// uncheckedLine is the one line an edit that was saved without a check shows:
+// the hosts that gave no answer about the token (a probe that failed to connect
+// or came back with a status other than 2xx, 401 or 403), then the kind it is
+// saved as. It carries none of detection's advice (choose a kind, enter a Cloud
+// ID): an edit form has no such control. Outcomes dedupe by line, so a row may
+// carry another kind's id; only its host is used.
+func uncheckedLine(res tokendetect.Result, kindLabel string) string {
+	var hosts []string
+	for _, o := range res.Outcomes {
+		if o.Step != "probe" || o.Host == "" || slices.Contains(hosts, o.Host) {
+			continue
+		}
+		if o.ErrClass == "" && (o.Status/100 == 2 || o.Status == http.StatusUnauthorized || o.Status == http.StatusForbidden) {
+			continue
+		}
+		hosts = append(hosts, o.Host)
+	}
+	on := ""
+	if len(hosts) > 0 {
+		on = " on " + strings.Join(hosts, " and ")
+	}
+	return "Could not check the new value" + on + "; it is saved as a " + kindLabel + " like before."
+}
+
+// probeFields are the fields a recipe's probes use (a URL part or the user), in
+// order of first use: what an edit must be able to recover to detect.
+func probeFields(r config.TokenRecipe) []string {
+	var out []string
+	add := func(k string) {
+		if k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	for _, k := range r.Kinds {
+		for _, p := range k.Probes {
+			for _, part := range p.URL {
+				add(part.Field)
+			}
+			add(p.User)
+		}
+	}
+	return out
+}
+
+// editRecipeValue is the part of replacing a token's value (PUT with a value)
+// that is about its recipe (#460). done is true once it has answered. extra is
+// what a save adds to its reply (prefix warnings); warned are the prefixes of
+// those warnings, for the audit once the save has succeeded.
+//
+// Only a token made from a shipped recipe is looked at. A recipe with kinds
+// re-runs detection with the new value, but only when every field the probes
+// use can be recovered from the token (a token made before recipes has no site
+// or email on record and is edited as before, with no request). Nothing is sent
+// before the edit passes PutTokens' own rule (a client cannot change the
+// provider fields or the kind). The kind it finds:
+//   - the token's own: not done, the save goes on as today;
+//   - another: the entry is rebuilt from the recipe with the new kind and saved
+//     through ReplaceRecipeToken, the reply says so;
+//   - none, and the provider answered about the token on the token's own kind
+//     (refused, or short of a scope): 422 as on create, the old value and entry
+//     are kept;
+//   - none, and nothing the provider said judges the token (unreachable, a
+//     private address, a 5xx): not done, saved under the token's kind without a
+//     check; the reply carries "unchecked", one line naming the hosts that gave
+//     no answer.
+func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry config.StaticToken, value []byte) (done bool, extra map[string]any, warned []string) {
+	old, ok := s.Creds.TokenEntry(entry.Name)
+	if !ok || old.Template == "" {
+		return false, nil, nil
+	}
+	sr, ok := library.ShippedRecipes()[old.Template]
+	if !ok || sr.Provider != old.Provider {
+		return false, nil, nil
+	}
+	if err := checkTokenEdit(&old, entry); err != nil {
+		writeCredErr(w, err)
+		return true, nil, nil
+	}
+	if warn := tokendetect.PrefixWarnings(sr.Recipe, value); len(warn) > 0 {
+		extra = map[string]any{"warnings": warn}
+		warned = tokendetect.WarnedPrefixes(sr.Recipe, value)
+	}
+	oldKind, ok := sr.Recipe.Kind(old.Kind)
+	if !ok {
+		return false, extra, warned // no kinds, or a kind this recipe no longer knows
+	}
+	fields := credtemplates.RecoverFields(sr.Recipe, old)
+	for _, key := range probeFields(sr.Recipe) {
+		if strings.TrimSpace(fields[key]) == "" {
+			return false, extra, warned
+		}
+	}
+	delete(fields, config.RecipeKindKey)
+
+	d, ok := s.detector(w, old.Name)
+	if !ok {
+		return true, nil, nil
+	}
+	res, err := d.Detect(r.Context(), sr.Recipe, sr.Label, fields, value)
+	if err != nil {
+		s.detectFailed(w, err)
+		return true, nil, nil
+	}
+	if res.Kind == "" {
+		if slices.Contains(res.Answered, oldKind.ID) {
+			// The provider judged the token on its own kind's probe: refused or
+			// short of a scope. The old value stays.
+			writeNoKindReply(w, res, true)
+			return true, nil, nil
+		}
+		// Nothing the provider said judges the token (unreachable, a private
+		// address, an outage): rotation is not held hostage to the check. The
+		// new value is saved under the stored kind, as a same-kind win would,
+		// and the reply says it was not checked.
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra["unchecked"] = []string{uncheckedLine(res, oldKind.Label)}
+		return false, extra, warned
+	}
+	if res.Kind == oldKind.ID {
+		return false, extra, warned
+	}
+	fields[config.RecipeKindKey] = res.Kind
+	for k, v := range res.Values {
+		fields[k] = v
+	}
+	built, err := credtemplates.BuildRecipe(sr.Recipe, sr.Provider, sr.Label, old.Template, old.Name, entry.Label, entry.Prod, fields)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return true, nil, nil
+	}
+	built[0].Description = entry.Description
+	if err := s.Creds.ReplaceRecipeToken(old, built[0], value); err != nil {
+		writeCredErr(w, err)
+		return true, nil, nil
+	}
+	newKind, _ := sr.Recipe.Kind(res.Kind)
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["kind_changed"] = oldKind.Label + " → " + newKind.Label
+	s.auditWarned(old.Name, warned)
+	writeSavedWith(w, false, extra, old.Name)
+	return true, nil, nil
+}
+
+// fillLookups reads the lookup values the chosen kind's config uses and that
+// the form left empty, from the provider (no token is sent). A value it cannot
+// read stays empty, and BuildRecipe refuses it on its key.
+func (s *Server) fillLookups(w http.ResponseWriter, r *http.Request, name string, rc *recipeUse, k config.RecipeKind, fields map[string]string) bool {
+	var need []config.RecipeLookup
+	for _, l := range rc.recipe.Lookups {
+		used := slices.ContainsFunc(k.Config, func(c config.RecipeKindConfig) bool {
+			return slices.ContainsFunc(c.Parts, func(p config.RecipePart) bool { return p.Lookup == l.Key })
+		})
+		if used && strings.TrimSpace(fields[l.Key]) == "" {
+			need = append(need, l)
+		}
+	}
+	if len(need) == 0 {
+		return true
+	}
+	d, ok := s.detector(w, name)
+	if !ok {
+		return false
+	}
+	only := rc.recipe
+	only.Lookups = need
+	values, _, _, err := d.Lookups(r.Context(), only, fields)
+	if err != nil {
+		s.detectFailed(w, err)
+		return false
+	}
+	for _, l := range need {
+		if v := values[l.Key]; v != "" {
+			fields[l.Key] = v
+		}
+	}
+	return true
+}
+
+// detector is the Server's Detector with every request audited under the
+// token's name. A Detector with no client answers 500.
+func (s *Server) detector(w http.ResponseWriter, name string) (tokendetect.Detector, bool) {
+	d := s.TokenDetect
+	if d.Client == nil {
+		log.Printf("credentials: token detection has no client")
+		writeErr(w, http.StatusInternalServerError, "could not check the token kind")
+		return d, false
+	}
+	d.Record = func(row tokendetect.Row) error {
+		if s.CredAudit == nil {
+			return errors.New("no audit recorder is wired")
+		}
+		res := row.ErrClass
+		if res == "" {
+			res = strconv.Itoa(row.Status)
+		}
+		return s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredDetected, Kind: credfile.KindToken, Name: name,
+			Actor: storeActor, Detail: fmt.Sprintf("%s kind=%s host=%s %s", row.Step, row.Kind, row.Host, res)})
+	}
+	return d, true
+}
+
+// auditWarned records one row for each prefix warning a saved token earned
+// (#460 spec 5.7: warnings shown are counted from the audit). It is called after
+// the save succeeded, so a refused save counts nothing. Detail carries the
+// recipe's public prefix, never the value. The token is already saved: a row
+// that cannot be written is logged (without the value) and the request goes on.
+func (s *Server) auditWarned(name string, prefixes []string) {
+	for _, p := range prefixes {
+		if s.CredAudit == nil {
+			log.Printf("credentials: no audit recorder is wired; a token warning was not recorded")
+			return
+		}
+		err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredDetected, Kind: credfile.KindToken, Name: name,
+			Actor: storeActor, Detail: "warning prefix=" + p})
+		if err != nil {
+			log.Printf("credentials: audit of a token warning: %v", err)
+		}
+	}
+}
+
+// detectFailed answers a detection that could not finish: nothing was saved.
+// The error text is logged without the value (tokendetect never puts one in).
+func (s *Server) detectFailed(w http.ResponseWriter, err error) {
+	log.Printf("credentials: token detection: %v", err)
+	if errors.Is(err, tokendetect.ErrAudit) {
+		writeErr(w, http.StatusInternalServerError, ErrCredPersist.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, "could not check the token kind")
 }
 
 // handleCredGitHubApps serves /api/credentials/github-apps and {name} under it.

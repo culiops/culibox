@@ -1184,3 +1184,14 @@ test("mcpLineText (#448): the choose line is plural, and a bearer entry's names 
   assert.strictEqual(mcpLineText({ name: "sentry-prod", host: "", code: "name_clash" }, false), "sentry-prod — another library server has this name");
   assert.strictEqual(mcpLineText({ name: "sentry-a-very-long-token-name", host: "", code: "name_too_long" }, false), "sentry-a-very-long-token-name — name too long, rename the token");
 });
+
+test("mcpLineText / mcpLeftOutLines (#460): a token_kind left-out is worded by the entry's own reason; no Choose tokens, no Allow", () => {
+  const reason = "mcp-atlassian cannot read Confluence with a scoped token; use the CLI: agentbox-env <token> -- curl …";
+  assert.strictEqual(mcpLineText({ name: "atlassian", host: "", code: "token_kind", provider: "Atlassian", reason }, false), "atlassian \u2014 " + reason);
+  assert.strictEqual(mcpLineText({ name: "atlassian", host: "", code: "token_kind", provider: "Atlassian" }, false), "atlassian \u2014 its token is of a kind this server cannot use", "a server that sends no reason");
+  const m = mcpLeftOutLines([{ kind: "mcp", name: "atlassian", entry: "atlassian", code: "token_kind", provider: "Atlassian", reason, allowable: true }], MCP_PROJECT(), "work");
+  assert.deepStrictEqual(m.lines.map((l) => l.text), ["atlassian \u2014 " + reason]);
+  assert.deepStrictEqual(m.lines.map((l) => [l.chooseTokens, l.allow]), [["", false]]);
+  const { dropsRow } = require("../static/steerrail.js");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "atlassian", code: "token_kind", provider: "Atlassian", reason }] }).v, "atlassian \u2014 " + reason, "the session's start note");
+});

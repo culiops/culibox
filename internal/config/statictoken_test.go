@@ -633,3 +633,46 @@ func TestSendsBearerToShared448(t *testing.T) {
 		}
 	}
 }
+
+// #460: Kind is a deep-copied plain string, part of the definition hash when
+// set, and absent from the hash and the JSON of a classic (empty-kind) token.
+func TestStaticTokenCloneKind(t *testing.T) {
+	e := StaticToken{Name: "a", Value: KeyRef{Type: "store", ID: "a"}, Env: []string{"A_TOKEN"},
+		Egress: []TokenEgress{{Host: "api.example.com"}}, Kind: "scoped"}
+	c := e.Clone()
+	if c.Kind != "scoped" {
+		t.Fatalf("Clone dropped Kind: %q", c.Kind)
+	}
+	e.Kind = "other"
+	if c.Kind != "scoped" {
+		t.Errorf("Clone shares Kind with the original: %q", c.Kind)
+	}
+	classic := e
+	classic.Kind = ""
+	if b, _ := json.Marshal(classic); strings.Contains(string(b), "kind") {
+		t.Errorf("a classic token carries a kind key: %s", b)
+	}
+	if classic.DefHash() == c.DefHash() {
+		t.Error("DefHash ignores Kind: a kind change would not re-bind a running box")
+	}
+}
+
+// #460: a kind is the shape of a recipe kind id; anything else is refused.
+func TestStaticTokenValidateKind(t *testing.T) {
+	ok := StaticToken{Name: "a", Value: KeyRef{Type: "store", ID: "a"}, Env: []string{"A_TOKEN"},
+		Egress: []TokenEgress{{Host: "api.example.com"}}}
+	for _, k := range []string{"", "classic", "jira-scoped", "confluence-scoped", "a_b"} {
+		e := ok
+		e.Kind = k
+		if err := e.Validate(); err != nil {
+			t.Errorf("kind %q: %v", k, err)
+		}
+	}
+	for _, k := range []string{"Classic", "1x", "-x", "a b", "a/b", "a\nb", "a?b", strings.Repeat("a", 33)} {
+		e := ok
+		e.Kind = k
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), ".kind") {
+			t.Errorf("kind %q: got %v, want a refusal on kind", k, err)
+		}
+	}
+}

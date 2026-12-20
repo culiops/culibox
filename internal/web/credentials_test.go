@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1029,5 +1030,90 @@ func TestOwnAccountTokenValueInUseWithoutStoreSource(t *testing.T) {
 	}
 	if !f.vals.has("ACCT_WORK_TOKEN") {
 		t.Fatal("value removed despite refusal")
+	}
+}
+
+func TestReplaceRecipeTokenIsServerOnlyAndGuarded(t *testing.T) {
+	f := newCredFixture(t, config.Config{}, nil)
+	seed := config.StaticToken{Name: "atl", Provider: "atlassian", Template: "atlassian", Label: "Atlassian",
+		Env: []string{"JIRA_API_TOKEN"}, Egress: []config.TokenEgress{{Host: "acme.atlassian.net"}},
+		ConfigEnv: map[string]string{"JIRA_URL": "https://acme.atlassian.net"}}
+	if err := f.cm.PutTokens([]config.StaticToken{seed}, map[string][]byte{"atl": []byte("old")}, true); err != nil {
+		t.Fatal(err)
+	}
+	from, _ := f.cm.TokenEntry("atl")
+	built := from.Clone()
+	built.Kind, built.Env = "jira-scoped", []string{"JIRA_API_TOKEN"}
+	built.Egress = []config.TokenEgress{{Host: "api.atlassian.com"}}
+	built.ConfigEnv = map[string]string{"JIRA_URL": "https://api.atlassian.com/ex/jira/x"}
+	built.Label, built.Prod = "Work", true
+
+	// Refused: nothing client-controlled outside Label/Prod/Description moves.
+	for name, c := range map[string]struct {
+		mut  func(*config.StaticToken)
+		from func(*config.StaticToken)
+		val  string
+	}{
+		"name":     {mut: func(e *config.StaticToken) { e.Name = "other" }, val: "new"},
+		"template": {mut: func(e *config.StaticToken) { e.Template = "sentry" }, val: "new"},
+		"provider": {mut: func(e *config.StaticToken) { e.Provider = "other" }, val: "new"},
+		"empty":    {mut: func(*config.StaticToken) {}, val: ""},
+		"stale":    {mut: func(*config.StaticToken) {}, from: func(e *config.StaticToken) { e.Env = []string{"OLD_TOKEN"} }, val: "new"},
+	} {
+		b, fr := built.Clone(), from.Clone()
+		c.mut(&b)
+		if c.from != nil {
+			c.from(&fr)
+		}
+		if err := f.cm.ReplaceRecipeToken(fr, b, []byte(c.val)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if err := f.cm.ReplaceRecipeToken(config.StaticToken{Name: "nope", Template: "atlassian"}, config.StaticToken{Name: "nope", Template: "atlassian"}, []byte("v")); !errors.Is(err, ErrCredNotFound) {
+		t.Errorf("missing token: %v", err)
+	}
+	if got := f.file(t).StaticTokens[0]; !reflect.DeepEqual(got, from) || string(f.vals.m["atl"]) != "old" {
+		t.Fatalf("a refused rebuild changed something: %+v %q", got, f.vals.m["atl"])
+	}
+	stale := from.Clone()
+	stale.Env = []string{"OLD_TOKEN"}
+	if err := f.cm.ReplaceRecipeToken(stale, built, []byte("new")); !errors.Is(err, ErrCredChanged) {
+		t.Errorf("stale from: %v", err)
+	}
+
+	// Allowed: the kind-decided fields and the label/prod move, the rest stays.
+	if err := f.cm.ReplaceRecipeToken(from, built, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	got := f.file(t).StaticTokens[0]
+	want := from.Clone()
+	want.Kind, want.Egress, want.ConfigEnv, want.Label, want.Prod = built.Kind, built.Egress, built.ConfigEnv, "Work", true
+	if !reflect.DeepEqual(got, want) || string(f.vals.m["atl"]) != "new" {
+		t.Fatalf("got %+v value %q\nwant %+v", got, f.vals.m["atl"], want)
+	}
+	if a := f.rec.actions(); a[len(a)-1] != broker.CredUpdated {
+		t.Fatalf("audit %+v", f.rec.events)
+	}
+}
+
+func TestReplaceRecipeTokenAuditFailureKeepsTheEntry(t *testing.T) {
+	f := newCredFixture(t, config.Config{}, nil)
+	seed := config.StaticToken{Name: "atl", Provider: "atlassian", Template: "atlassian",
+		Env: []string{"JIRA_API_TOKEN"}, Egress: []config.TokenEgress{{Host: "acme.atlassian.net"}}}
+	if err := f.cm.PutTokens([]config.StaticToken{seed}, map[string][]byte{"atl": []byte("old")}, true); err != nil {
+		t.Fatal(err)
+	}
+	from, _ := f.cm.TokenEntry("atl")
+	built := from.Clone()
+	built.Kind, built.Egress = "jira-scoped", []config.TokenEgress{{Host: "api.atlassian.com"}}
+	f.rec.err = errors.New("audit down")
+	if err := f.cm.ReplaceRecipeToken(from, built, []byte("new")); !errors.Is(err, ErrCredPersist) {
+		t.Fatalf("got %v", err)
+	}
+	if got := f.file(t).StaticTokens[0]; !reflect.DeepEqual(got, from) {
+		t.Fatalf("the entry changed: %+v", got)
+	}
+	if e, _ := f.cm.TokenEntry("atl"); !reflect.DeepEqual(e, from) {
+		t.Fatalf("the manager's copy changed: %+v", e)
 	}
 }

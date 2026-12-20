@@ -483,6 +483,7 @@ type TokenMeta struct {
 	Label         string          `json:"label,omitempty"`
 	Prod          bool            `json:"prod,omitempty"`
 	Description   string          `json:"description,omitempty"`
+	Kind          string          `json:"kind,omitempty"` // the recipe kind it was made as (#460); empty for the first
 	Env           []string        `json:"env"`
 	ConfigEnvKeys []string        `json:"config_env_keys"`
 	Hosts         []TokenHostMeta `json:"hosts"`
@@ -496,7 +497,7 @@ func (m *ProfileManager) StaticTokenMeta() []TokenMeta {
 	defer m.mu.Unlock()
 	out := make([]TokenMeta, 0, len(m.tokens))
 	for _, e := range m.tokens {
-		tm := TokenMeta{Name: e.Name, Provider: e.Provider, Label: e.Label, Prod: e.Prod, Description: e.Description,
+		tm := TokenMeta{Name: e.Name, Provider: e.Provider, Label: e.Label, Prod: e.Prod, Description: e.Description, Kind: e.Kind,
 			Env: slices.Clone(e.Env), ConfigEnvKeys: slices.Sorted(maps.Keys(e.ConfigEnv)), Hosts: []TokenHostMeta{}}
 		if tm.Env == nil {
 			tm.Env = []string{}

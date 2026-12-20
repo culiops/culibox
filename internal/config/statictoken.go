@@ -82,6 +82,12 @@ type StaticToken struct {
 	// like Provider: it lets the edit form reopen with the right fields, and it
 	// is not part of DefHash because it changes nothing a box sees.
 	Template string `json:"template,omitempty"`
+	// Kind is which kind of the recipe this token was made as (#460), "" for the
+	// recipe's first (default) kind, so a classic token is saved exactly as
+	// before. It decides what a box gets (the Library leave-out of an MCP
+	// server), so it is part of DefHash and of the credentials.json version
+	// (credfile.FormatVersion).
+	Kind string `json:"kind,omitempty"`
 }
 
 const (
@@ -218,6 +224,9 @@ func (e StaticToken) Validate() error {
 	}
 	if e.Provider != "" && !tokenProviderRe.MatchString(e.Provider) {
 		return f("provider", "%q must be lowercase letters, digits and - (at most 32)", e.Provider)
+	}
+	if e.Kind != "" && !recipeKindIDRe.MatchString(e.Kind) {
+		return f("kind", "%q must be lowercase letters, digits, _ and - (at most 32, starting with a letter)", e.Kind)
 	}
 	if len(e.Label) > maxTokenLabel || hasControl(e.Label) {
 		return f("label", "at most %d characters, no control characters", maxTokenLabel)

@@ -205,12 +205,12 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			kept = append(kept, srv)
 		}
 		set.MCP = kept
-		// A server left out as stale or too long still holds its name. If a later
+		// A server left out as stale, too long or of a kind the entry cannot use still holds its name. If a later
 		// entry took it, the name would change meaning between sessions: this
 		// entry's server would lose it back once its token is bound again. A
 		// server of this pick's own is checked before, so the two never clash here.
 		for _, d := range set.Drops[dropsFrom:] {
-			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong {
+			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong || d.Code == bundle.CodeTokenKind {
 				seen[d.Name] = true
 			}
 		}
@@ -318,11 +318,34 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	}
 	var candidates []string
 	byName := map[string]config.StaticToken{}
+	// leftOut: the bound tokens of the provider whose kind the entry does not
+	// work with (#460), by name, each with the entry's own words. They are not
+	// candidates, whatever the pick says. Only an exact match of a recorded kind
+	// leaves one out: "" (the first kind) and an unknown kind never match.
+	leftOut := map[string]string{}
+	var leftOutFirst string // the first left-out token in bound order
 	for _, t := range bound {
-		if t.Provider == e.Needs.Provider && !slices.Contains(candidates, t.Name) {
-			candidates = append(candidates, t.Name)
-			byName[t.Name] = t
+		if t.Provider != e.Needs.Provider || slices.Contains(candidates, t.Name) {
+			continue
 		}
+		if reason, ok := e.Needs.leaveOutReason(t.Kind); ok {
+			if len(leftOut) == 0 {
+				leftOutFirst = reason
+			}
+			leftOut[t.Name] = reason
+			continue
+		}
+		candidates = append(candidates, t.Name)
+		byName[t.Name] = t
+	}
+	// noToken: no token of the provider can start the server. When every bound
+	// one was left out by its kind the entry's reason says so; none bound at all
+	// needs a token.
+	noToken := func(name string) bundle.Drop {
+		if len(leftOut) > 0 {
+			return kindDrop(e, name, "", label, leftOutFirst)
+		}
+		return credentialDrop(e.Name, name, label)
 	}
 	choose := bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice, Entry: e.Name,
 		Provider: label, Reason: fmt.Sprintf(ReasonTokenChoiceFmt, label)}
@@ -333,7 +356,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 		// No choice: the one bound token of the provider, named after the entry.
 		switch len(candidates) {
 		case 0:
-			s.Drops = append(s.Drops, credentialDrop(e.Name, e.Name, label))
+			s.Drops = append(s.Drops, noToken(e.Name))
 		case 1:
 			s.addStdio(e, e.Name, candidates[0], byName, label, launcher)
 		default:
@@ -348,7 +371,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 		if len(candidates) > 0 {
 			s.Drops = append(s.Drops, choose)
 		} else {
-			s.Drops = append(s.Drops, credentialDrop(e.Name, e.Name, label))
+			s.Drops = append(s.Drops, noToken(e.Name))
 		}
 		return
 	}
@@ -357,6 +380,8 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	for _, t := range saved {
 		name, ok := ServerName(e.Name, saved, t)
 		switch {
+		case leftOut[t] != "":
+			s.Drops = append(s.Drops, kindDrop(e, name, t, label, leftOut[t]))
 		case !slices.Contains(candidates, t):
 			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeTokenStale,
 				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonTokenStaleFmt, label, t)})
@@ -524,6 +549,14 @@ func tokenProvides(t config.StaticToken, vars []VarMap) bool {
 		}
 	}
 	return true
+}
+
+// kindDrop is the server left out because its token is of a kind the entry does
+// not work with: the entry's own words say why and what to do instead. token is
+// set for a server named after a chosen token, "" for the entry's one server.
+func kindDrop(e Entry, name, token, label, reason string) bundle.Drop {
+	return bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeTokenKind, Entry: e.Name,
+		Provider: label, Token: token, Reason: reason}
 }
 
 func credentialDrop(entry, name, label string) bundle.Drop {

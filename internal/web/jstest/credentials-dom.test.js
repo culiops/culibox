@@ -4161,3 +4161,431 @@ test("Use in project: a Box project's done line has no moved note", async () => 
   await settle();
   assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent));
 });
+
+// --- #460 token kinds in the token form (Detect, progress, outcomes, warnings, kind change) -------------------------
+
+const atlTpl = { id: "atlassian", provider: "atlassian", label: "Atlassian", group: "tokens", values: ["API token"], value_hint: "Create it at id.atlassian.com.", fields: [
+  { key: "site", label: "Site", kind: "url", hint: "Like https://yourcompany.atlassian.net" },
+  { key: "email", label: "Email", kind: "text" },
+  { key: "kind", label: "Token kind", kind: "select", options: [{ value: "detect", label: "Detect" }, { value: "classic", label: "Classic" }, { value: "jira-scoped", label: "Jira scoped" }, { value: "confluence-scoped", label: "Confluence scoped" }] },
+  { key: "cloud_id", label: "Cloud ID", kind: "text", hint: "From the site's tenant_info page.", when: { key: "kind", values: ["jira-scoped", "confluence-scoped"] } },
+] };
+const CHECKING = "Checking the token…";
+const noChoice = (text) => text.includes("Choose the kind of token");
+
+// A deferred answer, so a test can look at the form while the save is still running.
+function later() {
+  let resolve, reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+const refusal = (msg, status, body) => Object.assign(new Error(msg), { status, body });
+const kindSelect = (root) => root.querySelectorAll("select")[0];
+const posts = (p) => p.calls.filter((c) => c.method === "POST");
+
+// An Atlassian form in a host, filled in; `post` answers the from-template POST.
+async function atlForm(post, { entry, framed } = {}) {
+  const p = page({ tab: true });
+  const { opts, events } = hostOpts();
+  if (framed) opts.head = new Node("div"); // the drawer: its refused-Save line is in the foot
+  const base = credReply({ names: ["atlassian"], templates: [atlTpl] });
+  p.box.reply = (path, o) => (path === "/api/credentials/tokens/from-template" ? post(o) : base(path));
+  if (entry) opts.entry = { name: "atlassian", form: atlTpl };
+  await p.box.credTokenAdd(null, entry ? undefined : "atlassian", opts);
+  fieldIn(opts.host, "ct-atlassian-site").value = "https://acme.atlassian.net";
+  fieldIn(opts.host, "ct-atlassian-email").value = "me@acme.test";
+  fieldIn(opts.host, "ct-atlassian-v0").value = "tok-1";
+  return { p, opts, events };
+}
+const lineTexts = (root, cls) => root.querySelectorAll("p." + cls).filter((n) => !n.hidden).map((n) => n.textContent);
+
+test("kinds: hints sit under their fields and under the value; the kind select starts on Detect and the cloud ID waits", async () => {
+  const { opts } = await atlForm(() => ({ names: ["atlassian"] }));
+  const text = opts.host.textContent;
+  assert.ok(text.includes("Like https://yourcompany.atlassian.net"), "the site hint");
+  assert.ok(text.includes("Create it at id.atlassian.com."), "the value hint");
+  const site = fieldIn(opts.host, "ct-atlassian-site");
+  assert.strictEqual(site.parent.querySelectorAll("p.hint")[0].textContent, "Like https://yourcompany.atlassian.net", "under the field it belongs to");
+  const sel = kindSelect(opts.host);
+  assert.strictEqual(sel.value, "detect");
+  assert.deepStrictEqual(sel.children.map((o) => o.textContent), ["Detect", "Classic", "Jira scoped", "Confluence scoped"]);
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-cloud_id").parent.hidden, true, "the cloud ID is hidden while the kind is Detect");
+  sel.value = "jira-scoped"; sel.onchange();
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-cloud_id").parent.hidden, false);
+});
+
+test("kinds: Save sends kind detect by default, shows Checking the token… with Save off until the reply, then clears it", async () => {
+  const d = later();
+  const { p, opts, events } = await atlForm(() => d.promise);
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.strictEqual(posts(p)[0].body.fields.kind, "detect");
+  assert.ok(opts.host.textContent.includes(CHECKING), "the progress line is there");
+  assert.deepStrictEqual(lineTexts(opts.host, "hint").filter((t) => t === CHECKING), [CHECKING], "and visible");
+  assert.strictEqual(btnIn(opts.foot, "Save").disabled, true, "Save is off while it runs");
+  btnIn(opts.foot, "Save").onclick(); await settle();
+  assert.strictEqual(posts(p).length, 1, "a second press sends nothing");
+  d.resolve({ names: ["atlassian"], kind: "classic" });
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+  assert.ok(!lineTexts(opts.host, "hint").includes(CHECKING), "the progress line is gone");
+});
+
+test("kinds: a network error or a refusal takes the progress line away and Save is on again", async () => {
+  for (const err of [new Error("Failed to fetch"), refusal("that name is reserved", 400, { error: "that name is reserved" })]) {
+    const { p, opts, events } = await atlForm(() => Promise.reject(err));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.ok(!lineTexts(opts.host, "hint").includes(CHECKING), "no progress line left");
+    assert.strictEqual(btnIn(opts.foot, "Save").disabled, false);
+    assert.deepStrictEqual(events, []);
+    assert.strictEqual(posts(p).length, 1);
+  }
+});
+
+const noKind422 = () => Promise.reject(refusal("Atlassian refused this email and token on the site and on api.atlassian.com", 422, { error: "Atlassian refused this email and token on the site and on api.atlassian.com", detect: { outcomes: ["Atlassian refused this email and token on the site and on api.atlassian.com", "Could not read the cloud ID of acme.atlassian.net"], ask: ["cloud_id"] } }));
+
+test("kinds: a 422 shows each outcome line, asks for the cloud ID, leaves the kind on no choice and refuses a Save with no choice", async () => {
+  const { p, opts, events } = await atlForm(noKind422);
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const lines = lineTexts(opts.host, "warnline");
+  assert.ok(lines.includes("Atlassian refused this email and token on the site and on api.atlassian.com"));
+  assert.ok(lines.includes("Could not read the cloud ID of acme.atlassian.net"));
+  assert.ok(lines.some(noChoice), "one line says to choose the kind");
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-cloud_id").parent.hidden, false, "the cloud ID is shown although the kind is not scoped");
+  const sel = kindSelect(opts.host);
+  assert.strictEqual(sel.value, "", "no kind is chosen");
+  assert.ok(sel.children.some((o) => o.textContent === "Choose…" && o.value === ""), "the empty choice is an option");
+  assert.strictEqual(btnIn(opts.foot, "Save").disabled, false);
+  assert.deepStrictEqual(events, []);
+  assert.ok(opts.host.textContent.includes("Could not find the token kind; see above."), "a pointer in the form's error line");
+  assert.ok(!opts.host.textContent.includes("paste the token again"));
+  // Save again without choosing: refused on the page, nothing is sent.
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "tok-1", "the pasted token is still in its input after a failed detection");
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.strictEqual(posts(p).length, 1, "no second request");
+  assert.ok(opts.host.textContent.includes("Choose the kind of token first."), "the refusal is said");
+});
+
+test("kinds: in the drawer a 422 also writes the pointer in the footer message", async () => {
+  const { opts } = await atlForm(noKind422, { framed: true });
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.ok(opts.foot.textContent.includes("Could not find the token kind; see above."));
+});
+
+test("kinds: after a 422 the user picks a scoped kind and the body carries kind and cloud_id", async () => {
+  let n = 0;
+  const { p, opts, events } = await atlForm(() => (++n === 1 ? noKind422() : { names: ["atlassian"], kind: "jira-scoped" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const sel = kindSelect(opts.host);
+  sel.value = "jira-scoped"; sel.onchange();
+  fieldIn(opts.host, "ct-atlassian-cloud_id").value = " c-123 ";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.strictEqual(posts(p).length, 2);
+  assert.strictEqual(posts(p)[1].body.fields.kind, "jira-scoped");
+  assert.strictEqual(posts(p)[1].body.fields.cloud_id, "c-123");
+  assert.deepStrictEqual(posts(p)[1].body.values, ["tok-1"], "the kept token is what is sent again");
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "", "and it is cleared after the success");
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+  assert.ok(!opts.host.textContent.includes("Atlassian refused"), "the old outcome lines went with the retry");
+});
+
+test("kinds: a classic choice after a 422 still sends the asked cloud ID, as the ruling says", async () => {
+  let n = 0;
+  const { p, opts } = await atlForm(() => (++n === 1 ? noKind422() : { names: ["atlassian"] }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const sel = kindSelect(opts.host);
+  sel.value = "classic"; sel.onchange();
+  fieldIn(opts.host, "ct-atlassian-cloud_id").value = "c-9";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual([posts(p)[1].body.fields.kind, posts(p)[1].body.fields.cloud_id], ["classic", "c-9"]);
+});
+
+test("kinds: a 201 with warnings keeps the form open with each warning line and a Done button; Done reports the names", async () => {
+  const { opts, events } = await atlForm(() => ({ names: ["atlassian"], warnings: ["This is an organization token: it cannot read issues.", "Second line."], kind: "classic" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [], "nothing is reported yet: the form is still open");
+  const lines = lineTexts(opts.host, "warnline");
+  assert.deepStrictEqual(lines.filter((t) => t.startsWith("This is an") || t === "Second line."), ["This is an organization token: it cannot read issues.", "Second line."]);
+  assert.ok(opts.host.textContent.includes("Saved atlassian."), "the token is said to be saved");
+  assert.strictEqual(btnIn(opts.foot, "Save"), undefined, "Save is Done now");
+  assert.strictEqual(btnIn(opts.foot, "Cancel"), undefined, "Cancel reads Close: nothing suggests the save can be undone");
+  assert.ok(btnIn(opts.foot, "Close"));
+  const inputs = [...opts.host.querySelectorAll("input"), ...opts.host.querySelectorAll("select"), ...opts.host.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 5 && inputs.every((x) => x.disabled), "every field is locked while the form waits for Done");
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "", "the value is cleared");
+  assert.ok(opts.host.querySelectorAll("button").filter((x) => x.className.split(" ").includes("tile")).every((x) => x.disabled), "the provider tiles are off while the form waits for Done");
+  btnIn(opts.foot, "Done").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: leaving a form held for its warnings still reports the saved name", async () => {
+  const { opts, events } = await atlForm(() => ({ names: ["atlassian"], warnings: ["Careful."] }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  btnIn(opts.foot, "Close").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: the pasted token stays in its input only after a failed detection; a 400, a 500, a network error and a 201 clear it, and no form state holds it", async () => {
+  const cases = [
+    ["400", () => Promise.reject(refusal("that name is reserved", 400, { error: "that name is reserved" })), false],
+    ["500", () => Promise.reject(refusal("could not check the token kind", 500, { error: "could not check the token kind" })), false],
+    ["network", () => Promise.reject(new Error("Failed to fetch")), false],
+    ["422 without detect", () => Promise.reject(refusal("x", 422, { error: "x" })), false],
+    ["201", () => ({ names: ["atlassian"] }), false],
+    ["201 with warnings", () => ({ names: ["atlassian"], warnings: ["Careful."] }), false],
+    ["422 with detect", noKind422, true],
+  ];
+  for (const [what, post, kept] of cases) {
+    const { p, opts } = await atlForm(post);
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0") ? fieldIn(opts.host, "ct-atlassian-v0").value : "", kept ? "tok-1" : "", what);
+    const state = JSON.stringify(p.box.credState());
+    assert.ok(!state.includes("tok-1"), what + ": the form state never holds the token");
+  }
+});
+
+test("kinds: a 201 with no warnings closes as before", async () => {
+  const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "classic" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: the Library entry's form does the same (progress, outcomes, ask field)", async () => {
+  const d = later();
+  const { p, opts } = await atlForm(() => d.promise, { entry: true });
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.strictEqual(posts(p)[0].body.entry, "atlassian");
+  assert.strictEqual(posts(p)[0].body.fields.kind, "detect");
+  assert.ok(lineTexts(opts.host, "hint").includes(CHECKING));
+  assert.strictEqual(btnIn(opts.foot, "Save").disabled, true);
+  d.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token."], ask: ["cloud_id"] } }));
+  await settle();
+  assert.ok(!lineTexts(opts.host, "hint").includes(CHECKING));
+  assert.ok(opts.host.textContent.includes("Atlassian refused this email and token."));
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-cloud_id").parent.hidden, false);
+  assert.strictEqual(kindSelect(opts.host).value, "");
+});
+
+test("kinds: server text is drawn as text, never as markup", async () => {
+  const { opts } = await atlForm(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["<img src=x onerror=alert(1)>"] } })));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.strictEqual(opts.host.querySelectorAll("img").length, 0);
+  assert.ok(opts.host.textContent.includes("<img src=x onerror=alert(1)>"));
+});
+
+test("a form with no kinds keeps today's behaviour: no progress line, no kind in the body, closes on 201", async () => {
+  const p = page({ tab: true });
+  const { opts, events } = hostOpts();
+  p.box.reply = credReply();
+  await p.box.credTokenAdd(null, "sentry", opts);
+  fieldIn(opts.host, "ct-sentry-name").value = "sentry-prod";
+  fieldIn(opts.host, "ct-sentry-v0").value = "tok-123";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.ok(!("kind" in posts(p)[0].body.fields));
+  assert.deepStrictEqual(events, [["created", ["sentry-eu-prod"], "token"], ["close"]]);
+});
+
+// The edit view: PUT with a replacement value.
+function atlEdit(put) {
+  const p = page({ tab: true });
+  p.box.reply = (path, o) => (o && o.method === "PUT" ? put(o) : {});
+  const entry = { kind: "token", name: "atl", provider: "atlassian", template: "atlassian", label: "", description: "", prod: false, env: ["JIRA_API_TOKEN"], hosts: ["acme.atlassian.net"], value_kind: "store", source: "web", status: "ok", used_by: [],
+    entry: { name: "atl", provider: "atlassian", template: "atlassian", env: ["JIRA_API_TOKEN"], egress: ["acme.atlassian.net"] } };
+  p.box.credTokenEdit(entry);
+  const body = p.byId["creds-body"];
+  fieldIn(body, "cte-value").value = "new-token";
+  return { p, body };
+}
+const runSave = (p) => vmEval(p, "credFormRun()");
+
+test("kinds edit: progress while the new value is checked, then the kind-changed line and a Done button", async () => {
+  const d = later();
+  const { p, body } = atlEdit(() => d.promise);
+  const run = runSave(p);
+  await settle();
+  assert.ok(lineTexts(body, "hint").includes(CHECKING));
+  assert.strictEqual(p.byId["cred-form-save"].disabled, true);
+  d.resolve({ names: ["atl"], kind_changed: "Classic → Jira scoped", warnings: ["Careful."] });
+  await run;
+  assert.ok(!lineTexts(body, "hint").includes(CHECKING));
+  assert.ok(body.textContent.includes("Token kind changed: Classic → Jira scoped"));
+  assert.ok(body.textContent.includes("Careful."));
+  assert.strictEqual(p.byId["cred-form-save"].textContent, "Done");
+  assert.strictEqual(p.byId["cred-form-save"].disabled, false);
+  assert.strictEqual(p.byId["cred-form-cancel"].textContent, "Close");
+  const inputs = [...body.querySelectorAll("input"), ...body.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 3 && inputs.every((x) => x.disabled), "the edit fields are locked while the form waits for Done");
+  assert.strictEqual(fieldIn(body, "cte-value").value, "", "the value is cleared");
+});
+
+test("kinds edit: a 422 shows the outcome lines and the delete-and-add line, and never an ask input", async () => {
+  const { p, body } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token on the site and on api.atlassian.com"], ask: ["cloud_id"] } })));
+  await runSave(p);
+  assert.ok(!lineTexts(body, "hint").includes(CHECKING));
+  const lines = lineTexts(body, "warnline");
+  assert.ok(lines.includes("Atlassian refused this email and token on the site and on api.atlassian.com"));
+  assert.ok(lines.includes("To use this token as a different kind on this site, delete it and add it again."));
+  assert.strictEqual(fieldIn(body, "ct-atlassian-cloud_id"), undefined);
+  assert.strictEqual(body.querySelectorAll("select").length, 0, "no kind choice on an edit");
+  assert.ok(body.textContent.includes("Could not check the new token; see above."), "the pointer in the error line");
+  assert.strictEqual(fieldIn(body, "cte-value").value, "", "an edit never keeps the value");
+  assert.strictEqual(p.byId["cred-form-save"].disabled, false);
+});
+
+test("kinds edit: a 422 flagged other_kind advises delete and add, with no ask", async () => {
+  const { p, body } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token on acme.atlassian.net", "could not reach api.atlassian.com"], other_kind: true } })));
+  await runSave(p);
+  const lines = lineTexts(body, "warnline");
+  assert.ok(lines.includes("could not reach api.atlassian.com"));
+  assert.ok(lines.includes("To use this token as a different kind on this site, delete it and add it again."));
+  assert.strictEqual(body.querySelectorAll("select").length, 0, "no kind choice on an edit");
+});
+
+test("kinds edit: a 422 that asked for no Cloud ID does not advise delete and add (the stored token still works)", async () => {
+  for (const detect of [
+    { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"] },
+    { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"], ask: [] },
+    { outcomes: ["the token is valid but lacks a read scope: add read:jira-work"], ask: [] },
+  ]) {
+    const { p, body } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect })));
+    await runSave(p);
+    const lines = lineTexts(body, "warnline");
+    assert.deepStrictEqual(lines, detect.outcomes, "only the server's outcome lines");
+    assert.ok(!body.textContent.includes("delete it and add it again"));
+    assert.ok(body.textContent.includes("Could not check the new token; see above."));
+  }
+});
+
+// #460: the lines sit at the bottom of a tall form; the first one is brought into view once per reply.
+async function withScrollLog(fn) {
+  const log = [];
+  Node.prototype.scrollIntoView = function (o) { log.push([this.className, this.textContent, JSON.parse(JSON.stringify(o))]); };
+  try { await fn(log); } finally { delete Node.prototype.scrollIntoView; }
+}
+
+test("kinds: a 422 with detect scrolls its first outcome line into view, once", async () => {
+  await withScrollLog(async (log) => {
+    const { opts } = await atlForm(noKind422);
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(log, [["hint warnline", "Atlassian refused this email and token on the site and on api.atlassian.com", { block: "center" }]]);
+  });
+});
+
+test("kinds: a held save with a warning scrolls its first line into view, once", async () => {
+  await withScrollLog(async (log) => {
+    const { opts } = await atlForm(() => ({ names: ["atlassian"], warnings: ["Careful."] }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(log, [["hint warnline", "Saved atlassian.", { block: "center" }]]);
+  });
+});
+
+test("kinds edit: a 422 with detect and a held save each scroll their first line into view", async () => {
+  await withScrollLog(async (log) => {
+    const { p } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"], ask: [] } })));
+    await runSave(p);
+    assert.deepStrictEqual(log.map((x) => x[1]), ["Atlassian refused this email and token on acme.atlassian.net"]);
+  });
+  await withScrollLog(async (log) => {
+    const { p } = atlEdit(() => ({ names: ["atl"], kind_changed: "Classic → Jira scoped" }));
+    await runSave(p);
+    assert.deepStrictEqual(log.map((x) => x[1]), ["Token kind changed: Classic → Jira scoped"]);
+  });
+});
+
+test("kinds edit: a value saved without a check shows its lines, ignores non-strings and holds the form", async () => {
+  const lines = ["Could not check the new value on acme.atlassian.net; it is saved as a Classic API token like before."];
+  const { p, body } = atlEdit(() => ({ names: ["atl"], unchecked: [...lines, "", 7, null] }));
+  await runSave(p);
+  for (const l of lines) assert.ok(body.textContent.includes(l), l);
+  assert.strictEqual(p.byId["cred-form-save"].textContent, "Done");
+  assert.strictEqual(p.byId["cred-form-cancel"].textContent, "Close");
+  const inputs = [...body.querySelectorAll("input"), ...body.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 3 && inputs.every((x) => x.disabled), "the edit fields are locked while the form waits for Done");
+  assert.strictEqual(fieldIn(body, "cte-value").value, "", "the value is cleared");
+});
+
+test("kinds: a plain successful save with no notices scrolls nothing, and neither does a form with no scrollIntoView", async () => {
+  await withScrollLog(async (log) => {
+    const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "classic" }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+    assert.deepStrictEqual(log, []);
+  });
+  const { opts } = await atlForm(noKind422); // the fake DOM has no scrollIntoView here: no throw
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.ok(lineTexts(opts.host, "warnline").length > 0);
+});
+
+test("kinds: a 201 saved as a kind other than the first says which, from the form's own labels, and holds the form", async () => {
+  const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "jira-scoped" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [], "the form is still open");
+  const lines = lineTexts(opts.host, "warnline");
+  assert.deepStrictEqual(lines, ["Saved atlassian.", "Saved as Jira scoped."]);
+  assert.ok(btnIn(opts.foot, "Done"));
+  btnIn(opts.foot, "Done").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: a 201 saved as the first kind, an unknown kind or none says nothing extra and closes", async () => {
+  for (const kind of ["classic", "no-such-kind", "<b>x</b>", undefined]) {
+    const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]], "kind " + kind);
+  }
+});
+
+test("kinds: a kind the user chose by hand after a failed detection is not announced again", async () => {
+  let n = 0;
+  const { opts, events } = await atlForm(() => (++n === 1 ? noKind422() : { names: ["atlassian"], kind: "jira-scoped" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const sel = kindSelect(opts.host);
+  sel.value = "jira-scoped"; sel.onchange();
+  fieldIn(opts.host, "ct-atlassian-cloud_id").value = "c-123";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: the kind line comes before the warnings, as text", async () => {
+  const { opts } = await atlForm(() => ({ names: ["atlassian"], kind: "confluence-scoped", warnings: ["Careful."] }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(lineTexts(opts.host, "warnline"), ["Saved atlassian.", "Saved as Confluence scoped.", "Careful."]);
+});
+
+test("kinds edit: an edit with no new value shows no progress line", async () => {
+  const d = later();
+  const { p, body } = atlEdit(() => d.promise);
+  fieldIn(body, "cte-value").value = "";
+  const run = runSave(p);
+  await settle();
+  assert.ok(!lineTexts(body, "hint").includes(CHECKING));
+  d.resolve({ names: ["atl"] });
+  await run;
+});

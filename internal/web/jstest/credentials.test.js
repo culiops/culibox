@@ -1517,3 +1517,37 @@ test("the allow_iam hint in the connection editor matches the grant panel's line
     assert.ok(!src.includes("data-read blocks are advisory"), f + " has no older, narrower wording");
   }
 });
+
+// --- #460 token kinds: hints, Detect, the kind and the asked fields in the body ---------------------------
+
+const ATL = { id: "atlassian", provider: "atlassian", label: "Atlassian", group: "tokens", values: ["API token"], value_hint: "Create it at id.atlassian.com.", fields: [
+  { key: "site", label: "Site", kind: "url", hint: "Like https://yourcompany.atlassian.net" },
+  { key: "email", label: "Email", kind: "text" },
+  { key: "kind", label: "Token kind", kind: "select", options: [{ value: "detect", label: "Detect" }, { value: "classic", label: "Classic" }, { value: "jira-scoped", label: "Jira scoped" }, { value: "confluence-scoped", label: "Confluence scoped" }] },
+  { key: "cloud_id", label: "Cloud ID", kind: "text", hint: "From the site's tenant_info page.", when: { key: "kind", values: ["jira-scoped", "confluence-scoped"] } },
+] };
+
+test("templateForm keeps each field's hint and the template's value hint; the kind select starts on Detect", () => {
+  const f = templateForm(ATL);
+  assert.deepStrictEqual(f.fields.map((x) => x.hint || ""), ["Like https://yourcompany.atlassian.net", "", "", "From the site's tenant_info page."]);
+  assert.strictEqual(f.valueHint, "Create it at id.atlassian.com.");
+  const kind = f.fields.find((x) => x.key === "kind");
+  assert.strictEqual(kind.def, "detect");
+  assert.strictEqual(templateForm(TPLS.sentry).valueHint, "");
+});
+
+test("fromTemplateBody sends kind: Detect when nothing was chosen, the choice when there is one, and keeps an empty choice empty", () => {
+  const send = (fields, ask) => fromTemplateBody(ATL, { name: "a", fields, values: ["t"], ask }, "").fields;
+  assert.deepStrictEqual(send({ site: "s", email: "e" }), { site: "s", email: "e", kind: "detect" });
+  assert.deepStrictEqual(send({ site: "s", email: "e", kind: "classic", cloud_id: "x" }), { site: "s", email: "e", kind: "classic" }, "a hidden field stays out");
+  assert.deepStrictEqual(send({ kind: "jira-scoped", cloud_id: " c1 " }), { site: "", email: "", kind: "jira-scoped", cloud_id: "c1" });
+  assert.strictEqual(send({ kind: "" }).kind, "", "the explicit no-choice state is not turned back into detect");
+});
+
+test("fromTemplateBody sends a field the server asked for even when its condition is not met", () => {
+  const f = fromTemplateBody(ATL, { name: "a", fields: { kind: "classic", cloud_id: "c1" }, values: ["t"], ask: ["cloud_id"] }, "").fields;
+  assert.strictEqual(f.kind, "classic");
+  assert.strictEqual(f.cloud_id, "c1");
+  const g = fromTemplateBody(ATL, { name: "a", fields: { kind: "classic", cloud_id: "c1" }, values: ["t"], ask: ["site"] }, "").fields;
+  assert.ok(!("cloud_id" in g), "only the asked key is let through");
+});

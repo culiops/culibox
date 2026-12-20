@@ -29,16 +29,36 @@ import (
 //
 // RULE: any new key that restricts, scopes or contains something (a revoke or
 // deny list, a containment, egress or credential-scope field, at the top level
-// or inside an entry) MUST bump this number in the same change. A build that
-// reads a higher version loads no entry at all (it fails closed), so an older
-// build can never activate entries while ignoring a restriction it does not
-// know. A benign addition (a label, a display field) needs no bump. A missing
-// "version" key means 1, and version 1 is written without the key, so a build
-// from before this rule can still read the file after a rollback; only a later
-// version is written out (writeVersion). See docs/UPGRADING.md.
+// or inside an entry) MUST bump this number AND teach neededVersion to return
+// the new number for a file that uses the key, in the same change. Save writes
+// neededVersion, not FormatVersion, so a bump alone leaves the new key in a
+// file an older build still reads, and that build then activates entries while
+// ignoring the restriction it does not know. A build that reads a higher
+// version loads no entry at all (it fails closed). A benign addition (a label,
+// a display field) needs no bump. A missing "version" key means 1, and version
+// 1 is written without the key, so a build from before this rule can still
+// read the file after a rollback; only a later version is written out
+// (writeVersion). See docs/UPGRADING.md.
+//
+// Version 2 (#460): a static token's "kind" decides which Library MCP server a
+// box leaves out, so a file holding one is written as 2 and only then
+// (neededVersion). An older build loads no entry of such a file.
 //
 // It is a var only so a test can raise it.
-var FormatVersion = 1
+var FormatVersion = 2
+
+// neededVersion is the lowest format version that holds f without losing a
+// restriction: 2 when some static token has a kind, else 1. Save writes this,
+// not FormatVersion, so a file with no scoped token stays readable by a build
+// from before version 2, and removing the last one takes the file back to 1.
+func (f File) neededVersion() int {
+	for _, t := range f.StaticTokens {
+		if t.Kind != "" {
+			return 2
+		}
+	}
+	return 1
+}
 
 // writeVersion is what Save puts in the file for format version v: nothing for
 // version 1 (see FormatVersion), v itself for a later one.
@@ -252,7 +272,7 @@ func Save(dataDir string, f File) error {
 	if cur, _, _ := Load(dataDir); cur.CanSave() != nil {
 		return cur.CanSave()
 	}
-	f.Version = writeVersion(FormatVersion) // Load refused anything newer above
+	f.Version = writeVersion(f.neededVersion()) // Load refused anything newer above
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err

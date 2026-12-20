@@ -475,3 +475,41 @@ test("libRowsFor: an app row is read-only and says to turn it on from the projec
   assert.deepStrictEqual(libRowsFor(ENTRIES, "app"), [], "no app entry, no app row");
   assert.ok(libRowsFor(ENTRIES, "mcp").every((r) => !("note" in r)), "only an app row has a note");
 });
+
+// ---- #460: an entry that leaves a token kind out (shipped atlassian leaves out confluence-scoped) ------------------------
+
+const ATL_REASON = "mcp-atlassian cannot read Confluence with a scoped token; use the CLI: agentbox-env <token> -- curl …";
+const ATL_ENTRY = shipped("atlassian", "Jira issues and Confluence pages", "0.23.1", { provider: "atlassian", provider_label: "Atlassian", leave_out: [{ kind: "confluence-scoped", reason: ATL_REASON }] });
+const ATL_META = [
+  { name: "atl-c", provider: "atlassian", label: "Atlassian", kind: "confluence-scoped" },
+  { name: "atl-j", provider: "atlassian", label: "Atlassian", kind: "jira-scoped" },
+  { name: "atl", provider: "atlassian", label: "Atlassian" },
+];
+
+test("libTokenCands (#460): a token whose kind the entry leaves out is not a candidate; \"\" and an unknown kind never are left out", () => {
+  const d = proj({ tokens: ["atl-c", "atl-j", "atl"] });
+  assert.deepStrictEqual(libTokenCands(ATL_ENTRY, d, ATL_META), ["atl-j", "atl"]);
+  assert.deepStrictEqual(libTokenCands(ATL_ENTRY, proj({ tokens: ["atl-c", "atl-j", "atl", "atl-x"] }), ATL_META.concat([{ name: "atl-x", provider: "atlassian", kind: "no-such-kind" }])), ["atl-j", "atl", "atl-x"]);
+  // An entry with no leave_out keeps every bound token.
+  assert.deepStrictEqual(libTokenCands(Object.assign({}, ATL_ENTRY, { leave_out: undefined }), d, ATL_META), ["atl-c", "atl-j", "atl"]);
+  assert.deepStrictEqual(libTokenCands(Object.assign({}, ATL_ENTRY, { leave_out: [] }), d, ATL_META), ["atl-c", "atl-j", "atl"]);
+  // A malformed leave_out leaves nothing out.
+  assert.deepStrictEqual(libTokenCands(Object.assign({}, ATL_ENTRY, { leave_out: [null, { kind: "" }, "x", { reason: "r" }] }), d, ATL_META), ["atl-c", "atl-j", "atl"]);
+});
+
+test("libProblems (#460): only a left-out token bound is the entry's reason; a scoped pair starts the Jira one with no choice to make", () => {
+  assert.deepStrictEqual(libProblems(ATL_ENTRY, proj({ tokens: ["atl-c"] }), ATL_META), [{ code: "token_kind", text: ATL_REASON }]);
+  assert.strictEqual(libPhoneProblemText(libProblems(ATL_ENTRY, proj({ tokens: ["atl-c"] }), ATL_META)[0]), ATL_REASON);
+  assert.deepStrictEqual(libProblems(ATL_ENTRY, proj({ tokens: ["atl-c", "atl-j"] }), ATL_META), [], "one candidate: nothing to choose");
+  assert.strictEqual(libProblems(ATL_ENTRY, proj({ tokens: [] }), ATL_META)[0].code, "credential", "none bound: needs a token, as ever");
+  // A saved choice that is the left-out token alone: its own line by its tick, no second line at the entry.
+  const only = Object.assign({}, proj({ tokens: ["atl-c"] }), { tokens_chosen: ["atl-c"] });
+  assert.deepStrictEqual(libProblems(ATL_ENTRY, only, ATL_META), [{ code: "token_kind", token: "atl-c", text: ATL_REASON }]);
+  // Beside a token that starts, it is its own line and the other loads.
+  const mixed = Object.assign({}, proj({ tokens: ["atl-c", "atl-j"] }), { tokens_chosen: ["atl-c", "atl-j"] });
+  assert.deepStrictEqual(libProblems(ATL_ENTRY, mixed, ATL_META), [{ code: "token_kind", token: "atl-c", text: ATL_REASON }]);
+  // The group draws that name as a ticked row with its line, so unticking ends the problem.
+  const g = libTokenGroup(ATL_ENTRY, mixed, ATL_META);
+  assert.deepStrictEqual(g.rows, ["atl-j", "atl-c"]);
+  assert.deepStrictEqual(g.stale, [{ code: "token_kind", token: "atl-c", text: ATL_REASON }]);
+});

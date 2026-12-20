@@ -29,6 +29,7 @@ const (
 	CodeNotInLibrary  = "not_in_library" // the pick names an entry the Library does not hold
 	CodeStoreLocked   = "store_locked"   // the token's value is in the credential store, which is locked
 	CodeVMNotShared   = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
+	CodeTokenKind     = "token_kind"     // every bound token of the entry's provider is of a kind the entry does not work with (the drop's reason is the entry's own words)
 	CodeTokenStale    = "token_stale"    // a chosen token is no longer bound to the project (or no longer fits the entry)
 	CodeNameClash     = "name_clash"     // another Library server of the session already has this name
 	CodeNameTooLong   = "name_too_long"  // the server name derived from the entry and the token is over 63 characters

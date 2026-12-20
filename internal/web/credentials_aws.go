@@ -673,6 +673,8 @@ func writeCredErr(w http.ResponseWriter, err error) {
 		writeNoBroker(w)
 	case errors.Is(err, ErrCredExists):
 		writeErrCode(w, http.StatusConflict, err.Error(), "exists")
+	case errors.Is(err, ErrCredChanged):
+		writeErrCode(w, http.StatusConflict, err.Error(), "changed")
 	case errors.Is(err, ErrCredSeed):
 		writeErrCode(w, http.StatusConflict, err.Error(), "seed")
 	case errors.As(err, &inUse):

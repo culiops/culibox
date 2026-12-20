@@ -53,6 +53,7 @@ import (
 	"github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/storerefs"
 	"github.com/culiops/culibox/internal/terminal"
+	"github.com/culiops/culibox/internal/tokendetect"
 	"github.com/culiops/culibox/internal/web"
 	"github.com/culiops/culibox/internal/wsroots"
 )
@@ -1242,6 +1243,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		CredAWS:    credAWS,
 		CredAudit:  storeAudit,
 		CredGitHub: githubServiceFor(brokerSvc),
+		TokenDetect: tokendetect.Detector{Client: func(host string) *http.Client {
+			return egress.PinnedClient(host, egress.PinnedDialer{}, 5*time.Second)
+		}},
 
 		Version: version,
 		Commit:  buildCommit(),

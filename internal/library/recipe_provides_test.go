@@ -14,7 +14,7 @@ func TestRecipeTokenProvides(t *testing.T) {
 	inputs := map[string][]map[string]string{
 		"sentry":    {{"region": "us"}, {"region": "eu"}, {"region": "self", "url": "https://s.example.com"}},
 		"grafana":   {{"url": "https://g.grafana.net"}},
-		"atlassian": {{"url": "https://a.atlassian.net", "email": "a@b.c"}},
+		"atlassian": {{"url": "https://a.atlassian.net", "email": "a@b.c", "kind": "classic"}},
 	}
 	rs := library.ShippedRecipes()
 	for _, e := range library.Shipped() {

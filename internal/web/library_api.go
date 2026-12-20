@@ -153,10 +153,13 @@ type libraryEntryView struct {
 	ProviderLabel string             `json:"provider_label,omitempty"`
 	Auth          string             `json:"auth,omitempty"`
 	Token         string             `json:"token,omitempty"`
-	EveryBox      bool               `json:"every_box,omitempty"`
-	Scripts       int                `json:"scripts"`
-	Extra         []string           `json:"extra"`
-	OnIn          []string           `json:"on_in"`
+	// LeaveOut: the token kinds this entry does not work with, each with the
+	// words that say why (#460). The page leaves such tokens out of its choice.
+	LeaveOut []library.KindLeaveOut `json:"leave_out,omitempty"`
+	EveryBox bool                   `json:"every_box,omitempty"`
+	Scripts  int                    `json:"scripts"`
+	Extra    []string               `json:"extra"`
+	OnIn     []string               `json:"on_in"`
 	// TokenForm is the form that makes this entry's token, the same shape as a
 	// Credentials tile. Present only when the entry has a token recipe.
 	TokenForm *credtemplates.Template `json:"token_form,omitempty"`
@@ -255,7 +258,7 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
 		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
-		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, EveryBox: e.EveryBox,
+		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, LeaveOut: e.Needs.LeaveOut, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
 	if r := e.Needs.Recipe; r != nil && e.Needs.Provider != "" {
 		f := credtemplates.RecipeForm(*r, credtemplates.TileID(e.Name, e.Needs.Provider), e.Needs.Provider, e.Needs.ProviderLabel)

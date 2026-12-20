@@ -157,6 +157,32 @@ type Needs struct {
 	// Recipe says how a token for this entry's provider is made (#448). Only an
 	// entry with a Provider has one.
 	Recipe *config.TokenRecipe `json:"recipe,omitempty"`
+	// LeaveOut says which token kinds of the recipe do not serve this entry,
+	// so the entry is left out of a session whose token is of such a kind.
+	// Shipped entries only.
+	LeaveOut []KindLeaveOut `json:"leave_out,omitempty"`
+}
+
+// KindLeaveOut names a recipe kind the entry does not work with, and the one
+// line that says why (shown where the entry is left out).
+type KindLeaveOut struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+}
+
+// leaveOutReason is the entry's reason for leaving out a token of this kind.
+// Only an exact match counts: the empty kind (the recipe's first) and a kind
+// the entry does not name are never left out.
+func (n Needs) leaveOutReason(kind string) (string, bool) {
+	if kind == "" {
+		return "", false
+	}
+	for _, lo := range n.LeaveOut {
+		if lo.Kind == kind {
+			return lo.Reason, true
+		}
+	}
+	return "", false
 }
 
 // VarMap maps an environment variable an MCP server wants to the credential
@@ -379,7 +405,17 @@ func (e Entry) validateInventory() error {
 // makes, so a token made from the recipe always matches the entry.
 func (e Entry) validateRecipe() error {
 	r := e.Needs.Recipe
+	// Kinds, lookups, prefix warnings, hints and leave-outs steer where a
+	// secret goes or what is shown about it, so only an entry compiled into
+	// CuliBox may carry them (#460). They live in code, not in library.json, so
+	// FormatVersion does not change: a row that has them is reported damaged.
+	if e.Origin != OriginShipped && (len(e.Needs.LeaveOut) > 0 || r != nil && r.HasShippedOnly()) {
+		return errors.New("library: recipe kinds, lookups, warnings, hints and leave-outs are for a shipped entry only")
+	}
 	if r == nil {
+		if len(e.Needs.LeaveOut) > 0 {
+			return errors.New("library: a leave-out needs a token recipe with kinds")
+		}
 		return nil
 	}
 	if e.Kind != KindMCP {
@@ -408,6 +444,39 @@ func (e Entry) validateRecipe() error {
 				return fmt.Errorf("library: the token recipe makes none of the variables %v", m.From)
 			}
 			return fmt.Errorf("library: the token recipe makes none of the variables for %q", m.Want)
+		}
+	}
+	return e.validateLeaveOut()
+}
+
+// maxLeaveOutReason bounds a leave-out reason, in bytes.
+const maxLeaveOutReason = 200
+
+// validateLeaveOut checks Needs.LeaveOut: each row names a kind of the recipe
+// other than its first (the default kind is never left out: an entry that
+// serves none of the kinds a user can pick would be a dead row), once, with a
+// one-line reason of 1 to maxLeaveOutReason bytes and no control character.
+func (e Entry) validateLeaveOut() error {
+	for i, lo := range e.Needs.LeaveOut {
+		k, ok := e.Needs.Recipe.Kind(lo.Kind)
+		if lo.Kind == "" || !ok {
+			return fmt.Errorf("library: leave-out %q is not a kind of the recipe", lo.Kind)
+		}
+		if k.ID == e.Needs.Recipe.Kinds[0].ID {
+			return fmt.Errorf("library: the default kind %q is never left out", lo.Kind)
+		}
+		for _, prev := range e.Needs.LeaveOut[:i] {
+			if prev.Kind == lo.Kind {
+				return fmt.Errorf("library: kind %q is left out twice", lo.Kind)
+			}
+		}
+		if lo.Reason == "" || len(lo.Reason) > maxLeaveOutReason || !utf8.ValidString(lo.Reason) {
+			return fmt.Errorf("library: the leave-out reason for %q is 1 to %d characters of text", lo.Kind, maxLeaveOutReason)
+		}
+		for _, r := range lo.Reason {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("library: the leave-out reason for %q holds a control character", lo.Kind)
+			}
 		}
 	}
 	return nil

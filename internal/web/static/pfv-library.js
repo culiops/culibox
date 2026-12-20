@@ -232,8 +232,8 @@ function pflEntry(rec, c, e, row, off) {
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
   const draft = pfvLibDraft(c.view, c.doc, saved);
   const problems = libProblems(e, draft, meta);
-  // A stale token's line sits by its own tick (pflTokenTicks); the rest are drawn here.
-  for (const p of problems.filter((q) => q.code !== "token_stale")) {
+  // A stale token's line (and a left-out token's, #460) sits by its own tick (pflTokenTicks); the rest are drawn here.
+  for (const p of problems.filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token))) {
     const line = pfvMk("span", "lib-need");
     // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials", or with the token's name
     // when its entry is gone): drawn once, as the link.

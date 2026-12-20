@@ -70,6 +70,10 @@ var (
 	ErrMCPOnWeb = errors.New("an mcp server can only be defined in config.json")
 )
 
+// ErrCredChanged: the entry changed while a slow step (detecting a token's
+// kind) ran, so what that step found no longer fits it.
+var ErrCredChanged = errors.New("changed while it was being checked; try again")
+
 // ErrCredReadOnly refuses every credentials write while credentials.json, as it
 // was when CuliBox started, had content this build cannot read: a save would
 // drop that content. The text is the banner the screen shows.
@@ -305,6 +309,32 @@ func (c *CredentialManager) presence(kind, name string, create bool) error {
 		return fmt.Errorf("%s %q is %w", kindLabel[kind], name, ErrCredNotFound)
 	}
 	return nil
+}
+
+// CheckNewTokenName is the name part of a token create, for a caller that does
+// something slow before PutTokens: nil when name is a valid token name that is
+// free (neither in the file nor a seed), else the error PutTokens would give.
+func (c *CredentialManager) CheckNewTokenName(name string) error {
+	if !config.ValidTokenName(name) {
+		return fmt.Errorf("token name %q: %w", name, errBadTokenName)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.presence(credfile.KindToken, name, true)
+}
+
+// errBadTokenName is the name rule of config.ValidTokenName in words.
+var errBadTokenName = errors.New("must be lowercase letters, digits and - (at most 63, starting with a letter or digit)")
+
+// TokenEntry is a copy of the token the credentials file holds under name (not
+// a seed from config.json).
+func (c *CredentialManager) TokenEntry(name string) (config.StaticToken, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if j := c.fileIndex(credfile.KindToken, name); j >= 0 {
+		return c.file.StaticTokens[j].Clone(), true
+	}
+	return config.StaticToken{}, false
 }
 
 // cloneFile is a copy of the file whose lists can be changed without touching
@@ -585,10 +615,39 @@ func errTemplateLocked(name, template string) error {
 	return fmt.Errorf("token %q was created from the %s template: only its label, description, prod flag and value can change; delete it and create it again to change anything else", name, template)
 }
 
+// errKindIsServerSet refuses a client-sent token kind (#460).
+var errKindIsServerSet = errors.New("a token's kind is set by CuliBox when it is made from a recipe; it cannot be sent or changed here")
+
+// checkTokenEdit is the rule of a replace by a client: a token made from a
+// template keeps everything the template set, and nobody sends a kind. old is
+// the entry in the file, e what the client sent.
+func checkTokenEdit(old *config.StaticToken, e config.StaticToken) error {
+	if old.Template != e.Template || (old.Template != "" && !sameProviderFields(*old, e)) {
+		return errTemplateLocked(e.Name, old.Template)
+	}
+	if old.Kind != e.Kind {
+		return fmt.Errorf("token %q: %w", e.Name, errKindIsServerSet)
+	}
+	return nil
+}
+
+// tokenValueID is the store id a token's new value goes to. A replace keeps the
+// id the entry already reads, so a new value never moves to id = name and never
+// orphans a custom id.
+func tokenValueID(old *config.StaticToken, e config.StaticToken) string {
+	switch {
+	case old != nil && old.Value.Type == "store" && old.Value.ID != "":
+		return old.Value.ID
+	case e.Value.Type == "store" && e.Value.ID != "":
+		return e.Value.ID
+	}
+	return e.Name
+}
+
 // sameProviderFields reports whether a and b agree on everything a template
 // sets. nil and empty lists are the same.
 func sameProviderFields(a, b config.StaticToken) bool {
-	return a.Template == b.Template && a.Provider == b.Provider &&
+	return a.Template == b.Template && a.Provider == b.Provider && a.Kind == b.Kind &&
 		slices.Equal(a.Env, b.Env) && maps.Equal(a.ConfigEnv, b.ConfigEnv) &&
 		slices.Equal(a.Egress, b.Egress) && a.MCP == nil && b.MCP == nil
 }
@@ -643,8 +702,8 @@ func (c *CredentialManager) PutTokens(entries []config.StaticToken, values map[s
 		if j := c.fileIndex(credfile.KindToken, e.Name); j >= 0 {
 			old = &c.file.StaticTokens[j]
 			own = old.Value
-			if old.Template != e.Template || (old.Template != "" && !sameProviderFields(*old, e)) {
-				return errTemplateLocked(e.Name, old.Template)
+			if err := checkTokenEdit(old, e); err != nil {
+				return err
 			}
 			if e.Value == (config.KeyRef{}) {
 				e.Value = old.Value // an edit that names no value keeps the reference
@@ -655,15 +714,7 @@ func (c *CredentialManager) PutTokens(entries []config.StaticToken, values map[s
 			if len(v) == 0 {
 				return fmt.Errorf("token %q: the value is empty", e.Name)
 			}
-			// A replace keeps the id the entry already reads, so a new value never
-			// moves to id = name and never orphans a custom id.
-			id := e.Name
-			switch {
-			case old != nil && old.Value.Type == "store" && old.Value.ID != "":
-				id = old.Value.ID
-			case e.Value.Type == "store" && e.Value.ID != "":
-				id = e.Value.ID
-			}
+			id := tokenValueID(old, e)
 			if !secretstore.ValidID(id) {
 				return fmt.Errorf("token %q: %w", e.Name, secretstore.ErrBadID)
 			}
@@ -693,6 +744,59 @@ func (c *CredentialManager) PutTokens(entries []config.StaticToken, values map[s
 		return err
 	}
 	return c.setAndPersistLocked(toSet, owner, cand, merged, src, events)
+}
+
+// ReplaceRecipeToken is the server-only rebuild of a token made from a recipe
+// when a new value turned out to be of another kind (#460). from is the entry
+// the kind was detected for and built what the recipe makes for the new kind:
+// of built only Env, ConfigEnv, Egress and Kind (what the kind decides) and
+// Label, Prod and Description (what an edit may change) are taken. The name,
+// provider, template and value reference stay the entry's own, and the value
+// goes to the id the entry already reads. It is not reachable from a request
+// body: PutTokens keeps refusing a client that changes any of these. The entry
+// must still be what from was (ErrCredChanged otherwise, since detecting can
+// take seconds); it is validated and audited like any update. The caller owns
+// and zeroes value.
+func (c *CredentialManager) ReplaceRecipeToken(from, built config.StaticToken, value []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(value) == 0 {
+		return fmt.Errorf("token %q: the value is empty", from.Name)
+	}
+	if from.Template == "" || built.Name != from.Name || built.Template != from.Template || built.Provider != from.Provider {
+		return fmt.Errorf("token %q: a rebuild keeps the name, template and provider", from.Name)
+	}
+	if err := c.presence(credfile.KindToken, from.Name, false); err != nil {
+		return err
+	}
+	j := c.fileIndex(credfile.KindToken, from.Name)
+	old := c.file.StaticTokens[j]
+	if !sameProviderFields(old, from) {
+		return fmt.Errorf("token %q: %w", from.Name, ErrCredChanged)
+	}
+	e := old.Clone()
+	e.Env, e.ConfigEnv, e.Egress, e.Kind = slices.Clone(built.Env), maps.Clone(built.ConfigEnv), slices.Clone(built.Egress), built.Kind
+	e.Label, e.Prod, e.Description = built.Label, built.Prod, built.Description
+	id := tokenValueID(&old, e)
+	if !secretstore.ValidID(id) {
+		return fmt.Errorf("token %q: %w", e.Name, secretstore.ErrBadID)
+	}
+	own := old.Value
+	e.Value = config.KeyRef{Type: "store", ID: id}
+	if err := webTokenRules(e); err != nil {
+		return err
+	}
+	if err := c.checkStoreRefLocked(fmt.Sprintf("token %q", e.Name), "static_tokens/"+e.Name, e.Value, own, true); err != nil {
+		return err
+	}
+	cand := c.cloneFile()
+	cand.StaticTokens[j] = e
+	merged, src, err := c.checkLocked(cand, []string{credfile.KindToken + "/" + e.Name}, nil)
+	if err != nil {
+		return err
+	}
+	return c.setAndPersistLocked(map[string][]byte{id: value}, map[string]string{id: "static_tokens/" + e.Name},
+		cand, merged, src, []broker.CredEvent{{Action: broker.CredUpdated, Kind: credfile.KindToken, Name: e.Name, Detail: e.Template}})
 }
 
 // defaultAppKeyID is the store id a pasted GitHub App key gets: gh-<name>-key,

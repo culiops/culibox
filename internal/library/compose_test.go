@@ -1089,3 +1089,130 @@ func TestResolvePipeCapPerSession(t *testing.T) {
 		t.Fatalf("16 sendable tokens: grants %d, drops %+v", len(at.Grants), at.Drops)
 	}
 }
+
+// atlTok is an Atlassian token of the given kind, as BuildRecipe makes it: a
+// classic one reads both products' variables, a scoped one only its own.
+func atlTok(name, kind string) config.StaticToken {
+	t := config.StaticToken{Name: name, Provider: "atlassian", Kind: kind}
+	switch kind {
+	case "jira-scoped":
+		t.Env = []string{"JIRA_API_TOKEN"}
+		t.ConfigEnv = map[string]string{"JIRA_URL": "https://api.atlassian.com/ex/jira/x", "JIRA_USERNAME": "a@b.c", "ATLASSIAN_SITE_URL": "https://a.atlassian.net"}
+	case "confluence-scoped":
+		t.Env = []string{"CONFLUENCE_API_TOKEN"}
+		t.ConfigEnv = map[string]string{"CONFLUENCE_URL": "https://api.atlassian.com/ex/confluence/x/wiki", "CONFLUENCE_USERNAME": "a@b.c", "ATLASSIAN_SITE_URL": "https://a.atlassian.net"}
+	default:
+		t.Env = []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}
+		t.ConfigEnv = map[string]string{"JIRA_URL": "https://a.atlassian.net", "ATLASSIAN_SITE_URL": "https://a.atlassian.net"}
+	}
+	return t
+}
+
+const confluenceReason = "mcp-atlassian cannot read Confluence with a scoped token; use the CLI: agentbox-env <token> -- curl …"
+
+func TestComposeConfluenceScopedLeftOut(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl-c", "confluence-scoped")}
+	for _, pick := range []config.LibraryPick{mcpPick("atlassian", ""), mcpPick("atlassian", "atl-c")} {
+		got := Resolve(Shipped(), []config.LibraryPick{pick}, toks, noVersions, "agentbox-env", ResolveEnv{})
+		if len(got.MCP) != 0 {
+			t.Fatalf("mcp = %+v", got.MCP)
+		}
+		want := []bundle.Drop{{Kind: "mcp", Name: "atlassian", Entry: "atlassian", Code: bundle.CodeTokenKind, Provider: "Atlassian", Reason: confluenceReason}}
+		if !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("pick %+v: drops = %+v", pick, got.Drops)
+		}
+		if !strings.Contains(got.Drops[0].Reason, "agentbox-env") {
+			t.Fatalf("the reason does not name the CLI route: %q", got.Drops[0].Reason)
+		}
+	}
+}
+
+func TestComposeJiraScopedStarts(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl-j", "jira-scoped")}
+	got := Resolve(Shipped(), []config.LibraryPick{mcpPick("atlassian", "")}, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if want := []string{"atl-j", "--", "mcp-atlassian"}; !reflect.DeepEqual(argv(got.MCP[0]), want) {
+		t.Fatalf("argv = %v", argv(got.MCP[0]))
+	}
+	// What the server reads is the token's own variables: JIRA_* and the site, no CONFLUENCE_*.
+	for _, v := range toks[0].Env {
+		if strings.HasPrefix(v, "CONFLUENCE_") {
+			t.Fatalf("env %v", toks[0].Env)
+		}
+	}
+	for k := range toks[0].ConfigEnv {
+		if strings.HasPrefix(k, "CONFLUENCE_") {
+			t.Fatalf("config %v", toks[0].ConfigEnv)
+		}
+	}
+}
+
+func TestComposeScopedPairStartsJira(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl-c", "confluence-scoped"), atlTok("atl-j", "jira-scoped")}
+	got := Resolve(Shipped(), []config.LibraryPick{mcpPick("atlassian", "")}, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if got.MCP[0].Token != "atl-j" || got.MCP[0].Name != "atlassian" {
+		t.Fatalf("server = %+v", got.MCP[0])
+	}
+	// Ticking the Confluence one beside the Jira one: it is left out by its own server's name, the Jira one starts.
+	both := config.LibraryPick{Kind: "mcp", Name: "atlassian", Tokens: []string{"atl-c", "atl-j"}}
+	got = Resolve(Shipped(), []config.LibraryPick{both}, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.MCP) != 1 || got.MCP[0].Token != "atl-j" {
+		t.Fatalf("mcp = %+v", got.MCP)
+	}
+	if len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeTokenKind || got.Drops[0].Token != "atl-c" || got.Drops[0].Reason != confluenceReason {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+}
+
+// A server left out for its token's kind still holds its name, like a stale or
+// too long one: a later entry must not take it, or it would lose it back once
+// the token is replaced.
+func TestComposeKindDropKeepsItsName(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl-c", "confluence-scoped"), atlTok("atl-j", "jira-scoped"), tok("o", "other")}
+	held, _ := ServerName("atlassian", []string{"atl-c", "atl-j"}, "atl-c")
+	added := Entry{Name: held, Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	picks := []config.LibraryPick{multiPick("atlassian", "atl-c", "atl-j"), multiPick(held)}
+	got := Resolve(append(Shipped(), added), picks, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"atlassian-atl-j"}) {
+		t.Fatalf("servers = %v", gs)
+	}
+	var codes []string
+	for _, d := range got.Drops {
+		codes = append(codes, d.Code)
+	}
+	if want := []string{bundle.CodeTokenKind, bundle.CodeNameClash}; !reflect.DeepEqual(codes, want) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+}
+
+func TestComposeClassicUnchanged(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl", ""), atlTok("atl-c", "confluence-scoped")}
+	got := Resolve(Shipped(), []config.LibraryPick{mcpPick("atlassian", "")}, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.Drops) != 0 || len(got.MCP) != 1 || got.MCP[0].Token != "atl" {
+		t.Fatalf("got %+v", got)
+	}
+	// An unknown kind of a token is never left out (only an exact match is), and "" never matches.
+	odd := atlTok("atl-x", "no-such-kind")
+	got = Resolve(Shipped(), []config.LibraryPick{mcpPick("atlassian", "")}, []config.StaticToken{odd}, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	// An entry with no leave-out keeps a confluence-scoped token as a candidate.
+	e := Shipped()
+	for i := range e {
+		if e[i].Name == "atlassian" {
+			e[i].Needs.LeaveOut = nil
+		}
+	}
+	got = Resolve(e, []config.LibraryPick{mcpPick("atlassian", "")}, []config.StaticToken{atlTok("atl-c", "confluence-scoped")}, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}

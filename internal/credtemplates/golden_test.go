@@ -35,7 +35,15 @@ type goldenCase struct {
 
 func goldenInputs() []goldenIn {
 	var in []goldenIn
-	add := func(name, id string, f map[string]string) { in = append(in, goldenIn{Name: name, ID: id, Fields: f}) }
+	// The atlassian recipe has kinds (#460): the old cases are the classic kind,
+	// so they get kind=classic and the golden file changes by ATLASSIAN_SITE_URL
+	// alone.
+	add := func(name, id string, f map[string]string) {
+		if id == "atlassian" {
+			f["kind"] = "classic"
+		}
+		in = append(in, goldenIn{Name: name, ID: id, Fields: f})
+	}
 	for _, region := range []string{"us", "eu", "self"} {
 		for _, u := range []string{"https://s.example.com", "https://s.example.com:8443/", "https://s.example.com/sub/", "http://x", ""} {
 			add("sentry/"+region+"/"+u, "sentry", map[string]string{"region": region, "url": u})
@@ -44,7 +52,7 @@ func goldenInputs() []goldenIn {
 	in = append(in,
 		goldenIn{"sentry/labelled-prod", "sentry", map[string]string{"region": "eu"}, "Our Sentry", true},
 		goldenIn{"grafana/labelled-prod", "grafana", map[string]string{"url": "https://g.grafana.net"}, "Our Grafana", true},
-		goldenIn{"atlassian/labelled-prod", "atlassian", map[string]string{"url": "https://a.atlassian.net", "email": "a@b.c"}, "Our Jira", true})
+		goldenIn{"atlassian/labelled-prod", "atlassian", map[string]string{"url": "https://a.atlassian.net", "email": "a@b.c", "kind": "classic"}, "Our Jira", true})
 	add("sentry/none", "sentry", map[string]string{})
 	add("sentry/bad-region", "sentry", map[string]string{"region": "moon"})
 	for _, u := range []string{"https://g.grafana.net", "https://g.grafana.net:8443/path/", "https://u:p@g.x", ""} {
