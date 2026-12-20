@@ -237,7 +237,7 @@ func TestDetectAll401(t *testing.T) {
 	if res.Kind != "" {
 		t.Fatalf("kind = %q", res.Kind)
 	}
-	want := "Prov refused this email and token on " + siteHost + " and " + apiHost
+	want := "Prov refused this email and token on " + siteHost + " and " + apiHost + ", or the token lacks a read scope (Beta: read:b; Gamma: read:g, read:h)"
 	if got := lines(res); !slices.Contains(got, want) || len(got) != 1 {
 		t.Fatalf("lines = %q, want exactly %q", got, want)
 	}
@@ -263,7 +263,7 @@ func TestDetect403NamesScopes(t *testing.T) {
 	if !slices.Contains(got, "the token is valid but lacks a read scope: add read:b") {
 		t.Fatalf("lines = %q", got)
 	}
-	if !slices.Contains(got, "Prov refused this email and token on "+siteHost+" and "+apiHost) {
+	if !slices.Contains(got, "Prov refused this email and token on "+siteHost+" and "+apiHost+", or the token lacks a read scope (Gamma: read:g, read:h)") {
 		t.Fatalf("lines = %q: the 401 probes should still be named", got)
 	}
 }
@@ -928,5 +928,173 @@ func TestDetectWinnerDropsLookupFailureAndAsk(t *testing.T) {
 	}
 	if len(res.Outcomes) != 0 || len(res.Ask) != 0 {
 		t.Fatalf("outcomes %v ask %v, want none", lines(res), res.Ask)
+	}
+}
+
+// Answered lists the kinds with a probe the provider answered about the token
+// (401 or 403); a timeout, a refused address, a bad host, a 404 or a 5xx says
+// nothing about it.
+func TestDetectAnsweredCounts401And403Only(t *testing.T) {
+	e := newEnv(t, router(map[string]int{
+		siteHost + "/a/one": 404, siteHost + "/a/two": 503, // alpha: no answer about the token
+		apiHost + "/b/" + cloudID + "/me":    403, // beta: answered
+		apiHost + "/g/" + cloudID + "/pages": 401, // gamma: answered (path has a query, see below)
+	}, tenantOK))
+	res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Kind != "" {
+		t.Fatalf("kind %q", res.Kind)
+	}
+	if want := []string{"beta", "gamma"}; !slices.Equal(res.Answered, want) {
+		t.Fatalf("Answered = %v, want %v", res.Answered, want)
+	}
+}
+
+func TestDetectAnsweredCountsA401OnTheKindsOwnProbe(t *testing.T) {
+	// The default router answers 401 everywhere: every kind answered.
+	e := newEnv(t, router(nil, tenantOK))
+	res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"alpha", "beta", "gamma"}; !slices.Equal(res.Answered, want) {
+		t.Fatalf("Answered = %v, want %v", res.Answered, want)
+	}
+}
+
+func TestDetectAnsweredEmptyWhenNothingAnswers(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/tenant" {
+				fmt.Fprint(w, tenantOK)
+				return
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		})
+		e.timeout = 200 * time.Millisecond
+		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Answered) != 0 {
+			t.Fatalf("Answered = %v", res.Answered)
+		}
+	})
+	t.Run("refused address", func(t *testing.T) {
+		e := newEnv(t, router(nil, tenantOK))
+		e.resolveA = netip.MustParseAddr("10.0.0.1")
+		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Answered) != 0 {
+			t.Fatalf("Answered = %v", res.Answered)
+		}
+	})
+	t.Run("429 and 503", func(t *testing.T) {
+		e := newEnv(t, router(map[string]int{siteHost + "/a/one": 429, siteHost + "/a/two": 503, apiHost + "/b/" + cloudID + "/me": 429, apiHost + "/g/" + cloudID + "/pages": 503}, tenantOK))
+		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Answered) != 0 {
+			t.Fatalf("Answered = %v", res.Answered)
+		}
+	})
+	t.Run("bad host", func(t *testing.T) {
+		e := newEnv(t, router(nil, ""))
+		rec := testRecipe()
+		rec.Lookups = nil
+		rec.Kinds = []config.RecipeKind{{ID: "k", Label: "K", Hosts: []string{apiHost},
+			Probes: []config.RecipeProbe{{URL: []config.RecipePart{{Text: "https://evil.example.com/x"}}, User: "email"}}}}
+		res, err := e.detector().Detect(context.Background(), rec, "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Answered) != 0 {
+			t.Fatalf("Answered = %v", res.Answered)
+		}
+	})
+}
+
+// A 401 from a kind that has read scopes may be a scope mismatch (the gateway
+// answers 401 for it), so the refused line names the scopes too.
+func TestDetect401LineNamesScopesOfScopedKinds(t *testing.T) {
+	// Only beta (read:b) and gamma (read:g, read:h) are scoped; alpha is classic.
+	t.Run("classic only is unchanged", func(t *testing.T) {
+		rec := testRecipe()
+		rec.Kinds = rec.Kinds[:1]
+		e := newEnv(t, router(nil, tenantOK))
+		res, err := e.detector().Detect(context.Background(), rec, "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := lines(res), []string{"Prov refused this email and token on " + siteHost}; !slices.Equal(got, want) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+	t.Run("one scoped kind", func(t *testing.T) {
+		rec := testRecipe()
+		rec.Kinds = []config.RecipeKind{rec.Kinds[0], rec.Kinds[1]}
+		e := newEnv(t, router(nil, tenantOK))
+		res, err := e.detector().Detect(context.Background(), rec, "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Prov refused this email and token on " + siteHost + " and " + apiHost + ", or the token lacks a read scope (Beta: read:b)"
+		if got := lines(res); !slices.Equal(got, []string{want}) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+	t.Run("two scoped kinds", func(t *testing.T) {
+		e := newEnv(t, router(nil, tenantOK))
+		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Prov refused this email and token on " + siteHost + " and " + apiHost + ", or the token lacks a read scope (Beta: read:b; Gamma: read:g, read:h)"
+		if got := lines(res); !slices.Equal(got, []string{want}) {
+			t.Fatalf("lines = %q, want %q", got, want)
+		}
+	})
+	t.Run("a scoped kind that was not refused is not named", func(t *testing.T) {
+		e := newEnv(t, router(map[string]int{apiHost + "/b/" + cloudID + "/me": 403}, tenantOK))
+		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lines(res) {
+			if strings.Contains(l, "refused") && strings.Contains(l, "Beta: read:b") {
+				t.Fatalf("line %q names a kind whose probe was 403", l)
+			}
+		}
+	})
+}
+
+func TestDetectShippedAtlassian401NamesGatewayScopes(t *testing.T) {
+	sr := library.ShippedRecipes()["atlassian"]
+	const site, gw = "acme.atlassian.net", "api.atlassian.com"
+	const id = "3f2a8c1e-0b7d-4c55-9a1e-2d6f7b8c9d10"
+	e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_edge/tenant_info" {
+			fmt.Fprintf(w, `{"cloudId":%q}`, id)
+			return
+		}
+		w.WriteHeader(401)
+	})
+	f := map[string]string{"url": "https://" + site, "email": "me@example.com"}
+	res, err := e.detector().Detect(context.Background(), sr.Recipe, sr.Label, f, []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sr.Label + " refused this email and token on " + site + " and " + gw +
+		", or the token lacks a read scope (Scoped API token for Jira: read:jira-work, read:jira-user; Scoped API token for Confluence: search:confluence, read:page:confluence)"
+	if got := lines(res); !slices.Equal(got, []string{want}) {
+		t.Fatalf("lines = %q\nwant %q", got, want)
 	}
 }

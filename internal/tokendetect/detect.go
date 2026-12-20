@@ -72,11 +72,19 @@ type Detector struct {
 // Outcomes are the lines to show: a failed lookup, and, when no kind won, one
 // line per kind of answer. Ask is the key of each lookup whose value is missing
 // and that a skipped kind needs: the form should ask the user for it.
+//
+// Answered lists, in recipe order, the kinds for which at least one probe got an
+// answer that judges the token: a 2xx, a 401 or a 403 with no transport failure.
+// A timeout, a refused address, a bad host, and any other status (404, 429,
+// 5xx) say nothing about the token and do not count. An edit that finds no kind
+// uses it to tell "the provider refused the new value" from "the provider could
+// not be asked".
 type Result struct {
 	Kind     string
 	Values   map[string]string
 	Outcomes []Outcome
 	Ask      []string
+	Answered []string
 }
 
 func (d Detector) ready() error {
@@ -215,9 +223,13 @@ func (d Detector) Detect(ctx context.Context, r config.TokenRecipe, providerLabe
 				// A kind won: a failed lookup is no news, and nothing is to be
 				// asked (a scoped kind is no longer in question).
 				res.Kind = k.ID
+				res.Answered = appendOnce(res.Answered, k.ID)
 				res.Outcomes = nil
 				res.Ask = nil
 				return res, nil
+			}
+			if row.ErrClass == "" && (row.Status == http.StatusUnauthorized || row.Status == http.StatusForbidden) {
+				res.Answered = appendOnce(res.Answered, k.ID)
 			}
 			tried = append(tried, probed{k, row})
 			if err := ctx.Err(); err != nil {
@@ -227,6 +239,13 @@ func (d Detector) Detect(ctx context.Context, r config.TokenRecipe, providerLabe
 	}
 	res.Outcomes = append(res.Outcomes, summarise(providerLabel, tried)...)
 	return res, nil
+}
+
+func appendOnce(list []string, id string) []string {
+	if slices.Contains(list, id) {
+		return list
+	}
+	return append(list, id)
 }
 
 type probed struct {
@@ -239,7 +258,7 @@ type probed struct {
 // answer, in the order the probes were made.
 func summarise(label string, tried []probed) []Outcome {
 	var out []Outcome
-	var refused []string
+	var refused, scoped []string
 	refusedAt := -1
 	seen := map[string]bool{}
 	add := func(row Row, line string) {
@@ -267,6 +286,12 @@ func summarise(label string, tried []probed) []Outcome {
 			if !slices.Contains(refused, row.Host) {
 				refused = append(refused, row.Host)
 			}
+			// The gateway may answer a missing scope with a 401 too.
+			if t.kind.Scopes != "" {
+				if s := t.kind.Label + ": " + t.kind.Scopes; !slices.Contains(scoped, s) {
+					scoped = append(scoped, s)
+				}
+			}
 		case row.Status == http.StatusForbidden:
 			if t.kind.Scopes != "" {
 				add(row, "the token is valid but lacks a read scope: add "+t.kind.Scopes)
@@ -278,7 +303,11 @@ func summarise(label string, tried []probed) []Outcome {
 		}
 	}
 	if refusedAt >= 0 {
-		out[refusedAt].Line = label + " refused this email and token on " + strings.Join(refused, " and ")
+		line := label + " refused this email and token on " + strings.Join(refused, " and ")
+		if len(scoped) > 0 {
+			line += ", or the token lacks a read scope (" + strings.Join(scoped, "; ") + ")"
+		}
+		out[refusedAt].Line = line
 	}
 	return out
 }
