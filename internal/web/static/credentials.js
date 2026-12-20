@@ -4377,7 +4377,7 @@ function credNotes() {
 // credErrDetect: the failed-detection body (a 422's `detect`) of an error from credSend, or null.
 function credErrDetect(e) {
   const d = e && e.status === 422 && e.body && e.body.detect;
-  return d && typeof d === "object" ? { outcomes: (Array.isArray(d.outcomes) ? d.outcomes : []).filter((x) => typeof x === "string" && x), ask: (Array.isArray(d.ask) ? d.ask : []).filter((x) => typeof x === "string") } : null;
+  return d && typeof d === "object" ? { outcomes: (Array.isArray(d.outcomes) ? d.outcomes : []).filter((x) => typeof x === "string" && x), ask: (Array.isArray(d.ask) ? d.ask : []).filter((x) => typeof x === "string"), other: d.other_kind === true } : null;
 }
 
 // credHold: after a save that has something to say (warnings, a changed kind, a value saved unchecked) the form stays open with those lines and its
@@ -4687,9 +4687,9 @@ function credTokenEdit(entry) {
     } catch (e) {
       // A refused check says each line; PUT takes no fields, so no input is asked for here, only the way to another kind.
       const d = credErrDetect(e);
-      // The delete-and-add way out is advised only when a scoped kind could not be tried for want of a Cloud ID (the server
-      // asked for one); a wrong value, a missing scope or an outage leave the stored token as it was, and it still works.
-      if (d) { notes.set(d.ask.length > 0 ? [...d.outcomes, CRED_EDIT_OTHER_KIND] : d.outcomes); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
+      // The delete-and-add way out is advised only when another kind could not be tried: for want of a Cloud ID (the server
+      // asked for one) or because its host gave no answer (other_kind: the server dropped "choose the kind yourself"); a wrong value, a missing scope or an outage leave the stored token as it was, and it still works.
+      if (d) { notes.set(d.ask.length > 0 || d.other ? [...d.outcomes, CRED_EDIT_OTHER_KIND] : d.outcomes); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
       else credFormErr(credErrText(e, "token"));
       return false;
     } finally {

@@ -4449,6 +4449,15 @@ test("kinds edit: a 422 shows the outcome lines and the delete-and-add line, and
   assert.strictEqual(p.byId["cred-form-save"].disabled, false);
 });
 
+test("kinds edit: a 422 flagged other_kind advises delete and add, with no ask", async () => {
+  const { p, body } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token on acme.atlassian.net", "could not reach api.atlassian.com"], other_kind: true } })));
+  await runSave(p);
+  const lines = lineTexts(body, "warnline");
+  assert.ok(lines.includes("could not reach api.atlassian.com"));
+  assert.ok(lines.includes("To use this token as a different kind on this site, delete it and add it again."));
+  assert.strictEqual(body.querySelectorAll("select").length, 0, "no kind choice on an edit");
+});
+
 test("kinds edit: a 422 that asked for no Cloud ID does not advise delete and add (the stored token still works)", async () => {
   for (const detect of [
     { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"] },

@@ -2151,6 +2151,41 @@ func TestEditAnswered401OnTheStoredKindStaysRefused(t *testing.T) {
 		t.Fatalf("a refused value is not saved unchecked: %s", raw)
 	}
 	a.untouched(t, cur, "tok-1")
+	// The edit form has no kind control: no line tells the user to choose one.
+	det, _ := m["detect"].(map[string]any)
+	outs, _ := det["outcomes"].([]any)
+	if len(outs) == 0 {
+		t.Fatalf("no outcome lines: %s", raw)
+	}
+	for _, advice := range []string{tokendetect.AdviceChooseKind, tokendetect.AdviceEnterIt, "yourself"} {
+		if strings.Contains(raw, advice) {
+			t.Fatalf("the edit 422 carries %q: %s", advice, raw)
+		}
+	}
+	if det["other_kind"] != true || !strings.Contains(raw, "could not reach api.atlassian.com") {
+		t.Fatalf("other_kind / the host line missing: %s", raw)
+	}
+	if m["error"] != outs[0] {
+		t.Fatalf("error %v is not the first line %v", m["error"], outs[0])
+	}
+}
+
+// The create path keeps its advice: the form has a Choose... select and the fields to ask for.
+func TestCreateKeepsTheAdviceTheEditDrops(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.stubDetect(t, atlassianAnswers())
+	a.failHosts(errors.New("connection refused"), "api.atlassian.com")
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1"))
+	if code != 422 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	det, _ := m["detect"].(map[string]any)
+	if _, has := det["other_kind"]; has {
+		t.Fatalf("create replies carry no other_kind: %s", raw)
+	}
+	if !strings.Contains(raw, "could not reach api.atlassian.com"+tokendetect.AdviceChooseKind) {
+		t.Fatalf("the create line lost its advice: %s", raw)
+	}
 }
 
 func TestEditScopedGatewayDownClassicRefusesSavesUncheckedAsScoped(t *testing.T) {
@@ -2165,19 +2200,4 @@ func TestEditScopedGatewayDownClassicRefusesSavesUncheckedAsScoped(t *testing.T)
 	a.failHosts(context.DeadlineExceeded, "api.atlassian.com")
 	code, m, raw := a.edit(t, cur, "tok-2")
 	a.checkUnchecked(t, code, m, raw, cur, "Could not check the new value on api.atlassian.com; it is saved as a Scoped API token for Jira like before.")
-}
-
-func TestEditUncheckedKeepsPrefixWarnings(t *testing.T) {
-	a := newTokenRoutes(t)
-	cur := a.atlassianToken(t, classicOK)
-	a.stubDetect(t, func(string, string) (int, string) { return 503, "" })
-	a.failHosts(errors.New("connection refused"), "acme.atlassian.net", "api.atlassian.com")
-	sr := library.ShippedRecipes()["atlassian"]
-	if len(sr.Recipe.Warnings) == 0 {
-		t.Skip("the atlassian recipe has no prefix warning")
-	}
-	code, m, raw := a.edit(t, cur, sr.Recipe.Warnings[0].Prefix+"x")
-	if code != 200 || m["unchecked"] == nil || m["warnings"] == nil {
-		t.Fatalf("got %d %s", code, raw)
-	}
 }

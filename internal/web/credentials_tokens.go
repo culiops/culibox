@@ -397,14 +397,34 @@ func (s *Server) kindStep(w http.ResponseWriter, r *http.Request, req fromTempla
 // outcome line as the error and every line (and the lookup values to ask for)
 // under "detect". The value and the provider's bodies are never in it.
 func writeNoKind(w http.ResponseWriter, res tokendetect.Result) {
+	writeNoKindReply(w, res, false)
+}
+
+// writeNoKindReply is writeNoKind; for an edit it first strips the advice only a
+// create form can act on (choose a kind, enter a value), and says so with
+// detect.other_kind so the form can give the edit's own way out.
+func writeNoKindReply(w http.ResponseWriter, res tokendetect.Result, edit bool) {
 	lines := outcomeLines(res)
-	first := "could not tell which kind of token this is; choose the kind yourself"
+	first := "could not tell which kind of token this is" + tokendetect.AdviceChooseKind
+	stripped := false
+	if edit {
+		first, _ = tokendetect.StripAdvice(first)
+		for i, l := range lines {
+			var cut bool
+			if lines[i], cut = tokendetect.StripAdvice(l); cut {
+				stripped = true
+			}
+		}
+	}
 	if len(lines) > 0 {
 		first = lines[0]
 	}
 	det := map[string]any{"outcomes": lines}
 	if len(res.Ask) > 0 {
 		det["ask"] = res.Ask
+	}
+	if stripped {
+		det["other_kind"] = true
 	}
 	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": first, "detect": det})
 }
@@ -527,7 +547,7 @@ func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry c
 		if slices.Contains(res.Answered, oldKind.ID) {
 			// The provider judged the token on its own kind's probe: refused or
 			// short of a scope. The old value stays.
-			writeNoKind(w, res)
+			writeNoKindReply(w, res, true)
 			return true, nil, nil
 		}
 		// Nothing the provider said judges the token (unreachable, a private

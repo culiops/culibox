@@ -30,6 +30,25 @@ import (
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
+// The advice that ends a line which only a create form can act on: it has a
+// Choose... select and the fields to ask for. An edit form has neither, so the
+// edit path strips these (see StripAdvice).
+const (
+	AdviceChooseKind = "; choose the kind yourself"
+	AdviceEnterIt    = "; enter it yourself"
+)
+
+// StripAdvice is line without a trailing AdviceChooseKind or AdviceEnterIt, and
+// whether it had one.
+func StripAdvice(line string) (string, bool) {
+	for _, a := range []string{AdviceChooseKind, AdviceEnterIt} {
+		if strings.HasSuffix(line, a) {
+			return strings.TrimSuffix(line, a), true
+		}
+	}
+	return line, false
+}
+
 // maxBody is the most of a response body this package reads.
 const maxBody = 64 << 10
 
@@ -165,7 +184,7 @@ func (d Detector) lookup(ctx context.Context, r config.TokenRecipe, l config.Rec
 	}
 	o := Outcome{Row: row}
 	if v == "" {
-		o.Line = "could not read the " + lookupNoun(l.Label) + " from " + name + "; enter it yourself"
+		o.Line = "could not read the " + lookupNoun(l.Label) + " from " + name + AdviceEnterIt
 	}
 	if err := ctx.Err(); err != nil {
 		return "", &o, fmt.Errorf("tokendetect: %w", err)
@@ -277,7 +296,7 @@ func summarise(label string, tried []probed) []Outcome {
 				add(row, "did not check on "+row.Host+": it is not one of this kind's hosts")
 			}
 		case row.ErrClass != "":
-			add(row, "could not reach "+row.Host+"; choose the kind yourself")
+			add(row, "could not reach "+row.Host+AdviceChooseKind)
 		case row.Status == http.StatusUnauthorized:
 			if refusedAt < 0 {
 				refusedAt = len(out)
