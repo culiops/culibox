@@ -4503,7 +4503,7 @@ test("kinds edit: a 422 with detect and a held save each scroll their first line
 });
 
 test("kinds edit: a value saved without a check shows its lines, ignores non-strings and holds the form", async () => {
-  const lines = ["could not check on acme.atlassian.net (HTTP 503)", "The new value is saved without a check, as a Classic API token like before."];
+  const lines = ["Could not check the new value on acme.atlassian.net; it is saved as a Classic API token like before."];
   const { p, body } = atlEdit(() => ({ names: ["atl"], unchecked: [...lines, "", 7, null] }));
   await runSave(p);
   for (const l of lines) assert.ok(body.textContent.includes(l), l);

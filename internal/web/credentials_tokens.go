@@ -420,6 +420,30 @@ func outcomeLines(res tokendetect.Result) []string {
 	return lines
 }
 
+// uncheckedLine is the one line an edit that was saved without a check shows:
+// the hosts that gave no answer about the token (a probe that failed to connect
+// or came back with a status other than 2xx, 401 or 403), then the kind it is
+// saved as. It carries none of detection's advice (choose a kind, enter a Cloud
+// ID): an edit form has no such control. Outcomes dedupe by line, so a row may
+// carry another kind's id; only its host is used.
+func uncheckedLine(res tokendetect.Result, kindLabel string) string {
+	var hosts []string
+	for _, o := range res.Outcomes {
+		if o.Step != "probe" || o.Host == "" || slices.Contains(hosts, o.Host) {
+			continue
+		}
+		if o.ErrClass == "" && (o.Status/100 == 2 || o.Status == http.StatusUnauthorized || o.Status == http.StatusForbidden) {
+			continue
+		}
+		hosts = append(hosts, o.Host)
+	}
+	on := ""
+	if len(hosts) > 0 {
+		on = " on " + strings.Join(hosts, " and ")
+	}
+	return "Could not check the new value" + on + "; it is saved as a " + kindLabel + " like before."
+}
+
 // probeFields are the fields a recipe's probes use (a URL part or the user), in
 // order of first use: what an edit must be able to recover to detect.
 func probeFields(r config.TokenRecipe) []string {
@@ -459,7 +483,8 @@ func probeFields(r config.TokenRecipe) []string {
 //     are kept;
 //   - none, and nothing the provider said judges the token (unreachable, a
 //     private address, a 5xx): not done, saved under the token's kind without a
-//     check; the reply carries "unchecked", the lines to show.
+//     check; the reply carries "unchecked", one line naming the hosts that gave
+//     no answer.
 func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry config.StaticToken, value []byte) (done bool, extra map[string]any, warned []string) {
 	old, ok := s.Creds.TokenEntry(entry.Name)
 	if !ok || old.Template == "" {
@@ -512,7 +537,7 @@ func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry c
 		if extra == nil {
 			extra = map[string]any{}
 		}
-		extra["unchecked"] = append(outcomeLines(res), "The new value is saved without a check, as a "+oldKind.Label+" like before.")
+		extra["unchecked"] = []string{uncheckedLine(res, oldKind.Label)}
 		return false, extra, warned
 	}
 	if res.Kind == oldKind.ID {

@@ -2077,8 +2077,13 @@ func (a *tokenRoutes) checkUnchecked(t *testing.T, code int, m map[string]any, r
 		t.Fatalf("the kind did not change: %s", raw)
 	}
 	lines, _ := m["unchecked"].([]any)
-	if len(lines) < 1 || lines[len(lines)-1] != closing {
-		t.Fatalf("unchecked = %v, want last line %q (%s)", lines, closing, raw)
+	if len(lines) != 1 || lines[0] != closing {
+		t.Fatalf("unchecked = %v, want exactly [%q] (%s)", lines, closing, raw)
+	}
+	for _, advice := range []string{"choose the kind yourself", "enter it yourself", "Cloud ID"} {
+		if strings.Contains(raw, advice) {
+			t.Fatalf("the edit form is told %q, which it cannot act on: %s", advice, raw)
+		}
 	}
 	if got := a.fx.file(t).StaticTokens; len(got) != 1 || !reflect.DeepEqual(got[0], cur) {
 		t.Fatalf("the entry changed:\n got %+v\nwant %+v", got, cur)
@@ -2104,7 +2109,8 @@ func TestEditNoAnswerSavesUncheckedWhenUnreachable(t *testing.T) {
 			a.stubDetect(t, atlassianAnswers(classicOK))
 			a.failHosts(cause, "acme.atlassian.net", "api.atlassian.com")
 			code, m, raw := a.edit(t, cur, "tok-2")
-			a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Classic API token like before.")
+			// The lookup failed too, so no scoped kind was tried: only the site was asked.
+			a.checkUnchecked(t, code, m, raw, cur, "Could not check the new value on acme.atlassian.net; it is saved as a Classic API token like before.")
 			var probes int
 			for _, ev := range rec.events[before:] {
 				if ev.Action == broker.CredDetected && strings.HasPrefix(ev.Detail, "probe ") {
@@ -2128,11 +2134,7 @@ func TestEditNoAnswerSavesUncheckedOn503(t *testing.T) {
 		return 503, "must never be shown"
 	})
 	code, m, raw := a.edit(t, cur, "tok-2")
-	a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Classic API token like before.")
-	lines, _ := m["unchecked"].([]any)
-	if len(lines) < 2 || !strings.Contains(lines[0].(string), "HTTP 503") {
-		t.Fatalf("the outcome lines are missing: %v", lines)
-	}
+	a.checkUnchecked(t, code, m, raw, cur, "Could not check the new value on acme.atlassian.net and api.atlassian.com; it is saved as a Classic API token like before.")
 }
 
 func TestEditAnswered401OnTheStoredKindStaysRefused(t *testing.T) {
@@ -2162,7 +2164,7 @@ func TestEditScopedGatewayDownClassicRefusesSavesUncheckedAsScoped(t *testing.T)
 	a.stubDetect(t, atlassianAnswers())
 	a.failHosts(context.DeadlineExceeded, "api.atlassian.com")
 	code, m, raw := a.edit(t, cur, "tok-2")
-	a.checkUnchecked(t, code, m, raw, cur, "The new value is saved without a check, as a Scoped API token for Jira like before.")
+	a.checkUnchecked(t, code, m, raw, cur, "Could not check the new value on api.atlassian.com; it is saved as a Scoped API token for Jira like before.")
 }
 
 func TestEditUncheckedKeepsPrefixWarnings(t *testing.T) {
