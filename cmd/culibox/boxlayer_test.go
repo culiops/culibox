@@ -235,7 +235,13 @@ func wantNoNext(t *testing.T, err error) {
 // stamp written) unless notSetUp.
 func darwinLayer(t *testing.T, notSetUp bool) (*boxLayer, *fakeColima, *fakeDocker) {
 	t.Helper()
-	root := shortRoot(t)
+	return darwinLayerAt(t, shortRoot(t), notSetUp)
+}
+
+// darwinLayerAt is darwinLayer over a data root the test picked, for example
+// one reached through a symlink the way macOS reaches /tmp (/private/tmp).
+func darwinLayerAt(t *testing.T, root string, notSetUp bool) (*boxLayer, *fakeColima, *fakeDocker) {
+	t.Helper()
 	d := newFakeDocker(t)
 	fc := &fakeColima{}
 	l, err := newBoxLayer(config.Config{DockerBin: d.bin, ColimaBin: "/bin/sh"}, root, root, "darwin", fc, nil)

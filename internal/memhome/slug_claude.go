@@ -39,7 +39,18 @@ func ClaudeProjectRoot(cwd string) string {
 			if fi.IsDir() {
 				return dir
 			}
-			return gitfileRoot(dir)
+			// The .git file may name the admin dir through a symlink (#462:
+			// /var → /private/var on macOS); resolve it like start above, so
+			// the worktree and its main tree get one slug. That Claude Code
+			// resolves this case too is inferred (git hands it resolved
+			// paths), not measured; the measurement above covers cwd only.
+			// Only the result is resolved: resolving commondir before the
+			// ".git" name check would drop a main tree whose .git is a link.
+			root := gitfileRoot(dir)
+			if r, err := filepath.EvalSymlinks(root); err == nil {
+				root = r
+			}
+			return root
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {

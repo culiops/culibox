@@ -44,7 +44,15 @@ func putMark(t *testing.T, l *boxLayer) {
 func TestBoxStopMarksTheVMStoppedByHand(t *testing.T) {
 	ctx := context.Background()
 	t.Run("stopped", func(t *testing.T) {
-		l, fc, d := darwinLayer(t, false)
+		// The data root as given is a symlink, the way /tmp is on macOS
+		// (/private/tmp): the VM's files sit under the resolved root (#462).
+		real := shortRoot(t)
+		root := real + "-ln"
+		if err := os.Symlink(real, root); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(root) })
+		l, fc, d := darwinLayerAt(t, root, false)
 		fc.running = true
 		d.set(t, "ps", "")
 		if rc, out := runVM(t, l, cliArgs{Sub: "stop"}); rc != 0 || !fc.called("stop") {
@@ -53,8 +61,14 @@ func TestBoxStopMarksTheVMStoppedByHand(t *testing.T) {
 		if !markFile(t, l) || !l.vmStoppedByHand() || !l.vmOffByHand(ctx) {
 			t.Fatal("box stop left no stopped-by-hand mark")
 		}
-		if !strings.HasPrefix(vmHandStopPath(l.vm.Config()), l.dataDir+string(filepath.Separator)) {
-			t.Fatalf("the mark %s is not under the data root %s", vmHandStopPath(l.vm.Config()), l.dataDir)
+		// The VM spells its root symlink-resolved (boxvm.NewVM), so the mark is
+		// checked against the data root resolved the same way.
+		dataRoot, err := filepath.EvalSymlinks(l.dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(vmHandStopPath(l.vm.Config()), dataRoot+string(filepath.Separator)) {
+			t.Fatalf("the mark %s is not under the data root %s", vmHandStopPath(l.vm.Config()), dataRoot)
 		}
 	})
 	t.Run("forced", func(t *testing.T) {
