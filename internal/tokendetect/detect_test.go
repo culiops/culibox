@@ -295,6 +295,9 @@ func TestDetectTimeout(t *testing.T) {
 		case <-r.Context().Done():
 		case <-time.After(3 * time.Second):
 		}
+		// Never answer: a handler that returns would send an implicit 200,
+		// and its request context can end before the client's timeout.
+		panic(http.ErrAbortHandler)
 	})
 	e.timeout = 200 * time.Millisecond
 	start := time.Now()
@@ -894,6 +897,7 @@ func TestDetectBoundsAClientWithoutATimeout(t *testing.T) {
 		case <-release:
 		case <-r.Context().Done():
 		}
+		panic(http.ErrAbortHandler) // never answer (see TestDetectTimeout)
 	}, &closed)
 	rec := testRecipe()
 	rec.Kinds = rec.Kinds[:1]
@@ -975,6 +979,9 @@ func TestDetectAnsweredEmptyWhenNothingAnswers(t *testing.T) {
 			case <-r.Context().Done():
 			case <-time.After(3 * time.Second):
 			}
+			// Never answer: a handler that returns would send an implicit 200,
+			// and its request context can end before the client's timeout.
+			panic(http.ErrAbortHandler)
 		})
 		e.timeout = 200 * time.Millisecond
 		res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", testFields(), []byte(secret))
