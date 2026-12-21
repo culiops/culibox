@@ -410,6 +410,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	if err != nil {
 		return crash(err.Error(), nil)
 	}
+	env = append(env, "APP_RUN_ID="+cs.RunID)
 	argv, err := stepbox.CommandArgv(cs.Step.Command)
 	if err != nil {
 		return crash("the step's command could not be built", err)
@@ -417,6 +418,17 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	inputs, err := e.inputs(instDir, cs.RunID, cs.App.Manifest, cs.Step.Inputs)
 	if err != nil {
 		return crash("an earlier step's outputs could not be read", err)
+	}
+	// The run's feedback snapshot, for every code step but the migration: the
+	// migration runs on the old state and must not depend on answers.
+	if cs.Step.ID != manifest.MigrateStepID {
+		fb, ok, err := feedbackInput(instDir, cs.RunID)
+		if err != nil {
+			return crash("the run's feedback could not be read", err)
+		}
+		if ok {
+			inputs[stepbox.FeedbackInput] = fb
+		}
 	}
 	usesState := cs.Step.State == "read" || cs.Step.State == "write"
 	folder, err := e.box.Prepare(stepbox.Spec{

@@ -36,6 +36,9 @@ import (
 // RunStore is what a run needs of the apps store. *store.Store is the real one.
 type RunStore interface {
 	StepStore
+	// FeedbackFor is the instance's answers, newest first, at most limit (the
+	// run's feedback snapshot).
+	FeedbackFor(instanceID string, limit int) ([]store.Feedback, error)
 	GetInstance(id string) (store.Instance, error)
 	InsertRun(store.Run) error
 	UpdateRun(store.Run) error
@@ -339,6 +342,16 @@ func (x *run) steps() error {
 		log.Printf("apps: run %s: the state snapshot: %v", x.row.ID, err)
 		x.fail("", ClassCrash, "the state could not be saved aside before the run")
 		return x.notRun(m.Steps, "the state could not be saved aside before the run")
+	}
+
+	// The run's one feedback snapshot, before the first step: every code step
+	// gets this file, so a click made during the run waits for the next one.
+	// Fail closed: a lost answer would bring back a finding the person
+	// dismissed.
+	if err := x.snapshotFeedback(); err != nil {
+		log.Printf("apps: run %s: the feedback snapshot: %v", x.row.ID, err)
+		x.fail("", ClassCrash, "feedback could not be read")
+		return x.notRun(m.Steps, "feedback could not be read")
 	}
 
 	if x.in.StateVersion != x.app.Version {

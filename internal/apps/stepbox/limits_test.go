@@ -83,13 +83,15 @@ func TestEnvAllowList(t *testing.T) {
 		// (D2 fix round 1, M4): never through the step's own env.
 		"HTTPS_PROXY=http://p", "HTTP_PROXY=http://p", "NO_PROXY=x", "https_proxy=http://p", "http_proxy=http://p", "no_proxy=x",
 		"NODE_USE_ENV_PROXY=1", "ALL_PROXY=http://p",
+		// APP_RUN_ID is one exact name, not a prefix.
+		"APP_RUN_ID_X=1", "APP_RUN_IDS=1", "APP_RUN_ID_=1",
 	} {
 		if f, err := run(kv); err == nil || len(f.byCmd("run")) != 0 {
 			t.Errorf("%q: err %v; want the step refused", kv, err)
 		}
 	}
 	ok := []string{
-		"APP_PARAM_WINDOW_DAYS=30", "APP_PAID_DEMO_PER_RUN=20", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC",
+		"APP_PARAM_WINDOW_DAYS=30", "APP_PAID_DEMO_PER_RUN=20", "APP_RUN_ID=0123456789abcdef", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC",
 		"CLAUDE_CODE_OAUTH_TOKEN=t", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	}
 	f, err := run(ok...)
