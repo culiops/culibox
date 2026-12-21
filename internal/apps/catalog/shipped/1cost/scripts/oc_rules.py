@@ -47,7 +47,7 @@ def _iso(d):
     return d.isoformat()
 
 
-def _week_index(period_end, d):
+def week_index(period_end, d):
     """Which week a date is in: 0 = the 7 days ending period_end, 1 = the 7 before that, ..."""
     return (period_end - d).days // 7
 
@@ -61,7 +61,7 @@ def weekly_sums(conn, period_end, weeks):
     for p, a, s, r, c, d, billed in conn.execute(
             "select provider, account, service, region, currency, date, billed from cost_daily"
             " where charge_category = 'Usage' and date between ? and ?", (_iso(first), _iso(period_end))):
-        k = _week_index(period_end, datetime.date.fromisoformat(d))
+        k = week_index(period_end, datetime.date.fromisoformat(d))
         buckets.setdefault((p, a, s, r, c), [[] for _ in range(weeks)])[weeks - 1 - k].append(billed)
     return {series: [math.fsum(b) for b in per] for series, per in buckets.items()}
 
@@ -90,7 +90,7 @@ def _weekly_of(conn, series, period_end, weeks):
         return None
     per = [[] for _ in range(weeks)]
     for d, billed in rows:
-        per[weeks - 1 - _week_index(period_end, datetime.date.fromisoformat(d))].append(billed)
+        per[weeks - 1 - week_index(period_end, datetime.date.fromisoformat(d))].append(billed)
     return [math.fsum(b) for b in per]
 
 

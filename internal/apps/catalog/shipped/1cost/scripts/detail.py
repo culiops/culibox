@@ -7,6 +7,7 @@ charged its whole cap. With the source off nothing runs and no count is written.
 """
 import os
 import sys
+import time
 
 import oc_db
 import oc_detail
@@ -19,8 +20,9 @@ def main():
     if cap is None:
         oc_io.write_output({"items": []})
         return 0
-    counter = oc_paid.PaidCounter(cap)
-    out, code = {"items": []}, 0
+    counter = oc_paid.PaidCounter(cap, deadline=time.monotonic() + oc_paid.STEP_DEADLINE_SECONDS)
+    items = []  # filled by detail(): if it raises, what was built is still written
+    out, code = {"items": items}, 0
     try:
         cands = oc_io.read_input("candidates")
         targets = cands.get("detail_targets") if isinstance(cands, dict) else []
@@ -29,7 +31,7 @@ def main():
         if targets:
             conn = oc_db.connect(os.path.join("state", "state.db"))
             try:
-                out = oc_detail.detail(conn, counter, targets)
+                out = oc_detail.detail(conn, counter, targets, items=items)
             finally:
                 conn.close()
     except (OSError, ValueError) as e:

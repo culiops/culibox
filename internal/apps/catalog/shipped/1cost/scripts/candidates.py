@@ -87,11 +87,22 @@ def candidate_view(c):
 
 
 def detail_targets(ordered, period_end):
-    """The top 5 of the non-quiet candidates by |delta|. A candidate that names no one service and region (R4, or
-    a provider anomaly with no root cause) is skipped before the cut: there is nothing to drill into."""
-    return [{"key": c["key"], "provider": c["provider"], "account": c["account"], "service": c["service"],
-             "region": c["region"], "period_end": period_end.isoformat()}
-            for c in [c for c in ordered if c["rule"] != "R4" and "*" not in (c["service"], c["region"])][:MAX_DETAIL_TARGETS]]
+    """The top 5 distinct series (provider, account, service, region) among the non-quiet candidates, ranked by
+    the largest |delta| of any of their candidates. R1, R2 and R3 can all fire on one series, and its drill-down
+    costs the same whichever rule found it, so a series is one target: `keys` lists all its candidate keys
+    (largest |delta| first) and `key` is the first. A candidate that names no one service and region (R4, or a
+    provider anomaly with no root cause) is skipped before the cut: there is nothing to drill into.
+    `ordered` is sorted by |delta| largest first, so a series' first candidate is its largest."""
+    series = {}
+    for c in ordered:
+        if c["rule"] == "R4" or "*" in (c["service"], c["region"]):
+            continue
+        ident = (c["provider"], c["account"], c["service"], c["region"])
+        series.setdefault(ident, []).append(c)
+    return [{"key": cs[0]["key"], "keys": [c["key"] for c in cs], "provider": cs[0]["provider"],
+             "account": cs[0]["account"], "service": cs[0]["service"], "region": cs[0]["region"],
+             "period_end": period_end.isoformat()}
+            for cs in list(series.values())[:MAX_DETAIL_TARGETS]]
 
 
 def open_findings(conn, firing):

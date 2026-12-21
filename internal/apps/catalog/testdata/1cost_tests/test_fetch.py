@@ -2,6 +2,7 @@ import contextlib
 import datetime
 import json
 import os
+import runpy
 import subprocess
 import sys
 import unittest
@@ -529,6 +530,50 @@ class AdaptiveTests(Base):
         self.assertEqual(counter.used, 2)
         self.assertTrue(block["anomalies"].startswith("error: "))
         self.assertTrue(block["forecast"].startswith("error: "))
+
+    def late_after(self, calls, now):
+        """A runner that moves the deadline clock to `now` once it has made `calls` calls."""
+        seen = [0]
+
+        def runner(argv, **kw):
+            seen[0] += 1
+            if seen[0] >= calls:
+                self.now[0] = now
+            return subprocess.run(argv, **kw)
+        return runner
+
+    def test_both_scripts_use_the_step_deadline(self):
+        """fetch.py: a deadline already past stops the first paid request, exit 2, the true count written."""
+        with mock.patch.dict(os.environ, {"APP_PAID_AWS_PER_RUN": "40"}), \
+                mock.patch.object(oc_paid, "STEP_DEADLINE_SECONDS", -1), \
+                self.assertRaises(SystemExit) as ex:
+            runpy.run_path(FETCH_PY, run_name="__main__")
+        self.assertEqual(ex.exception.code, 2)
+        with open(os.path.join(self.root, "out", "output.json")) as f:
+            self.assertEqual(json.load(f)["paid"], {"aws": 0})
+        self.assertEqual(self.ce(), [])
+
+    def test_a_walk_in_the_recent_window_is_refused_mid_walk_past_the_step_deadline(self):
+        self.scenario("many_pages")
+        self.now = [0]
+        counter = oc_paid.PaidCounter(BIG, deadline=780, clock=lambda: self.now[0])
+        runner = self.late_after(3, 1000)  # sts, page 1, page 2 are made; page 3 is refused
+        with self.assertRaises(oc_paid.TimeStop):
+            oc_aws.fetch(self.conn, counter, TODAY, None, runner=runner)
+        self.assertEqual(counter.used, 2)
+        self.assertEqual(len(self.ce()), 2)
+        self.assertEqual(self.q("select count(*) from cost_daily"), [(0,)])
+        self.assertEqual(self.q("select requests from api_ledger"), [(2,)])
+
+    def test_a_deadline_stop_in_an_older_walk_ends_the_backfill_and_keeps_the_chunk_size(self):
+        self.scenario("quiet", page_groups=40)
+        self.now = [0]
+        counter = oc_paid.PaidCounter(BIG, deadline=780, clock=lambda: self.now[0])
+        # sts, recent usage (3 pages), recent other, anomalies, then page 1 of the first older walk is the 7th call
+        block = oc_aws.fetch(self.conn, counter, TODAY, None, runner=self.late_after(7, 1000))
+        self.assertEqual(counter.used, 6)
+        self.assertEqual(block["errors"], [])
+        self.assertIsNone(self.meta("ce_chunk_days_usage"))  # a spent clock says nothing about the chunk's size
 
     def services(self, n):
         return [{"service": "Service %02d" % i, "region": "us-east-1", "billed": 1.0, "effective": 1.0} for i in range(n)]

@@ -7,11 +7,17 @@ LookupEvents are free: they pass no counter and are never counted.
 import json
 import os
 import subprocess
+import time
 
 # The engine's env allow-list never passes ONECOST_*, so only tests set this.
 AWS_CLI = os.environ.get("ONECOST_AWS_CLI", "/usr/local/bin/aws")
 
 STDERR_TAIL_BYTES = 400
+
+# A step's own deadline for starting a paid or CloudTrail call: the engine kills a step at its limit (15 minutes)
+# and then never reads its paid count, so it charges the whole cap. One call can take run_aws's 60 s timeout, so a
+# call may start until 15 min - 60 s (the call) - 60 s (slack) after the step began.
+STEP_DEADLINE_SECONDS = 15 * 60 - 60 - 60
 
 
 class BudgetStop(Exception):
@@ -27,13 +33,29 @@ class AwsError(Exception):
         self.stderr_tail = stderr_tail
 
 
+class TimeStop(BudgetStop):
+    """The step's time is used up: no new request starts (handled like a spent cap)."""
+
+
 class PaidCounter:
-    def __init__(self, cap):
+    """The paid requests of one run, bounded by a cap and, when given, by a monotonic-clock deadline.
+
+    The deadline is the step's: a step started at monotonic time t0 passes t0 + STEP_DEADLINE_SECONDS."""
+
+    def __init__(self, cap, deadline=None, clock=time.monotonic):
         self.cap = cap
         self.used = 0
+        self.deadline = deadline
+        self.clock = clock
+
+    def check_time(self):
+        """Raise TimeStop when the deadline has passed. Free calls (CloudTrail) check this too."""
+        if self.deadline is not None and self.clock() > self.deadline:
+            raise TimeStop("step time is nearly up (%d s used), so no new request starts" % STEP_DEADLINE_SECONDS)
 
     def charge(self):
-        """Count one request, or raise BudgetStop before it would pass the cap."""
+        """Count one request, or raise TimeStop past the deadline or BudgetStop before it would pass the cap."""
+        self.check_time()
         if self.used + 1 > self.cap:
             raise BudgetStop("paid request %d would pass the cap of %d" % (self.used + 1, self.cap))
         self.used += 1

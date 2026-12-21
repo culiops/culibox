@@ -86,7 +86,7 @@ ANOMALY_DAYS = 14
 QUERIES = ("usage", "other")  # the order work is done in, and the fetched_days.query values
 MAX_ERRORS = 10
 TIME_LIMIT_SECONDS = 12 * 60  # no new Cost Explorer walk starts after this much step time (the step's limit is 15 minutes)
-_USAGE_TYPES = ["Usage", "DiscountedUsage", "SavingsPlanCoveredUsage"]
+USAGE_RECORD_TYPES = ["Usage", "DiscountedUsage", "SavingsPlanCoveredUsage"]
 _OTHER_CATEGORY = {
     "Tax": "Tax",
     "Credit": "Credit",
@@ -178,7 +178,7 @@ def plan(missing, complete_through, recent_sizes=None, older_sizes=None):
 
 def _cost_args(query, first, last):
     """The argv (before the CLI's own --output/--no-paginate) of one cost query; End is exclusive."""
-    usage_filter = {"Dimensions": {"Key": "RECORD_TYPE", "Values": _USAGE_TYPES}}
+    usage_filter = {"Dimensions": {"Key": "RECORD_TYPE", "Values": USAGE_RECORD_TYPES}}
     if query == "usage":
         group_by, flt = ["Type=DIMENSION,Key=SERVICE", "Type=DIMENSION,Key=REGION"], usage_filter
     else:
@@ -193,22 +193,21 @@ class TooManyPages(oc_paid.AwsError):
     """A walk reached MAX_CE_PAGES with a token left: the chunk is too big for one query."""
 
 
-class TimeStop(oc_paid.BudgetStop):
-    """The step has used its time allowance; no new walk starts (handled like a spent cap)."""
+TimeStop = oc_paid.TimeStop  # defined in oc_paid, where the counter that raises it lives
 
 
-def _bad(what):
+def bad_answer(what):
     return oc_paid.AwsError("Cost Explorer answered something this app cannot read (%s)" % what, 0)
 
 
-def _amount(group, name):
+def parse_amount(group, name):
     try:
         metric = group["Metrics"][name]
         value, unit = float(metric["Amount"]), metric["Unit"]
     except (KeyError, TypeError, ValueError):
-        raise _bad("a group without a readable %s" % name) from None
+        raise bad_answer("a group without a readable %s" % name) from None
     if not math.isfinite(value) or not isinstance(unit, str) or not unit:
-        raise _bad("a group with an unreadable %s" % name)
+        raise bad_answer("a group with an unreadable %s" % name)
     return value, unit
 
 
@@ -219,7 +218,7 @@ def _parse_chunk(pages, query, first, last):
     for page in pages:
         results = page.get("ResultsByTime")
         if not isinstance(results, list):
-            raise _bad("no ResultsByTime")
+            raise bad_answer("no ResultsByTime")
         for res in results:
             try:
                 day = datetime.date.fromisoformat(res["TimePeriod"]["Start"])
@@ -227,23 +226,23 @@ def _parse_chunk(pages, query, first, last):
                 if not isinstance(groups, list):
                     raise TypeError
             except (KeyError, TypeError, ValueError):
-                raise _bad("a day that is not a date") from None
+                raise bad_answer("a day that is not a date") from None
             if not first <= day <= last:
                 continue
             listed.add(day)
             for g in groups:
                 keys = g.get("Keys") if isinstance(g, dict) else None
                 if not isinstance(keys, list) or len(keys) != 2 or not all(isinstance(k, str) for k in keys):
-                    raise _bad("a group without two keys")
-                billed, cur = _amount(g, "UnblendedCost")
-                effective, _ = _amount(g, "AmortizedCost")
+                    raise bad_answer("a group without two keys")
+                billed, cur = parse_amount(g, "UnblendedCost")
+                effective, _ = parse_amount(g, "AmortizedCost")
                 if query == "usage":
                     service, region, cat, rtype = keys[0], keys[1], "Usage", ""
                 else:
                     rtype, service, region = keys[0], keys[1], ""
                     cat = _OTHER_CATEGORY.get(rtype, "Adjustment")
                     if not rtype:
-                        raise _bad("an empty record type")
+                        raise bad_answer("an empty record type")
                 rows.append((day.isoformat(), service, region, cat, rtype, billed, effective, cur))
     return rows, listed
 
@@ -392,6 +391,8 @@ def _run_window(conn, counter, runner, account, window, chunks, now, guard, done
                 # the newer n days, and the older rest as one piece (at most n + 1 days)
                 queue += [(q, b - datetime.timedelta(days=n - 1), b), (q, a, b - datetime.timedelta(days=n))]
                 continue
+            except oc_paid.TimeStop:
+                raise
             except oc_paid.BudgetStop:
                 if errors is not None and counter.used > used and b > a:
                     _shrink(conn, window, q, (b - a).days + 1)
@@ -440,7 +441,7 @@ def _anomalies(conn, counter, runner, account, today, now, guard):
         for page in pgs:
             for a in page.get("Anomalies") or []:
                 if not isinstance(a, dict) or not isinstance(a.get("AnomalyId"), str):
-                    raise _bad("an anomaly without an id")
+                    raise bad_answer("an anomaly without an id")
                 impact = a.get("Impact") if isinstance(a.get("Impact"), dict) else {}
                 value = impact.get("TotalImpact", impact.get("MaxImpact"))
                 value = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
@@ -468,11 +469,11 @@ def _forecast(conn, counter, runner, account, today, guard):
         total = body.get("Total")
         mean, unit = float(total["Amount"]), total["Unit"]
         if not math.isfinite(mean) or not isinstance(unit, str) or not unit:
-            raise _bad("an unreadable forecast")
+            raise bad_answer("an unreadable forecast")
     except (oc_paid.AwsError, oc_paid.BudgetStop) as e:
         return "error: " + error_line(e)
     except (KeyError, TypeError, ValueError):
-        return "error: " + error_line(_bad("an unreadable forecast"))
+        return "error: " + error_line(bad_answer("an unreadable forecast"))
     with conn:
         conn.execute(
             "insert into forecasts(provider, account, month, as_of, mean, currency) values (?, ?, ?, ?, ?, ?)"
@@ -489,7 +490,7 @@ def _fetched(conn, account):
     return out
 
 
-def _ledger(conn, today, requests):
+def record_ledger(conn, today, requests):
     if requests <= 0:
         return
     with conn:
@@ -549,4 +550,4 @@ def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monoto
                 "backfill_left_days": left, "currencies": currencies, "anomalies": anomalies, "forecast": forecast,
                 "errors": errors[:MAX_ERRORS]}
     finally:
-        _ledger(conn, today, counter.used - used_before)
+        record_ledger(conn, today, counter.used - used_before)

@@ -75,7 +75,7 @@ def usage_args(service, region, period_end):
     first = period_end - datetime.timedelta(days=WINDOW_DAYS - 1)
     flt = {"And": [{"Dimensions": {"Key": "SERVICE", "Values": [service]}},
                    {"Dimensions": {"Key": "REGION", "Values": [region]}},
-                   {"Dimensions": {"Key": "RECORD_TYPE", "Values": oc_aws._USAGE_TYPES}}]}
+                   {"Dimensions": {"Key": "RECORD_TYPE", "Values": oc_aws.USAGE_RECORD_TYPES}}]}
     return ["ce", "get-cost-and-usage", "--region", oc_aws.CE_REGION,
             "--time-period", "Start=%s,End=%s" % (first.isoformat(), (period_end + _ONE_DAY).isoformat()),
             "--granularity", "DAILY", "--metrics", "UnblendedCost",
@@ -90,7 +90,7 @@ def _parse_usage(pgs, first, last):
     for page in pgs:
         results = page.get("ResultsByTime")
         if not isinstance(results, list):
-            raise oc_aws._bad("no ResultsByTime")
+            raise oc_aws.bad_answer("no ResultsByTime")
         for res in results:
             try:
                 day = datetime.date.fromisoformat(res["TimePeriod"]["Start"])
@@ -98,18 +98,18 @@ def _parse_usage(pgs, first, last):
                 if not isinstance(groups, list):
                     raise TypeError
             except (KeyError, TypeError, ValueError, AttributeError):
-                raise oc_aws._bad("a day that is not a date") from None
+                raise oc_aws.bad_answer("a day that is not a date") from None
             if not first <= day <= last:
                 continue
             listed.add(day)
             for g in groups:
                 keys = g.get("Keys") if isinstance(g, dict) else None
                 if not isinstance(keys, list) or len(keys) != 1 or not isinstance(keys[0], str) or not keys[0]:
-                    raise oc_aws._bad("a group without one usage type")
-                billed, cur = oc_aws._amount(g, "UnblendedCost")
+                    raise oc_aws.bad_answer("a group without one usage type")
+                billed, cur = oc_aws.parse_amount(g, "UnblendedCost")
                 old = rows.get((day, keys[0]))
                 if old is not None and old[1] != cur:
-                    raise oc_aws._bad("one usage type in two currencies on a day")
+                    raise oc_aws.bad_answer("one usage type in two currencies on a day")
                 rows[(day, keys[0])] = ((old[0] if old else 0.0) + billed, cur)
     return rows, listed
 
@@ -139,13 +139,13 @@ def _weekly(conn, t, period_end):
             "select usage_type, currency, date, billed from usage_daily where provider = ? and account = ?"
             " and service = ? and region = ? and date between ? and ?",
             (oc_aws.PROVIDER, t["account"], t["service"], t["region"], first.isoformat(), period_end.isoformat())):
-        k = oc_rules._week_index(period_end, datetime.date.fromisoformat(d))
+        k = oc_rules.week_index(period_end, datetime.date.fromisoformat(d))
         buckets.setdefault((cur, ut), [[] for _ in range(WEEKS)])[WEEKS - 1 - k].append(billed)
     out = {}
     for (cur, ut), per in buckets.items():
         weekly = [math.fsum(b) for b in per]
         out.setdefault(cur, []).append(
-            {"usage_type": ut, "currency": cur, "weekly": weekly, "delta": weekly[-1] - statistics.median(weekly[:-1])})
+            {"usage_type": _cut(ut), "currency": cur, "weekly": weekly, "delta": weekly[-1] - statistics.median(weekly[:-1])})
     items = []
     for cur in sorted(out):
         items += sorted(out[cur], key=lambda u: (-u["delta"], u["usage_type"]))[:MAX_USAGE_TYPES]
@@ -198,7 +198,7 @@ def _read_only(ev):
     if flag is None and isinstance(blob, str):
         try:
             inner = json.loads(blob)
-        except ValueError:
+        except (ValueError, RecursionError):  # a blob nested too deep for the parser is just unreadable
             inner = None
         if isinstance(inner, dict):
             flag = _flag(inner.get("readOnly", inner.get("ReadOnly")))
@@ -218,11 +218,13 @@ def _event(ev):
             "resources": resources}
 
 
-def _spaced(runner, sleep):
-    """A runner that waits TRAIL_PAUSE_SECONDS before every call but the first."""
+def _spaced(runner, sleep, counter):
+    """A runner that waits TRAIL_PAUSE_SECONDS before every call but the first, and starts none once the counter's
+    step deadline has passed (CloudTrail is free but a hung call still eats the step's time)."""
     calls = []
 
     def run(*args, **kwargs):
+        counter.check_time()
         if calls:
             sleep(TRAIL_PAUSE_SECONDS)
         calls.append(1)
@@ -239,18 +241,18 @@ def trail_region(region):
     return region
 
 
-def _events(runner, sleep, t, period_end):
+def _events(runner, sleep, counter, t, period_end):
     source = EVENT_SOURCES.get(t["service"])
     if source is None:
         raise NoLookup(_cut("no CloudTrail event source known for %s" % t["service"]))
     region = trail_region(t["region"])
     pgs, _complete = oc_paid.pages(trail_args(region, source, period_end), None, "--next-token", "NextToken",
-                                   oc_aws.MAX_TRAIL_PAGES, _spaced(runner, sleep))
+                                   oc_aws.MAX_TRAIL_PAGES, _spaced(runner, sleep, counter))
     events = []
     for page in pgs:
         listed = page.get("Events")
         if not isinstance(listed, list):
-            raise oc_aws._bad("no Events")
+            raise oc_aws.bad_answer("no Events")
         events += [_event(e) for e in listed if isinstance(e, dict)]
     return events[:MAX_EVENTS]
 
@@ -262,7 +264,9 @@ def _target(t):
     that cannot be read still gets its item, with the reason in errors, and target None."""
     if not isinstance(t, dict) or not isinstance(t.get("key"), str):
         return None
-    item = {"key": _cut(t["key"]), "usage_types": [], "events": [], "errors": []}
+    # key and keys are kept whole: they are bounded upstream, and a cut key would no longer join to its finding
+    keys = [k for k in t["keys"] if isinstance(k, str)] if isinstance(t.get("keys"), list) else []
+    item = {"key": t["key"], "keys": keys if t["key"] in keys else [t["key"]] + keys, "usage_types": [], "events": [], "errors": []}
     try:
         for field in ("provider", "account", "service", "region", "period_end"):
             if not isinstance(t.get(field), str):
@@ -278,18 +282,22 @@ def _target(t):
     return item, t, period_end
 
 
-def detail(conn, counter, targets, runner=subprocess.run, today=None, sleep=time.sleep, clock=time.monotonic):
+def detail(conn, counter, targets, runner=subprocess.run, today=None, sleep=time.sleep, clock=time.monotonic, items=None):
     """Drill each target down to usage types and nearby CloudTrail events; return {"items": [...]}.
 
     One item per target that has a key, in order. The Cost Explorer walks are charged to counter (the cap
-    fetch left over); CloudTrail is free and passes no counter. A BudgetStop (cap or step time) ends the
-    drill-down: that item and every later one get an errors line, and earlier items are kept. Any other
-    failure is the item's own errors line. CloudTrail is asked for even when the item's usage-type walk
-    failed, because it costs nothing and is a different answer."""
+    fetch left over, and the step's deadline); CloudTrail is free and passes no counter but checks the same
+    deadline. A BudgetStop (cap or time) ends the drill-down: that item and every later one get an errors line,
+    and earlier items are kept. Any other failure is the item's own errors line. CloudTrail is asked for even
+    when the item's usage-type walk failed, because it costs nothing and is a different answer. After Cost
+    Explorer answers AccessDenied, no further walk is sent (CloudTrail still is).
+
+    items, when given, is the list the items are appended to (the caller keeps it if this raises)."""
     today = today or oc_io.today_utc()
     used_before = counter.used
     deadline = clock() + TIME_LIMIT_SECONDS
-    items, stopped = [], None
+    items = [] if items is None else items
+    stopped, denied = None, False
     try:
         for raw in targets:
             got = _target(raw)
@@ -303,43 +311,48 @@ def detail(conn, counter, targets, runner=subprocess.run, today=None, sleep=time
                 try:
                     if clock() > deadline:
                         raise oc_aws.TimeStop("%d minutes of step time are used, so no new request starts" % (TIME_LIMIT_SECONDS // 60))
-                    _drill(conn, counter, runner, sleep, item, t, period_end)
+                    denied = _drill(conn, counter, runner, sleep, item, t, period_end, denied)
                 except oc_paid.BudgetStop as e:
-                    stopped = _cut("usage types not read: %s" % e)
+                    stopped = _cut("drill-down stopped: %s" % e)
             if stopped is not None:
                 item["errors"].append(stopped)
     finally:
-        oc_aws._ledger(conn, today, counter.used - used_before)
+        oc_aws.record_ledger(conn, today, counter.used - used_before)
     return {"items": items}
 
 
-def _drill(conn, counter, runner, sleep, item, t, period_end):
-    """Fill one item. BudgetStop propagates (nothing of this item's usage types is stored)."""
+def _drill(conn, counter, runner, sleep, item, t, period_end, denied):
+    """Fill one item; return whether Cost Explorer has refused access (now or before). BudgetStop propagates,
+    with what the item already holds (a stopped usage-type walk stores nothing)."""
+    if denied:
+        item["errors"].append("Cost Explorer refused access (AccessDenied) on an earlier item, so no more usage-type requests are sent")
+    else:
+        try:
+            item["usage_types"] = _usage_types(conn, counter, runner, t, period_end)
+        except oc_paid.BudgetStop:
+            raise
+        except oc_paid.AwsError as e:
+            item["errors"].append(_cut("usage types: " + oc_aws.error_line(e)))
+            denied = "AccessDenied" in (e.stderr_tail or "")
     try:
-        item["usage_types"] = _usage_types(conn, counter, runner, t, period_end)
-    except oc_paid.BudgetStop:
-        raise
-    except oc_paid.AwsError as e:
-        item["errors"].append(_cut("usage types: " + oc_aws.error_line(e)))
-    try:
-        item["events"] = _events(runner, sleep, t, period_end)
+        item["events"] = _events(runner, sleep, counter, t, period_end)
     except NoLookup as e:
         item["errors"].append(str(e))
     except oc_paid.AwsError as e:
         item["errors"].append(_cut("CloudTrail: " + oc_aws.error_line(e)))
+    return denied
 
 
 def fit(out):
     """Drop events (the one item with most of them first, its last) until out fits the output limit, and say so
-    on each item that lost some. Never touches usage types. Returns out."""
+    on each item that lost some (the line counts toward the size). Never touches usage types. Returns out."""
     lost = set()
     while len(oc_io.encode(out)) > oc_io.MAX_OUTPUT_BYTES:
         biggest = max(out["items"], key=lambda i: len(i["events"]), default=None)
         if biggest is None or not biggest["events"]:
             break
         biggest["events"].pop()
-        lost.add(id(biggest))
-    for item in out["items"]:
-        if id(item) in lost:
-            item["errors"].append("some CloudTrail events were left out to keep the output small")
+        if id(biggest) not in lost:
+            lost.add(id(biggest))
+            biggest["errors"].append("some CloudTrail events were left out to keep the output small")
     return out

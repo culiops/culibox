@@ -63,6 +63,44 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(len(runner.calls), 1)
 
 
+class DeadlineTests(unittest.TestCase):
+    """A counter with a deadline refuses a charge once the step's time is nearly up; refusing is not counting."""
+
+    def clock(self, now):
+        return lambda: now[0]
+
+    def test_charge_past_the_deadline_is_a_time_stop_and_is_not_counted(self):
+        now = [0]
+        c = oc_paid.PaidCounter(5, deadline=780, clock=self.clock(now))
+        c.charge()
+        now[0] = 780  # exactly the deadline still passes
+        c.charge()
+        now[0] = 781
+        with self.assertRaises(oc_paid.TimeStop):
+            c.charge()
+        self.assertEqual(c.used, 2)
+
+    def test_a_time_stop_is_a_budget_stop_and_oc_aws_still_exports_it(self):
+        self.assertTrue(issubclass(oc_paid.TimeStop, oc_paid.BudgetStop))
+        self.assertIs(oc_aws.TimeStop, oc_paid.TimeStop)
+
+    def test_no_deadline_never_stops(self):
+        c = oc_paid.PaidCounter(2, clock=lambda: 10 ** 9)
+        c.charge()
+        c.check_time()
+        self.assertEqual(c.used, 1)
+
+    def test_run_aws_starts_no_process_past_the_deadline(self):
+        runner = FakeRunner(ok({}))
+        c = oc_paid.PaidCounter(5, deadline=1, clock=lambda: 2)
+        with self.assertRaises(oc_paid.TimeStop):
+            oc_paid.run_aws(["ce", "x"], c, runner=runner)
+        self.assertEqual((runner.calls, c.used), ([], 0))
+
+    def test_the_step_deadline_leaves_room_for_one_call_and_slack(self):
+        self.assertEqual(oc_paid.STEP_DEADLINE_SECONDS, 15 * 60 - 60 - 60)
+
+
 class RunTests(unittest.TestCase):
     def test_argv_and_env(self):
         runner = FakeRunner(ok({}))

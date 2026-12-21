@@ -303,6 +303,7 @@ class OutputTests(Base):
         self.assertEqual({k for (k,) in self.q("select key from findings")}, keys)
         self.assertEqual(len(out["detail_targets"]), 5)
         self.assertEqual([t["key"] for t in out["detail_targets"]], [c["key"] for c in out["candidates"][:5]])
+        self.assertEqual([t["keys"] for t in out["detail_targets"]], [[t["key"]] for t in out["detail_targets"]])
 
     def test_over_cap_and_quiet_findings_are_still_hits(self):
         for i in range(155):
@@ -330,12 +331,39 @@ class OutputTests(Base):
         self.db.weeks([100.0] * 8 + [400.0], service="Amazon S3")
         out = self.ok(budget=1)
         self.assertEqual([t["service"] for t in out["detail_targets"]], ["Amazon S3"])
-        self.assertEqual(out["detail_targets"][0], {"key": "R1|aws|%s|Amazon S3|us-east-1" % ACCOUNT, "provider": "aws",
+        self.assertEqual(out["detail_targets"][0], {"key": "R1|aws|%s|Amazon S3|us-east-1" % ACCOUNT,
+                                                    "keys": ["R1|aws|%s|Amazon S3|us-east-1" % ACCOUNT], "provider": "aws",
                                                     "account": ACCOUNT, "service": "Amazon S3", "region": "us-east-1",
                                                     "period_end": END.isoformat()})
         sid = [c["id"] for c in out["candidates"] if c["service"] == "Amazon S3"][0]
         out = self.ok(budget=1, feedback=[answer(sid, "planned", "2026-12-21T08:00:00Z")])
         self.assertEqual(out["detail_targets"], [])
+
+    def test_one_series_firing_two_rules_is_one_target_with_two_keys(self):
+        self.growth()  # Amazon EC2 in us-east-1 fires R1 and R2 (R3 needs a quiet baseline, so it cannot join them)
+        for i in range(6):
+            self.db.weeks([100.0] * 8 + [130.0 + i * 3], service="Svc %02d" % i)
+        out = self.ok()
+        ec2 = [c for c in out["candidates"] if c["service"] == "Amazon EC2"]
+        self.assertEqual({c["rule"] for c in ec2}, {"R1", "R2"})
+        targets = out["detail_targets"]
+        self.assertEqual(len(targets), 5)
+        series = [(t["provider"], t["account"], t["service"], t["region"]) for t in targets]
+        self.assertEqual(len(set(series)), 5)  # five distinct series: room is left for four others
+        top = targets[0]
+        self.assertEqual(top["service"], "Amazon EC2")
+        self.assertEqual(top["keys"], [c["key"] for c in sorted(ec2, key=lambda c: (-abs(c["delta"]), c["key"]))])
+        self.assertEqual(top["key"], top["keys"][0])
+        self.assertEqual(len(top["keys"]), 2)
+        for t in targets[1:]:
+            self.assertEqual(t["keys"], [t["key"]])
+
+    def test_targets_are_ranked_by_the_series_largest_delta(self):
+        # a small series with three rules must not outrank a bigger series with one
+        self.growth()
+        self.db.weeks([100.0] * 8 + [100000.0], service="Huge")
+        out = self.ok()
+        self.assertEqual([t["service"] for t in out["detail_targets"]][:2], ["Huge", "Amazon EC2"])
 
     def test_rules_skipped_pass_through(self):
         self.db.weeks([100.0] * 3)

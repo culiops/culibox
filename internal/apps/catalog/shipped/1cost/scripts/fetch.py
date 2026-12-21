@@ -7,6 +7,7 @@ count cannot be read is charged its whole cap.
 """
 import os
 import sys
+import time
 
 import oc_aws
 import oc_db
@@ -19,7 +20,7 @@ def main():
     if cap is None:
         oc_io.write_output({"sources": {}})
         return 0
-    counter = oc_paid.PaidCounter(oc_aws.fetch_cap(cap))
+    counter = oc_paid.PaidCounter(oc_aws.fetch_cap(cap), deadline=time.monotonic() + oc_paid.STEP_DEADLINE_SECONDS)
     out, code = {}, 0
     try:
         conn = oc_db.connect(os.path.join("state", "state.db"))

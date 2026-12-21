@@ -1,9 +1,12 @@
+import contextlib
 import datetime
 import json
 import os
+import runpy
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import helpers
 import oc_aws
@@ -42,11 +45,23 @@ def last_week(amount, base=1.0):
 
 
 class DetailBase(Base):
-    def detail(self, targets, cap=BIG, **kw):
-        self.counter = oc_paid.PaidCounter(cap)
+    def detail(self, targets, cap=BIG, deadline=None, **kw):
+        self.now = getattr(self, "now", [0])
+        self.counter = oc_paid.PaidCounter(cap, deadline=deadline, clock=lambda: self.now[0])
         self.slept = []
         kw.setdefault("sleep", self.slept.append)
         return oc_detail.detail(self.conn, self.counter, targets, today=CT + D(days=2), **kw)
+
+    def late_after(self, calls, now=1000):
+        """A runner that moves the deadline clock to `now` once it has made `calls` calls."""
+        seen = [0]
+
+        def runner(argv, **kw):
+            seen[0] += 1
+            if seen[0] >= calls:
+                self.now[0] = now
+            return subprocess.run(argv, **kw)
+        return runner
 
     def trail(self):
         return [a for a in self.calls() if a[0] == "cloudtrail"]
@@ -279,11 +294,11 @@ class DetailTests(DetailBase):
 
     def test_ce_error_on_one_target_continues_with_the_next(self):
         self.sc(ut={LAMBDA + "|eu-west-1": [{"usage_type": "B", "billed": 1.0}], S3 + "|us-east-1": [{"usage_type": "A", "billed": 1.0}]},
-                ut_error={S3 + "|us-east-1": {"stderr": "An error occurred (AccessDeniedException): no ce:Get\nsecond line", "code": 254}})
+                ut_error={S3 + "|us-east-1": {"stderr": "An error occurred (DataUnavailableException): no data\nsecond line", "code": 254}})
         a, b = self.detail([target(), target(LAMBDA, "eu-west-1")])["items"]
         self.assertEqual(a["usage_types"], [])
         self.assertEqual(len(a["errors"]), 1)
-        self.assertIn("AccessDeniedException", a["errors"][0])
+        self.assertIn("DataUnavailableException", a["errors"][0])
         self.assertNotIn("second line", a["errors"][0])
         self.assertEqual(len(b["usage_types"]), 1)
         self.assertEqual(self.counter.used, 2)  # a failed call is still billed
@@ -302,7 +317,7 @@ class DetailTests(DetailBase):
         real = oc_detail._parse_usage
 
         def bad(*a):
-            raise oc_aws._bad("test")
+            raise oc_aws.bad_answer("test")
         oc_detail._parse_usage = bad
         self.addCleanup(setattr, oc_detail, "_parse_usage", real)
         (item,) = self.detail([target(EC2)])["items"]
@@ -356,6 +371,79 @@ class DetailTests(DetailBase):
         self.assertEqual(sum(len(i["usage_types"]) for i in out["items"]), 4)
         self.assertTrue(all("left out" in i["errors"][-1] for i in out["items"] if len(i["events"]) < 100))
 
+    def test_items_carry_key_and_keys_and_a_long_key_is_not_cut(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
+        long = "R1|aws|" + "k" * 400
+        t = target(keys=[long, "R2|aws|x", "R3|aws|x"], key=long)
+        (item,) = self.detail([t])["items"]
+        self.assertEqual((item["key"], item["keys"]), (long, [long, "R2|aws|x", "R3|aws|x"]))
+        (item,) = self.detail([target()])["items"]  # no keys given: the one key
+        self.assertEqual(item["keys"], [item["key"]])
+        (item,) = self.detail([target(provider="gcp", keys=["a", "b"], key="a")])["items"]
+        self.assertEqual(item["keys"], ["a", "b"])
+
+    def test_usage_type_is_cut_to_200(self):
+        self.sc(ut=[{"usage_type": "U" * 300, "billed": 1.0}])
+        (u,) = self.detail([target()])["items"][0]["usage_types"]
+        self.assertEqual(u["usage_type"], "U" * 200)
+
+    def test_a_deeply_nested_cloudtrail_blob_reads_as_null(self):
+        deep = "[" * 100000 + "]" * 100000
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1, ReadOnly=None, CloudTrailEvent=deep)])
+        (e,) = self.detail([target(EC2)])["items"][0]["events"]
+        self.assertIsNone(e["read_only"])
+
+    def test_access_denied_stops_further_cost_walks_but_not_cloudtrail(self):
+        self.sc(ut_error={EC2 + "|us-east-1": {"stderr": "An error occurred (AccessDeniedException) when calling the GetCostAndUsage operation: not authorized", "code": 254}},
+                events=[ev(1)])
+        a, b, c = self.detail([target(EC2), target(S3), target(LAMBDA, "eu-west-1")])["items"]
+        self.assertEqual(len(self.calls("get-cost-and-usage")), 1)
+        self.assertEqual(self.counter.used, 1)
+        self.assertIn("AccessDenied", a["errors"][0])
+        for item in (b, c):
+            self.assertEqual(item["usage_types"], [])
+            self.assertEqual(len(item["errors"]), 1)
+            self.assertIn("Cost Explorer refused access", item["errors"][0])
+        self.assertEqual([len(i["events"]) for i in (a, b, c)], [1, 1, 1])
+        self.assertEqual(len(self.trail()), 3)
+
+    def test_deadline_refuses_a_cost_call_mid_walk(self):
+        self.sc(page_groups=5, ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
+        out = self.detail([target(EC2), target(S3)], deadline=780, runner=self.late_after(2))
+        a, b = out["items"]
+        self.assertEqual(self.counter.used, 2)  # pages 1 and 2 were made; page 3 was refused and not counted
+        self.assertEqual(self.q("select count(*) from usage_daily"), [(0,)])
+        self.assertEqual((a["usage_types"], a["events"], b["usage_types"]), ([], [], []))
+        self.assertIn("step time", a["errors"][0])
+        self.assertIn("step time", b["errors"][0])
+        self.assertEqual(self.trail(), [])
+        self.assertEqual(self.q("select requests from api_ledger"), [(2,)])
+
+    def test_deadline_refuses_a_cloudtrail_page_and_keeps_the_usage_types(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(i) for i in range(120)])
+        out = self.detail([target(EC2), target(S3)], deadline=780, runner=self.late_after(2))  # CE, trail page 1, then late
+        a, b = out["items"]
+        self.assertEqual(len(self.trail()), 1)
+        self.assertEqual(len(a["usage_types"]), 1)
+        self.assertEqual(a["events"], [])
+        self.assertIn("step time", a["errors"][0])
+        self.assertIn("step time", b["errors"][0])
+        self.assertEqual(self.counter.used, 1)
+
+    def test_a_deadline_before_the_first_cloudtrail_page_is_refused_too(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
+        (a,) = self.detail([target(EC2)], deadline=780, runner=self.late_after(1))["items"]
+        self.assertEqual(self.trail(), [])
+        self.assertEqual((len(a["usage_types"]), a["events"]), (1, []))
+        self.assertIn("step time", a["errors"][0])
+
+    def test_detail_fills_a_list_the_caller_owns(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
+        mine = []
+        out = self.detail([target(EC2)], items=mine)
+        self.assertIs(out["items"], mine)
+        self.assertEqual(len(mine), 1)
+
 
 class ScriptTests(DetailBase):
     def put_candidates(self, targets):
@@ -371,6 +459,50 @@ class ScriptTests(DetailBase):
         proc = subprocess.run([sys.executable, "-B", DETAIL_PY], env=env, capture_output=True, text=True, cwd=self.root)
         with open(os.path.join(self.root, "out", "output.json")) as f:
             return proc, json.load(f)
+
+    def run_inproc(self, cap, **patches):
+        """Run detail.py in this process (so a test can patch a module); returns (exit code or the raised error, output)."""
+        stack = contextlib.ExitStack()
+        with stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"APP_PAID_AWS_PER_RUN": str(cap)}))
+            for name, value in patches.items():
+                mod, attr = name.split("__")
+                stack.enter_context(mock.patch.object({"oc_paid": oc_paid, "oc_detail": oc_detail}[mod], attr, value))
+            try:
+                runpy.run_path(DETAIL_PY, run_name="__main__")
+                code = None
+            except SystemExit as e:
+                code = e.code
+            except Exception as e:  # noqa: BLE001
+                code = e
+        with open(os.path.join(self.root, "out", "output.json")) as f:
+            return code, json.load(f)
+
+    def test_the_step_deadline_stops_the_first_paid_request(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
+        self.put_candidates([target(EC2), target(S3)])
+        code, out = self.run_inproc(5, oc_paid__STEP_DEADLINE_SECONDS=-1)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["paid"], {"aws": 0})
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(all("step time" in i["errors"][0] for i in out["items"]), out)
+
+    def test_an_unexpected_error_keeps_the_items_built_and_writes_the_count(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
+        self.put_candidates([target(EC2), target(S3), target(LAMBDA, "eu-west-1")])
+        real = oc_detail._events
+        seen = []
+
+        def boom(*a, **kw):
+            seen.append(1)
+            if len(seen) == 2:
+                raise RuntimeError("a bug")
+            return real(*a, **kw)
+        code, out = self.run_inproc(9, oc_detail___events=boom)
+        self.assertIsInstance(code, RuntimeError)
+        self.assertEqual(out["paid"], {"aws": 2})
+        self.assertEqual(len(out["items"]), 2)
+        self.assertEqual(len(out["items"][0]["usage_types"]), 1)
 
     def test_runs_the_chain_step_and_reports_paid(self):
         self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
