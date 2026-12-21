@@ -29,6 +29,18 @@ class ManifestTests(unittest.TestCase):
         for i in ids + ["migrate"]:
             self.assertTrue(os.path.isfile(os.path.join(helpers.SCRIPTS_DIR, i + ".py")), i)
 
+    def test_step_deadline_fits_inside_each_paid_step_minutes(self):
+        """A step's per-call deadline (oc_paid.STEP_DEADLINE_SECONDS) must leave at least two minutes before the
+        engine's own limit, so lowering a step's minutes cannot silently defeat it."""
+        import oc_paid
+
+        text = manifest_text()
+        for step in ("fetch", "detail"):
+            m = re.search(r"^  - id: %s\n(?:(?!^  - id:).*\n)*?    limits:\n      minutes: (\d+)\s*$" % step, text, re.M)
+            self.assertIsNotNone(m, "no limits.minutes found for step " + step)
+            minutes = int(m.group(1))
+            self.assertLessEqual(oc_paid.STEP_DEADLINE_SECONDS + 120, minutes * 60, "step " + step)
+
 
 if __name__ == "__main__":
     unittest.main()

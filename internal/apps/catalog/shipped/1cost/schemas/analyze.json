@@ -1,5 +1,148 @@
 {
+  "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "properties": {}
+  "required": [
+    "findings",
+    "data_gaps"
+  ],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "maxItems": 400,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "verdict",
+          "reason",
+          "priority",
+          "period_end",
+          "observed",
+          "baseline",
+          "cause",
+          "confidence",
+          "evidence",
+          "recommendation",
+          "est"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "report",
+              "likely_noise"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "period_end": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "observed": {
+            "type": "number"
+          },
+          "baseline": {
+            "type": "number"
+          },
+          "cause": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "id"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "candidate",
+                    "series",
+                    "usage_type",
+                    "cloudtrail",
+                    "anomaly"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "maxLength": 400
+                }
+              }
+            }
+          },
+          "recommendation": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "est": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "data_gaps": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "need",
+          "would_answer",
+          "possible_source",
+          "finding_key"
+        ],
+        "properties": {
+          "need": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "would_answer": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "possible_source": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "finding_key": {
+            "type": "string",
+            "maxLength": 300
+          }
+        }
+      }
+    }
+  }
 }
