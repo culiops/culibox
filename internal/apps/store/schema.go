@@ -91,3 +91,25 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- store_id: rand
 CREATE INDEX runs_by_instance ON runs(instance_id, created_at);
 CREATE UNIQUE INDEX runs_one_running ON runs(instance_id) WHERE state = 'running';
 `
+
+// schemaFeedback is the feedback table (apps phase 2): the person's one current
+// answer per finding of an instance. It is NOT part of schemaV1 and the
+// version stays 1: a CuliBox that only knows phase 1 still opens the file
+// read-write (a bumped version would open it read-only). Open applies it on
+// every writable open, so a phase 1 apps.db gains the table and a fresh one
+// gets it right after schemaV1; checkColumns covers it like the rest. It is
+// never applied to a file a newer CuliBox made (openNewer writes nothing).
+// at is UTC, second precision, fixed width ("2006-01-02T15:04:05Z"), so the
+// text sorts as time.
+const schemaFeedback = `
+CREATE TABLE IF NOT EXISTS feedback (
+  instance_id TEXT NOT NULL,
+  finding_id TEXT NOT NULL,
+  grp TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY(instance_id, finding_id)
+);
+`

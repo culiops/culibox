@@ -1398,8 +1398,9 @@ func (e *AppsEngine) ownRun(w http.ResponseWriter, rt appsRoute) (store.Instance
 	return in, run, true
 }
 
-// export serves GET …/export: a zip of state.db and the kept reports
-// (state.Export, every file through the safe open).
+// export serves GET …/export: a zip of state.db, feedback.json (the person's
+// answers about findings: finding_id, group, answer, at; no actor) and the
+// kept reports (state.Export, every file through the safe open).
 func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 	in, err := e.instance(rt)
 	if err != nil {
@@ -1411,8 +1412,13 @@ func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 		writeAppsErr(w, err)
 		return
 	}
+	fj, err := e.feedbackJSON(in.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
 	lw := &lazyZipWriter{w: w, name: "culibox-app-" + in.App + ".zip"}
-	if _, err := state.Export(lw, dir); err != nil {
+	if _, err := state.Export(lw, dir, fj); err != nil {
 		log.Printf("apps: export of %s/%s: %v", in.Project, in.App, err)
 		if !lw.started {
 			writeErrCode(w, http.StatusInternalServerError, "the export could not be made; the CuliBox log has the reason", "failed")
@@ -1422,6 +1428,31 @@ func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 	if !lw.started {
 		lw.head()
 	}
+}
+
+// feedbackJSON is the export's feedback.json: every answer of the instance as
+// [{finding_id, group, answer, at}], newest first. The actor is left out: the
+// file is for the person's own analysis, not an audit trail.
+func (e *AppsEngine) feedbackJSON(instanceID string) (state.ExportFile, error) {
+	rows, err := e.Store.FeedbackFor(instanceID, math.MaxInt32)
+	if err != nil {
+		return state.ExportFile{}, err
+	}
+	type entry struct {
+		FindingID string `json:"finding_id"`
+		Group     string `json:"group"`
+		Answer    string `json:"answer"`
+		At        string `json:"at"`
+	}
+	out := make([]entry, 0, len(rows))
+	for _, f := range rows {
+		out = append(out, entry{f.FindingID, f.Group, f.Answer, rfc(f.At)})
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return state.ExportFile{}, err
+	}
+	return state.ExportFile{Name: "feedback.json", Data: append(b, '\n'), Mod: e.now()}, nil
 }
 
 // lazyZipWriter sends the zip headers with the first byte, so an export that
