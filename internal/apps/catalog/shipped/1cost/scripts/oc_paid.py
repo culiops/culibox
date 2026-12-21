@@ -57,7 +57,14 @@ def run_aws(args, counter, runner=subprocess.run, timeout=60):
     With a counter the request is charged first (BudgetStop raises before any
     process starts). The CLI never retries (AWS_MAX_ATTEMPTS=1) and never pages
     on its own (--no-paginate): the app pages itself, so every page is counted.
+
+    Cost Explorer ("ce") costs money, so a "ce" call without a counter is a bug
+    in the caller and raises ValueError before anything runs. A call that cannot
+    even start (no such file, no permission, a NUL byte in an argument) is an
+    AwsError, and it is still counted: the charge comes first.
     """
+    if args and args[0] == "ce" and counter is None:
+        raise ValueError("a Cost Explorer call must pass a PaidCounter")
     if counter is not None:
         counter.charge()
     argv = [AWS_CLI] + list(args) + ["--output", "json", "--no-paginate"]
@@ -67,7 +74,7 @@ def run_aws(args, counter, runner=subprocess.run, timeout=60):
         proc = runner(argv, env=env, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         raise AwsError("aws call timed out after %d seconds" % timeout) from None
-    except OSError as e:
+    except (OSError, ValueError) as e:
         raise AwsError("aws could not be started: %s" % e.__class__.__name__) from None
     if proc.returncode != 0:
         raise AwsError("aws exited with code %d" % proc.returncode, proc.returncode, _tail(proc.stderr))
@@ -86,7 +93,9 @@ def pages(args, counter, token_in, token_out, max_pages, runner=subprocess.run):
     token_out is the key of the answer that carries the next token, token_in the
     option that hands it back (NextPageToken -> --next-page-token). complete is
     False when max_pages was reached with a token left. BudgetStop propagates:
-    the pages already read are not returned.
+    the pages already read are not returned. A token that is present but not a
+    non-empty string is a malformed answer (AwsError), never the end of the
+    walk; null, "" or no token at all is the end.
     """
     got = []
     token = None
@@ -97,6 +106,8 @@ def pages(args, counter, token_in, token_out, max_pages, runner=subprocess.run):
         body = run_aws(call, counter, runner=runner)
         got.append(body)
         token = body.get(token_out)
-        if not token or not isinstance(token, str):
+        if token is None or token == "":
             return got, True
+        if not isinstance(token, str):
+            raise AwsError("aws answered a page token that is not a string", 0)
     return got, False

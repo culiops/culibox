@@ -1,0 +1,15 @@
+{
+  "account": "123456789012",
+  "currency": "USD",
+  "page_groups": 1000,
+  "usage": [
+    {"service": "Amazon Elastic Compute Cloud - Compute", "region": "us-east-1", "billed": 10.0, "effective": 9.5},
+    {"service": "Amazon Simple Storage Service", "region": "us-east-1", "billed": 2.0, "effective": 2.0},
+    {"service": "AWS Lambda", "region": "eu-west-1", "billed": 0.5, "effective": 0.5}
+  ],
+  "other": [
+    {"record_type": "Tax", "service": "Tax", "billed": 1.2, "effective": 1.2}
+  ],
+  "anomalies": [],
+  "forecast": {"amount": "250.0000", "unit": "USD"}
+}

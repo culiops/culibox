@@ -29,6 +29,14 @@ def write_output(obj):
 
 
 def today_utc():
+    """Today in UTC. ONECOST_TODAY (YYYY-MM-DD) pins it for tests: the engine's env
+    allow-list never passes ONECOST_*, so a real run cannot be told another day."""
+    pinned = os.environ.get("ONECOST_TODAY", "")
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", pinned):
+        try:
+            return datetime.date.fromisoformat(pinned)
+        except ValueError:
+            pass
     return datetime.datetime.now(datetime.timezone.utc).date()
 
 

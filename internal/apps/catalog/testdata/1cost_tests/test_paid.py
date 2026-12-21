@@ -131,6 +131,30 @@ class RunTests(unittest.TestCase):
         with self.assertRaises(oc_paid.AwsError):
             oc_paid.run_aws(["sts", "x"], None, runner=runner)
 
+    def test_a_launch_failure_is_an_aws_error_and_counted(self):
+        for exc in (PermissionError("no"), FileNotFoundError("gone"), ValueError("embedded null byte")):
+            def runner(argv, exc=exc, **kw):
+                raise exc
+
+            counter = oc_paid.PaidCounter(2)
+            with self.assertRaises(oc_paid.AwsError, msg=repr(exc)):
+                oc_paid.run_aws(["ce", "x"], counter, runner=runner)
+            self.assertEqual(counter.used, 1, repr(exc))
+
+    def test_ce_is_never_called_without_a_counter(self):
+        runner = FakeRunner(ok({}))
+        with self.assertRaises(ValueError):
+            oc_paid.run_aws(["ce", "get-cost-and-usage"], None, runner=runner)
+        with self.assertRaises(ValueError):
+            oc_paid.pages(["ce", "get-anomalies"], None, "--next-page-token", "NextPageToken", 3, runner=runner)
+        self.assertEqual(runner.calls, [])
+
+    def test_other_free_services_still_run_without_a_counter(self):
+        runner = FakeRunner(ok({}))
+        for args in (["sts", "get-caller-identity"], ["cloudtrail", "lookup-events"], []):
+            oc_paid.run_aws(args, None, runner=runner)
+        self.assertEqual(len(runner.calls), 3)
+
 
 class PagesTests(unittest.TestCase):
     def test_follows_the_token(self):
@@ -163,16 +187,32 @@ class PagesTests(unittest.TestCase):
         def answer(n):
             return 0, json.dumps({"NextPageToken": "t"} if n < 2 else {}).encode(), b""
 
-        got, complete = oc_paid.pages(["ce", "x"], None, "--next-page-token", "NextPageToken", 2, runner=FakeRunner(answer))
+        got, complete = oc_paid.pages(["sts", "x"], None, "--next-page-token", "NextPageToken", 2, runner=FakeRunner(answer))
         self.assertTrue(complete)
         self.assertEqual(len(got), 2)
 
     def test_null_or_empty_token_ends_the_walk(self):
         for tok in (None, ""):
             runner = FakeRunner(lambda n, tok=tok: (0, json.dumps({"NextPageToken": tok}).encode(), b""))
-            got, complete = oc_paid.pages(["ce", "x"], None, "--next-page-token", "NextPageToken", 5, runner=runner)
+            got, complete = oc_paid.pages(["sts", "x"], None, "--next-page-token", "NextPageToken", 5, runner=runner)
             self.assertTrue(complete)
             self.assertEqual(len(got), 1)
+
+    def test_a_token_that_is_not_a_string_is_an_error_not_the_end(self):
+        for tok in (5, True, False, 0, ["a"], {"a": 1}, 1.5):
+            runner = FakeRunner(lambda n, tok=tok: (0, json.dumps({"NextPageToken": tok}).encode(), b""))
+            counter = oc_paid.PaidCounter(5)
+            with self.assertRaises(oc_paid.AwsError, msg=repr(tok)):
+                oc_paid.pages(["ce", "x"], counter, "--next-page-token", "NextPageToken", 5, runner=runner)
+            self.assertEqual(len(runner.calls), 1, repr(tok))
+
+    def test_a_repeated_token_spins_only_to_max_pages_and_is_incomplete(self):
+        runner = FakeRunner(lambda n: (0, json.dumps({"NextPageToken": "same"}).encode(), b""))
+        counter = oc_paid.PaidCounter(50)
+        got, complete = oc_paid.pages(["ce", "x"], counter, "--next-page-token", "NextPageToken", 4, runner=runner)
+        self.assertFalse(complete)
+        self.assertEqual(len(got), 4)
+        self.assertEqual(counter.used, 4)
 
     def test_free_pages_never_charge(self):
         runner = FakeRunner(lambda n: (0, json.dumps({"NextToken": "t"} if n < 3 else {}).encode(), b""))

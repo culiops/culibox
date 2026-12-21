@@ -28,6 +28,21 @@ class PaidCapTests(unittest.TestCase):
             self.assertEqual(oc_io.paid_cap("my-src"), 7)
 
 
+class TodayTests(unittest.TestCase):
+    def test_the_clock_is_utc_today(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            now = oc_io.datetime.datetime.now(oc_io.datetime.timezone.utc).date()
+            self.assertIn(oc_io.today_utc() - now, (oc_io.datetime.timedelta(0), oc_io.datetime.timedelta(days=1)))
+
+    def test_tests_can_pin_the_day_with_onecost_today(self):
+        with mock.patch.dict(os.environ, {"ONECOST_TODAY": "2026-12-21"}, clear=True):
+            self.assertEqual(oc_io.today_utc().isoformat(), "2026-12-21")
+
+    def test_an_unreadable_pin_is_ignored_not_a_crash(self):
+        with mock.patch.dict(os.environ, {"ONECOST_TODAY": "tomorrow"}, clear=True):
+            self.assertIsInstance(oc_io.today_utc(), oc_io.datetime.date)
+
+
 class OutputTests(unittest.TestCase):
     def test_write_then_read(self):
         with helpers.workdir():
