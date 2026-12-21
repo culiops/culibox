@@ -449,5 +449,83 @@ class OutputTests(Base):
         self.assertEqual(self.q("select count(*) from finding_hits"), [(0,)])
 
 
+class FixRoundTests(Base):
+    OTHER = "999999999999"
+
+    def test_only_the_account_fetch_read_is_looked_at(self):
+        self.growth()
+        self.db.weeks(GROWTH, account=self.OTHER)
+        self.db.fetched(120, account=self.OTHER)
+        self.db.weeks([100.0] * 9, account=self.OTHER, service="Amazon S3")
+        self.db.anomaly("old-acct", day(3).isoformat(), None, [{"Service": "Amazon S3", "Region": "us-east-1"}],
+                        account=self.OTHER)
+        self.db.anomaly("new-acct", day(3).isoformat(), None, [{"Service": "Amazon EC2", "Region": "us-east-1"}])
+        self.conn.execute(
+            "insert into findings(key, id, rule, provider, account, service, region, currency, first_seen, last_seen)"
+            " values ('R1|aws|%s|Amazon EC2|us-east-1', 'r1-other', 'R1', 'aws', ?, 'Amazon EC2', 'us-east-1', 'USD',"
+            " '2026-12-01', '2026-12-13')" % self.OTHER, (self.OTHER,))
+        # one skipped rule for the other account: it has too little history
+        self.db.fetched(120, account=ACCOUNT)
+        self.conn.execute("delete from fetched_days where account = ?", (self.OTHER,))
+        before = self.q("select * from findings where account = ?", self.OTHER)
+        out = self.ok(budget=1)
+        for bucket in ("candidates", "over_cap", "quiet", "rules_skipped", "provider_anomalies", "detail_targets"):
+            for item in out[bucket]:
+                self.assertNotEqual(item.get("account", ACCOUNT), self.OTHER, (bucket, item))
+        self.assertNotIn(self.OTHER, " ".join(c["key"] for c in out["candidates"]))
+        self.assertEqual([a["anomaly_id"] for a in out["provider_anomalies"]], ["new-acct"])
+        self.assertTrue(out["candidates"])
+        self.assertEqual(self.q("select * from findings where account = ?", self.OTHER), before)
+        self.assertEqual(self.q("select count(*) from finding_hits where key like ?", "%" + self.OTHER + "%"), [(0,)])
+
+    def test_a_whole_account_candidate_never_takes_a_detail_slot(self):
+        for i in range(6):
+            self.db.weeks([100.0] * 8 + [400.0 + 10 * i], service="Svc %d" % i)
+        self.db.fetched(70)
+        self.db.anomaly("nobody", day(2).isoformat(), None, [])  # no root cause: service and region "*"
+        out = self.ok()
+        star = [c for c in out["candidates"] if c["rule"] == "provider"]
+        self.assertEqual([(c["service"], c["region"]) for c in star], [("*", "*")])
+        self.assertEqual(max(out["candidates"], key=lambda c: abs(c["delta"]))["rule"], "provider")
+        self.assertEqual(len(out["detail_targets"]), 5)
+        self.assertTrue(all("*" not in (t["service"], t["region"]) for t in out["detail_targets"]))
+
+    def test_feedback_is_newest_first_whatever_the_snapshot_order(self):
+        self.growth()
+        rows = [answer("r1-x%d" % i, "real", "2026-12-%02dT08:00:00Z" % (1 + i % 20)) for i in range(260)]
+        rows += [answer("r1-newest", "real", "2026-12-25T08:00:00Z")]
+        rows.sort(key=lambda a: a["at"])  # oldest first: the opposite of the engine's order
+        got = self.ok(feedback=rows)["feedback"]
+        self.assertEqual(len(got), 200)
+        self.assertEqual(got[0]["finding_id"], "r1-newest")
+        ats = [a["at"] for a in got]
+        self.assertEqual(ats, sorted(ats, reverse=True))
+
+    def test_an_old_id_does_not_land_on_the_reopened_finding(self):
+        self.growth()
+        old = self.r1(self.ok(period_end=END - D(days=35)))
+        new = self.r1(self.ok())  # reopened: five weeks of silence
+        self.assertNotEqual(new["id"], old["id"])
+        out = self.ok(feedback=[answer(old["id"], "false_alarm", "2026-12-21T08:00:00Z")])
+        self.assertEqual(self.r1(out)["state"], "open")
+        self.assertEqual(self.r1(out, "candidates")["id"], new["id"])
+        self.assertEqual(self.q("select state, last_answer, quiet_until from findings where id = ?", new["id"]),
+                         [("open", None, None)])
+
+    def test_names_with_quotes_and_bars_survive_the_round_trip(self):
+        service, region = 'Amazon "Q" | Svc\'s', 'us-"east"|1'
+        self.db.weeks([100.0] * 8 + [400.0], service=service, region=region)
+        self.db.fetched(70)
+        out = self.ok()
+        c = self.r1(out)
+        self.assertEqual((c["service"], c["region"]), (service, region))
+        self.assertEqual(c["key"], 'R1|aws|%s|Amazon "Q" / Svc\'s|us-"east"/1' % ACCOUNT)
+        self.assertEqual(self.q("select key, service, region from findings"), [(c["key"], service, region)])
+        again = self.ok(feedback=[answer(c["id"], "real", "2026-12-21T08:00:00Z")])
+        fb = again["feedback"][0]
+        self.assertEqual((fb["key"], fb["service"], fb["region"]), (c["key"], service, region))
+        self.assertEqual(out["detail_targets"][0]["service"], service)
+
+
 if __name__ == "__main__":
     unittest.main()

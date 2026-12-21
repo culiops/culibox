@@ -9,7 +9,6 @@ Exit 0 on success; exit 2 with the reason on stderr when fetch's period end is u
 unreadable, or the candidates alone do not fit in the output.
 """
 import datetime
-import json
 import os
 import sys
 
@@ -88,10 +87,11 @@ def candidate_view(c):
 
 
 def detail_targets(ordered, period_end):
-    """The top 5 of the non-quiet candidates by |delta|, R4 (account-wide) excluded."""
+    """The top 5 of the non-quiet candidates by |delta|. A candidate that names no one service and region (R4, or
+    a provider anomaly with no root cause) is skipped before the cut: there is nothing to drill into."""
     return [{"key": c["key"], "provider": c["provider"], "account": c["account"], "service": c["service"],
              "region": c["region"], "period_end": period_end.isoformat()}
-            for c in [c for c in ordered if c["rule"] != "R4"][:MAX_DETAIL_TARGETS]]
+            for c in [c for c in ordered if c["rule"] != "R4" and "*" not in (c["service"], c["region"])][:MAX_DETAIL_TARGETS]]
 
 
 def open_findings(conn, firing):
@@ -111,17 +111,14 @@ def open_findings(conn, firing):
 
 
 def recent_feedback(conn, answers, period_end):
-    """The snapshot's answers from the 12 weeks before period_end (newest first as given), each naming its
+    """The snapshot's answers from the 12 weeks before period_end (newest first), each naming its
     finding's key, rule, service and region when the id is known."""
     cutoff = datetime.datetime.combine(period_end - datetime.timedelta(weeks=FEEDBACK_WEEKS), datetime.time(),
                                        datetime.timezone.utc)
+    dated = [(oc_findings.parse_at(a.get("at")), a) for a in answers if isinstance(a, dict)]
+    dated = sorted(((at, a) for at, a in dated if at is not None and at >= cutoff), key=lambda p: p[0], reverse=True)
     out = []
-    for a in answers:
-        if not isinstance(a, dict):
-            continue
-        at = oc_findings.parse_at(a.get("at"))
-        if at is None or at < cutoff:
-            continue
+    for _at, a in dated:
         item = {k: a.get(k) for k in ("finding_id", "group", "answer", "at", "run_id")}
         row = conn.execute("select key, rule, service, region from findings where id = ?",
                            (a.get("finding_id"),)).fetchone() if isinstance(a.get("finding_id"), str) else None
@@ -140,11 +137,11 @@ def _day(text):
         return None
 
 
-def recent_anomalies(conn, period_end):
-    """Anomalies whose window overlaps the 14 days ending at period_end, newest start first."""
+def recent_anomalies(anomalies, period_end):
+    """Of these anomalies, those whose window overlaps the 14 days ending at period_end, newest start first."""
     first = period_end - datetime.timedelta(days=ANOMALY_DAYS - 1)
     got = []
-    for an in oc_rules.load_anomalies(conn):
+    for an in anomalies:
         start, end = _day(an.get("start")), _day(an.get("end"))
         if start is not None and start <= period_end and (end is None or end >= first):
             got.append(an)
@@ -174,11 +171,21 @@ def fit(out):
     return out
 
 
+def active_accounts(sources):
+    """The (provider, account) pairs fetch read this run. The state may hold others (an account switched away
+    from); they take no part: their old rows must not fire, claim anomalies, or sit in rules_skipped."""
+    return {(p, b.get("account")) for p, b in sources.items()}
+
+
 def build(conn, sources, period_end, answers):
     budget = oc_io.budget_param()
+    active = active_accounts(sources)
     oc_findings.apply_feedback(conn, answers)
     cands, skipped = oc_rules.candidates(conn, period_end, budget)
-    cands = cands + oc_rules.match_anomalies(conn, cands, oc_rules.load_anomalies(conn), period_end)
+    cands = [c for c in cands if (c["provider"], c["account"]) in active]
+    skipped = [s for s in skipped if (s["provider"], s["account"]) in active]
+    anomalies = [a for a in oc_rules.load_anomalies(conn) if (a["provider"], a["account"]) in active]
+    cands = cands + oc_rules.match_anomalies(conn, cands, anomalies, period_end)
     oc_findings.map_candidates(conn, cands, period_end)
     oc_findings.record_hits(conn, cands, period_end)
     for c in cands:
@@ -189,7 +196,7 @@ def build(conn, sources, period_end, answers):
         "candidates": [candidate_view(c) for c in shown], "over_cap": [candidate_view(c) for c in over_cap],
         "quiet": [candidate_view(c) for c in quiet], "detail_targets": detail_targets(shown + over_cap, period_end),
         "rules_skipped": skipped, "open_findings": open_findings(conn, {c["key"] for c in cands}),
-        "feedback": recent_feedback(conn, answers, period_end), "provider_anomalies": recent_anomalies(conn, period_end),
+        "feedback": recent_feedback(conn, answers, period_end), "provider_anomalies": recent_anomalies(anomalies, period_end),
         "history": {"%s/%s" % (p, b.get("account")): oc_rules.history_days(conn, p, b.get("account"), period_end)
                     for p, b in sorted(sources.items())},
     }
