@@ -3,8 +3,9 @@
 
 Env: FAKE_AWS_SCENARIO = a scenario JSON file (made-up data only), FAKE_AWS_LOG =
 a file every call's argv is appended to, one JSON list per line. It answers
-sts get-caller-identity, ce get-cost-and-usage, ce get-anomalies and ce
-get-cost-forecast, and refuses (exit 252) any argv the real app should not send:
+sts get-caller-identity, ce get-cost-and-usage (the fetch queries and the
+usage-type drill-down), ce get-anomalies, ce get-cost-forecast and cloudtrail
+lookup-events, and refuses (exit 252) any argv the real app should not send:
 a missing --region us-east-1, --output json, --no-paginate, or a filter or
 group-by it does not know. Scenario keys (all optional except usage/other):
   account, currency, page_groups, usage [{service,region,billed,effective}],
@@ -12,10 +13,18 @@ group-by it does not know. Scenario keys (all optional except usage/other):
   oldest_start "YYYY-MM-DD" (an older Start is refused with oldest_stderr), ce_error {from_call, stderr, code},
   anomalies [...], anomalies_error {stderr, code}, forecast {amount, unit},
   forecast_error {stderr, code}, sts_error {stderr, code}
+Usage-type drill-down (group-by USAGE_TYPE, filter And[SERVICE, REGION, RECORD_TYPE], metric UnblendedCost only):
+  ut = a list of rows for every target, or a dict "service|region" -> rows; a row is {usage_type, billed (a daily
+  amount), days {date: amount} (overrides billed for those days), currency (default: the scenario's)};
+  ut_error {"service|region": {stderr, code}} fails that target's walk; page_groups pages it like the others.
+CloudTrail: events = a list for every lookup, or a dict event source -> list; trail_page_size (default 50) is how many
+  events one page returns (a page token is tok-N); trail_error {stderr, code} fails every lookup. Calls pass any
+  --region (the log shows which); the other options are checked as strictly as the cost calls.
 """
 import datetime
 import json
 import os
+import re
 import sys
 
 USAGE_TYPES = ["Usage", "DiscountedUsage", "SavingsPlanCoveredUsage"]
@@ -67,18 +76,52 @@ def page(items, size, opts):
     return chunk, nxt
 
 
+def usage_type_answer(sc, opts, start, end):
+    if opts.get("--metrics") != ["UnblendedCost"]:
+        refuse("usage-type metrics %r" % opts.get("--metrics"))
+    flt = json.loads(one(opts, "--filter"))
+    conds = flt.get("And") if isinstance(flt, dict) and list(flt) == ["And"] else None
+    if not conds or len(conds) != 3 or [c.get("Dimensions", {}).get("Key") for c in conds] != ["SERVICE", "REGION", "RECORD_TYPE"]:
+        refuse("usage-type filter %r" % flt)
+    service, region = conds[0]["Dimensions"]["Values"], conds[1]["Dimensions"]["Values"]
+    if len(service) != 1 or len(region) != 1:
+        refuse("usage-type filter wants one service and one region")
+    if conds[2]["Dimensions"]["Values"] != USAGE_TYPES:
+        refuse("usage-type filter record types %r" % conds[2])
+    target = service[0] + "|" + region[0]
+    if target in sc.get("ut_error", {}):
+        fail(sc["ut_error"][target])
+    ut = sc.get("ut", [])
+    rows = ut.get(target, []) if isinstance(ut, dict) else ut
+    cur = sc.get("currency", "USD")
+    entries, d = [], start
+    while d < end:
+        got = [(r, r.get("days", {}).get(d.isoformat(), r.get("billed"))) for r in rows]
+        got = [(r, amount) for r, amount in got if amount is not None]
+        if not got:
+            entries.append((d, None))
+        for r, amount in got:
+            entries.append((d, {"Keys": [r["usage_type"]], "Metrics": {
+                "UnblendedCost": {"Amount": "%.4f" % amount, "Unit": r.get("currency", cur)}}}))
+        d += datetime.timedelta(days=1)
+    return entries
+
+
 def cost_answer(sc, opts, ncall):
     spec = sc.get("ce_error")
     if spec and ncall >= spec.get("from_call", 1):
         fail(spec)
     if one(opts, "--granularity") != "DAILY":
         refuse("granularity must be DAILY")
-    if opts.get("--metrics") != ["UnblendedCost", "AmortizedCost"]:
-        refuse("metrics %r" % opts.get("--metrics"))
     period = dict(p.split("=", 1) for p in one(opts, "--time-period").split(","))
     start, end = day(period["Start"]), day(period["End"])
     if end <= start:
         refuse("empty time period")
+    if opts.get("--group-by") == ["Type=DIMENSION,Key=USAGE_TYPE"]:
+        entries = usage_type_answer(sc, opts, start, end)
+        return answer(entries, sc, opts)
+    if opts.get("--metrics") != ["UnblendedCost", "AmortizedCost"]:
+        refuse("metrics %r" % opts.get("--metrics"))
     if "oldest_start" in sc and start < day(sc["oldest_start"]):
         sys.stderr.write(sc.get("oldest_stderr", "An error occurred (DataUnavailableException): Start date is older than the history CE keeps"))
         sys.exit(254)
@@ -106,6 +149,10 @@ def cost_answer(sc, opts, ncall):
                 "UnblendedCost": {"Amount": "%.4f" % r["billed"], "Unit": cur},
                 "AmortizedCost": {"Amount": "%.4f" % r["effective"], "Unit": cur}}}))
         d += datetime.timedelta(days=1)
+    return answer(entries, sc, opts)
+
+
+def answer(entries, sc, opts):
     chunk, nxt = page(entries, sc.get("page_groups", 1000), opts)
     results = []
     for d, g in chunk:
@@ -117,6 +164,38 @@ def cost_answer(sc, opts, ncall):
     body = {"GroupDefinitions": [], "ResultsByTime": results, "DimensionValueAttributes": []}
     if nxt:
         body["NextPageToken"] = nxt
+    return body
+
+
+def trail_answer(sc, opts):
+    if "trail_error" in sc:
+        fail(sc["trail_error"])
+    t0, t1 = [datetime.datetime.strptime(one(opts, o), "%Y-%m-%dT%H:%M:%SZ") for o in ("--start-time", "--end-time")]
+    if t1 <= t0:
+        refuse("empty time window")
+    attr = one(opts, "--lookup-attributes")
+    m = re.fullmatch(r"AttributeKey=EventSource,AttributeValue=([A-Za-z0-9.-]+)", attr)
+    if not m:
+        refuse("lookup-attributes %r" % attr)
+    if one(opts, "--max-results") != "50":
+        refuse("max-results must be 50")
+    if not one(opts, "--region"):
+        refuse("empty region")
+    events = sc.get("events", [])
+    if isinstance(events, dict):
+        events = events.get(m.group(1), [])
+    size = sc.get("trail_page_size", 50)
+    if size > 50:
+        refuse("a page of more than 50 events")
+    start = 0
+    if "--next-token" in opts:
+        tok = one(opts, "--next-token")
+        if not tok.startswith("tok-"):
+            refuse("unknown page token %r" % tok)
+        start = int(tok[4:])
+    body = {"Events": events[start:start + size]}
+    if start + size < len(events):
+        body["NextToken"] = "tok-%d" % (start + size)
     return body
 
 
@@ -139,7 +218,7 @@ def main():
         refuse("every call passes --output json --no-paginate")
     if os.environ.get("AWS_MAX_ATTEMPTS") != "1" or os.environ.get("AWS_PAGER") != "":
         refuse("AWS_MAX_ATTEMPTS=1 and an empty AWS_PAGER are required")
-    if opts.get("--region") != ["us-east-1"]:
+    if svc != "cloudtrail" and opts.get("--region") != ["us-east-1"]:
         refuse("ce and sts calls pass --region us-east-1")
     acct = sc.get("account", "123456789012")
     if (svc, op) == ("sts", "get-caller-identity"):
@@ -168,6 +247,8 @@ def main():
         fc = sc.get("forecast", {"amount": "100.0000", "unit": "USD"})
         body = {"Total": {"Amount": fc["amount"], "Unit": fc["unit"]},
                 "ForecastResultsByTime": [{"TimePeriod": period, "MeanValue": fc["amount"]}]}
+    elif (svc, op) == ("cloudtrail", "lookup-events"):
+        body = trail_answer(sc, opts)
     else:
         refuse("unknown operation %s %s" % (svc, op))
     json.dump(body, sys.stdout)
