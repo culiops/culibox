@@ -11,7 +11,12 @@ the findings contract of the app engine (internal/web/apps_findings.go): one ent
 at most 500 entries (not collapsed ones first), because one entry the reader refuses makes the whole list unreadable.
 
 State: the agent's verdict on each finding, agent-found findings (through oc_findings.record_hits, with code's numbers),
-the data gaps of this run, the reports row, and reported_at on the hits shown. The state is committed only after both
+the data gaps of this run, the reports row, and reported_at on the hits shown.
+
+A finding that fired in a week whose report was never made (analyze crashed or ran out of time or usage, fetch failed,
+...) and has not fired since is listed once, under "Found while no report was made", with the numbers code stored for
+that week (ruling R26): its hit still has no reported_at. Every finding the report prints gets reported_at on all its
+hits up to this period end, so it is never listed that way again. The state is committed only after both
 files are written, so a step that fails leaves the state as it was.
 
 Exit 0 on success; exit 2 with the reason on stderr when APP_RUN_ID is not set or the candidates input is unreadable.
@@ -216,9 +221,39 @@ def write_verdicts(conn, items):
 
 
 def stamp_reported(conn, items, period_end, now):
+    """reported_at on every hit of each printed finding up to this period end: a hit of a week with no report counts as
+    reported once the finding is printed again, so it is never listed under "Found while no report was made" later."""
     for it in items:
-        conn.execute("update finding_hits set reported_at = ? where key = ? and period = ? and period_end = ? and reported_at is null",
+        conn.execute("update finding_hits set reported_at = ? where key = ? and period = ? and period_end <= ? and reported_at is null",
                      (now, it["key"], oc_findings.PERIOD, period_end.isoformat()))
+
+
+def missed_items(conn, period_end, shown):
+    """The findings, not closed, that fired in a week whose report was never made and not since (R26), as items with
+    the numbers code stored for the newest such week. `shown` are the keys this report prints anyway."""
+    out = []
+    for key, fid, rule, provider, account, service, region, currency, state, quiet_until, answer, answered_at in conn.execute(
+            "select key, id, rule, provider, account, service, region, currency, state, quiet_until, last_answer, answered_at"
+            " from findings where state != 'closed' and last_seen < ? order by key", (period_end.isoformat(),)):
+        if key in shown:
+            continue
+        hits = conn.execute(
+            "select period_end, observed, baseline, delta from finding_hits where key = ? and period = ? and period_end < ?"
+            " and reported_at is null order by period_end desc", (key, oc_findings.PERIOD, period_end.isoformat())).fetchall()
+        if not hits:
+            continue
+        pe, observed, baseline, delta = hits[0]
+        it = _item({"key": key, "id": fid, "rule": rule, "provider": provider, "account": account, "service": service,
+                    "region": region, "currency": currency, "observed": observed, "baseline": baseline, "delta": delta,
+                    "last_answer": answer, "answered_at": answered_at, "quiet_until": quiet_until}, "missed")
+        it["pct"] = it["delta"] / it["baseline"] if it["baseline"] > 0 else None
+        try:
+            it["week"] = max(1, oc_findings.week_of_finding(conn, key, datetime.date.fromisoformat(pe)))
+        except ValueError:
+            it["week"] = 1
+        it.update(hit_end=pe, missed_weeks=len(hits))
+        out.append(it)
+    return out
 
 
 def write_gaps(conn, run_id, analysis):
@@ -373,6 +408,16 @@ def finding_lines(it, n, detail, usable):
     out += detail.lines(it)
     if usable and (not it["judged"] or not it["verified"]):
         out.append("- " + UNVERIFIED)
+    return out
+
+
+def missed_lines(it):
+    """A finding from a week with no report: its title, the week, code's numbers of that week, any answer."""
+    weeks = " It fired in %d weeks that had no report; these are the last one's numbers." % it["missed_weeks"] if it["missed_weeks"] > 1 else ""
+    out = ["### " + md_text(title_of(it), TITLE_LIMIT), "- Week ending %s.%s" % (md_text(it["hit_end"], 10), weeks), numbers_line(it)]
+    answer = answer_line(it)
+    if answer:
+        out.append(answer)
     return out
 
 
@@ -586,8 +631,8 @@ def skipped_lines(skipped):
 def json_entries(items_by_section):
     """report.json's findings: not collapsed first, then collapsed, at most MAX_JSON_FINDINGS, each one the reader accepts."""
     out, seen = [], set()
-    for section, collapsed in (("look", False), ("noise", True), ("over_cap", True), ("quiet", True)):
-        for it in items_by_section[section]:
+    for section, collapsed in (("look", False), ("missed", False), ("noise", True), ("over_cap", True), ("quiet", True)):
+        for it in items_by_section.get(section, ()):
             group = re.sub(r"[^a-z0-9_-]", "", it["rule"].lower())[:32]
             if not ID_RE.fullmatch(it["id"]) or it["id"] in seen or not GROUP_RE.fullmatch(group):
                 continue  # one entry the reader refuses would make the whole list unreadable
@@ -638,13 +683,14 @@ def build(conn, run_id, cands_out, sources, period_end, now, analysis, verify, u
     if usable:
         write_verdicts(conn, items)
         write_gaps(conn, run_id, analysis)
+    items += missed_items(conn, period_end, {it["key"] for it in items})
     stamp_reported(conn, items, period_end, now)
     return finish(conn, run_id, cands_out, sources, period_end, now, items, series_of, usable, verify)
 
 
 def finish(conn, run_id, cands_out, sources, period_end, now, items, series_of, usable, verify):
     budget = oc_io.budget_param()
-    by = {s: sorted([i for i in items if i["section"] == s], key=_by_size) for s in ("look", "noise", "over_cap", "quiet")}
+    by = {s: sorted([i for i in items if i["section"] == s], key=_by_size) for s in ("look", "missed", "noise", "over_cap", "quiet")}
     if usable:
         by["look"].sort(key=lambda i: (PRIORITY_ORDER.get(i["priority"], 3), _by_size(i)))
     unverified = sum(1 for i in by["look"] if usable and not i["verified"])
@@ -655,7 +701,7 @@ def finish(conn, run_id, cands_out, sources, period_end, now, items, series_of, 
                "unverified": unverified, "paid_requests_month": requests}
     prompt_ver = prompt_version()
     stored = dict(summary, analysis="used" if usable else "failed", not_analysed=len(by["over_cap"]), quiet=len(by["quiet"]),
-                  candidates=len(items))
+                  candidates=len(items) - len(by["missed"]), missed=len(by["missed"]))
     conn.execute("insert or replace into reports(run_id, period_end, app_version, prompt_version, summary_json, created_at)"
                  " values (?, ?, ?, ?, ?, ?)", (run_id, period_end.isoformat(), oc_version.APP_VERSION, prompt_ver,
                                                json.dumps(stored, sort_keys=True), now))
@@ -670,6 +716,8 @@ def markdown(conn, cands_out, sources, period_end, by, detail, usable, verify, b
     parts = ["%s to look at" % summary["findings"], "%s likely noise" % summary["likely_noise"]]
     if usable and summary["unverified"]:
         parts[0] += " (%d unverified)" % summary["unverified"]
+    if by["missed"]:
+        parts.append("%d found while no report was made" % len(by["missed"]))
     if by["over_cap"]:
         parts.append("%d not analysed" % len(by["over_cap"]))
     if by["quiet"]:
@@ -694,6 +742,12 @@ def markdown(conn, cands_out, sources, period_end, by, detail, usable, verify, b
             lines += finding_lines(it, n, detail, usable) + [""]
     else:
         lines += [empty, ""]
+    if by["missed"]:
+        lines += ["## Found while no report was made", "",
+                  "These fired in a week whose report was never made, and have not fired since. The numbers are code's, "
+                  "from that week.", ""]
+        for it in by["missed"]:
+            lines += missed_lines(it) + [""]
     if by["over_cap"]:
         lines += ["## Not analysed", "",
                   "There were more candidates than the analysis can read, so these were not analysed. Their numbers are code's.", ""]

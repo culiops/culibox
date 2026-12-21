@@ -738,6 +738,83 @@ class SectionTests(Chain):
         self.assertNotIn("not all fetched", md)
 
 
+class MissedWeekTests(Chain):
+    """Ruling R26: a finding that fired in a week whose report was not made (analyze crashed, the agent account was
+    out of usage, ...) appears once in the next report, even when it has stopped firing, and never again after."""
+
+    MISSED = "Found while no report was made"
+
+    def week(self, pe, run_id):
+        self.source["complete_through"] = pe.isoformat()
+        self.run_id = run_id
+        return self.candidates()
+
+    def spike_one_week_back(self):
+        # weekly sums ending END: 8 quiet weeks, the spike in the week ending END - 7, quiet again in the week ending END
+        self.db.weeks([20.0] * 8 + [50.0, 20.0])
+
+    def test_a_finding_from_a_week_with_no_report_appears_once_in_the_next_report(self):
+        self.spike_one_week_back()
+        missed_pe = END - datetime.timedelta(days=7)
+        cands = self.week(missed_pe, "run-missed")["candidates"]
+        self.assertEqual([c["key"] for c in cands], [EC2_R1])  # the hit is recorded; the report never runs
+        fid = cands[0]["id"]
+        self.week(END, "run-next")
+        self.analyze([])
+        md, js, out = self.report()
+        missed = section(md, self.MISSED)
+        self.assertIn("Amazon EC2 us-east-1", missed)
+        self.assertIn("Week ending %s" % missed_pe.isoformat(), missed)
+        self.assertIn("This week: 50.00 USD", missed)  # code's stored numbers from the hit of that week
+        self.assertIn("+30.00 USD", missed)
+        self.assertEqual([(f["id"], f["collapsed"]) for f in js["findings"]], [(fid, False)])
+        self.assertEqual(contract_problems(js), [])
+        self.assertIn("1 found while no report was made", md.split("\n")[2])
+        self.assertTrue(all(r[0] for r in self.rows("select reported_at from finding_hits where key = ?", EC2_R1)))
+        # the run after that: printed once, never again
+        self.week(END + datetime.timedelta(days=7), "run-after")
+        self.analyze([])
+        md, js, _ = self.report()
+        self.assertEqual(section(md, self.MISSED), "")
+        self.assertNotIn(fid, [f["id"] for f in js["findings"]])
+
+    def test_a_finding_printed_in_a_later_week_is_not_listed_as_missed_after_it(self):
+        self.db.weeks([20.0] * 8 + [50.0, 60.0, 20.0])  # spikes in the weeks ending END - 14 and END - 7
+        self.week(END - datetime.timedelta(days=14), "run-missed")  # no report
+        cands = self.week(END - datetime.timedelta(days=7), "run-shown")["candidates"]
+        self.analyze(self.answer_all({"candidates": cands}))
+        md, _, _ = self.report()
+        self.assertEqual(section(md, self.MISSED), "")  # it fires this week: listed with this week's numbers
+        self.week(END, "run-quiet")
+        self.analyze([])
+        md, js, _ = self.report()
+        self.assertEqual(section(md, self.MISSED), "")  # the earlier missed hit was stamped when the finding was shown
+        self.assertEqual(js["findings"], [])
+
+    def test_missed_findings_come_after_the_ones_to_look_at_and_before_collapsed_ones(self):
+        self.spike_one_week_back()
+        self.week(END - datetime.timedelta(days=7), "run-missed")
+        self.spike("Amazon S3", 20.0, 80.0)  # S3 spikes in the week ending END
+        cands = self.week(END, "run-next")["candidates"]
+        s3 = [c for c in cands if c["service"] == "Amazon S3"]
+        self.analyze([self.finding(s3[0]["key"], s3[0], verdict="likely_noise")])
+        md, js, _ = self.report()
+        self.assertEqual([f["collapsed"] for f in js["findings"]], [False, True])
+        self.assertIn("Amazon EC2", js["findings"][0]["title"])
+        headings = [ln for ln in md.split("\n") if ln.startswith("## ")]
+        self.assertLess(headings.index("## " + self.MISSED), headings.index("## Likely noise"))
+
+    def test_missed_text_is_escaped(self):
+        self.db.weeks([20.0] * 8 + [50.0, 20.0], service="Evil [x](http://y) ## head")
+        self.week(END - datetime.timedelta(days=7), "run-missed")
+        self.week(END, "run-next")
+        self.analyze([])
+        md, _, _ = self.report()
+        missed = section(md, self.MISSED)
+        self.assertIn("Evil \\[x\\]\\(http\\://y\\) \\#\\# head", missed)
+        self.assertNotIn("](http", missed)
+
+
 class MinorTests(Chain):
     def test_the_fetch_lag_is_one_constant_and_oc_rules_helpers_are_public(self):
         import oc_io
