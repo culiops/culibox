@@ -530,6 +530,8 @@ def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monoto
         floor = _floor(conn)
         if floor and floor > _recent_start(complete_through):
             errors.append("the stored backfill floor %s is inside the recent window or in the future, so it is ignored" % floor.isoformat())
+            with conn:
+                conn.execute("delete from meta where key = 'ce_backfill_floor'")
             floor = None
         first = _first_day(complete_through, floor)
         missing = missing_days(_fetched(conn, account), complete_through, floor)

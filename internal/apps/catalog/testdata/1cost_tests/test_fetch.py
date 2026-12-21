@@ -473,6 +473,7 @@ class AdaptiveTests(Base):
         block = self.fetch(cap=60)
         self.assertEqual(block["errors"], [])
         self.assertEqual(self.meta("ce_chunk_days_usage"), "15")
+        self.assertEqual(self.meta("ce_chunk_days_other"), "15")
         edge = (CT - D(days=34)).isoformat()
         self.assertGreater(self.q("select count(*) from fetched_days where query = 'usage' and date < ?", edge)[0][0], 0)
         left = block["backfill_left_days"]
@@ -584,6 +585,7 @@ class AdaptiveTests(Base):
                 self.assertEqual(block["days_fetched"], 396)
                 self.assertEqual(len(block["errors"]), 1)
                 self.assertIn(floor.isoformat(), block["errors"][0])
+                self.assertIsNone(self.meta("ce_backfill_floor"))  # cleared, so it cannot bite once time catches up
                 self.conn.execute("delete from fetched_days")
                 self.conn.commit()
 
