@@ -739,6 +739,34 @@ class SectionTests(Chain):
         self.assertIn("paid request 21 would pass the cap of 20 \\[x\\]\\(http\\://y\\)", spend)
         self.assertIn("The next runs fetch them", spend)
 
+    def test_an_incomplete_month_prints_no_budget_comparison_and_says_why(self):
+        self.budget = 100
+        self.db.weeks([700.0] * 9)
+        self.db.forecast(50.0, END)
+        self.db.fetched(120)
+        self.db.conn.execute("delete from fetched_days where query = 'other' and date >= '2026-12-08'")  # credits stopped
+        self.put("fetch", {"sources": {"aws": self.source}, "paid": {"aws": 6}})
+        cands = self.step("candidates")
+        self.assertEqual([c["rule"] for c in cands["candidates"]], [])
+        self.analyze([])
+        md, _, _ = self.report()
+        spend = section(md, "Spend")
+        self.assertIn("The month is not fully fetched yet (7 of 20 days have every charge)", spend)
+        self.assertNotIn("Forecast for the month", spend)
+        self.assertNotIn("over by", spend)
+        self.assertIn("the month is not fully fetched yet", section(md, "Rules that need more history"))
+
+    def test_a_complete_month_keeps_the_budget_comparison(self):
+        self.budget = 100
+        self.db.weeks([700.0] * 9)
+        self.db.forecast(50.0, END)
+        self.candidates()
+        self.analyze([])
+        md, _, _ = self.report()
+        spend = section(md, "Spend")
+        self.assertIn("Forecast for the month", spend)
+        self.assertNotIn("not fully fetched", spend)
+
     def test_no_gap_line_when_fetch_caught_up(self):
         self.db.weeks([700.0] * 9)
         self.source.update(recent_gap=None)

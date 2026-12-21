@@ -126,6 +126,26 @@ def forecast_mean(conn, provider, account, currency, period_end):
     return None if row is None else row[0]
 
 
+def month_fetched(conn, provider, account, period_end):
+    """(have, need): of the `need` days from the 1st of period_end's month through period_end, how many are fetched
+    for BOTH queries (usage and other charges, each a complete walk). R4 and the report's budget lines read every
+    charge category of the month, so a day missing either query makes the month's total wrong in either direction:
+    a missing credit inflates it, a missing usage day deflates it."""
+    first = period_end.replace(day=1)
+    per_day = {}
+    for d, q in conn.execute(
+            "select date, query from fetched_days where provider = ? and account = ? and date between ? and ?",
+            (provider, account, _iso(first), _iso(period_end))):
+        per_day.setdefault(d, set()).add(q)
+    have = sum(1 for qs in per_day.values() if {"usage", "other"} <= qs)
+    return have, (period_end - first).days + 1
+
+
+def month_complete(conn, provider, account, period_end):
+    have, need = month_fetched(conn, provider, account, period_end)
+    return have == need
+
+
 def history_days(conn, provider, account, period_end):
     """Days of usage fetched without a gap, counting back from period_end (a missing day ends the run)."""
     have = {d for (d,) in conn.execute(
@@ -256,7 +276,7 @@ def candidates(conn, period_end, budget):
             if (rule == "R1" and _r1(n)) or (rule == "R2" and _r2(weekly, n)) or (rule == "R3" and _r3(n)):
                 out.append(_candidate(rule, series, n, weekly, period_end))
     if budget is not None:
-        out.extend(_r4(conn, period_end, budget))
+        out.extend(_r4(conn, period_end, budget, skipped))
     out = _one_per_key(out, skipped)
     out.sort(key=lambda c: (c["key"], c["currency"]))
     return out, skipped
@@ -276,15 +296,25 @@ def _one_per_key(cands, skipped):
     return list(kept.values())
 
 
-def _r4(conn, period_end, budget):
+def _r4(conn, period_end, budget, skipped):
+    """R4 per (provider, account, currency), only for an account whose month is fully fetched (month_fetched);
+    another account gets a rules_skipped entry {rule R4, have_days, need_days, reason "month_not_fetched"}."""
     # One budget number has no currency, so it is compared in each currency the account is billed in, never added across.
     found = set(conn.execute(
         "select distinct provider, account, currency from cost_daily where date between ? and ?",
         (_iso(period_end.replace(day=1)), _iso(period_end))))
     found |= set(conn.execute("select distinct provider, account, currency from forecasts where month = ?",
                               (period_end.strftime("%Y-%m"),)))
-    out = []
+    out, incomplete = [], {}
     for provider, account, currency in sorted(found):
+        if (provider, account) not in incomplete:
+            have, need = month_fetched(conn, provider, account, period_end)
+            incomplete[(provider, account)] = (have, need) if have < need else None
+            if have < need:
+                skipped.append({"rule": "R4", "provider": provider, "account": account, "have_days": have,
+                                "need_days": need, "reason": "month_not_fetched"})
+        if incomplete[(provider, account)] is not None:
+            continue
         series = (provider, account, "*", "*", currency)
         n = numbers(conn, "R4", series, period_end, budget)
         if n is not None and n.delta > EPS:

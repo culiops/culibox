@@ -39,10 +39,12 @@ class Db:
             for j in range(7):
                 self.cost(day(7 * (n - 1 - i) + j + last_ends), total / 7.0, **kw)
 
-    def fetched(self, days, account="123456789012"):
+    def fetched(self, days, account="123456789012", queries=("usage", "other")):
+        """Mark the `days` days ending END fetched, for both queries by default (a complete walk of each)."""
         for k in range(days):
-            self.conn.execute("insert or replace into fetched_days values ('aws', ?, ?, 'usage', 'now')",
-                              (account, day(k).isoformat()))
+            for q in queries:
+                self.conn.execute("insert or replace into fetched_days values ('aws', ?, ?, ?, 'now')",
+                                  (account, day(k).isoformat(), q))
 
     def anomaly(self, aid, start, end, causes, account="123456789012", impact=50.0):
         self.conn.execute("insert into provider_anomalies values ('aws', ?, ?, ?, ?, ?, ?, 'now')",
@@ -205,6 +207,63 @@ class R4Tests(unittest.TestCase):
             db.fetched(30)
             n = oc_rules.numbers(db.conn, "R4", ("aws", "123456789012", "*", "*", USD), END, 5.0)
             self.assertAlmostEqual(n.observed, 10.0)
+
+
+class R4MonthTests(unittest.TestCase):
+    """Final re-review N1: R4 adds every charge category of the month, so it runs only on a month whose usage AND
+    other-charges queries are both stored for every day from the 1st through period_end. A catch-up stop (R28) can
+    leave one of them short: a missing credit day makes a false overrun, a missing usage day a false all-clear."""
+
+    def month(self, db, usage_days=20, other_days=20):
+        for d in range(1, 21):  # December 1..20: usage 10 a day, a credit of -9 a day, so the real bill is 1 a day
+            db.cost(D(2026, 12, d), 10.0)
+            db.cost(D(2026, 12, d), -9.0, service="Amazon EC2", region="", category="Credit", record_type="Credit")
+        db.fetched(60, queries=("usage",))
+        db.fetched(60, queries=("other",))
+        # forget the month's newest days of one query, as a stopped catch-up leaves them
+        for q, have in (("usage", usage_days), ("other", other_days)):
+            db.conn.execute("delete from fetched_days where query = ? and date > ?", (q, D(2026, 12, have).isoformat()
+                                                                                     if have else "2026-11-30"))
+            db.conn.execute("delete from cost_daily where date > ? and "
+                            + ("record_type = ''" if q == "usage" else "record_type != ''"),
+                            (D(2026, 12, have).isoformat() if have else "2026-11-30",))
+
+    def r4(self, db, budget=100.0):
+        cands, skipped = oc_rules.candidates(db.conn, END, budget)
+        return find(cands, "R4"), [s for s in skipped if s["rule"] == "R4"]
+
+    def test_other_charges_missing_for_the_month_gives_no_r4_and_lists_it_as_skipped(self):
+        with helpers.workdir():
+            db = Db()
+            self.month(db, other_days=0)  # the re-review's repro: usage stored, the credit walk stopped by the cap
+            self.assertAlmostEqual(oc_rules.month_to_date(db.conn, ("aws", "123456789012", "*", "*", USD), END), 200.0)
+            got, skipped = self.r4(db)
+            self.assertEqual(got, [])
+            self.assertEqual(skipped, [{"rule": "R4", "provider": "aws", "account": "123456789012", "have_days": 0,
+                                        "need_days": 20, "reason": "month_not_fetched"}])
+
+    def test_usage_missing_for_some_days_gives_no_r4_either(self):
+        with helpers.workdir():
+            db = Db()
+            self.month(db, usage_days=12)
+            got, skipped = self.r4(db, budget=5.0)  # 12 x 10 - 20 x 9 < 5 reads as under budget: a false all-clear
+            self.assertEqual(got, [])
+            self.assertEqual([(s["have_days"], s["need_days"]) for s in skipped], [(12, 20)])
+
+    def test_a_complete_month_still_fires_r4(self):
+        with helpers.workdir():
+            db = Db()
+            self.month(db)
+            got, skipped = self.r4(db, budget=19.0)  # the real month to date is 20
+            self.assertEqual([(c["observed"], c["baseline"]) for c in got], [(20.0, 19.0)])
+            self.assertEqual(skipped, [])
+            self.assertEqual(self.r4(db, budget=20.0)[0], [])
+
+    def test_no_budget_lists_no_r4_skip(self):
+        with helpers.workdir():
+            db = Db()
+            self.month(db, other_days=0)
+            self.assertEqual(self.r4(db, budget=None), ([], []))
 
 
 class CurrencyAndCreditTests(unittest.TestCase):

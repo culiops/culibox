@@ -793,6 +793,22 @@ class CatchUpTests(Base):
         block = self.fetch()
         self.assertIsNone(block["recent_gap"])
 
+    def test_a_stop_between_the_usage_and_the_credit_walk_gives_no_budget_alarm(self):
+        """The re-review's N1 repro: usage 10 a day and a credit of -9 a day (the real bill is 1 a day), a six-week
+        pause, then a run whose cap stores usage and stops before the credit walk. R4 must not see 10 a day."""
+        import oc_rules
+        self.scenario("quiet", page_groups=7,
+                      usage=[{"service": "Amazon Elastic Compute Cloud - Compute", "region": "us-east-1", "billed": 10.0, "effective": 10.0}],
+                      other=[{"record_type": "Credit", "service": "Amazon Elastic Compute Cloud - Compute", "billed": -9.0, "effective": -9.0}])
+        t0 = datetime.date(2027, 1, 4)
+        self.fetch(cap=BIG, today=t0)
+        block = self.fetch(cap=7, today=t0 + D(days=42), budget=100.0)
+        self.assertIsNotNone(block["recent_gap"])
+        pe = datetime.date.fromisoformat(block["complete_through"])
+        cands, skipped = oc_rules.candidates(self.conn, pe, 100.0)
+        self.assertEqual([c for c in cands if c["rule"] == "R4"], [])
+        self.assertEqual([(s["rule"], s.get("reason")) for s in skipped if s["rule"] == "R4"], [("R4", "month_not_fetched")])
+
     def test_the_script_exits_0_with_the_gap_and_the_true_count(self):
         self.scenario("many_pages", page_groups=7)
         for q in oc_aws.QUERIES:

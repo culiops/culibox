@@ -469,13 +469,19 @@ def spend_lines(conn, sources, period_end, budget):
             (provider, account, last_first.isoformat(), period_end.isoformat()))]
         if not currencies:
             out += ["No cost rows for this month or last month yet.", ""]
+        have, need = oc_rules.month_fetched(conn, provider, account, period_end)
+        if currencies and have < need:
+            # a day missing either query makes the month's total wrong in either direction (N1): no total, no comparison
+            out += ["The month is not fully fetched yet (%d of %d days have every charge), so this report shows no month "
+                    "to date and no comparison with the budget." % (have, need), ""]
         for cur in currencies:
             series = (provider, account, "*", "*", cur)
-            mtd = oc_rules.month_to_date(conn, series, period_end)
-            out += ["**%s**" % md_text(cur, 12), "",
-                    "- Month to date (%s to %s): %s %s, all charges." % (first.isoformat(), period_end.isoformat(), _amt(mtd), md_text(cur, 12))]
-            if budget is not None:
-                out.append(forecast_line(conn, series, period_end, budget, _str(block.get("forecast"))))
+            out += ["**%s**" % md_text(cur, 12), ""]
+            if have == need:
+                mtd = oc_rules.month_to_date(conn, series, period_end)
+                out.append("- Month to date (%s to %s): %s %s, all charges." % (first.isoformat(), period_end.isoformat(), _amt(mtd), md_text(cur, 12)))
+                if budget is not None:
+                    out.append(forecast_line(conn, series, period_end, budget, _str(block.get("forecast"))))
             out.append("")
             out += other_charges(conn, provider, account, cur, first, last_first, period_end)
     return out
@@ -616,6 +622,13 @@ def skipped_lines(skipped):
         if not isinstance(s, dict):
             continue
         rule, where = _str(s.get("rule")), "%s account %s" % (md_text(s.get("provider"), 40), md_text(s.get("account"), 40))
+        if rule == "R4" and s.get("reason") == "month_not_fetched":
+            have, need = s.get("have_days"), s.get("need_days")
+            counts = " (%d of %d days have every charge)" % (have, need) if all(
+                isinstance(v, int) and not isinstance(v, bool) for v in (have, need)) else ""
+            lines.append("- R4 (%s), %s: the month is not fully fetched yet%s, so the forecast is not compared with the "
+                         "budget this week." % (RULE_WORDS["R4"], where, counts))
+            continue
         if rule == "key_collision":
             lines.append("- %s: two series wrote the same key; the smaller change was dropped (key %s, rule %s)." % (
                 where, md_text(s.get("key"), 300), md_text(s.get("dropped_rule"), 20)))
