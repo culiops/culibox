@@ -309,14 +309,15 @@ class PaidTests(ChainBase):
         self.assertEqual(run.ce_calls(), [])  # the step never started
         self.assertEqual(run.state_of("candidates"), "not_run")
 
-    def test_a_failed_step_with_no_count_is_charged_its_whole_cap(self):
+    def test_a_failed_fetch_is_charged_what_it_attempted(self):
         with open(os.path.join(chainrun.SCENARIOS, SPIKE + ".json")) as f:
             sc = json.load(f)
         sc["ce_error"] = {"from_call": 1, "stderr": "An error occurred (AccessDenied)", "code": 254}
         run = self.go(scenario=sc, canned=[EMPTY])
         self.assertEqual(run.class_of("fetch"), "crash")
         self.assertEqual(run.exit["fetch"], 2)
-        # fetch wrote its true count in a finally, so only what it attempted is charged, not the cap
+        # fetch writes its true count in a finally, so this is a count that WAS readable: what it attempted is charged.
+        # (The whole-cap charge for an unreadable count is pinned in HarnessTests.test_a_failed_step_with_no_readable_count...)
         self.assertEqual(run.paid_by_step["fetch"]["aws"], len(run.ce_calls()))
         self.assertEqual(run.state_of("candidates"), "not_run")
         self.assertEqual(self.sql("select count(*) from cost_daily"), [(0,)])  # a failed step commits nothing
@@ -326,7 +327,7 @@ class ProbeApp:
     """A one-step app of its own that writes what it sees of its folder, to test the harness against the engine's
     layout rules."""
 
-    def __init__(self, tmp, steps=None, scripts=None):
+    def __init__(self, tmp, steps=None, scripts=None, paid=False):
         self.dir = tempfile.mkdtemp(prefix="app-", dir=tmp)
         os.makedirs(os.path.join(self.dir, "scripts"))
         steps = steps or textwrap.dedent("""\
@@ -339,12 +340,24 @@ class ProbeApp:
                 files: [seen.json]
             """)
         with open(os.path.join(self.dir, "app.yaml"), "w") as f:
-            f.write("app: probe\nversion: 1.0.0\n" + steps)
+            f.write("app: probe\nversion: 1.0.0\n" + (PAID_SOURCES if paid else "") + steps)
         scripts = scripts or {"migrate.py": MIGRATE, "probe.py": PROBE}
         for name, text in scripts.items():
             with open(os.path.join(self.dir, "scripts", name), "w") as f:
                 f.write(text)
 
+
+PAID_SOURCES = textwrap.dedent("""\
+    sources:
+      aws:
+        label: AWS
+        paid_api:
+          name: Cost Explorer API
+          usd_per_request: 0.01
+          per_run_requests: 25
+          per_month_usd: 1.50
+          backfill_requests: 60
+    """)
 
 MIGRATE = """
 import json, os
@@ -371,9 +384,9 @@ class HarnessTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="1cost-chain-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def make(self, steps, scripts):
-        app = ProbeApp(self.tmp, steps, scripts)
-        return chainrun.Chain(os.path.join(self.tmp, "w"), app_dir=app.dir)
+    def make(self, steps, scripts, paid=False):
+        app = ProbeApp(self.tmp, steps, scripts, paid=paid)
+        return chainrun.Chain(os.path.join(tempfile.mkdtemp(dir=self.tmp), "w"), app_dir=app.dir)
 
     def test_the_folder_is_shaped_like_the_boxs(self):
         steps = textwrap.dedent("""\
@@ -530,6 +543,151 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(run.class_of("migrate"), "crash")
         self.assertEqual(run.state_of("a"), "not_run")
 
+    # ---- the four engine rules the 1cost chain relies on, one test each (each was a surviving mutation) ----
+
+    PAID_ONE = textwrap.dedent("""\
+        steps:
+          - id: spend
+            kind: code
+            command: [python3, -B, scripts/spend.py]
+            sources: aws
+            state: none
+          - id: after
+            kind: code
+            command: [python3, -B, scripts/after.py]
+            inputs: [spend]
+            sources: none
+            state: none
+        """)
+
+    def spend(self, script, cap, **kw):
+        chain = self.make(self.PAID_ONE, {"spend.py": script, "after.py": "pass\n", "migrate.py": "pass\n"}, paid=True)
+        return chain, chain.run(today=D(2026, 12, 21), paid_cap=cap, **kw)
+
+    def test_a_step_that_reports_more_than_its_cap_is_budget_hit(self):
+        """codestep.go settlePaid: a count above the cap is budget_hit (and is still charged, as reported)."""
+        script = "import json\njson.dump({'paid': {'aws': 8}}, open('out/output.json', 'w'))\n"
+        chain, run = self.spend(script, 5)
+        self.assertEqual((run.state_of("spend"), run.class_of("spend")), ("failed", "budget_hit"))
+        self.assertIn("over its cap of 5", run.ends["spend"].reason)
+        self.assertEqual(run.state_of("after"), "not_run")
+        self.assertEqual(run.paid, {"aws": 8})
+        # at the cap exactly is fine
+        script = "import json\njson.dump({'paid': {'aws': 5}}, open('out/output.json', 'w'))\n"
+        _chain, run = self.spend(script, 5)
+        self.assertEqual(run.class_of("spend"), "ok")
+
+    def test_a_failed_step_with_no_readable_count_is_charged_its_whole_cap(self):
+        """codestep.go settlePaid + readPaid: a step that ended not ok and left no readable count is charged the
+        cap it started with (it may have spent all of it); a success with an unreadable count fails closed too."""
+        cases = {
+            "exit 1, no output.json": ("raise SystemExit(1)\n", "crash"),
+            "exit 1, output.json without paid": ("import json\njson.dump({}, open('out/output.json', 'w'))\nraise SystemExit(1)\n", "crash"),
+            "exit 1, count is text": ("import json\njson.dump({'paid': {'aws': 'three'}}, open('out/output.json', 'w'))\nraise SystemExit(1)\n", "crash"),
+            "exit 0, count is negative": ("import json\njson.dump({'paid': {'aws': -1}}, open('out/output.json', 'w'))\n", "crash"),
+            "exit 0, paid is not an object": ("import json\njson.dump({'paid': 3}, open('out/output.json', 'w'))\n", "crash"),
+            "exit 0, output.json over 1 MiB": ("import json\njson.dump({'paid': {'aws': 1}, 'pad': 'x' * (1 << 20)}, open('out/output.json', 'w'))\n", "crash"),
+        }
+        for name, (script, cls) in cases.items():
+            with self.subTest(name):
+                chain, run = self.spend(script, 7)
+                self.assertEqual(run.class_of("spend"), cls)
+                self.assertEqual(run.paid_by_step["spend"], {"aws": 7})
+                self.assertEqual(chain.month_requests("2026-12", "aws"), 7)
+        # the counterpart: a failed step that DID report its count is charged that count, not the cap
+        script = "import json\njson.dump({'paid': {'aws': 2}}, open('out/output.json', 'w'))\nraise SystemExit(1)\n"
+        _chain, run = self.spend(script, 7)
+        self.assertEqual(run.paid_by_step["spend"], {"aws": 2})
+        # and a success that reports nothing is charged nothing
+        _chain, run = self.spend("pass\n", 7)
+        self.assertEqual((run.class_of("spend"), run.paid), ("ok", {}))
+
+    def test_a_state_read_step_never_commits_state(self):
+        """verify and analyze are `state: read` steps in the real chain: they get a copy of the state and what they write
+        to it is thrown away."""
+        steps = textwrap.dedent("""\
+            steps:
+              - id: writer
+                kind: code
+                command: [python3, -B, scripts/w.py]
+                sources: none
+                state: write
+              - id: reader
+                kind: code
+                command: [python3, -B, scripts/r.py]
+                inputs: [writer]
+                sources: none
+                state: read
+            """)
+        write = "import sqlite3\nc = sqlite3.connect('state/state.db')\nc.execute('create table if not exists t(x)')\nc.execute('insert into t values (%d)')\nc.commit()\n"
+        chain = self.make(steps, {"w.py": write % 1, "r.py": write % 2, "migrate.py": "pass\n"})
+        run = chain.run(today=D(2026, 12, 21))
+        self.assertEqual((run.class_of("writer"), run.class_of("reader")), ("ok", "ok"))
+        conn = sqlite3.connect(chain.state_path)
+        self.assertEqual(conn.execute("select x from t").fetchall(), [(1,)])
+        conn.close()
+
+    def test_a_dependant_does_not_see_an_input_that_has_no_output(self):
+        """runner.go step: inputs are filtered to the steps that have output. A skipped step left no folder; an agent
+        step whose answer the checker refused (check_failed) left a folder with only a<N>/ in it, and must not show up
+        in in/."""
+        steps = textwrap.dedent("""\
+            steps:
+              - id: a
+                kind: code
+                command: [python3, -B, scripts/a.py]
+                sources: none
+                state: none
+              - id: b
+                kind: code
+                command: [python3, -B, scripts/b.py]
+                inputs: [a]
+                when: "a.count > 0"
+                sources: none
+                state: none
+              - id: ag
+                kind: agent
+                inputs: [a]
+                sources: none
+                state: read
+                prompt: prompts/p.md
+                output_schema: schemas/s.json
+              - id: v
+                kind: code
+                command: [python3, -B, scripts/v.py]
+                inputs: [ag]
+                sources: none
+                state: read
+                retry_agent:
+                  step: ag
+                  max: 1
+              - id: d
+                kind: code
+                command: [python3, -B, scripts/d.py]
+                inputs: [a, b, ag, v]
+                sources: none
+                state: none
+            """)
+        scripts = {"a.py": "import json\njson.dump({'count': 0}, open('out/output.json', 'w'))\n", "b.py": "pass\n", "migrate.py": "pass\n",
+                   "v.py": "import json\nx = json.load(open('in/ag/output.json'))['x']\n"
+                           "json.dump({'check': 'pass' if x == 'good' else 'fail', 'message': ''}, open('out/output.json', 'w'))\n",
+                   "d.py": "import json, os\njson.dump({'in': sorted(os.listdir('in'))}, open('out/output.json', 'w'))\n"}
+        app = ProbeApp(self.tmp, steps, scripts)
+        os.makedirs(os.path.join(app.dir, "schemas"))
+        with open(os.path.join(app.dir, "schemas", "s.json"), "w") as f:
+            json.dump({"type": "object", "required": ["x"], "properties": {"x": {"type": "string"}}}, f)
+        chain = chainrun.Chain(os.path.join(self.tmp, "w"), app_dir=app.dir)
+        run = chain.run(today=D(2026, 12, 21), canned=[{"x": "bad"}])
+        self.assertEqual(run.state_of("b"), "skipped")
+        self.assertEqual((run.state_of("ag"), run.class_of("ag")), ("failed", "check_failed"))
+        self.assertTrue(os.path.isdir(run.kept_path("ag", "a1")), "the refused answer is set aside, so the folder exists")
+        self.assertEqual(run.class_of("d"), "ok")
+        self.assertEqual(run.kept_json("d")["in"], ["_feedback", "a", "v"])  # no b (skipped), no ag (refused)
+        # and an answer that passed IS handed on
+        chain2 = chainrun.Chain(os.path.join(self.tmp, "w2"), app_dir=app.dir)
+        run2 = chain2.run(today=D(2026, 12, 21), canned=[{"x": "good"}])
+        self.assertEqual(run2.kept_json("d")["in"], ["_feedback", "a", "ag", "v"])
+
     def test_the_agent_schema_check_knows_the_keywords_the_real_schema_uses(self):
         with open(os.path.join(helpers.APP_DIR, "schemas", "analyze.json")) as f:
             schema = json.load(f)
@@ -558,13 +716,14 @@ class LiveModeTests(unittest.TestCase):
         self.empty = os.path.join(self.tmp, "empty")
         os.makedirs(self.empty)
 
-    def run_cli(self, *args, profile="chain-test", path=True, work=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "ONECOST_", "FAKE_AWS_"))}
+    def run_cli(self, *args, profile="chain-test", path=True, work=None, env=None):
+        extra, env = env, {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "ONECOST_", "FAKE_AWS_"))}
         # path=False: a PATH with no aws at all (never the box's real one)
         env["PATH"] = self.bin + os.pathsep + env.get("PATH", "") if path else self.empty
         if profile:
             env["AWS_PROFILE"] = profile
         env.update({"FAKE_AWS_SCENARIO": self.scenario, "FAKE_AWS_LOG": self.log})
+        env.update(extra or {})
         argv = [sys.executable, "-B", os.path.join(helpers.HERE, "chainrun.py"), "--live", "--work", work or self.work, *args]
         return subprocess.run(argv, env=env, capture_output=True, text=True)
 
@@ -594,18 +753,23 @@ class LiveModeTests(unittest.TestCase):
                          ["candidates", "fetch", "migrate"])
 
     def test_a_second_run_in_the_same_folder_uses_the_normal_cap(self):
-        self.run_cli("--steps", "fetch", "--paid-cap", "60")
+        self.run_cli("--steps", "fetch", "--paid-cap", "30")
         p = self.run_cli("--steps", "fetch", "--paid-cap", "15")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"paid aws=\d+ \(step cap 15\)")
 
     def test_it_refuses_a_work_folder_outside_tmp(self):
-        home = os.path.expanduser("~")
-        inside = tempfile.mkdtemp(prefix="1cost-live-out-", dir=home if os.access(home, os.W_OK) else helpers.HERE)
+        # A writable folder that is certainly not under /tmp (the repo itself may be).
+        base = next((d for d in (os.path.expanduser("~"), "/var/tmp", helpers.HERE)
+                     if os.access(d, os.W_OK) and not (os.path.realpath(d) + os.sep).startswith(os.path.realpath("/tmp") + os.sep)), None)
+        if base is None:
+            self.skipTest("no writable folder outside /tmp")
+        inside = tempfile.mkdtemp(prefix="1cost-live-out-", dir=base)
         self.addCleanup(shutil.rmtree, inside, True)
         link = os.path.join(self.tmp, "link")
         os.symlink(inside, link)
-        for bad in (os.path.join(inside, "w"), "/tmp", "/tmp/../var/tmp/1cost-x", os.path.join(link, "w"), "relative-work"):
+        for bad in (os.path.join(inside, "w"), "/tmp", "/tmpx/w", "/tmp/../var/tmp/1cost-x",
+                    os.path.join(link, "w"), "relative-work"):
             with self.subTest(work=bad):
                 p = self.run_cli("--steps", "fetch", "--paid-cap", "5", work=bad)
                 self.assertEqual(p.returncode, 2, p.stdout)
@@ -619,12 +783,14 @@ class LiveModeTests(unittest.TestCase):
             (("--paid-cap", "15"), {}, "--steps"),                                           # no steps named
             (("--steps", "fetch"), {}, "--paid-cap"),                                        # no cap
             (("--steps", "fetch", "--paid-cap", "0"), {}, "--paid-cap"),
-            (("--steps", "fetch", "--paid-cap", "61"), {}, "--paid-cap"),                    # more than the backfill cap
+            (("--steps", "fetch", "--paid-cap", "31"), {}, "--paid-cap"),                    # above Task 13's stop of 30
             (("--steps", "fetch,analyze", "--paid-cap", "15"), {}, "agent step"),            # never the agent
             (("--steps", "nope", "--paid-cap", "15"), {}, "no step 'nope'"),
             (("--steps", "fetch", "--paid-cap", "15"), {"profile": ""}, "AWS_PROFILE"),      # no default credentials
             (("--steps", "fetch", "--paid-cap", "15"), {"path": False}, "needs an `aws` on PATH"),
             (("--steps", "fetch", "--paid-cap", "15", "--scenario", "quiet"), {}, "--scenario"),
+            (("--steps", "fetch", "--paid-cap", "15"), {"env": {"AWS_ACCESS_KEY_ID": "AKIAEXAMPLE"}}, "AWS_ACCESS_KEY_ID"),
+            (("--steps", "fetch", "--paid-cap", "15"), {"env": {"AWS_SESSION_TOKEN": "x"}}, "AWS_SESSION_TOKEN"),
         ]
         for args, kw, word in cases:
             with self.subTest(args=args, kw=kw):
@@ -632,6 +798,48 @@ class LiveModeTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 2, p.stdout)
                 self.assertIn(word, p.stderr)
                 self.assertEqual(self.calls(), [])
+
+    def test_it_refuses_a_work_folder_that_is_not_yours_alone(self):
+        shared = os.path.join(self.tmp, "shared")
+        os.makedirs(shared)
+        os.chmod(shared, 0o777)
+        p = self.run_cli("--steps", "fetch", "--paid-cap", "5", work=shared)
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("not writable by others", p.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failed_step_prints_no_account_id_and_no_arn(self):
+        """An AccessDenied message names the caller's ARN, which holds the real account id: it must not reach the
+        output a person pastes into a ledger."""
+        with open(self.scenario) as f:
+            sc = json.load(f)
+        arn = "arn:aws:iam::%s:user/example" % ACCOUNT
+        sc["ce_error"] = {"from_call": 1, "code": 254, "stderr": (
+            "An error occurred (AccessDeniedException) when calling the GetCostAndUsage operation: User: %s is not "
+            "authorized to perform: ce:GetCostAndUsage; account %s, assumed arn:aws:sts::%s:assumed-role/x/y" % (arn, ACCOUNT, ACCOUNT))}
+        with open(self.scenario, "w") as f:
+            json.dump(sc, f)
+        p = self.run_cli("--steps", "fetch", "--paid-cap", "5")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("step fetch: failed crash", p.stdout)
+        self.assertIn("stderr: ", p.stdout)  # the tail is printed (this is not a vacuous pass) ...
+        self.assertIn("AccessDeniedException", p.stdout)
+        for text in (p.stdout, p.stderr):  # ... without the id or the ARN
+            self.assertNotIn(ACCOUNT, text)
+            self.assertNotIn("arn:aws", text)
+        self.assertIn("<arn>", p.stdout)
+
+    def test_redact_replaces_arns_and_long_digit_runs(self):
+        for text in ("User: arn:aws:iam::123456789012:user/example is", "arn:aws-cn:sts::123456789012:assumed-role/a/b,", "id 123456789012.",
+                     "id 1234567890123456", "x123456789012y"):
+            out = chainrun.redact(text)
+            self.assertNotRegex(out, r"[0-9]{12}")
+            self.assertNotIn("arn:aws", out)
+        self.assertEqual(chainrun.redact("exit 2 after 11 requests, 20261219"), "exit 2 after 11 requests, 20261219")
+
+    def test_the_live_output_names_the_work_folders_own_ledger(self):
+        p = self.run_cli("--steps", "fetch", "--paid-cap", "15")
+        self.assertRegex(p.stdout, r"this work folder's ledger: aws=12 requests in \d{4}-\d{2}")
 
     def test_the_real_aws_is_only_ever_the_one_on_path(self):
         """No live test may reach a real aws: the fake is first on PATH, and the app is told to use exactly it."""

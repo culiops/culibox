@@ -56,6 +56,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -72,7 +73,8 @@ FEEDBACK_INPUT = "_feedback"
 MAX_FEEDBACK_ANSWERS = 5000
 # stepbox.EnvAllow, the part an app's step may be given by the engine.
 ENV_ALLOW = [r"APP_PARAM_.+", r"APP_PAID_.+", r"APP_RUN_ID"]
-LIVE_MAX_CAP = 60  # the manifest's backfill_requests: the engine never hands a run more
+LIVE_MAX_CAP = 30  # Task 13's hard stop for the whole live smoke; a live run never asks for more (no default: --paid-cap is required)
+LIVE_REFUSED_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")  # they beat AWS_PROFILE
 
 OK, CRASH, TIMEOUT, BUDGET_HIT = "ok", "crash", "timeout", "budget_hit"
 SCHEMA_INVALID, MISSING_FILE, CHECK_FAILED = "schema_invalid", "missing_file", "check_failed"
@@ -793,7 +795,9 @@ class _Exec:
         r, sid = self.r, st["id"]
         n, have, bad = 0, False, False
         path = os.path.join(out, "output.json")
-        if os.path.exists(path):
+        if os.path.exists(path) and os.path.getsize(path) > MAX_OUTPUT_JSON:
+            bad = True  # readPaid: a file over the limit is unreadable, whatever count it holds
+        elif os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     doc = json.load(f)
@@ -862,14 +866,29 @@ def _rmtree(path):
 
 # ---- live mode and the command line --------------------------------------------
 
+_ARN = re.compile(r"arn:aws[A-Za-z0-9-]*:[^\s\"'<>,;)]*")
+_LONG_DIGITS = re.compile(r"[0-9]{12,}")
+
+
+def redact(text):
+    """Text safe to paste into a ledger or a report: an ARN and any run of 12 or more digits (an account id) are replaced.
+    An AWS AccessDenied message names the caller's ARN, which holds the real account id."""
+    return _LONG_DIGITS.sub("<digits>", _ARN.sub("<arn>", text))
+
+
 def check_live_work(path):
     """The work folder of a live run, as a real path strictly under /tmp; HarnessError for any other."""
     real = os.path.realpath(path)
     tmp = os.path.realpath("/tmp")
     if not real.startswith(tmp + os.sep) or real == tmp:
         raise HarnessError("a live run's work folder must be under /tmp, not %s" % path)
-    if os.path.exists(real) and not os.path.isdir(real):
-        raise HarnessError("%s is not a folder" % path)
+    if os.path.exists(real):
+        if not os.path.isdir(real):
+            raise HarnessError("%s is not a folder" % path)
+        st = os.stat(real)
+        # A folder someone else made, or one others can write, could seed the ledger and the state.
+        if st.st_uid != os.geteuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise HarnessError("%s must be owned by you and not writable by others" % path)
     return real
 
 
@@ -895,6 +914,9 @@ def main(argv=None, out=None):
                 raise HarnessError("--live needs --paid-cap between 1 and %d" % LIVE_MAX_CAP)
             if not os.environ.get("AWS_PROFILE"):
                 raise HarnessError("--live needs AWS_PROFILE set: it never falls back to the default credentials")
+            keys = [k for k in LIVE_REFUSED_ENV if os.environ.get(k)]
+            if keys:
+                raise HarnessError("--live refuses %s in the environment: keys beat AWS_PROFILE, so the run would not use the profile" % ", ".join(keys))
             if args.scenario or args.today or args.canned:
                 raise HarnessError("--live takes no --scenario, --today or --canned")
         else:
@@ -932,11 +954,15 @@ def main(argv=None, out=None):
                                                        ",".join(str(c) for c in run.step_cap.get(st["id"], [])) or "-")
         if end.reason:
             line += " (%s)" % end.reason
-        print(line, file=out)
+        print(redact(line), file=out)
         tail = run.stderr.get(st["id"], "").strip()
         if tail and end.cls != OK:
-            print("  stderr: %s" % tail[-400:], file=out)
+            print("  stderr: %s" % redact(tail[-400:]), file=out)
     print("paid this run: aws=%d" % run.paid.get("aws", 0), file=out)
+    if args.live:
+        month = (datetime.datetime.now(datetime.timezone.utc).date()).strftime("%Y-%m")
+        print("this work folder's ledger: aws=%d requests in %s (a new folder starts at 0: the handover ledger is the one that counts)"
+              % (chain.month_requests(month, "aws"), month), file=out)
     return 0 if all(e.cls in (OK, "") or e.state == SKIPPED for e in run.ends.values()) else 1
 
 
