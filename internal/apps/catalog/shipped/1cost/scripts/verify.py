@@ -13,7 +13,7 @@ Every output carries "answered": true when an analyze answer was read, false whe
 "fail", which the engine ignores, and report reads in/analyze presence plus this flag). A bug in the checker itself
 is caught last of all: it writes check "fail" naming only the exception class, so the run keeps its report.
 
-Exit 0 with a verdict; exit 2 with the reason on stderr when an input cannot be read.
+Exit 0 with a verdict, always: an unreadable input is a fail verdict like any other checker bug.
 """
 import datetime
 import math
@@ -39,7 +39,7 @@ MAX_NUMBER = 10 ** 300   # a number beyond this is not a figure: math.isfinite(1
 
 
 class Fail(Exception):
-    """A reason to exit 2."""
+    """A reason the checker cannot run; main() turns it into a fail verdict."""
 
 
 # ---- small helpers ---------------------------------------------------------
@@ -65,18 +65,32 @@ def _num(v):
 
 
 def clean(value):
-    """The same JSON value with no lone surrogate in any string or key: later code encodes text as UTF-8."""
-    if isinstance(value, str):
+    """The same JSON value with no lone surrogate in any string or key: later code encodes text as UTF-8.
+    Iterative, with an explicit stack: no nesting depth can overflow it."""
+    def fix(text):
         try:
-            value.encode("utf-8")
-            return value
+            text.encode("utf-8")
+            return text
         except UnicodeEncodeError:
-            return value.encode("utf-8", "replace").decode("utf-8")
-    if isinstance(value, list):
-        return [clean(v) for v in value]
-    if isinstance(value, dict):
-        return {clean(k): clean(v) for k, v in value.items()}
-    return value
+            return text.encode("utf-8", "replace").decode("utf-8")
+
+    if not isinstance(value, (list, dict)):
+        return fix(value) if isinstance(value, str) else value
+    root = [] if isinstance(value, list) else {}
+    stack = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        for k, v in (enumerate(src) if isinstance(src, list) else src.items()):
+            if isinstance(v, (list, dict)):
+                new = [] if isinstance(v, list) else {}
+                stack.append((v, new))
+            else:
+                new = fix(v) if isinstance(v, str) else v
+            if isinstance(dst, list):
+                dst.append(new)
+            else:
+                dst[fix(k)] = new
+    return root
 
 
 def _tol(code):
@@ -358,12 +372,18 @@ def check(analyze, cands_out, detail, conn, budget):
     return {"check": "pass", "message": "", "results": results}
 
 
-def main():
+def _fail(why):
+    """The verdict for a checker that could not finish. Only the exception class is named, never its text, which can
+    hold the agent's data."""
+    return {"check": "fail", "message": "verify could not check the analysis (%s)" % why, "results": []}
+
+
+def verdict():
+    """The verdict for the analyze answer; the agent step's own absence is not a failure of this step."""
     analyze = _input("analyze")
     if analyze is None:
         # The agent step left no answer. The engine does not read this verdict; report reads in/analyze presence plus "answered".
-        oc_io.write_output({"check": "fail", "answered": False, "message": "no analysis answer to check", "results": []})
-        return 0
+        return {"check": "fail", "answered": False, "message": "no analysis answer to check", "results": []}
     cands_out = _input("candidates")
     if not isinstance(cands_out, dict):
         raise Fail("there is no candidates input")
@@ -371,18 +391,24 @@ def main():
     conn = _read_state()
     try:
         out = check(analyze, cands_out, detail if isinstance(detail, dict) else None, conn, oc_io.budget_param())
-    except Exception as e:  # a bug here sets the analysis aside as check_failed; the run keeps its report
-        # Only the class name: never the exception text, which can hold the agent's data.
-        out = {"check": "fail", "message": "verify could not check the analysis (%s)" % type(e).__name__, "results": []}
     finally:
         conn.close()
     out["answered"] = True
-    oc_io.write_output(out)
+    return out
+
+
+def main():
+    """Always leaves an out/output.json (SystemExit aside): a bug or an unreadable input in this checker sets the
+    analysis aside as check_failed, so the run keeps its report."""
+    try:
+        out = verdict()
+    except Exception as e:
+        out = dict(_fail(type(e).__name__), answered=True)  # the analyze folder was there, or no verdict would be read at all
+    try:
+        oc_io.write_output(out)
+    except Exception as e:  # e.g. a verdict over the output limit
+        oc_io.write_output(dict(_fail(type(e).__name__), answered=True))
     return 0
 
 
-try:
-    sys.exit(main())
-except Fail as e:
-    sys.stderr.write("verify stopped: %s\n" % e)
-    sys.exit(2)
+sys.exit(main())

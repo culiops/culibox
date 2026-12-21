@@ -586,6 +586,62 @@ class RobustnessTests(Base):
         self.assertFalse(r["verified"])
         self.assertEqual(len(r["problems"]), 2)
 
+    def deep_answer(self, depth, cand):
+        """The raw text of an answer with a list nested `depth` deep in the cause field (json.dump would overflow)."""
+        f = self.finding(EC2_R1, cand)
+        f["cause"] = "@@DEEP@@"
+        text = json.dumps(self.answer(f))
+        return text.replace('"@@DEEP@@"', "[" * depth + "]" * depth)
+
+    def test_deep_nesting_that_parses_never_loses_the_output(self):
+        # Round 2: clean() recursed once per level and overflowed at about 600 levels.
+        self.spike()
+        cs = self.cands()
+        proc, out = self.run_step(None, cands=cs, raw_answer=self.deep_answer(700, cs[0]))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIsNotNone(out)
+        self.assertIn(out["check"], ("pass", "fail", "retry"))
+        self.assertIs(out["answered"], True)
+
+    def test_nesting_too_deep_for_the_parser_gives_a_fail_verdict(self):
+        self.spike()
+        cs = self.cands()
+        proc, out = self.run_step(None, cands=cs, raw_answer=self.deep_answer(2000, cs[0]))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(out["check"], ("fail", "retry"))
+        self.assertEqual(out["message"], "verify could not check the analysis (RecursionError)")
+        self.assertIs(out["answered"], True)
+
+    def test_clean_handles_any_depth(self):
+        deep = cur = []
+        for _ in range(50000):
+            nxt = ["a\ud800"]
+            cur.append(nxt)
+            cur = nxt
+        # verify.py runs at import, so read clean() out of its source
+        src = open(VERIFY_PY, encoding="utf-8").read()
+        ns = {}
+        start = src.index("def clean(")
+        exec(src[start:src.index("\n\n\n", start)], ns)
+        got = ns["clean"](deep)
+        node = got
+        for _ in range(50000):
+            node = node[-1]
+        self.assertEqual(node, ["a?"])
+
+    def test_an_unreadable_candidates_input_gives_a_fail_verdict_not_a_crash(self):
+        self.spike()
+        cs = self.cands()
+        self.run_step(self.answer(self.finding(EC2_R1, cs[0])), cands=cs)
+        with open(os.path.join(self.root, "in", "candidates", "output.json"), "w") as f:
+            f.write("{not json")
+        proc = subprocess.run([sys.executable, "-B", VERIFY_PY], capture_output=True, text=True, cwd=self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(self.root, "out", "output.json")) as f:
+            out = json.load(f)
+        self.assertEqual((out["check"], out["answered"]), ("fail", True))
+        self.assertIn("could not check", out["message"])
+
     def test_a_checker_bug_sets_the_analysis_aside_not_the_run(self):
         # R19: a state the checker cannot read stands in for a bug. The message names the class only.
         self.spike()
