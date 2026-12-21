@@ -804,6 +804,35 @@ class CatchUpTests(Base):
         self.assertEqual(out["sources"]["aws"]["recent_gap"]["days"], 18)
 
 
+class MalformedAnswerTests(Base):
+    """Final review A m1: a malformed AWS answer is an AwsError or a best-effort status, never a crash (exit 1)."""
+
+    def answer(self, body):
+        def runner(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(body).encode(), stderr=b"")
+        return runner
+
+    def test_a_huge_integer_amount_is_an_unreadable_answer(self):
+        group = {"Keys": ["S", "r"], "Metrics": {"UnblendedCost": {"Amount": 10 ** 400, "Unit": "USD"}}}
+        with self.assertRaises(oc_paid.AwsError):
+            oc_aws.parse_amount(group, "UnblendedCost")
+
+    def test_an_anomaly_with_a_huge_impact_or_an_odd_start_date_is_stored_without_them(self):
+        body = {"Anomalies": [
+            {"AnomalyId": "a1", "AnomalyStartDate": {"x": 1}, "AnomalyEndDate": ["2026-12-01"], "Impact": {"TotalImpact": 10 ** 400}},
+            {"AnomalyId": "a2", "AnomalyStartDate": "2026-12-10", "Impact": {"TotalImpact": 12.5}}]}
+        status = oc_aws._anomalies(self.conn, oc_paid.PaidCounter(5), self.answer(body), "123456789012", TODAY, "now", lambda: None)
+        self.assertEqual(status, "ok")
+        self.assertEqual(self.q("select anomaly_id, start, end, impact from provider_anomalies order by anomaly_id"),
+                         [("a1", None, None, None), ("a2", "2026-12-10", None, 12.5)])
+
+    def test_a_forecast_with_a_huge_integer_amount_is_an_error_status(self):
+        body = {"Total": {"Amount": 10 ** 400, "Unit": "USD"}}
+        status = oc_aws._forecast(self.conn, oc_paid.PaidCounter(5), self.answer(body), "123456789012", TODAY, lambda: None)
+        self.assertTrue(status.startswith("error: "), status)
+        self.assertEqual(self.q("select count(*) from forecasts"), [(0,)])
+
+
 class ScriptTests(Base):
     def test_recent_window_failure_exits_2_with_count_written(self):
         self.scenario("quiet", ce_error={"from_call": 2, "stderr": "An error occurred (AccessDeniedException): no ce:GetCostAndUsage", "code": 254})

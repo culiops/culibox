@@ -217,7 +217,7 @@ def parse_amount(group, name):
     try:
         metric = group["Metrics"][name]
         value, unit = float(metric["Amount"]), metric["Unit"]
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):  # OverflowError: a JSON integer too big for a float
         raise bad_answer("a group without a readable %s" % name) from None
     if not math.isfinite(value) or not isinstance(unit, str) or not unit:
         raise bad_answer("a group with an unreadable %s" % name)
@@ -465,6 +465,22 @@ def _account(runner):
     return acct
 
 
+def _finite(value):
+    """A JSON number as a finite float; None for anything else (a bool, text, an integer too big for a float)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _text_or_none(value):
+    """An anomaly's date as AWS sent it when it is text; None otherwise (a list or object cannot be stored)."""
+    return value if isinstance(value, str) else None
+
+
 def _anomalies(conn, counter, runner, account, today, now, guard):
     """Fetch and keep the provider's anomalies of the last 14 days; return the block's status."""
     args = ["ce", "get-anomalies", "--region", CE_REGION, "--date-interval",
@@ -478,9 +494,8 @@ def _anomalies(conn, counter, runner, account, today, now, guard):
                 if not isinstance(a, dict) or not isinstance(a.get("AnomalyId"), str):
                     raise bad_answer("an anomaly without an id")
                 impact = a.get("Impact") if isinstance(a.get("Impact"), dict) else {}
-                value = impact.get("TotalImpact", impact.get("MaxImpact"))
-                value = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
-                rows.append((PROVIDER, account, a["AnomalyId"], a.get("AnomalyStartDate"), a.get("AnomalyEndDate"), value,
+                rows.append((PROVIDER, account, a["AnomalyId"], _text_or_none(a.get("AnomalyStartDate")),
+                             _text_or_none(a.get("AnomalyEndDate")), _finite(impact.get("TotalImpact", impact.get("MaxImpact"))),
                              json.dumps(a.get("RootCauses") or [], separators=(",", ":")), now))
     except (oc_paid.AwsError, oc_paid.BudgetStop) as e:
         return "error: " + error_line(e)
@@ -507,7 +522,7 @@ def _forecast(conn, counter, runner, account, today, guard):
             raise bad_answer("an unreadable forecast")
     except (oc_paid.AwsError, oc_paid.BudgetStop) as e:
         return "error: " + error_line(e)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return "error: " + error_line(bad_answer("an unreadable forecast"))
     with conn:
         conn.execute(

@@ -13,7 +13,8 @@ Per target (a candidate's service and region, at most 5 a run):
 
 This file holds the detail code so oc_aws.py (fetch) stays readable; the plan's name for it, oc_aws.detail, is
 oc_detail.detail. A spent cap, or step time that ran out, ends the drill-down: the item in hand and every item
-after it get an errors line and the step still succeeds. Any other failure is that item's errors line.
+after it get an errors line and the step still succeeds. Any other failure is that item's errors line: an AWS error
+or an answer this app cannot read by its message, anything else (a bug, a sqlite error) by its class only.
 """
 import datetime
 import json
@@ -207,7 +208,8 @@ def _read_only(ev):
 
 def _event(ev):
     resources = []
-    for r in ev.get("Resources") or []:
+    listed = ev.get("Resources")
+    for r in listed if isinstance(listed, list) else []:
         if not isinstance(r, dict) or len(resources) == MAX_RESOURCES:
             continue
         name, kind = _text(r.get("ResourceName")), _text(r.get("ResourceType"))
@@ -288,7 +290,8 @@ def detail(conn, counter, targets, runner=subprocess.run, today=None, sleep=time
     One item per target that has a key, in order. The Cost Explorer walks are charged to counter (the cap
     fetch left over, and the step's deadline); CloudTrail is free and passes no counter but checks the same
     deadline. A BudgetStop (cap or time) ends the drill-down: that item and every later one get an errors line,
-    and earlier items are kept. Any other failure is the item's own errors line. CloudTrail is asked for even
+    and earlier items are kept. Any other failure (an unexpected exception included) is the item's own errors line,
+    and the next item still runs. CloudTrail is asked for even
     when the item's usage-type walk failed, because it costs nothing and is a different answer. After Cost
     Explorer answers AccessDenied, no further walk is sent (CloudTrail still is).
 
@@ -314,6 +317,9 @@ def detail(conn, counter, targets, runner=subprocess.run, today=None, sleep=time
                     denied = _drill(conn, counter, runner, sleep, item, t, period_end, denied)
                 except oc_paid.BudgetStop as e:
                     stopped = _cut("drill-down stopped: %s" % e)
+                except Exception as e:  # noqa: BLE001 - detail is enrichment: one item's surprise must not cost the report
+                    # the class only: the text can hold what an AWS answer said
+                    item["errors"].append("drill-down failed on this item (%s)" % type(e).__name__)
             if stopped is not None:
                 item["errors"].append(stopped)
     finally:

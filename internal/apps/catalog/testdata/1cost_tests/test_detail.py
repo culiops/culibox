@@ -445,6 +445,62 @@ class DetailTests(DetailBase):
         self.assertEqual(len(mine), 1)
 
 
+class UnexpectedTests(DetailBase):
+    """Final review A I-2: detail is enrichment. Nothing one item holds may cost the week its report."""
+
+    def answer_with(self, events=None, amount="1.0"):
+        """A runner answering one usage-type page with `amount` (a JSON value) and one CloudTrail page of `events`."""
+        def runner(argv, **kw):
+            if "cloudtrail" in argv:
+                body = {"Events": events if events is not None else []}
+            else:
+                body = {"ResultsByTime": [{"TimePeriod": {"Start": PE.isoformat()}, "Groups": [
+                    {"Keys": ["BoxUsage"], "Metrics": {"UnblendedCost": {"Amount": amount, "Unit": "USD"}}}]}]}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(body).encode(), b"")
+        return runner
+
+    def test_a_resources_value_that_is_not_a_list_keeps_the_event(self):
+        (item,) = self.detail([target(EC2)], runner=self.answer_with(events=[ev(1, Resources=5), ev(2, Resources={"a": 1})]))["items"]
+        self.assertEqual([e["id"] for e in item["events"]], ["id-1", "id-2"])
+        self.assertEqual([e["resources"] for e in item["events"]], [[], []])
+        self.assertEqual(item["errors"], [])
+
+    def test_a_huge_integer_amount_is_that_items_error_and_the_next_item_runs(self):
+        out = self.detail([target(EC2), target(S3)], runner=self.answer_with(amount=10 ** 400))
+        a, b = out["items"]
+        self.assertTrue(a["errors"][0].startswith("usage types: Cost Explorer answered something this app cannot read"), a)
+        self.assertEqual(a["usage_types"], [])
+        self.assertTrue(b["errors"][0].startswith("usage types: "), b)  # the same answer for the second: it still ran
+        self.assertEqual(self.counter.used, 2)
+
+    def test_an_unexpected_error_on_one_item_is_its_errors_line_and_the_next_item_runs(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
+        real = oc_detail._events
+        seen = []
+
+        def boom(*a, **kw):
+            seen.append(1)
+            if len(seen) == 2:
+                raise RuntimeError("a bug that names SECRET-TEXT")
+            return real(*a, **kw)
+        with mock.patch.object(oc_detail, "_events", boom):
+            out = self.detail([target(EC2), target(S3), target(LAMBDA, "eu-west-1")])
+        a, b, c = out["items"]
+        self.assertEqual(len(b["usage_types"]), 1)  # what the item got before the failure stays
+        self.assertEqual(b["errors"], ["drill-down failed on this item (RuntimeError)"])
+        self.assertNotIn("SECRET", json.dumps(out))
+        self.assertEqual(len(c["usage_types"]), 1)
+        self.assertEqual(len(c["events"]), 1)
+        self.assertEqual(self.counter.used, 3)
+        self.assertEqual(self.q("select requests from api_ledger"), [(3,)])
+
+    def test_a_budget_stop_still_ends_every_later_item(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
+        a, b = self.detail([target(EC2), target(S3)], cap=1)["items"]
+        self.assertEqual(len(a["usage_types"]), 1)
+        self.assertTrue(b["errors"][0].startswith("drill-down stopped: "), b)
+
+
 class ScriptTests(DetailBase):
     def put_candidates(self, targets):
         os.makedirs("in/candidates", exist_ok=True)
@@ -499,10 +555,25 @@ class ScriptTests(DetailBase):
                 raise RuntimeError("a bug")
             return real(*a, **kw)
         code, out = self.run_inproc(9, oc_detail___events=boom)
-        self.assertIsInstance(code, RuntimeError)
-        self.assertEqual(out["paid"], {"aws": 2})
-        self.assertEqual(len(out["items"]), 2)
+        self.assertEqual(code, 0)  # one item's failure is that item's errors line (I-2)
+        self.assertEqual(out["paid"], {"aws": 3})
+        self.assertEqual(len(out["items"]), 3)
+        self.assertEqual(out["items"][1]["errors"], ["drill-down failed on this item (RuntimeError)"])
         self.assertEqual(len(out["items"][0]["usage_types"]), 1)
+
+    def test_an_error_outside_the_items_still_exits_0_with_what_was_built(self):
+        self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
+        self.put_candidates([target(EC2), target(S3)])
+
+        def boom(conn, counter, targets, items=None, **kw):
+            items.append({"key": "k", "keys": ["k"], "usage_types": [], "events": [], "errors": []})
+            counter.charge()
+            raise RuntimeError("a bug that names SECRET-TEXT")
+        code, out = self.run_inproc(5, oc_detail__detail=boom)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["paid"], {"aws": 1})
+        self.assertEqual([i["key"] for i in out["items"]], ["k"])
+        self.assertNotIn("SECRET", json.dumps(out))
 
     def test_runs_the_chain_step_and_reports_paid(self):
         self.sc(ut=[{"usage_type": "A", "billed": 1.0}], events=[ev(1)])
