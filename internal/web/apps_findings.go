@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/apps/store"
@@ -65,32 +68,104 @@ var errBadFindings = errors.New("the findings do not follow the contract")
 // is an empty list; a list that is not an array, or any entry the contract
 // refuses, is errBadFindings. Unknown keys are ignored.
 func parseReportFindings(b []byte) ([]ReportFinding, error) {
-	var doc struct {
-		Findings json.RawMessage `json:"findings"`
+	return parseFindingsStream(bytes.NewReader(b))
+}
+
+// optionList is a finding's options as decoded: more than maxFindingOptions
+// is refused while reading, so a hostile list is never held whole.
+type optionList []ReportOption
+
+func (o *optionList) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return errBadFindings
 	}
-	if json.Unmarshal(b, &doc) != nil {
+	for dec.More() {
+		if len(*o) == maxFindingOptions {
+			return errBadFindings
+		}
+		var x ReportOption
+		if err := dec.Decode(&x); err != nil {
+			return errBadFindings
+		}
+		*o = append(*o, x)
+	}
+	return nil
+}
+
+// streamFinding is ReportFinding as decoded (options bounded as they are read).
+type streamFinding struct {
+	ID        string     `json:"id"`
+	Group     string     `json:"group"`
+	Title     string     `json:"title"`
+	Collapsed bool       `json:"collapsed"`
+	Options   optionList `json:"options"`
+}
+
+// parseFindingsStream is parseReportFindings over a reader: the document is
+// read as a stream, the "findings" array is checked entry by entry, and the
+// 501st entry is refused before it is decoded, so a hostile document costs
+// what its first 500 entries do. The last "findings" key wins (as
+// json.Unmarshal's does); anything after the closing brace is an error.
+func parseFindingsStream(r io.Reader) ([]ReportFinding, error) {
+	dec := json.NewDecoder(r)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return nil, errBadFindings
 	}
-	raw := bytes.TrimSpace(doc.Findings)
-	if len(raw) == 0 {
-		return []ReportFinding{}, nil
+	out := []ReportFinding{}
+	for dec.More() {
+		kt, err := dec.Token()
+		key, ok := kt.(string)
+		if err != nil || !ok {
+			return nil, errBadFindings
+		}
+		if !strings.EqualFold(key, "findings") {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return nil, errBadFindings
+			}
+			continue
+		}
+		list, err := decodeFindingsArray(dec)
+		if err != nil {
+			return nil, err
+		}
+		out = list
 	}
-	if raw[0] != '[' {
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
 		return nil, errBadFindings
 	}
-	var items []json.RawMessage
-	if json.Unmarshal(raw, &items) != nil || len(items) > maxReportFindings {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, errBadFindings
 	}
-	out := make([]ReportFinding, 0, len(items))
-	seen := make(map[string]bool, len(items))
-	for _, it := range items {
-		var f ReportFinding
-		if json.Unmarshal(it, &f) != nil || !validFinding(f) || seen[f.ID] {
+	return out, nil
+}
+
+// decodeFindingsArray reads the value of a "findings" key: an array of at most
+// maxReportFindings valid, distinct findings.
+func decodeFindingsArray(dec *json.Decoder) ([]ReportFinding, error) {
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return nil, errBadFindings
+	}
+	out := []ReportFinding{}
+	seen := map[string]bool{}
+	for dec.More() {
+		if len(out) == maxReportFindings {
+			return nil, errBadFindings // the 501st, not decoded
+		}
+		var sf streamFinding
+		if dec.Decode(&sf) != nil {
+			return nil, errBadFindings
+		}
+		f := ReportFinding{ID: sf.ID, Group: sf.Group, Title: sf.Title, Collapsed: sf.Collapsed, Options: sf.Options}
+		if !validFinding(f) || seen[f.ID] {
 			return nil, errBadFindings
 		}
 		seen[f.ID] = true
 		out = append(out, f)
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+		return nil, errBadFindings
 	}
 	return out, nil
 }
@@ -110,15 +185,15 @@ func validFinding(f ReportFinding) bool {
 	return true
 }
 
-// plainText: valid UTF-8, 1..max runes, with no control character (C0, DEL, C1) and no bidi control, which could reorder or hide
-// what a title or a button says.
+// plainText: valid UTF-8, 1..max runes, with no control (Cc), format (Cf: zero-width, bidi, tag characters, the byte order mark) or
+// line and paragraph separator (Zl, Zp) character, which could hide, reorder or break up what a title or a button says.
 func plainText(s string, max int) bool {
 	n := utf8.RuneCountInString(s)
 	if !utf8.ValidString(s) || n < 1 || n > max {
 		return false
 	}
 	for _, r := range s {
-		if r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return false
 		}
 	}
@@ -275,7 +350,7 @@ func (e *AppsEngine) feedback(w http.ResponseWriter, r *http.Request, rt appsRou
 	if e.Audit != nil {
 		err := e.Audit.RecordCred(broker.CredEvent{Action: appsFeedbackAction, Kind: appsRefusedKind,
 			Name: rt.project + "/" + rt.app, Actor: appsActor,
-			Detail: "finding " + f.ID + ": " + req.Answer})
+			Detail: "finding " + f.ID + " on run " + run.ID + ": " + req.Answer})
 		if err != nil {
 			log.Printf("apps: the feedback row could not be written: %v", err)
 			writeErrCode(w, http.StatusInternalServerError, appsFeedbackFailed, "failed")

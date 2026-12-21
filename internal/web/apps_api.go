@@ -185,6 +185,8 @@ func (e *AppsEngine) forgetAbsent(inst string, runs []store.Run) {
 type findingsHit struct {
 	run, step string
 	n         int
+	// bad: the file does not follow the findings contract (the card has no count); remembered so a finished run's bad list is parsed once.
+	bad bool
 }
 
 func (e *AppsEngine) available() bool { return e != nil && e.Svc != nil && e.Store != nil }
@@ -1243,6 +1245,9 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 		// have removed it), so its count stands (F1 review m3).
 		if cached && hit.run == r.ID {
 			if fi, err := root.Lstat(filepath.Join("runs", r.ID, hit.step, "report.json")); err == nil && fi.Mode().IsRegular() {
+				if hit.bad {
+					return nil, r.ID
+				}
 				n := hit.n
 				return &n, r.ID
 			}
@@ -1266,17 +1271,20 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 				return nil, r.ID
 			}
 			list, err := parseReportFindings(b)
-			if err != nil {
-				return nil, r.ID
+			hit := findingsHit{run: r.ID, step: st, bad: err != nil}
+			if err == nil {
+				hit.n = openFindingCount(list)
 			}
-			n := openFindingCount(list)
 			e.findMu.Lock()
 			if e.findCache == nil {
 				e.findCache = map[string]findingsHit{}
 			}
-			e.findCache[in.ID] = findingsHit{run: r.ID, step: st, n: n}
+			e.findCache[in.ID] = hit
 			e.findMu.Unlock()
-			return &n, r.ID
+			if hit.bad {
+				return nil, r.ID
+			}
+			return &hit.n, r.ID
 		}
 		e.markAbsent(in.ID, r.ID, absentJSON) // every step said "not there" (any other answer returned above)
 	}

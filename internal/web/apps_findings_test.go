@@ -3,8 +3,10 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,12 @@ func TestParseReportFindingsContract(t *testing.T) {
 		"LRE in label":          oneFinding(func(m map[string]any) { m["options"] = []any{map[string]any{"id": "a", "label": "A\u202aB"}} }),
 		"isolate in title":      oneFinding(func(m map[string]any) { m["title"] = "a\u2066b" }),
 		"pop isolate in title":  oneFinding(func(m map[string]any) { m["title"] = "a\u2069b" }),
+		"Arabic letter mark":    oneFinding(func(m map[string]any) { m["title"] = "a\u061cb" }),
+		"zero-width space":      oneFinding(func(m map[string]any) { m["title"] = "a\u200bb" }),
+		"byte order mark":       oneFinding(func(m map[string]any) { m["options"] = []any{map[string]any{"id": "a", "label": "A\ufeffB"}} }),
+		"tag character":         oneFinding(func(m map[string]any) { m["title"] = "a\U000e0041b" }),
+		"line separator":        oneFinding(func(m map[string]any) { m["title"] = "a\u2028b" }),
+		"paragraph separator":   oneFinding(func(m map[string]any) { m["title"] = "a\u2029b" }),
 		"one bad among good":    `{"findings":[` + findingsDoc(1, 0)[13:len(findingsDoc(1, 0))-2] + `,{"id":"x y"}]}`,
 	} {
 		if got, err := parseReportFindings([]byte(doc)); err == nil {
@@ -139,6 +147,121 @@ func TestAppsFixtureWorldFindingsFollowTheContract(t *testing.T) {
 	}
 	if got, err := parseReportFindings([]byte(doc("fxBadFindings"))); err == nil {
 		t.Fatalf("fxBadFindings parsed: %+v", got)
+	}
+}
+
+// A hostile report.json is refused without decoding it whole: 4 MiB of one-byte entries once cost 259 MB and 1.6 s a parse.
+func TestParseReportFindingsHostileDocumentIsBounded(t *testing.T) {
+	hostile := []byte(`{"findings":[` + strings.Repeat("0,", 2<<20) + `0]}`)
+	// 600 valid, tiny entries: over the count, so refused; and a document of 20000 more of them is refused after the 501st.
+	var valid strings.Builder
+	valid.WriteString(`{"findings":[`)
+	for i := 0; i < 20000; i++ {
+		if i > 0 {
+			valid.WriteString(",")
+		}
+		fmt.Fprintf(&valid, `{"id":"f%d","group":"g","title":"t","options":[{"id":"a","label":"A"}]}`, i)
+	}
+	valid.WriteString(`]}`)
+	for name, doc := range map[string][]byte{"entries that are numbers": hostile, "20000 valid entries": []byte(valid.String())} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := parseReportFindings(doc)
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 8<<20 {
+			t.Errorf("%s: a %d-byte document allocated %d bytes", name, len(doc), got)
+		}
+	}
+	// Exactly 600 tiny entries are over the count too.
+	var six []string
+	for i := 0; i < 600; i++ {
+		six = append(six, fmt.Sprintf(`{"id":"f%d","group":"g","title":"t","options":[{"id":"a","label":"A"}]}`, i))
+	}
+	if _, err := parseReportFindings([]byte(`{"findings":[` + strings.Join(six, ",") + `]}`)); err == nil {
+		t.Error("600 entries parsed")
+	}
+	// An entry with a long options list is cut at five, not decoded whole.
+	opts := `{"id":"a","label":"A"},`
+	long := `{"findings":[{"id":"f","group":"g","title":"t","options":[` + strings.Repeat(opts, 1<<17) + `{"id":"b","label":"B"}]}]}`
+	longB := []byte(long)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := parseReportFindings(longB); err == nil {
+		t.Error("an entry with 131073 options parsed")
+	}
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 12<<20 { // the unbounded decode took 30 MB+; the entry's own bytes are ~3 MB
+		t.Errorf("long options list allocated %d bytes", got)
+	}
+}
+
+// The parser reads a document as a stream and stops at the 501st entry: a counting reader shows how far it got.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func TestParseFindingsStreamStopsAtThe501stEntry(t *testing.T) {
+	var doc strings.Builder
+	doc.WriteString(`{"findings":[`)
+	for i := 0; i < 20000; i++ {
+		if i > 0 {
+			doc.WriteString(",")
+		}
+		fmt.Fprintf(&doc, `{"id":"f%d","group":"g","title":"t","options":[{"id":"a","label":"A"}]}`, i)
+	}
+	doc.WriteString(`]}`)
+	cr := &countingReader{r: strings.NewReader(doc.String())}
+	if _, err := parseFindingsStream(cr); err == nil {
+		t.Fatal("parsed")
+	}
+	if cr.n > 256<<10 {
+		t.Fatalf("read %d of %d bytes before refusing", cr.n, doc.Len())
+	}
+}
+
+func TestParseReportFindingsStreamKeepsTheOldRules(t *testing.T) {
+	ok := `{"id":"a","group":"g","title":"t","options":[{"id":"o","label":"O"}]}`
+	for name, doc := range map[string]string{
+		"unknown keys before and after, any type": `{"a":{"x":[1,2,{"y":null}]},"findings":[` + ok + `],"z":"s","n":1.5}`,
+		"key in other case":                       `{"Findings":[` + ok + `]}`,
+	} {
+		if got, err := parseReportFindings([]byte(doc)); err != nil || len(got) != 1 {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	for name, doc := range map[string]string{
+		"trailing data":         `{"findings":[` + ok + `]} {}`,
+		"trailing comma":        `{"findings":[` + ok + `,]}`,
+		"top level array":       `[` + ok + `]`,
+		"top level null":        `null`,
+		"empty":                 ``,
+		"broken after findings": `{"findings":[` + ok + `],"x":}`,
+		"unterminated":          `{"findings":[` + ok,
+	} {
+		if got, err := parseReportFindings([]byte(doc)); err == nil {
+			t.Errorf("%s: parsed %v", name, got)
+		}
+	}
+	// A second "findings" key does not rescue a bad first one, nor the other way round.
+	for name, doc := range map[string]string{
+		"bad then good": `{"findings":"x","findings":[` + ok + `]}`,
+		"good then bad": `{"findings":[` + ok + `],"findings":"x"}`,
+	} {
+		if got, err := parseReportFindings([]byte(doc)); err == nil {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 
@@ -228,7 +351,7 @@ func TestFeedbackPostWritesAnswerAuditAndKeepsRun(t *testing.T) {
 	}
 	rows := g.rec.events[before:]
 	if len(rows) != 1 || rows[0].Action != appsFeedbackAction || rows[0].Name != "proj/fixture" || rows[0].Actor != appsActor ||
-		!strings.Contains(rows[0].Detail, "f1") || !strings.Contains(rows[0].Detail, "planned") {
+		rows[0].Detail != "finding f1 on run "+run.ID+": planned" {
 		t.Fatalf("audit rows %+v", rows)
 	}
 	if r, _ := g.st.GetRun(run.ID); !r.Kept {
@@ -359,5 +482,33 @@ func TestOpenFindingsCountsOnlyNotCollapsed(t *testing.T) {
 	endedWithFindings(g, in, `{"findings":[1,2,3]}`)
 	if c := g.card("proj"); c.OpenFindings != nil {
 		t.Fatalf("unreadable list counted: %d", *c.OpenFindings)
+	}
+}
+
+// A list the contract refuses is parsed once: the card remembers the verdict per run, as it remembers a good count.
+func TestAppsCardRemembersAnUnreadableFindingsList(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := endedWithFindings(g, in, `{"findings":[{"id":"a b"}]}`)
+	var reads int
+	appsRunScanHook = func(_, name string) {
+		if name == "report.json" {
+			reads++
+		}
+	}
+	t.Cleanup(func() { appsRunScanHook = nil })
+	for i := 0; i < 3; i++ {
+		if c := g.card("proj"); c.OpenFindings != nil || c.FindingsRun != run.ID {
+			t.Fatalf("card %d: %+v", i, c)
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("report.json read %d times for 3 card reads; want 1", reads)
+	}
+	// A newer good run is counted again.
+	g.now = g.now.Add(time.Hour)
+	endedWithFindings(g, in, findingsDoc(2, 0))
+	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 2 {
+		t.Fatalf("newer run: %+v", c)
 	}
 }
