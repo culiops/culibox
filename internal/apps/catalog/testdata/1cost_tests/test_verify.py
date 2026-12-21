@@ -41,8 +41,8 @@ class Base(unittest.TestCase):
         return found
 
     def run_step(self, answer, cands=None, over_cap=(), quiet=(), anomalies=(), period_end=PE, budget=None,
-                 raw_answer=None, corrupt_state=False):
-        """Write the inputs and run verify.py. Returns (process, out or None)."""
+                 raw_answer=None, corrupt_state=False, command=None):
+        """Write the inputs and run verify.py (or `command`, an argv that runs it another way). Returns (process, out or None)."""
         self.db.conn.commit()
         cands = self.cands() if cands is None else cands
         body = {"count": len(cands) + len(over_cap), "period_end": period_end, "candidates": cands,
@@ -63,7 +63,7 @@ class Base(unittest.TestCase):
         env.pop("APP_PARAM_BUDGET_MONTH", None)
         if budget is not None:
             env["APP_PARAM_BUDGET_MONTH"] = str(budget)
-        proc = subprocess.run([sys.executable, "-B", VERIFY_PY], env=env, capture_output=True, text=True, cwd=self.root)
+        proc = subprocess.run(command or [sys.executable, "-B", VERIFY_PY], env=env, capture_output=True, text=True, cwd=self.root)
         out = None
         if os.path.exists(out_path):
             with open(out_path) as f:
@@ -659,13 +659,24 @@ class RobustnessTests(Base):
         self.assertIn(out["check"], ("pass", "fail", "retry"))
         self.assertIs(out["answered"], True)
 
-    def test_nesting_too_deep_for_the_parser_gives_a_fail_verdict(self):
+    def test_a_parser_failure_gives_a_fail_verdict_naming_the_exception_class(self):
+        # How deep a JSON text may nest before the parser gives up is the interpreter's own limit: 3.11 raises
+        # RecursionError at 2000 levels, 3.12+ parses them. So the failure is forced, not found by depth: the same
+        # script runs with json.load made to raise, whatever the Python version.
         self.spike()
         cs = self.cands()
-        proc, out = self.run_step(None, cands=cs, raw_answer=self.deep_answer(2000, cs[0]))
+        launcher = ("import json, runpy, sys\n"
+                    "sys.path.insert(0, %r)\n"
+                    "def parser_gives_up(*args, **kwargs):\n"
+                    "    raise RecursionError('maximum recursion depth exceeded while decoding a JSON document')\n"
+                    "json.load = parser_gives_up\n"
+                    "runpy.run_path(%r, run_name='__main__')\n") % (helpers.SCRIPTS_DIR, VERIFY_PY)
+        proc, out = self.run_step(self.answer(self.finding(EC2_R1, cs[0])), cands=cs,
+                                  command=[sys.executable, "-B", "-c", launcher])
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(out["check"], ("fail", "retry"))
+        self.assertEqual(out["check"], "fail")
         self.assertEqual(out["message"], "verify could not check the analysis (RecursionError)")
+        self.assertEqual(out["results"], [])
         self.assertIs(out["answered"], True)
 
     def test_clean_handles_any_depth(self):

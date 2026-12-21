@@ -728,7 +728,7 @@ class LiveModeTests(unittest.TestCase):
         self.empty = os.path.join(self.tmp, "empty")
         os.makedirs(self.empty)
 
-    def run_cli(self, *args, profile="chain-test", path=True, work=None, env=None):
+    def run_cli(self, *args, profile="chain-test", path=True, work=None, env=None, cwd=None):
         extra, env = env, {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "ONECOST_", "FAKE_AWS_"))}
         # path=False: a PATH with no aws at all (never the box's real one)
         env["PATH"] = self.bin + os.pathsep + env.get("PATH", "") if path else self.empty
@@ -737,7 +737,7 @@ class LiveModeTests(unittest.TestCase):
         env.update({"FAKE_AWS_SCENARIO": self.scenario, "FAKE_AWS_LOG": self.log})
         env.update(extra or {})
         argv = [sys.executable, "-B", os.path.join(helpers.HERE, "chainrun.py"), "--live", "--work", work or self.work, *args]
-        return subprocess.run(argv, env=env, capture_output=True, text=True)
+        return subprocess.run(argv, env=env, capture_output=True, text=True, cwd=cwd)
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -771,8 +771,9 @@ class LiveModeTests(unittest.TestCase):
         self.assertRegex(p.stdout, r"paid aws=\d+ \(step cap 15\)")
 
     def test_it_refuses_a_work_folder_outside_tmp(self):
-        # A writable folder that is certainly not under /tmp (the repo itself may be).
-        base = next((d for d in (os.path.expanduser("~"), "/var/tmp", helpers.HERE)
+        # Every path here is outside /tmp wherever the checkout lives, and none is under the checkout: a folder under
+        # the repo is inside /tmp when the repo is (then the live run would start), and a refusal must not leave one.
+        base = next((d for d in (os.path.expanduser("~"), "/var/tmp")
                      if os.access(d, os.W_OK) and not (os.path.realpath(d) + os.sep).startswith(os.path.realpath("/tmp") + os.sep)), None)
         if base is None:
             self.skipTest("no writable folder outside /tmp")
@@ -780,15 +781,23 @@ class LiveModeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, inside, True)
         link = os.path.join(self.tmp, "link")
         os.symlink(inside, link)
+        missing = "/nonexistent-1cost-live-work"
+        self.assertFalse(os.path.lexists(missing))
         for bad in (os.path.join(inside, "w"), "/tmp", "/tmpx/w", "/tmp/../var/tmp/1cost-x",
-                    os.path.join(link, "w"), "relative-work"):
+                    os.path.join(link, "w"), missing):
             with self.subTest(work=bad):
                 p = self.run_cli("--steps", "fetch", "--paid-cap", "5", work=bad)
                 self.assertEqual(p.returncode, 2, p.stdout)
                 self.assertIn("under /tmp", p.stderr)
                 self.assertEqual(self.calls(), [])
+        # A relative folder counts from the folder the command runs in: run it from outside /tmp.
+        p = self.run_cli("--steps", "fetch", "--paid-cap", "5", work="relative-work", cwd=inside)
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("under /tmp", p.stderr)
+        self.assertEqual(self.calls(), [])
         self.assertEqual(os.listdir(inside), [])
-        self.assertFalse(os.path.exists("relative-work"))
+        self.assertFalse(os.path.lexists(missing))
+        self.assertFalse(os.path.lexists(os.path.join(os.getcwd(), "relative-work")))
 
     def test_it_refuses_what_could_spend_by_accident(self):
         cases = [
