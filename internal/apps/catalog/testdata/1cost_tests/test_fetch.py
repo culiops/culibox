@@ -473,7 +473,6 @@ class AdaptiveTests(Base):
         block = self.fetch(cap=60)
         self.assertEqual(block["errors"], [])
         self.assertEqual(self.meta("ce_chunk_days_usage"), "15")
-        self.assertIsNone(self.meta("ce_chunk_days_other"))
         edge = (CT - D(days=34)).isoformat()
         self.assertGreater(self.q("select count(*) from fetched_days where query = 'usage' and date < ?", edge)[0][0], 0)
         left = block["backfill_left_days"]
@@ -529,6 +528,77 @@ class AdaptiveTests(Base):
         self.assertEqual(counter.used, 2)
         self.assertTrue(block["anomalies"].startswith("error: "))
         self.assertTrue(block["forecast"].startswith("error: "))
+
+    def services(self, n):
+        return [{"service": "Service %02d" % i, "region": "us-east-1", "billed": 1.0, "effective": 1.0} for i in range(n)]
+
+    def with_hole(self, day):
+        """A fully fetched account, then one day forgotten."""
+        self.fetch()
+        with self.conn:
+            self.conn.execute("delete from fetched_days where date = ?", (day.isoformat(),))
+
+    def test_an_older_one_day_walk_that_never_fits_ends_the_backfill_with_exit_0_and_moves_the_floor(self):
+        bad = CT - D(days=100)
+        self.with_hole(bad)
+        ct_usage = [{"service": "AWS Lambda", "region": "eu-west-1", "billed": 77.0, "effective": 77.0}]
+        self.scenario("quiet", page_groups=4, day_overrides={bad.isoformat(): {"usage": self.services(48)}, CT.isoformat(): {"usage": ct_usage}})
+        proc, out = self.run_script(40)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        block = out["sources"]["aws"]
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertIn(bad.isoformat(), block["errors"][0])
+        self.assertEqual(self.q("select value from meta where key = 'ce_backfill_floor'"), [((bad + D(days=1)).isoformat(),)])
+        self.assertEqual(self.q("select billed from cost_daily where date = ? and record_type = ''", CT.isoformat()), [(77.0,)])  # committed
+
+    def test_an_older_one_day_walk_inside_the_recent_window_only_records_the_error(self):
+        bad = CT - D(days=20)
+        self.with_hole(bad)
+        self.scenario("quiet", page_groups=4, day_overrides={bad.isoformat(): {"usage": self.services(48)}})
+        block = self.fetch()
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertEqual(self.q("select count(*) from meta where key = 'ce_backfill_floor'"), [(0,)])
+
+    def test_a_one_day_walk_in_the_recent_window_still_fails_the_step(self):
+        self.scenario("quiet", page_groups=4, day_overrides={CT.isoformat(): {"usage": self.services(48)}})
+        self.seed("ce_chunk_days_recent_usage", "1")
+        proc, out = self.run_script(40)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_a_validation_error_on_a_hole_inside_the_recent_window_sets_no_floor(self):
+        hole = CT - D(days=20)
+        self.fetch()
+        with self.conn:
+            self.conn.execute("delete from fetched_days where date between ? and ?", (hole.isoformat(), (CT - D(days=10)).isoformat()))
+        self.scenario("quiet", oldest_start=(CT - D(days=9)).isoformat(), oldest_stderr="An error occurred (ValidationException): bad")
+        block = self.fetch()
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertIsNone(self.meta("ce_backfill_floor"))
+        self.assertEqual(block["backfill_left_days"], 11)  # the hole is planned again next run
+
+    def test_a_stored_floor_inside_the_recent_window_or_in_the_future_is_ignored_and_named(self):
+        for floor in (TODAY + D(days=30), CT - D(days=33)):
+            with self.subTest(floor=floor):
+                self.seed("ce_backfill_floor", floor.isoformat())
+                block = self.fetch()
+                self.assertEqual(block["days_fetched"], 396)
+                self.assertEqual(len(block["errors"]), 1)
+                self.assertIn(floor.isoformat(), block["errors"][0])
+                self.conn.execute("delete from fetched_days")
+                self.conn.commit()
+
+    def test_a_stored_floor_on_the_edge_of_the_recent_window_is_kept(self):
+        self.seed("ce_backfill_floor", (CT - D(days=34)).isoformat())
+        block = self.fetch()
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(block["backfill_left_days"], 0)
+        self.assertEqual(self.q("select min(date) from fetched_days"), [((CT - D(days=34)).isoformat(),)])
+
+    def test_after_a_shrink_the_queued_chunks_of_that_query_are_walked_at_the_new_size(self):
+        self.seven()
+        self.fetch(cap=100)
+        wide = [c for c in self.ce() if c[0] == "usage" and (datetime.date.fromisoformat(c[2]) - datetime.date.fromisoformat(c[1])).days == 31]
+        self.assertEqual(len(wide), oc_aws.MAX_CE_PAGES)  # one wasted 31-day walk; the second queued chunk was cut to 15 days first
 
     def oldest_only(self, stderr):
         first = CT - D(days=395)

@@ -322,6 +322,20 @@ def _floor(conn):
         return None
 
 
+def _recent_start(complete_through):
+    return complete_through - datetime.timedelta(days=RECENT_DAYS - 1)
+
+
+def _move_floor(conn, new, complete_through):
+    """Raise the backfill floor to `new`. Never into the recent window (the first day the
+    newest gap may reach): a floor there would drop a hole and everything older for good."""
+    if new > _recent_start(complete_through):
+        return
+    old = _floor(conn)
+    if old is None or old > _recent_start(complete_through) or new > old:
+        _set_meta(conn, "ce_backfill_floor", new.isoformat())
+
+
 def _shrink(conn, window, query, length):
     """Halve the query's size for a chunk of `length` days that was too big; keep and return the new size."""
     size = max(1, length // 2)
@@ -331,18 +345,23 @@ def _shrink(conn, window, query, length):
     return size
 
 
-def _run_window(conn, counter, runner, account, window, chunks, now, guard, done, errors=None, oldest_start=None):
+def _run_window(conn, counter, runner, account, window, chunks, now, guard, done, errors=None, oldest_start=None, complete_through=None):
     """Fetch chunks newest first, shrinking what is too big. Marks (query, day) pairs in done.
 
     A chunk whose walk reaches the page limit stores nothing; its size is halved
     and kept, and its newer half is asked for at once if at least MAX_CE_PAGES
     requests are left (else this stops as a BudgetStop would, and the next run
-    starts with the smaller size). A one-day walk that is still too big is an
-    AwsError. With errors (the older window): BudgetStop ends the backfill quietly
-    and an AwsError is noted in errors and ends it; in the recent window both
-    propagate and the step fails. A BudgetStop in the middle of an older walk
-    (a page read, a token left) also halves that query's older size, so the
-    chunk cannot stay too big for every run's leftover cap."""
+    starts with the smaller size). In the older window the chunks still queued
+    for that query are cut to the new size too, so none wastes a walk of its own.
+    A one-day walk that is still too big is an AwsError.
+
+    With errors (the older window): BudgetStop ends the backfill quietly, and an
+    AwsError (a one-day walk that never fits included) is noted in errors and ends
+    it, so the step still succeeds and the recent days are kept. The recent window
+    lets both propagate and the step fails. A BudgetStop in the middle of an older
+    walk (a page read, a token left) also halves that query's older size, so the
+    chunk cannot stay too big for every run's leftover cap. A floor is only ever
+    set for the older window and never inside the recent one (_move_floor)."""
     queue = list(chunks)
     try:
         while queue:
@@ -352,14 +371,24 @@ def _run_window(conn, counter, runner, account, window, chunks, now, guard, done
             used = counter.used
             try:
                 days = _fetch_chunk(conn, counter, runner, account, q, a, b, now)
-            except TooManyPages:
+            except TooManyPages as e:
                 length = (b - a).days + 1
-                if length == 1:
-                    _shrink(conn, window, q, length)
-                    raise
                 n = _shrink(conn, window, q, length)
+                if length == 1:
+                    if errors is None:
+                        raise
+                    # this day will never fit in one query: leave it, and everything older, behind
+                    _move_floor(conn, b + _ONE_DAY, complete_through)
+                    errors.append(("%s %s: " % (q, b) + error_line(e))[:200])
+                    return
                 if counter.cap - counter.used < MAX_CE_PAGES:
                     raise oc_paid.BudgetStop("the %s answer for %s..%s was too big and fewer than %d requests are left" % (q, a, b, MAX_CE_PAGES)) from None
+                if errors is not None:
+                    size = _sizes(conn, window)[q]
+                    cut = []
+                    for c in queue:
+                        cut += [(q, x, y) for x, y in _split(c[1], c[2], size)] if c[0] == q else [c]
+                    queue = cut
                 # the newer n days, and the older rest as one piece (at most n + 1 days)
                 queue += [(q, b - datetime.timedelta(days=n - 1), b), (q, a, b - datetime.timedelta(days=n))]
                 continue
@@ -368,12 +397,11 @@ def _run_window(conn, counter, runner, account, window, chunks, now, guard, done
                     _shrink(conn, window, q, (b - a).days + 1)
                 raise
             except oc_paid.AwsError as e:
-                if errors is not None and a == oldest_start and "ValidationException" in (e.stderr_tail or ""):
-                    # Cost Explorer refused the oldest day it was asked for: its retention starts after this chunk.
-                    floor = max(_floor(conn) or datetime.date.min, b + _ONE_DAY)
-                    _set_meta(conn, "ce_backfill_floor", floor.isoformat())
                 if errors is None:
                     raise
+                if a == oldest_start and "ValidationException" in (e.stderr_tail or ""):
+                    # Cost Explorer refused the oldest day it was asked for: its retention starts after this chunk.
+                    _move_floor(conn, b + _ONE_DAY, complete_through)
                 errors.append(("%s %s..%s: " % (q, a, b) + error_line(e))[:200])
                 return
             done |= {(q, d) for d in days}
@@ -498,16 +526,19 @@ def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monoto
 
     try:
         account = _account(runner)
+        done, errors = set(), []
         floor = _floor(conn)
+        if floor and floor > _recent_start(complete_through):
+            errors.append("the stored backfill floor %s is inside the recent window or in the future, so it is ignored" % floor.isoformat())
+            floor = None
         first = _first_day(complete_through, floor)
         missing = missing_days(_fetched(conn, account), complete_through, floor)
         recent, older = plan(missing, complete_through, _sizes(conn, "recent"), _sizes(conn, "older"))
         oldest = min((a for _q, a, _b in older), default=None)
-        done, errors = set(), []
         _run_window(conn, counter, runner, account, "recent", recent, now, guard, done)
         anomalies = _anomalies(conn, counter, runner, account, today, now, guard)
         forecast = "skipped" if budget is None else _forecast(conn, counter, runner, account, today, guard)
-        _run_window(conn, counter, runner, account, "older", older, now, guard, done, errors, oldest)
+        _run_window(conn, counter, runner, account, "older", older, now, guard, done, errors, oldest, complete_through)
         fetched = _fetched(conn, account)
         left = sum(1 for d in _span(first, complete_through) if any(d not in fetched[q] for q in QUERIES))
         currencies = [r[0] for r in conn.execute(
