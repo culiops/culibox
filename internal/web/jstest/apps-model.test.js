@@ -304,7 +304,7 @@ test("B-m3: the block says when apps can be looked at but not changed", () => {
 
 test("appsBlockModel: shown with cards, with a catalog app, or when apps are unavailable; hidden otherwise", () => {
   assert.strictEqual(M.appsBlockModel(null, null).show, false, "nothing loaded yet");
-  assert.strictEqual(M.appsBlockModel({ apps: [] }, []).show, false, "phase 1 ships no app: no empty block on every project");
+  assert.strictEqual(M.appsBlockModel({ apps: [] }, []).show, false, "an empty catalog and no apps: no empty block on a project");
   const one = M.appsBlockModel({ apps: [card()] }, []);
   assert.deepStrictEqual([one.show, one.cards.length, one.notOn], [true, 1, []]);
   const cat = M.appsBlockModel({ apps: [card()] }, [{ app: "cost-watch", summary: "a" }, { app: "tag-audit", summary: "Find untagged resources" }]);

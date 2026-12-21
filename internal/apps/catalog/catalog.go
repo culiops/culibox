@@ -1,8 +1,8 @@
 // Package catalog is the set of apps that ship inside the CuliBox binary.
 //
 // Each app is one folder shipped/<app>/ with app.yaml at its root; the folder
-// name is the app name and must equal the manifest's "app". Phase 1 ships no
-// app (shipped/ holds only a .keep), so the real catalog is empty.
+// name is the app name and must equal the manifest's "app". The real catalog
+// holds 1cost (shipped/ also keeps a .keep, which is not an app).
 //
 // The catalog loads every app once, in New. A broken app (bad manifest, a link
 // or a special file anywhere in its folder, a file over the caps) is kept out

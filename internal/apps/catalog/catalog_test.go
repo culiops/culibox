@@ -16,17 +16,28 @@ import (
 	"github.com/culiops/culibox/internal/apps/manifest"
 )
 
-func TestCatalogEmptyShipsNothing(t *testing.T) {
+func TestCatalogShips1cost(t *testing.T) {
 	c := Default()
 	apps, err := c.List()
 	if err != nil {
 		t.Fatalf("List on the shipped catalog: %v", err)
 	}
-	if len(apps) != 0 {
-		t.Fatalf("phase 1 ships no app, got %d", len(apps))
+	if len(apps) != 1 || apps[0].Name != "1cost" {
+		t.Fatalf("the shipped catalog should list 1cost alone, got %d apps", len(apps))
+	}
+	if e := c.Errors(); len(e) != 0 {
+		t.Fatalf("shipped apps did not load: %v", e)
+	}
+	a, ok := c.Get("1cost")
+	if !ok || a.Version != "1.0.0" {
+		t.Fatalf("Get(1cost): found %v", ok)
 	}
 	if _, ok := c.Get("fixture"); ok {
-		t.Fatal("Get found an app in an empty catalog")
+		t.Fatal("Get found the test fixture in the shipped catalog")
+	}
+	// Its agent step's schema is in the agent's dialect: Validate reads it.
+	if err := manifest.Validate(a.Manifest, a.Files()); err != nil {
+		t.Fatalf("1cost does not validate: %v", err)
 	}
 }
 
@@ -60,7 +71,7 @@ func wantHash(files map[string][]byte) string {
 }
 
 func TestLoadFromFS(t *testing.T) {
-	c := New(os.DirFS("testdata"))
+	c := fixtureCatalog(t)
 	apps, err := c.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -139,6 +150,17 @@ func fixtureMap(t *testing.T) fstest.MapFS {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// fixtureCatalog is the catalog of testdata/fixture alone: testdata/ also holds
+// 1cost_tests (the python tests of the shipped 1cost app), which is not an app.
+func fixtureCatalog(t *testing.T) *Catalog {
+	t.Helper()
+	root := fstest.MapFS{}
+	for n, f := range fixtureMap(t) {
+		root["fixture/"+n] = f
+	}
+	return New(root)
 }
 
 // loadOne loads the files as the app folder "fixture"; an optional extra
@@ -320,7 +342,7 @@ func TestDefaultIsCached(t *testing.T) {
 func TestAgentStepSchemasAreInTheAgentsDialect(t *testing.T) {
 	roots := map[string]*Catalog{
 		"shipped":      Default(),
-		"fixture":      New(os.DirFS("testdata")),
+		"fixture":      fixtureCatalog(t),
 		"fixturehosts": New(os.DirFS("fixturehosts")),
 	}
 	checked := 0

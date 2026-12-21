@@ -25,7 +25,7 @@ const LIB_GROUPS = [
   { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
 ];
 
-// The Apps table of the catalog's apps, drawn after the three above and only when the Library lists an app (phase 1 ships none): its
+// The Apps table of the catalog's apps, drawn after the three above and only when the Library lists an app (an empty catalog draws no table): its
 // rows are read-only (librarymodel.js libRowsFor, kind "app").
 const LIB_APPS_GROUP = { key: "apps", title: "Apps", glyph: "layout-grid", kind: "app" };
 

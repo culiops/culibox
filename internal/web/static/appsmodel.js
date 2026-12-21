@@ -245,8 +245,8 @@ function appsCardModel(card, o) {
 
 // appsBlockModel: the block from the list reply (or {error} when it failed) and the catalog (GET /api/apps, null until read).
 //   -> {show, unavailable, cards, notOn: [{app, summary}], vmOff, vmOffText, readOnly}
-// The block shows when the project has an app, the catalog has one to turn on, or apps cannot be read: phase 1 ships no app, so a
-// project page does not grow an empty Apps block.
+// The block shows when the project has an app, the catalog has one to turn on, or apps cannot be read; with none of the three
+// (an empty catalog, as in a test or a build that ships none) a project page does not grow an empty Apps block.
 function appsBlockModel(list, catalog) {
   const l = list && typeof list === "object" ? list : null;
   const cards = l && Array.isArray(l.apps) ? l.apps.filter((c) => c && typeof c === "object") : [];
