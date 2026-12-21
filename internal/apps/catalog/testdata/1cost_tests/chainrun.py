@@ -345,9 +345,10 @@ class Chain:
             self.aws_cli = shutil.which("aws")
             if not self.aws_cli:
                 raise HarnessError("--live needs an `aws` on PATH")
-        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
-        os.makedirs(os.path.join(root, "logs"), exist_ok=True)
-        os.makedirs(os.path.join(root, "boxes"), exist_ok=True)
+        # Every folder the harness makes is 0700 whatever the umask (a umask of 002 would otherwise leave the root
+        # group-writable, which a live run's own ownership check refuses on the second pass).
+        for sub in (os.path.dirname(self.state_path), os.path.join(root, "logs"), os.path.join(root, "boxes")):
+            mkprivate(sub)
 
     # -- the instance's stores
     def _load(self, path, default):
@@ -410,7 +411,7 @@ class Chain:
         if not re.fullmatch(r"[0-9a-f]{16}", run_id):
             raise HarnessError("a run id is 16 lowercase hex")
         r = Run(self, run_id, today)
-        os.makedirs(r.dir)
+        mkprivate(r.dir)
         x = _Exec(self, r, scenario, list(canned or []), budget, paid_cap, steps, timeout_minutes)
         x.go()
         return r
@@ -619,7 +620,7 @@ class _Exec:
         if problem:
             return SCHEMA_INVALID, "the agent's output does not match its schema: " + problem
         step_dir = os.path.join(r.dir, sid)
-        os.makedirs(step_dir, exist_ok=True)
+        mkprivate(step_dir)
         with open(os.path.join(step_dir, "output.json"), "w", encoding="utf-8") as f:
             json.dump(answer, f, ensure_ascii=False)
         return OK, ""
@@ -631,7 +632,7 @@ class _Exec:
         for name in ["output.json"] + list(self.m.step(step).get("files", [])):
             src = os.path.join(top, name)
             if os.path.exists(src):
-                os.makedirs(dst, exist_ok=True)
+                mkprivate(dst)
                 os.replace(src, os.path.join(dst, name))
 
     # -- a code step (codestep.go)
@@ -829,7 +830,7 @@ class _Exec:
 
     def _keep(self, out, step, names):
         dst = os.path.join(self.r.dir, step)
-        os.makedirs(dst, exist_ok=True)
+        mkprivate(dst)
         for name in names:
             src = os.path.join(out, name)
             if os.path.isfile(src) and not os.path.islink(src):
@@ -854,6 +855,18 @@ class _Exec:
         return True
 
 
+def mkprivate(path):
+    """Make the folder and any missing parent, each 0700 by an explicit chmod, so the result does not depend on the umask."""
+    missing, p = [], os.path.abspath(path)
+    while not os.path.isdir(p):
+        missing.append(p)
+        p = os.path.dirname(p)
+    for d in reversed(missing):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)
+
+
 def _rmtree(path):
     def fix(func, p, _exc):
         os.chmod(os.path.dirname(p), 0o755)
@@ -874,6 +887,12 @@ def redact(text):
     """Text safe to paste into a ledger or a report: an ARN and any run of 12 or more digits (an account id) are replaced.
     An AWS AccessDenied message names the caller's ARN, which holds the real account id."""
     return _LONG_DIGITS.sub("<digits>", _ARN.sub("<arn>", text))
+
+
+def printable_tail(text, limit=400):
+    """The last `limit` characters of a step's stderr for the screen: redacted first, then cut, so an id that straddles the
+    cut cannot leave a fragment of digits."""
+    return redact(text.strip())[-limit:]
 
 
 def check_live_work(path):
@@ -957,7 +976,7 @@ def main(argv=None, out=None):
         print(redact(line), file=out)
         tail = run.stderr.get(st["id"], "").strip()
         if tail and end.cls != OK:
-            print("  stderr: %s" % redact(tail[-400:]), file=out)
+            print("  stderr: %s" % printable_tail(tail), file=out)
     print("paid this run: aws=%d" % run.paid.get("aws", 0), file=out)
     if args.live:
         month = (datetime.datetime.now(datetime.timezone.utc).date()).strftime("%Y-%m")

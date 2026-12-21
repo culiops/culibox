@@ -829,6 +829,29 @@ class LiveModeTests(unittest.TestCase):
             self.assertNotIn("arn:aws", text)
         self.assertIn("<arn>", p.stdout)
 
+    def test_two_live_passes_on_one_folder_work_under_umask_002(self):
+        """The host runs umask 002: the first pass must not leave a folder its own second pass refuses."""
+        work = os.path.join(self.tmp, "w002")
+        old = os.umask(0o002)
+        try:
+            first = self.run_cli("--steps", "fetch", "--paid-cap", "15", work=work)
+            second = self.run_cli("--steps", "fetch", "--paid-cap", "15", work=work)
+        finally:
+            os.umask(old)
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        for dirpath, dirs, _files in os.walk(work):
+            for d in [""] + dirs:
+                self.assertEqual(os.stat(os.path.join(dirpath, d)).st_mode & 0o777, 0o700, os.path.join(dirpath, d))
+        # a folder that is not yours alone is still refused (see the 0777 test): this only stops the harness doing it to itself
+
+    def test_the_stderr_tail_is_redacted_before_it_is_cut(self):
+        """An id that starts before the 400-character window must not leave a fragment of digits in it."""
+        text = ACCOUNT + "y" * 395  # the window starts inside the id
+        self.assertRegex(text[-400:], r"[0-9]{5}")  # cutting first would keep "89012"
+        self.assertNotRegex(chainrun.printable_tail(text), r"[0-9]{2,}")
+        self.assertEqual(len(chainrun.printable_tail("z" * 1000)), 400)
+
     def test_redact_replaces_arns_and_long_digit_runs(self):
         for text in ("User: arn:aws:iam::123456789012:user/example is", "arn:aws-cn:sts::123456789012:assumed-role/a/b,", "id 123456789012.",
                      "id 1234567890123456", "x123456789012y"):
