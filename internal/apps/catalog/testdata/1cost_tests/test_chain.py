@@ -299,7 +299,9 @@ class PaidTests(ChainBase):
         self.chain.charge("2026-12", "aws", 149)  # $1.49 of the $1.50 month
         run = self.go(canned=[EMPTY])
         self.assertEqual(run.step_cap["fetch"], [1])
-        self.assertLessEqual(run.paid_by_step["fetch"]["aws"], 1)
+        # the one request left is detail's reserve (oc_aws.fetch_cap keeps at least 1): fetch spends nothing and stops
+        self.assertEqual(run.paid_by_step.get("fetch", {}).get("aws", 0), 0)
+        self.assertEqual((run.state_of("fetch"), run.class_of("fetch")), ("failed", "crash"))
         self.assertEqual(self.chain.month_requests("2026-12", "aws"), 149 + run.paid_total)
 
         chain = chainrun.Chain(os.path.join(self.tmp, "full"))
