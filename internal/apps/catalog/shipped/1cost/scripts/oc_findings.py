@@ -165,14 +165,23 @@ def close_stale(conn, period_end):
                  (_stale_before(period_end),))
 
 
+STREAK_GAP_DAYS = 13  # hits at most this far apart are one streak: a weekly run, give or take an off-cycle run
+
+
 def week_of_finding(conn, key, period_end):
-    """The weekly hits in a row that end at period_end: period ends exactly 7 days apart."""
-    want, n = period_end, 0
-    for (pe,) in conn.execute(
-            "select period_end from finding_hits where key = ? and period = ? and period_end <= ?"
-            " order by period_end desc", (key, PERIOD, period_end.isoformat())):
-        if pe != want.isoformat():
+    """Which week of its current streak the finding is in at period_end; 0 when it has no hit at period_end.
+
+    A streak is a run of hits whose consecutive period ends are at most 13 days apart (ruling R27), so a Run now on
+    another weekday or a catch-up run a day late does not restart the count, and a missed week (14 days) does.
+    Week N = (period_end - the streak's first period end) // 7 + 1."""
+    ends = [datetime.date.fromisoformat(pe) for (pe,) in conn.execute(
+        "select period_end from finding_hits where key = ? and period = ? and period_end <= ?"
+        " order by period_end desc", (key, PERIOD, period_end.isoformat()))]
+    if not ends or ends[0] != period_end:
+        return 0
+    start = period_end
+    for pe in ends[1:]:
+        if (start - pe).days > STREAK_GAP_DAYS:
             break
-        n += 1
-        want -= datetime.timedelta(days=7)
-    return n
+        start = pe
+    return (period_end - start).days // 7 + 1

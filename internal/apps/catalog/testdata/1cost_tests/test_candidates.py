@@ -573,6 +573,56 @@ class FixRoundTests(Base):
         self.assertEqual(out["detail_targets"][0]["service"], service)
 
 
+class WeekOfFindingTests(Base):
+    """Ruling R27: a streak is a run of hits no more than 13 days apart; week N = (period_end - streak start) // 7 + 1.
+    An off-cycle run (Run now on another weekday, a catch_up_once run a day late) does not restart the count."""
+
+    KEY = "R1|aws|%s|S|r" % ACCOUNT
+
+    def hits(self, *ends):
+        c = {"key": self.KEY, "rule": "R1", "provider": "aws", "account": ACCOUNT, "service": "S", "region": "r",
+             "currency": "USD", "observed": 20.0, "baseline": 5.0, "delta": 15.0}
+        for pe in ends:
+            oc_findings.record_hits(self.conn, [dict(c)], pe)
+
+    def week(self, pe):
+        return oc_findings.week_of_finding(self.conn, self.KEY, pe)
+
+    def test_a_run_now_on_another_weekday_does_not_restart_the_count(self):
+        sat = [datetime.date(2026, 11, 28) + D(days=7 * i) for i in range(4)]
+        self.hits(sat[0], sat[1], sat[2])
+        self.assertEqual(self.week(sat[2]), 3)
+        self.hits(sat[2] + D(days=2))  # Run now, two days after the weekly run
+        self.assertEqual(self.week(sat[2] + D(days=2)), 3)
+        self.hits(sat[3])
+        self.assertEqual(self.week(sat[3]), 4)
+
+    def test_a_catch_up_run_a_day_late_does_not_restart_the_count(self):
+        sat = datetime.date(2026, 11, 28)
+        self.hits(sat, sat + D(days=7), sat + D(days=15), sat + D(days=21))  # the third run was a day late
+        self.assertEqual(self.week(sat + D(days=15)), 3)
+        self.assertEqual(self.week(sat + D(days=21)), 4)
+
+    def test_a_gap_of_more_than_13_days_starts_a_new_streak(self):
+        sat = datetime.date(2026, 11, 7)
+        self.hits(sat, sat + D(days=7), sat + D(days=28), sat + D(days=35))  # 21 days with no hit
+        self.assertEqual(self.week(sat + D(days=35)), 2)
+        self.hits(sat + D(days=49))  # 14 days after the last hit: a missed week starts over too
+        self.assertEqual(self.week(sat + D(days=49)), 1)
+
+    def test_thirteen_days_apart_is_still_one_streak(self):
+        sat = datetime.date(2026, 11, 7)
+        self.hits(sat, sat + D(days=13))
+        self.assertEqual(self.week(sat + D(days=13)), 2)
+
+    def test_no_hit_at_period_end_is_week_0_and_a_rerun_does_not_grow_it(self):
+        sat = datetime.date(2026, 11, 28)
+        self.hits(sat, sat + D(days=7))
+        self.assertEqual(self.week(sat + D(days=14)), 0)
+        self.hits(sat + D(days=7))
+        self.assertEqual(self.week(sat + D(days=7)), 2)
+
+
 class CatchUpTests(Base):
     """R28: a run that stopped catching up leaves a hole in the newest weeks. The rules that read those days must
     not fire on the hole (a missing day reads as zero spend in a baseline week). They need an unbroken run of
