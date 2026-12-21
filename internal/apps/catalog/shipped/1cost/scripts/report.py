@@ -37,6 +37,8 @@ import oc_version
 from oc_text import md_text
 
 FAILED_LINE = "Analysis failed its checks this week; the candidates below are the facts code found."
+# The last-resort report: the report step itself broke, so the analysis is not to blame.
+FALLBACK_LINE = "The report could not be built in full this week; the candidates below are the facts code found."
 MAX_JSON_FINDINGS = 500
 TITLE_LIMIT = 200
 NAME_LIMIT = 60  # of a service or region in a title, so a long name cannot push the numbers out of it
@@ -546,7 +548,10 @@ def lacked_lines(conn):
     out = ["## What the analysis lacked", "",
            "What the analysis said it could not answer for want of data, counted over the %s:" % _last_reports(len(runs)), ""]
     for need, g in sorted(got.items(), key=lambda kv: (-len(kv[1]["runs"]), kv[0])):
-        line = "- %s: asked for in %d of the %s." % (md_text(need, 64), len(g["runs"]), _last_reports(len(runs)))
+        if len(runs) == 1:
+            line = "- %s: asked for in the last report." % md_text(need, 64)
+        else:
+            line = "- %s: asked for in %d of the %s." % (md_text(need, 64), len(g["runs"]), _last_reports(len(runs)))
         if g["would"]:
             line += " It would answer: %s" % _end(md_text(g["would"], 300))
         if g["source"]:
@@ -796,7 +801,7 @@ def write_files(body):
 
 
 def fallback(exc):
-    """The last resort for a bug nobody foresaw: the candidates' own numbers, FAILED_LINE, and nothing else.
+    """The last resort for a bug nobody foresaw: the candidates' own numbers, FALLBACK_LINE, and nothing else.
 
     No state is read or written here. By now main() has rolled its transaction back, so the state is exactly what the
     candidates step left, and a step that exits 0 gives the engine that to keep: no verdicts, no reports row, no gaps
@@ -810,7 +815,7 @@ def fallback(exc):
     by = {s: sorted([i for i in items if i["section"] == s], key=_by_size) for s in ("look", "over_cap", "quiet")}
     by["noise"] = []
     period = cands_out.get("period_end") if isinstance(cands_out.get("period_end"), str) else None
-    lines = ["# 1cost weekly report" + (": week ending %s" % md_text(period, 10) if period else ""), "", FAILED_LINE, ""]
+    lines = ["# 1cost weekly report" + (": week ending %s" % md_text(period, 10) if period else ""), "", FALLBACK_LINE, ""]
     for heading, section in (("Candidates code found", "look"), ("Not analysed", "over_cap"), ("Quiet", "quiet")):
         if by[section]:
             lines += ["## " + heading, ""]

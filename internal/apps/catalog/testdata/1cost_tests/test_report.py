@@ -707,6 +707,16 @@ class SectionTests(Chain):
         self.assertIn("Which team owns it?", lacked)
         self.assertIn("the tag report", lacked)
 
+    def test_a_need_named_with_only_one_report_reads_right(self):
+        self.db.weeks([700.0] * 9)
+        self.candidates()
+        self.analyze([], [{"need": "cost_by_tag", "would_answer": "Which team?", "possible_source": "tags", "finding_key": ""}])
+        md, _, _ = self.report()
+        lacked = section(md, "What the analysis lacked")
+        self.assertIn("counted over the last report:", lacked)
+        self.assertIn("cost\\_by\\_tag: asked for in the last report.", lacked)
+        self.assertNotIn("1 of the last report", lacked)
+
     def test_a_fetch_note_and_unfinished_history_are_shown(self):
         self.db.weeks([700.0] * 9)
         self.source.update(backfill_left_days=120, errors=["a chunk was\nrefused [x](http://y)"])
@@ -860,7 +870,9 @@ class MinorTests(Chain):
         self.assertIn("DatabaseError", proc.stderr)
         self.assertNotIn("not a database", proc.stderr)   # the class only, never the text
         md, js = self.read("report.md"), json.loads(self.read("report.json"))
-        self.assertIn(FAILED_LINE, md)
+        # the report itself broke, not the analysis: the line must not blame the analysis
+        self.assertIn("The report could not be built in full this week; the candidates below are the facts code found.", md)
+        self.assertNotIn("Analysis failed", md)
         self.assertIn("50.00", md)
         self.assertNotIn("SECRET-CAUSE", md)
         self.assertEqual([ln for ln in md.split("\n") if ln.startswith("## ")], ["## Candidates code found"])
