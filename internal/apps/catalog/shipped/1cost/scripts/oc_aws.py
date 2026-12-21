@@ -13,6 +13,13 @@ A chunk is stored all or nothing: its days are marked fetched, and its rows
 written, only when every page of its query arrived. A chunk the cap or the page
 limit cuts short leaves nothing behind, and the next run asks for it again.
 
+Catching up (R28): after a long pause the newest gap can need more requests than
+one run may spend. Every complete chunk is kept, newest first; when the cap or
+the step's time stops the newest gap after at least one chunk was stored, the run
+still succeeds and names what is missing in the block's recent_gap. The missing
+days are an older hole to the next run, which fills it newest first. Only a run
+that stores no chunk of the newest gap at all fails.
+
 A query that needs more than MAX_CE_PAGES pages for its chunk is asked for in
 smaller pieces: the size is halved and kept in the state's meta table (see
 "chunk sizes" below), so a large account still gets through, a run at a time.
@@ -102,8 +109,13 @@ _ONE_DAY = datetime.timedelta(days=1)
 
 
 def fetch_cap(cap):
-    """What fetch may spend of the run's cap: the rest is kept for detail (min(5, cap // 4))."""
-    return cap - min(5, cap // 4)
+    """What fetch may spend of the run's cap: the rest is kept for detail, min(5, cap // 4) and at least 1.
+
+    At least 1, because the engine does not start a step it hands a cap of 0 (it ends as budget_hit), and a failed
+    detail step takes analyze, verify and the report with it."""
+    if cap <= 0:
+        return 0
+    return cap - min(cap, max(1, min(5, cap // 4)))
 
 
 # ---- window planning (pure) -------------------------------------------------
@@ -346,7 +358,8 @@ def _shrink(conn, window, query, length):
 
 
 def _run_window(conn, counter, runner, account, window, chunks, now, guard, done, errors=None, oldest_start=None, complete_through=None):
-    """Fetch chunks newest first, shrinking what is too big. Marks (query, day) pairs in done.
+    """Fetch chunks newest first, shrinking what is too big. Marks (query, day) pairs in done. Returns the
+    BudgetStop (cap or time) that ended the recent window after at least one of its chunks was stored, else None.
 
     A chunk whose walk reaches the page limit stores nothing; its size is halved
     and kept, and its newer half is asked for at once if at least MAX_CE_PAGES
@@ -357,12 +370,16 @@ def _run_window(conn, counter, runner, account, window, chunks, now, guard, done
 
     With errors (the older window): BudgetStop ends the backfill quietly, and an
     AwsError (a one-day walk that never fits included) is noted in errors and ends
-    it, so the step still succeeds and the recent days are kept. The recent window
-    lets both propagate and the step fails. A BudgetStop in the middle of an older
+    it, so the step still succeeds and the recent days are kept. In the recent window
+    an AwsError propagates and the step fails; so does a BudgetStop before any of its
+    chunks was stored (nothing new at all). A BudgetStop after one was stored ends the
+    window quietly and is returned (R28: the chunks kept are the progress, and the
+    next run carries on from them). A BudgetStop in the middle of an older
     walk (a page read, a token left) also halves that query's older size, so the
     chunk cannot stay too big for every run's leftover cap. A floor is only ever
     set for the older window and never inside the recent one (_move_floor)."""
     queue = list(chunks)
+    stored = 0
     try:
         while queue:
             queue = _by_newest(queue)
@@ -407,9 +424,26 @@ def _run_window(conn, counter, runner, account, window, chunks, now, guard, done
                 errors.append(("%s %s..%s: " % (q, a, b) + error_line(e))[:200])
                 return
             done |= {(q, d) for d in days}
-    except oc_paid.BudgetStop:
+            stored += 1
+    except oc_paid.BudgetStop as e:
         if errors is None:
-            raise
+            if not stored:
+                raise
+            return e
+    return None
+
+
+def _recent_gap(conn, account, first, complete_through, stop):
+    """{first, last, days, reason} of the days of the newest gap still missing (for either query) after a stopped
+    catch-up; None when the newest gap was not stopped."""
+    if stop is None:
+        return None
+    fetched = _fetched(conn, account)
+    days = sorted(d for d in _span(max(first, _recent_start(complete_through)), complete_through)
+                  if any(d not in fetched[q] for q in QUERIES))
+    if not days:
+        return None
+    return {"first": days[0].isoformat(), "last": days[-1].isoformat(), "days": len(days), "reason": error_line(stop)}
 
 
 # ---- the other sources of the block ----------------------------------------
@@ -507,12 +541,15 @@ def record_ledger(conn, today, requests):
 def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monotonic):
     """Fetch what is missing inside the counter's cap and return the source block.
 
-    A BudgetStop or AwsError while fetching the newest gap (or reading the
-    account) propagates: the step fails. In the older backfill a BudgetStop is
+    An AwsError while fetching the newest gap (or reading the account)
+    propagates: the step fails. So does a BudgetStop (cap or time) there before
+    one chunk of it was stored. A BudgetStop after that ends the newest gap with
+    what was stored, and the block's recent_gap names the days still missing
+    (R28); the run goes on with anomalies, forecast and the older backfill, which
+    the spent cap or time usually ends at once. In the older backfill a BudgetStop is
     normal and an AwsError is noted in the block; either ends the backfill for
     this run. clock (seconds, monotonic) is read when this starts and before each
-    walk: no new walk starts after 12 minutes, which the older backfill treats as
-    a spent cap and the recent window as a failure.
+    walk: no new walk starts after 12 minutes, which is handled like a spent cap.
 
     api_ledger is this app's own count of finished runs: the engine keeps state
     only when a step succeeds, so a failed run's rows vanish. The engine's ledger,
@@ -539,16 +576,17 @@ def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monoto
         missing = missing_days(_fetched(conn, account), complete_through, floor)
         recent, older = plan(missing, complete_through, _sizes(conn, "recent"), _sizes(conn, "older"))
         oldest = min((a for _q, a, _b in older), default=None)
-        _run_window(conn, counter, runner, account, "recent", recent, now, guard, done)
+        stop = _run_window(conn, counter, runner, account, "recent", recent, now, guard, done)
         anomalies = _anomalies(conn, counter, runner, account, today, now, guard)
         forecast = "skipped" if budget is None else _forecast(conn, counter, runner, account, today, guard)
         _run_window(conn, counter, runner, account, "older", older, now, guard, done, errors, oldest, complete_through)
+        gap = _recent_gap(conn, account, first, complete_through, stop)
         fetched = _fetched(conn, account)
         left = sum(1 for d in _span(first, complete_through) if any(d not in fetched[q] for q in QUERIES))
         currencies = [r[0] for r in conn.execute(
             "select distinct currency from cost_daily where provider = ? and account = ? order by currency", (PROVIDER, account))]
         return {"account": account, "complete_through": complete_through.isoformat(), "days_fetched": len({d for _q, d in done}),
                 "backfill_left_days": left, "currencies": currencies, "anomalies": anomalies, "forecast": forecast,
-                "errors": errors[:MAX_ERRORS]}
+                "errors": errors[:MAX_ERRORS], "recent_gap": gap}
     finally:
         record_ledger(conn, today, counter.used - used_before)

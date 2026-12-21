@@ -717,6 +717,26 @@ class SectionTests(Chain):
         self.assertIn("120 days", spend)
         self.assertIn("a chunk was refused \\[x\\]\\(http\\://y\\)", spend)
 
+    def test_a_stopped_catch_up_names_the_missing_days(self):
+        self.db.weeks([700.0] * 9)
+        self.source.update(recent_gap={"first": "2026-11-16", "last": "2026-12-03", "days": 18,
+                                       "reason": "paid request 21 would pass the cap of 20 [x](http://y)"})
+        self.candidates()
+        self.analyze([])
+        md, _, _ = self.report()
+        spend = section(md, "Spend")
+        self.assertIn("The newest days are not all fetched yet: 18 days between 2026-11-16 and 2026-12-03 are missing", spend)
+        self.assertIn("paid request 21 would pass the cap of 20 \\[x\\]\\(http\\://y\\)", spend)
+        self.assertIn("The next runs fetch them", spend)
+
+    def test_no_gap_line_when_fetch_caught_up(self):
+        self.db.weeks([700.0] * 9)
+        self.source.update(recent_gap=None)
+        self.candidates()
+        self.analyze([])
+        md, _, _ = self.report()
+        self.assertNotIn("not all fetched", md)
+
 
 class MinorTests(Chain):
     def test_the_fetch_lag_is_one_constant_and_oc_rules_helpers_are_public(self):

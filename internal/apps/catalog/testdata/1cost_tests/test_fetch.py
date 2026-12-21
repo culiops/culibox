@@ -149,7 +149,8 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(len(missing[q]), 396)
 
     def test_fetch_cap_keeps_a_reserve_for_detail(self):
-        self.assertEqual([oc_aws.fetch_cap(c) for c in (0, 1, 3, 4, 8, 20, 25, 100)], [0, 1, 3, 3, 6, 15, 20, 95])
+        # at least 1 is always kept: the engine refuses to start a step handed a cap of 0 (codestep.go attempt)
+        self.assertEqual([oc_aws.fetch_cap(c) for c in (0, 1, 2, 3, 4, 8, 20, 25, 100)], [0, 0, 1, 2, 3, 6, 15, 20, 95])
 
 
 class FetchTests(Base):
@@ -286,7 +287,7 @@ class FetchTests(Base):
         self.assertEqual(block["currencies"], [])
 
     def test_reserve_left_for_detail(self):
-        for cap, want in ((20, 15), (8, 6), (3, 3), (4, 3)):
+        for cap, want in ((20, 15), (8, 6), (3, 2), (4, 3)):
             with self.subTest(cap=cap):
                 self.conn.close()
                 open(os.path.join("state", "state.db"), "wb").close()
@@ -506,11 +507,17 @@ class AdaptiveTests(Base):
             self.seed("ce_chunk_days_recent_usage", bad)
             self.assertEqual(oc_aws._sizes(self.conn, "recent")["usage"], 35, bad)
 
-    def test_the_twelve_minute_stop_in_the_recent_window_fails_the_step(self):
-        with self.assertRaises(oc_paid.BudgetStop):
-            oc_aws.fetch(self.conn, oc_paid.PaidCounter(BIG), TODAY, None, clock=clock_of(0, 1, 721))
+    def test_the_twelve_minute_stop_in_the_recent_window_keeps_what_was_stored_and_names_the_gap(self):
+        block = oc_aws.fetch(self.conn, oc_paid.PaidCounter(BIG), TODAY, None, clock=clock_of(0, 1, 721))
         self.assertEqual(len(self.ce()), 1)  # the usage walk started in time, the other one did not
         self.assertEqual(self.q("select count(*) from fetched_days where query = 'usage'"), [(35,)])
+        self.assertEqual(block["recent_gap"]["days"], 35)  # the other-charges query is missing for all 35 days
+        self.assertIn("minutes", block["recent_gap"]["reason"])
+
+    def test_the_twelve_minute_stop_before_any_recent_chunk_fails_the_step(self):
+        with self.assertRaises(oc_paid.BudgetStop):
+            oc_aws.fetch(self.conn, oc_paid.PaidCounter(BIG), TODAY, None, clock=clock_of(0, 721))
+        self.assertEqual(self.ce(), [])
 
     def test_the_twelve_minute_stop_in_the_backfill_ends_it_quietly(self):
         counter = oc_paid.PaidCounter(BIG)
@@ -702,6 +709,101 @@ class AdaptiveTests(Base):
         self.assertEqual(self.q("select count(distinct date) from cost_daily where record_type = '' and date >= ?", recent), [(35,)])
 
 
+class CatchUpTests(Base):
+    """R28: after a long pause the newest gap may need more requests than one run's cap. Every complete chunk is
+    kept, the run succeeds with the gap named, and the next runs carry on from where it stopped."""
+
+    def engine_run(self, cap, today):
+        """One fetch as the engine sees it: a failed step's state is thrown away (codestep.go keeps state only on
+        success). Returns (block or None, the exception or None)."""
+        import sqlite3
+        self.conn.commit()
+        snap = sqlite3.connect(":memory:")
+        self.conn.backup(snap)
+        try:
+            return self.fetch(cap=cap, today=today), None
+        except (oc_paid.BudgetStop, oc_paid.AwsError) as e:
+            self.conn.commit()
+            snap.backup(self.conn)
+            return None, e
+        finally:
+            snap.close()
+
+    def test_a_five_week_pause_with_a_cap_of_20_catches_up_and_never_fails_for_ever(self):
+        # the reviewer's outage: 3 usage rows a day at 7 groups a page, so 35 days of usage are 15 pages
+        self.scenario("many_pages", page_groups=7)
+        self.fetch(cap=55)  # the first paid run (backfill_requests 60 -> fetch 55) learns the recent size
+        t = TODAY
+        for w in range(1, 4):
+            t = TODAY + D(days=7 * w)
+            block, err = self.engine_run(20, t)
+            self.assertIsNone(err)
+        resumed = t + D(days=35)  # an expired sign-in or a paused app: five weekly runs missed
+        blocks = []
+        for w in range(4):
+            block, err = self.engine_run(20, resumed + D(days=7 * w))
+            self.assertIsNone(err, "run %d after the pause failed: %s" % (w, err))
+            self.assertLessEqual(self.counter.used, 20)
+            blocks.append(block)
+        first = blocks[0]
+        ct = resumed - D(days=2)
+        self.assertIsNotNone(first["recent_gap"])  # the cap stopped the catch-up: the gap is named
+        self.assertGreater(first["recent_gap"]["days"], 0)
+        self.assertLessEqual(first["recent_gap"]["last"], ct.isoformat())
+        self.assertGreaterEqual(first["recent_gap"]["first"], (ct - D(days=34)).isoformat())
+        self.assertIn(first["recent_gap"]["reason"].split()[0], ("paid", "the", "step"))
+        # the newest days were kept even though the run stopped
+        self.assertEqual(self.q("select count(*) from fetched_days where query = 'usage' and date = ?", ct.isoformat()), [(1,)])
+        # the next run fills the hole the stop left (as an older hole, newest first) and names no gap
+        self.assertIsNone(blocks[1]["recent_gap"])
+        newest = resumed + D(days=7 * 3) - D(days=2)
+        want = (newest - (t - D(days=2) - D(days=34))).days + 1  # from before the pause to the newest day, no hole
+        for q in oc_aws.QUERIES:
+            self.assertEqual(self.q("select count(*) from fetched_days where query = ? and date between ? and ?",
+                                    q, (t - D(days=2) - D(days=34)).isoformat(), newest.isoformat()), [(want,)], q)
+        # and the year's backfill keeps shrinking: each run after the pause makes progress
+        lefts = [b["backfill_left_days"] for b in blocks]
+        self.assertEqual(lefts, sorted(lefts, reverse=True))
+        self.assertLess(lefts[-1], lefts[0])
+
+    def test_a_stop_after_the_newest_chunk_keeps_it_and_names_the_rest(self):
+        self.scenario("many_pages", page_groups=7)
+        for q in oc_aws.QUERIES:
+            self.conn.execute("insert into meta(key, value) values (?, '17')", ("ce_chunk_days_recent_" + q,))
+        self.conn.commit()
+        block = self.fetch(cap=12)  # usage newest 17 days = 8 pages, other newest 17 days = 3 pages, then the cap
+        self.assertEqual(self.counter.used, 12)
+        self.assertEqual(self.q("select min(date), max(date), count(*) from fetched_days where query = 'usage'"),
+                         [((CT - D(days=16)).isoformat(), CT.isoformat(), 17)])
+        gap = block["recent_gap"]
+        self.assertEqual((gap["first"], gap["last"], gap["days"]), ((CT - D(days=34)).isoformat(), (CT - D(days=17)).isoformat(), 18))
+        self.assertIn("cap", gap["reason"])
+        self.assertEqual(block["days_fetched"], 17)
+        self.assertEqual(block["backfill_left_days"], 396 - 17)
+        # a stopped walk stores nothing: only complete chunks were written
+        self.assertEqual(self.q("select count(*) from cost_daily where record_type = '' and date < ?", (CT - D(days=16)).isoformat()), [(0,)])
+
+    def test_a_run_that_stores_no_chunk_at_all_still_fails(self):
+        self.scenario("many_pages")
+        with self.assertRaises(oc_paid.BudgetStop):
+            self.fetch(cap=4)  # the newest usage walk needs 6 pages
+        self.assertEqual(self.q("select count(*) from fetched_days"), [(0,)])
+
+    def test_a_caught_up_run_names_no_gap(self):
+        block = self.fetch()
+        self.assertIsNone(block["recent_gap"])
+
+    def test_the_script_exits_0_with_the_gap_and_the_true_count(self):
+        self.scenario("many_pages", page_groups=7)
+        for q in oc_aws.QUERIES:
+            self.conn.execute("insert into meta(key, value) values (?, '17')", ("ce_chunk_days_recent_" + q,))
+        self.conn.commit()
+        proc, out = self.run_script(16)  # fetch may spend 12 (16 - a reserve of 4)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out["paid"], {"aws": 12})
+        self.assertEqual(out["sources"]["aws"]["recent_gap"]["days"], 18)
+
+
 class ScriptTests(Base):
     def test_recent_window_failure_exits_2_with_count_written(self):
         self.scenario("quiet", ce_error={"from_call": 2, "stderr": "An error occurred (AccessDeniedException): no ce:GetCostAndUsage", "code": 254})
@@ -712,10 +814,10 @@ class ScriptTests(Base):
         self.assertNotIn("sources", out)
 
     def test_cap_reached_in_the_recent_window_exits_2_with_count_written(self):
-        proc, out = self.run_script(1)  # reserve 0, one request: the usage query only
+        proc, out = self.run_script(1)  # the one request is detail's reserve: fetch may spend none
         self.assertEqual(proc.returncode, 2)
         self.assertIn("cap", proc.stderr)
-        self.assertEqual(out["paid"], {"aws": 1})
+        self.assertEqual(out["paid"], {"aws": 0})
 
     def test_account_failure_exits_2_with_a_zero_count(self):
         self.scenario("quiet", sts_error={"stderr": "An error occurred (ExpiredToken)", "code": 254})
@@ -737,7 +839,7 @@ class ScriptTests(Base):
         self.assertEqual(out["paid"], {"aws": 20})
         block = out["sources"]["aws"]
         self.assertEqual(sorted(block), ["account", "anomalies", "backfill_left_days", "complete_through", "currencies",
-                                         "days_fetched", "errors", "forecast"])
+                                         "days_fetched", "errors", "forecast", "recent_gap"])
         self.assertEqual(block["complete_through"], CT.isoformat())
         self.assertGreater(block["backfill_left_days"], 0)
 

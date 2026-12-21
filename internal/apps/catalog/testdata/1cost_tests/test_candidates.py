@@ -573,5 +573,37 @@ class FixRoundTests(Base):
         self.assertEqual(out["detail_targets"][0]["service"], service)
 
 
+class CatchUpTests(Base):
+    """R28: a run that stopped catching up leaves a hole in the newest weeks. The rules that read those days must
+    not fire on the hole (a missing day reads as zero spend in a baseline week). They need an unbroken run of
+    fetched usage days back from period_end (oc_rules.history_days), so the hole skips them, in rules_skipped."""
+
+    def hole(self):
+        """$10 a day for 120 days, except days 7..34 (a stopped catch-up kept only the newest 7 days)."""
+        for k in range(120):
+            if not 7 <= k <= 34:
+                self.db.cost(day(k), 10.0)
+                self.conn.execute("insert into fetched_days values ('aws', ?, ?, 'usage', 'now')", (ACCOUNT, day(k).isoformat()))
+
+    def gap_fetch(self):
+        body = fetch_output(END)
+        body["sources"]["aws"]["recent_gap"] = {"first": day(34).isoformat(), "last": day(7).isoformat(), "days": 28,
+                                                "reason": "paid request 21 would pass the cap of 20"}
+        return body
+
+    def test_no_r1_to_r3_fires_on_the_missing_days_and_each_is_listed_as_skipped(self):
+        self.hole()
+        out = self.ok(fetch=self.gap_fetch())
+        self.assertEqual([c for c in out["candidates"] + out["over_cap"] if c["rule"] in ("R1", "R2", "R3")], [])
+        self.assertEqual({(s["rule"], s["have_days"]) for s in out["rules_skipped"]}, {("R1", 7), ("R2", 7), ("R3", 7)})
+
+    def test_the_same_rows_marked_fetched_would_fire_r1(self):
+        """The guard above is the history check: with the hole marked fetched, the zero weeks make a false R1."""
+        self.hole()
+        self.db.fetched(120)
+        out = self.ok(fetch=self.gap_fetch())
+        self.assertEqual([c["rule"] for c in out["candidates"]], ["R1"])
+
+
 if __name__ == "__main__":
     unittest.main()

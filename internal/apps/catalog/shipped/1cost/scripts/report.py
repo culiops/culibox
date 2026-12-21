@@ -413,6 +413,7 @@ def spend_lines(conn, sources, period_end, budget):
         left = block.get("backfill_left_days")
         if isinstance(left, int) and not isinstance(left, bool) and left > 0:
             out += ["History is still loading: %s are not fetched yet." % _count_words(left, "day", "days"), ""]
+        out += gap_lines(block.get("recent_gap"))
         notes = [md_text(e, 200) for e in _list(block.get("errors")) if isinstance(e, str)]
         if notes:
             out += ["Fetch notes: " + " ".join(_end(n) for n in notes[:3]), ""]
@@ -431,6 +432,18 @@ def spend_lines(conn, sources, period_end, budget):
             out.append("")
             out += other_charges(conn, provider, account, cur, first, last_first, period_end)
     return out
+
+
+def gap_lines(gap):
+    """fetch's recent_gap (R28): the run stopped catching up after a pause, so some of the newest days are missing."""
+    if not isinstance(gap, dict):
+        return []
+    days = gap.get("days")
+    count = _count_words(days, "day", "days") if isinstance(days, int) and not isinstance(days, bool) else "Some days"
+    line = "The newest days are not all fetched yet: %s between %s and %s are missing (%s)." % (
+        count, md_text(gap.get("first"), 10), md_text(gap.get("last"), 10), md_text(gap.get("reason"), 200) or "no reason given")
+    return [line + " The next runs fetch them, newest first. Until then the rules that need those days wait; they "
+            "are listed under Rules that need more history.", ""]
 
 
 def forecast_line(conn, series, period_end, budget, status):

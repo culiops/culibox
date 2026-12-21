@@ -1,7 +1,10 @@
 """The fetch step: complete days of AWS cost into the state, inside the run's paid-request cap.
 
-Exit 0 on success; exit 2 when the newest days (or the account) could not be
-fetched, with the reason on stderr. out/output.json is written in a finally, so
+Exit 0 on success, and also when the cap or the step's time stopped a catch-up
+after at least one chunk of the newest gap was stored (the block's recent_gap names
+what is still missing; the next run carries on). Exit 2, with the reason on stderr,
+when the account could not be read, a call for the newest gap failed, or not one
+chunk of the newest gap could be stored. out/output.json is written in a finally, so
 the engine always reads the true count of paid requests: a failed step whose
 count cannot be read is charged its whole cap.
 """
