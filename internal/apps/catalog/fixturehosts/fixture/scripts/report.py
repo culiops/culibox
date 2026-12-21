@@ -19,4 +19,13 @@ os.makedirs("out", exist_ok=True)
 with open(os.path.join("out", "report.md"), "w") as f:
     f.write("# Fixture report\n\n%s\n\nReadings: %d, total %.2f\n" % (headline, collect["count"], total))
 with open(os.path.join("out", "report.json"), "w") as f:
-    json.dump({"readings": collect["count"], "total": total}, f)
+    json.dump({
+        "readings": collect["count"],
+        "total": total,
+        "findings": [
+            {"id": "big-readings", "group": "spend", "title": "Readings total %.2f this run" % total, "collapsed": False,
+             "options": [{"id": "real", "label": "Real"}, {"id": "planned", "label": "Planned"}, {"id": "false-alarm", "label": "False alarm"}]},
+            {"id": "few-readings", "group": "spend", "title": "Only %d readings were collected" % collect["count"], "collapsed": True,
+             "options": [{"id": "real", "label": "Real"}, {"id": "false-alarm", "label": "False alarm"}]},
+        ],
+    }, f)

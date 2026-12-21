@@ -169,6 +169,7 @@ function page(over, o) {
     setTimeout: (fn, ms) => { timerSeq++; timers.set(timerSeq, { fn, ms }); return timerSeq; },
     clearTimeout: (id) => { timers.delete(id); },
     detail: DETAIL(), runsPages: { "": { runs: [RUN()] } }, card: CARD(), apiFail: null, postFail: null, postReply: null,
+    findings: null, // the findings reply of a run; null: none kept (404)
     texts: {}, // path -> textRes
     page: opts.phone ? "" : "app-runs-page",
     sanitized: [],
@@ -184,6 +185,12 @@ function page(over, o) {
       if (p === P) return { app: box.card };
       const m = /^\/api\/projects\/infra-prod\/apps\/cost-watch\/runs\?limit=50(?:&before=([0-9a-f]+))?$/.exec(p);
       if (m) return JSON.parse(JSON.stringify(box.runsPages[m[1] || ""] || { runs: [] }));
+      if (/\/runs\/[0-9a-f]{16}\/findings$/.test(p)) {
+        // The run's findings (task 3): null is a run with no report.json (404, no section).
+        if (typeof box.findings === "function") return box.findings(p);
+        if (!box.findings) throw Object.assign(new Error("this run has no findings"), { status: 404, code: "no_report" });
+        return JSON.parse(JSON.stringify(box.findings));
+      }
       if (/\/runs\/[0-9a-f]{16}$/.test(p)) return JSON.parse(JSON.stringify(box.detail));
       throw new Error("unexpected GET " + p);
     },
@@ -1291,4 +1298,140 @@ test("Open session on the phone closes the run dialog and the editor under it be
     assert.deepStrictEqual(seen, [["claude-3", !phone, phone ? ["settings-modal"] : []]],
       phone ? "phone: the run dialog and the editor under it are shut when the pane opens" : "desktop: the page is still open for openTerminal to close, and Settings is not touched");
   }
+});
+
+// ---- Findings (apps phase 2, task 3) ----------------------------------------------------------------------------------------------------
+
+const FOPTS = [{ id: "real", label: "Real" }, { id: "planned", label: "Planned" }, { id: "false-alarm", label: "False alarm" }];
+const FINDINGS = () => ({ findings: [
+  { id: "untagged", group: "tags", title: "Two instances are untagged", collapsed: false, options: FOPTS, answer: null },
+  { id: "nat", group: "network", title: "A NAT gateway moved 3 GB", collapsed: false, options: FOPTS, answer: { answer: "planned", at: "2026-12-21T10:00:00Z" } },
+  { id: "tiny", group: "network", title: "A tiny thing", collapsed: true, options: FOPTS.slice(0, 2), answer: null },
+] });
+const FBP = P + "/runs/fedcba9876543210/feedback";
+const sectionOf = (t) => byCls(t.body, "apprun-findings-sec")[0];
+const rowOf = (t, title) => byCls(t.body, "apprun-finding").find((r) => texts(r, "apprun-finding-title")[0] === title);
+const btnsOf = (row) => row.all((n) => n.tag === "button");
+
+test("findings: the run page draws a Findings section under the report, a row for each open finding with its group, answer and one button per option", async () => {
+  const t = await openDetail({ findings: FINDINGS() });
+  assert.ok(t.box.gets.some(([p]) => p === P + "/runs/fedcba9876543210/findings"), "the findings are read");
+  const sec = sectionOf(t);
+  assert.ok(sec, "the section is drawn");
+  assert.strictEqual(texts(sec, "apprun-h2")[0], "Findings");
+  const kids = t.body.children.filter((n) => n.tag === "section").map((n) => n.className);
+  assert.ok(kids.findIndex((c) => c.includes("apprun-report-sec")) < kids.findIndex((c) => c.includes("apprun-findings-sec")), "under the report");
+  const open = byCls(sec, "apprun-finding").filter((r) => !byCls(r, "apprun-aside").length);
+  const a = rowOf(t, "Two instances are untagged");
+  assert.deepStrictEqual(btnsOf(a).map((b) => b.textContent), ["Real", "Planned", "False alarm"]);
+  assert.deepStrictEqual(texts(a, "apprun-finding-group"), ["tags"]);
+  assert.deepStrictEqual(texts(a, "apprun-finding-mark"), []);
+  const b = rowOf(t, "A NAT gateway moved 3 GB");
+  assert.deepStrictEqual(texts(b, "apprun-finding-mark"), ["Marked: Planned"]);
+  assert.deepStrictEqual(btnsOf(b).map((x) => x.getAttribute("aria-pressed")), [null, "true", null]);
+  assert.ok(open.length >= 2);
+});
+
+test("findings: set-aside findings sit in a closed details 'Set aside (N)' that stays as the person left it across a repaint", async () => {
+  const t = await openDetail({ findings: FINDINGS() });
+  const det = byCls(sectionOf(t), "apprun-aside")[0];
+  assert.strictEqual(det.tag, "details");
+  assert.strictEqual(det.open, false, "starts closed");
+  assert.deepStrictEqual(texts(det, "apprun-aside-sum"), ["Set aside (1)"]);
+  assert.ok(rowOf(t, "A tiny thing") && det.contains(rowOf(t, "A tiny thing")), "the set-aside finding is inside it");
+  assert.ok(!byCls(sectionOf(t), "apprun-aside")[0].contains(rowOf(t, "A NAT gateway moved 3 GB")), "an open one is not");
+  det.open = true;
+  det.fire("toggle");
+  btnsOf(rowOf(t, "Two instances are untagged"))[0].click(); // a click repaints the page
+  await tick();
+  assert.strictEqual(byCls(sectionOf(t), "apprun-aside")[0].open, true, "kept open");
+});
+
+test("findings: a click turns that row's buttons off while it posts, then shows the new answer", async () => {
+  let release;
+  const t = await openDetail({ findings: FINDINGS() });
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { t.box.posts.push({ path: p, opt }); await new Promise((r) => { release = r; }); return { finding_id: "untagged", answer: "real", at: "2026-12-21T12:00:00Z" }; }
+    return orig(p, opt);
+  })(t.box.api);
+  t.run("api = globalThis.api");
+  const a = rowOf(t, "Two instances are untagged");
+  btnsOf(a)[0].click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(t.box.posts[0].path, FBP);
+  assert.strictEqual(t.box.posts[0].opt.credentials, "same-origin");
+  assert.deepStrictEqual(JSON.parse(t.box.posts[0].opt.body), { finding_id: "untagged", answer: "real" });
+  const during = rowOf(t, "Two instances are untagged");
+  assert.ok(btnsOf(during).every((b) => b.disabled), "this row's buttons are off");
+  assert.ok(btnsOf(rowOf(t, "A NAT gateway moved 3 GB")).every((b) => !b.disabled), "another row's are not");
+  btnsOf(during)[1].click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1, "no second post while the first is saved");
+  release();
+  await tick();
+  const after = rowOf(t, "Two instances are untagged");
+  assert.deepStrictEqual(texts(after, "apprun-finding-mark"), ["Marked: Real"]);
+  assert.ok(btnsOf(after).every((b) => !b.disabled));
+  assert.deepStrictEqual(btnsOf(after).map((b) => b.getAttribute("aria-pressed")), ["true", null, null]);
+});
+
+test("findings: a refusal is shown in the row in the server's words, and the old answer stands", async () => {
+  const t = await openDetail({ findings: FINDINGS(), postFail: Object.assign(new Error("this run's report has no such finding"), { status: 422 }) });
+  btnsOf(rowOf(t, "A NAT gateway moved 3 GB"))[0].click();
+  await tick();
+  const row = rowOf(t, "A NAT gateway moved 3 GB");
+  assert.deepStrictEqual(texts(row, "apprun-err"), ["this run's report has no such finding"]);
+  assert.deepStrictEqual(texts(row, "apprun-finding-mark"), ["Marked: Planned"]);
+  assert.ok(btnsOf(row).every((b) => !b.disabled));
+  assert.deepStrictEqual(texts(rowOf(t, "Two instances are untagged"), "apprun-err"), []);
+  // A failure with no answer from the server says what could not be done.
+  t.box.postFail = Object.assign(new Error("offline"), { status: 0 });
+  btnsOf(row)[2].click();
+  await tick();
+  assert.deepStrictEqual(texts(rowOf(t, "A NAT gateway moved 3 GB"), "apprun-err"), ["The answer could not be saved: offline"]);
+});
+
+test("findings: a list the server could not read says so in one line and draws no buttons", async () => {
+  const t = await openDetail({ findings: { findings: [], error: "The findings in this report could not be read." } });
+  const sec = sectionOf(t);
+  assert.deepStrictEqual(texts(sec, "apprun-findings-bad"), ["The findings in this report could not be read."]);
+  assert.strictEqual(sec.all((n) => n.tag === "button").length, 0);
+  assert.strictEqual(byCls(sec, "apprun-finding").length, 0);
+});
+
+test("findings: a run with no report.json shows no section, and a running run is not asked", async () => {
+  const t = await openDetail({ findings: null });
+  assert.strictEqual(sectionOf(t), undefined);
+  assert.ok(t.box.gets.some(([p]) => p.endsWith("/findings")), "an ended run is asked");
+  const r = await openDetail({ findings: FINDINGS(), detail: DETAIL({ run: RUN({ state: "running", ended: undefined }) }) });
+  assert.strictEqual(sectionOf(r), undefined);
+  assert.ok(!r.box.gets.some(([p]) => p.endsWith("/findings")), "a running run's findings are not asked");
+  // Any other failure to read is said, not hidden.
+  const f = await openDetail({ apiFail: /\/findings$/ });
+  assert.deepStrictEqual(texts(sectionOf(f), "apprun-err"), ["The findings could not be read: the server said no"]);
+});
+
+test("findings: a title or label that is markup is drawn as text, no element is made from it", async () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const t = await openDetail({ findings: { findings: [
+    { id: "x", group: "<b>g</b>", title: evil, collapsed: false, options: [{ id: "real", label: evil }], answer: null },
+    { id: "y", group: "g", title: evil + "2", collapsed: true, options: [{ id: "real", label: "<script>1</script>" }], answer: { answer: "real", at: "" } },
+  ] } });
+  const sec = sectionOf(t);
+  assert.strictEqual(texts(sec, "apprun-finding-title")[0], evil);
+  assert.strictEqual(texts(sec, "apprun-finding-group")[0], "<b>g</b>");
+  assert.strictEqual(btnsOf(rowOf(t, evil))[0].textContent, evil);
+  assert.deepStrictEqual(texts(rowOf(t, evil + "2"), "apprun-finding-mark"), ["Marked: <script>1</script>"]);
+  assert.strictEqual(sec.all((n) => ["img", "script", "b"].includes(n.tag)).length, 0, "no element of that markup");
+});
+
+test("findings: a running run that ends is asked for its findings once it has ended", async () => {
+  const t = await openDetail({ detail: DETAIL({ run: RUN({ state: "running", ended: undefined }) }), findings: FINDINGS() });
+  assert.strictEqual(sectionOf(t), undefined);
+  t.box.detail = DETAIL();
+  t.fireTimers();
+  await tick();
+  assert.ok(sectionOf(t), "drawn once the run has ended");
+  assert.strictEqual(t.box.gets.filter(([p]) => p.endsWith("/findings")).length, 1);
 });

@@ -3276,3 +3276,12 @@
     /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
     #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    /* The findings under the report (apprun.js): a row each, the buttons wrapping below the title when the width is short. */
+    #app-runs-page .apprun-finding { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); background: var(--raise); }
+    #app-runs-page .apprun-finding-title { font-weight: 500; }
+    #app-runs-page .apprun-finding-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+    #app-runs-page .apprun-finding-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+    #app-runs-page .apprun-finding-btns .btn[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+    #app-runs-page .apprun-aside { display: grid; gap: 6px; min-width: 0; }
+    #app-runs-page .apprun-aside-sum { cursor: pointer; }
+    #app-runs-page .apprun-aside[open] > .apprun-aside-sum { margin-bottom: 6px; }

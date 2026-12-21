@@ -571,7 +571,7 @@ func TestAppsCardStates(t *testing.T) {
 	}
 	// The newest report.json gives the open-finding count.
 	good := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	g.keep(in, good.ID, "report", "report.json", `{"findings":[{"a":1},{"a":2},{"a":3}]}`)
+	g.keep(in, good.ID, "report", "report.json", findingsDoc(3, 0))
 	if c = g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 3 || c.FindingsRun != good.ID || c.State != "waiting_approval" {
 		t.Fatalf("findings card %+v", c)
 	}

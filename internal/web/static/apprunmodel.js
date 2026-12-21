@@ -49,6 +49,15 @@ function appRunOutputPath(project, app, run, step) {
   return appRunDetailPath(project, app, run) + "/output/" + encodeURIComponent(appRunStr(step));
 }
 
+// The findings of a run (the report.json findings contract v1, internal/web/apps_findings.go): GET …/runs/{run}/findings, and POST …/feedback
+// with {finding_id, answer}.
+function appRunFindingsPath(project, app, run) {
+  return appRunDetailPath(project, app, run) + "/findings";
+}
+function appRunFeedbackPath(project, app, run) {
+  return appRunDetailPath(project, app, run) + "/feedback";
+}
+
 // appRunOpenPath: POST here opens a step's conversation as a session (task F6).
 function appRunOpenPath(project, app, run, step) {
   return appRunDetailPath(project, app, run) + "/steps/" + encodeURIComponent(appRunStr(step)) + "/open";
@@ -239,6 +248,35 @@ function appRunHead(detail, app) {
   return { title: trig + " of " + appRunStr(app) + (when ? ", " + when : ""), lines };
 }
 
+// appRunWantsFindings: an ended run may have findings to read (a running run is still being written, a skipped one never ran).
+function appRunWantsFindings(detail) {
+  const st = appRunStr(appRunObj(appRunObj(detail).run).state);
+  return st !== "" && st !== "running" && st !== "skipped";
+}
+
+// appRunFindingsRows: the findings reply as rows for the page, split by "collapsed" into the open ones and the set-aside ones, each in the
+// reply's order. A row is {id, group, title, options: [{id, label}], answer: null | {id, label, at}}: the answer's label is its option's
+// label (its id when the option is not in the list). An entry that is not an object with an id is left out. error is the server's one line
+// when it could not read the list ("" when it could). Every value is a string the page sets as text.
+function appRunFindingsRows(resp) {
+  const r = appRunObj(resp);
+  const out = { open: [], setAside: [], error: appRunStr(r.error) };
+  for (const f of Array.isArray(r.findings) ? r.findings : []) {
+    const o = appRunObj(f);
+    if (appRunStr(o.id) === "") continue;
+    const options = (Array.isArray(o.options) ? o.options : []).map(appRunObj).filter((x) => appRunStr(x.id) !== "")
+      .map((x) => ({ id: x.id, label: appRunStr(x.label) || x.id }));
+    const a = appRunObj(o.answer);
+    const row = { id: o.id, group: appRunStr(o.group), title: appRunStr(o.title), options, answer: null };
+    if (appRunStr(a.answer) !== "") {
+      const opt = options.find((x) => x.id === a.answer);
+      row.answer = { id: a.answer, label: opt ? opt.label : a.answer, at: appRunStr(a.at) };
+    }
+    (o.collapsed === true ? out.setAside : out.open).push(row);
+  }
+  return out;
+}
+
 // appRunCanApprove: the run page offers Approve only for the trial the card is waiting on, with the hash the server gave the card.
 function appRunCanApprove(card, runId) {
   const c = appRunObj(card);
@@ -257,7 +295,7 @@ function appRunOutputText(text) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    appRunListPath, appRunOpenPath, appRunDetailPath, appRunReportPath, appRunOutputPath, appRunHistory, appRunRow, appRunDuration, appRunNodes,
+    appRunListPath, appRunFindingsPath, appRunFeedbackPath, appRunWantsFindings, appRunFindingsRows, appRunOpenPath, appRunDetailPath, appRunReportPath, appRunOutputPath, appRunHistory, appRunRow, appRunDuration, appRunNodes,
     appRunMeasures, appRunHead, appRunCanApprove, appRunOutputText, APP_RUN_PAGE, APP_RUN_REPORT_MAX, APP_RUN_OUTPUT_MAX,
   };
 }

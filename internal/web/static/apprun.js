@@ -25,6 +25,7 @@
 
 const APPRUN_ID = "app-runs-page";
 const APPRUN_TOO_LARGE = "This report is too large to show here.";
+const APPRUN_FINDINGS_BAD = "The findings in this report could not be read.";
 const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 
 // apprunSt: the open page's state, null while it is closed. Every answer checks it is still the state it was asked for.
@@ -34,7 +35,9 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   pollTimer (the one planned read of a running run, null when none), polling (that read is under way),
 //   opening (the step whose Open session is under way, "" when none) and openingRun (its run): one open at a time, kept across a trip to
 //   another run and back (F6 review m4); openErr ({step, msg} of the last refusal, null when none);
-//   wantReport (Latest report: scroll to the report and focus it once it is drawn).
+//   wantReport (Latest report: scroll to the report and focus it once it is drawn),
+//   findings (null | {state: "none" | "loading" | "err" | "ok", msg, error, open, setAside, asideOpen, busy (finding ids being saved), errs (id -> refusal line)}:
+//   the findings of the run's report.json and the buttons that mark them).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -98,6 +101,7 @@ function apprunOpen(card, run, opts) {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
     pollTimer: null, polling: false, opening: "", openingRun: "", openErr: null, wantReport: !!(opts && opts.focus === "report"),
+    findings: null,
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -185,7 +189,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", openErr: null });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", openErr: null, findings: null });
   apprunPaint();
   let d;
   try {
@@ -199,6 +203,7 @@ async function apprunShowRun(run) {
   if (st !== apprunSt || st.run !== run || !d || typeof d !== "object") return;
   st.detail = d;
   if (d.has_report === true) apprunReport(st, run);
+  apprunFindings(st, run);
   apprunPaint();
   apprunPlan(st);
 }
@@ -252,6 +257,7 @@ async function apprunRefresh(st, run) {
     if (!apprunRunning(st)) {
       apprunCardRead(st);
       if (d.has_report === true && !st.report) apprunReport(st, run);
+      if (!st.findings) apprunFindings(st, run);
     }
     const n = st.node ? appRunNodes(d).find((x) => x.id === st.node) : null;
     if (n && n.ran && !st.outputs.has(n.id)) apprunOutput(st, run, n.id);
@@ -320,6 +326,57 @@ async function apprunReport(st, run) {
   if (st !== apprunSt || st.run !== run) return;
   st.report = r.tooLarge ? { state: "big" } : { state: "ok", node: apprunReportNode(r.text) };
   apprunPaint();
+}
+
+// apprunFindings: read the findings of an ended run (its report.json, through the server's contract). A run with none (404) draws no section;
+// a list the server could not read is said in one line, with no buttons.
+async function apprunFindings(st, run) {
+  if (!appRunWantsFindings(st.detail)) return;
+  st.findings = { state: "loading" };
+  let r;
+  try {
+    r = await apprunAsk(appRunFindingsPath(st.project, st.app, run));
+  } catch (e) {
+    if (st !== apprunSt || st.run !== run) return;
+    st.findings = e && e.status === 404 ? { state: "none" } : { state: "err", msg: apprunErr(e, "The findings could not be read") };
+    apprunPaint();
+    return;
+  }
+  if (st !== apprunSt || st.run !== run) return;
+  const rows = appRunFindingsRows(r);
+  st.findings = { state: "ok", error: rows.error, open: rows.open, setAside: rows.setAside, asideOpen: false, busy: new Set(), errs: new Map() };
+  apprunPaint();
+}
+
+// apprunMark: one tap on a finding's button. The row's buttons are off while it is saved; a refusal is said in the row in the server's words.
+async function apprunMark(row, answer, key) {
+  const st = apprunSt;
+  const f = st && st.findings;
+  if (!f || f.state !== "ok" || f.busy.has(row.id)) return;
+  const run = st.run;
+  f.busy.add(row.id);
+  f.errs.delete(row.id);
+  apprunPaint();
+  let r = null;
+  let fail = "";
+  try {
+    r = await api(appRunFeedbackPath(st.project, st.app, run), {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ finding_id: row.id, answer }),
+    });
+  } catch (e) {
+    fail = apprunErr(e, "The answer could not be saved");
+  }
+  if (st !== apprunSt || st.run !== run || st.findings !== f) return;
+  f.busy.delete(row.id);
+  if (fail) f.errs.set(row.id, fail);
+  else {
+    const opt = row.options.find((x) => x.id === answer);
+    row.answer = { id: answer, label: opt ? opt.label : answer, at: appRunStr(appRunObj(r).at) };
+  }
+  apprunPaint();
+  const again = apprunKeyed.get(key);
+  if (again && typeof again.focus === "function" && (!document.activeElement || document.activeElement === document.body)) again.focus();
 }
 
 // apprunReportNode: report.md as the page shows it. The text becomes DOM in one place only, mdRenderFragment (mdsafe.js): marked, then
@@ -610,6 +667,8 @@ function apprunDetailNodes(st) {
   out.push(apprunMeasures(d));
   if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
   out.push(apprunReportSection(st, d));
+  const fsec = apprunFindingsSection(st);
+  if (fsec) out.push(fsec);
   return out;
 }
 
@@ -738,6 +797,50 @@ function apprunReportSection(st, d) {
     sec.append(p);
   } else sec.append(r.node);
   return sec;
+}
+
+// apprunFindingsSection: the Findings under the report: a row for each finding (its title, its group, the current answer, a button for each
+// answer), the set-aside ones in a closed "Set aside (N)". Titles and labels are text, never markup. null: nothing to draw.
+function apprunFindingsSection(st) {
+  const f = st.findings;
+  if (!f || f.state === "loading" || f.state === "none") return null;
+  const sec = apprunSection("apprun-findings-sec", "Findings");
+  if (f.state === "err") { sec.append(apprunAlert(f.msg)); return sec; }
+  if (f.error) { sec.append(apprunMk("p", "apprun-findings-bad t-sm muted", APPRUN_FINDINGS_BAD)); return sec; }
+  if (f.open.length === 0 && f.setAside.length === 0) { sec.append(apprunMk("p", "t-sm muted", "This report has no findings.")); return sec; }
+  if (f.open.length === 0) sec.append(apprunMk("p", "t-sm muted", "Nothing is open: every finding is set aside."));
+  for (const row of f.open) sec.append(apprunFindingRow(f, row));
+  if (f.setAside.length > 0) {
+    const det = apprunMk("details", "apprun-aside");
+    det.open = !!f.asideOpen;
+    det.addEventListener("toggle", () => { f.asideOpen = !!det.open; });
+    det.append(apprunMk("summary", "apprun-aside-sum", "Set aside (" + f.setAside.length + ")"));
+    for (const row of f.setAside) det.append(apprunFindingRow(f, row));
+    sec.append(det);
+  }
+  return sec;
+}
+
+function apprunFindingRow(f, row) {
+  const box = apprunMk("div", "apprun-finding");
+  box.append(apprunMk("p", "apprun-finding-title", row.title));
+  const meta = apprunMk("p", "apprun-finding-meta t-sm muted");
+  if (row.group) meta.append(apprunMk("span", "apprun-finding-group", row.group));
+  if (row.answer) meta.append(apprunMk("span", "apprun-finding-mark", "Marked: " + row.answer.label));
+  if (meta.children.length > 0) box.append(meta);
+  const btns = apprunMk("div", "apprun-finding-btns");
+  const busy = f.busy.has(row.id);
+  for (const o of row.options) {
+    const key = "finding:" + row.id + ":" + o.id;
+    const b = apprunBtn(o.label, "btn btn-sm", () => apprunMark(row, o.id, key), key);
+    b.disabled = busy;
+    if (row.answer && row.answer.id === o.id) b.setAttribute("aria-pressed", "true");
+    btns.append(b);
+  }
+  box.append(btns);
+  const err = f.errs.get(row.id);
+  if (err) box.append(apprunAlert(err));
+  return box;
 }
 
 // The Apps card's ways in (pfv-apps.js draws their buttons once these are registered).

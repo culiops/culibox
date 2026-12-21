@@ -295,3 +295,49 @@ test("a step node offers Open session only from its last attempt's can_open", ()
   e.steps.forEach((s) => { s.can_open = s.step === "think" ? "yes" : 1; });
   assert.ok(m("appRunNodes", e).every((n) => n.canOpen === false));
 });
+
+// ---- Findings (apps phase 2, task 3) ------------------------------------------------------------------------------------------------
+
+test("the findings and feedback paths are the run's routes, with every part escaped", () => {
+  assert.strictEqual(m("appRunFindingsPath", "infra-prod", "cost-watch", "fedcba9876543210"),
+    "/api/projects/infra-prod/apps/cost-watch/runs/fedcba9876543210/findings");
+  assert.strictEqual(m("appRunFeedbackPath", "a/b", "c d", "fedcba9876543210"),
+    "/api/projects/a%2Fb/apps/c%20d/runs/fedcba9876543210/feedback");
+});
+
+test("appRunWantsFindings: only an ended run, not a running or a skipped one", () => {
+  const w = (state) => m("appRunWantsFindings", { run: { state } });
+  assert.strictEqual(w("succeeded"), true);
+  assert.strictEqual(w("failed"), true);
+  assert.strictEqual(w("running"), false);
+  assert.strictEqual(w("skipped"), false);
+  assert.strictEqual(m("appRunWantsFindings", null), false);
+});
+
+test("appRunFindingsRows splits by collapsed, keeps the order and carries the answer", () => {
+  const opts = [{ id: "real", label: "Real" }, { id: "planned", label: "Planned" }];
+  const rows = m("appRunFindingsRows", { findings: [
+    { id: "a", group: "tags", title: "A", collapsed: false, options: opts, answer: null },
+    { id: "b", group: "net", title: "B", collapsed: true, options: opts, answer: { answer: "planned", at: "2026-12-21T10:00:00Z" } },
+    { id: "c", group: "tags", title: "C", options: opts, answer: { answer: "real", at: "2026-12-21T11:00:00Z" } },
+    { id: "d", group: "tags", title: "D", collapsed: true, options: opts, answer: { answer: "gone", at: "" } },
+  ] });
+  assert.deepStrictEqual(rows.open.map((r) => r.id), ["a", "c"]);
+  assert.deepStrictEqual(rows.setAside.map((r) => r.id), ["b", "d"]);
+  assert.strictEqual(rows.error, "");
+  assert.strictEqual(rows.open[0].answer, null);
+  assert.deepStrictEqual(rows.open[1].answer, { id: "real", label: "Real", at: "2026-12-21T11:00:00Z" });
+  assert.deepStrictEqual(rows.setAside[0].answer, { id: "planned", label: "Planned", at: "2026-12-21T10:00:00Z" });
+  assert.strictEqual(rows.setAside[1].answer.label, "gone", "an answer whose option is not listed is said by its own id");
+  assert.deepStrictEqual(rows.open[0].options, opts);
+  assert.strictEqual(rows.open[0].group, "tags");
+});
+
+test("appRunFindingsRows: an error line, nothing readable and malformed entries give no rows and no throw", () => {
+  const e = m("appRunFindingsRows", { findings: [], error: "The findings in this report could not be read." });
+  assert.deepStrictEqual([e.open, e.setAside, e.error], [[], [], "The findings in this report could not be read."]);
+  for (const bad of [null, undefined, "x", 3, {}, { findings: "x" }, { findings: [null, 1, "s", [], {}, { id: 5 }] }]) {
+    const r = m("appRunFindingsRows", bad);
+    assert.deepStrictEqual([r.open, r.setAside], [[], []]);
+  }
+});

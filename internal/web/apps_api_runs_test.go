@@ -212,7 +212,7 @@ func TestAppsCardRemembersEndedRunsWithoutAReport(t *testing.T) {
 		run := g.trialRun(in, state, "ok", nil)
 		if report {
 			g.keep(in, run.ID, "report", "report.md", "# r")
-			g.keep(in, run.ID, "report", "report.json", `{"findings":[{}]}`)
+			g.keep(in, run.ID, "report", "report.json", findingsDoc(1, 0))
 		}
 		return run
 	}

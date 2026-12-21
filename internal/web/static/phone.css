@@ -384,4 +384,5 @@
   #app-runs-page .apprun-step + .apprun-step::before { content: "\2193"; align-self: flex-start; padding: 4px 0 4px 16px; }
   #app-runs-page .apprun-node { max-width: none; min-height: var(--tap); }
   #app-runs-page .apprun-run { min-height: var(--tap); }
+  #app-runs-page .apprun-finding-btns .btn { min-height: var(--tap); }
 }

@@ -206,12 +206,14 @@ func (e *AppsEngine) loc() *time.Location {
 // appsRoute is one path under /api/projects/{project}/apps.
 type appsRoute struct {
 	project, app, op, run, file string
+	// sub is "findings" or "feedback" for …/runs/{run}/findings and …/feedback.
+	sub string
 	// step is the step of …/runs/{run}/output/{step} (file "output.json").
 	step string
 }
 
 // parseAppsRoute splits
-// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /output/{step} | /steps/{step}/open]]]].
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /output/{step} | /steps/{step}/open]]]].
 // A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
@@ -243,10 +245,14 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 		}
 		rt.run, rt.op, rt.app = parts[4], parts[3], parts[2]
 	case 6:
-		if parts[5] != "report.md" {
+		switch parts[5] {
+		case "report.md":
+			rt.file = parts[5]
+		case appsFindingsSub, appsFeedbackSub:
+			rt.sub = parts[5]
+		default:
 			return appsRoute{}, false
 		}
-		rt.file = parts[5]
 		fallthrough
 	case 5:
 		if parts[3] != "runs" || !appRunRe.MatchString(parts[4]) {
@@ -357,6 +363,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		if rt.op == appsOpenOp {
 			// Only the run-step route is an open; /apps/{app}/open is not.
 			what, ok = appsOpenWhat, rt.run != "" && rt.step != ""
+		} else if rt.sub == appsFeedbackSub {
+			what, ok = appsFeedbackWhat, rt.op == "runs"
 		} else if rt.run != "" {
 			ok = false
 		}
@@ -370,7 +378,7 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case http.MethodGet:
-		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || (rt.app == "" && rt.op != "") {
+		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || (rt.app == "" && rt.op != "") {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -393,6 +401,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rt.app == "":
 		e.list(w, r, rt.project)
+	case rt.sub == appsFindingsSub:
+		e.runFindingsGet(w, rt)
 	case rt.step != "":
 		e.output(w, rt)
 	case rt.file != "":
@@ -492,6 +502,10 @@ func decodeAppsBody(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	svc := e.Svc
+	if rt.sub == appsFeedbackSub {
+		e.feedback(w, r, rt)
+		return
+	}
 	switch rt.op {
 	case appsOpenOp:
 		e.openSession(w, r, rt)
@@ -1201,8 +1215,9 @@ func (e *AppsEngine) reportRun(in store.Instance, runs []store.Run) string {
 }
 
 // findings is the open-finding count of the newest report.json among the
-// instance's ended runs: the length of its "findings" list. No report.json
-// at all is 0; one that cannot be read safely or parsed is unknown (nil).
+// instance's ended runs: the findings not set aside (collapsed false) of its
+// findings list (parseReportFindings). No report.json at all is 0; one that
+// cannot be read safely or does not follow the contract is unknown (nil).
 func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string) {
 	zero := 0
 	root, err := e.openInstanceRoot(in)
@@ -1250,13 +1265,11 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 			if err != nil {
 				return nil, r.ID
 			}
-			var doc struct {
-				Findings []json.RawMessage `json:"findings"`
-			}
-			if json.Unmarshal(b, &doc) != nil {
+			list, err := parseReportFindings(b)
+			if err != nil {
 				return nil, r.ID
 			}
-			n := len(doc.Findings)
+			n := openFindingCount(list)
 			e.findMu.Lock()
 			if e.findCache == nil {
 				e.findCache = map[string]findingsHit{}

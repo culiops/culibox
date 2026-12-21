@@ -660,6 +660,19 @@ func (f *fx) files(in store.Instance, r store.Run, files map[string]map[string][
 	}
 }
 
+// fxFindings is a report.json in the findings contract v1: two findings, the
+// second one set aside, each with a group, a plain-text title and its buttons.
+const fxFindings = `{"findings": [
+  {"id": "untagged-ec2", "group": "tags", "title": "Two untagged instances cost 14 USD a week (i-0abc, i-0def)", "collapsed": false,
+   "options": [{"id": "real", "label": "Real"}, {"id": "planned", "label": "Planned"}, {"id": "false-alarm", "label": "False alarm"}]},
+  {"id": "small-nat", "group": "network", "title": "A NAT gateway moved 3 GB this week, a long title to see how the row wraps on a narrow phone screen", "collapsed": true,
+   "options": [{"id": "real", "label": "Real"}, {"id": "false-alarm", "label": "False alarm"}]}
+]}`
+
+// fxBadFindings is a report.json the contract refuses (an id with a space):
+// its run shows "could not be read".
+const fxBadFindings = `{"findings": [{"id": "not valid", "group": "tags", "title": "x", "collapsed": false, "options": [{"id": "real", "label": "Real"}]}]}`
+
 func (f *fx) okFiles(headline string) map[string]map[string][]byte {
 	return map[string]map[string][]byte{
 		"collect": {"output.json": []byte(`{"count": 14, "window_days": 30}`)},
@@ -673,7 +686,7 @@ func (f *fx) okFiles(headline string) map[string]map[string][]byte {
 			"A [link to the AWS docs](https://docs.aws.amazon.com/) and `inline code`.\n\n" +
 			"```\nuntagged: i-0abc, i-0def\n```\n\n" +
 			"![chart](chart.png)\n"),
-			"report.json": []byte(`{"findings": [{"id": "a"}, {"id": "b"}]}`)},
+			"report.json": []byte(fxFindings)},
 	}
 }
 
@@ -741,6 +754,7 @@ func (f *fx) history(in store.Instance) error {
 	fl["report"]["report.md"] = []byte("# Weekly check (not verified)\n\n**The checker rejected the agent's answer twice**, so the figures below are the raw readings only.\n\n" +
 		"| Item | Count |\n|---|---|\n| Resources read | 14 |\n| Untagged | 2 |\n\n- Raw readings are in the kept data.\n")
 	fl["check"]["output.json"] = []byte(`{"ok": false, "why": "headline contradicts the readings"}`)
+	fl["report"]["report.json"] = []byte(fxBadFindings) // not the newest run: the card's count is unaffected
 	f.files(in, bad, fl)
 	// Nothing to think about: the agent step's condition was false, so it and the check did not run.
 	f.run(in, fxRun{trigger: "now", state: store.StateSucceeded, at: at(28), paid: map[string]int{"demo": 6}, steps: []fxStep{
