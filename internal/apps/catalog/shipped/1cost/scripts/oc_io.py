@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 
 MAX_OUTPUT_BYTES = 900 * 1024
 
@@ -32,8 +33,11 @@ def today_utc():
 
 
 def paid_cap(source):
-    """The per-run cap of paid requests for a source, or None when the source is off."""
+    """The per-run cap of paid requests for a source, or None when the source is off.
+
+    A value that is not plain ASCII digits is unreadable and counts as off: for
+    money, a cap nobody can read must never mean "no cap"."""
     raw = os.environ.get("APP_PAID_" + source.upper().replace("-", "_") + "_PER_RUN")
-    if raw is None or not raw.strip().isdigit():
+    if raw is None or not re.fullmatch(r"[0-9]+", raw):
         return None
     return int(raw)

@@ -64,6 +64,18 @@ class MigrateTests(unittest.TestCase):
                 oc_db.migrate(conn)
             conn.close()
 
+    def test_an_unreadable_schema_version_is_refused_clearly(self):
+        for bad in ("", "abc", "1.5", "-1", "0", "2\u00b2"):
+            with helpers.workdir():
+                conn = oc_db.connect(os.path.join("state", "state.db"))
+                oc_db.migrate(conn)
+                conn.execute("update meta set value = ? where key = 'schema_version'", (bad,))
+                conn.commit()
+                with self.assertRaises(RuntimeError, msg=repr(bad)) as cm:
+                    oc_db.migrate(conn)
+                self.assertIn("schema version", str(cm.exception))
+                conn.close()
+
     def test_one_row_per_hit_key(self):
         with helpers.workdir():
             conn = oc_db.connect(os.path.join("state", "state.db"))

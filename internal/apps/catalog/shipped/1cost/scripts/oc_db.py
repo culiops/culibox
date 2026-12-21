@@ -1,9 +1,10 @@
 """The app's state file: one SQLite database, schema v1 (the tables' meaning is in the spec's section 10.3).
 
-Money is REAL, dates are TEXT in ISO YYYY-MM-DD. Usage rows of cost_daily and
-usage_daily use record_type '' (cost_daily only); other charges keep the AWS
-RECORD_TYPE, because Fee and RIFee both map to Purchase.
+Money is REAL, dates are TEXT in ISO YYYY-MM-DD. In cost_daily, usage rows use
+record_type ''; other charges keep the AWS RECORD_TYPE, because Fee and RIFee
+both map to Purchase. (usage_daily has no record_type: it holds usage only.)
 """
+import re
 import sqlite3
 
 SCHEMA_VERSION = 1
@@ -70,8 +71,11 @@ def migrate(conn):
     row = None
     if conn.execute("select 1 from sqlite_master where type = 'table' and name = 'meta'").fetchone():
         row = conn.execute("select value from meta where key = 'schema_version'").fetchone()
-    if row is not None and int(row[0]) > SCHEMA_VERSION:
-        raise RuntimeError("the state is at schema version %s; this app knows version %d" % (row[0], SCHEMA_VERSION))
+    if row is not None:
+        if not re.fullmatch(r"[0-9]+", row[0]) or int(row[0]) < 1:
+            raise RuntimeError("the state file's schema version is unreadable (%r); this app knows version %d" % (row[0], SCHEMA_VERSION))
+        if int(row[0]) > SCHEMA_VERSION:
+            raise RuntimeError("the state is at schema version %s; this app knows version %d" % (row[0], SCHEMA_VERSION))
     conn.executescript("begin;" + _TABLES + "commit;")
     conn.execute("insert or replace into meta(key, value) values ('schema_version', ?)", (str(SCHEMA_VERSION),))
     conn.commit()

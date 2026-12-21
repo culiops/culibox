@@ -1,9 +1,15 @@
 """Shared test helpers: the app's scripts folder on sys.path, and a work folder shaped like a step's."""
-import contextlib
-import os
-import shutil
 import sys
-import tempfile
+
+# First, before any import of an oc_* module: the scripts folder is part of the
+# embedded app, and a __pycache__ there would ship inside it (the unittest
+# command passes -B too; this covers a run without it).
+sys.dont_write_bytecode = True
+
+import contextlib  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "shipped", "1cost"))

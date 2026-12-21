@@ -367,3 +367,28 @@ func TestAgentStepSchemasAreInTheAgentsDialect(t *testing.T) {
 		t.Errorf("checked %d agent step schemas, want both fixture apps' (2 at least)", checked)
 	}
 }
+
+// A build tree that ran the python tests without -B holds __pycache__/*.pyc
+// beside the scripts. go:embed takes any regular file, so bytecode would enter
+// the app's ContentHash and the staged app: refuse it here, where a dirty tree
+// fails the suite instead of shipping. (The embed is read at compile time, so
+// this sees the files the test binary was built with.)
+func TestShippedHoldsNoBytecode(t *testing.T) {
+	err := fs.WalkDir(shippedFS, "shipped", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		for _, seg := range strings.Split(p, "/") {
+			if seg == "__pycache__" {
+				t.Errorf("%s: a __pycache__ folder is embedded; delete it (run the python tests with -B)", p)
+			}
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".pyc") {
+			t.Errorf("%s: compiled python is embedded; delete it", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

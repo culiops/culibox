@@ -42,3 +42,7 @@ docker/culibox/extra-ca.pem
 
 # Handover evidence (local-only: this repo is public; see CLAUDE.md rule 2)
 docs/handover/
+
+# --- Python bytecode (a __pycache__ inside an embedded app would ship in the binary) ---
+__pycache__/
+*.pyc
