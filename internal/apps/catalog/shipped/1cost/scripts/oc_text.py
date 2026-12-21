@@ -15,9 +15,10 @@ _SPACES = ("Cc", "Zl", "Zp")
 _DROPPED = ("Cf", "Cs", "Cn")
 
 _MD_SPECIAL = re.compile(r"([\\`*_\[\]()#<>!|~{}&@])")
-# An address the renderer would turn into a link on its own: break it up.
-_BARE_URL = re.compile(r"(?i)\b((?:https?|ftp)):(?=//)")
-_BARE_WWW = re.compile(r"(?i)\b(www)\.")
+# An address the renderer would turn into a link on its own: break it up. No word boundary: the renderer links one
+# in the middle of a word too (xhttp://, Open_www., 1https://).
+_BARE_URL = re.compile(r"(?i)((?:https?|ftp)):(?=//)")
+_BARE_WWW = re.compile(r"(?i)(www)\.")
 _LEADING_NUMBER = re.compile(r"^([0-9]+)\.")
 
 

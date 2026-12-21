@@ -6,6 +6,9 @@ import os
 import re
 
 MAX_OUTPUT_BYTES = 900 * 1024
+# fetch reads days up to its run day minus this: the last one Cost Explorer has complete. The report derives the ledger
+# month fetch wrote under (its run day) from the period end with the same number.
+FETCH_LAG_DAYS = 2
 
 
 def read_input(step, name="output.json"):

@@ -619,7 +619,8 @@ class RobustnessTests(Base):
             cur.append(nxt)
             cur = nxt
         # verify.py runs at import, so read clean() out of its source
-        src = open(VERIFY_PY, encoding="utf-8").read()
+        with open(VERIFY_PY, encoding="utf-8") as f:
+            src = f.read()
         ns = {}
         start = src.index("def clean(")
         exec(src[start:src.index("\n\n\n", start)], ns)

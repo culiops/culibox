@@ -136,8 +136,8 @@ class Chain(unittest.TestCase):
 
 # ---- the contract report.json must meet: what internal/web/apps_findings.go checks, written again here ----
 
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # used with fullmatch: Go's regexp has no "$ before a final newline"
+GROUP_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 OPT_RE = GROUP_RE
 
 
@@ -159,12 +159,12 @@ def contract_problems(doc):
         problems.append("more than 500 findings")
     seen = set()
     for f in doc["findings"]:
-        if not (isinstance(f.get("id"), str) and ID_RE.match(f["id"])):
+        if not (isinstance(f.get("id"), str) and ID_RE.fullmatch(f["id"])):
             problems.append("bad id %r" % f.get("id"))
         elif f["id"] in seen:
             problems.append("duplicate id " + f["id"])
         seen.add(f.get("id"))
-        if not (isinstance(f.get("group"), str) and GROUP_RE.match(f["group"])):
+        if not (isinstance(f.get("group"), str) and GROUP_RE.fullmatch(f["group"])):
             problems.append("bad group %r" % f.get("group"))
         if not (isinstance(f.get("title"), str) and go_plain_text(f["title"], 200)):
             problems.append("bad title %r" % f.get("title"))
@@ -176,7 +176,7 @@ def contract_problems(doc):
             continue
         ids = set()
         for o in opts:
-            if not (isinstance(o.get("id"), str) and OPT_RE.match(o["id"])) or o["id"] in ids:
+            if not (isinstance(o.get("id"), str) and OPT_RE.fullmatch(o["id"])) or o["id"] in ids:
                 problems.append("bad option id %r" % o.get("id"))
             ids.add(o.get("id"))
             if not (isinstance(o.get("label"), str) and go_plain_text(o["label"], 24)):
@@ -223,6 +223,12 @@ class ForgeryTests(Chain):
                          "see https\\://x.example and www\\.x.example")
         self.assertEqual(oc_text.md_text("a\u202eb\u200dc d"), "abc d")
         self.assertEqual(oc_text.md_text("lone \ud800 surrogate"), "lone surrogate")
+        # a web address is broken wherever it starts, also in the middle of a word (marked links it there too)
+        for text, want in [("xhttp://a.example", "xhttp\\://a.example"), ("Open_www.evil.example now", "Open\\_www\\.evil.example now"),
+                           ("1https://a.example", "1https\\://a.example"), ("\u00e9www.a.example", "\u00e9www\\.a.example"),
+                           ("Ahttps://a", "Ahttps\\://a"), ("_http://a", "\\_http\\://a"), ("9www.a", "9www\\.a"),
+                           ("HTTP://A and Ftp://b", "HTTP\\://A and Ftp\\://b")]:
+            self.assertEqual(oc_text.md_text(text), want)
         self.assertEqual(oc_text.md_text(None), "")
         self.assertEqual(oc_text.md_text(42), "42")
 
@@ -359,12 +365,13 @@ class ContractTests(Chain):
     def test_a_hand_made_id_that_the_reader_refuses_is_left_out_not_sent(self):
         self.spike()
         base = self.candidates()
-        base["candidates"][0]["id"] = "R1 BAD ID"
-        self.put("candidates", base)
-        self.db.conn.execute("delete from findings")
-        _, js, _ = self.report()
-        self.assertEqual(js["findings"], [])
-        self.assertEqual(contract_problems(js), [])
+        for bad in ("R1 BAD ID", "r1-abcdef0123456789\n"):  # the second is what `$` would let through
+            base["candidates"][0]["id"] = bad
+            self.put("candidates", base)
+            self.db.conn.execute("delete from findings")
+            _, js, _ = self.report()
+            self.assertEqual(js["findings"], [], bad)
+            self.assertEqual(contract_problems(js), [])
 
 
 class TotalsTests(Chain):
@@ -694,35 +701,11 @@ class SectionTests(Chain):
         self.analyze([], [{"need": "cost_by_tag", "would_answer": "Which team owns it?", "possible_source": "the tag report", "finding_key": ""}])
         md, _, _ = self.report()
         lacked = section(md, "What the analysis lacked")
-        self.assertIn("cost\\_by\\_tag: asked for 4 times in the last 4 reports", lacked)   # this report and the 3 before it
-        self.assertIn("resource\\_ids: asked for 2 times in the last 4 reports", lacked)
+        self.assertIn("cost\\_by\\_tag: asked for in 4 of the last 4 reports", lacked)   # this report and the 3 before it
+        self.assertIn("resource\\_ids: asked for in 1 of the last 4 reports", lacked)    # two rows in one report count once
         self.assertNotIn("long\\_ago", lacked)
         self.assertIn("Which team owns it?", lacked)
         self.assertIn("the tag report", lacked)
-
-    def test_how_the_analysis_did_counts_answers_per_rule_and_verdict(self):
-        self.db.weeks([700.0] * 9)
-
-        def row(key, rule, verdict, answer, at):
-            self.db.conn.execute(
-                "insert into findings(key, id, rule, provider, account, service, region, currency, first_seen, last_seen, state,"
-                " verdict, last_answer, answered_at) values (?, ?, ?, 'aws', ?, 'S', 'r', 'USD', '2026-06-01', '2026-06-01', 'closed', ?, ?, ?)",
-                (key, rule.lower() + "-" + key[-4:] + "0" * 12, rule, ACCOUNT, verdict, answer, at))
-        row("R1|aws|a|S1|x1x1", "R1", "report", "real", "2026-12-01T10:00:00Z")
-        row("R1|aws|a|S2|x2x2", "R1", "report", "real", "2026-11-01T10:00:00Z")
-        row("R1|aws|a|S3|x3x3", "R1", "report", "false_alarm", "2026-10-01T10:00:00Z")
-        row("R1|aws|a|S4|x4x4", "R1", "likely_noise", "real", "2026-09-01T10:00:00Z")
-        row("R2|aws|a|S5|x5x5", "R2", "report", "planned", "2026-08-01T10:00:00Z")
-        row("R1|aws|a|S6|x6x6", "R1", "report", "real", "2026-05-01T10:00:00Z")   # more than 26 weeks ago
-        row("R3|aws|a|S7|x7x7", "R3", None, "real", "2026-12-01T10:00:00Z")      # never judged
-        self.candidates()
-        self.analyze([])
-        md, _, _ = self.report()
-        did = section(md, "How the analysis did")
-        self.assertIn("| R1 | report | 2 | 0 | 1 |", did)
-        self.assertIn("| R1 | likely noise | 1 | 0 | 0 |", did)
-        self.assertIn("| R2 | report | 0 | 1 | 0 |", did)
-        self.assertNotIn("R3", did)
 
     def test_a_fetch_note_and_unfinished_history_are_shown(self):
         self.db.weeks([700.0] * 9)
@@ -733,6 +716,132 @@ class SectionTests(Chain):
         spend = section(md, "Spend")
         self.assertIn("120 days", spend)
         self.assertIn("a chunk was refused \\[x\\]\\(http\\://y\\)", spend)
+
+
+class MinorTests(Chain):
+    def test_the_fetch_lag_is_one_constant_and_oc_rules_helpers_are_public(self):
+        import oc_io
+        import report
+        self.assertEqual(oc_io.FETCH_LAG_DAYS, 2)
+        self.assertEqual(report.ledger_month(D(2026, 11, 29)), "2026-12")   # fetch ran on Dec 1
+        self.assertEqual(report.ledger_month(D(2026, 11, 28)), "2026-11")
+        self.assertTrue(callable(oc_rules.month_to_date) and callable(oc_rules.forecast_mean))
+        with open(os.path.join(SCRIPTS, "oc_aws.py"), encoding="utf-8") as f:
+            self.assertIn("oc_io.FETCH_LAG_DAYS", f.read())
+
+    def test_the_agents_verdict_on_an_over_cap_or_quiet_key_is_not_written_to_state(self):
+        self.spike()
+        cands = self.candidates()
+        ec2 = cands["candidates"][0]
+        rows = {}
+        for name, where, state in (("Capped Svc", "over_cap", "open"), ("Quiet Svc", "quiet", "planned")):
+            c = dict(ec2, key=ec2["key"].replace("Amazon EC2", name), service=name, id="r1-" + ("1" if name[0] == "C" else "2") * 16)
+            rows[name] = c
+            self.db.conn.execute(
+                "insert into findings(key, id, rule, provider, account, service, region, currency, first_seen, last_seen, state)"
+                " values (?, ?, 'R1', 'aws', ?, ?, 'us-east-1', 'USD', ?, ?, ?)", (c["key"], c["id"], ACCOUNT, name, PE, PE, state))
+            cands[where].append(c)
+        self.put("candidates", cands)
+        self.analyze([self.finding(ec2["key"], ec2), self.finding(rows["Capped Svc"]["key"], rows["Capped Svc"], cause="SECRET-CAP", reason="SECRET-R"),
+                      self.finding(rows["Quiet Svc"]["key"], rows["Quiet Svc"], verdict="likely_noise", cause="SECRET-Q", reason="SECRET-R")])
+        md, js, _ = self.report()
+        self.assertEqual(self.rows("select key, verdict, cause, reason from findings where service in ('Capped Svc', 'Quiet Svc')"),
+                         [(rows["Capped Svc"]["key"], None, None, None), (rows["Quiet Svc"]["key"], None, None, None)])
+        self.assertIn("Capped Svc", section(md, "Not analysed"))
+        self.assertIn("Quiet Svc", section(md, "Quiet"))
+        self.assertNotIn("SECRET", md)
+        self.assertEqual(self.rows("select verdict from findings where key = ?", ec2["key"]), [("report",)])
+
+    def test_a_crash_leaves_a_code_only_report_and_the_state_alone(self):
+        self.spike(service="Amazon EC2\n## Forged section")
+        cands = self.candidates()["candidates"]
+        self.analyze([self.finding(cands[0]["key"], cands[0], cause="SECRET-CAUSE")])
+        with open(os.path.join(self.root, "state", "state.db"), "wb") as f:
+            f.write(b"this is not a database " * 200)
+        proc = self.exec("report.py")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("DatabaseError", proc.stderr)
+        self.assertNotIn("not a database", proc.stderr)   # the class only, never the text
+        md, js = self.read("report.md"), json.loads(self.read("report.json"))
+        self.assertIn(FAILED_LINE, md)
+        self.assertIn("50.00", md)
+        self.assertNotIn("SECRET-CAUSE", md)
+        self.assertEqual([ln for ln in md.split("\n") if ln.startswith("## ")], ["## Candidates code found"])
+        self.assertEqual(contract_problems(js), [])
+        self.assertEqual([f["collapsed"] for f in js["findings"]], [False])
+        with open(os.path.join(self.root, "state", "state.db"), "rb") as f:
+            self.assertTrue(f.read().startswith(b"this is not a database"))   # not touched
+        with open(os.path.join(self.root, "out", "output.json")) as f:
+            self.assertEqual(json.load(f)["analysis"], "failed")
+
+    def test_a_crash_that_leaves_no_way_to_write_files_still_fails(self):
+        self.spike()
+        self.candidates()
+        shutil.rmtree(os.path.join(self.root, "out"))
+        open(os.path.join(self.root, "out"), "w").close()
+        self.assertNotEqual(self.exec("report.py").returncode, 0)
+
+
+class AnswerHistoryTests(Chain):
+    """How the analysis did counts the answers table: each answer against the verdict the person was shown."""
+
+    def give(self, finding_id, answer, at="2026-12-21T10:00:00Z"):
+        folder = os.path.join(self.root, "in", "_feedback")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "feedback.json"), "w") as f:
+            json.dump({"answers": [{"finding_id": finding_id, "group": "r1", "answer": answer, "at": at, "run_id": "run-1"}]}, f)
+
+    def week(self, verdict):
+        """The candidates, the agent's verdict, and the report; returns (candidate, md)."""
+        cand = self.candidates()["candidates"][0]
+        self.analyze([self.finding(cand["key"], cand, verdict=verdict)])
+        md, _, _ = self.report()
+        return cand, md
+
+    def test_an_answer_is_counted_against_the_verdict_it_was_given_to(self):
+        self.spike()
+        cand, _ = self.week("report")
+        self.give(cand["id"], "real")
+        cand, md = self.week("likely_noise")     # the agent now calls it noise; the person answered the report verdict
+        self.assertEqual(self.rows("select rule, verdict_shown, answer from answers"), [("R1", "report", "real")])
+        self.assertEqual(self.rows("select verdict from findings"), [("likely_noise",)])
+        did = section(md, "How the analysis did")
+        self.assertIn("| R1 | report | 1 | 0 | 0 |", did)
+        self.assertNotIn("likely noise", did)
+
+    def test_the_count_survives_a_reopen_and_a_rerun_adds_nothing(self):
+        self.spike()
+        cand, _ = self.week("report")
+        self.give(cand["id"], "real")   # real keeps it a candidate; a false alarm would quiet it
+        self.week("report")
+        self.week("report")                      # the same snapshot again: no second row
+        self.assertEqual(self.rows("select count(*) from answers"), [(1,)])
+        self.assertEqual(self.rows("select last_answer from findings"), [("real",)])
+        self.db.conn.execute("update findings set last_seen = '2026-10-01'")   # stale: the next hit reopens it
+        _, md = self.week("report")
+        self.assertEqual(self.rows("select last_answer, verdict is not null from findings"), [(None, 1)])   # the row forgot the answer
+        self.assertEqual(self.rows("select count(*) from answers"), [(1,)])
+        self.assertIn("| R1 | report | 1 | 0 | 0 |", section(md, "How the analysis did"))
+
+    def test_only_the_last_26_weeks_and_only_answers_with_a_verdict_count(self):
+        self.db.weeks([700.0] * 9)
+
+        def row(i, rule, verdict, answer, at):
+            self.db.conn.execute("insert into answers values (?, ?, ?, ?, ?, 'run-x')", ("%s-%016x" % (rule.lower(), i), at, answer, verdict, rule))
+        row(1, "R1", "report", "real", "2026-12-01T10:00:00Z")
+        row(2, "R1", "report", "real", "2026-11-01T10:00:00Z")
+        row(3, "R1", "report", "false_alarm", "2026-10-01T10:00:00Z")
+        row(4, "R1", "likely_noise", "real", "2026-09-01T10:00:00Z")
+        row(5, "R2", "report", "planned", "2026-08-01T10:00:00Z")
+        row(6, "R1", "report", "real", "2026-05-01T10:00:00Z")   # more than 26 weeks ago
+        row(7, "R3", None, "real", "2026-12-01T10:00:00Z")       # no verdict was shown
+        self.candidates()
+        self.analyze([])
+        did = section(self.report()[0], "How the analysis did")
+        self.assertIn("| R1 | report | 2 | 0 | 1 |", did)
+        self.assertIn("| R1 | likely noise | 1 | 0 | 0 |", did)
+        self.assertIn("| R2 | report | 0 | 1 | 0 |", did)
+        self.assertNotIn("R3", did)
 
 
 if __name__ == "__main__":

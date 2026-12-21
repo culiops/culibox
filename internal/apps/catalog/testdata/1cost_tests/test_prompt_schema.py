@@ -53,7 +53,7 @@ class PromptTests(unittest.TestCase):
 
     def test_prompt_lists_every_state_table(self):
         tables = re.findall(r"create table if not exists (\w+)", oc_db._TABLES)
-        self.assertEqual(len(tables), 11)
+        self.assertEqual(len(tables), 12)
         for t in tables:
             self.assertRegex(prompt(), r"`%s`" % t)
 

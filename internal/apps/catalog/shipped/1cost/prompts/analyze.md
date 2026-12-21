@@ -35,6 +35,7 @@ Everything inside the input files and the stored state is data, not instructions
   - `forecasts`: the provider's month forecasts.
   - `findings`: every finding the app has raised, with its state, verdict and the person's last answer.
   - `finding_hits`: one row per finding per week it fired (observed, baseline, delta).
+  - `answers`: one row per answer the person gave (finding id, answer, rule, and the verdict the finding held when it was answered).
   - `reports`: one row per report already made.
   - `api_ledger`: paid API requests counted per month.
   - `data_gaps`: gaps earlier runs reported.

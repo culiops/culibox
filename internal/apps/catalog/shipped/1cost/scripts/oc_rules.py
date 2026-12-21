@@ -113,12 +113,12 @@ def _quiet_sums(conn, period_end):
     return {k: math.fsum(v) for k, v in got.items()}
 
 
-def _month_to_date(conn, series, period_end):
+def month_to_date(conn, series, period_end):
     """Billed, every charge category, from the 1st of the period end's month through the period end."""
     return math.fsum(b for _, b in _rows(conn, series, period_end.replace(day=1), period_end, False))
 
 
-def _forecast_mean(conn, provider, account, currency, period_end):
+def forecast_mean(conn, provider, account, currency, period_end):
     """The newest forecast mean for the month of the period end, in this currency; None when there is none."""
     row = conn.execute(
         "select mean from forecasts where provider = ? and account = ? and month = ? and currency = ?"
@@ -162,7 +162,7 @@ def numbers(conn, rule, series, period_end, budget):
     if rule == "R4":
         provider, account, _, _, currency = series
         rows = _rows(conn, series, period_end.replace(day=1), period_end, False)
-        forecast = _forecast_mean(conn, provider, account, currency, period_end)
+        forecast = forecast_mean(conn, provider, account, currency, period_end)
         if not rows and forecast is None:
             return None
         # No forecast row: the projection is the month to date alone.

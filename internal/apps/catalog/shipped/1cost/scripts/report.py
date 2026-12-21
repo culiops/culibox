@@ -37,13 +37,13 @@ TITLE_LIMIT = 200
 NAME_LIMIT = 60  # of a service or region in a title, so a long name cannot push the numbers out of it
 GAP_REPORTS = 4
 ANSWER_WEEKS = 26
-FETCH_LAG_DAYS = 2  # fetch's period end is the day it ran minus this; its ledger month is the day it ran
 OPTIONS = [{"id": "real", "label": "Real"}, {"id": "planned", "label": "Planned"}, {"id": "false_alarm", "label": "False alarm"}]
 ANSWER_WORDS = {"real": "Real", "planned": "Planned", "false_alarm": "False alarm"}
 PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 RULE_WORDS = {"R1": "spike", "R2": "slow creep", "R3": "new spend", "R4": "forecast over budget"}
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# Used with fullmatch, as Go's regexp is: Python's `$` would also let a trailing newline through.
+ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+GROUP_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 PROMPT_VERSION_RE = re.compile(r"^<!-- prompt-version: (\S+) -->")
 UNVERIFIED = ("This finding is unverified: what the analysis wrote about it did not match the stored data, or evidence it "
               "cited was not found. The numbers above are code's own; the cause is the analysis's word alone.")
@@ -158,6 +158,8 @@ def apply_analysis(conn, items, analysis, verdict, period_end):
         res = results.get(key)
         if key in known:
             it = known[key]
+            if it["section"] != "look":
+                continue  # an over-cap or quiet candidate stays as code wrote it, whatever the agent said
         elif key.startswith("agent|") and res is not None and len(key.split("|")) == 5:
             _, provider, account, service, region = key.split("|")
             it = _item({"key": key, "rule": "agent", "provider": provider, "account": account,
@@ -233,7 +235,7 @@ def write_gaps(conn, run_id, analysis):
 
 def ledger_month(period_end):
     """The month fetch wrote the ledger under: the month of the day it ran, which is its period end plus the lag."""
-    return (period_end + datetime.timedelta(days=FETCH_LAG_DAYS)).strftime("%Y-%m")
+    return (period_end + datetime.timedelta(days=oc_io.FETCH_LAG_DAYS)).strftime("%Y-%m")
 
 
 def ledger_row(conn, period_end):
@@ -421,7 +423,7 @@ def spend_lines(conn, sources, period_end, budget):
             out += ["No cost rows for this month or last month yet.", ""]
         for cur in currencies:
             series = (provider, account, "*", "*", cur)
-            mtd = oc_rules._month_to_date(conn, series, period_end)
+            mtd = oc_rules.month_to_date(conn, series, period_end)
             out += ["**%s**" % md_text(cur, 12), "",
                     "- Month to date (%s to %s): %s %s, all charges." % (first.isoformat(), period_end.isoformat(), _amt(mtd), md_text(cur, 12))]
             if budget is not None:
@@ -433,11 +435,11 @@ def spend_lines(conn, sources, period_end, budget):
 
 def forecast_line(conn, series, period_end, budget, status):
     provider, account, _, _, cur = series
-    if oc_rules._forecast_mean(conn, provider, account, cur, period_end) is None:
+    if oc_rules.forecast_mean(conn, provider, account, cur, period_end) is None:
         extra = " (fetch said: %s)" % md_text(status, 200) if status and status != "ok" else ""
         return "- Budget: %s, but there is no forecast for this month, so there is no forecast line%s." % (_amt(budget), extra)
     n = oc_rules.numbers(conn, "R4", series, period_end, budget)
-    mtd = oc_rules._month_to_date(conn, series, period_end)
+    mtd = oc_rules.month_to_date(conn, series, period_end)
     rest = n.observed - mtd
     verdict = ("over by %s" % _amt(n.delta)) if n.delta > 0 else ("under by %s" % _amt(-n.delta))
     return ("- Forecast for the month: %s %s (month to date %s plus %s for the rest), against a budget of %s: %s. "
@@ -463,8 +465,12 @@ def other_charges(conn, provider, account, cur, first, last_first, period_end):
     return out + [""]
 
 
+def _last_reports(n):
+    return "last report" if n == 1 else "last %d reports" % n
+
+
 def lacked_lines(conn):
-    """The `need`s the analysis named over the last 4 reports, with how often."""
+    """The `need`s the analysis named over the last 4 reports: in how many of those reports each was named."""
     runs = [r for (r,) in conn.execute("select run_id from reports order by period_end desc, created_at desc, run_id desc limit ?", (GAP_REPORTS,))]
     if not runs:
         return []
@@ -473,18 +479,16 @@ def lacked_lines(conn):
     got = {}
     for run_id, need, would, source in conn.execute(
             "select run_id, need, would_answer, possible_source from data_gaps where run_id in (%s)" % marks, runs):
-        g = got.setdefault(need, {"n": 0, "newest": rank[run_id], "would": would, "source": source})
-        g["n"] += 1
+        g = got.setdefault(need, {"runs": set(), "newest": rank[run_id], "would": would, "source": source})
+        g["runs"].add(run_id)  # a report that names a need twice names it once
         if rank[run_id] < g["newest"]:
             g.update(newest=rank[run_id], would=would, source=source)
     if not got:
         return []
     out = ["## What the analysis lacked", "",
-           "What the analysis said it could not answer for want of data, counted over the last %s:" % (
-               "report" if len(runs) == 1 else "%d reports" % len(runs)), ""]
-    for need, g in sorted(got.items(), key=lambda kv: (-kv[1]["n"], kv[0])):
-        line = "- %s: asked for %s in the last %s." % (md_text(need, 64), _count_words(g["n"], "time", "times"),
-                                                      "report" if len(runs) == 1 else "%d reports" % len(runs))
+           "What the analysis said it could not answer for want of data, counted over the %s:" % _last_reports(len(runs)), ""]
+    for need, g in sorted(got.items(), key=lambda kv: (-len(kv[1]["runs"]), kv[0])):
+        line = "- %s: asked for in %d of the %s." % (md_text(need, 64), len(g["runs"]), _last_reports(len(runs)))
         if g["would"]:
             line += " It would answer: %s" % _end(md_text(g["would"], 300))
         if g["source"]:
@@ -494,11 +498,12 @@ def lacked_lines(conn):
 
 
 def did_lines(conn, period_end):
-    """Per rule and verdict, how the person answered over the last 26 weeks."""
+    """Per rule and verdict, how the person answered over the last 26 weeks. Each answer is counted against the
+    verdict the finding held when the answer was applied (answers.verdict_shown), whatever the verdict is now."""
     cutoff = datetime.datetime.combine(period_end - datetime.timedelta(weeks=ANSWER_WEEKS), datetime.time(), datetime.timezone.utc)
     tally = {}
     for rule, verdict, answer, at in conn.execute(
-            "select rule, verdict, last_answer, answered_at from findings where verdict is not null and last_answer is not null"):
+            "select rule, verdict_shown, answer, answered_at from answers where verdict_shown is not null"):
         when = oc_findings.parse_at(at)
         if when is not None and when >= cutoff and answer in oc_findings.ANSWERS:
             tally.setdefault((rule, verdict), {}).setdefault(answer, 0)
@@ -506,7 +511,7 @@ def did_lines(conn, period_end):
     out = ["## How the analysis did", ""]
     if not tally:
         return out + ["Nothing has been marked yet. The Real, Planned and False alarm buttons feed this table.", ""]
-    out += ["What you answered in the last %d weeks, by what the analysis had said:" % ANSWER_WEEKS, "",
+    out += ["What you answered in the last %d weeks, by what the analysis had said when you answered:" % ANSWER_WEEKS, "",
             "| Rule | The analysis said | Real | Planned | False alarm |", "|---|---|---|---|---|"]
     for (rule, verdict), t in sorted(tally.items(), key=lambda kv: (kv[0][0], kv[0][1] != "report", kv[0][1])):
         out.append("| %s | %s | %d | %d | %d |" % (md_text(rule, 20), "report" if verdict == "report" else "likely noise",
@@ -571,7 +576,7 @@ def json_entries(items_by_section):
     for section, collapsed in (("look", False), ("noise", True), ("over_cap", True), ("quiet", True)):
         for it in items_by_section[section]:
             group = re.sub(r"[^a-z0-9_-]", "", it["rule"].lower())[:32]
-            if not ID_RE.match(it["id"]) or it["id"] in seen or not GROUP_RE.match(group):
+            if not ID_RE.fullmatch(it["id"]) or it["id"] in seen or not GROUP_RE.fullmatch(group):
                 continue  # one entry the reader refuses would make the whole list unreadable
             seen.add(it["id"])
             out.append({"id": it["id"], "group": group, "title": title_of(it), "collapsed": collapsed, "options": [dict(o) for o in OPTIONS]})
@@ -723,9 +728,44 @@ def write_files(body):
     oc_io.write_output(out)
 
 
+def fallback(exc):
+    """The last resort for a bug nobody foresaw: the candidates' own numbers, FAILED_LINE, and nothing else.
+
+    No state is read or written here. By now main() has rolled its transaction back, so the state is exactly what the
+    candidates step left, and a step that exits 0 gives the engine that to keep: no verdicts, no reports row, no gaps
+    this week, which a later week does not depend on. Only the exception's class is named, never its text (which can
+    hold what the agent wrote). If this cannot write the files either, the exception goes up and the step fails."""
+    sys.stderr.write("report fell back to the code-only report (%s); the state was left as the candidates step wrote it\n" % type(exc).__name__)
+    cands_out = _optional("candidates") or {}
+    items, _ = candidate_items(cands_out)
+    for it in items:
+        it["week"] = it["week"] or 1
+    by = {s: sorted([i for i in items if i["section"] == s], key=_by_size) for s in ("look", "over_cap", "quiet")}
+    by["noise"] = []
+    period = cands_out.get("period_end") if isinstance(cands_out.get("period_end"), str) else None
+    lines = ["# 1cost weekly report" + (": week ending %s" % md_text(period, 10) if period else ""), "", FAILED_LINE, ""]
+    for heading, section in (("Candidates code found", "look"), ("Not analysed", "over_cap"), ("Quiet", "quiet")):
+        if by[section]:
+            lines += ["## " + heading, ""]
+            for it in by[section]:
+                try:
+                    lines += other_lines(it, None) + [""]
+                except Exception:
+                    lines += ["### " + md_text(it["key"], 300), ""]
+    if not any(by.values()):
+        lines += ["## Candidates code found", "", "Code found no candidates this week.", ""]
+    entries = json_entries(by)[:MAX_JSON_FINDINGS]
+    summary = {"period_end": period, "findings": len(by["look"]), "likely_noise": 0, "unverified": 0, "paid_requests_month": 0}
+    write_files(("\n".join(lines + ["---", "", "1cost %s" % oc_version.APP_VERSION]) + "\n", {"findings": entries, "summary": summary},
+                 dict(summary, analysis="failed", fallback=True, buttons=len(entries))))
+    return 0
+
+
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except Fail as e:
         sys.stderr.write("report stopped: %s\n" % e)
         sys.exit(2)
+    except Exception as e:  # not SystemExit: a deliberate exit stays one
+        sys.exit(fallback(e))

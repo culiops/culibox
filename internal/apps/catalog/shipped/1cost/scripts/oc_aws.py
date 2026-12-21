@@ -24,6 +24,7 @@ import re
 import subprocess
 import time
 
+import oc_io
 import oc_paid
 
 
@@ -516,7 +517,7 @@ def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monoto
     api_ledger is this app's own count of finished runs: the engine keeps state
     only when a step succeeds, so a failed run's rows vanish. The engine's ledger,
     fed by out/output.json's paid count, is the authoritative one."""
-    complete_through = today - datetime.timedelta(days=2)
+    complete_through = today - datetime.timedelta(days=oc_io.FETCH_LAG_DAYS)
     used_before = counter.used
     deadline = clock() + TIME_LIMIT_SECONDS
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

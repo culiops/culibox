@@ -1,5 +1,9 @@
 """The app's state file: one SQLite database, schema v1 (the tables' meaning is in the spec's section 10.3).
 
+answers is append-only: one row per answer the person gave, with the verdict the finding held when the answer was
+applied (what the person was shown) and its rule. A finding that closes and reopens forgets its answer, this table
+does not.
+
 Money is REAL, dates are TEXT in ISO YYYY-MM-DD. In cost_daily, usage rows use
 record_type ''; other charges keep the AWS RECORD_TYPE, because Fee and RIFee
 both map to Purchase. (usage_daily has no record_type: it holds usage only.)
@@ -51,6 +55,10 @@ create table if not exists api_ledger(
 create table if not exists data_gaps(
     run_id text not null, need text not null, would_answer text, possible_source text,
     finding_key text);
+create table if not exists answers(
+    finding_id text not null, answered_at text not null, answer text not null, verdict_shown text,
+    rule text not null, run_id text,
+    unique(finding_id, answered_at));
 create table if not exists meta(key text primary key, value text not null);
 """
 

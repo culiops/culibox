@@ -10,6 +10,8 @@ import helpers
 import oc_db
 
 COLUMNS = {
+    "answers": [("finding_id", "TEXT", 1, 0), ("answered_at", "TEXT", 1, 0), ("answer", "TEXT", 1, 0),
+                ("verdict_shown", "TEXT", 0, 0), ("rule", "TEXT", 1, 0), ("run_id", "TEXT", 0, 0)],
     "api_ledger": [("month", "TEXT", 1, 1), ("provider", "TEXT", 1, 2), ("api", "TEXT", 1, 3),
                    ("requests", "INTEGER", 1, 0), ("usd", "REAL", 1, 0)],
     "cost_daily": [("date", "TEXT", 1, 1), ("provider", "TEXT", 1, 2), ("account", "TEXT", 1, 3),
@@ -44,6 +46,7 @@ COLUMNS = {
 }
 
 INDEXES = {
+    "answers": [("u", ("finding_id", "answered_at"))],
     "api_ledger": [("pk", ("month", "provider", "api"))],
     "cost_daily": [("pk", ("date", "provider", "account", "service", "region", "charge_category", "record_type"))],
     "data_gaps": [],

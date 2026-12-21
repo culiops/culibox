@@ -47,11 +47,35 @@ def _newest_answers(answers):
     return list(newest.values())
 
 
+def _valid_answers(answers):
+    """Every answer that names a finding id, a known value and a time, as (at, text, id, answer), oldest first."""
+    out = []
+    for a in answers:
+        if not isinstance(a, dict) or not isinstance(a.get("finding_id"), str) or a.get("answer") not in ANSWERS:
+            continue
+        at = parse_at(a.get("at"))
+        if at is not None:
+            out.append((at, a["at"], a["finding_id"], a["answer"], a.get("run_id") if isinstance(a.get("run_id"), str) else None))
+    return sorted(out, key=lambda t: t[0])
+
+
+def keep_answers(conn, answers):
+    """Append every answer to the answers table with the verdict its finding holds now, which is the one the person was
+    shown: the rules and the report of this run have not rewritten it yet. An answer already kept (same finding id and
+    time) is left as it was. An id that names no finding leaves nothing. Call this before record_hits."""
+    for _at, text, fid, value, run_id in _valid_answers(answers):
+        row = conn.execute("select rule, verdict from findings where id = ?", (fid,)).fetchone()
+        if row is not None:
+            conn.execute("insert or ignore into answers(finding_id, answered_at, answer, verdict_shown, rule, run_id)"
+                         " values (?, ?, ?, ?, ?, ?)", (fid, text, value, row[1], row[0], run_id))
+
+
 def apply_feedback(conn, answers):
     """Apply the newest answer of each finding id, only when it is newer than the one stored. Returns the count.
 
     An id that names no finding, or a closed one, is ignored. real sets state real and clears quiet_until;
     planned and false_alarm set that state and quiet_until = the answer's UTC date + 28 days."""
+    keep_answers(conn, answers)
     applied = 0
     for at, text, fid, value in _newest_answers(answers):
         row = conn.execute("select state, answered_at from findings where id = ?", (fid,)).fetchone()

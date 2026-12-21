@@ -208,6 +208,24 @@ class LifecycleTests(Base):
         self.assertEqual(oc_findings.apply_feedback(self.conn, [answer(fid, "false_alarm", "2026-12-20T20:00:01Z")]), 1)
         self.assertEqual(self.q("select state, quiet_until from findings where id = ?", fid), [("false_alarm", "2027-01-17")])
 
+    def test_every_answer_is_kept_with_the_verdict_the_person_was_shown(self):
+        self.growth()
+        first = self.r1(self.ok())
+        fid = first["id"]
+        self.conn.execute("update findings set verdict = 'report' where id = ?", (fid,))
+        early, late = "2026-12-20T20:00:00Z", "2026-12-21T01:00:00Z"
+        self.assertEqual(oc_findings.apply_feedback(self.conn, [answer(fid, "planned", early, run_id="run-a"), answer(fid, "real", late, run_id="run-b")]), 1)
+        rows = "select answered_at, answer, verdict_shown, rule, run_id from answers where finding_id = ? order by answered_at"
+        self.assertEqual(self.q(rows, fid), [(early, "planned", "report", "R1", "run-a"), (late, "real", "report", "R1", "run-b")])
+        # the verdict changes, the same snapshot comes again: nothing is added and nothing is rewritten
+        self.conn.execute("update findings set verdict = 'likely_noise' where id = ?", (fid,))
+        oc_findings.apply_feedback(self.conn, [answer(fid, "planned", early, run_id="run-a"), answer(fid, "real", late, run_id="run-b")])
+        self.assertEqual(len(self.q(rows, fid)), 2)
+        self.assertEqual(self.q(rows, fid)[1][2], "report")
+        # an answer for an id no finding has leaves no row
+        oc_findings.apply_feedback(self.conn, [answer("r1-0000000000000000", "real", late)])
+        self.assertEqual(self.q("select count(*) from answers"), [(2,)])
+
     def test_feedback_matches_by_id_and_ignores_what_it_does_not_know(self):
         self.growth()
         fid = self.r1(self.ok())["id"]
