@@ -76,6 +76,7 @@ func parseReportFindings(b []byte) ([]ReportFinding, error) {
 type optionList []ReportOption
 
 func (o *optionList) UnmarshalJSON(b []byte) error {
+	*o = (*o)[:0] // a repeated key replaces the list, as json.Unmarshal's last key does
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
 		return errBadFindings
@@ -105,8 +106,9 @@ type streamFinding struct {
 // parseFindingsStream is parseReportFindings over a reader: the document is
 // read as a stream, the "findings" array is checked entry by entry, and the
 // 501st entry is refused before it is decoded, so a hostile document costs
-// what its first 500 entries do. The last "findings" key wins (as
-// json.Unmarshal's does); anything after the closing brace is an error.
+// what its first 500 entries do. Every "findings" key must hold a valid list
+// (a second one does not rescue a bad first); anything after the closing
+// brace is an error.
 func parseFindingsStream(r io.Reader) ([]ReportFinding, error) {
 	dec := json.NewDecoder(r)
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {

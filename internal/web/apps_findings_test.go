@@ -231,6 +231,21 @@ func TestParseFindingsStreamStopsAtThe501stEntry(t *testing.T) {
 	}
 }
 
+// A repeated "options" key replaces the list (the last one wins, as json.Unmarshal's does); it never adds to it.
+func TestParseReportFindingsRepeatedOptionsKeyReplaces(t *testing.T) {
+	o := func(id string) string { return `{"id":"` + id + `","label":"L"}` }
+	doc := func(opts string) []byte {
+		return []byte(`{"findings":[{"id":"f","group":"g","title":"t",` + opts + `}]}`)
+	}
+	if got, err := parseReportFindings(doc(`"options":[` + o("a") + `],"options":[]`)); err == nil {
+		t.Errorf("a list emptied by a later key parsed: %+v", got)
+	}
+	got, err := parseReportFindings(doc(`"options":[` + o("a") + `,` + o("b") + `,` + o("c") + `],"options":[` + o("d") + `,` + o("e") + `]`))
+	if err != nil || len(got) != 1 || len(got[0].Options) != 2 || got[0].Options[0].ID != "d" || got[0].Options[1].ID != "e" {
+		t.Errorf("last key wins: %+v %v", got, err)
+	}
+}
+
 func TestParseReportFindingsStreamKeepsTheOldRules(t *testing.T) {
 	ok := `{"id":"a","group":"g","title":"t","options":[{"id":"o","label":"O"}]}`
 	for name, doc := range map[string]string{
