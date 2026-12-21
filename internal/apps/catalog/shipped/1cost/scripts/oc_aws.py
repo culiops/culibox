@@ -12,12 +12,17 @@ work, the cap and what counts as "fetched" are the point of this file:
 A chunk is stored all or nothing: its days are marked fetched, and its rows
 written, only when every page of its query arrived. A chunk the cap or the page
 limit cuts short leaves nothing behind, and the next run asks for it again.
+
+A query that needs more than MAX_CE_PAGES pages for its chunk is asked for in
+smaller pieces: the size is halved and kept in the state's meta table (see
+"chunk sizes" below), so a large account still gets through, a run at a time.
 """
 import datetime
 import json
 import math
 import re
 import subprocess
+import time
 
 import oc_paid
 
@@ -80,6 +85,7 @@ CHUNK_DAYS = 31  # the longest older chunk
 ANOMALY_DAYS = 14
 QUERIES = ("usage", "other")  # the order work is done in, and the fetched_days.query values
 MAX_ERRORS = 10
+TIME_LIMIT_SECONDS = 12 * 60  # no new Cost Explorer walk starts after this much step time (the step's limit is 15 minutes)
 _USAGE_TYPES = ["Usage", "DiscountedUsage", "SavingsPlanCoveredUsage"]
 _OTHER_CATEGORY = {
     "Tax": "Tax",
@@ -105,13 +111,19 @@ def _span(first, last):
     return {first + datetime.timedelta(days=i) for i in range((last - first).days + 1)}
 
 
-def missing_days(fetched, complete_through):
+def missing_days(fetched, complete_through, floor=None):
     """For each query, the wanted days not yet fetched, plus the restatement window.
 
-    fetched maps a query to the set of days already marked fetched."""
-    first = complete_through - datetime.timedelta(days=HISTORY_DAYS)
+    fetched maps a query to the set of days already marked fetched. floor, when
+    set, is the oldest day Cost Explorer is known to still answer for."""
+    first = _first_day(complete_through, floor)
     restate = complete_through - datetime.timedelta(days=RESTATE_DAYS - 1)
     return {q: {d for d in _span(first, complete_through) if d >= restate or d not in fetched.get(q, ())} for q in QUERIES}
+
+
+def _first_day(complete_through, floor):
+    first = complete_through - datetime.timedelta(days=HISTORY_DAYS)
+    return max(first, floor) if floor else first
 
 
 def _runs(days):
@@ -125,12 +137,28 @@ def _runs(days):
     return [(a, b) for a, b in runs]
 
 
-def plan(missing, complete_through):
+def _split(first, last, size):
+    """first..last in pieces of at most size days, newest piece first."""
+    out, end = [], last
+    while end >= first:
+        start = max(first, end - datetime.timedelta(days=size - 1))
+        out.append((start, end))
+        end = start - _ONE_DAY
+    return out
+
+
+def _by_newest(chunks):
+    return sorted(chunks, key=lambda c: (-c[2].toordinal(), QUERIES.index(c[0])))
+
+
+def plan(missing, complete_through, recent_sizes=None, older_sizes=None):
     """Split the missing days into (recent, older): lists of (query, first_day, last_day).
 
     recent is the newest gap (the run that ends at complete_through, at most 35
-    days back), usage then other. older is everything else, newest chunk first,
-    at most 31 days a chunk, usage before other on the same end day."""
+    days back), older is everything else. Both are cut into pieces of the query's
+    size (recent_sizes / older_sizes map a query to days; the defaults are 35 and
+    31), newest piece first, usage before other on the same end day."""
+    recent_sizes, older_sizes = recent_sizes or {}, older_sizes or {}
     floor = complete_through - datetime.timedelta(days=RECENT_DAYS - 1)
     recent, older = [], []
     for q in QUERIES:
@@ -139,16 +167,11 @@ def plan(missing, complete_through):
         while start - _ONE_DAY in days and start - _ONE_DAY >= floor:
             start -= _ONE_DAY
         if complete_through in days:
-            recent.append((q, start, complete_through))
+            recent += [(q, a, b) for a, b in _split(start, complete_through, recent_sizes.get(q, RECENT_DAYS))]
             days -= _span(start, complete_through)
         for a, b in _runs(days):
-            end = b
-            while end >= a:
-                first = max(a, end - datetime.timedelta(days=CHUNK_DAYS - 1))
-                older.append((q, first, end))
-                end = first - _ONE_DAY
-    older.sort(key=lambda c: (-c[2].toordinal(), QUERIES.index(c[0])))
-    return recent, older
+            older += [(q, x, y) for x, y in _split(a, b, older_sizes.get(q, CHUNK_DAYS))]
+    return _by_newest(recent), _by_newest(older)
 
 
 # ---- Cost Explorer calls ----------------------------------------------------
@@ -164,6 +187,14 @@ def _cost_args(query, first, last):
             "--time-period", "Start=%s,End=%s" % (first.isoformat(), (last + _ONE_DAY).isoformat()),
             "--granularity", "DAILY", "--metrics", "UnblendedCost", "AmortizedCost",
             "--group-by"] + group_by + ["--filter", json.dumps(flt, sort_keys=True, separators=(",", ":"))]
+
+
+class TooManyPages(oc_paid.AwsError):
+    """A walk reached MAX_CE_PAGES with a token left: the chunk is too big for one query."""
+
+
+class TimeStop(oc_paid.BudgetStop):
+    """The step has used its time allowance; no new walk starts (handled like a spent cap)."""
 
 
 def _bad(what):
@@ -240,14 +271,115 @@ def _fetch_chunk(conn, counter, runner, account, query, first, last, now):
     """Fetch one chunk and store it whole; return the days marked fetched.
 
     BudgetStop and AwsError propagate with nothing stored. A walk cut off by the
-    page limit is an AwsError too: its rows are not a complete day."""
+    page limit is a TooManyPages (an AwsError): its rows are not complete days."""
     pgs, complete = oc_paid.pages(_cost_args(query, first, last), counter, "--next-page-token", "NextPageToken",
                                   MAX_CE_PAGES, runner)
     if not complete:
-        raise oc_paid.AwsError("the %s answer for %s..%s needs more than %d pages" % (query, first, last, MAX_CE_PAGES), 0)
+        raise TooManyPages("the %s answer for %s..%s needs more than %d pages" % (query, first, last, MAX_CE_PAGES), 0)
     rows, listed = _parse_chunk(pgs, query, first, last)
     _store_chunk(conn, account, query, rows, listed, now)
     return listed
+
+
+# ---- chunk sizes (kept in meta) and the floor ---------------------------------
+# One key per (window, query): ce_chunk_days_recent_usage / _other for the newest
+# gap (default 35), ce_chunk_days_usage / _other for older chunks (default 31).
+# A size only shrinks: it is halved when a walk for a chunk is too big, and never
+# grown back (growing back is a later version). ce_backfill_floor is the day
+# Cost Explorer's retention starts at, found when it refuses the oldest chunk.
+# The engine keeps state only when the step succeeds, so a size learned in a
+# run that then exits 2 is lost; the retry loop below is there to finish the
+# recent window inside that same run.
+
+def _meta(conn, key):
+    row = conn.execute("select value from meta where key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def _set_meta(conn, key, value):
+    with conn:
+        conn.execute("insert or replace into meta(key, value) values (?, ?)", (key, value))
+
+
+def _size_key(window, query):
+    return "ce_chunk_days_%s%s" % ("recent_" if window == "recent" else "", query)
+
+
+def _sizes(conn, window):
+    default = RECENT_DAYS if window == "recent" else CHUNK_DAYS
+    out = {}
+    for q in QUERIES:
+        raw = _meta(conn, _size_key(window, q))
+        out[q] = int(raw) if raw and re.fullmatch(r"[0-9]{1,3}", raw) and 1 <= int(raw) <= default else default
+    return out
+
+
+def _floor(conn):
+    raw = _meta(conn, "ce_backfill_floor")
+    try:
+        return datetime.date.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _shrink(conn, window, query, length):
+    """Halve the query's size for a chunk of `length` days that was too big; keep and return the new size."""
+    size = max(1, length // 2)
+    key = _size_key(window, query)
+    current = _sizes(conn, window)[query]
+    _set_meta(conn, key, str(min(size, current)))
+    return size
+
+
+def _run_window(conn, counter, runner, account, window, chunks, now, guard, done, errors=None, oldest_start=None):
+    """Fetch chunks newest first, shrinking what is too big. Marks (query, day) pairs in done.
+
+    A chunk whose walk reaches the page limit stores nothing; its size is halved
+    and kept, and its newer half is asked for at once if at least MAX_CE_PAGES
+    requests are left (else this stops as a BudgetStop would, and the next run
+    starts with the smaller size). A one-day walk that is still too big is an
+    AwsError. With errors (the older window): BudgetStop ends the backfill quietly
+    and an AwsError is noted in errors and ends it; in the recent window both
+    propagate and the step fails. A BudgetStop in the middle of an older walk
+    (a page read, a token left) also halves that query's older size, so the
+    chunk cannot stay too big for every run's leftover cap."""
+    queue = list(chunks)
+    try:
+        while queue:
+            queue = _by_newest(queue)
+            q, a, b = queue.pop(0)
+            guard()
+            used = counter.used
+            try:
+                days = _fetch_chunk(conn, counter, runner, account, q, a, b, now)
+            except TooManyPages:
+                length = (b - a).days + 1
+                if length == 1:
+                    _shrink(conn, window, q, length)
+                    raise
+                n = _shrink(conn, window, q, length)
+                if counter.cap - counter.used < MAX_CE_PAGES:
+                    raise oc_paid.BudgetStop("the %s answer for %s..%s was too big and fewer than %d requests are left" % (q, a, b, MAX_CE_PAGES)) from None
+                # the newer n days, and the older rest as one piece (at most n + 1 days)
+                queue += [(q, b - datetime.timedelta(days=n - 1), b), (q, a, b - datetime.timedelta(days=n))]
+                continue
+            except oc_paid.BudgetStop:
+                if errors is not None and counter.used > used and b > a:
+                    _shrink(conn, window, q, (b - a).days + 1)
+                raise
+            except oc_paid.AwsError as e:
+                if errors is not None and a == oldest_start and "ValidationException" in (e.stderr_tail or ""):
+                    # Cost Explorer refused the oldest day it was asked for: its retention starts after this chunk.
+                    floor = max(_floor(conn) or datetime.date.min, b + _ONE_DAY)
+                    _set_meta(conn, "ce_backfill_floor", floor.isoformat())
+                if errors is None:
+                    raise
+                errors.append(("%s %s..%s: " % (q, a, b) + error_line(e))[:200])
+                return
+            done |= {(q, d) for d in days}
+    except oc_paid.BudgetStop:
+        if errors is None:
+            raise
 
 
 # ---- the other sources of the block ----------------------------------------
@@ -269,11 +401,12 @@ def _account(runner):
     return acct
 
 
-def _anomalies(conn, counter, runner, account, today, now):
+def _anomalies(conn, counter, runner, account, today, now, guard):
     """Fetch and keep the provider's anomalies of the last 14 days; return the block's status."""
     args = ["ce", "get-anomalies", "--region", CE_REGION, "--date-interval",
             "StartDate=%s,EndDate=%s" % ((today - datetime.timedelta(days=ANOMALY_DAYS)).isoformat(), today.isoformat())]
     try:
+        guard()
         pgs, complete = oc_paid.pages(args, counter, "--next-page-token", "NextPageToken", MAX_CE_PAGES, runner)
         rows = []
         for page in pgs:
@@ -296,12 +429,13 @@ def _anomalies(conn, counter, runner, account, today, now):
     return "ok" if complete else "error: more than %d pages; the rest was not read" % MAX_CE_PAGES
 
 
-def _forecast(conn, counter, runner, account, today):
+def _forecast(conn, counter, runner, account, today, guard):
     """The rest-of-month unblended forecast, kept as the month's latest (as_of today); return the status."""
     nxt = (today.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
     args = ["ce", "get-cost-forecast", "--region", CE_REGION, "--time-period", "Start=%s,End=%s" % (today.isoformat(), nxt.isoformat()),
             "--metric", "UNBLENDED_COST", "--granularity", "MONTHLY"]
     try:
+        guard()
         body = oc_paid.run_aws(args, counter, runner=runner)
         total = body.get("Total")
         mean, unit = float(total["Amount"]), total["Unit"]
@@ -340,33 +474,40 @@ def _ledger(conn, today, requests):
 
 # ---- the entry point --------------------------------------------------------
 
-def fetch(conn, counter, today, budget, runner=subprocess.run):
+def fetch(conn, counter, today, budget, runner=subprocess.run, clock=time.monotonic):
     """Fetch what is missing inside the counter's cap and return the source block.
 
     A BudgetStop or AwsError while fetching the newest gap (or reading the
     account) propagates: the step fails. In the older backfill a BudgetStop is
     normal and an AwsError is noted in the block; either ends the backfill for
-    this run. The requests made are added to api_ledger however this ends."""
+    this run. clock (seconds, monotonic) is read when this starts and before each
+    walk: no new walk starts after 12 minutes, which the older backfill treats as
+    a spent cap and the recent window as a failure.
+
+    api_ledger is this app's own count of finished runs: the engine keeps state
+    only when a step succeeds, so a failed run's rows vanish. The engine's ledger,
+    fed by out/output.json's paid count, is the authoritative one."""
     complete_through = today - datetime.timedelta(days=2)
-    first = complete_through - datetime.timedelta(days=HISTORY_DAYS)
     used_before = counter.used
+    deadline = clock() + TIME_LIMIT_SECONDS
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def guard():
+        if clock() > deadline:
+            raise TimeStop("%d minutes of step time are used, so no new Cost Explorer request starts" % (TIME_LIMIT_SECONDS // 60))
+
     try:
         account = _account(runner)
-        recent, older = plan(missing_days(_fetched(conn, account), complete_through), complete_through)
+        floor = _floor(conn)
+        first = _first_day(complete_through, floor)
+        missing = missing_days(_fetched(conn, account), complete_through, floor)
+        recent, older = plan(missing, complete_through, _sizes(conn, "recent"), _sizes(conn, "older"))
+        oldest = min((a for _q, a, _b in older), default=None)
         done, errors = set(), []
-        for q, a, b in recent:
-            done |= {(q, d) for d in _fetch_chunk(conn, counter, runner, account, q, a, b, now)}
-        anomalies = _anomalies(conn, counter, runner, account, today, now)
-        forecast = "skipped" if budget is None else _forecast(conn, counter, runner, account, today)
-        for q, a, b in older:
-            try:
-                done |= {(q, d) for d in _fetch_chunk(conn, counter, runner, account, q, a, b, now)}
-            except oc_paid.BudgetStop:
-                break
-            except oc_paid.AwsError as e:
-                errors.append(("%s %s..%s: " % (q, a, b) + error_line(e))[:200])
-                break
+        _run_window(conn, counter, runner, account, "recent", recent, now, guard, done)
+        anomalies = _anomalies(conn, counter, runner, account, today, now, guard)
+        forecast = "skipped" if budget is None else _forecast(conn, counter, runner, account, today, guard)
+        _run_window(conn, counter, runner, account, "older", older, now, guard, done, errors, oldest)
         fetched = _fetched(conn, account)
         left = sum(1 for d in _span(first, complete_through) if any(d not in fetched[q] for q in QUERIES))
         currencies = [r[0] for r in conn.execute(

@@ -127,6 +127,20 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(recent[0], ("usage", CT - D(days=4), CT))
         self.assertEqual(older, [("usage", CT - D(days=20), CT - D(days=10)), ("other", CT - D(days=20), CT - D(days=10))])
 
+    def test_sizes_cut_the_windows_into_pieces_newest_first(self):
+        recent, older = oc_aws.plan(self.all_missing(), CT, {"usage": 17}, {"usage": 10, "other": 31})
+        self.assertEqual(recent, [("usage", CT - D(days=16), CT), ("other", CT - D(days=34), CT), ("usage", CT - D(days=33), CT - D(days=17)), ("usage", CT - D(days=34), CT - D(days=34))])
+        usage = [c for c in older if c[0] == "usage"]
+        self.assertTrue(all((e - s).days + 1 <= 10 for _q, s, e in usage))
+        ends = [e for _q, _s, e in older]
+        self.assertEqual(ends, sorted(ends, reverse=True))
+
+    def test_a_floor_keeps_the_wanted_window_inside_what_cost_explorer_keeps(self):
+        floor = CT - D(days=200)
+        missing = oc_aws.missing_days({}, CT, floor)
+        for q in oc_aws.QUERIES:
+            self.assertEqual(min(missing[q]), floor)
+
     def test_the_window_never_reaches_past_395_days_back(self):
         missing = oc_aws.missing_days({}, CT)
         for q in oc_aws.QUERIES:
@@ -227,13 +241,15 @@ class FetchTests(Base):
         self.assertEqual(block["errors"], [])
         self.assertEqual(block["backfill_left_days"], 396 - 35)
 
-    def test_more_pages_than_the_page_cap_is_not_stored_and_not_marked(self):
-        self.scenario("many_pages", page_groups=2)
+    def test_a_one_day_walk_that_is_still_too_big_fails_and_stores_nothing(self):
+        usage = [{"service": "Service %02d" % n, "region": "us-east-1", "billed": 1.0, "effective": 1.0} for n in range(12)]
+        self.scenario("many_pages", usage=usage, page_groups=1)  # one day is 12 pages: over the limit
         with self.assertRaises(oc_paid.AwsError):
             self.fetch()
-        self.assertEqual(self.counter.used, oc_aws.MAX_CE_PAGES)
+        self.assertEqual(self.counter.used, 6 * oc_aws.MAX_CE_PAGES)  # 35, 17, 8, 4, 2, 1 days
         self.assertEqual(self.q("select count(*) from fetched_days"), [(0,)])
         self.assertEqual(self.q("select count(*) from cost_daily"), [(0,)])
+        self.assertEqual(self.q("select value from meta where key = 'ce_chunk_days_recent_usage'"), [("1",)])
 
     def test_a_day_the_answer_does_not_list_is_not_fetched(self):
         skipped = (CT - D(days=2)).isoformat()
@@ -395,6 +411,178 @@ class FetchTests(Base):
             self.fetch()
         self.assertEqual(self.counter.used, 0)
         self.assertEqual(self.calls("get-cost-and-usage"), [])
+
+
+def clock_of(*values):
+    """A monotonic clock that returns the given values in turn, then the last one for ever."""
+    seq = list(values)
+    return lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+
+
+class AdaptiveTests(Base):
+    """A query that needs too many pages is asked for in smaller pieces, and the size is remembered."""
+
+    def seed(self, key, value):
+        self.conn.execute("insert or replace into meta(key, value) values (?, ?)", (key, value))
+        self.conn.commit()
+
+    def meta(self, key):
+        r = self.q("select value from meta where key = ?", key)
+        return r[0][0] if r else None
+
+    def seven(self):
+        self.scenario("many_pages", page_groups=7)  # 3 usage rows a day: 35 days = 15 pages, 17 days = 8 pages
+        for q in oc_aws.QUERIES:
+            self.seed("ce_chunk_days_recent_" + q, "7")
+
+    def test_a_recent_walk_that_needs_15_pages_shrinks_to_17_and_finishes_in_the_run(self):
+        self.scenario("many_pages", page_groups=7)
+        block = self.fetch(cap=32)
+        self.assertEqual(self.counter.used, 32)  # usage 10 wasted + 8 + 8, other 5, anomalies 1
+        self.assertEqual(self.meta("ce_chunk_days_recent_usage"), "17")
+        self.assertIsNone(self.meta("ce_chunk_days_recent_other"))
+        recent = (CT - D(days=34)).isoformat()
+        self.assertEqual(self.q("select count(*) from fetched_days where query = 'usage' and date >= ?", recent), [(35,)])
+        self.assertEqual(self.q("select count(*) from fetched_days where query = 'other' and date >= ?", recent), [(35,)])
+        self.assertEqual(self.q("select count(*) from cost_daily where record_type = ''"), [(35 * 3,)])
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(block["days_fetched"], 35)
+
+    def test_the_learned_recent_size_is_used_by_the_next_run(self):
+        self.scenario("many_pages", page_groups=7)
+        self.fetch(cap=32)
+        before = len(self.ce())
+        self.fetch(cap=40, today=TODAY + D(days=25))  # 25 new days: asked for as 17 + 8, not as one walk of 25
+        walks = []  # every page is a call: keep one entry per walk
+        for c in self.ce()[before:]:
+            if c[0] == "usage" and c not in walks:
+                walks.append(c)
+        lengths = [(datetime.date.fromisoformat(c[2]) - datetime.date.fromisoformat(c[1])).days for c in walks[:2]]
+        self.assertEqual(lengths, [17, 8])
+
+    def test_a_recent_shrink_stops_when_fewer_than_a_walk_of_requests_are_left(self):
+        self.scenario("many_pages", page_groups=7)
+        with self.assertRaises(oc_paid.BudgetStop):
+            self.fetch(cap=15)  # 10 wasted, 5 left
+        self.assertEqual(self.counter.used, 10)
+        self.assertEqual(self.meta("ce_chunk_days_recent_usage"), "17")
+        self.assertEqual(self.q("select count(*) from fetched_days"), [(0,)])
+
+    def test_an_older_chunk_over_the_limit_shrinks_and_the_backfill_continues_next_run(self):
+        self.seven()
+        block = self.fetch(cap=60)
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(self.meta("ce_chunk_days_usage"), "15")
+        self.assertIsNone(self.meta("ce_chunk_days_other"))
+        edge = (CT - D(days=34)).isoformat()
+        self.assertGreater(self.q("select count(*) from fetched_days where query = 'usage' and date < ?", edge)[0][0], 0)
+        left = block["backfill_left_days"]
+        block = self.fetch(cap=30)
+        self.assertEqual(block["errors"], [])
+        self.assertLess(block["backfill_left_days"], left)
+
+    def test_a_budget_stop_in_the_middle_of_an_older_walk_halves_the_older_size(self):
+        self.seven()
+        block = self.fetch(cap=26)  # recent 15 + 5 + anomalies 1 = 21, then 5 pages of a 14-page older walk
+        self.assertEqual(self.counter.used, 26)
+        self.assertEqual(self.meta("ce_chunk_days_usage"), "15")
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(self.q("select count(*) from fetched_days where date < ?", (CT - D(days=34)).isoformat()), [(0,)])
+
+    def test_a_budget_stop_before_any_page_does_not_halve_anything(self):
+        self.seven()
+        self.fetch(cap=21)
+        self.assertIsNone(self.meta("ce_chunk_days_usage"))
+
+    def test_sizes_only_shrink(self):
+        self.seven()
+        self.seed("ce_chunk_days_usage", "9")
+        self.fetch(cap=26)  # the stop would halve 31 to 15: the size stays 9
+        self.assertEqual(self.meta("ce_chunk_days_usage"), "9")
+
+    def test_an_unreadable_size_means_the_default(self):
+        for bad in ("0", "-3", "abc", "36", "9999", " 7"):
+            self.seed("ce_chunk_days_recent_usage", bad)
+            self.assertEqual(oc_aws._sizes(self.conn, "recent")["usage"], 35, bad)
+
+    def test_the_twelve_minute_stop_in_the_recent_window_fails_the_step(self):
+        with self.assertRaises(oc_paid.BudgetStop):
+            oc_aws.fetch(self.conn, oc_paid.PaidCounter(BIG), TODAY, None, clock=clock_of(0, 1, 721))
+        self.assertEqual(len(self.ce()), 1)  # the usage walk started in time, the other one did not
+        self.assertEqual(self.q("select count(*) from fetched_days where query = 'usage'"), [(35,)])
+
+    def test_the_twelve_minute_stop_in_the_backfill_ends_it_quietly(self):
+        counter = oc_paid.PaidCounter(BIG)
+        block = oc_aws.fetch(self.conn, counter, TODAY, None, clock=clock_of(0, 1, 2, 3, 721))
+        self.assertEqual(counter.used, 3)  # usage, other, anomalies
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(block["backfill_left_days"], 396 - 35)
+
+    def test_exactly_twelve_minutes_still_starts_a_walk(self):
+        counter = oc_paid.PaidCounter(3)
+        oc_aws.fetch(self.conn, counter, TODAY, None, clock=clock_of(0, 720, 720, 720, 720))
+        self.assertEqual(counter.used, 3)
+
+    def test_no_anomaly_or_forecast_walk_starts_after_the_stop(self):
+        counter = oc_paid.PaidCounter(BIG)
+        block = oc_aws.fetch(self.conn, counter, TODAY, 500.0, clock=clock_of(0, 1, 2, 721))
+        self.assertEqual(counter.used, 2)
+        self.assertTrue(block["anomalies"].startswith("error: "))
+        self.assertTrue(block["forecast"].startswith("error: "))
+
+    def oldest_only(self, stderr):
+        first = CT - D(days=395)
+        self.scenario("quiet", oldest_start=(first + D(days=1)).isoformat(), oldest_stderr=stderr)
+        return first
+
+    def test_a_validation_error_on_the_oldest_chunk_sets_the_floor(self):
+        first = self.oldest_only("An error occurred (ValidationException) when calling the GetCostAndUsage operation: Start date is too old")
+        block = self.fetch()
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertIn("ValidationException", block["errors"][0])
+        floor = first + D(days=20)  # the oldest piece is 361 mod 31 = 20 days: first..first+19, so the floor is the day after
+        self.assertEqual(self.meta("ce_backfill_floor"), floor.isoformat())
+        before = len(self.ce())
+        counter = oc_paid.PaidCounter(BIG)
+        block = oc_aws.fetch(self.conn, counter, TODAY, None)
+        self.assertEqual(block["errors"], [])
+        self.assertEqual(block["backfill_left_days"], 0)
+        self.assertEqual(counter.used, 3)
+        self.assertGreaterEqual(min(c[1] for c in self.ce()[before:]), floor.isoformat())
+
+    def test_a_throttling_error_on_the_oldest_chunk_sets_no_floor(self):
+        self.oldest_only("An error occurred (ThrottlingException) when calling the GetCostAndUsage operation: Rate exceeded")
+        block = self.fetch()
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertIsNone(self.meta("ce_backfill_floor"))
+
+    def test_a_validation_error_on_a_chunk_that_is_not_the_oldest_sets_no_floor(self):
+        self.scenario("quiet", oldest_start=(CT - D(days=100)).isoformat(), oldest_stderr="An error occurred (ValidationException): bad")
+        block = self.fetch()
+        self.assertEqual(len(block["errors"]), 1)
+        self.assertIsNone(self.meta("ce_backfill_floor"))
+
+    def test_both_halves_of_a_day_split_across_pages_are_stored(self):
+        def page(*services):
+            groups = [{"Keys": [s, "us-east-1"], "Metrics": {"UnblendedCost": {"Amount": "1.5", "Unit": "USD"},
+                                                              "AmortizedCost": {"Amount": "1.25", "Unit": "USD"}}} for s in services]
+            return {"ResultsByTime": [{"TimePeriod": {"Start": CT.isoformat(), "End": TODAY.isoformat()}, "Groups": groups}]}
+
+        rows, listed = oc_aws._parse_chunk([page("Amazon Simple Storage Service"), page("AWS Lambda", "Amazon DynamoDB")], "usage", CT, CT)
+        self.assertEqual(sorted(r[1] for r in rows), ["AWS Lambda", "Amazon DynamoDB", "Amazon Simple Storage Service"])
+        self.assertEqual(listed, {CT})
+        oc_aws._store_chunk(self.conn, "123456789012", "usage", rows, listed, "2026-12-21T00:00:00Z")
+        self.assertEqual(self.q("select count(*) from cost_daily where date = ?", CT.isoformat()), [(3,)])
+
+    def test_a_day_that_straddles_two_pages_keeps_every_row(self):
+        self.scenario("many_pages", page_groups=2)  # 3 rows a day: day 2 starts on one page and ends on the next
+        for q in oc_aws.QUERIES:
+            self.seed("ce_chunk_days_recent_" + q, "3")
+        self.fetch(cap=BIG - 100)
+        recent = (CT - D(days=34)).isoformat()
+        for r in self.q("select date, count(*) from cost_daily where record_type = '' and date >= ? group by date", recent):
+            self.assertEqual(r[1], 3, r[0])
+        self.assertEqual(self.q("select count(distinct date) from cost_daily where record_type = '' and date >= ?", recent), [(35,)])
 
 
 class ScriptTests(Base):

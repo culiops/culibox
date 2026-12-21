@@ -9,7 +9,7 @@ a missing --region us-east-1, --output json, --no-paginate, or a filter or
 group-by it does not know. Scenario keys (all optional except usage/other):
   account, currency, page_groups, usage [{service,region,billed,effective}],
   other [{record_type,service,billed,effective}], day_overrides {date: {usage, other}},
-  oldest_start "YYYY-MM-DD" (an older Start is refused), ce_error {from_call, stderr, code},
+  oldest_start "YYYY-MM-DD" (an older Start is refused with oldest_stderr), ce_error {from_call, stderr, code},
   anomalies [...], anomalies_error {stderr, code}, forecast {amount, unit},
   forecast_error {stderr, code}, sts_error {stderr, code}
 """
@@ -80,7 +80,7 @@ def cost_answer(sc, opts, ncall):
     if end <= start:
         refuse("empty time period")
     if "oldest_start" in sc and start < day(sc["oldest_start"]):
-        sys.stderr.write("An error occurred (DataUnavailableException): Start date is older than the history CE keeps")
+        sys.stderr.write(sc.get("oldest_stderr", "An error occurred (DataUnavailableException): Start date is older than the history CE keeps"))
         sys.exit(254)
     group_by = opts.get("--group-by")
     flt = json.loads(one(opts, "--filter"))
