@@ -1,0 +1,31 @@
+{
+  "findings": [
+    {
+      "id": "r1-ad6e11dee8334b4a",
+      "group": "r1",
+      "title": "Amazon Elastic Compute Cloud - Compute us-east-1: +210.00 USD a week (R1, week 2)",
+      "collapsed": true,
+      "options": [
+        {
+          "id": "real",
+          "label": "Real"
+        },
+        {
+          "id": "planned",
+          "label": "Planned"
+        },
+        {
+          "id": "false_alarm",
+          "label": "False alarm"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "period_end": "2026-12-26",
+    "findings": 0,
+    "likely_noise": 0,
+    "unverified": 0,
+    "paid_requests_month": 31
+  }
+}

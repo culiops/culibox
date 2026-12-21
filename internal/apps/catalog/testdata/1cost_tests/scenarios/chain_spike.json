@@ -1,0 +1,392 @@
+{
+ "account": "123456789012",
+ "currency": "USD",
+ "usage": [
+  {
+   "service": "Amazon Elastic Compute Cloud - Compute",
+   "region": "us-east-1",
+   "billed": 10.0,
+   "effective": 10.0
+  },
+  {
+   "service": "Amazon Simple Storage Service",
+   "region": "us-east-1",
+   "billed": 2.0,
+   "effective": 2.0
+  },
+  {
+   "service": "AWS Lambda",
+   "region": "eu-west-1",
+   "billed": 0.5,
+   "effective": 0.5
+  }
+ ],
+ "other": [
+  {
+   "record_type": "Tax",
+   "service": "Tax",
+   "billed": 1.2,
+   "effective": 1.2
+  }
+ ],
+ "day_overrides": {
+  "2026-12-13": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-14": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-15": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-16": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-17": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-18": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-19": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-20": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-21": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-22": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-23": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-24": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-25": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  },
+  "2026-12-26": {
+   "usage": [
+    {
+     "service": "Amazon Elastic Compute Cloud - Compute",
+     "region": "us-east-1",
+     "billed": 40.0,
+     "effective": 40.0
+    },
+    {
+     "service": "Amazon Simple Storage Service",
+     "region": "us-east-1",
+     "billed": 2.0,
+     "effective": 2.0
+    },
+    {
+     "service": "AWS Lambda",
+     "region": "eu-west-1",
+     "billed": 0.5,
+     "effective": 0.5
+    }
+   ]
+  }
+ },
+ "anomalies": [],
+ "forecast": {
+  "amount": "2000.0000",
+  "unit": "USD"
+ },
+ "ut": {
+  "Amazon Elastic Compute Cloud - Compute|us-east-1": [
+   {
+    "usage_type": "USE1-BoxUsage:m5.xlarge",
+    "billed": 8.0,
+    "days": {
+     "2026-12-13": 38.0,
+     "2026-12-14": 38.0,
+     "2026-12-15": 38.0,
+     "2026-12-16": 38.0,
+     "2026-12-17": 38.0,
+     "2026-12-18": 38.0,
+     "2026-12-19": 38.0,
+     "2026-12-20": 38.0,
+     "2026-12-21": 38.0,
+     "2026-12-22": 38.0,
+     "2026-12-23": 38.0,
+     "2026-12-24": 38.0,
+     "2026-12-25": 38.0,
+     "2026-12-26": 38.0
+    }
+   },
+   {
+    "usage_type": "USE1-EBS:VolumeUsage.gp3",
+    "billed": 2.0
+   }
+  ]
+ },
+ "events": [
+  {
+   "EventId": "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+   "EventName": "RunInstances",
+   "EventTime": "2026-12-13T10:00:00+00:00",
+   "Username": "alice",
+   "EventSource": "ec2.amazonaws.com",
+   "ReadOnly": "false",
+   "Resources": [
+    {
+     "ResourceType": "AWS::EC2::Instance",
+     "ResourceName": "i-0123456789abcdef0"
+    }
+   ],
+   "CloudTrailEvent": "{\"readOnly\": false}"
+  }
+ ]
+}
