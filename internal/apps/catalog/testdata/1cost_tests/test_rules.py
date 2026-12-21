@@ -237,10 +237,13 @@ class CurrencyAndCreditTests(unittest.TestCase):
             self.assertAlmostEqual(usd.observed, ec2_s3_mtd + 200.0)           # the EUR forecast of 500 is not in it
             self.assertAlmostEqual(eur.observed, 40.0 + 40.0 + 40.0 / 7 * 6 + 20.0 + 500.0)
             self.assertEqual(set(r4), {("123456789012", "EUR")})                # 324 USD is under 400; 644 EUR is over
-            both, _ = oc_rules.candidates(db.conn, END, 300.0)  # now both currencies are over: two R4 candidates, two keys
+            both, _ = oc_rules.candidates(db.conn, END, 300.0)  # now both currencies are over: two R4 candidates
             keys = [c["key"] for c in find(both, "R4")]
             self.assertEqual(sorted(keys), ["R4|aws|123456789012|*|*|EUR", "R4|aws|123456789012|*|*|USD"])
             self.assertEqual(len({c["id"] for c in both}), len(both))
+            # The EUR key is the same whether or not USD fires: a standing finding is never re-keyed.
+            self.assertEqual([c["key"] for c in find(cands, "R4")], ["R4|aws|123456789012|*|*|EUR"])
+            self.assertTrue(all(c["key"].count("|") == (5 if c["rule"] == "R4" else 4) for c in both))
             sums = oc_rules.weekly_sums(db.conn, END, 9)
             self.assertEqual({s[4] for s in sums}, {"USD", "EUR"})
             # A "*" over the account sums one currency only.
@@ -301,6 +304,19 @@ class NumbersAndKeysTests(unittest.TestCase):
             self.assertEqual(oc_rules.history_days(db.conn, "aws", "123456789012", END), 10)
             self.assertEqual(oc_rules.history_days(db.conn, "aws", "999999999999", END), 0)
 
+    def test_key_collision_keeps_the_larger_delta_and_says_so(self):
+        with helpers.workdir():
+            db = Db()
+            db.weeks([40.0] * 8 + [60.0], service="Amazon A|B")   # delta 20
+            db.weeks([40.0] * 8 + [90.0], service="Amazon A/B")   # delta 50: same key after the escape
+            db.fetched(70)
+            cands, skipped = oc_rules.candidates(db.conn, END, None)
+            r1 = find(cands, "R1")
+            self.assertEqual([(c["service"], round(c["delta"])) for c in r1], [("Amazon A/B", 50)])
+            self.assertIn({"rule": "key_collision", "provider": "aws", "account": "123456789012",
+                           "key": "R1|aws|123456789012|Amazon A/B|us-east-1", "dropped_rule": "R1",
+                           "have_days": None, "need_days": None}, skipped)
+
     def test_key_escapes_pipe(self):
         self.assertEqual(oc_rules.make_key("R1", "aws", "1", "A|B", "us|east"), "R1|aws|1|A/B|us/east")
         a = oc_rules.make_id("R1|aws|1|S|r", "2026-12-20")
@@ -317,6 +333,35 @@ class NumbersAndKeysTests(unittest.TestCase):
 
 
 class AnomalyTests(unittest.TestCase):
+    def test_r4_never_takes_an_anomaly(self):
+        with helpers.workdir():
+            db = Db()
+            db.weeks([30.0] * 9, service="Amazon RDS", region="us-east-1")
+            db.fetched(70)
+            db.anomaly("a1", "2026-12-19", "2026-12-20", [{"Service": "Amazon RDS", "Region": "us-east-1"}], impact=42.5)
+            cands, _ = oc_rules.candidates(db.conn, END, 1.0)  # a budget of 1: R4 fires, no R1-R3 rule does
+            self.assertEqual([c["rule"] for c in cands], ["R4"])
+            extra = oc_rules.match_anomalies(db.conn, cands, oc_rules.load_anomalies(db.conn), END)
+            self.assertEqual(cands[0]["provider_signal"], "rule_only")
+            self.assertEqual(cands[0]["anomaly_ids"], [])
+            self.assertEqual([(c["rule"], c["service"], c["region"], c["anomaly_ids"], c["impact"]) for c in extra],
+                             [("provider", "Amazon RDS", "us-east-1", ["a1"], 42.5)])
+
+    def test_anomalies_merge_into_one_candidate(self):
+        with helpers.workdir():
+            db = Db()
+            db.weeks([40.0] * 8 + [90.0])
+            db.weeks([30.0] * 9, service="Amazon RDS")
+            db.fetched(70)
+            for aid in ("a1", "a2"):
+                db.anomaly(aid, "2026-12-19", "2026-12-20", [{"Service": "Amazon EC2"}])
+            for aid in ("b1", "b2"):
+                db.anomaly(aid, "2026-12-19", "2026-12-20", [{"Service": "Amazon RDS"}])
+            cands, _ = oc_rules.candidates(db.conn, END, None)
+            extra = oc_rules.match_anomalies(db.conn, cands, oc_rules.load_anomalies(db.conn), END)
+            self.assertEqual(find(cands, "R1")[0]["anomaly_ids"], ["a1", "a2"])
+            self.assertEqual([c["anomaly_ids"] for c in extra], [["b1", "b2"]])
+
     def test_anomaly_agrees_and_provider_only(self):
         with helpers.workdir():
             db = Db()

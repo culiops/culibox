@@ -175,8 +175,12 @@ def numbers(conn, rule, series, period_end, budget):
 
 # ---- keys and ids ----------------------------------------------------------
 
-def make_key(rule, provider, account, service, region):
-    return "|".join(str(p).replace("|", "/") for p in (rule, provider, account, service, region))
+def make_key(rule, provider, account, service, region, currency=None):
+    """The finding's key. R4 alone ends with its currency (6 parts): its series is account-wide, so one account
+    billed in two currencies has one R4 finding per currency, and the key never depends on what else fires.
+    The other rules read a (service, region) series, which holds one currency per day, so their keys have 5 parts."""
+    parts = (rule, provider, account, service, region) + ((currency,) if rule == "R4" else ())
+    return "|".join(str(p).replace("|", "/") for p in parts)
 
 
 def make_id(key, first_seen):
@@ -186,14 +190,14 @@ def make_id(key, first_seen):
 
 def _candidate(rule, series, n, weekly, period_end, signal="rule_only"):
     provider, account, service, region, currency = series
-    key = make_key(rule, provider, account, service, region)
+    key = make_key(rule, provider, account, service, region, currency)
     first_seen = _iso(period_end)  # Task 8 recomputes the id with the finding's real first_seen when it already exists
     return {
         "key": key, "id": make_id(key, first_seen), "rule": rule, "provider": provider, "account": account,
         "service": service, "region": region, "currency": currency, "first_seen": first_seen,
         "observed": n.observed, "baseline": n.baseline, "delta": n.delta,
         "pct": n.delta / n.baseline if n.baseline > 0 else None,
-        "weekly": weekly, "provider_signal": signal,
+        "weekly": weekly, "provider_signal": signal, "anomaly_ids": [],
     }
 
 
@@ -253,21 +257,23 @@ def candidates(conn, period_end, budget):
                 out.append(_candidate(rule, series, n, weekly, period_end))
     if budget is not None:
         out.extend(_r4(conn, period_end, budget))
-    _unique_keys(out)
+    out = _one_per_key(out, skipped)
     out.sort(key=lambda c: (c["key"], c["currency"]))
     return out, skipped
 
 
-def _unique_keys(cands):
-    """A finding is one key. Two currencies of one account (R4 only, since a usage row's primary key has no
-    currency) would share a key, so the currency is added to such keys; a lone currency keeps the plain key."""
-    count = {}
-    for c in cands:
-        count[c["key"]] = count.get(c["key"], 0) + 1
-    for c in cands:
-        if count[c["key"]] > 1:
-            c["key"] += "|" + c["currency"]
-            c["id"] = make_id(c["key"], c["first_seen"])
+def _one_per_key(cands, skipped):
+    """Keep one candidate per key. Two can share one only when escaping a "|" makes two names equal ("A|B" and
+    "A/B"); the one with the larger |delta| stays, and the other is listed in rules_skipped as
+    {rule: "key_collision", provider, account, key, dropped_rule, have_days: None, need_days: None}."""
+    kept = {}
+    for c in sorted(cands, key=lambda c: (-abs(c["delta"]), c["key"], c["currency"], c["service"])):
+        if c["key"] not in kept:
+            kept[c["key"]] = c
+        else:
+            skipped.append({"rule": "key_collision", "provider": c["provider"], "account": c["account"], "key": c["key"],
+                            "dropped_rule": c["rule"], "have_days": None, "need_days": None})
+    return list(kept.values())
 
 
 def _r4(conn, period_end, budget):
@@ -332,10 +338,10 @@ def _causes(anomaly):
 
 def _cause_matches(cause, cand):
     service, region = cause.get("Service"), cause.get("Region")
-    if cand["service"] != "*" and service != cand["service"]:
+    if service != cand["service"]:
         return False
-    # A root cause without a region speaks for every region. A candidate over "*" (R4) matches any root cause.
-    return cand["region"] == "*" or not region or region == cand["region"]
+    # A root cause without a region speaks for every region.
+    return not region or region == cand["region"]
 
 
 def _anomaly_currency(conn, provider, account, service, region, period_end):
@@ -357,9 +363,15 @@ def match_anomalies(conn, cands, anomalies, period_end):
 
     An anomaly agrees with a candidate when it overlaps the week, belongs to the same provider and account, and
     one root cause names the same service and (the same region or none). Anomalies no candidate matched become
-    candidates of rule 'provider' with the service and region of their first root cause (or "*")."""
+    candidates of rule 'provider' with the service and region of their FIRST root cause only (or "*"); several
+    anomalies on one service and region make one candidate carrying all their ids and the first one's impact.
+    R4 never takes part: a budget overrun is account-wide and names no service, so it stays rule_only and
+    claims no anomaly. Every candidate gets anomaly_ids ([] when none)."""
     matched = set()
     for cand in cands:
+        if cand["rule"] == "R4":
+            cand["provider_signal"], cand["anomaly_ids"] = "rule_only", []
+            continue
         ids = []
         for an in anomalies:
             if (an.get("provider"), an.get("account")) != (cand["provider"], cand["account"]) or not _overlaps_week(an, period_end):
@@ -371,8 +383,8 @@ def match_anomalies(conn, cands, anomalies, period_end):
             cand["anomaly_ids"] = ids
             matched.update(ids)
         else:
-            cand["provider_signal"] = "rule_only"
-    extra, seen = [], {c["key"] for c in cands}
+            cand["provider_signal"], cand["anomaly_ids"] = "rule_only", []
+    extra, by_key = [], {}
     for an in anomalies:
         if an["anomaly_id"] in matched or not _overlaps_week(an, period_end):
             continue
@@ -381,9 +393,13 @@ def match_anomalies(conn, cands, anomalies, period_end):
         service = first.get("Service") if isinstance(first.get("Service"), str) and first.get("Service") else "*"
         region = first.get("Region") if isinstance(first.get("Region"), str) and first.get("Region") else "*"
         cand = _provider_only(conn, an, service, region, period_end)
-        if cand is not None and cand["key"] not in seen:  # two anomalies on one service and region make one candidate
+        if cand is None:
+            continue
+        if cand["key"] in by_key:  # two anomalies on one service and region make one candidate
+            by_key[cand["key"]]["anomaly_ids"].extend(cand["anomaly_ids"])
+        else:
+            by_key[cand["key"]] = cand
             extra.append(cand)
-            seen.add(cand["key"])
     return extra
 
 
@@ -396,4 +412,5 @@ def _provider_only(conn, an, service, region, period_end):
     n = numbers(conn, "provider", series, period_end, None)
     cand = _candidate("provider", series, n, _weekly_of(conn, series, period_end, WEEKS), period_end, "provider_only")
     cand["anomaly_ids"] = [an["anomaly_id"]]
+    cand["impact"] = an.get("impact")  # as stored: the provider's own figure, in its own unit
     return cand
