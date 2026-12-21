@@ -1,6 +1,7 @@
 """Reading a step's inputs and writing its output, in the step folder's layout (in/, out/)."""
 import datetime
 import json
+import math
 import os
 import re
 
@@ -16,9 +17,14 @@ def read_input(step, name="output.json"):
         return json.load(f)
 
 
+def encode(obj):
+    """The bytes write_output would write for this object."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def write_output(obj):
     """Write out/output.json whole or not at all; refuse an object over 900 KiB."""
-    data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    data = encode(obj)
     if len(data) > MAX_OUTPUT_BYTES:
         raise ValueError("output is %d bytes; at most %d are allowed" % (len(data), MAX_OUTPUT_BYTES))
     os.makedirs("out", exist_ok=True)
@@ -49,3 +55,12 @@ def paid_cap(source):
     if raw is None or not re.fullmatch(r"[0-9]+", raw):
         return None
     return int(raw)
+
+
+def budget_param():
+    """The monthly budget param, or None when it is unset or not a positive finite number."""
+    try:
+        value = float(os.environ.get("APP_PARAM_BUDGET_MONTH", ""))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
