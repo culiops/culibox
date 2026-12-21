@@ -333,7 +333,7 @@ class DetailTests(DetailBase):
                 (old,) + mine[1:] + ("OLD", 9.0, "USD"),  # a day the answer does not list: kept
                 (FIRST.isoformat(), "aws", ACCOUNT, S3, "eu-west-1", "OTHER-REGION", 9.0, "USD"),
                 (FIRST.isoformat(), "aws", ACCOUNT, LAMBDA, "us-east-1", "OTHER-SERVICE", 9.0, "USD"),
-                (FIRST.isoformat(), "aws", "999999999999", S3, "us-east-1", "OTHER-ACCOUNT", 9.0, "USD")])
+                (FIRST.isoformat(), "aws", "111122223333", S3, "us-east-1", "OTHER-ACCOUNT", 9.0, "USD")])
         self.sc(ut=[{"usage_type": "A", "billed": 1.0}])
         self.detail([target()])
         got = {r[0] for r in self.q("select usage_type from usage_daily")}

@@ -211,7 +211,7 @@ class CurrencyAndCreditTests(unittest.TestCase):
     def test_two_currencies_never_mix(self):
         # One account billed in two currencies (the primary key has no currency, so the rows differ by service),
         # and a second account billed in EUR with the very same service and region as the first.
-        other = "210987654321"
+        other = "444455556666"
         with helpers.workdir():
             db = Db()
             db.weeks([40.0] * 8 + [50.0], currency="USD")                          # Amazon EC2: a rise, in USD
@@ -302,7 +302,7 @@ class NumbersAndKeysTests(unittest.TestCase):
             db.fetched(30)
             db.conn.execute("delete from fetched_days where date = ?", (day(10).isoformat(),))
             self.assertEqual(oc_rules.history_days(db.conn, "aws", "123456789012", END), 10)
-            self.assertEqual(oc_rules.history_days(db.conn, "aws", "999999999999", END), 0)
+            self.assertEqual(oc_rules.history_days(db.conn, "aws", "111122223333", END), 0)
 
     def test_key_collision_keeps_the_larger_delta_and_says_so(self):
         with helpers.workdir():
@@ -420,7 +420,7 @@ class AnomalyTests(unittest.TestCase):
             db = Db()
             db.weeks([40.0] * 8 + [90.0])
             db.fetched(70)
-            db.anomaly("a1", "2026-12-18", None, [{"Service": "Amazon EC2", "Region": "us-east-1"}], account="999999999999")
+            db.anomaly("a1", "2026-12-18", None, [{"Service": "Amazon EC2", "Region": "us-east-1"}], account="111122223333")
             cands, _ = oc_rules.candidates(db.conn, END, None)
             self.assertEqual(oc_rules.match_anomalies(db.conn, cands, oc_rules.load_anomalies(db.conn), END), [])
             self.assertEqual(find(cands, "R1")[0]["provider_signal"], "rule_only")
