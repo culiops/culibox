@@ -65,6 +65,15 @@ class PromptTests(unittest.TestCase):
                      "cost_by_tag", "resource_ids", "usage_type_history", "commitment_coverage"):
             self.assertIn(want, text)
 
+    def test_prompt_provider_signal_values_and_text_rules(self):
+        text = prompt()
+        for want in ("`agrees`", "`rule_only`", "`provider_only`", "Look at `provider_only` first",
+                     "A `|` inside any part (service, region, usage type) is written `/`",
+                     "not a `series:` id", "no markdown, links, HTML or line breaks",
+                     "Their key starts with `agent|`", "No action needed.", "Amount with `usage_type`"):
+            self.assertIn(want, text)
+        self.assertNotIn("Use rule `agent`", text)
+
     def test_prompt_cause_rule_names_its_source(self):
         text = prompt()
         m = re.search(r"<!--[^>]*cloud-cost-investigate/SKILL\.md[^>]*line 301[^>]*v0\.24\.0[^>]*-->\n(.+)", text)
