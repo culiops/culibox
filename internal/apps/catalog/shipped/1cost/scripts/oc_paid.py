@@ -1,0 +1,102 @@
+"""The one place the app calls the AWS CLI, and the counter that bounds paid requests.
+
+A Cost Explorer request costs money, each page is a request, and a request is
+counted when it is attempted (a failed call is still billed). STS and CloudTrail
+LookupEvents are free: they pass no counter and are never counted.
+"""
+import json
+import os
+import subprocess
+
+# The engine's env allow-list never passes ONECOST_*, so only tests set this.
+AWS_CLI = os.environ.get("ONECOST_AWS_CLI", "/usr/local/bin/aws")
+
+STDERR_TAIL_BYTES = 400
+
+
+class BudgetStop(Exception):
+    """The next paid request would go over the per-run cap."""
+
+
+class AwsError(Exception):
+    """An AWS CLI call failed or answered something that is not a JSON object."""
+
+    def __init__(self, message, code=-1, stderr_tail=""):
+        super().__init__(message)
+        self.code = code
+        self.stderr_tail = stderr_tail
+
+
+class PaidCounter:
+    def __init__(self, cap):
+        self.cap = cap
+        self.used = 0
+
+    def charge(self):
+        """Count one request, or raise BudgetStop before it would pass the cap."""
+        if self.used + 1 > self.cap:
+            raise BudgetStop("paid request %d would pass the cap of %d" % (self.used + 1, self.cap))
+        self.used += 1
+
+
+def _tail(raw):
+    """The last 400 bytes of stderr as text; a cut inside a character drops that character."""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", "replace").encode("utf-8")
+    if len(text) > STDERR_TAIL_BYTES:
+        text = text[-STDERR_TAIL_BYTES:]
+        while text and (text[0] & 0xC0) == 0x80:
+            text = text[1:]
+    return text.decode("utf-8", "replace")
+
+
+def run_aws(args, counter, runner=subprocess.run, timeout=60):
+    """Run one AWS CLI call and return its JSON object.
+
+    With a counter the request is charged first (BudgetStop raises before any
+    process starts). The CLI never retries (AWS_MAX_ATTEMPTS=1) and never pages
+    on its own (--no-paginate): the app pages itself, so every page is counted.
+    """
+    if counter is not None:
+        counter.charge()
+    argv = [AWS_CLI] + list(args) + ["--output", "json", "--no-paginate"]
+    env = dict(os.environ)
+    env.update({"AWS_MAX_ATTEMPTS": "1", "AWS_RETRY_MODE": "standard", "AWS_PAGER": ""})
+    try:
+        proc = runner(argv, env=env, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise AwsError("aws call timed out after %d seconds" % timeout) from None
+    except OSError as e:
+        raise AwsError("aws could not be started: %s" % e.__class__.__name__) from None
+    if proc.returncode != 0:
+        raise AwsError("aws exited with code %d" % proc.returncode, proc.returncode, _tail(proc.stderr))
+    try:
+        body = json.loads((proc.stdout or b"").decode("utf-8"))
+    except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
+        raise AwsError("aws answered something that is not JSON", 0) from None
+    if not isinstance(body, dict):
+        raise AwsError("aws answered JSON that is not an object", 0)
+    return body
+
+
+def pages(args, counter, token_in, token_out, max_pages, runner=subprocess.run):
+    """Follow a token through up to max_pages calls; return (pages, complete).
+
+    token_out is the key of the answer that carries the next token, token_in the
+    option that hands it back (NextPageToken -> --next-page-token). complete is
+    False when max_pages was reached with a token left. BudgetStop propagates:
+    the pages already read are not returned.
+    """
+    got = []
+    token = None
+    while len(got) < max_pages:
+        call = list(args)
+        if token:
+            call += [token_in, token]
+        body = run_aws(call, counter, runner=runner)
+        got.append(body)
+        token = body.get(token_out)
+        if not token or not isinstance(token, str):
+            return got, True
+    return got, False

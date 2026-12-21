@@ -17,7 +17,6 @@ class ManifestTests(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(oc_version.APP_VERSION, m.group(1))
 
-    @unittest.expectedFailure  # Task 5 adds oc_aws.TRAIL_REGIONS
     def test_trail_regions_match_manifest_egress(self):
         import oc_aws
 
