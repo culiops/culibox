@@ -132,6 +132,16 @@ class SpikeTests(ChainBase):
         self.assertEqual(self.report_findings(run)[0]["id"], self.sql("select id from findings")[0][0])
         self.assertEqual(run.fail_class, "")
 
+    def test_evidence_ids_without_their_kind_prefix_still_end_verified(self):
+        # #470: a real model wrote {"kind": "candidate", "id": "<key>"} with no "candidate:" in front.
+        bare = [{"kind": "candidate", "id": KEY}, {"kind": "cloudtrail", "id": EVENT_ID}]
+        run = self.go(canned=[good_answer(evidence=bare)])
+        verdict = run.kept_json("verify")
+        self.assertEqual((verdict["check"], verdict["answered"]), ("pass", True))
+        self.assertTrue(verdict["results"][0]["verified"], verdict["results"][0]["problems"])
+        self.assertNotIn("unverified", run.kept("report", "report.md"))
+        self.assertEqual(self.sql("select verdict, verified from findings where key = ?", KEY), [("report", 1)])
+
     def test_report_json_matches_the_fixture_the_go_reader_parses(self):
         """internal/web/apps_findings_1cost_test.go parses these two files. They are the harness's own report.json of a
         spike week and of the week after a Planned answer; run with CHAIN_UPDATE_FIXTURES=1 to rewrite them."""

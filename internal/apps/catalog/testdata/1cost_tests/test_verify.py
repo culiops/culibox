@@ -479,8 +479,64 @@ class EvidenceTests(Base):
     def test_the_kind_must_match_the_prefix(self):
         r = self.check(ev("series", "candidate:" + EC2_R1))
         self.assertFalse(r["verified"])
-        r = self.check(ev("anomaly", "an-1"))
-        self.assertFalse(r["verified"])
+        self.assertIn("starts with candidate:", r["problems"][0])
+
+    def test_every_wrong_kind_and_prefix_pair_fails(self):
+        self.detail = {"items": [{"key": EC2_R1, "keys": [EC2_R1], "usage_types": [], "errors": [],
+                                  "events": [{"id": "ev-1"}]}]}
+        ids = {"candidate": EC2_R1, "series": self.series, "usage_type": self.series + "|BoxUsage:m5/large",
+               "cloudtrail": "ev-1", "anomaly": "an-1"}
+        for kind in ids:
+            for other, ident in ids.items():
+                if other == kind:
+                    continue
+                with self.subTest(kind=kind, prefix=other):
+                    r = self.check(ev(kind, other + ":" + ident))
+                    self.assertFalse(r["verified"], r)
+
+    def test_an_id_without_its_kind_prefix_is_checked_as_kind_colon_id(self):
+        # #470: a real model gave {"kind": "candidate", "id": "<key>"}; the kind field already says what it is.
+        self.detail = {"items": [{"key": EC2_R1, "keys": [EC2_R1], "usage_types": [], "errors": [],
+                                  "events": [{"id": "ev-1", "name": "RunInstances"}]}]}
+        for e in (ev("candidate", EC2_R1), ev("series", self.series),
+                  ev("usage_type", self.series + "|BoxUsage:m5/large"),
+                  ev("cloudtrail", "ev-1"), ev("anomaly", "an-1")):
+            with self.subTest(e=e):
+                r = self.check(e)
+                self.assertTrue(r["verified"], r)
+                self.assertEqual(r["problems"], [])
+
+    def test_the_exact_issue_470_shape_an_r4_key_without_its_prefix(self):
+        # The first real run: R4 fired, the agent cited {"kind": "candidate", "id": "R4|aws|<acct>|*|*|USD"}.
+        self.db.forecast(900.0, day(0))
+        self.budget = 500
+        cs = self.cands()
+        r4 = [c for c in cs if c["rule"] == "R4"]
+        self.assertEqual([c["key"] for c in r4], ["R4|aws|%s|*|*|USD" % ACCOUNT])
+        fs = [self.finding(c["key"], c, evidence=[ev("candidate", r4[0]["key"])] if c is r4[0] else []) for c in cs]
+        out = self.verify(self.answer(*fs), cands=cs, budget=500)
+        self.assertEqual(out["check"], "pass", out)
+        r = self.one(out, r4[0]["key"])
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["verified"])
+
+    def test_an_unprefixed_id_that_names_nothing_stored_still_fails(self):
+        for e in (ev("candidate", "R1|aws|%s|Nope|us-east-1" % ACCOUNT), ev("series", "aws|%s|Nope|us-east-1" % ACCOUNT),
+                  ev("usage_type", self.series + "|NoSuchUsage"), ev("cloudtrail", "ev-404"), ev("anomaly", "an-404")):
+            with self.subTest(e=e):
+                r = self.check(e)
+                self.assertFalse(r["verified"])
+                self.assertIn("not in the inputs or the state", r["problems"][0])
+
+    def test_an_id_that_holds_a_colon_or_a_pipe_naturally_is_not_taken_for_a_prefix(self):
+        # Stored names may hold ':' (usage types) and '|' (written '/'); only a known "<kind>:" at the very start counts.
+        self.db.conn.execute("insert into usage_daily values (?, 'aws', ?, 'Amazon EC2', 'us-east-1', 'series:odd', 1.0, 'USD')",
+                             (PE, ACCOUNT))
+        self.db.anomaly("candidate:odd", "2026-12-15", "2026-12-19", [])
+        r = self.check(ev("usage_type", "%s|series:odd" % self.series), ev("anomaly", "candidate:odd"),
+                       ev("usage_type", "usage_type:%s|BoxUsage:m5/large" % self.series),
+                       ev("usage_type", "%s|BoxUsage:m5/large" % self.series))
+        self.assertTrue(r["verified"], r)
 
     def test_a_series_with_only_credit_rows_does_not_exist(self):
         self.db.weeks([-5.0] * 9, service="Credits", category="Credit")

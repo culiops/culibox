@@ -222,11 +222,20 @@ class Evidence:
         shown = _show(ident, MAX_ID_SHOWN)
         if kind not in EVIDENCE_KINDS or not isinstance(ident, str):
             return "evidence '%s' has no known kind" % shown
+        lookup = getattr(self, "_" + kind)
         prefix = kind + ":"
-        if not ident.startswith(prefix):
-            return "evidence '%s' is kind %s but its id does not start with %s" % (shown, kind, prefix)
-        rest = ident[len(prefix):]
-        found = getattr(self, "_" + kind)(rest)
+        if ident.startswith(prefix):
+            found = lookup(ident[len(prefix):])
+        else:
+            # The kind field already says what the id is, so an id without its prefix is looked up as written: a
+            # real model left the prefix off a correct id (measured). Only a stored id counts, so a name that holds
+            # ':' or '|' naturally is never mistaken for a prefix. An id that starts with another kind's prefix
+            # matches nothing stored (no stored id starts so), and is named a wrong pair.
+            found = lookup(ident)
+            if not found:
+                for other in EVIDENCE_KINDS:
+                    if other != kind and ident.startswith(other + ":"):
+                        return "evidence '%s' is kind %s but its id starts with %s:" % (shown, kind, other)
         return None if found else "evidence '%s' is not in the inputs or the state" % shown
 
     def _candidate(self, rest):
