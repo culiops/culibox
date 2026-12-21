@@ -806,7 +806,7 @@ function apprunFindingsSection(st) {
   if (!f || f.state === "loading" || f.state === "none") return null;
   const sec = apprunSection("apprun-findings-sec", "Findings");
   if (f.state === "err") { sec.append(apprunAlert(f.msg)); return sec; }
-  if (f.error) { sec.append(apprunMk("p", "apprun-findings-bad t-sm muted", APPRUN_FINDINGS_BAD)); return sec; }
+  if (f.error) { sec.append(apprunMk("p", "apprun-findings-bad apprun-note-warn apprun-warn t-sm", APPRUN_FINDINGS_BAD)); return sec; }
   if (f.open.length === 0 && f.setAside.length === 0) { sec.append(apprunMk("p", "t-sm muted", "This report has no findings.")); return sec; }
   if (f.open.length === 0) sec.append(apprunMk("p", "t-sm muted", "Nothing is open: every finding is set aside."));
   for (const row of f.open) sec.append(apprunFindingRow(f, row));
@@ -832,9 +832,10 @@ function apprunFindingRow(f, row) {
   const busy = f.busy.has(row.id);
   for (const o of row.options) {
     const key = "finding:" + row.id + ":" + o.id;
+    const on = !!(row.answer && row.answer.id === o.id); // the current answer: pressed (an accent ring, app.css), apart from focus
     const b = apprunBtn(o.label, "btn btn-sm", () => apprunMark(row, o.id, key), key);
     b.disabled = busy;
-    if (row.answer && row.answer.id === o.id) b.setAttribute("aria-pressed", "true");
+    b.setAttribute("aria-pressed", on ? "true" : "false");
     btns.append(b);
   }
   box.append(btns);

@@ -1328,7 +1328,8 @@ test("findings: the run page draws a Findings section under the report, a row fo
   assert.deepStrictEqual(texts(a, "apprun-finding-mark"), []);
   const b = rowOf(t, "A NAT gateway moved 3 GB");
   assert.deepStrictEqual(texts(b, "apprun-finding-mark"), ["Marked: Planned"]);
-  assert.deepStrictEqual(btnsOf(b).map((x) => x.getAttribute("aria-pressed")), [null, "true", null]);
+  assert.deepStrictEqual(btnsOf(b).map((x) => x.getAttribute("aria-pressed")), ["false", "true", "false"], "the answer from the read is pressed, the others are not");
+  assert.deepStrictEqual(btnsOf(a).map((x) => x.getAttribute("aria-pressed")), ["false", "false", "false"], "no answer: none pressed");
   assert.ok(open.length >= 2);
 });
 
@@ -1373,7 +1374,8 @@ test("findings: a click turns that row's buttons off while it posts, then shows 
   const after = rowOf(t, "Two instances are untagged");
   assert.deepStrictEqual(texts(after, "apprun-finding-mark"), ["Marked: Real"]);
   assert.ok(btnsOf(after).every((b) => !b.disabled));
-  assert.deepStrictEqual(btnsOf(after).map((b) => b.getAttribute("aria-pressed")), ["true", null, null]);
+  assert.deepStrictEqual(btnsOf(after).map((b) => b.getAttribute("aria-pressed")), ["true", "false", "false"]);
+  assert.deepStrictEqual(btnsOf(rowOf(t, "A NAT gateway moved 3 GB")).map((b) => b.getAttribute("aria-pressed")), ["false", "true", "false"], "another row keeps its own");
 });
 
 test("findings: a refusal is shown in the row in the server's words, and the old answer stands", async () => {
@@ -1396,6 +1398,9 @@ test("findings: a list the server could not read says so in one line and draws n
   const t = await openDetail({ findings: { findings: [], error: "The findings in this report could not be read." } });
   const sec = sectionOf(t);
   assert.deepStrictEqual(texts(sec, "apprun-findings-bad"), ["The findings in this report could not be read."]);
+  const bad = byCls(sec, "apprun-findings-bad")[0];
+  assert.ok(hasCls("apprun-warn")(bad) && hasCls("apprun-note-warn")(bad), "drawn as a problem line, as the run page's other warnings");
+  assert.ok(!hasCls("muted")(bad), "not the dim note");
   assert.strictEqual(sec.all((n) => n.tag === "button").length, 0);
   assert.strictEqual(byCls(sec, "apprun-finding").length, 0);
 });

@@ -3,6 +3,8 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +84,18 @@ func TestParseReportFindingsContract(t *testing.T) {
 		"an entry that is null": `{"findings":[null]}`,
 		"an entry that is 1":    `{"findings":[1]}`,
 		"not json":              `not json`,
+		"newline in title":      oneFinding(func(m map[string]any) { m["title"] = "a\nb" }),
+		"NUL in title":          oneFinding(func(m map[string]any) { m["title"] = "a\u0000b" }),
+		"tab in label":          oneFinding(func(m map[string]any) { m["options"] = []any{map[string]any{"id": "a", "label": "A\tB"}} }),
+		"DEL in title":          oneFinding(func(m map[string]any) { m["title"] = "a\u007fb" }),
+		"C1 in title":           oneFinding(func(m map[string]any) { m["title"] = "a\u0085b" }),
+		"C1 end in label":       oneFinding(func(m map[string]any) { m["options"] = []any{map[string]any{"id": "a", "label": "A\u009fB"}} }),
+		"LRM in title":          oneFinding(func(m map[string]any) { m["title"] = "a\u200eb" }),
+		"RLM in title":          oneFinding(func(m map[string]any) { m["title"] = "a\u200fb" }),
+		"RLO in title":          oneFinding(func(m map[string]any) { m["title"] = "a\u202eb" }),
+		"LRE in label":          oneFinding(func(m map[string]any) { m["options"] = []any{map[string]any{"id": "a", "label": "A\u202aB"}} }),
+		"isolate in title":      oneFinding(func(m map[string]any) { m["title"] = "a\u2066b" }),
+		"pop isolate in title":  oneFinding(func(m map[string]any) { m["title"] = "a\u2069b" }),
 		"one bad among good":    `{"findings":[` + findingsDoc(1, 0)[13:len(findingsDoc(1, 0))-2] + `,{"id":"x y"}]}`,
 	} {
 		if got, err := parseReportFindings([]byte(doc)); err == nil {
@@ -102,6 +116,29 @@ func TestParseReportFindingsContract(t *testing.T) {
 		if _, err := parseReportFindings([]byte(doc)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// The documents the visual-check world seeds (cmd/culibox/appsfixture.go, built with a tag) are read from its source: a typo there fails
+// here, not as "could not be read" on screen.
+func TestAppsFixtureWorldFindingsFollowTheContract(t *testing.T) {
+	src, err := os.ReadFile("../../cmd/culibox/appsfixture.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := func(name string) string {
+		m := regexp.MustCompile("(?s)const " + name + " = `(.*?)`").FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("%s not found in appsfixture.go", name)
+		}
+		return string(m[1])
+	}
+	got, err := parseReportFindings([]byte(doc("fxFindings")))
+	if err != nil || len(got) != 2 || got[0].Collapsed || !got[1].Collapsed {
+		t.Fatalf("fxFindings: %+v %v", got, err)
+	}
+	if got, err := parseReportFindings([]byte(doc("fxBadFindings"))); err == nil {
+		t.Fatalf("fxBadFindings parsed: %+v", got)
 	}
 }
 

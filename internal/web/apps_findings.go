@@ -110,10 +110,19 @@ func validFinding(f ReportFinding) bool {
 	return true
 }
 
-// plainText: valid UTF-8, 1..max runes.
+// plainText: valid UTF-8, 1..max runes, with no control character (C0, DEL, C1) and no bidi control, which could reorder or hide
+// what a title or a button says.
 func plainText(s string, max int) bool {
 	n := utf8.RuneCountInString(s)
-	return utf8.ValidString(s) && n >= 1 && n <= max
+	if !utf8.ValidString(s) || n < 1 || n > max {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+			return false
+		}
+	}
+	return true
 }
 
 // openFindingCount is the findings that are not set aside.
@@ -200,11 +209,18 @@ func (e *AppsEngine) runFindingsGet(w http.ResponseWriter, rt appsRoute) {
 		writeAppsErr(w, err)
 		return
 	}
+	// Newest first, so the first answer of an id is its current one. Answers older than the newest feedbackLimit of the instance are not shown.
+	byID := make(map[string]store.Feedback, len(answers))
+	for _, a := range answers {
+		if _, ok := byID[a.FindingID]; !ok {
+			byID[a.FindingID] = a
+		}
+	}
 	out := make([]findingView, 0, len(list))
 	for _, f := range list {
 		v := findingView{ReportFinding: f}
-		if i := slices.IndexFunc(answers, func(a store.Feedback) bool { return a.FindingID == f.ID }); i >= 0 {
-			v.Answer = &findingAnswerView{Answer: answers[i].Answer, At: answers[i].At}
+		if a, ok := byID[f.ID]; ok {
+			v.Answer = &findingAnswerView{Answer: a.Answer, At: a.At}
 		}
 		out = append(out, v)
 	}
