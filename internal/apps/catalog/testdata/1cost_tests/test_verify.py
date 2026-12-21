@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
         return found
 
     def run_step(self, answer, cands=None, over_cap=(), quiet=(), anomalies=(), period_end=PE, budget=None,
-                 raw_answer=None):
+                 raw_answer=None, corrupt_state=False):
         """Write the inputs and run verify.py. Returns (process, out or None)."""
         self.db.conn.commit()
         cands = self.cands() if cands is None else cands
@@ -51,6 +51,9 @@ class Base(unittest.TestCase):
         body.update(self.extra)
         self.put("candidates", body)
         self.put("analyze", answer, raw_answer)
+        if corrupt_state:
+            with open(os.path.join(self.root, "state", "state.db"), "wb") as f:
+                f.write(b"this is not a database " * 200)
         if self.detail is not None:
             self.put("detail", self.detail)
         out_path = os.path.join(self.root, "out", "output.json")
@@ -173,6 +176,36 @@ class FloorTests(Base):
     def test_no_candidates_and_an_empty_answer_pass(self):
         out = self.verify(self.answer(), cands=[])
         self.assertEqual((out["check"], out["results"]), ("pass", []))
+
+    def test_findings_with_no_period_to_check_them_against_ask_retry(self):
+        # m1: candidates wrote period_end null (no source ran), yet the agent listed findings.
+        out = self.verify(self.answer(self.finding("agent|aws|%s|Amazon EC2|us-east-1" % ACCOUNT)), cands=[], period_end=None)
+        self.assertEqual(out["check"], "retry")
+        self.assertIn("empty", out["message"])
+        self.assertNotIn("agent|aws", out["message"])
+
+    def test_a_format_character_is_stripped_from_shown_keys(self):
+        # m3: U+202E (right-to-left override) is category Cf.
+        self.spike()
+        cs = self.cands()
+        bogus = "R1|aws|%s|Bad\u202eName\u200b|us-east-1" % ACCOUNT
+        out = self.verify(self.answer(self.finding(EC2_R1, cs[0]), self.finding(bogus)), cands=cs)
+        self.assertNotIn("\u202e", out["message"])
+        self.assertNotIn("\u200b", out["message"])
+        self.assertIn("Bad Name", out["message"])
+
+    def test_oc_rules_has_a_public_usage_currency_reader(self):
+        # m4
+        self.assertTrue(callable(oc_rules.usage_currency))
+        self.assertIs(oc_rules._anomaly_currency, oc_rules.usage_currency)
+
+    def test_many_invented_series_ids_are_fast(self):
+        # m2: one lookup table per check, not a table scan per id.
+        self.spike()
+        cs = self.cands()
+        evid = [ev("series", "series:aws|%s|Nope%d|us-east-1" % (ACCOUNT, i)) for i in range(20)]
+        out = self.verify(self.answer(self.finding(EC2_R1, cs[0], evidence=evid)), cands=cs)
+        self.assertEqual(len(self.one(out, EC2_R1)["problems"]), 20)
 
     def test_an_empty_candidates_output_passes(self):
         # The candidates step writes period_end null when fetch ran no source: nothing to check against.
@@ -499,14 +532,70 @@ class RobustnessTests(Base):
         self.assertEqual(out["check"], "pass")
         self.assertFalse(self.one(out, EC2_R1)["verified"])
 
-    def test_no_analyze_output_at_all_passes_with_no_results(self):
+    def test_no_analyze_answer_writes_fail_and_answered_false(self):
+        # R18: the engine ignores this verdict (nothing to check); report reads in/analyze presence plus answered.
         self.spike()
         self.put("candidates", {"count": 0, "period_end": PE, "candidates": [], "over_cap": [], "quiet": []})
         proc = subprocess.run([sys.executable, "-B", VERIFY_PY], capture_output=True, text=True, cwd=self.root)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         with open(os.path.join(self.root, "out", "output.json")) as f:
             out = json.load(f)
-        self.assertEqual((out["check"], out["results"]), ("pass", []))
+        self.assertEqual(out, {"check": "fail", "answered": False, "message": "no analysis answer to check", "results": []})
+
+    def test_every_verdict_says_answered_true(self):
+        self.spike()
+        cs = self.cands()
+        out = self.verify(self.answer(self.finding(EC2_R1, cs[0])), cands=cs)
+        self.assertIs(out["answered"], True)
+        out = self.verify(self.answer(), cands=cs)  # a retry
+        self.assertEqual(out["check"], "retry")
+        self.assertIs(out["answered"], True)
+
+    def test_a_huge_integer_is_not_a_number_and_never_crashes(self):
+        # I1: math.isfinite(10 ** 400) raises OverflowError.
+        self.spike()
+        cs = self.cands()
+        for field in ("est", "observed", "baseline"):
+            with self.subTest(field=field):
+                out = self.verify(self.answer(self.finding(EC2_R1, cs[0], **{field: 10 ** 400})), cands=cs)
+                self.assertEqual(out["check"], "pass")
+                r = self.one(out, EC2_R1)
+                self.assertFalse(r["verified"])
+                self.assertIn("not a number", " ".join(r["problems"]))
+        out = self.verify(self.answer(self.finding(EC2_R1, cs[0], est=-(10 ** 400))), cands=cs)
+        self.assertFalse(self.one(out, EC2_R1)["verified"])
+
+    def test_a_lone_surrogate_in_an_unknown_key_asks_retry(self):
+        # I2: the retry message must stay encodable.
+        self.spike()
+        cs = self.cands()
+        bogus = "R1|aws|%s|Bad\ud800|us-east-1" % ACCOUNT
+        proc, out = self.run_step(self.answer(self.finding(EC2_R1, cs[0]), self.finding(bogus)), cands=cs)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out["check"], "retry")
+        out["message"].encode("utf-8")
+
+    def test_a_lone_surrogate_in_an_evidence_id_is_unverified(self):
+        self.spike()
+        cs = self.cands()
+        f = self.finding(EC2_R1, cs[0], evidence=[ev("cloudtrail", "cloudtrail:a\ud800b"), ev("series", "series:aws|x\udfff|y|z")])
+        proc, out = self.run_step(self.answer(f), cands=cs)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out["check"], "pass")
+        r = self.one(out, EC2_R1)
+        self.assertFalse(r["verified"])
+        self.assertEqual(len(r["problems"]), 2)
+
+    def test_a_checker_bug_sets_the_analysis_aside_not_the_run(self):
+        # R19: a state the checker cannot read stands in for a bug. The message names the class only.
+        self.spike()
+        cs = self.cands()
+        f = self.finding(EC2_R1, cs[0], cause="SECRET-AGENT-TEXT", evidence=[ev("series", "series:SECRET-ID|a|b|c")])
+        proc, out = self.run_step(self.answer(f), cands=cs, corrupt_state=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out, {"check": "fail", "answered": True, "results": [],
+                               "message": "verify could not check the analysis (DatabaseError)"})
+        self.assertNotIn("SECRET", json.dumps(out))
 
     def test_the_state_is_not_written(self):
         self.spike()

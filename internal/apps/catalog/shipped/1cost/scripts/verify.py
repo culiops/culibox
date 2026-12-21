@@ -9,6 +9,10 @@ data, looks up every evidence id, and marks a finding unverified (with a problem
 (cause, reason, recommendation) is never copied anywhere; the retry message holds keys only, one line each, cut
 short, so the agent's next turn learns nothing from it that the agent did not write itself.
 
+Every output carries "answered": true when an analyze answer was read, false when there was none (then check is
+"fail", which the engine ignores, and report reads in/analyze presence plus this flag). A bug in the checker itself
+is caught last of all: it writes check "fail" naming only the exception class, so the run keeps its report.
+
 Exit 0 with a verdict; exit 2 with the reason on stderr when an input cannot be read.
 """
 import datetime
@@ -18,6 +22,7 @@ import pathlib
 import re
 import sqlite3
 import sys
+import unicodedata
 
 import oc_io
 import oc_rules
@@ -30,6 +35,7 @@ ABS_TOL = 0.01
 REL_TOL = 0.005
 EVIDENCE_KINDS = ("candidate", "series", "usage_type", "cloudtrail", "anomaly")
 AGENT_PARTS = 5
+MAX_NUMBER = 10 ** 300   # a number beyond this is not a figure: math.isfinite(10 ** 400) would raise
 
 
 class Fail(Exception):
@@ -45,12 +51,32 @@ def _san(text):
 
 def _show(text, limit):
     """Text from the agent as one short plain line: control characters become spaces, the rest is cut."""
-    line = re.sub(r"[\x00-\x1f\x7f-\x9f  ]", " ", str(text))
+    line = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in str(text))
     return line if len(line) <= limit else line[:limit] + "..."
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite number of sane size. Never raises: an int too big for a float is simply not a number."""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return -MAX_NUMBER <= v <= MAX_NUMBER
+    return isinstance(v, float) and math.isfinite(v) and abs(v) <= MAX_NUMBER
+
+
+def clean(value):
+    """The same JSON value with no lone surrogate in any string or key: later code encodes text as UTF-8."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+            return value
+        except UnicodeEncodeError:
+            return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    return value
 
 
 def _tol(code):
@@ -58,7 +84,9 @@ def _tol(code):
 
 
 def _fmt(x):
-    return "%.4f" % x if _num(x) else repr(x)[:40]
+    if not _num(x):
+        return "not a number"
+    return "%.4f" % x if abs(x) < 1e12 else "%.4g" % x
 
 
 def _read_state():
@@ -74,7 +102,7 @@ def _read_state():
 
 def _input(step):
     try:
-        return oc_io.read_input(step)
+        return clean(oc_io.read_input(step))
     except (OSError, ValueError) as e:
         raise Fail("in/%s/output.json is unreadable: %s" % (step, e))
 
@@ -104,13 +132,19 @@ def parse_agent_key(key):
     return tuple(parts[1:])
 
 
+_NAMES = {}  # (column, provider, account) -> stored names; one read-only state file per process
+
+
 def _raw_names(conn, column, provider, account, written):
     """The stored names a key part can stand for: `written` is a name as make_key writes it ("|" is "/")."""
     if written == "*":
         return ["*"]
-    return [n for (n,) in conn.execute(
-        "select distinct %s from cost_daily where provider = ? and account = ? and charge_category = 'Usage'" % column,
-        (provider, account)) if _san(n) == written]
+    got = _NAMES.get((column, provider, account))
+    if got is None:
+        got = _NAMES[(column, provider, account)] = [n for (n,) in conn.execute(
+            "select distinct %s from cost_daily where provider = ? and account = ? and charge_category = 'Usage'" % column,
+            (provider, account))]
+    return [n for n in got if _san(n) == written]
 
 
 def resolve_agent_series(conn, parts, period_end):
@@ -123,7 +157,7 @@ def resolve_agent_series(conn, parts, period_end):
     regions = _raw_names(conn, "region", provider, account, region)
     if len(services) != 1 or len(regions) != 1:  # none stored, or two names that read alike: no one series
         return None
-    currency = oc_rules._anomaly_currency(conn, provider, account, services[0], regions[0], period_end)
+    currency = oc_rules.usage_currency(conn, provider, account, services[0], regions[0], period_end)
     return None if currency is None else (provider, account, services[0], regions[0], currency)
 
 
@@ -134,6 +168,7 @@ class Evidence:
 
     def __init__(self, conn, cands, detail):
         self.conn = conn
+        self._tables = {}
         self.keys = {c["key"] for c in cands if isinstance(c, dict) and isinstance(c.get("key"), str)}
         self.anomalies = set()
         self.events = set()
@@ -159,8 +194,13 @@ class Evidence:
     def add_anomalies(self, listed):
         self.anomalies.update(a["anomaly_id"] for a in listed if isinstance(a, dict) and isinstance(a.get("anomaly_id"), str))
 
-    def _one(self, sql, args):
-        return self.conn.execute(sql, args).fetchone() is not None
+    def _table(self, name, sql):
+        """The rows of a query as a set of tuples in written form, read once per check: a lookup of an invented id
+        must not cost a table scan, and the schema allows thousands of ids."""
+        got = self._tables.get(name)
+        if got is None:
+            got = self._tables[name] = {tuple(_san(x) for x in row) for row in self.conn.execute(sql)}
+        return got
 
     def problem(self, ev):
         """None when the evidence holds, else one plain line."""
@@ -180,32 +220,23 @@ class Evidence:
 
     def _series(self, rest):
         parts = rest.split("|")
-        return len(parts) == 4 and self._series_row(parts)
-
-    def _series_row(self, parts):
-        return self._one(
-            "select 1 from cost_daily where charge_category = 'Usage' and replace(provider, '|', '/') = ?"
-            " and replace(account, '|', '/') = ? and replace(service, '|', '/') = ? and replace(region, '|', '/') = ? limit 1",
-            parts)
+        return len(parts) == 4 and tuple(parts) in self._table(
+            "series", "select distinct provider, account, service, region from cost_daily where charge_category = 'Usage'")
 
     def _usage_type(self, rest):
         parts = rest.split("|", 4)
         if len(parts) != 5 or not parts[4]:
             return False
-        series, usage_type = tuple(parts[:4]), parts[4]
-        if usage_type in self.usage.get(series, ()):
+        if parts[4] in self.usage.get(tuple(parts[:4]), ()):
             return True
-        return self._one(
-            "select 1 from usage_daily where replace(provider, '|', '/') = ? and replace(account, '|', '/') = ?"
-            " and replace(service, '|', '/') = ? and replace(region, '|', '/') = ?"
-            " and replace(usage_type, '|', '/') = ? limit 1", parts)
+        return tuple(parts) in self._table(
+            "usage", "select distinct provider, account, service, region, usage_type from usage_daily")
 
     def _cloudtrail(self, rest):
         return rest in self.events
 
     def _anomaly(self, rest):
-        return rest in self.anomalies or self._one(
-            "select 1 from provider_anomalies where replace(anomaly_id, '|', '/') = ? limit 1", (rest,))
+        return rest in self.anomalies or (rest,) in self._table("anomalies", "select anomaly_id from provider_anomalies")
 
 
 def code_numbers(conn, rule, series, period_end, budget):
@@ -255,8 +286,11 @@ def check(analyze, cands_out, detail, conn, budget):
         return {"check": "retry", "message": "Your answer has no findings list. Answer again with `findings` and `data_gaps`.",
                 "results": []}
     period_end_text = cands_out.get("period_end")
-    if period_end_text is None:
-        return {"check": "pass", "message": "", "results": []}  # fetch ran no source: no candidates, no period to check
+    if period_end_text is None:  # fetch ran no source: there are no candidates and no period to check findings against
+        if findings:
+            return {"check": "retry", "results": [], "message": "Your answer lists findings, but there are no candidates "
+                    "and no period to check them against. Answer again with an empty findings list."}
+        return {"check": "pass", "message": "", "results": []}
     try:
         period_end = datetime.date.fromisoformat(period_end_text)
     except (TypeError, ValueError):
@@ -327,7 +361,8 @@ def check(analyze, cands_out, detail, conn, budget):
 def main():
     analyze = _input("analyze")
     if analyze is None:
-        oc_io.write_output({"check": "pass", "message": "", "results": []})  # the agent step left no answer: nothing to check
+        # The agent step left no answer. The engine does not read this verdict; report reads in/analyze presence plus "answered".
+        oc_io.write_output({"check": "fail", "answered": False, "message": "no analysis answer to check", "results": []})
         return 0
     cands_out = _input("candidates")
     if not isinstance(cands_out, dict):
@@ -336,8 +371,12 @@ def main():
     conn = _read_state()
     try:
         out = check(analyze, cands_out, detail if isinstance(detail, dict) else None, conn, oc_io.budget_param())
+    except Exception as e:  # a bug here sets the analysis aside as check_failed; the run keeps its report
+        # Only the class name: never the exception text, which can hold the agent's data.
+        out = {"check": "fail", "message": "verify could not check the analysis (%s)" % type(e).__name__, "results": []}
     finally:
         conn.close()
+    out["answered"] = True
     oc_io.write_output(out)
     return 0
 

@@ -344,9 +344,9 @@ def _cause_matches(cause, cand):
     return not region or region == cand["region"]
 
 
-def _anomaly_currency(conn, provider, account, service, region, period_end):
-    """The currency to read an anomaly's series in: the one with the most billed usage in the last 9 weeks
-    (an anomaly has no currency of its own); None when the account has no such row."""
+def usage_currency(conn, provider, account, service, region, period_end):
+    """The currency to read a series in when it names none (an anomaly, an agent key): the one with the most
+    billed usage in the last 9 weeks, "*" summing over all; None when the account has no such row."""
     first = period_end - datetime.timedelta(days=7 * WEEKS - 1)
     best = None
     for c in sorted({c for (c,) in conn.execute(
@@ -356,6 +356,9 @@ def _anomaly_currency(conn, provider, account, service, region, period_end):
         if rows and (best is None or total > best[0]):
             best = (total, c)
     return None if best is None else best[1]
+
+
+_anomaly_currency = usage_currency  # the anomaly code below still calls it by this name
 
 
 def match_anomalies(conn, cands, anomalies, period_end):
