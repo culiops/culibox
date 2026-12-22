@@ -284,3 +284,17 @@ func TestProfileLibraryPreviewNotCarried(t *testing.T) {
 		t.Fatalf("no counter wired: %s", got)
 	}
 }
+
+func TestPreviewToolFoldersAPI(t *testing.T) {
+	pv := session.LibraryPreview{
+		Folders: []session.ToolFolder{{Name: "ops", Path: "/srv/ops", Programs: []string{"deploy.sh"}, BoxHas: []string{"git"}}, {Name: "empty", Path: "/srv/empty"}},
+		LeftOut: []bundle.Drop{bundle.FolderDrop("home", bundle.CodeFolderUnsafe, "it is your home folder"), bundle.FolderDrop("gone", bundle.CodeFolderGone, "")}}
+	var calls []string
+	rec := mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library")
+	want := `{"mcp":[],"skills":[],"folders":[{"name":"ops","programs":["deploy.sh"]},{"name":"empty","programs":[]}],"left_out":[` +
+		`{"name":"home","entry":"home","kind":"folder","code":"folder_unsafe","reason":"CuliBox cannot use its folder: it is your home folder"},` +
+		`{"name":"gone","entry":"gone","kind":"folder","code":"folder_gone"}]}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
+	}
+}

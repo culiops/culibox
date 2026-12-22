@@ -33,6 +33,7 @@ type toolGuard struct {
 	added   map[string]bool // in the Library
 	pending map[string]int  // how many adds check the folder now
 	places  *toolPlaces     // nil until use
+	mounted map[string]int  // how many live sessions have the folder in their box
 }
 
 func newToolGuard() *toolGuard {
@@ -134,6 +135,44 @@ func (g *toolGuard) Pending(p string) (release func()) {
 	})
 }
 
+// Mounted protects paths while a session's box has them mounted, until release.
+// A box keeps its mounts for as long as it runs, so a folder that has left the
+// Library stays here until the last session that runs its programs ended: else
+// another box could take it as its workspace and write those programs.
+func (g *toolGuard) Mounted(paths []string) (release func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.mounted == nil {
+		g.mounted = map[string]int{}
+	}
+	for _, p := range paths {
+		g.mounted[p]++
+	}
+	return sync.OnceFunc(func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, p := range paths {
+			if g.mounted[p]--; g.mounted[p] == 0 {
+				delete(g.mounted, p)
+			}
+		}
+	})
+}
+
+// protected is p as a directory no workspace may overlap. Of a folder that only
+// sessions still hold, the refusal says that and the step: it is not in the
+// Library any more.
+func (g *toolGuard) protected(p string) box.ProtectedDir {
+	d := box.ToolsDirProtected(p)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.added[p] && g.pending[p] == 0 && g.mounted[p] > 0 {
+		d.What = "a " + box.ToolFolderKind + " that running sessions use"
+		d.Why = "holds programs they run, so no box may write there; end those sessions first"
+	}
+	return d
+}
+
 // Commit keeps p protected: it is in the Library now.
 func (g *toolGuard) Commit(p string) {
 	g.mu.Lock()
@@ -149,7 +188,8 @@ func (g *toolGuard) Drop(p string) {
 	delete(g.added, p)
 }
 
-// list is every folder known, sorted.
+// list is every folder known, sorted: the Library's, the ones an add checks, and
+// the ones live sessions have mounted.
 func (g *toolGuard) list() (paths []string, known bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -158,6 +198,11 @@ func (g *toolGuard) list() (paths []string, known bool) {
 	}
 	for p := range g.pending {
 		if !g.added[p] {
+			paths = append(paths, p)
+		}
+	}
+	for p := range g.mounted {
+		if !g.added[p] && g.pending[p] == 0 {
 			paths = append(paths, p)
 		}
 	}
@@ -174,7 +219,7 @@ func (g *toolGuard) Dirs() []box.ProtectedDir {
 	paths, _ := g.list()
 	var out []box.ProtectedDir
 	for _, p := range paths {
-		out = append(out, box.ToolsDirProtected(p))
+		out = append(out, g.protected(p))
 	}
 	return out
 }

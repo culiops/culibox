@@ -146,6 +146,11 @@ type sessionMeta struct {
 	// restart or a profile edit. Records from before lack both and read as none.
 	ContextPaths []string `json:"context_paths,omitempty"`
 	CloneOf      string   `json:"clone_of,omitempty"`
+	// ToolFolders are the program folders of the Library the session's box has
+	// mounted, by host path. They stay protected while the session lives, also
+	// after a restart and once they are out of the Library (holdToolFolders).
+	// Records from before lack them and read as none.
+	ToolFolders []string `json:"tool_folders,omitempty"`
 	// WorkspaceRoot is Info.WorkspaceRoot as computed at spawn. Records from
 	// before it lack it and have it computed once at load.
 	WorkspaceRoot string `json:"workspace_root,omitempty"`
