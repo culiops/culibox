@@ -1,8 +1,10 @@
 package library
 
 import (
+	"cmp"
 	"errors"
 	"log"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -147,7 +149,7 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 		_, _, _, tools.Drops = ResolveTools(entries, picks, nil, func(string) (InstalledTool, ToolState) { return InstalledTool{}, ToolState{State: ToolUnknown} })
 		return tools, func() {}
 	}
-	arch := s.shownArch(t)
+	arch := s.sessionArch(t)
 	st, stErr := t.Store.State()
 	s.logToolFault(stErr)
 	var holds []func()
@@ -183,6 +185,35 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 			let()
 		}
 	})
+}
+
+// sessionArch is the box image's processor for what a box mounts. shownArch is for a
+// page and may guess; this one waits for docker's answer, whoever asked, but not
+// longer than toolArchWait in all. A question that failed a moment ago is asked
+// again: docker or the box VM can be there now. Without an answer it guesses as
+// shownArch does.
+func (s *Service) sessionArch(t *Tools) toolstore.Arch {
+	late := time.NewTimer(toolArchWait)
+	defer late.Stop()
+	s.mu.Lock()
+	if s.toolArch == "" && s.toolArchAsk == nil {
+		s.toolArchAt = time.Time{}
+	}
+	s.mu.Unlock()
+	arch := s.shownArch(t) // it asks when nobody has
+	s.mu.Lock()
+	ask, known := s.toolArchAsk, s.toolArch != ""
+	s.mu.Unlock()
+	if ask == nil || known {
+		return arch
+	}
+	select {
+	case <-ask:
+	case <-late.C:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cmp.Or(s.toolArch, toolstore.Arch(runtime.GOARCH))
 }
 
 // mountable is the version rec of the tool name as a box can mount it, or the state

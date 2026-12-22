@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -267,6 +269,77 @@ func TestSessionToolsDoNotWaitForDocker(t *testing.T) {
 		synctest.Wait()
 		if got := s.boxHas(s.toolset(), []string{"tool"}); !got["tool"] {
 			t.Errorf("docker is back: %v", got)
+		}
+	})
+}
+
+// archImage answers about its processor after some time.
+type archImage struct {
+	ToolImage
+	takes time.Duration
+	err   error
+	asked atomic.Int32
+}
+
+func (i *archImage) Arch() (toolstore.Arch, error) {
+	i.asked.Add(1)
+	time.Sleep(i.takes)
+	return "other", i.err
+}
+
+// A box gets the tools of its image's processor. Just after CuliBox started nobody
+// knows that one yet, and what a page is told then (shownArch) is only a guess.
+func TestSessionArchWaitsForTheAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		img := &archImage{takes: toolArchWait - time.Second}
+		s := &Service{now: time.Now}
+		s.SetTools(&Tools{Image: img})
+		// The question of a page runs already, so this start does not ask itself.
+		s.mu.Lock()
+		s.toolArchAsk = make(chan struct{})
+		s.mu.Unlock()
+		go func() {
+			a, _ := img.Arch()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.toolArch, s.toolArchAt = a, s.now()
+			close(s.toolArchAsk)
+			s.toolArchAsk = nil
+		}()
+		if got := s.sessionArch(s.toolset()); got != "other" {
+			t.Errorf("a start gets the tools for %q", got)
+		}
+		from := time.Now()
+		if got := s.sessionArch(s.toolset()); got != "other" || time.Since(from) != 0 || img.asked.Load() != 1 {
+			t.Errorf("known: %q after %v", got, time.Since(from))
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		img := &archImage{takes: time.Hour}
+		s := &Service{now: time.Now}
+		s.SetTools(&Tools{Image: img})
+		for range 2 {
+			from := time.Now()
+			if got := s.sessionArch(s.toolset()); got != toolstore.Arch(runtime.GOARCH) || time.Since(from) != toolArchWait {
+				t.Errorf("no answer: %q after %v", got, time.Since(from))
+			}
+		}
+		if n := img.asked.Load(); n != 1 {
+			t.Errorf("%d questions at once", n)
+		}
+		time.Sleep(time.Hour) // the question ends
+	})
+	// Docker was away a moment ago (a Mac's box VM that was off): a start asks again.
+	synctest.Test(t, func(t *testing.T) {
+		img := &archImage{err: errors.New("no docker")}
+		s := &Service{now: time.Now}
+		s.SetTools(&Tools{Image: img})
+		if got := s.sessionArch(s.toolset()); got != toolstore.Arch(runtime.GOARCH) {
+			t.Errorf("without docker: %q", got)
+		}
+		img.err = nil
+		if got := s.sessionArch(s.toolset()); got != "other" || img.asked.Load() != 2 {
+			t.Errorf("docker is back: %q after %d questions", got, img.asked.Load())
 		}
 	})
 }
