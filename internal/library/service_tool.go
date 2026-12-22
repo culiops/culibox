@@ -346,6 +346,10 @@ func (t *Tools) boxArch() (toolstore.Arch, *Refusal) {
 	if text := t.Runner.WhyBlocked(); text != "" {
 		return "", &Refusal{Code: toolstore.CodeBoxUnavailable, Text: text}
 	}
+	if errors.Is(err, context.DeadlineExceeded) { // a second question would wait as long again
+		log.Printf("library: asking for the box image's processor: %q", err)
+		return "", &Refusal{Code: toolstore.CodeBoxUnavailable, Text: ToolDockerSilentText}
+	}
 	// To ask can have helped: the image of an older CuliBox gets its new name then.
 	if arch, err = t.Image.Arch(); err != nil {
 		return "", toolFailure("asking for the box image's processor", err)
@@ -525,7 +529,7 @@ func (t *Tools) notReady(name string, v ToolState) *Refusal {
 	case ToolUnknown:
 		return &Refusal{Code: v.State, Text: v.FailedText}
 	case ToolFailed:
-		return &Refusal{Code: v.State, Text: fmt.Sprintf(ToolMCPFailedFormat, name, v.FailedText)}
+		return &Refusal{Code: v.State, Text: fmt.Sprintf(ToolMCPFailedFormat, name, strings.TrimPrefix(v.FailedText, toolLastFailedPrefix))}
 	}
 	return &Refusal{Code: ToolNotInstalled, Text: fmt.Sprintf(ToolMCPNotReadyFormat, name)}
 }
@@ -681,13 +685,18 @@ func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch t
 }
 
 // lastFailure is why the last install did not work, in words, both empty when
-// there is none. A cancelled install is what the user wanted, not a failure.
+// there is none. A cancelled install is what the user wanted, not a failure. A reason
+// that can be over by now says that it is about that install.
 func (t *Tools) lastFailure(st toolstore.InstallState, name string, arch toolstore.Arch) (code, text string) {
 	f, ok := t.failure(st, name, arch)
 	if !ok || f.Code == toolstore.CodeCancelled {
 		return "", ""
 	}
 	ref := toolRefusal(&toolstore.Refusal{Code: f.Code, Text: f.Text}, arch)
+	switch f.Code {
+	case toolstore.CodeBoxUnavailable, toolstore.CodeDisk, toolstore.CodeStoreFull:
+		ref.Text = toolLastFailedPrefix + ref.Text
+	}
 	return ref.Code, ref.Text
 }
 

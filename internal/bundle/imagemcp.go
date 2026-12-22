@@ -19,8 +19,9 @@ const (
 	// maxImageMCPBytes caps the image's file. The probe reads one byte more, so
 	// an oversized file is reported rather than silently truncated.
 	maxImageMCPBytes = 64 << 10
-	probeTimeout     = 60 * time.Second
 )
+
+var probeTimeout = 60 * time.Second // changed by a test
 
 // ImageFacts is what one probe container learned about the box image.
 type ImageFacts struct {
@@ -48,6 +49,9 @@ func (p ImageProber) ImageID() (string, error) {
 	args := append(append([]string(nil), p.Args...), "image", "inspect", "--format", "{{.Id}}", p.Image)
 	out, err := exec.CommandContext(ctx, p.Docker, args...).Output()
 	if err != nil {
+		if ctx.Err() != nil { // the CLI's own error is only "signal: killed"
+			return "", fmt.Errorf("docker image inspect %s: %w (%v)", p.Image, ctx.Err(), err)
+		}
 		return "", fmt.Errorf("docker image inspect %s: %w%s", p.Image, err, stderrHint(err))
 	}
 	id := strings.TrimSpace(string(out))

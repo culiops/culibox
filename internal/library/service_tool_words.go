@@ -44,6 +44,8 @@ const (
 	ToolInstallingFormat = "%s is installing. Cancel the install first."
 
 	ToolStoreFullFormat      = "The tool store is full (limit: %d GB). Uninstall or remove a tool you do not use."
+	ToolDockerSilentText     = "Docker did not answer. Try again."
+	toolLastFailedPrefix     = "The last install failed: " // then why, where nothing else says that it failed
 	ToolDiskText             = "There is not enough free disk space for this."
 	ToolCancelledText        = "The install was cancelled."
 	ToolStoreDamagedText     = "CuliBox cannot read which tools are installed. The full error is in the CuliBox log."

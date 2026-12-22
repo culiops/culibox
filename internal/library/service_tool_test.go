@@ -1221,6 +1221,18 @@ func TestToolsSayWhyDockerCannotBeUsed(t *testing.T) {
 	g.set(func() { g.archErr = errors.New("no such image") })
 	g.install("shiptool")
 
+	// A docker that does not answer is not asked the same again: the click has waited.
+	for _, c := range []struct{ blocked, want string }{{"", "Docker did not answer. Try again."}, {why, why}} {
+		g.tools.Runner.Blocked = func(context.Context) string { return c.blocked }
+		g.set(func() { g.archAsks, g.archErr = 0, fmt.Errorf("docker: %w", context.DeadlineExceeded) })
+		wantRefusal(t, g.InstallTool("shiptool", "web"), "box_unavailable", c.want)
+		g.set(func() {
+			if g.archAsks != 1 {
+				t.Errorf("docker was asked %d times", g.archAsks)
+			}
+		})
+	}
+
 	// A job that docker stops later keeps the words.
 	g2 := newToolEnv(t)
 	g2.ship("shiptool")
@@ -1234,11 +1246,55 @@ func TestToolsSayWhyDockerCannotBeUsed(t *testing.T) {
 	if err := g2.InstallTool("shiptool", "web"); err != nil {
 		t.Fatal(err)
 	}
-	if v := g2.waitState("shiptool", ToolFailed); v.FailedCode != "box_unavailable" || v.FailedText != why {
+	if v := g2.waitState("shiptool", ToolFailed); v.FailedCode != "box_unavailable" || v.FailedText != "The last install failed: "+why {
 		t.Errorf("%+v", v)
 	}
 	if v := g2.checked(g2.check(CheckRequest{}).Check, checkRefused); v.Code != "box_unavailable" || v.Text != why {
 		t.Errorf("%+v", v)
+	}
+}
+
+// What was wrong at the time of an install can be right again when its line is read, so
+// the line says that it is about the install, and says so once.
+func TestFailedToolSaysWhen(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mytool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	const docker = "Docker is not running. Start it."
+	entries, arch := g.svcEnv.st.List(), toolstore.ArchAMD64
+	e := entries[slices.IndexFunc(entries, func(e Entry) bool { return e.Name == "mytool" })]
+	newer := e
+	spec := *e.Tool
+	spec.Files = slices.Clone(spec.Files)
+	spec.Files[0].SHA256 = strings.Repeat("b", 64)
+	newer.Tool = &spec
+	for _, c := range []struct {
+		f    toolstore.Failure
+		want string
+		why  string
+	}{
+		{toolstore.Failure{Code: toolstore.CodeBoxUnavailable, Text: docker}, "The last install failed: " + docker, docker},
+		{toolstore.Failure{Code: toolstore.CodeDisk}, "The last install failed: " + ToolDiskText, ToolDiskText},
+		{toolstore.Failure{Code: toolstore.CodeStoreFull}, "The last install failed: The tool store is full (limit: 20 GB). Uninstall or remove a tool you do not use.",
+			"The tool store is full (limit: 20 GB). Uninstall or remove a tool you do not use."},
+		{toolstore.Failure{Code: toolstore.CodeDownload}, ToolDownloadText, ToolDownloadText},
+	} {
+		st, err := g.tools.Store.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Failed = map[string]map[toolstore.Arch]toolstore.Failure{"mytool": {arch: c.f}}
+		// An update did not work and the older version still does.
+		if _, v := g.tools.standing(st, nil, newer, arch); v.State != ToolReady || v.FailedCode != c.f.Code || v.FailedText != c.want {
+			t.Errorf("%s: an update: %+v", c.f.Code, v)
+		}
+		st.Current = nil
+		_, v := g.tools.standing(st, nil, e, arch)
+		if v.State != ToolFailed || v.FailedText != c.want {
+			t.Errorf("%s: an install: %+v", c.f.Code, v)
+		}
+		wantRefusal(t, g.tools.notReady("mytool", v), ToolFailed, "The last install of mytool failed. "+c.why)
 	}
 }
 

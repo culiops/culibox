@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeImageProbe is an ImageProbe with a settable image ID that counts probes.
@@ -372,6 +374,20 @@ func TestImageProberProbeFraming(t *testing.T) {
 	// Resolves keeps today's contract: all false on error.
 	if got := (ImageProber{Docker: bin, Image: "img"}).Resolves([]string{"node"}); got["node"] || len(got) != 1 {
 		t.Fatalf("Resolves on error: %v", got)
+	}
+}
+
+// A killed docker CLI says only that it was killed.
+func TestImageProberImageIDSaysItTookTooLong(t *testing.T) {
+	old := probeTimeout
+	probeTimeout = 50 * time.Millisecond
+	defer func() { probeTimeout = old }()
+	bin := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (ImageProber{Docker: bin, Image: "img"}).ImageID(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("ImageID: %v", err)
 	}
 }
 

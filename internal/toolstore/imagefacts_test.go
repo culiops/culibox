@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/bundle"
@@ -255,6 +256,21 @@ func TestImageFactsArch(t *testing.T) {
 			t.Errorf("answer %q: Arch = %q, want an error", bad, a)
 		}
 	}
+}
+
+// A killed docker CLI says only that it was killed.
+func TestImageFactsArchSaysItTookTooLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := testImageID
+		facts := newFacts(&fakeDocker{}, &id)
+		facts.docker.exec = func(ctx context.Context, _, _ []string, _ io.Reader, _, _ io.Writer) error {
+			<-ctx.Done()
+			return errors.New("signal: killed")
+		}
+		if _, err := facts.Arch(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Arch: %v", err)
+		}
+	})
 }
 
 func TestImageFactsImageIDError(t *testing.T) {

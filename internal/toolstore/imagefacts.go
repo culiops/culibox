@@ -119,6 +119,9 @@ func (f *ImageFacts) Arch() (Arch, error) {
 	defer cancel()
 	out, err := f.docker.output(ctx, []string{"image", "inspect", "--format", "{{.Architecture}}", id}, 1<<10)
 	if err != nil {
+		if ctx.Err() != nil { // the CLI's own error is only "signal: killed"
+			err = fmt.Errorf("%w (%v)", ctx.Err(), err)
+		}
 		return "", fmt.Errorf("toolstore: reading the box image's processor: %w", err)
 	}
 	a := Arch(strings.TrimSpace(string(out)))
