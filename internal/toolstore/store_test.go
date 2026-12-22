@@ -686,3 +686,21 @@ func TestStoreClearTmp(t *testing.T) {
 		t.Errorf("tmp/ holds %v", got)
 	}
 }
+
+// The deletion is a plain function: a refused import has a tree and no store.
+func TestRemoveTreeNeedsNoStore(t *testing.T) {
+	root, at := programTree(t, map[string]string{"shut/x": "x"})
+	if err := os.Chmod(filepath.Join(at, "shut"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	var visited []string
+	if err := removeTree(root, programRel, func(rel string) { visited = append(visited, rel) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Lstat(programRel); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the tree is still there: %v", err)
+	}
+	if len(visited) == 0 {
+		t.Error("the visit hook was told nothing")
+	}
+}

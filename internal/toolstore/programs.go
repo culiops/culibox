@@ -18,6 +18,16 @@ import (
 // <entry>/<vid> below it.
 const programsBoxDir = "/opt/culibox-tools"
 
+// maxTreeNames is how much of a tool's tree is looked through for a library it
+// carries itself: as many names as a tool may have files. A variable for the
+// tests.
+var maxTreeNames = DefaultLimits().Files
+
+// maxLinkedNames is how many loader and library names one check keeps, over all
+// programs: a download decides how many programs there are and what each names.
+// A few megabytes of them at most. A variable for the tests.
+var maxLinkedNames = 20000
+
 // ProgramFact is one reason a program will not start in a box. Exactly one of
 // the last three is set.
 type ProgramFact struct {
@@ -38,9 +48,9 @@ type Facts interface {
 
 // CheckPrograms says which of the tool's programs will not start in the box
 // image, in their order; a program with nothing against it gives no fact. rel
-// is the imported tree, the folder that holds files/. It reads the first bytes
-// of each file and never runs one. A program that is not there or has a bad
-// name is a Refusal.
+// is the imported tree, the folder that holds files/. It reads each file's first
+// bytes and the tables that name what a program links to, and never runs one. A
+// program that is not there or has a bad name is a Refusal.
 //
 // Only a file's own bytes refuse it. When the image cannot be asked, what it
 // lacks is left out and logged.
@@ -59,6 +69,10 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 
 	found := make([]ProgramFact, len(programs))
 	heads := make([]progcheck.Head, len(programs))
+	links := make([]linkage, len(programs))
+	// Once a program's names no longer fit, it and every one after it get no
+	// library fact.
+	kept, full := 0, false
 	for i, p := range programs {
 		if !ValidProgramName(p.Name) {
 			return nil, &Refusal{Code: CodeBadName, Detail: fmt.Sprintf("the program name %q", p.Name)}
@@ -67,11 +81,29 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 			return nil, err
 		}
 		found[i] = ProgramFact{Program: p.Name, Path: p.Path, Refuse: heads[i].Refusal(arch)}
+		if heads[i].Kind == progcheck.ELF && found[i].Refuse == "" && !full {
+			l, err := programLinks(files, p.Path)
+			if err != nil {
+				return nil, err
+			}
+			n := len(l.libs)
+			if l.loader != "" {
+				n++
+			}
+			if full = n > maxLinkedNames-kept; !full {
+				kept += n
+				links[i] = l
+			}
+		}
 	}
 
-	// The interpreters to ask the image for, with the programs that need each.
+	// The interpreters and loaders to ask the image for, with the programs that
+	// need each.
 	names, paths := map[string][]int{}, map[string][]int{}
 	for i, h := range heads {
+		if l := links[i].loader; l != "" && !programInTree(files, l, arch) {
+			paths[l] = append(paths[l], i)
+		}
 		switch {
 		case h.Kind != progcheck.Script:
 		case h.ViaEnv:
@@ -91,19 +123,29 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 		if err != nil {
 			return err
 		}
-		for interp, needs := range want {
+		for word, needs := range want {
 			for _, i := range needs {
-				if !have[interp] {
-					found[i].Interp = interp
+				switch {
+				case have[word]:
+				case heads[i].Kind == progcheck.ELF:
+					found[i].Library = word // its loader
+				default:
+					found[i].Interp = word
 				}
 			}
 		}
 		return nil
 	}
 	nameErr, pathErr := ask(facts.Has, names), ask(facts.HasPaths, paths)
-	if nameErr != nil || pathErr != nil {
+	var fullErr error
+	if full {
+		fullErr = fmt.Errorf("the programs name more than %d libraries and loaders; the rest are not checked", maxLinkedNames)
+	}
+	libErr := errors.Join(fullErr, missingLibraries(files, links, facts, found))
+	if nameErr != nil || pathErr != nil || libErr != nil {
 		// Quoted, so docker's own output stays on this line.
-		log.Printf("toolstore: could not ask the box image for interpreters (by name: %q, by path: %q); a missing one is not shown", fmt.Sprint(nameErr), fmt.Sprint(pathErr))
+		log.Printf("toolstore: could not check what the programs need (interpreters by name: %q, by path: %q, libraries: %q); a missing one is not shown",
+			fmt.Sprint(nameErr), fmt.Sprint(pathErr), fmt.Sprint(libErr))
 	}
 
 	// A name the image lacks may be another program of this tool. That one
@@ -112,7 +154,7 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 	// through these. Two that need each other are never reached.
 	var starts []int
 	for i, f := range found {
-		if f.Refuse == "" && f.Interp == "" {
+		if f.starts() {
 			starts = append(starts, i)
 		}
 	}
@@ -129,7 +171,80 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 		}
 		delete(names, name)
 	}
-	return slices.DeleteFunc(found, func(f ProgramFact) bool { return f.Refuse == "" && f.Interp == "" }), nil
+	return slices.DeleteFunc(found, ProgramFact.starts), nil
+}
+
+// starts reports whether nothing is known against the program.
+func (f ProgramFact) starts() bool { return f.Refuse == "" && f.Interp == "" && f.Library == "" }
+
+// linkage is what one program links to.
+type linkage struct {
+	loader string
+	libs   []string
+}
+
+// missingLibraries gives each program in found the first library it needs that
+// is neither in the image nor in the tool itself. A program that already lacks
+// its loader keeps that: it comes first.
+func missingLibraries(files *os.Root, links []linkage, facts Facts, found []ProgramFact) error {
+	wanted := map[string]bool{}
+	for i, l := range links {
+		if found[i].Library == "" {
+			for _, lib := range l.libs {
+				wanted[lib] = true
+			}
+		}
+	}
+	if err := dropCarried(files, wanted); err != nil {
+		return err
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	image, err := facts.Libraries()
+	if err != nil {
+		return err
+	}
+	for i, l := range links {
+		if found[i].Library != "" {
+			continue
+		}
+		if at := slices.IndexFunc(l.libs, func(lib string) bool { return wanted[lib] && !image[lib] }); at >= 0 {
+			found[i].Library = l.libs[at]
+		}
+	}
+	return nil
+}
+
+// dropCarried takes out of wanted every name that a file or a link anywhere in
+// the tool has: a tool may bring its own libraries. No link is followed.
+func dropCarried(files *os.Root, wanted map[string]bool) error {
+	if len(wanted) == 0 {
+		return nil
+	}
+	seen := 0
+	// The walk puts the file's path, the download's own text, into an error
+	// that comes from here, so this one only stops it.
+	stop := errors.New("stop")
+	err := walk(files, "", nil, func(_ *os.Root, name string, typ fs.FileMode) error {
+		if seen++; seen > maxTreeNames {
+			return stop
+		}
+		if !typ.IsDir() {
+			delete(wanted, name)
+		}
+		if len(wanted) == 0 {
+			return stop
+		}
+		return nil
+	})
+	if seen > maxTreeNames {
+		return fmt.Errorf("the tool holds more than %d files", maxTreeNames)
+	}
+	if err != nil && !errors.Is(err, stop) {
+		return fmt.Errorf("looking through the tool's files: %w", programFileError(err))
+	}
+	return nil
 }
 
 // programFileError is err without the path a file error carries: that text
@@ -140,6 +255,18 @@ func programFileError(err error) error {
 		err = pe.Err
 	}
 	return err
+}
+
+// programLinks reads what the program, a regular file, links to. A file that
+// cannot be told gives nothing.
+func programLinks(files *os.Root, name string) (linkage, error) {
+	f, err := files.Open(name)
+	if err != nil {
+		return linkage{}, fmt.Errorf("toolstore: open the program %q: %w", name, programFileError(err))
+	}
+	defer f.Close()
+	loader, libs, _ := progcheck.Linked(f)
+	return linkage{loader, libs}, nil
 }
 
 // programHead reads the start of one program of the tool. It looks before it
