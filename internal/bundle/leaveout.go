@@ -27,7 +27,6 @@ const (
 	CodeImage         = "image"          // the box image lacks the program, or the skill copy is gone
 	CodeHostSkill     = "host_skill"     // inert since Library slice 2 (no host skill reaches a box); the page still knows the word
 	CodeNotInLibrary  = "not_in_library" // the pick names an entry the Library does not hold
-	CodeToolMissing   = "tool_missing"   // the pick names a tool that is not installed
 	CodeStoreLocked   = "store_locked"   // the token's value is in the credential store, which is locked
 	CodeVMNotShared   = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
 	CodeTokenKind     = "token_kind"     // every bound token of the entry's provider is of a kind the entry does not work with (the drop's reason is the entry's own words)
@@ -48,6 +47,20 @@ const (
 	CodeFolderNotShared = "folder_not_shared" // macOS: the box VM does not see it
 	CodeFolderUnsafe    = "folder_unsafe"     // every other rule; the drop's reason says which
 	CodeFolderOverlap   = "folder_overlap"    // it is, is in or holds a folder the project reads
+)
+
+// Codes of a tool of the tool store a session could not get (Kind "tool"); see
+// ToolDrop.
+const (
+	CodeToolMissing = "tool_missing" // it is not installed
+	CodeToolFailed  = "tool_failed"  // its last install failed
+	CodeToolArch    = "tool_arch"    // it has no download for the box image's processor
+)
+
+// Codes that a tool and a folder of programs share.
+const (
+	CodeToolShadow = "tool_shadow" // it loads, but another program of the name runs; see ToolShadowDrop
+	CodeToolCap    = "tool_cap"    // the box's path has as many folders as it can; see ToolCapDrop
 )
 
 // ReasonFolderUnsafeFmt is the words for CodeFolderUnsafe, without the entry's
@@ -77,6 +90,33 @@ func FolderDrop(name, code, why string) Drop {
 		d.Reason = "this project can already read its folder"
 	}
 	return d
+}
+
+// ToolDrop is the drop for a tool left out, in the words of its code.
+func ToolDrop(name, code string) Drop {
+	d := Drop{Kind: "tool", Name: name, Code: code, Entry: name}
+	switch code {
+	case CodeToolMissing:
+		d.Reason = "not installed yet"
+	case CodeToolFailed:
+		d.Reason = "install failed"
+	case CodeToolArch:
+		d.Reason = "not available for this computer's processor"
+	}
+	return d
+}
+
+// ToolShadowDrop is the line for a program of a tool or a folder of programs
+// (kind) that never runs by its name, because one before it on the box's path has
+// the name. Nothing is left out: the entry's other programs run.
+func ToolShadowDrop(kind, name, program string) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolShadow, Entry: name, Reason: fmt.Sprintf("the box's own %s is used", program)}
+}
+
+// ToolCapDrop is the drop for a tool or a folder of programs (kind) past the most
+// folders a box's path takes.
+func ToolCapDrop(kind, name string, most int) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolCap, Entry: name, Reason: fmt.Sprintf("a box can take at most %d tool folders", most)}
 }
 
 // Reach answers whether a box can connect to a remote MCP server's url.

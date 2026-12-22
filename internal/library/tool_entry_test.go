@@ -241,23 +241,6 @@ func TestRefuseTooManyTools(t *testing.T) {
 	}
 }
 
-// Until tools are composed, a pick of one is one line and nothing else: in the
-// library or not, and whatever the entry of that name looks like.
-func TestResolveToolPickIsNeverAnMCPServer(t *testing.T) {
-	picks := []config.LibraryPick{{Kind: "tool", Name: "mytool"}}
-	for name, entries := range map[string][]Entry{
-		"the tool is in the library": {toolEntry("mytool")},
-		"the tool is gone":           nil,
-		"an mcp server of the name":  {mcpEntry("mytool")},
-	} {
-		got := Resolve(entries, picks, nil, nil, "agentbox-env", ResolveEnv{})
-		want := SessionSet{Drops: []bundle.Drop{{Kind: "tool", Name: "mytool", Entry: "mytool", Code: "tool_missing", Reason: "not installed yet"}}}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: got %+v", name, got)
-		}
-	}
-}
-
 // toolstore does not import the Library, so it holds its own copy of each rule
 // the two share. These pin the copies.
 func TestToolstoreNameRuleMatchesLibrary(t *testing.T) {

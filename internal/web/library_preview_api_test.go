@@ -285,6 +285,23 @@ func TestProfileLibraryPreviewNotCarried(t *testing.T) {
 	}
 }
 
+// A tool that loads is sent by name with its programs. What another program hides
+// is worded by the drop, because only it names the program.
+func TestPreviewStoreToolsAPI(t *testing.T) {
+	pv := session.LibraryPreview{
+		Tools:   []library.LoadedTool{{Name: "kctx", Programs: []string{"kctx", "kns"}, BoxHas: []string{"kns"}}, {Name: "bare"}},
+		LeftOut: []bundle.Drop{bundle.ToolDrop("tofu", bundle.CodeToolMissing), bundle.ToolShadowDrop("tool", "kctx", "kns"), bundle.ToolCapDrop("folder", "ops", 32)}}
+	var calls []string
+	rec := mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library")
+	want := `{"mcp":[],"skills":[],"tools":[{"name":"kctx","programs":["kctx","kns"]},{"name":"bare","programs":[]}],"left_out":[` +
+		`{"name":"tofu","entry":"tofu","kind":"tool","code":"tool_missing"},` +
+		`{"name":"kctx","entry":"kctx","kind":"tool","code":"tool_shadow","reason":"the box's own kns is used"},` +
+		`{"name":"ops","entry":"ops","kind":"folder","code":"tool_cap"}]}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
+	}
+}
+
 func TestPreviewToolFoldersAPI(t *testing.T) {
 	pv := session.LibraryPreview{
 		Folders: []session.ToolFolder{{Name: "ops", Path: "/srv/ops", Programs: []string{"deploy.sh"}, BoxHas: []string{"git"}}, {Name: "empty", Path: "/srv/empty"}},

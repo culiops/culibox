@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -138,6 +139,52 @@ func TestToolMountReplacedInItsOwnWords(t *testing.T) {
 				x.f.showAt(x.name, x.ctxD, "")
 			}
 			check(t, x.check())
+		})
+	}
+}
+
+// A version of the tool store is mounted at a path of its own in the box. The
+// check of a reused box compares it all the same: with the folder of the host path
+// it was made from, never with what the host has at the box path.
+func TestReusedBoxWithToolMount(t *testing.T) {
+	const own = "the tool store changed; start again"
+	for _, c := range []struct {
+		name   string
+		change func(t *testing.T, ver string, mt *Mount)
+		bad    bool
+	}{
+		{"unchanged", func(*testing.T, string, *Mount) {}, false},
+		{"unchanged and not recorded when the box was made", func(_ *testing.T, _ string, mt *Mount) { mt.born = nil }, false},
+		{"the version folder replaced", func(t *testing.T, ver string, mt *Mount) {
+			replaceDir(t, ver)
+			mt.ID = hostIDPtr(t, ver)
+		}, true},
+		{"made for another version", func(t *testing.T, ver string, mt *Mount) {
+			mkdirs(t, ver+"-other")
+			mt.Host, mt.ID, mt.born = ver+"-other", hostIDPtr(t, ver+"-other"), nil
+		}, true},
+		{"mounted elsewhere in the box", func(_ *testing.T, _ string, mt *Mount) { mt.Box = "/opt/culibox-tools/mine/2" }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, f := newTestManagerWithFake(t)
+			ver := filepath.Join(ctxTmp(t), "tools", "store", "amd64", "mine", "1")
+			mkdirs(t, ver)
+			const name, at = "ab-box-0123456789ab", "/opt/culibox-tools/mine/1"
+			if _, err := f.Run(context.Background(), []string{"run", "-d", "--name", name,
+				"--mount", "type=bind,src=" + ver + ",dst=" + at + ",readonly"}); err != nil {
+				t.Fatal(err)
+			}
+			mt := ToolMount(ver, at, hostIDPtr(t, ver))
+			mt.ReplacedMsg, mt.born = own, hostIDPtr(t, ver)
+			c.change(t, ver, &mt)
+			err := m.checkMountIDs(context.Background(), name, []Mount{mt}, false, true)
+			if !c.bad {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			wantToolRefusal(t, err, own)
 		})
 	}
 }

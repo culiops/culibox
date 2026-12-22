@@ -370,7 +370,7 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	var drafted config.AgentConfig
 	bs := config.Bindings{Tokens: []config.StaticToken{{Name: "tok"}}}
 	var src session.LibraryPreviewer // the bundle is off: a nil interface
-	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src, nil, true)
+	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src, nil, nil, true)
 	p := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: "skill", Name: "pre-flight"}}}
 	pv, err := f("p", account.Resolved{IsDefault: true}, p)
 	if err != nil {
@@ -382,7 +382,7 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" || !h.broker {
 		t.Errorf("preview = %+v, broker %v", pv, h.broker)
 	}
-	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return bs }, h, src, nil, false)("p", account.Resolved{IsDefault: true}, p); err != nil || h.broker {
+	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return bs }, h, src, nil, nil, false)("p", account.Resolved{IsDefault: true}, p); err != nil || h.broker {
 		t.Errorf("without a broker: %v, broker %v", err, h.broker)
 	}
 }

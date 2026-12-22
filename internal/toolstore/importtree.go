@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/handback"
 )
 
@@ -565,7 +566,7 @@ func MakeBin(root *os.Root, rel, entry, vid string, programs []Program, wrapper 
 		} else {
 			// Only the template and checked names go into the script, never
 			// anything a download holds.
-			at := path.Join(programsBoxDir, entry, vid, filesDir, p.Path)
+			at := path.Join(bundle.BoxToolsDir, entry, vid, filesDir, p.Path)
 			err = writeScript(root, bin+"/"+p.Name, gcloudWrapper+"exec "+shellQuote(at)+` "$@"`+"\n")
 		}
 		if err != nil {

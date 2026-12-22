@@ -42,7 +42,8 @@ const (
 
 var toolArches = []toolstore.Arch{toolstore.ArchAMD64, toolstore.ArchARM64}
 
-// Tools is the tool store as the service uses it. All fields but Keep are needed.
+// Tools is the tool store as the service uses it. All fields but Keep and Shared
+// are needed.
 type Tools struct {
 	Store  *toolstore.Store
 	Runner *toolstore.Runner
@@ -57,6 +58,9 @@ type Tools struct {
 	// long as no box mounts a tool: whoever adds the mounts sets it. It may only
 	// read the store and must take no lock of the Library's (toolstore.Store.Sweep).
 	Keep func(arch, entry, vid string) bool
+	// Shared says whether the box VM sees a folder of this machine: ErrNotShared when
+	// it does not yet, another error when that cannot be told. Nil: there is no VM.
+	Shared func(host string) error
 }
 
 // keep is Keep, also when that is nil.
@@ -82,6 +86,9 @@ func (s *Service) SetTools(t *Tools) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tools = t
+	if s.toolHas == nil {
+		s.toolHas = make(chan struct{}, 1)
+	}
 }
 
 func (s *Service) toolset() *Tools {
@@ -496,25 +503,33 @@ func (s *Service) ToolStates() map[string]ToolState {
 			st, stErr = t.Store.State()
 			s.logToolFault(stErr)
 		}
-		v := ToolState{State: ToolNotInstalled}
-		rec, ready := t.current(st, e.Name, arch)
-		if ready {
-			v.State, v.Installed = ToolReady, rec.Version
-		} else if _, ok := e.Tool.fileFor(arch); !ok {
-			v.State = ToolNoArch
-		} else if stErr != nil {
-			v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
-		} else if f, ok := st.Failed[e.Name][arch]; ok && f.Code != toolstore.CodeCancelled {
-			// A cancelled install is what the user wanted, not a failure.
-			ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
-			v.State, v.FailedCode, v.FailedText = ToolFailed, ref.Code, ref.Text
-		}
+		_, v := t.standing(st, stErr, e, arch)
 		if len(t.active(e.Name)) > 0 {
 			v = ToolState{State: ToolInstalling, Installed: v.Installed}
 		}
 		out[e.Name] = v
 	}
 	return out
+}
+
+// standing is how the tool e stands for arch, whatever its running install does:
+// with ToolReady also the record of the version in use. st and stErr are the
+// store's State.
+func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch toolstore.Arch) (toolstore.Record, ToolState) {
+	if rec, ok := t.current(st, e.Name, arch); ok {
+		return rec, ToolState{State: ToolReady, Installed: rec.Version}
+	}
+	v := ToolState{State: ToolNotInstalled}
+	if _, ok := e.Tool.fileFor(arch); !ok {
+		v.State = ToolNoArch
+	} else if stErr != nil {
+		v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
+	} else if f, ok := st.Failed[e.Name][arch]; ok && f.Code != toolstore.CodeCancelled {
+		// A cancelled install is what the user wanted, not a failure.
+		ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
+		v.State, v.FailedCode, v.FailedText = ToolFailed, ref.Code, ref.Text
+	}
+	return toolstore.Record{}, v
 }
 
 // logToolFault logs why state.json cannot be read, once until that changes: the page

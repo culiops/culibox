@@ -18,8 +18,6 @@ import (
 const (
 	// ReasonNotInLibrary is a pick the Library has no entry for [Q8].
 	ReasonNotInLibrary = "is not in the library"
-	// ReasonToolMissing is a tool pick whose tool is not installed.
-	ReasonToolMissing = "not installed yet"
 	// ReasonTokenChoiceFmt names the provider's label [Q3] (draft words, #448).
 	ReasonTokenChoiceFmt = "choose which %s tokens it uses"
 	// ReasonTokenStaleFmt is one chosen token that is no longer in the project:
@@ -173,9 +171,8 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			continue
 		}
 		if kind == KindTool {
-			// No session gets a tool yet, so a pick of one is only a line. It
-			// must never reach resolveMCP.
-			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeToolMissing, Entry: p.Name, Reason: ReasonToolMissing})
+			// A tool adds no server, skill or plugin either: ResolveTools gives
+			// its mount or its line. It must never reach resolveMCP.
 			continue
 		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == kind && e.Name == p.Name })

@@ -46,7 +46,7 @@ func TestWireLibraryTools(t *testing.T) {
 		return ctx.Err()
 	}
 	layer := &boxLayer{dockerBin: "/usr/bin/docker", dockerArgs: []string{"--context", "here"}, stateRoot: state}
-	tools, stop := wireLibraryTools(svc, layer, "img:1", "DEV", nil, docker)
+	tools, stop := wireLibraryTools(svc, &fakeToolSessions{}, layer, "img:1", "DEV", nil, docker)
 	if tools == nil || stop == nil {
 		t.Fatal("the tool store is off")
 	}
@@ -114,10 +114,10 @@ func TestWireLibraryToolsOff(t *testing.T) {
 	log.SetOutput(&said)
 	defer log.SetOutput(os.Stderr)
 	layer := &boxLayer{dockerBin: "docker", stateRoot: state}
-	if tools, _ := wireLibraryTools(nil, layer, "img:1", "DEV", nil, nil); tools != nil {
+	if tools, _ := wireLibraryTools(nil, &fakeToolSessions{}, layer, "img:1", "DEV", nil, nil); tools != nil {
 		t.Error("on without the Library")
 	}
-	if tools, _ := wireLibraryTools(svc, nil, "img:1", "DEV", nil, nil); tools != nil {
+	if tools, _ := wireLibraryTools(svc, &fakeToolSessions{}, nil, "img:1", "DEV", nil, nil); tools != nil {
 		t.Error("on without docker")
 	}
 	if said.Len() != 0 {
@@ -127,7 +127,7 @@ func TestWireLibraryToolsOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "tools"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if tools, _ := wireLibraryTools(svc, layer, "img:1", "DEV", nil, nil); tools != nil || !strings.Contains(said.String(), "installing tools is off") {
+	if tools, _ := wireLibraryTools(svc, &fakeToolSessions{}, layer, "img:1", "DEV", nil, nil); tools != nil || !strings.Contains(said.String(), "installing tools is off") {
 		t.Errorf("tools %v, said %q", tools, said.String())
 	}
 	if svc.ToolStates() != nil {
@@ -143,7 +143,7 @@ func TestStartLibraryTools(t *testing.T) {
 		stop := startLibraryTools(
 			func(context.Context) error { steps = append(steps, "boot"); return errors.New("no docker") },
 			func() error { steps = append(steps, "sweep"); return errors.New("in use") },
-			time.Minute, func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+			nil, time.Minute, func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
 		time.Sleep(2*time.Minute + time.Second)
 		stop()
 		n := len(steps)
@@ -162,7 +162,7 @@ func TestStartLibraryTools(t *testing.T) {
 func TestStopLibraryToolsDuringTheBoot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stop := startLibraryTools(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-			func() error { t.Error("swept after the stop"); return nil }, time.Minute, t.Errorf)
+			func() error { t.Error("swept after the stop"); return nil }, nil, time.Minute, t.Errorf)
 		synctest.Wait()
 		stop()
 	})
@@ -177,7 +177,7 @@ func TestStopLibraryToolsWaitsForTheSweep(t *testing.T) {
 			{retentionStopWait + time.Minute, retentionStopWait},
 		} {
 			stop := startLibraryTools(func(context.Context) error { return nil },
-				func() error { time.Sleep(c.sweep); return nil }, time.Hour, t.Errorf)
+				func() error { time.Sleep(c.sweep); return nil }, nil, time.Hour, t.Errorf)
 			synctest.Wait()
 			from := time.Now()
 			stop()
@@ -215,7 +215,7 @@ func TestServeWiresTheLibraryTools(t *testing.T) {
 	}
 	last := -1
 	for _, re := range []string{
-		`(?m)^\s*libTools, stopLibraryTools = wireLibraryTools\(libSvc, layer, cfg\.BoxImageOrDefault\(\), cfg\.BoxInstance\(\), web\.LibraryToolAudit\(storeAudit\), toolstore\.DockerExec\)$`,
+		`(?m)^\s*libTools, stopLibraryTools = wireLibraryTools\(libSvc, mgr, layer, cfg\.BoxImageOrDefault\(\), cfg\.BoxInstance\(\), web\.LibraryToolAudit\(storeAudit\), toolstore\.DockerExec\)$`,
 		`(?m)^\s*srv\.LibraryTools = libTools$`,
 		`(?m)^\s*StopLibraryTools:\s+stopLibraryTools,$`,
 	} {
@@ -236,7 +236,7 @@ func TestLibraryServiceRemovesAToolsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	docker := func(context.Context, []string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
-	_, stop := wireLibraryTools(svc, &boxLayer{dockerBin: "docker", stateRoot: state}, "img:1", "DEV", nil, docker)
+	_, stop := wireLibraryTools(svc, &fakeToolSessions{}, &boxLayer{dockerBin: "docker", stateRoot: state}, "img:1", "DEV", nil, docker)
 	defer stop()
 	e := library.Entry{Name: "mine", Kind: library.KindTool, Source: library.Source{Type: library.SourceRelease}, Tool: &library.ToolSpec{Version: "1",
 		Files: []library.ToolFile{{Arch: "amd64", URL: "https://example.com/tool.zip", SHA256: strings.Repeat("ab", 32), Size: 1, Format: "zip"}}, Programs: []library.ToolProgram{{Name: "tool", Path: "tool"}}}}

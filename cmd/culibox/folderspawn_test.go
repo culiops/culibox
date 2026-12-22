@@ -234,7 +234,7 @@ func TestLibraryPreviewFuncToolFolders(t *testing.T) {
 	for _, bin := range []string{"claude", "bash"} {
 		p.Bin = bin
 		h := &fakeLibHooks{set: library.SessionSet{Skills: []library.SkillCopy{{Name: "pre-flight"}}, Drops: []bundle.Drop{{Kind: "skill", Name: "x", Code: bundle.CodeImage}}}}
-		pv, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return config.Bindings{} }, h, src, r.h, false)("p", account.Resolved{IsDefault: true}, p)
+		pv, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return config.Bindings{} }, h, src, r.h, nil, false)("p", account.Resolved{IsDefault: true}, p)
 		if err != nil {
 			t.Fatal(err)
 		}

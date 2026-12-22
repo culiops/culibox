@@ -151,6 +151,11 @@ type sessionMeta struct {
 	// after a restart and once they are out of the Library (holdToolFolders).
 	// Records from before lack them and read as none.
 	ToolFolders []string `json:"tool_folders,omitempty"`
+	// Tools are the tool versions the session's box has mounted
+	// (library.ToolVersion.String), fixed at spawn: the tool store keeps them for
+	// as long as the session runs (KeepsTool). Records from before lack them and
+	// read as none.
+	Tools []string `json:"tools,omitempty"`
 	// WorkspaceRoot is Info.WorkspaceRoot as computed at spawn. Records from
 	// before it lack it and have it computed once at load.
 	WorkspaceRoot string `json:"workspace_root,omitempty"`

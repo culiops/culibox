@@ -251,6 +251,7 @@ type Service struct {
 	toolArchAt  time.Time
 	toolArchAsk chan struct{} // closed when the question that runs is answered
 	toolFault   string        // why state.json cannot be read, as last logged
+	toolHas     chan struct{} // holds one entry while the image is asked for programs (boxHas)
 	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
 
 	// folders is what the checks of a folder need (SetFolderEnv), guarded by mu;

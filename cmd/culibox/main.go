@@ -750,7 +750,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// The daily look at each skill's source: it keeps the update bookkeeping
 		// and stores candidates that waited; it never switches a version.
 		stopLibraryUpdates = startLibraryUpdates(cfg, libStore, libSvc.Fetcher(), log.Printf)
-		libTools, stopLibraryTools = wireLibraryTools(libSvc, layer, cfg.BoxImageOrDefault(), cfg.BoxInstance(), web.LibraryToolAudit(storeAudit), toolstore.DockerExec)
+		libTools, stopLibraryTools = wireLibraryTools(libSvc, mgr, layer, cfg.BoxImageOrDefault(), cfg.BoxInstance(), web.LibraryToolAudit(storeAudit), toolstore.DockerExec)
 	}
 
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
@@ -1305,7 +1305,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
 		srv.LibraryTools = libTools
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), brokerSvc != nil)
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), mgr.StoreTools(), brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {

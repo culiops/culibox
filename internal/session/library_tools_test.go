@@ -1,0 +1,457 @@
+package session
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/library"
+)
+
+// fakeStoreTools is a tool store that holds tools, answering through the
+// Library's own rules.
+type fakeStoreTools struct {
+	mu      sync.Mutex
+	tools   map[string]library.InstalledTool
+	has     []string // what the box image has
+	mcp     []string // tools an MCP server runs from
+	asked   int
+	onAsk   func(n int) // runs before the n-th answer (from 1), outside the lock
+	held    int
+	ended   int
+	onEnded func()
+}
+
+func (f *fakeStoreTools) SessionTools(picks []config.LibraryPick) (library.SessionTools, func()) {
+	f.mu.Lock()
+	f.asked++
+	n, fn := f.asked, f.onAsk
+	f.mu.Unlock()
+	if fn != nil {
+		fn(n)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var entries []library.Entry
+	for name := range f.tools {
+		entries = append(entries, library.Entry{Name: name, Kind: library.KindTool})
+	}
+	var out library.SessionTools
+	out.Mounts, out.Path, out.Loaded, out.Drops = library.ResolveTools(entries, picks, f.mcp, func(name string) (library.InstalledTool, library.ToolState) {
+		tool := f.tools[name]
+		if tool.Vid == "" {
+			return tool, library.ToolState{State: library.ToolNotInstalled}
+		}
+		return tool, library.ToolState{State: library.ToolReady}
+	})
+	for i, l := range out.Loaded {
+		for _, p := range l.Programs {
+			if slices.Contains(f.has, p) {
+				out.Loaded[i].BoxHas = append(out.Loaded[i].BoxHas, p)
+			}
+		}
+	}
+	f.held++
+	return out, sync.OnceFunc(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.held--
+	})
+}
+
+func (f *fakeStoreTools) SessionEnded() {
+	f.mu.Lock()
+	f.ended++
+	fn := f.onEnded
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (f *fakeStoreTools) set(name, vid string, ino uint64, programs ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tools == nil {
+		f.tools = map[string]library.InstalledTool{}
+	}
+	f.tools[name] = library.InstalledTool{ToolVersion: library.ToolVersion{Entry: name, Vid: vid, Host: toolHost(name, vid), ID: folderID(ino)}, Programs: programs}
+}
+
+func (f *fakeStoreTools) counts() (asked, held, ended int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked, f.held, f.ended
+}
+
+func toolHost(name, vid string) string { return "/data/tools/store/amd64/" + name + "/" + vid }
+
+// storeRig is toolManager with a tool store that has tofu and kctx.
+func storeRig(t *testing.T, picks []config.LibraryPick, folders ...ToolFolder) (toolRig, *fakeStoreTools) {
+	t.Helper()
+	r := toolManager(t, toolLauncher{picks: picks}, nil, folders...)
+	st := &fakeStoreTools{}
+	st.set("tofu", "1.12.5", 21, "tofu")
+	st.set("kctx", "0.9-ab", 22, "kctx", "kns")
+	r.m.SetStoreTools(st)
+	return r, st
+}
+
+func storeMount(name, vid string, ino uint64) box.Mount {
+	mt := box.ToolMount(toolHost(name, vid), "/opt/culibox-tools/"+name+"/"+vid, folderID(ino))
+	mt.ReplacedMsg = toolReplacedMsg
+	return mt
+}
+
+func TestSpawnToolMountsReadOnly(t *testing.T) {
+	// A project with tools only, no folder of its own.
+	picks := []config.LibraryPick{pick("tool", "tofu"), pick("mcp", "grafana"), pick("tool", "kctx")}
+	ws := t.TempDir()
+	r, st := storeRig(t, picks)
+	r.spawn(t, "p", ws)
+	want := []box.Mount{storeMount("kctx", "0.9-ab", 22), storeMount("tofu", "1.12.5", 21)}
+	if ms := r.boxes.lastRO; len(ms) < 2 || !reflect.DeepEqual(ms[len(ms)-2:], want) {
+		t.Errorf("mounts = %+v, want them to end in %+v", ms, want)
+	}
+	for _, mt := range want {
+		if !mt.CheckID || mt.ID == nil {
+			t.Errorf("%s is not checked by identity", mt.Host)
+		}
+	}
+	if got := envOf(r.boxes.lastEnv, config.ToolPathEnv); !slices.Equal(got, []string{"/opt/culibox-tools/kctx/0.9-ab/bin:/opt/culibox-tools/tofu/1.12.5/bin"}) {
+		t.Errorf("%s = %q", config.ToolPathEnv, got)
+	}
+	if n := r.tools.checks(); n != 0 {
+		t.Errorf("the folders were checked %d times for a project without one", n)
+	}
+	if asked, held, _ := st.counts(); asked != 2 || held != 0 {
+		t.Errorf("asked %d times, %d answers still held after the start", asked, held)
+	}
+
+	shell := toolManager(t, toolLauncher{picks: picks, bin: "/bin/bash"}, nil)
+	shell.m.SetStoreTools(st)
+	shell.spawn(t, "p", ws)
+	if a, s := r.boxes.lastKey.Tools, shell.boxes.lastKey.Tools; a == "" || a != s || a != config.ToolsHash([]string{want[0].Host, want[1].Host}) {
+		t.Errorf("key.Tools: agent %q, shell %q", a, s)
+	}
+	if ms := shell.boxes.lastRO; len(ms) < 2 || !reflect.DeepEqual(ms[len(ms)-2:], want) {
+		t.Errorf("the shell's mounts = %+v", ms)
+	}
+}
+
+func TestSpawnHostTierIgnoresTools(t *testing.T) {
+	r, st := storeRig(t, []config.LibraryPick{pick("tool", "tofu")})
+	s, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir(), Runtime: config.RuntimeHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
+	if asked, _, _ := st.counts(); asked != 0 || len(s.Info().BundleDrops) != 0 {
+		t.Errorf("a host spawn asked %d times, says %v", asked, s.Info().BundleDrops)
+	}
+}
+
+func TestToolPathOnlyProjectTools(t *testing.T) {
+	r, _ := storeRig(t, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu"), pick("tool", "gone")}, opsFolder())
+	s := r.spawn(t, "p", t.TempDir())
+	if got := envOf(r.boxes.lastEnv, config.ToolPathEnv); !slices.Equal(got, []string{"/opt/culibox-tools/tofu/1.12.5/bin:/srv/ops"}) {
+		t.Errorf("%s = %q, want the project's tool, then its folder", config.ToolPathEnv, got)
+	}
+	if ms := toolMounts(r.boxes.lastRO, toolHost("kctx", "0.9-ab")); ms != nil {
+		t.Errorf("a tool that is off is mounted: %+v", ms)
+	}
+	if want := []bundle.Drop{{Kind: "tool", Name: "gone", Entry: "gone", Code: bundle.CodeNotInLibrary, Reason: library.ReasonNotInLibrary}}; !reflect.DeepEqual(s.Info().BundleDrops, want) {
+		t.Errorf("drops = %+v", s.Info().BundleDrops)
+	}
+
+	// Without a tool store the pick still has its line.
+	r = toolManager(t, toolLauncher{picks: []config.LibraryPick{pick("tool", "tofu")}}, nil)
+	s = r.spawn(t, "p", t.TempDir())
+	if d := s.Info().BundleDrops; len(d) != 1 || d[0] != library.NotInBox(library.KindTool, "tofu", "tofu") || r.boxes.lastKey.Tools != "" {
+		t.Errorf("without a store: drops %+v, key %q", d, r.boxes.lastKey.Tools)
+	}
+}
+
+// A tool that only an MCP server runs from is in the box and not on the path.
+func TestSpawnToolMountedOffThePath(t *testing.T) {
+	r, st := storeRig(t, []config.LibraryPick{pick("mcp", "srv")})
+	st.mcp = []string{"kctx"}
+	r.spawn(t, "p", t.TempDir())
+	if ms := toolMounts(r.boxes.lastRO, toolHost("kctx", "0.9-ab")); len(ms) != 1 || r.boxes.lastKey.Tools == "" {
+		t.Errorf("mounts %+v, key %q", r.boxes.lastRO, r.boxes.lastKey.Tools)
+	}
+	if got := envOf(r.boxes.lastEnv, config.ToolPathEnv); got != nil {
+		t.Errorf("%s = %q", config.ToolPathEnv, got)
+	}
+}
+
+func TestToolPathCap32(t *testing.T) {
+	st := &fakeStoreTools{mcp: []string{"srv"}}
+	st.set("srv", "1", 1, "srv") // mounted only: it takes no place on the path
+	picks := []config.LibraryPick{pick("folder", "a"), pick("folder", "b")}
+	for i := range config.MaxToolPathEntries - 1 {
+		name := fmt.Sprintf("t%02d", i)
+		st.set(name, "1", uint64(i+10), name)
+		picks = append(picks, pick("tool", name))
+	}
+	folders := &fakeToolFolders{folders: []ToolFolder{{Name: "a", Path: "/srv/a", Programs: []string{"x"}}, {Name: "b", Path: "/srv/b", Programs: []string{"t00"}}}}
+	s := composeTools(toolSources{folders, st}, picks, "", nil)
+	v, err := s.pathValue()
+	if dirs := strings.Split(v, ":"); err != nil || len(dirs) != config.MaxToolPathEntries || dirs[0] != "/opt/culibox-tools/t00/1/bin" || dirs[31] != "/srv/a" {
+		t.Errorf("path = %q, %v", v, err)
+	}
+	// What does not fit is not mounted, not held and takes nobody's name.
+	if len(s.parts) != 33 || len(s.folders) != 1 || !slices.Equal(s.folderPaths(), []string{"/srv/a"}) {
+		t.Errorf("%d parts, folders %+v", len(s.parts), s.folders)
+	}
+	if want := []bundle.Drop{bundle.ToolCapDrop("folder", "b", 32)}; !reflect.DeepEqual(s.drops, want) {
+		t.Errorf("drops = %+v, want %+v", s.drops, want)
+	}
+	// One more tool: it is the folder that gives way, then the last tool by name.
+	st.set("u1", "1", 90, "u1")
+	st.set("u2", "1", 91, "u2")
+	s = composeTools(toolSources{folders, st}, append(picks, pick("tool", "u2"), pick("tool", "u1")), "", nil)
+	if want := []bundle.Drop{bundle.ToolCapDrop("tool", "u2", 32), bundle.ToolCapDrop("folder", "a", 32), bundle.ToolCapDrop("folder", "b", 32)}; !reflect.DeepEqual(s.drops, want) {
+		t.Errorf("drops = %+v, want %+v", s.drops, want)
+	}
+	if len(s.tools) != 32 || slices.ContainsFunc(s.tools, func(l library.LoadedTool) bool { return l.Name == "u2" }) {
+		t.Errorf("loaded %+v", s.tools)
+	}
+}
+
+func TestToolsHashCoversBothSlices(t *testing.T) {
+	key := func(picks ...config.LibraryPick) string {
+		r, _ := storeRig(t, picks, opsFolder())
+		r.spawn(t, "p", t.TempDir())
+		if n, w := r.boxes.nameKey.Tools, r.boxes.lastKey.Tools; r.boxes.nameCalls > 0 && n != w {
+			t.Errorf("the box is named for %q and made for %q", n, w)
+		}
+		return r.boxes.lastKey.Tools
+	}
+	folder := key(pick("folder", "ops"))
+	one := key(pick("folder", "ops"), pick("tool", "tofu"))
+	two := key(pick("folder", "ops"), pick("tool", "tofu"), pick("tool", "kctx"))
+	if folder == "" || folder == one || one == two || one == key(pick("tool", "tofu")) {
+		t.Errorf("keys %q, %q, %q", folder, one, two)
+	}
+	if again := key(pick("tool", "kctx"), pick("folder", "ops"), pick("tool", "tofu")); again != two {
+		t.Errorf("the order of the ticks changed the box: %q, %q", again, two)
+	}
+}
+
+func TestToolPathShadowing(t *testing.T) {
+	st := &fakeStoreTools{has: []string{"helm", "jq"}}
+	st.set("a", "1", 1, "helm", "one", "same")
+	st.set("b", "1", 2, "same", "two")
+	folders := &fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", BoxHas: []string{"jq"}, Programs: []string{"two", "helm", "jq", "own", "one", "two\n"}}}}
+	s := composeTools(toolSources{folders, st}, []config.LibraryPick{pick("folder", "ops"), pick("tool", "b"), pick("tool", "a")}, "", nil)
+	want := []bundle.Drop{
+		bundle.ToolShadowDrop("tool", "a", "helm"), // the image has it
+		bundle.ToolShadowDrop("tool", "b", "same"), // a comes first
+		bundle.ToolShadowDrop("folder", "ops", "one"), bundle.ToolShadowDrop("folder", "ops", "two"),
+	}
+	if !reflect.DeepEqual(s.drops, want) {
+		t.Errorf("drops =\n%+v, want\n%+v", s.drops, want)
+	}
+	if len(s.parts) != 3 {
+		t.Errorf("%d parts; a tool stays on the path for its other programs", len(s.parts))
+	}
+}
+
+func TestSpawnToolVersionChangedBeforeWrap(t *testing.T) {
+	for name, change := range map[string]func(st *fakeStoreTools){
+		"uninstalled":     func(st *fakeStoreTools) { st.set("tofu", "", 0) },
+		"another version": func(st *fakeStoreTools) { st.set("tofu", "1.12.6", 30, "tofu") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, st := storeRig(t, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu")}, opsFolder())
+			st.onAsk = func(n int) {
+				if n == 2 {
+					change(st)
+				}
+			}
+			_, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+			if err == nil || err.Error() != "A tool of this project changed while the session started. Start it again." {
+				t.Fatalf("err = %v", err)
+			}
+			if next, _, ok := box.NextOf(err); !ok || next != box.NextRetry || !errors.Is(err, box.ErrUnboxableWorkspace) {
+				t.Errorf("err %#v: next %q; want a refusal the page shows with Try again", err, next)
+			}
+			if w, _, _ := r.boxes.counts(); w != 0 {
+				t.Error("a box was made")
+			}
+			if _, held, _ := st.counts(); held != 0 || len(r.tools.holds()) != 0 {
+				t.Errorf("a refused spawn still holds %d answers and %v", held, r.tools.holds())
+			}
+		})
+	}
+	// The folder that failed keeps its own words, with a tool beside it.
+	r, _ := storeRig(t, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu")}, opsFolder())
+	r.tools.onCheck = func(n int) {
+		if n == 2 {
+			r.tools.set()
+		}
+	}
+	if _, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()}); !errors.Is(err, errToolsChanged) {
+		t.Errorf("a folder that changed: %v", err)
+	}
+	// The mount carries the identity of the last look.
+	r, st := storeRig(t, []config.LibraryPick{pick("tool", "tofu")})
+	st.onAsk = func(n int) {
+		if n == 2 {
+			st.set("tofu", "1.12.5", 31, "tofu")
+		}
+	}
+	r.spawn(t, "p", t.TempDir())
+	if ms := toolMounts(r.boxes.lastRO, toolHost("tofu", "1.12.5")); !reflect.DeepEqual(ms, []box.Mount{storeMount("tofu", "1.12.5", 31)}) {
+		t.Errorf("mounts = %+v", ms)
+	}
+}
+
+// From the first check until the record is written the version is held; from then
+// on the record keeps it.
+func TestSessionRecordsToolVersions(t *testing.T) {
+	r, st := storeRig(t, []config.LibraryPick{pick("tool", "tofu"), pick("tool", "kctx"), pick("folder", "ops")}, opsFolder())
+	side := filepath.Join(t.TempDir(), "sessions.json")
+	if err := r.m.SetSidecarPath(side); err != nil {
+		t.Fatal(err)
+	}
+	r.boxes.onWrap = func() {
+		if _, held, _ := st.counts(); held == 0 || r.m.KeepsTool("tofu", "1.12.5") {
+			t.Errorf("before the record: %d answers held", held)
+		}
+	}
+	s := r.spawn(t, "p", t.TempDir())
+	var rec map[string]sessionMeta
+	if b, err := os.ReadFile(side); err != nil || json.Unmarshal(b, &rec) != nil || !slices.Equal(rec[s.ID].Tools, []string{"kctx@0.9-ab", "tofu@1.12.5"}) {
+		t.Fatalf("the record holds %+v, %v", rec[s.ID], err)
+	}
+	for v, want := range map[[2]string]bool{{"tofu", "1.12.5"}: true, {"kctx", "0.9-ab"}: true, {"tofu", "1.12"}: false, {"tofu", "1.12.6"}: false, {"ops", ""}: false} {
+		if got := r.m.KeepsTool(v[0], v[1]); got != want {
+			t.Errorf("KeepsTool(%v) = %v", v, got)
+		}
+	}
+
+	// A failed start lets go and records nothing.
+	r.boxes.onWrap = nil
+	r.boxes.wrapErr = errors.New("no")
+	if _, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()}); err == nil {
+		t.Fatal("it started")
+	}
+	if _, held, _ := st.counts(); held != 0 {
+		t.Errorf("%d answers held after a failed start", held)
+	}
+
+	// The end of the session frees them, and the store is told after that.
+	var free atomic.Bool
+	st.mu.Lock()
+	st.onEnded = func() {
+		if !r.m.KeepsTool("tofu", "1.12.5") {
+			free.Store(true)
+		}
+	}
+	st.mu.Unlock()
+	if err := r.m.Kill(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !free.Load() {
+		t.Error("the store was not told once the versions were free")
+	}
+}
+
+// An agent that ends by itself keeps its record for a while: the version is free
+// all the same.
+func TestToolVersionFreeOnceTheAgentExits(t *testing.T) {
+	l := toolLauncher{picks: []config.LibraryPick{pick("tool", "tofu")}}
+	l.argv, l.runtime = []string{"sh", "-c", "exit 0"}, config.RuntimeBox
+	r := toolManager(t, l, nil)
+	st := &fakeStoreTools{}
+	st.set("tofu", "1.12.5", 21, "tofu")
+	free := make(chan bool, 1)
+	st.onEnded = func() { free <- !r.m.KeepsTool("tofu", "1.12.5") }
+	r.m.SetStoreTools(st)
+	if err := r.m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+		t.Fatal(err)
+	}
+	s := r.spawn(t, "p", t.TempDir())
+	select {
+	case ok := <-free:
+		if _, there := r.m.sidecar.all()[s.ID]; !ok || !there {
+			t.Errorf("free %v, record there %v", ok, there)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the store was not told")
+	}
+}
+
+// Before the sessions are attached again after a restart, every record without an
+// end counts as running, and so does one whose session could not be attached.
+func TestKeepsToolAfterARestart(t *testing.T) {
+	side := filepath.Join(t.TempDir(), "sessions.json")
+	if err := os.WriteFile(side, []byte(`{
+		"p-1":{"agent":"p","runtime":"box","box":"b","tools":["tofu@1"]},
+		"p-2":{"agent":"p","runtime":"box","box":"b","tools":["kctx@1"]},
+		"p-3":{"agent":"p","runtime":"box","box":"b","tools":["old@1"],"ended_at":"2026-12-01T00:00:00Z"},
+		"p-4":{"agent":"p","runtime":"box","box":"b","tools":["off@1"],"stopped_at":"2026-12-01T00:00:00Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	be := newFakeBackend()
+	be.seedLive("p-1")
+	m := NewManager(toolLauncher{}, failingAttachBackend{be}, 1<<10, time.Minute)
+	if !m.KeepsTool("any", "1") {
+		t.Error("without records nobody knows what runs, so everything stays")
+	}
+	if err := m.SetSidecarPath(side); err != nil {
+		t.Fatal(err)
+	}
+	keeps := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, n := range []string{"tofu", "kctx", "old", "off"} {
+			if m.KeepsTool(n, "1") {
+				got = append(got, n)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: kept %q, want %q", when, got, want)
+		}
+	}
+	keeps("before Reconcile", "tofu", "kctx")
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	keeps("after Reconcile", "tofu") // p-2's agent did not survive
+}
+
+func TestPreviewLibraryShowsToolLines(t *testing.T) {
+	st := &fakeStoreTools{has: []string{"kns"}}
+	st.set("tofu", "", 0)
+	st.set("kctx", "1", 5, "kctx", "kns")
+	f := &fakeToolFolders{folders: []ToolFolder{opsFolder()}}
+	pv := PreviewTools(f, st, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu"), pick("tool", "kctx"), pick("mcp", "x")}, nil)
+	if want := []library.LoadedTool{{Name: "kctx", Programs: []string{"kctx", "kns"}, BoxHas: []string{"kns"}}}; !reflect.DeepEqual(pv.Tools, want) {
+		t.Errorf("tools = %+v", pv.Tools)
+	}
+	if !reflect.DeepEqual(pv.Folders, []ToolFolder{opsFolder()}) {
+		t.Errorf("folders = %+v", pv.Folders)
+	}
+	if want := []bundle.Drop{bundle.ToolDrop("tofu", bundle.CodeToolMissing), bundle.ToolShadowDrop("tool", "kctx", "kns")}; !reflect.DeepEqual(pv.LeftOut, want) {
+		t.Errorf("left out = %+v, want %+v", pv.LeftOut, want)
+	}
+	if _, held, _ := st.counts(); held != 0 || len(f.holds()) != 0 {
+		t.Errorf("a preview holds %d answers and %v", held, f.holds())
+	}
+}
