@@ -14,7 +14,7 @@ const { iconStubs } = require("./iconpage.js");
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const SCRIPTS = [...read("index.html").matchAll(/<script src="\/([\w-]+\.js)"/g)].map((m) => m[1]);
-const NEEDED = ["shellnest.js", "vmfolders.js", "libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"];
+const NEEDED = ["shellnest.js", "vmfolders.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"];
 
 const folder = (name, p, programs, onIn) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: onIn });
 const FOLDERS = [
@@ -140,10 +140,10 @@ test("the kind's words are the founder's name, and libraryfolders.js loads befor
   assert.ok(SCRIPTS.indexOf("libraryfolders.js") >= 0 && SCRIPTS.indexOf("libraryfolders.js") < SCRIPTS.indexOf("librarypage.js"));
 });
 
-test("the tables are MCP servers, Skills, Plugins, Program folders, then Apps; the folder table draws even when empty", async () => {
+test("the tables are MCP servers, Skills, Plugins, Program folders, Tools, then Apps; the folder table draws even when empty", async () => {
   const p = page({ api: libApi({}, { entries: FOLDERS.concat(APP) }).api });
   await p.lex("loadLibrary")();
-  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "apps"]);
+  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools", "apps"]);
   const sec = section(p, "folders");
   const h2 = sec.children[0].children[0];
   assert.strictEqual(h2.textContent, "Program folders");
@@ -306,7 +306,7 @@ test("step 1's help line ends with the sentence about a folder", async () => {
   const flow = p.lex("libpAddStart")();
   const ask = await asks(p, 1);
   const kids = ask.input.parent.children;
-  assert.strictEqual(kids[kids.indexOf(ask.input) + 1].textContent, "A git repository that holds skills or Claude Code plugins, or the address of an MCP server. Or the full path of a folder on this machine that holds your own programs.");
+  assert.strictEqual(kids[kids.indexOf(ask.input) + 1].textContent, "A git repository that holds skills or Claude Code plugins, the address of an MCP server, or a download of a program for Linux. Or the full path of a folder on this machine that holds your own programs.");
   answer(ask, "cancel");
   await flow;
 });

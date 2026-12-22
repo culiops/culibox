@@ -83,6 +83,9 @@ var (
 	// reads (maxFileBytes). Nothing is written, so the file on disk stays the
 	// one that loads; the change is refused instead of making the store damaged.
 	ErrIndexTooLarge = errors.New("library: the change would make library.json too large")
+	// ErrListNotRead: library.json is on the disk and this run has not read it: it
+	// was put back, or came, after the start. Writing would lose what it names.
+	ErrListNotRead = errors.New(ListNotReadText)
 )
 
 // newerError is the load error for a file from a newer CuliBox.
@@ -120,6 +123,7 @@ type Store struct {
 	kept         []json.RawMessage    // rows left out of added, written back untouched
 	leftOut      []string
 	loadErr      error
+	listed       bool // library.json was read or written by this run
 }
 
 // Open opens (and creates, 0700) <dataDir>/library and loads library.json. A
@@ -213,6 +217,8 @@ func (s *Store) LeftOut() []string {
 	return slices.Clone(s.leftOut)
 }
 
+// load reads library.json, and sets listed when it did: a second look at the disk
+// could find what load did not read.
 func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, leftOut []string, err error) {
 	file := filepath.Join(s.dir, FileName)
 	f, err := root.Open(FileName)
@@ -283,6 +289,7 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
+	s.listed = true
 	return entries, kept, leftOut, nil
 }
 
@@ -499,8 +506,8 @@ func (s *Store) keptRow(k Kind, name string) bool {
 func (s *Store) vacant(k Kind, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.writableLocked(); err != nil {
+		return err
 	}
 	if _, ok := s.get(k, name); ok || s.keptRow(k, name) {
 		return fmt.Errorf("%w: %s %s", ErrNameTaken, k, name)
@@ -550,8 +557,8 @@ func (s *Store) reserved() []string {
 func (s *Store) Add(e Entry, filesDir, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.writableLocked(); err != nil {
+		return err
 	}
 	e.Origin = OriginAdded
 	if err := e.Validate(); err != nil {
@@ -1010,7 +1017,45 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if len(b) > maxFileBytes {
 		return ErrIndexTooLarge
 	}
-	return writeFile(root, FileName, b)
+	// Asked again: it can have come since the change began.
+	if err := s.writableLocked(); err != nil {
+		return err
+	}
+	if err := writeFile(root, FileName, b); err != nil {
+		return err
+	}
+	s.listed = true
+	return nil
+}
+
+// hasList reports whether library.json is on the disk and this run knows what it
+// says. Without that, an entry that is not here may be in a file somebody moved
+// aside to repair it.
+func (s *Store) hasList() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasListLocked()
+}
+
+func (s *Store) hasListLocked() bool { return s.listed && s.fileThere() }
+
+// fileThere reports whether something is at library.json's place, a link too.
+func (s *Store) fileThere() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, FileName))
+	return err == nil
+}
+
+// writableLocked is why library.json must not be written now, or nil: it did not
+// load, or it is there and this run neither read nor wrote it. No file at all is a
+// new library, and the first write makes the file this run's own.
+func (s *Store) writableLocked() error {
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if !s.listed && s.fileThere() {
+		return ErrListNotRead
+	}
+	return nil
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this
@@ -1183,7 +1228,9 @@ func (v Version) clone() Version {
 // never followed). The folders of a row the file keeps but this build left
 // out are left alone. It is cleanup after a failed removal and is not audited. It
 // refuses to run when library.json was not loaded, since then nothing says
-// what is live. Kind folders this build does not know are left alone.
+// what is live. The same without a list (hasList), which is no error: it removes
+// nothing and logs one line when there is something it keeps. Kind folders this
+// build does not know are left alone.
 func (s *Store) SweepVersions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1226,6 +1273,14 @@ func (s *Store) SweepVersions() error {
 		if err := removeRel(root, rel); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if !s.hasListLocked() {
+		if s.logf != nil && slices.ContainsFunc(list("versions"), func(kd fs.DirEntry) bool {
+			return kd.IsDir() && Kind(kd.Name()).Known() && len(list(path.Join("versions", kd.Name()))) > 0
+		}) {
+			s.logf("library: keeping the version folders of skills and plugins the Library does not name: %s was not there to read", FileName)
+		}
+		return errors.Join(errs...)
 	}
 	for _, kd := range list("versions") {
 		k := Kind(kd.Name())

@@ -1242,6 +1242,9 @@ func TestSweepToolsRemovesWhatNoEntryNames(t *testing.T) {
 	g := newToolEnv(t)
 	g.ship("shiptool")
 	g.install("shiptool")
+	if err := g.svcEnv.st.Add(mcpEntry("plain"), "", "web"); err != nil { // so there is a list
+		t.Fatal(err)
+	}
 	old := shipped
 	shipped = shipped[:len(shipped)-1]
 	defer func() { shipped = old }()
@@ -1253,8 +1256,113 @@ func TestSweepToolsRemovesWhatNoEntryNames(t *testing.T) {
 		t.Errorf("one that is being added: %v, store %q", err, g.dirNames("store/amd64"))
 	}
 	release()
-	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64")) != 0 {
-		t.Errorf("%v, store %q", err, g.dirNames("store/amd64"))
+	// A box still mounts it: the name goes now, the files later, and that is said once.
+	vid, mounted := "1.2.3", true
+	g.tools.Keep = func(string, string, string) bool { return mounted }
+	said := g.sweepLog()
+	if err := g.SweepTools(); err != nil || !slices.Equal(g.dirNames("store/amd64/shiptool"), []string{vid}) {
+		t.Errorf("one a box mounts: %v, store %q", err, g.dirNames("store/amd64/shiptool"))
+	}
+	mounted = false
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64/shiptool")) != 0 {
+		t.Errorf("%v, store %q", err, g.dirNames("store/amd64/shiptool"))
+	}
+	if want := "library: removing the files of the tool \"shiptool\": the Library has no tool of that name\n"; said.String() != want {
+		t.Errorf("said %q, want %q", said, want)
+	}
+}
+
+// sweepLog is what the log says from now on.
+func (g *toolEnv) sweepLog() *bytes.Buffer {
+	var b bytes.Buffer
+	flags := log.Flags()
+	log.SetOutput(&b)
+	log.SetFlags(0)
+	g.t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
+	return &b
+}
+
+// Without library.json nobody knows which tools were added: it can be moved aside
+// for a repair and come back.
+func TestSweepToolsKeepsAllWhileThereIsNoList(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(g.lib, FileName)
+	aside := filepath.Join(t.TempDir(), FileName)
+	if err := os.Rename(file, aside); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(g.svcEnv.st.data, nil, g.now)
+	if err != nil || st.LoadErr() != nil {
+		t.Fatalf("%v, load error %v", err, st.LoadErr())
+	}
+	g.Service.st = st
+	said := g.sweepLog()
+	kept := func(when string) {
+		t.Helper()
+		for range 2 {
+			if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64/mine")) != 1 {
+				t.Errorf("%s: %v, store %q", when, err, g.dirNames("store/amd64/mine"))
+			}
+		}
+	}
+	kept("without the file")
+	// It is back, but this run has not read it.
+	if err := os.Rename(aside, file); err != nil {
+		t.Fatal(err)
+	}
+	kept("with the file back")
+	if want := "library: keeping the files of tools the Library does not name: library.json was not there to read\n"; said.String() != want {
+		t.Errorf("said %q, want %q", said, want)
+	}
+	// A download is refused before its check is used up.
+	id := g.ready()
+	g.set(func() { g.order = nil })
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "other", Programs: []string{"tool"}}, "web"); !errors.Is(err, ErrListNotRead) || len(g.order) != 0 {
+		t.Errorf("an add: %v, rows %q", err, g.order)
+	}
+	// The next write makes it a list again.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	said.Reset()
+	if err := st.Add(mcpEntry("plain"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64/mine")) != 0 {
+		t.Errorf("after a write: %v, store %q", err, g.dirNames("store/amd64/mine"))
+	}
+	if !strings.Contains(said.String(), `"mine"`) {
+		t.Errorf("said %q", said)
+	}
+}
+
+// The file can go while CuliBox runs, too. With nothing to keep, as on a new
+// computer, there is nothing to say.
+func TestSweepToolsWhenTheListGoesAway(t *testing.T) {
+	g := newToolEnv(t)
+	said := g.sweepLog()
+	if err := g.SweepTools(); err != nil || said.Len() != 0 {
+		t.Errorf("a new computer: %v, said %q", err, said)
+	}
+	g.ship("shiptool")
+	g.install("shiptool")
+	if err := g.SweepTools(); err != nil || said.Len() != 0 {
+		t.Errorf("a shipped tool: %v, said %q", err, said)
+	}
+	if err := g.svcEnv.st.Add(mcpEntry("plain"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	old := shipped
+	shipped = shipped[:len(shipped)-1]
+	defer func() { shipped = old }()
+	if err := os.Remove(filepath.Join(g.lib, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64/shiptool")) != 1 || said.Len() == 0 {
+		t.Errorf("%v, store %q, said %q", err, g.dirNames("store/amd64/shiptool"), said)
 	}
 }
 

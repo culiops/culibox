@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/culiops/culibox/internal/box"
@@ -75,39 +77,80 @@ func listedToolRule(of string, dirs []string, listErr error) toolRule {
 // is a link holds back its target too. Links deeper in the folder, and what a
 // program calls, are not followed.
 func newToolRule(of string, dirs []string) toolRule {
-	return toolRuleWith(of, dirs, os.Stat)
+	return toolRuleWith(of, dirs, os.Stat, box.ToolReads)
 }
 
-// toolRuleWith is newToolRule with the stat it compares identities by.
-func toolRuleWith(of string, dirs []string, stat func(string) (fs.FileInfo, error)) toolRule {
+// toolRuleWith is newToolRule with the stat it compares identities by and the
+// time limits of its reads. A folder whose disk does not answer is t.err, and is
+// held back by its path alone. The folders are read together, so all of one dead
+// disk cost one limit.
+func toolRuleWith(of string, dirs []string, stat func(string) (fs.FileInfo, error), reads *box.FolderReads) toolRule {
 	var t toolRule
 	repo := newToolRepo(of, stat)
+	dirs = slices.DeleteFunc(slices.Clone(dirs), func(d string) bool {
+		return !filepath.IsAbs(d) // resolving it would name a folder of the daemon's own
+	})
 	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
-			continue // resolving it would name a folder of the daemon's own
-		}
-		for _, d := range toolSpellings(dir) {
-			t.add(repo, d)
-			t.all = t.all || repo.in(d)
-		}
+		t.addPath(repo, dir)
 	}
-	for _, dir := range dirs {
-		if t.all {
-			return toolRule{all: true} // nothing a link could add
+	if t.all {
+		return toolRule{all: true} // nothing the disk could add
+	}
+	found := make([]toolRule, len(dirs))
+	var wg sync.WaitGroup
+	for i, dir := range dirs {
+		wg.Go(func() {
+			r, err := box.ReadFolder(reads, dir, func() (toolRule, error) { return repo.ruleOf(dir), nil })
+			if err != nil {
+				r.err = err
+			}
+			if r.err != nil {
+				r.err = fmt.Errorf("%s %s: %w", box.ToolFolderKind, dir, r.err)
+			}
+			found[i] = r
+		})
+	}
+	wg.Wait()
+	for _, r := range found {
+		if r.all {
+			return toolRule{all: true}
 		}
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		leads, err := toolLinks(dir)
-		if err != nil {
-			t.err = fmt.Errorf("%s %s: %w", box.ToolFolderKind, dir, err)
-			continue
-		}
-		for _, p := range leads {
-			t.add(repo, p)
+		t.under = append(t.under, r.under...)
+		if r.err != nil {
+			t.err = r.err
 		}
 	}
 	return t
+}
+
+// ruleOf is the rule of the one folder dir, as the disk has it.
+func (r toolRepo) ruleOf(dir string) toolRule {
+	var t toolRule
+	for _, d := range toolSpellings(dir) {
+		t.add(r, d)
+		t.all = t.all || r.in(d)
+	}
+	if t.all {
+		return t // nothing a link could add
+	}
+	leads, err := toolLinks(dir)
+	t.err = err
+	for _, p := range leads {
+		t.add(r, p)
+	}
+	return t
+}
+
+// addPath holds back what the path of the folder dir says without the disk.
+func (t *toolRule) addPath(repo toolRepo, dir string) {
+	dc := absComps(dir)
+	for _, o := range repo.paths {
+		if foldPrefix(dc, o) {
+			t.all = true
+		} else if foldPrefix(o, dc) {
+			t.under = append(t.under, dc[len(o):])
+		}
+	}
 }
 
 // add holds back p, an absolute path, when it is at or below the repository.

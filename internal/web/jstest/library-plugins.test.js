@@ -74,7 +74,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   // index.html's order for the files that matter here: librarypage, libraryupdates, libraryplugins, ..., accessmodel, librarymodel.
-  for (const f of ["libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, body: byId["library-body"], lex: (name) => vm.runInContext(name, ctx), run: (code) => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx)) };
 }
 
@@ -186,6 +186,7 @@ test("LIB_GROUPS gains Plugins as the third table: the plug glyph, kind plugin",
     { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
     { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
     { key: "folders", title: "Program folders", glyph: "folder", kind: "folder" },
+    { key: "tools", title: "Tools", glyph: "wrench", kind: "tool" },
   ]);
 });
 
@@ -219,7 +220,7 @@ test("loadLibrary draws Plugins as the third section with its glyph, count and r
   const p = page({ api: L.api });
   await p.lex("loadLibrary")();
   const secs = p.body.children.filter((n) => n.tag === "section");
-  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders"]);
+  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools"]);
   const sec = secs[2];
   assert.strictEqual(sec.getAttribute("aria-label"), "Plugins");
   const h2 = sec.children[0].children[0];
@@ -238,7 +239,7 @@ test("loadLibrary draws Plugins as the third section with its glyph, count and r
   // An empty Plugins table still shows, like the other two.
   const empty = page({ api: async () => ({ entries: [] }) });
   return empty.lex("loadLibrary")().then(() => {
-    assert.deepStrictEqual(empty.body.children.filter((n) => n.tag === "section").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders"]);
+    assert.deepStrictEqual(empty.body.children.filter((n) => n.tag === "section").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools"]);
   });
 });
 
@@ -276,7 +277,7 @@ test("step 1's help line is P5, and is gone with the dialog", async () => {
   const ask = await asks(p, 1);
   const parent = ask.input.parent;
   const help = parent.children[parent.children.indexOf(ask.input) + 1];
-  assert.strictEqual(help.textContent, "A git repository that holds skills or Claude Code plugins, or the address of an MCP server. Or the full path of a folder on this machine that holds your own programs.");
+  assert.strictEqual(help.textContent, "A git repository that holds skills or Claude Code plugins, the address of an MCP server, or a download of a program for Linux. Or the full path of a folder on this machine that holds your own programs.");
   answer(ask, "cancel");
   await flow;
 });

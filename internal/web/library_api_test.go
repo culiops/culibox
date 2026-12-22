@@ -442,6 +442,7 @@ func TestLibraryAPIAdd(t *testing.T) {
 		{library.ErrCheckExpired, 410, "check_expired"},
 		{fmt.Errorf("library: write /home/agent/x: %w", library.ErrNewerFile), 409, "library_newer"},
 		{library.ErrCorrupt, 409, "library_damaged"},
+		{library.ErrListNotRead, 409, "library_not_read"},
 		{errors.New("audit: database is locked at /home/agent/.local/share/culibox/audit.db"), 500, "failed"},
 	} {
 		g.lib.addErr = c.err

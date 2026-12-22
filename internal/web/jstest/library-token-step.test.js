@@ -57,7 +57,7 @@ function page(over) {
   }, iconStubs(() => new Node("svg", doc)), over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, byId, modal, lex: (name) => vm.runInContext(name, ctx), ctx };
 }
 

@@ -1156,7 +1156,12 @@ func ensureMountpointsUnder(root *os.Root, base string, mounts []Mount) error {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("box: checking mountpoint %q: %w", rel, err)
 		}
-		if fi, err := os.Stat(mt.Host); err == nil && fi.IsDir() {
+		isDir := mt.kind == mountTool // always a folder, and not asked: its disk may not answer
+		if !isDir {
+			fi, err := os.Stat(mt.Host)
+			isDir = err == nil && fi.IsDir()
+		}
+		if isDir {
 			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return fmt.Errorf("box: creating mountpoint %q: %w", rel, err)
 			}
@@ -1786,6 +1791,11 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		if preTrust {
 			trust = ws.Path
 		}
+		// Before the first use of the sources, making their mountpoints.
+		if err := sourcesAnswer(withWorkspace(wsm, extraRO)); err != nil {
+			m.rearmIfIdle(name)
+			return err
+		}
 		// With a conversations folder, the mounts that land inside it get their
 		// mountpoints there, not in the home it covers.
 		homeRO, convRO := extraRO, []Mount(nil)
@@ -1887,7 +1897,12 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		m.rearmIfIdle(name)
 		return err
 	}
-	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); err != nil {
+	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); errors.Is(err, ErrFolderNoAnswer) {
+		// The disk of a mount does not answer. That says nothing against the box,
+		// and one made anew would wait for the same disk.
+		m.rearmIfIdle(name)
+		return err
+	} else if err != nil {
 		return m.refuseMountChanged(ctx, name, created, err)
 	}
 	if guards && !created {
@@ -2568,8 +2583,9 @@ func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...s
 	return m.grantBlock(ctx, self, true, coveringJudge(append([]string{cwd}, also...), runtime.GOOS == "darwin"))
 }
 
-// judge reads the folder a claim is about, under opMu: real names it in the
-// refusals, and hit says whether a box over the workspace ws matters for it.
+// judge reads the folder a claim is about, under opMu and so with a time limit
+// (ToolReads): real names it in the refusals, and hit says whether a box over the
+// workspace ws matters for it.
 type judge func() (real string, hit func(ws string) bool, err error)
 
 // overlapJudge is the write window's (ClaimForGrant, GrantBlocker): cwd resolved,
@@ -2577,7 +2593,7 @@ type judge func() (real string, hit func(ws string) bool, err error)
 // everything below its folder).
 func overlapJudge(cwd string) judge {
 	return func() (string, func(string) bool, error) {
-		real, err := filepath.EvalSymlinks(cwd)
+		real, err := lookInTime(ToolReads, cwd, func() (string, error) { return filepath.EvalSymlinks(cwd) })
 		if err != nil {
 			return "", nil, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
 		}
@@ -2593,7 +2609,7 @@ func coveringJudge(paths []string, fold bool) judge {
 		var real string
 		var forms []string
 		for i, p := range paths {
-			w, err := WalkPath(p)
+			w, err := lookInTime(ToolReads, p, func() (Walk, error) { return WalkPath(p) })
 			if err != nil {
 				return "", nil, fmt.Errorf("box: resolving %q: %w", p, err)
 			}
@@ -3152,14 +3168,27 @@ func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
 		if !mt.CheckID || pathWithin(mt.Box, ws, false) {
 			continue
 		}
-		for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
-			if st, err := os.Stat(p); err == nil && os.SameFile(st, wst) {
-				return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
-					ErrBoxUnavailable, mt.Host, ws, mt.Box)
+		inWs := func() (bool, error) {
+			for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
+				if st, err := diskStat(p); err == nil && os.SameFile(st, wst) {
+					return true, nil
+				}
+				if filepath.Dir(p) == p {
+					return false, nil
+				}
 			}
-			if filepath.Dir(p) == p {
-				break
+		}
+		var in bool
+		if mt.kind == mountTool {
+			if in, err = lookInTime(ToolReads, mt.Host, inWs); err != nil {
+				return mountHung([]Mount{mt}, mt.Host)
 			}
+		} else {
+			in, _ = inWs()
+		}
+		if in {
+			return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
+				ErrBoxUnavailable, mt.Host, ws, mt.Box)
 		}
 	}
 	return nil

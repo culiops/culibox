@@ -3125,6 +3125,18 @@
   #ask-modal .libf-lines { display: grid; row-gap: 2px; min-width: 0; overflow-wrap: anywhere; }
   #ask-modal .libf-muted { color: var(--muted); }
   #ask-modal .libf-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
+  /* The Tools table (mock T1, librarytools.js). Its version wraps, its actions stack, and a tool's long lines are a second row of the
+     same <tbody>, across every column, with no rule between the two. */
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(1) { width: 27.6%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(2) { width: 15.3%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(3) { width: 20.8%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(4) { width: 12.1%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(5) { width: 24.2%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab td:nth-child(3) { white-space: normal; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ent-act { flex-direction: column; align-items: flex-end; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab tr.libt-long > td { padding-top: 0; }
+  #page-host > #settings-modal.as-page #library .ctab .chip.libt-installing::before { background: var(--accent); }
+  #page-host > #settings-modal.as-page .page-actions .dot.libt-dot { background: var(--accent); }
 
   /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
@@ -3662,10 +3674,29 @@
   #ask-modal .lib-tokcell .lib-muted { color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #ask-modal .lib-tokcell .lib-help { margin: 0; }
   #ask-modal .lib-tokcell .link { margin-left: 0; }
+  #ask-modal .libt-mcp .pfv-ctl,
   #ask-modal .lib-tokcell .pfv-ctl { box-sizing: border-box; justify-self: start; width: auto; min-width: 180px; max-width: 100%; height: 28px; padding: 0 10px; background: var(--bg); border: 1px solid var(--faint); border-radius: var(--r-ctl); color: var(--fg); font: 400 var(--t-md) var(--font-ui); }
+  #ask-modal .libt-mcp .pfv-ctl:hover,
   #ask-modal .lib-tokcell .pfv-ctl:hover { border-color: var(--muted); }
+  #ask-modal .libt-mcp .pfv-ctl:focus-visible,
   #ask-modal .lib-tokcell .pfv-ctl:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  #ask-modal .libt-mcp .pfv-select,
   #ask-modal .lib-tokcell .pfv-select { appearance: none; padding-right: 30px; cursor: pointer; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b939e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center; }
+  /* A download (mocks T2 to T6, librarytools.js): step 1's Fingerprint field and the MCP dialog's inputs are the prompt field's look; the
+     running check is its line, the kit's meter and a count; a tool's step 2 has a wider label column, a tick for each program and its
+     reasons under it. */
+  #ask-modal .libt-lbl { display: block; margin: var(--sp-3) 0 6px; font-size: var(--t-sm); color: var(--muted); }
+  #ask-modal .libt-mcp .libt-lbl:first-child { margin-top: 0; }
+  #ask-modal .libt-fp, #ask-modal .libt-name, #ask-modal .libt-args { box-sizing: border-box; width: 100%; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--faint); border-radius: var(--r-ctl); font: 400 var(--t-md) var(--font-ui); }
+  #ask-modal .libt-fp:focus-visible, #ask-modal .libt-name:focus-visible, #ask-modal .libt-args:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  #ask-modal .libt-mcp { display: flex; flex-direction: column; min-width: 0; }
+  #ask-modal .libt-line { margin: 0 0 var(--sp-3); font-size: var(--t-md); line-height: var(--lh-md); }
+  #ask-modal .lib-help.libt-count { margin-bottom: var(--sp-3); }
+  #ask-modal .meter { flex: none; margin-top: 0; }
+  #ask-modal .lib-kvs.libt-kvs { grid-template-columns: 132px minmax(0, 1fr); }
+  #ask-modal .libt-tick { display: flex; align-items: center; gap: var(--sp-2); }
+  #ask-modal .libt-tick input { margin: 0; accent-color: var(--accent); }
+  #ask-modal .libt-why { padding-left: 22px; font-size: var(--t-sm); line-height: var(--lh-sm); }
   #ask-modal .lib-skill { padding-top: var(--sp-3); border-top: 1px solid var(--line); }
   #ask-modal .lib-skill .lib-kvs { padding: var(--sp-2) 0 0 22px; border-top: 0; }
   #ask-modal .lib-skill .pfv-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
