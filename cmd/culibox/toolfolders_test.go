@@ -741,3 +741,58 @@ func TestMergeNoteKeepsTheRule(t *testing.T) {
 		}
 	}
 }
+
+// Turning a pick off saves a project whose default folder lies over a program
+// folder, since it changes nothing there. No box gets in by it: a start asks
+// every folder of the Library, and every one a live session still has mounted.
+func TestTurnOffSaveLetsNoBoxIntoAProgramFolder(t *testing.T) {
+	base := resolvedTemp(t)
+	ws := filepath.Join(base, "ws")
+	keep, gone := filepath.Join(ws, "keep"), filepath.Join(base, "gone")
+	for _, d := range []string{keep, gone} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, p := knownGuard(gone), testPlaces()
+	st, err := store.Open(filepath.Join(base, "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := web.NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.SetLiveProtected(g.Dirs)
+	project := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: ws,
+		Library: []config.LibraryPick{{Kind: config.LibraryKindFolder, Name: "gone"}}}
+	if err := pm.Save(project); err != nil {
+		t.Fatal(err)
+	}
+	g.Commit(keep) // added since, over the project's default folder
+
+	if in, err := pm.TurnOffLibrary("folder", "gone"); in != nil || err != nil {
+		t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+	}
+
+	l := guardedLayer(t, g)
+	reg, _, err := boxedws.Open(t.TempDir(), boxedFilter(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.registry = reg.List
+	g.use(p)
+	refused := func(when string) {
+		t.Helper()
+		saved, _ := pm.Get("p")
+		if err := boxedRecorder(reg, noClones)(saved.DefaultCwd, ""); !errors.Is(err, box.ErrUnboxableWorkspace) {
+			t.Errorf("%s: the record = %v, want a refusal", when, err)
+		}
+		_, _, _, err := l.boxes.Wrap(context.Background(), saved.DefaultCwd, "s-1", box.BoxKey{}, []string{"claude"}, nil, nil)
+		if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
+			t.Errorf("%s: the box start = %v, want a refusal that names the %s", when, err, box.ToolFolderKind)
+		}
+	}
+	refused("in the Library")
+	release := g.Mounted([]string{keep})
+	defer release()
+	g.Drop(keep)
+	refused("removed, and still mounted")
+}

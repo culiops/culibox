@@ -342,8 +342,10 @@
   #pf-lib-block { margin-top: 14px; }
   #pf-lib-block > .flab { display: block; margin-bottom: 6px; }
   #pf-lib-block .pf-st-group { margin-top: 12px; }
-  #pf-lib-block .pf-st-text { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 2px 0; }
+  /* The padding shows only on a row taller than the tap floor (a name with a line under it): it keeps off the rows next to it. */
+  #pf-lib-block .pf-st-text { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: var(--sp-2) 0; }
   #pf-lib-block .lib-need { flex: 1 0 100%; color: var(--warn); }
+  #pf-lib-block .lib-need.lib-busy { color: var(--muted); }
   /* #448: the token ticks under a ticked entry (librarymodel.js libTokenGroup): indented under it, each a 44px .pf-check row. The reason a bearer
      entry's last tick stays is a line of words under that tick (a title does not show on a touch screen). */
   #pf-lib-block .pf-lib-toks { margin: 0 0 4px 28px; }

@@ -195,11 +195,15 @@ func readProcMountTables(_ context.Context, pid int, look []string) (host, box [
 	return host, box, nil
 }
 
-// hungPathError is a lookup of the host path that its disk did not answer.
-type hungPathError struct{ path string }
+// hungPathError is a lookup of the host path that got no answer in time; err is
+// an ErrFolderNoAnswer.
+type hungPathError struct {
+	path string
+	err  error
+}
 
-func (e *hungPathError) Error() string { return "looking up " + e.path + ": " + folderNoAnswer }
-func (e *hungPathError) Unwrap() error { return ErrFolderNoAnswer }
+func (e *hungPathError) Error() string { return "looking up " + e.path + ": " + e.err.Error() }
+func (e *hungPathError) Unwrap() error { return e.err }
 
 // lookUpAll is lookUpHostPath of each of paths in turn, up to the first error, in
 // one time limit for all.
@@ -209,7 +213,7 @@ func lookUpAll(paths []string) error {
 	for _, p := range paths {
 		_, err := inTime(r, folderReadKey{path: p}, r.Answer, giveUp, func() (struct{}, error) { return struct{}{}, lookUp(p) })
 		if errors.Is(err, ErrFolderNoAnswer) {
-			return &hungPathError{p}
+			return &hungPathError{p, err}
 		}
 		if err != nil {
 			return err

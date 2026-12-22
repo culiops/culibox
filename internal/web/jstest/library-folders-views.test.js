@@ -29,7 +29,11 @@ const ENTRIES = [
 ];
 const pick = (kind, name) => ({ kind, name });
 const NOT_ON_MACHINE = "The folder is not on this machine.";
-const NOT_SHARED = " \u2014 its folder is not shared with the box VM";
+// The desktop's own two sentences (W20, W20p). The tick above holds the name, so neither line repeats it.
+const VM_LINES = {
+  not_shared: "Not shared with the box VM, so a box can't read it.",
+  pending: "Added to the box VM folders but not applied yet, so a box can't read it.",
+};
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The read view.
@@ -132,17 +136,21 @@ test("phone: a folder pick the library lacks is drawn under Program folders, tic
   assert.deepStrictEqual(folderRows(p), ["# Program folders", "[x] old-wrappers -- Not in the library.", "[x] ops-scripts -- Not in the library."]);
 });
 
-test("phone on a Mac: a ticked folder the box VM cannot read says so, with no share link; pending reads the same", async () => {
+test("phone on a Mac: a ticked folder the box VM cannot read says the desktop's sentence for its state, with no share link", async () => {
   for (const state of ["not_shared", "pending"]) {
     const p = await phone({ vm: { "/home/user/ops/bin": state, "/home/user/release/bin": state } });
     assert.deepStrictEqual(folderRows(p), [
-      "# Program folders", "[x] ops-scripts -- ops-scripts" + NOT_SHARED, "[ ] release-tools", "[x] old-wrappers -- " + NOT_ON_MACHINE,
+      "# Program folders", "[x] ops-scripts -- " + VM_LINES[state], "[ ] release-tools", "[x] old-wrappers -- " + NOT_ON_MACHINE,
     ], state);
     assert.strictEqual(p.$("pf-lib-list").querySelectorAll("button").length, 0);
     assert.ok(!p.asked.includes("/home/user/scripts/wrappers"), "a folder that is gone is not asked about");
     tickRow(p, "release-tools", true);
-    assert.strictEqual(folderRows(p)[2], "[x] release-tools -- release-tools" + NOT_SHARED, state);
+    assert.strictEqual(folderRows(p)[2], "[x] release-tools -- " + VM_LINES[state], state);
   }
+});
+
+test("phone.css: a row with a second line keeps clear of its neighbours", () => {
+  assert.match(read("phone.css"), /#pf-lib-block \.pf-st-text \{[^}]*padding: var\(--sp-2\) 0;/);
 });
 
 test("phone on a Mac: a shared folder says nothing", async () => {
@@ -245,7 +253,8 @@ test("New session with no require: the folder words come from libraryfolders.js 
 test("spawnpanel.js keeps the preview's folders: it rebuilds the reply field by field", async () => {
   const src = read("spawnpanel.js");
   const at = src.indexOf("function spawnLibFetch(");
-  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, encodeURIComponent, Array });
+  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, encodeURIComponent, Array,
+    setTimeout: () => 0, clearTimeout: () => {}, PENDING_DELAY_MS: 300 });
   vm.runInContext(src.match(/^const spawnLib = .*$/m)[0] + "\n" + src.slice(at, src.indexOf("\n}\n", at) + 2), ctx);
   vm.runInContext('spawnLibFetch({ name: "infra-prod" }, "")', ctx);
   await tick();

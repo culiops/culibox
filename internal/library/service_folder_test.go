@@ -1138,3 +1138,52 @@ func TestFolderCountForgetsARunningOne(t *testing.T) {
 		t.Errorf("added again = %d, want a count of its own", n)
 	}
 }
+
+// A path that is not a full one is told so, and is never taken for an address:
+// no address and no git source starts like that.
+func TestCheckFolderRelativePath(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	for _, a := range []string{"~/ops/bin", "./bin", "../ops/bin", "  ~/ops/bin\n", "~/github.com/owner/repo", "~", "..", " ~\n"} {
+		_, err := f.Check(context.Background(), CheckRequest{Address: a})
+		wantFolderRefusal(t, "Check "+a, err, "folder_path", "Give the full path of a folder, starting with /.")
+		if _, err := ParseAddress(a); err == nil {
+			t.Errorf("ParseAddress(%q) accepts it: the folder refusal would hide an address", a)
+		}
+	}
+	if calls := f.took(); len(calls) != 0 {
+		t.Errorf("a path that is not full was looked at: %v", calls)
+	}
+}
+
+// View finds a listed file by its shown text, a cut one included. A cut keeps
+// the end, so names that end differently look different.
+func TestStagedFileOfACutName(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	dir := f.tools(t, "tools")
+	a, k := func(n int) string { return strings.Repeat("s", n) }, strings.Repeat("k", 70)
+	target := filepath.Join("sub", strings.Repeat("t", 150)+"-end")
+	folderWrite(t, 0o644, dir, a(150)+"-one.key")
+	folderWrite(t, 0o644, dir, a(150)+"-two.key")
+	folderWrite(t, 0o644, dir, target)
+	if err := os.Symlink(target, filepath.Join(dir, "far")); err != nil {
+		t.Fatal(err)
+	}
+	// Two that differ only where they are cut: neither is read.
+	for _, middle := range []string{"a", "b"} {
+		folderWrite(t, 0o644, dir, k+middle+k+".key")
+	}
+	r := f.check(t, dir)
+	for _, shown := range []string{
+		a(59) + "…" + a(52) + "-one.key",
+		a(59) + "…" + a(52) + "-two.key",
+		"sub/" + strings.Repeat("t", 55) + "…" + strings.Repeat("t", 56) + "-end",
+	} {
+		if b, err := f.StagedFile(context.Background(), r.Check, shown); err != nil || len(b) == 0 {
+			t.Errorf("StagedFile(%q) = %q, %v", shown, b, err)
+		}
+	}
+	same := strings.Repeat("k", 59) + "…" + strings.Repeat("k", 56) + ".key"
+	if _, err := f.StagedFile(context.Background(), r.Check, same); !errors.Is(err, ErrBadPath) {
+		t.Errorf("StagedFile of a text two files have = %v", err)
+	}
+}

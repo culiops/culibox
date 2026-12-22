@@ -104,7 +104,7 @@ func (h folderHooks) check(dir, workspace string) (id *box.FileID, code, why str
 	switch {
 	case errors.Is(err, box.ErrFolderNoAnswer):
 		log.Printf("library: %s %q is left out of the session: %v", box.ToolFolderKind, dir, err)
-		return nil, bundle.CodeFolderUnsafe, box.ErrFolderNoAnswer.Error()
+		return nil, bundle.CodeFolderUnsafe, err.Error()
 	case err != nil:
 		log.Printf("library: left out of the session: %v", err)
 		return nil, bundle.CodeFolderUnsafe, reasonFolderNotChecked

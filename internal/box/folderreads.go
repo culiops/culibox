@@ -27,6 +27,28 @@ const folderNoAnswer = "the disk it is on does not answer"
 // disk that does not answer, a dead network mount for one.
 var ErrFolderNoAnswer = errors.New(folderNoAnswer)
 
+// folderBusy, with its step: draft, mine, not in the plan's Words table yet.
+const folderBusy = "other starts are still reading that folder; try again"
+
+// errFolderBusy is a read that found no place in time while none of the others
+// was stuck: nothing says that the disk is dead. Callers act as on
+// ErrFolderNoAnswer, and only the words differ.
+var errFolderBusy error = folderBusyError{}
+
+type folderBusyError struct{}
+
+func (folderBusyError) Error() string { return folderBusy }
+func (folderBusyError) Unwrap() error { return ErrFolderNoAnswer }
+
+// andStep is the end of a refusal for err, an ErrFolderNoAnswer, with the step
+// for a disk that does not answer.
+func andStep(err error, step string) string {
+	if errors.Is(err, errFolderBusy) {
+		return "" // it says its own
+	}
+	return "; " + step
+}
+
 // The step of a refusal for a disk that did not answer. A slow one that works
 // needs only another try. Drafts, mine, not in the plan's Words table yet.
 const (
@@ -123,8 +145,8 @@ func lookInTime[T any](r *FolderReads, p string, f func() (T, error)) (T, error)
 }
 
 // NoAnswer looks at all of paths together, which costs one limit, and returns
-// the first whose disk does not answer, or "".
-func (r *FolderReads) NoAnswer(paths []string) string {
+// the first that gave no answer in time and the ErrFolderNoAnswer of it, or "".
+func (r *FolderReads) NoAnswer(paths []string) (string, error) {
 	errs := make([]error, len(paths))
 	var wg sync.WaitGroup
 	for i, p := range paths {
@@ -133,10 +155,10 @@ func (r *FolderReads) NoAnswer(paths []string) string {
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			return paths[i]
+			return paths[i], err
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // inTime runs f as a read of key, which is stuck once it takes longer than
@@ -145,9 +167,9 @@ func (r *FolderReads) NoAnswer(paths []string) string {
 // the caller gives up.
 func inTime[T any](r *FolderReads, key folderReadKey, limit time.Duration, giveUp time.Time, f func() (T, error)) (T, error) {
 	var none T
-	until, ok := r.begin(key, limit, giveUp)
-	if !ok {
-		return none, ErrFolderNoAnswer
+	until, err := r.begin(key, limit, giveUp)
+	if err != nil {
+		return none, err
 	}
 	type answer struct {
 		v   T
@@ -174,9 +196,14 @@ func inTime[T any](r *FolderReads, key folderReadKey, limit time.Duration, giveU
 	}
 }
 
-// begin takes a place for a read of key, stuck at until. ok is false when one of
-// its reads is stuck, or when none of them ends before giveUp.
-func (r *FolderReads) begin(key folderReadKey, limit time.Duration, giveUp time.Time) (until time.Time, ok bool) {
+// sameMoment is how far apart reads can begin that were asked for together. The
+// ones that found no place then give up just before the others count as stuck.
+const sameMoment = 100 * time.Millisecond
+
+// begin takes a place for a read of key, stuck at until. It fails when one of its
+// reads is stuck, and with errFolderBusy when they are not and no place is free
+// before giveUp.
+func (r *FolderReads) begin(key folderReadKey, limit time.Duration, giveUp time.Time) (until time.Time, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for {
@@ -184,24 +211,29 @@ func (r *FolderReads) begin(key folderReadKey, limit time.Duration, giveUp time.
 		if same == nil {
 			same = &sameReads{ended: make(chan struct{})}
 		}
-		wake := giveUp
+		wake, now := giveUp, time.Now()
+		stuckSoon := false
 		for _, u := range same.until {
 			if u.Before(wake) {
 				wake = u
 			}
+			stuckSoon = stuckSoon || !now.Add(sameMoment).Before(u)
 		}
-		now := time.Now()
+		full := len(same.until) >= foldersAtOnce
 		if !now.Before(wake) {
-			return time.Time{}, false
+			if full && !stuckSoon {
+				return time.Time{}, errFolderBusy
+			}
+			return time.Time{}, ErrFolderNoAnswer
 		}
-		if len(same.until) < foldersAtOnce {
+		if !full {
 			until = now.Add(limit)
 			same.until = append(same.until, until)
 			if r.running == nil {
 				r.running = map[folderReadKey]*sameReads{}
 			}
 			r.running[key] = same
-			return until, true
+			return until, nil
 		}
 		ended := same.ended
 		r.mu.Unlock()

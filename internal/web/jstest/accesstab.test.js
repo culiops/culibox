@@ -2201,3 +2201,17 @@ test("Choose tokens says why it could not open: the project's unsaved changes, o
   await tick();
   assert.deepStrictEqual(calls, ["phone work"]);
 });
+
+// ---- Library 3b: a shadowed program is not something left out ------------------------------------------------------------
+
+test("a tool_shadow is a Tools line of its own, never under Left out of the box", async () => {
+  const shadow = { kind: "tool", name: "terragrunt", code: "tool_shadow", reason: "the box's own kubectl is used" };
+  const only = await mountMCP([shadow]);
+  assert.strictEqual(kvOf(only.host, "Left out of the box"), null);
+  assert.strictEqual(kvOf(only.host, "Tools").textContent, "terragrunt — the box's own kubectl is used");
+  const both = await mountMCP([shadow, { kind: "tool", name: "sops", code: "tool_missing" }, MCPD("kb", "mcp.example-kb.com")]);
+  const out = kvOf(both.host, "Left out of the box").textContent;
+  assert.ok(out.includes("sops — not installed yet") && !out.includes("terragrunt"), out);
+  assert.strictEqual(kvOf(both.host, "Tools").textContent, "terragrunt — the box's own kubectl is used");
+  assert.strictEqual(kvOf((await mountMCP([LOCAL_STDIO])).host, "Tools"), null);
+});

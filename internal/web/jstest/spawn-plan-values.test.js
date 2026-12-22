@@ -93,6 +93,7 @@ function startPage(o) {
   const reach = [];
   const box = {
     console, JSON, Object, Array, Date, Promise, Map, Set, encodeURIComponent, AbortController, setTimeout, clearTimeout,
+    PENDING_DELAY_MS: require("../static/pending.js").PENDING_DELAY_MS, // pending.js loads before spawnpanel.js in the page
     setInterval: () => 1, clearInterval() {}, document: doc, window: { HOME_DIR: "/home/u", shellProfile: "", innerWidth: o.desktop ? 1280 : 390 },
     $: (id) => (id === "agent" ? sel : els[id] || null), log, store, reach,
     profiles: o.profiles.slice(), accountsCache: ACCOUNTS, lastRateLimits: null, ownLogins: o.ownLogins, awscEntries: [], stEntries: [], spawnCreds: null, bundleImports: null,

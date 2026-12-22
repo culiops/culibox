@@ -286,10 +286,6 @@ func TestWorkspaceIsToolsFolderUnderAnotherName(t *testing.T) {
 		if got := protectedOverlapResolved(filepath.Join(nfd, "other"), gone); got != "" {
 			t.Errorf("table %v: a workspace beside it = %q", table != "", got)
 		}
-		// Only a folder of the Library is compared so.
-		if got := protectedOverlapResolved(filepath.Join(nfd, "tools"), []ProtectedDir{DataDirProtected(dirs[1].Path)}); got != "" {
-			t.Errorf("the data directory: %q", got)
-		}
 	}
 }
 
@@ -326,4 +322,114 @@ func TestHungWorkspaceWithoutMountTable(t *testing.T) {
 			t.Errorf("reason = %q", got)
 		}
 	})
+}
+
+// CuliBox's own folders are found under another name too, each by its own rule,
+// with the words it has. One that is not there yet is found as by its path: in a
+// workspace that would hold it.
+func TestWorkspaceIsOwnFolderUnderAnotherName(t *testing.T) {
+	base := ctxTmp(t)
+	nfc, nfd := filepath.Join(base, "caf\u00e9"), filepath.Join(base, "cafe\u0301")
+	mkdirs(t, filepath.Join(nfc, "own", "lib"), filepath.Join(nfc, "other"), filepath.Join(base, "real", "claude"), filepath.Join(nfc, "home"))
+	// A folder reached by a link: a box that can write the folder the link is in
+	// can swap it.
+	if err := os.Symlink(filepath.Join(base, "real", "claude"), filepath.Join(nfc, "home", ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	oneFolderTwoNames(t, nfc, nfd)
+	reads, table := 0, hostMountInfo
+	hostMountInfo = func() ([]byte, error) { reads++; return nil, errors.New("denied") }
+	t.Cleanup(func() { hostMountInfo = table })
+	const is, holds, inside = "it is, under another name, ", "it contains, under another name, ", "it is inside, under another name, "
+	own, link, later := filepath.Join(nfc, "own"), filepath.Join(nfc, "home", ".claude"), filepath.Join(nfc, "later", "cfg")
+	for _, c := range []struct {
+		ws  string
+		d   ProtectedDir
+		how string
+	}{
+		{"own", DataDirProtected(own), is},
+		{"own/lib", DataDirProtected(own), inside},
+		{"own/gone/x", DataDirProtected(own), inside},
+		{"", DataDirProtected(own), holds},
+		{"other", DataDirProtected(own), ""},
+		{"gone", DataDirProtected(own), ""},
+		{"own", ConfigDirProtected(own), is},
+		{"", ConfigDirProtected(own), holds},
+		{"own/lib", ConfigDirProtected(own), ""}, // Inside is not set
+		{"own", ProfilesDirProtected(own), is},
+		{"own", ProgramDirProtected(own), is},
+		{"", ProgramDirProtected(own), holds},
+		{"own/lib", ProgramDirProtected(own), ""},
+		{"home", PersonalConfigDirProtected(link), holds},
+		{"other", PersonalConfigDirProtected(link), ""},
+		{"", ConfigDirProtected(later), holds},
+		{"other", ConfigDirProtected(later), ""},
+		{"later2", ConfigDirProtected(later), ""},
+	} {
+		ws, want := filepath.Join(nfd, c.ws), ""
+		if c.how != "" {
+			want = c.how + c.d.What + " (" + c.d.Path + "), which " + c.d.Why
+		}
+		// Beside a second one that is far away, in both orders.
+		far := DataDirProtected(filepath.Join(base, "far"))
+		for _, dirs := range [][]ProtectedDir{{c.d}, {far, c.d}, {c.d, far}} {
+			if got := protectedOverlapResolved(ws, dirs); got != want {
+				t.Errorf("%s over %s: %q, want %q", ws, c.d.Path, got, want)
+			}
+			if got := ProtectedOverlap(ws, dirs); got != want {
+				t.Errorf("ProtectedOverlap, %s over %s: %q, want %q", ws, c.d.Path, got, want)
+			}
+		}
+	}
+	if reads != 0 {
+		t.Errorf("the mount table is read %d times without a program folder", reads)
+	}
+}
+
+// What cannot be read of CuliBox's own folders, or of the workspace beside them,
+// is no refusal, as before they were compared so.
+func TestUnreadableOwnFolderRefusesNoWorkspace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	base := ctxTmp(t)
+	locked, ws := filepath.Join(base, "locked"), filepath.Join(base, "ws")
+	mkdirs(t, filepath.Join(locked, "own"), ws)
+	if err := os.Symlink("loop", filepath.Join(base, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	for _, d := range []string{filepath.Join(locked, "own"), filepath.Join(base, "loop"), filepath.Join(base, "gone"), ""} {
+		if got := protectedOverlapResolved(ws, []ProtectedDir{DataDirProtected(d)}); got != "" {
+			t.Errorf("own folder %q: %s", d, got)
+		}
+	}
+	if got := protectedOverlapResolved(filepath.Join(locked, "ws"), []ProtectedDir{DataDirProtected(filepath.Join(base, "own"))}); got != "" {
+		t.Errorf("a workspace that cannot be read: %s", got)
+	}
+	// The path says it without a read.
+	if got := protectedOverlapResolved(filepath.Join(locked, "own"), []ProtectedDir{DataDirProtected(filepath.Join(locked, "own"))}); !strings.HasPrefix(got, "it is CuliBox's data directory") {
+		t.Errorf("the folder itself = %q", got)
+	}
+}
+
+// The comparison reads the workspace, so that read has its limit here too.
+func TestHungWorkspaceBesideOwnFolders(t *testing.T) {
+	base := ctxTmp(t)
+	ws, own := filepath.Join(base, "net", "ws"), filepath.Join(base, "own")
+	mkdirs(t, ws, own)
+	h := hangDisk(t, filepath.Join(base, "net"))
+	soon(t, "the check", func() {
+		got := protectedOverlapResolved(ws, []ProtectedDir{{}, DataDirProtected(own)})
+		if !strings.HasPrefix(got, "the disk "+ws+" is on does not answer") || !strings.Contains(got, own) || !strings.HasSuffix(got, tryAgainOnce) {
+			t.Errorf("reason = %q", got)
+		}
+		if got := protectedOverlapResolved(ws, []ProtectedDir{{}}); got != "" {
+			t.Errorf("with no folder to compare: %q", got)
+		}
+	})
+	h.settle(t, 1)
 }
