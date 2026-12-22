@@ -698,7 +698,9 @@ Settings › VM folders (read-only is enough) and apply the change. You can add 
 folder to the Library before that: its Library row says that a box can't read
 it, and sessions start without it. A program built for macOS does not run in a
 box, and the add step says so. A folder mounted inside a program folder is
-noticed on a Mac only when it is on another disk.
+noticed on a Mac only when it is on another disk. Two spellings of one folder
+name, in upper or lower case or in the two Unicode forms of an accented letter,
+count as one folder when CuliBox checks that no box works in a program folder.
 
 ### Workspace identity
 
