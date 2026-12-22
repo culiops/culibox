@@ -197,6 +197,10 @@ type Runner struct {
 	Fetch    FetchFunc
 	Audit    AuditFunc        // may be nil
 	Now      func() time.Time // may be nil
+	// DockerData is Docker's data folder on this machine, "" when not known. It can
+	// be on another disk than the store, so a job looks at both. It is asked once
+	// per job. May be nil.
+	DockerData func(context.Context) string
 
 	stream func(io.Reader) io.Reader // set by tests: around the container's output
 
@@ -213,8 +217,8 @@ type Runner struct {
 }
 
 // runnerJob is a job and its state. Its fields are under Runner.mu, except job,
-// id and check, which do not change, log, which goes when the job ends, and rec
-// and stays, which only the working job uses.
+// id and check, which do not change, log, which goes when the job ends, and rec,
+// stays and dockerData, which only the working job uses.
 type runnerJob struct {
 	id     string
 	job    Job
@@ -232,6 +236,8 @@ type runnerJob struct {
 	check  *runnerJob    // of a pick: the check it places
 	finish func() error  // of a pick
 	spent  bool          // of a pick: the check's tree is gone, however the pick ends
+	// dockerData is DockerData's answer, set before the job's first look at the disk.
+	dockerData string
 }
 
 // Submit queues a job and returns its id, which is also the name of its folder in
@@ -789,10 +795,22 @@ func (r *Runner) diskNeed(j Job, size int64) int64 {
 	return lim.FreeBytes + 2*size
 }
 
-// disk refuses a job when less than need is free on the store's disk, which is
-// often docker's too.
-func (r *Runner) disk(need int64) error {
+// freeDisk is the free space of the store's disk, or of Docker's when that has
+// less. A Docker folder that cannot be read says nothing.
+func (r *Runner) freeDisk(rj *runnerJob) (uint64, error) {
 	free, err := r.Store.free(r.Store.dir)
+	if err != nil || rj.dockerData == "" {
+		return free, err
+	}
+	if docker, err := r.Store.free(rj.dockerData); err == nil {
+		free = min(free, docker)
+	}
+	return free, nil
+}
+
+// disk refuses a job when less than need is free on a disk it fills.
+func (r *Runner) disk(rj *runnerJob, need int64) error {
+	free, err := r.freeDisk(rj)
 	if err != nil {
 		return err
 	}
@@ -821,8 +839,8 @@ func (r *Runner) lowDisk(j Job, size int64) *Refusal {
 
 // space is disk, and refuses when the store is full. How large the tool is nobody
 // knows yet: Place holds it to the store's bound.
-func (r *Runner) space(need int64) error {
-	if err := r.disk(need); err != nil {
+func (r *Runner) space(rj *runnerJob, need int64) error {
+	if err := r.disk(rj, need); err != nil {
 		return err
 	}
 	return r.Store.Room(0)
@@ -830,7 +848,7 @@ func (r *Runner) space(need int64) error {
 
 // watchDisk calls low once when the free disk is under the floor. It returns when
 // ctx ends.
-func (r *Runner) watchDisk(ctx context.Context, low func()) {
+func (r *Runner) watchDisk(ctx context.Context, rj *runnerJob, low func()) {
 	tick := time.NewTicker(diskLookEvery)
 	defer tick.Stop()
 	for {
@@ -839,7 +857,7 @@ func (r *Runner) watchDisk(ctx context.Context, low func()) {
 			return
 		case <-tick.C:
 		}
-		if free, err := r.Store.free(r.Store.dir); err == nil && free < uint64(r.Store.Limits.FreeBytes) {
+		if free, err := r.freeDisk(rj); err == nil && free < uint64(r.Store.Limits.FreeBytes) {
 			low()
 			return
 		}
@@ -853,7 +871,7 @@ func (r *Runner) download(ctx context.Context, rj *runnerJob, root *os.Root, fil
 	j := rj.job
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go r.watchDisk(ctx, func() { stop(errDiskLow) })
+	go r.watchDisk(ctx, rj, func() { stop(errDiskLow) })
 	looked, size := j.Size > 0, j.Size
 	var noRoom error
 	got, err := r.Fetch(ctx, j.URL, j.SHA256, r.Store.Limits.DownloadBytes, root, file, func(done, total int64) {
@@ -862,7 +880,7 @@ func (r *Runner) download(ctx context.Context, rj *runnerJob, root *os.Root, fil
 		r.mu.Unlock()
 		if total > 0 && !looked {
 			looked, size = true, total
-			if noRoom = r.disk(r.beforeDownload(j, total)); noRoom != nil {
+			if noRoom = r.disk(rj, r.beforeDownload(j, total)); noRoom != nil {
 				stop(noRoom)
 			}
 		}
@@ -882,7 +900,10 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 	j := rj.job
 	r.unstick(ctx)
 	r.sweep(ctx)
-	if err := r.space(r.beforeDownload(j, j.Size)); err != nil {
+	if r.DockerData != nil {
+		rj.dockerData = r.DockerData(ctx)
+	}
+	if err := r.space(rj, r.beforeDownload(j, j.Size)); err != nil {
 		return nil, err
 	}
 	// Only to know that docker answers, before a long download for nothing. The
@@ -912,7 +933,7 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 		return nil, err
 	}
 	rj.log.line(fmt.Sprintf("Downloaded %d bytes. The fingerprint matches.", got.Size))
-	if err := r.space(r.diskNeed(j, got.Size)); err != nil {
+	if err := r.space(rj, r.diskNeed(j, got.Size)); err != nil {
 		return nil, err
 	}
 
@@ -1059,7 +1080,7 @@ func (r *Runner) unpack(ctx context.Context, rj *runnerJob, root *os.Root, file,
 
 	run, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go r.watchDisk(run, func() { stop(errDiskLow) })
+	go r.watchDisk(run, rj, func() { stop(errDiskLow) })
 	pr, pw := io.Pipe()
 	ran := make(chan error, 1)
 	go func() {
