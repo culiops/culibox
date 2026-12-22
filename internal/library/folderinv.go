@@ -489,35 +489,48 @@ func compiled(f io.ReaderAt) bool {
 }
 
 // shownName is a text from the folder as the screen may show it: a character
-// that does not print is written out (shownPiece), and the whole is cut at
-// shownNameMax characters, never inside one of those.
+// that does not print is written out (shownPiece). One longer than shownNameMax
+// characters is cut in the middle, within them and never inside one of those:
+// the end is where a file's own name is, and what tells two long names apart.
 func shownName(s string) string {
-	var b strings.Builder
-	n := 0
+	var pieces []string
+	total := 0
 	for s != "" {
 		piece, size := shownPiece(s)
-		if n += utf8.RuneCountInString(piece); n > shownNameMax {
-			break
-		}
-		b.WriteString(piece)
+		pieces = append(pieces, piece)
+		total += utf8.RuneCountInString(piece)
 		s = s[size:]
 	}
-	return b.String()
+	if total <= shownNameMax {
+		return strings.Join(pieces, "")
+	}
+	// Both ends together are shorter than the whole, so they never meet.
+	head, used := 0, 0
+	for ; used+utf8.RuneCountInString(pieces[head]) < shownNameMax/2; head++ {
+		used += utf8.RuneCountInString(pieces[head])
+	}
+	tail, room := len(pieces), shownNameMax-1-used
+	for ; utf8.RuneCountInString(pieces[tail-1]) <= room; tail-- {
+		room -= utf8.RuneCountInString(pieces[tail-1])
+	}
+	return strings.Join(pieces[:head], "") + cutMark + strings.Join(pieces[tail:], "")
 }
+
+// cutMark stands for what was cut out of a text.
+const cutMark = "…"
 
 // ShownPath is a folder's path written as shownName writes a name, for a field
 // of room bytes. One that does not fit ends with "…", within room.
 func ShownPath(p string, room int) string {
-	const mark = "…"
 	var b strings.Builder
 	cut := 0 // how much of b leaves place for the mark
 	for p != "" {
 		piece, size := shownPiece(p)
 		if b.Len()+len(piece) > room {
-			return b.String()[:cut] + mark
+			return b.String()[:cut] + cutMark
 		}
 		b.WriteString(piece)
-		if b.Len()+len(mark) <= room {
+		if b.Len()+len(cutMark) <= room {
 			cut = b.Len()
 		}
 		p = p[size:]

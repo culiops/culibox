@@ -222,6 +222,7 @@ test("spawnLibFetch keeps the preview's remote list, so the line is drawn", asyn
   const ctx = vm.createContext({
     console, Object, Array, String, Number, Promise, Error, encodeURIComponent,
     api: async () => plain(LOADED), deadlineSignal: () => undefined, renderSpawnReach: () => painted.push(ctx.spawnLib.rows),
+    setTimeout: () => 0, clearTimeout: () => {}, PENDING_DELAY_MS: 300,
   });
   vm.runInContext(read("spawnpanel.js").match(/^const spawnLib = .*$/m)[0] + "\n" + fnSrc("spawnpanel.js", "spawnLibFetch") + "\nthis.spawnLib = spawnLib; this.spawnLibFetch = spawnLibFetch;", ctx);
   assert.strictEqual(ctx.spawnLibFetch({ name: "infra-prod" }, ""), null);
@@ -229,7 +230,7 @@ test("spawnLibFetch keeps the preview's remote list, so the line is drawn", asyn
   assert.deepStrictEqual(plain(painted[0].remote), [{ name: "tracker", host: HOST }]);
   assert.deepStrictEqual(plain(painted[0].mcp), [{ name: "grafana", entry: "grafana" }, { name: "tracker", entry: "tracker" }], "the preview's mcp is kept as it came: objects");
   // An older server sends none: an empty list, never undefined.
-  const old = vm.createContext({ console, Object, Array, String, Number, Promise, Error, encodeURIComponent, api: async () => ({ mcp: [{ name: "a", entry: "a" }], skills: [], left_out: [] }), deadlineSignal: () => undefined, renderSpawnReach: () => {} });
+  const old = vm.createContext({ console, Object, Array, String, Number, Promise, Error, encodeURIComponent, api: async () => ({ mcp: [{ name: "a", entry: "a" }], skills: [], left_out: [] }), deadlineSignal: () => undefined, renderSpawnReach: () => {}, setTimeout: () => 0, clearTimeout: () => {}, PENDING_DELAY_MS: 300 });
   vm.runInContext(read("spawnpanel.js").match(/^const spawnLib = .*$/m)[0] + "\n" + fnSrc("spawnpanel.js", "spawnLibFetch") + "\nthis.spawnLib = spawnLib; this.spawnLibFetch = spawnLibFetch;", old);
   old.spawnLibFetch({ name: "p" }, "");
   await tick();

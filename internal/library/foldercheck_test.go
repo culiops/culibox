@@ -411,7 +411,7 @@ func TestCheckFolderLinks(t *testing.T) {
 		{"to nothing yet in the workspace", "prog", "<ws>/none/prog", into("prog")},
 		{"to itself", "prog", "prog", unknown},
 		{"with an odd name", "a\nb\u202e", "<ws>/prog", into(`a\x0ab\xe2\x80\xae`)},
-		{"with a long name", strings.Repeat("n", 200), "<ws>/prog", into(strings.Repeat("n", 120))},
+		{"with a long name", strings.Repeat("n", 200), "<ws>/prog", into(strings.Repeat("n", 59) + "…" + strings.Repeat("n", 60))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newFolderTestEnv(t)
