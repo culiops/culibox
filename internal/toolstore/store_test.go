@@ -87,6 +87,21 @@ func place(t *testing.T, s *Store, dir, arch, entry, vid string) {
 	}
 }
 
+// An install.json of an earlier CuliBox has the address's path too. It is still
+// a version that is there.
+func TestStoreReadsARecordWithASourcePath(t *testing.T) {
+	s, dir := openStore(t)
+	place(t, s, dir, "amd64", "tofu", "1")
+	name := filepath.Join(dir, storeDir, "amd64", "tofu", "1", recordFile)
+	old := `{"entry":"tofu","vid":"1","arch":"amd64","version":"v1","source_host":"github.com","source_path":"/o/r/tool.tar.gz"}`
+	if err := errors.Join(os.Chmod(name, 0o600), os.WriteFile(name, []byte(old), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := s.Ready("amd64", "tofu", "1"); !ok || rec.Version != "v1" || rec.SourceHost != "github.com" {
+		t.Errorf("ready %v, record %+v", ok, rec)
+	}
+}
+
 // snapshot lists everything under dir with its mode, and the content of files
 // and links, without following a link.
 func snapshot(t *testing.T, dir string) string {

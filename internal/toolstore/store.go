@@ -68,10 +68,11 @@ type Record struct {
 	// say: a later CuliBox can ship one the user gave a download.
 	Shipped bool `json:"shipped,omitempty"`
 
+	// Only the host of the address: a box reads this file, and an address can hold
+	// a secret in its path that no check knows.
 	SourceHost string `json:"source_host"`
-	SourcePath string `json:"source_path"` // never with a query string
-	Size       int64  `json:"size"`        // of the download
-	SHA256     string `json:"sha256"`      // of the download
+	Size       int64  `json:"size"`   // of the download
+	SHA256     string `json:"sha256"` // of the download
 
 	ImageID string `json:"image_id"`
 

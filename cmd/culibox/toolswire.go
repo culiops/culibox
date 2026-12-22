@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/toolstore"
 	"github.com/culiops/culibox/internal/web"
@@ -23,10 +24,18 @@ func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.Au
 	}
 	facts := toolstore.NewImageFacts(layer.prober(image), run, instance)
 	d := egress.PinnedDialer{}
+	// On a Mac, Docker's data is inside the box VM and has no folder here.
+	var dockerData func(context.Context) string
+	if layer.vm == nil {
+		dockerData = func(ctx context.Context) string {
+			dir, _ := health.DockerRootDir(ctx, layer.cli, layer.cli.DaemonView)
+			return dir
+		}
+	}
 	return &library.Tools{
 		Store: st,
 		Image: facts,
-		Runner: &toolstore.Runner{Docker: layer.dockerBin, Args: layer.dockerArgs, Instance: instance, Store: st, Exec: run, Facts: facts, Audit: audit,
+		Runner: &toolstore.Runner{Docker: layer.dockerBin, Args: layer.dockerArgs, Instance: instance, Store: st, Exec: run, Facts: facts, Audit: audit, DockerData: dockerData,
 			Fetch: func(ctx context.Context, rawURL, wantSHA string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
 				return toolstore.Fetch(ctx, d, rawURL, wantSHA, limit, dst, name, progress)
 			}},

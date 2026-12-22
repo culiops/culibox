@@ -132,6 +132,7 @@ type treeImport struct {
 	top   *importNode
 	count int   // paths below files/, folders and links too
 	total int64 // bytes of regular files
+	names int   // bytes of the entries' paths and link targets
 	links []importedLink
 	files []InventoryFile
 }
@@ -215,6 +216,10 @@ func (im *treeImport) entry(hdr *tar.Header, body io.Reader) error {
 		}
 	}
 
+	// archive/tar gives these two as pieces of the whole PAX header, up to 1 MB,
+	// and anything kept of them would keep all of it in memory.
+	hdr.Name, hdr.Linkname = strings.Clone(hdr.Name), strings.Clone(hdr.Linkname)
+
 	name := hdr.Name
 	if kind == importDir {
 		name = strings.TrimSuffix(name, "/")
@@ -240,6 +245,15 @@ func (im *treeImport) entry(hdr *tar.Header, body io.Reader) error {
 	}
 	if len(under) > im.lim.PathBytes || folders > im.lim.Depth {
 		return refuseImport(CodeBadName, "too long or too deep: "+quoteToolName(under))
+	}
+	// Names are kept in memory, so their sum has a bound too. The code is that of too
+	// many files, and its number is how many of them fitted.
+	im.names += len(under)
+	if kind == importLink {
+		im.names += len(hdr.Linkname)
+	}
+	if im.names > im.lim.NameBytes {
+		return &Refusal{Code: CodeTooManyFiles, Detail: "the file names are too long together", Limit: int64(im.count)}
 	}
 
 	at, atPath := im.top, im.base

@@ -3,6 +3,7 @@ package toolstore
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -205,6 +207,8 @@ type refusedStream struct {
 	stream []byte
 	code   string
 	lim    func(*Limits)
+	// kept is the Limit of a refusal for the names: the entries taken so far.
+	kept int
 }
 
 func refusedStreams(t *testing.T) []refusedStream {
@@ -310,6 +314,12 @@ func refusedStreams(t *testing.T) []refusedStream {
 			code: CodeTooManyFiles, lim: func(l *Limits) { l.Files = 2 }},
 		{name: "too many folders in one name", stream: of(fileEntry("files/a/b/c", "x")),
 			code: CodeTooManyFiles, lim: func(l *Limits) { l.Files = 2 }},
+		{name: "file names too long together", stream: of(fileEntry("files/aaaaaa", "x"), fileEntry("files/bbbbbb", "x")),
+			code: CodeTooManyFiles, lim: func(l *Limits) { l.NameBytes = 11 }, kept: 1},
+		{name: "folder names too long together", stream: of(dirEntry("files/aaaa/"), dirEntry("files/bbbb/")),
+			code: CodeTooManyFiles, lim: func(l *Limits) { l.NameBytes = 7 }, kept: 1},
+		{name: "link targets too long together", stream: of(fileEntry("files/a", "x"), linkEntry("files/b", "./././a")),
+			code: CodeTooManyFiles, lim: func(l *Limits) { l.NameBytes = 8 }, kept: 1},
 		{name: "too deep", stream: of(fileEntry("files/"+strings.Repeat("d/", 49)+"x", "x")), code: CodeBadName},
 		{name: "too deep folder", stream: of(dirEntry("files/" + strings.Repeat("d/", 49))), code: CodeBadName},
 		{name: "too long path", stream: of(fileEntry("files/"+strings.Repeat(strings.Repeat("d", 200)+"/", 5)+strings.Repeat("e", 20), "x")), code: CodeBadName},
@@ -357,7 +367,7 @@ func TestImportRefuses(t *testing.T) {
 			r := wantImportCode(t, err, c.code)
 			switch c.code {
 			case CodeTooManyFiles:
-				if r.Limit != int64(lim.Files) {
+				if r.Limit != int64(cmp.Or(c.kept, lim.Files)) {
 					t.Errorf("Limit = %d", r.Limit)
 				}
 			case CodeTooBigUnpacked:
@@ -427,6 +437,53 @@ func TestImportLeavesAnOlderTreeAlone(t *testing.T) {
 	}
 }
 
+// archive/tar gives a name or a link's text out of a PAX header as a piece of the
+// whole header, which can be 1 MB of anything. Nothing the import keeps may hold
+// on to it: the bound on the names would not count it.
+func TestImportKeepsNoPAXHeader(t *testing.T) {
+	const files, junk = 100, 256 << 10
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	pad := map[string]string{"CULIBOX.junk": strings.Repeat("j", junk)}
+	for i := range files {
+		// Text outside ASCII goes into the PAX header: the file's name, and of the
+		// link only its target.
+		for _, h := range []*tar.Header{
+			{Name: fmt.Sprintf("files/\u00e9%d", i), Typeflag: tar.TypeReg, Mode: 0o644, PAXRecords: pad},
+			{Name: fmt.Sprintf("files/l%d", i), Linkname: fmt.Sprintf("\u00e9%d", i), Typeflag: tar.TypeSymlink, Mode: 0o777, PAXRecords: pad},
+		} {
+			if err := w.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	liveHeap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+
+	root, _ := importRoot(t)
+	// read and not Import: the links are gone once Import returns.
+	im := &treeImport{root: root, base: "tmp/job1", lim: DefaultLimits(), top: &importNode{kind: importDir}}
+	stream := bytes.NewReader(buf.Bytes())
+	before := liveHeap()
+	if err := im.read(stream); err != nil {
+		t.Fatal(err)
+	}
+	// The headers together are 50 MB; what is kept of 200 short names is far
+	// below the margin.
+	if grew := liveHeap() - before; grew > 5<<20 {
+		t.Errorf("the import keeps %d bytes", grew)
+	}
+	runtime.KeepAlive(im)
+	runtime.KeepAlive(stream)
+}
+
 // What stands exactly at a limit is still a tool.
 func TestImportAtTheLimits(t *testing.T) {
 	deep := "files/" + strings.Repeat("d/", 48) + "x"
@@ -439,6 +496,7 @@ func TestImportAtTheLimits(t *testing.T) {
 		"path":  {entries: []importEntry{fileEntry("files/"+long, "x")}},
 		"files": {entries: []importEntry{dirEntry("files/"), fileEntry("files/a", "x"), linkEntry("files/b", "a")}, lim: func(l *Limits) { l.Files = 2 }},
 		"bytes": {entries: []importEntry{fileEntry("files/a", "12345"), fileEntry("files/b", "12345")}, lim: func(l *Limits) { l.UnpackedBytes = 10 }},
+		"names": {entries: []importEntry{fileEntry("files/aaaaaa", "x"), linkEntry("files/b", "aaaaaa")}, lim: func(l *Limits) { l.NameBytes = 13 }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, _ := importRoot(t)

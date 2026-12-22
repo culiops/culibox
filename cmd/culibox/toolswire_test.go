@@ -17,6 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/toolstore"
 	"github.com/culiops/culibox/internal/web"
@@ -252,5 +254,38 @@ func TestLibraryServiceRemovesAToolsFiles(t *testing.T) {
 	}
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
 		t.Errorf("its files: %v", err)
+	}
+}
+
+// The tool store's disk checks look at Docker's data folder too, where that folder
+// is on this machine. On a Mac it is inside the box VM.
+func TestLibraryToolsDockerData(t *testing.T) {
+	data := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := "#!/bin/sh\ncase \"$*\" in\n" +
+		"*DockerRootDir*) echo '" + data + "';;\n" +
+		"*OperatingSystem*) printf 'Debian\\nhere\\n';;\n" +
+		"*) echo unix:///var/run/docker.sock;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	layer := &boxLayer{dockerBin: bin, cli: box.CLIClient{Bin: bin}, stateRoot: t.TempDir()}
+	tools, err := newLibraryTools(layer, "img:1", "DEV", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tools.Runner.DockerData == nil {
+		t.Fatal("Docker's folder is not asked for")
+	}
+	if got := tools.Runner.DockerData(context.Background()); got != data {
+		t.Errorf("Docker's folder = %q, want %q", got, data)
+	}
+
+	layer.vm = &boxvm.VM{}
+	if tools, err = newLibraryTools(layer, "img:1", "DEV", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if tools.Runner.DockerData != nil {
+		t.Error("with a box VM, a folder of this machine is asked for")
 	}
 }

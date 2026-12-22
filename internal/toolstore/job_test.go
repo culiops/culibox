@@ -324,8 +324,8 @@ func TestRunnerPlacesAReadyTool(t *testing.T) {
 	}
 	rec.Inventory = ""
 	want := Record{Entry: "tofu", Vid: "1.2.3", Arch: ArchAMD64, Installer: "release", Version: "v1.2.3 (label)",
-		SourceHost: "github.com", SourcePath: "/o/r/releases/download/v1.2.3/tool.tar.gz",
-		Size: int64(len(jobBody)), SHA256: importSum(jobBody), ImageID: testImageID, Files: 1, Bytes: 64,
+		SourceHost: "github.com",
+		Size:       int64(len(jobBody)), SHA256: importSum(jobBody), ImageID: testImageID, Files: 1, Bytes: 64,
 		Programs: j.Programs, FinishedAt: testNow, Actor: "me"}
 	if !reflect.DeepEqual(rec, want) {
 		t.Errorf("record\n got %+v\nwant %+v", rec, want)
@@ -1136,6 +1136,99 @@ func TestJobDiskWatchedDuringTheDownload(t *testing.T) {
 	}
 }
 
+// Docker's data can be on another disk than the store's. It is looked at too,
+// with the same floor and code, when its folder is known and can be read.
+func TestJobDockersDiskBeforeTheStart(t *testing.T) {
+	lim := DefaultLimits()
+	need := needOf(lim, 1<<20) + 1<<20
+	for name, c := range map[string]struct {
+		folder  string
+		free    int64
+		err     error
+		refused bool
+	}{
+		"too little":       {folder: "/docker-data", free: need - 1, refused: true},
+		"just enough":      {folder: "/docker-data", free: need},
+		"cannot be read":   {folder: "/docker-data", err: errors.New("statfs")},
+		"folder not known": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newJobRig(t)
+			asked := 0
+			g.DockerData = func(context.Context) string { asked++; return c.folder }
+			g.Store.free = func(dir string) (uint64, error) {
+				switch dir {
+				case g.dir:
+					return 100 << 30, nil
+				case "/docker-data":
+					return uint64(c.free), c.err
+				}
+				t.Errorf("asked about %q", dir)
+				return 0, errors.New("another folder")
+			}
+			j := toolJob("tofu")
+			j.Size = 1 << 20
+			if !c.refused {
+				g.wantDone(g.submit(j))
+			} else if st := g.wantFailed(g.submit(j), CodeDisk); st.Refusal.Limit != need || g.docker.seen("run") != 0 {
+				t.Errorf("limit %d, want %d, calls %q", st.Refusal.Limit, need, g.docker.calls)
+			}
+			if asked != 1 {
+				t.Errorf("the folder was asked for %d times", asked)
+			}
+		})
+	}
+}
+
+// Only Docker's disk fills while the container runs.
+func TestJobDockersDiskWatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		g.DockerData = func(context.Context) string { return "/docker-data" }
+		var mu sync.Mutex
+		free := uint64(10 << 30)
+		g.Store.free = func(dir string) (uint64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if dir == g.dir {
+				return 100 << 30, nil
+			}
+			return free, nil
+		}
+		g.docker.run = func(r containerRun) error {
+			r.stdout.Write(g.docker.out[:700])
+			time.Sleep(time.Minute)
+			mu.Lock()
+			free = 2<<30 - 1
+			mu.Unlock()
+			<-r.ctx.Done()
+			return errKilled
+		}
+		start := time.Now()
+		g.wantFailed(g.submit(toolJob("tofu")), CodeDisk)
+		if took := time.Since(start); took < time.Minute || took > time.Minute+5*time.Second {
+			t.Errorf("ended after %v", took)
+		}
+		g.wantNothing()
+	})
+}
+
+// A box reads its version's folder, so nothing there says more of the address
+// than the host: an address can hold a secret in its path.
+func TestJobAddressPathIsNotInTheVersionFolder(t *testing.T) {
+	g := newJobRig(t)
+	g.wantDone(g.submit(toolJob("tofu")))
+	b, err := os.ReadFile(filepath.Join(g.dir, storeDir, "amd64", "tofu", "1.2.3", recordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, not := range []string{"releases/download", "source_path"} {
+		if bytes.Contains(b, []byte(not)) {
+			t.Errorf("%s holds %q: %s", recordFile, not, b)
+		}
+	}
+}
+
 // A pick can wait behind a long install. Its check is needed again if it fails.
 func TestRunnerKeepsTheCheckOfAPick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1462,14 +1555,23 @@ func TestJobCheckBoundsThePrograms(t *testing.T) {
 	}
 }
 
+// The digest is that of the list's JSON, whether or not the JSON is built whole.
 func TestJobInventoryDigest(t *testing.T) {
-	inv := Inventory{Files: []InventoryFile{{Path: "a", Size: 1, SHA256: importSum("a")}}}
-	b, err := json.Marshal(inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := inventoryDigest(inv); got != importSum(string(bytes.TrimSpace(b))) {
-		t.Errorf("digest %q", got)
+	a := InventoryFile{Path: "a", Size: 1, SHA256: importSum("a")}
+	odd := InventoryFile{Path: "bin/<a&b>\u00e9", Size: 2, SHA256: importSum("b"), Exec: true}
+	for _, inv := range []Inventory{
+		{},
+		{Files: []InventoryFile{}},
+		{Files: []InventoryFile{a}},
+		{Files: []InventoryFile{a, odd, a}, Folder: "not part of it"},
+	} {
+		b, err := json.Marshal(inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := inventoryDigest(inv); got != importSum(string(b)) {
+			t.Errorf("digest %q of %s", got, b)
+		}
 	}
 }
 

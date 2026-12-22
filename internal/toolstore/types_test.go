@@ -66,9 +66,18 @@ func TestDefaultLimits(t *testing.T) {
 		Memory:        "2g",
 		PidsLimit:     256,
 		TmpSize:       "256m",
+		NameBytes:     32 << 20,
 	}
 	if got := DefaultLimits(); got != want {
 		t.Errorf("DefaultLimits() = %+v\nwant %+v", got, want)
+	}
+}
+
+// A real tool is far inside the bound on the names. gcloud 595.0.0, counted
+// from its archive: 32,537 entries, 1,869,883 bytes of paths and link targets.
+func TestNameBytesHoldsGcloud(t *testing.T) {
+	if got := DefaultLimits().NameBytes; got < 10*1869883 {
+		t.Errorf("the bound is %d bytes, less than ten times what gcloud needs", got)
 	}
 }
 
