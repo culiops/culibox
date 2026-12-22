@@ -1322,6 +1322,21 @@ test("desktop.css keeps the group gap under a refusal, and app.css keeps a tool 
   assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\.vm-inline \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
 });
 
+test("tools: a refused Install leaves the focus on the link, so it can be tried again", async () => {
+  const t = await toolsPage({ picks: [tpick("terragrunt")] });
+  const api = t.box.api;
+  t.box.api = async (url, o) => { if (/\/install$/.test(url)) throw new Error("no room"); return api(url, o); };
+  const install = linkOf(entOf(t, "terragrunt"), "Install");
+  install.focus();
+  // A browser takes the focus from a button that is switched off while its request runs.
+  let off = false;
+  Object.defineProperty(install, "disabled", { get: () => off, set: (v) => { off = v; if (v && Node.focused === install) Node.focused = null; } });
+  await click(install);
+  const again = linkOf(entOf(t, "terragrunt"), "Install");
+  assert.ok(needs(t, "terragrunt").some((n) => n.includes("no room")), "the reason is under the tool");
+  assert.strictEqual(t.box.document.activeElement, again);
+});
+
 test("tools: a redraw the list's poll brings keeps the focus without moving the page", async () => {
   const t = await toolsPage({ picks: [tpick("eksctl")] });
   const before = tickOf(entOf(t, "kubectl"));

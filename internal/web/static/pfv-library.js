@@ -337,10 +337,11 @@ async function pflInstall(rec, e, btn) {
   } catch (err) {
     pflToolErrs.set(e.name, err && err.message ? String(err.message) : "");
   }
-  // The link goes once the install runs: focus stays by the tool, on its tick, unless the user moved on.
-  const cb = rec.fields["library:tool:" + e.name];
+  // The link goes once the install runs: focus stays by the tool, on its tick. After a refusal it is on the link, to try again. Not when
+  // the user moved on.
+  const to = (pflToolErrs.has(e.name) && rec.fields["library:toolact:" + e.name]) || rec.fields["library:tool:" + e.name];
   const at = document.activeElement;
-  if (cb && !pflToolErrs.has(e.name) && (!at || at === btn || at === document.body)) cb.focus();
+  if (to && (!at || at === btn || at === document.body)) to.focus();
   await pflReask();
 }
 

@@ -1883,3 +1883,9 @@ test("#446: a failing declined POST shows nothing, and the page does not wait fo
   skillRow(hung.p, "terraform-review").children[0].children[4].children[1].children[0].click();
   await asks(hung.p, 1);
 });
+
+// The actions column's hidden label is position: absolute. With no positioned box around it the label counts to the document's height, and
+// the wheel moves the whole app off the screen under a long list.
+test("a Settings page holds its hidden labels: the box that scrolls is positioned", () => {
+  assert.match(read("app.css"), /^ {4}\.dbd\.pad \{[^}]*overflow-y: auto;[^}]*position: relative;[^}]*\}$/m);
+});

@@ -1132,7 +1132,9 @@
        flex container already gives its children by default. The columns and
        the divider itself belong to the Profiles panel's own content. */
     .dbd.split { align-items: stretch; }
-    .dbd.pad { display: block; padding: 20px 22px; overflow-y: auto; }
+    /* Positioned, so what is position: absolute inside (a .sr-only label) scrolls with it: else it adds to the document's height, and the
+       wheel moves the whole app off the screen. */
+    .dbd.pad { display: block; padding: 20px 22px; overflow-y: auto; position: relative; }
     .dft {
       height: 62px; flex: none; display: flex; align-items: center; gap: 9px;
       padding: 0 18px; border-top: 1px solid var(--border);
