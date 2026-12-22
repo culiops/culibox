@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -434,6 +435,53 @@ func TestImportLeavesAnOlderTreeAlone(t *testing.T) {
 	if after := importListing(t, dir); !reflect.DeepEqual(after, before) {
 		t.Errorf("changed:\n%s", strings.Join(after, "\n"))
 	}
+}
+
+// archive/tar gives a name or a link's text out of a PAX header as a piece of the
+// whole header, which can be 1 MB of anything. Nothing the import keeps may hold
+// on to it: the bound on the names would not count it.
+func TestImportKeepsNoPAXHeader(t *testing.T) {
+	const files, junk = 100, 256 << 10
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	pad := map[string]string{"CULIBOX.junk": strings.Repeat("j", junk)}
+	for i := range files {
+		// Text outside ASCII goes into the PAX header: the file's name, and of the
+		// link only its target.
+		for _, h := range []*tar.Header{
+			{Name: fmt.Sprintf("files/\u00e9%d", i), Typeflag: tar.TypeReg, Mode: 0o644, PAXRecords: pad},
+			{Name: fmt.Sprintf("files/l%d", i), Linkname: fmt.Sprintf("\u00e9%d", i), Typeflag: tar.TypeSymlink, Mode: 0o777, PAXRecords: pad},
+		} {
+			if err := w.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	liveHeap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+
+	root, _ := importRoot(t)
+	// read and not Import: the links are gone once Import returns.
+	im := &treeImport{root: root, base: "tmp/job1", lim: DefaultLimits(), top: &importNode{kind: importDir}}
+	stream := bytes.NewReader(buf.Bytes())
+	before := liveHeap()
+	if err := im.read(stream); err != nil {
+		t.Fatal(err)
+	}
+	// The headers together are 50 MB; what is kept of 200 short names is far
+	// below the margin.
+	if grew := liveHeap() - before; grew > 5<<20 {
+		t.Errorf("the import keeps %d bytes", grew)
+	}
+	runtime.KeepAlive(im)
+	runtime.KeepAlive(stream)
 }
 
 // What stands exactly at a limit is still a tool.

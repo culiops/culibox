@@ -216,6 +216,10 @@ func (im *treeImport) entry(hdr *tar.Header, body io.Reader) error {
 		}
 	}
 
+	// archive/tar gives these two as pieces of the whole PAX header, up to 1 MB,
+	// and anything kept of them would keep all of it in memory.
+	hdr.Name, hdr.Linkname = strings.Clone(hdr.Name), strings.Clone(hdr.Linkname)
+
 	name := hdr.Name
 	if kind == importDir {
 		name = strings.TrimSuffix(name, "/")

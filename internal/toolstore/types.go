@@ -58,9 +58,8 @@ type Program struct {
 
 // maxToolNameBytes bounds the paths and link targets of one tool together. The
 // import keeps each of them in memory, and the other limits allow 200 MB of them.
-// A real tool is far inside: gcloud's 37,159 entries at the longest path allowed
-// are 36 MiB.
-const maxToolNameBytes = 64 << 20
+// A real tool is far inside: those of gcloud 595.0.0 are about 2 MB together.
+const maxToolNameBytes = 32 << 20
 
 // Limits bound the store and one install.
 type Limits struct {
