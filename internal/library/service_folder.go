@@ -118,7 +118,12 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 	if err := s.folderClash(p); err != nil {
 		return CheckResult{}, err
 	}
-	inv, err := readAlone(ctx, &s.folderReads, p, func() (FolderInventory, error) { return InventoryFolder(p, h.probe, boxPlatform) })
+	onDisk, err := readAlone(ctx, s, p, func() (folderOnDisk, error) { return readFolder(p) })
+	if err != nil {
+		return CheckResult{}, folderCheckFailed(ctx, p, quotedError{err})
+	}
+	// Not in the folder's turn: the image can take minutes to answer.
+	inv, err := waitFor(ctx, func() (FolderInventory, error) { return onDisk.inventory(h.probe, boxPlatform), nil })
 	if err != nil {
 		return CheckResult{}, folderCheckFailed(ctx, p, quotedError{err})
 	}
@@ -142,7 +147,7 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 // may use, a *Refusal for one they may not or that could not be checked, and
 // ctx's own error when the caller gave up.
 func (s *Service) passFolder(ctx context.Context, env FolderEnv, p string) (FolderVerdict, error) {
-	v, err := readAlone(ctx, &s.folderReads, p, func() (FolderVerdict, error) { return CheckFolder(env, p) })
+	v, err := readAlone(ctx, s, p, func() (FolderVerdict, error) { return CheckFolder(env, p) })
 	if err != nil {
 		return v, folderCheckFailed(ctx, p, err)
 	}
@@ -204,47 +209,97 @@ func logFolderPanic(r any) {
 	log.Printf("library: a read of a %s panicked: %q\n%s", box.ToolFolderKind, fmt.Sprint(r), debug.Stack())
 }
 
-// folderReads is the folders that are being read, each with a channel that is
-// closed at the end of the read. The zero value is ready to use.
-type folderReads struct {
-	mu      sync.Mutex
-	running map[string]chan struct{}
+// folderReadStale is how long a read of a folder may run before another may
+// start beside it; it doubles with every read that is still running.
+const folderReadStale = 5 * time.Minute
+
+// folderStale reports whether another read of a folder may start: age is the
+// youngest one's, running how many have not ended. A read that hangs for ever
+// must not take its folder with it until a restart, and few may be left behind: 9
+// after a day of asking, 17 after a year.
+func folderStale(age time.Duration, running int) bool {
+	return age >= folderReadStale<<(running-1)
 }
 
-// readAlone is waitFor for a read of the folder p, one at a time: a folder that
-// hangs then holds one read, however often it is asked for. A later read waits
-// for the running one and then makes its own. It does not take the other's
-// answer: an add must read where boxes write after its Pending.
-func readAlone[T any](ctx context.Context, r *folderReads, p string, f func() (T, error)) (T, error) {
-	for {
-		r.mu.Lock()
-		before := r.running[p]
-		if before == nil {
-			break
+// folderTurnWait is how long a read waits for the one before it. A var so a test
+// can lower it.
+var folderTurnWait = 5 * time.Second
+
+// folderReads is the reads of folders that have not ended, by path, the oldest
+// first. The zero value is ready to use.
+type folderReads struct {
+	mu      sync.Mutex
+	running map[string][]*folderRead
+}
+
+type folderRead struct {
+	since time.Time
+	done  chan struct{} // closed when it ends
+}
+
+// errFolderReading: an earlier read of the folder has not ended.
+type errFolderReading struct{ since time.Time }
+
+func (e errFolderReading) Error() string {
+	return "an earlier read of it has not ended since " + e.since.Format(time.RFC3339)
+}
+
+// start begins a read of p at now, or returns the one to wait for. A stale one is
+// left behind (folderStale).
+func (r *folderReads) start(p string, now time.Time) (mine, before *folderRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.running[p]); n > 0 {
+		last := r.running[p][n-1]
+		if !folderStale(now.Sub(last.since), n) {
+			return nil, last
 		}
-		r.mu.Unlock()
-		select {
-		case <-before:
-		case <-ctx.Done():
-			var none T
-			return none, ctx.Err()
-		}
+		log.Printf("library: %s %q: %v; reading it again beside that (%d not ended)", box.ToolFolderKind, p, errFolderReading{last.since}, n)
 	}
+	mine = &folderRead{since: now, done: make(chan struct{})}
 	if r.running == nil {
-		r.running = map[string]chan struct{}{}
+		r.running = map[string][]*folderRead{}
 	}
-	done := make(chan struct{})
-	r.running[p] = done
-	r.mu.Unlock()
-	return waitFor(ctx, func() (T, error) {
-		defer func() {
-			r.mu.Lock()
-			delete(r.running, p)
-			r.mu.Unlock()
-			close(done)
-		}()
-		return f()
-	})
+	r.running[p] = append(r.running[p], mine)
+	return mine, nil
+}
+
+func (r *folderReads) end(p string, fr *folderRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	left := slices.DeleteFunc(r.running[p], func(o *folderRead) bool { return o == fr })
+	if r.running[p] = left; len(left) == 0 {
+		delete(r.running, p)
+	}
+	close(fr.done)
+}
+
+// readAlone is waitFor for a read of the folder p, one at a time (but see
+// start): a folder that hangs then holds one read, however often it is asked for.
+// A later read waits for the running one, folderTurnWait at most, and then makes
+// its own. It does not take the other's answer: an add must read where boxes
+// write after its Pending. f reads the disk and nothing else, so that nobody
+// waits here for docker.
+func readAlone[T any](ctx context.Context, s *Service, p string, f func() (T, error)) (T, error) {
+	var none T
+	turn := time.NewTimer(folderTurnWait)
+	defer turn.Stop()
+	for {
+		mine, before := s.folderReads.start(p, s.now())
+		if mine != nil {
+			return waitFor(ctx, func() (T, error) {
+				defer s.folderReads.end(p, mine)
+				return f()
+			})
+		}
+		select {
+		case <-before.done:
+		case <-turn.C:
+			return none, errFolderReading{before.since}
+		case <-ctx.Done():
+			return none, fmt.Errorf("%w; %w", ctx.Err(), errFolderReading{before.since})
+		}
+	}
 }
 
 // folderClash refuses p when it is, is inside or holds a folder of the Library:
@@ -400,8 +455,13 @@ func (s *Service) folderFile(ctx context.Context, f *stagedFolder, shown string)
 	if len(files) != 1 {
 		return nil, ErrBadPath
 	}
-	b, err := readAlone(ctx, &s.folderReads, f.path, func() ([]byte, error) { return readInFolder(f.path, files[0]) })
+	b, err := readAlone(ctx, s, f.path, func() ([]byte, error) { return readInFolder(f.path, files[0]) })
 	if err != nil && !errors.Is(err, ErrFileTooLarge) {
+		// The page only says that the file cannot be shown.
+		late := errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(errFolderReading))
+		if late && !errors.Is(err, context.Canceled) {
+			log.Printf("library: %s %q: a file was not shown: %v", box.ToolFolderKind, f.path, err)
+		}
 		return nil, fmt.Errorf("%w: %q", ErrBadPath, err.Error())
 	}
 	return b, err
@@ -437,83 +497,169 @@ func readInFolder(dir, rel string) ([]byte, error) {
 // FolderCounts counts the programs in folders for a list that must stay fast.
 // The zero value is ready to use.
 type FolderCounts struct {
-	mu      sync.Mutex
-	running map[string]*folderCount
-	// programs is FolderPrograms; a test replaces it.
+	mu     sync.Mutex
+	byPath map[string]*folderCounted // the folders of the latest list
+	// programs is FolderPrograms and now is time.Now; a test replaces them.
 	programs func(p string) ([]string, error)
+	now      func() time.Time
 }
 
-// folderCount is the count of one folder; n and ok are set when done is closed.
+// folderCounted is the counts of one folder.
+type folderCounted struct {
+	running []*folderCount // the oldest first
+	// last is the count that began last of those that ended, nil for none. It is
+	// shown when it was late: no list had its answer.
+	last *folderCount
+}
+
+// folderCount is one count of a folder; n and ok are set when done is closed.
 type folderCount struct {
-	done chan struct{}
-	n    int
-	ok   bool
+	since time.Time
+	done  chan struct{}
+	n     int
+	ok    bool
+	// late: it took longer than a list waits. No list waits for it again, and
+	// its answer is kept for the next one. Guarded by FolderCounts.mu.
+	late bool
+	// gone: the folder left the list while it ran, so its answer is not used.
+	// Guarded by FolderCounts.mu.
+	gone bool
 }
 
 // Count is how many programs are directly in each of paths now, up to
 // listedEntriesMax, and -1 for a folder that is not there. It waits at most wait
 // for all of them together. A folder that has not answered by then, or cannot be
-// read, is not in the map. A read that hangs cannot be stopped, so a folder that
-// is still being read is not read a second time: the next Count waits for the
-// same answer.
+// read, is not in the map. paths is the whole list: a folder that is not in it is
+// forgotten.
+//
+// A folder that takes longer than wait shows on the next list, which does not
+// wait for it: that list gets the late answer and starts another count behind it.
+//
+// A read that hangs cannot be stopped, so a folder that is still being read is
+// not read again at once. When the read is stale another starts beside it
+// (folderStale).
 func (c *FolderCounts) Count(paths []string, wait time.Duration) map[string]int {
 	counts := make(map[string]*folderCount, len(paths))
+	late := map[string]bool{}
+	c.mu.Lock()
+	c.forgetOthers(paths)
 	for _, p := range paths {
-		counts[p] = c.start(p)
+		if counts[p] == nil {
+			counts[p], late[p] = c.start(p, wait)
+		}
 	}
+	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
+	for p, fc := range counts {
+		if !late[p] {
+			select {
+			case <-fc.done:
+			case <-ctx.Done():
+			}
+		}
+	}
+	// Under the lock, as the end of a count is: one that ends now either answers
+	// this list or knows that it is late.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	out := make(map[string]int, len(counts))
 	for p, fc := range counts {
 		select {
 		case <-fc.done:
-		case <-ctx.Done():
-		}
-		// Asked again: when the time is up, the ones that answered still count.
-		select {
-		case <-fc.done:
-			if fc.ok {
+			if fc.ok && !fc.gone {
 				out[p] = fc.n
 			}
 		default:
+			fc.late = true
 		}
 	}
 	return out
 }
 
-// start begins to count p, or joins the count that is running.
-func (c *FolderCounts) start(p string) *folderCount {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if fc := c.running[p]; fc != nil {
-		return fc
+// forgetOthers forgets the folders that are not in paths: one that is added
+// again must not show a number from before. Its running counts stay, because they
+// cannot be stopped and few may run, but their answers are not used. c.mu is held.
+func (c *FolderCounts) forgetOthers(paths []string) {
+	for p, f := range c.byPath {
+		if slices.Contains(paths, p) {
+			continue
+		}
+		f.last = nil
+		for _, fc := range f.running {
+			fc.gone = true
+		}
+		if len(f.running) == 0 {
+			delete(c.byPath, p)
+		}
 	}
-	if c.running == nil {
-		c.running = map[string]*folderCount{}
+}
+
+// start begins to count p, unless a count that is not stale is running, and is
+// the count whose answer a list takes; late says not to wait for it. wait is how
+// long the list waits. c.mu is held.
+func (c *FolderCounts) start(p string, wait time.Duration) (fc *folderCount, late bool) {
+	now := time.Now
+	if c.now != nil {
+		now = c.now
 	}
+	at := now()
+	f := c.byPath[p]
+	if f == nil {
+		f = &folderCounted{}
+		if c.byPath == nil {
+			c.byPath = map[string]*folderCounted{}
+		}
+		c.byPath[p] = f
+	}
+	if n := len(f.running); n > 0 {
+		fc = f.running[n-1]
+		if folderStale(at.Sub(fc.since), n) {
+			log.Printf("library: %s %q: %v; counting its programs again beside that (%d not ended)", box.ToolFolderKind, p, errFolderReading{fc.since}, n)
+			fc = nil
+		}
+	}
+	if fc == nil {
+		fc = &folderCount{since: at, done: make(chan struct{})}
+		f.running = append(f.running, fc)
+		go c.run(p, f, fc, now, wait)
+	}
+	if f.last != nil && f.last.late {
+		return f.last, false
+	}
+	return fc, fc.late || fc.gone
+}
+
+// run counts p for fc.
+func (c *FolderCounts) run(p string, f *folderCounted, fc *folderCount, now func() time.Time, wait time.Duration) {
+	n, ok := 0, false
+	defer func() {
+		if r := recover(); r != nil {
+			logFolderPanic(r) // the count stays unknown
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		fc.n, fc.ok = n, ok
+		fc.late = fc.late || now().Sub(fc.since) >= wait
+		f.running = slices.DeleteFunc(f.running, func(o *folderCount) bool { return o == fc })
+		// A read that hung can end after one that began later.
+		if !fc.gone && (f.last == nil || !fc.since.Before(f.last.since)) {
+			f.last = fc
+		}
+		if len(f.running) == 0 && f.last == nil && c.byPath[p] == f {
+			delete(c.byPath, p)
+		}
+		close(fc.done)
+	}()
 	read := c.programs
 	if read == nil {
 		read = FolderPrograms
 	}
-	fc := &folderCount{done: make(chan struct{})}
-	c.running[p] = fc
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logFolderPanic(r) // the count stays unknown
-			}
-			c.mu.Lock()
-			delete(c.running, p)
-			c.mu.Unlock()
-			close(fc.done)
-		}()
-		names, err := read(p)
-		switch {
-		case err == nil, errors.Is(err, ErrFolderPartial):
-			fc.n, fc.ok = len(names), true
-		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-			fc.n, fc.ok = -1, true
-		}
-	}()
-	return fc
+	names, err := read(p)
+	switch {
+	case err == nil, errors.Is(err, ErrFolderPartial):
+		n, ok = len(names), true
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		n, ok = -1, true
+	}
 }
