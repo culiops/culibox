@@ -1925,3 +1925,25 @@ func TestSaveNamesAnUnusableWorkspaceBeforeTheFolderPick(t *testing.T) {
 		}
 	}
 }
+
+// "Share this folder" is no way out for a working dir that lies over a program
+// folder: once shared, W8 refuses it. So the pick is named first.
+func TestSaveNamesTheFolderPickBeforeTheVMShareAdvice(t *testing.T) {
+	home := t.TempDir()
+	cwd := filepath.Join(home, "work")
+	tools := filepath.Join(cwd, "tools")
+	mustMkdirAll(t, tools)
+	pm, _ := folderPickManager(home, map[string]string{"tools": tools})
+	pm.shares = func() (box.ShareView, error) { return box.ShareView{}, nil } // a VM that shares nothing
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd}
+
+	// Without a pick the share is what is missing, so the fake VM does count.
+	err := pm.Save(p)
+	var fe *config.FieldError
+	if !errors.As(err, &fe) || fe.Path != "default_cwd" || !strings.Contains(err.Error(), notSharedReason) {
+		t.Fatalf("an unshared working dir = %v, want the share advice on default_cwd", err)
+	}
+	p.Library = []config.LibraryPick{folderPick("tools")}
+	wantFieldError(t, "a new pick under an unshared working dir", pm.Save(p), "library[0]",
+		wordsFolderWritable("is inside", "the folder a box works in ("+cwd+")"))
+}

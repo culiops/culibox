@@ -1393,7 +1393,7 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 			m.mu.Lock()
 			shares, live := m.shares, m.liveProtected
 			m.mu.Unlock()
-			check := func(protected []box.ProtectedDir) error {
+			check := func(protected []box.ProtectedDir, shares box.SharesFunc) error {
 				if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, protected, shares); bad {
 					return config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
 				}
@@ -1401,7 +1401,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 			}
 			// What no box may work in, whatever the Library holds, comes first:
 			// W8 would send the user to move the programs, to be refused again.
-			if err := check(m.protected); err != nil {
+			// The VM's share list waits for the last check: sharing the folder
+			// would not lift W8.
+			if err := check(m.protected, nil); err != nil {
 				return "", err
 			}
 			// Before the Library's folders are refused in words about the working
@@ -1409,7 +1411,7 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 			if err := m.checkNewFolderPicks(p); err != nil {
 				return "", err
 			}
-			if err := check(protectedNow(m.protected, live)); err != nil {
+			if err := check(protectedNow(m.protected, live), shares); err != nil {
 				return "", err
 			}
 		}
