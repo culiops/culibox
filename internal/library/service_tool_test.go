@@ -2006,7 +2006,7 @@ func TestShippedNameOfAnAddedToolKeepsItsFiles(t *testing.T) {
 	}
 	got, release := g.SessionTools(toolPicks("sops"))
 	release()
-	if want := []bundle.Drop{NotInBox(KindTool, "sops", "sops")}; got.Mounts != nil || got.Path != nil || got.Loaded != nil || !reflect.DeepEqual(got.Drops, want) {
+	if want := []bundle.Drop{{Kind: "tool", Name: "sops", Entry: "sops", Code: bundle.CodeToolUnknown, Reason: ToolNameHeldText}}; got.Mounts != nil || got.Path != nil || got.Loaded != nil || !reflect.DeepEqual(got.Drops, want) {
 		t.Errorf("a session gets %+v", got)
 	}
 	wantRefusal(t, g.InstallTool("sops", "web"), "name_taken", ToolNameHeldText)
