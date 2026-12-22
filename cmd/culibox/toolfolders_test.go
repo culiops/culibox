@@ -354,6 +354,9 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 	if !slices.Contains(g.Env().Writable(), mine) {
 		t.Errorf("Writable() = %+v lacks the workspace a spawn recorded first", g.Env().Writable())
 	}
+	if pl, over := library.OverlapsWritable(tools, g.Env().Writable()); !over || pl != mine {
+		t.Errorf("OverlapsWritable = %+v, %v; want the workspace a spawn recorded first", pl, over)
+	}
 }
 
 // A program folder is only read by a box, so a read & write share of the box VM
@@ -486,5 +489,57 @@ func TestMainWiresToolGuardBeforeAnySession(t *testing.T) {
 		`LiveProtected: +tools\.Dirs`,
 	} {
 		at(re)
+	}
+}
+
+// A folder of the Library is checked against the workspace of the spawn that
+// asks, before anything recorded it, and against what the record holds.
+func TestFolderOverlapSessionWorkspace(t *testing.T) {
+	base, err := filepath.EvalSymlinks(shortRoot(t)) // a path a program folder may have
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := filepath.Join(base, "ws", "tools")
+	for _, d := range []string{filepath.Join(tools, "lib"), filepath.Join(base, "other")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, p := knownGuard(tools), testPlaces()
+	if _, err := library.CheckFolder(g.Env(), tools); err == nil {
+		t.Error("a check with no places passes")
+	}
+	g.use(p)
+	for own, how := range map[string]string{
+		"":                           "",
+		filepath.Join(base, "other"): "",
+		tools:                        "is ",
+		filepath.Join(base, "ws"):    "is inside ",
+		filepath.Join(tools, "lib"):  "holds ",
+	} {
+		if _, over := library.OverlapsWritable(tools, g.Env(own).Writable()); over != (how != "") {
+			t.Errorf("OverlapsWritable with the workspace %q = %v", own, over)
+		}
+		v, err := library.CheckFolder(g.Env(own), tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if how == "" && v.Code != "" {
+			t.Errorf("CheckFolder with the workspace %q = %+v, want a pass", own, v)
+		}
+		if how != "" && (v.Code != library.FolderWritable || v.Reason != how+"the folder a box works in ("+own+")") {
+			t.Errorf("CheckFolder with the workspace %q = %+v, want %q", own, v, how)
+		}
+	}
+	p.recorded = func() ([]string, error) { return []string{filepath.Join(base, "ws")}, nil }
+	if v, err := library.CheckFolder(g.Env(), tools); err != nil || v.Code != library.FolderWritable || !strings.Contains(v.Reason, "a private copy") {
+		t.Errorf("CheckFolder in a recorded copy = %+v, %v", v, err)
+	}
+	p.recorded = func() ([]string, error) { return nil, errors.New("damaged") }
+	if _, over := library.OverlapsWritable(tools, g.Env().Writable()); !over {
+		t.Error("OverlapsWritable passes with an unreadable record of copies")
+	}
+	if v, err := library.CheckFolder(g.Env(), tools); err == nil {
+		t.Errorf("CheckFolder with an unreadable record of copies = %+v, want an error", v)
 	}
 }
