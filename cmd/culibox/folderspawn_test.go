@@ -321,6 +321,33 @@ func TestHungFolderCheckIsLeftOut(t *testing.T) {
 	}
 }
 
+// A start that waited behind others for the check of a folder says that.
+func TestFolderCheckBehindOthers(t *testing.T) {
+	r := newFolderRig(t, "a")
+	hangFolders(t, "/nowhere")
+	box.ToolReads.Check = 5 * time.Second
+	begun, release := make(chan struct{}), make(chan struct{})
+	oldCheck := checkFolder
+	var wg sync.WaitGroup
+	t.Cleanup(func() { close(release); wg.Wait(); checkFolder = oldCheck })
+	checkFolder = func(library.FolderEnv, string) (library.FolderVerdict, error) {
+		begun <- struct{}{}
+		<-release
+		return library.FolderVerdict{}, nil
+	}
+	picks := []config.LibraryPick{folderPick("a")}
+	for range 4 {
+		wg.Go(func() { r.h.ToolFolders(picks, "") })
+	}
+	for range 4 {
+		<-begun
+	}
+	box.ToolReads.Check = 200 * time.Millisecond // of the next start only
+	if _, drops := r.h.ToolFolders(picks, ""); len(drops) != 1 || !strings.Contains(drops[0].Reason, "other starts are still reading that folder; try again") {
+		t.Errorf("drops = %+v, want the reason", drops)
+	}
+}
+
 // A folder is compared with every place a box writes. One of those on a disk that
 // does not answer is what the left-out line names, and the folder itself stays
 // free for boxes of other projects.

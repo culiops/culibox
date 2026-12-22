@@ -383,6 +383,9 @@ func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool, mounts fu
 	wsd, werr := lookInTime(ToolReads, ws, func() (diskPath, error) { return readFolderIDs(ws) })
 	if errors.Is(werr, ErrFolderNoAnswer) {
 		d := all[0]
+		if errors.Is(werr, errFolderBusy) {
+			return "CuliBox cannot compare " + ws + " with " + d.What + " (" + d.Path + "): " + folderBusy, d.ContextHint
+		}
 		return "the disk " + ws + " is on does not answer, so CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + "); " + tryAgainOnce, d.ContextHint
 	}
 	// A ws with a link in it now is not the folder that was resolved. It is not
@@ -532,11 +535,11 @@ func mountedOverlap(ws string, wsd diskPath, werr error, live []spelledDir, fold
 			reason := "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + o.err.Error()
 			var unread *unreadDirError
 			if errors.As(o.err, &unread) && d.UnreadStep != "" {
-				reason += "; "
+				step := d.UnreadStep
 				if errors.Is(o.err, ErrFolderNoAnswer) {
-					reason += tryAgainFirst
+					step = tryAgainFirst + step
 				}
-				reason += d.UnreadStep
+				reason += andStep(o.err, step)
 			}
 			return reason, d.ContextHint
 		}

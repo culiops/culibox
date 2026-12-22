@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -574,5 +575,35 @@ func TestCheckFolderNamesAPlaceThatHangs(t *testing.T) {
 	}
 	if d := time.Since(start); d > 4*time.Second {
 		t.Errorf("it took %v", d)
+	}
+}
+
+// A place that other starts still read is not one whose disk is dead.
+func TestCheckFolderPlaceBehindOthers(t *testing.T) {
+	e := newFolderTestEnv(t)
+	p := folderMkdir(t, e.base, "tools")
+	place, begun, release := filepath.Join(e.base, "slow"), make(chan struct{}), make(chan struct{})
+	old := box.ToolReads
+	box.ToolReads = &box.FolderReads{Answer: 5 * time.Second, Check: 5 * time.Second, Look: func(p string) error {
+		if p == place {
+			begun <- struct{}{}
+			<-release
+		}
+		return nil
+	}}
+	var wg sync.WaitGroup
+	t.Cleanup(func() { close(release); wg.Wait(); box.ToolReads = old })
+	for range 4 {
+		wg.Go(func() { box.ToolReads.NoAnswer([]string{place}) })
+	}
+	for range 4 {
+		<-begun
+	}
+	box.ToolReads.Answer = 300 * time.Millisecond // of the next one only
+	e.Writable = func() []WritablePlace { return []WritablePlace{{place, "workspace"}} }
+	got, err := CheckFolder(e.FolderEnv, p)
+	want := FolderVerdict{Code: FolderUnsafe, Reason: "CuliBox cannot check whether it overlaps the folder a box works in (" + place + "): other starts are still reading that folder; try again"}
+	if err != nil || got != want {
+		t.Errorf("verdict = %+v, %v; want %+v", got, err, want)
 	}
 }
