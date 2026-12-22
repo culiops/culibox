@@ -13,10 +13,12 @@ import (
 )
 
 // hungDisk stands in for a disk that does not answer: every look at a path in
-// dir blocks until back is called, and asked counts them.
+// dir blocks until back is called. One that is well still answers until it is
+// not.
 type hungDisk struct {
 	dir  string
 	mu   sync.Mutex
+	well bool
 	n    int
 	gone chan struct{}
 	back func()
@@ -26,16 +28,17 @@ func hangDisk(t *testing.T, dir string) *hungDisk {
 	t.Helper()
 	h := &hungDisk{dir: dir, gone: make(chan struct{})}
 	h.back = sync.OnceFunc(func() { close(h.gone) })
-	lstat, stat, eval, reads := diskLstat, diskStat, diskEvalSymlinks, ToolReads
+	lstat, stat, eval, lookUp, reads := diskLstat, diskStat, diskEvalSymlinks, lookUpHostPath, ToolReads
 	ToolReads = &FolderReads{Answer: 200 * time.Millisecond, Check: 200 * time.Millisecond}
 	diskLstat = func(p string) (os.FileInfo, error) { h.look(p); return lstat(p) }
 	diskStat = func(p string) (os.FileInfo, error) { h.look(p); return stat(p) }
 	diskEvalSymlinks = func(p string) (string, error) { h.look(p); return eval(p) }
+	lookUpHostPath = func(p string) error { h.look(p); return lookUp(p) }
 	t.Cleanup(func() {
 		h.back()
 		h.settle(t, 0)
 		ToolReads.idle(t)
-		diskLstat, diskStat, diskEvalSymlinks, ToolReads = lstat, stat, eval, reads
+		diskLstat, diskStat, diskEvalSymlinks, lookUpHostPath, ToolReads = lstat, stat, eval, lookUp, reads
 	})
 	return h
 }
@@ -45,11 +48,22 @@ func (h *hungDisk) look(p string) {
 		return
 	}
 	h.mu.Lock()
+	if h.well {
+		h.mu.Unlock()
+		return
+	}
 	h.n++
 	h.mu.Unlock()
 	<-h.gone
 	h.mu.Lock()
 	h.n--
+	h.mu.Unlock()
+}
+
+// setWell says whether the disk answers.
+func (h *hungDisk) setWell(well bool) {
+	h.mu.Lock()
+	h.well = well
 	h.mu.Unlock()
 }
 
@@ -117,7 +131,7 @@ func TestHungToolsFolderDoesNotHoldBoxStarts(t *testing.T) {
 	soon(t, "a box start", func() {
 		err := wrap(ws)
 		if !errors.Is(err, ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "a "+ToolFolderKind+" in the library ("+hung+")") ||
-			!strings.Contains(err.Error(), folderNoAnswer+"; "+unreadableToolsStep) {
+			!strings.Contains(err.Error(), folderNoAnswer+"; "+tryAgainFirst+unreadableToolsStep) {
 			t.Errorf("Wrap = %v, want a refusal with the folder, that it does not answer and the step", err)
 		}
 	})
@@ -197,7 +211,7 @@ func TestHungToolsFoldersCostOneLimit(t *testing.T) {
 	soon(t, "the tool mount", func() {
 		start := time.Now()
 		err := overlayOutsideWorkspace(ws, []Mount{ToolMount(live[0].Path, live[0].Path, nil)})
-		if !errors.Is(err, ErrBoxUnavailable) || !errors.Is(err, ErrFolderNoAnswer) || !strings.Contains(err.Error(), live[0].Path) || !strings.HasSuffix(err.Error(), unreadableToolsStep) {
+		if !errors.Is(err, ErrBoxUnavailable) || !errors.Is(err, ErrFolderNoAnswer) || !strings.Contains(err.Error(), live[0].Path) || !strings.HasSuffix(err.Error(), tryAgainFirst+unreadableToolsStep) {
 			t.Errorf("the mount = %v, want a refusal with the folder and the step", err)
 		}
 		if d := time.Since(start); d > 500*time.Millisecond {
@@ -219,6 +233,86 @@ func TestHungToolsFoldersCostOneLimit(t *testing.T) {
 		}
 	})
 	h.settle(t, len(live))
+}
+
+// The workspace is looked at once and by itself: one whose disk does not answer
+// is named, no program folder is blamed for it, and no other workspace waits.
+func TestHungWorkspaceIsNotBlamedOnAToolsFolder(t *testing.T) {
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
+	base := ctxTmp(t)
+	ws, other := filepath.Join(base, "net", "ws"), filepath.Join(base, "ws")
+	live := []ProtectedDir{ToolsDirProtected(filepath.Join(base, "a")), ToolsDirProtected(filepath.Join(base, "b"))}
+	mkdirs(t, ws, other, live[0].Path, live[1].Path)
+	h := hangDisk(t, filepath.Join(base, "net"))
+	for range 2 {
+		soon(t, "the check", func() {
+			got := protectedOverlapResolved(ws, live)
+			if !strings.HasPrefix(got, "the disk "+ws+" is on does not answer") || !strings.Contains(got, live[0].Path) ||
+				strings.Contains(got, unreadableToolsStep) || !strings.HasSuffix(got, tryAgainOnce) {
+				t.Errorf("reason = %q, want the workspace blamed and the step for it", got)
+			}
+		})
+		if got := protectedOverlapResolved(other, live); got != "" {
+			t.Errorf("another workspace is refused: %s", got)
+		}
+	}
+	h.settle(t, 1)
+}
+
+// A disk that dies once a start holds the lock of box starts, before its box is
+// made: no box is asked of docker for that source, and the next start of another
+// project is not held up. A plain readable folder counts as a program folder does.
+func TestHungSourceOfANewBoxDoesNotHoldTheLock(t *testing.T) {
+	base := ctxTmp(t)
+	src, ws, other := filepath.Join(base, "net", "src"), filepath.Join(base, "ws"), filepath.Join(base, "other")
+	mkdirs(t, src, ws, other)
+	for what, mt := range map[string]Mount{
+		ToolFolderKind + " ": ToolMount(src, src, nil),
+		": folder ":          {Host: src, Box: src, CheckID: true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			m, f := newTestManagerWithFake(t)
+			h := hangDisk(t, filepath.Join(base, "net"))
+			h.setWell(true)
+			f.inspectHook = func(string) { h.setWell(false) }
+			soon(t, "a start of a new box", func() {
+				_, _, _, err := m.Wrap(context.Background(), ws, "s-1", BoxKey{}, []string{"claude"}, nil, []Mount{mt})
+				if !errors.Is(err, ErrBoxUnavailable) || !errors.Is(err, ErrFolderNoAnswer) || !strings.Contains(err.Error(), what+src+": ") || !strings.Contains(err.Error(), "try again") {
+					t.Errorf("Wrap = %v, want a refusal that names it and the step", err)
+				}
+			})
+			if f.runs() != 0 {
+				t.Error("a box was asked of docker")
+			}
+			soon(t, "a start of another project", func() {
+				if _, _, _, err := m.Wrap(context.Background(), other, "s-2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+					t.Errorf("Wrap of another project = %v", err)
+				}
+			})
+		})
+	}
+}
+
+// A claim reads its folder under the same lock.
+func TestHungClaimDoesNotHoldTheLock(t *testing.T) {
+	base := ctxTmp(t)
+	cwd, other := filepath.Join(base, "net", "ws"), filepath.Join(base, "ws")
+	mkdirs(t, cwd, other)
+	m, _ := newTestManagerWithFake(t)
+	hangDisk(t, filepath.Join(base, "net"))
+	soon(t, "the claims", func() {
+		if _, err := m.ClaimForGrant(context.Background(), cwd, ""); !errors.Is(err, ErrFolderNoAnswer) {
+			t.Errorf("ClaimForGrant = %v", err)
+		}
+		if _, err := m.ClaimCovering(context.Background(), other, "", cwd); !errors.Is(err, ErrFolderNoAnswer) {
+			t.Errorf("ClaimCovering = %v", err)
+		}
+	})
+	soon(t, "a box start", func() {
+		if _, _, _, err := m.Wrap(context.Background(), other, "s-1", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+			t.Errorf("Wrap = %v", err)
+		}
+	})
 }
 
 func TestReadFolder(t *testing.T) {
@@ -247,17 +341,14 @@ func TestReadFolder(t *testing.T) {
 		t.Errorf("a look at it = %q, %v", v, err)
 	}
 
-	// A later read waits for a slow one that is in time, and makes its own.
+	// A list has the short limit, and is of the same kind as the check.
 	r.Check = 5 * time.Second
-	begun := make(chan struct{})
-	slow := make(chan struct{})
-	go func() {
-		_, _ = ReadFolder(r, "/srv/c", func() (string, error) { close(begun); <-slow; return "old", nil })
-	}()
-	<-begun
-	time.AfterFunc(50*time.Millisecond, func() { close(slow) })
-	if v, err := read("/srv/c", "new"); err != nil || v != "new" {
-		t.Errorf("a read after a slow one = %q, %v; want its own answer", v, err)
+	start = time.Now()
+	if _, err := ListFolder(r, "/srv/l", func() (string, error) { <-release; return "late", nil }); !errors.Is(err, ErrFolderNoAnswer) || time.Since(start) > 4*time.Second {
+		t.Errorf("a list that hangs = %v after %v", err, time.Since(start))
+	}
+	if _, err := read("/srv/l", "x"); !errors.Is(err, ErrFolderNoAnswer) {
+		t.Errorf("a check after a list that hangs = %v", err)
 	}
 
 	if _, err := ReadFolder(r, "/srv/d", func() (string, error) { panic("x") }); err == nil || errors.Is(err, ErrFolderNoAnswer) {
@@ -270,5 +361,121 @@ func TestReadFolder(t *testing.T) {
 	ran := false
 	if _, err := ReadFolder(r, "/srv/e", func() (string, error) { ran = true; return "", nil }); !errors.Is(err, ErrFolderNoAnswer) || ran {
 		t.Errorf("a folder whose path does not answer = %v, read %v; want no read of what it holds", err, ran)
+	}
+}
+
+// Many reads of one slow folder that works: a few at the same time, each with
+// its own answer, the next once one of them ends, and no caller waits longer
+// than one limit.
+func TestReadFolderManyAtOnce(t *testing.T) {
+	r := &FolderReads{Answer: 5 * time.Second, Check: 5 * time.Second}
+	defer r.idle(t)
+	begun, slow := make(chan int), make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range foldersAtOnce + 1 {
+		wg.Go(func() {
+			v, err := ReadFolder(r, "/srv/a", func() (int, error) { begun <- i; <-slow; return i, nil })
+			if err != nil || v != i {
+				t.Errorf("read %d = %d, %v", i, v, err)
+			}
+		})
+	}
+	for range foldersAtOnce {
+		select {
+		case <-begun:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("fewer than %d reads run at the same time", foldersAtOnce)
+		}
+	}
+	select {
+	case <-begun:
+		t.Errorf("more than %d reads run at the same time", foldersAtOnce)
+	case <-time.After(50 * time.Millisecond):
+	}
+	slow <- struct{}{}
+	select {
+	case <-begun:
+	case <-time.After(2 * time.Second):
+		t.Error("the next read does not start when one ends")
+	}
+	close(slow)
+	wg.Wait()
+
+	// The wait for a place counts: the last caller gives up at its own limit, and
+	// what it did not start does not run.
+	r.Check = 300 * time.Millisecond
+	block := make(chan struct{})
+	defer close(block)
+	start := time.Now()
+	for range foldersAtOnce {
+		wg.Go(func() {
+			_, _ = ReadFolder(r, "/srv/b", func() (int, error) { <-block; return 0, nil })
+		})
+	}
+	for n := 0; n < foldersAtOnce; time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		if s := r.running[folderReadKey{"/srv/b", true}]; s != nil {
+			n = len(s.until)
+		}
+		r.mu.Unlock()
+	}
+	if _, err := ReadFolder(r, "/srv/b", func() (int, error) { t.Error("a read too many runs"); return 0, nil }); !errors.Is(err, ErrFolderNoAnswer) {
+		t.Errorf("a caller with no place = %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("it waited %v", d)
+	}
+	wg.Wait()
+}
+
+// The time a caller waited for a place is not the read's: a read that starts
+// late is not taken for a stuck one when its caller gives up.
+func TestReadThatStartsLateIsNotStuck(t *testing.T) {
+	r := &FolderReads{Answer: time.Second, Check: time.Second}
+	defer r.idle(t)
+	first, late := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	for range foldersAtOnce {
+		wg.Go(func() { _, _ = ReadFolder(r, "/srv/a", func() (int, error) { <-first; return 0, nil }) })
+	}
+	time.Sleep(50 * time.Millisecond)
+	time.AfterFunc(700*time.Millisecond, func() { close(first) })
+	if _, err := ReadFolder(r, "/srv/a", func() (int, error) { <-late; return 0, nil }); !errors.Is(err, ErrFolderNoAnswer) {
+		t.Errorf("the late one = %v, want its caller to give up at one limit", err)
+	}
+	if v, err := ReadFolder(r, "/srv/a", func() (int, error) { return 7, nil }); err != nil || v != 7 {
+		t.Errorf("the next read = %d, %v; want an answer beside the late one", v, err)
+	}
+	close(late)
+	wg.Wait()
+}
+
+// However many starts ask at the same moment, a dead disk holds a few reads.
+func TestHungFolderHoldsFewReads(t *testing.T) {
+	base := ctxTmp(t)
+	tools, ws := filepath.Join(base, "net", "tools"), filepath.Join(base, "ws")
+	mkdirs(t, tools, ws)
+	h := hangDisk(t, filepath.Join(base, "net"))
+	soon(t, "forty checks", func() {
+		var wg sync.WaitGroup
+		for range 40 {
+			wg.Go(func() {
+				if got := ProtectedOverlap(ws, []ProtectedDir{ToolsDirProtected(tools)}); !strings.Contains(got, folderNoAnswer) {
+					t.Errorf("reason = %q", got)
+				}
+			})
+		}
+		wg.Wait()
+	})
+	if n := h.stuck(); n < 1 || n > foldersAtOnce {
+		t.Errorf("%d reads are stuck, want at most %d", n, foldersAtOnce)
+	}
+}
+
+// The checks of one spawn's folders, two of each and two lists, end before the
+// page gives a restart up (ACTION_SLOW_TIMEOUT_MS in app.js, 120 s).
+func TestToolReadsFitTheRestart(t *testing.T) {
+	if all := 2 * (ToolReads.Check + ToolReads.Answer); all > 100*time.Second {
+		t.Errorf("they can take %v", all)
 	}
 }

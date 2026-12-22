@@ -77,7 +77,7 @@ func (h folderHooks) toolFolder(p config.LibraryPick, workspace string) (session
 	}
 	list := folderPrograms
 	f := session.ToolFolder{Name: e.Name, Path: dir, ID: id, Programs: programsOf(dir, func(dir string) ([]string, error) {
-		return box.ReadFolder(box.ToolReads, dir, func() ([]string, error) { return list(dir) })
+		return box.ListFolder(box.ToolReads, dir, func() ([]string, error) { return list(dir) })
 	})}
 	if e.Facts != nil {
 		f.BoxHas = slices.Clone(e.Facts.BoxHas)

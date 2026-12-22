@@ -423,6 +423,17 @@ func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (Ho
 		return "", ""
 	}
 	hm, merr := mounts()
+	// The workspace is read once and by itself. In a folder's look its disk would
+	// be taken for the folder's, and hold up every other workspace.
+	var wsd diskPath
+	var werr error
+	if merr == nil && hm.ms != nil {
+		wsd, werr = lookInTime(ToolReads, ws, func() (diskPath, error) { return readDiskPath(ws) })
+		if errors.Is(werr, ErrFolderNoAnswer) {
+			d := live[0]
+			return "the disk " + ws + " is on does not answer, so CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount; " + tryAgainOnce, d.ContextHint
+		}
+	}
 	type overlap struct {
 		spelled, how string
 		err          error
@@ -435,7 +446,7 @@ func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (Ho
 				if s := spelledOverlap(ws, d, protectedSpellings(d.Path), fold); s != "" || merr != nil {
 					return overlap{spelled: s, err: merr}, nil
 				}
-				how, err := hm.overlap(ws, d.Path)
+				how, err := hm.overlap(wsd, werr, d.Path)
 				return overlap{how: how, err: err}, nil
 			})
 			if err != nil {
@@ -456,7 +467,11 @@ func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (Ho
 			reason := "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + o.err.Error()
 			var unread *unreadDirError
 			if errors.As(o.err, &unread) && d.UnreadStep != "" {
-				reason += "; " + d.UnreadStep
+				reason += "; "
+				if errors.Is(o.err, ErrFolderNoAnswer) {
+					reason += tryAgainFirst
+				}
+				reason += d.UnreadStep
 			}
 			return reason, d.ContextHint
 		}

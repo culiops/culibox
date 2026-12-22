@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,7 +45,8 @@ const (
 
 	// Draft, mine: not in the plan's Words table yet.
 	reasonFolderUnreadable = "CuliBox cannot read everything in it"
-	reasonFolderUnsure     = "CuliBox cannot check whether it overlaps %s"        // a place
+	reasonFolderUnsure     = "CuliBox cannot check whether it overlaps %s" // a place
+	reasonFolderPlaceHangs = reasonFolderUnsure + ", because the disk of that place does not answer"
 	reasonFolderLinkInto   = "%s in it is a link into %s, which a box can change" // a name, a place
 	reasonFolderLinkLost   = "CuliBox cannot tell where the link %s in it leads"  // a name
 )
@@ -137,6 +139,16 @@ func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 	if len(places) == 0 {
 		// There is always one, CuliBox's data folder, so the list is broken.
 		return folderNotChecked(p, errors.New("the list of places a box can write is empty"))
+	}
+	// Each place has a time limit of its own, so that one that hangs is named and
+	// not taken for this folder.
+	paths := make([]string, len(places))
+	for i, pl := range places {
+		paths[i] = pl.Path
+	}
+	if hung := box.ToolReads.NoAnswer(paths); hung != "" {
+		pl := places[slices.Index(paths, hung)]
+		return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderPlaceHangs, pl.words()), box.ErrFolderNoAnswer)
 	}
 	o, err := findOverlap(p, places, mounts, foldPaths)
 	switch {

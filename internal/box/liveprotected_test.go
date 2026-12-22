@@ -183,6 +183,26 @@ func TestUnreadableToolsFolderSaysTheStep(t *testing.T) {
 	}
 }
 
+// A workspace that cannot be read shows nobody knows what: refused, for that
+// reason, and no folder is blamed.
+func TestUnreadableWorkspaceIsRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
+	base := ctxTmp(t)
+	locked, tools := filepath.Join(base, "locked"), filepath.Join(base, "tools")
+	ws := filepath.Join(locked, "ws")
+	mkdirs(t, tools, ws)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if got := protectedOverlapResolved(ws, []ProtectedDir{ToolsDirProtected(tools)}); !strings.Contains(got, ws+": permission denied") || strings.Contains(got, unreadableToolsStep) {
+		t.Errorf("reason = %q, want the workspace as the cause", got)
+	}
+}
+
 // A box that can only read the folder changes none of its programs, so a
 // project may still name it, or a part of it, as a readable folder.
 func TestToolsFolderAllowsReadableOverlap(t *testing.T) {

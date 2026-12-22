@@ -278,7 +278,7 @@ func TestHungFolderIsLeftOutAndRefusesBoxes(t *testing.T) {
 	// Still mounted by a live session: the step is to end it.
 	release := r.h.Mounted([]string{r.dir("net")})
 	r.guard.Drop(r.dir("net"))
-	if err := start(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), mountedUnreadStep) || strings.Contains(err.Error(), "from the Library") {
+	if err := start(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "try again first, and if it still does not answer, "+mountedUnreadStep) || strings.Contains(err.Error(), "from the Library") {
 		t.Errorf("a box while a session has the folder = %v, want the step for that", err)
 	}
 	release()
@@ -318,6 +318,24 @@ func TestHungFolderCheckIsLeftOut(t *testing.T) {
 	}
 	if reason, bad := guardedLayer(t, r.guard).boxes.Unboxable(resolvedTemp(t)); bad {
 		t.Errorf("a stuck check refuses another box: %s", reason)
+	}
+}
+
+// A folder is compared with every place a box writes. One of those on a disk that
+// does not answer is what the left-out line names, and the folder itself stays
+// free for boxes of other projects.
+func TestHungPlaceIsNamed(t *testing.T) {
+	r := newFolderRig(t, "a")
+	hung := r.dir("net")
+	r.p.registry = func() []string { return []string{hung} }
+	hangFolders(t, hung)
+	box.ToolReads.Check = 5 * time.Second
+	folders, drops := r.h.ToolFolders([]config.LibraryPick{folderPick("a")}, "")
+	if len(folders) != 0 || len(drops) != 1 || !strings.Contains(drops[0].Reason, "("+hung+")") || strings.Contains(drops[0].Reason, box.ErrFolderNoAnswer.Error()) {
+		t.Errorf("folders = %+v, drops = %+v; want the place named", folders, drops)
+	}
+	if reason, bad := guardedLayer(t, r.guard).boxes.Unboxable(resolvedTemp(t)); bad {
+		t.Errorf("another box is refused: %s", reason)
 	}
 }
 

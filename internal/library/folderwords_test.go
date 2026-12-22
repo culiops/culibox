@@ -81,6 +81,7 @@ func TestFolderWords(t *testing.T) {
 	drafts := []word{
 		{"draft", reasonFolderUnreadable, "CuliBox cannot read everything in it"},
 		{"draft", reasonFolderUnsure, "CuliBox cannot check whether it overlaps %s"},
+		{"draft", reasonFolderPlaceHangs, "CuliBox cannot check whether it overlaps %s, because the disk of that place does not answer"},
 		{"draft", reasonFolderLinkInto, "%s in it is a link into %s, which a box can change"},
 		{"draft", reasonFolderLinkLost, "CuliBox cannot tell where the link %s in it leads"},
 		{"draft", FolderNotCheckedText, "CuliBox could not check this folder. The full error is in the CuliBox log."},
