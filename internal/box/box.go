@@ -109,7 +109,9 @@ type Mount struct {
 	// (the folder or file was replaced since the box started), instead of the
 	// context-path wording. The refusal is still the context-mount kind (the
 	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
-	// new inode, and a box that predates it must say so in Desk's words.
+	// new inode, and a box that predates it must say so in Desk's words. On a
+	// ToolMount it is also the text for a box this spawn made, and a refusal that
+	// must name the mount calls it a folder, not a ToolFolderKind.
 	ReplacedMsg string
 	// born, when set, is the identity this mount's file had when the running box
 	// was created, read back from LabelFileIDs. ID is what the host shows now;
@@ -128,6 +130,7 @@ const (
 	mountExtra     mountKind = iota // a caller's mount, a context path
 	mountWorkspace                  // the workspace
 	mountGuard                      // an in-place guard of the workspace
+	mountTool                       // a folder of programs (ToolMount)
 )
 
 // State is what docker says about a box container. Stopped is not Missing: an
@@ -928,6 +931,11 @@ type BoxKey struct {
 	// grants (and the same binding): another session in the box could read the
 	// token from /proc. It is not a binding: it does not fence the box's egress.
 	Library string
+	// Tools is config.ToolsHash of the host folders whose programs are mounted
+	// for the session (ToolMount; "" = none). It is part of the identity for the
+	// same reason Context is: a changed set must not land in a box that still
+	// mounts the old one.
+	Tools string
 }
 
 // CloneMounts is the clone-mode part of a BoxKey. Hash identifies the clone spec
@@ -951,8 +959,9 @@ type CloneMounts struct {
 // share, and an unbound session's name is unchanged from before bindings.
 // A clone-mode spec hash goes after those, so a non-clone name is unchanged too,
 // and a context_paths hash goes after that for the same reason. An imports-off
-// key adds "\x00noimports", and a key with Library grants their hash last, each
-// only when set, so every other name is unchanged.
+// key adds "\x00noimports", then a key with Library grants their hash, and one
+// with tool folders theirs last, each only when set, so every other name is
+// unchanged.
 func (m *Manager) boxName(cwd string, k BoxKey) (string, error) {
 	abs, err := resolvePath(cwd)
 	if err != nil {
@@ -994,6 +1003,9 @@ func (m *Manager) nameFor(abs string, k BoxKey) string {
 	}
 	if k.Library != "" {
 		key += "\x00library:" + k.Library
+	}
+	if k.Tools != "" {
+		key += "\x00tools:" + k.Tools
 	}
 	sum := sha256.Sum256([]byte(key))
 	return namePrefix + hex.EncodeToString(sum[:6])

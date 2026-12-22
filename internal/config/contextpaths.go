@@ -140,29 +140,38 @@ var ErrContextNeedsBox = errors.New(`context_paths needs runtime "box"; host ses
 
 // checkContextPath validates one entry on its own, before it is compared with
 // the others.
-func checkContextPath(p string) error {
-	if err := absClean("context_paths", p); err != nil {
+func checkContextPath(p string) error { return checkSamePathMount("context_paths", p) }
+
+// CheckToolFolderShape is the part of the check of a library folder of programs
+// that needs no disk. The folder is mounted read-only at the same path in a
+// box, as a context path is, so the same shapes are refused.
+func CheckToolFolderShape(p string) error { return checkSamePathMount("folder", p) }
+
+// checkSamePathMount refuses a host path that cannot be mounted at the same
+// path inside a box. field names it in the error.
+func checkSamePathMount(field, p string) error {
+	if err := absClean(field, p); err != nil {
 		return err
 	}
 	if strings.Contains(p, ":") {
-		return fmt.Errorf("context_paths %q: \":\" is not allowed", p)
+		return fmt.Errorf("%s %q: \":\" is not allowed", field, p)
 	}
 	if !utf8.ValidString(p) {
-		return fmt.Errorf("context_paths %q: must be valid UTF-8", p)
+		return fmt.Errorf("%s %q: must be valid UTF-8", field, p)
 	}
 	if p == "/" {
-		return fmt.Errorf("context_paths %q: the filesystem root cannot be shared", p)
+		return fmt.Errorf("%s %q: the filesystem root cannot be shared", field, p)
 	}
 	for _, d := range contextDenyTree {
 		if within(d, p) {
-			return fmt.Errorf("context_paths %q: refused: it would shadow %s inside the box", p, d)
+			return fmt.Errorf("%s %q: refused: it would shadow %s inside the box", field, p, d)
 		}
 	}
 	if slices.Contains(contextDenyExact, p) {
-		return fmt.Errorf("context_paths %q: refused: it would shadow %s inside the box", p, p)
+		return fmt.Errorf("%s %q: refused: it would shadow %s inside the box", field, p, p)
 	}
 	if rest, ok := strings.CutPrefix(p, "/tmp/"); ok && strings.HasPrefix(rest, contextDenyTmpPrefix) {
-		return fmt.Errorf("context_paths %q: refused: /tmp/%s* inside the box are CuliBox's own files", p, contextDenyTmpPrefix)
+		return fmt.Errorf("%s %q: refused: /tmp/%s* inside the box are CuliBox's own files", field, p, contextDenyTmpPrefix)
 	}
 	return nil
 }

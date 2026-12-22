@@ -676,3 +676,21 @@ func TestStaticTokenValidateKind(t *testing.T) {
 		}
 	}
 }
+
+// CuliBox alone says which folders join a box's path. The exact name is denied,
+// not the prefix, so no saved entry with another CULIBOX_ name stops loading.
+func TestTokenEntryCannotSetToolPath(t *testing.T) {
+	e := specTokens()[0].Clone()
+	e.Env = []string{ToolPathEnv}
+	if err := e.Validate(); err == nil {
+		t.Errorf("a token entry may set %s as its variable", ToolPathEnv)
+	}
+	e = specTokens()[0].Clone()
+	e.ConfigEnv = map[string]string{ToolPathEnv: "/a"}
+	if err := e.Validate(); err == nil {
+		t.Errorf("a token entry may set %s in config_env", ToolPathEnv)
+	}
+	if TokenEnvDenied("CULIBOX_OTHER") {
+		t.Error("another CULIBOX_ name is denied")
+	}
+}

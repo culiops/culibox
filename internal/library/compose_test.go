@@ -1216,3 +1216,24 @@ func TestComposeClassicUnchanged(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// A folder pick adds no server and no skill, and Resolve says nothing about it:
+// the session's tool path part composes folders, and gives the one line when
+// the entry is gone.
+func TestResolveSkipsFolderPicks(t *testing.T) {
+	skill := Entry{Name: "tf-review", Kind: KindSkill, Origin: OriginAdded, Source: Source{Type: "git", Repo: "https://github.com/o/r"}, Version: Version{Commit: commitOf('a')}}
+	vd := func(Kind, string, string) (string, error) { return "/data/library/x/files", nil }
+	picks := []config.LibraryPick{{Kind: "folder", Name: "ops-bin"}, {Kind: "skill", Name: "tf-review"}}
+	for name, entries := range map[string][]Entry{
+		"the folder is in the library": {folderEntry("ops-bin"), skill},
+		"the folder is gone":           {skill},
+	} {
+		got := Resolve(entries, picks, nil, vd, "agentbox-env", ResolveEnv{})
+		if !reflect.DeepEqual(got.Skills, []SkillCopy{{Name: "tf-review", Dir: "/data/library/x/files"}}) {
+			t.Errorf("%s: skills = %+v", name, got.Skills)
+		}
+		if len(got.MCP) != 0 || len(got.Drops) != 0 || len(got.Grants) != 0 || len(got.Plugins) != 0 {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}

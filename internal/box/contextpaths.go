@@ -254,12 +254,15 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, checked []Mount) 
 // A table that cannot be read, parsed or confirmed as the box's is a check that
 // could not run, named on the first checked mount (mountChanged with the cause).
 func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
-	// Only the host path is looked up, which is enough because every checked
-	// mount is bound at its own path (Box == Host: the workspace, an in-place
-	// guard, a context path, Desk's mounts, and bornOnly's from their records).
-	// What revalidates a bind is a lookup of its source where the daemon runs:
+	// Only the host path is looked up. For a mount bound at its own path (the
+	// workspace, an in-place guard, a context path, Desk's mounts) that is enough:
+	// what revalidates a bind is a lookup of its source where the daemon runs:
 	// the bind's root is the entry the source resolved to, and a lookup of the
 	// source is what finds that entry stale and drops the binds made on it.
+	// A ToolMount may be bound at another path, outside the workspace. Its mount
+	// point is then in the box's own filesystem, so no change on the host drops
+	// the bind: a replaced folder is found by the comparisons below and in
+	// checkMountIDs, not by a missing entry.
 	look := make([]string, len(checked))
 	for i, mt := range checked {
 		look[i] = mt.Host
@@ -327,14 +330,17 @@ const droppedWhy = "it was replaced on the host since the box started, so the bo
 // mountDropped is mountChanged for a mount of a reused box that does not show
 // the file its bind was made on (born): the bind is gone, and the box sees what
 // the host has at that path now, through the writable workspace. ReplacedMsg is
-// the whole text when set (Desk's); a guard is named as one, any other mount as
-// a context path, in mountChanged's kinds of refusal.
+// the whole text when set (Desk's); a guard is named as one, a tool folder has
+// its own words (toolMountReplaced), and any other mount is named as a context
+// path, in mountChanged's kinds of refusal.
 func mountDropped(mt Mount) error {
 	switch {
 	case mt.ReplacedMsg != "":
 		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
 	case mt.kind == mountGuard:
 		return &wsMountError{msg: "guard " + mt.Host + ": " + droppedWhy + "; refusing"}
+	case mt.kind == mountTool:
+		return toolMountReplaced(mt)
 	}
 	return ctxMountChanged(mt.Host, droppedWhy)
 }
@@ -376,7 +382,8 @@ const wsHostFilesHint = "If this repeats for every folder, CuliBox's docker does
 // mount changed while it started, and otherwise the box was reused and its mount
 // was replaced since it started. A workspace that differs in a box this spawn
 // created, with no VM hook, also carries wsHostFilesHint. A guard is named as one, and as a file or
-// folder, because it is not the workspace.
+// folder, because it is not the workspace. A tool folder that differs has one
+// text for both kinds of box (toolMountReplaced).
 func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	var what, verdict string
 	switch mt.kind {
@@ -399,6 +406,12 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	if mt.kind == mountExtra && mt.ReplacedMsg != "" && checkErr == nil && !created {
 		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
 	}
+	if mt.kind == mountTool {
+		if checkErr == nil {
+			return toolMountReplaced(mt)
+		}
+		return &ctxMountError{ctxPathError{mt.Host + ": " + why + "; refusing"}}
+	}
 	if mt.kind == mountWorkspace || mt.kind == mountGuard {
 		msg := what + " " + mt.Host + ": " + why + "; refusing"
 		if mt.kind == mountWorkspace && created && checkErr == nil && m.opts.VMIDs == nil {
@@ -410,15 +423,15 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 }
 
 // ctxIdentityFailed is the refusal when the box VM could not give the identity
-// of the context mounts at paths: the same ErrContextMountChanged family, so
+// of the context and tool mounts that what names: the same ErrContextMountChanged family, so
 // the session and web layers show it like the other context refusals. The
 // reason is the VM read's own error: fixed messages that name a position, never
 // a path, saying whether a path is a symlink, is missing or the VM did not
 // answer (plus, when the exec itself failed, the first line colima printed,
 // passed through as it came). The refusal names every path of the batch: the
 // VM read them together.
-func ctxIdentityFailed(paths []string, err error) error {
-	return &ctxMountError{ctxPathError{"context_paths " + strings.Join(paths, ", ") +
+func ctxIdentityFailed(what string, err error) error {
+	return &ctxMountError{ctxPathError{what +
 		": the box VM could not confirm the path (" + err.Error() + "); refusing"}}
 }
 
@@ -428,10 +441,11 @@ func ctxIdentityFailed(paths []string, err error) error {
 // workspace, is ErrWorkspaceMountChanged and ErrBoxUnavailable, and, when
 // context mounts were read with it, names them too and is also the context
 // refusal (ErrContextMountChanged, ErrUnboxableWorkspace): the VM read them
-// together, so the failure cannot be told apart.
+// together, so the failure cannot be told apart. Tool mounts are the same kind
+// of refusal as context mounts, each named as what it is (toolMountName).
 func identityFailed(ms []Mount, err error) error {
 	var wsPath string
-	var ctx []string
+	var ctx, tools []string
 	for _, mt := range ms {
 		switch {
 		case mt.kind == mountWorkspace:
@@ -440,17 +454,24 @@ func identityFailed(ms []Mount, err error) error {
 			if wsPath == "" {
 				wsPath = mt.Host
 			}
+		case mt.kind == mountTool:
+			tools = append(tools, toolMountName(mt))
 		default:
 			ctx = append(ctx, mt.Host)
 		}
 	}
+	names := tools
+	if len(ctx) > 0 {
+		names = append([]string{"context_paths " + strings.Join(ctx, ", ")}, tools...)
+	}
+	others := strings.Join(names, " and ")
 	if wsPath == "" {
-		return ctxIdentityFailed(ctx, err)
+		return ctxIdentityFailed(others, err)
 	}
 	msg := "the box VM could not confirm workspace " + wsPath
 	var also []error
-	if len(ctx) > 0 {
-		msg += " and context_paths " + strings.Join(ctx, ", ")
+	if others != "" {
+		msg += " and " + others
 		also = []error{ErrContextMountChanged, ErrUnboxableWorkspace}
 	}
 	return &wsMountError{msg: msg + " (" + err.Error() + "); refusing", also: also}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 func libProfile(runtime string, picks ...LibraryPick) AgentConfig {
@@ -342,7 +344,35 @@ func TestConfigRefusesAppPick(t *testing.T) {
 	if !strings.Contains(err.Error(), "apps are turned on from the project's Apps block") {
 		t.Fatalf("error = %q", err)
 	}
-	if want := []string{"mcp", "skill", "plugin"}; !slices.Equal(LibraryPickKinds, want) {
+	if want := []string{"mcp", "skill", "plugin", "folder"}; !slices.Equal(LibraryPickKinds, want) {
 		t.Fatalf("LibraryPickKinds = %v, want %v", LibraryPickKinds, want)
+	}
+}
+
+func TestValidateLibraryFolderPick(t *testing.T) {
+	picks := func(n int) []LibraryPick {
+		out := make([]LibraryPick, n)
+		for i := range out {
+			out[i] = LibraryPick{Kind: LibraryKindFolder, Name: fmt.Sprintf("f%d", i)}
+		}
+		return out
+	}
+	if err := validateLibrary(libProfile(RuntimeBox, picks(8)...)); err != nil {
+		t.Fatalf("eight folder picks: %v", err)
+	}
+	// Other kinds do not count against the folder cap.
+	mixed := append(picks(8), LibraryPick{Kind: LibraryKindSkill, Name: "s"}, LibraryPick{Kind: LibraryKindMCP, Name: "m"})
+	if err := validateLibrary(libProfile(RuntimeBox, mixed...)); err != nil {
+		t.Fatalf("eight folders and two other picks: %v", err)
+	}
+	err := validateLibrary(libProfile(RuntimeBox, picks(9)...))
+	want := fmt.Sprintf("A project can turn on at most 8 %ss.", box.ToolFolderKind)
+	var fe *FieldError
+	if err == nil || !errors.As(err, &fe) || fe.Path != "library" || err.Error() != want {
+		t.Fatalf("nine folder picks: %v, want %q", err, want)
+	}
+	err = validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindFolder, Name: "f", Tokens: []string{"t"}}))
+	if err == nil || !strings.Contains(err.Error(), "a token applies only to an mcp entry") {
+		t.Fatalf("a token on a folder pick: %v", err)
 	}
 }
