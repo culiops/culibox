@@ -22,6 +22,11 @@ type accountLister interface {
 	List() []account.Resolved
 }
 
+// The real account store must satisfy the lister: if account.Store.List is renamed
+// or changes shape, this stops the build instead of CatalogToken silently
+// answering no_account_token forever.
+var _ accountLister = (*account.Store)(nil)
+
 // CatalogToken gives the daily models check a token to list models with: the
 // token of the first claude account, by name, that has one saved. An account
 // with no token_secret (inherit-personal, the default login) and a Codex

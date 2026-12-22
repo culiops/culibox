@@ -252,6 +252,10 @@ func TestTokenNeverLeaks(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
 	cases := failureCases(t)
 	cases = append(cases, struct {
 		name, want string
@@ -283,7 +287,7 @@ func TestTokenNeverLeaks(t *testing.T) {
 			}
 			// And through the whole run, with the switch on.
 			k := tc.k
-			k.PricePageURL = "http://127.0.0.1:1/" // unreachable: prices fail too, quietly
+			k.PricePageURL = closedURL // unreachable: prices fail too, quietly
 			dir2 := t.TempDir()
 			if _, _, err := RunIfDue(context.Background(), k, dir2, true); err != nil {
 				t.Fatal(err)

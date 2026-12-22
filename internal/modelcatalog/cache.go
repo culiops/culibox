@@ -269,7 +269,10 @@ const (
 	SectionAll = SectionPrices | SectionModels
 )
 
-// RunIfDue is RunSections for every section.
+// RunIfDue is RunSections for every section. A caller whose Checker has no Token
+// records the models section as no_account_token, overwriting an ok state and
+// keeping the old list; such a caller (a future doctor, say) should use
+// RunSections with SectionPrices only.
 func RunIfDue(ctx context.Context, k Checker, dataDir string, on bool) (c *Cache, changed bool, err error) {
 	return RunSections(ctx, k, dataDir, on, SectionAll)
 }
