@@ -808,6 +808,52 @@ test("draws while a request is in flight share it, in the first load and in a re
   assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN, "the refreshed answer fills the select");
 });
 
+test("a refresh that no longer lists the picked exact id opens Other... with that id, and the value sent stays", async () => {
+  const GONE = { models: [{ id: "claude-other-1", label: "Other 1", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" };
+  for (const second of [NOT_OK, GONE]) {
+    const f = stepFetch([OK_LIST, second]);
+    const t = clocked(f);
+    t.run("renderOptions()");
+    await settle();
+    t.box.clock += 11 * 60 * 1000;
+    t.run("renderOptions()"); // the old list is drawn at once and the refresh is asked for
+    const sel = t.at('[data-key="model"]');
+    assert.strictEqual(groupsOf(sel).length, 2);
+    sel.value = "claude-opus-5-6";
+    sel.onchange();
+    assert.strictEqual(t.run("optCustomValue")(sel), "claude-opus-5-6");
+    await settle(); // the refresh answers into this select
+    assert.strictEqual(f.calls.length, 2);
+    assert.strictEqual(sel.value, "__other__", second.state);
+    assert.strictEqual(sel.customWrap.hidden, false);
+    assert.strictEqual(sel.customField.value, "claude-opus-5-6");
+    assert.strictEqual(t.run("optCustomValue")(sel), "claude-opus-5-6", "the value sent is unchanged");
+  }
+});
+
+test("a refresh that fails keeps the last ok list for drawing, asks again after 30 s, and a non-ok answer replaces it", async () => {
+  const f = stepFetch([OK_LIST, "fail", NOT_OK]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 11 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "refresh after 11 min failed");
+  t.run("renderOptions()");
+  assert.strictEqual(groupsOf(t.at('[data-key="model"]')).length, 2, "the Exact group survives the blip");
+  t.box.clock += 29 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "29 s after the failure: no request");
+  t.box.clock += 2 * 1000;
+  const sel = (t.run("renderOptions()"), t.at('[data-key="model"]'));
+  await settle();
+  assert.strictEqual(f.calls.length, 3, "31 s after the failure: asked again");
+  assert.strictEqual(groupsOf(sel).length, 0, "a non-ok state from the server replaces the list");
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN);
+});
+
 test("an option without suggest never requests /api/models; a page with no fetch at all does not throw", () => {
   const f = fakeFetch(OK_LIST);
   const t = formPage(prof(MODEL, EFFORT, PLAIN), true);

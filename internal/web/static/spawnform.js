@@ -164,11 +164,12 @@ function optSuggestReason(state) {
 // answer with state "ok" for 10 minutes, any other answer or a failed request (value null: network, a status, a body that is not the
 // list; the page failed, not the catalog, so no line is drawn) for 30 seconds. A draw after that window starts one new request, and
 // every draw until it settles shares it (`busy`), so concurrent draws never make a second one. `done` once an answer is in (`value` is
-// then the last one, {models, state, checkedAt} or null, still drawn while the next is asked for), `at` when it came, `now` the clock
+// then the last one, {models, state, checkedAt} or null, still drawn while the next is asked for; a failed request keeps a last ok one,
+// with `failed` set so it is asked for again after 30 s), `at` when it came, `now` the clock
 // (a test replaces it).
 const OPT_SUGGEST_OK_FOR = 10 * 60 * 1000;
 const OPT_SUGGEST_MISS_FOR = 30 * 1000;
-const OPT_SUGGEST = { promise: null, busy: false, done: false, value: null, at: 0, now: () => Date.now() };
+const OPT_SUGGEST = { promise: null, busy: false, done: false, failed: false, value: null, at: 0, now: () => Date.now() };
 function optSuggestParse(body) {
   if (!body || typeof body !== "object" || !Array.isArray(body.models) || typeof body.state !== "string") return null;
   const models = body.models.filter((m) => m && typeof m === "object" && typeof m.id === "string");
@@ -177,13 +178,22 @@ function optSuggestParse(body) {
 // optSuggestFresh: an answer is in and still inside its window; no draw needs a new request.
 function optSuggestFresh() {
   if (!OPT_SUGGEST.done || OPT_SUGGEST.busy) return false;
-  const keep = OPT_SUGGEST.value && OPT_SUGGEST.value.state === "ok" ? OPT_SUGGEST_OK_FOR : OPT_SUGGEST_MISS_FOR;
+  const keep = OPT_SUGGEST.value && OPT_SUGGEST.value.state === "ok" && !OPT_SUGGEST.failed ? OPT_SUGGEST_OK_FOR : OPT_SUGGEST_MISS_FOR;
   return OPT_SUGGEST.now() - OPT_SUGGEST.at < keep;
 }
 function optSuggestLoad() {
   if (OPT_SUGGEST.promise && (OPT_SUGGEST.busy || optSuggestFresh())) return OPT_SUGGEST.promise;
   OPT_SUGGEST.busy = true;
-  const finish = (v) => { OPT_SUGGEST.busy = false; OPT_SUGGEST.done = true; OPT_SUGGEST.value = v; OPT_SUGGEST.at = OPT_SUGGEST.now(); return v; };
+  // A failed request (null) after an ok answer keeps that list for drawing, so a network blip does not drop the Exact group, but it is
+  // asked for again after 30 s (failed). A non-ok answer from the server replaces it: the server is the authority.
+  const finish = (v) => {
+    OPT_SUGGEST.busy = false;
+    OPT_SUGGEST.done = true;
+    OPT_SUGGEST.failed = v === null;
+    if (v !== null || !OPT_SUGGEST.value || OPT_SUGGEST.value.state !== "ok") OPT_SUGGEST.value = v;
+    OPT_SUGGEST.at = OPT_SUGGEST.now();
+    return v;
+  };
   if (typeof fetch !== "function") { OPT_SUGGEST.promise = Promise.resolve(finish(null)); return OPT_SUGGEST.promise; }
   let req;
   try { req = Promise.resolve(fetch(OPT_SUGGEST_URL)); } catch (e) { req = Promise.reject(e); }
@@ -380,6 +390,12 @@ function optSelectWithCustom(opt, value, cfg) {
     if (was === OPT_OTHER && !userOther && !typing && exact.has(text)) {
       select.value = text;
       wrap.hidden = true;
+    } else if (was !== "" && was !== OPT_OTHER && !optSelectChoices(select).some((o) => o.value === was)) {
+      // The pick was an exact id this answer no longer lists (a refresh that says no list, or a list without it): the select cannot hold
+      // it, so Other... opens with the id in the field and the value sent stays the same.
+      select.value = OPT_OTHER;
+      field.value = was;
+      wrap.hidden = false;
     } else {
       select.value = was;
     }
