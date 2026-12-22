@@ -6,8 +6,7 @@
 // own: shortPath reads window.HOME_DIR), so the page script only has to draw it.
 // Everything about Cloud and tokens, Also reachable and Network is reachModel's
 // (spawnpreview.js), the one builder New session shares, so no wording of those
-// blocks is invented here; the rest is the approved mockup's
-// (profile-mockups/shots/b-*.png). Every top-level name is pfv/PFV_ prefixed:
+// blocks is invented here; the rest is the approved design's. Every top-level name is pfv/PFV_ prefixed:
 // the page scripts share one scope. Classic script: reachModel, shortPath and the
 // not-home words are browser globals; under node they are required.
 
@@ -26,7 +25,7 @@ function pfvDep(name, file) {
 const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 // Q2: the Library block when nothing is turned on (rule R12: the one place this word lives).
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
-// P1: the Library block's read-view row for plugins (mock L3a), after the MCP and Skills rows.
+// P1: the Library block's read-view row for plugins, after the MCP and Skills rows.
 const PFV_LIB_PLUGINS = "Plugins";
 const PFV_MISSING = "Not found in Credentials";
 // The options the Agent block shows; any other option that is set is Advanced.
@@ -414,7 +413,7 @@ function pfvMoreSummary(view, o) {
 // The Advanced rows the More block lists under "Environment and args".
 const PFV_ENV_KINDS = ["Starting environment", "Arguments", "Environment", "Secrets"];
 
-// pfvMoreRows: what the open More settings block lists (mock-D5): one row per setting, its value in words. a: pfvAgentParts.
+// pfvMoreRows: what the open More settings block lists: one row per setting, its value in words. a: pfvAgentParts.
 function pfvMoreRows(view, doc, a, x) {
   const short = pfvDep("shortPath", "./fsops.js");
   const rows = [];
@@ -595,12 +594,12 @@ function pfvLibDraft(view, doc, chosen) {
   };
 }
 
-// pfvLibraryBlock: the Library block (design section 5, mock D3a), a box project's only. x.library is {entries, tokens}: the library's
+// pfvLibraryBlock: the Library block (design section 5), a box project's only. x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
 // the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, Plugins, Program
 // folders, then Tools, a kind with none left out; on the MCP row (the Skills row when no MCP server is on) the count of MCP and skill picks
 // that need attention: the library lacks the entry, or libProblems says it cannot load as things stand. A plugin's, a folder's and a
-// tool's counts are their own, under their rows (mocks L3a, F6a, T7); a folder that is gone from this machine and a tool a box cannot
+// tool's counts are their own, under their rows; a folder that is gone from this machine and a tool a box cannot
 // get (librarytools.js libtNeedsAttention) need attention.
 // Nothing on is one line, PFV_LIB_NOTHING_ON.
 function pfvLibraryBlock(x, view, doc, edit) {

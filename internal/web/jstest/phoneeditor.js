@@ -1,6 +1,6 @@
 "use strict";
 // phoneeditor.js: the phone's Settings › Projects editor (index.html #manage .ped and #foot-manage, app.js's fillForm / readForm /
-// saveProfile) run for real (#414 Task 14, R7). The editor's markup is read from index.html into the shared fake DOM (fakedom.js),
+// saveProfile) run for real (#414). The editor's markup is read from index.html into the shared fake DOM (fakedom.js),
 // the static scripts it reads are loaded as the page loads them (no require), and app.js's editor functions are cut out by name. What
 // the editor does not reach here (the account select, the env rows, the workspace picker, the imports row) is a stand-in. Used by
 // settings-page, profile-save-refill and workmode-wiring; not a test file itself.

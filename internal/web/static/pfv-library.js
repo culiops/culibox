@@ -1,6 +1,6 @@
 "use strict";
 
-// The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
+// The project page's Library block (design 2026-12-10 section 5). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
 // draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, Program folders, then Tools, every box's own entries
 // (playwright) left out because they are always on. Under a ticked tool the one line of its state, with Install or Show what happened:
@@ -28,7 +28,7 @@
 const PFL_SAVE_FIRST = "Save or discard the library change first";
 const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
-// P1: the third group, after Skills (mock L3b).
+// P1: the third group, after Skills.
 const PFL_PLUGIN_GROUP = "Plugins";
 // The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
 const PFL_MAX_FOLDERS = 8;

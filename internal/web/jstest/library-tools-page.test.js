@@ -1,5 +1,5 @@
 "use strict";
-// Library slice 3b, Task 11 (desktop): the Library tab's "Tools" table, the add of a download (step 1's fingerprint, the check that
+// Library slice 3b (desktop): the Library tab's "Tools" table, the add of a download (step 1's fingerprint, the check that
 // outlives its dialog, step 2) and the MCP server made from a tool. The page's scripts run in one vm context in index.html's order with
 // NO require, as the browser runs them, and the dialog is shell.js' own askDialog, so ×, Esc, the backdrop and Cancel are the real
 // ones. The fixtures use the field names Go sends (internal/web/library_api.go, internal/library/service_tool_check.go).
@@ -819,7 +819,7 @@ test("a taken or bad name keeps the MCP dialog open with the server's words and 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Task 8's route: every refusal ends as words at its field, and the dialog keeps what was typed.
+// The route that makes the server: every refusal ends as words at its field, and the dialog keeps what was typed.
 
 test("the MCP dialog stays open on each refusal and says the server's words at the field they are about", async () => {
   // [code, status, the field the words sit under ("" the dialog's foot)]
@@ -1180,7 +1180,7 @@ test("hidden characters are marked in the running dialog and in step 2", async (
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Task 11's leftovers: a dialog opened after CuliBox was away, and the head while a Cancel is on its way.
+// A dialog opened after CuliBox was away, and the head while a Cancel is on its way.
 
 const checkGets = (L) => gets(L, "/api/library/check/c1");
 

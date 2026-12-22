@@ -11,7 +11,7 @@
 // libraryplugins.js does. Every top-level name here begins LIBH_ or libh.
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The words (the Part B words, rows Q1-Q5 and N1-N2; the plan's draft words, approved by the founder 2026-12-15). Each is one constant.
+// The words (rows Q1-Q5 and N1-N2, approved by the founder 2026-12-15). Each is one constant.
 // Q1 ("Add from this machine…", the head button) is a literal of settingshead.js; Q3 ("copied <date>") is LIB_COPIED in librarymodel.js;
 // N2 ("<title> (<i> of <n>)") is LIB_RUN_TITLE in librarypage.js, beside the step 2 words it changes. N1 and the D-words (why a row cannot
 // be copied) come from Go as `reason_text`, shown as sent. P11 is LIB_TAKEN and P25 is LIBP_CHIP_HOOKS.

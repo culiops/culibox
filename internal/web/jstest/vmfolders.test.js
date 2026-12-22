@@ -1,5 +1,5 @@
 "use strict";
-// Settings > VM folders (#70 Task 13): the pure model and add-card state, pinned word by word to the M9 copy index.
+// Settings > VM folders (#70): the pure model and add-card state, its words pinned one by one.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -236,7 +236,7 @@ test("a finished job is not a card: the strip is back", () => {
   assert.strictEqual(m.under, VMF_HELPER);
 });
 
-// #70 Task 16: the phone's list, built from the same model (no copy of its own).
+// #70: the phone's list, built from the same model (no copy of its own).
 test("phone M9.1: a card per folder with path, origin, Used by, a two-way switch and a Remove; no table, no Apply", () => {
   const m = vmfPhoneModel(vmfModel(APPLIED));
   assert.strictEqual(m.rows.length, 5);

@@ -533,7 +533,7 @@ function reachWorkHome(p, repo) {
 // of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
-// #375, #414: the per-kind choice on a Host start, which the Host card's Change opens (spec §7, mock-D3). A kind is offered when the
+// #375, #414: the per-kind choice on a Host start, which the Host card's Change opens (spec §7). A kind is offered when the
 // project binds it, whether or not this machine's own login was detected (the server takes an explicit host_own_login for any bound
 // kind; only the absent-field default reads the detection, ownLoginDefault). Tokens always go through the binding, so they never
 // are. The words are the spec's: "your login" and "the project's binding", the GitHub one with OWN_LOGIN_NO_PUSH when it cannot
@@ -616,7 +616,7 @@ const REACH_LIB_WAIT = {
 };
 const reachLibWait = (x) => (x.tier !== "host" && !x.library && REACH_LIB_WAIT[x.libraryState]) || null;
 
-// reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
+// reachLibrary: what the Library adds to a Box start, as the preview /api/profiles/<name>/library answered, or null: on Host
 // nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, folders?,
 // tools?, left_out, remote?, not_carried?}. folders is [{name, programs}] and so is tools (programs a list); their left_out entries are
 // lines under the row too. A tool_shadow line is one program of a tool or folder that does load: it is never counted as left out.
@@ -649,7 +649,7 @@ function reachLibrary(x) {
     : null;
 }
 
-// reachVia: the Library servers that need a token and load, as lines of the MCP row ("<name> — <host> through CuliBox", mocks B4 and PB1),
+// reachVia: the Library servers that need a token and load, as lines of the MCP row ("<name> — <host> through CuliBox"),
 // or []. CuliBox reaches them for the box, so these are loaded entries: they are never in the left-out rows (reachMCP) and never counted
 // by the summary's "N MCP servers left out". x.library.remote is the preview's [{name, host}]; an item without both is skipped.
 function reachVia(x) {
@@ -739,8 +739,8 @@ function reachSummary(o) {
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", in amber.
   if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
-  // N3 (mock B4c): the closed line ends with how many of the user's own items no longer come along, in amber: the Q6 lines are one
-  // click away. `closed`: the part is drawn only while the box is closed (mock B4, open, has none: the lines say it there).
+  // N3: the closed line ends with how many of the user's own items no longer come along, in amber: the Q6 lines are one
+  // click away. `closed`: the part is drawn only while the box is closed (open, the lines say it there).
   const nc = lib && lib.notCarried ? spawnDep("notCarriedSum", "./accessmodel.js")(x.library.not_carried) : "";
   if (nc) out.push({ t: nc, tone: "warn", closed: true });
   return out;
@@ -832,7 +832,7 @@ function reachRows(o) {
   else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
   else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
 
-  // Task 21: what the Library adds to this Box start, right after Websites.
+  // What the Library adds to this Box start, right after Websites.
   const lib = reachLibrary(x);
   if (lib) {
     const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins, lib.folders, lib.tools) };

@@ -1,5 +1,5 @@
 "use strict";
-// Library 1a Task 24: what a person reads in the Library screens is sentence case and in the product's words, and the Library scripts
+// Library 1a: what a person reads in the Library screens is sentence case and in the product's words, and the Library scripts
 // work as the browser runs them (classic scripts in one global scope, no require, no module).
 //   (a) every user-visible literal of librarymodel.js, librarypage.js, libraryupdates.js, pfv-library.js, the Library text of index.html and the Library
 //       strings added to accessmodel.js, spawnpreview.js and profileform.js is sentence case;
@@ -74,9 +74,9 @@ const FIXED_WORDS = new Set([
   "Not shared with the box VM, so a box can't read it.",
   "Added to the box VM folders but not applied yet, so a box can't read it.",
   "Open VM folders",
-  // Slice 3b: the uninstall body quotes the row's line "Not installed yet.", which opens a quotation mid-sentence (draft words).
+  // Slice 3b: the uninstall body quotes the row's line "Not installed yet.", which opens a quotation mid-sentence.
   ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
-  // Slice 3b: a server's gone tool, in the words of the server side's left-out line ("your Library", draft words).
+  // Slice 3b: a server's gone tool, in the words of the server side's left-out line ("your Library").
   " is no longer in your Library.",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
@@ -243,8 +243,8 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(run('libRowVersion({ kind: "skill", origin: "added", source: { type: "git" }, version: { commit: "a1b2c3d4e5f6", tag: "v1.3.2" } }).version'), "v1.3.2");
 });
 
-// (e) libraryupdates.js (1c Task 14): every word the file shows is its row of the plan's Words table (docs/handover/box/2026-12-11-library-1c-plan.md,
-// W1-W36 that live in JS; W14, W37-W39 are Go constants the server sends). The expected texts below are typed from the plan, not read from the code.
+// (e) libraryupdates.js (1c): every word the file shows, typed here by hand and not read from the code. The update words that are not
+// below are Go constants the server sends.
 const U = require("../static/libraryupdates.js");
 const W = [
   // [row, constant, arguments, the text]
@@ -276,7 +276,7 @@ const W = [
   ["W21", "LIBU_NEW_SETTING", ["model"], "New setting: model"],
   ["W22", "LIBU_CHANGED_SETTING", ["model"], "Changed setting: model"],
   ["W23", "LIBU_REMOVED_SETTING", ["model"], "Removed setting: model"],
-  // Slice 2, Task 11 (a plugin's items; all draft, "T11"). W24 is 1c's own word, now used.
+  // Slice 2: a plugin's items. One word is 1c's own, now used.
   ["W24", "LIBU_NEW_MCP", ["grafana"], "Adds an MCP server: grafana"],
   ["T11", "LIBU_CHANGED_MCP", ["grafana"], "Changes an MCP server: grafana"],
   ["T11", "LIBU_REMOVED_MCP", ["grafana"], "Removes an MCP server: grafana"],

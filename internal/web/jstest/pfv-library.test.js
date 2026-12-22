@@ -1,8 +1,7 @@
 "use strict";
-// pfv-library.js: the Library block of the project page (mocks D3a read, D3b edit). The real profilepage.js and its model scripts run
+// pfv-library.js: the Library block of the project page (read view and editor). The real profilepage.js and its model scripts run
 // in a vm context with NO require (the way the browser runs them) against the minimal fake DOM profilepage.test.js uses; the
-// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them. The fixture is the
-// mock's (docs/handover/box/2026-12-10-library-mockups/inject.js, PFV_MCP_ITEMS and PFV_SKILL_ITEMS).
+// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -82,7 +81,7 @@ const PENDING = require("../static/pending.js");
 const SCHEMA = () => { const p = require("../static/profileform.js").schemaPin(); p.pin("sch-1"); return p; };
 const tick = () => new Promise((r) => setImmediate(r));
 
-// The mock's library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
+// The fixture library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
 const mcp = (name, description, over) => Object.assign({ name, kind: "mcp", origin: "shipped", description, source: { type: "image" }, version: {}, scripts: 0, extra: [], on_in: [] }, over);
 const ENTRIES = [
   mcp("grafana", "Dashboards, metrics and logs from your Grafana", { provider: "grafana", provider_label: "Grafana" }),
@@ -198,7 +197,7 @@ test("D3a: the Library block follows Access with MCP and Skills rows and the amb
     ["MCP", "grafana, sentry, docs-kb", ["2 need attention"]],
     ["Skills", "pre-flight, terraform-review", []],
   ]);
-  // The count is a p.lib-attn inside the MCP row's value, the amber line of the mock.
+  // The count is a p.lib-attn inside the MCP row's value, the amber line.
   assert.strictEqual(byCls(sec, "lib-attn")[0].tag, "p");
   const edit = byCls(sec, "pfv-act")[0].children.find((n) => n.tag === "button");
   assert.strictEqual(edit.className, "btn btn-ghost btn-sm");
@@ -823,7 +822,7 @@ test("the read view counts a pick with a stale token choice as needing attention
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry: sentry-gone", ["1 needs attention"]]]);
 });
 
-// --- 1b Task 11: an entry that needs a token (mocks B2's line, B3) ------------------------------------------------------------
+// --- 1b: an entry that needs a token ------------------------------------------------------------
 
 const BEARER = (name, host, token) => ({ name, kind: "mcp", origin: "added", auth: "bearer", token, source: { type: "url", url: "https://" + host + "/mcp", host }, version: {}, scripts: 0, extra: [], on_in: [] });
 const BEARER_ENTRIES = ENTRIES.concat([BEARER("tracker", "mcp.tracker.example.com", "tracker"), BEARER("docs-search", "docs.example.com", "docs-key")]);
@@ -964,7 +963,7 @@ test("a remote entry with tokens saved before keeps [default] when edited back t
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
 });
 
-// --- program folders (slice 3a, mocks F6a and F6b) -----------------------------------------------------------------------
+// --- program folders (slice 3a) -----------------------------------------------------------------------
 
 const folder = (name, p, programs) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: [] });
 const LONG = "/home/user/work/platform/release-engineering/tools/bin";
@@ -1073,7 +1072,7 @@ test("folders: desktop.css lets a long path wrap under its tick", () => {
   assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
 });
 
-// --- tools (slice 3b, mocks T7) ------------------------------------------------------------------------------------------
+// --- tools (slice 3b) ------------------------------------------------------------------------------------------
 
 // A tool as GET /api/library answers it (internal/web/library_api.go).
 const tool = (name, state, over, entry) => Object.assign({

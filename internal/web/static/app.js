@@ -1663,7 +1663,7 @@ function onTerminalSwipe(dir) {
 }
 
 // Shortcut hint: the right-hand half of the permanent #hint status bar
-// (mockup D1 — no dismiss; a status bar you can't turn off, unlike the old
+// (no dismiss; a status bar you can't turn off, unlike the old
 // tips bar it replaced). The runtime tag ("runc"/"sysbox") depends on
 // boxRuntime, which is only known once /api/meta answers, so this must only
 // ever be called from updateStatusLine() (runs post-boot, and again whenever
@@ -3945,7 +3945,7 @@ const sys = { lastOkAt: null, failSince: null, signedOut: false, hiddenSince: nu
 function sysPollOk() {
   const wasSignedOut = sys.signedOut;
   sys.lastOkAt = Date.now(); sys.failSince = null; sys.signedOut = false; sys.paused = false;
-  // Panes parked by the signed-out state reconnect now (Plan 7 Task 8): the flag is the one thing that stopped them.
+  // Panes parked by the signed-out state reconnect now: the flag is the one thing that stopped them.
   if (wasSignedOut && typeof eachTerminal === "function") eachTerminal((t) => { if (t.resumeAfterSignIn) t.resumeAfterSignIn(); });
 }
 function sysPollFailed(e) {
@@ -5465,7 +5465,7 @@ function readStTicked() {
   return [...$("pf-st-list").querySelectorAll("input[data-token]")].filter((cb) => cb.checked).map((cb) => cb.dataset.token);
 }
 
-// --- the Library block of the profile editor (design 2026-12-10 section 5, mock P1) -----------------------------------
+// --- the Library block of the profile editor (design 2026-12-10 section 5) -----------------------------------
 // One tick per library entry, MCP servers, Skills, Plugins, Program folders, then Tools, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
 // pfLibPicks is the project's library as the form holds it, [{kind, name, tokens?}]: readForm sends it, so a pick whose row is not drawn
 // (the list is still loading, the block is off, the library no longer lists the entry) and a saved token choice are kept; a tick adds a pick
@@ -8567,7 +8567,7 @@ function spawnOpenFolderPicker() {
 
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
 // the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
-// screen is the plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
+// screen is the start plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
 // for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
 // when it is not the one in the form), or null (the user backed out, chose Host: the card then shows Host and Start is theirs to
@@ -9145,7 +9145,7 @@ function openReplySheet(s) {
     // default session's Send stays disabled forever with no way to enable it.
     // Same POST /api/sessions/<id>/replyable the desktop cb makes; on success
     // s.replyable flips and refresh() re-evaluates the gate (Send/qk enable
-    // when the session is also waiting). The M4 mockup omitted this control,
+    // when the session is also waiting). The phone design left this control out,
     // but "UI fidelity never breaks function" — this restores a regressed
     // capability, kept compact and consistent with the sheet's style.
     if (repliesOn) {

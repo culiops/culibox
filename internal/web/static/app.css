@@ -126,7 +126,7 @@
     /* Left-hand status fields (env / session count / boxed / cwd) sit at the
        start of the bar; hint-text's own auto margin pushes the shortcut hints
        to the far right, so the two groups read as two ends of one line. This
-       bar is permanent (mockup D1) — no dismiss, so nothing ever hides it. */
+       bar is permanent — no dismiss, so nothing ever hides it. */
     #hint-text { margin-left: auto; }
     /* Real separator elements (vendored separator.css) between the left-hand
        status fields only — replaces a `·` drawn by ::before, which measured
@@ -326,7 +326,7 @@
     /* --- Settings > Credentials (credentials.js) -----------------------------
        Scoped to #creds so the short generic names (.st, .ent, .sec, .meta) cannot
        leak into the rest of the page. Square corners and the app's tokens, as
-       the approved mockup. Colour is secondary: every chip and verdict carries
+       the rest of the app. Colour is secondary: every chip and verdict carries
        its meaning in text as well. The add flows also run in the drawer over the
        profile page (#cred-drawer), so each rule names :is(#creds, #cred-drawer):
        the same specificity as #creds alone. The phone block below stays #creds
@@ -551,7 +551,7 @@
     }
 
     /* --- spawn button ---------------------------------------------------- */
-    /* Lives in the Sessions pane header now (T5): the mockup's compact
+    /* Lives in the Sessions pane header now (T5): a compact
        ".btn.pri + new" replaces the old full-width bar above the list, so it
        hides for free when the pane collapses (matches canvas S1) — no extra
        JS, just a CSS rule keyed off the same .closed class togglePane()
@@ -570,7 +570,7 @@
        icons (#ft-newdir/#ft-refresh/#ft-upload) no longer carry a shared
        class — T16 dropped .nf when it switched them to ASCII glyphs — so
        this is scoped by id instead of a class selector. Collapsed Files
-       keeps only its caret, "Files" label, .grow, and .path (mockup S2). */
+       keeps only its caret, "Files" label, .grow, and .path. */
     #files-phd.closed #ft-newdir,
     #files-phd.closed #ft-refresh,
     #files-phd.closed #ft-upload { display: none; }
@@ -1359,8 +1359,8 @@
     /* Every other row's label stacks above its control because the control
        is width:100% (a <select> or <input>) and simply doesn't fit beside it.
        #runtime-seg is a content-width .seg, so without this it would sit
-       beside "Containment" on one line instead of below it like the mockup
-       (and like Effort/Model) — a label is inline by default. */
+       beside "Containment" on one line instead of below it
+       (as Effort and Model are) — a label is inline by default. */
     #runtime-row > label, #effort-row > label { display: block; margin-bottom: 4px; }
     #spawn select, #spawn input, #spawn button[type="submit"] {
       background: var(--bg); color: var(--fg); border: 1px solid var(--border);
@@ -1886,7 +1886,7 @@
          truncate with an ellipsis instead of an abrupt hard clip mid-word. */
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    /* Mockup D4: the keybinding hints (formerly a bottom bar, #pal-foot) sit
+    /* D4: the keybinding hints (formerly a bottom bar, #pal-foot) sit
        inline at the top-right of the search row instead. #pal-input's flex:1
        above is what pushes this flex:none group to the end — no margin-left
        needed. "·" separators are literal spans (aria-hidden), not a ::before
@@ -2033,7 +2033,7 @@
     .cell-bar .tab { display: flex; align-items: center; gap: 5px; padding: 3px 8px; color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; border-right: 1px solid var(--border); }
     /* Active tab reads as the same surface as the pane below it (--bg, not a
        blue --sel wash), with the accent line on the TOP edge pinning it to the
-       bar — matches the desktop mockup's tab treatment. */
+       bar — matches the desktop's tab treatment. */
     .cell-bar .tab.act { color: var(--fg); background: var(--bg); box-shadow: inset 0 2px 0 var(--accent); }
     /* Removing the tab's own border took its affordance with it: an inactive
        tab became bare text on the bar. Hover puts "this is a control" back
@@ -2316,7 +2316,7 @@
       #version-badge { display: none; }                   /* the env badge stays here instead (see #env-badge) */
 
       /* The phone's old "Needs you" card is gone (the grouped list draws a waiting session as a row with an amber ask line).
-         This base rule still matches every other .card on the phone, so it stays: Task 6 does not move those screens.
+         This base rule still matches every other .card on the phone, so it stays: those screens have not moved.
          Its .hdr/.msg/.qk/.wide children matched only the removed card and are deleted. */
       .card { margin: 0 13px 6px; border: 2px solid var(--warn-fg); background: var(--warn-tint);
               padding: 14px 14px 15px; }
@@ -2548,8 +2548,8 @@
       html.mobile-screen-sessions #sessions-pane > #limits-mobile:not([hidden]) { display: block; }
       html.mobile-screen-sessions #sessions-pane > #spawn-row-mobile { display: flex; }
       /* --- per-screen topbar cleanup (5a-polish) --------------------------
-         The mockup gives each mobile screen a single clean topbar and folds the
-         desktop's secondary pane-header bars away. Two desktop header controls
+         Each mobile screen has a single clean topbar, with the
+         desktop's secondary pane-header bars folded away. Two desktop header controls
          are dead at this width and hide on every screen: #sidebar-toggle (the
          bottom nav switches screens, so there is no sidebar to toggle) and
          #layouts (the grid is forced to one column below, so 1/2/4 do
@@ -2591,14 +2591,14 @@
       html.mobile-screen-files #files-phd > span:not(.grow):not(.path) {
         font-size: 14px; font-weight: 600;
       }
-      /* No collapse caret in the mockup topbar; hiding it also drops its now
+      /* No collapse caret in the topbar; hiding it also drops its now
          stale aria-expanded from the a11y tree. The path readout is a
          collapsed-state summary the promoted bar has no room for beside its
          four actions — the .rootchip pill below carries the root instead. */
       html.mobile-screen-files #files-phd .cv,
       html.mobile-screen-files #files-phd .path { display: none; }
       /* The three icon actions (⌘ + ↻) at the 44px tap floor, flat like the
-         mockup's icon buttons. #ft-palette is this screen's own palette entry,
+         other icon buttons. #ft-palette is this screen's own palette entry,
          revealed here only (it is display:none on desktop). #ft-upload is not
          one of them: it is the labelled kit button, first in the bar (phone.css). */
       html.mobile-screen-files #files-phd #ft-palette { display: inline-flex; }
@@ -2614,7 +2614,7 @@
       html.mobile-screen-files #files-phd #ft-refresh:hover {
         border: 0; color: var(--fg);
       }
-      /* The root selector reads as the mockup's "root … ▾" pill: a 44px
+      /* The root selector reads as a "root … ▾" pill: a 44px
          bordered chip whose "root" prefix and ▾ affix are drawn in CSS (no new
          DOM). The input inside still IS the type-to-search combobox — the
          picker's measured pointer handling is untouched, only the chrome around
@@ -2924,8 +2924,7 @@
       /* M9/M10 close affordance: the full-screen dialog has no backdrop to
          tap and a phone has no Esc key, so the header's "esc" ghost is a
          dead-end hint. Turn the (already working) data-close button into a
-         back-‹ pinned to the header's left edge — the affordance the M9/M10
-         mockups draw. In the editor (.editing) the left-side #pf-back ‹
+         back-‹ pinned to the header's left edge (M9, M10). In the editor (.editing) the left-side #pf-back ‹
          already owns navigation (back to the profile list), so hide this one
          there to avoid two left arrows; closing the whole dialog is then the
          two-step drill-back the drill-down model already implies. */
@@ -2983,7 +2982,7 @@
          already verified) full-screen spawn form's own .seg is untouched. */
       #settings-modal .seg { display: flex; width: 100%; }
       #settings-modal .seg button { flex: 1; }
-      /* VM folders on the phone (#70 Task 16): a card per folder in the tokens' row style; the footer holds Add folder and Apply.
+      /* VM folders on the phone (#70): a card per folder in the tokens' row style; the footer holds Add folder and Apply.
          Scoped to the phone's modal (not the desktop page): desktop.css styles the page's own DOM at 701px and up. */
       #settings-modal:not(.as-page) #vmfolders { overflow-x: hidden; }
       #settings-modal:not(.as-page) #vmfolders :is(.vmf-banner, .vmf-pstrip, .vmf-pask, .vmf-prog, .vmf-padd) { box-sizing: border-box; max-width: 100%; }
@@ -3126,8 +3125,8 @@
       #sheet-modal .sheet-note { margin: 12px 14px 14px; line-height: 1.55; color: var(--warn); font-size: 12px; }
 
       /* --- M8: spawn full-screen -------------------------------------------
-         The desktop spawn dialog (D5) is a small centred box-drawn card; the
-         mockup makes it the whole screen on a phone instead — a sheet you
+         The desktop spawn dialog (D5) is a small centred box-drawn card; on a
+         phone it is the whole screen instead — a sheet you
          fill in, not a floating panel. Presentation only: the form fields,
          openSpawnDialog, and #spawn-go/#spawn-go-mobile's forwarding
          (app.js:280-281, :2175) are untouched. */

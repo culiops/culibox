@@ -1,6 +1,6 @@
 "use strict";
 
-// Library slice 3b: tools, desktop (mocks T1 to T6 of 2026-12-22). A tool is a program CuliBox downloads into its own store: a row
+// Library slice 3b: tools, desktop. A tool is a program CuliBox downloads into its own store: a row
 // says how it stands on this computer, a download is checked in the background (the check outlives its dialog), and an added tool can
 // become an MCP server. This file holds the words, the Tools table's row and those flows; the tables, the dialogs' parts and the add
 // flow itself are librarypage.js'.
@@ -9,7 +9,7 @@
 // ...) is read at call time only. Every top-level name here begins LIBT_ or libt.
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The words (the 3b Words table). Each is one constant; "draft" ones the founder has not seen.
+// The words. Each is one constant.
 const LIBT_KIND = "Tools"; // the table and the group
 const LIBT_HEAD = "Tools from CuliBox are updated with CuliBox.";
 const LIBT_NOT_INSTALLED = "Not installed";
@@ -23,7 +23,7 @@ const LIBT_LOG = "Show what happened";
 const LIBT_UNINSTALL = "Uninstall…";
 const LIBT_MCP = "Use as an MCP server…";
 const LIBT_FROM_HOST = (host) => "Download from " + host;
-const LIBT_NEWER = (version) => "CuliBox has " + version; // draft: the installed version is older than CuliBox's
+const LIBT_NEWER = (version) => "CuliBox has " + version; // the installed version is older than CuliBox's
 const LIBT_NO_SIGNIN = "CuliBox cannot sign gcloud in to Google Cloud yet. It runs, but it has no access.";
 const LIBT_GOOGLE_HOSTS = "It reaches Google Cloud at hosts ending in googleapis.com. Add the ones a command needs to the project's Websites.";
 const LIBT_ONE_HOST = (host) => "It reaches " + host + ". Add it to the project's Websites when it needs it.";
@@ -33,11 +33,11 @@ const LIBT_NO_ARCH = "Not available for this computer's processor.";
 // Under a tool a project turns on (the project page and the phone), and in New session.
 const LIBT_NOT_YET = "Not installed yet.";
 const LIBT_ITS_FAILED = "Its install failed.";
-const LIBT_NOT_IN_BOX = "Not available in this box."; // draft: the store cannot say why
+const LIBT_NOT_IN_BOX = "Not available in this box."; // the store cannot say why
 const LIBT_COUNT = (n) => n + (n === 1 ? " tool" : " tools");
 const LIBT_LEFT_OUT = (n) => LIBT_COUNT(n) + " left out";
 
-const LIBT_UNINSTALL_TITLE = (name) => "Uninstall " + name + "?"; // draft, with the three below
+const LIBT_UNINSTALL_TITLE = (name) => "Uninstall " + name + "?";
 const LIBT_UNINSTALL_BTN = "Uninstall";
 const LIBT_UNINSTALL_ON = (projects) => "It is on in: " + projects + '. Those projects keep it ticked and show "Not installed yet." until you install it again.';
 const LIBT_UNINSTALL_KEEP = "Sessions that are running keep it.";
@@ -47,8 +47,8 @@ const LIBT_FP_HELP = "The publisher lists it next to the download, often in a fi
 const LIBT_CHECKING_FILE = "CuliBox is downloading and checking this file. This can take a few minutes.";
 const LIBT_CAN_CLOSE = "You can close this. The check goes on.";
 const LIBT_MB_OF = (done, total) => done + " MB of " + total + " MB";
-const LIBT_MB = (n) => n + " MB"; // draft: the size of the download is not known
-const LIBT_SEE_RESULT = "See the check result…"; // draft
+const LIBT_MB = (n) => n + " MB"; // the size of the download is not known
+const LIBT_SEE_RESULT = "See the check result…";
 
 const LIBT_ROW_KIND = "Kind";
 const LIBT_KIND_ONE = "Tool";
@@ -479,7 +479,7 @@ function libtProgress(nodes, tool) {
   nodes.count.textContent = total > 0 ? LIBT_MB_OF(mb, Math.max(1, Math.round(total / LIBT_BYTES_MB))) : LIBT_MB(mb);
 }
 
-// libtWait: the dialog of a running check (mock T2c): no OK, and only Cancel stops. -> "closed" | "stop" | "ended"
+// libtWait: the dialog of a running check: no OK, and only Cancel stops. -> "closed" | "stop" | "ended"
 async function libtWait(check) {
   const nodes = { meter: libpEl("div", "meter"), fill: libpEl("i"), count: libpEl("p", "lib-help libt-count") };
   nodes.meter.appendChild(nodes.fill);
@@ -572,7 +572,7 @@ function libtFingerprintField(input, after, ok, dl, refusal) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Step 2 (mock T3).
+// Step 2.
 
 // libtPrograms: a tick each, with what speaks against a program under it. One that cannot run is off.
 function libtPrograms(programs, ticked, changed) {
@@ -679,7 +679,7 @@ async function libtStep(check) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// An added tool as an MCP server (mock T6).
+// An added tool as an MCP server.
 
 // libtProviders: what "Token it needs" offers: the providers Credentials has a token form for, each once.
 async function libtProviders() {
