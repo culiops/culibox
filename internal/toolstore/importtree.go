@@ -66,7 +66,7 @@ func Import(r io.Reader, root *os.Root, rel string, lim Limits) (inv Inventory, 
 	defer func() {
 		if err != nil {
 			inv = Inventory{}
-			if rerr := removeTree(root, rel); rerr != nil {
+			if rerr := new(Store).removeTree(root, rel); rerr != nil {
 				err = errors.Join(err, fmt.Errorf("toolstore: remove a refused tool: %w", diskCause(rerr)))
 			}
 		}
