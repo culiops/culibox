@@ -384,6 +384,9 @@ type Server struct {
 	// rootHealth caches whether each added workspace root is still the
 	// directory it was, off the request path (roothealth.go).
 	rootHealth rootHealth
+
+	// folderCounts counts the programs of the Library's folders for its list.
+	folderCounts library.FolderCounts
 }
 
 // QuickShell exposes the verified quick-shell name for startup diagnostics.
