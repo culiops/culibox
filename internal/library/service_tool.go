@@ -61,6 +61,8 @@ type Tools struct {
 	// Shared says whether the box VM sees a folder of this machine: ErrNotShared when
 	// it does not yet, another error when that cannot be told. Nil: there is no VM.
 	Shared func(host string) error
+
+	list *Store // the Library's list, set by SetTools
 }
 
 // keep is Keep, also when that is nil.
@@ -73,9 +75,10 @@ type ToolImage interface {
 }
 
 // ToolState is how a tool stands on this computer, for the box image's processor.
-// FailedCode and FailedText say why the last install failed; with ToolUnknown the
-// text says that CuliBox cannot know. Installed is the version that is there, which
-// is older than the entry's when CuliBox was updated after the install.
+// FailedCode and FailedText say why the last install failed, with ToolReady that of
+// a newer version than the one that works; with ToolUnknown the text says why
+// CuliBox does not say more. Installed is the version that is there, which is older
+// than the entry's when CuliBox was updated after the install.
 type ToolState struct {
 	State, FailedCode, FailedText, Installed string
 }
@@ -88,6 +91,9 @@ func (s *Service) SetTools(t *Tools) {
 	s.tools = t
 	if s.toolHas == nil {
 		s.toolHas = make(chan struct{}, 1)
+	}
+	if t != nil {
+		t.list = s.st
 	}
 }
 
@@ -289,13 +295,35 @@ func (t *Tools) active(name string) []string {
 	return ids
 }
 
-// current is the record of the version in use, if it is there and whole.
+// owns reports that the version rec is the tool name's own. The store knows a
+// tool by its name alone, and a later CuliBox can ship a name the user gave a
+// download: neither tool then shows or runs the other's files.
+func (t *Tools) owns(name string, rec toolstore.Record) bool {
+	e, ok := t.list.Get(KindTool, name)
+	return !ok || rec.Shipped == (e.Origin == OriginShipped) && !t.list.toolRowKept(name)
+}
+
+// current is the record of the version in use, if it is there, whole and the
+// tool's own.
 func (t *Tools) current(st toolstore.InstallState, name string, arch toolstore.Arch) (toolstore.Record, bool) {
 	vid, ok := st.Current[name][arch]
 	if !ok {
 		return toolstore.Record{}, false
 	}
-	return t.Store.Ready(string(arch), name, vid)
+	rec, ok := t.Store.Ready(string(arch), name, vid)
+	if !ok || !t.owns(name, rec) {
+		return toolstore.Record{}, false
+	}
+	return rec, true
+}
+
+// nameHeld refuses to change what the store holds under a shipped tool's name
+// while a row of the user's own has it (Store.toolRowKept).
+func (s *Service) nameHeld(name string) error {
+	if s.st.toolRowKept(name) {
+		return &Refusal{Code: "name_taken", Text: ToolNameHeldText}
+	}
+	return nil
 }
 
 func (t ToolSpec) fileFor(arch toolstore.Arch) (ToolFile, bool) {
@@ -311,6 +339,9 @@ func (t ToolSpec) fileFor(arch toolstore.Arch) (ToolFile, bool) {
 func (s *Service) InstallTool(name, actor string) error {
 	t, _, err := s.tool(name)
 	if err != nil {
+		return err
+	}
+	if err := s.nameHeld(name); err != nil {
 		return err
 	}
 	release, err := s.claimTool(name)
@@ -343,7 +374,7 @@ func (s *Service) InstallTool(name, actor string) error {
 		return toolFailure("naming a tool's version", err)
 	}
 	j := toolstore.Job{Entry: name, Vid: vid, Version: e.Tool.Version, Arch: arch, URL: f.URL, SHA256: f.SHA256, Size: f.Size,
-		Format: f.Format, Strip: f.Strip, Exclude: e.Tool.Exclude, Wrapper: e.Tool.Env, Actor: actor}
+		Format: f.Format, Strip: f.Strip, Exclude: e.Tool.Exclude, Wrapper: e.Tool.Env, Shipped: e.Origin == OriginShipped, Actor: actor}
 	for _, p := range e.Tool.Programs {
 		j.Programs = append(j.Programs, toolstore.Program(p))
 	}
@@ -376,6 +407,9 @@ func (s *Service) UninstallTool(name, actor string) error {
 	}
 	if e.Origin != OriginShipped {
 		return &Refusal{Code: "not_shipped", Text: ToolRemoveInsteadText}
+	}
+	if err := s.nameHeld(name); err != nil {
+		return err
 	}
 	release, err := s.claimTool(name)
 	if err != nil {
@@ -458,6 +492,9 @@ func (s *Service) ToolLog(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.st.toolRowKept(name) {
+		return nil, fmt.Errorf("%w: tool %s has no log", ErrNotFound, name)
+	}
 	arch := s.shownArch(t)
 	for _, id := range t.active(name) {
 		return t.Runner.State(id).Log, nil
@@ -507,6 +544,9 @@ func (s *Service) ToolStates() map[string]ToolState {
 		if len(t.active(e.Name)) > 0 {
 			v = ToolState{State: ToolInstalling, Installed: v.Installed}
 		}
+		if s.st.toolRowKept(e.Name) {
+			v = ToolState{State: ToolUnknown, FailedText: ToolNameHeldText}
+		}
 		out[e.Name] = v
 	}
 	return out
@@ -516,20 +556,35 @@ func (s *Service) ToolStates() map[string]ToolState {
 // with ToolReady also the record of the version in use. st and stErr are the
 // store's State.
 func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch toolstore.Arch) (toolstore.Record, ToolState) {
+	file, hasFile := e.Tool.fileFor(arch)
 	if rec, ok := t.current(st, e.Name, arch); ok {
-		return rec, ToolState{State: ToolReady, Installed: rec.Version}
+		v := ToolState{State: ToolReady, Installed: rec.Version}
+		// An older version still works when the pinned one did not install.
+		if hasFile && file.SHA256 != rec.SHA256 {
+			v.FailedCode, v.FailedText = lastFailure(st, e.Name, arch)
+		}
+		return rec, v
 	}
 	v := ToolState{State: ToolNotInstalled}
-	if _, ok := e.Tool.fileFor(arch); !ok {
+	if !hasFile {
 		v.State = ToolNoArch
 	} else if stErr != nil {
 		v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
-	} else if f, ok := st.Failed[e.Name][arch]; ok && f.Code != toolstore.CodeCancelled {
-		// A cancelled install is what the user wanted, not a failure.
-		ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
-		v.State, v.FailedCode, v.FailedText = ToolFailed, ref.Code, ref.Text
+	} else if code, text := lastFailure(st, e.Name, arch); code != "" {
+		v.State, v.FailedCode, v.FailedText = ToolFailed, code, text
 	}
 	return toolstore.Record{}, v
+}
+
+// lastFailure is why the last install did not work, in words, both empty when
+// there is none. A cancelled install is what the user wanted, not a failure.
+func lastFailure(st toolstore.InstallState, name string, arch toolstore.Arch) (code, text string) {
+	f, ok := st.Failed[name][arch]
+	if !ok || f.Code == toolstore.CodeCancelled {
+		return "", ""
+	}
+	ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
+	return ref.Code, ref.Text
 }
 
 // logToolFault logs why state.json cannot be read, once until that changes: the page

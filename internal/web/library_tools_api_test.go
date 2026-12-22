@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -305,5 +307,86 @@ func TestRemoveToolThatConfigNames(t *testing.T) {
 	}
 	if f.removed || slices.ContainsFunc(g.lib.calls, func(c string) bool { return c != "list" }) {
 		t.Errorf("removed: %v, calls %q", f.removed, g.lib.calls)
+	}
+}
+
+// noDocker is the box image's processor, without docker to ask.
+type noDocker struct{}
+
+func (noDocker) Arch() (toolstore.Arch, error)         { return toolstore.ArchAMD64, nil }
+func (noDocker) Has([]string) (map[string]bool, error) { return nil, errors.New("not asked here") }
+
+// Through the real service and tool store: a tool that works at an older
+// version, and whose newer one did not install, is sent as ready with why.
+func TestLibraryListTellsAFailedNewerVersion(t *testing.T) {
+	dir := t.TempDir()
+	st, err := library.Open(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := toolstore.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Limits.FreeBytes = 0
+	store := filepath.Join(dir, toolstore.DirName)
+	t.Cleanup(func() { // the store seals its folders
+		_ = filepath.WalkDir(store, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+	})
+	install := func(vid string) {
+		t.Helper()
+		tmp, err := ts.NewTmp("job-" + strings.ReplaceAll(vid, ".", "-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{"files", "bin"} {
+			if err := os.Mkdir(filepath.Join(store, tmp, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ts.Place("amd64", "opentofu", vid, tmp, toolstore.Record{Version: vid, Shipped: true, SHA256: strings.Repeat("a", 64)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("1.0.0")
+	if err := ts.SetFailed("amd64", "opentofu", "1.13.11", toolstore.CodeDownload); err != nil {
+		t.Fatal(err)
+	}
+	svc := library.NewService(st, library.Fetcher{}, nil, dir, nil)
+	svc.SetTools(&library.Tools{Store: ts, Image: noDocker{}, Runner: &toolstore.Runner{}})
+	s := &Server{Library: realLibrary{st, svc}, LibraryTools: svc}
+	row := func() string {
+		t.Helper()
+		w := do(s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie))
+		var v struct {
+			Entries []struct {
+				Name string
+				Tool json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); w.Code != 200 || err != nil {
+			t.Fatalf("%d %v", w.Code, err)
+		}
+		for _, e := range v.Entries {
+			if e.Name == "opentofu" {
+				return string(e.Tool)
+			}
+		}
+		t.Fatalf("no opentofu in %s", w.Body)
+		return ""
+	}
+	want := `"state":"ready","failed_code":"download","failed_text":"` + library.ToolDownloadText + `","installed":"1.0.0"`
+	if got := row(); !strings.Contains(got, want) {
+		t.Errorf("row %s, want %s", got, want)
+	}
+	// An install that works ends it.
+	install("1.13.11")
+	if got := row(); !strings.Contains(got, `"state":"ready","installed":"1.13.11"`) || strings.Contains(got, "failed") {
+		t.Errorf("after an install: %s", got)
 	}
 }

@@ -71,6 +71,7 @@ type toolEnv struct {
 	published time.Time
 	sums      func(url, file string) (string, error)
 	fetchErr  error
+	anySHA    bool          // a download is whatever was asked for
 	block     chan struct{} // a download waits for it
 	progress  [2]int64
 	fetches   int
@@ -140,7 +141,7 @@ func (g *toolEnv) docker(_ context.Context, argv, _ []string, stdin io.Reader, s
 func (g *toolEnv) fetch(ctx context.Context, _, want string, _ int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
 	g.mu.Lock()
 	g.fetches++
-	block, err, p := g.block, g.fetchErr, g.progress
+	block, err, p, anySHA := g.block, g.fetchErr, g.progress, g.anySHA
 	g.mu.Unlock()
 	if p[0] > 0 {
 		progress(p[0], p[1])
@@ -155,7 +156,7 @@ func (g *toolEnv) fetch(ctx context.Context, _, want string, _ int64, dst *os.Ro
 	if err != nil {
 		return toolstore.FetchResult{}, err
 	}
-	if want != toolSHA() {
+	if want != toolSHA() && !anySHA {
 		return toolstore.FetchResult{}, &toolstore.Refusal{Code: toolstore.CodeChecksum}
 	}
 	f, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -337,6 +338,27 @@ func (g *toolEnv) ship(name string) Entry {
 	shipped = append(slices.Clone(shipped), e)
 	g.t.Cleanup(func() { shipped = old })
 	return e
+}
+
+// unship takes a tool off CuliBox's list, as in a CuliBox from before it, and
+// returns what puts it back.
+func (g *toolEnv) unship(name string) (back func()) {
+	old := shippedTools
+	shippedTools = slices.DeleteFunc(slices.Clone(old), func(st shippedTool) bool { return st.Name == name })
+	back = func() { shippedTools = old }
+	g.t.Cleanup(back)
+	return back
+}
+
+// restart is CuliBox started again: library.json is read anew.
+func (g *toolEnv) restart() {
+	g.t.Helper()
+	s, err := Open(g.svcEnv.st.data, g.svcEnv.st.audit, g.now)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.svcEnv.st.Store, g.Service.st = s, s
+	g.SetTools(g.tools)
 }
 
 func (g *toolEnv) waitState(name, want string) ToolState {
@@ -1008,6 +1030,7 @@ func TestInstallAfterThePinChanged(t *testing.T) {
 	g.ship("shiptool")
 	g.install("shiptool")
 	e := &shipped[len(shipped)-1]
+	installed := e.Tool
 	e.Tool = &ToolSpec{Version: "1.3", Programs: e.Tool.Programs, Files: slices.Clone(e.Tool.Files)}
 	for i := range e.Tool.Files {
 		e.Tool.Files[i].SHA256 = strings.Repeat("cd", 32)
@@ -1022,9 +1045,48 @@ func TestInstallAfterThePinChanged(t *testing.T) {
 		st, err := g.tools.Store.State()
 		return err == nil && st.Failed["shiptool"]["amd64"].Code == toolstore.CodeChecksum
 	})
-	if v := g.waitState("shiptool", ToolReady); v.Installed != "1.2.3" {
-		t.Errorf("a failed update took the old version: %+v", v)
+	// The old version works, and the row says that the new one did not install.
+	old := ToolState{State: ToolReady, Installed: "1.2.3"}
+	failed := ToolState{State: ToolReady, Installed: "1.2.3", FailedCode: toolstore.CodeChecksum, FailedText: ToolMismatchText}
+	if v := g.waitState("shiptool", ToolReady); v != failed {
+		t.Errorf("after a failed update: %+v", v)
 	}
+	// A CuliBox that pins what is installed has nothing that failed.
+	pinned := e.Tool
+	e.Tool = installed
+	if v := g.ToolStates()["shiptool"]; v != old {
+		t.Errorf("with the installed version pinned again: %+v", v)
+	}
+	e.Tool = pinned
+
+	// What the user stopped has not failed.
+	g.set(func() { g.block = make(chan struct{}) })
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["shiptool"]; v != (ToolState{State: ToolInstalling, Installed: "1.2.3"}) {
+		t.Errorf("installing again: %+v", v)
+	}
+	if err := g.CancelTool("shiptool"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.waitState("shiptool", ToolReady); v != old {
+		t.Errorf("after a cancel: %+v", v)
+	}
+	g.set(func() { g.block = nil })
+
+	// An install that works clears it.
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("it fails again", func() bool { return g.ToolStates()["shiptool"] == failed })
+	g.set(func() { g.anySHA = true }) // the publisher's file is the pinned one now
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the new version is there", func() bool {
+		return g.ToolStates()["shiptool"] == ToolState{State: ToolReady, Installed: "1.3"}
+	})
 }
 
 func TestToolStates(t *testing.T) {
@@ -1790,5 +1852,97 @@ func TestToolStatesOfADamagedStore(t *testing.T) {
 	g.ToolStates()
 	if n := strings.Count(said.String(), "\n"); n != 2 {
 		t.Errorf("%d lines after it came back: %s", n, said.String())
+	}
+}
+
+// The user added a tool, and a later CuliBox ships one of that name. The store
+// knows a tool by its name alone, so the files there are the added tool's: the
+// shipped one neither shows them as its own nor changes them.
+func TestShippedNameOfAnAddedToolKeepsItsFiles(t *testing.T) {
+	g := newToolEnv(t)
+	back := g.unship("sops")
+	if _, err := g.add("sops", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(g.svcEnv.st.data, DirName, FileName)
+	before, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := g.dirNames("store/amd64/sops")
+	back()
+	g.restart()
+
+	untouched := func(after string) {
+		t.Helper()
+		st, err := g.tools.Store.State()
+		if err != nil || len(versions) != 1 || st.Current["sops"]["amd64"] != versions[0] || !slices.Equal(g.dirNames("store/amd64/sops"), versions) {
+			t.Fatalf("after %s: versions %q, current %q, %v", after, g.dirNames("store/amd64/sops"), st.Current["sops"], err)
+		}
+		if b, err := os.ReadFile(list); err != nil || !bytes.Equal(b, before) {
+			t.Fatalf("after %s: library.json changed: %s, %v", after, b, err)
+		}
+	}
+	if got := g.svcEnv.st.LeftOut(); !slices.Equal(got, []string{"sops is now a name CuliBox uses"}) {
+		t.Errorf("left out %q", got)
+	}
+	if e, ok := g.svcEnv.st.Get(KindTool, "sops"); !ok || e.Origin != OriginShipped {
+		t.Errorf("entry %v %+v", ok, e)
+	}
+	if v := g.ToolStates()["sops"]; v != (ToolState{State: ToolUnknown, FailedText: ToolNameHeldText}) {
+		t.Errorf("state %+v", v)
+	}
+	wantRefusal(t, g.InstallTool("sops", "web"), "name_taken", ToolNameHeldText)
+	wantRefusal(t, g.UninstallTool("sops", "web"), "name_taken", ToolNameHeldText)
+	untouched("install and uninstall")
+	if _, err := g.ToolLog("sops"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the added tool's log is the shipped one's: %v", err)
+	}
+	if err := g.Remove(KindTool, "sops", "web"); !errors.Is(err, ErrShipped) {
+		t.Errorf("remove: %v", err)
+	}
+	untouched("remove")
+	if err := g.SweepTools(); err != nil {
+		t.Fatal(err)
+	}
+	untouched("a sweep")
+
+	// The user renames the row, the one way out: the files under the old name are
+	// still not the shipped tool's.
+	if err := os.WriteFile(list, bytes.Replace(before, []byte(`"name":"sops"`), []byte(`"name":"my-sops"`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	if len(g.svcEnv.st.LeftOut()) != 0 {
+		t.Fatalf("left out %q", g.svcEnv.st.LeftOut())
+	}
+	if v := g.ToolStates()["sops"]; v != (ToolState{State: ToolNotInstalled}) {
+		t.Errorf("after the rename: %+v", v)
+	}
+}
+
+// What makes gcloud start in a box is on its pin, and reaches the install.
+func TestShippedGcloudIsInstalledWithItsWrapper(t *testing.T) {
+	g := newToolEnv(t)
+	old := shippedTools
+	t.Cleanup(func() { shippedTools = old })
+	shippedTools = slices.Clone(old)
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "gcloud" })
+	spec := shippedTools[i].Spec.clone()
+	for j := range spec.Files { // the download is the test's own
+		spec.Files[j].SHA256, spec.Files[j].Size = toolSHA(), int64(len(toolBody))
+	}
+	shippedTools[i].Spec = spec
+	g.out = map[string]string{"bin/gcloud": "#!/bin/sh\n", "bin/gsutil": "#!/bin/sh\n", "bin/bq": "#!/bin/sh\n"}
+	g.install("gcloud")
+	st, err := g.tools.Store.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vid := st.Current["gcloud"]["amd64"]
+	b, err := os.ReadFile(filepath.Join(g.dir, "store/amd64/gcloud", vid, "bin/gsutil"))
+	want := "exec '/opt/culibox-tools/gcloud/" + vid + "/files/bin/gsutil' \"$@\"\n"
+	if err != nil || !strings.Contains(string(b), "export CLOUDSDK_PYTHON=") || !strings.HasSuffix(string(b), want) {
+		t.Errorf("bin/gsutil: %v\n%s", err, b)
 	}
 }

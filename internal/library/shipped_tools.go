@@ -16,6 +16,20 @@ type shippedTool struct {
 	PythonMin, PythonMax string
 }
 
+// ShippedTools returns a deep copy of the shipped tools as entries, in table
+// order. They are not in the shipped table: its names are those of MCP servers,
+// which an added server may then not have, and a tool's name is reserved for
+// tools only.
+func ShippedTools() []Entry {
+	out := make([]Entry, len(shippedTools))
+	for i, st := range shippedTools {
+		spec := st.Spec.clone()
+		out[i] = Entry{Name: st.Name, Kind: KindTool, Origin: OriginShipped, Description: st.Description,
+			Source: Source{Type: SourceRelease}, Tool: &spec}
+	}
+	return out
+}
+
 // ShippedToolPython is the Python range of the shipped tool name, both empty
 // when it needs none. The box image's tests hold its Python against it.
 func ShippedToolPython(name string) (low, high string) {

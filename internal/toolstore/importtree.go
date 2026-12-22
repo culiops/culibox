@@ -490,9 +490,6 @@ const (
 	WrapperGcloud WrapperCode = "gcloud"
 )
 
-// validWrapper reports whether w names a wrapper this package has.
-func validWrapper(w WrapperCode) bool { return w == WrapperNone || w == WrapperGcloud }
-
 // gcloudWrapper is what every program of gcloud is started through:
 //
 //   - CLOUDSDK_PYTHON: gcloud ships without the Python it bundles, and looks for
@@ -510,6 +507,13 @@ export CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true
 export CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=true
 export PYTHONPYCACHEPREFIX="$HOME/.cache/culibox-tools/pycache"
 `
+
+// wrappers is the script of each wrapper's code. Which tool has which is on its
+// pin (library.ToolSpec.Env).
+var wrappers = map[WrapperCode]string{WrapperGcloud: gcloudWrapper}
+
+// validWrapper reports whether w names a wrapper this package has, or none.
+func validWrapper(w WrapperCode) bool { return w == WrapperNone || wrappers[w] != "" }
 
 // MakeBin makes the bin/ folder of the imported tree rel: one entry per named
 // program, and nothing for the other programs the tool holds. A program is a file
@@ -567,7 +571,7 @@ func MakeBin(root *os.Root, rel, entry, vid string, programs []Program, wrapper 
 			// Only the template and checked names go into the script, never
 			// anything a download holds.
 			at := path.Join(bundle.BoxToolsDir, entry, vid, filesDir, p.Path)
-			err = writeScript(root, bin+"/"+p.Name, gcloudWrapper+"exec "+shellQuote(at)+` "$@"`+"\n")
+			err = writeScript(root, bin+"/"+p.Name, wrappers[wrapper]+"exec "+shellQuote(at)+` "$@"`+"\n")
 		}
 		if err != nil {
 			return fmt.Errorf("toolstore: add a program: %w", diskCause(err))

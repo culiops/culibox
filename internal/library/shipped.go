@@ -146,14 +146,14 @@ var shipped = []Entry{
 	},
 }
 
-// Shipped returns a deep copy of the shipped entries, in the order grafana,
-// sentry, atlassian, playwright.
+// Shipped returns a deep copy of the shipped entries: the MCP servers in the
+// order grafana, sentry, atlassian, playwright, then the tools (ShippedTools).
 func Shipped() []Entry {
 	out := make([]Entry, len(shipped))
 	for i, e := range shipped {
 		out[i] = e.clone()
 	}
-	return out
+	return append(out, ShippedTools()...)
 }
 
 // ShippedRecipe is what BuildRecipe needs of a shipped entry: its provider, the
