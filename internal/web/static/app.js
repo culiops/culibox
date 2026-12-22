@@ -4956,6 +4956,17 @@ function buildSeg(el, choices, value, onChange) {
 // seeing the alternatives beats saving the space a select would — and
 // anything wider (the built-in Model) stays a plain <select> so it
 // cannot overflow a narrow column. A bool option is always a checkbox.
+// pfPermSrc: the edited profile's view flags (bypass_args, mode_args) that decide an unset Permission mode; set when the editor opens.
+let pfPermSrc = {};
+// pfPermUnsetLabel: the empty entry of an enum. For Permission mode it says what an unset mode runs (#472), since this editor has no
+// consequence lines: Manual where CuliBox adds it (spawnform.js permModeUnsetAsks), else the profile's args or Claude Code decide.
+function pfPermUnsetLabel(o) {
+  if (!o || o.key !== "permission_mode" || typeof permModeUnsetAsks !== "function") return "(not set)";
+  const src = pfPermSrc || {};
+  if (src.bypass_args === true) return "(not set: Bypass, from its arguments)";
+  if (src.mode_args === true) return "(not set: its arguments decide)";
+  return permModeUnsetAsks(o.choices) ? "(not set: Manual, asks first)" : "(not set: Claude Code's default)";
+}
 function renderPfOptions(current, keepOpen) {
   current = current || {};
   // keepOpen (the command field's re-render, from readForm's values): a Model with Other... open and an empty field is not in those
@@ -4992,7 +5003,7 @@ function renderPfOptions(current, keepOpen) {
         ctrl = document.createElement("select");
         ctrl.className = "fld";
         const none = document.createElement("option");
-        none.value = ""; none.textContent = "(not set)";
+        none.value = ""; none.textContent = typeof pfPermUnsetLabel === "function" ? pfPermUnsetLabel(o) : "(not set)";
         ctrl.appendChild(none);
         for (const c of choices) {
           const co = document.createElement("option");
@@ -5900,6 +5911,7 @@ function fillForm(p) {
   renderPfNotHome(p.name);
   $("pf-copy-warn").hidden = true;
   $("pf-copy-err").hidden = true;
+  pfPermSrc = { bypass_args: row.bypass_args === true, mode_args: row.mode_args === true };
   renderPfOptions(p.options || {});
   $("pf-context").value = contextPathsToText(p.context_paths);
   pfContextVMSync(false, true);
