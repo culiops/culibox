@@ -34,8 +34,10 @@ const PERM_MODE_KEY = "permission_mode";
 const BYPASS_MODE = "bypassPermissions";
 const CRIT_RM_KEY = "skip_critical_rm_prompt";
 const PERM_MODE_LABELS = { manual: "Manual", acceptEdits: "Accept edits", auto: "Auto", plan: "Plan", bypassPermissions: "Bypass" };
+// "": unset. CuliBox then passes Manual itself (#472: Claude Code 2.1.354 would otherwise run in Auto), so the line says so. A
+// config.json def with no manual choice cannot pass it; that unset leaves Claude Code's own default (PERM_MODE_UNSET_AGENT).
 const PERM_MODE_LINES = {
-  "": "Claude Code's default. On current versions that is Auto.",
+  "": "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.",
   manual: "Asks you before edits and commands.",
   acceptEdits: "Edits files without asking. Still asks before other commands.",
   auto: "A classifier reviews each action and blocks risky ones. Asks you less.",
@@ -56,8 +58,17 @@ function permModeLabel(choice) {
   return Object.prototype.hasOwnProperty.call(PERM_MODE_LABELS, choice) ? PERM_MODE_LABELS[choice] : choice;
 }
 
-// permModeLine: the consequence line under the control; "" for a choice with none.
-function permModeLine(choice) {
+const PERM_MODE_UNSET_AGENT = "Claude Code's default. On current versions that is Auto.";
+
+// permModeUnsetAsks: an unset mode starts in Manual (the server's config.UnsetModeAsksFirst) unless the def's choices are known and
+// lack it. No choices given reads as the built-in def, which has it.
+function permModeUnsetAsks(choices) {
+  return !Array.isArray(choices) || choices.includes("manual");
+}
+
+// permModeLine: the consequence line under the control; "" for a choice with none. choices (optional): the def's, for the unset line.
+function permModeLine(choice, choices) {
+  if (choice === "" && !permModeUnsetAsks(choices)) return PERM_MODE_UNSET_AGENT;
   return Object.prototype.hasOwnProperty.call(PERM_MODE_LINES, choice) ? PERM_MODE_LINES[choice] : "";
 }
 
@@ -826,7 +837,7 @@ if (typeof module !== "undefined" && module.exports) {
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
-    PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
+    PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, PERM_MODE_UNSET_AGENT, CRIT_RM_COPY, permModeLabel, permModeLine, permModeUnsetAsks, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
     OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,

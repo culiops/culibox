@@ -1081,6 +1081,8 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		opts = config.StripBoxOnly(l.optionDefs, opts)
 	}
 	opts = l.claudeGateOptions(cfg, opts)
+	// No mode picked anywhere: ask first, not Claude Code's own default (#472).
+	opts = config.UnsetModeAsksFirst(l.optionDefs, cfg.Bin, cfg.Args, opts)
 	if spec.Login {
 		opts = l.loginAskFirst(cfg, opts)
 	}

@@ -45,7 +45,11 @@ test("the bypass warning shows only when replies are on for a bypass session", (
 test("permModeLabel and permModeLine give the approved words, and a raw label for an unknown choice", () => {
   assert.deepStrictEqual(["manual", "acceptEdits", "auto", "plan", "bypassPermissions"].map(permModeLabel), ["Manual", "Accept edits", "Auto", "Plan", "Bypass"]);
   assert.deepStrictEqual(PERM_MODE_LABELS, { manual: "Manual", acceptEdits: "Accept edits", auto: "Auto", plan: "Plan", bypassPermissions: "Bypass" });
-  assert.strictEqual(permModeLine(""), "Claude Code's default. On current versions that is Auto.");
+  assert.strictEqual(permModeLine(""), "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.");
+  // #472: unset starts in Manual only where the def can pass it; a def without a manual choice leaves Claude Code's own default.
+  assert.strictEqual(permModeLine("", ["manual", "plan"]), "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.");
+  assert.strictEqual(permModeLine("", ["plan", "auto"]), "Claude Code's default. On current versions that is Auto.");
+  assert.strictEqual(permModeLine("plan", ["plan", "auto"]), "Reads and plans only. Changes nothing until you approve the plan.");
   assert.strictEqual(permModeLine("manual"), "Asks you before edits and commands.");
   assert.strictEqual(permModeLine("acceptEdits"), "Edits files without asking. Still asks before other commands.");
   assert.strictEqual(permModeLine("auto"), "A classifier reviews each action and blocks risky ones. Asks you less.");

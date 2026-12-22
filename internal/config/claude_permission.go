@@ -147,6 +147,46 @@ func AskFirstOptions(defs map[string]OptionDef, bin string, opts map[string]any)
 	return out
 }
 
+// UnsetModeAsksFirst returns opts with permission_mode set to ManualMode when the
+// command would pick no permission mode at all: neither the profile's own args
+// nor the flags opts map to carry --permission-mode (two args or one) or the
+// bare bypass flag. Claude Code 2.1.354 and later run in auto when no mode is
+// passed; CuliBox keeps the asking mode instead (founder 2026-12-22, #472). A
+// mode picked in any form is kept. Nothing is set when the permission_mode def
+// cannot pass ManualMode for bin (it does not apply, has no flag, or a declared
+// def has no "manual" choice): the agent then runs in its own default. Only
+// flags before a "--" count, since what follows is the prompt operand. The
+// input is never changed.
+func UnsetModeAsksFirst(defs map[string]OptionDef, bin string, args []string, opts map[string]any) map[string]any {
+	d, ok := defs[PermissionModeKey]
+	if !ok || d.Flag == "" || !d.AppliesTo(bin) || !d.hasChoice(ManualMode) {
+		return opts
+	}
+	if argsPickMode(args) || argsPickMode(OptionFlags(defs, opts)) {
+		return opts
+	}
+	out := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		out[k] = v
+	}
+	out[PermissionModeKey] = ManualMode
+	return out
+}
+
+// argsPickMode reports whether args (up to a "--") name a permission mode: any
+// --permission-mode, or the bare bypass flag.
+func argsPickMode(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--permission-mode" || strings.HasPrefix(a, "--permission-mode=") || a == legacyBypassFlag {
+			return true
+		}
+	}
+	return false
+}
+
 // ProfileBypasses reports whether the profile's command would run with bypass:
 // its own args, then the flags of opts (with the legacy form superseded by
 // permission_mode, as the launcher merges them).

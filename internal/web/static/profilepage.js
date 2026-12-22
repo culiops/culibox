@@ -2404,7 +2404,7 @@ function pfvPermModeField(rec, c, d) {
   };
   const lines = [];
   // Unset mode, but a ticked older-form bool the enum does not own runs Bypass: say so, not "Claude Code's default".
-  const line = permModeLine(st.mode === "" && st.unowned ? BYPASS_MODE : st.mode);
+  const line = permModeLine(st.mode === "" && st.unowned ? BYPASS_MODE : st.mode, d.choices);
   if (line) lines.push(line);
   if (st.viaLegacy) {
     const def = c.defs.find((x) => x && x.key === st.legacy);
@@ -2416,7 +2416,7 @@ function pfvPermModeField(rec, c, d) {
   const hint = lines.map((s, i) => (i < lines.length - 1 ? s + " " : s));
   const choices = pfvWithValue(d.choices, v.options[d.key] || "");
   if (choices.length > 6) {
-    const none = { value: "", label: "not set: Claude Code's default" };
+    const none = { value: "", label: permModeUnsetAsks(d.choices) ? "not set: " + permModeLabel("manual") : "not set: Claude Code's default" };
     const ctl = pfvSelect(rec, key, [none].concat(choices.map((x) => ({ value: x, label: permModeLabel(x) }))), st.mode, false, pick);
     return pfvFieldBox(rec, key, d.label || d.key, ctl, hint);
   }

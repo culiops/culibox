@@ -80,7 +80,7 @@ test("a legacy bool that is FALSE is not Bypass: the enum is offered with nothin
   assert.strictEqual(seg(t).dataset.value, "", "no button pressed");
   assert.strictEqual(seg(t).dataset.legacy, undefined);
   assert.doesNotMatch(rowText(seg(t)), /older form/);
-  assert.match(rowText(seg(t)), /Claude Code's default\. On current versions that is Auto\./);
+  assert.match(rowText(seg(t)), /Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands\./);
   assert.strictEqual(t.run("dialogOptions()").permission_mode, "");
   assert.strictEqual(t.els["spawn-bypass-warn"].hidden, true, "no replies warning");
   assert.strictEqual(crit(t).disabled, true, "the critical-rm row is dimmed");
