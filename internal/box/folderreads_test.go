@@ -84,6 +84,10 @@ func (h *hungDisk) settle(t *testing.T, want int) {
 	t.Errorf("%d looks are stuck, want %d", h.stuck(), want)
 }
 
+// nowStuck waits until a read that its caller just gave up counts as stuck: it
+// began a moment after the caller, and its own limit ends that much later.
+func nowStuck() { time.Sleep(50 * time.Millisecond) }
+
 // idle waits for the end of every read that was left behind.
 func (r *FolderReads) idle(t *testing.T) {
 	t.Helper()
@@ -135,6 +139,7 @@ func TestHungToolsFolderDoesNotHoldBoxStarts(t *testing.T) {
 			t.Errorf("Wrap = %v, want a refusal with the folder, that it does not answer and the step", err)
 		}
 	})
+	nowStuck()
 	before := runtime.NumGoroutine()
 	soon(t, "twenty more", func() {
 		var wg sync.WaitGroup
@@ -208,6 +213,7 @@ func TestHungToolsFoldersCostOneLimit(t *testing.T) {
 		t.Errorf("eight folders took %v, want about the one limit", d)
 	}
 	h.settle(t, len(live))
+	nowStuck()
 	soon(t, "the tool mount", func() {
 		start := time.Now()
 		err := overlayOutsideWorkspace(ws, []Mount{ToolMount(live[0].Path, live[0].Path, nil)})
@@ -255,6 +261,7 @@ func TestHungWorkspaceIsNotBlamedOnAToolsFolder(t *testing.T) {
 		if got := protectedOverlapResolved(other, live); got != "" {
 			t.Errorf("another workspace is refused: %s", got)
 		}
+		nowStuck()
 	}
 	h.settle(t, 1)
 }
@@ -330,6 +337,7 @@ func TestReadFolder(t *testing.T) {
 	if d := time.Since(start); d < 100*time.Millisecond || d > 5*time.Second {
 		t.Errorf("it took %v", d)
 	}
+	nowStuck()
 	if v, err := read("/srv/a/", "x"); !errors.Is(err, ErrFolderNoAnswer) || v != "" {
 		t.Errorf("a second read of it = %q, %v; want none while the first is stuck", v, err)
 	}
@@ -347,6 +355,7 @@ func TestReadFolder(t *testing.T) {
 	if _, err := ListFolder(r, "/srv/l", func() (string, error) { <-release; return "late", nil }); !errors.Is(err, ErrFolderNoAnswer) || time.Since(start) > 4*time.Second {
 		t.Errorf("a list that hangs = %v after %v", err, time.Since(start))
 	}
+	nowStuck()
 	if _, err := read("/srv/l", "x"); !errors.Is(err, ErrFolderNoAnswer) {
 		t.Errorf("a check after a list that hangs = %v", err)
 	}

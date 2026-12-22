@@ -32,8 +32,9 @@ type ProtectedDir struct {
 	// ReadOnlyUse and vmshares.CheckMode.
 	WriteOnly bool
 
-	// Mounts also compares Path with the workspace through the mount table: a
-	// bind mount shows one folder at two paths, and neither path says so. Such a
+	// Mounts also compares Path with the workspace through the mount table and by
+	// identity: a bind mount shows one folder at two paths, a disk can take two
+	// names for one folder, and neither path says so. Such a
 	// folder is the user's own, so its disk may not answer: it is only looked at
 	// with a time limit (ToolReads).
 	Mounts bool
@@ -408,10 +409,10 @@ func spelledOverlap(ws string, d ProtectedDir, at []string, fold bool) string {
 }
 
 // mountedOverlap is protectedOverlapHintAt for what only the disk says about
-// the dirs with Mounts: where their links lead, and what a bind mount shows. The
-// mount table is read once, and only when there is such a dir. All are looked at
-// together, so the ones whose disk does not answer cost one time limit
-// (ToolReads). What cannot be told is a refusal.
+// the dirs with Mounts: where their links lead, what a bind mount shows, and
+// whether two names are one folder. The mount table is read once, and only when
+// there is such a dir. All are looked at together, so the ones whose disk does not
+// answer cost one time limit (ToolReads). What cannot be told is a refusal.
 func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (HostMounts, error)) (string, string) {
 	var live []ProtectedDir
 	for _, d := range dirs {
@@ -427,11 +428,11 @@ func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (Ho
 	// be taken for the folder's, and hold up every other workspace.
 	var wsd diskPath
 	var werr error
-	if merr == nil && hm.ms != nil {
-		wsd, werr = lookInTime(ToolReads, ws, func() (diskPath, error) { return readDiskPath(ws) })
+	if merr == nil {
+		wsd, werr = lookInTime(ToolReads, ws, func() (diskPath, error) { return readFolderIDs(ws) })
 		if errors.Is(werr, ErrFolderNoAnswer) {
 			d := live[0]
-			return "the disk " + ws + " is on does not answer, so CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount; " + tryAgainOnce, d.ContextHint
+			return "the disk " + ws + " is on does not answer, so CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + "); " + tryAgainOnce, d.ContextHint
 		}
 	}
 	type overlap struct {
@@ -476,7 +477,7 @@ func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (Ho
 			return reason, d.ContextHint
 		}
 		if o.how != "" {
-			return o.how + ", through a bind mount, " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
+			return o.how + ", " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
 		}
 	}
 	return "", ""

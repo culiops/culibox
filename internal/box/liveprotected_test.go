@@ -216,3 +216,114 @@ func TestToolsFolderAllowsReadableOverlap(t *testing.T) {
 		}
 	}
 }
+
+// oneFolderTwoNames makes every look at a path in other a look at the same path in
+// real, as macOS does for the two Unicode forms of a name.
+func oneFolderTwoNames(t *testing.T, real, other string) {
+	t.Helper()
+	at := func(p string) string {
+		if rel, ok := relUnder(p, other); ok {
+			return filepath.Join(real, rel)
+		}
+		return p
+	}
+	lstat, stat, eval := diskLstat, diskStat, diskEvalSymlinks
+	t.Cleanup(func() { diskLstat, diskStat, diskEvalSymlinks = lstat, stat, eval })
+	diskLstat = func(p string) (os.FileInfo, error) { return lstat(at(p)) }
+	diskStat = func(p string) (os.FileInfo, error) { return stat(at(p)) }
+	diskEvalSymlinks = func(p string) (string, error) { // keeps the spelling, as macOS does
+		if _, err := eval(at(p)); err != nil {
+			return "", err
+		}
+		return p, nil
+	}
+}
+
+// A disk can take two names for one folder, and no path or mount table says so:
+// a workspace spelled the other way is still the program folder, in it, or holds
+// it. With a mount table (Linux) and without (macOS).
+func TestWorkspaceIsToolsFolderUnderAnotherName(t *testing.T) {
+	base := ctxTmp(t)
+	nfc, nfd := filepath.Join(base, "caf\u00e9"), filepath.Join(base, "cafe\u0301")
+	mkdirs(t, filepath.Join(nfc, "tools", "lib"), filepath.Join(nfc, "other"), filepath.Join(base, "far"))
+	oneFolderTwoNames(t, nfc, nfd)
+	dirs := []ProtectedDir{ToolsDirProtected(filepath.Join(base, "far")), ToolsDirProtected(filepath.Join(nfc, "tools"))}
+	for _, table := range []string{mountLine(1, 0, "8:1", "/", "/"), ""} {
+		withMountInfo(t, table, nil, nil)
+		if table == "" {
+			hostMountInfo = nil
+		}
+		for ws, how := range map[string]string{
+			filepath.Join(nfd, "tools"):                "it is, under another name, ",
+			filepath.Join(nfd, "tools", "lib"):         "it is inside, under another name, ",
+			filepath.Join(nfd, "tools", "gone", "sub"): "it is inside, under another name, ",
+			nfd:                               "it contains, under another name, ",
+			filepath.Join(nfd, "other"):       "",
+			filepath.Join(nfd, "gone"):        "",
+			filepath.Join(nfc, "other"):       "",
+			filepath.Join(base, "ws"):         "",
+			filepath.Join(nfd, "tools2"):      "",
+			filepath.Join(base, "far2", "ws"): "",
+		} {
+			for what, got := range map[string]string{
+				"ProtectedOverlap": ProtectedOverlap(ws, dirs),
+				"the spawn's rule": protectedOverlapResolved(ws, dirs),
+			} {
+				want := ""
+				if how != "" {
+					want = how + "a " + ToolFolderKind + " in the library (" + dirs[1].Path + "), which " + dirs[1].Why
+				}
+				if got != want {
+					t.Errorf("table %v, %s: %s = %q, want %q", table != "", ws, what, got, want)
+				}
+			}
+		}
+		// A folder of the Library that is not there now, in one that is.
+		gone := []ProtectedDir{ToolsDirProtected(filepath.Join(nfc, "later", "tools"))}
+		if got := protectedOverlapResolved(nfd, gone); !strings.HasPrefix(got, "it contains, under another name, ") {
+			t.Errorf("table %v: a workspace that would hold it = %q", table != "", got)
+		}
+		if got := protectedOverlapResolved(filepath.Join(nfd, "other"), gone); got != "" {
+			t.Errorf("table %v: a workspace beside it = %q", table != "", got)
+		}
+		// Only a folder of the Library is compared so.
+		if got := protectedOverlapResolved(filepath.Join(nfd, "tools"), []ProtectedDir{DataDirProtected(dirs[1].Path)}); got != "" {
+			t.Errorf("the data directory: %q", got)
+		}
+	}
+}
+
+// Two paths of one folder that the mount table explains are a bind mount, which
+// the table decides: another disk mounted below one of them is not below the
+// other. A second name inside the bind is still found.
+func TestBindMountIsNoOtherName(t *testing.T) {
+	base := ctxTmp(t)
+	srv, bind := filepath.Join(base, "srv"), filepath.Join(base, "bind")
+	mkdirs(t, filepath.Join(srv, "nas", "tools"), filepath.Join(srv, "Tools"))
+	oneFolderTwoNames(t, srv, bind)
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/")+mountLine(2, 1, "8:1", srv, bind)+mountLine(3, 1, "8:2", "/", filepath.Join(srv, "nas")), nil,
+		func(a, b string) bool { return a == srv && b == bind || a == bind && b == srv })
+	if got := protectedOverlapResolved(bind, []ProtectedDir{ToolsDirProtected(filepath.Join(srv, "nas", "tools"))}); got != "" {
+		t.Errorf("a folder on a disk the bind does not show: %s", got)
+	}
+	lstat := diskLstat
+	diskLstat = func(p string) (os.FileInfo, error) { return lstat(strings.Replace(p, "/tools", "/Tools", 1)) }
+	defer func() { diskLstat = lstat }()
+	if got := protectedOverlapResolved(filepath.Join(bind, "tools"), []ProtectedDir{ToolsDirProtected(filepath.Join(srv, "Tools"))}); !strings.HasPrefix(got, "it is, under another name, ") {
+		t.Errorf("another name in the bind = %q", got)
+	}
+}
+
+// Without a mount table the workspace is still read in time.
+func TestHungWorkspaceWithoutMountTable(t *testing.T) {
+	withMountInfo(t, "", nil, nil)
+	base := ctxTmp(t)
+	ws, tools := filepath.Join(base, "net", "ws"), filepath.Join(base, "tools")
+	mkdirs(t, ws, tools)
+	hangDisk(t, filepath.Join(base, "net"))
+	soon(t, "the check", func() {
+		if got := protectedOverlapResolved(ws, []ProtectedDir{ToolsDirProtected(tools)}); !strings.HasPrefix(got, "the disk "+ws+" is on") {
+			t.Errorf("reason = %q", got)
+		}
+	})
+}
