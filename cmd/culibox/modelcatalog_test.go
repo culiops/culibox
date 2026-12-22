@@ -1,0 +1,336 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/analytics"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/modelcatalog"
+)
+
+// catalogPage is a short excerpt in the pricing page's format that the parser accepts.
+func catalogPage() []byte {
+	const header = "| Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens |\n" +
+		"| :---- | :---- | :---- | :---- | :---- | :---- |\n"
+	rows := []string{
+		"| Claude Fable 5.2 | $8 / MTok | $10 / MTok | $16 / MTok | $0.20 / MTok | $40 / MTok |",
+		"| Claude Mythos 5.2 | $8 / MTok | $10 / MTok | $16 / MTok | $0.20 / MTok | $40 / MTok |",
+		"| Claude Opus 5.6 | $4 / MTok | $5 / MTok | $8 / MTok | $0.20 / MTok | $20 / MTok |",
+		"| Claude Opus 5.5 | $4 / MTok | $5 / MTok | $8 / MTok | $0.20 / MTok | $20 / MTok |",
+		"| Claude Opus 4.1 | $15 / MTok | $18.75 / MTok | $30 / MTok | $1.50 / MTok | $75 / MTok |",
+		"| Claude Sonnet 5.5 | $2 / MTok | $2.50 / MTok | $4 / MTok | $0.10 / MTok | $10 / MTok |",
+		"| Claude Sonnet 5 | $2 / MTok | $2.50 / MTok | $4 / MTok | $0.20 / MTok | $10 / MTok |",
+		"| Claude Sonnet 4.6 | $3 / MTok | $3.75 / MTok | $6 / MTok | $0.30 / MTok | $15 / MTok |",
+		"| Claude Haiku 5.5 | $1 / MTok | $1.25 / MTok | $2 / MTok | $0.10 / MTok | $5 / MTok |",
+		"| Claude Haiku 4.5 | $1 / MTok | $1.25 / MTok | $2 / MTok | $0.10 / MTok | $5 / MTok |",
+	}
+	return []byte("# Pricing\n\n## Model pricing\n\n" + header + strings.Join(rows, "\n") + "\n\nThe end.\n")
+}
+
+type catalogLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *catalogLog) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, format+" "+fmtArgs(args))
+}
+
+func (l *catalogLog) n() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.lines)
+}
+
+func useBuiltinAfter(t *testing.T) {
+	t.Helper()
+	analytics.UseBuiltinPrices()
+	t.Cleanup(analytics.UseBuiltinPrices)
+}
+
+func goodCatalogCache(t *testing.T) *modelcatalog.Cache {
+	t.Helper()
+	es, err := analytics.ParsePricePage(catalogPage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	return &modelcatalog.Cache{Version: 1, Prices: modelcatalog.Prices{CheckedAt: now, State: modelcatalog.ClassOK, ReadAt: now, Entries: es}}
+}
+
+func TestApplyCatalogPrices(t *testing.T) {
+	t.Run("a good section is used", func(t *testing.T) {
+		useBuiltinAfter(t)
+		var l catalogLog
+		applyCatalogPrices(goodCatalogCache(t), l.logf)
+		if got := analytics.PricingNow().Source; got != "page" {
+			t.Fatalf("Source = %q, want page", got)
+		}
+		if l.n() != 0 {
+			t.Fatalf("logged %v", l.lines)
+		}
+	})
+	t.Run("a failed check keeps the last good table in use", func(t *testing.T) {
+		useBuiltinAfter(t)
+		c := goodCatalogCache(t)
+		c.Prices.State = modelcatalog.ClassUnreachable
+		applyCatalogPrices(c, func(string, ...any) {})
+		if got := analytics.PricingNow().Source; got != "page" {
+			t.Fatalf("Source = %q, want page", got)
+		}
+	})
+	t.Run("off keeps the last good table in use", func(t *testing.T) {
+		useBuiltinAfter(t)
+		c := goodCatalogCache(t)
+		c.Prices.State = modelcatalog.ClassOff
+		applyCatalogPrices(c, func(string, ...any) {})
+		if got := analytics.PricingNow().Source; got != "page" {
+			t.Fatalf("Source = %q, want page", got)
+		}
+	})
+	t.Run("an empty cache leaves the built-in table", func(t *testing.T) {
+		useBuiltinAfter(t)
+		var l catalogLog
+		applyCatalogPrices(&modelcatalog.Cache{Version: 1}, l.logf)
+		applyCatalogPrices(nil, l.logf)
+		if got := analytics.PricingNow().Source; got != "builtin" {
+			t.Fatalf("Source = %q, want builtin", got)
+		}
+		if l.n() != 0 {
+			t.Fatalf("logged %v", l.lines)
+		}
+	})
+	t.Run("a table older than the built-in one is not used and not an error", func(t *testing.T) {
+		useBuiltinAfter(t)
+		c := goodCatalogCache(t)
+		c.Prices.ReadAt = analytics.BuiltinReadAt.Add(-48 * time.Hour)
+		var l catalogLog
+		applyCatalogPrices(c, l.logf)
+		if got := analytics.PricingNow().Source; got != "builtin" {
+			t.Fatalf("Source = %q, want builtin", got)
+		}
+		if l.n() != 0 {
+			t.Fatalf("logged %v", l.lines)
+		}
+	})
+	t.Run("entries that fail are not used and one fixed line is logged", func(t *testing.T) {
+		useBuiltinAfter(t)
+		c := goodCatalogCache(t)
+		c.Prices.Entries = append(c.Prices.Entries, analytics.PriceEntry{Key: "SECRET-ENTRY-VALUE", Input: 1, Output: 2, CacheRead: 0.1})
+		var raw []string
+		applyCatalogPrices(c, func(f string, a ...any) { raw = append(raw, f+" "+strings.Join(strings.Fields(fmtArgs(a)), " ")) })
+		if got := analytics.PricingNow().Source; got != "builtin" {
+			t.Fatalf("Source = %q, want builtin", got)
+		}
+		if len(raw) != 1 {
+			t.Fatalf("logged %d lines, want 1: %v", len(raw), raw)
+		}
+		if strings.Contains(raw[0], "SECRET") {
+			t.Fatalf("the log line carries an entry value: %q", raw[0])
+		}
+	})
+}
+
+func fmtArgs(a []any) string {
+	var b strings.Builder
+	for _, x := range a {
+		switch v := x.(type) {
+		case string:
+			b.WriteString(v + " ")
+		case error:
+			b.WriteString(v.Error() + " ")
+		}
+	}
+	return b.String()
+}
+
+// fakeCatalog is the pricing page for a pass test: it fails like a dead network
+// while down is set and answers with the page otherwise. It counts requests.
+type fakeCatalog struct {
+	srv  *httptest.Server
+	down atomic.Bool
+	hits atomic.Int32
+}
+
+func newFakeCatalog(t *testing.T) *fakeCatalog {
+	t.Helper()
+	f := &fakeCatalog{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(catalogPage())
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeCatalog) checker(now *time.Time) modelcatalog.Checker {
+	inner := f.srv.Client().Transport
+	return modelcatalog.Checker{
+		Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			f.hits.Add(1)
+			if f.down.Load() {
+				return nil, errors.New("dial tcp SECRET-HOST:443: connection refused")
+			}
+			return inner.RoundTrip(r)
+		})},
+		PricePageURL: f.srv.URL,
+		Now:          func() time.Time { return *now },
+	}
+}
+
+func TestModelCatalogPassLogsClassChangesOnly(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	logf := func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) }
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), logf)
+
+	f.down.Store(true)
+	pass(context.Background())
+	if len(raw) != 1 {
+		t.Fatalf("after the first failed pass: %v", raw)
+	}
+	now = now.Add(2 * time.Hour) // the failed check is due again an hour on
+	pass(context.Background())
+	if len(raw) != 1 {
+		t.Fatalf("a repeated class logged again: %v", raw)
+	}
+	if got := analytics.PricingNow().Source; got != "builtin" {
+		t.Fatalf("a failed pass changed the table: %q", got)
+	}
+	f.down.Store(false)
+	now = now.Add(2 * time.Hour)
+	pass(context.Background())
+	if len(raw) != 2 {
+		t.Fatalf("three passes (unreachable, unreachable, ok) logged %d lines, want 2: %v", len(raw), raw)
+	}
+	for _, l := range raw {
+		if strings.Contains(l, "SECRET") || strings.Contains(l, f.srv.URL) || strings.Contains(l, "127.0.0.1") {
+			t.Fatalf("a log line carries a network detail: %q", l)
+		}
+	}
+	if !strings.Contains(raw[0], modelcatalog.ClassUnreachable) || !strings.Contains(raw[1], modelcatalog.ClassOK) {
+		t.Fatalf("lines do not name the classes: %v", raw)
+	}
+	if got := analytics.PricingNow().Source; got != "page" {
+		t.Fatalf("an ok pass did not apply the prices: %q", got)
+	}
+}
+
+func TestModelCatalogPassOffMakesNoRequest(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	off := false
+	var raw []string
+	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format) })
+	pass(context.Background())
+	pass(context.Background())
+	if n := f.hits.Load(); n != 0 {
+		t.Fatalf("model_catalog_check false made %d request(s)", n)
+	}
+	c, err := modelcatalog.LoadCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Prices.State != modelcatalog.ClassOff {
+		t.Fatalf("state = %q, want off", c.Prices.State)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("an off switch is not a problem to log: %v", raw)
+	}
+}
+
+func TestModelCatalogPassShutdownIsNotLogged(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pass(ctx)
+	if len(raw) != 0 {
+		t.Fatalf("a cancelled pass logged %v", raw)
+	}
+	if _, err := os.Stat(dir + "/" + modelcatalog.CacheFile); err == nil {
+		t.Fatal("a cancelled pass wrote the cache")
+	}
+}
+
+func TestModelCatalogCheckOn(t *testing.T) {
+	f, tr := false, true
+	for _, tc := range []struct {
+		name string
+		c    config.Config
+		want bool
+	}{
+		{"absent", config.Config{}, true},
+		{"false", config.Config{ModelCatalogCheck: &f}, false},
+		{"true", config.Config{ModelCatalogCheck: &tr}, true},
+	} {
+		if got := tc.c.ModelCatalogCheckOn(); got != tc.want {
+			t.Errorf("%s: ModelCatalogCheckOn() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The cached prices must be in place before the ingester reads its first
+// transcript, or that pass prices the whole history from the built-in table.
+// The pins read main.go, as TestServeWiresTheAppsEngine does.
+func TestCatalogLoadsBeforeIngest(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	const start = "go analyticsSvc.Start(analyticsCtx)"
+	const apply = "applyCatalogPrices("
+	si := strings.Index(src, start)
+	if si < 0 {
+		t.Fatalf("main.go no longer starts the ingester with %q", start)
+	}
+	ai := strings.Index(src, apply)
+	if ai < 0 {
+		t.Fatalf("main.go never calls %s", apply)
+	}
+	if ai > si {
+		t.Fatal("main.go applies the cached prices after it starts the ingester")
+	}
+	if !strings.Contains(src, "modelCatalogPass(") {
+		t.Fatal("main.go does not schedule the daily pass (modelCatalogPass)")
+	}
+	if !strings.Contains(src, "StopModelCatalog:") {
+		t.Fatal("main.go does not stop the daily pass at shutdown (StopModelCatalog)")
+	}
+}
+
+func TestAwaitShutdownStopsModelCatalog(t *testing.T) {
+	stopped := false
+	sig := make(chan os.Signal, 1)
+	sig <- syscall.SIGTERM
+	awaitShutdown(sig, shutdownSteps{
+		DetachAll:        func() int { return 0 },
+		StopAnalytics:    func() {},
+		StopModelCatalog: func() { stopped = true },
+		ShutdownHTTP:     func(context.Context) error { return nil },
+	}, func(string, ...any) {})
+	if !stopped {
+		t.Fatal("shutdown left the model catalog pass running")
+	}
+}

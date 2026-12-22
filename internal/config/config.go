@@ -265,6 +265,7 @@ type Config struct {
 	BoxImage           string  `json:"box_image,omitempty"`            // the image every box runs; DefaultBoxImage when unset
 	ImageCheck         *bool   `json:"image_check,omitempty"`          // nil/true → look up the published image once a day; false → never
 	UpdateCheck        *bool   `json:"update_check,omitempty"`         // nil/true → ask GitHub once a day for a newer release; false → never
+	ModelCatalogCheck  *bool   `json:"model_catalog_check,omitempty"`  // nil/true → read the public pricing page once a day; false → never
 	LibraryUpdateCheck *bool   `json:"library_update_check,omitempty"` // nil/true → look at each Library skill's source once a day; false → never
 	BoxIdleTTLSeconds  int     `json:"box_idle_ttl_seconds,omitempty"` // 0 → 15m
 	BoxPidsLimit       int     `json:"box_pids_limit,omitempty"`       // processes+threads per box; 0 → 512
@@ -368,6 +369,10 @@ func (c Config) ImageCheckOn() bool { return c.ImageCheck == nil || *c.ImageChec
 // UpdateCheckOn reports whether the daily lookup for a newer CuliBox release may
 // run: on unless update_check is false.
 func (c Config) UpdateCheckOn() bool { return c.UpdateCheck == nil || *c.UpdateCheck }
+
+// ModelCatalogCheckOn reports whether the daily read of the public pricing page
+// may run: on unless model_catalog_check is false.
+func (c Config) ModelCatalogCheckOn() bool { return c.ModelCatalogCheck == nil || *c.ModelCatalogCheck }
 
 // LibraryUpdateCheckOn reports whether the daily look at each Library skill's
 // source may run: on unless library_update_check is false.

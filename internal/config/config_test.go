@@ -827,3 +827,13 @@ func TestAppsSignInLead(t *testing.T) {
 		t.Fatalf("load: %v %v", c.AppsSignInLead(), err)
 	}
 }
+
+func TestModelCatalogCheckOnFromJSON(t *testing.T) {
+	var c Config
+	if err := json.Unmarshal([]byte(`{}`), &c); err != nil || !c.ModelCatalogCheckOn() {
+		t.Fatalf("absent key parsed to ModelCatalogCheckOn=%v (err %v), want on", c.ModelCatalogCheckOn(), err)
+	}
+	if err := json.Unmarshal([]byte(`{"model_catalog_check": false}`), &c); err != nil || c.ModelCatalogCheckOn() {
+		t.Fatalf("model_catalog_check:false parsed to ModelCatalogCheckOn=%v (err %v)", c.ModelCatalogCheckOn(), err)
+	}
+}

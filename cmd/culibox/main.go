@@ -47,6 +47,7 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
 	"github.com/culiops/culibox/internal/logring"
+	"github.com/culiops/culibox/internal/modelcatalog"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -1411,6 +1412,13 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("quick shell: profile %q → %s", effective, config.DetectShell())
 	}
 
+	// The prices the last daily read of the pricing page kept are put in use
+	// before the ingester starts, so its first pass prices from them and not from
+	// the built-in table.
+	catalogCache, catalogErr := modelcatalog.LoadCache(dataDir)
+	logCatalogLoad(catalogErr, log.Printf)
+	applyCatalogPrices(catalogCache, log.Printf)
+
 	// Start the analytics ingester (initial pass + daily ticker) in the background;
 	// its context is cancelled on shutdown below.
 	analyticsCtx, analyticsCancel := context.WithCancel(context.Background())
@@ -1442,6 +1450,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// instance may ask at all is decided per pass from the config.
 	stopImageCheck := runImageCheck(imageCheckPass(cfg, dataDir, newImageChecker(), log.Printf), imageCheckFirst, imageCheckTick)
 
+	// Read the public pricing page daily, with no token and nothing about the
+	// user; model_catalog_check false makes the pass record "off" and ask nothing.
+	stopModelCatalog := runImageCheck(modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), log.Printf), modelCatalogFirst, modelCatalogTick)
+
 	// Look daily for a newer release, on a release build with update_check not off;
 	// nil otherwise. The web server will read it (nil: no check, no banner).
 	upgradeChecker, stopUpdateCheck := startUpdateCheck(cfg, dataDir, log.Printf)
@@ -1470,14 +1482,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 				_ = analyticsSvc.Close()
 			}
 		},
-		StopRetention:   stopRetention,
-		StopBundleGC:    stopBundleGC,
-		StopImageCheck:  stopImageCheck,
-		StopUpdateCheck: stopUpdateCheck,
-		StopGuardCheck:  stopGuardCheck,
-		StopLibrary:     stopLibrarySweep,
-		StopEgress:      stopEgress,
-		StopBroker:      stopBroker,
+		StopRetention:    stopRetention,
+		StopBundleGC:     stopBundleGC,
+		StopImageCheck:   stopImageCheck,
+		StopModelCatalog: stopModelCatalog,
+		StopUpdateCheck:  stopUpdateCheck,
+		StopGuardCheck:   stopGuardCheck,
+		StopLibrary:      stopLibrarySweep,
+		StopEgress:       stopEgress,
+		StopBroker:       stopBroker,
 
 		StopLibraryUpdates: stopLibraryUpdates,
 		ShutdownHTTP: func(ctx context.Context) error {

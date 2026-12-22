@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/culiops/culibox/internal/analytics"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/datacompat"
+	"github.com/culiops/culibox/internal/modelcatalog"
+)
+
+const (
+	// modelCatalogFirst is the wait before the first pass, for the same reason as
+	// imageCheckFirst: a daemon restarted in a loop must not ask each time.
+	modelCatalogFirst = 2 * time.Minute
+	// modelCatalogTick is how often the pass is offered the chance to run; the
+	// cache decides whether a request is due (a day after a good answer, an hour
+	// after a failed one).
+	modelCatalogTick = time.Hour
+	// modelCatalogPassTimeout bounds one pass; the checker has its own 10 s limit
+	// per request.
+	modelCatalogPassTimeout = 30 * time.Second
+)
+
+// logCatalogLoad logs a cache that could not be read as a fixed text: never the
+// error itself, which may carry a path or a value from the file.
+func logCatalogLoad(err error, logf func(string, ...any)) {
+	switch {
+	case err == nil:
+	case errors.Is(err, datacompat.ErrNewer):
+		logf("model catalog: model-catalog.json is from a newer CuliBox, left as it is")
+	default:
+		logf("model catalog: model-catalog.json is unreadable, built-in prices stay in use")
+	}
+}
+
+// applyCatalogPrices makes the prices the cache holds the ones in use. It applies
+// whatever good entries the section has, whatever its state: a failed check or
+// the off switch keeps the last good table. With no entries the built-in table
+// stays. A table older than the built-in one, or dated in the future, is not
+// used and is not an error; a table that does not pass the check is not used and
+// is logged as one fixed line.
+func applyCatalogPrices(c *modelcatalog.Cache, logf func(string, ...any)) {
+	if c == nil || len(c.Prices.Entries) == 0 {
+		return
+	}
+	if _, err := analytics.UseFetchedPrices(c.Prices.Entries, c.Prices.ReadAt); err != nil {
+		logf("model catalog: the cached prices did not pass the check, built-in prices stay in use")
+	}
+}
+
+// modelCatalogPass is one background pass of the daily read of the pricing
+// page. With model_catalog_check false it still runs, so the cache says "off",
+// but it makes no request. It logs a line only when the outcome differs from the
+// last pass: a fixed text and a class, never an answer, an address or an error
+// text. A pass that ends with the prices section ok makes it the table in use.
+func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker, logf func(string, ...any)) func(context.Context) {
+	var lastClass string
+	return func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, modelCatalogPassTimeout)
+		defer cancel()
+		c, changed, err := modelcatalog.RunIfDue(ctx, k, dataDir, cfg.ModelCatalogCheckOn())
+		if errors.Is(err, context.Canceled) {
+			return // shutdown cut the check short: nothing was learned or saved
+		}
+		if !changed && err == nil {
+			return // not due
+		}
+		var parts []string
+		switch {
+		case errors.Is(err, datacompat.ErrNewer):
+			parts = append(parts, "model-catalog.json is from a newer CuliBox, left as it is")
+		case err != nil:
+			parts = append(parts, "could not save model-catalog.json")
+		}
+		if changed {
+			parts = append(parts, "prices: "+c.Prices.State)
+			if c.Prices.State == modelcatalog.ClassOK {
+				applyCatalogPrices(c, logf)
+			}
+		}
+		class := strings.Join(parts, "; ")
+		// A first pass that is fine, or off, has nothing to say.
+		quiet := lastClass == "" && (class == "prices: "+modelcatalog.ClassOK || class == "prices: "+modelcatalog.ClassOff)
+		if class != lastClass && !quiet {
+			logf("model catalog: %s", class)
+		}
+		lastClass = class
+	}
+}
