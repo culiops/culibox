@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -120,6 +123,8 @@ func TestInstallEnvIsClean(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("HOME", "/somewhere")
 	t.Setenv("DOCKER_HOST", "unix:///run/d.sock")
+	t.Setenv("DOCKER_TLS_VERIFY", "1")
+	t.Setenv("DOCKER_CERT_PATH", "/somewhere/certs")
 	for _, n := range []string{"AWS_SECRET_ACCESS_KEY", "HTTPS_PROXY", "AGENTBOX_BROKER_TOKEN", "CULIBOX_TOOL_LEAK"} {
 		t.Setenv(n, "from-the-server")
 	}
@@ -135,6 +140,7 @@ func TestInstallEnvIsClean(t *testing.T) {
 	}
 	c := f.calls[0]
 	want := []string{"PATH=/usr/bin:/bin", "HOME=/somewhere", "DOCKER_HOST=unix:///run/d.sock",
+		"DOCKER_TLS_VERIFY=1", "DOCKER_CERT_PATH=/somewhere/certs",
 		"CULIBOX_TOOL_FORMAT=zip", "CULIBOX_TOOL_EXCLUDE=one\ntwo=2"}
 	if !slices.Equal(c.env, want) {
 		t.Errorf("env = %q, want %q", c.env, want)
@@ -183,8 +189,14 @@ func TestInstallRefusesBadJobOrImage(t *testing.T) {
 	}
 }
 
+// removedByRm answers docker rm the way docker does: the name on stdout.
+func removedByRm(argv []string, stdout io.Writer) error {
+	_, err := io.WriteString(stdout, argv[len(argv)-1]+"\n")
+	return err
+}
+
 func TestRemoveContainerByOwnName(t *testing.T) {
-	f := &fakeDocker{}
+	f := &fakeDocker{reply: func(argv []string, stdout, _ io.Writer) error { return removedByRm(argv, stdout) }}
 	d := dockerCLI{bin: "docker", args: []string{"--host", "h"}, exec: f.exec}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the job was cancelled: its container still has to go
@@ -210,6 +222,72 @@ func TestRemoveContainerByOwnName(t *testing.T) {
 	}
 }
 
+// A CLI killed while it creates the container leaves the daemon to finish: the
+// container is there only after the first rm has found nothing.
+func TestRemoveContainerThatAppearsLate(t *testing.T) {
+	const none = "Error response from daemon: No such container: culibox-tool-j1\n"
+	for _, c := range []struct {
+		name string
+		miss error // what rm exits with when there is no such container
+	}{{"docker says nothing is wrong", nil}, {"docker fails", errors.New("exit status 1")}} {
+		synctest.Test(t, func(t *testing.T) {
+			f := &fakeDocker{}
+			f.reply = func(argv []string, stdout, stderr io.Writer) error {
+				if len(f.calls) < 3 {
+					io.WriteString(stderr, none)
+					return c.miss
+				}
+				return removedByRm(argv, stdout)
+			}
+			d := dockerCLI{bin: "docker", exec: f.exec}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := d.removeContainer(ctx, containerName("j1")); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			if len(f.calls) != 3 {
+				t.Errorf("%s: %d docker calls, want 3: two that found nothing and the removal", c.name, len(f.calls))
+			}
+			for _, call := range f.calls {
+				if call.ctxErr != nil {
+					t.Errorf("%s: a retry ran on a context that had ended", c.name)
+				}
+			}
+
+			// It never appears: a bounded wait, and no error.
+			f.calls = nil
+			f.reply = func(_ []string, _, stderr io.Writer) error {
+				io.WriteString(stderr, none)
+				return c.miss
+			}
+			start := time.Now()
+			if err := d.removeContainer(ctx, containerName("j1")); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			if took := time.Since(start); took < 3*time.Second || took > 10*time.Second || len(f.calls) < 3 {
+				t.Errorf("%s: gave up after %v and %d calls", c.name, took, len(f.calls))
+			}
+
+			// The CLI ended by itself, so --rm has done it: no wait.
+			f.calls = nil
+			if err := d.removeContainer(context.Background(), containerName("j1")); err != nil || len(f.calls) != 1 {
+				t.Errorf("%s: err %v, %d docker calls, want 1", c.name, err, len(f.calls))
+			}
+		})
+	}
+}
+
+func TestRemoveContainerAlreadyBeingRemoved(t *testing.T) {
+	f := &fakeDocker{reply: func(_ []string, _, stderr io.Writer) error {
+		io.WriteString(stderr, "Error response from daemon: removal of container culibox-tool-j1 is already in progress\n")
+		return errors.New("exit status 1")
+	}}
+	d := dockerCLI{bin: "docker", exec: f.exec}
+	if err := d.removeContainer(context.Background(), containerName("j1")); err != nil || len(f.calls) != 1 {
+		t.Errorf("err %v, %d docker calls", err, len(f.calls))
+	}
+}
+
 func TestBootCleanupOnlyOwnJobs(t *testing.T) {
 	// j2 is another data root's: DEV and PROD can share the daemon and the
 	// instance name. The last two only look like a job's.
@@ -218,18 +296,21 @@ func TestBootCleanupOnlyOwnJobs(t *testing.T) {
 	f.reply = func(argv []string, stdout, _ io.Writer) error {
 		if slices.Contains(argv, "ps") {
 			io.WriteString(stdout, list)
+			return nil
 		}
-		return nil
+		return removedByRm(argv, stdout)
 	}
 	d := dockerCLI{bin: "docker", exec: f.exec}
-	if err := d.BootCleanup(context.Background(), "dev", []string{"j1", "j3"}); err != nil {
+	if err := d.BootCleanup(context.Background(), []string{"j1", "j3"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.calls) != 2 {
 		t.Fatalf("calls %+v, want a listing and one removal", f.calls)
 	}
+	// No instance filter: the name of this data root's own job says whose it is,
+	// also after env_label was changed.
 	if want := []string{"docker", "ps", "-a", "--no-trunc", "--filter", "label=culibox.tool-install",
-		"--filter", "label=culibox.tool-install.instance=dev", "--format", "{{.Names}}"}; !slices.Equal(f.calls[0].argv, want) {
+		"--format", "{{.Names}}"}; !slices.Equal(f.calls[0].argv, want) {
 		t.Errorf("listing = %q, want %q", f.calls[0].argv, want)
 	}
 	if want := []string{"docker", "rm", "-f", "-v", "culibox-tool-j1"}; !slices.Equal(f.calls[1].argv, want) {
@@ -238,29 +319,104 @@ func TestBootCleanupOnlyOwnJobs(t *testing.T) {
 
 	// No job folder here: nothing of ours can be left, and docker is not asked.
 	f.calls = nil
-	if err := d.BootCleanup(context.Background(), "dev", nil); err != nil || len(f.calls) != 0 {
+	if err := d.BootCleanup(context.Background(), nil); err != nil || len(f.calls) != 0 {
 		t.Errorf("no jobs: err %v, %d docker calls", err, len(f.calls))
 	}
 
 	// One failed removal does not keep the next from its turn, and is said.
 	f.calls = nil
-	list = "culibox-tool-j1\nculibox-tool-j2\n"
-	f.reply = func(argv []string, stdout, _ io.Writer) error {
-		if slices.Contains(argv, "ps") {
-			io.WriteString(stdout, list)
-			return nil
-		}
+	good := f.reply
+	f.reply = func(argv []string, stdout, stderr io.Writer) error {
 		if slices.Contains(argv, "culibox-tool-j1") {
 			return errors.New("exit status 1")
 		}
-		return nil
+		return good(argv, stdout, stderr)
 	}
-	if err := d.BootCleanup(context.Background(), "dev", []string{"j1", "j2"}); err == nil || len(f.calls) != 3 {
+	if err := d.BootCleanup(context.Background(), []string{"j1", "j2"}); err == nil || len(f.calls) != 3 {
 		t.Errorf("err %v, %d calls; want an error and both removals tried", err, len(f.calls))
 	}
 
 	f.reply = func([]string, io.Writer, io.Writer) error { return errors.New("exit status 1") }
-	if err := d.BootCleanup(context.Background(), "dev", []string{"j1"}); err == nil {
+	if err := d.BootCleanup(context.Background(), []string{"j1"}); err == nil {
+		t.Error("a listing that failed is not an error")
+	}
+}
+
+func TestSweepOnlyStoppedOldOwn(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	old, young := "2026-12-22 16:50:00 +0700 +07", "2026-12-22 09:59:00 +0000 UTC"
+	row := func(name, state, created, instance string) string {
+		return strings.Join([]string{name, state, created, instance}, "\t") + "\n"
+	}
+	// The fake ignores the filters, so every row below is also refused by the
+	// code itself where it must be.
+	list := row("culibox-tool-late", "created", old, "dev") +
+		row("culibox-tool-ended", "exited", old, "dev") +
+		row("culibox-tool-probe-00ff", "dead", old, "dev") +
+		row("culibox-tool-young", "created", young, "dev") +
+		row("culibox-tool-live", "running", old, "dev") +
+		row("culibox-tool-going", "removing", old, "dev") +
+		row("culibox-tool-prod", "created", old, "prod") +
+		row("culibox-tool-nolabel", "created", old, "") +
+		row("other", "created", old, "dev") +
+		row("culibox-tool-baddate", "created", "yesterday", "dev") +
+		"culibox-tool-short\tcreated\n"
+	f := &fakeDocker{}
+	f.reply = func(argv []string, stdout, stderr io.Writer) error {
+		if slices.Contains(argv, "ps") {
+			io.WriteString(stdout, list)
+			return nil
+		}
+		return removedByRm(argv, stdout)
+	}
+	d := dockerCLI{bin: "docker", exec: f.exec}
+	if err := d.Sweep(context.Background(), "dev", now); err != nil {
+		t.Fatal(err)
+	}
+	var gone []string
+	for _, c := range f.calls[1:] {
+		// Without -f: docker then refuses one that has started since the listing.
+		if !slices.Equal(c.argv[:3], []string{"docker", "rm", "-v"}) || len(c.argv) != 4 {
+			t.Errorf("removal = %q", c.argv)
+		}
+		gone = append(gone, c.argv[len(c.argv)-1])
+	}
+	if want := []string{"culibox-tool-late", "culibox-tool-ended", "culibox-tool-probe-00ff"}; !slices.Equal(gone, want) {
+		t.Errorf("removed %q, want %q", gone, want)
+	}
+	if countRun(f.calls[0].argv, []string{"--format", "{{.Names}}\t{{.State}}\t{{.CreatedAt}}\t{{.Label \"culibox.tool-install.instance\"}}"}) != 1 {
+		t.Errorf("listing = %q", f.calls[0].argv)
+	}
+	for _, want := range []string{"label=culibox.tool-install", "label=culibox.tool-install.instance=dev"} {
+		if countRun(f.calls[0].argv, []string{"--filter", want}) != 1 {
+			t.Errorf("listing %q has no filter %q", f.calls[0].argv, want)
+		}
+	}
+
+	// One that is gone by now is no error; one that cannot go is, after the rest.
+	f.calls = nil
+	f.reply = func(argv []string, stdout, stderr io.Writer) error {
+		switch argv[len(argv)-1] {
+		case "culibox-tool-late":
+			io.WriteString(stderr, "Error response from daemon: container is running\n")
+			return errors.New("exit status 1")
+		case "culibox-tool-ended":
+			io.WriteString(stderr, "Error response from daemon: No such container: culibox-tool-ended\n")
+			return errors.New("exit status 1")
+		}
+		if slices.Contains(argv, "ps") {
+			io.WriteString(stdout, list)
+			return nil
+		}
+		return removedByRm(argv, stdout)
+	}
+	err := d.Sweep(context.Background(), "dev", now)
+	if err == nil || !strings.Contains(err.Error(), "culibox-tool-late") || strings.Contains(err.Error(), "culibox-tool-ended") || len(f.calls) != 4 {
+		t.Errorf("err %v, %d docker calls", err, len(f.calls))
+	}
+
+	f.reply = func([]string, io.Writer, io.Writer) error { return errors.New("exit status 1") }
+	if err := d.Sweep(context.Background(), "dev", now); err == nil {
 		t.Error("a listing that failed is not an error")
 	}
 }
@@ -268,10 +424,7 @@ func TestBootCleanupOnlyOwnJobs(t *testing.T) {
 // The production Exec gives the CLI exactly env: never this process's own.
 func TestDockerExecEnvironment(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "from-the-server")
-	bin := filepath.Join(t.TempDir(), "docker")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n/usr/bin/env\n/bin/cat\necho \"$1\" >&2\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin := fakeCLI(t, "/usr/bin/env\n/bin/cat\necho \"$1\" >&2\n")
 	for _, env := range [][]string{{"CULIBOX_TOOL_A=1"}, {}, nil} {
 		var out, errOut bytes.Buffer
 		if err := DockerExec(context.Background(), []string{bin, "word"}, env, strings.NewReader("in"), &out, &errOut); err != nil {
@@ -291,5 +444,51 @@ func TestDockerExecEnvironment(t *testing.T) {
 	cancel()
 	if err := DockerExec(ctx, []string{bin}, nil, nil, io.Discard, io.Discard); !errors.Is(err, context.Canceled) {
 		t.Errorf("a context that has ended: err = %v", err)
+	}
+}
+
+// fakeCLI writes a shell script that stands in for the docker CLI.
+func fakeCLI(t *testing.T, body string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// writerFunc calls itself for each write.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestDockerExecCancelledMidRun(t *testing.T) {
+	bin := fakeCLI(t, "echo started\nexec sleep 60\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := writerFunc(func(p []byte) (int, error) { cancel(); return len(p), nil })
+	start := time.Now()
+	err := DockerExec(ctx, []string{bin}, nil, nil, out, io.Discard)
+	if err == nil || ctx.Err() == nil {
+		t.Fatalf("err %v, ctx %v", err, ctx.Err())
+	}
+	// Why callers ask ctx.Err() and not the error.
+	if errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "killed") {
+		t.Errorf("err = %v, want the killed process", err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("the CLI ran on for %v", took)
+	}
+}
+
+// A CLI that exits 0 while its output is still open may have been cut short.
+func TestDockerExecUnfinishedOutputIsAnError(t *testing.T) {
+	old := dockerWaitDelay
+	dockerWaitDelay = 50 * time.Millisecond
+	defer func() { dockerWaitDelay = old }()
+	bin := fakeCLI(t, "sleep 2 &\necho part\nexit 0\n")
+	var out bytes.Buffer
+	if err := DockerExec(context.Background(), []string{bin}, nil, nil, &out, io.Discard); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Errorf("err = %v with output %q, want exec.ErrWaitDelay", err, out.String())
 	}
 }

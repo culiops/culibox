@@ -2,6 +2,8 @@ package toolstore
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -52,8 +54,9 @@ done
 // an image that was rebuilt is asked again. Safe for concurrent use: a second
 // caller waits for the running probe and then shares its answers.
 type ImageFacts struct {
-	docker  dockerCLI
-	imageID func() (string, error)
+	docker   dockerCLI
+	instance string // this CuliBox, for the probe container's label
+	imageID  func() (string, error)
 
 	mu   sync.Mutex
 	id   string // the image the answers below are about
@@ -61,9 +64,9 @@ type ImageFacts struct {
 	has  map[string]bool // by program name or absolute path, which never look alike
 }
 
-// NewImageFacts answers for the box image p names.
-func NewImageFacts(p bundle.ImageProber, run Exec) *ImageFacts {
-	return &ImageFacts{docker: dockerCLI{bin: p.Docker, args: p.Args, exec: run}, imageID: p.ImageID}
+// NewImageFacts answers for the box image p names. instance is this CuliBox's.
+func NewImageFacts(p bundle.ImageProber, run Exec, instance string) *ImageFacts {
+	return &ImageFacts{docker: dockerCLI{bin: p.Docker, args: p.Args, exec: run}, instance: instance, imageID: p.ImageID}
 }
 
 // ImageID is the content ID of the box image as it is now.
@@ -142,9 +145,15 @@ func (f *ImageFacts) ask(words []string, valid func(string) bool) (map[string]bo
 		if _, seen := got[w]; seen {
 			continue
 		}
+		// The rule comes before the kept answers: those of Has and HasPaths are
+		// in one map, and a word of the other kind must not find its answer there.
+		if !valid(w) {
+			got[w] = false
+			continue
+		}
 		yes, known := f.has[w]
 		got[w] = yes
-		if !known && valid(w) {
+		if !known {
 			unknown = append(unknown, w)
 		}
 	}
@@ -168,9 +177,17 @@ func (f *ImageFacts) ask(words []string, valid func(string) bool) (map[string]bo
 }
 
 // probe runs one container from the exact image, with no network and no mount,
-// and returns its answer for each word.
+// and returns its answer for each word. It ends by itself and --rm removes it;
+// one that never started is Sweep's, which finds it by its name and labels.
 func (f *ImageFacts) probe(imageID string, words []string) ([]bool, error) {
-	args := []string{"run", "--rm", "--init", "--pull=never", "--log-driver", "none", "--network", "none"}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, err
+	}
+	job := "probe-" + hex.EncodeToString(b[:])
+	args := []string{"run", "--rm", "--init", "--pull=never", "--log-driver", "none"}
+	args = append(args, identityArgs(containerName(job), job, f.instance)...)
+	args = append(args, "--network", "none")
 	args = append(args, installHardening()...)
 	args = append(args, "--entrypoint", "sh", imageID, "-c", factsScript, "sh")
 	args = append(args, words...)

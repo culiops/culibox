@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 // newFacts is an ImageFacts whose image ID is *id and whose docker is f.
 func newFacts(f *fakeDocker, id *string) *ImageFacts {
-	facts := NewImageFacts(bundle.ImageProber{Docker: "docker", Args: []string{"--context", "c"}, Image: "box:tag"}, f.exec)
+	facts := NewImageFacts(bundle.ImageProber{Docker: "docker", Args: []string{"--context", "c"}, Image: "box:tag"}, f.exec, "dev")
 	facts.imageID = func() (string, error) { return *id, nil }
 	return facts
 }
@@ -58,7 +59,16 @@ func TestImageFactsProbeIsIsolated(t *testing.T) {
 		t.Fatalf("Has = %v, %v", got, err)
 	}
 	argv := f.calls[0].argv
-	want := []string{"docker", "--context", "c", "run", "--rm", "--init", "--pull=never", "--log-driver", "none", "--network", "none"}
+	// A name and the labels, so that Sweep finds a probe that never started. The
+	// name is new each time: two CuliBoxes can ask one daemon at once.
+	i := slices.Index(argv, "--name")
+	if i < 0 || !regexp.MustCompile(`^culibox-tool-probe-[0-9a-f]{16}$`).MatchString(argv[i+1]) {
+		t.Fatalf("the probe has no name of its own: %q", argv)
+	}
+	name := argv[i+1]
+	want := []string{"docker", "--context", "c", "run", "--rm", "--init", "--pull=never", "--log-driver", "none",
+		"--name", name, "--label", "culibox.tool-install=" + strings.TrimPrefix(name, "culibox-tool-"),
+		"--label", "culibox.tool-install.instance=dev", "--network", "none"}
 	want = append(want, box.HardeningArgs(box.Hardening{PidsLimit: 256, TmpSize: "256m", Memory: "2g"})...)
 	want = append(want, emptyProxies...)
 	want = append(want, "--entrypoint", "sh", testImageID, "-c", factsScript, "sh", "bash", "eksctl")
@@ -138,6 +148,22 @@ func TestImageFactsHostileNames(t *testing.T) {
 	if len(f.calls) != 2 || !slices.Equal(probeArgs(t, f.calls[0].argv), []string{"ok"}) ||
 		!slices.Equal(probeArgs(t, f.calls[1].argv), []string{"/bin/ok"}) {
 		t.Errorf("a hostile word reached docker: %+v", f.calls)
+	}
+
+	// A word of the other kind is no, whatever the other question was answered.
+	f.reply = sayYes(t, "bash", "/bin/sh")
+	if got, err := facts.Has([]string{"bash"}); err != nil || !got["bash"] {
+		t.Fatalf("Has(bash) = %v, %v", got, err)
+	}
+	if got, err := facts.HasPaths([]string{"/bin/sh"}); err != nil || !got["/bin/sh"] {
+		t.Fatalf("HasPaths(/bin/sh) = %v, %v", got, err)
+	}
+	f.calls = nil
+	if got, err := facts.HasPaths([]string{"bash"}); err != nil || got["bash"] || len(f.calls) != 0 {
+		t.Errorf("HasPaths(bash) = %v, %v, %d docker calls", got, err, len(f.calls))
+	}
+	if got, err := facts.Has([]string{"/bin/sh"}); err != nil || got["/bin/sh"] || len(f.calls) != 0 {
+		t.Errorf("Has(/bin/sh) = %v, %v, %d docker calls", got, err, len(f.calls))
 	}
 
 	// Nothing left to ask: no container.
@@ -236,7 +262,7 @@ func TestImageFactsImageIDError(t *testing.T) {
 		func() (string, error) { return "", errors.New("no such image") },
 		func() (string, error) { return "sha256:abc", nil },
 	} {
-		facts := NewImageFacts(bundle.ImageProber{Docker: "docker", Image: "box:tag"}, f.exec)
+		facts := NewImageFacts(bundle.ImageProber{Docker: "docker", Image: "box:tag"}, f.exec, "dev")
 		facts.imageID = idf
 		_, e1 := facts.Has([]string{"a"})
 		_, e2 := facts.HasPaths([]string{"/a"})
