@@ -88,10 +88,21 @@ func TestToolFoldersOfThePicks(t *testing.T) {
 		t.Errorf("drop = %+v, want %+v", drops[0], want)
 	}
 
-	// What the box image had when the folder was added goes with it.
+	// What the box image had when the folder was added goes with it, but only
+	// when it was asked: without box_asked the list says nothing (a row edited
+	// by hand), and a program would be missing from the start note.
 	e := folderEntry("facts", r.dir("facts"))
 	r.program(t, "facts", "git")
-	e.Facts = &library.FolderFacts{BoxHas: []string{"git"}, Checked: time.Now()}
+	e.Facts = &library.FolderFacts{BoxHas: []string{"git"}, BoxAsked: true, Checked: time.Now()}
+	r.program(t, "unasked", "git")
+	un := folderEntry("unasked", r.dir("unasked"))
+	un.Facts = &library.FolderFacts{BoxHas: []string{"git"}, Checked: time.Now()}
+	if err := r.st.Add(un, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.h.ToolFolders([]config.LibraryPick{folderPick("unasked")}, ""); len(got) != 1 || got[0].BoxHas != nil {
+		t.Errorf("the box was not asked: folders = %+v", got)
+	}
 	if err := r.st.Add(e, "", "test"); err != nil {
 		t.Fatal(err)
 	}
