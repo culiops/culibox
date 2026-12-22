@@ -9,7 +9,7 @@ package config
 // model of each family. A newer model with no alias yet is typed as an id:
 // the model def sets AllowCustom, so any model-id-shaped value is accepted too.
 var claudeBuiltinOptions = []OptionDef{
-	{Key: "model", Label: "Model", Type: OptEnum, Choices: []string{"fable", "opus", "sonnet", "haiku"}, AllowCustom: true, Flag: "--model", Bins: []string{claudeBin}},
+	{Key: "model", Label: "Model", Type: OptEnum, Choices: []string{"fable", "opus", "sonnet", "haiku"}, AllowCustom: true, Suggest: SuggestModels, Flag: "--model", Bins: []string{claudeBin}},
 	{Key: "effort", Label: "Effort", Type: OptEnum, Choices: []string{"low", "medium", "high", "xhigh", "max"}, Flag: "--effort", Bins: []string{claudeBin}},
 	{Key: PermissionModeKey, Label: "Permission mode", Type: OptEnum, Choices: []string{"manual", "acceptEdits", "auto", "plan", BypassMode}, Flag: "--permission-mode", Bins: []string{claudeBin}},
 	{Key: CriticalRmKey, Label: "Skip the critical-rm prompt", Type: OptBool, Env: CriticalRmEnv, Bins: []string{claudeBin}, Tier: RuntimeBox},

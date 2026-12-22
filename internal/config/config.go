@@ -73,7 +73,14 @@ type OptionDef struct {
 	// AllowCustom: an enum also takes a typed value with the shape of a model id
 	// (ValidModelID), not only one of Choices. Enum only. On for the built-in model.
 	AllowCustom bool `json:"allow_custom,omitempty"`
+	// Suggest names where the picker gets a list of values to suggest: "" = none,
+	// SuggestModels = the model list GET /api/models serves. The list only
+	// suggests; what a value must be is still Choices and AllowCustom.
+	Suggest string `json:"suggest,omitempty"`
 }
+
+// SuggestModels is the Suggest value that names the provider's model list.
+const SuggestModels = "models"
 
 // AppliesTo reports whether this option is offered for an agent binary. No bins →
 // applies to every agent; otherwise matches the bin exactly or by basename (so
@@ -694,6 +701,9 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 		}
 		if o.Type == OptBool && o.AllowCustom {
 			return fmt.Errorf("config: bool option %q must not set allow_custom (enum only)", o.Key)
+		}
+		if o.Suggest != "" && o.Suggest != SuggestModels {
+			return fmt.Errorf("config: option %q has invalid suggest %q (want \"\" or %q)", o.Key, o.Suggest, SuggestModels)
 		}
 		if o.Flag == "" && o.Env == "" {
 			return fmt.Errorf("config: option %q must set a flag and/or env", o.Key)

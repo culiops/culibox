@@ -1426,6 +1426,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	applyCatalogPrices(catalogCache, log.Printf)
 	catalogPrices.set(catalogStartState(cfg, catalogCache))
 	catalogModelList.set(catalogStartModels(cfg, catalogCache))
+	srv.ModelList = catalogModelList.get
 
 	// Start the analytics ingester (initial pass + daily ticker) in the background;
 	// its context is cancelled on shutdown below.

@@ -560,6 +560,7 @@ func TestCatalogStateIsWiredToTheServer(t *testing.T) {
 	src := strings.Join(code, "\n")
 	for _, want := range []string{
 		"srv.PricesState = catalogPrices.get",
+		"srv.ModelList = catalogModelList.get",
 		"catalogPrices.set(catalogStartState(cfg, catalogCache))",
 		"modelCatalogPass(cfg, dataDir, catalogChecker, &catalogPrices, &catalogModelList, log.Printf)",
 		"catalogModelList.set(catalogStartModels(cfg, catalogCache))",
