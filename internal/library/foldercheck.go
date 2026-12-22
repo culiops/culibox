@@ -7,8 +7,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -40,6 +43,12 @@ const (
 	reasonFolderMount     = "another disk or folder is mounted inside it"
 	reasonFolderOthers    = "other users of this computer can change it"
 	reasonFolderChar      = "its path has a character CuliBox cannot pass to a box"
+
+	// Draft, mine: not in the plan's Words table yet.
+	reasonFolderUnreadable = "CuliBox cannot read everything in it"
+	reasonFolderUnsure     = "CuliBox cannot check whether it overlaps %s"        // a place
+	reasonFolderLinkInto   = "%s in it is a link into %s, which a box can change" // a name, a place
+	reasonFolderLinkLost   = "CuliBox cannot tell where the link %s in it leads"  // a name
 )
 
 var reasonFolderTooMany = fmt.Sprintf("it holds more than %d files", maxFolderDirect)
@@ -54,14 +63,16 @@ var folderDiskReasons = map[box.PathRefusal]string{
 	box.PathHostSecrets: reasonFolderSystem,
 	box.PathProtected:   reasonFolderOwn,
 	box.PathIPC:         reasonFolderIPC,
+	box.PathUnreadable:  reasonFolderUnreadable,
 	box.PathTooLarge:    reasonFolderTooLarge,
 }
 
 // CheckFolder decides whether boxes may use the folder p of the user's own
 // programs. An empty Code is a pass, and ID is then the folder that was
 // checked (nil on macOS). A refusal carries its code and plain reason and
-// nothing else. An error means the check could not be made, a folder CuliBox
-// cannot read included: the caller must not use the folder then either.
+// nothing else. An error means the check could not be made: the caller must not
+// use the folder then either. Its text is for the log, what came from the disk
+// quoted.
 func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 	if env.Disk == nil || env.Shared == nil || env.Writable == nil {
 		return FolderVerdict{}, errors.New("library: the checks of a " + box.ToolFolderKind + " are not set up")
@@ -80,22 +91,28 @@ func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 	}
 	id, err := env.Disk(p)
 	if err != nil {
-		why := box.ContextPathRefusal(p, err)
+		why := box.ContextPathRefusal(err)
 		if why == box.PathGone || why == box.PathNotFolder {
 			return folderRefused(p, FolderGone, reasonFolderGone, err)
 		}
 		if reason := folderDiskReasons[why]; reason != "" {
 			return folderRefused(p, FolderUnsafe, reason, err)
 		}
-		return FolderVerdict{}, fmt.Errorf("library: %w", err)
+		return folderNotChecked(p, err)
 	}
 
-	scan, err := box.ScanToolFolder(p)
+	mounts, err := readHostMounts()
+	if err != nil {
+		return folderNotChecked(p, err)
+	}
+	scan, err := box.ScanToolFolder(p, mounts)
 	switch {
 	case errors.Is(err, box.ErrToolFolderTooLarge):
 		return folderRefused(p, FolderUnsafe, reasonFolderTooLarge, err)
+	case errors.Is(err, box.ErrToolFolderUnreadable):
+		return folderRefused(p, FolderUnsafe, reasonFolderUnreadable, err)
 	case err != nil:
-		return FolderVerdict{}, fmt.Errorf("library: %w", err)
+		return folderNotChecked(p, err)
 	case scan.Direct > maxFolderDirect:
 		return folderRefused(p, FolderUnsafe, reasonFolderTooMany, fmt.Errorf("%d entries", scan.Direct))
 	case scan.HardLink != "":
@@ -106,25 +123,72 @@ func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 		return folderRefused(p, FolderUnsafe, reasonFolderIPC, errors.New(scan.IPC))
 	}
 
-	open, err := othersCanChange(p)
+	ents, err := os.ReadDir(p)
 	if err != nil {
-		return FolderVerdict{}, fmt.Errorf("library: %s %s: %w", box.ToolFolderKind, p, err)
+		return folderRefused(p, FolderUnsafe, reasonFolderUnreadable, err)
+	}
+	open, err := othersCanChange(p, ents)
+	if err != nil {
+		return folderRefused(p, FolderUnsafe, reasonFolderUnreadable, err)
 	}
 	if open != "" {
 		return folderRefused(p, FolderUnsafe, reasonFolderOthers, fmt.Errorf("every user can write %s", open))
 	}
 
-	if pl, how := findOverlap(p, env.Writable(), foldPaths); how != "" {
-		reason := how + " " + pl.words()
+	places := env.Writable()
+	if len(places) == 0 {
+		// There is always one, CuliBox's data folder, so the list is broken.
+		return folderNotChecked(p, errors.New("the list of places a box can write is empty"))
+	}
+	o, err := findOverlap(p, places, mounts, foldPaths)
+	switch {
+	case err != nil:
+		return folderNotChecked(p, err)
+	case o.how != "":
+		reason := o.how + " " + o.place.words()
 		return folderRefused(p, FolderWritable, reason, errors.New(reason))
+	case o.unsure != "":
+		return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderUnsure, o.place.words()), errors.New(o.unsure))
+	}
+
+	finder, err := newPlaceFinder(places, mounts, foldPaths)
+	if err != nil {
+		return folderNotChecked(p, err)
+	}
+	for _, e := range ents {
+		if e.Type()&fs.ModeSymlink == 0 {
+			continue
+		}
+		pl, unsure, err := finder.linkInto(filepath.Join(p, e.Name()))
+		switch {
+		case err != nil:
+			return folderNotChecked(p, err)
+		case unsure != nil:
+			return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderLinkLost, shownLinkName(e.Name())), unsure)
+		case pl != nil:
+			reason := fmt.Sprintf(reasonFolderLinkInto, shownLinkName(e.Name()), pl.words())
+			return folderRefused(p, FolderUnsafe, reason, errors.New(reason))
+		}
 	}
 
 	v := FolderVerdict{ID: id}
 	if err := env.Shared(p); err != nil && !errors.As(err, &v.NotShared) {
-		return FolderVerdict{}, fmt.Errorf("library: %s %s: %w", box.ToolFolderKind, p, err)
+		return folderNotChecked(p, err)
 	}
 	return v, nil
 }
+
+// folderNotChecked is the answer when the check of p could not be made.
+func folderNotChecked(p string, err error) (FolderVerdict, error) {
+	return FolderVerdict{}, fmt.Errorf("library: %s %q: %w", box.ToolFolderKind, p, quotedError{err})
+}
+
+// quotedError is err with its text quoted: it can hold the name of a file in
+// the folder.
+type quotedError struct{ err error }
+
+func (e quotedError) Error() string { return strconv.Quote(e.err.Error()) }
+func (e quotedError) Unwrap() error { return e.err }
 
 // folderRefused is the verdict of a refusal. why is for the log only, quoted:
 // it can hold the name of a file in the folder.
@@ -149,10 +213,11 @@ func folderShapeReason(p string) (code, reason string) {
 
 // othersCanChange returns a path through which any user of this machine can
 // change the programs of the folder p, or "": the folder or a regular file
-// directly in it that every user can write, or a parent of it that every user
-// can write and that has no sticky bit, so that they can put another folder in
-// its place (/tmp has the bit). p has no symlink in it.
-func othersCanChange(p string) (string, error) {
+// directly in it that every user can write; or a parent of it, or a folder
+// directly in it, that every user can write and that has no sticky bit, so that
+// they can swap what is there (/tmp has the bit). ents is what is directly in
+// p, and p has no symlink in it.
+func othersCanChange(p string, ents []os.DirEntry) (string, error) {
 	const others = 0o002
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -173,12 +238,8 @@ func othersCanChange(p string) (string, error) {
 			break
 		}
 	}
-	ents, err := os.ReadDir(p)
-	if err != nil {
-		return "", err
-	}
 	for _, e := range ents {
-		if !e.Type().IsRegular() {
+		if !e.Type().IsRegular() && !e.IsDir() {
 			continue // a link's own mode says nothing
 		}
 		fi, err := e.Info()
@@ -188,7 +249,7 @@ func othersCanChange(p string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if fi.Mode()&others != 0 {
+		if fi.Mode()&others != 0 && !(fi.IsDir() && fi.Mode()&fs.ModeSticky != 0) {
 			return filepath.Join(p, e.Name()), nil
 		}
 	}
@@ -204,4 +265,32 @@ func (pl WritablePlace) words() string {
 		return "CuliBox's data folder (" + pl.Path + ")"
 	}
 	return "the folder a box works in (" + pl.Path + ")"
+}
+
+// shownLinkName is a file name from the folder as the screen may show it: a
+// character that does not print and a byte that is no UTF-8 are written as \xNN
+// for each byte, and the whole is cut at 120 characters, never inside one of
+// those.
+func shownLinkName(s string) string {
+	const most = 120
+	var b strings.Builder
+	n := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		piece, width := s[i:i+size], 1
+		if !unicode.IsPrint(r) || (r == utf8.RuneError && size == 1) {
+			piece = ""
+			for _, c := range []byte(s[i : i+size]) {
+				piece += fmt.Sprintf(`\x%02x`, c)
+			}
+			width = len(piece)
+		}
+		if n+width > most {
+			break
+		}
+		b.WriteString(piece)
+		n += width
+		i += size
+	}
+	return b.String()
 }

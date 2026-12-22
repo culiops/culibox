@@ -88,16 +88,16 @@ func leafID(p string) (*FileID, error) {
 	st, birth, at, err := noFollowStat(p)
 	if err != nil {
 		if at != "" {
-			return nil, ctxPathRefuse(p, "changed while it was checked (%s: %v)", at, err)
+			return nil, ctxPathRefuse("", p, "changed while it was checked (%s: %v)", at, err)
 		}
-		return nil, ctxPathRefuse(p, "cannot be read (%v)", err)
+		return nil, ctxPathRefuse(PathUnreadable, p, "cannot be read (%v)", err)
 	}
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFDIR, unix.S_IFREG:
 	case unix.S_IFLNK:
-		return nil, ctxPathRefuse(p, "%s is a symlink; list the real path", p)
+		return nil, ctxPathRefuse(PathLink, p, "%s is a symlink; list the real path", p)
 	default:
-		return nil, ctxPathRefuse(p, "must be a directory or a regular file")
+		return nil, ctxPathRefuse(PathNotFolder, p, "must be a directory or a regular file")
 	}
 	return &FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino), Birth: birth}, nil
 }

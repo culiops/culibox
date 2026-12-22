@@ -1,11 +1,14 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -88,13 +91,15 @@ func TestFolderOverlapBothWays(t *testing.T) {
 		{"another case, inside", base + "/WORK/Ws/bin", all, true, ws, "is inside"},
 		{"another case, holds", base + "/WORK", all, true, ws, "holds"},
 		{"another case, equal", base + "/work/WS", all, true, ws, "is"},
-		// Fail closed: what cannot be resolved may be the same folder.
-		{"a folder that cannot be resolved", loop + "/bin", all, false, ws, "is"},
+		// Fail closed: what cannot be resolved may be the same folder ("?").
+		{"a folder that cannot be resolved", loop + "/bin", all, false, ws, "?"},
 		{"a place that cannot be resolved", base + "/work/ws2", []WritablePlace{{loop + "/ws", "workspace"}}, false,
-			WritablePlace{loop + "/ws", "workspace"}, "is"},
-		{"a relative folder", "work/ws2", all, false, ws, "is"},
-		{"a relative place", base + "/work/ws2", []WritablePlace{{"ws", "workspace"}}, false, WritablePlace{"ws", "workspace"}, "is"},
-		{"a place without a path", base + "/work/ws2", []WritablePlace{{"", "data"}}, false, WritablePlace{"", "data"}, "is"},
+			WritablePlace{loop + "/ws", "workspace"}, "?"},
+		{"a place that cannot be resolved, then one that overlaps", ws.Path + "/bin",
+			[]WritablePlace{{loop + "/ws", "workspace"}, ws}, false, ws, "is inside"},
+		{"a relative folder", "work/ws2", all, false, ws, "?"},
+		{"a relative place", base + "/work/ws2", []WritablePlace{{"ws", "workspace"}}, false, WritablePlace{"ws", "workspace"}, "?"},
+		{"a place without a path", base + "/work/ws2", []WritablePlace{{"", "data"}}, false, WritablePlace{"", "data"}, "?"},
 	}
 	if runtime.GOOS != "darwin" {
 		// On macOS the file system itself says these are one folder.
@@ -102,9 +107,16 @@ func TestFolderOverlapBothWays(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			got, how := findOverlap(r.folder, r.places, r.fold)
-			if got != r.want || how != r.how {
-				t.Fatalf("findOverlap(%q) = %+v, %q; want %+v, %q", r.folder, got, how, r.want, r.how)
+			o, err := findOverlap(r.folder, r.places, noAlias{}, r.fold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			how := o.how
+			if o.unsure != "" {
+				how += "?"
+			}
+			if o.place != r.want || how != r.how {
+				t.Fatalf("findOverlap(%q) = %+v; want %+v, %q", r.folder, o, r.want, r.how)
 			}
 			if r.fold {
 				return
@@ -114,4 +126,120 @@ func TestFolderOverlapBothWays(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noAlias is a machine where no folder is mounted at a second place.
+type noAlias struct{}
+
+func (noAlias) Alias(string, string) (bool, error) { return false, nil }
+
+func (noAlias) MountedAt(string) bool { return false }
+func (noAlias) MountsIn(string) bool  { return false }
+
+// aliases maps a mount point to the folder mounted there.
+type aliases map[string]string
+
+func (a aliases) Alias(p, dir string) (bool, error) {
+	on := func(p string) string {
+		for point, src := range a {
+			if p == point || strings.HasPrefix(p, point+"/") {
+				return src + p[len(point):]
+			}
+		}
+		return p
+	}
+	p, dir = on(p), on(dir)
+	return p == dir || strings.HasPrefix(p, dir+"/"), nil
+}
+
+func (a aliases) MountedAt(p string) bool { return a[p] != "" }
+func (a aliases) MountsIn(string) bool    { return false }
+
+type brokenAlias struct{ noAlias }
+
+func (brokenAlias) Alias(string, string) (bool, error) { return false, errors.New("no table") }
+
+// One folder mounted at two places overlaps under both names (#308).
+func TestFolderOverlapAlias(t *testing.T) {
+	base := folderBase(t)
+	ws := WritablePlace{folderMkdir(t, base, "ws"), "workspace"}
+	folderMkdir(t, ws.Path, "tools", "bin")
+	folderMkdir(t, base, "mnt", "bin")
+	folderMkdir(t, base, "tools", "sub")
+	folderMkdir(t, base, "wsmnt")
+	mnt := aliases{base + "/mnt": ws.Path + "/tools"}
+	for _, c := range []struct {
+		name, folder string
+		place        WritablePlace
+		mounts       aliases
+		how          string
+	}{
+		{"the folder is mounted from the workspace", base + "/mnt", ws, mnt, "is inside"},
+		{"below such a mount", base + "/mnt/bin", ws, mnt, "is inside"},
+		{"the workspace is mounted from the folder", base + "/tools", WritablePlace{base + "/wsmnt", "workspace"},
+			aliases{base + "/wsmnt": base + "/tools/sub"}, "holds"},
+		{"both names of one folder", base + "/mnt", WritablePlace{ws.Path + "/tools", "workspace"}, mnt, "is"},
+		{"another folder", base + "/tools", ws, mnt, ""},
+	} {
+		o, err := findOverlap(c.folder, []WritablePlace{c.place}, c.mounts, false)
+		if err != nil || o.how != c.how || o.unsure != "" {
+			t.Errorf("%s: findOverlap = %+v, %v; want %q", c.name, o, err, c.how)
+		}
+	}
+	if o, err := findOverlap(base+"/tools", []WritablePlace{ws}, brokenAlias{}, false); err == nil {
+		t.Errorf("a table that cannot be followed: findOverlap = %+v, no error", o)
+	}
+}
+
+func TestPlaceFinder(t *testing.T) {
+	base := folderBase(t)
+	ws := WritablePlace{folderMkdir(t, base, "ws"), "workspace"}
+	folderMkdir(t, ws.Path, "tools", "bin")
+	folderMkdir(t, base, "mnt", "bin")
+	if err := os.Symlink(ws.Path, base+"/to-ws"); err != nil {
+		t.Fatal(err)
+	}
+	later := WritablePlace{base + "/later/ws", "copy"}
+	places := []WritablePlace{{base + "/to-ws", "workspace"}, later}
+	f, err := newPlaceFinder(places, aliases{base + "/mnt": places[0].Path + "/tools"}, true) // the fake compares spellings
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		"/":                  "",
+		base:                 "",
+		base + "/ws2":        "",
+		base + "/later":      "",
+		ws.Path:              places[0].Path,
+		ws.Path + "/none/x":  places[0].Path,
+		later.Path + "/x":    later.Path,
+		base + "/LATER/WS/x": later.Path,
+		base + "/mnt":        places[0].Path,
+		base + "/mnt/bin/x":  places[0].Path,
+	} {
+		pl, err := f.find(p)
+		got := ""
+		if pl != nil {
+			got = pl.Path
+		}
+		if err != nil || got != want {
+			t.Errorf("find(%s) = %q, %v; want %q", p, got, err, want)
+		}
+	}
+}
+
+func TestOverlapsWritableWithoutMountTable(t *testing.T) {
+	base := folderBase(t)
+	pl := WritablePlace{folderMkdir(t, base, "ws"), "workspace"}
+	withHostMounts(t, box.HostMounts{}, errors.New("denied"))
+	if got, ok := OverlapsWritable(folderMkdir(t, base, "tools"), []WritablePlace{pl}); !ok || got != pl {
+		t.Fatalf("OverlapsWritable = %+v, %v; want an overlap", got, ok)
+	}
+}
+
+func withHostMounts(t *testing.T, hm box.HostMounts, err error) {
+	t.Helper()
+	old := readHostMounts
+	readHostMounts = func() (box.HostMounts, error) { return hm, err }
+	t.Cleanup(func() { readHostMounts = old })
 }

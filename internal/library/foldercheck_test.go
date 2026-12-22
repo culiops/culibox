@@ -3,6 +3,7 @@ package library
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -166,11 +167,24 @@ func TestCheckFolderRefusals(t *testing.T) {
 		{"others can write a file", func(t *testing.T, e folderTestEnv) string {
 			return filepath.Dir(folderWrite(t, 0o757, e.home, "bin", "prog"))
 		}, FolderUnsafe, "other users of this computer can change it"},
+		{"others can write a folder in it", func(t *testing.T, e folderTestEnv) string {
+			folderChmod(t, folderMkdir(t, e.home, "bin", "lib"), 0o777)
+			return e.home + "/bin"
+		}, FolderUnsafe, "other users of this computer can change it"},
 		{"others can write a parent", func(t *testing.T, e folderTestEnv) string {
 			d := folderMkdir(t, e.home, "open", "mid", "bin")
 			folderChmod(t, e.home+"/open", 0o777)
 			return d
 		}, FolderUnsafe, "other users of this computer can change it"},
+		{"a folder in it that cannot be read", func(t *testing.T, e folderTestEnv) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads any folder")
+			}
+			locked := folderMkdir(t, e.home, "bin", "a\nb")
+			folderChmod(t, locked, 0)
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			return e.home + "/bin"
+		}, FolderUnsafe, "CuliBox cannot read everything in it"},
 		{"a comma", func(t *testing.T, e folderTestEnv) string { return folderMkdir(t, e.home, "a,b") },
 			FolderUnsafe, "its path has a character CuliBox cannot pass to a box"},
 		{"a colon", func(t *testing.T, e folderTestEnv) string { return folderMkdir(t, e.home, "a:b") },
@@ -263,11 +277,184 @@ func TestCheckFolderErrors(t *testing.T) {
 	check("no disk check", func(e *folderTestEnv, _ string) { e.Disk = nil })
 	check("no share check", func(e *folderTestEnv, _ string) { e.Shared = nil })
 	check("no list of places", func(e *folderTestEnv, _ string) { e.Writable = nil })
-	if os.Geteuid() != 0 { // root reads any folder
-		check("a folder inside that cannot be read", func(_ *folderTestEnv, d string) {
-			locked := folderMkdir(t, d, "locked")
+	check("an empty list of places", func(e *folderTestEnv, _ string) { e.Writable = func() []WritablePlace { return nil } })
+	check("no mount table", func(e *folderTestEnv, _ string) { withHostMounts(t, box.HostMounts{}, broken) })
+	check("a mount table that was not read", func(e *folderTestEnv, _ string) { withHostMounts(t, box.HostMounts{}, nil) })
+}
+
+// The name of a file is the folder's, so an error that holds one is quoted. The
+// error keeps its type.
+func TestCheckFolderErrorsAreQuoted(t *testing.T) {
+	e := newFolderTestEnv(t)
+	d := folderMkdir(t, e.home, "bin")
+	broken := errors.New("x\n2026/12/22 forged line")
+	for name, change := range map[string]func(*FolderEnv){
+		"disk":  func(env *FolderEnv) { env.Disk = func(string) (*box.FileID, error) { return nil, broken } },
+		"share": func(env *FolderEnv) { env.Shared = func(string) error { return broken } },
+	} {
+		env := e.FolderEnv
+		change(&env)
+		if _, err := CheckFolder(env, d); !errors.Is(err, broken) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// folderMounts is the mount table of a machine with one disk and what is
+// mounted from it a second time.
+func folderMounts(t *testing.T, binds ...[2]string) box.HostMounts {
+	t.Helper()
+	table := "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+	for i, b := range binds {
+		table += fmt.Sprintf("%d 1 8:1 %s %s rw - ext4 /dev/sda1 rw\n", i+2, b[0], b[1])
+	}
+	hm, err := box.ParseHostMounts([]byte(table))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hm
+}
+
+func TestCheckFolderMountInside(t *testing.T) {
+	e := newFolderTestEnv(t)
+	d := folderMkdir(t, e.home, "bin")
+	folderWrite(t, 0o755, d, "prog")
+	want := FolderVerdict{Code: FolderUnsafe, Reason: "another disk or folder is mounted inside it"}
+	for _, point := range []string{folderMkdir(t, d, "lib", "x"), d + "/prog"} {
+		withHostMounts(t, folderMounts(t, [2]string{e.ws, point}), nil)
+		if v, err := CheckFolder(e.FolderEnv, d); err != nil || v != want {
+			t.Errorf("%s: verdict = %+v, %v; want %+v", point, v, err, want)
+		}
+	}
+	withHostMounts(t, folderMounts(t), nil)
+	if v, err := CheckFolder(e.FolderEnv, d); err != nil || v.Code != "" {
+		t.Errorf("no mount: verdict = %+v, %v; want a pass", v, err)
+	}
+}
+
+// The table says the folder is a second name of one in the workspace. The disk
+// of a test cannot be made to agree, so the answer is an error; a pass would
+// mean the table was not asked. (How a confirmed one is worded:
+// TestFolderOverlapAlias.)
+func TestCheckFolderAsksTheMountTable(t *testing.T) {
+	e := newFolderTestEnv(t)
+	d := folderMkdir(t, e.home, "bin")
+	withHostMounts(t, folderMounts(t, [2]string{folderMkdir(t, e.ws, "tools"), d}), nil)
+	if v, err := CheckFolder(e.FolderEnv, d); err == nil {
+		t.Errorf("the folder: verdict = %+v, no error", v)
+	}
+	// The same for what a link leads to.
+	far := folderMkdir(t, e.home, "far")
+	folderWrite(t, 0o755, far, "prog")
+	if err := os.Symlink(far+"/prog", d+"/prog"); err != nil {
+		t.Fatal(err)
+	}
+	withHostMounts(t, folderMounts(t, [2]string{e.ws + "/tools", far}), nil)
+	if v, err := CheckFolder(e.FolderEnv, d); err == nil {
+		t.Errorf("a link: verdict = %+v, no error", v)
+	}
+	// And when it is mounted inside the workspace.
+	withHostMounts(t, folderMounts(t, [2]string{far, e.ws + "/tools"}), nil)
+	if v, err := CheckFolder(e.FolderEnv, d); err == nil {
+		t.Errorf("a link to what is mounted in the workspace: verdict = %+v, no error", v)
+	}
+}
+
+// A place CuliBox cannot find is no proof of an overlap, and none of a pass.
+func TestCheckFolderPlaceNotResolved(t *testing.T) {
+	e := newFolderTestEnv(t)
+	d := folderMkdir(t, e.home, "bin")
+	if err := os.Symlink("loop", e.base+"/loop"); err != nil {
+		t.Fatal(err)
+	}
+	place := e.base + "/loop/ws"
+	e.Writable = func() []WritablePlace { return []WritablePlace{{place, "copy"}} }
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	v, err := CheckFolder(e.FolderEnv, d)
+	want := FolderVerdict{Code: FolderUnsafe, Reason: "CuliBox cannot check whether it overlaps a private copy of a repository (" + place + ")"}
+	if err != nil || v != want {
+		t.Fatalf("verdict = %+v, %v; want %+v", v, err, want)
+	}
+	if !strings.Contains(logged.String(), "too many levels of symbolic links") {
+		t.Errorf("the log does not say why: %s", logged.String())
+	}
+}
+
+// A program that is a link runs what the link leads to, so a link into a place a
+// box can write is refused like a hard link.
+func TestCheckFolderLinks(t *testing.T) {
+	into := func(name string) string {
+		return name + " in it is a link into the folder a box works in (<ws>), which a box can change"
+	}
+	const unknown = "CuliBox cannot tell where the link prog in it leads"
+	for _, c := range []struct {
+		name, link, target string
+		reason             string // "" passes
+	}{
+		{"to a program elsewhere", "prog", "<home>/far/prog", ""},
+		{"inside the folder", "prog", "real", ""},
+		{"to a folder elsewhere", "prog", "<home>/far", ""},
+		{"into the workspace", "prog", "<ws>/prog", into("prog")},
+		{"to the workspace", "prog", "<ws>", into("prog")},
+		{"to a folder that holds the workspace", "prog", "<base>", ""},
+		{"by a relative path", "prog", "../../../ws/prog", into("prog")},
+		{"by a second link", "prog", "<home>/far/hop", into("prog")},
+		{"out again by a link of the workspace", "prog", "<ws>/out/prog", into("prog")},
+		{"to nothing", "prog", "<home>/none/prog", ""},
+		{"to nothing yet in the workspace", "prog", "<ws>/none/prog", into("prog")},
+		{"to itself", "prog", "prog", unknown},
+		{"with an odd name", "a\nb\u202e", "<ws>/prog", into(`a\x0ab\xe2\x80\xae`)},
+		{"with a long name", strings.Repeat("n", 200), "<ws>/prog", into(strings.Repeat("n", 120))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFolderTestEnv(t)
+			d := folderMkdir(t, e.home, "bin")
+			folderWrite(t, 0o755, d, "real")
+			folderWrite(t, 0o755, e.ws, "prog")
+			far := folderMkdir(t, e.home, "far")
+			folderWrite(t, 0o755, far, "prog")
+			r := strings.NewReplacer("<ws>", e.ws, "<home>", e.home, "<base>", e.base)
+			for link, target := range map[string]string{
+				far + "/hop": e.ws + "/prog", e.ws + "/out": far, filepath.Join(d, c.link): r.Replace(c.target),
+			} {
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var want FolderVerdict
+			if c.reason != "" {
+				want = FolderVerdict{Code: FolderUnsafe, Reason: r.Replace(c.reason)}
+			}
+			v, err := CheckFolder(e.FolderEnv, d)
+			v.ID = nil
+			if err != nil || v != want {
+				t.Fatalf("verdict = %+v, %v; want %+v", v, err, want)
+			}
+		})
+	}
+	t.Run("deeper is not looked at", func(t *testing.T) {
+		e := newFolderTestEnv(t)
+		if err := os.Symlink(e.ws, folderMkdir(t, e.home, "bin", "lib")+"/x"); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := CheckFolder(e.FolderEnv, e.home+"/bin"); err != nil || v.Code != "" {
+			t.Fatalf("verdict = %+v, %v; want a pass", v, err)
+		}
+	})
+	if os.Geteuid() != 0 {
+		t.Run("behind a folder that cannot be read", func(t *testing.T) {
+			e := newFolderTestEnv(t)
+			locked := folderMkdir(t, e.home, "locked")
+			if err := os.Symlink(locked+"/x/prog", folderMkdir(t, e.home, "bin")+"/prog"); err != nil {
+				t.Fatal(err)
+			}
 			folderChmod(t, locked, 0)
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			if v, err := CheckFolder(e.FolderEnv, e.home+"/bin"); err != nil || v != (FolderVerdict{Code: FolderUnsafe, Reason: unknown}) {
+				t.Fatalf("verdict = %+v, %v", v, err)
+			}
 		})
 	}
 }
@@ -300,17 +487,29 @@ func TestFolderCheckCost(t *testing.T) {
 		slices.Sort(took)
 		t.Logf("%s: median %v of %v (in %s)", name, took[2], took, d)
 	}
-	median("CheckFolder", func() error {
+	check := func() error {
 		v, err := CheckFolder(e.FolderEnv, d)
 		if err == nil && v.Code != "" {
 			err = fmt.Errorf("refused: %+v", v)
 		}
 		return err
-	})
+	}
+	median("CheckFolder", check)
 	median("ScanToolFolder", func() error {
-		_, err := box.ScanToolFolder(d)
+		hm, err := box.ReadHostMounts()
+		if err == nil {
+			_, err = box.ScanToolFolder(d, hm)
+		}
 		return err
 	})
+	// The worst case for links: each leads to a folder of its own.
+	for i := range 200 {
+		far := folderWrite(t, 0o755, e.home, "far", fmt.Sprintf("v%d", i), "bin", "prog")
+		if err := os.Symlink(far, filepath.Join(d, fmt.Sprintf("l%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	median("CheckFolder with 200 links", check)
 }
 
 // folderCostTree makes 100 shell scripts, 50 Python scripts and 50 copies of a
