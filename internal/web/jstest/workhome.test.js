@@ -469,7 +469,7 @@ test("merge toast parts: each refusal reason has its exact words", () => {
 
 test("a merge refused for a program folder says the server's sentence; every other guarded one reads as before", () => {
   const { LIBF_KIND_ONE } = require("../static/libraryfolders.js");
-  const why = "the commits touch a " + LIBF_KIND_ONE + " of your Library, or a file a program there links to; merge by hand";
+  const why = "the commits touch a " + LIBF_KIND_ONE + " of your Library, or a file a link there leads to; merge by hand";
   const guarded = (over) => mergeToastPart(MG({ reason: "guarded", paths: ["tools/deploy", "tools/lib/a"], ...over }));
   const older = "box/main not merged into main: it changes files host tools load by themselves: tools/deploy, tools/lib/a";
   assert.strictEqual(guarded({ rule: "tools", detail: why }), "box/main not merged into main: " + why + ": tools/deploy, tools/lib/a");

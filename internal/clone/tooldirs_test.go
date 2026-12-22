@@ -347,6 +347,15 @@ func (x *mergeFx) runTools(a *auditRec, dirs ...string) *MergeResult {
 	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
 }
 
+// The sentence a person reads, typed here: draft, mine, not in the plan's Words
+// table. The page shows it with the paths after it.
+func TestMergeToolsWords(t *testing.T) {
+	const want = "the commits touch a program folder of your Library, or a file a link there leads to; merge by hand"
+	if mergeToolsDetail != want {
+		t.Errorf("mergeToolsDetail = %q, want %q", mergeToolsDetail, want)
+	}
+}
+
 func TestMergeHomeRefusesToolFolder(t *testing.T) {
 	t.Parallel()
 	// The box changes a program the folder has. The hand-back inspection does
@@ -359,8 +368,8 @@ func TestMergeHomeRefusesToolFolder(t *testing.T) {
 		a := &auditRec{}
 		got := x.runTools(a, dir)
 		wantMergeReason(t, got, MergeGuarded)
-		if got.Rule != MergeRuleTools {
-			t.Errorf("%s: Rule = %q, want the tools rule", dir, got.Rule)
+		if got.Rule != MergeRuleTools || got.Detail != mergeToolsDetail {
+			t.Errorf("%s: Rule = %q, Detail = %q, want the tools rule and its sentence", dir, got.Rule, got.Detail)
 		}
 		if !slices.Equal(got.Paths, []string{"tools/deploy"}) {
 			t.Errorf("%s: Paths = %v, want tools/deploy", dir, got.Paths)

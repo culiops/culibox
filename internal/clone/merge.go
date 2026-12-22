@@ -39,8 +39,12 @@ const (
 )
 
 // MergeRuleTools is MergeResult.Rule for commits that touch a program folder of
-// the Library, or a file a program there links to.
+// the Library, or a file a link there leads to.
 const MergeRuleTools = "tools"
+
+// mergeToolsDetail is the sentence of that refusal; the page shows it, then the
+// paths. Draft, mine, not in the Words table.
+const mergeToolsDetail = "the commits touch a " + box.ToolFolderKind + " of your Library, or a file a link there leads to; merge by hand"
 
 // MergeResult is what one MergeHome call did or why it did not.
 type MergeResult struct {
@@ -666,12 +670,11 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return m.result(MergeFilter, "a file the commits change has a git filter attribute (e.g. Git LFS)", filtered)
 	}
 
-	// 4b'. No program folder of the Library, nor a file a program there links
-	// to. After the rules above, so an older reason keeps its name.
+	// 4b'. No program folder of the Library, nor a file a link there leads to.
+	// After the rules above, so an older reason keeps its name.
 	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
 	if len(denied) > 0 {
-		res := m.result(MergeGuarded, "the commits touch a "+box.ToolFolderKind+
-			" of your Library, or a file a program there links to; merge by hand", denied)
+		res := m.result(MergeGuarded, mergeToolsDetail, denied)
 		res.Rule = MergeRuleTools
 		return res
 	}
