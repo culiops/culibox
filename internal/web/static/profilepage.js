@@ -2435,6 +2435,36 @@ function pfvAgentBoolRows(rec, c, d) {
   return [box, pfvMk("p", "pfv-consq", CRIT_RM_COPY.clone), pfvMk("div", "warnbox", CRIT_RM_COPY.inPlace)];
 }
 
+// pfvCustomEnumField: an enum that takes a typed value (Model; the def says allow_custom): the select ends in Other..., and under it the
+// Model id field (spawnform.js optSelectWithCustom). A stored value that is not a choice opens on Other... with the field filled, an
+// invalid one marked; it is saved as it stands and the server's refusal says what is wrong. ui[key + "Other"] holds that Other... is
+// picked while the field is still empty, which the value alone cannot say (the form redraws on every pick). Typing keeps the focus
+// (the value is set and the footers repaint); leaving the field redraws, as the Command field's does.
+function pfvCustomEnumField(rec, d, claude) {
+  const v = rec.values;
+  const key = "options." + d.key;
+  const openKey = d.key + "Other";
+  const sel = optSelectWithCustom(d, v.options[d.key] || "", {
+    none: "not set: " + (claude ? "Claude Code's default" : "the agent's default"),
+    other: rec.ui[openKey] === true,
+    selectClass: "pfv-ctl pfv-select" + (d.key === "model" ? " pfv-ctl-mono" : ""),
+    fieldClass: "pfv-ctl pfv-ctl-mono",
+    badClass: "pfv-bad",
+    fieldId: "pfv-f" + ++pfvUid,
+    onChange: (text, how) => {
+      v.options[d.key] = text;
+      if (how === "type") { pfvPaint(); return; }
+      if (how === "pick") rec.ui[openKey] = sel.value === OPT_OTHER;
+      pfvChanged(rec, key);
+    },
+  });
+  sel.id = "pfv-f" + ++pfvUid;
+  pfvReg(rec, key, sel);
+  const box = pfvFieldBox(rec, key, d.label || d.key, sel, []);
+  box.append(sel.customWrap);
+  return box;
+}
+
 // pfvAgentForm: the Agent part of More settings: the command, then the options the daemon defines for it (model, effort, Permission
 // mode, the critical-rm option). The Claude login is its own block's (pfvLoginForm).
 function pfvAgentForm(rec, c) {
@@ -2458,6 +2488,7 @@ function pfvAgentForm(rec, c) {
     const key = "options." + d.key;
     if (d.key === PERM_MODE_KEY) { out.push(pfvPermModeField(rec, c, d)); continue; }
     if (d.type === "bool") { out.push(...pfvAgentBoolRows(rec, c, d)); continue; }
+    if (optAllowsCustom(d)) { out.push(pfvCustomEnumField(rec, d, claude)); continue; }
     const choiceList = pfvWithValue(d.choices, v.options[d.key] || "");
     const pickOpt = (val) => { v.options[d.key] = val; pfvChanged(rec, key); };
     if (d.key === "model" || choiceList.length > 6) {

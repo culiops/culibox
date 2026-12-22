@@ -57,6 +57,9 @@ function syncSpawnGate() {
   const tierWhy = typeof tierBlock === "function" ? tierBlock() : "";
   if (!g.blocked && tierWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: tierWhy });
   if (!g.blocked && wsWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: wsWhy });
+  // An option that takes a typed value (the Model's "Other...") with an empty or invalid field (app.js optCustomBlock): Start waits for it.
+  const optWhy = typeof optCustomBlock === "function" ? optCustomBlock() : "";
+  if (!g.blocked && optWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: optWhy });
   const el = $("spawn-nobox");
   if (el) {
     el.hidden = !g.show;

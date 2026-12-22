@@ -4651,6 +4651,9 @@ function renderOptions(src) {
     // Desktop: Model sits beside Effort ("Model · effort", spec 5.6) as a select,
     // which is as narrow as the model name rather than a seg of long names.
     const deskModel = deskModelSlot && o.key === "model" && o.type !== "bool";
+    // An option that takes a typed value (the Model) is always a select ending in "Other...", at any choice count: a seg has no room
+    // for a field, and the list is not the whole answer (spawnform.js optSelectWithCustom).
+    const custom = o.type !== "bool" && optAllowsCustom(o);
     if (o.type === "bool") {
       ctrl = document.createElement("input");
       ctrl.type = "checkbox";
@@ -4660,7 +4663,15 @@ function renderOptions(src) {
       ctrl.onchange = () => { ctrl.dataset.touched = "1"; syncSpawnExtras(false); }; // the bypass warning reads it
     } else {
       const choices = o.choices || [];
-      if (!deskModel && choices.length > 0 && choices.length <= 5) {
+      if (custom) {
+        // A value that is not a choice opens on Other... with the field filled; with no value the agent's own default is the first entry.
+        const pick = optSelectWithCustom(o, startValue, {
+          none: startValue ? undefined : "(agent default)", fieldId: "opt-" + o.key + "-custom",
+          onChange: () => { pick.dataset.touched = "1"; if (typeof syncSpawnGate === "function") syncSpawnGate(); },
+        });
+        ctrl = pick;
+        lbl.htmlFor = "opt-" + o.key;
+      } else if (!deskModel && choices.length > 0 && choices.length <= 5) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
         const seg = ctrl;
@@ -4698,6 +4709,11 @@ function renderOptions(src) {
       ctrl.dataset.legacyLabel = (legacyOpt && (legacyOpt.label || legacyOpt.key)) || legacyKey;
     }
     row.append(lbl, ctrl);
+    // The typed-id field takes a line of its own under the select: the row wraps (the same .opt-note the lines below use).
+    if (ctrl.customWrap) {
+      row.append(ctrl.customWrap);
+      row.className = "opt opt-note";
+    }
     // Lines under the control: what the choice does (the slot is redrawn on every pick), then, for the Claude rules, where it
     // came from. Each slot is a .opt-line (the critical-rm slot turns .warnbox when the in-place card makes it a danger).
     const slot = (name) => {
@@ -4733,6 +4749,7 @@ function renderOptions(src) {
   const advGroup = $("spawn-adv");
   if (advGroup) advGroup.style.display = advRows.length ? "" : "none";
   syncCritRmRow();
+  if (typeof syncSpawnGate === "function") syncSpawnGate(); // a stored id that does not fit holds Start
 }
 // getOptions reads every option's control by [data-key] across the WHOLE
 // form, not just #options — Effort now lives in #effort-slot instead, and a
@@ -4755,7 +4772,21 @@ function getOptions() {
 function optCtrlValue(ctrl) {
   if (ctrl.dataset.type === "bool") return ctrl.checked;
   if (ctrl.classList.contains("seg")) return segValue(ctrl);
+  if (ctrl.dataset.custom === "1") return optCustomValue(ctrl); // a typed id that does not fit is no value
   return ctrl.value;
+}
+// optCustomBlock: why Start waits on an option that takes a typed value ("" for no reason): Other... is picked and its field is empty
+// or holds text that is not an id. Read by syncSpawnGate; the field's own typing asks the gate again.
+function optCustomBlock() {
+  const root = $("spawn");
+  if (!root) return "";
+  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
+    if (ctrl.value !== OPT_OTHER) continue;
+    const text = optCustomText(ctrl);
+    if (text === "") return OPT_CUSTOM_EMPTY;
+    if (!optCustomOK(text)) return OPT_CUSTOM_BAD;
+  }
+  return "";
 }
 // dialogOptions: getOptions with the Permission mode the dialog SHOWS. An untouched legacy profile sends "" (the profile decides)
 // while the seg reads Bypass, and the bypass decisions (the replies warning, the critical-rm row) follow what the seg reads.
@@ -4944,7 +4975,10 @@ function renderPfOptions(current) {
       lbl.className = "flab";
       lbl.textContent = o.label || o.key;
       const choices = o.choices || [];
-      if (choices.length > 0 && choices.length <= 3) {
+      if (optAllowsCustom(o)) {
+        // The defs come from GET /api/options, where the key is allow_custom (optAllowsCustom reads both shapes).
+        ctrl = optSelectWithCustom(o, typeof current[o.key] === "string" ? current[o.key] : "", { none: "(not set)", selectClass: "fld", fieldClass: "fld", fieldId: "pf-opt-" + o.key + "-custom" });
+      } else if (choices.length > 0 && choices.length <= 3) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
         // A seg has no empty state: "not set" is how a picked value is cleared.
@@ -4966,6 +5000,12 @@ function renderPfOptions(current) {
     ctrl.dataset.optkey = o.key;
     ctrl.dataset.opttype = o.type;
     col.append(lbl, ctrl);
+    if (ctrl.customWrap) {
+      // The Model id label is a field label of this editor too (the same .flab as Model above it).
+      const idLabel = ctrl.customWrap.querySelector("label");
+      if (idLabel) idLabel.className = "flab";
+      col.append(ctrl.customWrap);
+    }
     row.appendChild(col);
     return row;
   }));
@@ -6207,6 +6247,10 @@ function readForm() {
     // lives in data-value on the container, not in a form control's .value.
     else if (ctrl.classList.contains("seg")) {
       const v = segValue(ctrl);
+      if (v) opts[ctrl.dataset.optkey] = v;
+    } else if (ctrl.dataset.custom === "1") {
+      // The typed id as it stands, valid or not: the server refuses one that does not fit, in words, rather than the save dropping it.
+      const v = optCustomText(ctrl);
       if (v) opts[ctrl.dataset.optkey] = v;
     } else if (ctrl.value) opts[ctrl.dataset.optkey] = ctrl.value;
   }
@@ -7481,6 +7525,7 @@ function spawnSyncValues(again) {
     const v = kept.get(ctrl.dataset.key);
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
     ctrl.dataset.touched = "1";
   }
@@ -7721,6 +7766,7 @@ function syncSpawnExtras(resetReplies) {
   if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
   syncCritRmRow();
+  if (typeof syncSpawnGate === "function") syncSpawnGate(); // a value put on the controls (carry, duplicate) may hold Start
 }
 
 // applySpawnPrefill fills the dialog from a session (Duplicate): cwd, tier and
@@ -7744,6 +7790,7 @@ function applySpawnPrefill(pf) {
     const v = pf.options[k];
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, ctrl.dataset.legacy === "1" && v === "" ? BYPASS_MODE : String(v)); // a legacy session recorded "": it ran as Bypass
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
   }
   updateRuntimeWarning();
@@ -7780,6 +7827,7 @@ function applySpawnCarry(src) {
     const v = plan.options[k];
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
   }
   spawnCarryNoteSet(spawnCarryNote(plan.dropped));

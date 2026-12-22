@@ -1996,6 +1996,8 @@
      same fields only set the border, so they gain the shadow. */
   #spawn :is(select, textarea, input:not([type=checkbox]):not([type=radio])):focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   #spawn-ws-input:focus, #spawn textarea:focus { box-shadow: 0 0 0 1px var(--accent); }
+  /* A typed model id that does not fit keeps the red border while it has the focus, as the project page's invalid fields do. */
+  #spawn .opt-custom > input.is-bad:focus-visible { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
   /* The submit is app.css's filled primary; its hover is the kit's (F11). */
   #spawn button[type="submit"]:where(:not(:disabled)):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
   /* Blocked (boxes unavailable, #142): aria-disabled, so the reason stays in its title; no hover lift. */

@@ -1,0 +1,277 @@
+"use strict";
+// The Model option's "Other..." (the plan 2026-12-22, Task 2): an option with allowCustom (/api/profiles) or allow_custom
+// (/api/options) is drawn as a select whose last entry is "Other...", plus a text field for the id, wherever it is drawn. This file
+// covers the New session form (renderOptions) and the older profile editor (renderPfOptions); the project page is in
+// profilepage.test.js and the remembered choices in spawncarry.test.js. app.js is not exported: the functions are cut out of it and
+// run on the fake DOM beside the real spawnform.js and profileform.js, as permmode-dialog.test.js does.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node } = require("./fakedom.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const APP = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+function appFn(name) {
+  const at = APP.indexOf("function " + name + "(");
+  assert.ok(at >= 0, name + " is in app.js");
+  return APP.slice(at, APP.indexOf("\n}\n", at) + 2);
+}
+
+const MODEL = { key: "model", label: "Model", type: "enum", choices: ["fable", "opus", "sonnet", "haiku"], value: "", allowCustom: true };
+const EFFORT = { key: "effort", label: "Effort", type: "enum", choices: ["low", "medium", "high", "xhigh", "max"], value: "" };
+const PLAIN = { key: "mode", label: "Mode", type: "enum", choices: ["a", "b", "c"], value: "b" };
+const WIDE = { key: "wide", label: "Wide", type: "enum", choices: ["a", "b", "c", "d", "e", "f"], value: "c" };
+const HINT = "An exact version needs a Claude Code new enough to know it.";
+
+// The New session form with `profile`; desktop: where Model sits beside Effort.
+function formPage(profile, desktop) {
+  const doc = { createElement: (t) => new Node(t, doc) };
+  const els = {};
+  for (const id of ["spawn", "options", "effort-slot", "effort-row", "spawn-adv"]) els[id] = new Node("div", doc);
+  els.spawn.append(els["effort-slot"], els.options);
+  const box = {
+    document: doc, console, gateRuns: 0,
+    $: (id) => els[id] || null,
+    drawerDesktop: () => desktop,
+    currentProfile: () => profile,
+    spawnWhere: () => ({ runtime: "box", clone: true }),
+    syncSpawnGate() { box.gateRuns++; },
+    syncSpawnExtras() {},
+    syncCritRmRow() {},
+  };
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["spawnform.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  new vm.Script(["buildSeg", "isEffortOptionKey", "renderOptions", "getOptions", "optCtrlValue", "optCustomBlock"].map(appFn).join("\n"), { filename: "app.js" }).runInContext(ctx);
+  const run = (code) => new vm.Script(code).runInContext(ctx);
+  return { box, els, run, at: (sel) => els.spawn.querySelector(sel), doc };
+}
+const prof = (...options) => ({ name: "claude", claude: true, options });
+const optionTexts = (sel) => sel.children.map((o) => o.textContent);
+const shown = (n) => n.hidden !== true;
+
+test("an option with allowCustom is a select ending in Other..., never a segmented control, at any choice count", () => {
+  for (const desktop of [true, false]) {
+    for (const choices of [["a"], ["a", "b"], ["a", "b", "c", "d"], ["a", "b", "c", "d", "e"], ["a", "b", "c", "d", "e", "f", "g"]]) {
+      const t = formPage(prof(Object.assign({}, MODEL, { choices })), desktop);
+      t.run("renderOptions()");
+      const ctrl = t.at('[data-key="model"]');
+      assert.strictEqual(ctrl.tag, "select", choices.length + " choices, desktop " + desktop);
+      assert.ok(!ctrl.classList.contains("seg"));
+      const texts = optionTexts(ctrl);
+      assert.strictEqual(texts[texts.length - 1], "Other...");
+      assert.deepStrictEqual(texts.filter((x) => x !== "Other..." && x !== "(agent default)"), choices);
+    }
+  }
+});
+
+test("the text field is labelled Model id, hidden until Other... is picked, and carries the hint then", () => {
+  const t = formPage(prof(MODEL), true);
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  const wrap = sel.parent.querySelector(".opt-custom");
+  assert.ok(wrap, "the control sits in the option's row");
+  assert.strictEqual(wrap.hidden, true, "hidden while a listed choice (or none) is picked");
+  assert.strictEqual(wrap.querySelector("label").textContent, "Model id");
+  assert.strictEqual(wrap.querySelector(".opt-custom-hint").textContent, HINT);
+  sel.value = "__other__";
+  sel.onchange();
+  assert.strictEqual(wrap.hidden, false);
+  assert.strictEqual(sel.dataset.touched, "1", "a pick is this run's own choice (spawnSyncValues keeps it)");
+  sel.value = "opus";
+  sel.onchange();
+  assert.strictEqual(wrap.hidden, true);
+});
+
+test("a typed id is what optCtrlValue gives; an id that does not fit gives nothing and marks the field", () => {
+  const t = formPage(prof(MODEL), true);
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  const field = sel.parent.querySelector("input");
+  sel.value = "__other__";
+  sel.onchange();
+  const type = (v) => { field.value = v; field.oninput(); };
+  type("claude-opus-5-6");
+  assert.strictEqual(t.run("optCtrlValue")(sel), "claude-opus-5-6");
+  assert.strictEqual(t.run("getOptions()").model, "claude-opus-5-6");
+  assert.strictEqual(field.getAttribute("aria-invalid"), null);
+  assert.ok(!field.classList.contains("is-bad"));
+  type("Claude Opus");
+  assert.strictEqual(t.run("optCtrlValue")(sel), "", "no value");
+  assert.strictEqual(t.run("getOptions()").model, "");
+  assert.strictEqual(field.getAttribute("aria-invalid"), "true");
+  assert.ok(field.classList.contains("is-bad"));
+  type("  opus-5  ");
+  assert.strictEqual(t.run("optCtrlValue")(sel), "opus-5", "surrounding spaces are not part of the id");
+  sel.value = "sonnet";
+  sel.onchange();
+  assert.strictEqual(t.run("optCtrlValue")(sel), "sonnet", "a listed pick wins over what is left in the hidden field");
+});
+
+test("Start is blocked (optCustomBlock) while the field is shown and empty or invalid, and each typed change asks the gate again", () => {
+  const t = formPage(prof(MODEL), true);
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  const field = sel.parent.querySelector("input");
+  assert.strictEqual(t.run("optCustomBlock()"), "", "a listed choice");
+  sel.value = "__other__";
+  sel.onchange();
+  assert.match(t.run("optCustomBlock()"), /Type a model id/);
+  field.value = "Claude Opus";
+  const before = t.box.gateRuns;
+  field.oninput();
+  assert.ok(t.box.gateRuns > before, "typing re-checks the gate");
+  assert.match(t.run("optCustomBlock()"), /not a valid model id/);
+  field.value = "claude-opus-5-6";
+  field.oninput();
+  assert.strictEqual(t.run("optCustomBlock()"), "");
+  field.value = "Bad Id";
+  field.oninput();
+  sel.value = "opus";
+  sel.onchange();
+  assert.strictEqual(t.run("optCustomBlock()"), "", "the field is hidden: its text does not count");
+});
+
+test("a stored value that is not a choice opens as Other... with the field filled, an invalid one too", () => {
+  for (const [stored, invalid] of [["claude-opus-5-6", false], ["Claude Opus 5.6", true]]) {
+    const t = formPage(prof(Object.assign({}, MODEL, { value: stored })), true);
+    t.run("renderOptions()");
+    const sel = t.at('[data-key="model"]');
+    assert.strictEqual(sel.value, "__other__", stored);
+    const field = sel.parent.querySelector("input");
+    assert.strictEqual(field.value, stored);
+    assert.strictEqual(sel.parent.querySelector(".opt-custom").hidden, false);
+    assert.strictEqual(field.classList.contains("is-bad"), invalid);
+    assert.strictEqual(optionTexts(sel).includes("(agent default)"), false, "a value is set: no blank entry, as before");
+  }
+  const t = formPage(prof(Object.assign({}, MODEL, { value: "opus" })), true);
+  t.run("renderOptions()");
+  assert.strictEqual(t.at('[data-key="model"]').value, "opus", "a choice stays a choice");
+});
+
+test("optCustomSet puts a remembered, duplicated or kept value on the control: a listed one on its entry, any other in the field", () => {
+  const t = formPage(prof(MODEL), true);
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  t.run("optCustomSet")(sel, "claude-opus-5-6");
+  assert.strictEqual(sel.value, "__other__");
+  assert.strictEqual(sel.parent.querySelector("input").value, "claude-opus-5-6");
+  assert.strictEqual(sel.parent.querySelector(".opt-custom").hidden, false);
+  assert.strictEqual(t.run("optCtrlValue")(sel), "claude-opus-5-6");
+  t.run("optCustomSet")(sel, "haiku");
+  assert.strictEqual(sel.value, "haiku");
+  assert.strictEqual(sel.parent.querySelector(".opt-custom").hidden, true);
+  assert.strictEqual(t.run("optCtrlValue")(sel), "haiku");
+});
+
+test("an option without allowCustom is drawn as it was: a seg up to five choices (a select on the desktop for Model), a select beyond", () => {
+  const t = formPage(prof(PLAIN, EFFORT, WIDE, Object.assign({}, MODEL, { allowCustom: undefined })), false);
+  t.run("renderOptions()");
+  const mode = t.at('[data-key="mode"]');
+  assert.ok(mode.classList.contains("seg"));
+  assert.deepStrictEqual(mode.children.map((b) => b.textContent), ["a", "b", "c"]);
+  assert.strictEqual(mode.dataset.value, "b");
+  assert.ok(t.at('[data-key="effort"]').classList.contains("seg"));
+  const wide = t.at('[data-key="wide"]');
+  assert.strictEqual(wide.tag, "select");
+  assert.deepStrictEqual(optionTexts(wide), ["a", "b", "c", "d", "e", "f"]);
+  assert.strictEqual(wide.parent.querySelector(".opt-custom"), null, "no text field");
+  assert.ok(t.at('[data-key="model"]').classList.contains("seg"), "a phone draws a 4-choice Model as a seg without allowCustom");
+  assert.strictEqual(t.run("optCustomBlock()"), "");
+  const d = formPage(prof(Object.assign({}, MODEL, { allowCustom: false })), true);
+  d.run("renderOptions()");
+  const sel = d.at('[data-key="model"]');
+  assert.deepStrictEqual(optionTexts(sel), ["(agent default)", "fable", "opus", "sonnet", "haiku"]);
+  assert.strictEqual(sel.parent.querySelector(".opt-custom"), null);
+});
+
+// --- the older profile editor (renderPfOptions); its defs come from /api/options, where the field is allow_custom --------------
+
+function editorPage(defs) {
+  const doc = { createElement: (t) => new Node(t, doc) };
+  const els = { "pf-bin": new Node("input", doc), "pf-options": new Node("div", doc) };
+  els["pf-bin"].value = "claude";
+  const box = { document: doc, console, $: (id) => els[id] || null, optionDefs: defs };
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["spawnform.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  new vm.Script(["buildSeg", "optApplies", "renderPfOptions"].map(appFn).join("\n"), { filename: "app.js" }).runInContext(ctx);
+  return { els, run: (code) => new vm.Script(code).runInContext(ctx), at: (sel) => els["pf-options"].querySelector(sel) };
+}
+const DEFS = [{ key: "model", label: "Model", type: "enum", choices: ["fable", "opus", "sonnet", "haiku"], allow_custom: true, bins: ["claude"] }];
+
+test("the profile editor draws Model with allow_custom as a select ending in Other..., not a seg, and not set stays first", () => {
+  const t = editorPage(DEFS);
+  t.run("renderPfOptions({})");
+  const sel = t.at('[data-optkey="model"]');
+  assert.strictEqual(sel.tag, "select");
+  assert.deepStrictEqual(optionTexts(sel), ["(not set)", "fable", "opus", "sonnet", "haiku", "Other..."]);
+  assert.strictEqual(sel.value, "");
+  assert.strictEqual(sel.parent.querySelector(".opt-custom").hidden, true);
+  assert.strictEqual(sel.parent.querySelector("label.flab").textContent, "Model");
+});
+
+test("the profile editor opens a stored id that is not a choice on Other... with the field filled (it fell to (not set) before)", () => {
+  const t = editorPage(DEFS);
+  t.run('renderPfOptions({ model: "claude-opus-5-6" })');
+  const sel = t.at('[data-optkey="model"]');
+  assert.strictEqual(sel.value, "__other__");
+  assert.strictEqual(sel.parent.querySelector("input").value, "claude-opus-5-6");
+  assert.strictEqual(t.run("optCustomText")(sel), "claude-opus-5-6", "what Save reads");
+  t.run('renderPfOptions({ model: "Claude Opus 5.6" })');
+  const bad = t.at('[data-optkey="model"]');
+  assert.strictEqual(t.run("optCustomText")(bad), "Claude Opus 5.6", "an invalid id is still what Save sends, so the server refuses it in words");
+  assert.ok(bad.parent.querySelector("input").classList.contains("is-bad"));
+});
+
+test("the editor's Save reads the Model control through optCustomText", () => {
+  const m = /function readForm\(\) \{[\s\S]*?\n\}\n/.exec(APP);
+  assert.ok(m, "readForm is in app.js");
+  assert.match(m[0], /optCustomText\(ctrl\)/);
+});
+
+test("the profile editor draws an option without allow_custom as before: a seg for up to three choices, (not set) and the choices otherwise", () => {
+  const t = editorPage([
+    { key: "mode", label: "Mode", type: "enum", choices: ["a", "b"], bins: ["claude"] },
+    { key: "model", label: "Model", type: "enum", choices: ["fable", "opus", "sonnet", "haiku"], bins: ["claude"] },
+  ]);
+  t.run('renderPfOptions({ model: "opus" })');
+  assert.ok(t.at('[data-optkey="mode"]').classList.contains("seg"));
+  const sel = t.at('[data-optkey="model"]');
+  assert.deepStrictEqual(optionTexts(sel), ["(not set)", "fable", "opus", "sonnet", "haiku"]);
+  assert.strictEqual(sel.parent.querySelector(".opt-custom"), null);
+});
+
+// --- Start waits: syncSpawnGate (spawnpanel.js) reads optCustomBlock -----------------------------------------------------------
+
+test("syncSpawnGate blocks Start with optCustomBlock's reason, with no daemon re-read (noLayer), and lets it go when the reason goes", () => {
+  const SP = fs.readFileSync(path.join(STATIC, "spawnpanel.js"), "utf8");
+  const at = SP.indexOf("function syncSpawnGate(");
+  assert.ok(at >= 0);
+  const src = SP.slice(at, SP.indexOf("\n}\n", at) + 2);
+  const go = new Node("button");
+  const form = new Node("div");
+  form.append(go);
+  go.attrs.type = "submit";
+  let reason = "";
+  const calls = [];
+  const box = {
+    spawnPanelOn: () => true, spawnBoxGate: () => ({ blocked: false, show: false }), spawnPhoneGate: (g) => g, spawnGateInput: () => ({}),
+    $: (id) => (id === "spawn" ? form : null), spawnBusy: false, spawnGateErr: "",
+    setDisabledReason: (el, blocked, text) => calls.push([blocked, text]),
+    optCustomBlock: () => reason,
+  };
+  const ctx = vm.createContext(box);
+  new vm.Script(src + "\nthis.syncSpawnGate = syncSpawnGate;").runInContext(ctx);
+  assert.strictEqual(box.syncSpawnGate().blocked, false);
+  reason = "Type a model id, or pick one from the list.";
+  const g = box.syncSpawnGate();
+  assert.strictEqual(g.blocked, true);
+  assert.strictEqual(g.noLayer, true);
+  assert.deepStrictEqual(calls[calls.length - 1], [true, reason]);
+  reason = "";
+  assert.strictEqual(box.syncSpawnGate().blocked, false);
+  assert.strictEqual(calls[calls.length - 1][0], false);
+});
