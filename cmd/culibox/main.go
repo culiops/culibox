@@ -604,6 +604,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
 	wireDesk(dk, mgr, version, buildCommit())                      // Desk's guides and the spawn gate, before anything can spawn
 
+	// The Library's program folders, which no box may ever write (#437). There
+	// before the box layer, which asks it at every workspace check, and filled as
+	// soon as the Library is read, before anything records or starts a boxed
+	// session.
+	tools := newToolGuard()
+
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
 	// reaper never stops a container a live session is running inside.
@@ -622,6 +628,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 	} else {
 		layer, boxes = l, l.boxes
+		l.setLiveProtected(tools.Dirs)
 		if note := l.bootRuntimeNote(); note != "" {
 			log.Print(note)
 		}
@@ -721,6 +728,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		return bundleProv.ImageServers()
 	})
+	tools.fill(libStore, dataDir) // no store on an error
 	// On macOS the session folders reach a box through the VM, which must share
 	// them (boxvm.DataMounts); a VM set up before that gets a box without the
 	// Library folder (its entries left out, with the reason) until it is applied.
@@ -819,8 +827,30 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if h != nil { // non-nil even when unavailable: the box-owned guard stays on
 		h.audit = storeAudit.RecordCred // every automatic merge is audited before it happens (#370)
 		h.boxed = boxedReg              // a folder boxed in place without git is never a clone source (#371)
+		h.toolDirs = tools.Paths        // read by every return, so set before Reconcile, which arms the exit returns
 		mgr.SetClone(h)
+		// Without the hooks there is no record of the private copies, and no
+		// program folder can be checked, so none is added or mounted.
+		tools.use(&toolPlaces{
+			home: home, protected: protected, shares: layer.sharesFunc(),
+			registry: boxedReg.List, sessions: mgr.BoxedCwds, projects: lnch.BoxedDefaultCwds,
+			desk: func() []string {
+				if !dk.Recorded() {
+					return nil
+				}
+				return []string{dk.Path()}
+			},
+			clones: lnch.Clones, recorded: h.recorded, data: fsDenied,
+		})
 	}
+	if libStore != nil {
+		var probe func([]string) (map[string]bool, error)
+		if layer != nil {
+			probe = folderProbe(layer.prober(cfg.BoxImageOrDefault()))
+		}
+		wireFolderService(libSvc, libStore, tools, probe)
+	}
+	wireFolderSpawn(mgr, libStore, tools)
 
 	// Handback (#346): what a boxed session leaves in the user's own folder is
 	// scanned when the session ends and when its box stops; what a clone's
@@ -1029,7 +1059,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	pm.SetAudit(storeAudit)
 	if libStore != nil {
 		pm.SetLibraryKnown(libraryKnown(libStore)) // a save names only entries the Library has
+		pm.SetLibraryFolders(libraryFolderPath(libStore))
 	}
+	pm.SetLiveProtected(tools.Dirs)
 	// What CuliBox added itself is "builtin" in the profile list; config.json's own
 	// agents are "config" (#15). Derived every boot, never written to a file.
 	pm.SetBuiltin(builtinProfileNames(doctorIn.Source, cfg.Agents, agents))
@@ -1177,6 +1209,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Roots:            wsRoots,
 		LinkTrust:        linkTrust,
 		Protected:        protected,
+		LiveProtected:    tools.Dirs,
 		Shares:           vmShares,
 		VMFolders:        vmFolders,
 		Desk:             dk,

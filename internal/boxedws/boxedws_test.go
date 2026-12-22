@@ -628,3 +628,36 @@ func TestInPlaceStatusFoldsCase(t *testing.T) {
 		t.Fatalf("not folded: %q, want none (another folder on a case-sensitive volume)", st)
 	}
 }
+
+// A folder that becomes unboxable later (a program folder added to the Library,
+// #437) does not erase what a box wrote before: the record only grows.
+func TestRegistryKeepsEarlierEntries(t *testing.T) {
+	data, ws, later := t.TempDir(), mkdir(t, "ws"), mkdir(t, "later")
+	refused := map[string]bool{}
+	unboxable := func(p string) (string, bool) { return "refused", refused[p] }
+	r, _, err := Open(data, unboxable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(ws); err != nil {
+		t.Fatal(err)
+	}
+	refused[ws], refused[later] = true, true
+	for _, d := range []string{ws, later} {
+		if err := r.Add(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Seed([]string{ws, later}, true); err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := Open(data, unboxable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reg := range []*Registry{r, again} {
+		if got := reg.List(); !reflect.DeepEqual(got, []string{ws}) {
+			t.Errorf("List() = %v, want only the earlier entry %s", got, ws)
+		}
+	}
+}

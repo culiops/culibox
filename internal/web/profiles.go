@@ -240,6 +240,12 @@ type ProfileManager struct {
 	// root, config and profiles directories; box.ProtectedOverlap). nil only in
 	// tests.
 	protected []box.ProtectedDir
+	// liveProtected lists the ones that come and go (the Library's program
+	// folders, #437), read at every save; nil = none.
+	liveProtected func() []box.ProtectedDir
+	// libraryFolders is the path of a program folder of the Library by its entry
+	// name; nil = the Library is off.
+	libraryFolders func(name string) (path string, ok bool)
 	// shares is the box VM's live folder list (macOS), nil without a VM.
 	shares box.SharesFunc
 	// accounts validates a profile's agent account on save; nil = only the
@@ -443,6 +449,22 @@ func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {
 func (m *ProfileManager) SetLibraryKnown(known func(kind, name string) bool) {
 	m.mu.Lock()
 	m.libraryKnown = known
+	m.mu.Unlock()
+}
+
+// SetLiveProtected installs the list of directories a boxed default_cwd must not
+// overlap that come and go, which Save reads each time. Not wired = none.
+func (m *ProfileManager) SetLiveProtected(dirs func() []box.ProtectedDir) {
+	m.mu.Lock()
+	m.liveProtected = dirs
+	m.mu.Unlock()
+}
+
+// SetLibraryFolders installs the look-up of a program folder's path by its entry
+// name in the Library.
+func (m *ProfileManager) SetLibraryFolders(folders func(name string) (path string, ok bool)) {
+	m.mu.Lock()
+	m.libraryFolders = folders
 	m.mu.Unlock()
 }
 
@@ -1369,9 +1391,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		rt := config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
 		if rt == config.RuntimeBox {
 			m.mu.Lock()
-			shares := m.shares
+			shares, live := m.shares, m.liveProtected
 			m.mu.Unlock()
-			if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, m.protected, shares); bad {
+			if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, protectedNow(m.protected, live), shares); bad {
 				return "", config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
 			}
 		}

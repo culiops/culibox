@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -33,6 +34,15 @@ type Workspace struct {
 func UnboxableDefaultCwd(dir, home string, protected []box.ProtectedDir, shares box.SharesFunc) (string, bool) {
 	reason, _, bad := unboxableCwdCode(dir, home, protected, shares)
 	return reason, bad
+}
+
+// protectedNow is fixed plus what live lists now (nil: nothing). fixed is not
+// changed.
+func protectedNow(fixed []box.ProtectedDir, live func() []box.ProtectedDir) []box.ProtectedDir {
+	if live == nil {
+		return fixed
+	}
+	return append(slices.Clip(fixed), live()...)
 }
 
 // codeNotShared is the machine-readable code of a refusal that came from the

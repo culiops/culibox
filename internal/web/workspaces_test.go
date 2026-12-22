@@ -1,7 +1,9 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -222,5 +224,67 @@ func TestDefaultCwdForbidden(t *testing.T) {
 	reason, ok := UnboxableDefaultCwd("/etc", home, nil, nil)
 	if !ok || !strings.Contains(reason, "system folder") {
 		t.Fatalf("UnboxableDefaultCwd(/etc) = %q, %v; want (system folder reason, true)", reason, ok)
+	}
+}
+
+// The picker and the folder check read the live list on every request and give
+// the reason a project save gives (#437).
+func TestWorkspaceRoutesMarkCwdOverToolsFolder(t *testing.T) {
+	g := newRootsAPIRig(t)
+	work := filepath.Join(g.home, "zz-work")
+	tools := filepath.Join(work, "tools")
+	mustMkdir(t, work)
+	mustMkdir(t, tools)
+	s, plain := routedServer(t)
+	g.s.AllowedHosts, g.s.Session, g.s.Tokens, g.s.API, g.s.Terminal = s.AllowedHosts, s.Session, s.Tokens, s.API, s.Terminal
+	var live []box.ProtectedDir
+	g.s.LiveProtected = func() []box.ProtectedDir { return live }
+
+	listed := func() Workspace {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/api/workspaces", nil)
+		r.Header.Set("Authorization", "Bearer "+plain)
+		w := httptest.NewRecorder()
+		g.s.Handler().ServeHTTP(w, r)
+		var ws []Workspace
+		if err := json.Unmarshal(w.Body.Bytes(), &ws); err != nil {
+			t.Fatalf("GET /api/workspaces = %d %s", w.Code, w.Body)
+		}
+		for _, x := range ws {
+			if x.Path == work {
+				return x
+			}
+		}
+		t.Fatalf("%s is not listed: %+v", work, ws)
+		return Workspace{}
+	}
+	checked := func(p string) (ok bool, reason, code string) {
+		t.Helper()
+		w := g.check(p)
+		var v struct {
+			Box struct {
+				OK           bool
+				Reason, Code string
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatalf("check %s = %d %s", p, w.Code, w.Body)
+		}
+		return v.Box.OK, v.Box.Reason, v.Box.Code
+	}
+
+	if w := listed(); !w.Boxable {
+		t.Fatalf("with no %s: %+v", box.ToolFolderKind, w)
+	}
+	if ok, reason, _ := checked(tools); !ok {
+		t.Fatalf("with no %s the check refuses: %s", box.ToolFolderKind, reason)
+	}
+	live = []box.ProtectedDir{box.ToolsDirProtected(tools)}
+	want, _ := UnboxableDefaultCwd(work, g.home, live, nil)
+	if w := listed(); w.Boxable || w.Reason != want || !strings.Contains(want, box.ToolFolderKind) {
+		t.Errorf("picker: %+v, want not boxable with %q", w, want)
+	}
+	if ok, reason, code := checked(work); ok || reason != want || code != "unboxable" {
+		t.Errorf("check: %v %q %q, want %q", ok, reason, code, want)
 	}
 }

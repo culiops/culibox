@@ -70,6 +70,17 @@ func ProgramDirProtected(p string) ProtectedDir {
 		WriteOnly: true}
 }
 
+// ToolsDirProtected is a program folder of the Library (#437): other boxes run
+// its programs by name, so a box that could write there would run code in them.
+// Inside is set: the files a program calls sit in subdirectories too. WriteOnly,
+// because a box that can only read the folder changes nothing in it.
+func ToolsDirProtected(p string) ProtectedDir {
+	return ProtectedDir{Path: p, What: "a " + ToolFolderKind + " in the library",
+		Why:       "holds programs your boxes run",
+		Inside:    true,
+		WriteOnly: true}
+}
+
 // ReadOnlyUse is dirs without the WriteOnly ones: the list for a path a box
 // only ever reads (a context path, a clone's original and its share sources).
 func ReadOnlyUse(dirs []ProtectedDir) []ProtectedDir {
