@@ -24,12 +24,17 @@ const (
 
 var (
 	libraryRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,128}$`)
-	loaderRE  = regexp.MustCompile(`^/[A-Za-z0-9._/+-]{1,255}$`)
+	pathRE    = regexp.MustCompile(`^/[A-Za-z0-9._/+-]{1,255}$`)
 )
 
 // ValidLibrary reports whether s is a library name that may be compared and
 // shown.
 func ValidLibrary(s string) bool { return libraryRE.MatchString(s) }
+
+// ValidPath reports whether s is a path that may be asked about and shown. Such
+// a path is a downloaded file's own text: a program's loader, a script's
+// interpreter.
+func ValidPath(s string) bool { return pathRE.MatchString(s) }
 
 // Linked says which loader a 64-bit little-endian program asks for and which
 // shared libraries it needs. A static program has neither. The file is never
@@ -113,7 +118,7 @@ func loaderOf(f *elf.File) (string, bool) {
 			return "", false
 		}
 		name, _, ended := bytes.Cut(b, []byte{0})
-		if !ended || !loaderRE.Match(name) {
+		if !ended || !ValidPath(string(name)) {
 			return "", false
 		}
 		return string(name), true
@@ -137,8 +142,10 @@ func librariesOf(f *elf.File) ([]string, bool) {
 	if strtab.Type != elf.SHT_STRTAB || strtab.Flags&elf.SHF_COMPRESSED != 0 {
 		return nil, false
 	}
+	// The bytes as they lie in the file, which is what the system's loader
+	// reads. Not dyn.Open: that inflates a section by its name (".zdebug").
 	entries := make([]byte, dyn.Size)
-	if _, err := io.ReadFull(dyn.Open(), entries); err != nil {
+	if n, _ := dyn.ReadAt(entries, 0); n != len(entries) {
 		return nil, false
 	}
 	var libs []string

@@ -946,8 +946,9 @@ func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
 // follows a link. Each folder is opened once, as its own Root, and fn works by
 // name in it: a path from the top would be opened part by part for every file.
 // rel is dir's path, for errors. Something that goes away during the walk is
-// skipped: a running job writes in tmp/.
-func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
+// skipped: a running job writes in tmp/. visit, when not nil, is told of
+// everything the walk meets, before fn: a store's test hook.
+func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
 	ents, err := readDir(dir, ".")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -958,8 +959,8 @@ func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name str
 	for _, d := range ents {
 		name := d.Name()
 		at := path.Join(rel, name)
-		if s.visit != nil {
-			s.visit(at)
+		if visit != nil {
+			visit(at)
 		}
 		if err := fn(dir, name, d.Type()); err != nil {
 			return fmt.Errorf("toolstore: %s: %w", at, err)
@@ -974,7 +975,7 @@ func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name str
 		if err != nil {
 			return err
 		}
-		err = s.walk(sub, at, fn)
+		err = walk(sub, at, visit, fn)
 		sub.Close()
 		if err != nil {
 			return err
@@ -991,7 +992,7 @@ func (s *Store) seal(tree *os.Root) error {
 	if err := tree.Chmod(".", 0o700); err != nil {
 		return err
 	}
-	return s.walk(tree, "", func(parent *os.Root, name string, typ fs.FileMode) error {
+	return walk(tree, "", s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 		mode := fs.FileMode(0o700)
 		switch {
 		case typ&fs.ModeSymlink != 0:
@@ -1039,7 +1040,7 @@ func (s *Store) removeTree(root *os.Root, rel string) error {
 		// Best effort: RemoveAll reports what could not be deleted.
 		_ = root.Chmod(rel, 0o700)
 		if tree, err := root.OpenRoot(rel); err == nil {
-			_ = s.walk(tree, rel, func(parent *os.Root, name string, typ fs.FileMode) error {
+			_ = walk(tree, rel, s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 				if typ.IsDir() {
 					_ = parent.Chmod(name, 0o700)
 				}
@@ -1110,7 +1111,7 @@ func (s *Store) usage(root *os.Root) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		err = s.walk(tree, dir, func(parent *os.Root, name string, typ fs.FileMode) error {
+		err = walk(tree, dir, s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 			if !typ.IsRegular() {
 				return nil
 			}

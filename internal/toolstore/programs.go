@@ -23,6 +23,11 @@ const programsBoxDir = "/opt/culibox-tools"
 // tests.
 var maxTreeNames = DefaultLimits().Files
 
+// maxLinkedNames is how many loader and library names one check keeps, over all
+// programs: a download decides how many programs there are and what each names.
+// A few megabytes of them at most. A variable for the tests.
+var maxLinkedNames = 20000
+
 // ProgramFact is one reason a program will not start in a box. Exactly one of
 // the last three is set.
 type ProgramFact struct {
@@ -65,6 +70,9 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 	found := make([]ProgramFact, len(programs))
 	heads := make([]progcheck.Head, len(programs))
 	links := make([]linkage, len(programs))
+	// Once a program's names no longer fit, it and every one after it get no
+	// library fact.
+	kept, full := 0, false
 	for i, p := range programs {
 		if !ValidProgramName(p.Name) {
 			return nil, &Refusal{Code: CodeBadName, Detail: fmt.Sprintf("the program name %q", p.Name)}
@@ -73,9 +81,18 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 			return nil, err
 		}
 		found[i] = ProgramFact{Program: p.Name, Path: p.Path, Refuse: heads[i].Refusal(arch)}
-		if heads[i].Kind == progcheck.ELF && found[i].Refuse == "" {
-			if links[i], err = programLinks(files, p.Path); err != nil {
+		if heads[i].Kind == progcheck.ELF && found[i].Refuse == "" && !full {
+			l, err := programLinks(files, p.Path)
+			if err != nil {
 				return nil, err
+			}
+			n := len(l.libs)
+			if l.loader != "" {
+				n++
+			}
+			if full = n > maxLinkedNames-kept; !full {
+				kept += n
+				links[i] = l
 			}
 		}
 	}
@@ -120,7 +137,11 @@ func CheckPrograms(root *os.Root, rel string, programs []Program, arch string, f
 		return nil
 	}
 	nameErr, pathErr := ask(facts.Has, names), ask(facts.HasPaths, paths)
-	libErr := missingLibraries(files, links, facts, found)
+	var fullErr error
+	if full {
+		fullErr = fmt.Errorf("the programs name more than %d libraries and loaders; the rest are not checked", maxLinkedNames)
+	}
+	libErr := errors.Join(fullErr, missingLibraries(files, links, facts, found))
 	if nameErr != nil || pathErr != nil || libErr != nil {
 		// Quoted, so docker's own output stays on this line.
 		log.Printf("toolstore: could not check what the programs need (interpreters by name: %q, by path: %q, libraries: %q); a missing one is not shown",
@@ -205,7 +226,7 @@ func dropCarried(files *os.Root, wanted map[string]bool) error {
 	// The walk puts the file's path, the download's own text, into an error
 	// that comes from here, so this one only stops it.
 	stop := errors.New("stop")
-	err := new(Store).walk(files, "", func(_ *os.Root, name string, typ fs.FileMode) error {
+	err := walk(files, "", nil, func(_ *os.Root, name string, typ fs.FileMode) error {
 		if seen++; seen > maxTreeNames {
 			return stop
 		}

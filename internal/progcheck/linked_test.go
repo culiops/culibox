@@ -2,6 +2,7 @@ package progcheck
 
 import (
 	"bytes"
+	"compress/zlib"
 	"debug/elf"
 	"encoding/binary"
 	"io"
@@ -126,6 +127,37 @@ func TestLinkedStaticHasNone(t *testing.T) {
 	wantLinked(t, m.bytes(), "")
 }
 
+// zdebug makes a program whose dynamic section has a name debug/elf knows for a
+// packed one. Unpacked, the section lists one good library. As it lies in the
+// file, which is what the system's loader reads, its last entry is a bad one.
+func zdebug() []byte {
+	const size = 128
+	m := needs("", "libx.so")
+	list := make([]byte, size)
+	binary.LittleEndian.PutUint64(list, uint64(elf.DT_NEEDED))
+	binary.LittleEndian.PutUint64(list[8:], 1)
+	var packed bytes.Buffer
+	w := zlib.NewWriter(&packed)
+	w.Write(list)
+	w.Close()
+	section := binary.BigEndian.AppendUint64([]byte("ZLIB"), size)
+	section = append(section, packed.Bytes()...)
+	// Not zeros: an entry of those would end the list.
+	section = append(section, bytes.Repeat([]byte{0xff}, size-16-len(section))...)
+	section = binary.LittleEndian.AppendUint64(section, uint64(elf.DT_NEEDED))
+	section = binary.LittleEndian.AppendUint64(section, 1000)
+
+	add := func(i int, b []byte) {
+		m.sections[i].Off, m.sections[i].Size = uint64(madeBody+len(m.body)), uint64(len(b))
+		m.body = append(m.body, b...)
+		m.header.Shoff = uint64(madeBody + len(m.body))
+	}
+	add(secDynamic, section)
+	add(secNames, []byte("\x00.zdebug_dynamic\x00"))
+	m.sections[secDynamic].Name = 1
+	return m.bytes()
+}
+
 // padded is a file that goes on with zeros for 2 GiB, so that no bound can rest
 // on the file being short.
 type padded []byte
@@ -191,39 +223,40 @@ func TestLinkedHostileFileIsNoFact(t *testing.T) {
 			m.body = append(m.body, binary.LittleEndian.AppendUint64(b, 1)...)
 			m.header.Shoff = uint64(madeBody + len(m.body))
 		}),
-		"dynamic size":        sec(secDynamic, func(s *elf.Section64) { s.Size = 1 << 30 }),
-		"dynamic size odd":    sec(secDynamic, func(s *elf.Section64) { s.Size-- }),
-		"dynamic packed":      sec(secDynamic, func(s *elf.Section64) { s.Flags = uint64(elf.SHF_COMPRESSED) }),
-		"dynamic past end":    sec(secDynamic, func(s *elf.Section64) { s.Off = 1 << 40 }),
-		"no string table":     sec(secDynamic, func(s *elf.Section64) { s.Link = 0 }),
-		"string table number": sec(secDynamic, func(s *elf.Section64) { s.Link = 0xffffffff }),
-		"not a string table":  sec(secStrings, func(s *elf.Section64) { s.Type = uint32(elf.SHT_PROGBITS) }),
-		"string table packed": sec(secStrings, func(s *elf.Section64) { s.Flags = uint64(elf.SHF_COMPRESSED) }),
-		"loader size":         changed(func(m *madeELF) { m.interp.Filesz = 1 << 30 }),
-		"loader empty":        changed(func(m *madeELF) { m.interp.Filesz = 0 }),
-		"loader past end":     changed(func(m *madeELF) { m.interp.Off = 1 << 40 }),
-		"loader not ended":    changed(func(m *madeELF) { m.interp.Filesz-- }),
-		"loader relative":     needs("ld.so").bytes(),
-		"loader with escape":  needs("/lib/\x1b[31mld.so").bytes(),
-		"loader with blank":   needs("/lib/ld so").bytes(),
-		"loader too long":     needs("/" + strings.Repeat("a", 256)).bytes(),
-		"name with a folder":  names("libc.so.6", "/lib/x.so"),
-		"name with escape":    names("lib\x1b[31m.so"),
-		"name with newline":   names("lib\nx.so"),
-		"name with variable":  names("$ORIGIN.so"),
-		"name turns text":     names("lib\u202e.so"),
-		"name empty":          names(""),
-		"name too long":       names(strings.Repeat("a", 129)),
-		"name not ended":      entry(0, "libx.so"),
-		"name past the table": entry(100, "libx.so\x00"),
-		"name far past":       entry(1<<63, "libx.so\x00"),
-		"one long name":       newELF("", long, again...).bytes(),
-		"too many names":      names(slices.Repeat([]string{"libx.so"}, 257)...),
-		"32-bit":              changed(func(m *madeELF) { m.header.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS32) }),
-		"big-endian":          changed(func(m *madeELF) { m.header.Ident[elf.EI_DATA] = byte(elf.ELFDATA2MSB) }),
-		"not ELF":             []byte("#!/bin/sh\n"),
-		"empty":               nil,
-		"header only":         good().bytes()[:64],
+		"dynamic named packed": zdebug(),
+		"dynamic size":         sec(secDynamic, func(s *elf.Section64) { s.Size = 1 << 30 }),
+		"dynamic size odd":     sec(secDynamic, func(s *elf.Section64) { s.Size-- }),
+		"dynamic packed":       sec(secDynamic, func(s *elf.Section64) { s.Flags = uint64(elf.SHF_COMPRESSED) }),
+		"dynamic past end":     sec(secDynamic, func(s *elf.Section64) { s.Off = 1 << 40 }),
+		"no string table":      sec(secDynamic, func(s *elf.Section64) { s.Link = 0 }),
+		"string table number":  sec(secDynamic, func(s *elf.Section64) { s.Link = 0xffffffff }),
+		"not a string table":   sec(secStrings, func(s *elf.Section64) { s.Type = uint32(elf.SHT_PROGBITS) }),
+		"string table packed":  sec(secStrings, func(s *elf.Section64) { s.Flags = uint64(elf.SHF_COMPRESSED) }),
+		"loader size":          changed(func(m *madeELF) { m.interp.Filesz = 1 << 30 }),
+		"loader empty":         changed(func(m *madeELF) { m.interp.Filesz = 0 }),
+		"loader past end":      changed(func(m *madeELF) { m.interp.Off = 1 << 40 }),
+		"loader not ended":     changed(func(m *madeELF) { m.interp.Filesz-- }),
+		"loader relative":      needs("ld.so").bytes(),
+		"loader with escape":   needs("/lib/\x1b[31mld.so").bytes(),
+		"loader with blank":    needs("/lib/ld so").bytes(),
+		"loader too long":      needs("/" + strings.Repeat("a", 256)).bytes(),
+		"name with a folder":   names("libc.so.6", "/lib/x.so"),
+		"name with escape":     names("lib\x1b[31m.so"),
+		"name with newline":    names("lib\nx.so"),
+		"name with variable":   names("$ORIGIN.so"),
+		"name turns text":      names("lib\u202e.so"),
+		"name empty":           names(""),
+		"name too long":        names(strings.Repeat("a", 129)),
+		"name not ended":       entry(0, "libx.so"),
+		"name past the table":  entry(100, "libx.so\x00"),
+		"name far past":        entry(1<<63, "libx.so\x00"),
+		"one long name":        newELF("", long, again...).bytes(),
+		"too many names":       names(slices.Repeat([]string{"libx.so"}, 257)...),
+		"32-bit":               changed(func(m *madeELF) { m.header.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS32) }),
+		"big-endian":           changed(func(m *madeELF) { m.header.Ident[elf.EI_DATA] = byte(elf.ELFDATA2MSB) }),
+		"not ELF":              []byte("#!/bin/sh\n"),
+		"empty":                nil,
+		"header only":          good().bytes()[:64],
 	} {
 		t.Run(name, func(t *testing.T) {
 			var before, after runtime.MemStats
@@ -314,7 +347,7 @@ func FuzzLinked(f *testing.F) {
 			}
 			return
 		}
-		if loader != "" && !loaderRE.MatchString(loader) {
+		if loader != "" && !ValidPath(loader) {
 			t.Errorf("loader %q", loader)
 		}
 		if len(libs) > 256 {
@@ -326,4 +359,16 @@ func FuzzLinked(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestValidPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/bin/sh": true, testLoader: true, "/usr/bin/g++": true, "/" + strings.Repeat("a", 255): true,
+		"": false, "/": false, "bin/sh": false, "/a b": false, "/a\n": false, "/$x": false,
+		"/" + strings.Repeat("a", 256): false,
+	} {
+		if got := ValidPath(path); got != want {
+			t.Errorf("ValidPath(%q) = %v", path, got)
+		}
+	}
 }

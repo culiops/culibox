@@ -29,10 +29,6 @@ const (
 	factsHeader = "CULIBOX-TOOL-FACTS"
 )
 
-// factsPathRE is what a path must look like to be asked about. It comes from a
-// downloaded file (a script's first line, a program's loader).
-var factsPathRE = regexp.MustCompile(`^/[A-Za-z0-9._/+-]{1,255}$`)
-
 // factsScript answers yes or no for each of its arguments, one line each, in
 // their order: a path is asked as it stands, a name in each folder of the image's
 // PATH. It never uses command -v, which says yes to the shell's own words
@@ -143,7 +139,7 @@ func (f *ImageFacts) Has(programs []string) (map[string]bool, error) {
 // HasPaths says for each absolute path whether the image has a program there. A
 // path of another shape is answered no and never reaches docker.
 func (f *ImageFacts) HasPaths(paths []string) (map[string]bool, error) {
-	return f.ask(paths, factsPathRE.MatchString)
+	return f.ask(paths, progcheck.ValidPath)
 }
 
 func (f *ImageFacts) ask(words []string, valid func(string) bool) (map[string]bool, error) {

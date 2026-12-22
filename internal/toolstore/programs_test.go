@@ -572,3 +572,65 @@ func TestCheckProgramsHostileLibraryNameIsNoFact(t *testing.T) {
 		t.Errorf("log %q, paths %q, %d asks for libraries", out.String(), image.askPaths, image.askLibs)
 	}
 }
+
+// The walk is a plain function: a look through a tree needs no store.
+func TestWalkNeedsNoStore(t *testing.T) {
+	root, at := programTree(t, map[string]string{"a/b": "x"})
+	if err := os.Symlink("a", filepath.Join(at, "link")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := root.OpenRoot(programRel + "/" + filesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Close()
+	var visited, called []string
+	err = walk(files, "top", func(rel string) { visited = append(visited, rel) },
+		func(_ *os.Root, name string, _ fs.FileMode) error {
+			called = append(called, name)
+			return nil
+		})
+	slices.Sort(visited)
+	slices.Sort(called)
+	if err != nil || !slices.Equal(visited, []string{"top/a", "top/a/b", "top/link"}) || !slices.Equal(called, []string{"a", "b", "link"}) {
+		t.Errorf("visited %q, called %q, %v", visited, called, err)
+	}
+}
+
+// However many programs a download has, one check keeps only so many names.
+func TestCheckProgramsBoundsTheNamesItKeeps(t *testing.T) {
+	root, _ := programTree(t, map[string]string{
+		// With the loader, which counts too: 2, 3 and 2 names.
+		"a": programDynamic(programLoader, "liba.so"),
+		"b": programDynamic(programLoader, "libb1.so", "libb2.so"),
+		"c": programDynamic(programLoader, "libc1.so"),
+		"s": "#!/usr/bin/env ruby\n",
+	})
+	programs := programsNamed("a", "b", "c", "s")
+	a, b := programNeeds("a", "liba.so"), programNeeds("b", "libb1.so")
+	c, s := programNeeds("c", "libc1.so"), programLacks("s", "ruby")
+	defer func(n int) { maxLinkedNames = n }(maxLinkedNames)
+	for _, tc := range []struct {
+		budget int
+		want   []ProgramFact
+		logged bool
+	}{
+		{7, []ProgramFact{a, b, c, s}, false},
+		{5, []ProgramFact{a, b, s}, true},
+		// c would fit in what is left, but nothing after the one that did not is
+		// read.
+		{4, []ProgramFact{a, s}, true},
+		{0, []ProgramFact{s}, true},
+	} {
+		maxLinkedNames = tc.budget
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		image := &programImage{have: []string{programLoader}}
+		wantProgramFacts(t, root, programs, ArchAMD64, image, tc.want...)
+		log.SetOutput(os.Stderr)
+		text := strings.TrimSuffix(out.String(), "\n")
+		if (text != "") != tc.logged || (tc.logged && (!strings.Contains(text, "the rest are not checked") || !programPlain(text))) {
+			t.Errorf("budget %d: log = %q", tc.budget, out.String())
+		}
+	}
+}
