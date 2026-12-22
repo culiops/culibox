@@ -1299,19 +1299,62 @@ test("tools: a Save sends the tool picks", async () => {
   assert.deepStrictEqual(t.box.puts[0].library.filter((p) => p.kind === "tool"), [tpick("terragrunt")]);
 });
 
-test("tools on a Mac: a ready tool the box VM cannot read yet says so, with the way to Apply; off a Mac nothing is asked", async () => {
-  const vmView = (pending) => (m, p) => (p === "/api/vm-folders" ? { data_pending: pending } : undefined);
-  const t = await toolsPage({ over: { vmFoldersOn: true }, api: vmView(true) });
-  const line = "kubectl — needs a box VM restart first: press Apply in Settings › VM folders";
-  assert.deepStrictEqual(needs(t, "kubectl"), [line + " Open VM folders"]);
+const MAC_LINE = (name) => name + " \u2014 needs a box VM restart first: press Apply in Settings \u203a VM folders";
+const notShared = (on) => toolsIn().map((e) => (e.name === "kubectl" ? tool("kubectl", "ready", on ? { not_shared: true } : {}) : e));
+
+test("tools on a Mac: a tool that the list says the box VM lacks says so, with the way to Apply, and counts", async () => {
+  const over = { vmFoldersOn: true, libEntries: notShared(true) };
+  const t = await toolsPage({ picks: [tpick("kubectl"), tpick("opentofu")], over: Object.assign({}, over, { libEntries: notShared(true).concat(tool("opentofu", "ready")) }) });
+  assert.deepStrictEqual(needs(t, "kubectl"), [MAC_LINE("kubectl") + " Open VM folders"]);
   assert.deepStrictEqual(actsOf(entOf(t, "kubectl")), ["Open VM folders"]);
-  assert.deepStrictEqual(needs(t, "terragrunt"), ["Not installed yet. Install"], "a tool that is not ready says that");
-  assert.strictEqual(t.calls.filter((c) => c === "GET /api/vm-folders").length, 1, "asked once, however often the form is drawn");
-  const shared = await toolsPage({ over: { vmFoldersOn: true }, api: vmView(false) });
-  assert.deepStrictEqual(needs(shared, "kubectl"), []);
-  const linux = await toolsPage({ api: vmView(true) });
-  assert.deepStrictEqual(needs(linux, "kubectl"), []);
-  assert.strictEqual(linux.calls.filter((c) => c === "GET /api/vm-folders").length, 0);
+  assert.deepStrictEqual(needs(t, "opentofu"), [], "the field is each tool's own");
+  assert.strictEqual(t.calls.filter((c) => c.includes("/api/vm-folders")).length, 0, "the list says it: nothing else is asked");
+  const read = await toolsPage({ picks: [tpick("kubectl")], over, edit: false });
+  assert.deepStrictEqual(arows(block(read, "library")), [["Tools", "kubectl", ["1 needs attention"]]]);
+});
+
+test("tools on a Mac: the page shown again asks for the list, so a VM restart that was applied ends the line", async () => {
+  const t = await toolsPage({ picks: [tpick("kubectl")], over: { vmFoldersOn: true, libEntries: notShared(true) }, edit: false });
+  const asked = t.box.libGets.length;
+  t.box.libEntries = notShared(false);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "kubectl", []]]);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1, "nothing waits for a restart: the list at hand is enough");
+});
+
+// --- an MCP server that runs a program from a tool ---------------------------------------------------------------------
+
+const server = (name, from) => ({ name, kind: "mcp", origin: "added", source: { type: "tool", tool: from, command: from }, version: {}, scripts: 0, extra: [], on_in: [] });
+const SERVERS = [server("kube-mcp", "kubectl"), server("tg-mcp", "terragrunt"), server("leaks-mcp", "gitleaks"), server("eks-mcp", "eksctl"), server("gc-mcp", "gcloud"), server("lost-mcp", "gone-tool")];
+const serverPage = (o) => toolsPage(Object.assign({ picks: SERVERS.map((s) => ({ kind: "mcp", name: s.name })) }, o, { over: Object.assign({ libEntries: toolsIn().concat(SERVERS) }, o && o.over) }));
+
+test("a server from a tool says under its tick why that tool would keep it out, with no action of the tool's", async () => {
+  const t = await serverPage();
+  assert.deepStrictEqual(SERVERS.map((s) => [s.name, needs(t, s.name), actsOf(entOf(t, s.name))]), [
+    ["kube-mcp", [], []],
+    ["tg-mcp", ["Its tool terragrunt is not installed."], []],
+    ["leaks-mcp", ["The install of its tool gitleaks failed."], []],
+    ["eks-mcp", ["Its tool eksctl is installing."], []],
+    ["gc-mcp", ["Its tool gcloud is not available for this computer's processor."], []],
+    ["lost-mcp", ["Its tool gone-tool is no longer in the library."], []],
+  ]);
+  assert.ok(hasCls("lib-busy")(byCls(entOf(t, "eks-mcp"), "lib-need")[0]), "installing is muted");
+  assert.ok(!hasCls("lib-busy")(byCls(entOf(t, "tg-mcp"), "lib-need")[0]));
+  assert.deepStrictEqual(texts(entOf(t, "tg-mcp"), "pfv-check-d"), ["terragrunt"], "where it comes from");
+});
+
+test("a server whose tool keeps it out counts on the read view; one whose tool installs does not", async () => {
+  const t = await serverPage({ edit: false });
+  assert.deepStrictEqual(arows(block(t, "library"))[0][2], ["4 need attention"]);
+});
+
+test("a server from a tool the box VM lacks says so under the server's name, with the way to Apply", async () => {
+  const t = await serverPage({ over: { vmFoldersOn: true, libEntries: notShared(true).concat(SERVERS) } });
+  assert.deepStrictEqual(needs(t, "kube-mcp"), [MAC_LINE("kube-mcp") + " Open VM folders"]);
 });
 
 test("tools: a list the Library tab reads later reaches the project page, so a tool installed there is not still missing here", async () => {

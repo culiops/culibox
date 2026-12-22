@@ -819,6 +819,87 @@ test("a taken or bad name keeps the MCP dialog open with the server's words and 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
+// Task 8's route: every refusal ends as words at its field, and the dialog keeps what was typed.
+
+test("the MCP dialog stays open on each refusal and says the server's words at the field they are about", async () => {
+  // [code, status, the field the words sit under ("" the dialog's foot)]
+  const cases = [
+    ["bad_name", 409, "name"], ["name_reserved", 409, "name"], ["name_taken", 409, "name"], ["no_program", 422, "program"],
+    ["bad_args", 422, "args"], ["secret_arg", 422, "args"], ["bad_provider", 422, "token"],
+    ["shipped", 422, ""], ["not_installed", 422, ""], ["too_many", 422, ""], ["busy", 429, ""],
+  ];
+  for (const [code, status, field] of cases) {
+    const words = "The server's words for " + code + ".";
+    const { p, L } = await loaded([OPS], { "POST /api/library/entries/tool/ops-cli/mcp": [refusal(words, code, status), { added: [] }] });
+    button(row(p, "ops-cli"), "Use as an MCP server…").click();
+    await asks(p, 1);
+    type(mcpFields(p).name, "ops-mcp");
+    type(mcpFields(p).args, "serve now");
+    ok(p);
+    await asks(p, 2);
+    const kids = inDialog(p, "div.libt-mcp").children;
+    const at = kids.findIndex((n) => classes(n).includes("lib-help"));
+    assert.strictEqual(kids[at].textContent, words, code);
+    assert.strictEqual(extra(p).querySelectorAll("p.lib-help").length, 1, code);
+    const f = mcpFields(p);
+    if (field) {
+      assert.strictEqual(kids[at - 1], f[field], code + ": right under its field");
+      assert.strictEqual(f[field].getAttribute("aria-describedby"), kids[at].id, code);
+      assert.strictEqual(f[field].getAttribute("aria-invalid"), "true", code);
+      assert.strictEqual(p.doc.activeElement, f[field], code);
+    } else {
+      assert.strictEqual(at, kids.length - 1, code + ": at the foot");
+      assert.strictEqual(p.doc.activeElement, f.name, code);
+    }
+    assert.deepStrictEqual([f.name.value, f.args.value], ["ops-mcp", "serve now"], code);
+    assert.strictEqual(p.el("library-err").textContent, "", code + ": no page error");
+    cancel(p);
+    await settle();
+    assert.strictEqual(L.calls.filter((c) => c[1] === "POST").length, 1);
+  }
+});
+
+test("a tool the box VM lacks says so on its row in the Library", async () => {
+  const { p } = await loaded([tool("eksctl", { state: "ready", installed: "1.0.0", not_shared: true }), tool("sops", { state: "ready", installed: "1.0.0" })]);
+  assert.deepStrictEqual(longLines(row(p, "eksctl")), [["eksctl — needs a box VM restart first: press Apply in Settings › VM folders", "amber"]]);
+  assert.deepStrictEqual(chipOf(row(p, "eksctl")), ["Ready", "chip-ok"]);
+  assert.deepStrictEqual(longLines(row(p, "sops")), []);
+});
+
+const serverOf = (name, from, over) => Object.assign({ name, kind: "mcp", origin: "added", source: { type: "tool", tool: from, command: from }, version: {}, scripts: 0, extra: [], on_in: [] }, over);
+
+test("an MCP server from a tool names the tool under its name, and has no version", async () => {
+  const { p } = await loaded([OPS, serverOf("ops-mcp", "ops-cli")]);
+  const tds = section(p, "mcp").querySelector("tbody.crow").children[0].children;
+  assert.strictEqual(tds[0].querySelector("div.c-sub").textContent, "ops-cli");
+  assert.deepStrictEqual([tds[1].textContent, tds[2].textContent], ["Added by you", ""]);
+});
+
+test("Remove of a tool names the servers that run from it, and never says no project uses it when one is on", async () => {
+  const UNUSED = "No project uses it.";
+  const STOPS = "The MCP server ops-mcp runs from it and will stop working.";
+  const LATER = "If you add a tool under the same name with the same program later, that server will run it.";
+  const cases = [
+    [[added("ops-cli")], UNUSED],
+    [[added("ops-cli"), serverOf("ops-mcp", "other-tool", { on_in: ["infra-prod"] })], UNUSED],
+    [[added("ops-cli"), serverOf("ops-mcp", "ops-cli")], UNUSED + " " + STOPS + " " + LATER],
+    [[added("ops-cli"), serverOf("ops-mcp", "ops-cli", { on_in: ["infra-prod", "web"], provider: "sentry" })],
+      "The MCP server ops-mcp (on in: infra-prod, web) runs from it and will stop working. If you add a tool under the same name with the same program later, that server will run it, with its token."],
+    [[added("ops-cli", {}, { on_in: ["dev"] }), serverOf("a-mcp", "ops-cli", { on_in: ["dev"], provider: "sentry" }), serverOf("b-mcp", "ops-cli")],
+      "It is on in: dev. Removing it turns it off there for new sessions. The MCP servers a-mcp (on in: dev), b-mcp run from it and will stop working. If you add a tool under the same name with the same program later, those servers will run it, with their tokens."],
+  ];
+  for (const [entries, body] of cases) {
+    const { p, L } = await loaded(entries);
+    button(row(p, "ops-cli"), "Remove…").click();
+    const ask = await asks(p, 1);
+    assert.strictEqual(ask.body, body);
+    ok(p);
+    await settle();
+    assert.deepStrictEqual(deletes(L), ["/api/library/entries/tool/ops-cli"], "removing stays allowed");
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
 // Two leftovers: the project page's count, and the left-out line.
 
 test("the project page lists the tools that are on and counts those that cannot load", () => {

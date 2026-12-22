@@ -5495,8 +5495,10 @@ function renderLibPicker(p) {
   pfLibHad = new Set(picks.filter((q) => q.tokens).map((q) => q.name));
   const seq = ++pfLibSeq;
   // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then. A tool's
-  // state changes by itself (an install), so a project with one asks again.
-  const ask = typeof pflLoad === "function" ? pflLoad(picks.some((q) => q.kind === "tool")) : null;
+  // state changes by itself (an install), so a project with one, or with a server that runs from one, asks again.
+  const waits = (q) => q.kind === "tool" || (q.kind === "mcp" && typeof pflEntries === "function" &&
+    pflEntries().some((e) => e && e.kind === "mcp" && e.name === q.name && e.source && e.source.type === "tool"));
+  const ask = typeof pflLoad === "function" ? pflLoad(picks.some(waits)) : null;
   pfLibLoading = !!ask;
   if (ask) ask.then(() => { if (seq === pfLibSeq) { pfLibLoading = false; drawLibPicker(); } }, () => {});
   drawLibPicker();
@@ -5582,14 +5584,6 @@ function drawLibRow(r, chip, fixed) {
     vmrpCheck(r.entry.path).then((vm) => {
       if (!vm || !pfLibRows.includes(r)) return;
       r.vm = vm.state;
-      syncLibBlock();
-    });
-  }
-  // A Mac: whether it can read the installed tools.
-  if (r.entry && r.kind === "tool" && typeof pflToolVM === "function") {
-    pflToolVM().then((pending) => {
-      if (!pending || !pfLibRows.includes(r)) return;
-      r.vm = "pending";
       syncLibBlock();
     });
   }
@@ -5697,28 +5691,27 @@ function syncLibBlock() {
     r.cb.disabled = off;
     const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
     let want = [];
-    let busy = false;
+    const muted = new Set(); // the lines that wait for something on their own (an install)
+    const words = (probs) => probs.map((q) => {
+      const text = libPhoneProblemText(q);
+      if (q.muted) muted.add(text);
+      return text;
+    }).filter((t) => t !== "");
     let group = null;
     if (pick && r.fixed) want = [r.fixed];
     else if (pick && r.entry && (r.entry.kind === "mcp" || r.entry.kind === "plugin")) {
       // A plugin has only the Websites line of each remote server's host (libProblems), in the same words, and no token ticks.
       const draft = Object.assign({ tokens_chosen: pick.tokens || [] }, base);
       // A stale token's line sits by its own tick; the rest are the entry's line.
-      const probs = libProblems(r.entry, draft, stEntries).filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token));
-      // An MCP entry has one such line at most; a plugin has one per host of its remote servers.
-      want = probs.map(libPhoneProblemText).filter((t) => t !== "");
+      const probs = libProblems(r.entry, draft, stEntries, pflEntries()).filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token));
+      // An MCP entry has one such line of its own at most, and one for its tool; a plugin has one per host of its remote servers.
+      want = words(probs);
       group = libTokenGroup(r.entry, draft, stEntries);
     } else if (pick && r.entry && r.entry.kind === "folder") {
       const line = pflFolderLine(r.entry, r.vm);
       want = line ? [line] : [];
     } else if (pick && r.entry && r.entry.kind === "tool") {
-      const need = libProblems(r.entry, {}, [])[0];
-      if (need) {
-        want = [libPhoneProblemText(need)];
-        busy = need.muted === true;
-      } else if (r.vm && libtState(libtTool(r.entry)) === "ready") {
-        want = [mcpLineText({ name: r.name, code: "vm_not_shared" }, false)];
-      }
+      want = words(libProblems(r.entry, {}, []));
     }
     drawLibTokens(r, group, off);
     // One span per line (.pf-st-line is a block): an entry has one at most, a plugin one per host of its remote servers. Updated in place.
@@ -5731,7 +5724,7 @@ function syncLibBlock() {
         r.text.append(line);
       }
       if (r.lines[i].textContent !== text) r.lines[i].textContent = text;
-      r.lines[i].classList.toggle("lib-busy", busy);
+      r.lines[i].classList.toggle("lib-busy", muted.has(text));
     });
   }
 }

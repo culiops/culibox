@@ -618,7 +618,8 @@ function pfvLibraryBlock(x, view, doc, edit) {
     if (!e) return entries.length > 0;
     if (p.kind === "folder") return e.programs < 0;
     if (p.kind === "tool") return pfvDep("libtNeedsAttention", "./librarytools.js")(e);
-    return (p.kind === "mcp" || p.kind === "plugin") && problems(e, pfvLibDraft(view, doc, p.tokens), tokens).length > 0;
+    // A muted line (its tool is installing) is not something to attend to.
+    return (p.kind === "mcp" || p.kind === "plugin") && problems(e, pfvLibDraft(view, doc, p.tokens), tokens, entries).some((q) => !q.muted);
   };
   const attn = picks.filter((p) => (p.kind === "mcp" || p.kind === "skill") && needs(p)).length;
   const pluginAttn = picks.filter((p) => p.kind === "plugin" && needs(p)).length;

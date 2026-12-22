@@ -76,20 +76,6 @@ function vmrpCheck(path) {
   return hit;
 }
 
-// vmrpDataPending: the VM lacks a folder of CuliBox's own data (it was set up by an older build), so a box cannot read what is in it,
-// an installed tool among it, until Apply. False off a Mac. Kept and forgotten with the paths' answers: a path begins with "/", so the
-// key is its own.
-function vmrpDataPending() {
-  if (globalThis.vmFoldersOn !== true || typeof api !== "function") return Promise.resolve(false);
-  let hit = vmrpCache.get("data_pending");
-  if (!hit) {
-    hit = Promise.resolve().then(() => api("/api/vm-folders")).then((v) => !!(v && v.data_pending === true), () => null);
-    vmrpCache.set("data_pending", hit);
-    hit.then((v) => { if (v === null && vmrpCache.get("data_pending") === hit) vmrpCache.delete("data_pending"); });
-  }
-  return hit.then((v) => v === true);
-}
-
 // vmrpState(path): the state alone.
 function vmrpState(path) { return vmrpCheck(path).then((r) => (r ? r.state : null)); }
 

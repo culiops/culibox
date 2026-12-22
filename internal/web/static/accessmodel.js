@@ -293,6 +293,7 @@ function mcpLineText(it, listed) {
     case "tool_arch": return name + " \u2014 " + ACC_TOOL_ARCH_LINE;
     case "tool_cap": return name + " \u2014 " + ACC_TOOL_CAP_LINE;
     case "tool_shadow": return name + " \u2014 " + (it.reason || ACC_TOOL_SHADOW_LINE);
+    case "plugin_server": // the fallback of a plugin's server: its own reason is not for this line
     case "image": return name + " \u2014 not available in this box";
     case "vm_not_shared": return name + " \u2014 " + ACC_VM_NOT_SHARED_LINE;
     case "folder_gone": return name + " \u2014 " + ACC_FOLDER_GONE_LINE;
@@ -300,7 +301,7 @@ function mcpLineText(it, listed) {
     case "folder_not_shared": return name + " \u2014 " + ACC_FOLDER_NOT_SHARED_LINE;
     case "folder_overlap": return name + " \u2014 " + ACC_FOLDER_OVERLAP_LINE;
     case "folder_unsafe": return name + " \u2014 " + (it.reason || "not available in this box");
-    default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
+    default: return name + " \u2014 " + (it.reason || "not available in this box"); // a code this page does not know (a newer server): its words
   }
 }
 
@@ -334,7 +335,7 @@ function mcpLeftOutLines(items, p, project) {
     const entry = typeof d.entry === "string" ? d.entry : "";
     const shown = accPluginServer(d);
     const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "",
-      reason: ["token_kind", "folder_unsafe", "tool_shadow"].includes(d.code) && typeof d.reason === "string" ? d.reason : "" };
+      reason: typeof d.reason === "string" ? d.reason : "" }; // mcpLineText reads it for the codes whose words are the server's
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library

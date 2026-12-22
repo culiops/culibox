@@ -100,20 +100,30 @@ function libtInstallFailed(tool) {
 
 // libtNeedsAttention: a box of a project cannot get this tool as things stand.
 function libtNeedsAttention(entry) {
-  return ["not_installed", "failed", "no_arch", "unknown"].includes(libtState(libtTool(entry)));
+  const tool = libtTool(entry);
+  return ["not_installed", "failed", "no_arch", "unknown"].includes(libtState(tool)) || libtNotShared(tool);
 }
 
 // libtNeed: why a box of a project that turns the tool on would not get it, as a problem for librarymodel.js libProblems: its words
-// and, where one click helps, the action's. null for a tool that is ready, and where there is no tool store to say.
-function libtNeed(tool) {
+// and, where one click helps, the action's. null for a tool a box gets, and where there is no tool store to say. name: the tool's, for
+// the Mac line, which names what it is about.
+function libtNeed(tool, name) {
   switch (libtState(tool)) {
     case "not_installed": return { code: "tool_missing", text: LIBT_NOT_YET, action: LIBT_INSTALL };
     case "installing": return { code: "tool_installing", text: LIBT_INSTALLING, muted: true };
     case "failed": return { code: "tool_failed", text: LIBT_ITS_FAILED, action: LIBT_LOG };
     case "no_arch": return { code: "tool_arch", text: LIBT_NO_ARCH };
     case "unknown": return { code: "tool_unknown", text: libtStr(tool.failed_text) || LIBT_NOT_IN_BOX };
-    default: return null;
+    default: return libtNotShared(tool) ? { code: "vm_not_shared", text: libtVMLine(name) } : null;
   }
+}
+
+// libtNotShared: the tool is ready, and on this Mac the box VM does not see its files before a restart (the list's not_shared).
+const libtNotShared = (tool) => libtState(tool) === "ready" && tool.not_shared === true;
+// libtVMLine: accessmodel.js' line for it, the words a left-out line has, a bare name behind typeof (see librarymodel.js libHolds).
+function libtVMLine(name) {
+  const line = typeof mcpLineText === "function" ? mcpLineText : require("./accessmodel.js").mcpLineText;
+  return line({ name, code: "vm_not_shared" }, false);
 }
 
 // For librarymodel.js and spawnpreview.js: the New session summary's part, the Library row's part and the summary's amber part.
@@ -144,6 +154,7 @@ function libtRow(e) {
   if (t.notice === "no_signin") lines.push({ text: LIBT_NO_SIGNIN, amber: true }, { text: LIBT_GOOGLE_HOSTS, amber: false });
   else if (hosts.length) lines.push({ text: hosts.length === 1 ? LIBT_ONE_HOST(hosts[0]) : LIBT_HOSTS(hosts.join(", ")), amber: false });
   if (state === "no_arch") lines.push({ text: LIBT_NO_ARCH, amber: true });
+  if (libtNotShared(t)) lines.push({ text: libtVMLine(e.name), amber: true });
   const failedBeside = state === "ready" && libtInstallFailed(t);
   if ((state === "unknown" || failedBeside) && libtStr(t.failed_text) !== "") lines.push({ text: t.failed_text, amber: true });
 
@@ -673,13 +684,26 @@ async function libtProviders() {
 }
 
 // libtMcpForm: the four fields, filled from `v`, which they write back to.
-function libtMcpForm(v, programs, providers) {
+// The field each refusal of the route is about; any other (the tool itself, a full Library, a busy tool) is said at the foot.
+const LIBT_MCP_FIELD = { bad_name: "name", name_reserved: "name", name_taken: "name", no_program: "program", bad_args: "args", secret_arg: "args", bad_provider: "token" };
+
+// err: {code, text} of the last refusal, or null. `bad` is the field it was drawn under.
+function libtMcpForm(v, programs, providers, err) {
   const form = libpEl("div", "libt-mcp");
+  const said = err ? libpHelp(err.text, true) : null;
+  if (said) said.id = "libt-mcp-err";
+  let bad = null;
   const field = (label, key, node) => {
     const l = libpEl("label", "libt-lbl", label);
     node.id = "libt-mcp-" + key;
     l.setAttribute("for", node.id);
     form.append(l, node);
+    if (said && LIBT_MCP_FIELD[err.code] === key) {
+      bad = node;
+      node.setAttribute("aria-describedby", said.id);
+      node.setAttribute("aria-invalid", "true");
+      form.appendChild(said);
+    }
     return node;
   };
   const text = (cls, key) => {
@@ -705,20 +729,19 @@ function libtMcpForm(v, programs, providers) {
   field(LIBT_MCP_PROGRAM, "program", select("libt-program", "command", programs.map((p) => ({ value: p, text: p }))));
   const args = field(LIBT_MCP_ARGS, "args", text("libt-args", "args"));
   field(LIBT_MCP_TOKEN, "token", select("libt-token", "provider", [{ value: "", text: LIBT_MCP_NONE }].concat(providers)));
-  return { form, name, args };
+  if (said && !bad) form.appendChild(said);
+  return { form, name, args, bad };
 }
 
 async function libtMcp(entry, btn) {
   const programs = libtStrs(libtTool(entry).programs);
   const providers = await withPending(btn, LIB_LOADING, libtProviders);
   const v = { name: entry.name, command: programs[0] || "", args: "", provider: "" };
-  let note = "";
+  let err = null;
   for (;;) {
-    const f = libtMcpForm(v, programs, providers);
-    const nodes = [f.form];
-    if (note) nodes.push(libpHelp(note, true));
+    const f = libtMcpForm(v, programs, providers, err);
     if (libpBusy()) return;
-    const asked = askDialog({ title: LIBT_MCP_TITLE(entry.name), extra: nodes, confirmLabel: LIBT_MCP_ADD, cancelLabel: "Cancel", wide: true });
+    const asked = askDialog({ title: LIBT_MCP_TITLE(entry.name), extra: [f.form], confirmLabel: LIBT_MCP_ADD, cancelLabel: "Cancel", wide: true });
     const ok = document.getElementById("ask-ok");
     const sync = () => { v.name = f.name.value; v.args = f.args.value; ok.disabled = v.name.trim() === ""; };
     const enter = (e) => {
@@ -728,18 +751,18 @@ async function libtMcp(entry, btn) {
     };
     for (const i of [f.name, f.args]) { i.oninput = sync; i.onkeydown = enter; }
     sync();
-    f.name.focus();
+    (f.bad || f.name).focus();
     const r = await asked;
     if (r.outcome !== "confirm") return;
     sync();
-    note = "";
     setLibraryErr("");
     try {
       // Arguments are split at spaces; there is no quoting.
       const body = { tool: entry.name, name: v.name.trim(), command: v.command, args: v.args.split(/\s+/).filter(Boolean), provider: v.provider };
       await withPending(btn, LIB_LOADING, () => api(libtPath(entry.name, "mcp"), libpPost(body)));
     } catch (e) {
-      if (libfKeeps(e)) { note = e.message; continue; }
+      // 429: the tool is being changed. The dialog and what was typed stay, to try again.
+      if (libfKeeps(e) || e.status === 429) { err = { code: e.code, text: e.message }; continue; }
       setLibraryErr(e.message);
       return;
     }
