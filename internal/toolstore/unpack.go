@@ -1,27 +1,55 @@
 package toolstore
 
-// unpackTooBigExit is the script's exit code when what it unpacks passes
-// CULIBOX_TOOL_MAX_KB: the refusal CodeTooBigUnpacked. Any other code but 0 is a
-// failed unpack, with its reason on stderr.
-const unpackTooBigExit = 90
+import "strconv"
+
+// The script's exit codes when what it unpacks passes a limit. Any other code but
+// 0 is a failed unpack, with its reason on stderr.
+const (
+	unpackTooBigExit       = 90 // CULIBOX_TOOL_MAX_KB
+	unpackTooManyFilesExit = 91 // CULIBOX_TOOL_MAX_FILES
+)
+
+// unpackLimitEnv is the two limits the script keeps, as its inputs. They are the
+// ones Import is given, so the two cannot disagree on how large a tool may be.
+func unpackLimitEnv(lim Limits) []string {
+	return []string{
+		"CULIBOX_TOOL_MAX_KB=" + strconv.FormatInt(lim.UnpackedBytes>>10, 10),
+		"CULIBOX_TOOL_MAX_FILES=" + strconv.Itoa(lim.Files),
+	}
+}
+
+// unpackRefusal is what an exit code of the script says about the tool, the same
+// refusal Import gives for that limit, or nil when it says nothing.
+func unpackRefusal(exit int, lim Limits) *Refusal {
+	switch exit {
+	case unpackTooBigExit:
+		return &Refusal{Code: CodeTooBigUnpacked, Limit: lim.UnpackedBytes}
+	case unpackTooManyFilesExit:
+		return &Refusal{Code: CodeTooManyFiles, Limit: int64(lim.Files)}
+	}
+	return nil
+}
 
 // unpackScript runs in the install container as `sh -c`: it takes a downloaded
 // file on stdin and writes the unpacked tool to stdout as a tar of one folder,
 // files/. Everything it is told comes in by name, never inside this text:
 //
-//	CULIBOX_TOOL_DIR      the work folder, which it makes
-//	CULIBOX_TOOL_MAX_KB   how much the unpacked tool may take on the disk
-//	CULIBOX_TOOL_SHA256   the file's fingerprint
-//	CULIBOX_TOOL_FORMAT   tar.gz, tar.xz, zip or bare (the file is the program)
-//	CULIBOX_TOOL_STRIP    leading folders to drop, tar formats only
-//	CULIBOX_TOOL_EXCLUDE  folders not to unpack, one per line, as the archive
-//	                      names them before the strip, tar formats only
-//	CULIBOX_TOOL_PROGRAM  for bare: the program's path in files/
+//	CULIBOX_TOOL_DIR        the work folder, which it makes
+//	CULIBOX_TOOL_MAX_KB     how much the unpacked tool may take on the disk
+//	CULIBOX_TOOL_MAX_FILES  how many files, folders and links it may hold
+//	CULIBOX_TOOL_SHA256     the file's fingerprint
+//	CULIBOX_TOOL_FORMAT     tar.gz, tar.xz, zip or bare (the file is the program)
+//	CULIBOX_TOOL_STRIP      leading folders to drop, tar formats only
+//	CULIBOX_TOOL_EXCLUDE    folders not to unpack, one per line, as the archive
+//	                        names them before the strip, tar formats only
+//	CULIBOX_TOOL_PROGRAM    for bare: the program's path in files/
+//
+// The two limits come from unpackLimitEnv.
 //
 // It is not what keeps a bad archive out: the container holds nothing worth
 // reaching, and Import judges every entry of the stream. The one thing it must do
-// itself is stop an archive that fills the disk, because the volume has no limit
-// and Import only sees a tool that is already unpacked.
+// itself is stop an archive that fills the disk, with bytes or with inodes, because
+// the volume has no limit and Import only sees a tool that is already unpacked.
 const unpackScript = `set -eu
 umask 022
 dir=$CULIBOX_TOOL_DIR
@@ -63,29 +91,36 @@ unpack() {
 	esac
 }
 
-# The download lies in the same folder and is not part of the tool. A folder the
-# archive made unreadable would hide what is in it from du, so it is opened first.
 size() { du -sk "$dir" 2>/dev/null | cut -f1; }
-stop_if_too_big() {
-	find "$dir/files" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-	used=$(size)
-	[ "${used:-$((limit + 1))}" -gt "$limit" ] || return 0
+inodes() { du -s --inodes "$dir" 2>/dev/null | cut -f1; }
+stop() {
 	kill -KILL "$pid" 2>/dev/null || true
-	echo "the tool is too large when unpacked" >&2
-	exit 90
+	echo "$2" >&2
+	exit "$1"
+}
+# A folder the archive made unreadable would hide what is in it from du, so it is
+# opened first. A du that says nothing counts as over.
+stop_if_over() {
+	find "$dir/files" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+	kb=$(size)
+	[ "${kb:-$((max_kb + 1))}" -le "$max_kb" ] || stop 90 "the tool is too large when unpacked"
+	files=$(inodes)
+	[ "${files:-$((max_files + 1))}" -le "$max_files" ] || stop 91 "the tool holds too many files"
 }
 
+# The download and the two folders are there before the tool and are not part of it.
 mkdir "$dir/files"
-limit=$(($(size) + CULIBOX_TOOL_MAX_KB))
+max_kb=$(($(size) + CULIBOX_TOOL_MAX_KB))
+max_files=$(($(inodes) + CULIBOX_TOOL_MAX_FILES))
 unpack "$@" </dev/null >&2 &
 pid=$!
 while kill -0 "$pid" 2>/dev/null; do
-	stop_if_too_big
+	stop_if_over
 	sleep 1
 done
 status=0
 wait "$pid" || status=$?
-stop_if_too_big
+stop_if_over
 [ "$status" = 0 ] || fail "the file could not be unpacked"
 
 rm "$dir/.dl"

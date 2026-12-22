@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,11 +51,14 @@ func runUnpack(t *testing.T, download []byte, env map[string]string) unpackRun {
 	vars := map[string]string{
 		"PATH":                 os.Getenv("PATH"),
 		"CULIBOX_TOOL_DIR":     dir,
-		"CULIBOX_TOOL_MAX_KB":  "4096",
 		"CULIBOX_TOOL_SHA256":  importSum(string(download)),
 		"CULIBOX_TOOL_FORMAT":  "tar.gz",
 		"CULIBOX_TOOL_STRIP":   "0",
 		"CULIBOX_TOOL_EXCLUDE": "",
+	}
+	for _, e := range unpackLimitEnv(Limits{UnpackedBytes: 4 << 20, Files: 1000}) {
+		k, v, _ := strings.Cut(e, "=")
+		vars[k] = v
 	}
 	for k, v := range env {
 		vars[k] = v
@@ -280,6 +284,54 @@ func TestUnpackScriptTooBig(t *testing.T) {
 		t.Parallel()
 		body := strings.Repeat("0123456789abcdef", 48<<10/16)
 		importRun(t, runUnpack(t, []byte(body), map[string]string{"CULIBOX_TOOL_FORMAT": "bare", "CULIBOX_TOOL_PROGRAM": "x", "CULIBOX_TOOL_MAX_KB": "64"}))
+	})
+}
+
+// Empty files take no room that du -k sees, and a disk that is out of inodes is as
+// full as one that is out of bytes. The script and Import draw the line at the same
+// entry, folders and links included.
+func TestUnpackScriptTooManyFiles(t *testing.T) {
+	needUnpackTools(t)
+	lim := DefaultLimits()
+	lim.Files = 200
+	env := map[string]string{}
+	for _, e := range unpackLimitEnv(lim) {
+		k, v, _ := strings.Cut(e, "=")
+		env[k] = v
+	}
+	entries := []importEntry{dirEntry("d/"), linkEntry("l", "d")}
+	for i := len(entries); i < lim.Files; i++ {
+		entries = append(entries, fileEntry("d/f"+strconv.Itoa(i), ""))
+	}
+	t.Run("at the limit", func(t *testing.T) {
+		t.Parallel()
+		r := runUnpack(t, unpackGzip(t, importTar(t, entries...)), env)
+		if r.code != 0 {
+			t.Fatalf("exit %d\n%s", r.code, r.stderr)
+		}
+		root, _ := importRoot(t)
+		if _, err := Import(bytes.NewReader(r.stdout), root, treeRel, lim); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("one more", func(t *testing.T) {
+		t.Parallel()
+		more := append(slices.Clone(entries), fileEntry("more", ""))
+		r := runUnpack(t, unpackGzip(t, importTar(t, more...)), env)
+		if r.code != unpackTooManyFilesExit || len(r.stdout) != 0 {
+			t.Errorf("exit %d, %d bytes out\n%s", r.code, len(r.stdout), r.stderr)
+		}
+		// Import alone gives the same refusal.
+		in := []importEntry{dirEntry("files/")}
+		for _, e := range more {
+			e.name = "files/" + e.name
+			in = append(in, e)
+		}
+		root, _ := importRoot(t)
+		_, err := Import(bytes.NewReader(importTar(t, in...)), root, treeRel, lim)
+		if got := wantImportCode(t, err, CodeTooManyFiles); !reflect.DeepEqual(got, unpackRefusal(r.code, lim)) {
+			t.Errorf("Import says %+v, the script %+v", got, unpackRefusal(r.code, lim))
+		}
 	})
 }
 
