@@ -33,6 +33,7 @@ type svcFolders struct {
 	shared   error
 	writable []WritablePlace
 	disk     func(p string) error // runs before the real check of the disk
+	probing  func()               // runs when the image is asked
 }
 
 func (f *svcFolders) note(s string) {
@@ -84,6 +85,9 @@ func newSvcFolders(t *testing.T, audit AuditFunc) *svcFolders {
 		Shared:   func(string) error { return f.shared },
 		Writable: func() []WritablePlace { f.note("writable"); return f.writable },
 	}, func(names []string) (map[string]bool, error) {
+		if f.probing != nil {
+			f.probing()
+		}
 		if f.probeErr != nil {
 			return nil, f.probeErr
 		}
@@ -345,10 +349,126 @@ func TestAddFolderWaitsForARunningCheck(t *testing.T) {
 	}
 }
 
+// folderLog is what is logged from now to the end of the test.
+func folderLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := new(bytes.Buffer)
+	log.SetOutput(buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return buf
+}
+
+func folderTurn(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := folderTurnWait
+	folderTurnWait = d
+	t.Cleanup(func() { folderTurnWait = was })
+}
+
+func within(d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	context.AfterFunc(ctx, cancel)
+	return ctx
+}
+
+// A read that never ends holds up its folder for some minutes, not until a
+// restart, and a request that waits for it not at all long.
+func TestFolderReadThatNeverEnds(t *testing.T) {
+	const text = "CuliBox could not check this folder. The full error is in the CuliBox log."
+	f := newSvcFolders(t, nil)
+	folderTurn(t, 20*time.Millisecond)
+	dir := f.tools(t, "tools")
+	good := f.check(t, dir)
+	hang := make(chan struct{})
+	defer close(hang)
+	var hung atomic.Bool
+	f.disk = func(string) error {
+		if !hung.Swap(true) {
+			<-hang
+		}
+		return nil
+	}
+	_, err := f.Check(within(20*time.Millisecond), CheckRequest{Address: dir})
+	wantFolderRefusal(t, "the read that hangs", err, "folder_not_checked", text)
+
+	began := *f.now
+	for _, after := range []time.Duration{time.Second, folderReadStale - time.Second} {
+		*f.now = began.Add(after)
+		out := folderLog(t)
+		start := time.Now()
+		_, err := f.Check(context.Background(), CheckRequest{Address: dir})
+		wantFolderRefusal(t, "Check", err, "folder_not_checked", text)
+		_, err = f.add(good.Check, "tools")
+		wantFolderRefusal(t, "Add", err, "folder_not_checked", text)
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("two refusals took %v", took)
+		}
+		if n := strings.Count(out.String(), "has not ended since "+began.Format(time.RFC3339)); n != 2 {
+			t.Errorf("the log says since when %d times, want 2:\n%s", n, out)
+		}
+	}
+	*f.now = began.Add(folderReadStale)
+	if _, err := f.add(good.Check, "tools"); err != nil {
+		t.Errorf("Add once the old read is stale = %v", err)
+	}
+}
+
+// However long a folder hangs and however often it is asked for, few reads of it
+// are left behind, and all of them are forgotten when it answers.
+func TestFolderStuckReadsAreFew(t *testing.T) {
+	folderLog(t)
+	f := newSvcFolders(t, nil)
+	folderTurn(t, time.Millisecond)
+	dir := f.tools(t, "tools")
+	hang := make(chan struct{})
+	f.disk = func(string) error { <-hang; return nil }
+	reads := func() int {
+		f.folderReads.mu.Lock()
+		defer f.folderReads.mu.Unlock()
+		return len(f.folderReads.running[dir])
+	}
+	for range 24 * 12 { // a day, asked every five minutes
+		_, _ = f.Check(within(2*time.Millisecond), CheckRequest{Address: dir})
+		*f.now = f.now.Add(5 * time.Minute)
+	}
+	if n := reads(); n != 9 {
+		t.Errorf("%d reads after a day, want 9", n)
+	}
+	close(hang)
+	for end := time.Now().Add(time.Minute); reads() > 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+	}
+	if n := reads(); n != 0 {
+		t.Errorf("%d reads are left once the folder answers", n)
+	}
+	folderTurn(t, time.Minute)
+	f.check(t, dir)
+}
+
+// The box image can take minutes to answer, and needs nothing of the folder.
+func TestFolderProbeLeavesTheFolderFree(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	folderTurn(t, 200*time.Millisecond)
+	dir := f.tools(t, "tools")
+	r := f.check(t, dir)
+	asked, goOn := make(chan struct{}), make(chan struct{})
+	f.probing = func() { close(asked); <-goOn }
+	checked := make(chan error, 1)
+	go func() {
+		_, err := f.Check(context.Background(), CheckRequest{Address: dir})
+		checked <- err
+	}()
+	<-asked
+	if b, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); err != nil || len(b) == 0 {
+		t.Errorf("StagedFile while the image is asked = %q, %v", b, err)
+	}
+	close(goOn)
+	if err := <-checked; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestFolderPanicIsLogged(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	buf := folderLog(t)
 	f := newSvcFolders(t, nil)
 	f.disk = func(string) error { panic("boom\n") }
 	_, _ = f.Check(context.Background(), CheckRequest{Address: f.tools(t, "tools")})
@@ -367,8 +487,9 @@ func TestFolderPanicIsLogged(t *testing.T) {
 
 func TestStagedFileFolderHangs(t *testing.T) {
 	f := newSvcFolders(t, nil)
-	dir := f.tools(t, "tools")
+	dir := f.tools(t, "to\u202eols")
 	r := f.check(t, dir)
+	out := folderLog(t)
 	hang := make(chan struct{})
 	f.disk = func(string) error { <-hang; return nil }
 	short := func() (context.Context, context.CancelFunc) {
@@ -381,6 +502,21 @@ func TestStagedFileFolderHangs(t *testing.T) {
 	defer cancel()
 	if _, err := f.StagedFile(ctx, r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("StagedFile of a folder that hangs = %v", err)
+	}
+	folderTurn(t, time.Millisecond)
+	if _, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
+		t.Errorf("StagedFile that waited its time = %v", err)
+	}
+	if n := strings.Count(out.String(), `to\u202eols": a file was not shown: `); n != 2 {
+		t.Errorf("the log has %d of the views that ran out of time, want 2:\n%s", n, out)
+	}
+	// The user closed the page: nothing went wrong.
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	folderTurn(t, time.Minute)
+	was := out.Len()
+	if _, err := f.StagedFile(gone, r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) || out.Len() != was {
+		t.Errorf("StagedFile the caller ended = %v, log %s", err, out)
 	}
 	close(hang)
 	if _, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); err != nil {

@@ -118,7 +118,12 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 	if err := s.folderClash(p); err != nil {
 		return CheckResult{}, err
 	}
-	inv, err := readAlone(ctx, &s.folderReads, p, func() (FolderInventory, error) { return InventoryFolder(p, h.probe, boxPlatform) })
+	onDisk, err := readAlone(ctx, s, p, func() (folderOnDisk, error) { return readFolder(p) })
+	if err != nil {
+		return CheckResult{}, folderCheckFailed(ctx, p, quotedError{err})
+	}
+	// Not in the folder's turn: the image can take minutes to answer.
+	inv, err := waitFor(ctx, func() (FolderInventory, error) { return onDisk.inventory(h.probe, boxPlatform), nil })
 	if err != nil {
 		return CheckResult{}, folderCheckFailed(ctx, p, quotedError{err})
 	}
@@ -142,7 +147,7 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 // may use, a *Refusal for one they may not or that could not be checked, and
 // ctx's own error when the caller gave up.
 func (s *Service) passFolder(ctx context.Context, env FolderEnv, p string) (FolderVerdict, error) {
-	v, err := readAlone(ctx, &s.folderReads, p, func() (FolderVerdict, error) { return CheckFolder(env, p) })
+	v, err := readAlone(ctx, s, p, func() (FolderVerdict, error) { return CheckFolder(env, p) })
 	if err != nil {
 		return v, folderCheckFailed(ctx, p, err)
 	}
@@ -204,47 +209,91 @@ func logFolderPanic(r any) {
 	log.Printf("library: a read of a %s panicked: %q\n%s", box.ToolFolderKind, fmt.Sprint(r), debug.Stack())
 }
 
-// folderReads is the folders that are being read, each with a channel that is
-// closed at the end of the read. The zero value is ready to use.
+// folderReadStale is how long a read of a folder may run before another may
+// start beside it; it doubles with every read that is still running.
+const folderReadStale = 5 * time.Minute
+
+// folderTurnWait is how long a read waits for the one before it. A var so a test
+// can lower it.
+var folderTurnWait = 5 * time.Second
+
+// folderReads is the reads of folders that have not ended, by path, the oldest
+// first. The zero value is ready to use.
 type folderReads struct {
 	mu      sync.Mutex
-	running map[string]chan struct{}
+	running map[string][]*folderRead
 }
 
-// readAlone is waitFor for a read of the folder p, one at a time: a folder that
-// hangs then holds one read, however often it is asked for. A later read waits
-// for the running one and then makes its own. It does not take the other's
-// answer: an add must read where boxes write after its Pending.
-func readAlone[T any](ctx context.Context, r *folderReads, p string, f func() (T, error)) (T, error) {
-	for {
-		r.mu.Lock()
-		before := r.running[p]
-		if before == nil {
-			break
+type folderRead struct {
+	since time.Time
+	done  chan struct{} // closed when it ends
+}
+
+// errFolderReading: an earlier read of the folder has not ended.
+type errFolderReading struct{ since time.Time }
+
+func (e errFolderReading) Error() string {
+	return "an earlier read of it has not ended since " + e.since.Format(time.RFC3339)
+}
+
+// start begins a read of p at now, or returns the one to wait for. A read that
+// hangs for ever must not take its folder with it until a restart, so one that is
+// stale is left behind and another starts. Each needs twice the age of the one
+// before it: 9 are left behind after a day of asking, 17 after a year.
+func (r *folderReads) start(p string, now time.Time) (mine, before *folderRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.running[p]); n > 0 {
+		last := r.running[p][n-1]
+		if now.Sub(last.since) < folderReadStale<<(n-1) {
+			return nil, last
 		}
-		r.mu.Unlock()
-		select {
-		case <-before:
-		case <-ctx.Done():
-			var none T
-			return none, ctx.Err()
-		}
+		log.Printf("library: %s %q: %v; reading it again beside that (%d not ended)", box.ToolFolderKind, p, errFolderReading{last.since}, n)
 	}
+	mine = &folderRead{since: now, done: make(chan struct{})}
 	if r.running == nil {
-		r.running = map[string]chan struct{}{}
+		r.running = map[string][]*folderRead{}
 	}
-	done := make(chan struct{})
-	r.running[p] = done
-	r.mu.Unlock()
-	return waitFor(ctx, func() (T, error) {
-		defer func() {
-			r.mu.Lock()
-			delete(r.running, p)
-			r.mu.Unlock()
-			close(done)
-		}()
-		return f()
-	})
+	r.running[p] = append(r.running[p], mine)
+	return mine, nil
+}
+
+func (r *folderReads) end(p string, fr *folderRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	left := slices.DeleteFunc(r.running[p], func(o *folderRead) bool { return o == fr })
+	if r.running[p] = left; len(left) == 0 {
+		delete(r.running, p)
+	}
+	close(fr.done)
+}
+
+// readAlone is waitFor for a read of the folder p, one at a time (but see
+// start): a folder that hangs then holds one read, however often it is asked for.
+// A later read waits for the running one, folderTurnWait at most, and then makes
+// its own. It does not take the other's answer: an add must read where boxes
+// write after its Pending. f reads the disk and nothing else, so that nobody
+// waits here for docker.
+func readAlone[T any](ctx context.Context, s *Service, p string, f func() (T, error)) (T, error) {
+	var none T
+	turn := time.NewTimer(folderTurnWait)
+	defer turn.Stop()
+	for {
+		mine, before := s.folderReads.start(p, s.now())
+		if mine != nil {
+			return waitFor(ctx, func() (T, error) {
+				defer s.folderReads.end(p, mine)
+				return f()
+			})
+		}
+		select {
+		case <-before.done:
+		case <-turn.C:
+			return none, errFolderReading{before.since}
+		case <-ctx.Done():
+			return none, fmt.Errorf("%w; %w", ctx.Err(), errFolderReading{before.since})
+		}
+	}
 }
 
 // folderClash refuses p when it is, is inside or holds a folder of the Library:
@@ -400,8 +449,13 @@ func (s *Service) folderFile(ctx context.Context, f *stagedFolder, shown string)
 	if len(files) != 1 {
 		return nil, ErrBadPath
 	}
-	b, err := readAlone(ctx, &s.folderReads, f.path, func() ([]byte, error) { return readInFolder(f.path, files[0]) })
+	b, err := readAlone(ctx, s, f.path, func() ([]byte, error) { return readInFolder(f.path, files[0]) })
 	if err != nil && !errors.Is(err, ErrFileTooLarge) {
+		// The page only says that the file cannot be shown.
+		late := errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(errFolderReading))
+		if late && !errors.Is(err, context.Canceled) {
+			log.Printf("library: %s %q: a file was not shown: %v", box.ToolFolderKind, f.path, err)
+		}
 		return nil, fmt.Errorf("%w: %q", ErrBadPath, err.Error())
 	}
 	return b, err
