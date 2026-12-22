@@ -2258,8 +2258,8 @@ func (m *Manager) SetContextCheck(f func(path string) (*box.FileID, error)) {
 // SetBoxedRecorder installs the hook Spawn calls with spec.Cwd right before a
 // boxed Wrap. The record must be durable before the box can write anything: a
 // workspace the host does not know a box wrote in is one the fs API would treat
-// as host-owned. An error fails the spawn ("record boxed workspace: ...") and
-// Wrap is not called. Call once at boot. Nil records nothing.
+// as host-owned. An error fails the spawn ("record boxed workspace: ...", a
+// box.ErrUnboxableWorkspace as it is) and Wrap is not called. Call once at boot. Nil records nothing.
 func (m *Manager) SetBoxedRecorder(f func(cwd, copyDir string) error) {
 	m.mu.Lock()
 	m.boxedRecorder = f
@@ -3507,7 +3507,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if recordBoxed != nil {
 			// Last step before the box exists: from here the agent may write in
 			// the workspace, so the host must already remember that it did.
-			if err := recordBoxed(spec.Cwd, key.CopyDir); err != nil {
+			if err := recordBoxed(spec.Cwd, key.CopyDir); errors.Is(err, box.ErrUnboxableWorkspace) {
+				return nil, err // worded for the user, as Wrap's own
+			} else if err != nil {
 				return nil, fmt.Errorf("record boxed workspace %q: %w", spec.Cwd, err)
 			}
 		}

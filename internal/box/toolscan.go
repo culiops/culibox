@@ -102,6 +102,55 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	return rel != "", err
 }
 
+// overlap says how ws, a resolved path, shows dir or a part of it under another
+// path: "it is", "it is inside", "it contains", or "" when it does not.
+func (h HostMounts) overlap(ws, dir string) (string, error) {
+	dw, err := WalkPath(dir)
+	if errors.Is(err, syscall.ELOOP) {
+		return "", nil // it leads to no folder now
+	}
+	if err != nil {
+		return "", err
+	}
+	in, err := h.Alias(ws, dir)
+	if err != nil {
+		return "", err
+	}
+	holds, err := h.Alias(dir, ws)
+	switch {
+	case err != nil:
+		return "", err
+	case in && holds:
+		return "it is", nil
+	case in:
+		return "it is inside", nil
+	case holds || h.partMountedIn(dw.Folder, ws):
+		return "it contains", nil
+	}
+	return "", nil
+}
+
+// partMountedIn reports whether a folder or a file of dir is mounted below ws,
+// which Alias does not say: dir itself is not in ws then. Both are physical
+// paths. The table alone decides, the disk is not asked.
+func (h HostMounts) partMountedIn(dir, ws string) bool {
+	md := mountOf(h.ms, dir)
+	if md == nil {
+		return false
+	}
+	at := fsPath(md, dir)
+	for i := range h.ms {
+		m := &h.ms[i]
+		if rel, ok := relUnder(m.point, ws); !ok || rel == "." || m.dev != md.dev {
+			continue
+		}
+		if _, ok := relUnder(m.root, at); ok && m.visibleIn(h.ms) {
+			return true
+		}
+	}
+	return false
+}
+
 // ToolScan is what ScanToolFolder found. A path in it is the first one of its
 // kind, in walk order, or "".
 type ToolScan struct {

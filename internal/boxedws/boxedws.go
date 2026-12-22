@@ -80,7 +80,8 @@ type Registry struct {
 // with a version this build does not know, is an error: the registry is a
 // security boundary, so an empty fallback would silently un-contain every
 // workspace (fail closed).
-// unboxable is box.Manager.Unboxable (reason, true means refuse the entry).
+// unboxable is box.Manager.Unboxable (reason, true means refuse the entry). It
+// is called without the registry's lock.
 func Open(dataDir string, unboxable func(string) (string, bool)) (r *Registry, seeded bool, err error) {
 	if unboxable == nil {
 		unboxable = func(string) (string, bool) { return "", false }
@@ -138,38 +139,71 @@ func (r *Registry) List() []string {
 	return sortedLocked(r.set)
 }
 
-// Add records dir (EvalSymlinks'd, so it must exist). An entry unboxable
-// refuses, or one that does not resolve, is logged and skipped (nil error);
-// only a write failure is an error.
-func (r *Registry) Add(dir string) error {
+// NotRecordedError is why a folder is not in the record: the filter refused it
+// (Reason), or it does not resolve (Err).
+type NotRecordedError struct {
+	Dir    string // resolved when Reason is set
+	Reason string
+	Err    error
+}
+
+func (e *NotRecordedError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("not recording %q: does not resolve: %v", e.Dir, e.Err)
+	}
+	return fmt.Sprintf("not recording %q: %s", e.Dir, e.Reason)
+}
+
+func (e *NotRecordedError) Unwrap() error { return e.Err }
+
+// Record records dir (EvalSymlinks'd, so it must exist) for a spawn. A folder
+// that is not recorded is a *NotRecordedError, and no box may start in it: the
+// filter's answer can change before the box starts, and nothing would remember
+// the workspace then.
+func (r *Registry) Record(dir string) error {
+	resolved, err := r.vet(dir)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	next := cloneSet(r.set)
-	if !r.addLocked(next, dir) {
+	if _, ok := r.set[resolved]; ok {
 		return nil
 	}
+	next := cloneSet(r.set)
+	next[resolved] = struct{}{}
 	return r.commitLocked(next, r.guard, r.seeded)
+}
+
+// Add is Record for the boot, which starts no box: an entry that is not recorded
+// is logged and skipped (nil error); only a write failure is an error.
+func (r *Registry) Add(dir string) error { return skipped(r.Record(dir)) }
+
+// skipped logs a NotRecordedError and drops it: a workspace that cannot be
+// recorded is not contained, which the operator should be able to see.
+func skipped(err error) error {
+	if nr := (*NotRecordedError)(nil); errors.As(err, &nr) {
+		log.Printf("boxedws: %v", nr)
+		return nil
+	}
+	return err
 }
 
 // RecordInPlace records ws (EvalSymlinks'd, so it must exist) as boxed in
 // place and says whether it was a git-guarded folder. A spawn passes false:
 // the folder was boxed in place without git, so whatever .git appears there
 // later is the box's. A false is never cleared (a later true or a plain Add
-// leaves it); an entry recorded without a flag takes the flag. An entry
-// unboxable refuses, or one that does not resolve, is logged and skipped (nil
-// error); only a write failure is an error.
+// leaves it); an entry recorded without a flag takes the flag. A folder that is
+// not recorded is a *NotRecordedError, as in Record.
 func (r *Registry) RecordInPlace(ws string, gitGuarded bool) error {
+	resolved, err := r.vet(ws)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	next := cloneSet(r.set)
-	r.addLocked(next, ws)
-	resolved, err := filepath.EvalSymlinks(ws)
-	if err != nil {
-		return nil // addLocked logged it
-	}
-	if _, ok := next[resolved]; !ok {
-		return nil // refused, logged
-	}
+	next[resolved] = struct{}{}
 	if cur, has := r.guard[resolved]; has && (!cur || cur == gitGuarded) {
 		if len(next) == len(r.set) {
 			return nil // nothing changes
@@ -256,33 +290,37 @@ func resolveBest(p string) string {
 // seed is retried on the next boot while still recording what it found. The
 // flag never goes from true back to false.
 func (r *Registry) Seed(dirs []string, complete bool) error {
+	var found []string
+	for _, d := range dirs {
+		resolved, err := r.vet(d)
+		if err != nil {
+			_ = skipped(err) // vet has no other error
+			continue
+		}
+		found = append(found, resolved)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	next := cloneSet(r.set)
-	for _, d := range dirs {
-		r.addLocked(next, d)
+	for _, d := range found {
+		next[d] = struct{}{}
 	}
 	return r.commitLocked(next, r.guard, r.seeded || complete)
 }
 
-// addLocked resolves dir and inserts it into set, reporting whether the set
-// changed. Skips are logged: a workspace that cannot be recorded is not
-// contained, which the operator should be able to see.
-func (r *Registry) addLocked(set map[string]struct{}, dir string) bool {
-	resolved, err := filepath.EvalSymlinks(dir)
+// vet resolves dir and asks the filter about it; an error is always a
+// *NotRecordedError. Call it without r.mu: the filter reads the disk for every
+// protected folder. Its answer may be old when the entry is written, which only
+// ever records a folder too many.
+func (r *Registry) vet(dir string) (resolved string, err error) {
+	resolved, err = filepath.EvalSymlinks(dir)
 	if err != nil {
-		log.Printf("boxedws: not recording %q: does not resolve: %v", dir, err)
-		return false
+		return "", &NotRecordedError{Dir: dir, Err: err}
 	}
 	if reason, refused := r.unboxable(resolved); refused {
-		log.Printf("boxedws: not recording %q: %s", resolved, reason)
-		return false
+		return "", &NotRecordedError{Dir: resolved, Reason: reason}
 	}
-	if _, ok := set[resolved]; ok {
-		return false
-	}
-	set[resolved] = struct{}{}
-	return true
+	return resolved, nil
 }
 
 // commitLocked writes next and, only once that succeeded, makes it current.
