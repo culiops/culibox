@@ -146,3 +146,44 @@ func TestConfigValidateContextPaths(t *testing.T) {
 		t.Errorf("explicit box under host default: %v", err)
 	}
 }
+
+// A folder of programs is mounted at the same path as a context path is, so the
+// two refuse the same shapes.
+func TestCheckToolFolderShape(t *testing.T) {
+	for _, ok := range []string{
+		"/home/u/bin", "/srv/ops-bin", "/tmp/x/bin", "/mnt/cold/tools", "/home/u/My Tools",
+		"/tmp/agentbox-ghx", "/tmp/proj/ac-session-x",
+	} {
+		if err := CheckToolFolderShape(ok); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, c := range []struct{ path, want string }{
+		{"", "must be an absolute path"},
+		{"bin", "must be an absolute path"},
+		{"~/bin", "must be an absolute path"},
+		{"/home/u/../x", "must be a clean path"},
+		{"/home/u/bin/", "must be a clean path"},
+		{"/home/u/b:ro", `":" is not allowed`},
+		{"/home/u/\x01", "control characters"},
+		{"/home/u/\xff", "valid UTF-8"},
+		{"/", "the filesystem root"},
+		{"/opt/x", "it would shadow /opt"},
+		{"/usr/local/bin", "it would shadow /usr"},
+		{"/etc", "it would shadow /etc"},
+		{"/home/agent/bin", "it would shadow /home/agent"},
+		{"/home", "it would shadow /home"},
+		{"/tmp", "it would shadow /tmp"},
+		{"/mnt", "it would shadow /mnt"},
+		{"/media", "it would shadow /media"},
+		{"/tmp/agentbox-gh/x", "it would shadow /tmp/agentbox-gh"},
+		{"/tmp/ac-session-x", "CuliBox's own files"},
+	} {
+		err := CheckToolFolderShape(c.path)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: err = %v, want %q", c.path, err, c.want)
+		} else if strings.Contains(err.Error(), "context_paths") {
+			t.Errorf("%q: a folder's refusal names context_paths: %v", c.path, err)
+		}
+	}
+}
