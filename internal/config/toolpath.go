@@ -20,8 +20,9 @@ const ToolPathEnv = "CULIBOX_TOOL_PATH"
 // looked up by name and not found is looked for in each of them.
 const MaxToolPathEntries = 32
 
-// maxToolPathEntryLen is Linux's PATH_MAX, the longest path a lookup can use.
-const maxToolPathEntryLen = 4096
+// maxToolPathEntryLen is the longest path a lookup can use: Linux's PATH_MAX is
+// 4096 with the ending NUL.
+const maxToolPathEntryLen = 4095
 
 // ValidToolPathEntry says why p may not be an entry of ToolPathEnv, nil when it
 // may. A relative or empty entry would make the box run programs from whatever

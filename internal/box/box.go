@@ -109,7 +109,9 @@ type Mount struct {
 	// (the folder or file was replaced since the box started), instead of the
 	// context-path wording. The refusal is still the context-mount kind (the
 	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
-	// new inode, and a box that predates it must say so in Desk's words.
+	// new inode, and a box that predates it must say so in Desk's words. On a
+	// ToolMount it is also the text for a box this spawn made, and a refusal that
+	// must name the mount calls it a folder, not a ToolFolderKind.
 	ReplacedMsg string
 	// born, when set, is the identity this mount's file had when the running box
 	// was created, read back from LabelFileIDs. ID is what the host shows now;

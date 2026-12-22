@@ -107,3 +107,37 @@ func TestToolMountReadOnlyAndChecked(t *testing.T) {
 		})
 	}
 }
+
+// A tool mount with words of its own (ReplacedMsg) is refused with them alone,
+// in a box this spawn made and in a reused one, whether its entry shows another
+// folder or is gone.
+func TestToolMountReplacedInItsOwnWords(t *testing.T) {
+	const own = "the tool store changed; start again"
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		wantToolRefusal(t, err, own)
+		if strings.Contains(err.Error(), ToolFolderKind) {
+			t.Fatalf("err = %v names the folder as a %s", err, ToolFolderKind)
+		}
+	}
+	t.Run("created box", func(t *testing.T) {
+		m, f := newTestManagerWithFake(t)
+		(&statFake{out: "10:21:0"}).install(f)
+		mt := ToolMount("/srv/tools", "/srv/tools", &FileID{Dev: 10, Ino: 20})
+		mt.ReplacedMsg = own
+		_, _, _, err := m.Wrap(context.Background(), ctxTmp(t), "s1", BoxKey{Tools: "t"}, []string{"claude"}, nil, []Mount{mt})
+		check(t, err)
+	})
+	for name, gone := range map[string]bool{"reused box replaced": false, "reused box bind gone": true} {
+		t.Run(name, func(t *testing.T) {
+			x := newReusedFixture(t)
+			mt := ToolMount(x.ctxD, x.ctxD, &FileID{Dev: 1, Ino: 2})
+			mt.ReplacedMsg, mt.born = own, hostIDPtr(t, x.ctxD)
+			x.ms[2] = mt
+			if gone {
+				x.f.showAt(x.name, x.ctxD, "")
+			}
+			check(t, x.check())
+		})
+	}
+}
