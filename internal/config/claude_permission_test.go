@@ -307,3 +307,68 @@ func TestArgsAskFirst(t *testing.T) {
 		}
 	}
 }
+
+// #472: Claude Code 2.1.354 runs in auto when no mode is passed. A command that
+// picks no mode anywhere gets ManualMode; one that picks a mode in any form keeps it.
+func TestUnsetModeAsksFirst(t *testing.T) {
+	perm := OptionDef{Key: PermissionModeKey, Type: OptEnum, Choices: []string{"manual", "acceptEdits", "auto", "plan", BypassMode}, Flag: "--permission-mode", Bins: []string{"claude"}}
+	defs := map[string]OptionDef{
+		PermissionModeKey: perm,
+		"skipperm":        {Key: "skipperm", Type: OptBool, Flag: legacyBypassFlag, Bins: []string{"claude"}},
+		"model":           {Key: "model", Type: OptEnum, Choices: []string{"opus"}, Flag: "--model", Bins: []string{"claude"}},
+	}
+	const bin = "/usr/bin/claude"
+	asks := func(m map[string]any) bool { return m[PermissionModeKey] == ManualMode }
+	for _, c := range []struct {
+		name string
+		args []string
+		opts map[string]any
+		want bool
+	}{
+		{"nothing set", nil, map[string]any{}, true},
+		{"nil opts", nil, nil, true},
+		{"other options only", nil, map[string]any{"model": "opus"}, true},
+		{"blank mode", nil, map[string]any{PermissionModeKey: ""}, true},
+		{"not a choice", nil, map[string]any{PermissionModeKey: "bogus"}, true},
+		{"older bool off", nil, map[string]any{"skipperm": false}, true},
+		{"prompt operand is no flag", []string{"--", "--permission-mode=plan"}, map[string]any{}, true},
+		{"auto kept", nil, map[string]any{PermissionModeKey: "auto"}, false},
+		{"bypass kept", nil, map[string]any{PermissionModeKey: BypassMode}, false},
+		{"older bool on", nil, map[string]any{"skipperm": true}, false},
+		{"args two-word mode", []string{"--permission-mode", "plan"}, map[string]any{}, false},
+		{"args one-word mode", []string{"--permission-mode=acceptEdits"}, map[string]any{}, false},
+		{"args bypass flag", []string{legacyBypassFlag}, map[string]any{}, false},
+	} {
+		got := UnsetModeAsksFirst(defs, bin, c.args, c.opts)
+		if asks(got) != c.want {
+			t.Errorf("%s: got %v, want ask-first %v", c.name, got, c.want)
+		}
+		if !c.want && !reflect.DeepEqual(got, c.opts) {
+			t.Errorf("%s: opts changed to %v", c.name, got)
+		}
+	}
+
+	in := map[string]any{"model": "opus"}
+	if got := UnsetModeAsksFirst(defs, bin, nil, in); len(in) != 1 || got["model"] != "opus" {
+		t.Fatalf("input changed (%v) or other options lost (%v)", in, got)
+	}
+
+	// No mode can be passed: the def does not apply, has no manual choice, or has no flag.
+	noManual, noFlag := perm, perm
+	noManual.Choices = []string{"plan", "auto"}
+	noFlag.Flag = ""
+	for name, d := range map[string]map[string]OptionDef{
+		"other bin": {PermissionModeKey: perm},
+		"no manual": {PermissionModeKey: noManual},
+		"no flag":   {PermissionModeKey: noFlag},
+		"no def":    {},
+	} {
+		b := bin
+		if name == "other bin" {
+			b = "/bin/other"
+		}
+		if got := UnsetModeAsksFirst(d, b, nil, map[string]any{}); asks(got) {
+			t.Errorf("%s: set %v", name, got)
+		}
+	}
+}

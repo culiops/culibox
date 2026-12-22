@@ -252,3 +252,90 @@ func TestAcceptedOptionsHostStripsBoxOnly(t *testing.T) {
 		t.Fatalf("host keeps the other overrides: %v", host)
 	}
 }
+
+// countArg counts the args equal to s, or starting with s+"=".
+func countArg(argv []string, s string) int {
+	n := 0
+	for _, a := range argv {
+		if a == s || strings.HasPrefix(a, s+"=") {
+			n++
+		}
+	}
+	return n
+}
+
+// #472: a profile that sets no permission mode starts Claude Code in Manual on
+// both tiers, so 2.1.354's auto default never decides. A mode the profile or the
+// spawn picks is passed as it is, once.
+func TestUnsetModeAsksFirstBothTiers(t *testing.T) {
+	fakeClaudeOnPath(t)
+	tiers := []struct {
+		rt, base string
+	}{{config.RuntimeHost, config.BaseInherit}, {config.RuntimeBox, config.BaseClean}}
+	for _, tier := range tiers {
+		for _, c := range []struct {
+			name     string
+			profile  map[string]any
+			override map[string]any
+			args     []string
+			want     string // "" = no --permission-mode at all
+		}{
+			{"unset", nil, nil, nil, config.ManualMode},
+			{"blank", map[string]any{config.PermissionModeKey: ""}, nil, nil, config.ManualMode},
+			{"profile auto", map[string]any{config.PermissionModeKey: "auto"}, nil, nil, "auto"},
+			{"profile acceptEdits", map[string]any{config.PermissionModeKey: "acceptEdits"}, nil, nil, "acceptEdits"},
+			{"profile plan", map[string]any{config.PermissionModeKey: "plan"}, nil, nil, "plan"},
+			{"profile bypass", map[string]any{config.PermissionModeKey: config.BypassMode}, nil, nil, config.BypassMode},
+			// A profile that sets no mode does not offer it (unsetOfferKeys): the override is dropped.
+			{"spawn auto, not offered", nil, map[string]any{config.PermissionModeKey: "auto"}, nil, config.ManualMode},
+			{"spawn auto over profile plan", map[string]any{config.PermissionModeKey: "plan"}, map[string]any{config.PermissionModeKey: "auto"}, nil, "auto"},
+			{"args mode", nil, nil, []string{"--permission-mode", "plan"}, "plan"},
+			{"older bool", map[string]any{"skip_permissions": true}, nil, nil, ""},
+		} {
+			l := New([]config.AgentConfig{{Name: "a", Bin: "claude", Base: tier.base, Args: c.args, Options: c.profile}}, fakeResolver{}, permDefs())
+			argv, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: tier.rt, Options: c.override})
+			if err != nil {
+				t.Fatalf("%s/%s: %v", tier.rt, c.name, err)
+			}
+			n := countArg(argv, "--permission-mode")
+			switch {
+			case c.want == "" && n != 0:
+				t.Errorf("%s/%s: want no --permission-mode: %v", tier.rt, c.name, argv)
+			case c.want != "" && (n != 1 || !argvHasPair(argv, "--permission-mode", c.want)):
+				t.Errorf("%s/%s: want one --permission-mode %s: %v", tier.rt, c.name, c.want, argv)
+			}
+		}
+	}
+}
+
+// A first message that spells a mode is the prompt operand, not a pick: the
+// session still starts in Manual.
+func TestUnsetModePromptDoesNotPickMode(t *testing.T) {
+	fakeClaudeOnPath(t)
+	l := permLauncher(config.BaseInherit, nil)
+	argv, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost, Prompt: "--permission-mode=auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.ArgsAskFirst(argv) {
+		t.Fatalf("argv does not ask first: %v", argv)
+	}
+}
+
+// A profile whose own args hold a "--" would put the added mode after it, where
+// Claude Code reads it as the prompt: the start is refused instead of running
+// in Claude Code's default while the page says Manual.
+func TestUnsetModeRefusedWhenArgsEndOptions(t *testing.T) {
+	fakeClaudeOnPath(t)
+	l := New([]config.AgentConfig{{Name: "a", Bin: "claude", Base: config.BaseInherit, Args: []string{"--", "hello"}}}, fakeResolver{}, permDefs())
+	_, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost})
+	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), "Manual") {
+		t.Fatalf("err = %v, want a refusal naming the profile and Manual", err)
+	}
+	// A mode the profile picks itself is its own choice: no refusal.
+	l = New([]config.AgentConfig{{Name: "a", Bin: "claude", Base: config.BaseInherit, Args: []string{"--", "hello"},
+		Options: map[string]any{config.PermissionModeKey: "plan"}}}, fakeResolver{}, permDefs())
+	if _, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost}); err != nil {
+		t.Fatalf("a picked mode must not be refused: %v", err)
+	}
+}

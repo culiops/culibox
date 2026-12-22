@@ -466,3 +466,58 @@ test("the spawn form: an open, empty Other... survives spawnSyncValues (a projec
   t.run("spawnSyncValues()");
   assert.strictEqual(t.run("getOptions()").model, "claude-opus-5-6");
 });
+
+// #472: the phone's editor has no consequence lines, so the empty Permission mode entry itself says what runs: Manual where
+// CuliBox adds it, else what the args in the form (not the saved profile: a Duplicate draft or typed args) or Claude Code decide.
+function permEditor(choices, args) {
+  const defs = [{ key: "permission_mode", label: "Permission mode", type: "enum", choices, bins: ["claude"] }];
+  const t = editorPage(defs);
+  t.els["pf-args"] = new Node("textarea", t.box.document);
+  t.els["pf-args"].value = (args || []).join("\n");
+  new vm.Script(appFn("pfPermUnsetLabel"), { filename: "app.js" }).runInContext(t.ctx);
+  t.run("renderPfOptions({})");
+  return optionTexts(t.at('[data-optkey="permission_mode"]'))[0];
+}
+
+test("the profile editor's empty Permission mode entry says what an unset mode runs, from the args in the form", () => {
+  const five = ["manual", "acceptEdits", "auto", "plan", "bypassPermissions"];
+  assert.strictEqual(permEditor(five), "(not set: Manual, asks first)");
+  assert.strictEqual(permEditor(["plan", "auto", "acceptEdits", "x"]), "(not set: Claude Code's default)");
+  assert.strictEqual(permEditor(five, ["--dangerously-skip-permissions"]), "(not set: Bypass, from its arguments)");
+  assert.strictEqual(permEditor(five, ["--permission-mode", "bypassPermissions"]), "(not set: Bypass, from its arguments)");
+  assert.strictEqual(permEditor(five, ["  --permission-mode=plan  "]), "(not set: its arguments decide)");
+  assert.strictEqual(permEditor(five, ["--", "--permission-mode=plan"]), "(not set: Manual, asks first)");
+  // Without the helper (an older harness), the entry stays as it was.
+  const t = editorPage([{ key: "permission_mode", label: "Permission mode", type: "enum", choices: five, bins: ["claude"] }]);
+  t.run("renderPfOptions({})");
+  assert.strictEqual(optionTexts(t.at('[data-optkey="permission_mode"]'))[0], "(not set)");
+});
+
+test("the profile editor's empty Permission mode entry says Bypass while an older bypass bool is ticked, and redraws when it changes", () => {
+  const five = ["manual", "acceptEdits", "auto", "plan", "bypassPermissions"];
+  const defs = [
+    { key: "permission_mode", label: "Permission mode", type: "enum", choices: five, bins: ["claude"] },
+    { key: "yolo", label: "Skip permissions", type: "bool", flag: "--dangerously-skip-permissions", bins: ["claude"] },
+  ];
+  const t = editorPage(defs);
+  t.els["pf-args"] = new Node("textarea", t.box.document);
+  new vm.Script(appFn("pfPermUnsetLabel"), { filename: "app.js" }).runInContext(t.ctx);
+  // The server passes --dangerously-skip-permissions and adds no Manual (config.UnsetModeAsksFirst), so the entry must not say Manual.
+  t.run("renderPfOptions({ yolo: true })");
+  assert.strictEqual(optionTexts(t.at('[data-optkey="permission_mode"]'))[0], "(not set: Bypass, from an older setting)");
+  t.run("renderPfOptions({ yolo: false })");
+  assert.strictEqual(optionTexts(t.at('[data-optkey="permission_mode"]'))[0], "(not set: Manual, asks first)");
+  // A bool for another bin does not count.
+  const u = editorPage([defs[0], Object.assign({}, defs[1], { bins: ["codex"] })]);
+  u.els["pf-args"] = new Node("textarea", u.box.document);
+  new vm.Script(appFn("pfPermUnsetLabel"), { filename: "app.js" }).runInContext(u.ctx);
+  u.run("renderPfOptions({ yolo: true })");
+  assert.strictEqual(optionTexts(u.at('[data-optkey="permission_mode"]'))[0], "(not set: Manual, asks first)");
+  // Ticking or unticking the bool redraws the options from the form, like the args do.
+  assert.match(APP, /isLegacyBypassDef\(o\)\) ctrl\.onchange = \(\) => renderPfOptions\(readForm\(\)\.options, true\);/);
+});
+
+test("the editor redraws its options when the args change, so the empty Permission mode entry follows them", () => {
+  assert.match(APP, /\$\("pf-args"\)\.addEventListener\("input", \(\) => \{\s*renderPfOptions\(readForm\(\)\.options, true\);/);
+  assert.doesNotMatch(APP, /pfPermSrc/, "no flags kept from the saved profile");
+});

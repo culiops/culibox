@@ -4812,7 +4812,9 @@ function syncCritRmRow() {
       el.textContent = text;
       el.hidden = text === "";
     };
-    set("mode", permModeLine(v));
+    const p = currentProfile();
+    const def = p && Array.isArray(p.options) ? p.options.find((o) => o && o.key === PERM_MODE_KEY) : null;
+    set("mode", permModeLineFor(v, def ? def.choices : undefined, p || {}));
     set("legacy", mode.dataset.legacy === "1" && v === BYPASS_MODE ? CRIT_RM_COPY.legacy(mode.dataset.legacyLabel || "") : "");
   }
   const where = spawnWhere();
@@ -4954,6 +4956,23 @@ function buildSeg(el, choices, value, onChange) {
 // seeing the alternatives beats saving the space a select would — and
 // anything wider (the built-in Model) stays a plain <select> so it
 // cannot overflow a narrow column. A bool option is always a checkbox.
+// pfPermUnsetLabel: the empty entry of an enum. For Permission mode it says what an unset mode runs (#472), since this editor has no
+// consequence lines: Manual where CuliBox adds it (spawnform.js permModeUnsetAsks), else what the args in the form (spawnform.js
+// argsPermSrc: a Duplicate draft's or typed ones, not the saved profile's) or Claude Code decide. The pf-args input redraws it.
+// An older bypass bool ticked in the form (current) also decides: the server passes its flag and adds no Manual
+// (config.UnsetModeAsksFirst); ticking it redraws too.
+function pfPermUnsetLabel(o, current) {
+  if (!o || o.key !== "permission_mode" || typeof permModeUnsetAsks !== "function") return "(not set)";
+  const bin = $("pf-bin") ? $("pf-bin").value.trim() : "";
+  if (typeof isLegacyBypassDef === "function" && (optionDefs || []).some((d) => isLegacyBypassDef(d) && optApplies(d, bin) && (current || {})[d.key] === true)) {
+    return "(not set: Bypass, from an older setting)";
+  }
+  const argsEl = $("pf-args");
+  const src = argsEl ? argsPermSrc(String(argsEl.value || "").split("\n").map((s) => s.trim()).filter(Boolean)) : {};
+  if (src.bypass_args === true) return "(not set: Bypass, from its arguments)";
+  if (src.mode_args === true) return "(not set: its arguments decide)";
+  return permModeUnsetAsks(o.choices) ? "(not set: Manual, asks first)" : "(not set: Claude Code's default)";
+}
 function renderPfOptions(current, keepOpen) {
   current = current || {};
   // keepOpen (the command field's re-render, from readForm's values): a Model with Other... open and an empty field is not in those
@@ -4973,6 +4992,8 @@ function renderPfOptions(current, keepOpen) {
       ctrl.type = "checkbox";
       ctrl.checked = current[o.key] === true;
       lbl.textContent = o.label || o.key;
+      // An older bypass bool decides what an unset Permission mode runs (pfPermUnsetLabel).
+      if (typeof isLegacyBypassDef === "function" && isLegacyBypassDef(o)) ctrl.onchange = () => renderPfOptions(readForm().options, true);
     } else {
       lbl.className = "flab";
       lbl.textContent = o.label || o.key;
@@ -4990,7 +5011,7 @@ function renderPfOptions(current, keepOpen) {
         ctrl = document.createElement("select");
         ctrl.className = "fld";
         const none = document.createElement("option");
-        none.value = ""; none.textContent = "(not set)";
+        none.value = ""; none.textContent = typeof pfPermUnsetLabel === "function" ? pfPermUnsetLabel(o, current) : "(not set)";
         ctrl.appendChild(none);
         for (const c of choices) {
           const co = document.createElement("option");
@@ -6787,6 +6808,10 @@ $("pf-egress-open").addEventListener("change", () => {
 $("pf-bin").addEventListener("input", () => {
   renderPfOptions(readForm().options, true);
   syncPfReplyable();
+});
+// The args decide what an unset Permission mode runs (pfPermUnsetLabel): redraw the options as they change.
+$("pf-args").addEventListener("input", () => {
+  renderPfOptions(readForm().options, true);
 });
 $("pf-cwd").addEventListener("change", () => {
   $("pf-cwd-custom").hidden = $("pf-cwd").value !== "__custom__";

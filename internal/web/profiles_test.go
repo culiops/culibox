@@ -343,13 +343,21 @@ func TestProfileViewCarriesControlFields(t *testing.T) {
 		{Name: "claude", Bin: "claude", Replyable: true},
 		{Name: "yolo", Bin: "/usr/local/bin/claude", Args: []string{"--permission-mode", "bypassPermissions"}},
 		{Name: "bash", Bin: "bash", Replyable: true},
+		{Name: "planner", Bin: "claude", Args: []string{"--permission-mode=plan"}},
 	}
 	pm := NewProfileManager(seeds, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
 	got := map[string]ProfileView{}
 	for _, v := range pm.Views() {
 		got[v.Name] = v
 	}
-	if v := got["claude"]; !v.AcceptsPrompt || !v.Claude || !v.Replyable || v.BypassArgs {
+	// #472: ModeArgs says the profile's own args pick a mode, so the page does not claim the unset Manual.
+	if v := got["planner"]; !v.ModeArgs || v.BypassArgs {
+		t.Errorf("planner view = %+v", v)
+	}
+	if !got["yolo"].ModeArgs {
+		t.Errorf("yolo: a bypass in args picks a mode too")
+	}
+	if v := got["claude"]; !v.AcceptsPrompt || !v.Claude || !v.Replyable || v.BypassArgs || v.ModeArgs {
 		t.Errorf("claude view = %+v", v)
 	}
 	if v := got["yolo"]; !v.Claude || v.Replyable || !v.BypassArgs {

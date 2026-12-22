@@ -80,7 +80,7 @@ test("a legacy bool that is FALSE is not Bypass: the enum is offered with nothin
   assert.strictEqual(seg(t).dataset.value, "", "no button pressed");
   assert.strictEqual(seg(t).dataset.legacy, undefined);
   assert.doesNotMatch(rowText(seg(t)), /older form/);
-  assert.match(rowText(seg(t)), /Claude Code's default\. On current versions that is Auto\./);
+  assert.match(rowText(seg(t)), /Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands\./);
   assert.strictEqual(t.run("dialogOptions()").permission_mode, "");
   assert.strictEqual(t.els["spawn-bypass-warn"].hidden, true, "no replies warning");
   assert.strictEqual(crit(t).disabled, true, "the critical-rm row is dimmed");
@@ -134,6 +134,20 @@ test("a profile whose own args turn Bypass on says so under Permission mode", ()
   const u = page(prof({ options: [Object.assign({}, MODE, { value: "plan" })] }), { runtime: "box", clone: true });
   u.run("renderOptions()");
   assert.doesNotMatch(rowText(seg(u)), /own arguments/);
+});
+
+// #472 review: the unset line in New session follows what the server will run.
+test("an unset mode the profile's own args decide does not read as Manual in New session", () => {
+  const off = Object.assign({}, LEGACY, { value: false });
+  const b = page(prof({ legacy_bypass_key: "yolo", bypass_args: true, mode_args: true, options: [off, MODE, CRIT] }), { runtime: "box", clone: true });
+  b.run("renderOptions()");
+  b.run("syncSpawnExtras(false)");
+  assert.doesNotMatch(rowText(seg(b)), /Not set: CuliBox starts/);
+  assert.match(rowText(seg(b)), /Runs every action without asking\./);
+  const m = page(prof({ legacy_bypass_key: "yolo", mode_args: true, options: [off, MODE, CRIT] }), { runtime: "box", clone: true });
+  m.run("renderOptions()");
+  m.run("syncSpawnExtras(false)");
+  assert.match(rowText(seg(m)), /This project's own arguments set the mode\./);
 });
 
 test("a config.json permission_mode def with other choices shows them as written and has no line for them", () => {

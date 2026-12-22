@@ -15,7 +15,7 @@
 // script's const is in the shared scope, not on globalThis); under node they are required.
 function pfvPerm() {
   return typeof PERM_MODE_KEY !== "undefined"
-    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, permModeLabel, permModeLine, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, BYPASS_MODE, isLegacyBypassDef }
+    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, PERM_MODE_ARGS_LINE, permModeLabel, permModeLine, permModeUnsetAsks, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, BYPASS_MODE, isLegacyBypassDef }
     : require("./spawnform.js");
 }
 
@@ -421,9 +421,21 @@ function pfvMoreRows(view, doc, a, x) {
   if (pfvDep("profHasAgentOptions", "./spawnpreview.js")(a)) {
     rows.push(pfvRow("Model", a.model || "agent's default"));
     rows.push(pfvRow("Effort", a.effort || "agent's default"));
-    const mode = pfvAgentModeRows(view, doc, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
+    const bin = pfvText(pfvField(view, doc, "bin")) || a.bin;
+    const mode = pfvAgentModeRows(view, doc, x.defs, bin);
     const m = mode.find((r) => r.kind === "Mode");
-    rows.push(pfvRow("Permissions", m ? m.name : "default", { sub: m ? m.sub : "" }));
+    if (m) rows.push(pfvRow("Permissions", m.name, { sub: m.sub }));
+    else {
+      // Unset: the profile's own args decide it when they pick a mode (Bypass or another); else the server passes Manual where the
+      // def can (#472, config.UnsetModeAsksFirst); else the agent's own default.
+      const sf = pfvPerm();
+      const pv = view && typeof view === "object" ? view : {};
+      const def = (Array.isArray(x.defs) ? x.defs : []).find((d) => d && d.key === sf.PERM_MODE_KEY && sf.optionDefApplies(d, bin));
+      const asks = !!def && sf.permModeUnsetAsks(def.choices);
+      if (pv.bypass_args === true) rows.push(pfvRow("Permissions", sf.permModeLabel(sf.BYPASS_MODE), { sub: sf.permModeLine(sf.BYPASS_MODE) + " " + sf.CRIT_RM_COPY.args }));
+      else if (pv.mode_args === true) rows.push(pfvRow("Permissions", "set by its arguments", { sub: sf.PERM_MODE_ARGS_LINE }));
+      else rows.push(pfvRow("Permissions", asks ? sf.permModeLabel("manual") : "default", { sub: asks ? sf.permModeLine("", def.choices) : "" }));
+    }
     for (const r of mode) if (r.kind === "Option") rows.push(pfvRow(r.name, "on"));
   } else {
     rows.push(pfvRow("Command", pfvText(pfvField(view, doc, "bin")) || a.bin || "agent"));

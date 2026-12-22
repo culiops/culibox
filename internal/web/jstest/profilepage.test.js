@@ -8438,7 +8438,8 @@ const PM_DEFS = OPTION_DEFS.concat([
   { key: "skip_critical_rm_prompt", label: "Skip the critical-rm prompt", type: "bool", tier: "box", bins: ["claude"] },
   { key: "skip_permissions_legacy", label: "Skip permissions", type: "bool", flag: "--dangerously-skip-permissions", bins: ["claude"] },
 ]);
-const PM_UNSET = "Claude Code's default. On current versions that is Auto.";
+const PM_UNSET = "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.";
+const PM_UNSET_AGENT = "Claude Code's default. On current versions that is Auto.";
 const PM_CLONE = "The agent works on its own copy of the repo.";
 const PM_INPLACE = "Your own folder is mounted live. With this on, the agent can delete it, and everything in it, without asking.";
 const agentHints = (t) => texts(blockOf(t, "more"), "pfv-hint").join(" ");
@@ -8584,12 +8585,43 @@ test("Agent: the profile's own arguments that turn Bypass on say so and keep cri
   assert.ok(!agentHints(plain).includes("own arguments"));
 });
 
+// #472 review: with no mode set, a profile whose own args turn Bypass on runs in Bypass (CuliBox adds no Manual), and one whose
+// args pick another mode runs in that: neither may read as the unset Manual.
+test("Agent: an unset mode the profile's own arguments decide does not read as Manual", async () => {
+  const withArgs = (f) => PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, f) : p));
+  const b = await pmPage({ options: {} }, { profiles: withArgs({ bypass_args: true, mode_args: true }) });
+  assert.ok(!agentHints(b).includes(PM_UNSET));
+  assert.ok(agentHints(b).includes("Runs every action without asking."));
+  assert.ok(agentHints(b).includes("This project's own arguments also turn Bypass on."));
+  const m = await pmPage({ options: {} }, { profiles: withArgs({ mode_args: true }) });
+  assert.ok(!agentHints(m).includes(PM_UNSET));
+  assert.ok(agentHints(m).includes("This project's own arguments set the mode."));
+});
+
 test("Agent: a config.json choice outside the five shows as it is, with no line of its own", async () => {
   const defs = PM_DEFS.map((d) => (d.key === "permission_mode" ? Object.assign({}, d, { choices: ["default", "plan", "bypassPermissions"] }) : d));
   const t = await pmPage({ options: { permission_mode: "default" } }, { optionDefs: defs });
   assert.deepStrictEqual(modeSeg(t).children.map((b) => b.textContent), ["default", "Plan", "Bypass"]);
   assert.strictEqual(modeSeg(t).dataset.value, "default");
   assert.ok(!agentHints(t).includes(PM_UNSET));
+});
+
+// #472: unset starts in Manual only where the def can pass it. A config.json def with no manual choice leaves Claude Code's own
+// default, and the line says so; with more than six choices the select's empty entry says the same.
+test("Agent: the unset line follows whether the def offers Manual", async () => {
+  const noManual = PM_DEFS.map((d) => (d.key === "permission_mode" ? Object.assign({}, d, { choices: ["plan", "auto"] }) : d));
+  const t = await pmPage({ options: {} }, { optionDefs: noManual });
+  assert.ok(agentHints(t).includes(PM_UNSET_AGENT));
+  assert.ok(!agentHints(t).includes(PM_UNSET));
+  const seven = ["manual", "acceptEdits", "auto", "plan", "bypassPermissions", "dontAsk", "x1"];
+  const many = PM_DEFS.map((d) => (d.key === "permission_mode" ? Object.assign({}, d, { choices: seven }) : d));
+  const m = await pmPage({ options: {} }, { optionDefs: many });
+  assert.strictEqual(modeSeg(m).children[0].textContent, "not set: Manual");
+  assert.ok(agentHints(m).includes(PM_UNSET));
+  const manyNoManual = PM_DEFS.map((d) => (d.key === "permission_mode" ? Object.assign({}, d, { choices: seven.slice(1).concat(["x2"]) }) : d));
+  const n = await pmPage({ options: {} }, { optionDefs: manyNoManual });
+  assert.strictEqual(modeSeg(n).children[0].textContent, "not set: Claude Code's default");
+  assert.ok(agentHints(n).includes(PM_UNSET_AGENT));
 });
 
 test("Agent: a profile with no legacy bool writes no legacy key when a mode is picked", async () => {

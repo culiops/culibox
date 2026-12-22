@@ -11,7 +11,7 @@ const ACCT_LOGIN_LABEL = "Log in on this machine (not for boxes)";
 const ACCT_LOGIN_TITLE = "Starts Claude Code on this machine, not contained, so you can run /login. Boxes cannot use this login.";
 const ACCT_LOGIN_CONFIRM = {
   title: "Log in on this machine?",
-  body: "This starts Claude Code on this machine, not in a box. It runs as you: your whole account, every file, key and network this machine has. It opens in an empty folder of its own, with the default permission mode, so it asks before it acts. Run /login in it, then end the session. Boxes cannot use this login: for boxes, paste a setup-token.",
+  body: "This starts Claude Code on this machine, not in a box. It runs as you: your whole account, every file, key and network this machine has. It opens in an empty folder of its own, in Manual permission mode, so it asks before it acts. Run /login in it, then end the session. Boxes cannot use this login: for boxes, paste a setup-token.",
   confirmLabel: "Start on this machine",
 };
 const ACCT_LOGIN_TOAST = "Run /login in the new session, then end it.";

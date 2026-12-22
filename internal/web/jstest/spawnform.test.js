@@ -8,7 +8,7 @@ const {
   runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText,
   spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE,
   spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC,
-  PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, effectiveMode, effectiveBypass, critRmView,
+  PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, permModeLineFor, enumOwnsLegacyBypass, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, effectiveMode, effectiveBypass, critRmView,
 } = require("../static/spawnform.js");
 const { spawnRuntimeDefault } = require("../static/tier.js");
 
@@ -45,7 +45,17 @@ test("the bypass warning shows only when replies are on for a bypass session", (
 test("permModeLabel and permModeLine give the approved words, and a raw label for an unknown choice", () => {
   assert.deepStrictEqual(["manual", "acceptEdits", "auto", "plan", "bypassPermissions"].map(permModeLabel), ["Manual", "Accept edits", "Auto", "Plan", "Bypass"]);
   assert.deepStrictEqual(PERM_MODE_LABELS, { manual: "Manual", acceptEdits: "Accept edits", auto: "Auto", plan: "Plan", bypassPermissions: "Bypass" });
-  assert.strictEqual(permModeLine(""), "Claude Code's default. On current versions that is Auto.");
+  assert.strictEqual(permModeLine(""), "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.");
+  // #472: unset starts in Manual only where the def can pass it; a def without a manual choice leaves Claude Code's own default.
+  assert.strictEqual(permModeLine("", ["manual", "plan"]), "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands.");
+  assert.strictEqual(permModeLine("", ["plan", "auto"]), "Claude Code's default. On current versions that is Auto.");
+  assert.strictEqual(permModeLine("plan", ["plan", "auto"]), "Reads and plans only. Changes nothing until you approve the plan.");
+  // permModeLineFor: an unset mode the profile's own args (or an older bool the enum does not own) decide is not the unset Manual.
+  assert.strictEqual(permModeLineFor("", undefined, {}), permModeLine(""));
+  assert.strictEqual(permModeLineFor("", undefined, { bypass_args: true }), "Runs every action without asking.");
+  assert.strictEqual(permModeLineFor("", undefined, { unowned: true }), "Runs every action without asking.");
+  assert.strictEqual(permModeLineFor("", undefined, { mode_args: true }), "This project's own arguments set the mode.");
+  assert.strictEqual(permModeLineFor("plan", undefined, { bypass_args: true, mode_args: true }), "Reads and plans only. Changes nothing until you approve the plan.");
   assert.strictEqual(permModeLine("manual"), "Asks you before edits and commands.");
   assert.strictEqual(permModeLine("acceptEdits"), "Edits files without asking. Still asks before other commands.");
   assert.strictEqual(permModeLine("auto"), "A classifier reviews each action and blocks risky ones. Asks you less.");

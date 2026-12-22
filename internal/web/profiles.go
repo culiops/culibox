@@ -91,6 +91,10 @@ type ProfileView struct {
 	// BypassArgs: the profile's own args already bypass permission checks, so
 	// the spawn form must warn when replies are on even with the option off.
 	BypassArgs bool `json:"bypass_args,omitempty"`
+	// ModeArgs: the profile's own args pick a permission mode (any, Bypass
+	// included), so CuliBox adds no Manual for an unset mode (#472) and the
+	// page must not say it does.
+	ModeArgs bool `json:"mode_args,omitempty"`
 	// LegacyBypassKey is the key of the older bypass bool the profile sets
 	// ("" when none), so the UI can show it as the Permission mode's source.
 	LegacyBypassKey string `json:"legacy_bypass_key,omitempty"`
@@ -1001,6 +1005,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			Claude:          launcher.IsClaudeBin(a.Bin),
 			Replyable:       a.Replyable && launcher.IsClaudeBin(a.Bin),
 			BypassArgs:      argsBypassPermissions(a.Args),
+			ModeArgs:        config.ArgsPickMode(a.Args),
 			LegacyBypassKey: config.LegacyBypassKey(m.optDefs, a),
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
