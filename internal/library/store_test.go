@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -745,6 +746,96 @@ func TestStoreSweepVersions(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
 		t.Errorf("the sweep followed the versions link: %v", err)
+	}
+}
+
+// Without library.json nobody knows which versions are live: it can be moved aside
+// for a repair and come back.
+func TestStoreSweepKeepsAllWhileThereIsNoList(t *testing.T) {
+	ts := newTestStore(t)
+	for _, e := range []Entry{skillEntry("s1", 'a'), pluginEntry("p1", 'b')} {
+		if err := ts.Add(e, ts.stage(t, e.Name), "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(ts.data, DirName, FileName)
+	aside := filepath.Join(t.TempDir(), FileName)
+	if err := os.Rename(file, aside); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(ts.data, nil, nil)
+		if err != nil || s.LoadErr() != nil {
+			t.Fatalf("%v, load error %v", err, s.LoadErr())
+		}
+		s.SetLogf(func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+		return s
+	}
+	dirs := []string{"skill/s1/" + commitOf('a'), "plugin/p1/" + commitOf('b')}
+	kept := func(when string) {
+		t.Helper()
+		for _, d := range dirs {
+			if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", d, "files", "SKILL.md")); err != nil {
+				t.Errorf("%s: %v", when, err)
+			}
+		}
+	}
+	s := open()
+	if err := s.SweepVersions(); err != nil {
+		t.Error(err)
+	}
+	kept("a start without the file")
+	if want := []string{"library: keeping the version folders of skills and plugins the Library does not name: library.json was not there to read"}; !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q", said, want)
+	}
+	if err := os.Rename(aside, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepVersions(); err != nil {
+		t.Error(err)
+	}
+	kept("the file back, not read")
+	said = nil
+	s = open()
+	if err := s.SweepVersions(); err != nil {
+		t.Error(err)
+	}
+	kept("the next start")
+	if _, ok := s.Get(KindSkill, "s1"); !ok || len(said) != 0 {
+		t.Errorf("entry %v, said %q", ok, said)
+	}
+	// Moved aside once more, and then a write makes a new list.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	if err := s.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepVersions(); err != nil || len(said) != 0 {
+		t.Errorf("%v, said %q", err, said)
+	}
+	for _, d := range dirs {
+		if _, err := os.Lstat(filepath.Join(ts.data, DirName, "versions", d)); !os.IsNotExist(err) {
+			t.Errorf("after a write: %s: %v", d, err)
+		}
+	}
+}
+
+// A new computer has no list and nothing to say about it.
+func TestStoreSweepOfANewLibrary(t *testing.T) {
+	ts := newTestStore(t)
+	ts.SetLogf(t.Errorf)
+	if err := ts.SweepVersions(); err != nil {
+		t.Error(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ts.data, DirName, "versions", "skill"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.SweepVersions(); err != nil {
+		t.Error(err)
 	}
 }
 

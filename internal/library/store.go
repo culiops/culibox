@@ -1023,6 +1023,10 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 func (s *Store) hasList() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.hasListLocked()
+}
+
+func (s *Store) hasListLocked() bool {
 	_, err := os.Lstat(filepath.Join(s.dir, FileName))
 	return err == nil && s.listed
 }
@@ -1197,7 +1201,9 @@ func (v Version) clone() Version {
 // never followed). The folders of a row the file keeps but this build left
 // out are left alone. It is cleanup after a failed removal and is not audited. It
 // refuses to run when library.json was not loaded, since then nothing says
-// what is live. Kind folders this build does not know are left alone.
+// what is live. The same without a list (hasList), which is no error: it removes
+// nothing and logs one line when there is something it keeps. Kind folders this
+// build does not know are left alone.
 func (s *Store) SweepVersions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1240,6 +1246,14 @@ func (s *Store) SweepVersions() error {
 		if err := removeRel(root, rel); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if !s.hasListLocked() {
+		if s.logf != nil && slices.ContainsFunc(list("versions"), func(kd fs.DirEntry) bool {
+			return kd.IsDir() && Kind(kd.Name()).Known() && len(list(path.Join("versions", kd.Name()))) > 0
+		}) {
+			s.logf("library: keeping the version folders of skills and plugins the Library does not name: %s was not there to read", FileName)
+		}
+		return errors.Join(errs...)
 	}
 	for _, kd := range list("versions") {
 		k := Kind(kd.Name())
