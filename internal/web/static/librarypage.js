@@ -10,7 +10,8 @@
 // that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
 // The update states, Update / Update…, "What is new" and Go back (1c) draw from libraryupdates.js: the row's update lines and its
 // action line are built here from that file's model (libuCell), and the flows it starts are in that file too.
-// The program folders table's row and the add step of a folder are libraryfolders.js'.
+// The program folders table's row and the add step of a folder are libraryfolders.js'; a tool's row, the check of a download and its
+// step 2 are librarytools.js'.
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
 // What the last GET /api/library returned: the entries, the update rows, and whether "Add from this machine" is wired.
@@ -25,6 +26,7 @@ const LIB_GROUPS = [
   { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
   { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
   { key: "folders", title: LIBF_KIND, glyph: "folder", kind: "folder" },
+  { key: "tools", title: "Tools", glyph: "wrench", kind: "tool" },
 ];
 
 // The Apps table of the catalog's apps, drawn after those above and only when the Library lists an app (an empty catalog draws no table): its
@@ -132,6 +134,7 @@ function libpEntryOf(kind, name) {
 function libpRow(r, kind) {
   const entry = libpEntryOf(kind, r.name);
   if (kind === "folder") return libfRow(r, entry);
+  if (kind === "tool") return libtRowNode(r, entry);
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
   // An added skill or plugin carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
@@ -210,16 +213,18 @@ function renderLibrary(view) {
   };
   const body = document.getElementById("library-body");
   if (!body) return;
-  // One line under each head, only where the update service is wired (`updates` is in the answer): W7 under MCP servers, W31 under
-  // Skills when the check is off.
+  // One line under a head: under MCP servers (W7) and under Skills when the check is off (W31), both only where the update service is
+  // wired (`updates` is in the answer); under Tools always.
   const up = libState.updates;
-  const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up) };
+  const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up), tools: typeof LIBT_HEAD === "string" ? LIBT_HEAD : "" };
   const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind), notes[g.key]));
   const appRows = libRowsFor(libState.entries, LIB_APPS_GROUP.kind);
   if (appRows.length) nodes.push(libpSection(LIB_APPS_GROUP, appRows, ""));
   body.replaceChildren(...nodes);
   // The head was painted before the answer came: draw it again when the answer changes whether its second button is there.
   if (libState.fromHost !== hadHostButton && typeof paintSettingsHead === "function") paintSettingsHead("library");
+  // A check of a download that the list names, and an install to follow (librarytools.js).
+  if (typeof libtAfterRender === "function") libtAfterRender(v);
 }
 
 // libpHostAvailable: the page's head draws "Add from this machine…" only when the server says it can (GET /api/library from_host).
@@ -281,8 +286,8 @@ const LIB_TAKEN = (name) => "The library already has an entry named " + name + "
 // The rest of the dialogs' words (the design's and the mocks').
 const LIB_ADD_TITLE = "Add from somewhere else";
 const LIB_ADD_LABEL = "Where is it?";
-const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo or https://mcp.example.com/mcp";
-const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins, or the address of an MCP server. " + LIBF_ADD_HELP; // P5, W4
+const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo, https://mcp.example.com/mcp or https://example.com/tool.tar.gz";
+const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins, the address of an MCP server, or a download of a program for Linux. " + LIBF_ADD_HELP; // P5, 3b, W4
 const LIB_ADD_CHECK = "Check";
 const LIB_ADD_CONFIRM = "Add to library";
 const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
@@ -417,8 +422,9 @@ function libpBusy() {
 }
 
 // libpAskAddress: step 1. The help line sits under the input (askDialog has no slot there) and leaves with the dialog; after a
-// refusal the server's words take its place. -> {outcome, value}
-async function libpAskAddress(address, note) {
+// refusal the server's words take its place. Under them sits the Fingerprint field of a download (librarytools.js, `dl`); a refusal
+// about the fingerprint (dl.under) is said there. -> {outcome, value, fingerprint}
+async function libpAskAddress(address, note, dl) {
   const opts = {
     title: LIB_ADD_TITLE, input: true, label: LIB_ADD_LABEL, placeholder: LIB_ADD_PLACEHOLDER,
     confirmLabel: LIB_ADD_CHECK, cancelLabel: "Cancel", wide: true,
@@ -430,14 +436,17 @@ async function libpAskAddress(address, note) {
   const asked = askDialog(opts);
   const input = document.getElementById("ask-input");
   const ok = document.getElementById("ask-ok");
-  const help = libpHelp(note || LIB_ADD_HELP, !!note);
+  const under = !!dl && dl.under && typeof libtFingerprintField === "function";
+  const help = libpHelp((!under && note) || LIB_ADD_HELP, !under && !!note);
+  let field = null;
   if (input) {
     input.after(help);
     if (ok) libpGate(ok, input);
+    if (dl && typeof libtFingerprintField === "function") field = libtFingerprintField(input, help, ok, dl, under ? note : "");
   }
   const r = await asked;
   help.remove();
-  return r;
+  return Object.assign({ fingerprint: field ? field.take() : "" }, r);
 }
 
 // libpKv: one row of the step 2 grid: the label, the value (a string, or a node when the cell holds more: the token step; amber when it
@@ -693,8 +702,9 @@ const libpStr = (v) => (typeof v === "string" ? v : "");
 let libpAdding = false;
 
 // libpAddStart: the page head's one action. Step 1 asks for an address; a refusal asks again with the typed address; step 2 shows
-// what the check found (skills, an MCP server, a plugin or a folder of programs); adding reloads the list. A marketplace answer first asks which plugin
-// (libraryplugins.js): what it returns is the next request to check, which goes the same way as a typed address.
+// what the check found (skills, an MCP server, a plugin, a folder of programs or a tool); adding reloads the list. A marketplace answer first asks which plugin
+// (libraryplugins.js): what it returns is the next request to check, which goes the same way as a typed address. A download's check runs
+// on in the server, so the page holds it (librarytools.js): while it does, this action shows that check instead of asking for an address.
 async function libpAddStart() {
   if (libpAdding) return;
   libpAdding = true;
@@ -702,33 +712,48 @@ async function libpAddStart() {
     let address = "";
     let note = "";
     let next = null; // a request to check without asking for an address first
+    // Step 1's Fingerprint field: what was typed, the address CuliBox wants one for, and whether `note` is about it.
+    const dl = { fingerprint: "", askFor: "", under: false };
     for (;;) {
-      if (next === null) {
-        const r = await libpAskAddress(address, note);
-        if (r.outcome !== "confirm") return;
-        address = String(r.value).trim();
-        next = { address };
-      } else if (typeof next.address === "string") {
-        address = next.address; // a refusal below asks again with the address that was checked
-      }
-      const body = next;
-      next = null;
-      // The page's Add button carries the pending line (the dialog is closed while the server checks).
-      const btn = document.getElementById("set-act-library") || document.createElement("span");
-      let res;
-      try {
-        res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost(body)));
-      } catch (e) {
-        note = e.message;
-        continue;
-      }
       let out;
-      if (res && res.kind === "mcp") out = await libpMcpStep(res);
-      else if (res && res.kind === "marketplace") out = await libp2Which(res, address);
-      else if (res && res.kind === "plugin") out = await libp2Step(res);
-      else if (res && res.kind === "folder") out = await libfStep(res);
-      else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
-      else out = { again: LIB_BAD_ANSWER };
+      const held = typeof libtHeld === "function" ? libtHeld() : null;
+      if (held) {
+        address = held.address;
+        dl.fingerprint = held.fingerprint;
+        out = await libtShow(held);
+      } else {
+        if (next === null) {
+          const r = await libpAskAddress(address, note, dl);
+          if (r.outcome !== "confirm") return;
+          address = String(r.value).trim();
+          next = r.fingerprint ? { address, fingerprint: r.fingerprint } : { address };
+        } else if (typeof next.address === "string") {
+          address = next.address; // a refusal below asks again with the address that was checked
+        }
+        const body = next;
+        next = null;
+        // The page's Add button carries the pending line (the dialog is closed while the server checks).
+        const btn = document.getElementById("set-act-library") || document.createElement("span");
+        let res;
+        try {
+          res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost(body)));
+        } catch (e) {
+          note = e.message;
+          dl.under = e.code === "no_fingerprint";
+          if (dl.under) dl.askFor = address;
+          continue;
+        }
+        if (res && res.kind === "tool" && res.tool && typeof libtHold === "function") {
+          libtHold(res.check, address, dl.fingerprint, res.tool);
+          continue;
+        }
+        if (res && res.kind === "mcp") out = await libpMcpStep(res);
+        else if (res && res.kind === "marketplace") out = await libp2Which(res, address);
+        else if (res && res.kind === "plugin") out = await libp2Step(res);
+        else if (res && res.kind === "folder") out = await libfStep(res);
+        else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
+        else out = { again: LIB_BAD_ANSWER };
+      }
       if (out === "cancel") return;
       if (out === "added") {
         await loadLibrary();
@@ -739,6 +764,8 @@ async function libpAddStart() {
         continue;
       }
       note = out.again;
+      dl.under = out.under === true;
+      if (out.askFingerprint) dl.askFor = address;
     }
   } finally {
     libpAdding = false;

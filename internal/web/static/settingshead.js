@@ -35,7 +35,10 @@ function settingsHeadSpec(tab, info) {
       return {
         title: "Library",
         desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
-        action: { id: "set-act-library", label: "Add from somewhere else…" },
+        // While the page holds the check of a download, the button says how it stands (info.libraryCheck, librarytools.js).
+        action: info && info.libraryCheck
+          ? { id: "set-act-library", label: info.libraryCheck.label, busy: info.libraryCheck.busy }
+          : { id: "set-act-library", label: "Add from somewhere else…" },
         // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
         // painted on the desktop page only.
         more: i.libraryFromHost === true ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
@@ -148,6 +151,12 @@ function settingsHeadAction(action) {
   b.className = "btn";
   // Add account carries the shared add glyph (#168 G2 12); the other actions stay words (their glyphs are not drawn).
   if (action.id === "set-act-accounts") b.appendChild(uiIcon(ICON_ACTION.add, { size: 14 }));
+  if (action.busy) {
+    const dot = document.createElement("span");
+    dot.className = "dot libt-dot";
+    dot.setAttribute("aria-hidden", "true");
+    b.appendChild(dot);
+  }
   b.appendChild(document.createTextNode(action.label));
   if (action.menu) {
     const caret = document.createElement("span");
@@ -177,6 +186,7 @@ function paintSettingsHead(tab) {
   const info = {
     version: about ? about.textContent.trim() : "", accountsLead: "",
     libraryFromHost: typeof libpHostAvailable === "function" && libpHostAvailable(), // librarypage.js
+    libraryCheck: typeof libtHeadState === "function" ? libtHeadState() : null, // librarytools.js
   };
   let rest = "";
   if (tab === "accounts") {
