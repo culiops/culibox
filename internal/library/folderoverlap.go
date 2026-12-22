@@ -24,6 +24,7 @@ var readHostMounts = box.ReadHostMounts
 // mountTable is what is asked of box.HostMounts.
 type mountTable interface {
 	Alias(p, dir string) (bool, error)
+	PartMountedIn(dir, ws string) (bool, error)
 	MountedAt(p string) bool
 	MountsIn(dir string) bool
 }
@@ -90,6 +91,18 @@ func overlapOf(folder string, pl WritablePlace, mounts mountTable, fold bool) (o
 		}
 		if holds, err = mounts.Alias(pl.Path, folder); err != nil {
 			return o, err
+		}
+		// A part of the folder mounted in the place is written there, and a part
+		// of the place mounted in the folder is written here.
+		if !inside && !holds {
+			if inside, err = mounts.PartMountedIn(folder, pl.Path); err != nil {
+				return o, err
+			}
+		}
+		if !inside && !holds {
+			if holds, err = mounts.PartMountedIn(pl.Path, folder); err != nil {
+				return o, err
+			}
 		}
 	}
 	switch {

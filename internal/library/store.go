@@ -217,7 +217,10 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	f, err := root.Open(FileName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, nil
+			// A link to nothing is a list that is gone, not one never made.
+			if _, lerr := root.Lstat(FileName); errors.Is(lerr, fs.ErrNotExist) {
+				return nil, nil, nil, nil
+			}
 		}
 		return nil, nil, nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, file, err)
 	}

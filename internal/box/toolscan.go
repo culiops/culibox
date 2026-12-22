@@ -102,53 +102,109 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	return rel != "", err
 }
 
+// unreadDirError is a protected directory whose path cannot be read, so nothing
+// can be compared with it.
+type unreadDirError struct{ err error }
+
+func (e *unreadDirError) Error() string { return e.err.Error() }
+func (e *unreadDirError) Unwrap() error { return e.err }
+
 // overlap says how ws, a resolved path, shows dir or a part of it under another
-// path: "it is", "it is inside", "it contains", or "" when it does not.
+// path: "it is", "it is inside", "it contains", or "" when it does not. A part
+// of dir in ws reads as "it contains", a part of ws in dir as "it is inside".
 func (h HostMounts) overlap(ws, dir string) (string, error) {
-	dw, err := WalkPath(dir)
-	if errors.Is(err, syscall.ELOOP) {
+	if _, err := WalkPath(dir); errors.Is(err, syscall.ELOOP) {
 		return "", nil // it leads to no folder now
-	}
-	if err != nil {
-		return "", err
+	} else if err != nil {
+		return "", &unreadDirError{err}
 	}
 	in, err := h.Alias(ws, dir)
 	if err != nil {
 		return "", err
 	}
 	holds, err := h.Alias(dir, ws)
-	switch {
-	case err != nil:
+	if err != nil {
 		return "", err
+	}
+	if !in && !holds {
+		if holds, err = h.PartMountedIn(dir, ws); err != nil {
+			return "", err
+		}
+	}
+	if !in && !holds {
+		if in, err = h.PartMountedIn(ws, dir); err != nil {
+			return "", err
+		}
+	}
+	switch {
 	case in && holds:
 		return "it is", nil
 	case in:
 		return "it is inside", nil
-	case holds || h.partMountedIn(dw.Folder, ws):
+	case holds:
 		return "it contains", nil
 	}
 	return "", nil
 }
 
-// partMountedIn reports whether a folder or a file of dir is mounted below ws,
-// which Alias does not say: dir itself is not in ws then. Both are physical
-// paths. The table alone decides, the disk is not asked.
-func (h HostMounts) partMountedIn(dir, ws string) bool {
-	md := mountOf(h.ms, dir)
-	if md == nil {
-		return false
+// PartMountedIn reports whether something mounted below the folder ws shows a
+// folder or a file of dir there, or holds dir. Alias does not say it: neither
+// path is in the other then. What is mounted below dir is a part of it too, so
+// one folder mounted in both is found. The table alone decides, the disk is not
+// asked. What two paths say by themselves is not asked here.
+func (h HostMounts) PartMountedIn(dir, ws string) (bool, error) {
+	if !h.read {
+		return false, errMountsNotRead
 	}
-	at := fsPath(md, dir)
+	if h.ms == nil {
+		return false, nil
+	}
+	ww, err := WalkPath(ws)
+	if err != nil {
+		return false, err
+	}
+	if h.below(ww.Folder) == "" {
+		return false, nil // the usual case, asked for every place a box can write
+	}
+	dw, err := WalkPath(dir)
+	if err != nil {
+		return false, err
+	}
+	md := mountOf(h.ms, dw.Folder)
+	if md == nil { // also a table without /, in which nothing can be seen
+		return false, &mountTableError{fmt.Errorf("it holds no mount for %s", dw.Folder)}
+	}
+	type source struct{ dev, path string }
+	parts := []source{{md.dev, fsPath(md, dw.Folder)}}
+	for _, m := range h.mountedBelow(dw.Folder) {
+		parts = append(parts, source{m.dev, m.root})
+	}
+	for _, m := range h.mountedBelow(ww.Folder) {
+		for _, part := range parts {
+			if m.dev != part.dev {
+				continue
+			}
+			_, below := relUnder(m.root, part.path)
+			_, above := relUnder(part.path, m.root)
+			if below || above {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// mountedBelow is the mounts strictly below the folder p that can be seen there.
+// p is a physical path.
+func (h HostMounts) mountedBelow(p string) []*mountEntry {
+	var out []*mountEntry
 	for i := range h.ms {
 		m := &h.ms[i]
-		if rel, ok := relUnder(m.point, ws); !ok || rel == "." || m.dev != md.dev {
-			continue
-		}
-		if _, ok := relUnder(m.root, at); ok && m.visibleIn(h.ms) {
-			return true
+		if rel, ok := relUnder(m.point, p); ok && rel != "." && m.visibleIn(h.ms) {
+			out = append(out, m)
 		}
 	}
-	return false
+	return out
 }
 
 // ToolScan is what ScanToolFolder found. A path in it is the first one of its
