@@ -24,7 +24,7 @@ import (
 
 func needUnpackTools(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"sh", "tar", "gzip", "unzip", "sha256sum", "install", "du", "find"} {
+	for _, tool := range []string{"sh", "tar", "gzip", "unzip", "sha256sum", "install", "du", "chmod", "setsid", "ps"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("no %s here", tool)
 		}
@@ -266,7 +266,7 @@ func TestUnpackScriptTooBig(t *testing.T) {
 		"one large file in a tar.gz": {unpackGzip(t, importTar(t, fileEntry("big", strings.Repeat("0", 1<<20)))), small},
 		"many files, each small":     {unpackGzip(t, importTar(t, many...)), small},
 		"files in a folder du cannot read": {unpackGzip(t, importTar(t, append([]importEntry{{name: "d/", typ: tar.TypeDir, mode: 0}},
-			fileEntry("d/a", strings.Repeat("0", 60<<10)), fileEntry("d/b", strings.Repeat("0", 60<<10)), fileEntry("after", "x"))...)), small},
+			importEntry{name: "d/e/", typ: tar.TypeDir, mode: 0}, fileEntry("d/e/a", strings.Repeat("0", 60<<10)), fileEntry("d/e/b", strings.Repeat("0", 60<<10)), fileEntry("after", "x"))...)), small},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -335,25 +335,24 @@ func TestUnpackScriptTooManyFiles(t *testing.T) {
 	})
 }
 
-// An unpack that would go on for ever is stopped while it runs, not judged after.
-func TestUnpackScriptStopsARunningUnpack(t *testing.T) {
+// fakeTar puts a program named tar first on the PATH and gives its folder. It runs
+// in the unpack's place, with the script's inputs, and may write its own files
+// beside itself, in $here.
+func fakeTar(t *testing.T, body string) (dir, path string) {
+	t.Helper()
 	needUnpackTools(t)
-	t.Parallel()
-	bin := t.TempDir()
-	pidFile := filepath.Join(bin, "pid")
-	fake := "#!/bin/sh\necho $$ > '" + pidFile + "'\ni=0\nwhile :; do head -c 32768 /dev/zero > \"$CULIBOX_TOOL_DIR/files/$i\"; i=$((i+1)); sleep 0.05; done\n"
-	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte(fake), 0o755); err != nil {
+	dir = t.TempDir()
+	script := "#!/bin/sh\nhere=${0%/*}\nfiles=$CULIBOX_TOOL_DIR/files\n" + body
+	if err := os.WriteFile(filepath.Join(dir, "tar"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	r := runUnpack(t, []byte("x"), map[string]string{"PATH": bin + ":" + os.Getenv("PATH"), "CULIBOX_TOOL_MAX_KB": "256"})
-	if r.code != unpackTooBigExit {
-		t.Errorf("exit %d\n%s", r.code, r.stderr)
-	}
-	if d := time.Since(start); d > 15*time.Second {
-		t.Errorf("it took %v", d)
-	}
-	b, err := os.ReadFile(pidFile)
+	return dir, dir + ":" + os.Getenv("PATH")
+}
+
+// pidIn is the process id a fake wrote.
+func pidIn(t *testing.T, file string) int {
+	t.Helper()
+	b, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,8 +360,136 @@ func TestUnpackScriptStopsARunningUnpack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pid
+}
+
+// wantUnpackerGone asks at once: the script waits for the unpacker before it ends,
+// so not even an exited process that nobody has collected may be left.
+func wantUnpackerGone(t *testing.T, pid int) {
+	t.Helper()
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		syscall.Kill(pid, syscall.SIGKILL)
-		t.Errorf("the unpacker still runs: %v", err)
+		t.Errorf("the unpacker is still there: %v", err)
 	}
+}
+
+// An unpack that would go on for long is stopped while it runs, not judged after,
+// and what it started goes with it, as the gzip of a tar does.
+func TestUnpackScriptStopsARunningUnpack(t *testing.T) {
+	t.Parallel()
+	bin, path := fakeTar(t, `echo $$ > "$here/pid"
+(
+	i=0
+	while [ $i -lt 600 ]; do head -c 32768 /dev/zero > "$files/$i"; i=$((i+1)); sleep 0.05; done
+) &
+echo $! > "$here/child"
+wait
+`)
+	start := time.Now()
+	r := runUnpack(t, []byte("x"), map[string]string{"PATH": path, "CULIBOX_TOOL_MAX_KB": "256"})
+	if r.code != unpackTooBigExit {
+		t.Errorf("exit %d\n%s", r.code, r.stderr)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("it took %v", d)
+	}
+	wantUnpackerGone(t, pidIn(t, filepath.Join(bin, "pid")))
+	// Its child belongs to init now, which collects it when it gets to it.
+	child := pidIn(t, filepath.Join(bin, "child"))
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(child)).Output()
+		st := strings.TrimSpace(string(out))
+		if st == "" || strings.HasPrefix(st, "Z") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the unpacker's child is still there: %s", st)
+		}
+	}
+}
+
+// The unpack stands still during a look, whatever makes that look slow.
+func TestUnpackScriptPausesForALook(t *testing.T) {
+	t.Parallel()
+	bin, path := fakeTar(t, `i=0
+while [ $i -lt 400 ]; do echo x > "$files/w$i"; i=$((i+1)); sleep 0.05; done
+`)
+	// A look takes six seconds once there is a file.
+	du := "#!/bin/sh\n[ \"$2\" != --inodes ] || [ ! -e \"$CULIBOX_TOOL_DIR/files/w0\" ] || sleep 6\nPATH=${PATH#*:} exec du \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "du"), []byte(du), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runUnpack(t, []byte("x"), map[string]string{"PATH": path, "CULIBOX_TOOL_MAX_FILES": "3"})
+	if r.code != unpackTooManyFilesExit {
+		t.Errorf("exit %d\n%s", r.code, r.stderr)
+	}
+	written, err := filepath.Glob(filepath.Join(r.dir, "files", "w*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At most 20 files a second: the paused unpack has one second, not seven.
+	if len(written) > 60 {
+		t.Errorf("%d files were written", len(written))
+	}
+}
+
+// An archive of very many unreadable folders made each look take a process for
+// every one of them, and wrote on meanwhile.
+func TestUnpackScriptManyUnreadableFolders(t *testing.T) {
+	t.Parallel()
+	// At most 5 MB a second, and 60 MB in all if nothing stops it.
+	_, path := fakeTar(t, `cd "$files" && seq 1 8000 | xargs mkdir -m 0
+i=0
+while [ $i -lt 240 ]; do head -c 262144 /dev/zero > "w$i"; i=$((i+1)); sleep 0.05; done
+sleep 60
+`)
+	r := runUnpack(t, []byte("x"), map[string]string{"PATH": path, "CULIBOX_TOOL_MAX_KB": "1024", "CULIBOX_TOOL_MAX_FILES": "100000"})
+	if r.code != unpackTooBigExit {
+		t.Errorf("exit %d\n%s", r.code, r.stderr)
+	}
+	written, err := filepath.Glob(filepath.Join(r.dir, "files", "w*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mb := len(written) / 4; mb > 20 {
+		t.Errorf("%d MB were written", mb)
+	}
+}
+
+// A paused unpack goes on after each look, also after one that failed in part.
+func TestUnpackScriptGoesOnAfterALook(t *testing.T) {
+	for name, chmod := range map[string]string{"": "", "chmod fails": "#!/bin/sh\nexit 1\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bin, path := fakeTar(t, `case " $* " in *" -cf "*) PATH=${PATH#*:} exec tar "$@" ;; esac
+for i in 1 2 3 4 5; do echo "$i" > "$files/$i"; sleep 0.5; done
+`)
+			if chmod != "" {
+				if err := os.WriteFile(filepath.Join(bin, "chmod"), []byte(chmod), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			names, _ := importRun(t, runUnpack(t, []byte("x"), map[string]string{"PATH": path}))
+			if want := []string{"1", "2", "3", "4", "5"}; !reflect.DeepEqual(names, want) {
+				t.Errorf("files = %q, want %q", names, want)
+			}
+		})
+	}
+}
+
+// A look that cannot measure ends the unpack instead of leaving it paused.
+func TestUnpackScriptLookThatCannotMeasure(t *testing.T) {
+	t.Parallel()
+	bin, path := fakeTar(t, `echo $$ > "$here/pid"
+sleep 60
+`)
+	// du answers until the unpack runs.
+	du := "#!/bin/sh\n[ ! -e \"${0%/*}/pid\" ] || exit 1\necho 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "du"), []byte(du), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runUnpack(t, []byte("x"), map[string]string{"PATH": path})
+	if r.code != unpackTooBigExit {
+		t.Errorf("exit %d\n%s", r.code, r.stderr)
+	}
+	wantUnpackerGone(t, pidIn(t, filepath.Join(bin, "pid")))
 }

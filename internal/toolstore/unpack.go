@@ -78,30 +78,34 @@ done <<END
 $CULIBOX_TOOL_EXCLUDE
 END
 
-# Runs in the background. The exec makes $! the unpacker itself, so a kill hits it.
+# Runs in the background. The execs make $! the unpacker itself, and setsid gives it
+# a group of its own for the gzip or xz it starts.
 # The file limit (in 512-byte blocks) is just over the whole limit: a single file
 # that reaches it is seen as too big by the look after it.
 unpack() {
 	ulimit -f $((CULIBOX_TOOL_MAX_KB * 2 + 2))
 	case $CULIBOX_TOOL_FORMAT in
-	tar.gz) exec tar --no-same-owner --no-same-permissions --strip-components="$CULIBOX_TOOL_STRIP" "$@" -C "$dir/files" -xzf "$dir/.dl" ;;
-	tar.xz) exec tar --no-same-owner --no-same-permissions --strip-components="$CULIBOX_TOOL_STRIP" "$@" -C "$dir/files" -xJf "$dir/.dl" ;;
-	zip) exec unzip -q "$dir/.dl" -d "$dir/files" ;;
-	bare) exec install -D -m 0755 "$dir/.dl" "$dir/files/$CULIBOX_TOOL_PROGRAM" ;;
+	tar.gz) exec setsid tar --no-same-owner --no-same-permissions --strip-components="$CULIBOX_TOOL_STRIP" "$@" -C "$dir/files" -xzf "$dir/.dl" ;;
+	tar.xz) exec setsid tar --no-same-owner --no-same-permissions --strip-components="$CULIBOX_TOOL_STRIP" "$@" -C "$dir/files" -xJf "$dir/.dl" ;;
+	zip) exec setsid unzip -q "$dir/.dl" -d "$dir/files" ;;
+	bare) exec setsid install -D -m 0755 "$dir/.dl" "$dir/files/$CULIBOX_TOOL_PROGRAM" ;;
 	esac
 }
 
 size() { du -sk "$dir" 2>/dev/null | cut -f1; }
 inodes() { du -s --inodes "$dir" 2>/dev/null | cut -f1; }
-stop() {
-	kill -KILL "$pid" 2>/dev/null || true
-	echo "$2" >&2
-	exit "$1"
+# Until setsid has run there is no group, so the process is named too. The -s and the
+# -- are the one spelling every sh takes for a group.
+signal() {
+	kill -s "$1" "$pid" 2>/dev/null || true
+	kill -s "$1" -- "-$pid" 2>/dev/null || true
 }
-# A folder the archive made unreadable would hide what is in it from du, so it is
-# opened first. A du that says nothing counts as over.
+stop() { echo "$2" >&2; exit "$1"; }
+# A folder the archive made unreadable would hide what is in it from du, so all are
+# opened first, by one process: an archive can hold very many. A du that says nothing
+# counts as over.
 stop_if_over() {
-	find "$dir/files" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+	chmod -R u+rwX "$dir/files" 2>/dev/null || true
 	kb=$(size)
 	[ "${kb:-$((max_kb + 1))}" -le "$max_kb" ] || stop 90 "the tool is too large when unpacked"
 	files=$(inodes)
@@ -114,12 +118,19 @@ max_kb=$(($(size) + CULIBOX_TOOL_MAX_KB))
 max_files=$(($(inodes) + CULIBOX_TOOL_MAX_FILES))
 unpack "$@" </dev/null >&2 &
 pid=$!
+# However the script ends from here on, the unpacker ends before it, paused or not.
+trap 'signal KILL; wait "$pid" || true' EXIT
 while kill -0 "$pid" 2>/dev/null; do
+	# The unpacker stands still during a look. An archive can make a look slow, and
+	# that must not be time to write on.
+	signal STOP
 	stop_if_over
+	signal CONT
 	sleep 1
 done
 status=0
 wait "$pid" || status=$?
+trap - EXIT
 stop_if_over
 [ "$status" = 0 ] || fail "the file could not be unpacked"
 

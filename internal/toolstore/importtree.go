@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -33,9 +34,10 @@ type InventoryFile struct {
 }
 
 const (
-	// maxToolLinkHops is how many links Linux follows for one path. A longer chain
-	// would be stored and then not open in a box.
-	maxToolLinkHops = 40
+	// maxToolLinkHops is how many links os.Root follows for one path. Linux follows
+	// 40, but CuliBox looks at a tool through an os.Root, where a longer chain is an
+	// error with no clear reason. So it is refused here, for what it is.
+	maxToolLinkHops = 8
 	// maxToolNamePart is the longest name of one file that Linux and macOS keep.
 	maxToolNamePart = 255
 	// importEntryOverhead bounds what one entry adds to a stream besides its content:
@@ -65,7 +67,7 @@ func Import(r io.Reader, root *os.Root, rel string, lim Limits) (inv Inventory, 
 		if err != nil {
 			inv = Inventory{}
 			if rerr := removeTree(root, rel); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("toolstore: remove a refused tool: %w", rerr))
+				err = errors.Join(err, fmt.Errorf("toolstore: remove a refused tool: %w", diskCause(rerr)))
 			}
 		}
 	}()
@@ -140,6 +142,7 @@ func (im *treeImport) read(r io.Reader) error {
 		if err != nil {
 			return im.readError(err)
 		}
+		s.endEntry()
 	}
 	if !im.top.listed && len(im.top.kids) == 0 {
 		return refuseImport(CodeContainer, "the stream holds no tool")
@@ -156,10 +159,24 @@ func (im *treeImport) readError(err error) error {
 		return err
 	case errors.Is(err, errImportTooLong):
 		return &Refusal{Code: CodeTooBigUnpacked, Detail: "the stream is longer than any tool in the limits", Limit: im.lim.UnpackedBytes}
-	case errors.Is(err, tar.ErrHeader), errors.Is(err, io.ErrUnexpectedEOF):
+	case errors.Is(err, tar.ErrHeader), errors.Is(err, tar.ErrFieldTooLong), errors.Is(err, io.ErrUnexpectedEOF):
 		return refuseImport(CodeContainer, "the stream cannot be read: "+err.Error())
 	}
-	return fmt.Errorf("toolstore: import a tool: %w", err)
+	return fmt.Errorf("toolstore: import a tool: %w", diskCause(err))
+}
+
+// diskCause is a file error without its path, which may be an entry's name as the
+// archive wrote it.
+func diskCause(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
+	}
+	return err
 }
 
 func (im *treeImport) entry(hdr *tar.Header, body io.Reader) error {
@@ -340,13 +357,13 @@ func (im *treeImport) makeLinks() error {
 	}
 	for _, l := range im.links {
 		if err := im.root.Symlink(l.node.target, im.base+"/"+l.path); err != nil {
-			return fmt.Errorf("toolstore: import a tool: %w", err)
+			return fmt.Errorf("toolstore: import a tool: %w", diskCause(err))
 		}
 	}
 	return nil
 }
 
-// follow finds where a link ends, as the kernel would: step by step, with ".."
+// follow finds where a link ends, as a system would: step by step, with ".."
 // taken from the folder a step really reached. It must end at a file or folder of
 // the tool. Each link is followed once, so links that name one another many times
 // cost no more than their text. depth is how many links led here;
@@ -395,11 +412,14 @@ func (im *treeImport) follow(link *importNode, depth int) error {
 
 // importStream is the container's output as the tar reader sees it. It ends a stream
 // that is longer than any tool in the limits, which archive/tar would read on and
-// on (a run of long-name records is one call), and counts the zeros at its end.
+// on (a run of long-name records is one call), and knows what came after the last
+// entry.
 type importStream struct {
-	r     io.Reader
-	left  int64
-	zeros int64
+	r    io.Reader
+	left int64
+	n    int64 // bytes read
+	end  int64 // where the last entry ends, its padding included
+	data bool  // a byte behind end is not zero
 }
 
 var errImportTooLong = errors.New("the stream is too long")
@@ -413,32 +433,35 @@ func (s *importStream) Read(p []byte) (int, error) {
 	}
 	n, err := s.r.Read(p[:min(int64(len(p)), s.left)])
 	s.left -= int64(n)
-	zeros := 0
-	for zeros < n && p[n-1-zeros] == 0 {
-		zeros++
+	if !s.data {
+		behind := p[min(max(s.end-s.n, 0), int64(n)):n]
+		s.data = slices.ContainsFunc(behind, func(b byte) bool { return b != 0 })
 	}
-	if zeros < n {
-		s.zeros = 0
-	}
-	s.zeros += int64(zeros)
+	s.n += int64(n)
 	return n, err
 }
 
-// checkEnd reads what follows the last entry. archive/tar takes a stream that just
-// stops between two entries for a whole one, and does not look behind the end mark;
-// tar writes two empty blocks and then only zeros. Reading to the end also lets the
-// container finish its last write.
+// endEntry marks the end of an entry whose content was read. archive/tar reads no
+// byte ahead, so only the padding to the next block of 512 is still to come.
+func (s *importStream) endEntry() {
+	s.end, s.data = (s.n+511)&^511, false
+}
+
+// checkEnd is for a stream archive/tar has read to its end. It takes one that just
+// stops behind an entry for a whole one, and does not look behind the end mark; tar
+// writes two empty blocks and then only zeros. They are counted from the last
+// entry's end, because a file's content can end in zeros too. Reading to the end
+// also lets the container finish its last write.
 func (s *importStream) checkEnd() error {
-	if s.zeros < 1024 {
+	if s.n-s.end != 1024 {
 		return refuseImport(CodeContainer, "the stream ends early")
 	}
-	before := s.zeros
 	n, err := io.Copy(io.Discard, io.LimitReader(s, maxImportTail+1))
 	if err != nil {
-		return fmt.Errorf("toolstore: import a tool: %w", err)
+		return fmt.Errorf("toolstore: import a tool: %w", diskCause(err))
 	}
-	if n > maxImportTail || s.zeros != before+n {
-		return refuseImport(CodeContainer, "the stream goes on after its end")
+	if n > maxImportTail || s.data {
+		return refuseImport(CodeContainer, "the stream does not end as a tar does")
 	}
 	return nil
 }
@@ -483,7 +506,7 @@ func MakeBin(root *os.Root, rel string, programs []Program, wrapper WrapperCode)
 		// files is a root of its own, so a link that leaves files/ is an error here.
 		fi, err := files.Stat(p.Path)
 		if err != nil {
-			return refuseImport(CodeNoProgram, quoteToolName(p.Path)+": "+err.Error())
+			return refuseImport(CodeNoProgram, quoteToolName(p.Path)+": "+diskCause(err).Error())
 		}
 		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 			return refuseImport(CodeNoProgram, quoteToolName(p.Path)+" is not a file that can be run")
@@ -496,7 +519,7 @@ func MakeBin(root *os.Root, rel string, programs []Program, wrapper WrapperCode)
 	}
 	for _, p := range programs {
 		if err := root.Symlink("../"+filesDir+"/"+p.Path, bin+"/"+p.Name); err != nil {
-			return fmt.Errorf("toolstore: link a program: %w", err)
+			return fmt.Errorf("toolstore: link a program: %w", diskCause(err))
 		}
 	}
 	return nil
@@ -518,10 +541,14 @@ func splitToolPath(p string) ([]string, error) {
 	return parts, nil
 }
 
-// plainToolText reports whether s is UTF-8 without a control character (NUL and
-// newline are two) or a backslash.
+// plainToolText reports whether s is UTF-8 without a backslash, a control character
+// (NUL and newline are two), or a character no one sees that changes how the rest
+// reads: a format character, such as a turn of the writing direction, or a line or
+// paragraph separator.
 func plainToolText(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r == '\\' || unicode.IsControl(r) })
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+		return r == '\\' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	})
 }
 
 // foldToolName is one spelling for all names that differ only in case. Some letters

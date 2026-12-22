@@ -228,10 +228,19 @@ func refusedStreams(t *testing.T) []refusedStream {
 
 	var chain []importEntry
 	chain = append(chain, fileEntry("files/l0", "x"))
-	for i := 1; i <= 41; i++ {
+	for i := 1; i <= 9; i++ {
 		chain = append(chain, linkEntry(fmt.Sprintf("files/l%d", i), fmt.Sprintf("l%d", i-1)))
 	}
 	whole := of(fileEntry("files/a", "x"))
+	// Zeros at the end of the last content, of its padding or of a header are not
+	// the end of the stream.
+	zeros := func(n int) importEntry { return fileEntry("files/a", "x"+strings.Repeat("\x00", n-1)) }
+	cut := func(e importEntry, after int) []byte { return of(e, fileEntry("files/b", "missing"))[:1024+after] }
+	noName := append(of()[:512], retypeEntry(importTar(t, zeros(1024)), tar.TypeGNULongName)[:512]...)
+	noName = append(noName, make([]byte, 1024)...)
+	emptyName := append(of()[:512], retypeEntry(importTar(t, fileEntry("files/a", "")), tar.TypeGNULongName)[:512]...)
+	emptyName = append(emptyName, make([]byte, 512)...)
+	tooLongName := retypeEntry(importTar(t, fileEntry("files/a", strings.Repeat("a", 2<<20))), tar.TypeGNULongName)
 	full := importTar(t, top, fileEntry("files/a", strings.Repeat("x", 600)))
 
 	return []refusedStream{
@@ -260,7 +269,7 @@ func refusedStreams(t *testing.T) []refusedStream {
 		{name: "link to itself", stream: of(linkEntry("files/l", "l")), code: CodeLinkOut},
 		{name: "link circle", stream: of(linkEntry("files/a", "b"), linkEntry("files/b", "a")), code: CodeLinkOut},
 		{name: "link below a file", stream: of(fileEntry("files/f", "x"), linkEntry("files/l", "f/.")), code: CodeLinkOut},
-		{name: "link chain longer than Linux follows", stream: of(chain...), code: CodeLinkOut},
+		{name: "link chain longer than os.Root follows", stream: of(chain...), code: CodeLinkOut},
 		{name: "link with a newline", stream: of(linkEntry("files/l", "a\nb")), code: CodeBadName},
 		{name: "file through a link", stream: of(dirEntry("files/d/"), linkEntry("files/l", "d"), fileEntry("files/l/x", "x")), code: CodeBadName},
 		{name: "file through a link to the store", stream: of(linkEntry("files/l", "../../../../store"), fileEntry("files/l/x", "x")), code: CodeLinkOut},
@@ -288,6 +297,12 @@ func refusedStreams(t *testing.T) []refusedStream {
 		{name: "escape in a name", stream: of(fileEntry("files/a\x1b[2J", "x")), code: CodeBadName},
 		{name: "backslash", stream: of(fileEntry(`files/a\b`, "x")), code: CodeBadName},
 		{name: "name that is not UTF-8", stream: of(fileEntry("files/\xff", "x")), code: CodeBadName},
+		{name: "right-to-left mark in a name", stream: of(fileEntry("files/a\u202egpj.sh", "x")), code: CodeBadName},
+		{name: "letter of no width in a name", stream: of(fileEntry("files/a\u200bb", "x")), code: CodeBadName},
+		{name: "line separator in a name", stream: of(fileEntry("files/a\u2028b", "x")), code: CodeBadName},
+		{name: "paragraph separator in a folder", stream: of(dirEntry("files/a\u2029b/")), code: CodeBadName},
+		{name: "right-to-left mark in a link", stream: of(linkEntry("files/l", "a\u202eb")), code: CodeBadName},
+		{name: "line separator in a link", stream: of(linkEntry("files/l", "a\u2028b")), code: CodeBadName},
 		{name: "too many files", stream: of(fileEntry("files/a", "x"), fileEntry("files/b", "x"), fileEntry("files/c", "x")),
 			code: CodeTooManyFiles, lim: func(l *Limits) { l.Files = 2 }},
 		{name: "too many folders", stream: of(dirEntry("files/a/"), dirEntry("files/b/"), dirEntry("files/c/")),
@@ -309,6 +324,14 @@ func refusedStreams(t *testing.T) []refusedStream {
 		{name: "not a tar", stream: bytes.Repeat([]byte("no tar "), 200), code: CodeContainer},
 		{name: "cut inside a file", stream: full[:512+512+100], code: CodeContainer},
 		{name: "cut between two entries", stream: whole[:512+1024], code: CodeContainer},
+		{name: "cut after a file that ends in zeros", stream: cut(zeros(2048), 2048), code: CodeContainer},
+		{name: "cut after the padding of a file that ends in zeros", stream: cut(zeros(1500), 1536), code: CodeContainer},
+		{name: "cut inside the padding", stream: cut(zeros(1500), 1510), code: CodeContainer},
+		{name: "cut after an empty file", stream: cut(fileEntry("files/a", ""), 0), code: CodeContainer},
+		{name: "cut inside the end mark", stream: of(zeros(2048))[:1024+2048+512], code: CodeContainer},
+		{name: "cut after the long name of an entry that is missing", stream: noName, code: CodeContainer},
+		{name: "cut inside the end mark after an empty long name", stream: emptyName, code: CodeContainer},
+		{name: "a name longer than archive/tar reads", stream: tooLongName, code: CodeContainer},
 		{name: "something after the end", stream: append(bytes.Clone(whole), "more"...), code: CodeContainer},
 		{name: "a second archive after the end", stream: append(bytes.Clone(whole), whole...), code: CodeContainer},
 	}
@@ -341,7 +364,7 @@ func TestImportRefuses(t *testing.T) {
 					t.Errorf("Limit = %d", r.Limit)
 				}
 			}
-			if strings.ContainsAny(r.Detail, "\n\x1b") {
+			if strings.ContainsAny(r.Detail, "\n\x1b\u202e\u2028") {
 				t.Errorf("the detail holds a raw control character: %q", r.Detail)
 			}
 			if inv.Files != nil {
@@ -454,7 +477,7 @@ func TestImportLinkWalkStandsAlone(t *testing.T) {
 }
 
 func TestSplitToolPath(t *testing.T) {
-	for _, p := range []string{"", "/", "/a", "a/", "a//b", ".", "..", "a/..", "a/./b", "a\x00b", "a\nb", "a\x7fb", "a\u0085b", `a\b`, "a\xffb", strings.Repeat("a", 256)} {
+	for _, p := range []string{"", "/", "/a", "a/", "a//b", ".", "..", "a/..", "a/./b", "a\x00b", "a\nb", "a\x7fb", "a\u0085b", "a\u202eb", "a\u200db", "a\ufeffb", "a\u2028b", "a\u2029b", `a\b`, "a\xffb", strings.Repeat("a", 256)} {
 		if parts, err := splitToolPath(p); err == nil {
 			t.Errorf("splitToolPath(%q) = %q", p, parts)
 		} else {
@@ -509,28 +532,31 @@ func TestMakeBinRefuses(t *testing.T) {
 		programs []Program
 		code     string
 	}{
-		"none":                     {nil, CodeNoProgram},
-		"missing":                  {[]Program{{"x", "gone"}}, CodeNoProgram},
-		"not executable":           {[]Program{{"x", "README"}}, CodeNoProgram},
-		"link to a plain file":     {[]Program{{"x", "docs"}}, CodeNoProgram},
-		"a folder":                 {[]Program{{"x", "pkg"}}, CodeNoProgram},
-		"below a file":             {[]Program{{"x", "helper/x"}}, CodeNoProgram},
-		"a link out":               {[]Program{{"x", "planted"}}, CodeNoProgram},
-		"a link to its own tree":   {[]Program{{"x", "around"}}, CodeNoProgram},
-		"second one missing":       {[]Program{good, {"x", "gone"}}, CodeNoProgram},
-		"path that climbs":         {[]Program{{"x", "../outside"}}, CodeBadName},
-		"absolute path":            {[]Program{{"x", "/bin/sh"}}, CodeBadName},
-		"empty path":               {[]Program{{"x", ""}}, CodeBadName},
-		"path with a newline":      {[]Program{{"x", "a\nb"}}, CodeBadName},
-		"empty name":               {[]Program{{"", "helper"}}, CodeBadName},
-		"name with a folder":       {[]Program{{"../x", "helper"}}, CodeBadName},
-		"name with a colon":        {[]Program{{"a:b", "helper"}}, CodeBadName},
-		"name with a dash first":   {[]Program{{"-x", "helper"}}, CodeBadName},
-		"name with a dot first":    {[]Program{{".x", "helper"}}, CodeBadName},
-		"name with a newline":      {[]Program{{"x\n", "helper"}}, CodeBadName},
-		"name of 65 letters":       {[]Program{{strings.Repeat("a", 65), "helper"}}, CodeBadName},
-		"one name twice":           {[]Program{good, {"tofu", "helper"}}, CodeBadName},
-		"names that differ in A,a": {[]Program{good, {"Tofu", "helper"}}, CodeCaseClash},
+		"none":                       {nil, CodeNoProgram},
+		"missing":                    {[]Program{{"x", "gone"}}, CodeNoProgram},
+		"not executable":             {[]Program{{"x", "README"}}, CodeNoProgram},
+		"link to a plain file":       {[]Program{{"x", "docs"}}, CodeNoProgram},
+		"a folder":                   {[]Program{{"x", "pkg"}}, CodeNoProgram},
+		"below a file":               {[]Program{{"x", "helper/x"}}, CodeNoProgram},
+		"a link out":                 {[]Program{{"x", "planted"}}, CodeNoProgram},
+		"a link to its own tree":     {[]Program{{"x", "around"}}, CodeNoProgram},
+		"second one missing":         {[]Program{good, {"x", "gone"}}, CodeNoProgram},
+		"path that climbs":           {[]Program{{"x", "../outside"}}, CodeBadName},
+		"absolute path":              {[]Program{{"x", "/bin/sh"}}, CodeBadName},
+		"empty path":                 {[]Program{{"x", ""}}, CodeBadName},
+		"path with a newline":        {[]Program{{"x", "a\nb"}}, CodeBadName},
+		"path right to left":         {[]Program{{"x", "a\u202eb"}}, CodeBadName},
+		"path with a line separator": {[]Program{{"x", "a\u2028b"}}, CodeBadName},
+		"missing, with a quote":      {[]Program{{"x", `go"ne`}}, CodeNoProgram},
+		"empty name":                 {[]Program{{"", "helper"}}, CodeBadName},
+		"name with a folder":         {[]Program{{"../x", "helper"}}, CodeBadName},
+		"name with a colon":          {[]Program{{"a:b", "helper"}}, CodeBadName},
+		"name with a dash first":     {[]Program{{"-x", "helper"}}, CodeBadName},
+		"name with a dot first":      {[]Program{{".x", "helper"}}, CodeBadName},
+		"name with a newline":        {[]Program{{"x\n", "helper"}}, CodeBadName},
+		"name of 65 letters":         {[]Program{{strings.Repeat("a", 65), "helper"}}, CodeBadName},
+		"one name twice":             {[]Program{good, {"tofu", "helper"}}, CodeBadName},
+		"names that differ in A,a":   {[]Program{good, {"Tofu", "helper"}}, CodeCaseClash},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, tree := importedTool(t)
@@ -544,7 +570,10 @@ func TestMakeBinRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			wantImportCode(t, MakeBin(root, treeRel, c.programs, WrapperNone), c.code)
+			got := wantImportCode(t, MakeBin(root, treeRel, c.programs, WrapperNone), c.code)
+			if strings.ContainsAny(got.Detail, "\n\u202e\u2028") || strings.Contains(got.Detail, `go"ne`) {
+				t.Errorf("the detail holds raw text: %s", got.Detail)
+			}
 			if _, err := os.Lstat(filepath.Join(tree, "bin")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a bin folder was made: %v", err)
 			}
@@ -590,5 +619,66 @@ func TestImportedToolIsPlaced(t *testing.T) {
 	}
 	if b, err := root.ReadFile("store/amd64/opentofu/1.0.0/bin/tofu"); err != nil || string(b) != "program" {
 		t.Errorf("bin/tofu = %q, %v", b, err)
+	}
+}
+
+// os.Root follows eight links. A chain Import lets through must open everywhere in
+// CuliBox, so the two agree on the number.
+func TestImportLongestLinkChain(t *testing.T) {
+	root, _ := importRoot(t)
+	entries := []importEntry{{name: "files/l0", typ: tar.TypeReg, body: "program", mode: 0o755}}
+	for i := 1; i <= 8; i++ {
+		entries = append(entries, linkEntry(fmt.Sprintf("files/l%d", i), fmt.Sprintf("l%d", i-1)))
+	}
+	if _, err := Import(bytes.NewReader(importTar(t, entries...)), root, treeRel, DefaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeBin(root, treeRel, []Program{{"x", "l8"}}, WrapperNone); err != nil {
+		t.Error(err)
+	}
+}
+
+// readHook calls do once, when the reader is asked for more than first.
+type readHook struct {
+	first, rest io.Reader
+	do          func()
+}
+
+func (h *readHook) Read(p []byte) (int, error) {
+	if n, err := h.first.Read(p); err != io.EOF {
+		return n, err
+	}
+	if h.do != nil {
+		h.do()
+		h.do = nil
+	}
+	return h.rest.Read(p)
+}
+
+// A file error of the disk reaches the log too, so it names no entry in its raw
+// form.
+func TestImportDiskErrorsHoldNoRawName(t *testing.T) {
+	for name, e := range map[string]importEntry{
+		"file":   fileEntry(`files/a"b`, "x"),
+		"folder": dirEntry(`files/a"b/`),
+		"link":   linkEntry(`files/a"b`, "."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := importRoot(t)
+			stream := importTar(t, dirEntry("files/"), e)
+			// Something else makes the name first.
+			hook := func() {
+				if err := os.Mkdir(filepath.Join(dir, treeRel, "files", `a"b`), 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+			_, err := Import(&readHook{first: bytes.NewReader(stream[:512]), rest: bytes.NewReader(stream[512:]), do: hook}, root, treeRel, DefaultLimits())
+			if !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), `a"b`) {
+				t.Errorf("the error holds the raw name: %v", err)
+			}
+		})
 	}
 }
