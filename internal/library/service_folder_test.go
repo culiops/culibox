@@ -968,3 +968,173 @@ func TestFolderCountThatNeverEnds(t *testing.T) {
 	list("one with a read that answers", false, true, 3)
 	list("the list after that", false, true, 4)
 }
+
+// slowCounts counts folders with reads the test answers: reads[i] is what the
+// i-th read waits for (nil: nothing), and it finds i+1 programs. Later reads
+// answer at once.
+type slowCounts struct {
+	FolderCounts
+	at    time.Time // the clock; set only between lists
+	began atomic.Int32
+}
+
+func newSlowCounts(reads ...chan struct{}) *slowCounts {
+	s := &slowCounts{at: fixedNow}
+	s.programs = func(string) ([]string, error) {
+		i := int(s.began.Add(1))
+		if i <= len(reads) && reads[i-1] != nil {
+			<-reads[i-1]
+		}
+		return make([]string, i), nil
+	}
+	s.now = func() time.Time { return s.at }
+	return s
+}
+
+func (s *slowCounts) unended(p string) int {
+	if f := s.byPath[p]; f != nil {
+		return len(f.running)
+	}
+	return 0
+}
+
+// settled waits until only n reads of p have not ended.
+func (s *slowCounts) settled(t *testing.T, p string, n int) {
+	t.Helper()
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		left := s.unended(p)
+		s.mu.Unlock()
+		if left == n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d reads of %s have not ended, want %d", left, p, n)
+		}
+	}
+}
+
+// A healthy folder whose count always takes longer than a list waits: its count
+// shows on a later list, and only the first list waits.
+func TestFolderCountSlow(t *testing.T) {
+	const wait, p = 200 * time.Millisecond, "/slow"
+	for _, spaced := range []bool{false, true} {
+		var reads atomic.Int32
+		c := &slowCounts{}
+		c.programs = func(string) ([]string, error) {
+			i := int(reads.Add(1))
+			time.Sleep(wait + wait/2)
+			return make([]string, i), nil
+		}
+		if n, ok := c.Count([]string{p}, wait)[p]; ok {
+			t.Fatalf("spaced %v: the first list has %d", spaced, n)
+		}
+		first, was := 0, 0
+		for list := 1; list <= 100 && (first == 0 || list < first+12); list++ {
+			if spaced {
+				c.settled(t, p, 0)
+			} else {
+				time.Sleep(wait / 10)
+			}
+			start := time.Now()
+			n, ok := c.Count([]string{p}, wait)[p]
+			if took := time.Since(start); took >= wait {
+				t.Errorf("spaced %v: list %d took %v", spaced, list, took)
+			}
+			switch {
+			case ok && first == 0:
+				first = list
+			case !ok && first > 0:
+				t.Errorf("spaced %v: list %d lost the count", spaced, list)
+			}
+			if n < was || spaced && n != list {
+				t.Errorf("spaced %v: list %d has %d after %d", spaced, list, n, was)
+			}
+			was = n
+		}
+		if first == 0 || spaced && first != 1 {
+			t.Errorf("spaced %v: the count first shows on list %d", spaced, first)
+		}
+		c.settled(t, p, 0)
+	}
+}
+
+// A folder that was slow once is counted freshly again when it is fast.
+func TestFolderCountFastAgain(t *testing.T) {
+	const p = "/once"
+	slow := make(chan struct{})
+	c := newSlowCounts(slow)
+	c.Count([]string{p}, 20*time.Millisecond)
+	close(slow)
+	c.settled(t, p, 0)
+	for i, want := range []int{1, 3, 4} { // the second read is the one behind the first answer
+		if n := c.Count([]string{p}, time.Minute)[p]; n != want {
+			t.Errorf("list %d = %d, want %d", i+2, n, want)
+		}
+		c.settled(t, p, 0)
+	}
+}
+
+func TestFolderCountOlderEndsLast(t *testing.T) {
+	folderLog(t)
+	const p, wait = "/hung", 20 * time.Millisecond
+	for _, slow := range []bool{true, false} { // the newer count
+		older, newer := make(chan struct{}), make(chan struct{})
+		c := newSlowCounts(older, newer)
+		c.Count([]string{p}, wait)
+		c.at = c.at.Add(folderReadStale)
+		want := 2 // kept
+		if slow {
+			c.Count([]string{p}, wait)
+			close(newer)
+		} else {
+			want = 3 // nothing is kept, so the next list counts
+			close(newer)
+			if n := c.Count([]string{p}, time.Minute)[p]; n != 2 {
+				t.Fatalf("the newer count = %d", n)
+			}
+		}
+		c.settled(t, p, 1)
+		close(older)
+		c.settled(t, p, 0)
+		if n := c.Count([]string{p}, time.Minute)[p]; n != want {
+			t.Errorf("newer slow %v: %d once the older count ended, want %d", slow, n, want)
+		}
+	}
+}
+
+// A folder that left the list and came back shows nothing from before.
+func TestFolderCountForgets(t *testing.T) {
+	const p, wait = "/back", 20 * time.Millisecond
+	first, second := make(chan struct{}), make(chan struct{})
+	c := newSlowCounts(first, second)
+	c.Count([]string{p}, wait)
+	close(first)
+	c.settled(t, p, 0) // its answer is kept
+	c.Count(nil, wait) // removed
+	if n, ok := c.Count([]string{p}, wait)[p]; ok {
+		t.Errorf("added again = %d, from before it was removed", n)
+	}
+	close(second)
+	c.settled(t, p, 0)
+	if n := c.Count([]string{p}, wait)[p]; n != 2 {
+		t.Errorf("the list after that = %d, want 2", n)
+	}
+}
+
+func TestFolderCountForgetsARunningOne(t *testing.T) {
+	const p, wait = "/back", 20 * time.Millisecond
+	first := make(chan struct{})
+	c := newSlowCounts(first)
+	c.Count([]string{p}, wait)
+	c.Count(nil, wait) // removed while its count runs
+	start := time.Now()
+	if n, ok := c.Count([]string{p}, time.Minute)[p]; ok || time.Since(start) > 30*time.Second {
+		t.Errorf("added again, with the old count running = %d, %v after %v", n, ok, time.Since(start))
+	}
+	close(first)
+	c.settled(t, p, 0)
+	if n := c.Count([]string{p}, time.Minute)[p]; n != 2 {
+		t.Errorf("added again = %d, want a count of its own", n)
+	}
+}
