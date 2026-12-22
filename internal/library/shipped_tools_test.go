@@ -261,52 +261,59 @@ func (a askedImage) Libraries() (map[string]bool, error) { return a.answer(a.fac
 // processor or needs something the box image lacks. CULIBOX_TOOL_FILES is the
 // store's folder of one processor, <data>/tools/store/<arch>, and
 // CULIBOX_TOOL_IMAGE the box image docker has. A tool that is not installed
-// there is skipped. Nothing is downloaded and no program is run.
+// there is skipped by name. Nothing is downloaded and no program is run.
 func TestShippedToolHasNoFact(t *testing.T) {
-	dir := os.Getenv("CULIBOX_TOOL_FILES")
-	if dir == "" {
-		t.Skip("set CULIBOX_TOOL_FILES to a folder of installed tools")
-	}
-	image := os.Getenv("CULIBOX_TOOL_IMAGE")
-	if image == "" {
-		t.Fatal("set CULIBOX_TOOL_IMAGE to the box image: only it can say what a box has")
-	}
-	facts := toolstore.NewImageFacts(bundle.ImageProber{Docker: "docker", Image: image}, toolstore.DockerExec, "shipped-tool-test")
-	arch, err := facts.Arch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	checked := 0
-	for _, st := range shippedTools {
-		versions, err := fs.Glob(root.FS(), st.Name+"/*/files")
-		if err != nil {
+	dir, image := os.Getenv("CULIBOX_TOOL_FILES"), os.Getenv("CULIBOX_TOOL_IMAGE")
+	var facts toolstore.Facts
+	var arch toolstore.Arch
+	var root *os.Root
+	if dir != "" {
+		if image == "" {
+			t.Fatal("set CULIBOX_TOOL_IMAGE to the box image: only it can say what a box has")
+		}
+		f := toolstore.NewImageFacts(bundle.ImageProber{Docker: "docker", Image: image}, toolstore.DockerExec, "shipped-tool-test")
+		var err error
+		if arch, err = f.Arch(); err != nil {
 			t.Fatal(err)
 		}
-		if len(versions) == 0 {
-			t.Logf("%s: not installed, not checked", st.Name)
+		facts = f
+		if root, err = os.OpenRoot(dir); err != nil {
+			t.Fatal(err)
 		}
-		var programs []toolstore.Program
-		for _, p := range st.Spec.Programs {
-			programs = append(programs, toolstore.Program(p))
-		}
-		for _, files := range versions {
-			checked++
-			found, err := toolstore.CheckPrograms(root, path.Dir(files), programs, string(arch), askedImage{t, facts})
-			if err != nil {
-				t.Errorf("%s: %v", path.Dir(files), err)
-			}
-			for _, f := range found {
-				t.Errorf("%s: %+v", path.Dir(files), f)
-			}
-		}
+		defer root.Close()
 	}
-	if checked == 0 {
-		t.Fatalf("no shipped tool is installed under %s", dir)
+	checked := 0
+	for _, st := range shippedTools {
+		t.Run(st.Name, func(t *testing.T) {
+			if dir == "" {
+				t.Skip("CULIBOX_TOOL_FILES is not set to a folder of installed tools")
+			}
+			versions, err := fs.Glob(root.FS(), st.Name+"/*/files")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(versions) == 0 {
+				t.Skipf("%s is not installed under %s", st.Name, dir)
+			}
+			var programs []toolstore.Program
+			for _, p := range st.Spec.Programs {
+				programs = append(programs, toolstore.Program(p))
+			}
+			for _, files := range versions {
+				checked++
+				found, err := toolstore.CheckPrograms(root, path.Dir(files), programs, string(arch), askedImage{t, facts})
+				if err != nil {
+					t.Errorf("%s: %v", path.Dir(files), err)
+				}
+				for _, f := range found {
+					t.Errorf("%s: %+v", path.Dir(files), f)
+				}
+			}
+		})
+	}
+	// A folder that holds none of them is a mistake in what was asked.
+	if dir != "" && checked == 0 {
+		t.Errorf("no shipped tool is installed under %s", dir)
 	}
 }
 
