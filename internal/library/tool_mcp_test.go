@@ -11,6 +11,7 @@ import (
 
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/toolstore"
 )
 
 // toolMCP is the MCP server srv that runs the program run of the tool mytool.
@@ -168,10 +169,10 @@ func TestSessionToolsOfAnMCPServer(t *testing.T) {
 		t.Errorf("%d versions left while one is held", n)
 	}
 	release()
-	// The server is still in the Library: its line is its own, about a missing tool.
+	// The server is still in the Library: its line names the tool that is not.
 	gone, release3 := g.SessionTools([]config.LibraryPick{srv})
 	release3()
-	if gone.Mounts != nil || gone.Drops != nil || gone.MCP["mytool"].Drop.Code != bundle.CodeToolMissing {
+	if gone.Mounts != nil || gone.Drops != nil || gone.MCP["mytool"].Drop != bundle.ToolDrop("mytool", bundle.CodeToolGone) {
 		t.Errorf("the tool is gone: %+v", gone)
 	}
 }
@@ -186,28 +187,98 @@ func TestToolMCPArgsRefuseSecretShape(t *testing.T) {
 		return err
 	}
 	fake := "ghp_" + strings.Repeat("a", 36)
-	for _, args := range [][]string{{"serve", fake}, {"--token", "hunter2"}, {"--password=hunter2"}, {"--url", "https://u:pw@example.com/"}, {"-c", "run --token hunter2"}} {
+	for _, args := range [][]string{{"serve", fake}, {"--header", "Authorization:", "Bearer", "hunter2"}, {"--token", "hunter2"}, {"--password=hunter2"}, {"--url", "https://u:pw@example.com/"}, {"-c", "run --token hunter2"}} {
 		var ref *Refusal
 		if err := add(args...); !errors.As(err, &ref) || ref.Code != "secret_arg" || strings.Contains(ref.Text, "hunter2") || strings.Contains(ref.Text, fake) || strings.Contains(ref.Text, "pw@") {
 			t.Errorf("%q: %v", args, err)
 		}
 	}
-	long := strings.Repeat("a", maxToolMCPArg)
+	// The limit is in characters, as its words say.
+	long := strings.Repeat("\u00e9", maxToolMCPArg)
 	for _, args := range [][]string{slices.Repeat([]string{"a"}, maxToolMCPArgs+1), {long + "a"}, {"a\nb"}, {"\xff"}} {
 		var ref *Refusal
 		if err := add(args...); !errors.As(err, &ref) || ref.Code != "bad_args" {
 			t.Errorf("%d arguments: %v", len(args), err)
 		}
 	}
-	// A row that was edited by hand is held to the same rule.
-	for _, args := range [][]string{{fake}, {long + "a"}} {
-		if err := toolMCP("", args...).Validate(); err == nil || strings.Contains(err.Error(), fake) {
-			t.Errorf("%.20q: %v", args, err)
-		}
+	if err := toolMCP("", long+"a").Validate(); err == nil {
+		t.Error("a stored row takes an argument that is too long")
 	}
+	wantRefusal(t, add("serve", "--dir", "${HOME}/x"), "variable_arg",
+		"Argument 3 has a variable in ${ }, and a box does not fill those in. Write the value itself. For a secret, use Token it needs.")
 	if err := add(append(slices.Repeat([]string{"a"}, maxToolMCPArgs-3), long, "--token-file", "/home/agent/x/token")...); err != nil {
 		t.Errorf("good arguments: %v", err)
 	}
+}
+
+// Someone edited library.json, or a later CuliBox knows more shapes of a secret:
+// that server is left out and says so. Its row never costs the whole list.
+func TestToolMCPStoredArgsLeaveOnlyThatServerOut(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mytool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string][]string{"good": {"serve"}, "secret": {"--header", "Authorization:", "Bearer", "hunter2"}, "variable": {"--dir", "${HOME}"}}
+	var picks []config.LibraryPick
+	for name, a := range args {
+		e := toolMCP("", a...)
+		e.Name, e.Source.Command = name, "tool"
+		if err := g.st.Add(e, "", "web"); err != nil {
+			t.Fatal(err)
+		}
+		picks = append(picks, mcpPick(name, ""))
+	}
+	g.restart()
+	if err := g.st.LoadErr(); err != nil {
+		t.Fatal(err)
+	}
+	tools, release := g.SessionTools(picks)
+	defer release()
+	got := Resolve(g.st.List(), picks, nil, noVersions, "agentbox-env", ResolveEnv{MCPTools: tools.MCP})
+	if !slices.Equal(serverNames(got), []string{"good"}) {
+		t.Errorf("servers %+v", got.MCP)
+	}
+	slices.SortFunc(got.Drops, func(a, b bundle.Drop) int { return strings.Compare(a.Name, b.Name) })
+	if want := []bundle.Drop{NotInBox(KindMCP, "secret", "secret"),
+		{Kind: "mcp", Name: "variable", Entry: "variable", Code: bundle.CodeUnresolvedVar, Reason: bundle.ReasonUnresolvedVar}}; !reflect.DeepEqual(got.Drops, want) {
+		t.Errorf("drops %+v, want %+v", got.Drops, want)
+	}
+}
+
+// What is wrong with the tool, in the words its own row has for it.
+func TestToolMCPAddSaysHowTheToolStands(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mytool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	add := func() error {
+		_, err := g.AddToolMCP("mytool", ToolMCPPick{Name: "srv", Command: "tool"}, "web")
+		return err
+	}
+	state := filepath.Join(g.dir, "state.json")
+	if err := os.WriteFile(state, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, add(), ToolUnknown, ToolStoreDamagedText)
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, add(), ToolNotInstalled, "mytool is not installed. Install it first.")
+
+	block := make(chan struct{})
+	g.set(func() { g.block, g.fetchErr = block, &toolstore.Refusal{Code: toolstore.CodeDownload} })
+	if err := g.InstallTool("mytool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, add(), "installing", "mytool is still installing. Try again when it is done.")
+	close(block)
+	g.waitState("mytool", ToolFailed)
+	wantRefusal(t, add(), ToolFailed, "The last install of mytool failed. "+ToolDownloadText)
+
+	g.set(func() { g.arch = toolstore.ArchARM64 })
+	g.advance(2 * toolArchTime) // the processor is asked for again
+	g.eventually("the new processor is known", func() bool { return g.ToolStates()["mytool"].State == ToolNoArch })
+	wantRefusal(t, add(), ToolNoArch, ToolNoArchText)
 }
 
 func TestToolMCPAddNameRules(t *testing.T) {

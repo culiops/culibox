@@ -9,6 +9,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/toolstore"
 )
 
 // deskHostGuidance is what a claude session in Desk's folder on the host is told
@@ -188,12 +189,11 @@ func guidanceNames(names []string) string {
 
 // toolsGuidance is the part of the start note that names the programs of the
 // project's program folders, so the agent knows it can run them. folders are the
-// ones the first check of the spawn kept. A program the box has itself is not
-// named: the box's own wins on the path. While nobody knows what the box has
-// (library.FolderFacts.BoxAsked), BoxHas is empty and every program is named: the
-// sentence says what is in the folders, not what runs. The names are those of
-// files, so only ones that pass library.ValidProgramName are written. "" when
-// there are none.
+// ones of the session with the programs that run (toolSet.runs). A program the box
+// has itself is not named: the box's own wins on the path. While nobody knows what
+// the box has (library.FolderFacts.BoxAsked), BoxHas is empty and its programs are
+// named too. The names are those of files, so only ones that pass
+// library.ValidProgramName are written. "" when there are none.
 func toolsGuidance(folders []ToolFolder) string {
 	var names []string
 	for _, f := range folders {
@@ -243,34 +243,24 @@ func libraryGuidance(mcp []libName, skills, plugins []string) string {
 	return libraryGuidanceAs(mcp, skills, plugins, nil, nil)
 }
 
-// ToolNote is a tool of the tool store in the start note: the programs the agent
-// can run, and whether CuliBox says about it that nobody is signed in.
+// ToolNote is a tool of the tool store in the start note (toolSet.runs): the
+// programs of it that run, whether it has others too, which another program of
+// their name hides (Partial), and whether CuliBox says that nobody is signed in.
 type ToolNote struct {
 	Name     string
 	Programs []string
+	Partial  bool
 	NoSignin bool
 }
 
 // maxNotePrograms is the most programs the start note names of one tool.
 const maxNotePrograms = 3
 
-// toolNotes is the tools on the path of a session, for its start note. A program
-// the box has itself is not named, as in toolsGuidance, and a tool that has no
-// other is not either: what runs by that name is the box's.
-func toolNotes(tools []library.LoadedTool) []ToolNote {
-	var out []ToolNote
-	for _, t := range tools {
-		own := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return slices.Contains(t.BoxHas, p) })
-		if len(own) > 0 {
-			out = append(out, ToolNote{Name: t.Name, Programs: own, NoSignin: t.NoSignin})
-		}
-	}
-	return out
-}
-
 // validToolNotes is the tools as the note words them. Only names that pass
 // CuliBox's own rules are written: a tool's by the entry-name rule, a program's by
-// library.ValidProgramName.
+// the one it was installed by, which has no space, quote or control character.
+// A tool "runs as" its programs only when all of them run. With its main program
+// hidden that would say the tool is another command, so it "adds" the others.
 func validToolNotes(tools []ToolNote) []string {
 	var out []string
 	for _, t := range tools {
@@ -278,9 +268,13 @@ func validToolNotes(tools []ToolNote) []string {
 			continue
 		}
 		var more []string
-		programs := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return !library.ValidProgramName(p) })
+		programs := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return !toolstore.ValidProgramName(p) })
 		if len(programs) > 0 && !slices.Equal(programs, []string{t.Name}) {
-			runs := "runs as " + strings.Join(programs[:min(len(programs), maxNotePrograms)], ", ")
+			verb := "runs as "
+			if t.Partial {
+				verb = "adds "
+			}
+			runs := verb + strings.Join(programs[:min(len(programs), maxNotePrograms)], ", ")
 			if n := len(programs) - maxNotePrograms; n > 0 {
 				runs += fmt.Sprintf(" and %d more", n)
 			}
@@ -301,7 +295,7 @@ func validToolNotes(tools []ToolNote) []string {
 // libraryGuidanceAs is libraryGuidance with each skill named as the agent
 // lists it: skillAs (the layout's LibrarySkillAs) of the name, after the name
 // passed the entry-name rule; nil names it as it is. tools are the tools of the
-// tool store on the session's path (toolNotes).
+// tool store whose programs run (toolSet.runs).
 func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string, tools []ToolNote) string {
 	var parts []string
 	if names := validLibraryServers(mcp); len(names) > 0 {

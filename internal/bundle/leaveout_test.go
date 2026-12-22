@@ -118,6 +118,7 @@ func TestFolderDropWords(t *testing.T) {
 func TestToolDropWords(t *testing.T) {
 	for code, want := range map[string]string{
 		"tool_missing": "not installed yet", "tool_failed": "install failed", "tool_arch": "not available for this computer's processor",
+		"tool_gone": "its tool eksctl is no longer in your Library; add it again, or remove this server",
 	} {
 		if got := ToolDrop("eksctl", code); got != (Drop{Kind: "tool", Name: "eksctl", Entry: "eksctl", Code: code, Reason: want}) {
 			t.Errorf("%s: %+v", code, got)

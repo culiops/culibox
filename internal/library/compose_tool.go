@@ -88,6 +88,12 @@ type MCPTool struct {
 // zero MCPTool, a tool nobody asked the store about, runs nothing.
 func (t MCPTool) command(e Entry) (string, bundle.Drop) {
 	drop := NotInBox(KindMCP, e.Name, e.Name)
+	if ref := toolMCPArgs(e.Source.Args); ref != nil {
+		if ref.Code == codeVariableArg {
+			drop.Code, drop.Reason = bundle.CodeUnresolvedVar, bundle.ReasonUnresolvedVar
+		}
+		return "", drop
+	}
 	if t.Drop.Code != "" {
 		drop.Code, drop.Reason = t.Drop.Code, t.Drop.Reason
 		return "", drop
@@ -217,9 +223,8 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 		for _, name := range mcpTools {
 			tool, drop := resolveTool(entries, name, once)
 			if drop.Code == bundle.CodeNotInLibrary {
-				// The line is the server's, which is in the Library: its tool is what is
-				// missing.
-				drop = bundle.ToolDrop(name, bundle.CodeToolMissing)
+				// The line is the server's, which is in the Library: its tool is not.
+				drop = bundle.ToolDrop(name, bundle.CodeToolGone)
 			}
 			if tools.MCP == nil {
 				tools.MCP = map[string]MCPTool{}
@@ -320,7 +325,7 @@ func (t *Tools) mountable(name string, rec toolstore.Record, arch toolstore.Arch
 	}
 	tool := InstalledTool{ToolVersion: ToolVersion{Entry: name, Vid: rec.Vid, Host: host, ID: id}}
 	for _, p := range rec.Programs {
-		if ValidProgramName(p.Name) {
+		if toolstore.ValidProgramName(p.Name) { // the rule it was installed by
 			tool.Programs = append(tool.Programs, p.Name)
 		}
 	}
