@@ -111,7 +111,7 @@ type CheckResult struct {
 	Source  string   `json:"source,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
-	// Tool is the check of a download (service_tool.go).
+	// Tool is the check of a download (service_tool_check.go).
 	Tool *CheckTool `json:"tool,omitempty"`
 }
 
@@ -203,7 +203,7 @@ type check struct {
 	auth string
 	// from is set for a check made from this machine's setup (service_host.go).
 	from *hostFrom
-	// tool is set for the check of a download (service_tool.go).
+	// tool is set for the check of a download (service_tool_check.go).
 	tool *toolCheck
 }
 
