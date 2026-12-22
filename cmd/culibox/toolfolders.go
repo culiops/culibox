@@ -207,7 +207,7 @@ func (g *toolGuard) protected(p string) box.ProtectedDir {
 	defer g.mu.Unlock()
 	if !g.added[p] && g.pending[p] == 0 && g.mounted[p] > 0 {
 		d.What = "a " + box.ToolFolderKind + " that running sessions use"
-		d.Why = "holds programs they run, so no box may write there; end those sessions first"
+		d.Why = "holds programs they run, so no box may write there; end those sessions first (restarting CuliBox does not end them)"
 	}
 	return d
 }

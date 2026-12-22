@@ -576,3 +576,47 @@ func TestPreviewToolFolders(t *testing.T) {
 		t.Error("a project with no folder pick was checked")
 	}
 }
+
+// Only a library.json edited by hand has two entries for one folder. One box
+// cannot mount a path twice; both entries still load, and both are shown.
+func TestToolFolderTwiceIsOnePart(t *testing.T) {
+	again := opsFolder()
+	again.Name = "ops-again"
+	h := &fakeToolFolders{folders: []ToolFolder{opsFolder(), again}}
+	s := composeTools(h, []config.LibraryPick{pick("folder", "ops"), pick("folder", "ops-again")}, "", nil)
+	if len(s.parts) != 1 || len(s.folders) != 2 || len(s.drops) != 0 {
+		t.Fatalf("%d parts, %d folders, drops %+v; want 1, 2 and none", len(s.parts), len(s.folders), s.drops)
+	}
+	if v, err := s.pathValue(); v != "/srv/ops" || err != nil {
+		t.Errorf("path = %q, %v", v, err)
+	}
+	if got := s.folderPaths(); !slices.Equal(got, []string{"/srv/ops"}) {
+		t.Errorf("held paths = %q", got)
+	}
+	if s.key() != config.ToolsHash([]string{"/srv/ops"}) {
+		t.Error("the box is not the one of a single entry")
+	}
+}
+
+// The last check decides what the box gets, the variable too: a part keeps its
+// mounts and can have lost its place on the path since the first check.
+func TestToolsAtBoxPathFromTheLastCheck(t *testing.T) {
+	part := func(host, path string) toolPart { return toolPart{mount: box.ToolMount(host, host, nil), path: path} }
+	at := func(now ...toolPart) ([]box.Mount, []string, error) {
+		ts := toolSpawn{toolSet: toolSet{parts: []toolPart{part("/srv/a", "/srv/a"), part("/srv/b", "/srv/b")}},
+			check: func() toolSet { return toolSet{parts: now} }}
+		return NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+	}
+	// Another part that only the last check has is not of this box: neither its
+	// mount nor its path. The order is the first check's.
+	mounts, env, err := at(part("/srv/new", "/srv/new"), part("/srv/b", "/srv/b/bin"), part("/srv/a", ""))
+	if err != nil || len(mounts) != 2 || mounts[0].Host != "/srv/a" || mounts[1].Host != "/srv/b" {
+		t.Fatalf("mounts = %+v, %v", mounts, err)
+	}
+	if !slices.Equal(env, []string{"X=1", config.ToolPathEnv + "=/srv/b/bin"}) {
+		t.Errorf("env = %q", env)
+	}
+	if _, _, err := at(part("/srv/a", "/srv/a:/tmp"), part("/srv/b", "/srv/b")); !errors.Is(err, errToolsChanged) {
+		t.Errorf("a path that cannot be on the variable any more: %v", err)
+	}
+}

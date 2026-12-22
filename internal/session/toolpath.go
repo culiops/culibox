@@ -68,6 +68,11 @@ func composeTools(h ToolFolders, picks []config.LibraryPick, workspace string, c
 			continue
 		}
 		s.folders = append(s.folders, f)
+		// Two entries of one folder load as one part: a box cannot mount a path
+		// twice.
+		if slices.ContainsFunc(s.parts, func(p toolPart) bool { return p.mount.Host == f.Path }) {
+			continue
+		}
 		s.parts = append(s.parts, toolPart{mount: box.ToolMount(f.Path, f.Path, f.ID), path: f.Path})
 	}
 	return s
@@ -94,11 +99,13 @@ func (s toolSet) pathValue() (string, error) {
 	return config.ToolPathEnvValue(dirs)
 }
 
-// folderPaths is the host paths of the program folders.
+// folderPaths is the host paths of the program folders, each once.
 func (s toolSet) folderPaths() []string {
 	var out []string
 	for _, f := range s.folders {
-		out = append(out, f.Path)
+		if !slices.Contains(out, f.Path) {
+			out = append(out, f.Path)
+		}
 	}
 	return out
 }
@@ -144,9 +151,9 @@ var errToolsChanged = box.WithNext(refusal("A "+box.ToolFolderKind+" changed whi
 // with or without a folder.
 //
 // The box is named for the folders of the first check, so exactly those are
-// mounted, each as this check saw it, or nothing is. They are held before it
-// (holdToolFolders), so none can leave the Library and become another box's
-// workspace between the check and the mount.
+// mounted and on the path, each as this check saw it, or nothing is. They are
+// held before it (holdToolFolders), so none can leave the Library and become
+// another box's workspace between the check and the mount.
 func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount, []string, error) {
 	env = withoutEnv(env, []string{config.ToolPathEnv})
 	if len(ts.parts) == 0 {
@@ -154,17 +161,19 @@ func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount
 	}
 	m.holdToolFolders(id, ts.folderPaths())
 	now := ts.check()
+	var last toolSet // the parts of ts, as this check saw them
 	mounts := make([]box.Mount, 0, len(ts.parts))
 	for _, p := range ts.parts {
 		i := slices.IndexFunc(now.parts, func(q toolPart) bool { return q.mount.Host == p.mount.Host && q.mount.Box == p.mount.Box })
 		if i < 0 {
 			return nil, nil, errToolsChanged
 		}
+		last.parts = append(last.parts, now.parts[i])
 		mounts = append(mounts, now.parts[i].mount)
 	}
-	v, err := ts.pathValue()
+	v, err := last.pathValue()
 	if err != nil {
-		return nil, nil, err // toolsFor has refused it already
+		return nil, nil, errToolsChanged // it was fine at the first check
 	}
 	if v != "" {
 		env = append(env, config.ToolPathEnv+"="+v)
