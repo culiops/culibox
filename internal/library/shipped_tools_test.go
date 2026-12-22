@@ -2,7 +2,11 @@ package library
 
 import (
 	"net/url"
+	"os"
+	"os/exec"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +128,42 @@ func TestShippedToolsValidate(t *testing.T) {
 		if err := st.Spec.validate(OriginShipped); err != nil {
 			t.Errorf("%s: %v", st.Name, err)
 		}
+	}
+}
+
+// The weekly check reads the pins out of shipped_tools.go as text. A change of
+// the table's shape that it can no longer read fails here, not some Monday.
+func TestShippedToolPinsReadByScript(t *testing.T) {
+	var want []string
+	for _, st := range shippedTools {
+		for _, f := range st.Spec.Files {
+			want = append(want, strings.Join([]string{st.Name, st.Spec.Version, f.Arch, f.URL}, "\t"))
+		}
+	}
+	out, err := exec.Command("bash", "../../scripts/ci/shipped-tools.sh", "-p").Output()
+	if err != nil {
+		t.Fatalf("shipped-tools.sh -p: %v", err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !slices.Equal(got, want) {
+		t.Errorf("the script reads\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The shipped gitleaks and the one that scans this repository are bumped together.
+func TestShippedGitleaksMatchesCI(t *testing.T) {
+	b, err := os.ReadFile("../../scripts/ci/gitleaks-install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^version=(\S+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("scripts/ci/gitleaks-install.sh has no version= line")
+	}
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "gitleaks" })
+	if i < 0 {
+		t.Fatal("gitleaks is not a shipped tool")
+	}
+	if got := shippedTools[i].Spec.Version; got != string(m[1]) {
+		t.Errorf("shipped gitleaks is %s, scripts/ci/gitleaks-install.sh has %s", got, m[1])
 	}
 }

@@ -383,6 +383,109 @@ func TestClaudeCodeStableWorkflowOnlyReports(t *testing.T) {
 	}
 }
 
+const (
+	shippedToolsWorkflowPath = "../../.github/workflows/shipped-tools.yml"
+	shippedToolsScriptPath   = "../../scripts/ci/shipped-tools.sh"
+)
+
+// shippedToolsViolations is what the weekly check of the shipped tool pins must
+// hold besides the rules of every workflow: two triggers, one write grant (the
+// issue), and no upstream or event text expanded into a script.
+func shippedToolsViolations(content string) []string {
+	const name = "shipped-tools.yml"
+	bad := checkWorkflowSupplyChain(name, content)
+	code := workflowCode(content)
+	if !regexp.MustCompile(`(?m)^on:\n  schedule:\n    - cron: "[^"\n]+"\n  workflow_dispatch:\n\n?permissions:\n  contents: read\n`).MatchString(code) {
+		bad = append(bad, name+": the triggers must be a schedule and workflow_dispatch alone, with a top-level `contents: read`")
+	}
+	var grants []string
+	for _, l := range parseWorkflow(content) {
+		if m := wfWriteScope.FindStringSubmatch(l.text); m != nil {
+			grants = append(grants, fmt.Sprintf("job=%s perms=%v %s", l.job, l.inPerms, m[1]))
+		}
+		if l.inScript || wfSingleRunKey.MatchString(l.text) {
+			if strings.Contains(l.text, "${{") {
+				bad = append(bad, fmt.Sprintf("%s:%d: an expression inside run:", name, l.n))
+			}
+		}
+	}
+	if len(grants) != 1 || grants[0] != "job=check perms=true issues" {
+		bad = append(bad, fmt.Sprintf("%s: the one write grant must be issues in job check, got %v", name, grants))
+	}
+	for _, banned := range []string{
+		"pull_request", "write-all", "git push", "git commit", "github.event.", "secrets.",
+	} {
+		if strings.Contains(code, banned) {
+			bad = append(bad, fmt.Sprintf("%s: must not contain %q", name, banned))
+		}
+	}
+	for _, want := range []string{
+		"\n    if: github.ref == 'refs/heads/main'\n",
+		"persist-credentials: false",
+		"run: bash scripts/ci/shipped-tools.sh -i",
+	} {
+		if !strings.Contains(code, want) {
+			bad = append(bad, fmt.Sprintf("%s: lacks %q", name, want))
+		}
+	}
+	return bad
+}
+
+// The weekly check of the shipped pins only REPORTS, as the Claude Code one does:
+// a new pin is a reviewed change, since the tool runs inside a box.
+func TestShippedToolsWorkflowOnlyReports(t *testing.T) {
+	b, err := os.ReadFile(shippedToolsWorkflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(b)
+	for _, msg := range shippedToolsViolations(wf) {
+		t.Error(msg)
+	}
+
+	// Each mutation must be reported, or the guard is worth nothing.
+	replace := func(old, repl string) string {
+		if !strings.Contains(wf, old) {
+			t.Fatalf("shipped-tools.yml lacks %q", old)
+		}
+		return strings.Replace(wf, old, repl, 1)
+	}
+	const run = "run: bash scripts/ci/shipped-tools.sh -i"
+	for what, mutated := range map[string]string{
+		"an unpinned action":       regexp.MustCompile(`@[0-9a-f]{40}`).ReplaceAllString(wf, "@v7"),
+		"a pull_request":           replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"),
+		"a push trigger":           replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n"),
+		"contents: write":          replace("      contents: read\n", "      contents: write\n"),
+		"another write grant":      replace("      issues: write\n", "      issues: write\n      actions: write\n"),
+		"a top-level write":        replace("  contents: read\n", "  contents: read\n  issues: write\n"),
+		"credentials kept":         replace("persist-credentials: false", "persist-credentials: true"),
+		"any branch":               replace("    if: github.ref == 'refs/heads/main'\n", ""),
+		"an expression":            replace(run, run+" ${{ github.ref_name }}"),
+		"an expression in a block": replace(run, "run: |\n          bash scripts/ci/shipped-tools.sh -i\n          echo ${{ github.ref_name }}"),
+	} {
+		if len(shippedToolsViolations(mutated)) == 0 {
+			t.Errorf("%s: no violation reported", what)
+		}
+	}
+
+	// The script holds the one token that can write: it looks up its own issue by
+	// title, and it never writes code or fetches anything but the release lists.
+	s, err := os.ReadFile(shippedToolsScriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--search 'in:title", "--author app/github-actions"} {
+		if !strings.Contains(string(s), want) {
+			t.Errorf("shipped-tools.sh lacks %q", want)
+		}
+	}
+	for _, banned := range []string{"git ", "curl", "wget", "eval ", "--method", " -X "} {
+		if strings.Contains(workflowCode(string(s)), banned) {
+			t.Errorf("shipped-tools.sh must not contain %q", banned)
+		}
+	}
+}
+
 // wfLine is one non-comment line of a workflow, with the original line number
 // and where it sits: the job it belongs to and whether it is inside that job's
 // own `permissions:` block.
@@ -1614,6 +1717,7 @@ func TestCIWorkflow(t *testing.T) {
 		"sh scripts/ci/install-grype_test.sh",
 		"sh scripts/ci/install-syft_test.sh",
 		"sh scripts/ci/image-scan-report_test.sh",
+		"bash scripts/ci/shipped-tools_test.sh",
 		// The custom private-identifier rules are tested with the pinned scanner, and
 		// the run fails (not skips) when the scanner is missing.
 		"GITLEAKS_RULES_TEST_REQUIRE=1 bash scripts/ci/gitleaks-rules_test.sh",
