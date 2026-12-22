@@ -71,9 +71,10 @@ type ToolImage interface {
 }
 
 // ToolState is how a tool stands on this computer, for the box image's processor.
-// FailedCode and FailedText say why the last install failed; with ToolUnknown the
-// text says that CuliBox cannot know. Installed is the version that is there, which
-// is older than the entry's when CuliBox was updated after the install.
+// FailedCode and FailedText say why the last install failed, with ToolReady that of
+// a newer version than the one that works; with ToolUnknown the text says why
+// CuliBox does not say more. Installed is the version that is there, which is older
+// than the entry's when CuliBox was updated after the install.
 type ToolState struct {
 	State, FailedCode, FailedText, Installed string
 }
@@ -536,14 +537,16 @@ func (s *Service) ToolStates() map[string]ToolState {
 		rec, ready := t.current(st, e.Name, arch)
 		if ready {
 			v.State, v.Installed = ToolReady, rec.Version
+			// An older version still works when the pinned one did not install.
+			if f, ok := e.Tool.fileFor(arch); ok && f.SHA256 != rec.SHA256 {
+				v.FailedCode, v.FailedText = lastFailure(st, e.Name, arch)
+			}
 		} else if _, ok := e.Tool.fileFor(arch); !ok {
 			v.State = ToolNoArch
 		} else if stErr != nil {
 			v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
-		} else if f, ok := st.Failed[e.Name][arch]; ok && f.Code != toolstore.CodeCancelled {
-			// A cancelled install is what the user wanted, not a failure.
-			ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
-			v.State, v.FailedCode, v.FailedText = ToolFailed, ref.Code, ref.Text
+		} else if code, text := lastFailure(st, e.Name, arch); code != "" {
+			v.State, v.FailedCode, v.FailedText = ToolFailed, code, text
 		}
 		if len(t.active(e.Name)) > 0 {
 			v = ToolState{State: ToolInstalling, Installed: v.Installed}
@@ -554,6 +557,17 @@ func (s *Service) ToolStates() map[string]ToolState {
 		out[e.Name] = v
 	}
 	return out
+}
+
+// lastFailure is why the last install did not work, in words, both empty when
+// there is none. A cancelled install is what the user wanted, not a failure.
+func lastFailure(st toolstore.InstallState, name string, arch toolstore.Arch) (code, text string) {
+	f, ok := st.Failed[name][arch]
+	if !ok || f.Code == toolstore.CodeCancelled {
+		return "", ""
+	}
+	ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
+	return ref.Code, ref.Text
 }
 
 // logToolFault logs why state.json cannot be read, once until that changes: the page

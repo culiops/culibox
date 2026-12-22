@@ -71,6 +71,7 @@ type toolEnv struct {
 	published time.Time
 	sums      func(url, file string) (string, error)
 	fetchErr  error
+	anySHA    bool          // a download is whatever was asked for
 	block     chan struct{} // a download waits for it
 	progress  [2]int64
 	fetches   int
@@ -140,7 +141,7 @@ func (g *toolEnv) docker(_ context.Context, argv, _ []string, stdin io.Reader, s
 func (g *toolEnv) fetch(ctx context.Context, _, want string, _ int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
 	g.mu.Lock()
 	g.fetches++
-	block, err, p := g.block, g.fetchErr, g.progress
+	block, err, p, anySHA := g.block, g.fetchErr, g.progress, g.anySHA
 	g.mu.Unlock()
 	if p[0] > 0 {
 		progress(p[0], p[1])
@@ -155,7 +156,7 @@ func (g *toolEnv) fetch(ctx context.Context, _, want string, _ int64, dst *os.Ro
 	if err != nil {
 		return toolstore.FetchResult{}, err
 	}
-	if want != toolSHA() {
+	if want != toolSHA() && !anySHA {
 		return toolstore.FetchResult{}, &toolstore.Refusal{Code: toolstore.CodeChecksum}
 	}
 	f, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -1029,6 +1030,7 @@ func TestInstallAfterThePinChanged(t *testing.T) {
 	g.ship("shiptool")
 	g.install("shiptool")
 	e := &shipped[len(shipped)-1]
+	installed := e.Tool
 	e.Tool = &ToolSpec{Version: "1.3", Programs: e.Tool.Programs, Files: slices.Clone(e.Tool.Files)}
 	for i := range e.Tool.Files {
 		e.Tool.Files[i].SHA256 = strings.Repeat("cd", 32)
@@ -1043,9 +1045,48 @@ func TestInstallAfterThePinChanged(t *testing.T) {
 		st, err := g.tools.Store.State()
 		return err == nil && st.Failed["shiptool"]["amd64"].Code == toolstore.CodeChecksum
 	})
-	if v := g.waitState("shiptool", ToolReady); v.Installed != "1.2.3" {
-		t.Errorf("a failed update took the old version: %+v", v)
+	// The old version works, and the row says that the new one did not install.
+	old := ToolState{State: ToolReady, Installed: "1.2.3"}
+	failed := ToolState{State: ToolReady, Installed: "1.2.3", FailedCode: toolstore.CodeChecksum, FailedText: ToolMismatchText}
+	if v := g.waitState("shiptool", ToolReady); v != failed {
+		t.Errorf("after a failed update: %+v", v)
 	}
+	// A CuliBox that pins what is installed has nothing that failed.
+	pinned := e.Tool
+	e.Tool = installed
+	if v := g.ToolStates()["shiptool"]; v != old {
+		t.Errorf("with the installed version pinned again: %+v", v)
+	}
+	e.Tool = pinned
+
+	// What the user stopped has not failed.
+	g.set(func() { g.block = make(chan struct{}) })
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["shiptool"]; v != (ToolState{State: ToolInstalling, Installed: "1.2.3"}) {
+		t.Errorf("installing again: %+v", v)
+	}
+	if err := g.CancelTool("shiptool"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.waitState("shiptool", ToolReady); v != old {
+		t.Errorf("after a cancel: %+v", v)
+	}
+	g.set(func() { g.block = nil })
+
+	// An install that works clears it.
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("it fails again", func() bool { return g.ToolStates()["shiptool"] == failed })
+	g.set(func() { g.anySHA = true }) // the publisher's file is the pinned one now
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the new version is there", func() bool {
+		return g.ToolStates()["shiptool"] == ToolState{State: ToolReady, Installed: "1.3"}
+	})
 }
 
 func TestToolStates(t *testing.T) {
