@@ -45,6 +45,10 @@ func (f *fakeDocker) exec(ctx context.Context, argv, env []string, stdin io.Read
 
 const testImageID = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// emptyProxies is what keeps the docker CLI's own proxies out of a container.
+var emptyProxies = []string{"-e", "HTTP_PROXY=", "-e", "http_proxy=", "-e", "HTTPS_PROXY=", "-e", "https_proxy=",
+	"-e", "FTP_PROXY=", "-e", "ftp_proxy=", "-e", "ALL_PROXY=", "-e", "all_proxy=", "-e", "NO_PROXY=", "-e", "no_proxy="}
+
 // countRun is how often part stands in s as one unbroken run.
 func countRun(s, part []string) int {
 	n := 0
@@ -64,6 +68,7 @@ func TestInstallArgsIsolation(t *testing.T) {
 		"--network", "none"}
 	hardening := box.HardeningArgs(box.Hardening{PidsLimit: 256, TmpSize: "256m", Memory: "2g"})
 	want = append(want, hardening...)
+	want = append(want, emptyProxies...)
 	want = append(want, "--mount", "type=volume,dst=/var/tmp",
 		"-e", "CULIBOX_TOOL_DIR", "-e", "CULIBOX_TOOL_FORMAT",
 		"--entrypoint", "sh", testImageID, "-c", "echo hi")
@@ -76,6 +81,16 @@ func TestInstallArgsIsolation(t *testing.T) {
 	for _, run := range [][]string{{"--network", "none"}, {"--log-driver", "none"}, {"--pull=never"}, {"--rm"}, hardening} {
 		if countRun(args, run) != 1 {
 			t.Errorf("argv holds %q %d times, want once", run, countRun(args, run))
+		}
+	}
+	// The docker CLI fills in each name its config's proxies block has and the
+	// command line does not, upper and lower case apart. Such an address can hold
+	// a password.
+	for _, n := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		for _, n := range []string{n, strings.ToLower(n)} {
+			if countRun(args, []string{"-e", n + "="}) != 1 {
+				t.Errorf("argv does not set %s to nothing: %q", n, args)
+			}
 		}
 	}
 	if countRun(args, []string{"--mount"}) != 1 || countRun(args, []string{"--network"}) != 1 {

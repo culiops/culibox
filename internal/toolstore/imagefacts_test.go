@@ -60,6 +60,7 @@ func TestImageFactsProbeIsIsolated(t *testing.T) {
 	argv := f.calls[0].argv
 	want := []string{"docker", "--context", "c", "run", "--rm", "--init", "--pull=never", "--log-driver", "none", "--network", "none"}
 	want = append(want, box.HardeningArgs(box.Hardening{PidsLimit: 256, TmpSize: "256m", Memory: "2g"})...)
+	want = append(want, emptyProxies...)
 	want = append(want, "--entrypoint", "sh", testImageID, "-c", factsScript, "sh", "bash", "eksctl")
 	if !slices.Equal(argv, want) {
 		t.Errorf("argv\n got %q\nwant %q", argv, want)

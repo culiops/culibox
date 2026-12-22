@@ -136,14 +136,24 @@ func dockerEnv() []string {
 func containerName(job string) string { return containerPrefix + job }
 
 // installHardening is what every container of this package gets: the hardening
-// of a session box, with an install's own caps.
+// of a session box, with an install's own caps, and empty proxy variables.
+//
+// The docker CLI puts the "proxies" of its config.json into the environment of
+// every container it runs, and such an address can hold a password. It leaves
+// out a name the command line sets, and looks at the upper and the lower case
+// name apart (docker/cli, configfile.ParseProxyConfig), so both are set, to
+// nothing.
 func installHardening() []string {
 	lim := DefaultLimits()
-	return box.HardeningArgs(box.Hardening{PidsLimit: lim.PidsLimit, TmpSize: lim.TmpSize, Memory: lim.Memory})
+	args := box.HardeningArgs(box.Hardening{PidsLimit: lim.PidsLimit, TmpSize: lim.TmpSize, Memory: lim.Memory})
+	for _, n := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		args = append(args, "-e", n+"=", "-e", strings.ToLower(n)+"=")
+	}
+	return args
 }
 
 // installArgs is the `docker run` of one install, without the global docker
-// flags. The environment goes in by name: ps shows argv to every user of the
+// flags. The script's inputs go in by name: ps shows argv to every user of the
 // host. There is no bind mount. The one mount is a volume with no name, which
 // --rm deletes with the container.
 func installArgs(name, job, instance, imageID, script string, envNames []string) []string {
