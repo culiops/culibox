@@ -33,6 +33,9 @@ const (
 	// maxEndedJobs is how many ended jobs State still knows. Checks that wait for
 	// their pick can make it more.
 	maxEndedJobs = 32
+	// blockedTime is how long Runner.Blocked may take.
+	blockedTime = 10 * time.Second
+
 	// maxFoundPrograms bounds what a check lists: a download decides how many
 	// programs there are.
 	maxFoundPrograms = 256
@@ -201,6 +204,10 @@ type Runner struct {
 	// be on another disk than the store, so a job looks at both. It is asked once
 	// per job. May be nil.
 	DockerData func(context.Context) string
+	// Blocked is why docker or the box image cannot be used now, for people and with
+	// the next step, or "" when nothing is known to be wrong. It is asked only when a
+	// container or a question to docker has failed. May be nil.
+	Blocked func(context.Context) string
 
 	stream func(io.Reader) io.Reader // set by tests: around the container's output
 
@@ -599,7 +606,8 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 	j := rj.job
 	var res *JobResult
 	err := r.audit(rj, AuditInstallStarted, AuditCheckStarted, "")
-	if err != nil {
+	started := err == nil
+	if !started {
 		err = fmt.Errorf("toolstore: the start could not be recorded: %w", err)
 	} else {
 		err = guarded("job "+rj.id, func() (err error) {
@@ -612,6 +620,11 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 		})
 	}
 	ref := r.settle(ctx, rj, err)
+	if started && rj.check == nil && ref != nil && ref.Code == CodeContainer { // a pick has nothing to do with docker
+		if text := r.WhyBlocked(); text != "" {
+			ref = &Refusal{Code: CodeBoxUnavailable, Detail: ref.Detail, Text: text}
+		}
+	}
 	if ref != nil {
 		res = nil
 		rj.log.line("Stopped (" + ref.Code + ")")
@@ -621,7 +634,7 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 	} else {
 		rj.log.line("Done")
 	}
-	if ref != nil && ref.Code == CodeContainer && err != nil {
+	if ref != nil && (ref.Code == CodeContainer || ref.Code == CodeBoxUnavailable) && err != nil {
 		// Not the tool's fault, and a check leaves no log of its own.
 		log.Printf("toolstore: %s failed: %q", rj.id, err)
 	}
@@ -634,13 +647,24 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 			}
 		}
 		if ref != nil && !j.Check && rj.check == nil {
-			if err := r.Store.SetFailure(string(j.Arch), j.Entry, j.Vid, ref.Code, j.Shipped); err != nil {
+			if err := r.Store.SetFailure(string(j.Arch), j.Entry, Failure{Vid: j.Vid, Code: ref.Code, Text: ref.Text, Shipped: j.Shipped}); err != nil {
 				log.Printf("toolstore: recording the failed install of %s %s: %q", j.Entry, j.Vid, err)
 			}
 		}
 		return nil
 	})
 	r.end(rj, res, ref, true)
+}
+
+// WhyBlocked asks Blocked, for a bounded time.
+func (r *Runner) WhyBlocked() (text string) {
+	if r.Blocked == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), blockedTime)
+	defer cancel()
+	_ = guarded("the question why docker does not work", func() error { text = r.Blocked(ctx); return nil })
+	return text
 }
 
 // cleanUp removes the folder a job worked in. Two stay: that of a check that is

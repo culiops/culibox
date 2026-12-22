@@ -1,7 +1,7 @@
 "use strict";
-// Library slice 3b: a project's tools on the phone's editor, New session and the left-out lines. The desktop project block's tests are
-// pfv-library.test.js'. The words are typed here, not read from the code; the server shapes are those of library_preview_api.go and
-// library/compose_tool.go.
+// A project's tools on the phone's editor, New session and the left-out lines. The desktop project block's tests are
+// pfv-library.test.js'. The words are typed here again, not read from the code; the server shapes are those of
+// library_preview_api.go and library/compose_tool.go.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");

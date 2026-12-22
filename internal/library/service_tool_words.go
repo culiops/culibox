@@ -14,7 +14,7 @@ import (
 )
 
 // Texts of the tool store's part of the Library. Each is one constant so the
-// founder can change it in one place. Those marked draft he has not seen.
+// founder can change it in one place.
 const (
 	ToolNoFingerprintText  = "Paste the fingerprint the publisher lists for this file."
 	ToolMismatchText       = "The downloaded file does not match the fingerprint. CuliBox kept nothing."
@@ -32,20 +32,18 @@ const (
 
 	// toolContentFormat takes one of the reasons under it.
 	toolContentFormat     = "CuliBox did not install this: %s."
-	toolReasonLinkOut     = "it contains a link to a file outside the tool"
+	toolReasonLinkOut     = "it contains a link that leads out of the tool or to nothing"
 	toolReasonHardLink    = "it contains a hard link"
 	toolReasonDevice      = "it contains a device file"
 	toolReasonCaseClash   = "two files have names that differ only in capital letters"
 	toolReasonManyFormat  = "it holds too many files (limit: %d)"
 	toolReasonLargeFormat = "it is too large when unpacked (limit: %d GB)"
-	toolReasonBadName     = "it contains a file name CuliBox cannot keep" // draft
+	toolReasonBadName     = "it contains a file name CuliBox cannot keep"
 
-	// ToolInstallingFormat takes the tool's name (code installing). Draft, in the
-	// Words table.
+	// ToolInstallingFormat takes the tool's name (code installing).
 	ToolInstallingFormat = "%s is installing. Cancel the install first."
 
-	// The rest is draft and not in the Words table.
-	ToolStoreFullFormat      = "The tool store is full (limit: %d GB). Uninstall a tool you do not use."
+	ToolStoreFullFormat      = "The tool store is full (limit: %d GB). Uninstall or remove a tool you do not use."
 	ToolDiskText             = "There is not enough free disk space for this."
 	ToolCancelledText        = "The install was cancelled."
 	ToolStoreDamagedText     = "CuliBox cannot read which tools are installed. The full error is in the CuliBox log."
@@ -180,6 +178,8 @@ func toolRefusal(r *toolstore.Refusal, arch toolstore.Arch) *Refusal {
 		text = fmt.Sprintf(ToolTimeFormat, limit(int64(lim.JobTime/time.Minute)))
 	case toolstore.CodeCancelled:
 		text = ToolCancelledText
+	case toolstore.CodeBoxUnavailable:
+		text = cmp.Or(r.Text, ToolFailedText)
 	}
 	return &Refusal{Code: r.Code, Text: text}
 }

@@ -404,11 +404,11 @@ func TestSessionToolsDamagedStoreOrNone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(g.dir, "state.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
+	for _, code := range []string{bundle.CodeToolUnknown, bundle.CodeImage} {
 		got, release := g.SessionTools(append(toolPicks("shiptool"), config.LibraryPick{Kind: "mcp", Name: "x"}))
 		release()
-		if len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeImage || got.Mounts != nil {
-			t.Errorf("got %+v", got)
+		if len(got.Drops) != 1 || got.Drops[0].Code != code || got.Mounts != nil {
+			t.Errorf("got %+v, want %s", got, code)
 		}
 		g.SetTools(nil)
 	}

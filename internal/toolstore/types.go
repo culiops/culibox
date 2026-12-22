@@ -118,12 +118,14 @@ const (
 	CodeTimeout        = "timeout"
 	CodeCancelled      = "cancelled"
 	CodeContainer      = "container"
+	CodeBoxUnavailable = "box_unavailable" // docker or the box image cannot be used; Refusal.Text says why
 )
 
 // Refusal is an install step that said no.
 type Refusal struct {
 	Code   string // one of the Code constants
 	Detail string // for the log, never shown as the reason
+	Text   string // of CodeBoxUnavailable alone: the reason and the next step, for people
 	Limit  int64  // the limit that was passed, for the codes that have one
 }
 

@@ -17,8 +17,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	boximage "github.com/culiops/culibox/docker/culibox"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/toolstore"
 	"github.com/culiops/culibox/internal/web"
@@ -103,6 +105,80 @@ func TestNewLibraryToolsParts(t *testing.T) {
 	var ref *toolstore.Refusal
 	if _, err := tools.Runner.Fetch(t.Context(), "https://127.0.0.1/tool.zip", strings.Repeat("ab", 32), 1<<20, root, "f", nil); !errors.As(err, &ref) || ref.Code != toolstore.CodeAddress {
 		t.Errorf("a download from this computer: %v", err)
+	}
+}
+
+// What New session says when a box cannot start here, without the words that are
+// for a box.
+func TestToolsBlockedLinux(t *testing.T) {
+	layer := func(d *fakeDocker, image string) *boxLayer {
+		t.Helper()
+		l, err := newBoxLayer(config.Config{DockerBin: d.bin, BoxImage: image}, t.TempDir(), t.TempDir(), "linux", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	stopped := layer(adoptDocker(t), "")
+	stopped.daemon.ping = func(context.Context) error { return fmt.Errorf("%w: raw", box.ErrDockerNotRunning) }
+	denied := layer(adoptDocker(t), "")
+	denied.daemon.ping = func(context.Context) error { return box.ErrDockerDenied }
+	hung := layer(adoptDocker(t), "")
+	hung.daemon.ping = func(context.Context) error { return context.DeadlineExceeded }
+	hung.img = boximage.Docker{Bin: "/nonexistent/docker"}
+	for name, c := range map[string]struct {
+		l    *boxLayer
+		want string
+	}{
+		"stopped":         {stopped, "Docker is not running. Start the Docker service (for example `sudo systemctl start docker`)."},
+		"not permitted":   {denied, "No permission to use Docker. Add your user to the docker group, then sign in again."},
+		"no image":        {layer(adoptDocker(t), ""), "The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."},
+		"no remote image": {layer(adoptDocker(t), "ghcr.io/o/r:1"), "Box image ghcr.io/o/r:1 is not on this daemon; run `culibox box setup` to pull it."},
+		"all is there":    {layer(adoptDocker(t, config.DefaultBoxImage), ""), ""},
+		"the old name":    {layer(adoptDocker(t, config.LegacyDefaultBoxImage), ""), ""},
+		"no answer":       {hung, ""},
+	} {
+		if got := c.l.toolsBlocked(t.Context()); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	tools, err := newLibraryTools(stopped, "img:1", "DEV", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tools.Runner.WhyBlocked(); !strings.HasPrefix(got, "Docker is not running.") {
+		t.Errorf("the runner is told %q", got)
+	}
+}
+
+// On a Mac the box VM is asked, and never started for a tool.
+func TestToolsBlockedMac(t *testing.T) {
+	const off = "The box VM is not running. Start a boxed session or run `culibox box setup`, then try again."
+	for name, c := range map[string]struct {
+		notSetUp bool
+		setUp    func(l *boxLayer, fc *fakeColima, d *fakeDocker)
+		want     string
+	}{
+		"not set up": {true, func(*boxLayer, *fakeColima, *fakeDocker) {}, "The box VM is not set up; run `culibox box setup`."},
+		"stopped":    {false, func(*boxLayer, *fakeColima, *fakeDocker) {}, off},
+		"restarting": {false, func(l *boxLayer, _ *fakeColima, _ *fakeDocker) { l.ctl = &fakeVMControl{applying: true} },
+			"The box VM is restarting to apply its folder list; try again in about 20 s."},
+		"unreadable": {false, func(_ *boxLayer, fc *fakeColima, _ *fakeDocker) { fc.statusFails = "something else" }, ""},
+		"no image": {false, func(_ *boxLayer, fc *fakeColima, _ *fakeDocker) { fc.running = true },
+			"Box image not set up; run `culibox box setup`."},
+		"all is there": {false, func(_ *boxLayer, fc *fakeColima, d *fakeDocker) {
+			fc.running = true
+			d.set(t, "image", "arm64|"+boximage.Hash()+"\n")
+		}, ""},
+	} {
+		l, fc, d := darwinLayer(t, c.notSetUp)
+		c.setUp(l, fc, d)
+		if got := l.toolsBlocked(t.Context()); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+		if fc.called("start") {
+			t.Errorf("%s: the VM was started", name)
+		}
 	}
 }
 

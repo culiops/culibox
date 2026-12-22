@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/library"
@@ -35,7 +39,7 @@ func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.Au
 	return &library.Tools{
 		Store: st,
 		Image: facts,
-		Runner: &toolstore.Runner{Docker: layer.dockerBin, Args: layer.dockerArgs, Instance: instance, Store: st, Exec: run, Facts: facts, Audit: audit, DockerData: dockerData,
+		Runner: &toolstore.Runner{Docker: layer.dockerBin, Args: layer.dockerArgs, Instance: instance, Store: st, Exec: run, Facts: facts, Audit: audit, DockerData: dockerData, Blocked: layer.toolsBlocked,
 			Fetch: func(ctx context.Context, rawURL, wantSHA string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
 				return toolstore.Fetch(ctx, d, rawURL, wantSHA, limit, dst, name, progress)
 			}},
@@ -44,6 +48,59 @@ func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.Au
 		},
 		Published: func(ctx context.Context, rawURL string) (time.Time, bool) { return toolstore.Published(ctx, d, rawURL) },
 	}, nil
+}
+
+// toolsBoxVMOffText is for an install on a Mac whose box VM is stopped, which it is
+// after a restart of the Mac until the first boxed session.
+const toolsBoxVMOffText = "The box VM is not running. Start a boxed session or run `culibox box setup`, then try again."
+
+// toolsBlocked is toolstore.Runner.Blocked: what a boxed session here is refused
+// with, without its prefix. Unlike a session, a tool does not start the box VM.
+func (l *boxLayer) toolsBlocked(ctx context.Context) string {
+	err := l.toolsBlockedErr(ctx)
+	if err == nil {
+		return ""
+	}
+	text := strings.TrimPrefix(err.Error(), box.ErrBoxUnavailable.Error()+": ")
+	if text == "" {
+		return ""
+	}
+	text = strings.ToUpper(text[:1]) + text[1:]
+	if !strings.HasSuffix(text, ".") {
+		text += "."
+	}
+	return text
+}
+
+func (l *boxLayer) toolsBlockedErr(ctx context.Context) error {
+	if l.vm == nil {
+		return l.prepareLinux(ctx)
+	}
+	if l.ctl != nil && l.ctl.Applying() {
+		return box.ErrVMRestarting
+	}
+	if !l.vm.SetUp() {
+		return boxvm.ErrNotSetUp
+	}
+	if stopped, sure := l.vmState(ctx); stopped {
+		if sure {
+			return errors.New(toolsBoxVMOffText)
+		}
+		return nil // it did not answer, and a reason would be a guess
+	}
+	arch, err := l.img.ServerArch(ctx)
+	if err != nil {
+		return nil
+	}
+	l.adoptImage(ctx)
+	st, err := l.img.Inspect(ctx, l.image)
+	if err != nil {
+		return nil
+	}
+	if fatal, msg := st.CheckFor(l.image, arch); fatal {
+		return errors.New(msg)
+	}
+	return nil
 }
 
 // wireLibraryTools gives the Library its tool store, gives the sessions of mgr the

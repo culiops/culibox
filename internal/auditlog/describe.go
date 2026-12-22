@@ -557,7 +557,7 @@ const (
 	libraryAction = "library"
 )
 
-// The words of the tool store's rows. All but "Uninstalled" are draft.
+// The words of the tool store's rows.
 var (
 	libraryToolActions = map[string]string{
 		"uninstalled": "Uninstalled", "installed": "Installed", "install_started": "Install started",
