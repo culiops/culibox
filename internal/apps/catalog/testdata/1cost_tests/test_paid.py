@@ -268,7 +268,12 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(list(oc_aws.TRAIL_REGIONS), sorted(set(oc_aws.TRAIL_REGIONS)))
         self.assertEqual(len(oc_aws.TRAIL_REGIONS), 34)
 
-    def test_trail_regions_match_cli_endpoints(self):
+    def test_trail_regions_are_all_known_to_the_installed_cli(self):
+        # The list was measured from AWS CLI 2.40.3 (the box image's). The CLI on the machine that runs this test is
+        # whatever that machine has: a newer one knows regions the list does not have yet, and that is a reason to
+        # add the region in a later app version, not a failed check of an unrelated change (an arm64 CI runner knew
+        # one more region than the amd64 runner on the same commit). So only this direction is checked: every region
+        # the app may call is a real one. A region the list lacks gets "no CloudTrail lookup" at run time.
         cli = os.path.realpath("/usr/local/bin/aws")
         path = os.path.join(os.path.dirname(cli), "awscli", "botocore", "data", "endpoints.json")
         if not os.path.isfile(path):
@@ -280,7 +285,7 @@ class ConstantTests(unittest.TestCase):
             if part.get("partition") == "aws":
                 regions = set(part["regions"])
         self.assertTrue(regions)
-        self.assertEqual(set(oc_aws.TRAIL_REGIONS), regions)
+        self.assertEqual(set(oc_aws.TRAIL_REGIONS) - regions, set())
 
 
 if __name__ == "__main__":
