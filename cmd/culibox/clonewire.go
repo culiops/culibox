@@ -586,7 +586,7 @@ func mergeNoteOf(m *clone.MergeResult) *session.MergeNote {
 	}
 	return &session.MergeNote{
 		At: m.At, Branch: m.Branch, From: m.From, To: m.To, Merged: m.Merged, Commits: m.Commits, Files: m.Files,
-		Reason: m.Reason, Detail: m.Detail, Paths: slices.Clone(m.Paths), Attempted: m.Attempted,
+		Reason: m.Reason, Rule: m.Rule, Detail: m.Detail, Paths: slices.Clone(m.Paths), Attempted: m.Attempted,
 	}
 }
 

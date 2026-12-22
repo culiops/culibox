@@ -359,6 +359,9 @@ func TestMergeHomeRefusesToolFolder(t *testing.T) {
 		a := &auditRec{}
 		got := x.runTools(a, dir)
 		wantMergeReason(t, got, MergeGuarded)
+		if got.Rule != MergeRuleTools {
+			t.Errorf("%s: Rule = %q, want the tools rule", dir, got.Rule)
+		}
 		if !slices.Equal(got.Paths, []string{"tools/deploy"}) {
 			t.Errorf("%s: Paths = %v, want tools/deploy", dir, got.Paths)
 		}
@@ -529,7 +532,7 @@ func TestToolFolderKeepsOlderReasons(t *testing.T) {
 	}
 	got := x.runTools(&auditRec{}, tools)
 	wantMergeReason(t, got, MergeGuarded)
-	if !slices.Equal(got.Paths, []string{"tools/notes.md"}) || strings.Contains(got.Detail, box.ToolFolderKind) {
+	if !slices.Equal(got.Paths, []string{"tools/notes.md"}) || got.Rule != "" || strings.Contains(got.Detail, box.ToolFolderKind) {
 		t.Errorf("link: result = %+v, want the link's own reason", got)
 	}
 
@@ -549,7 +552,7 @@ func TestToolFolderKeepsOlderReasons(t *testing.T) {
 	}
 	got = x.runTools(&auditRec{}, tools)
 	wantMergeReason(t, got, MergeGuarded)
-	if !slices.Equal(got.Paths, []string{"tools/.venv/a.pth"}) {
+	if !slices.Equal(got.Paths, []string{"tools/.venv/a.pth"}) || got.Rule != "" {
 		t.Errorf("ignored: result = %+v, want the ignore rules' own reason", got)
 	}
 

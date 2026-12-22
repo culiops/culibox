@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -690,5 +691,26 @@ func TestFolderOverlapSessionWorkspace(t *testing.T) {
 	}
 	if v, err := library.CheckFolder(g.Env(), tools); err == nil {
 		t.Errorf("CheckFolder with an unreadable record of copies = %+v, want an error", v)
+	}
+}
+
+// The page words a refusal by its rule, so the rule has to reach the session's
+// note. A result stored before the field has none.
+func TestMergeNoteKeepsTheRule(t *testing.T) {
+	for _, c := range []struct{ stored, want string }{
+		{`{"reason":"guarded","rule":"tools"}`, `"rule":"tools"`},
+		{`{"reason":"guarded"}`, ""},
+	} {
+		var m clone.MergeResult
+		if err := json.Unmarshal([]byte(c.stored), &m); err != nil {
+			t.Fatal(err)
+		}
+		out, err := json.Marshal(mergeNoteOf(&m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(out); c.want != "" && !strings.Contains(got, c.want) || c.want == "" && strings.Contains(got, `"rule"`) {
+			t.Errorf("note of %s = %s", c.stored, got)
+		}
 	}
 }

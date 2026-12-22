@@ -38,6 +38,10 @@ const (
 	MergeOverride = "override" // box/X carries a tip that came home over a refusal (#426) X does not have
 )
 
+// MergeRuleTools is MergeResult.Rule for commits that touch a program folder of
+// the Library, or a file a program there links to.
+const MergeRuleTools = "tools"
+
 // MergeResult is what one MergeHome call did or why it did not.
 type MergeResult struct {
 	At      time.Time `json:"at"`
@@ -48,6 +52,10 @@ type MergeResult struct {
 	Commits int       `json:"commits,omitempty"` // in From..To
 	Files   int       `json:"files,omitempty"`   // distinct paths in From..To
 	Reason  string    `json:"reason,omitempty"`  // "" when Merged
+	// Rule names the rule of a refusal whose reason covers several, so that the
+	// page can say which (MergeRuleTools); "" for the others, and in a result
+	// stored before the field.
+	Rule string `json:"rule,omitempty"`
 	// Attempted is true only when `git merge` ran and git refused it: the one
 	// failure the retry window holds. A failed pre-check or audit is not.
 	Attempted bool     `json:"attempted,omitempty"`
@@ -662,8 +670,10 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// to. After the rules above, so an older reason keeps its name.
 	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
 	if len(denied) > 0 {
-		return m.result(MergeGuarded, "the commits touch a "+box.ToolFolderKind+
+		res := m.result(MergeGuarded, "the commits touch a "+box.ToolFolderKind+
 			" of your Library, or a file a program there links to; merge by hand", denied)
+		res.Rule = MergeRuleTools
+		return res
 	}
 	if err := rules.tools.err; err != nil {
 		return m.failed(rules.tools.errWhat(), err)
