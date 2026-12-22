@@ -19,9 +19,10 @@ import (
 // name the fix, and CompileSchema reads the same dialect, so the engine's own
 // shape check (D6) and the agent agree.
 //
-// The allow-list below was measured on Claude Code 2.1.345 (the version
-// docker/culibox/Dockerfile pins as CLAUDE_CODE_VERSION). Re-measure it when
-// that version moves: hand the CLI each keyword and see which it refuses.
+// The allow-list below was measured on Claude Code 2.1.345 and re-measured on
+// 2.1.354 with the same result (the version docker/culibox/Dockerfile pins as
+// CLAUDE_CODE_VERSION). Re-measure it when that version moves: hand the CLI
+// each keyword and see which it refuses.
 
 // schemaDraft7 is the only $schema value accepted (the CLI also refuses the
 // https spelling); the same URL without the trailing # is accepted too.
