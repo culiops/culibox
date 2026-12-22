@@ -56,6 +56,26 @@ func TestBundleCostPerFamily(t *testing.T) {
 		{"fable-5-1 cache read", "claude-fable-5-1", 0, 0, M, 0, 0.25},
 		{"fable-5 cache read", "claude-fable-5", 0, 0, M, 0, 1},
 		{"fable-5-1 cache write", "claude-fable-5-1", 0, 0, 0, M, 12.5},
+		// Opus 5.6 (2026-12-21) has Opus 5.5's rates: $4/$20, cache read $0.20
+		// (0.05x input), so neither the generic Opus rate nor the 0.1x
+		// derivation may price it.
+		{"opus-5-6 input", "claude-opus-5-6", M, 0, 0, 0, 4},
+		{"opus-5-6 output", "claude-opus-5-6", 0, M, 0, 0, 20},
+		{"opus-5-6 cache read", "claude-opus-5-6", 0, 0, M, 0, 0.2},
+		{"opus-5-6 cache write", "claude-opus-5-6", 0, 0, 0, M, 5},
+		// Sonnet 5.6 and Sonnet 5.5: $2/$10, cache read $0.10 (0.05x input).
+		// Sonnet 5 itself keeps its published $0.20.
+		{"sonnet-5-6 input", "claude-sonnet-5-6", M, 0, 0, 0, 2},
+		{"sonnet-5-6 output", "claude-sonnet-5-6", 0, M, 0, 0, 10},
+		{"sonnet-5-6 cache read", "claude-sonnet-5-6", 0, 0, M, 0, 0.1},
+		{"sonnet-5-6 cache write", "claude-sonnet-5-6", 0, 0, 0, M, 2.5},
+		{"sonnet-5-5 cache read", "claude-sonnet-5-5", 0, 0, M, 0, 0.1},
+		// Fable 5.2: $8/$40, cache read $0.20 (0.025x input). Without its own
+		// key it falls through to the generic Fable $10/$50 and a derived $1.00.
+		{"fable-5-2 input", "claude-fable-5-2", M, 0, 0, 0, 8},
+		{"fable-5-2 output", "claude-fable-5-2", 0, M, 0, 0, 40},
+		{"fable-5-2 cache read", "claude-fable-5-2", 0, 0, M, 0, 0.2},
+		{"fable-5-2 cache write", "claude-fable-5-2", 0, 0, 0, M, 10},
 		// Combined, opus, one of each token type.
 		{"opus combined", "claude-opus-5", M, M, M, M, 5 + 25 + 0.5 + 6.25},
 		// Unknown / synthetic model families price to zero (row still shown w/ tokens).
@@ -83,7 +103,8 @@ func TestBundleCostScalesLinearly(t *testing.T) {
 }
 
 // The family table is matched most-specific-first: "claude-opus-5-5" contains
-// the substring "opus" and "claude-fable-5-1" contains "fable", so a
+// the substring "opus", "claude-sonnet-5-6" contains "sonnet-5" and
+// "claude-fable-5-1" contains "fable", so a
 // generic-first order would silently price either as its parent family. This
 // test pins the ordering guarantee, not just the rates.
 func TestBundleCostPrefersMostSpecificFamily(t *testing.T) {
@@ -96,6 +117,10 @@ func TestBundleCostPrefersMostSpecificFamily(t *testing.T) {
 		{"claude-opus-5-5", "claude-opus-5", M, 0, 0, 0},
 		{"claude-opus-5-5", "claude-opus-5", 0, 0, M, 0},
 		{"claude-fable-5-1", "claude-fable-5", 0, 0, M, 0},
+		{"claude-opus-5-6", "claude-opus-5", M, 0, 0, 0},
+		{"claude-sonnet-5-6", "claude-sonnet-5", 0, 0, M, 0},
+		{"claude-sonnet-5-5", "claude-sonnet-5", 0, 0, M, 0},
+		{"claude-fable-5-2", "claude-fable-5", M, 0, 0, 0},
 	}
 	for _, p := range pairs {
 		sp := bundleCost(p.specific, p.in, p.out, p.cacheRead, p.cacheCr)
@@ -121,7 +146,14 @@ func TestMessageCostPerFamily(t *testing.T) {
 	}{
 		{"sonnet-5-5 input", "claude-sonnet-5-5", MsgUsage{Input: M}, 2},
 		{"sonnet-5 output", "claude-sonnet-5", MsgUsage{Output: M}, 10},
-		{"sonnet-5-5 cache read", "claude-sonnet-5-5", MsgUsage{CacheRead: M}, 0.2},
+		{"sonnet-5-5 cache read", "claude-sonnet-5-5", MsgUsage{CacheRead: M}, 0.1},
+		{"sonnet-5-6 cache read", "claude-sonnet-5-6", MsgUsage{CacheRead: M}, 0.1},
+		{"sonnet-5-6 1h write", "claude-sonnet-5-6", MsgUsage{CacheWrite1h: M}, 4},
+		{"sonnet-5 cache read", "claude-sonnet-5", MsgUsage{CacheRead: M}, 0.2},
+		{"opus-5-6 cache read", "claude-opus-5-6", MsgUsage{CacheRead: M}, 0.2},
+		{"opus-5-6 1h write", "claude-opus-5-6", MsgUsage{CacheWrite1h: M}, 8},
+		{"fable-5-2 cache read", "claude-fable-5-2", MsgUsage{CacheRead: M}, 0.2},
+		{"fable-5-2 1h write", "claude-fable-5-2", MsgUsage{CacheWrite1h: M}, 16},
 		{"sonnet-4-6 input", "claude-sonnet-4-6", MsgUsage{Input: M}, 3},
 		{"opus-5-5 cache read", "claude-opus-5-5", MsgUsage{CacheRead: M}, 0.2},
 		{"opus-5-5 1h write", "claude-opus-5-5", MsgUsage{CacheWrite1h: M}, 8},
