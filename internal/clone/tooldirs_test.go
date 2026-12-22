@@ -144,6 +144,14 @@ func TestToolRuleLinkedPrograms(t *testing.T) {
 	}
 }
 
+// overfill puts one entry more in dir than a program folder is read for.
+func overfill(t *testing.T, dir string) {
+	t.Helper()
+	for i := range toolEntriesMax + 1 {
+		writeMode(t, filepath.Join(dir, fmt.Sprint(i)), "")
+	}
+}
+
 func TestToolRuleUnreadableFolder(t *testing.T) {
 	t.Parallel()
 	base := resolvedDir(t.TempDir())
@@ -153,31 +161,76 @@ func TestToolRuleUnreadableFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := range toolEntriesMax {
-		if err := os.WriteFile(filepath.Join(bin, fmt.Sprint(i)), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	overfill(t, bin)
+	if err := os.Remove(filepath.Join(bin, "0")); err != nil {
+		t.Fatal(err)
 	}
 	if r := newToolRule(of, []string{bin, filepath.Join(base, "gone")}); r.err != nil {
 		t.Errorf("%d entries and a missing folder: %v, want no error", toolEntriesMax, r.err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "one-more"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	overfill(t, bin)
 	if r := newToolRule(of, []string{bin}); r.err == nil || !strings.Contains(r.err.Error(), bin) {
 		t.Errorf("past the cap: err = %v, want one that names the folder", r.err)
 	}
-	// Not a folder any more, and a link that loops.
-	file := filepath.Join(base, "file")
-	if err := os.WriteFile(file, nil, 0o644); err != nil {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	// A folder, and one a program's link runs through, that this user cannot read.
+	locked := filepath.Join(base, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "in"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if r := newToolRule(of, []string{file}); r.err == nil {
-		t.Error("a file in the folder's place: no error")
+	symlink(t, "../locked/in/run", filepath.Join(base, "links", "run"))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
 	}
-	symlink(t, "loop", filepath.Join(base, "loops", "loop"))
-	if r := newToolRule(of, []string{filepath.Join(base, "loops")}); r.err == nil {
-		t.Error("a link that loops: no error")
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	for _, d := range []string{locked, filepath.Join(base, "links")} {
+		if r := newToolRule(of, []string{d}); r.err == nil || !strings.Contains(r.err.Error(), d) {
+			t.Errorf("%s: err = %v, want one that names the folder", d, r.err)
+		}
+	}
+}
+
+// A folder that is gone, with a file in its place or above it, and a link that
+// leads nowhere stop nothing else: what is known is held back and the rule goes
+// on to the next link and the next folder.
+func TestToolRuleGoneFolderAndLostLinks(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of, bin := filepath.Join(base, "repo"), filepath.Join(base, "bin")
+	for _, d := range []string{filepath.Join(of, "src"), bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(of, "tools"), filepath.Join(of, "file")} {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink(t, "loop-b", filepath.Join(of, "loop-a"))
+	symlink(t, "loop-a", filepath.Join(of, "loop-b"))
+	symlink(t, "../repo/loop-a", filepath.Join(bin, "a-loop"))
+	symlink(t, "../repo/file/run", filepath.Join(bin, "b-through-a-file"))
+	symlink(t, "../repo/src/deploy.sh", filepath.Join(bin, "c-deploy"))
+
+	gone := []string{filepath.Join(of, "tools"), filepath.Join(of, "tools", "deep")}
+	r := newToolRule(of, append(gone, bin))
+	if r.err != nil {
+		t.Fatalf("err = %v, want none", r.err)
+	}
+	// A merge that makes a folder of the file puts its own program behind the
+	// link, so the file and the path under it are held back too.
+	for _, p := range []string{"tools", "tools/x", "tools/deep/x", "loop-a", "loop-b", "file", "file/run", "src/deploy.sh"} {
+		if !r.denied(p) {
+			t.Errorf("%s passes, want denied", p)
+		}
+	}
+	for _, p := range []string{"src/other.sh", "file/other", "loop-c", "a.txt"} {
+		if r.denied(p) {
+			t.Errorf("%s is denied, want it to pass", p)
+		}
 	}
 }
 
@@ -238,6 +291,10 @@ func TestDocsHomeToolFolderLinks(t *testing.T) {
 	}
 
 	symlink(t, "loop", filepath.Join(bin, "loop"))
+	f.box("out/z.md", "z\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0) // a link that loops stops nothing
+
+	overfill(t, bin)
 	f.box("out/y.md", "y\n")
 	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, ToolDirs: f.toolDirs})
 	if !strings.Contains(res.Error, bin) || res.Copied != 0 {
@@ -433,7 +490,7 @@ func TestMergeHomeRefusesToolFolderLinkTarget(t *testing.T) {
 
 	// A folder that cannot be read: refused, and the list says why instead of "none".
 	bad := filepath.Join(t.TempDir(), "bad")
-	symlink(t, "loop", filepath.Join(bad, "loop"))
+	overfill(t, bad)
 	got = x.runTools(&auditRec{}, bad)
 	wantMergeReason(t, got, MergeFailed)
 	if got.Attempted || !strings.Contains(got.Detail, box.ToolFolderKind) {

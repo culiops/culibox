@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/culiops/culibox/internal/config"
 )
@@ -132,7 +133,9 @@ const maxLinkHops = 40
 func resolvePath(p string) (string, error) { return walkPath(p, nil) }
 
 // walkPath is resolvePath; met, when set, gets the path of every link it
-// follows, with the links above it resolved.
+// follows, with the links above it resolved. A path that runs through a file is
+// an ENOTDIR error that comes with an end: where the path would lead if the file
+// were a folder. A loop is an ELOOP error.
 func walkPath(p string, met func(link string)) (string, error) {
 	if !filepath.IsAbs(p) {
 		abs, err := filepath.Abs(p)
@@ -163,7 +166,7 @@ func walkPath(p string, met func(link string)) (string, error) {
 		}
 		if st.Mode()&fs.ModeSymlink != 0 {
 			if hops++; hops > maxLinkHops {
-				return "", fmt.Errorf("%s: too many levels of symbolic links", p)
+				return "", fmt.Errorf("%s: %w", p, syscall.ELOOP)
 			}
 			if met != nil {
 				met(next)
@@ -179,7 +182,7 @@ func walkPath(p string, met func(link string)) (string, error) {
 			continue
 		}
 		if !st.IsDir() && len(todo) > 0 {
-			return "", fmt.Errorf("%s: %s is not a directory", p, next)
+			return filepath.Join(append([]string{next}, todo...)...), fmt.Errorf("%s: %s is %w", p, next, syscall.ENOTDIR)
 		}
 		cur = next
 	}
