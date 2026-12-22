@@ -269,7 +269,7 @@ func TestMainWiresToolFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`libraryPreviewFunc\(pm\.DraftBindings, libHooks, libPreviewSrc, folderHooks\{libStore, tools\}, `).Match(b) {
+	if !regexp.MustCompile(`libraryPreviewFunc\(pm\.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders\(folderHooks\{libStore, tools\}\), `).Match(b) {
 		t.Error("main.go: the preview does not ask the guard's folders")
 	}
 	g := knownGuard()
