@@ -64,6 +64,9 @@ type Record struct {
 	Arch      Arch   `json:"arch"`
 	Installer string `json:"installer"`
 	Version   string `json:"version"` // the label shown
+	// Shipped: installed from a pin of CuliBox's own list. A name alone does not
+	// say: a later CuliBox can ship one the user gave a download.
+	Shipped bool `json:"shipped,omitempty"`
 
 	SourceHost string `json:"source_host"`
 	SourcePath string `json:"source_path"` // never with a query string
@@ -86,6 +89,8 @@ type Failure struct {
 	Vid  string    `json:"vid"`
 	Code string    `json:"code"`
 	At   time.Time `json:"at"`
+	// Shipped is Record's: the install was of a pin of CuliBox's own list.
+	Shipped bool `json:"shipped,omitempty"`
 }
 
 // InstallState is state.json: the version in use and the last failure, by
@@ -524,6 +529,10 @@ func (s *Store) Hold(arch, entry, vid string) (release func()) {
 // current version until ClearCurrent. Anything in store/ that the store did not
 // name is left alone.
 //
+// A session's start writes the record that keep reads and then ends its hold. So
+// the hold is looked at before keep: the other way round, a start that does both
+// in between would lose its version. retire looks at the hold once more.
+//
 // keep runs under writers. It may only read the store (Ready, State,
 // VersionDir, Hold): anything else in it would wait for itself. It must not
 // take a session or Library lock either, if a caller of Remove, Place or Room
@@ -538,7 +547,7 @@ func (s *Store) Sweep(keep func(arch, entry, vid string) bool) error {
 	var errs []error
 	for _, v := range all {
 		arch, entry, vid := v[0], v[1], v[2]
-		if st.Current[entry][Arch(arch)] == vid || keep(arch, entry, vid) {
+		if st.Current[entry][Arch(arch)] == vid || s.held(arch, entry, vid) || keep(arch, entry, vid) {
 			continue
 		}
 		if err := s.remove(arch, entry, vid); !errors.Is(err, ErrInUse) {
@@ -546,6 +555,17 @@ func (s *Store) Sweep(keep func(arch, entry, vid string) bool) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// held reports whether a start holds the version (Hold).
+func (s *Store) held(arch, entry, vid string) bool {
+	rel, err := versionRel(arch, entry, vid)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.holds[rel] > 0
 }
 
 // sweepList is the versions in store/ and state.json as of now.
@@ -857,7 +877,8 @@ func (s *Store) ClearCurrent(arch, entry string) error {
 // Uninstall removes an entry: every version of it, for every processor, with what
 // state.json says about it and its logs. No version is in use from the first
 // step on. A version that is held (Hold) or that keep names is no error: it stays on
-// the disk until a Sweep finds that neither does any more. keep is as Sweep's, and
+// the disk until a Sweep finds that neither does any more. keep is as Sweep's (and
+// is asked after the hold for the same reason), and
 // nil keeps none. The caller sees to it that no job installs the entry meanwhile.
 func (s *Store) Uninstall(entry string, keep func(arch, entry, vid string) bool) error {
 	if !ValidName(entry) {
@@ -876,7 +897,7 @@ func (s *Store) Uninstall(entry string, keep func(arch, entry, vid string) bool)
 	}
 	var errs []error
 	for _, v := range all {
-		if v[1] != entry || keep != nil && keep(v[0], entry, v[2]) {
+		if v[1] != entry || s.held(v[0], entry, v[2]) || keep != nil && keep(v[0], entry, v[2]) {
 			continue
 		}
 		if err := s.remove(v[0], entry, v[2]); !errors.Is(err, ErrInUse) {
@@ -970,13 +991,19 @@ func (s *Store) NewVid(arch, entry, version string) (string, error) {
 	}
 }
 
-// SetFailed records that the install of vid for one processor did not work.
+// SetFailed records that the install of vid for one processor did not work, one
+// of a download a person added.
 func (s *Store) SetFailed(arch, entry, vid, code string) error {
+	return s.SetFailure(arch, entry, vid, code, false)
+}
+
+// SetFailure is SetFailed that says whose pin it was (Record.Shipped).
+func (s *Store) SetFailure(arch, entry, vid, code string, shipped bool) error {
 	return s.change(arch, entry, vid, func(_ *os.Root, st *InstallState) error {
 		if st.Failed[entry] == nil {
 			st.Failed[entry] = map[Arch]Failure{}
 		}
-		st.Failed[entry][Arch(arch)] = Failure{Vid: vid, Code: code, At: s.now().UTC()}
+		st.Failed[entry][Arch(arch)] = Failure{Vid: vid, Code: code, At: s.now().UTC(), Shipped: shipped}
 		return nil
 	})
 }

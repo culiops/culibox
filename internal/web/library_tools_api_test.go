@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +26,7 @@ type fakeLibraryTools struct {
 	running *library.RunningCheck
 	log     []string
 	states  map[string]library.ToolState
+	mcp     library.ToolMCPPick
 
 	onRemove func()
 	removed  bool // before returned nil
@@ -61,6 +64,10 @@ func (f *fakeLibraryTools) InstallTool(n, actor string) error   { return f.call(
 func (f *fakeLibraryTools) CancelTool(n string) error           { return f.call("cancel", n) }
 func (f *fakeLibraryTools) UninstallTool(n, actor string) error { return f.call("uninstall", n, actor) }
 func (f *fakeLibraryTools) ToolLog(n string) ([]string, error)  { return f.log, f.call("log", n) }
+func (f *fakeLibraryTools) AddToolMCP(tool string, p library.ToolMCPPick, actor string) (library.Entry, error) {
+	f.mcp = p
+	return library.Entry{Name: p.Name, Kind: library.KindMCP}, f.call("mcp", tool, actor)
+}
 func (f *fakeLibraryTools) ToolStates() map[string]library.ToolState {
 	return f.states
 }
@@ -120,6 +127,66 @@ func TestToolRoutesBrowserOnly(t *testing.T) {
 		if w := do(s.handleLibrarySub, toolReq("POST", p)); w.Code != 404 || len(f.calls) != 0 {
 			t.Errorf("%s: %d, calls %q", p, w.Code, f.calls)
 		}
+	}
+}
+
+// The dialog of "Use as an MCP server" (librarytools.js, libtMcp) posts exactly these
+// five fields.
+func TestToolMCPAddRoutesBrowserOnly(t *testing.T) {
+	const path = "/api/library/entries/tool/tofu/mcp"
+	const body = `{"tool":"tofu","name":"tofu-mcp","command":"tofu","args":["serve","--stdio"],"provider":"grafana"}`
+	origin := "http://" + host
+	f := &fakeLibraryTools{}
+	s := &Server{Library: &fakeLibrary{}, LibraryTools: f}
+	cross := storeReq("POST", path, body, "", credCookie)
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	for name, r := range map[string]*http.Request{"API token": storeReq("POST", path, body, origin, credBearer), "no credential": storeReq("POST", path, body, origin, credNone),
+		"foreign origin": storeReq("POST", path, body, "https://evil.example", credCookie), "cross-site": cross} {
+		if w := do(s.handleLibrarySub, r); w.Code != 403 || !strings.Contains(w.Body.String(), libBrowserOnlyMsg) || len(f.calls) != 0 {
+			t.Errorf("%s: %d %s, calls %q", name, w.Code, w.Body, f.calls)
+		}
+	}
+	if w := do(s.handleLibrarySub, storeReq("GET", path, "", "", credCookie)); w.Code != 405 || w.Header().Get("Allow") != "POST" {
+		t.Errorf("GET: %d %v", w.Code, w.Header())
+	}
+	if w := do((&Server{Library: &fakeLibrary{}}).handleLibrarySub, storeReq("POST", path, body, origin, credCookie)); w.Code != 404 {
+		t.Errorf("without tools: %d", w.Code)
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		f.calls, f.mcp = nil, library.ToolMCPPick{}
+		return do(s.handleLibrarySub, storeReq("POST", path, body, origin, credCookie))
+	}
+	w := post(body)
+	want := library.ToolMCPPick{Name: "tofu-mcp", Command: "tofu", Args: []string{"serve", "--stdio"}, Provider: "grafana", ProviderLabel: "Grafana"}
+	if w.Code != 201 || !slices.Equal(f.calls, []string{"mcp tofu web"}) || !reflect.DeepEqual(f.mcp, want) || strings.TrimSpace(w.Body.String()) != `{"added":[{"kind":"mcp","name":"tofu-mcp"}]}` {
+		t.Errorf("%d %s, calls %q, pick %+v", w.Code, w.Body, f.calls, f.mcp)
+	}
+	// "none" in the dialog is an empty provider.
+	if w := post(`{"tool":"tofu","name":"x","command":"tofu","args":[],"provider":""}`); w.Code != 201 || f.mcp.Provider != "" || f.mcp.ProviderLabel != "" {
+		t.Errorf("no provider: %d, %+v", w.Code, f.mcp)
+	}
+	if post(`{"tool":"tofu","name":"x","command":"tofu","args":[],"provider":"github"}`); f.mcp.ProviderLabel != "GitHub" {
+		t.Errorf("GitHub: %+v", f.mcp)
+	}
+	for body, code := range map[string]int{
+		`{"tool":"k9s","name":"x","command":"tofu","args":[],"provider":""}`:             400,
+		`{"tool":"tofu","name":"x","command":"tofu","args":[],"provider":"other"}`:       422,
+		`{"tool":"tofu","name":"x","command":"tofu","args":[],"provider":"<b>nope"}`:     422,
+		`{"tool":"tofu","name":"x","command":"tofu","args":"serve","provider":""}`:       400,
+		`{"tool":"tofu","name":"` + strings.Repeat("x", libraryBodyMax) + `","args":[]}`: 400,
+	} {
+		if w := post(body); w.Code != code || len(f.calls) != 0 {
+			t.Errorf("%.80s: %d %s, calls %q", body, w.Code, w.Body, f.calls)
+		}
+	}
+	// The dialog stays open, with these words, for a 409 or a 422 only.
+	f.err = &library.Refusal{Code: "name_taken", Text: "words"}
+	if w := post(body); w.Code != 409 || !strings.Contains(w.Body.String(), `"error":"words"`) {
+		t.Errorf("a taken name: %d %s", w.Code, w.Body)
+	}
+	f.err = &library.Refusal{Code: "secret_arg", Text: "words"}
+	if w := post(body); w.Code != 422 {
+		t.Errorf("a secret: %d", w.Code)
 	}
 }
 
@@ -187,7 +254,7 @@ func TestToolCheckAndAddBodies(t *testing.T) {
 
 func TestLibraryListNamesTheRunningCheck(t *testing.T) {
 	f := &fakeLibraryTools{states: map[string]library.ToolState{
-		"tofu": {State: "failed", FailedCode: "checksum", FailedText: "words"}, "k9s": {State: "ready", Installed: "0.50"}}}
+		"tofu": {State: "failed", FailedCode: "checksum", FailedText: "words"}, "k9s": {State: "ready", Installed: "0.50", NotShared: true}}}
 	tool := func(name string) library.Entry {
 		return library.Entry{Name: name, Kind: library.KindTool, Source: library.Source{Type: library.SourceRelease}, Tool: &library.ToolSpec{Version: "1"}}
 	}
@@ -206,7 +273,7 @@ func TestLibraryListNamesTheRunningCheck(t *testing.T) {
 	}
 	s.LibraryTools = f
 	if b := list(); strings.Contains(b, `"checking"`) || !strings.Contains(b, `"state":"failed","failed_code":"checksum","failed_text":"words"`) ||
-		!strings.Contains(b, `"state":"ready","installed":"0.50"`) {
+		!strings.Contains(b, `"state":"ready","installed":"0.50","not_shared":true`) || strings.Count(b, "not_shared") != 1 {
 		t.Errorf("%s", b)
 	}
 	f.running = &library.RunningCheck{ID: "abc", Address: "https://example.com/t.zip"}
@@ -305,5 +372,86 @@ func TestRemoveToolThatConfigNames(t *testing.T) {
 	}
 	if f.removed || slices.ContainsFunc(g.lib.calls, func(c string) bool { return c != "list" }) {
 		t.Errorf("removed: %v, calls %q", f.removed, g.lib.calls)
+	}
+}
+
+// noDocker is the box image's processor, without docker to ask.
+type noDocker struct{}
+
+func (noDocker) Arch() (toolstore.Arch, error)         { return toolstore.ArchAMD64, nil }
+func (noDocker) Has([]string) (map[string]bool, error) { return nil, errors.New("not asked here") }
+
+// Through the real service and tool store: a tool that works at an older
+// version, and whose newer one did not install, is sent as ready with why.
+func TestLibraryListTellsAFailedNewerVersion(t *testing.T) {
+	dir := t.TempDir()
+	st, err := library.Open(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := toolstore.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Limits.FreeBytes = 0
+	store := filepath.Join(dir, toolstore.DirName)
+	t.Cleanup(func() { // the store seals its folders
+		_ = filepath.WalkDir(store, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+	})
+	install := func(vid string) {
+		t.Helper()
+		tmp, err := ts.NewTmp("job-" + strings.ReplaceAll(vid, ".", "-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{"files", "bin"} {
+			if err := os.Mkdir(filepath.Join(store, tmp, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ts.Place("amd64", "opentofu", vid, tmp, toolstore.Record{Version: vid, Shipped: true, SHA256: strings.Repeat("a", 64)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("1.0.0")
+	if err := ts.SetFailure("amd64", "opentofu", "1.13.11", toolstore.CodeDownload, true); err != nil {
+		t.Fatal(err)
+	}
+	svc := library.NewService(st, library.Fetcher{}, nil, dir, nil)
+	svc.SetTools(&library.Tools{Store: ts, Image: noDocker{}, Runner: &toolstore.Runner{}})
+	s := &Server{Library: realLibrary{st, svc}, LibraryTools: svc}
+	row := func() string {
+		t.Helper()
+		w := do(s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie))
+		var v struct {
+			Entries []struct {
+				Name string
+				Tool json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); w.Code != 200 || err != nil {
+			t.Fatalf("%d %v", w.Code, err)
+		}
+		for _, e := range v.Entries {
+			if e.Name == "opentofu" {
+				return string(e.Tool)
+			}
+		}
+		t.Fatalf("no opentofu in %s", w.Body)
+		return ""
+	}
+	want := `"state":"ready","failed_code":"download","failed_text":"` + library.ToolDownloadText + `","installed":"1.0.0"`
+	if got := row(); !strings.Contains(got, want) {
+		t.Errorf("row %s, want %s", got, want)
+	}
+	// An install that works ends it.
+	install("1.13.11")
+	if got := row(); !strings.Contains(got, `"state":"ready","installed":"1.13.11"`) || strings.Contains(got, "failed") {
+		t.Errorf("after an install: %s", got)
 	}
 }

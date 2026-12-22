@@ -37,11 +37,13 @@ func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.Au
 	}, nil
 }
 
-// wireLibraryTools gives the Library its tool store and starts the store's
-// clean-ups. What it returns is the web layer's Server.LibraryTools: nil, never a
-// typed nil, when there is no Library, no box layer to install with, or a store that
-// cannot open. The Library then works without tools.
-func wireLibraryTools(svc *library.Service, layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (tools web.LibraryToolService, stop func()) {
+// wireLibraryTools gives the Library its tool store, gives the sessions of mgr the
+// tools in it and starts the store's clean-ups. The session records must be read
+// before: they say which versions are in use. What it returns is the web layer's
+// Server.LibraryTools: nil, never a typed nil, when there is no Library, no box
+// layer to install with, or a store that cannot open. The Library then works
+// without tools.
+func wireLibraryTools(svc *library.Service, mgr toolSessions, layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (tools web.LibraryToolService, stop func()) {
 	if svc == nil || layer == nil {
 		return nil, nil
 	}
@@ -50,15 +52,18 @@ func wireLibraryTools(svc *library.Service, layer *boxLayer, image, instance str
 		log.Printf("library: installing tools is off: %v", err)
 		return nil, nil
 	}
+	connectTools(t, mgr, layer)
 	svc.SetTools(t)
-	return svc, startLibraryTools(t.Runner.Boot, svc.SweepTools, librarySweepEvery, log.Printf)
+	ended := make(chan struct{}, 1)
+	mgr.SetStoreTools(storeHooks{svc: svc, ended: ended})
+	return svc, startLibraryTools(t.Runner.Boot, svc.SweepTools, ended, librarySweepEvery, log.Printf)
 }
 
 // startLibraryTools cleans up after the last run, which asks docker and so must
 // not hold the start back (a job submitted meanwhile waits for it), and then
-// removes the versions nobody uses, now and every `every`. The returned stop ends
-// it and waits, bounded.
-func startLibraryTools(boot func(context.Context) error, sweep func() error, every time.Duration, logf func(string, ...any)) (stop func()) {
+// removes the versions nobody uses: now, every `every`, and when a session ended.
+// The returned stop ends it and waits, bounded.
+func startLibraryTools(boot func(context.Context) error, sweep func() error, ended <-chan struct{}, every time.Duration, logf func(string, ...any)) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -85,6 +90,7 @@ func startLibraryTools(boot func(context.Context) error, sweep func() error, eve
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			case <-ended:
 			}
 		}
 	}()

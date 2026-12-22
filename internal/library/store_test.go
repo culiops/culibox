@@ -93,9 +93,16 @@ func names(es []Entry) []string {
 	return out
 }
 
+// shippedRows is what a Library with nothing added and no app lists.
+var shippedRows = []string{"mcp/grafana", "mcp/sentry", "mcp/atlassian", "mcp/playwright",
+	"tool/eksctl", "tool/terragrunt", "tool/opentofu", "tool/sops", "tool/gitleaks", "tool/gcloud"}
+
+// listedWith is shippedRows and the added rows after them.
+func listedWith(added ...string) []string { return append(slices.Clone(shippedRows), added...) }
+
 func TestStoreAddListRemoveSkill(t *testing.T) {
 	ts := newTestStore(t)
-	if got := names(ts.List()); !reflect.DeepEqual(got, []string{"mcp/grafana", "mcp/sentry", "mcp/atlassian", "mcp/playwright"}) {
+	if got := names(ts.List()); !reflect.DeepEqual(got, shippedRows) {
 		t.Fatalf("fresh List = %v", got)
 	}
 	staged := ts.stage(t, "a")
@@ -104,7 +111,7 @@ func TestStoreAddListRemoveSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := ts.List()
-	if n := names(got); !reflect.DeepEqual(n, []string{"mcp/grafana", "mcp/sentry", "mcp/atlassian", "mcp/playwright", "skill/pre-flight"}) {
+	if n := names(got); !reflect.DeepEqual(n, listedWith("skill/pre-flight")) {
 		t.Fatalf("List = %v", n)
 	}
 	last := got[len(got)-1]
@@ -191,7 +198,7 @@ func TestStoreListOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"mcp/grafana", "mcp/sentry", "mcp/atlassian", "mcp/playwright", "mcp/kb1", "mcp/kb2", "skill/alpha", "skill/zeta"}
+	want := listedWith("mcp/kb1", "mcp/kb2", "skill/alpha", "skill/zeta")
 	if got := names(ts.List()); !reflect.DeepEqual(got, want) {
 		t.Errorf("List = %v, want %v", got, want)
 	}
@@ -318,7 +325,7 @@ func TestStoreRefusesBadAdds(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "link")); err != nil {
 		t.Errorf("staged folder was touched: %v", err)
 	}
-	if len(*ts.rows) != 0 || len(ts.List()) != 4 {
+	if len(*ts.rows) != 0 || len(ts.List()) != len(shippedRows) {
 		t.Errorf("a refused add changed state: rows %v", *ts.rows)
 	}
 }
@@ -363,8 +370,8 @@ func TestStoreNewerFileFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(s.List()); len(got) != 4 {
-		t.Errorf("List = %v, want the shipped four", got)
+	if got := names(s.List()); !reflect.DeepEqual(got, shippedRows) {
+		t.Errorf("List = %v, want the shipped entries only", got)
 	}
 	err = s.Add(mcpEntry("kb"), "", "a")
 	if !errors.Is(err, ErrNewerFile) || !errors.Is(err, datacompat.ErrNewer) {
@@ -403,7 +410,7 @@ func TestStoreDamagedFileIsNeverRewritten(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Open: %v", name, err)
 		}
-		if len(s.List()) != 4 || !errors.Is(s.LoadErr(), ErrCorrupt) {
+		if len(s.List()) != len(shippedRows) || !errors.Is(s.LoadErr(), ErrCorrupt) {
 			t.Errorf("%s: List %d, LoadErr %v", name, len(s.List()), s.LoadErr())
 		}
 		if err := s.Add(mcpEntry("kb"), "", "a"); !errors.Is(err, ErrCorrupt) {
@@ -569,7 +576,7 @@ func TestStoreRefusesStagedOutsideTheLibrary(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "skill", "s", "SKILL.md")); err != nil {
 		t.Errorf("the versions folder was touched: %v", err)
 	}
-	if len(*ts.rows) != 0 || len(ts.List()) != 4 {
+	if len(*ts.rows) != 0 || len(ts.List()) != len(shippedRows) {
 		t.Errorf("a refused add changed state: %v", *ts.rows)
 	}
 	// A symlinked folder inside the library is refused as well.

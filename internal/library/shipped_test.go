@@ -11,12 +11,16 @@ func TestShippedTable(t *testing.T) {
 	for _, e := range got {
 		names = append(names, e.Name)
 	}
-	if want := []string{"grafana", "sentry", "atlassian", "playwright"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"grafana", "sentry", "atlassian", "playwright",
+		"eksctl", "terragrunt", "opentofu", "sops", "gitleaks", "gcloud"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}
 	for _, e := range got {
 		if err := e.Validate(); err != nil {
 			t.Errorf("%s: %v", e.Name, err)
+		}
+		if e.Kind == KindTool {
+			continue // TestShippedToolsAreInTheList
 		}
 		if e.Kind != KindMCP || e.Origin != OriginShipped || e.Source.Type != "image" {
 			t.Errorf("%s: kind %q origin %q source %q", e.Name, e.Kind, e.Origin, e.Source.Type)

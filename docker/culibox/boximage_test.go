@@ -2392,7 +2392,9 @@ func TestLibraryShippedVersionsMatchTheImage(t *testing.T) {
 	ins := dockerfileInstructions()
 	shipped := map[string]library.Entry{}
 	for _, e := range library.Shipped() {
-		shipped[e.Name] = e
+		if e.Source.Type == "image" { // a shipped tool is not in the image
+			shipped[e.Name] = e
+		}
 	}
 	args := library.ShippedVersionArgs()
 	if len(args) != len(shipped) {

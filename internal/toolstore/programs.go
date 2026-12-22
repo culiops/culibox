@@ -11,12 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/progcheck"
 )
-
-// programsBoxDir is where a box sees the store: one folder per version, at
-// <entry>/<vid> below it.
-const programsBoxDir = "/opt/culibox-tools"
 
 // maxTreeNames is how much of a tool's tree is looked through for a library it
 // carries itself: as many names as a tool may have files. A variable for the
@@ -297,7 +294,7 @@ func programHead(files *os.Root, name string) (progcheck.Head, error) {
 // accepts any version id, also an old one that is not mounted, and a path of
 // another tool. That can hide a missing interpreter, and nothing more.
 func programInTree(files *os.Root, interp, arch string) bool {
-	rest, ok := strings.CutPrefix(interp, programsBoxDir+"/")
+	rest, ok := strings.CutPrefix(interp, bundle.BoxToolsDir+"/")
 	if !ok {
 		return false
 	}

@@ -25,7 +25,8 @@ type bindSource struct{ what, host string }
 
 // boxedBindSourcesUnder returns the host folders under root that a boxed spawn
 // binds into a box, each made by the code that makes it in a spawn: the Library
-// session folder (newLibrary, the wiring serve uses), the config bundle and its
+// session folder (newLibrary, the wiring serve uses), a version of a tool
+// (newLibraryTools, likewise), the config bundle and its
 // personal-MCP folder, the binding's broker folder and the box's broker socket
 // folder, and the box's own folders (home, playwright out, conversations, kept).
 // What the box package makes only inside a spawn (the CA bundle under ca/) has
@@ -45,6 +46,17 @@ func boxedBindSourcesUnder(t *testing.T, root string) []bindSource {
 		t.Fatal(err)
 	}
 	add("library session folder", mt.Host)
+
+	tools, err := newLibraryTools(&boxLayer{dockerBin: "docker", stateRoot: root}, "img:1", "DEV", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeTool(t, tools.Store, root, "amd64", "mine", "1")
+	ver, _, err := tools.Store.VersionDir("amd64", "mine", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("tool version", ver)
 
 	src := t.TempDir()
 	for rel, body := range map[string]string{"CLAUDE.md": "# rules", "skills/demo/SKILL.md": "# demo"} {

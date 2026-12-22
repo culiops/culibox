@@ -78,10 +78,11 @@ type SpawnHooks struct {
 // broker is whether the spawn has a broker to forward for a server that needs
 // a token.
 // pluginsAt is the in-box folder of the session's plugin copies
-// (ResolveEnv.PluginsAt).
-func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) SessionSet {
+// (ResolveEnv.PluginsAt), tools what the box mounts for the servers that run from
+// a tool (ResolveEnv.MCPTools).
+func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string, tools map[string]MCPTool) SessionSet {
 	return Resolve(h.Store.List(), picks, bs.Tokens, h.Store.VersionDir, launcher,
-		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker, PluginsAt: pluginsAt})
+		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker, PluginsAt: pluginsAt, MCPTools: tools})
 }
 
 // Sessions is where the per-session folders live.

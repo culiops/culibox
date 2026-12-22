@@ -9,6 +9,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/toolstore"
 )
 
 // deskHostGuidance is what a claude session in Desk's folder on the host is told
@@ -188,12 +189,11 @@ func guidanceNames(names []string) string {
 
 // toolsGuidance is the part of the start note that names the programs of the
 // project's program folders, so the agent knows it can run them. folders are the
-// ones the first check of the spawn kept. A program the box has itself is not
-// named: the box's own wins on the path. While nobody knows what the box has
-// (library.FolderFacts.BoxAsked), BoxHas is empty and every program is named: the
-// sentence says what is in the folders, not what runs. The names are those of
-// files, so only ones that pass library.ValidProgramName are written. "" when
-// there are none.
+// ones of the session with the programs that run (toolSet.runs). A program the box
+// has itself is not named: the box's own wins on the path. While nobody knows what
+// the box has (library.FolderFacts.BoxAsked), BoxHas is empty and its programs are
+// named too. The names are those of files, so only ones that pass
+// library.ValidProgramName are written. "" when there are none.
 func toolsGuidance(folders []ToolFolder) string {
 	var names []string
 	for _, f := range folders {
@@ -240,13 +240,63 @@ type libName struct {
 // loaded only libraryAsk is returned. It does not claim the list
 // is complete: an account that inherits personal config has the host's own too.
 func libraryGuidance(mcp []libName, skills, plugins []string) string {
-	return libraryGuidanceAs(mcp, skills, plugins, nil)
+	return libraryGuidanceAs(mcp, skills, plugins, nil, nil)
+}
+
+// ToolNote is a tool of the tool store in the start note (toolSet.runs): the
+// programs of it that run, whether it has others too, which another program of
+// their name hides (Partial), and whether CuliBox says that nobody is signed in.
+type ToolNote struct {
+	Name     string
+	Programs []string
+	Partial  bool
+	NoSignin bool
+}
+
+// maxNotePrograms is the most programs the start note names of one tool.
+const maxNotePrograms = 3
+
+// validToolNotes is the tools as the note words them. Only names that pass
+// CuliBox's own rules are written: a tool's by the entry-name rule, a program's by
+// the one it was installed by, which has no space, quote or control character.
+// A tool "runs as" its programs only when all of them run. With its main program
+// hidden that would say the tool is another command, so it "adds" the others.
+func validToolNotes(tools []ToolNote) []string {
+	var out []string
+	for _, t := range tools {
+		if !library.ValidName(t.Name) {
+			continue
+		}
+		var more []string
+		programs := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return !toolstore.ValidProgramName(p) })
+		if len(programs) > 0 && !slices.Equal(programs, []string{t.Name}) {
+			verb := "runs as "
+			if t.Partial {
+				verb = "adds "
+			}
+			runs := verb + strings.Join(programs[:min(len(programs), maxNotePrograms)], ", ")
+			if n := len(programs) - maxNotePrograms; n > 0 {
+				runs += fmt.Sprintf(" and %d more", n)
+			}
+			more = append(more, runs)
+		}
+		if t.NoSignin {
+			more = append(more, "not signed in to Google Cloud")
+		}
+		if len(more) > 0 {
+			out = append(out, t.Name+" ("+strings.Join(more, "; ")+")")
+		} else {
+			out = append(out, t.Name)
+		}
+	}
+	return out
 }
 
 // libraryGuidanceAs is libraryGuidance with each skill named as the agent
 // lists it: skillAs (the layout's LibrarySkillAs) of the name, after the name
-// passed the entry-name rule; nil names it as it is.
-func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string) string {
+// passed the entry-name rule; nil names it as it is. tools are the tools of the
+// tool store whose programs run (toolSet.runs).
+func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string, tools []ToolNote) string {
 	var parts []string
 	if names := validLibraryServers(mcp); len(names) > 0 {
 		kind := "MCP server "
@@ -271,6 +321,13 @@ func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(str
 		kind := libraryPluginOne
 		if len(names) > 1 {
 			kind = libraryPluginMany
+		}
+		parts = append(parts, kind+guidanceNames(names))
+	}
+	if names := validToolNotes(tools); len(names) > 0 {
+		kind := "tool "
+		if len(names) > 1 {
+			kind = "tools "
 		}
 		parts = append(parts, kind+guidanceNames(names))
 	}

@@ -123,6 +123,9 @@ func libraryAuditSource(e library.Entry) string {
 		if t := e.Tool; t != nil && len(t.Files) > 0 {
 			src, ver = libraryURLHost(t.Files[0].URL), t.Version
 		}
+	case library.SourceTool:
+		// An MCP server that runs from a tool has no version of its own.
+		return string(library.KindTool) + "/" + e.Source.Tool + " " + e.Source.Command
 	default:
 		src = libraryURLHost(e.Source.URL)
 		if e.FromHost {
@@ -217,6 +220,9 @@ type libraryToolView struct {
 	FailedCode string `json:"failed_code,omitempty"`
 	FailedText string `json:"failed_text,omitempty"`
 	Installed  string `json:"installed,omitempty"`
+	// NotShared: it is ready, and on this Mac no box gets it before the box VM has
+	// restarted.
+	NotShared bool `json:"not_shared,omitempty"`
 }
 
 func libraryToolInfo(e library.Entry) *libraryToolView {
@@ -309,6 +315,9 @@ type librarySourceView struct {
 	URL     string           `json:"url,omitempty"`
 	Host    string           `json:"host,omitempty"`
 	Follows *library.Follows `json:"follows,omitempty"`
+	// Tool and Command are only of an MCP server that runs from a tool.
+	Tool    string `json:"tool,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 // libraryVersionView always marshals as an object, "{}" for an entry with no
@@ -325,7 +334,7 @@ type libraryVersionView struct {
 
 func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
-		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
+		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows, Tool: e.Source.Tool},
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
 		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, LeaveOut: e.Needs.LeaveOut, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
@@ -335,6 +344,9 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	}
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)
+	}
+	if e.Source.Type == library.SourceTool {
+		v.Source.Command = e.Source.Command
 	}
 	if e.Source.Type == library.SourceHost {
 		// When this copy was made (the row's Version cell shows it): a copy is

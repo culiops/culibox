@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
@@ -29,6 +30,38 @@ func TestNoKeyFilePathAnywhere(t *testing.T) {
 
 	repo := os.DirFS("../..")
 	read := map[string]bool{}
+	check := func(name string) error {
+		b, err := fs.ReadFile(repo, name)
+		if err != nil {
+			return err
+		}
+		// A binary is no source file.
+		if bytes.IndexByte(b, 0) >= 0 {
+			return nil
+		}
+		read[path.Ext(name)] = true
+		// Every run of blanks and line ends is one space, so a wrapped line does
+		// not hide the words.
+		text := strings.Join(strings.Fields(strings.ToLower(string(b))), " ")
+		for _, w := range words {
+			if strings.Contains(text, w) {
+				t.Errorf("%s holds %q", name, w)
+			}
+		}
+		return nil
+	}
+	// The docs at the repository's root, the first a user reads. Those git
+	// tracks: a local CLAUDE.md is not part of the repository.
+	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z", "--", ":(glob)*.md").Output()
+	rootDocs := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if err != nil || !slices.Contains(rootDocs, "README.md") {
+		t.Fatalf("the root docs are %q, %v", rootDocs, err)
+	}
+	for _, name := range rootDocs {
+		if err := check(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, top := range []string{".github", "cmd", "docker", "docs", "internal", "scripts"} {
 		err := fs.WalkDir(repo, top, func(name string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -43,23 +76,7 @@ func TestNoKeyFilePathAnywhere(t *testing.T) {
 			if !d.Type().IsRegular() || slices.Contains(allowed, name) {
 				return nil
 			}
-			b, err := fs.ReadFile(repo, name)
-			if err != nil {
-				return err
-			}
-			// A binary is no source file.
-			if bytes.IndexByte(b, 0) >= 0 {
-				return nil
-			}
-			read[path.Ext(name)] = true
-			for i, line := range strings.Split(strings.ToLower(string(b)), "\n") {
-				for _, w := range words {
-					if strings.Contains(line, w) {
-						t.Errorf("%s:%d holds %q", name, i+1, w)
-					}
-				}
-			}
-			return nil
+			return check(name)
 		})
 		if err != nil {
 			t.Fatal(err)

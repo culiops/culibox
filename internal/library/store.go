@@ -263,7 +263,8 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if e.Origin != OriginAdded {
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
 		}
-		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) ||
+			e.Kind == KindTool && shippedToolName(e.Name) {
 			// A later CuliBox started to use this name (for a plugin: the one
 			// a session's Library skills come in, #453). The row is not loaded
 			// and not dropped: it stays in the file for the user to sort out.
@@ -501,6 +502,14 @@ func (s *Store) keptRow(k Kind, name string) bool {
 	})
 }
 
+// toolRowKept reports that library.json has a tool of that name which was not
+// loaded, because CuliBox ships the name: the store's files are that row's.
+func (s *Store) toolRowKept(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keptRow(KindTool, name)
+}
+
 // vacant is nil when an entry of that kind and name can be added. Without a list
 // that was read, or for a name in a row that was not, "there is none" means nothing.
 func (s *Store) vacant(k Kind, name string) error {
@@ -586,8 +595,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an added plugin needs its staged files")
 		}
 	case KindMCP:
-		if e.Source.Type != "url" {
-			return errors.New("library: an added MCP server comes from a url source")
+		if e.Source.Type != "url" && e.Source.Type != SourceTool {
+			return errors.New("library: an added MCP server comes from a url source or runs from a tool")
 		}
 		if filesDir != "" {
 			return errors.New("library: an MCP entry holds no files")
@@ -671,7 +680,7 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	for _, sh := range shipped {
+	for _, sh := range Shipped() {
 		if sh.Kind == k && sh.Name == name {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
@@ -1118,14 +1127,18 @@ func rowIsFolder(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindFolder
 }
 
-// rowIsTool reports whether a row of the file is a tool: an entry this build
-// marshalled, or a kept row it did not load. An older build would not know the
-// kind, so the file is then written as 7, which that reader refuses as newer.
+// rowIsTool reports whether a row of the file is a tool or an MCP server that runs
+// from one: an entry this build marshalled, or a kept row it did not load. An older
+// build would not know the kind or the source, so the file is then written as 7,
+// which that reader refuses as newer.
 func rowIsTool(raw json.RawMessage) bool {
 	var r struct {
-		Kind Kind `json:"kind"`
+		Kind   Kind `json:"kind"`
+		Source struct {
+			Type string `json:"type"`
+		} `json:"source"`
 	}
-	return json.Unmarshal(raw, &r) == nil && r.Kind == KindTool
+	return json.Unmarshal(raw, &r) == nil && (r.Kind == KindTool || r.Source.Type == SourceTool)
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the

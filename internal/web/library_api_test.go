@@ -1075,6 +1075,8 @@ func TestLibraryAuditRows(t *testing.T) {
 			broker.CredEvent{Action: "created", Kind: "library", Name: "mcp/docs-kb", Actor: "web", Detail: "docs.example.com @ live service"}},
 		{"deleted", library.Entry{Name: "docs-kb", Kind: library.KindMCP, Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}},
 			broker.CredEvent{Action: "deleted", Kind: "library", Name: "mcp/docs-kb", Actor: "web", Detail: "docs.example.com @ live service"}},
+		{"created", library.Entry{Name: "srv", Kind: library.KindMCP, Source: library.Source{Type: library.SourceTool, Tool: "tofu", Command: "tofu-ls", Args: []string{"serve"}}},
+			broker.CredEvent{Action: "created", Kind: "library", Name: "mcp/srv", Actor: "web", Detail: "tool/tofu tofu-ls"}},
 	} {
 		rec.events = nil
 		if err := f(c.action, c.e, "web"); err != nil {

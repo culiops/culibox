@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
@@ -57,6 +58,67 @@ func (e Entry) validateTool() error {
 	return e.Tool.validate(e.Origin)
 }
 
+// SourceTool is the Source.Type of an MCP server whose program is one of a tool
+// of the tool store.
+const SourceTool = "tool"
+
+const (
+	maxToolMCPArgs = 16
+	maxToolMCPArg  = 256 // characters
+)
+
+// validateToolMCP checks an MCP server that runs from a tool: which program, with
+// which arguments, and at most the provider of the token it is started with. What
+// the arguments say is not checked here (toolMCPArgs): a row that fails this costs
+// the whole list, and a later CuliBox may know more shapes of a secret. Such a
+// server is left out of the session instead (MCPTool.command).
+func (e Entry) validateToolMCP() error {
+	s, n := e.Source, e.Needs
+	if s.Repo != "" || s.URL != "" || s.Path != "" || s.Follows != nil {
+		return errors.New("library: a server that runs from a tool has no address")
+	}
+	if !ValidName(s.Tool) || !toolProgramRE.MatchString(s.Command) {
+		return errors.New("library: a server that runs from a tool names the tool and one of its programs")
+	}
+	if len(n.Hosts)+len(n.Vars)+len(n.LeaveOut) > 0 || n.Recipe != nil {
+		return errors.New("library: a server that runs from a tool needs a provider's token or nothing")
+	}
+	if n.Provider != "" && !toolProviderRE.MatchString(n.Provider) || n.ProviderLabel != "" && (n.Provider == "" || len(n.ProviderLabel) > maxToolVersion || !versionText(n.ProviderLabel)) {
+		return errors.New("library: the provider of a server that runs from a tool is not a provider's name")
+	}
+	if !toolMCPArgsShape(s.Args) {
+		return fmt.Errorf("library: arguments: "+ToolMCPArgsFormat, maxToolMCPArgs, maxToolMCPArg)
+	}
+	return nil
+}
+
+func toolMCPArgsShape(args []string) bool {
+	return len(args) <= maxToolMCPArgs && !slices.ContainsFunc(args, func(a string) bool {
+		return utf8.RuneCountInString(a) > maxToolMCPArg || !utf8.ValidString(a) || strings.ContainsFunc(a, unicode.IsControl)
+	})
+}
+
+// codeVariableArg is the refusal of an argument with a ${VAR} in it. The agent
+// fills those in from its own environment, and one it cannot fill in can cost the
+// session its whole MCP config.
+const codeVariableArg = "variable_arg"
+
+// toolMCPArgs refuses arguments a server cannot be started with: a wrong shape, a
+// secret (a box can read its servers' command lines) and a variable. The words
+// never repeat an argument.
+func toolMCPArgs(args []string) *Refusal {
+	if !toolMCPArgsShape(args) {
+		return &Refusal{Code: "bad_args", Text: fmt.Sprintf(ToolMCPArgsFormat, maxToolMCPArgs, maxToolMCPArg)}
+	}
+	if i, what, ok := bundle.ArgsCredential(args); ok {
+		return &Refusal{Code: "secret_arg", Text: fmt.Sprintf(ToolMCPSecretFormat, i+1, what)}
+	}
+	if i, ok := bundle.ArgsVariable(args); ok {
+		return &Refusal{Code: codeVariableArg, Text: fmt.Sprintf(ToolMCPVariableFormat, i+1)}
+	}
+	return nil
+}
+
 // ToolFile is the download for one processor.
 type ToolFile struct {
 	Arch   string `json:"arch"` // "amd64" or "arm64"
@@ -94,6 +156,8 @@ var (
 	// An excluded folder is given to tar one per line and matched as written, so
 	// it holds no space, newline or wildcard.
 	toolExcludeRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	// The provider of a token entry (config.StaticToken).
+	toolProviderRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
 // validate checks the spec's shape. origin is the entry's: anything that is not

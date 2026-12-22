@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,22 +42,13 @@ func credentialReason(srv mcpServer) (string, bool) {
 			return "command carries " + what + "; materializing it would write a secret into the bundle", true
 		}
 	}
-	args, _ := srv["args"].([]any)
-	for i, a := range args {
-		s := argString(a)
-		var next string
-		if i+1 < len(args) {
-			next = argString(args[i+1])
-		}
-		if what, ok := argCredential(s, next); ok {
-			return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-		}
-		// sh -c "npx pkg --token X" hides flags inside one arg.
-		if strings.ContainsAny(s, " \t") {
-			if what, ok := wordsCredential(s); ok {
-				return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-			}
-		}
+	raw, _ := srv["args"].([]any)
+	args := make([]string, len(raw))
+	for i, a := range raw {
+		args[i] = argString(a)
+	}
+	if i, what, ok := ArgsCredential(args); ok {
+		return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
 	}
 	// Keys this filter has no rule for (oauth.clientSecret, a misspelled
 	// Headers) are copied as-is, so walk everything else too.
@@ -73,6 +65,34 @@ func credentialReason(srv mcpServer) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ArgsCredential finds the first of a server's arguments that carries a literal
+// credential: its place, and what it is in words that never repeat the value.
+func ArgsCredential(args []string) (i int, what string, ok bool) {
+	for i, s := range args {
+		var next string
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		if what, ok := argCredential(s, next); ok {
+			return i, what, true
+		}
+		// sh -c "npx pkg --token X" hides flags inside one arg.
+		if strings.ContainsAny(s, " \t") {
+			if what, ok := wordsCredential(s); ok {
+				return i, what, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// ArgsVariable finds the first of a server's arguments that uses ${VAR}
+// substitution (unresolvedVar), which no server of a box may.
+func ArgsVariable(args []string) (i int, ok bool) {
+	i = slices.IndexFunc(args, unresolvedVar.MatchString)
+	return max(i, 0), i >= 0
 }
 
 func argString(a any) string {
@@ -231,13 +251,13 @@ func pointerValue(v string) bool {
 var (
 	flagArg   = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]*)(=(.*))?$`)
 	assignArg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)=(.+)$`)
-	headerArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*\S`)
+	headerArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*(\S?)`)
 	schemeArg = regexp.MustCompile(`(?i)^\s*(bearer|basic|token)\s+\S`)
 	urlArg    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 )
 
 // argCredential checks one arg; next is the arg after it, the value of a
-// "--flag value" pair.
+// "--flag value" pair or of a header that was split at its spaces.
 func argCredential(arg, next string) (string, bool) {
 	if tokenShaped.MatchString(arg) {
 		return "a value shaped like an API token", true
@@ -266,8 +286,14 @@ func argCredential(arg, next string) (string, bool) {
 			return "an assignment to " + echoName(a[1]), true
 		}
 	}
-	if h := headerArg.FindStringSubmatch(arg); h != nil && !strings.Contains(arg, "://") &&
-		(secretName(h[1]) || strings.EqualFold(h[1], "x-key")) {
+	header := arg
+	if m != nil && m[3] != "" {
+		header = m[3]
+	}
+	// A header pasted with its quotes keeps them when it is split at spaces.
+	if h := headerArg.FindStringSubmatch(strings.Trim(header, `"'`)); h != nil && !strings.Contains(arg, "://") &&
+		(secretName(h[1]) || strings.EqualFold(h[1], "x-key")) &&
+		(h[2] != "" || next != "" && !strings.HasPrefix(next, "-")) {
 		return "the " + echoName(h[1]) + " header", true
 	}
 	// Only url-shaped pieces are parsed (a list like a,b of origins is split),
