@@ -243,3 +243,11 @@ func withHostMounts(t *testing.T, hm box.HostMounts, err error) {
 	readHostMounts = func() (box.HostMounts, error) { return hm, err }
 	t.Cleanup(func() { readHostMounts = old })
 }
+
+// No place at all means the list could not be made: the data folder is always in
+// a true one. It must not read as "nothing overlaps".
+func TestOverlapsWritableWithoutPlaces(t *testing.T) {
+	if _, ok := OverlapsWritable(t.TempDir(), nil); !ok {
+		t.Fatal("an empty list of writable places reads as no overlap")
+	}
+}

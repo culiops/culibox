@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -164,9 +162,9 @@ func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 		case err != nil:
 			return folderNotChecked(p, err)
 		case unsure != nil:
-			return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderLinkLost, shownLinkName(e.Name())), unsure)
+			return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderLinkLost, shownName(e.Name())), unsure)
 		case pl != nil:
-			reason := fmt.Sprintf(reasonFolderLinkInto, shownLinkName(e.Name()), pl.words())
+			reason := fmt.Sprintf(reasonFolderLinkInto, shownName(e.Name()), pl.words())
 			return folderRefused(p, FolderUnsafe, reason, errors.New(reason))
 		}
 	}
@@ -212,11 +210,12 @@ func folderShapeReason(p string) (code, reason string) {
 }
 
 // othersCanChange returns a path through which any user of this machine can
-// change the programs of the folder p, or "": the folder or a regular file
-// directly in it that every user can write; or a parent of it, or a folder
-// directly in it, that every user can write and that has no sticky bit, so that
-// they can swap what is there (/tmp has the bit). ents is what is directly in
-// p, and p has no symlink in it.
+// change the programs of the folder p, or "": the folder, or a file or folder
+// directly in it, that every user can write; or a parent of it that every user
+// can write and that has no sticky bit, so that they can swap what is there
+// (/tmp has the bit). Inside the folder the bit does not help: a file added next
+// to a program can be one it loads. ents is what is directly in p, and p has no
+// symlink in it.
 func othersCanChange(p string, ents []os.DirEntry) (string, error) {
 	const others = 0o002
 	fi, err := os.Lstat(p)
@@ -249,7 +248,7 @@ func othersCanChange(p string, ents []os.DirEntry) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if fi.Mode()&others != 0 && !(fi.IsDir() && fi.Mode()&fs.ModeSticky != 0) {
+		if fi.Mode()&others != 0 {
 			return filepath.Join(p, e.Name()), nil
 		}
 	}
@@ -265,32 +264,4 @@ func (pl WritablePlace) words() string {
 		return "CuliBox's data folder (" + pl.Path + ")"
 	}
 	return "the folder a box works in (" + pl.Path + ")"
-}
-
-// shownLinkName is a file name from the folder as the screen may show it: a
-// character that does not print and a byte that is no UTF-8 are written as \xNN
-// for each byte, and the whole is cut at 120 characters, never inside one of
-// those.
-func shownLinkName(s string) string {
-	const most = 120
-	var b strings.Builder
-	n := 0
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		piece, width := s[i:i+size], 1
-		if !unicode.IsPrint(r) || (r == utf8.RuneError && size == 1) {
-			piece = ""
-			for _, c := range []byte(s[i : i+size]) {
-				piece += fmt.Sprintf(`\x%02x`, c)
-			}
-			width = len(piece)
-		}
-		if n+width > most {
-			break
-		}
-		b.WriteString(piece)
-		n += width
-		i += size
-	}
-	return b.String()
 }

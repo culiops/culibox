@@ -171,6 +171,10 @@ func TestCheckFolderRefusals(t *testing.T) {
 			folderChmod(t, folderMkdir(t, e.home, "bin", "lib"), 0o777)
 			return e.home + "/bin"
 		}, FolderUnsafe, "other users of this computer can change it"},
+		{"others can add a file to a sticky folder in it", func(t *testing.T, e folderTestEnv) string {
+			folderChmod(t, folderMkdir(t, e.home, "bin", "lib"), 0o777|os.ModeSticky)
+			return e.home + "/bin"
+		}, FolderUnsafe, "other users of this computer can change it"},
 		{"others can write a parent", func(t *testing.T, e folderTestEnv) string {
 			d := folderMkdir(t, e.home, "open", "mid", "bin")
 			folderChmod(t, e.home+"/open", 0o777)
@@ -495,6 +499,10 @@ func TestFolderCheckCost(t *testing.T) {
 		return err
 	}
 	median("CheckFolder", check)
+	median("InventoryFolder", func() error {
+		_, err := InventoryFolder(d, nil, "amd64")
+		return err
+	})
 	median("ScanToolFolder", func() error {
 		hm, err := box.ReadHostMounts()
 		if err == nil {

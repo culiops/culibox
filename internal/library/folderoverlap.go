@@ -31,11 +31,11 @@ type mountTable interface {
 // OverlapsWritable returns the first of places that folder is, is inside or
 // holds: a box can write there, so it could change the folder's programs. A
 // folder or a place that cannot be resolved counts as overlapping, and so do a
-// path that is not absolute, the empty one included, and every place when the
-// mount table cannot be read.
+// path that is not absolute, the empty one included, every place when the mount
+// table cannot be read, and an empty list, which only a failed one can be.
 func OverlapsWritable(folder string, places []WritablePlace) (WritablePlace, bool) {
 	if len(places) == 0 {
-		return WritablePlace{}, false
+		return WritablePlace{}, true
 	}
 	mounts, err := readHostMounts()
 	if err != nil {
