@@ -185,6 +185,8 @@ func (e *AppsEngine) forgetAbsent(inst string, runs []store.Run) {
 type findingsHit struct {
 	run, step string
 	n         int
+	// bad: the file does not follow the findings contract (the card has no count); remembered so a finished run's bad list is parsed once.
+	bad bool
 }
 
 func (e *AppsEngine) available() bool { return e != nil && e.Svc != nil && e.Store != nil }
@@ -206,12 +208,14 @@ func (e *AppsEngine) loc() *time.Location {
 // appsRoute is one path under /api/projects/{project}/apps.
 type appsRoute struct {
 	project, app, op, run, file string
+	// sub is "findings" or "feedback" for …/runs/{run}/findings and …/feedback.
+	sub string
 	// step is the step of …/runs/{run}/output/{step} (file "output.json").
 	step string
 }
 
 // parseAppsRoute splits
-// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /output/{step} | /steps/{step}/open]]]].
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /output/{step} | /steps/{step}/open]]]].
 // A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
@@ -243,10 +247,14 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 		}
 		rt.run, rt.op, rt.app = parts[4], parts[3], parts[2]
 	case 6:
-		if parts[5] != "report.md" {
+		switch parts[5] {
+		case "report.md":
+			rt.file = parts[5]
+		case appsFindingsSub, appsFeedbackSub:
+			rt.sub = parts[5]
+		default:
 			return appsRoute{}, false
 		}
-		rt.file = parts[5]
 		fallthrough
 	case 5:
 		if parts[3] != "runs" || !appRunRe.MatchString(parts[4]) {
@@ -357,6 +365,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		if rt.op == appsOpenOp {
 			// Only the run-step route is an open; /apps/{app}/open is not.
 			what, ok = appsOpenWhat, rt.run != "" && rt.step != ""
+		} else if rt.sub == appsFeedbackSub {
+			what, ok = appsFeedbackWhat, rt.op == "runs"
 		} else if rt.run != "" {
 			ok = false
 		}
@@ -370,7 +380,7 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case http.MethodGet:
-		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || (rt.app == "" && rt.op != "") {
+		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || (rt.app == "" && rt.op != "") {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -393,6 +403,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rt.app == "":
 		e.list(w, r, rt.project)
+	case rt.sub == appsFindingsSub:
+		e.runFindingsGet(w, rt)
 	case rt.step != "":
 		e.output(w, rt)
 	case rt.file != "":
@@ -492,6 +504,10 @@ func decodeAppsBody(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	svc := e.Svc
+	if rt.sub == appsFeedbackSub {
+		e.feedback(w, r, rt)
+		return
+	}
 	switch rt.op {
 	case appsOpenOp:
 		e.openSession(w, r, rt)
@@ -1201,8 +1217,9 @@ func (e *AppsEngine) reportRun(in store.Instance, runs []store.Run) string {
 }
 
 // findings is the open-finding count of the newest report.json among the
-// instance's ended runs: the length of its "findings" list. No report.json
-// at all is 0; one that cannot be read safely or parsed is unknown (nil).
+// instance's ended runs: the findings not set aside (collapsed false) of its
+// findings list (parseReportFindings). No report.json at all is 0; one that
+// cannot be read safely or does not follow the contract is unknown (nil).
 func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string) {
 	zero := 0
 	root, err := e.openInstanceRoot(in)
@@ -1228,6 +1245,9 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 		// have removed it), so its count stands (F1 review m3).
 		if cached && hit.run == r.ID {
 			if fi, err := root.Lstat(filepath.Join("runs", r.ID, hit.step, "report.json")); err == nil && fi.Mode().IsRegular() {
+				if hit.bad {
+					return nil, r.ID
+				}
 				n := hit.n
 				return &n, r.ID
 			}
@@ -1250,20 +1270,21 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 			if err != nil {
 				return nil, r.ID
 			}
-			var doc struct {
-				Findings []json.RawMessage `json:"findings"`
+			list, err := parseReportFindings(b)
+			hit := findingsHit{run: r.ID, step: st, bad: err != nil}
+			if err == nil {
+				hit.n = openFindingCount(list)
 			}
-			if json.Unmarshal(b, &doc) != nil {
-				return nil, r.ID
-			}
-			n := len(doc.Findings)
 			e.findMu.Lock()
 			if e.findCache == nil {
 				e.findCache = map[string]findingsHit{}
 			}
-			e.findCache[in.ID] = findingsHit{run: r.ID, step: st, n: n}
+			e.findCache[in.ID] = hit
 			e.findMu.Unlock()
-			return &n, r.ID
+			if hit.bad {
+				return nil, r.ID
+			}
+			return &hit.n, r.ID
 		}
 		e.markAbsent(in.ID, r.ID, absentJSON) // every step said "not there" (any other answer returned above)
 	}
@@ -1398,8 +1419,9 @@ func (e *AppsEngine) ownRun(w http.ResponseWriter, rt appsRoute) (store.Instance
 	return in, run, true
 }
 
-// export serves GET …/export: a zip of state.db and the kept reports
-// (state.Export, every file through the safe open).
+// export serves GET …/export: a zip of state.db, feedback.json (the person's
+// answers about findings: finding_id, group, answer, at; no actor) and the
+// kept reports (state.Export, every file through the safe open).
 func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 	in, err := e.instance(rt)
 	if err != nil {
@@ -1411,8 +1433,13 @@ func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 		writeAppsErr(w, err)
 		return
 	}
+	fj, err := e.feedbackJSON(in.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
 	lw := &lazyZipWriter{w: w, name: "culibox-app-" + in.App + ".zip"}
-	if _, err := state.Export(lw, dir); err != nil {
+	if _, err := state.Export(lw, dir, fj); err != nil {
 		log.Printf("apps: export of %s/%s: %v", in.Project, in.App, err)
 		if !lw.started {
 			writeErrCode(w, http.StatusInternalServerError, "the export could not be made; the CuliBox log has the reason", "failed")
@@ -1422,6 +1449,31 @@ func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
 	if !lw.started {
 		lw.head()
 	}
+}
+
+// feedbackJSON is the export's feedback.json: every answer of the instance as
+// [{finding_id, group, answer, at}], newest first. The actor is left out: the
+// file is for the person's own analysis, not an audit trail.
+func (e *AppsEngine) feedbackJSON(instanceID string) (state.ExportFile, error) {
+	rows, err := e.Store.FeedbackFor(instanceID, math.MaxInt32)
+	if err != nil {
+		return state.ExportFile{}, err
+	}
+	type entry struct {
+		FindingID string `json:"finding_id"`
+		Group     string `json:"group"`
+		Answer    string `json:"answer"`
+		At        string `json:"at"`
+	}
+	out := make([]entry, 0, len(rows))
+	for _, f := range rows {
+		out = append(out, entry{f.FindingID, f.Group, f.Answer, rfc(f.At)})
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return state.ExportFile{}, err
+	}
+	return state.ExportFile{Name: "feedback.json", Data: append(b, '\n'), Mod: e.now()}, nil
 }
 
 // lazyZipWriter sends the zip headers with the first byte, so an export that

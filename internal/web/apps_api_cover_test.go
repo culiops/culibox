@@ -217,7 +217,7 @@ func TestAppsFindingsCached(t *testing.T) {
 	g := newAppsRig(t)
 	in := g.enable("proj")
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	p := g.keep(in, run.ID, "report", "report.json", `{"findings":[1,2,3]}`)
+	p := g.keep(in, run.ID, "report", "report.json", findingsDoc(3, 0))
 	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 3 {
 		t.Fatalf("findings %+v", c)
 	}
@@ -229,13 +229,13 @@ func TestAppsFindingsCached(t *testing.T) {
 	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 3 {
 		t.Fatalf("parsed again: %v", c.OpenFindings)
 	}
-	if err := os.WriteFile(p, []byte(`{"findings":[1,2,3]}`), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(findingsDoc(3, 0)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A newer run's report is the one counted.
 	g.now = g.now.Add(time.Hour)
 	newer := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	g.keep(in, newer.ID, "report", "report.json", `{"findings":[1]}`)
+	g.keep(in, newer.ID, "report", "report.json", findingsDoc(1, 0))
 	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 1 || c.FindingsRun != newer.ID {
 		t.Fatalf("newer run: %+v", c)
 	}

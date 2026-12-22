@@ -886,3 +886,24 @@ func TestOpenPlainRefusesWhatIsNotAPlainFile(t *testing.T) {
 		t.Fatalf("nope: err = %v, want ErrNotExist", err)
 	}
 }
+
+// Export writes the extra files the caller gives it, after state.db and
+// before the reports, with the bytes it was given.
+func TestExportWritesExtraFiles(t *testing.T) {
+	inst := t.TempDir()
+	var buf bytes.Buffer
+	_, err := Export(&buf, inst, ExportFile{Name: "feedback.json", Data: []byte("[]\n"), Mod: time.Unix(1_700_000_000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil || len(zr.File) != 1 || zr.File[0].Name != "feedback.json" {
+		t.Fatalf("zip %v %v", err, zr)
+	}
+	rc, _ := zr.File[0].Open()
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "[]\n" {
+		t.Fatalf("feedback.json = %q", b)
+	}
+}

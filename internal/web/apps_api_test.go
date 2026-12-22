@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -570,7 +571,7 @@ func TestAppsCardStates(t *testing.T) {
 	}
 	// The newest report.json gives the open-finding count.
 	good := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	g.keep(in, good.ID, "report", "report.json", `{"findings":[{"a":1},{"a":2},{"a":3}]}`)
+	g.keep(in, good.ID, "report", "report.json", findingsDoc(3, 0))
 	if c = g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 3 || c.FindingsRun != good.ID || c.State != "waiting_approval" {
 		t.Fatalf("findings card %+v", c)
 	}
@@ -1026,6 +1027,10 @@ func TestAppsCeilingDeleteExport(t *testing.T) {
 	}
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	g.keep(in, run.ID, "report", "report.md", "# r")
+	if err := g.st.SetFeedback(store.Feedback{InstanceID: in.ID, RunID: run.ID, FindingID: "f1", Group: "waste", Answer: "real",
+		Actor: "secret-actor", At: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
 	zw := g.call("GET", "/api/projects/proj/apps/fixture/export", "")
 	if h := zw.Header(); zw.Code != 200 || h.Get("Content-Type") != "application/zip" ||
 		h.Get("Content-Disposition") != `attachment; filename="culibox-app-fixture.zip"` ||
@@ -1033,8 +1038,20 @@ func TestAppsCeilingDeleteExport(t *testing.T) {
 		t.Fatalf("export: %d %v", zw.Code, zw.Header())
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zw.Body.Bytes()), int64(zw.Body.Len()))
-	if err != nil || len(zr.File) != 1 || !strings.HasSuffix(zr.File[0].Name, "report.md") {
+	if err != nil || len(zr.File) != 2 || zr.File[0].Name != "feedback.json" || !strings.HasSuffix(zr.File[1].Name, "report.md") {
 		t.Fatalf("zip %v %v", err, zr)
+	}
+	fr, err := zr.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbody, _ := io.ReadAll(fr)
+	fr.Close()
+	var fbs []map[string]string
+	if err := json.Unmarshal(fbody, &fbs); err != nil || len(fbs) != 1 ||
+		fbs[0]["finding_id"] != "f1" || fbs[0]["group"] != "waste" || fbs[0]["answer"] != "real" || fbs[0]["at"] != "2026-12-21T09:00:00Z" ||
+		len(fbs[0]) != 4 || strings.Contains(string(fbody), "secret-actor") {
+		t.Fatalf("feedback.json = %s (%v); want [{finding_id, group, answer, at}] and no actor", fbody, err)
 	}
 	var f struct {
 		Runs  int    `json:"runs"`

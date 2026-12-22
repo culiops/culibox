@@ -1,0 +1,119 @@
+app: 1cost
+version: 1.0.0
+summary: Watches spend across providers. Weekly report; flags spikes, slow creep, new services and forecast over budget.
+workspace: none
+schedule:
+  default: "0 7 * * 1"
+  timezone: host
+  missed: catch_up_once
+params:
+  budget_month:
+    type: number
+    optional: true
+    label: Monthly budget (billing currency)
+state:
+  migrate: [python3, -B, scripts/migrate.py]
+sources:
+  aws:
+    label: AWS
+    aws:
+      actions:
+        - ce:GetCostAndUsage
+        - ce:GetAnomalies
+        - ce:GetCostForecast
+        - cloudtrail:LookupEvents
+        - sts:GetCallerIdentity
+    egress:
+      - ce.us-east-1.amazonaws.com
+      - sts.us-east-1.amazonaws.com
+      - cloudtrail.af-south-1.amazonaws.com
+      - cloudtrail.ap-east-1.amazonaws.com
+      - cloudtrail.ap-east-2.amazonaws.com
+      - cloudtrail.ap-northeast-1.amazonaws.com
+      - cloudtrail.ap-northeast-2.amazonaws.com
+      - cloudtrail.ap-northeast-3.amazonaws.com
+      - cloudtrail.ap-south-1.amazonaws.com
+      - cloudtrail.ap-south-2.amazonaws.com
+      - cloudtrail.ap-southeast-1.amazonaws.com
+      - cloudtrail.ap-southeast-2.amazonaws.com
+      - cloudtrail.ap-southeast-3.amazonaws.com
+      - cloudtrail.ap-southeast-4.amazonaws.com
+      - cloudtrail.ap-southeast-5.amazonaws.com
+      - cloudtrail.ap-southeast-6.amazonaws.com
+      - cloudtrail.ap-southeast-7.amazonaws.com
+      - cloudtrail.ca-central-1.amazonaws.com
+      - cloudtrail.ca-west-1.amazonaws.com
+      - cloudtrail.eu-central-1.amazonaws.com
+      - cloudtrail.eu-central-2.amazonaws.com
+      - cloudtrail.eu-north-1.amazonaws.com
+      - cloudtrail.eu-south-1.amazonaws.com
+      - cloudtrail.eu-south-2.amazonaws.com
+      - cloudtrail.eu-west-1.amazonaws.com
+      - cloudtrail.eu-west-2.amazonaws.com
+      - cloudtrail.eu-west-3.amazonaws.com
+      - cloudtrail.il-central-1.amazonaws.com
+      - cloudtrail.me-central-1.amazonaws.com
+      - cloudtrail.me-south-1.amazonaws.com
+      - cloudtrail.mx-central-1.amazonaws.com
+      - cloudtrail.sa-east-1.amazonaws.com
+      - cloudtrail.us-east-1.amazonaws.com
+      - cloudtrail.us-east-2.amazonaws.com
+      - cloudtrail.us-west-1.amazonaws.com
+      - cloudtrail.us-west-2.amazonaws.com
+    paid_api:
+      name: Cost Explorer API
+      usd_per_request: 0.01
+      per_run_requests: 25
+      per_month_usd: 1.50
+      backfill_requests: 60
+      typical_requests: 6
+steps:
+  - id: fetch
+    kind: code
+    command: [python3, -B, scripts/fetch.py]
+    sources: aws
+    state: write
+    limits:
+      minutes: 15
+  - id: candidates
+    kind: code
+    command: [python3, -B, scripts/candidates.py]
+    inputs: [fetch]
+    sources: none
+    state: write
+  - id: detail
+    kind: code
+    command: [python3, -B, scripts/detail.py]
+    inputs: [candidates]
+    when: "candidates.count > 0"
+    sources: aws
+    state: write
+    limits:
+      minutes: 15
+  - id: analyze
+    kind: agent
+    inputs: [candidates, detail]
+    sources: none
+    state: read
+    prompt: prompts/analyze.md
+    output_schema: schemas/analyze.json
+    model: sonnet
+    limits:
+      usd: 0.50
+      minutes: 15
+  - id: verify
+    kind: code
+    command: [python3, -B, scripts/verify.py]
+    inputs: [analyze, candidates, detail]
+    sources: none
+    state: read
+    retry_agent:
+      step: analyze
+      max: 1
+  - id: report
+    kind: code
+    command: [python3, -B, scripts/report.py]
+    inputs: [fetch, candidates, detail, analyze, verify]
+    sources: none
+    state: write
+    files: [report.md, report.json]

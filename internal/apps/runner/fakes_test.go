@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/egress"
@@ -277,4 +278,26 @@ func (f *fakeBroker) callList() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
+}
+
+// fakeFeedback stands in for the store's feedback read (RunStore.FeedbackFor)
+// in front of the real store: it answers from list (ignoring the limit, so a
+// test can see the snapshot's own cap), or fails with err, and notes the limit
+// it was asked for.
+type fakeFeedback struct {
+	RunStore
+	mu     sync.Mutex
+	list   []store.Feedback
+	err    error
+	limits []int
+}
+
+func (f *fakeFeedback) FeedbackFor(instanceID string, limit int) ([]store.Feedback, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limits = append(f.limits, limit)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return slices.Clone(f.list), nil
 }

@@ -124,6 +124,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Tables added after schemaV1 shipped: a phase 1 file has none of them, and
+	// they must exist before checkColumns looks for their columns.
+	if _, err := db.Exec(schemaFeedback); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps schema (feedback): %w", err)
+	}
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
 		return nil, err
@@ -132,7 +138,7 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// wantColumns is every column of schemaV1, by table, read once from an
+// wantColumns is every column of schemaV1 and schemaFeedback, by table, read once from an
 // in-memory database made from it: the schema text is the one list.
 var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	db, err := sql.Open("sqlite", ":memory:")
@@ -141,7 +147,7 @@ var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1) // one in-memory database
-	if _, err := db.Exec(schemaV1); err != nil {
+	if _, err := db.Exec(schemaV1 + schemaFeedback); err != nil {
 		return nil, err
 	}
 	return columnsOf(db)
@@ -497,7 +503,7 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs and steps. Its ledger is the person's money limit, so it is not simply dropped:
+// DeleteInstance removes the instance with its runs, steps and feedback. Its ledger is the person's money limit, so it is not simply dropped:
 // the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
 // key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
 // deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
@@ -523,6 +529,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM runs WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM feedback WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
 		gone := goneKey(project, app)

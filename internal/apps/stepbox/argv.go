@@ -188,7 +188,7 @@ func (r *Runner) boxArgs(b boxRun) []string {
 // PATH). The CA names are absent too: Run alone sets them, to the mounted
 // bundle, and drops a caller's.
 var EnvAllow = append([]string{
-	"APP_PARAM_*", "APP_PAID_*",
+	"APP_PARAM_*", "APP_PAID_*", "APP_RUN_ID",
 	"LANG", "LC_*", "TZ",
 }, claudeEnv...)
 

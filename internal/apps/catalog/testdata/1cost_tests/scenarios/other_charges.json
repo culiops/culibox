@@ -1,0 +1,18 @@
+{
+  "account": "123456789012",
+  "currency": "USD",
+  "usage": [
+    {"service": "Amazon Elastic Compute Cloud - Compute", "region": "us-east-1", "billed": 10.0, "effective": 9.5}
+  ],
+  "other": [
+    {"record_type": "Tax", "service": "Tax", "billed": 1.0, "effective": 1.0},
+    {"record_type": "Credit", "service": "Amazon Elastic Compute Cloud - Compute", "billed": -3.0, "effective": -3.0},
+    {"record_type": "Refund", "service": "Amazon Simple Storage Service", "billed": -0.5, "effective": -0.5},
+    {"record_type": "Fee", "service": "AWS Support (Business)", "billed": 4.0, "effective": 4.0},
+    {"record_type": "RIFee", "service": "Amazon Relational Database Service", "billed": 5.0, "effective": 5.0},
+    {"record_type": "SavingsPlanUpfrontFee", "service": "Amazon Elastic Compute Cloud - Compute", "billed": 6.0, "effective": 6.0},
+    {"record_type": "SavingsPlanRecurringFee", "service": "Amazon Elastic Compute Cloud - Compute", "billed": 7.0, "effective": 7.0},
+    {"record_type": "SavingsPlanNegation", "service": "Amazon Elastic Compute Cloud - Compute", "billed": -7.0, "effective": -7.0},
+    {"record_type": "BundledDiscount", "service": "Amazon Elastic Compute Cloud - Compute", "billed": -1.0, "effective": -1.0}
+  ]
+}

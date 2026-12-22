@@ -89,6 +89,9 @@ jobs:
           go vet -tags upgrade ./internal/upgradetest/
       - name: go test
         run: go test -race ./...
+      # The 1cost app's tests (python3 stdlib only), on both Linux architectures.
+      - name: 1cost python tests
+        run: python3 -B -m unittest discover -s internal/apps/catalog/testdata/1cost_tests -t internal/apps/catalog/testdata/1cost_tests
       - name: upgrade test (previous release -> this commit)
         run: |
           AB_UPGRADE_REQUIRE=1 bash scripts/upgrade-test_test.sh

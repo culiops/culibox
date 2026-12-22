@@ -21,6 +21,7 @@ package state
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -330,13 +331,22 @@ type ExportResult struct {
 	Skipped []string // kept reports left out as unsafe or over the cap
 }
 
-// Export streams a zip to w: state.db and every kept runs/*/*/report.md and
-// report.json (entry names are the relative paths). Transcripts (stream.jsonl,
+// ExportFile is one extra entry for Export: a file the caller made from data
+// that does not live in the instance folder (the feedback answers).
+type ExportFile struct {
+	Name string
+	Data []byte
+	Mod  time.Time
+}
+
+// Export streams a zip to w: state.db, the extra files (after state.db) and
+// every kept runs/*/*/report.md and report.json (entry names are the relative
+// paths). Transcripts (stream.jsonl,
 // conv/) are never read. Each file goes through the safe open; a report that
 // is a link, FIFO or over MaxReportBytes (also one that grows past it while it
 // is copied) is left out and named in Skipped. A
 // state.db that is missing (the app never ran) is simply absent from the zip.
-func Export(w io.Writer, instanceDir string) (ExportResult, error) {
+func Export(w io.Writer, instanceDir string, extra ...ExportFile) (ExportResult, error) {
 	var res ExportResult
 	root, err := os.OpenRoot(instanceDir)
 	if err != nil {
@@ -354,6 +364,12 @@ func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 		err := addEntry(zw, StateFile, in, stateCap)
 		in.Close()
 		if err != nil {
+			return res, err
+		}
+	}
+
+	for _, x := range extra {
+		if err := addReader(zw, x.Name, bytes.NewReader(x.Data), x.Mod, int64(len(x.Data))); err != nil {
 			return res, err
 		}
 	}

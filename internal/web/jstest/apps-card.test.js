@@ -201,7 +201,7 @@ const list = (...cards) => ({ apps: cards, project_missing: false, vm_off_by_han
 
 // ---- the block on the page -------------------------------------------------------------------------------------------------------------
 
-test("no app and nothing in the catalog: no Apps block (phase 1 ships no app); the page asked for the project's apps", async () => {
+test("no app and nothing in the catalog: no Apps block (an empty catalog); the page asked for the project's apps", async () => {
   const t = await show();
   assert.deepStrictEqual(ids(t), ["folder", "access", "library", "login", "more"]);
   assert.ok(t.box.gets.some(([p]) => p === "/api/projects/infra-prod/apps"));

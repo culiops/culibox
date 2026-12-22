@@ -464,7 +464,7 @@ func TestCodeStepParamsAsEnv(t *testing.T) {
 		}
 	}
 	for k := range env {
-		if !strings.HasPrefix(k, "APP_PARAM_") {
+		if !strings.HasPrefix(k, "APP_PARAM_") && k != "APP_RUN_ID" {
 			t.Fatalf("unexpected env name %s for a step with no paid source", k)
 		}
 	}
