@@ -574,29 +574,25 @@ func splitPath(p string) []string {
 	return strings.Split(strings.TrimPrefix(p, string(filepath.Separator)), string(filepath.Separator))
 }
 
-// resolveExisting is p made absolute with symlinks resolved in its longest
-// existing prefix, so a directory that does not exist yet (a config dir before
-// its first file) is still spelled the way a resolved workspace would be.
+// resolveExisting is p made absolute with symlinks resolved. What does not exist
+// yet (a config dir before its first file) is spelled the way a resolved
+// workspace would be, and a link to nothing (a disk that is not there now) is
+// where it leads (WalkPath). A path that cannot be resolved stays as spelled.
 func resolveExisting(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	rest := ""
-	cur := abs
-	for {
-		if real, err := diskEvalSymlinks(cur); err == nil {
-			return filepath.Join(real, rest)
-		} else if !os.IsNotExist(err) {
-			return abs
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
+	real, err := diskEvalSymlinks(abs)
+	if err == nil {
+		return real
 	}
+	if os.IsNotExist(err) {
+		if w, err := WalkPath(abs); err == nil {
+			return w.Folder
+		}
+	}
+	return abs
 }
 
 // ProtectedDirsFor is every host directory a boxed workspace or a box VM share
