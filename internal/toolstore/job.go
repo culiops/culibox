@@ -1,7 +1,6 @@
 package toolstore
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -352,6 +351,17 @@ func (r *Runner) active(entry string, arch Arch) *runnerJob {
 	return nil
 }
 
+// held reports whether a pick that waits or works places the check id: the check
+// must still be known if that pick fails. Callers hold mu.
+func (r *Runner) held(id string) bool {
+	for _, o := range r.jobs {
+		if o.check != nil && o.check.id == id && o.state.EndedAt.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
 // JobOf is the job of an entry for one processor: the one that waits or works,
 // else the last that ended, as long as it is known, else JobUnknown. An ended job
 // does not say what is installed now: ask the Store.
@@ -667,14 +677,18 @@ func (r *Runner) end(rj *runnerJob, res *JobResult, ref *Refusal, worked bool) {
 	rj.state.Log = rj.log.last(r.Store.Limits.LogTail)
 	rj.log = nil
 	rj.staged = rj.job.Check && ref == nil
-	if rj.check != nil && ref != nil {
-		rj.check.staged = true
-	}
 	r.endings++
 	r.ended = append(r.ended, rj.id)
+	if rj.check != nil && ref != nil {
+		// It can be picked again, so it is not the oldest one to forget now.
+		rj.check.staged = true
+		r.ended = append(slices.DeleteFunc(r.ended, func(id string) bool { return id == rj.check.id }), rj.check.id)
+	}
 	if len(r.ended) > maxEndedJobs {
-		delete(r.jobs, r.ended[0])
-		r.ended = slices.Delete(r.ended, 0, 1)
+		if i := slices.IndexFunc(r.ended, func(id string) bool { return !r.held(id) }); i >= 0 {
+			delete(r.jobs, r.ended[i])
+			r.ended = slices.Delete(r.ended, i, i+1)
+		}
 	}
 	if worked {
 		r.startNext()
@@ -706,23 +720,40 @@ func (r *Runner) diskNeed(j Job, size int64) int64 {
 	return lim.FreeBytes + 2*size
 }
 
-// disk refuses a job the store's disk, which is often docker's too, has no room
-// for.
-func (r *Runner) disk(j Job, size int64) error {
+// disk refuses a job when less than need is free on the store's disk, which is
+// often docker's too.
+func (r *Runner) disk(need int64) error {
 	free, err := r.Store.free(r.Store.dir)
 	if err != nil {
 		return err
 	}
-	if need := r.diskNeed(j, size); free < uint64(need) {
+	if free < uint64(need) {
 		return &Refusal{Code: CodeDisk, Detail: "not enough free disk", Limit: need}
 	}
 	return nil
 }
 
+// beforeDownload is what a job needs while its download is not on the disk yet:
+// the file comes on top of the rest.
+func (r *Runner) beforeDownload(j Job, size int64) int64 {
+	return r.diskNeed(j, size) + min(size, r.Store.Limits.DownloadBytes)
+}
+
+// lowDisk is the refusal of a job that met the floor on its way. The guess before
+// it was not enough, or something else fills the disk: the number is one that is
+// enough whatever the tool holds. size is the download's, 0 when not known.
+func (r *Runner) lowDisk(j Job, size int64) *Refusal {
+	need := r.diskNeed(j, r.Store.Limits.UnpackedBytes)
+	if j.Format == "bare" && size > 0 {
+		need = r.diskNeed(j, size)
+	}
+	return &Refusal{Code: CodeDisk, Detail: errDiskLow.Error(), Limit: need}
+}
+
 // space is disk, and refuses when the store is full. How large the tool is nobody
 // knows yet: Place holds it to the store's bound.
-func (r *Runner) space(j Job, size int64) error {
-	if err := r.disk(j, size); err != nil {
+func (r *Runner) space(need int64) error {
+	if err := r.disk(need); err != nil {
 		return err
 	}
 	return r.Store.Room(0)
@@ -747,26 +778,31 @@ func (r *Runner) watchDisk(ctx context.Context, low func()) {
 }
 
 // download fetches the job's file. The server's word on the size comes with the
-// first bytes, so without a declared size that is when the disk is looked at.
+// first bytes, so without a declared size that is when the disk is looked at. The
+// disk is watched all along: a server may say no size, and other work shares it.
 func (r *Runner) download(ctx context.Context, rj *runnerJob, root *os.Root, file string) (FetchResult, error) {
 	j := rj.job
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	looked := j.Size > 0
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go r.watchDisk(ctx, func() { stop(errDiskLow) })
+	looked, size := j.Size > 0, j.Size
 	var noRoom error
 	got, err := r.Fetch(ctx, j.URL, j.SHA256, r.Store.Limits.DownloadBytes, root, file, func(done, total int64) {
 		r.mu.Lock()
 		rj.state.Done, rj.state.Total = done, total
 		r.mu.Unlock()
 		if total > 0 && !looked {
-			looked = true
-			if noRoom = r.disk(j, total); noRoom != nil {
-				stop()
+			looked, size = true, total
+			if noRoom = r.disk(r.beforeDownload(j, total)); noRoom != nil {
+				stop(noRoom)
 			}
 		}
 	})
-	if noRoom != nil {
+	switch {
+	case noRoom != nil:
 		return FetchResult{}, noRoom
+	case err != nil && context.Cause(ctx) == errDiskLow:
+		return FetchResult{}, r.lowDisk(j, size)
 	}
 	return got, err
 }
@@ -777,7 +813,7 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 	j := rj.job
 	r.unstick(ctx)
 	r.sweep(ctx)
-	if err := r.space(j, j.Size); err != nil {
+	if err := r.space(r.beforeDownload(j, j.Size)); err != nil {
 		return nil, err
 	}
 	// Only to know that docker answers, before a long download for nothing. The
@@ -807,7 +843,7 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 		return nil, err
 	}
 	rj.log.line(fmt.Sprintf("Downloaded %d bytes. The fingerprint matches.", got.Size))
-	if err := r.space(j, got.Size); err != nil {
+	if err := r.space(r.diskNeed(j, got.Size)); err != nil {
 		return nil, err
 	}
 
@@ -983,13 +1019,7 @@ func (r *Runner) unpack(ctx context.Context, rj *runnerJob, root *os.Root, file,
 		}
 		inv = Inventory{}
 		if context.Cause(run) == errDiskLow {
-			// The guess before the download was not enough, or something else fills
-			// the disk: the number is one that is enough whatever the tool holds.
-			need := r.diskNeed(j, got.Size)
-			if j.Format != "bare" {
-				need = r.diskNeed(j, lim.UnpackedBytes)
-			}
-			err = &Refusal{Code: CodeDisk, Detail: errDiskLow.Error(), Limit: need}
+			err = r.lowDisk(j, got.Size)
 			return
 		}
 		err = unpackError(runErr, err, lim)
@@ -1087,90 +1117,4 @@ func (f imageWithin) HasPaths(paths []string) (map[string]bool, error) {
 
 func (f imageWithin) Libraries() (map[string]bool, error) {
 	return unlessEnded(f.ctx, f.Facts.Libraries)
-}
-
-// tmpJobs is the ids of the jobs with a folder in tmp/.
-func (s *Store) tmpJobs() ([]string, error) {
-	root, err := s.openRoot()
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	ents, err := readDir(root, tmpDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, d := range ents {
-		if ValidName(d.Name()) { // not what a removal left
-			ids = append(ids, d.Name())
-		}
-	}
-	return ids, nil
-}
-
-// logRel is the log of one version, beside the store/ folder of the same shape.
-func logRel(arch, entry, vid string) (string, error) {
-	if _, err := versionRel(arch, entry, vid); err != nil {
-		return "", err
-	}
-	return path.Join(logsDir, arch, entry, vid+".log"), nil
-}
-
-// saveLog writes a version's log, in place of the one of an earlier try.
-func (s *Store) saveLog(arch, entry, vid, text string) error {
-	rel, err := logRel(arch, entry, vid)
-	if err != nil {
-		return err
-	}
-	root, err := s.openRoot()
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	dir := path.Dir(rel)
-	for _, d := range []string{logsDir, path.Dir(dir), dir} {
-		if err := mkdir(root, d); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-	}
-	if _, err := realDirs(root, dir); err != nil {
-		return err
-	}
-	return s.writeFile(root, rel, []byte(text), 0o600)
-}
-
-// Log is the saved log of a version's last install, at most LogBytes of it, or
-// ErrNotFound. Its lines are safe to show as text.
-func (s *Store) Log(arch, entry, vid string) (string, error) {
-	rel, err := logRel(arch, entry, vid)
-	if err != nil {
-		return "", err
-	}
-	root, err := s.openRoot()
-	if err != nil {
-		return "", err
-	}
-	defer root.Close()
-	there, err := realDirs(root, path.Dir(rel))
-	if err != nil {
-		return "", err
-	}
-	if !there {
-		return "", ErrNotFound
-	}
-	b, err := readFile(root, rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", ErrNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	if over := int64(len(b)) - s.Limits.LogBytes; over > 0 {
-		_, b, _ = bytes.Cut(b[over:], []byte("\n"))
-	}
-	return string(b), nil
 }

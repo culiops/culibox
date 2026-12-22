@@ -1,6 +1,7 @@
 package toolstore
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -703,6 +704,92 @@ func (s *Store) ClearTmp() error {
 		errs = append(errs, removeTree(root, path.Join(tmpDir, d.Name()), s.visit))
 	}
 	return errors.Join(errs...)
+}
+
+// tmpJobs is the ids of the jobs with a folder in tmp/.
+func (s *Store) tmpJobs() ([]string, error) {
+	root, err := s.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	ents, err := readDir(root, tmpDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, d := range ents {
+		if ValidName(d.Name()) { // not what a removal left
+			ids = append(ids, d.Name())
+		}
+	}
+	return ids, nil
+}
+
+// logRel is the log of one version, beside the store/ folder of the same shape.
+func logRel(arch, entry, vid string) (string, error) {
+	if _, err := versionRel(arch, entry, vid); err != nil {
+		return "", err
+	}
+	return path.Join(logsDir, arch, entry, vid+".log"), nil
+}
+
+// saveLog writes a version's log, in place of the one of an earlier try.
+func (s *Store) saveLog(arch, entry, vid, text string) error {
+	rel, err := logRel(arch, entry, vid)
+	if err != nil {
+		return err
+	}
+	root, err := s.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := path.Dir(rel)
+	for _, d := range []string{logsDir, path.Dir(dir), dir} {
+		if err := mkdir(root, d); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	if _, err := realDirs(root, dir); err != nil {
+		return err
+	}
+	return s.writeFile(root, rel, []byte(text), 0o600)
+}
+
+// Log is the saved log of a version's last install, at most LogBytes of it, or
+// ErrNotFound. Its lines are safe to show as text.
+func (s *Store) Log(arch, entry, vid string) (string, error) {
+	rel, err := logRel(arch, entry, vid)
+	if err != nil {
+		return "", err
+	}
+	root, err := s.openRoot()
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	there, err := realDirs(root, path.Dir(rel))
+	if err != nil {
+		return "", err
+	}
+	if !there {
+		return "", ErrNotFound
+	}
+	b, err := readFile(root, rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if over := int64(len(b)) - s.Limits.LogBytes; over > 0 {
+		_, b, _ = bytes.Cut(b[over:], []byte("\n"))
+	}
+	return string(b), nil
 }
 
 // State reads state.json. A file from a newer CuliBox is datacompat.ErrNewer,

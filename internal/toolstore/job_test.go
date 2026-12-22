@@ -1003,11 +1003,12 @@ func TestJobDiskCheckedTwice(t *testing.T) {
 		fetched, copied bool
 		limit           int64
 	}{
-		{"declared size", 1 << 20, 0, needOf(lim, 1<<20) - 1, 0, false, false, needOf(lim, 1<<20)},
-		{"content length", 0, 1 << 20, needOf(lim, 1<<20) - 1, 0, true, false, needOf(lim, 1<<20)},
+		// Before the download, the file itself comes on top.
+		{"declared size", 1 << 20, 0, needOf(lim, 1<<20) + 1<<20 - 1, 0, false, false, needOf(lim, 1<<20) + 1<<20},
+		{"content length", 0, 1 << 20, needOf(lim, 1<<20) + 1<<20 - 1, 0, true, false, needOf(lim, 1<<20) + 1<<20},
 		{"no size, floor", 0, 0, lim.FreeBytes - 1, 0, false, false, lim.FreeBytes},
 		{"no size, second look", 0, 0, lim.FreeBytes, lim.FreeBytes, true, true, real},
-		{"filled meanwhile", size, size, real, real - 1, true, true, real},
+		{"filled meanwhile", size, size, real + size, real - 1, true, true, real},
 	} {
 		g := newJobRig(t)
 		free := uint64(c.before)
@@ -1096,6 +1097,83 @@ func TestJobDiskWatched(t *testing.T) {
 			g.wantNothing()
 		})
 	}
+}
+
+// A server can leave its size out, and other work fills the disk too.
+func TestJobDiskWatchedDuringTheDownload(t *testing.T) {
+	for _, c := range []struct {
+		format string
+		length int64
+		limit  int64
+	}{{"tar.gz", 0, 6 << 30}, {"bare", 0, 4 << 30}, {"bare", 1 << 20, 2<<30 + 2<<20}} {
+		synctest.Test(t, func(t *testing.T) {
+			g := newJobRig(t)
+			var mu sync.Mutex
+			free := uint64(10 << 30)
+			g.Store.free = func(string) (uint64, error) { mu.Lock(); defer mu.Unlock(); return free, nil }
+			g.Fetch = func(ctx context.Context, _, _ string, _ int64, _ *os.Root, _ string, progress func(done, total int64)) (FetchResult, error) {
+				progress(1, c.length)
+				time.Sleep(time.Minute)
+				mu.Lock()
+				free = 2<<30 - 1
+				mu.Unlock()
+				<-ctx.Done()
+				return FetchResult{}, &Refusal{Code: CodeDownload, Detail: "stopped"}
+			}
+			j := toolJob("tofu")
+			j.Format = c.format
+			start := time.Now()
+			st := g.wantFailed(g.submit(j), CodeDisk)
+			if took := time.Since(start); took < time.Minute || took > time.Minute+5*time.Second {
+				t.Errorf("%s: ended after %v", c.format, took)
+			}
+			if st.Refusal.Limit != c.limit {
+				t.Errorf("%s: limit %d, want %d", c.format, st.Refusal.Limit, c.limit)
+			}
+			g.wantNothing()
+		})
+	}
+}
+
+// A pick can wait behind a long install. Its check is needed again if it fails.
+func TestRunnerKeepsTheCheckOfAPick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		check := g.wantDone(g.submit(checkJob()))
+		_, letGo := g.blockingFetch()
+		other := g.submit(toolJob("other"))
+		p := pick(check.ID, Program{Name: "tool", Path: "bin/tool"})
+		id, err := g.SubmitPick(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range maxEndedJobs + 3 {
+			if err := g.Cancel(g.submit(toolJob("a"))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if g.State(check.ID).Status != JobDone {
+			t.Error("the check is forgotten")
+		}
+		if err := g.Cancel(id); err != nil {
+			t.Fatal(err)
+		}
+		if id, err = g.SubmitPick(p); err != nil {
+			t.Fatal(err)
+		}
+		close(letGo)
+		g.wantDone(other)
+		g.wantDone(id)
+		g.Fetch = func(context.Context, string, string, int64, *os.Root, string, func(done, total int64)) (FetchResult, error) {
+			return FetchResult{}, &Refusal{Code: CodeChecksum}
+		}
+		for range maxEndedJobs {
+			g.wantFailed(g.submit(toolJob("a")), CodeChecksum)
+		}
+		if g.State(check.ID).Status != JobUnknown {
+			t.Error("a check that nothing holds is still known")
+		}
+	})
 }
 
 // Import says nothing about how the container ended.
