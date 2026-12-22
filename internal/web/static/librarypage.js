@@ -236,6 +236,8 @@ function setLibraryErr(msg) {
 // drawn and says why under it.
 async function loadLibrary() {
   const seq = ++libLoadSeq;
+  // The tab is shown again: what the box VM can read may have changed since a folder row last asked (vmfolders.js).
+  if (typeof vmrpForget === "function") vmrpForget();
   setLibraryErr("");
   const done = pendingRegion(document.getElementById("library-body"), "Loading the library…");
   let view;

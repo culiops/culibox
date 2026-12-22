@@ -4189,6 +4189,9 @@
   #page-host > #settings-modal.as-page #pfv .lib-list { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp { margin-top: 18px; }
   #page-host > #settings-modal.as-page #pfv .lib-ent { display: grid; gap: 2px; }
+  /* A program folder's whole path sits under its tick and has no spaces to wrap at. */
+  #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-check-t { min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-mono { overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .lib-need { display: block; margin: 0 0 0 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link { font-size: var(--t-sm); padding: 0 2px; }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }

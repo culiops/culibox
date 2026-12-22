@@ -465,6 +465,13 @@ test("merge writes the picks, keeping each pick's tokens, and Save sends them", 
   ]);
 });
 
+test("an unchanged Save keeps a program folder pick", async () => {
+  const picks = [{ kind: "folder", name: "ops-bin" }, { kind: "mcp", name: "grafana" }];
+  const t = await openEdit({ docs: { "infra-prod": doc({ library: picks }) } });
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, picks);
+});
+
 test("the desktop saves two picks ticked in reverse order in the phone's order, so the page saved last never changes which server wins a name", async () => {
   const t = await openEdit({ docs: { "infra-prod": doc({ library: undefined }) } });
   toggle(entOf(t, "sentry"), false);
@@ -955,4 +962,101 @@ test("a remote entry with tokens saved before keeps [default] when edited back t
   setTick(entOf(t, "tracker"), "tracker-b", false);
   assert.deepStrictEqual(t.run("pfvState.edits.library.values.picks.find((p) => p.name === 'tracker').tokens"), ["tracker"], "their explicit choice");
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
+});
+
+// --- program folders (slice 3a, mocks F6a and F6b) -----------------------------------------------------------------------
+
+const folder = (name, p, programs) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: [] });
+const LONG = "/home/user/work/platform/release-engineering/tools/bin";
+const FOLDERS = [folder("ops-scripts", "/home/user/ops/bin", 8), folder("release-tools", LONG, 2), folder("old-wrappers", "/home/user/scripts/wrappers", -1)];
+const PLUGIN = { name: "deploy-tools", kind: "plugin", origin: "added", source: { type: "git" }, plugin: {}, version: {}, scripts: 0, extra: [], on_in: [] };
+const fpick = (name) => ({ kind: "folder", name });
+const FOLDER_PICKS = [fpick("old-wrappers"), fpick("ops-scripts"), { kind: "mcp", name: "grafana" }];
+const withFolders = (over) => Object.assign({ libEntries: ENTRIES.concat(PLUGIN, FOLDERS), docs: { "infra-prod": doc({ library: FOLDER_PICKS.map((p) => Object.assign({}, p)) }) }, profiles: [row({ library: FOLDER_PICKS })] }, over);
+const needs = (t, name) => texts(entOf(t, name), "lib-need");
+const foot = (t) => texts(block(t, "library"), "pfv-fnote");
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+test("folders: the read view's Program folders row is last, with its count", async () => {
+  const t = await show(withFolders());
+  await settle();
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "grafana", []], ["Program folders", "old-wrappers, ops-scripts", ["1 needs attention"]]]);
+});
+
+test("folders: the editor's last group is Program folders, a tick each with its path in mono, and a gone one ticked says so", async () => {
+  const t = await openEdit(withFolders());
+  await settle();
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-grp"), ["MCP servers", "Skills", "Plugins", "Program folders"]);
+  const names = ["ops-scripts", "release-tools", "old-wrappers"];
+  assert.deepStrictEqual(names.map((n) => tickOf(entOf(t, n)).checked), [true, false, true]);
+  assert.deepStrictEqual(names.map((n) => texts(entOf(t, n), "pfv-check-d")), [["/home/user/ops/bin"], [LONG], ["/home/user/scripts/wrappers"]]);
+  assert.strictEqual(byCls(entOf(t, "release-tools"), "pfv-mono").length, 1);
+  assert.deepStrictEqual(names.map((n) => needs(t, n)), [[], [], ["The folder is not on this machine."]]);
+  assert.strictEqual(byCls(entOf(t, "ops-scripts"), "chip").length, 0);
+  toggle(entOf(t, "old-wrappers"), false);
+  assert.deepStrictEqual(needs(t, "old-wrappers"), []);
+});
+
+test("folders: a changed folder pick says the next session gets a new box; another change keeps the library's own line", async () => {
+  const NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
+  const OWN = "A library change reaches new sessions only.";
+  const t = await openEdit(withFolders());
+  await settle();
+  toggle(entOf(t, "sentry"), true);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "release-tools"), true);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+  toggle(entOf(t, "release-tools"), false);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "ops-scripts"), false);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+});
+
+test("folders: the save's refusals (an overlap, too many) are shown in the Library block in the server's words", async () => {
+  for (const [field, words] of [
+    ["library[0]", "This folder overlaps a folder this project can read. Remove one of them."],
+    ["library", "A project can turn on at most 8 program folders."],
+  ]) {
+    const t = await openEdit(withFolders());
+    await settle();
+    const before = t.box.api;
+    t.box.api = async (p, o) => {
+      if (o && o.method === "PUT") throw Object.assign(new Error(words), { status: 400, body: { error: words, field } });
+      return before(p, o);
+    };
+    toggle(entOf(t, "release-tools"), true);
+    assert.strictEqual(await t.box.pfvSaveBlock("library"), false);
+    assert.ok(block(t, "library").textContent.includes(words), block(t, "library").textContent);
+  }
+});
+
+test("folders on a Mac: a ticked folder the box VM cannot read says so with Share this folder…; off a Mac nothing is asked", async () => {
+  for (const [state, link] of [["not_shared", "Share this folder…"], ["pending", "Open VM folders"]]) {
+    const asked = [];
+    const t = await show(withFolders({ vmFoldersOn: true }));
+    // A stand-in for vmfolders.js' own check (the page loads that file over anything set before it).
+    t.box.vmrpCheck = (path) => { asked.push(path); return Promise.resolve({ state, folder: path }); };
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+    const e = entOf(t, "ops-scripts");
+    const line = byCls(e, "lib-need");
+    assert.strictEqual(line.length, 1, state);
+    assert.strictEqual(line[0].textContent, "ops-scripts \u2014 its folder is not shared with the box VM " + link);
+    assert.deepStrictEqual(e.all((n) => n.tag === "button").map((b) => b.textContent), [link], state);
+    assert.deepStrictEqual(needs(t, "release-tools"), [], "an unticked folder says nothing");
+    assert.ok(!asked.includes("/home/user/scripts/wrappers"), "a folder that is gone is not asked about");
+  }
+  const asked = [];
+  const off = await show(withFolders());
+  off.box.api = ((before) => async (p, o) => { asked.push(p); return before(p, o); })(off.box.api);
+  assert.strictEqual(off.box.pfvOpenBlock("library"), true);
+  await settle();
+  assert.deepStrictEqual(needs(off, "ops-scripts"), []);
+  assert.deepStrictEqual(asked.filter((p) => p.startsWith("/api/vm-folders/")), []);
+});
+
+test("folders: desktop.css lets a long path wrap under its tick", () => {
+  const css = read("desktop.css");
+  assert.match(css, /#pfv \.lib-ent \.pfv-check-t \{[^}]*min-width: 0/);
+  assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
 });

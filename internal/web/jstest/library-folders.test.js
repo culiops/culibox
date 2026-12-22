@@ -256,6 +256,48 @@ test("a pending folder says it is not applied yet and links to Open VM folders; 
   assert.strictEqual(section(shared, "folders").querySelector("p.vmrp-line"), null);
 });
 
+// The tab is shown again after the user shared the folder (a terminal, Settings > VM folders): the VM's old answer is not kept.
+test("on a Mac each load of the tab asks the VM again", async () => {
+  const L = libApi({
+    "GET /api/vm-folders/check?path=%2Fhome%2Fuser%2Fops%2Fbin": [
+      { state: "not_shared", folder: "/home/user/ops/bin" }, { state: "shared", folder: "/home/user/ops/bin" },
+    ],
+  }, { entries: [FOLDERS[0]] });
+  const p = page({ api: L.api, vmFoldersOn: true });
+  await p.lex("loadLibrary")();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.ok(section(p, "folders").querySelector("p.vmrp-line"));
+  await p.lex("loadLibrary")();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.strictEqual(L.calls.filter((c) => c[0].startsWith("/api/vm-folders/check")).length, 2);
+  assert.strictEqual(section(p, "folders").querySelector("p.vmrp-line"), null);
+});
+
+// "Share this folder…" on a folder that is not there would list a path with nothing behind it.
+test("on a Mac a folder that is gone asks nothing about the VM and offers no share", async () => {
+  const gone = FOLDERS[2];
+  const L = libApi({ ["GET /api/vm-folders/check?path=" + encodeURIComponent(gone.path)]: { state: "not_shared", folder: gone.path } }, { entries: [gone] });
+  const p = page({ api: L.api, vmFoldersOn: true });
+  await p.lex("loadLibrary")();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepStrictEqual(L.calls.map((c) => c[0]), ["/api/library"]);
+  const tr = rows(section(p, "folders"))[0];
+  assert.strictEqual(tr.children[2].textContent, "Folder not found");
+  assert.strictEqual(tr.children[1].querySelector("p.vmrp-line"), null);
+  assert.deepStrictEqual(p.box.links, []);
+});
+
+// The same three under node's require, where librarymodel.js takes a folder's words from libraryfolders.js.
+test("under require, libCount, libReachValue and libRowsFor word a folder as the page does", () => {
+  const M = require("../static/librarymodel.js");
+  assert.strictEqual(M.libCount(1, 0, 0, ["a", "b"]), "library: 1 MCP server, 2 folders");
+  assert.strictEqual(M.libReachValue([], [], [], ["ops-scripts"]), "Folders ops-scripts");
+  assert.deepStrictEqual(M.libRowsFor([FOLDERS[0], FOLDERS[2]], "folder").map((r) => [r.name, r.path, r.programs, r.programsGone]), [
+    ["ops-scripts", "/home/user/ops/bin", "8 programs", false],
+    ["old-wrappers", "/home/user/scripts/wrappers", "Folder not found", true],
+  ]);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // The add flow.
 
@@ -396,6 +438,19 @@ test("each 409 or 422 refusal keeps step 2 open with the server's words and the 
     answer(again, "cancel");
     await flow;
   }
+});
+
+// The server keeps the check after such a refusal: the next press is the same check under the new name, not a second look.
+test("a second Add after a refusal posts the same check with the new name", async () => {
+  const { L, p, flow, ask } = await toStep2(CHECK, { "POST /api/library/add": [refusal("That name is taken.", "name_taken", 409), { added: [] }] });
+  answer(ask, "confirm", "taken");
+  answer(await asks(p, 3), "confirm", "ops-two");
+  await flow;
+  assert.deepStrictEqual(L.calls.filter((c) => c[1] === "POST"), [
+    ["/api/library/check", "POST", { address: "/home/user/ops/bin" }],
+    ["/api/library/add", "POST", { check: "f1", name: "taken" }],
+    ["/api/library/add", "POST", { check: "f1", name: "ops-two" }],
+  ]);
 });
 
 test("another add error goes back to step 1 with its words and the typed path", async () => {

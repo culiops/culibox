@@ -3,7 +3,9 @@ package web
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/broker"
@@ -43,5 +45,26 @@ func TestLibMaxTokensMatchesMaxPickTokens(t *testing.T) {
 func TestAccPipeCapMatchesBroker(t *testing.T) {
 	if got := jsIntConst(t, "static/accessmodel.js", "ACC_PIPE_CAP"); got != broker.MCPStreamsPerSession {
 		t.Errorf("accessmodel.js ACC_PIPE_CAP = %d, broker.MCPStreamsPerSession = %d", got, broker.MCPStreamsPerSession)
+	}
+}
+
+// The phone editor and the project page keep only the picks of a kind in this
+// list: a kind the server takes and the list lacks is turned off by the next
+// save of the project.
+func TestLibPickKindsMatchConfig(t *testing.T) {
+	b, err := os.ReadFile("static/librarymodel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^const LIB_PICK_KINDS = \[([^\]]*)\];`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("static/librarymodel.js: no `const LIB_PICK_KINDS = [...];`")
+	}
+	var got []string
+	for _, k := range strings.Split(string(m[1]), ",") {
+		got = append(got, strings.Trim(strings.TrimSpace(k), `"`))
+	}
+	if !slices.Equal(got, config.LibraryPickKinds) {
+		t.Errorf("librarymodel.js LIB_PICK_KINDS = %v, config.LibraryPickKinds = %v", got, config.LibraryPickKinds)
 	}
 }
