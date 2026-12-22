@@ -1214,6 +1214,8 @@
     .an-table th { text-align: right; color: var(--muted); font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .4px; padding: 3px 8px; border-bottom: 1px solid var(--border); }
     .an-table th:first-child, .an-table td:first-child { text-align: left; }
     .an-table td { padding: 3px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+    /* The phone's Models dollar column is right-aligned, as its header is: a row's "≈" then takes room left of the digits, not before them. */
+    .an-table td.an-cost { text-align: right; }
     .an-table td.mono { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .an-badge { font-size: 9px; padding: 0 5px; border: 1px solid var(--border); color: var(--muted); margin-left: 6px; }
     .an-empty { color: var(--muted); font-size: 12.5px; }

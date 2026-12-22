@@ -1499,7 +1499,7 @@ test("Apply on the page's Custom range row swaps a reversed range, loads it and 
   assert.deepStrictEqual([from.value, to.value], [run("AN.from"), run("AN.to")]);
 });
 
-test("anLoad fetches summary, models, workspaces, session-costs, drivers and where; every one but where carries the where filter", async () => {
+test("anLoad fetches summary, models, workspaces, session-costs, drivers, pricing and where; every one but where carries the where filter", async () => {
   const { run, calls } = analyticsEnv();
   run('AN.from = "2026-10-05"; AN.to = "2026-11-01";');
   assert.strictEqual(run("AN.where"), "", "All is the default");
@@ -1508,6 +1508,7 @@ test("anLoad fetches summary, models, workspaces, session-costs, drivers and whe
   assert.deepStrictEqual([...calls].sort(), [
     "/api/analytics/drivers?from=2026-10-05&to=2026-11-01&where=",
     "/api/analytics/models?from=2026-10-05&to=2026-11-01&where=",
+    "/api/analytics/pricing?from=2026-10-05&to=2026-11-01&where=",
     "/api/analytics/session-costs?from=2026-10-05&to=2026-11-01&where=",
     "/api/analytics/summary?from=2026-10-05&to=2026-11-01&where=",
     "/api/analytics/where?from=2026-10-05&to=2026-11-01",
@@ -1518,10 +1519,62 @@ test("anLoad fetches summary, models, workspaces, session-costs, drivers and whe
   run("AN.where = \"box:my profile/;drop\";");
   await run("anLoad()");
   const enc = "&where=" + encodeURIComponent("box:my profile/;drop");
-  assert.strictEqual(calls.filter((c) => c.endsWith(enc)).length, 5);
+  assert.strictEqual(calls.filter((c) => c.endsWith(enc)).length, 6);
   assert.ok(calls.includes("/api/analytics/where?from=2026-10-05&to=2026-11-01"), "the options list is the whole window, whatever is chosen");
   // The prepared figures are on AN.data: an empty answer is an empty window, not an exception.
   assert.strictEqual(run("JSON.stringify([AN.data.workspaces, AN.data.drivers.empty, AN.data.median, AN.data.cache])"), "[[],true,null,null]");
+});
+
+// Task 8: one pricing answer per range load names the estimate on every view and the source under the Models table.
+test("the pricing answer: one fetch per load with the view's filter; the range line opens every view when non-empty; the source line is under the Models table", async () => {
+  const cells = (n, out = []) => { for (const c of n.elements) { out.push(c); cells(c, out); } return out; };
+  for (const onPage of [true, false]) {
+    const env = analyticsEnv();
+    env.page(onPage);
+    const { run, el, ctx, calls } = env;
+    run("anFitTimeChart = () => {};");
+    run('AN.from = "2026-10-09"; AN.to = "2026-11-07"; AN.where = "host";');
+    let pricing = { source: "builtin", readAt: "2026-12-22", state: "unreachable", estUsd: 3.2 };
+    ctx.api = (path) => {
+      calls.push(path);
+      const q = /from=([\d-]+)&to=([\d-]+)/.exec(path);
+      if (path.startsWith("/api/analytics/pricing")) return pricing === "fail" ? Promise.reject(new Error("x")) : Promise.resolve(pricing);
+      if (path.startsWith("/api/analytics/summary")) return Promise.resolve({ from: q[1], to: q[2], byDayModel: [{ day: "2026-10-10", model: "claude-opus-5-7", costUsd: 10, estUsd: 2.5 }] });
+      if (path.startsWith("/api/analytics/models")) return Promise.resolve({ byModel: [{ model: "claude-opus-5-7", input: 1, output: 1, prompts: 1, sessions: 1, costUsd: 10, estUsd: 2.5 }] });
+      return Promise.resolve({});
+    };
+    const LINE = "≈ $3.20 of this range was priced at a fallback rate. See Models.";
+    const SRC = "Prices: built in (2026-12-22). Daily price check: Anthropic's pricing page could not be reached.";
+    const bodyText = () => el("analytics-body").textContent;
+    const where = onPage ? "page" : "phone";
+    await run("anLoad()");
+    assert.deepStrictEqual(calls.filter((c) => c.startsWith("/api/analytics/pricing")), ["/api/analytics/pricing?from=2026-10-09&to=2026-11-07&where=host"], where + ": the view's window and filter, once");
+    assert.strictEqual(bodyText().split(LINE).length - 1, 1, where + ": the body says it once");
+    assert.ok(el("analytics-body").elements[onPage ? 0 : 1].textContent === LINE, where + ": as its first line (the phone's controls come before it)");
+    calls.length = 0;
+    for (const tab of ["workspaces", "drivers", "sessions", "overview", "models"]) {
+      run(`anSetTab(${JSON.stringify(tab)});`);
+      assert.strictEqual(bodyText().split(LINE).length - 1, 1, where + " " + tab + ": the line is there once");
+    }
+    assert.deepStrictEqual(calls, [], where + ": a view switch fetches nothing");
+    assert.ok(bodyText().includes(SRC), where + ": the source line is under the Models table");
+    run('anSetTab("overview");');
+    assert.ok(!bodyText().includes("Prices:"), where + ": the source line is the Models view's alone");
+    run('anSetTab("models");');
+    const marked = cells(el("analytics-body")).filter((n) => n.tag === "td" && n.textContent === "≈$10.00");
+    assert.strictEqual(marked.length, 1, where + ": the estimated row's dollar cell starts with the mark");
+    assert.strictEqual(marked[0].attrs.title, "Includes $2.50 priced at this family's fallback rate: this model had no listed price when its messages were read.");
+    // No estimated part: no line, the header's node is empty and hidden.
+    pricing = { source: "page", readAt: "2026-12-22", state: "ok", estUsd: 0 };
+    await run("anLoad()");
+    assert.ok(!bodyText().includes("fallback rate. See Models"), where + ": none when no part is an estimate");
+    assert.ok(bodyText().includes("Prices: Anthropic's pricing page, read 2026-12-22."));
+    // A failed pricing request costs the two lines, not the window.
+    pricing = "fail";
+    await run("anLoad()");
+    assert.strictEqual(run("AN.failed"), false, where + ": the window still loads");
+    assert.ok(!bodyText().includes("Prices:") && !bodyText().includes("fallback"), where + ": and no line is drawn");
+  }
 });
 
 test("anLoadCompare fetches the window before: summary, models and session-costs only, with the where filter", async () => {
@@ -3177,7 +3230,7 @@ test("the Where select: its options are the API's with their window value; a cha
   sel.onchange();
   assert.strictEqual(run("AN.where"), "box:prd");
   await settle();
-  assert.strictEqual(calls.filter((c) => c.endsWith("&where=box%3Aprd")).length, 5, "summary, models, workspaces, session-costs and drivers carry it");
+  assert.strictEqual(calls.filter((c) => c.endsWith("&where=box%3Aprd")).length, 6, "summary, models, workspaces, session-costs, drivers and pricing carry it");
   assert.strictEqual(run("document.activeElement"), sel, "focus stays on the select");
   assert.strictEqual(sel.value, "box:prd");
   assert.strictEqual(el("an-where"), sel, "the same node: never rebuilt");

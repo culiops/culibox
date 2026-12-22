@@ -3368,6 +3368,8 @@
   #page-host > #analytics-modal.as-page .an-sw { display: inline-block; width: 8px; height: 8px; flex: none; }
   /* The footnote is a plain line: the section's 8px gap sets it off the card. */
   #page-host > #analytics-modal.as-page .an-foot { margin: 0; }
+  /* The range line (analytics.js anRender) opens the body of every view, as a footnote does its end: a step above the first card. */
+  #page-host > #analytics-modal.as-page #analytics-body > .an-estline { margin: 0 0 var(--sp-3); }
   /* Cost by model and by project (§B7): label, track, value; 22px rows with no separators. The track is the kit's .meter (4px, radius
      2, on --line), the fills are placed by the script. The project card's label column is 184px. */
   #page-host > #analytics-modal.as-page #analytics-body > .an-pgrid { margin-bottom: var(--sp-4); }
