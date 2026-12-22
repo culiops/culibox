@@ -628,7 +628,7 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 			}
 		}
 		if ref != nil && !j.Check && rj.check == nil {
-			if err := r.Store.SetFailed(string(j.Arch), j.Entry, j.Vid, ref.Code); err != nil {
+			if err := r.Store.SetFailure(string(j.Arch), j.Entry, j.Vid, ref.Code, j.Shipped); err != nil {
 				log.Printf("toolstore: recording the failed install of %s %s: %q", j.Entry, j.Vid, err)
 			}
 		}

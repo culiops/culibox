@@ -72,6 +72,8 @@ type toolEnv struct {
 	sums      func(url, file string) (string, error)
 	fetchErr  error
 	anySHA    bool          // a download is whatever was asked for
+	archBlock chan struct{} // docker does not answer until it is closed
+	archAsks  int
 	block     chan struct{} // a download waits for it
 	progress  [2]int64
 	fetches   int
@@ -91,6 +93,13 @@ func (g *toolEnv) advance(d time.Duration) {
 func (g *toolEnv) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
 
 func (g *toolEnv) Arch() (toolstore.Arch, error) {
+	g.mu.Lock()
+	g.archAsks++
+	block := g.archBlock
+	g.mu.Unlock()
+	if block != nil {
+		<-block
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.arch, g.archErr
@@ -1919,6 +1928,72 @@ func TestShippedNameOfAnAddedToolKeepsItsFiles(t *testing.T) {
 	if v := g.ToolStates()["sops"]; v != (ToolState{State: ToolNotInstalled}) {
 		t.Errorf("after the rename: %+v", v)
 	}
+	if lines, err := g.ToolLog("sops"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the added tool's log is the shipped one's: %q, %v", lines, err)
+	}
+}
+
+// Nor is the failure of an install of the added one.
+func TestShippedToolShowsNoFailureOfAnAddedOne(t *testing.T) {
+	g := newToolEnv(t)
+	back := g.unship("sops")
+	if _, err := g.add("sops", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	// Its files are lost, and installing it again does not work.
+	if err := g.tools.Store.Uninstall("sops", nil); err != nil {
+		t.Fatal(err)
+	}
+	g.set(func() { g.fetchErr = &toolstore.Refusal{Code: toolstore.CodeDownload} })
+	if err := g.InstallTool("sops", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.waitState("sops", ToolFailed)
+	if lines, err := g.ToolLog("sops"); err != nil || len(lines) == 0 {
+		t.Fatalf("its own log: %q, %v", lines, err)
+	}
+
+	back()
+	list := filepath.Join(g.svcEnv.st.data, DirName, FileName)
+	b, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, bytes.Replace(b, []byte(`"name":"sops"`), []byte(`"name":"my-sops"`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	if v := g.ToolStates()["sops"]; v != (ToolState{State: ToolNotInstalled}) {
+		t.Errorf("state %+v", v)
+	}
+	if lines, err := g.ToolLog("sops"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the log of the failure: %q, %v", lines, err)
+	}
+}
+
+// A docker that hangs holds up the request that asks it, and no other.
+func TestOnlyTheRequestThatAsksDockerWaits(t *testing.T) {
+	g := newToolEnv(t)
+	block := make(chan struct{})
+	defer close(block)
+	g.set(func() { g.archBlock = block })
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		g.ToolStates()
+	}()
+	g.eventually("docker is asked", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.archAsks > 0
+	})
+	g.ToolStates()
+	select {
+	case <-first:
+		t.Error("the second request waited for docker too")
+	default:
+	}
+	<-first
 }
 
 // What makes gcloud start in a box is on its pin, and reaches the install.
