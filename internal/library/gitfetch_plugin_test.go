@@ -461,9 +461,11 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		{"backslash path", func(fx *fixture) { fx.indexFile(`plugins/x/a\b.md`, "x") }, "unsafe_content", unsafeText(reasonBackslash)},
 		{"4001 files", func(fx *fixture) {
 			oid := fx.blob([]byte("x"))
-			for i := range lim.PluginFiles { // plus plugin.json
-				fx.index("100644", oid, fmt.Sprintf("plugins/x/f/%04d.txt", i))
+			rels := make([]string, lim.PluginFiles) // plus plugin.json
+			for i := range rels {
+				rels[i] = fmt.Sprintf("plugins/x/f/%04d.txt", i)
 			}
+			fx.indexMany("100644", oid, rels)
 		}, "too_large", fmt.Sprintf(TooLargeFormat, lim.PluginFiles, lim.PluginBytes>>20)},
 		{"a file of 1 MiB + 1", func(fx *fixture) {
 			fx.index("100644", fx.blob(make([]byte, lim.FileBytes+1)), "plugins/x/big.bin")
@@ -542,9 +544,11 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		fx.write("plugins/x/.claude-plugin/plugin.json", `{"name":"x"}`, 0o644)
 		fx.git("add", "-A")
 		small := fx.blob([]byte("x"))
-		for i := range lim.PluginFiles - 2 {
-			fx.index("100644", small, fmt.Sprintf("plugins/x/f/%04d.txt", i))
+		rels := make([]string, lim.PluginFiles-2)
+		for i := range rels {
+			rels[i] = fmt.Sprintf("plugins/x/f/%04d.txt", i)
 		}
+		fx.indexMany("100644", small, rels)
 		fx.index("100644", fx.blob(make([]byte, lim.FileBytes)), "plugins/x/one-mib.bin") // 4000 files in all
 		fx.commitIndex("one")
 		f := newFetcher(t, fx)
