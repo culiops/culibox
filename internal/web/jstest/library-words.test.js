@@ -32,7 +32,7 @@ const shown = (s) => /[A-Za-z]/.test(s) && !/^\/api\//.test(s) && !/^https?:\/\/
 
 // Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name) and Code (Claude Code, slice 2: "Claude Code plugin"). "Library" is not one: the
 // design's words say "the library" in lowercase mid-sentence, and the block or tab name only ever opens a line.
-const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps"]);
+const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps", "Google", "Cloud", "Linux", "MB"]);
 
 // capitalised: the words of a literal that are capitalised where a sentence does not start. A segment starts at the literal's start and
 // after ". ", "? ", "! ", an em dash or the middle dot the row values use ("MCP grafana · Skills pre-flight").
@@ -51,7 +51,7 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "libraryfolders.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "libraryfolders.js", "librarytools.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
@@ -74,6 +74,8 @@ const FIXED_WORDS = new Set([
   "Not shared with the box VM, so a box can't read it.",
   "Added to the box VM folders but not applied yet, so a box can't read it.",
   "Open VM folders",
+  // Slice 3b: the uninstall body quotes the row's line "Not installed yet.", which opens a quotation mid-sentence (draft words).
+  ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
@@ -159,9 +161,9 @@ function pageOrder(files) {
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all nine are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all ten are page scripts");
   assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("libraryhost.js"), "libraryhost.js loads after libraryplugins.js");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
   assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");

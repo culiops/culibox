@@ -186,7 +186,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };

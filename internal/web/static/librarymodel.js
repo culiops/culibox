@@ -180,8 +180,15 @@ function libFolderReach(names) {
   return typeof module !== "undefined" && module.exports ? require("./libraryfolders.js").libfReachPart(names) : "";
 }
 
+// librarytools.js' row of a tool, a bare name behind typeof (see libHolds).
+function libToolRow(e) {
+  if (typeof libtRow === "function") return libtRow(e);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtRow(e) : { sub: "", version: "", lines: [], actions: [] };
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
-//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "app". A folder's row is its path and its
+//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "tool" | "app". A tool's row is libtRow's (its
+//   state chip, versions, long lines and actions) with its From and On in. A folder's row is its path and its
 //   program count (`path`, `programs`, `programsGone`) in place of where it came from and its version; Remove is its one action.
 //   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]; an app's row also has `note`
 //   (LIB_APP_TURN_ON), the words of its action, and no action buttons
@@ -198,6 +205,7 @@ function libRowsFor(entries, kind) {
       const programs = libFolderCell(e.programs);
       return { name: e.name, path: libStr(e.path), programs: programs.text, programsGone: programs.gone, on, onMuted, actions: ["remove"] };
     }
+    if (kind === "tool") return Object.assign({ name: e.name, from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED, on, onMuted }, libToolRow(e));
     let actions = [];
     // View: a skill's SKILL.md, a plugin's plugin.json (an optional file: the list says whether it is there, plugin.manifest).
     if (!shipped) actions = kind === "skill" || (kind === "plugin" && libPluginManifest(e)) ? ["view", "remove"] : ["remove"];

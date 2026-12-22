@@ -223,5 +223,5 @@ async function libhAddStart() {
     libpAdding = false;
   }
   // Step 1 of Add from somewhere else, once this flow has let go of the one-add-at-a-time flag.
-  if (byPath) await libpAddStart();
+  if (byPath) await libpAddStart({ folder: true });
 }
