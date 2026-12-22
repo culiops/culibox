@@ -2,22 +2,25 @@ package analytics
 
 import "strings"
 
-// Model pricing, USD per 1,000,000 tokens. Rates per the claude-api skill
-// (first-party Claude API rates), refreshed 2026-10-28:
+// Model pricing, USD per 1,000,000 tokens. Rates per the first-party Claude
+// API pricing page (platform.claude.com/docs/en/about-claude/pricing),
+// refreshed 2026-12-22:
 //
-//	opus-5-5                         : input $4,  output $20, cache read $0.20
+//	opus-5-6 / opus-5-5              : input $4,  output $20, cache read $0.20
 //	opus-5 / opus-4-8/4-7/4-6        : input $5,  output $25
-//	sonnet-5-5 / sonnet-5            : input $2,  output $10, cache read $0.20
+//	sonnet-5-6 / sonnet-5-5          : input $2,  output $10, cache read $0.10
+//	sonnet-5                         : input $2,  output $10, cache read $0.20
 //	sonnet-4-6 and other sonnet      : input $3,  output $15
 //	haiku-5-5, prompt <= 100K tokens : input $0.10, output $0.50
 //	haiku-5-5, prompt >  100K tokens : input $0.50, output $2.50
 //	haiku-4-5 and other haiku        : input $1,  output $5
+//	fable-5-2                        : input $8,  output $40, cache read $0.20
 //	fable-5-1 / fable                : input $10, output $50, fable-5-1 cache read $0.25
 //
 // Cache is normally derived from the input rate: a cache READ costs 0.1x input,
 // a 5-minute cache WRITE costs 1.25x input and a 1-hour cache WRITE costs 2x
 // input. A family whose published cache-read rate does not follow the 0.1x rule
-// sets cacheRead explicitly (Opus 5.5, Sonnet 5.x, Fable 5.1), so deriving those
+// sets cacheRead explicitly (Opus 5.6/5.5, Sonnet 5.x, Fable 5.2/5.1), so deriving those
 // would overcharge them. Cache reads dominate real usage, so this is the most
 // consequential number in this file.
 //
@@ -26,8 +29,9 @@ import "strings"
 // cache reads and writes derived from that tier's input rate.
 //
 // The table is keyed by a substring of the model id and is matched
-// MOST-SPECIFIC-FIRST: "claude-opus-5-5" contains "opus" and
-// "claude-haiku-5-5" contains "haiku", so the order of familyRates below is
+// MOST-SPECIFIC-FIRST: "claude-opus-5-5" contains "opus",
+// "claude-sonnet-5-6" contains "sonnet-5" and "claude-haiku-5-5" contains
+// "haiku", so the order of familyRates below is
 // load-bearing: a new, more specific key must be listed above the generic
 // family it would otherwise fall through to. An id that matches no family
 // prices to zero (never a guessed number): the row is still shown with its raw
@@ -51,14 +55,17 @@ var familyRates = []struct {
 	key  string
 	rate modelRate
 }{
+	{"opus-5-6", modelRate{input: 4, output: 20, cacheRead: 0.2}},
 	{"opus-5-5", modelRate{input: 4, output: 20, cacheRead: 0.2}},
 	{"opus", modelRate{input: 5, output: 25}},
-	{"sonnet-5-5", modelRate{input: 2, output: 10, cacheRead: 0.2}},
+	{"sonnet-5-6", modelRate{input: 2, output: 10, cacheRead: 0.1}},
+	{"sonnet-5-5", modelRate{input: 2, output: 10, cacheRead: 0.1}},
 	{"sonnet-5", modelRate{input: 2, output: 10, cacheRead: 0.2}},
 	{"sonnet", modelRate{input: 3, output: 15}},
 	{"haiku-5-5", modelRate{input: 0.10, output: 0.50, tierAbove: 100_000,
 		tier: &modelRate{input: 0.50, output: 2.50}}},
 	{"haiku", modelRate{input: 1, output: 5}},
+	{"fable-5-2", modelRate{input: 8, output: 40, cacheRead: 0.2}},
 	{"fable-5-1", modelRate{input: 10, output: 50, cacheRead: 0.25}},
 	{"fable", modelRate{input: 10, output: 50}},
 }
