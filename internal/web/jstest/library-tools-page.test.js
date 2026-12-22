@@ -1,5 +1,5 @@
 "use strict";
-// Library slice 3b, Task 11 (desktop): the Library tab's "Tools" table, the add of a download (step 1's fingerprint, the check that
+// Library slice 3b (desktop): the Library tab's "Tools" table, the add of a download (step 1's fingerprint, the check that
 // outlives its dialog, step 2) and the MCP server made from a tool. The page's scripts run in one vm context in index.html's order with
 // NO require, as the browser runs them, and the dialog is shell.js' own askDialog, so ×, Esc, the backdrop and Cancel are the real
 // ones. The fixtures use the field names Go sends (internal/web/library_api.go, internal/library/service_tool_check.go).
@@ -738,7 +738,7 @@ test("step 2: a refused add keeps the dialog with the server's words; an expired
   const { p, flow } = await toStep2(ready(), { "POST /api/library/add": [refusal(words, "busy", 429), refusal(gone, "check_expired", 410)] });
   ok(p);
   await asks(p, 3);
-  assert.strictEqual(extra(p).querySelector("p.lib-help").textContent, words);
+  assert.strictEqual(extra(p).querySelector("p.lib-help.err").textContent, words);
   ok(p);
   await asks(p, 4);
   assert.deepStrictEqual([addrHelp(p).textContent, p.el("ask-input").value], [gone, ADDR]);
@@ -810,7 +810,7 @@ test("a taken or bad name keeps the MCP dialog open with the server's words and 
   type(mcpFields(p).args, "serve");
   ok(p);
   await asks(p, 2);
-  assert.strictEqual(extra(p).querySelector("p.lib-help").textContent, words);
+  assert.strictEqual(extra(p).querySelector("p.lib-help.err").textContent, words);
   assert.strictEqual(mcpFields(p).args.value, "serve");
   assert.deepStrictEqual(mcpFields(p).token.children.map((o) => o.textContent), ["none"], "no templates read: none alone");
   cancel(p);
@@ -819,7 +819,7 @@ test("a taken or bad name keeps the MCP dialog open with the server's words and 
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Task 8's route: every refusal ends as words at its field, and the dialog keeps what was typed.
+// The route that makes the server: every refusal ends as words at its field, and the dialog keeps what was typed.
 
 test("the MCP dialog stays open on each refusal and says the server's words at the field they are about", async () => {
   // [code, status, the field the words sit under ("" the dialog's foot)]
@@ -838,13 +838,14 @@ test("the MCP dialog stays open on each refusal and says the server's words at t
     ok(p);
     await asks(p, 2);
     const kids = inDialog(p, "div.libt-mcp").children;
-    const at = kids.findIndex((n) => classes(n).includes("lib-help"));
+    const at = kids.findIndex((n) => classes(n).includes("err"));
     assert.strictEqual(kids[at].textContent, words, code);
-    assert.strictEqual(extra(p).querySelectorAll("p.lib-help").length, 1, code);
+    assert.strictEqual(extra(p).querySelectorAll("p.lib-help.err").length, 1, code);
     const f = mcpFields(p);
     if (field) {
       assert.strictEqual(kids[at - 1], f[field], code + ": right under its field");
-      assert.strictEqual(f[field].getAttribute("aria-describedby"), kids[at].id, code);
+      // Arguments keeps its own line, below the refusal.
+      assert.strictEqual(f[field].getAttribute("aria-describedby"), kids[at].id + (field === "args" ? " libt-mcp-args-help" : ""), code);
       assert.strictEqual(f[field].getAttribute("aria-invalid"), "true", code);
       assert.strictEqual(p.doc.activeElement, f[field], code);
     } else {
@@ -857,6 +858,60 @@ test("the MCP dialog stays open on each refusal and says the server's words at t
     await settle();
     assert.strictEqual(L.calls.filter((c) => c[1] === "POST").length, 1);
   }
+});
+
+test("the MCP dialog says under Arguments that they are split at spaces", async () => {
+  const { p } = await loaded([OPS]);
+  button(row(p, "ops-cli"), "Use as an MCP server…").click();
+  await asks(p, 1);
+  const { args } = mcpFields(p);
+  const kids = inDialog(p, "div.libt-mcp").children;
+  const help = kids[kids.indexOf(args) + 1];
+  assert.deepStrictEqual([help.textContent, classes(help).includes("lib-help"), classes(help).includes("err")], ["Split at spaces; quotes are not read.", true, false]);
+  assert.strictEqual(args.getAttribute("aria-describedby"), help.id);
+});
+
+test("Show what happened: closing gives the focus back to the button, or to the tool's row as it is drawn now", async () => {
+  const failed = tool("gitleaks", { state: "failed", failed_code: "download", failed_text: "It failed." });
+  const gone = tool("gitleaks", { state: "not_installed" });
+  const { p } = await loaded([failed], { "GET /api/library": [{ entries: [failed] }, { entries: [failed] }, { entries: [gone] }] });
+  const openLog = async (b, n) => {
+    b.click();
+    await asks(p, n);
+  };
+  const close = async () => {
+    p.doc.activeElement = null; // the dialog saw no opener: the button was disabled while the log was read
+    ok(p);
+    await settle();
+  };
+  const same = button(row(p, "gitleaks"), "Show what happened");
+  await openLog(same, 1);
+  await close();
+  assert.strictEqual(p.doc.activeElement, same);
+
+  await openLog(same, 2);
+  await p.lex("loadLibrary")(); // the table is drawn again while the log is open
+  same.isConnected = false;
+  await close();
+  const next = button(row(p, "gitleaks"), "Show what happened");
+  assert.notStrictEqual(next, same);
+  assert.strictEqual(p.doc.activeElement, next);
+
+  await openLog(next, 3);
+  await p.lex("loadLibrary")(); // and the link is gone with the failure
+  next.isConnected = false;
+  await close();
+  assert.strictEqual(p.doc.activeElement, button(row(p, "gitleaks"), "Install"));
+});
+
+test("the head's add button keeps its width while it reads Checking… or See the check result…", () => {
+  const css = read("desktop.css");
+  const at = css.indexOf("\n  #set-act-library { min-width: 208px; }");
+  assert.ok(at > css.indexOf("@media (min-width: 701px)"), "a desktop rule: the phone paints no head");
+});
+
+test("the dialogs' labels of a download and of the MCP server are uppercase, as the first label is", () => {
+  assert.match(read("desktop.css"), /#ask-modal \.libt-lbl \{[^}]*text-transform: uppercase; letter-spacing: var\(--track-caps\);[^}]*\}/);
 });
 
 test("a tool the box VM lacks says so on its row in the Library", async () => {
@@ -933,7 +988,7 @@ test("a failed install of a newer version shows beside the tool that still works
     tool("c", Object.assign({}, failed, { failed_code: "cancelled", failed_text: "The install was cancelled." })),
   ]);
   assert.deepStrictEqual(["a", "b", "c"].map((n) => [chipOf(row(p, n)), actionsOf(row(p, n)), longLines(row(p, n))]), [
-    [["Ready", "chip-ok"], ["Install", "Show what happened", "Uninstall…"], [[DOWN, "amber"]]],
+    [["Ready", "chip-ok"], ["Try again", "Show what happened", "Uninstall…"], [[DOWN, "amber"]]],
     [["Ready", "chip-ok"], ["Show what happened", "Remove…", "Use as an MCP server…"], [[DOWN, "amber"]]],
     [["Ready", "chip-ok"], ["Install", "Uninstall…"], []],
   ]);
@@ -1125,7 +1180,7 @@ test("hidden characters are marked in the running dialog and in step 2", async (
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Task 11's leftovers: a dialog opened after CuliBox was away, and the head while a Cancel is on its way.
+// A dialog opened after CuliBox was away, and the head while a Cancel is on its way.
 
 const checkGets = (L) => gets(L, "/api/library/check/c1");
 

@@ -258,7 +258,7 @@ const ACC_FOLDER_OVERLAP_LINE = "this project can already read its folder";
 const ACC_TOOL_FAILED_LINE = "install failed";
 const ACC_TOOL_ARCH_LINE = "not available for this computer's processor";
 const ACC_TOOL_CAP_LINE = "a box can take at most 32 tool folders";
-const ACC_TOOL_SHADOW_LINE = "a program of the same name is used"; // draft
+const ACC_TOOL_SHADOW_LINE = "a program of the same name is used";
 
 // accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
 const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
@@ -564,7 +564,7 @@ function accRow(c, o) {
     scope: live ? "write (elevated)" : b && b.full ? "full access" : "read",
     mode: c.mode === "sso_direct" ? "sso_direct" : "",
     sso: accSSO(c, aws),
-    // U3: what the connection's recorded sign-in says (Task 5's `signin`, the browser's reply only), as the New session
+    // U3: what the connection's recorded sign-in says (its `signin`, the browser's reply only), as the New session
     // reach box words it: null when there is nothing to say (a legacy binding, static keys, a reply for a token holder).
     ssoWhen: accDep("ssoSignInWhen", "./elevation.js")(signin, nowMs),
     last: stats ? (t ? hhmm(stats.last_mint) : "never") : "",

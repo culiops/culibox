@@ -1,6 +1,6 @@
 "use strict";
 
-// The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
+// The project page's Library block (design 2026-12-10 section 5). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
 // draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, Program folders, then Tools, every box's own entries
 // (playwright) left out because they are always on. Under a ticked tool the one line of its state, with Install or Show what happened:
@@ -28,7 +28,7 @@
 const PFL_SAVE_FIRST = "Save or discard the library change first";
 const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
-// P1: the third group, after Skills (mock L3b).
+// P1: the third group, after Skills.
 const PFL_PLUGIN_GROUP = "Plugins";
 // The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
 const PFL_MAX_FOLDERS = 8;
@@ -130,7 +130,12 @@ function pflAnswered() {
 function pflWatch() {
   if (pflPollTimer !== null || typeof libtState !== "function") return;
   if (!pflEntries().some((e) => e && e.kind === "tool" && libtState(libtTool(e)) === "installing")) return;
-  pflPollTimer = setTimeout(() => { pflPollTimer = null; pflReask(true); }, pflPollMs || LIBT_POLL_MS);
+  pflPollTimer = setTimeout(() => {
+    pflPollTimer = null;
+    // The Library tab is already asking, and hands each answer to a page that has a list of its own (libtShare, pflAdopt): one of the two
+    // asks. A page that never asked takes no answer from the tab, so it asks itself.
+    if (!pflLoaded || typeof libtTimer === "undefined" || libtTimer === null) pflReask(true);
+  }, pflPollMs || LIBT_POLL_MS);
 }
 
 // pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it
@@ -220,10 +225,12 @@ function pflAction(p, off, e, rec) {
   if ((p.code === "tool_missing" || p.code === "tool_failed") && p.action) {
     const install = p.code === "tool_missing";
     const b = pfvDrawLink(p.action, "", install ? "Install " + e.name : "Show what happened to " + e.name);
-    b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b));
+    // A redraw while the log is open makes a new link, or none: then the tool's tick keeps the focus.
+    const again = () => rec.fields["library:toolact:" + e.name] || rec.fields["library:" + e.kind + ":" + e.name];
+    b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b, again));
     return pfvReg(rec, "library:toolact:" + e.name, b);
   }
-  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
+  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM, cls: "vm-share-link vm-inline" });
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
@@ -436,8 +443,9 @@ function pflGroup(rec, c, kind, title, entries, off) {
 }
 
 // pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
-// project may turn on, or one that overlaps a folder the project can read. The words are in sight
-// there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
+// project may turn on, or one that overlaps a folder the project can read. The words are in sight there; at the top of a long block
+// they are not. The Tools group follows the line, with the gap between groups (desktop.css). Another refusal of the library stays
+// where the page puts it.
 function pflRefusal(rec, c) {
   const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
   const err = rec.ferrs.find((x) => x.text === PFL_OVERLAP || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));

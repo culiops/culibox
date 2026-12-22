@@ -60,7 +60,7 @@ const LIB_NO_PROJECT = "no project";
 // turned on, as a link to the project's Apps block (librarypage.js). Its On cell is on_in, which the server fills from the app instances
 // (library_api.go), never from picks.
 const LIB_APP_TURN_ON = "Turn on from the project's Apps block";
-// An MCP server that runs from a tool, under its tick, when that tool would keep it out of a box (drafts).
+// An MCP server that runs from a tool, under its tick, when that tool would keep it out of a box.
 const LIB_SERVER_TOOL = {
   tool_missing: (tool) => "Its tool " + tool + " is not installed.",
   tool_installing: (tool) => "Its tool " + tool + " is installing.",

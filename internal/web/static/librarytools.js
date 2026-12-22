@@ -1,6 +1,6 @@
 "use strict";
 
-// Library slice 3b: tools, desktop (mocks T1 to T6 of 2026-12-22). A tool is a program CuliBox downloads into its own store: a row
+// Library slice 3b: tools, desktop. A tool is a program CuliBox downloads into its own store: a row
 // says how it stands on this computer, a download is checked in the background (the check outlives its dialog), and an added tool can
 // become an MCP server. This file holds the words, the Tools table's row and those flows; the tables, the dialogs' parts and the add
 // flow itself are librarypage.js'.
@@ -9,7 +9,7 @@
 // ...) is read at call time only. Every top-level name here begins LIBT_ or libt.
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The words (the 3b Words table). Each is one constant; "draft" ones the founder has not seen.
+// The words. Each is one constant.
 const LIBT_KIND = "Tools"; // the table and the group
 const LIBT_HEAD = "Tools from CuliBox are updated with CuliBox.";
 const LIBT_NOT_INSTALLED = "Not installed";
@@ -23,7 +23,7 @@ const LIBT_LOG = "Show what happened";
 const LIBT_UNINSTALL = "Uninstall…";
 const LIBT_MCP = "Use as an MCP server…";
 const LIBT_FROM_HOST = (host) => "Download from " + host;
-const LIBT_NEWER = (version) => "CuliBox has " + version; // draft: the installed version is older than CuliBox's
+const LIBT_NEWER = (version) => "CuliBox has " + version; // the installed version is older than CuliBox's
 const LIBT_NO_SIGNIN = "CuliBox cannot sign gcloud in to Google Cloud yet. It runs, but it has no access.";
 const LIBT_GOOGLE_HOSTS = "It reaches Google Cloud at hosts ending in googleapis.com. Add the ones a command needs to the project's Websites.";
 const LIBT_ONE_HOST = (host) => "It reaches " + host + ". Add it to the project's Websites when it needs it.";
@@ -33,11 +33,11 @@ const LIBT_NO_ARCH = "Not available for this computer's processor.";
 // Under a tool a project turns on (the project page and the phone), and in New session.
 const LIBT_NOT_YET = "Not installed yet.";
 const LIBT_ITS_FAILED = "Its install failed.";
-const LIBT_NOT_IN_BOX = "Not available in this box."; // draft: the store cannot say why
+const LIBT_NOT_IN_BOX = "Not available in this box."; // the store cannot say why
 const LIBT_COUNT = (n) => n + (n === 1 ? " tool" : " tools");
 const LIBT_LEFT_OUT = (n) => LIBT_COUNT(n) + " left out";
 
-const LIBT_UNINSTALL_TITLE = (name) => "Uninstall " + name + "?"; // draft, with the three below
+const LIBT_UNINSTALL_TITLE = (name) => "Uninstall " + name + "?";
 const LIBT_UNINSTALL_BTN = "Uninstall";
 const LIBT_UNINSTALL_ON = (projects) => "It is on in: " + projects + '. Those projects keep it ticked and show "Not installed yet." until you install it again.';
 const LIBT_UNINSTALL_KEEP = "Sessions that are running keep it.";
@@ -47,8 +47,8 @@ const LIBT_FP_HELP = "The publisher lists it next to the download, often in a fi
 const LIBT_CHECKING_FILE = "CuliBox is downloading and checking this file. This can take a few minutes.";
 const LIBT_CAN_CLOSE = "You can close this. The check goes on.";
 const LIBT_MB_OF = (done, total) => done + " MB of " + total + " MB";
-const LIBT_MB = (n) => n + " MB"; // draft: the size of the download is not known
-const LIBT_SEE_RESULT = "See the check result…"; // draft
+const LIBT_MB = (n) => n + " MB"; // the size of the download is not known
+const LIBT_SEE_RESULT = "See the check result…";
 
 const LIBT_ROW_KIND = "Kind";
 const LIBT_KIND_ONE = "Tool";
@@ -68,6 +68,7 @@ const LIBT_MCP_TITLE = (tool) => "Use " + tool + " as an MCP server";
 const LIBT_MCP_PROGRAM = "Program";
 const LIBT_MCP_ARGS = "Arguments";
 const LIBT_MCP_TOKEN = "Token it needs";
+const LIBT_MCP_SPLIT = "Split at spaces; quotes are not read.";
 const LIBT_MCP_NONE = "none";
 const LIBT_MCP_ADD = "Add MCP server";
 
@@ -163,7 +164,8 @@ function libtRow(e) {
   else if (state === "installing") actions.push("cancel");
   else if (state === "failed") actions.push("retry", "log");
   else if (state === "ready") {
-    if (shipped && older) actions.push("install");
+    // A newer version that failed to install is tried again, in the words its line under the row ends with.
+    if (shipped && older) actions.push(failedBeside ? "retry" : "install");
     if (failedBeside) actions.push("log");
     if (shipped) actions.push("uninstall");
   }
@@ -183,7 +185,7 @@ const LIBT_ACTIONS = {
   install: { text: LIBT_INSTALL, cls: "btn btn-sm", name: (n) => "Install " + n, run: (e, b) => libtPost(e.name, "install", b, LIBT_INSTALLING) },
   retry: { text: LIBT_RETRY, cls: "btn btn-sm", name: (n) => "Try again to install " + n, run: (e, b) => libtPost(e.name, "install", b, LIBT_INSTALLING) },
   cancel: { text: LIBT_CANCEL, cls: "btn btn-ghost btn-sm", name: (n) => "Cancel the install of " + n, run: (e, b) => libtPost(e.name, "cancel", b, LIBT_CANCEL) },
-  log: { text: LIBT_LOG, cls: "btn btn-ghost btn-sm", name: (n) => "Show what happened to " + n, run: (e, b) => libtShowLog(e, b) },
+  log: { text: LIBT_LOG, cls: "btn btn-ghost btn-sm", name: (n) => "Show what happened to " + n, run: (e, b) => libtShowLog(e, b, () => libtRowControl(e.name)) },
   uninstall: { text: LIBT_UNINSTALL, cls: "btn btn-ghost btn-sm", name: (n) => "Uninstall " + n, run: (e, b) => libtUninstall(e, b) },
   mcp: { text: LIBT_MCP, cls: "btn btn-ghost btn-sm", name: (n) => "Use " + n + " as an MCP server", run: (e, b) => libtMcp(e, b) },
 };
@@ -201,6 +203,7 @@ function libtActionButton(action, entry) {
 // libtRowNode: one tool's <tbody>, from its libRowsFor row: the five cells, then the lines that run across all of them.
 function libtRowNode(r, entry) {
   const tb = libpEl("tbody", "crow");
+  tb.setAttribute("data-tool", r.name);
   const tr = libpEl("tr");
   const name = libpCell({ text: r.name, mono: true, sub: libpShowHidden(r.sub) });
   if (r.chip) name.children[0].appendChild(libpEl("span", ("chip " + r.chip.cls).trim(), r.chip.text));
@@ -246,14 +249,27 @@ async function libtUninstall(entry, btn) {
   await libtPost(entry.name, "uninstall", btn, LIBT_UNINSTALL_BTN);
 }
 
-// libtShowLog: why the last install failed, then the last lines of what it said, as plain text.
-async function libtShowLog(entry, btn) {
+// libtRowControl: a tool's "Show what happened" as the table draws it now, else its row's first button; null with no row.
+function libtRowControl(name) {
+  const body = document.getElementById("library-body");
+  const tb = body && Array.from(body.querySelectorAll("tbody.crow")).find((r) => r.getAttribute("data-tool") === name);
+  if (!tb) return null;
+  const buttons = Array.from(tb.querySelectorAll("button"));
+  return buttons.find((b) => b.textContent === LIBT_LOG) || buttons[0] || null;
+}
+
+// libtShowLog: why the last install failed, then the last lines of what it said, as plain text. again: what to focus on close when a
+// redraw replaced `btn` meanwhile.
+async function libtShowLog(entry, btn, again) {
   const log = await withPending(btn, LIB_LOADING, () => libpFetchText(libtPath(entry.name, "log")));
   const t = libtTool(entry);
   const nodes = [];
   if (libtInstallFailed(t) && libtStr(t.failed_text) !== "") nodes.push(libpHelp(libpShowHidden(t.failed_text), true));
   nodes.push(log.err !== undefined ? libpHelp(log.err, true) : libpEl("pre", "mono lib-file-text", libpShowHidden(log.text)));
   await askDialog({ title: entry.name, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
+  // The button was disabled while the log was read, so the dialog did not see it as its opener and gives the focus back to nothing.
+  const to = btn.isConnected === false ? again && again() : btn;
+  if (to) to.focus();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -463,7 +479,7 @@ function libtProgress(nodes, tool) {
   nodes.count.textContent = total > 0 ? LIBT_MB_OF(mb, Math.max(1, Math.round(total / LIBT_BYTES_MB))) : LIBT_MB(mb);
 }
 
-// libtWait: the dialog of a running check (mock T2c): no OK, and only Cancel stops. -> "closed" | "stop" | "ended"
+// libtWait: the dialog of a running check: no OK, and only Cancel stops. -> "closed" | "stop" | "ended"
 async function libtWait(check) {
   const nodes = { meter: libpEl("div", "meter"), fill: libpEl("i"), count: libpEl("p", "lib-help libt-count") };
   nodes.meter.appendChild(nodes.fill);
@@ -556,7 +572,7 @@ function libtFingerprintField(input, after, ok, dl, refusal) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Step 2 (mock T3).
+// Step 2.
 
 // libtPrograms: a tick each, with what speaks against a program under it. One that cannot run is off.
 function libtPrograms(programs, ticked, changed) {
@@ -663,7 +679,7 @@ async function libtStep(check) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// An added tool as an MCP server (mock T6).
+// An added tool as an MCP server.
 
 // libtProviders: what "Token it needs" offers: the providers Credentials has a token form for, each once.
 async function libtProviders() {
@@ -728,6 +744,10 @@ function libtMcpForm(v, programs, providers, err) {
   const name = field(LIB_NAME_LABEL, "name", text("libt-name", "name"));
   field(LIBT_MCP_PROGRAM, "program", select("libt-program", "command", programs.map((p) => ({ value: p, text: p }))));
   const args = field(LIBT_MCP_ARGS, "args", text("libt-args", "args"));
+  const split = libpHelp(LIBT_MCP_SPLIT);
+  split.id = "libt-mcp-args-help";
+  form.appendChild(split);
+  args.setAttribute("aria-describedby", bad === args ? said.id + " " + split.id : split.id);
   field(LIBT_MCP_TOKEN, "token", select("libt-token", "provider", [{ value: "", text: LIBT_MCP_NONE }].concat(providers)));
   if (said && !bad) form.appendChild(said);
   return { form, name, args, bad };

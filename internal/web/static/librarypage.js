@@ -1,11 +1,11 @@
 "use strict";
 
-// Settings > Library (design 2026-12-10 section 5, mock D1): the MCP servers and skills an agent can use in a box, as the same
+// Settings > Library (design 2026-12-10 section 5): the MCP servers and skills an agent can use in a box, as the same
 // two-table page Credentials draws. loadLibrary fetches GET /api/library and paints `section.sec.ctab-sec` per kind from the
 // rows librarymodel.js computes (libRowsFor: every cell's words live there, not here). The DOM is Credentials' own shape
 // (credSecHead, credCellNode, credTable) built here, so desktop.css's table skin reaches it; no Credentials function is called.
 //
-// The add, view and remove flows (mocks D2a, D2b) are below the loader: libpAddStart (step 1 asks for an address, step 2 shows what
+// The add, view and remove flows are below the loader: libpAddStart (step 1 asks for an address, step 2 shows what
 // the check found), libpView (a file as plain text) and libpRemove. All of them are shell.js's askDialog; a View inside step 2 closes
 // that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
 // The update states, Update / Update…, "What is new" and Go back (1c) draw from libraryupdates.js: the row's update lines and its
@@ -76,8 +76,7 @@ function libpCell(o) {
   return td;
 }
 
-// libpStateLines: a skill row's update states (libuCell), each one `.c-sub.lib-ustate` line under the description (mock C1,
-// revision 2): the chip with the offered version after it, then the waiting / amber / muted lines, then "Updated 2 days ago" and
+// libpStateLines: a skill row's update states (libuCell), each one `.c-sub.lib-ustate` line under the description: the chip with the offered version after it, then the waiting / amber / muted lines, then "Updated 2 days ago" and
 // the go-back link on the next line. The amber one is a class (`lib-warn`) so desktop.css's own rule colours it.
 function libpStateLines(cell, entry) {
   const nodes = [];
@@ -90,7 +89,7 @@ function libpStateLines(cell, entry) {
   for (const l of cell.nameLines) {
     if (l.text) nodes.push(libpEl("div", "c-sub lib-ustate" + (l.amber ? " lib-warn" : ""), l.text));
     if (l.link) {
-      // The go-back link is a line of its own under "Updated N days ago" (mock C1), named for its row as the Update button is.
+      // The go-back link is a line of its own under "Updated N days ago", named for its row as the Update button is.
       const line = libpEl("div", "c-sub lib-ustate");
       const b = libpEl("button", "link", l.link);
       b.type = "button";
@@ -280,17 +279,17 @@ const LIB_REMOVE_TITLE = (name) => "Remove " + name + " from the library?"; // Q
 const LIB_REMOVE_ON = (projects) => "It is on in: " + projects.join(", ") + ". Removing it turns it off there for new sessions."; // Q2
 const LIB_REMOVE_NONE = "No project uses it."; // Q2
 // An MCP server that runs from a tool (source.tool) outlives it: it stops working, and runs the program of a later tool of that name.
-const LIB_REMOVE_SERVERS = (names) => (names.length === 1 ? "The MCP server " + names[0] + " runs from it and will stop working." : // draft
-  "The MCP servers " + names.join(", ") + " run from it and will stop working."); // draft
+const LIB_REMOVE_SERVERS = (names) => (names.length === 1 ? "The MCP server " + names[0] + " runs from it and will stop working." :
+  "The MCP servers " + names.join(", ") + " run from it and will stop working.");
 // tokens: how many of the n servers have one.
-const LIB_REMOVE_LATER = (n, tokens) => "If you add a tool under the same name with the same program later, " + // draft
+const LIB_REMOVE_LATER = (n, tokens) => "If you add a tool under the same name with the same program later, " +
   (n === 1 ? "that server will run it" : "those servers will run it") +
   (tokens === 0 ? "." : n === 1 ? ", with its token." : tokens === n ? ", with their tokens." : ", with any token they have.");
 const LIB_NOTE_MCP = "This is a live service: its owner can change what it offers at any time. It starts turned off in every project."; // Q1
 const LIB_RUN_TITLE = (title, i, n) => title + " (" + i + " of " + n + ")"; // N2: step 2's title when several items are ticked in "Add from this machine"
 const LIB_TAKEN = (name) => "The library already has an entry named " + name + "."; // Q5: a skill whose name is taken, unticked
 
-// The rest of the dialogs' words (the design's and the mocks').
+// The rest of the dialogs' words.
 const LIB_ADD_TITLE = "Add from somewhere else";
 const LIB_ADD_LABEL = "Where is it?";
 const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo, https://mcp.example.com/mcp or https://example.com/tool.tar.gz";
@@ -610,7 +609,7 @@ async function libpSkillStep(res, run) {
   }
 }
 
-// libpTokenCell: the Token row's cell of a step 2 that asks for a token (mocks B1, B1b, B2): the lead line, then the select of the tokens
+// libpTokenCell: the Token row's cell of a step 2 that asks for a token: the lead line, then the select of the tokens
 // that may be sent to the host with the line that says where it goes and the muted line (one or several), or the amber "Add a token"
 // line whose "Credentials" is a link (none). `pick` is the chosen token ("" = none); onPick(value) runs when the select changes; a
 // refusal of the token (`err`) is the cell's last line in the error tone. -> {cell, select, clearErr}

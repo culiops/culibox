@@ -1,5 +1,5 @@
 "use strict";
-// accesstab.js: the Access view on the kit (UI plan 6, frames M6.3 and M6.4; #176), against the shared fake DOM (the
+// accesstab.js: the Access view on the kit (#176), against the shared fake DOM (the
 // repo has no jsdom). The page's real accessmodel.js, sessionrow.js, steerrail.js, elevation.js and elevbanner.js run
 // beside it, so the rows are the model's own; app.js and the pane (tabs.js) are stand-ins. Fixtures use made-up ids
 // (111122223333, culipulse-prod, agent-ops-read), never a real account.
@@ -2137,7 +2137,7 @@ test("MCP lines: a project saved as Host that holds a credential still gets Allo
   assert.ok(mcpAllow(p.host, 0));
 });
 
-// ---- Task 23 (R14): the Library's drops under "Left out of the box" ------------------------------------------------------
+// ---- The Library's drops under "Left out of the box" ------------------------------------------------------
 
 test("Left out of the box: a credential drop shows its provider label, a not_allowed drop keeps Allow; a coded skill drop is text, not a line", async () => {
   const p = await mountMCP([

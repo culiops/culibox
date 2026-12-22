@@ -1,8 +1,7 @@
 "use strict";
-// pfv-library.js: the Library block of the project page (mocks D3a read, D3b edit). The real profilepage.js and its model scripts run
+// pfv-library.js: the Library block of the project page (read view and editor). The real profilepage.js and its model scripts run
 // in a vm context with NO require (the way the browser runs them) against the minimal fake DOM profilepage.test.js uses; the
-// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them. The fixture is the
-// mock's (docs/handover/box/2026-12-10-library-mockups/inject.js, PFV_MCP_ITEMS and PFV_SKILL_ITEMS).
+// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -82,7 +81,7 @@ const PENDING = require("../static/pending.js");
 const SCHEMA = () => { const p = require("../static/profileform.js").schemaPin(); p.pin("sch-1"); return p; };
 const tick = () => new Promise((r) => setImmediate(r));
 
-// The mock's library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
+// The fixture library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
 const mcp = (name, description, over) => Object.assign({ name, kind: "mcp", origin: "shipped", description, source: { type: "image" }, version: {}, scripts: 0, extra: [], on_in: [] }, over);
 const ENTRIES = [
   mcp("grafana", "Dashboards, metrics and logs from your Grafana", { provider: "grafana", provider_label: "Grafana" }),
@@ -198,7 +197,7 @@ test("D3a: the Library block follows Access with MCP and Skills rows and the amb
     ["MCP", "grafana, sentry, docs-kb", ["2 need attention"]],
     ["Skills", "pre-flight, terraform-review", []],
   ]);
-  // The count is a p.lib-attn inside the MCP row's value, the amber line of the mock.
+  // The count is a p.lib-attn inside the MCP row's value, the amber line.
   assert.strictEqual(byCls(sec, "lib-attn")[0].tag, "p");
   const edit = byCls(sec, "pfv-act")[0].children.find((n) => n.tag === "button");
   assert.strictEqual(edit.className, "btn btn-ghost btn-sm");
@@ -823,7 +822,7 @@ test("the read view counts a pick with a stale token choice as needing attention
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry: sentry-gone", ["1 needs attention"]]]);
 });
 
-// --- 1b Task 11: an entry that needs a token (mocks B2's line, B3) ------------------------------------------------------------
+// --- 1b: an entry that needs a token ------------------------------------------------------------
 
 const BEARER = (name, host, token) => ({ name, kind: "mcp", origin: "added", auth: "bearer", token, source: { type: "url", url: "https://" + host + "/mcp", host }, version: {}, scripts: 0, extra: [], on_in: [] });
 const BEARER_ENTRIES = ENTRIES.concat([BEARER("tracker", "mcp.tracker.example.com", "tracker"), BEARER("docs-search", "docs.example.com", "docs-key")]);
@@ -964,7 +963,7 @@ test("a remote entry with tokens saved before keeps [default] when edited back t
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
 });
 
-// --- program folders (slice 3a, mocks F6a and F6b) -----------------------------------------------------------------------
+// --- program folders (slice 3a) -----------------------------------------------------------------------
 
 const folder = (name, p, programs) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: [] });
 const LONG = "/home/user/work/platform/release-engineering/tools/bin";
@@ -1073,7 +1072,7 @@ test("folders: desktop.css lets a long path wrap under its tick", () => {
   assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
 });
 
-// --- tools (slice 3b, mocks T7) ------------------------------------------------------------------------------------------
+// --- tools (slice 3b) ------------------------------------------------------------------------------------------
 
 // A tool as GET /api/library answers it (internal/web/library_api.go).
 const tool = (name, state, over, entry) => Object.assign({
@@ -1123,6 +1122,7 @@ async function toolsPage(o) {
     if (own instanceof Error) throw own;
     return own;
   };
+  if (opts.before) opts.before(t); // what the page holds before the project is first shown
   await t.box.pfvShow("infra-prod");
   await settle();
   if (opts.edit !== false) {
@@ -1259,6 +1259,68 @@ test("tools: Show what happened opens the log with unsaved ticks, and keeps them
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
 });
 
+test("tools: closing the log gives the focus back to the link, or to what a redraw put in its place", async () => {
+  let during = async () => {};
+  const over = {
+    askDialog: async () => { Node.focused = null; await during(); return { outcome: "cancel" }; },
+    fetch: async () => ({ ok: true, status: 200, text: async () => "line one\n" }),
+  };
+  const t = await toolsPage({ over });
+  const link = () => linkOf(entOf(t, "gitleaks"), "Show what happened");
+  const first = link();
+  await click(first);
+  assert.strictEqual(t.box.document.activeElement, first);
+
+  during = async () => {
+    first.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(first);
+  assert.notStrictEqual(link(), first, "drawn again");
+  assert.strictEqual(t.box.document.activeElement, link());
+
+  const second = link();
+  during = async () => {
+    second.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready", gitleaks: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(second);
+  assert.strictEqual(t.box.document.activeElement, tickOf(entOf(t, "gitleaks")), "no link left: the tool's tick");
+});
+
+test("tools: while the Library tab asks during an install, the project page does not ask as well", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false });
+  const asked = t.box.libGets.length;
+  t.run("libtTimer = 1"); // the tab's own poll is waiting
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked);
+  t.run("pflAdopt(pflEntries())"); // what the tab read is handed over
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+  t.run("libtTimer = null"); // the tab stopped asking: the page goes on
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+});
+
+test("tools: a read view that never asked for the list itself still sees an install end while the Library tab's poll waits", async () => {
+  // The Library tab read the list, with eksctl installing, before the project page was first shown.
+  const tab = (t) => { t.box.fresh = toolsIn(); t.run("libState.entries = fresh; libtTimer = 1"); };
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false, before: tab });
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", []]]);
+  assert.strictEqual(t.box.libGets.length, 0, "the list at hand is enough to draw it");
+  t.box.libEntries = toolsIn({ eksctl: "failed" });
+  await fire(t.clock);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", ["1 needs attention"]]]);
+});
+
+test("desktop.css keeps the group gap under a refusal, and app.css keeps a tool line's Open VM folders inline", () => {
+  assert.match(read("desktop.css"), /#pfv \.pfv-form > \.lib-list \+ \.lib-grp, #page-host > #settings-modal\.as-page #pfv \.pfv-form > \.pfv-ferr \+ \.lib-grp \{ margin-top: 18px; \}/);
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\.vm-inline \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
+});
+
 test("tools: while the list cannot be read the block asks further apart, and a redraw waits for a change", async () => {
   const t = await toolsPage();
   assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
@@ -1307,6 +1369,7 @@ test("tools on a Mac: a tool that the list says the box VM lacks says so, with t
   const t = await toolsPage({ picks: [tpick("kubectl"), tpick("opentofu")], over: Object.assign({}, over, { libEntries: notShared(true).concat(tool("opentofu", "ready")) }) });
   assert.deepStrictEqual(needs(t, "kubectl"), [MAC_LINE("kubectl") + " Open VM folders"]);
   assert.deepStrictEqual(actsOf(entOf(t, "kubectl")), ["Open VM folders"]);
+  assert.match(linkOf(entOf(t, "kubectl"), "Open VM folders").className, /\bvm-inline\b/, "a tool line's link follows its sentence");
   assert.deepStrictEqual(needs(t, "opentofu"), [], "the field is each tool's own");
   assert.strictEqual(t.calls.filter((c) => c.includes("/api/vm-folders")).length, 0, "the list says it: nothing else is asked");
   const read = await toolsPage({ picks: [tpick("kubectl")], over, edit: false });

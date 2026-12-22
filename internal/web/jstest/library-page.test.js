@@ -1,8 +1,8 @@
 "use strict";
-// librarypage.js: Settings > Library (mock D1) against the fake DOM, and the pieces around it (index.html's tab and panel, the head's
+// librarypage.js: Settings > Library against the fake DOM, and the pieces around it (index.html's tab and panel, the head's
 // copy, shell.js calling the loader, desktop.css's Library rules, phone.css hiding the tab). The page's scripts run in a vm context
 // with NO require: the way the browser runs them (the model's bare-name reads of accessmodel.js must resolve there).
-// The fixture is the mock's (docs/handover/box/2026-12-10-library-mockups/inject.js): the DOM must show its cells.
+// The DOM must show the fixture's cells.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -508,7 +508,7 @@ test("an app row's actions are a stacking group that may wrap; the desktop CSS g
 
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Task 19: the add, view and remove dialogs (mocks D2a, D2b).
+// The add, view and remove dialogs.
 
 const CHECK_SKILL = {
   check: "c1", kind: "skill", where: "github.com/example-org/agent-skills · skills/incident-notes · a1b2c3d", commit: "a1b2c3d4e5f6",
@@ -1074,7 +1074,7 @@ test("desktop.css: the add dialogs' rules (D2a/D2b) sit in the desktop block aft
   assert.strictEqual((DESK.match(/@media \(min-width: 701px\)/g) || []).length, 1);
 });
 
-// Fix round 1 of the Task 19 review.
+// What a review of those dialogs found.
 test("desktop.css: the many-skill step 2 scrolls inside the card (min-height 0, overflow-y auto), inside the desktop block", () => {
   const d = decls(DESK, "#ask-modal.lib-check #ask-extra");
   assert.strictEqual(d.get("min-height"), "0");
@@ -1322,7 +1322,7 @@ test("the file dialog's pre holds the marked text; an error line is not changed"
   assert.deepStrictEqual(holder.querySelectorAll("pre.mono").map((x) => x.textContent), ["do⟦U+202E⟧it⟦U+E0041⟧"]);
 });
 
-// ---- 1c Task 12: the update states on the rows, Update / Update…, "What is new", the confirmations, Go back, step 2's Updates row ----------
+// ---- 1c: the update states on the rows, Update / Update…, "What is new", the confirmations, Go back, step 2's Updates row ----------
 
 const DAY = 86400000;
 const ago = (d) => new Date(Date.now() - d * DAY).toISOString();

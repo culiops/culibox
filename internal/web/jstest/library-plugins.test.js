@@ -1,8 +1,8 @@
 "use strict";
-// Library slice 2, Task 9 (desktop): the Plugins table, the add flow's "Which plugin?" and the plugin step 2 (libraryplugins.js, with the
+// Library slice 2 (desktop): the Plugins table, the add flow's "Which plugin?" and the plugin step 2 (libraryplugins.js, with the
 // pieces it changes in librarypage.js, librarymodel.js, libraryupdates.js and settingshead.js). The page's scripts run in one vm context
 // with NO require, as the browser runs them. The fixtures use the field names the Go sends (internal/library/service_plugin.go,
-// internal/web/library_api.go), which differ from the plan's contract in places (see task-9-report.md).
+// internal/web/library_api.go).
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -830,7 +830,7 @@ test("the 1a skill and MCP answers still reach their own steps", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// libraryupdates.js: the header key fold (Task 8b made Go read a header key the same way).
+// libraryupdates.js: the header key fold (Go reads a header key the same way).
 
 test("the update screen reads allowed-tools like the engine: letter case, - and _ do not count", () => {
   const U = require("../static/libraryupdates.js");

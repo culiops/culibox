@@ -1,6 +1,6 @@
 "use strict";
 
-// The page head of every Settings page but Profiles (UI plan 4, #174; frame M2, design digest §B1.4 and §A6-A9):
+// The page head of every Settings page but Profiles (#174; frame M2, design digest §B1.4 and §A6-A9):
 // an H1, one line of description, the page's one action and "Esc ✕". Profiles' head is the profile page's own
 // (profilepage.js), which borrows settingsEscButton from here.
 //
@@ -86,7 +86,7 @@ function settingsHeadSpec(tab, info) {
 
 // What each header action does: the handler its old footer button had (+ new account, + new device token, Reset to
 // defaults, Report a problem). Reset clicks the footer's own button, which is hidden on the page but still wired
-// (app.js initSettings), so there is one reset and not a copy of it. set-act-creds is not here: Task 5's menu
+// (app.js initSettings), so there is one reset and not a copy of it. set-act-creds is not here: its menu
 // code takes that button over (credAddMenuAttach).
 const SETTINGS_HEAD_RUN = {
   "set-act-accounts": () => acctNew(),

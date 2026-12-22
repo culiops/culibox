@@ -1,5 +1,5 @@
 "use strict";
-// Library slice 3a, Task 10 (desktop): the Library tab's "Program folders" table and the add step of a folder (libraryfolders.js, with
+// Library slice 3a (desktop): the Library tab's "Program folders" table and the add step of a folder (libraryfolders.js, with
 // the pieces it changes in librarypage.js, librarymodel.js, libraryhost.js, settingshead.js and desktop.css). The page's scripts run in
 // one vm context in index.html's order with NO require, as the browser runs them. The fixtures use the field names Go sends
 // (internal/library/folderinv.go).
