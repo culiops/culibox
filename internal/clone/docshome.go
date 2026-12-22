@@ -40,6 +40,9 @@ type DocsRequest struct {
 	DataDir string        // where the ledger lives (<DataDir>/docs-home/)
 	Home    string        // the user's home, as in MergeRequest.Home
 	Budget  time.Duration // walk budget; 0 = 2 s
+	// ToolDirs are the program folders of the Library, as in
+	// MergeRequest.ToolDirs: a doc under one is counted as HostLoaded.
+	ToolDirs []string
 }
 
 // DocsResult is what one DocsHome run did. Every count is of what this run
@@ -622,7 +625,7 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 		}
 	}()
 	d := &docsRun{r: r, ctx: ctx, clone: resolvedDir(r.Dir), met: map[string]bool{}}
-	d.m = &merger{ctx: ctx, g: g, of: r.Of}
+	d.m = &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs}
 	d.base = filepath.Base(d.clone)
 	if hasControl(d.base) || d.base == "" || d.base == "." || d.base == "/" {
 		d.base = "box"

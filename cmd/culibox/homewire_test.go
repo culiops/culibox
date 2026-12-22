@@ -215,6 +215,21 @@ func TestReturnWorkBringsHomeUnderTheLock(t *testing.T) {
 	}
 }
 
+// A doc under a program folder of the Library stays in the clone; the note,
+// which goes nowhere near clone_of, still comes home.
+func TestBringHomePassesToolDirs(t *testing.T) {
+	f := newHomeFx(t)
+	f.boxWrites()
+	f.h.toolDirs = func() []string { return []string{filepath.Join(f.of, "docs", "handover")} }
+	sum := f.h.ReturnWork(context.Background(), f.c, session.ReturnOpts{Trigger: session.ReturnOnIdle})
+	if sum.Copied == nil || sum.Copied.Docs != 0 || sum.Copied.Notes != 1 || sum.Copied.HostLoaded != 1 {
+		t.Fatalf("Copied = %+v, want one note, no doc and one doc held back", sum.Copied)
+	}
+	if note, doc := f.landed(); !note || doc {
+		t.Fatalf("note landed %v, doc landed %v; want the note alone", note, doc)
+	}
+}
+
 func TestReturnWorkBringsHomeEvenWhenExitSkipsInUse(t *testing.T) {
 	f := newHomeFx(t)
 	f.boxWrites()

@@ -77,6 +77,10 @@ type MergeRequest struct {
 	// writes its mark before it moves box/X, so marks read after box/X was
 	// read include the mark of any tip box/X has. An error refuses the merge.
 	MarksNow func() ([]OverrideMark, error)
+	// ToolDirs are the program folders of the Library (absolute paths): a range
+	// that touches one is refused (MergeGuarded), so its files get there only by
+	// a merge the user makes by hand.
+	ToolDirs []string
 }
 
 // MergeDenyNames are file names, matched case-insensitively against the
@@ -189,7 +193,7 @@ func MergeHome(ctx context.Context, g Git, r MergeRequest) (res *MergeResult) {
 	if now == nil {
 		now = time.Now
 	}
-	m := &merger{ctx: ctx, g: g, of: r.Of}
+	m := &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs}
 	defer func() {
 		// Parsing what a box wrote must never take the daemon down; a panic
 		// before the merge call means nothing was merged.
@@ -214,6 +218,7 @@ type merger struct {
 	from, to       string
 	commits, files int
 	pins           []string // filterPins once read; nil before
+	toolDirs       []string // the Library's program folders, for hostRules
 }
 
 // env is the environment of every auto-merge git call: CleanEnv, with
@@ -759,9 +764,9 @@ func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mer
 }
 
 // hostRules is what the guard knows about the host: the git config the user's
-// git reads, the files CLAUDE.md imports, the files the agent configs name, and
-// (after buildLinks and setIgnored) the links protected names lead through and
-// the paths the ignore rules match. It is built once per repo and says, for a
+// git reads, the files CLAUDE.md imports, the files the agent configs name, the
+// Library's program folders, and (after buildLinks and setIgnored) the links
+// protected names lead through and the paths the ignore rules match. It is built once per repo and says, for a
 // path of a range, why host tools would load or run it (kind). check refuses on
 // it; ListHostFiles (#405) lists by it.
 type hostRules struct {
@@ -769,6 +774,7 @@ type hostRules struct {
 	agentDenied func(p string) bool
 	importPaths []string
 	rd          *refDenies
+	tools       toolRule
 	links       *linkDenies     // nil until buildLinks
 	ignore      map[string]bool // nil until setIgnored: the paths the ignore rules match
 }
@@ -789,7 +795,8 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 	if err != nil {
 		return nil, m.scanFailed("cannot read the Claude Code config", err)
 	}
-	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd}, nil
+	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd,
+		tools: newToolRule(m.of, m.toolDirs)}, nil
 }
 
 // buildLinks reads what the protected names really lead to (linkDenies). A
@@ -806,7 +813,8 @@ func (m *merger) buildLinks(r *hostRules) *MergeResult {
 // stageOne is the guard's first test of one entry of a range, and the kind of
 // the first rule that matched, in the order the guard asks: a gitlink, the
 // MergeDeny tables and the hooks dirs, a git config file, a CLAUDE.md import,
-// a file an agent config names, a plain word of a git program value.
+// a file an agent config names, a plain word of a git program value, a program
+// folder of the Library (last, so an older reason keeps its name).
 func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 	if gitlink {
 		return KindSubmodule, true
@@ -823,6 +831,8 @@ func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 		return KindNamed, true
 	case r.gc.plain.denied(p):
 		return KindGit, true
+	case r.tools.denied(p):
+		return KindTools, true
 	}
 	return "", false
 }
