@@ -949,7 +949,7 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 	if err := root.Remove(file); err != nil {
 		return nil, err
 	}
-	rj.rec = Record{Installer: installerRelease, SourceHost: host, SourcePath: hostPath, Size: got.Size, SHA256: got.SHA256,
+	rj.rec = Record{Installer: installerRelease, SourceHost: host, Size: got.Size, SHA256: got.SHA256,
 		ImageID: imageID, Files: len(inv.Files), Inventory: inventoryDigest(inv)}
 	for _, f := range inv.Files {
 		rj.rec.Bytes += f.Size

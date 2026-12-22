@@ -324,8 +324,8 @@ func TestRunnerPlacesAReadyTool(t *testing.T) {
 	}
 	rec.Inventory = ""
 	want := Record{Entry: "tofu", Vid: "1.2.3", Arch: ArchAMD64, Installer: "release", Version: "v1.2.3 (label)",
-		SourceHost: "github.com", SourcePath: "/o/r/releases/download/v1.2.3/tool.tar.gz",
-		Size: int64(len(jobBody)), SHA256: importSum(jobBody), ImageID: testImageID, Files: 1, Bytes: 64,
+		SourceHost: "github.com",
+		Size:       int64(len(jobBody)), SHA256: importSum(jobBody), ImageID: testImageID, Files: 1, Bytes: 64,
 		Programs: j.Programs, FinishedAt: testNow, Actor: "me"}
 	if !reflect.DeepEqual(rec, want) {
 		t.Errorf("record\n got %+v\nwant %+v", rec, want)
@@ -1211,6 +1211,22 @@ func TestJobDockersDiskWatched(t *testing.T) {
 		}
 		g.wantNothing()
 	})
+}
+
+// A box reads its version's folder, so nothing there says more of the address
+// than the host: an address can hold a secret in its path.
+func TestJobAddressPathIsNotInTheVersionFolder(t *testing.T) {
+	g := newJobRig(t)
+	g.wantDone(g.submit(toolJob("tofu")))
+	b, err := os.ReadFile(filepath.Join(g.dir, storeDir, "amd64", "tofu", "1.2.3", recordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, not := range []string{"releases/download", "source_path"} {
+		if bytes.Contains(b, []byte(not)) {
+			t.Errorf("%s holds %q: %s", recordFile, not, b)
+		}
+	}
 }
 
 // A pick can wait behind a long install. Its check is needed again if it fails.
