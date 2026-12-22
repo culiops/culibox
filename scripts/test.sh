@@ -65,6 +65,8 @@ stage_ci_scripts() {
   sh scripts/ci/install-syft_test.sh
   # The scan report (counts, accepted findings and their expiry, sanitising), against fixtures.
   sh scripts/ci/image-scan-report_test.sh
+  # The weekly report on the shipped tool pins (refusals, the issue body), against a fake gh.
+  bash scripts/ci/shipped-tools_test.sh
 }
 # gitleaks for the rules test and the branch scan below, at CI's pinned version: the one
 # on PATH when it reports that version, else the same version built from its
