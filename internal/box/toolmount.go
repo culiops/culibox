@@ -24,8 +24,8 @@ func toolMountName(mt Mount) string {
 // the folder is never called a context path.
 func toolMountReplaced(mt Mount) error {
 	if mt.ReplacedMsg != "" {
-		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+		return &ctxMountError{ctxPathError{msg: mt.ReplacedMsg}}
 	}
-	return &ctxMountError{ctxPathError{mt.Host + ": this " + ToolFolderKind +
+	return &ctxMountError{ctxPathError{msg: mt.Host + ": this " + ToolFolderKind +
 		" was replaced since the box started; end the sessions in this box, then start again"}}
 }

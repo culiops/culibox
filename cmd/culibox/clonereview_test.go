@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -363,6 +364,42 @@ func TestCloneReviewCacheKeyedByTips(t *testing.T) {
 	}
 }
 
+// A folder added to the Library, or taken out, within the cache's life changes
+// the list at once; the order the folders are named in does not.
+func TestCloneReviewListFollowsToolDirs(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"tools/deploy": "#!/bin/sh\n", "src/x.go": "package x\n"})
+	f := newReviewFix(t, r)
+	f.countLists()
+	var dirs []string
+	f.c.hooks.toolDirs = func() []string { return dirs }
+	review := func(wantLists int, want ...clone.HostFile) {
+		t.Helper()
+		v, err := f.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+		if err != nil || v.Error != "" {
+			t.Fatalf("%v %q", err, v.Error)
+		}
+		if len(v.Rows) != len(want) || (len(want) > 0 && !reflect.DeepEqual(v.Rows, want)) {
+			t.Errorf("rows = %v, want %v", v.Rows, want)
+		}
+		if f.lists != wantLists {
+			t.Errorf("the list ran %d times, want %d", f.lists, wantLists)
+		}
+	}
+	tool := clone.HostFile{Path: "tools/deploy", Kind: clone.KindTools}
+	review(1)
+	other := filepath.Join(filepath.Dir(r.of), "other")
+	dirs = []string{filepath.Join(r.of, "tools"), other}
+	review(2, tool)
+	dirs = []string{other, filepath.Join(r.of, "tools")}
+	review(2, tool)
+	if dirs[0] != other {
+		t.Error("the caller's list was reordered")
+	}
+	dirs = nil
+	review(2)
+}
+
 func TestCloneReviewFailedListIsNotCached(t *testing.T) {
 	r := newReviewRepo(t)
 	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
@@ -391,7 +428,7 @@ func TestHostFilesCacheBoundsAndExpiry(t *testing.T) {
 	c := newHostFilesCache(200, 5*time.Minute)
 	c.now = func() time.Time { return now }
 	key := func(i int) hostFilesKey {
-		return hostFilesKey{"of", "base", string(rune('a'+i%26)) + strings.Repeat("x", i)}
+		return hostFilesKey{of: "of", base: "base", tip: string(rune('a'+i%26)) + strings.Repeat("x", i)}
 	}
 	for i := 0; i < 250; i++ {
 		c.put(key(i), clone.HostFiles{More: i})
