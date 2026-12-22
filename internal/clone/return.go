@@ -100,8 +100,9 @@ type ReturnRequest struct {
 	// an override (an Overwrite branch over another tip, an AllowOldHistory
 	// check) before the ref moves; an error leaves that branch where it was.
 	BeforeOverride func(Override) error
-	// ToolDirs is MergeRequest.ToolDirs for the merge home.
-	ToolDirs []string
+	// ToolDirs and ToolDirsErr are MergeRequest's, for the merge home.
+	ToolDirs    []string
+	ToolDirsErr error
 }
 
 type ReturnResult struct {
@@ -232,7 +233,7 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
 		} else {
 			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
-			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks, ToolDirs: r.ToolDirs}
+			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks, ToolDirs: r.ToolDirs, ToolDirsErr: r.ToolDirsErr}
 			if r.DataDir != "" {
 				// Another process (the CLI's fetch) may mark a tip while this run
 				// goes on, before it moves box/X: the marks are read again after

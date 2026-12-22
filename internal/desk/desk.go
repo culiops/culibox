@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -75,12 +76,15 @@ type State struct {
 
 // Options builds a Desk. Home is the user's home folder; DataDir is
 // CuliBox's data dir (where desk.json lives); DefaultInstance picks ~/culibox
-// over the hashed name; Protected adds folders Desk must not overlap. Now is
-// the clock (nil = time.Now).
+// over the hashed name; Protected adds folders Desk must not overlap, and
+// LiveProtected (nil: none) lists the ones that come and go while CuliBox runs:
+// Desk is not made or repaired over one of them. A spawn asks its box about
+// those, so State and Prepare do not. Now is the clock (nil = time.Now).
 type Options struct {
 	Home, DataDir   string
 	DefaultInstance bool
 	Protected       []box.ProtectedDir
+	LiveProtected   func() []box.ProtectedDir
 	Now             func() time.Time
 }
 
@@ -151,7 +155,7 @@ func (d *Desk) State() State {
 // Foreign. The create route uses it to refuse before it audits or touches the VM.
 func (d *Desk) Inspect(path string) State {
 	// The cheap refusal first, as in Create: a bad path never touches the lock file.
-	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+	if err := d.checkNew(path); err != nil {
 		return State{Kind: Invalid, Path: path, Reason: err.Error()}
 	}
 	unlock, err := d.lock()
@@ -165,6 +169,17 @@ func (d *Desk) Inspect(path string) State {
 	in := d.inspect(path)
 	defer in.close()
 	return in.state()
+}
+
+// checkNew is check for a Desk that Create or Repair is about to write, with
+// what LiveProtected lists now. Not under the lock: it reads the disk.
+func (d *Desk) checkNew(path string) error {
+	protected := d.opts.Protected
+	if d.opts.LiveProtected != nil {
+		protected = append(slices.Clip(protected), d.opts.LiveProtected()...)
+	}
+	_, err := check(path, d.opts.Home, d.opts.DataDir, protected)
+	return err
 }
 
 // lockName is the cross-process lock, in the data dir. Create and Repair hold
@@ -210,7 +225,7 @@ func (d *Desk) Create(path string) (State, error) {
 		path = d.Path()
 	}
 	// The cheap refusals first, so a bad path never touches the lock file.
-	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+	if err := d.checkNew(path); err != nil {
 		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
 	}
 	unlock, err := d.lock()
@@ -260,7 +275,7 @@ func (d *Desk) ownedElsewhere(path string) (State, error) {
 // with no such record is never repaired: ErrForeign.
 func (d *Desk) Repair() (State, error) {
 	path := d.Path()
-	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+	if err := d.checkNew(path); err != nil {
 		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
 	}
 	unlock, err := d.lock()

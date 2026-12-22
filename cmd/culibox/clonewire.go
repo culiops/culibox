@@ -85,6 +85,9 @@ type cloneHooks struct {
 	// on every call; nil means none. Nothing a box wrote lands in one by itself
 	// (#437): not a doc that comes home, not a file of an automatic merge.
 	toolDirs func() []string
+	// toolDirsErr is why toolDirs cannot name them all now, nil when it can: the
+	// reason nothing comes home then. nil means it always can.
+	toolDirsErr func() error
 
 	// handback records what a returned branch flagged for review (#346); nil
 	// records nothing.
@@ -505,7 +508,7 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 		Clone: c, Mode: mode, Overwrite: ov.overwrite, AllowOldHistory: ov.allowOldHistory, Image: h.image, Instance: h.instance,
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
-		ToolDirs: h.toolFolders(),
+		ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr(),
 	}
 }
 
@@ -515,6 +518,14 @@ func (h *cloneHooks) toolFolders() []string {
 		return nil
 	}
 	return h.toolDirs()
+}
+
+// toolFoldersErr is what toolDirsErr answers now, nil without one.
+func (h *cloneHooks) toolFoldersErr() error {
+	if h.toolDirsErr == nil {
+		return nil
+	}
+	return h.toolDirsErr()
 }
 
 // overrideAudit is a return's BeforeOverride for one profile: it writes the

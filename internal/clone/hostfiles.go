@@ -65,6 +65,8 @@ type HostFileLimits struct {
 	// ToolDirs are the program folders of the Library, as in
 	// MergeRequest.ToolDirs: a change in one is a row of KindTools.
 	ToolDirs []string
+	// ToolDirsErr is as in MergeRequest: the list is that error then.
+	ToolDirsErr error
 }
 
 const (
@@ -111,7 +113,7 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, lim.Timeout)
 	defer cancel()
-	m := &merger{ctx: ctx, g: g, of: of, toolDirs: lim.ToolDirs}
+	m := &merger{ctx: ctx, g: g, of: of, toolDirs: lim.ToolDirs, toolDirsErr: lim.ToolDirsErr}
 	failRes := func(res *MergeResult) HostFiles {
 		if ctx.Err() != nil {
 			// "took longer" only when our own deadline ran out; a caller that went away is not a slow check.
@@ -167,7 +169,7 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 		return failRes(res)
 	}
 	if rules.tools.err != nil {
-		return failErr("cannot check what your Library's programs link to", rules.tools.err)
+		return failErr(rules.tools.errWhat(), rules.tools.err)
 	}
 
 	var rows []HostFile

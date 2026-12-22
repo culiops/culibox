@@ -30,6 +30,10 @@ type ProtectedDir struct {
 	// ReadOnlyUse and vmshares.CheckMode.
 	WriteOnly bool
 
+	// Mounts also compares Path with the workspace through the mount table: a
+	// bind mount shows one folder at two paths, and neither path says so.
+	Mounts bool
+
 	// ContextHint, when set, is appended to a context_paths refusal that names
 	// this directory (never to a workspace refusal): where to go instead.
 	ContextHint string
@@ -76,9 +80,10 @@ func ProgramDirProtected(p string) ProtectedDir {
 // because a box that can only read the folder changes nothing in it.
 func ToolsDirProtected(p string) ProtectedDir {
 	return ProtectedDir{Path: p, What: "a " + ToolFolderKind + " in the library",
-		Why:       "holds programs your boxes run",
+		Why:       "holds programs your boxes run, so no box may write there; to work in it, remove it from the Library first",
 		Inside:    true,
-		WriteOnly: true}
+		WriteOnly: true,
+		Mounts:    true}
 }
 
 // ReadOnlyUse is dirs without the WriteOnly ones: the list for a path a box
@@ -350,6 +355,33 @@ func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool) (string, 
 				continue
 			}
 			return how + d.What + " (" + p + "), which " + d.Why, d.ContextHint
+		}
+	}
+	return mountedOverlap(ws, dirs)
+}
+
+// mountedOverlap is protectedOverlapHintAt for the dirs with Mounts, once no
+// path has said that they overlap. The mount table is read once, and only when
+// there is such a dir. What cannot be told is a refusal.
+func mountedOverlap(ws string, dirs []ProtectedDir) (string, string) {
+	var hm HostMounts
+	for _, d := range dirs {
+		if !d.Mounts || d.Path == "" {
+			continue
+		}
+		var err error
+		if !hm.read {
+			hm, err = ReadHostMounts()
+		}
+		var how string
+		if err == nil {
+			how, err = hm.overlap(ws, d.Path)
+		}
+		if err != nil {
+			return "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + err.Error(), d.ContextHint
+		}
+		if how != "" {
+			return how + ", through a bind mount, " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
 		}
 	}
 	return "", ""
