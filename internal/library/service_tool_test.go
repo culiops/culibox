@@ -711,18 +711,19 @@ func TestCheckDownloadExpires(t *testing.T) {
 func TestCheckDownloadRefusedIsKept(t *testing.T) {
 	g := newToolEnv(t)
 	id := g.check(CheckRequest{Fingerprint: strings.Repeat("ab", 32)}).Check
-	for range 2 {
-		if v := g.checked(id, checkRefused); v.Code != "checksum" || v.Text != "The downloaded file does not match the fingerprint. CuliBox kept nothing." {
+	const words = "The downloaded file does not match the fingerprint. CuliBox kept nothing."
+	for range 2 { // at its end, and 15 minutes later
+		if v := g.checked(id, checkRefused); v.Code != "checksum" || v.Text != words {
 			t.Errorf("%+v", v)
 		}
-		g.advance(checkTTL)
-	}
-	if got, ok := g.RunningCheck(); ok {
-		t.Errorf("a refused check is offered again: %+v", got)
-	}
-	_, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web")
-	if err == nil {
-		t.Error("a refused check was added")
+		if got, ok := g.RunningCheck(); ok {
+			t.Errorf("a refused check is offered again: %+v", got)
+		}
+		_, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web")
+		wantRefusal(t, err, "checksum", words)
+		if g.now().Equal(fixedNow) {
+			g.advance(checkTTL)
+		}
 	}
 	g.advance(time.Second)
 	if _, err := g.CheckState(id); !errors.Is(err, ErrCheckExpired) {
