@@ -291,14 +291,18 @@ func TestPreviewStoreToolsAPI(t *testing.T) {
 	pv := session.LibraryPreview{
 		Tools: []library.LoadedTool{{Name: "kctx", Programs: []string{"kctx", "kns"}, BoxHas: []string{"kns"}}, {Name: "bare"}},
 		LeftOut: []bundle.Drop{bundle.ToolDrop("tofu", bundle.CodeToolMissing), bundle.ToolShadowDrop("tool", "kctx", "kns"), bundle.ToolCapDrop("folder", "ops", 32),
-			{Kind: "mcp", Name: "srv", Entry: "srv", Code: bundle.CodeToolGone, Reason: bundle.ToolDrop("mine", bundle.CodeToolGone).Reason}}}
+			{Kind: "mcp", Name: "srv", Entry: "srv", Code: bundle.CodeToolGone, Reason: bundle.ToolDrop("mine", bundle.CodeToolGone).Reason},
+			{Kind: "mcp", Name: "two", Entry: "two", Code: bundle.CodeServerTool, Reason: "its tool mine is not installed"},
+			{Kind: "tool", Name: "dark", Entry: "dark", Code: bundle.CodeToolUnknown, Reason: "It cannot be read."}}}
 	var calls []string
 	rec := mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library")
 	want := `{"mcp":[],"skills":[],"tools":[{"name":"kctx","programs":["kctx","kns"]},{"name":"bare","programs":[]}],"left_out":[` +
 		`{"name":"tofu","entry":"tofu","kind":"tool","code":"tool_missing"},` +
 		`{"name":"kctx","entry":"kctx","kind":"tool","code":"tool_shadow","reason":"the box's own kns is used"},` +
 		`{"name":"ops","entry":"ops","kind":"folder","code":"tool_cap"},` +
-		`{"name":"srv","entry":"srv","kind":"mcp","code":"tool_gone","reason":"its tool mine is no longer in your Library; add it again, or remove this server"}]}`
+		`{"name":"srv","entry":"srv","kind":"mcp","code":"tool_gone","reason":"its tool mine is no longer in your Library; add it again, or remove this server"},` +
+		`{"name":"two","entry":"two","kind":"mcp","code":"server_tool","reason":"its tool mine is not installed"},` +
+		`{"name":"dark","entry":"dark","kind":"tool","code":"tool_unknown","reason":"It cannot be read."}]}`
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
 		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
 	}

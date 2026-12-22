@@ -2,7 +2,9 @@ package library
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -159,7 +161,7 @@ func TestSessionToolsOfAnMCPServer(t *testing.T) {
 		t.Errorf("picked too: %+v", both)
 	}
 	g.SetTools(nil)
-	if none, _ := g.SessionTools([]config.LibraryPick{srv}); none.MCP["mytool"].Drop.Code != bundle.CodeImage {
+	if none, _ := g.SessionTools([]config.LibraryPick{srv}); none.MCP["mytool"].Drop.Code != bundle.CodeServerTool {
 		t.Errorf("without a tool store: %+v", none)
 	}
 	g.SetTools(g.tools)
@@ -177,6 +179,96 @@ func TestSessionToolsOfAnMCPServer(t *testing.T) {
 	if gone.Mounts != nil || gone.Drops != nil || gone.MCP["mytool"].Drop != bundle.ToolDrop("mytool", bundle.CodeToolGone) {
 		t.Errorf("the tool is gone: %+v", gone)
 	}
+}
+
+// The line of a server whose tool is not ready names the tool, in the words of the
+// project editor. The tool's own line does not need to.
+func TestSessionToolsNameTheServersTool(t *testing.T) {
+	g := newToolEnv(t)
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	if _, err := g.add("mytool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.AddToolMCP("mytool", ToolMCPPick{Name: "srv", Command: "tool"}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	picks := append(toolPicks("mytool"), config.LibraryPick{Kind: "mcp", Name: "srv"})
+	want := func(name, server, toolCode string) {
+		t.Helper()
+		got, release := g.SessionTools(picks)
+		release()
+		line := Resolve(g.svcEnv.st.List(), picks, nil, noVersions, "agentbox-env", ResolveEnv{MCPTools: got.MCP}).Drops
+		if len(line) != 1 || line[0] != (bundle.Drop{Kind: "mcp", Name: "srv", Entry: "srv", Code: bundle.CodeServerTool, Reason: server}) {
+			t.Errorf("%s: the server's line %+v, want %q", name, line, server)
+		}
+		if len(got.Drops) != 1 || got.Drops[0].Name != "mytool" || got.Drops[0].Code != toolCode {
+			t.Errorf("%s: the tool's line %+v, want %s", name, got.Drops, toolCode)
+		}
+	}
+	if err := g.tools.Store.Uninstall("mytool", nil); err != nil {
+		t.Fatal(err)
+	}
+	want("missing", "its tool mytool is not installed", bundle.CodeToolMissing)
+	g.set(func() { g.fetchErr = &toolstore.Refusal{Code: toolstore.CodeDownload} })
+	if err := g.InstallTool("mytool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.waitState("mytool", ToolFailed)
+	want("failed", "the install of its tool mytool failed", bundle.CodeToolFailed)
+	// It is tried again: the old failure is not the news.
+	block := make(chan struct{})
+	g.set(func() { g.block = block })
+	if err := g.InstallTool("mytool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	want("installing", "its tool mytool is installing", bundle.CodeToolMissing)
+	close(block)
+	g.waitState("mytool", ToolFailed)
+	g.set(func() { g.arch = toolstore.ArchARM64 })
+	g.advance(2 * toolArchTime) // the processor is asked for again
+	g.eventually("the new processor is known", func() bool { return g.ToolStates()["mytool"].State == ToolNoArch })
+	want("processor", "its tool mytool is not available for this computer's processor", bundle.CodeToolArch)
+	g.SetTools(nil)
+	want("unknown", "its tool mytool is not available in this box", bundle.CodeImage)
+	g.SetTools(g.tools)
+}
+
+// A tool that CuliBox cannot say anything about has a cause, which the Library tab
+// shows: a session's lines show the same.
+func TestSessionToolsSayWhyUnknown(t *testing.T) {
+	g := newToolEnv(t)
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	if _, err := g.add("mytool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.AddToolMCP("mytool", ToolMCPPick{Name: "srv", Command: "tool"}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	picks := append(toolPicks("mytool"), config.LibraryPick{Kind: "mcp", Name: "srv"})
+	want := func(text string) {
+		t.Helper()
+		if v := g.ToolStates()["mytool"]; v.State != ToolUnknown || v.FailedText != text {
+			t.Errorf("the Library tab: %+v, want %q", v, text)
+		}
+		got, release := g.SessionTools(picks)
+		release()
+		if w := []bundle.Drop{{Kind: "tool", Name: "mytool", Entry: "mytool", Code: bundle.CodeToolUnknown, Reason: text}}; !slices.Equal(got.Drops, w) {
+			t.Errorf("the tool's line %+v, want %+v", got.Drops, w)
+		}
+		if d := got.MCP["mytool"].Drop; d.Code != bundle.CodeServerTool || d.Reason != "its tool mytool is not available in this box: "+text {
+			t.Errorf("the server's line %+v", d)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(g.dir, "state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(ToolStoreDamagedText)
+	g.svcEnv.st.mu.Lock()
+	g.svcEnv.st.kept = []json.RawMessage{json.RawMessage(`{"kind":"tool","name":"mytool"}`)}
+	g.svcEnv.st.mu.Unlock()
+	want(ToolNameHeldText)
 }
 
 func TestToolMCPArgsRefuseSecretShape(t *testing.T) {

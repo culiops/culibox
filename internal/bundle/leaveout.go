@@ -55,7 +55,9 @@ const (
 	CodeToolMissing = "tool_missing" // it is not installed
 	CodeToolFailed  = "tool_failed"  // its last install failed
 	CodeToolArch    = "tool_arch"    // it has no download for the box image's processor
+	CodeToolUnknown = "tool_unknown" // CuliBox cannot say how it stands; the words say why
 	CodeToolGone    = "tool_gone"    // an MCP server runs from it, and it is not in the Library any more
+	CodeServerTool  = "server_tool"  // an MCP server runs from it, and it is not ready; the words name it and say why
 )
 
 // Codes that a tool and a folder of programs share.

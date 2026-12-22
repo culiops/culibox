@@ -3,6 +3,7 @@ package library
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"log"
 	"runtime"
 	"slices"
@@ -184,9 +185,41 @@ func toolDrop(name string, st ToolState) bundle.Drop {
 	case toolNotShared:
 		return NotShared(KindTool, name, name)
 	case ToolUnknown:
-		return NotInBox(KindTool, name, name)
+		drop := NotInBox(KindTool, name, name)
+		if st.FailedText != "" {
+			drop.Code, drop.Reason = bundle.CodeToolUnknown, st.FailedText // as the Library tab says it
+		}
+		return drop
 	}
 	return bundle.ToolDrop(name, bundle.CodeToolMissing)
+}
+
+const serverToolNotHere = "its tool %s is not available in this box"
+
+// serverToolWords is why an MCP server cannot run from its tool, by the tool's state.
+// The project editor says the same as sentences (librarymodel.js, LIB_SERVER_TOOL).
+var serverToolWords = map[string]string{
+	ToolNotInstalled: "its tool %s is not installed",
+	ToolInstalling:   "its tool %s is installing",
+	ToolFailed:       "the install of its tool %s failed",
+	ToolNoArch:       "its tool %s is not available for this computer's processor",
+	ToolUnknown:      serverToolNotHere,
+	ToolReady:        serverToolNotHere, // it is there, and a box cannot mount it
+}
+
+// serverToolDrop is what the line of a server says instead of its tool's own drop,
+// which does not name the tool.
+func serverToolDrop(name string, st ToolState, drop bundle.Drop) bundle.Drop {
+	if drop.Code == bundle.CodeNotInLibrary {
+		return bundle.ToolDrop(name, bundle.CodeToolGone) // the server is in the Library: its tool is not
+	}
+	if words := serverToolWords[st.State]; drop.Code != "" && words != "" {
+		drop.Code, drop.Reason = bundle.CodeServerTool, fmt.Sprintf(words, name)
+		if st.State == ToolUnknown && st.FailedText != "" {
+			drop.Reason += ": " + st.FailedText
+		}
+	}
+	return drop
 }
 
 // SessionTools is the tools that picks give a box now, each with the identity its
@@ -223,14 +256,10 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 		tools.Mounts, tools.Path, tools.Loaded, tools.Drops = ResolveTools(entries, picks, mcpTools, once)
 		for _, name := range mcpTools {
 			tool, drop := resolveTool(entries, name, once)
-			if drop.Code == bundle.CodeNotInLibrary {
-				// The line is the server's, which is in the Library: its tool is not.
-				drop = bundle.ToolDrop(name, bundle.CodeToolGone)
-			}
 			if tools.MCP == nil {
 				tools.MCP = map[string]MCPTool{}
 			}
-			tools.MCP[name] = MCPTool{tool, drop}
+			tools.MCP[name] = MCPTool{tool, serverToolDrop(name, asked[name].state, drop)}
 		}
 	}
 	t := s.toolset()
@@ -244,11 +273,14 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 	var holds []func()
 	resolve(func(name string) (InstalledTool, ToolState) {
 		if s.st.toolRowKept(name) {
-			return InstalledTool{}, ToolState{State: ToolUnknown} // the files may be the other tool's
+			return InstalledTool{}, ToolState{State: ToolUnknown, FailedText: ToolNameHeldText} // the files may be the other tool's
 		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == KindTool && e.Name == name })
 		rec, v := t.standing(st, stErr, entries[i], arch)
 		if v.State != ToolReady {
+			if len(t.active(name)) > 0 { // as ToolStates: an old failure is not the news
+				v = ToolState{State: ToolInstalling}
+			}
 			return InstalledTool{}, v
 		}
 		// The hold comes first, so what VersionDir finds stays.
