@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -477,6 +479,17 @@ func TestSpawnToolFolderHeldUntilTheSessionEnds(t *testing.T) {
 	}
 }
 
+// attachSpy calls on before each attach.
+type attachSpy struct {
+	*fakeBackend
+	on func()
+}
+
+func (b attachSpy) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error) {
+	b.on()
+	return b.fakeBackend.Attach(id, rows, cols)
+}
+
 // After a restart of CuliBox every surviving session's folders are held before
 // the first session is attached again: what a session does as it comes back (its
 // work returns) must already see the others'. One that cannot be attached still
@@ -497,22 +510,33 @@ func TestReconcileHoldsMountedToolFolders(t *testing.T) {
 
 	next := newFakeBackend()
 	next.seedLive(s.ID)
-	r2 := toolManager(t, toolLauncher{}, next)
+	next.seedLive("p-80")
+	var r2 toolRig
+	attaches := 0
+	r2 = toolManager(t, toolLauncher{}, attachSpy{next, func() {
+		attaches++
+		if h := r2.tools.holds(); h["/srv/ops"] != 1 || h["/srv/two"] != 1 {
+			t.Errorf("attach %d: held = %v, want the folders of every live session", attaches, h)
+		}
+	}})
 	if err := r2.m.SetSidecarPath(side); err != nil {
 		t.Fatal(err)
 	}
+	r2.m.sidecar.put("p-80", sessionMeta{Agent: "p", Created: time.Now(), Runtime: config.RuntimeBox, Box: "b", ToolFolders: []string{"/srv/two"}})
 	r2.m.sidecar.put("p-90", sessionMeta{Agent: "p", Created: time.Now(), Runtime: config.RuntimeBox, Box: "b", ToolFolders: []string{"/srv/dead"}})
 	if err := r2.m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if h := r2.tools.holds(); !reflect.DeepEqual(h, map[string]int{"/srv/ops": 1}) {
-		t.Fatalf("held = %v after a restart, want the live session's folder alone", h)
+	if h := r2.tools.holds(); attaches != 2 || !reflect.DeepEqual(h, map[string]int{"/srv/ops": 1, "/srv/two": 1}) {
+		t.Fatalf("%d attached, held = %v after a restart, want the live sessions' folders alone", attaches, h)
 	}
-	if err := r2.m.Kill(s.ID); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{s.ID, "p-80"} {
+		if err := r2.m.Kill(id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if h := r2.tools.holds(); len(h) != 0 {
-		t.Errorf("held = %v after the restored session ended", h)
+		t.Errorf("held = %v after the restored sessions ended", h)
 	}
 
 	lost := newFakeBackend()

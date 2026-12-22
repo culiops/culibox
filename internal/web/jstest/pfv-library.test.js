@@ -1030,8 +1030,12 @@ test("folders: the save's refusals (an overlap, too many) are shown in the Libra
   }
 });
 
-test("folders on a Mac: a ticked folder the box VM cannot read says so with Share this folder…; off a Mac nothing is asked", async () => {
-  for (const [state, link] of [["not_shared", "Share this folder…"], ["pending", "Open VM folders"]]) {
+test("folders on a Mac: a ticked folder says it is not shared, or waits for Apply, each with its own link; off a Mac nothing is asked", async () => {
+  // The words are typed from the plan's Words table (W20, W20p). The tick above holds the name, so neither line repeats it.
+  for (const [state, words, link] of [
+    ["not_shared", "Not shared with the box VM, so a box can't read it.", "Share this folder…"],
+    ["pending", "Added to the box VM folders but not applied yet, so a box can't read it.", "Open VM folders"],
+  ]) {
     const asked = [];
     const t = await show(withFolders({ vmFoldersOn: true }));
     // A stand-in for vmfolders.js' own check (the page loads that file over anything set before it).
@@ -1041,7 +1045,7 @@ test("folders on a Mac: a ticked folder the box VM cannot read says so with Shar
     const e = entOf(t, "ops-scripts");
     const line = byCls(e, "lib-need");
     assert.strictEqual(line.length, 1, state);
-    assert.strictEqual(line[0].textContent, "ops-scripts \u2014 its folder is not shared with the box VM " + link);
+    assert.strictEqual(line[0].textContent, words + " " + link);
     assert.deepStrictEqual(e.all((n) => n.tag === "button").map((b) => b.textContent), [link], state);
     assert.deepStrictEqual(needs(t, "release-tools"), [], "an unticked folder says nothing");
     assert.ok(!asked.includes("/home/user/scripts/wrappers"), "a folder that is gone is not asked about");
@@ -1053,6 +1057,14 @@ test("folders on a Mac: a ticked folder the box VM cannot read says so with Shar
   await settle();
   assert.deepStrictEqual(needs(off, "ops-scripts"), []);
   assert.deepStrictEqual(asked.filter((p) => p.startsWith("/api/vm-folders/")), []);
+});
+
+test("folders: a character that turns text in a path is drawn as a visible marker", async () => {
+  const turned = folder("ops-scripts", "/home/user/ops/\u202Enib", 8);
+  const t = await openEdit(withFolders({ libEntries: ENTRIES.concat(turned) }));
+  await settle();
+  assert.deepStrictEqual(texts(entOf(t, "ops-scripts"), "pfv-mono"), ["/home/user/ops/\u27E6U+202E\u27E7nib"]);
+  assert.ok(!block(t, "library").textContent.includes("\u202E"), "the character itself is nowhere in the block");
 });
 
 test("folders: desktop.css lets a long path wrap under its tick", () => {

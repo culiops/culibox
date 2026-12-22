@@ -897,6 +897,25 @@ func TestBoxedSpawnRecordsWorkspaceBeforeWrap(t *testing.T) {
 	}
 }
 
+// A folder the record refuses is the user's to change: they read the refusal as
+// Wrap words it, and no box starts.
+func TestBoxedSpawnShowsTheRecordersRefusal(t *testing.T) {
+	m, boxes := managerWithBoxes(t, []string{"sh", "-c", "sleep 30"})
+	refusal := box.UnboxableError("/srv/ws", "it is taken")
+	m.SetBoxedRecorder(func(string, string) error { return refusal })
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox, Cwd: t.TempDir()})
+	if err == nil {
+		_ = m.Kill(s.ID)
+		t.Fatal("spawn succeeded although the workspace was refused")
+	}
+	if err.Error() != refusal.Error() || !errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Fatalf("err = %v, want %v", err, refusal)
+	}
+	if w, _, _ := boxes.counts(); w != 0 {
+		t.Fatalf("Wrap ran %d times after a refused record", w)
+	}
+}
+
 // A recorder failure refuses the spawn and the box never starts: an unrecorded
 // boxed workspace is exactly the hole the record closes.
 func TestBoxedSpawnRecorderErrorRefusesSpawn(t *testing.T) {

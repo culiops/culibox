@@ -3,11 +3,13 @@ package boxedws
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/datacompat"
 )
@@ -529,14 +531,51 @@ func TestOpenIgnoresFlagWithoutEntry(t *testing.T) {
 	}
 }
 
-func TestRecordInPlaceSkipsRefused(t *testing.T) {
-	ws := mkdir(t, "ws")
-	r, _, _ := Open(t.TempDir(), func(string) (string, bool) { return "no", true })
-	if err := r.RecordInPlace(ws, false); err != nil {
-		t.Fatal(err)
+// A spawn must know that its workspace is not in the record: it stops there
+// (#437). The boot's Add and Seed skip the same folder.
+func TestSpawnRecordRefuses(t *testing.T) {
+	ws, gone := mkdir(t, "ws"), filepath.Join(t.TempDir(), "gone")
+	r, _, _ := Open(t.TempDir(), func(p string) (string, bool) { return "no", p == ws })
+	for name, record := range map[string]func(string) error{
+		"Record":        r.Record,
+		"RecordInPlace": func(p string) error { return r.RecordInPlace(p, false) },
+	} {
+		var nr *NotRecordedError
+		if err := record(ws); !errors.As(err, &nr) || nr.Reason != "no" || nr.Dir != ws {
+			t.Errorf("%s of a refused folder = %v, want a NotRecordedError with the reason", name, err)
+		}
+		if err := record(gone); !errors.As(err, &nr) || nr.Reason != "" || !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s of a folder that is not there = %v, want a NotRecordedError that says so", name, err)
+		}
+	}
+	if err := r.Add(ws); err != nil {
+		t.Errorf("Add = %v, want a skip", err)
+	}
+	if err := r.Seed([]string{ws, gone}, true); err != nil {
+		t.Errorf("Seed = %v, want a skip", err)
 	}
 	if got := statusOf(r, ws); got != StatusNone || len(r.List()) != 0 {
 		t.Fatalf("a refused entry was recorded: %q %v", got, r.List())
+	}
+}
+
+// The filter reads the disk for every protected folder, so nothing waits for it:
+// a filter that asks the registry itself would never return under the lock.
+func TestFilterRunsWithoutTheLock(t *testing.T) {
+	ws := mkdir(t, "ws")
+	var r *Registry
+	r, _, _ = Open(t.TempDir(), func(string) (string, bool) { r.List(); return "", false })
+	done := make(chan error, 1)
+	go func() {
+		done <- errors.Join(r.Add(ws), r.Record(ws), r.RecordInPlace(ws, false), r.Seed([]string{ws}, true))
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the filter runs under the registry's lock")
 	}
 }
 

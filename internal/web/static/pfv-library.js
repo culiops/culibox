@@ -3,7 +3,7 @@
 // The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
 // draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, then Program folders, every box's own entries (playwright) left out
-// because they are always on. Under a ticked folder the one line that says why a box would not get it (pflFolderLine). Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
+// because they are always on. Under a ticked folder the one line that says why a box would not get it (pflFolderNeed). Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
 // two or more candidate tokens (or a saved token that is no longer one), a tick per token to choose which ones the entry uses (#448).
 // The editor registers with profilepage.js (pfvRegisterEditor), so this file loads after it; what a save writes is profileedit.js's
 // (PFE_MERGE.library).
@@ -207,15 +207,16 @@ function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
 }
 
 // pflFolderLine: why a box would not get this folder, "" for no reason: it is gone from this machine, or (a Mac) the box VM cannot read it.
-// vm: the box VM's state for its path (vmfolders.js vmrpCheck), undefined where there is none or it is not known yet. The phone editor
-// (app.js syncLibBlock) says the same words.
+// vm: the box VM's state for its path (vmfolders.js vmrpCheck), undefined where there is none or it is not known yet. These are the phone
+// editor's words (app.js syncLibBlock), which has no link; the desktop (pflFolderNeed) words the VM's two states apart.
 function pflFolderLine(e, vm) {
   if (e.programs < 0) return LIBF_NOT_ON_MACHINE;
   return vm === "not_shared" || vm === "pending" ? mcpLineText({ name: e.name, code: "folder_not_shared" }, false) : "";
 }
 
-// pflFolderNeed: that line under a ticked folder. On a Mac the box VM is asked, and its line ends with the way on: share the folder, or,
-// when it is listed and not applied yet, open the list.
+// pflFolderNeed: the desktop's line under a ticked folder. On a Mac the box VM is asked, and the line is the Library row's (libraryfolders.js
+// libfShareLines): not shared, with the way to share it, or listed and not applied yet, with the way to the list. It names no folder:
+// the tick above does.
 function pflFolderNeed(ent, e) {
   const say = (text, link) => {
     const line = pfvMk("span", "lib-need", text);
@@ -225,9 +226,9 @@ function pflFolderNeed(ent, e) {
   if (e.programs < 0) return say(pflFolderLine(e));
   if (typeof vmrpCheck !== "function") return;
   vmrpCheck(e.path).then((vm) => {
-    const text = vm ? pflFolderLine(e, vm.state) : "";
-    if (!text) return;
-    say(text, vm.state === "pending" ? vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM }) : vmShareLinkFor(e.path, "ro", "settings"));
+    if (!vm || (vm.state !== "not_shared" && vm.state !== "pending")) return;
+    if (vm.state === "pending") say(LIBF_PENDING, vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM }));
+    else say(LIBF_NOT_SHARED, vmShareLinkFor(e.path, "ro", "settings"));
   });
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"time"
@@ -91,8 +92,17 @@ func seedDirs(sessions []session.Info, clones []config.Clone, profileCwds []stri
 // in place (#371), so the folder is recorded as boxed in place without git
 // (RecordInPlace false): a .git a box writes there later must never become a
 // clone source. clones is read on every call (a profile saved after boot
-// counts); nil means none.
+// counts); nil means none. A folder the registry refuses is refused here in
+// Wrap's words (box.ErrUnboxableWorkspace), so no box starts in a workspace the
+// record does not hold: what refused it can be gone by the time Wrap asks (a
+// program folder whose check ended, #437).
 func boxedRecorder(reg *boxedws.Registry, clones func() []config.Clone) func(cwd, copyDir string) error {
+	refused := func(dir string, err error) error {
+		if nr := (*boxedws.NotRecordedError)(nil); errors.As(err, &nr) && nr.Reason != "" {
+			return box.UnboxableError(dir, nr.Reason)
+		}
+		return err
+	}
 	return func(cwd, copyDir string) error {
 		if cwd == "" {
 			return nil
@@ -102,17 +112,17 @@ func boxedRecorder(reg *boxedws.Registry, clones func() []config.Clone) func(cwd
 			return err
 		}
 		if copyDir != "" {
-			return reg.Add(copyDir)
+			return refused(copyDir, reg.Record(copyDir))
 		}
 		if clones != nil {
 			key := cloneKey(abs)
 			for _, c := range clones() {
 				if c.Dir != "" && cloneKey(c.Dir) == key {
-					return reg.Add(abs)
+					return refused(abs, reg.Record(abs))
 				}
 			}
 		}
-		return reg.RecordInPlace(abs, false)
+		return refused(abs, reg.RecordInPlace(abs, false))
 	}
 }
 

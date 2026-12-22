@@ -10,10 +10,10 @@ import (
 // Validator miss 2: refusals named a control that does not exist ("Run on trusted host") and a
 // feature that shipped ("clone-mode profiles are coming"). Host is named with its consequence.
 func TestRefusalsNameHostWithItsConsequence(t *testing.T) {
-	err := errUnboxable("/home/u", "it is your home directory, so the box would mount everything in it")
+	err := UnboxableError("/home/u", "it is your home directory, so the box would mount everything in it")
 	want := "workspace cannot be contained: /home/u (it is your home directory, so the box would mount everything in it). Pick a project folder, or start it on Host (not contained) if you mean the agent to run as you."
 	if !errors.Is(err, ErrUnboxableWorkspace) || err.Error() != want {
-		t.Fatalf("errUnboxable = %q", err)
+		t.Fatalf("UnboxableError = %q", err)
 	}
 	ws := realTemp(t)
 	gitRepo(t, ws, "[core]\n\tbare = false\n")

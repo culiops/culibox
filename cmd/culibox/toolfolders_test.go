@@ -14,8 +14,11 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/vmshares"
 	"github.com/culiops/culibox/internal/web"
@@ -39,7 +42,7 @@ func wantPaths(t *testing.T, what string, got []string, want ...string) {
 // knownGuard is a guard whose Library was read and holds paths.
 func knownGuard(paths ...string) *toolGuard {
 	g := newToolGuard()
-	g.known = true
+	g.unread = nil
 	for _, p := range paths {
 		g.Commit(p)
 	}
@@ -193,15 +196,114 @@ func TestToolGuardFillFromAFileTheStoreRefuses(t *testing.T) {
 					want = append([]string{"/"}, want...)
 				}
 				wantPaths(t, what+": Paths", g.Paths(), want...)
+				if err := g.SpawnGate(); (err == nil) != c.known {
+					t.Errorf("%s: SpawnGate = %v", what, err)
+				}
+				if err := g.ListErr(); (err == nil) != c.known {
+					t.Errorf("%s: ListErr = %v", what, err)
+				}
 			}
 		})
 	}
 
-	// No store and no file: a Library that never held anything.
+	// No store and no file. That is a Library that never held anything only when
+	// its folder is a real one, or not there itself.
+	for _, c := range []struct {
+		name  string
+		make  func(lib string) error
+		known bool
+	}{
+		{"no folder", func(string) error { return nil }, true},
+		{"an empty folder", func(lib string) error { return os.Mkdir(lib, 0o700) }, true},
+		{"a link to nothing", func(lib string) error { return os.Symlink("gone", lib) }, false},
+		{"a link to an empty folder", func(lib string) error { return os.Symlink(t.TempDir(), lib) }, false},
+		{"a file", func(lib string) error { return os.WriteFile(lib, nil, 0o600) }, false},
+		{"its file is a link to nothing", func(lib string) error {
+			return errors.Join(os.Mkdir(lib, 0o700), os.Symlink("gone", filepath.Join(lib, library.FileName)))
+		}, false},
+	} {
+		data := t.TempDir()
+		lib := filepath.Join(data, library.DirName)
+		if err := c.make(lib); err != nil {
+			t.Fatal(err)
+		}
+		g := newToolGuard()
+		g.fill(nil, data)
+		if p := g.Paths(); (len(p) == 0) != c.known {
+			t.Errorf("no store, %s: Paths = %v", c.name, p)
+		}
+		if err := g.SpawnGate(); (err == nil) != c.known || err != nil && !strings.Contains(err.Error(), lib) {
+			t.Errorf("no store, %s: SpawnGate = %v", c.name, err)
+		}
+	}
+}
+
+// While the list is unknown no box starts, and the refusal says what to do. A
+// host session starts, and Docker's own reason still refuses once the list is
+// read.
+func TestUnreadListRefusesBoxesOnly(t *testing.T) {
+	data := t.TempDir()
+	writeLibraryFile(t, data, "{")
 	g := newToolGuard()
-	g.fill(nil, t.TempDir())
-	if p := g.Paths(); len(p) != 0 {
-		t.Errorf("no store, no file: Paths = %v", p)
+	var docker error
+	l := launcher.New([]config.AgentConfig{{Name: "bash", Bin: "bash"}}, nil, nil)
+	l.SetBoxGate(bothGates(g.SpawnGate, func() error { return docker }))
+	build := func(rt string) error {
+		_, _, err := l.Build(launcher.SpawnSpec{Agent: "bash", Runtime: rt})
+		return err
+	}
+	if err := build(config.RuntimeBox); !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Errorf("a box before the Library is read = %v, want a refusal", err)
+	}
+	g.fill(nil, data)
+	err := build(config.RuntimeBox)
+	if !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Fatalf("a box with an unread list = %v, want a refusal", err)
+	}
+	for _, want := range []string{filepath.Join(data, library.DirName, library.FileName), box.ToolFolderKind, "repair or remove", "restart CuliBox"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q lacks %q", err, want)
+		}
+	}
+	if err := build(config.RuntimeHost); err != nil {
+		t.Errorf("a host session = %v", err)
+	}
+
+	l.SetBoxGate(bothGates(knownGuard().SpawnGate, func() error { return docker }))
+	if err := build(config.RuntimeBox); err != nil {
+		t.Errorf("a box with a list that was read = %v", err)
+	}
+	docker = box.ErrSeccompOff
+	if err := build(config.RuntimeBox); !errors.Is(err, box.ErrSeccompOff) {
+		t.Errorf("a box without seccomp = %v", err)
+	}
+}
+
+// What stays in the copy while the list is unknown stays there for that reason,
+// not because a program folder is in the way.
+func TestUnreadListIsTheReasonNothingComesHome(t *testing.T) {
+	f := newHomeFx(t)
+	f.boxWrites()
+	writeLibraryFile(t, f.h.dataDir, "{")
+	g := newToolGuard()
+	g.fill(nil, f.h.dataDir)
+	f.h.toolDirs, f.h.toolDirsErr = g.Paths, g.ListErr
+	const step = "repair or remove"
+	sum := f.h.ReturnWork(context.Background(), f.c, session.ReturnOpts{Trigger: session.ReturnOnIdle})
+	if sum.Copied == nil || sum.Copied.Docs != 0 || sum.Copied.HostLoaded != 0 || !strings.Contains(sum.Copied.Error, step) {
+		t.Errorf("Copied = %+v, want no doc and an error with the step", sum.Copied)
+	}
+	if r := f.h.returnRequest(f.c, clone.ReturnAuto, nil); r.ToolDirsErr == nil || !slices.Contains(r.ToolDirs, "/") {
+		t.Errorf("the merge home gets ToolDirs %v, ToolDirsErr %v", r.ToolDirs, r.ToolDirsErr)
+	}
+
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"src/x.go": "package x\n"})
+	rf := newReviewFix(t, r)
+	rf.c.hooks.toolDirs, rf.c.hooks.toolDirsErr = g.Paths, g.ListErr
+	v, err := rf.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+	if err != nil || len(v.Rows) != 0 || !strings.Contains(v.Error, step) {
+		t.Errorf("the review = %v %q, %v; want the step and no rows", v.Rows, v.Error, err)
 	}
 }
 
@@ -321,8 +423,10 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 
 	// The add comes first: the spawn is refused.
 	release := g.Pending(tools)
-	if err := record(ws, ""); err != nil {
-		t.Fatal(err)
+	for what, err := range map[string]error{"the folder": record(ws, ""), "a copy": record(filepath.Join(ws, "sub"), ws)} {
+		if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) || !strings.Contains(err.Error(), ws) {
+			t.Errorf("recording %s = %v, want a refusal that names the %s", what, err, box.ToolFolderKind)
+		}
 	}
 	if err := wrap(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
 		t.Fatalf("Wrap over a folder under check = %v, want a refusal that names the %s", err, box.ToolFolderKind)
@@ -356,6 +460,45 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 	}
 	if pl, over := library.OverlapsWritable(tools, g.Env().Writable()); !over || pl != mine {
 		t.Errorf("OverlapsWritable = %+v, %v; want the workspace a spawn recorded first", pl, over)
+	}
+}
+
+// The add ends between a spawn's record and its box: Wrap passes then, so the
+// spawn has to stop at the record, or a box runs in a folder nothing remembers
+// and the next add of the same folder passes.
+func TestSpawnStopsWhereItsWorkspaceIsNotRecorded(t *testing.T) {
+	base := resolvedTemp(t)
+	tools, ws := filepath.Join(base, "ws", "tools"), filepath.Join(base, "ws")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g, p := knownGuard(), testPlaces()
+	l := guardedLayer(t, g)
+	reg, _, err := boxedws.Open(t.TempDir(), boxedFilter(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.registry = reg.List
+	g.use(p)
+	// spawn is the session manager's order; between runs after the record.
+	spawn := func(between func()) error {
+		err := boxedRecorder(reg, noClones)(ws, "")
+		between()
+		if err != nil {
+			return err
+		}
+		_, _, _, err = l.boxes.Wrap(context.Background(), ws, "s-1", box.BoxKey{}, []string{"claude"}, nil, nil)
+		return err
+	}
+	if err := spawn(g.Pending(tools)); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
+		t.Errorf("the spawn = %v, want a refusal that names the %s", err, box.ToolFolderKind)
+	}
+	if err := spawn(func() {}); errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a spawn after the add ended = %v", err)
+	}
+	defer g.Pending(tools)()
+	if _, over := library.OverlapsWritable(tools, g.Env().Writable()); !over {
+		t.Error("the next add of the folder does not see the box's workspace")
 	}
 }
 
@@ -460,10 +603,12 @@ func TestMainWiresToolGuardBeforeAnySession(t *testing.T) {
 	last, was := -1, ""
 	for _, re := range []string{
 		`tools := newToolGuard\(\)`,
+		`dk := desk\.New\(`,
 		`newBoxLayer\(cfg, `,
 		`l\.setLiveProtected\(tools\.Dirs\)`,
 		`mgr\.SetBoxes\(boxes\)`,
 		`mgr\.SetBoxedRecorder\(`,
+		`lnch\.SetBoxGate\(boxGate\)`,
 		`newLibrary\(dataDir`,
 		`tools\.fill\(libStore, dataDir\)`,
 		`h\.toolDirs = tools\.Paths`,
@@ -483,10 +628,14 @@ func TestMainWiresToolGuardBeforeAnySession(t *testing.T) {
 		last, was = k, re
 	}
 	for _, re := range []string{
+		`boxGate := tools\.SpawnGate`,
+		`boxGate = bothGates\(boxGate, launcher\.SeccompGate\(`,
+		`h\.toolDirsErr = tools\.ListErr`,
+		`Protected: protected, LiveProtected: tools\.Dirs}`,
 		`wireFolderService\(libSvc, libStore, tools, `,
 		`pm\.SetLiveProtected\(tools\.Dirs\)`,
 		`pm\.SetLibraryFolders\(libraryFolderPath\(libStore\)\)`,
-		`LiveProtected: +tools\.Dirs`,
+		`\n\s+LiveProtected: +tools\.Dirs`, // the web server's
 	} {
 		at(re)
 	}

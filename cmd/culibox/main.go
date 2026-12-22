@@ -448,10 +448,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("profiles store: %v", err)
 	}
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	// The Library's program folders, which no box may ever write (#437). There
+	// before Desk and the box layer, which ask it at every workspace check, and
+	// filled as soon as the Library is read, before anything records or starts a
+	// boxed session.
+	tools := newToolGuard()
 	// Desk: one folder object per instance. It reads and writes nothing here;
 	// the web handlers (create, repair, status) and the spawn gate use it.
 	dk := desk.New(desk.Options{Home: home, DataDir: dataDir,
-		DefaultInstance: desk.IsDefaultInstance(doctorIn.Source.Root.Kind, explicitConfig), Protected: protected})
+		DefaultInstance: desk.IsDefaultInstance(doctorIn.Source.Root.Kind, explicitConfig), Protected: protected, LiveProtected: tools.Dirs})
 	// Seed a profile for the user's real $SHELL unless a configured agent already
 	// runs that binary, so a quick shell works out of the box. Virtual seed: it is
 	// recomputed every boot and never written to the profile store.
@@ -604,12 +609,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
 	wireDesk(dk, mgr, version, buildCommit())                      // Desk's guides and the spawn gate, before anything can spawn
 
-	// The Library's program folders, which no box may ever write (#437). There
-	// before the box layer, which asks it at every workspace check, and filled as
-	// soon as the Library is read, before anything records or starts a boxed
-	// session.
-	tools := newToolGuard()
-
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
 	// reaper never stops a container a live session is running inside.
@@ -695,6 +694,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// at start for the log; the gate re-probes on every boxed spawn once a store
 	// exists, and reads the store's state each time, so `store init` while
 	// running takes effect. macOS boxes run in a VM with the key in the host Keychain.
+	// The gate also refuses every box while the Library's program folders are
+	// unknown, on every OS.
+	boxGate := tools.SpawnGate
 	var seccompProbe func() (bool, error) // also gates store init from the web
 	if layer != nil && layer.vm == nil && runtime.GOOS == "linux" {
 		cli := layer.cli
@@ -709,9 +711,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		} else if !on {
 			log.Printf("seccomp: Docker's default profile is off; boxed spawns are refused while a store exists")
 		}
-		lnch.SetBoxGate(launcher.SeccompGate(probe, func() bool { return vstore.Status().Initialized }))
+		boxGate = bothGates(boxGate, launcher.SeccompGate(probe, func() bool { return vstore.Status().Initialized }))
 		seccompProbe = probe
 	}
+	lnch.SetBoxGate(boxGate)
 
 	// The Library (Settings > Library): the store, the check/add service and the
 	// per-session folders. The store's reserved MCP names include the image's
@@ -828,6 +831,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		h.audit = storeAudit.RecordCred // every automatic merge is audited before it happens (#370)
 		h.boxed = boxedReg              // a folder boxed in place without git is never a clone source (#371)
 		h.toolDirs = tools.Paths        // read by every return, so set before Reconcile, which arms the exit returns
+		h.toolDirsErr = tools.ListErr   // the reason given while toolDirs holds everything back
 		mgr.SetClone(h)
 		// Without the hooks there is no record of the private copies, and no
 		// program folder can be checked, so none is added or mounted.

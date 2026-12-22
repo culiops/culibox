@@ -40,7 +40,7 @@ func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.Hom
 	var d clone.DocsResult
 	if h.env.Git != nil && h.checkOf(c.Of) == nil {
 		d = clone.DocsHome(ctx, h.env.Git, clone.DocsRequest{Of: c.Of, Dir: c.Dir, Shares: c.Shares, DataDir: h.dataDir, Home: h.env.Home,
-			ToolDirs: h.toolFolders()})
+			ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr()})
 	}
 	newErr := ""
 	if h.homeErrChanged(cloneKey(c.Dir), homeErrorOf(n, d)) {
