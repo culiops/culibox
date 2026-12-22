@@ -558,13 +558,14 @@ function pfvDetailView(o) {
   return { header: { name: view.name || doc.name || "", tier, readOnly, source: view.source || "" }, blocks };
 }
 
-// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill" | "plugin", name, tokens?}] in its own order. Tokens are kept only on an MCP
+// pfvLibPicks: a project's `library` as picks, [{kind: one of librarymodel.js' LIB_PICK_KINDS, name, tokens?}] in its own order. Tokens are kept only on an MCP
 // pick, as the names in the order they are saved, each once; none left is no key. Anything that is not a pick of a known kind, or that
 // repeats one, is left out.
 function pfvLibPicks(v) {
+  const kinds = typeof LIB_PICK_KINDS !== "undefined" ? LIB_PICK_KINDS : require("./librarymodel.js").LIB_PICK_KINDS;
   const out = [];
   for (const p of Array.isArray(v) ? v : []) {
-    if (!p || typeof p !== "object" || (p.kind !== "mcp" && p.kind !== "skill" && p.kind !== "plugin") || typeof p.name !== "string" || p.name === "") continue;
+    if (!p || typeof p !== "object" || !kinds.includes(p.kind) || typeof p.name !== "string" || p.name === "") continue;
     if (out.some((q) => q.kind === p.kind && q.name === p.name)) continue;
     const pick = { kind: p.kind, name: p.name };
     const names = p.kind === "mcp" && Array.isArray(p.tokens) ? p.tokens.filter((n, i) => typeof n === "string" && n !== "" && p.tokens.indexOf(n) === i) : [];

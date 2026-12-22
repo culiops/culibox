@@ -1610,3 +1610,62 @@ func TestLibraryEntryViewTokenFormHasKinds(t *testing.T) {
 		}
 	}
 }
+
+// A tool row says what it pins. Its state on this computer is not filled yet.
+func TestLibraryAPIListShowsTool(t *testing.T) {
+	g := newLibRig(t)
+	g.project(t, "zeta", config.LibraryPick{Kind: "tool", Name: "opentofu"})
+	published := time.Now().Add(-13 * 24 * time.Hour).UTC().Truncate(time.Second)
+	tool := library.ToolSpec{
+		Version: "1.2.3",
+		Files: []library.ToolFile{{Arch: "amd64", URL: "https://downloads.example.com/v1.2.3/tofu_amd64.tar.gz",
+			SHA256: strings.Repeat("a", 64), Size: 10, Format: "tar.gz"}},
+		Programs:  []library.ToolProgram{{Name: "tofu", Path: "tofu"}},
+		Published: published,
+		Hosts:     []string{"registry.example.com"},
+		Notice:    "no_signin",
+	}
+	old := tool
+	old.Published, old.Hosts, old.Notice = time.Now().Add(-15*24*time.Hour), nil, ""
+	g.lib.entries = []library.Entry{
+		{Name: "opentofu", Kind: library.KindTool, Origin: library.OriginShipped, Description: "Plan and apply infrastructure from code",
+			Source: library.Source{Type: library.SourceRelease}, Tool: &tool},
+		{Name: "older", Kind: library.KindTool, Origin: library.OriginAdded, Source: library.Source{Type: library.SourceRelease}, Tool: &old},
+	}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	want := map[string]any{"name": "opentofu", "kind": "tool", "origin": "shipped", "description": "Plan and apply infrastructure from code",
+		"source": map[string]any{"type": "release"}, "version": map[string]any{}, "scripts": float64(0), "extra": []any{}, "on_in": []any{"zeta"},
+		"tool": map[string]any{"version": "1.2.3", "installer": "release", "host": "downloads.example.com", "programs": []any{"tofu"},
+			"hosts": []any{"registry.example.com"}, "notice": "no_signin", "published": published.Format(time.RFC3339), "recent": true}}
+	if !reflect.DeepEqual(got.Entries[0], want) {
+		t.Errorf("opentofu:\n got %v\nwant %v", got.Entries[0], want)
+	}
+	older, _ := got.Entries[1]["tool"].(map[string]any)
+	if older["recent"] != false || !reflect.DeepEqual(older["hosts"], []any{}) {
+		t.Errorf("older: %v", older)
+	}
+}
+
+// A tool's audit row names where it is downloaded from and its exact version,
+// never "live service".
+func TestLibraryAuditSourceTool(t *testing.T) {
+	e := library.Entry{Name: "opentofu", Kind: library.KindTool, Source: library.Source{Type: library.SourceRelease},
+		Tool: &library.ToolSpec{Version: "1.2.3", Files: []library.ToolFile{{Arch: "amd64", URL: "https://downloads.example.com/v1.2.3/tofu.tar.gz"}}}}
+	rec := &fakeCredRec{}
+	if err := LibraryAudit(rec)("created", e, "web"); err != nil {
+		t.Fatal(err)
+	}
+	want := broker.CredEvent{Action: "created", Kind: "library", Name: "tool/opentofu", Actor: "web", Detail: "downloads.example.com @ 1.2.3"}
+	if len(rec.events) != 1 || rec.events[0] != want {
+		t.Errorf("%+v, want %+v", rec.events, want)
+	}
+}

@@ -40,6 +40,23 @@ type ToolSpec struct {
 	Exclude []string `json:"exclude,omitempty"`
 }
 
+// SourceRelease is the Source.Type of a tool made of release files: the
+// addresses, fingerprints and sizes are in Entry.Tool, so the source itself
+// names nothing.
+const SourceRelease = "release"
+
+// validateTool checks a tool entry: a source that is its type alone, and a spec
+// held to the rules of the entry's origin.
+func (e Entry) validateTool() error {
+	if s := e.Source; s.Repo != "" || s.URL != "" || s.Command != "" || len(s.Args) > 0 || s.Path != "" || s.Follows != nil {
+		return errors.New("library: a release source has no address of its own")
+	}
+	if e.Tool == nil {
+		return errors.New("library: a tool entry needs its tool spec")
+	}
+	return e.Tool.validate(e.Origin)
+}
+
 // ToolFile is the download for one processor.
 type ToolFile struct {
 	Arch   string `json:"arch"` // "amd64" or "arm64"

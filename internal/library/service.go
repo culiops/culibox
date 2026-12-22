@@ -583,6 +583,8 @@ func refuseTooMany(k Kind) *Refusal {
 		word = "plugins"
 	case KindApp:
 		word = "apps"
+	case KindTool:
+		word = "tools"
 	case KindSkill:
 	}
 	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, maxPerKind(k), word)}
@@ -635,8 +637,9 @@ func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor stri
 		return s.addMCP(c, p, actor)
 	case KindPlugin:
 		return s.addPlugin(c, p, actor)
-	case KindApp:
-		// A check is never staged for an app; refuse rather than add skills.
+	case KindApp, KindTool:
+		// No check is staged for an app, or yet for a tool; refuse rather than
+		// add skills.
 		return nil, errNotFound()
 	}
 	return s.addSkills(c, p, actor)

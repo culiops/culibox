@@ -5481,7 +5481,7 @@ let pfLibLoading = false;
 function renderLibPicker(p) {
   const picks = [];
   for (const q of Array.isArray(p && p.library) ? p.library : []) {
-    if (!q || typeof q !== "object" || (q.kind !== "mcp" && q.kind !== "skill" && q.kind !== "plugin") || typeof q.name !== "string" || q.name === "") continue;
+    if (!q || typeof q !== "object" || !LIB_PICK_KINDS.includes(q.kind) || typeof q.name !== "string" || q.name === "") continue;
     if (picks.some((x) => x.kind === q.kind && x.name === q.name)) continue;
     const pick = { kind: q.kind, name: q.name };
     // The names in the order they are saved, each once (as profileview.js pfvLibPicks reads them); none left is no key.
