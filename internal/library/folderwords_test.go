@@ -1,6 +1,7 @@
 package library
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +14,8 @@ import (
 // table (docs/handover/box/2026-12-11-library-3a-plan.md). Every text here is
 // typed from the table, not read from the code.
 //
-// W28 (config) and W33 (box) are built from box.ToolFolderKind and no other
+// W34 (auditlog) is held by TestDescribeLibraryFolder there and, for the path,
+// by TestAuditFolderSource in web. W28 (config) and W33 (box) are built from box.ToolFolderKind and no other
 // package can reach them: their own packages' tests hold the whole sentence, and
 // the kind's name is held here.
 func TestFolderWords(t *testing.T) {
@@ -34,6 +36,14 @@ func TestFolderWords(t *testing.T) {
 		{"R11", reasonFolderMount, "another disk or folder is mounted inside it"},
 		{"R12", reasonFolderOthers, "other users of this computer can change it"},
 		{"R13", reasonFolderChar, "its path has a character CuliBox cannot pass to a box"},
+		{"W5", FolderPathText, "Give the full path of a folder, starting with /."},
+		{"W6", FolderFileText, "This is a file. Give the folder that holds it."},
+		{"W7", fmt.Sprintf(FolderUnsafeFormat, "<reason>"), "CuliBox cannot use this folder: <reason>."},
+		{"W8", fmt.Sprintf(FolderWritableFormat, "<is inside> <place>"), "A box can change files here: this folder <is inside> <place>. " +
+			"Move the programs to a folder no box works in, then add that one."},
+		{"W23", fmt.Sprintf(FolderSameFormat, "<name>"), "The library already has this folder as <name>."},
+		{"W24", fmt.Sprintf(FolderOverlapFormat, "<name>"), "This folder overlaps <name>, which is already in the library."},
+		{"W38", refuseTooMany(KindFolder).Text, "The library can keep at most 64 added folders. Remove some and try again."},
 		{"W8p", WritablePlace{What: "workspace", Path: "/srv/w"}.words(), "the folder a box works in (/srv/w)"},
 		{"W8p", WritablePlace{What: "copy", Path: "/srv/c"}.words(), "a private copy of a repository (/srv/c)"},
 		{"W8p", WritablePlace{What: "data", Path: "/srv/d"}.words(), "CuliBox's data folder (/srv/d)"},
@@ -63,6 +73,7 @@ func TestFolderWords(t *testing.T) {
 		{"draft", reasonFolderUnsure, "CuliBox cannot check whether it overlaps %s"},
 		{"draft", reasonFolderLinkInto, "%s in it is a link into %s, which a box can change"},
 		{"draft", reasonFolderLinkLost, "CuliBox cannot tell where the link %s in it leads"},
+		{"draft", FolderNotCheckedText, "CuliBox could not check this folder. The full error is in the CuliBox log."},
 	}
 
 	profile := regexp.MustCompile(`(?i)\bprofiles?\b`)

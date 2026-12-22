@@ -210,7 +210,7 @@ func TestCheckFolderNotShared(t *testing.T) {
 	}
 }
 
-// The words are the plan's Words table (W5-W8, W21, W23, W24, W38), so they are
+// The words are the plan's Words table (W5-W8, W23, W24), so they are
 // written out here and not taken from the constants.
 func TestCheckFolderRefusalWords(t *testing.T) {
 	f := newSvcFolders(t, nil)
@@ -257,9 +257,6 @@ func TestCheckFolderRefusalWords(t *testing.T) {
 	_, err := f.Check(context.Background(), CheckRequest{Address: outer})
 	wantFolderRefusal(t, "a folder that holds one", err, "folder_overlap", "This folder overlaps inner, which is already in the library.")
 	f.check(t, f.tools(t, "tools-2"))
-
-	want := "The library can keep at most 64 added folders. Remove some and try again."
-	wantFolderRefusal(t, "too many", refuseTooMany(KindFolder), "too_many", want)
 }
 
 // A check that could not be made refuses, whatever stopped it, and holds up
