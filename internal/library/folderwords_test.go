@@ -2,9 +2,13 @@ package library
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/box"
@@ -23,6 +27,7 @@ func TestFolderWords(t *testing.T) {
 	type word struct{ row, got, want string }
 	words := []word{
 		{"W1", box.ToolFolderKind, "program folder"},
+		{"W8", FolderWritableFormat, "A box can change files here: this folder %s. Move the programs to a folder no box works in, then add that one."},
 		// R1 to R13: the reasons of W7.
 		{"R1", reasonFolderGone, "there is no folder at this path"},
 		{"R2", reasonFolderLink, "a part of its path is a link"},
@@ -40,8 +45,6 @@ func TestFolderWords(t *testing.T) {
 		{"W5", FolderPathText, "Give the full path of a folder, starting with /."},
 		{"W6", FolderFileText, "This is a file. Give the folder that holds it."},
 		{"W7", fmt.Sprintf(FolderUnsafeFormat, "<reason>"), "CuliBox cannot use this folder: <reason>."},
-		{"W8", fmt.Sprintf(FolderWritableFormat, "<is inside> <place>"), "A box can change files here: this folder <is inside> <place>. " +
-			"Move the programs to a folder no box works in, then add that one."},
 		{"W23", fmt.Sprintf(FolderSameFormat, "<name>"), "The library already has this folder as <name>."},
 		{"W24", fmt.Sprintf(FolderOverlapFormat, "<name>"), "This folder overlaps <name>, which is already in the library."},
 		{"W38", refuseTooMany(KindFolder).Text, "The library can keep at most 64 added folders. Remove some and try again."},
@@ -91,5 +94,45 @@ func TestFolderWords(t *testing.T) {
 		if profile.MatchString(w.got) {
 			t.Errorf("%s: %q says profile", w.row, w.got)
 		}
+	}
+}
+
+// A reason added to foldercheck.go is a sentence a person reads: it has to be
+// in one of the lists above. Read from the two sources, so that nothing has to
+// remember to add it here.
+func TestFolderWordsHoldEveryReason(t *testing.T) {
+	parse := func(file string) *ast.File {
+		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	listed := map[string]bool{}
+	ast.Inspect(parse("folderwords_test.go"), func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			listed[id.Name] = true
+		}
+		return true
+	})
+	declared := 0
+	ast.Inspect(parse("foldercheck.go"), func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for _, id := range spec.Names {
+			if !strings.HasPrefix(id.Name, "reasonFolder") {
+				continue
+			}
+			declared++
+			if !listed[id.Name] {
+				t.Errorf("%s is in no list of TestFolderWords", id.Name)
+			}
+		}
+		return true
+	})
+	if declared < 17 {
+		t.Fatalf("the scan found %d reasons, want R1 to R13 and the four drafts", declared)
 	}
 }

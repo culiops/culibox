@@ -2,6 +2,7 @@ package library
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,6 +45,21 @@ func OverlapsWritable(folder string, places []WritablePlace) (WritablePlace, boo
 	}
 	o, err := findOverlap(folder, places, mounts, foldPaths)
 	return o.place, err != nil || o.how != "" || o.unsure != ""
+}
+
+// WritableRefusal is the refusal of folder for lying over place, "" when the two
+// are apart or that cannot be told. Unlike OverlapsWritable it does not fail
+// closed: it words a save, and a spawn checks the folder again.
+func WritableRefusal(folder string, place WritablePlace) string {
+	mounts, err := readHostMounts()
+	if err != nil {
+		return ""
+	}
+	o, err := findOverlap(folder, []WritablePlace{place}, mounts, foldPaths)
+	if err != nil || o.how == "" {
+		return ""
+	}
+	return fmt.Sprintf(FolderWritableFormat, o.how+" "+o.place.words())
 }
 
 // overlap is how a folder and a place lie: how is "is", "is inside" or "holds"

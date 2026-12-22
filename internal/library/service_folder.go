@@ -31,9 +31,6 @@ const (
 	FolderFileText = "This is a file. Give the folder that holds it."
 	// FolderUnsafeFormat takes FolderVerdict.Reason.
 	FolderUnsafeFormat = "CuliBox cannot use this folder: %s."
-	// FolderWritableFormat takes FolderVerdict.Reason: how the folder lies to a
-	// place, and the place.
-	FolderWritableFormat = "A box can change files here: this folder %s. Move the programs to a folder no box works in, then add that one."
 	// FolderSameFormat and FolderOverlapFormat take the name of the entry.
 	FolderSameFormat    = "The library already has this folder as %s."
 	FolderOverlapFormat = "This folder overlaps %s, which is already in the library."

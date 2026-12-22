@@ -449,12 +449,27 @@ test("(g) every LIBF_ constant of libraryfolders.js has a row, is one of the two
   assert.deepStrictEqual(declared.filter((n) => !known.has(n) && !FOLDER_NOT_WORDS.has(n)), []);
 });
 
-test("(g) every user-visible literal of libraryfolders.js is a piece of a Words-table row", () => {
+// The pieces the file joins to a name, a path or a count to make a row. Listed one by one: "any part of a row" would let a cut or a
+// reworded sentence through.
+const FOLDER_FRAGMENTS = [
+  " program", " programs", // W3
+  " needs ", ", which the box does not have", // W13
+  ": will not run in a box", // W14
+  ": the box's own ", " is used", // W15
+  " links to ", // W16
+  "; in a box it leads to the box's own ", // W16b
+  " folder", " folders", // W29
+  " left out", // N5
+];
+
+test("(g) every user-visible literal of libraryfolders.js is a whole Words-table row or a listed fragment of one", () => {
   // What is left is not a word of this slice: the strict-mode line, 1a's View and Cancel, and two class names.
   const NOT_WORDS = new Set(["use strict", "View", "View ", "Cancel", "ac-kvs lib-kvs"]);
   const rows = [...FOLDER_WORDS, ...FOLDER_DRAFTS].flatMap((r) => folderWord(r[1], r[2]));
-  const strays = literals(read("libraryfolders.js")).filter(shown).filter((lit) => !NOT_WORDS.has(lit) && !rows.some((r) => r.includes(lit)));
-  assert.deepStrictEqual(strays, []);
+  const found = literals(read("libraryfolders.js")).filter(shown).filter((lit) => !NOT_WORDS.has(lit) && !rows.includes(lit));
+  assert.deepStrictEqual(found.filter((lit) => !FOLDER_FRAGMENTS.includes(lit)), []);
+  // A fragment the file no longer has, or one no row holds, would be an allowance for nothing.
+  assert.deepStrictEqual(FOLDER_FRAGMENTS.filter((f) => !found.includes(f) || !rows.some((r) => r.includes(f))), []);
 });
 
 test("(g) the folder words are sentence case and never say profile", () => {

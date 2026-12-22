@@ -23,6 +23,7 @@ import (
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/store"
@@ -1387,6 +1388,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	// ValidateProfile lets a whitespace-only box.image through; it is no image,
 	// so drop it rather than store a blank the config layer would ignore.
 	p.Box = config.BoxConfig{}
+	// Before the default_cwd check, which refuses the same save in words about
+	// the working dir: for a pick just turned on, the pick is what to take back.
+	if err := m.checkNewFolderPicks(p); err != nil {
+		return "", err
+	}
 	if p.DefaultCwd != "" {
 		rt := config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
 		if rt == config.RuntimeBox {
@@ -1420,6 +1426,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		if err := config.CheckLibrary(p, cur.Library, m.libraryKnown); err != nil {
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
 		}
+	}
+	if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
+		return "", err
 	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
@@ -1565,6 +1574,64 @@ func (m *ProfileManager) checkContextPaths(p config.AgentConfig) error {
 	for i, path := range p.ContextPaths {
 		if err := check(path); err != nil {
 			return config.WithField(fmt.Sprintf("context_paths[%d]", i), err)
+		}
+	}
+	return nil
+}
+
+// pickedFolder is the path of a pick's program folder; ok is false for another
+// kind, and for a pick the Library has no folder for.
+func pickedFolder(folders func(name string) (string, bool), pick config.LibraryPick) (path string, ok bool) {
+	if folders == nil || pick.Kind != config.LibraryKindFolder {
+		return "", false
+	}
+	return folders(pick.Name)
+}
+
+// checkNewFolderPicks refuses a program folder that this save turns on and that
+// lies over the project's own workspace, where its box could change the
+// programs. A pick that was on already is left to the default_cwd check: then it
+// is the working dir that moved.
+func (m *ProfileManager) checkNewFolderPicks(p config.AgentConfig) error {
+	if p.DefaultCwd == "" {
+		return nil
+	}
+	cwd, err := filepath.Abs(p.DefaultCwd)
+	if err != nil {
+		return nil
+	}
+	place := library.WritablePlace{What: "workspace", Path: cwd}
+	if p.CloneOf != "" {
+		place.What = "copy"
+	}
+	m.mu.Lock()
+	folders := m.libraryFolders
+	cur, _ := m.getLocked(p.Name)
+	m.mu.Unlock() // the comparison reads the disk
+	for i, pick := range p.Library {
+		folder, ok := pickedFolder(folders, pick)
+		if !ok || slices.ContainsFunc(cur.Library, func(q config.LibraryPick) bool { return q.Kind == pick.Kind && q.Name == pick.Name }) {
+			continue
+		}
+		if words := library.WritableRefusal(folder, place); words != "" {
+			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(words))
+		}
+	}
+	return nil
+}
+
+// folderReadableText refuses a program folder over one of the project's
+// context_paths, and the other way round.
+const folderReadableText = "This folder overlaps a folder this project can read. Remove one of them."
+
+// checkFoldersReadable refuses a program folder that is, holds or sits in one of
+// the project's context_paths: context paths may not nest either, and two
+// read-only binds of one subtree add nothing.
+func checkFoldersReadable(p config.AgentConfig, folders func(name string) (string, bool)) error {
+	for i, pick := range p.Library {
+		folder, ok := pickedFolder(folders, pick)
+		if ok && slices.ContainsFunc(p.ContextPaths, func(read string) bool { return box.Overlaps(folder, read) }) {
+			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(folderReadableText))
 		}
 	}
 	return nil

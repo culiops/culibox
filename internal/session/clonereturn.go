@@ -102,6 +102,7 @@ type MergeNote struct {
 	Commits int       `json:"commits,omitempty"`
 	Files   int       `json:"files,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
+	Rule    string    `json:"rule,omitempty"`
 	Detail  string    `json:"detail,omitempty"`
 	Paths   []string  `json:"paths,omitempty"`
 	// Attempted: `git merge` ran and git refused it (reason "failed"); false for a
