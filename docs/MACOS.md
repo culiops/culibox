@@ -690,6 +690,16 @@ moved into place before it reads is taken as the path you listed.
   reports for a listed directory are the same before and after a VM restart. The
   read adds 56 to 76 ms (median) to a spawn.
 
+### Program folders
+
+A [program folder](CONTEXT-PATHS.md#program-folders) uses the same VM share and
+the same identity read as a context path. Share it, or a folder above it, in
+Settings › VM folders (read-only is enough) and apply the change. You can add a
+folder to the Library before that: its Library row says that a box can't read
+it, and sessions start without it. A program built for macOS does not run in a
+box, and the add step says so. A folder mounted inside a program folder is
+noticed on a Mac only when it is on another disk.
+
 ### Workspace identity
 
 When a box starts, CuliBox checks that the workspace mount shows the folder
