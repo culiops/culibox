@@ -57,9 +57,9 @@ type libraryRemoteView struct {
 	Host string `json:"host"`
 }
 
-// libraryFolderView is a folder of programs that loads: its entry and the names
+// previewFolderView is a folder of programs that loads: its entry and the names
 // of its programs as they are on disk, never its path.
-type libraryFolderView struct {
+type previewFolderView struct {
 	Name     string   `json:"name"`
 	Programs []string `json:"programs"`
 }
@@ -73,7 +73,7 @@ type libraryPreviewView struct {
 	// Plugins are the plugins that load, sent only when one does.
 	Plugins []string `json:"plugins,omitempty"`
 	// Folders are the folders of programs that load, sent only when one does.
-	Folders []libraryFolderView  `json:"folders,omitempty"`
+	Folders []previewFolderView  `json:"folders,omitempty"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
 	// NotCarried is sent only for an account named in the Library's record
@@ -156,7 +156,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 	out.Skills = append(out.Skills, pv.Skills...)
 	out.Plugins = append(out.Plugins, pv.Plugins...)
 	for _, f := range pv.Folders {
-		out.Folders = append(out.Folders, libraryFolderView{Name: f.Name, Programs: append([]string{}, f.Programs...)})
+		out.Folders = append(out.Folders, previewFolderView{Name: f.Name, Programs: append([]string{}, f.Programs...)})
 	}
 	for _, g := range pv.Remote {
 		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})

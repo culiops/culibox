@@ -59,6 +59,15 @@ func TestEntryValidateFolder(t *testing.T) {
 
 // Each other kind lists the sources it takes, so a folder source is refused on
 // all of them, and only a folder carries facts.
+// "Not asked" is what a row says that has no word of it.
+func TestFolderFactsBoxAsked(t *testing.T) {
+	for asked, want := range map[bool]string{true: `{"box_asked":true,"checked":"2026-12-10T09:30:00Z"}`, false: `{"checked":"2026-12-10T09:30:00Z"}`} {
+		if b, err := json.Marshal(FolderFacts{BoxAsked: asked, Checked: fixedNow}); err != nil || string(b) != want {
+			t.Errorf("asked %v: %s, %v, want %s", asked, b, err, want)
+		}
+	}
+}
+
 func TestEntryValidateFolderSourceAndFactsOnOtherKinds(t *testing.T) {
 	others := map[string]Entry{
 		"skill":  skillEntry("s", 'a'),

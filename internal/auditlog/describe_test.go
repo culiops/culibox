@@ -936,6 +936,18 @@ func TestDescribeLibraryRows(t *testing.T) {
 	}
 }
 
+// A folder of programs has no version: its row is its path (Words table, W34).
+func TestDescribeLibraryFolder(t *testing.T) {
+	for action, want := range map[string]string{
+		"created": "Added to the library: folder/my-tools · /srv/my tools",
+		"deleted": "Removed from the library: folder/my-tools · /srv/my tools",
+	} {
+		if got := describe(rawRow{src: srcCred, a: action, b: "library", c: "folder/my-tools", d: "web", e: "/srv/my tools"}); got.What != want {
+			t.Errorf("%s: %q, want %q", action, got.What, want)
+		}
+	}
+}
+
 // An exchange row reads "MCP <entry> · <host> · <bytes> · <ms> ms · <word>". The
 // slots are a=entry b=host c=outcome n1=bytes up + down n2=ms n3=status.
 func TestDescribeMCPRow(t *testing.T) {

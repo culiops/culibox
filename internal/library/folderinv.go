@@ -72,6 +72,8 @@ type FolderInventory struct {
 // Program is a regular file directly in the folder that may be run.
 type Program struct {
 	Name string `json:"name"`
+	// File is Name as it is on disk, as in SecretFile.
+	File string `json:"-"`
 	// Interp is what the "#!" line names, or "".
 	Interp string `json:"interp,omitempty"`
 	// InterpInBox is nil when nothing is claimed.
@@ -89,6 +91,9 @@ type Link struct {
 	Target string `json:"target"`
 	// Outside: the target, read as text, is not in the folder.
 	Outside bool `json:"outside"`
+	// File is the target as a path in the folder, to open it by; "" when it is
+	// not in the folder. It is never shown.
+	File string `json:"-"`
 }
 
 // SecretFile is a file the agent could read that looks like it holds a secret.
@@ -158,6 +163,7 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 		h := heads[i]
 		pr := Program{
 			Name:        shownName(name),
+			File:        name,
 			Interp:      shownName(h.Interp),
 			OtherSystem: knownCPU && h.Refusal(cpu) != "",
 			BoxHas:      has[name],
@@ -184,7 +190,8 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 		if err != nil {
 			continue // gone since the listing
 		}
-		inv.Links = append(inv.Links, Link{Name: shownName(e.Name()), Target: shownName(target), Outside: leavesFolder(dir, target)})
+		rel, inside := pathInFolder(dir, target)
+		inv.Links = append(inv.Links, Link{Name: shownName(e.Name()), Target: shownName(target), Outside: !inside, File: rel})
 	}
 	inv.Secrets, inv.SecretsPartial = secretFiles(root, ents, partial)
 	return inv, nil
@@ -324,8 +331,8 @@ func askable(h progcheck.Head) bool {
 	return path.IsAbs(p) && path.Clean(p) == p && !strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
-// openRegular opens the regular file rel of root, at most one folder deep,
-// for reading. Neither the file nor its folder may be a link.
+// openRegular opens the regular file rel of root, a clean path, for reading.
+// Neither the file nor a folder on the way to it may be a link.
 func openRegular(root *os.Root, rel string) (*os.File, error) {
 	f, st, err := openNamed(root, rel)
 	if err != nil {
@@ -337,7 +344,7 @@ func openRegular(root *os.Root, rel string) (*os.File, error) {
 	}
 	// Looked up after the open. A folder swapped for a link and back in
 	// between gives a file of the same folder tree, never one outside it.
-	if dir := path.Dir(rel); dir != "." {
+	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
 		if st, err := root.Lstat(dir); err != nil || !st.IsDir() {
 			f.Close()
 			return nil, fmt.Errorf("library: %s is not a folder", dir)
@@ -362,14 +369,17 @@ func programHead(root *os.Root, name string) progcheck.Head {
 	return h
 }
 
-// leavesFolder says whether a link of dir with this target points out of dir,
-// by the text of the two paths alone.
-func leavesFolder(dir, target string) bool {
+// pathInFolder is where in dir a link of dir with this target points, by the
+// text of the two paths alone; not ok when it points out of dir.
+func pathInFolder(dir, target string) (rel string, ok bool) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(dir, target)
 	}
 	rel, err := filepath.Rel(dir, filepath.Clean(target))
-	return err != nil || (rel != "." && !filepath.IsLocal(rel))
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return rel, true
 }
 
 // secretFiles lists the files that look like secrets, by name or by content,
@@ -454,28 +464,52 @@ func compiled(f io.ReaderAt) bool {
 }
 
 // shownName is a text from the folder as the screen may show it: a character
-// that does not print (controls, the ones that turn the text around, bytes
-// that are no UTF-8) is written as \xNN for each of its bytes, and the whole is
-// cut at shownNameMax characters, never inside one of those.
+// that does not print is written out (shownPiece), and the whole is cut at
+// shownNameMax characters, never inside one of those.
 func shownName(s string) string {
 	var b strings.Builder
 	n := 0
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		piece, width := s[i:i+size], 1
-		if !unicode.IsPrint(r) || (r == utf8.RuneError && size == 1) {
-			piece = ""
-			for _, c := range []byte(s[i : i+size]) {
-				piece += fmt.Sprintf(`\x%02x`, c)
-			}
-			width = len(piece)
-		}
-		if n+width > shownNameMax {
+	for s != "" {
+		piece, size := shownPiece(s)
+		if n += utf8.RuneCountInString(piece); n > shownNameMax {
 			break
 		}
 		b.WriteString(piece)
-		n += width
-		i += size
+		s = s[size:]
 	}
 	return b.String()
+}
+
+// ShownPath is a folder's path written as shownName writes a name, for a field
+// of room bytes. One that does not fit ends with "…", within room.
+func ShownPath(p string, room int) string {
+	const mark = "…"
+	var b strings.Builder
+	cut := 0 // how much of b leaves place for the mark
+	for p != "" {
+		piece, size := shownPiece(p)
+		if b.Len()+len(piece) > room {
+			return b.String()[:cut] + mark
+		}
+		b.WriteString(piece)
+		if b.Len()+len(mark) <= room {
+			cut = b.Len()
+		}
+		p = p[size:]
+	}
+	return b.String()
+}
+
+// shownPiece is the first character of s as a screen may show it, and its
+// length in s: one that does not print (controls, the ones that turn the text
+// around, bytes that are no UTF-8) is written as \xNN for each of its bytes.
+func shownPiece(s string) (piece string, size int) {
+	r, size := utf8.DecodeRuneInString(s)
+	if unicode.IsPrint(r) && (r != utf8.RuneError || size > 1) {
+		return s[:size], size
+	}
+	for _, c := range []byte(s[:size]) {
+		piece += fmt.Sprintf(`\x%02x`, c)
+	}
+	return piece, size
 }

@@ -224,8 +224,10 @@ func TestInventoryLinks(t *testing.T) {
 	if !sort.SliceIsSorted(got, func(i, j int) bool { return got[i].Name < got[j].Name }) {
 		t.Errorf("links are not sorted: %+v", got)
 	}
+	// Where a link inside the folder leads, to open it by.
+	file := map[string]string{"a-inside": "real", "b-dots": "real", "e-abs-inside": "real", "g-self": ".", "i-dot-name": "..hidden"}
 	for _, l := range got {
-		if want := (Link{Name: l.Name, Target: links[l.Name], Outside: outside[l.Name]}); l != want {
+		if want := (Link{Name: l.Name, Target: links[l.Name], Outside: outside[l.Name], File: file[l.Name]}); l != want {
 			t.Errorf("link = %+v, want %+v", l, want)
 		}
 	}
