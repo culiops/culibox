@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // ProtectedDir is a host directory a boxed workspace must not be, contain or
@@ -32,7 +33,9 @@ type ProtectedDir struct {
 	WriteOnly bool
 
 	// Mounts also compares Path with the workspace through the mount table: a
-	// bind mount shows one folder at two paths, and neither path says so.
+	// bind mount shows one folder at two paths, and neither path says so. Such a
+	// folder is the user's own, so its disk may not answer: it is only looked at
+	// with a time limit (ToolReads).
 	Mounts bool
 
 	// UnreadStep, when set, ends the refusal of a workspace that could not be
@@ -130,7 +133,12 @@ func DedupeProtected(dirs []ProtectedDir) []ProtectedDir {
 		if d.Path == "" {
 			continue
 		}
-		key := filepath.Clean(d.Path) + "\x00" + resolveExisting(d.Path)
+		key := filepath.Clean(d.Path) + "\x00"
+		if d.Mounts {
+			key += "\x00mounts" // by its path alone: its disk may not answer
+		} else {
+			key += resolveExisting(d.Path)
+		}
 		if d.WriteOnly {
 			key += "\x00write" // never hides (or is hidden by) an entry that refuses every use
 		}
@@ -347,64 +355,113 @@ func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool, mounts fu
 		if d.Path == "" {
 			continue
 		}
-		// Both spellings: the resolved one is where the files are; the one as
-		// spelled matters when a link in it could be swapped from a parent.
-		// A third: the link in its resolved parent, which is where a workspace
-		// that holds it is spelled when a parent is itself a link (macOS /var).
-		spellings := []string{resolveExisting(d.Path)}
-		if abs, err := filepath.Abs(d.Path); err == nil {
-			inParent := filepath.Join(resolveExisting(filepath.Dir(abs)), filepath.Base(abs))
-			for _, p := range []string{abs, inParent} {
-				if !slices.Contains(spellings, p) {
-					spellings = append(spellings, p)
-				}
+		var at []string
+		if d.Mounts { // what its path alone says; mountedOverlap asks the disk
+			if abs, err := filepath.Abs(d.Path); err == nil {
+				at = []string{abs}
 			}
+		} else {
+			at = protectedSpellings(d.Path)
 		}
-		for _, p := range spellings {
-			var how string
-			switch {
-			case pathWithin(ws, p, fold) && pathWithin(p, ws, fold):
-				how = "it is "
-			case pathWithin(p, ws, fold):
-				how = "it contains "
-			case d.Inside && pathWithin(ws, p, fold):
-				how = "it is inside "
-			default:
-				continue
-			}
-			return how + d.What + " (" + p + "), which " + d.Why, d.ContextHint
+		if reason := spelledOverlap(ws, d, at, fold); reason != "" {
+			return reason, d.ContextHint
 		}
 	}
-	return mountedOverlap(ws, dirs, mounts)
+	return mountedOverlap(ws, dirs, fold, mounts)
 }
 
-// mountedOverlap is protectedOverlapHintAt for the dirs with Mounts, once no
-// path has said that they overlap. The mount table is read once, and only when
-// there is such a dir. What cannot be told is a refusal.
-func mountedOverlap(ws string, dirs []ProtectedDir, mounts func() (HostMounts, error)) (string, string) {
-	var hm HostMounts
-	for _, d := range dirs {
-		if !d.Mounts || d.Path == "" {
+// protectedSpellings is every path the protected directory p is compared by: the
+// resolved one is where the files are; the one as spelled matters when a link in
+// it could be swapped from a parent. A third: the link in its resolved parent,
+// which is where a workspace that holds it is spelled when a parent is itself a
+// link (macOS /var).
+func protectedSpellings(p string) []string {
+	spellings := []string{resolveExisting(p)}
+	if abs, err := filepath.Abs(p); err == nil {
+		inParent := filepath.Join(resolveExisting(filepath.Dir(abs)), filepath.Base(abs))
+		for _, p := range []string{abs, inParent} {
+			if !slices.Contains(spellings, p) {
+				spellings = append(spellings, p)
+			}
+		}
+	}
+	return spellings
+}
+
+// spelledOverlap is the refusal of ws over d by the paths at of d, or "".
+func spelledOverlap(ws string, d ProtectedDir, at []string, fold bool) string {
+	for _, p := range at {
+		var how string
+		switch {
+		case pathWithin(ws, p, fold) && pathWithin(p, ws, fold):
+			how = "it is "
+		case pathWithin(p, ws, fold):
+			how = "it contains "
+		case d.Inside && pathWithin(ws, p, fold):
+			how = "it is inside "
+		default:
 			continue
 		}
-		var err error
-		if !hm.read {
-			hm, err = mounts()
+		return how + d.What + " (" + p + "), which " + d.Why
+	}
+	return ""
+}
+
+// mountedOverlap is protectedOverlapHintAt for what only the disk says about
+// the dirs with Mounts: where their links lead, and what a bind mount shows. The
+// mount table is read once, and only when there is such a dir. All are looked at
+// together, so the ones whose disk does not answer cost one time limit
+// (ToolReads). What cannot be told is a refusal.
+func mountedOverlap(ws string, dirs []ProtectedDir, fold bool, mounts func() (HostMounts, error)) (string, string) {
+	var live []ProtectedDir
+	for _, d := range dirs {
+		if d.Mounts && d.Path != "" {
+			live = append(live, d)
 		}
-		var how string
-		if err == nil {
-			how, err = hm.overlap(ws, d.Path)
+	}
+	if len(live) == 0 {
+		return "", ""
+	}
+	hm, merr := mounts()
+	type overlap struct {
+		spelled, how string
+		err          error
+	}
+	found := make([]overlap, len(live))
+	var wg sync.WaitGroup
+	for i, d := range live {
+		wg.Go(func() {
+			o, err := lookInTime(ToolReads, d.Path, func() (overlap, error) {
+				if s := spelledOverlap(ws, d, protectedSpellings(d.Path), fold); s != "" || merr != nil {
+					return overlap{spelled: s, err: merr}, nil
+				}
+				how, err := hm.overlap(ws, d.Path)
+				return overlap{how: how, err: err}, nil
+			})
+			if err != nil {
+				o.err = &unreadDirError{err}
+			}
+			found[i] = o
+		})
+	}
+	wg.Wait()
+	for i, o := range found {
+		if o.spelled != "" {
+			return o.spelled, live[i].ContextHint
 		}
-		if err != nil {
-			reason := "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + err.Error()
+	}
+	for i, o := range found {
+		d := live[i]
+		if o.err != nil {
+			reason := "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + o.err.Error()
 			var unread *unreadDirError
-			if errors.As(err, &unread) && d.UnreadStep != "" {
+			if errors.As(o.err, &unread) && d.UnreadStep != "" {
 				reason += "; " + d.UnreadStep
 			}
 			return reason, d.ContextHint
 		}
-		if how != "" {
-			return how + ", through a bind mount, " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
+		if o.how != "" {
+			return o.how + ", through a bind mount, " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
 		}
 	}
 	return "", ""
@@ -445,7 +502,7 @@ func resolveExisting(p string) string {
 	rest := ""
 	cur := abs
 	for {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
+		if real, err := diskEvalSymlinks(cur); err == nil {
 			return filepath.Join(real, rest)
 		} else if !os.IsNotExist(err) {
 			return abs

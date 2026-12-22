@@ -208,9 +208,13 @@ func (g *toolGuard) protected(p string) box.ProtectedDir {
 	if !g.added[p] && g.pending[p] == 0 && g.mounted[p] > 0 {
 		d.What = "a " + box.ToolFolderKind + " that running sessions use"
 		d.Why = "holds programs they run, so no box may write there; end those sessions first"
+		d.UnreadStep = mountedUnreadStep
 	}
 	return d
 }
+
+// mountedUnreadStep: draft, mine, not in the plan's Words table yet.
+const mountedUnreadStep = "make that folder readable or end those sessions"
 
 // Commit keeps p protected: it is in the Library now.
 func (g *toolGuard) Commit(p string) {
