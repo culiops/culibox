@@ -268,74 +268,185 @@ releases alpha "$(alpha_release 1.10.0 2026-11-05T12:00:00Z)"
 report
 has body "offered: 1.10.0" "a pin older than the page is still compared"
 
-# ---- refusals: nothing is written to the issues --------------------------------------------
+# A pin of a fix for an older line: the higher version was published before it.
+reset
+table "${alpha//1.9.0/1.9.1}" "$beta" "$gcloud"
+releases alpha \
+  "$(alpha_release 1.9.1 2026-11-10T00:00:00Z)" \
+  "$(alpha_release 1.10.0 2026-11-05T12:00:00Z)" \
+  "$(release 0.1 2019-01-01T00:00:00Z)"
+report
+expect_rc 0 "a higher version older than the pin is no failure"
+has body "offered: 1.10.0, released 2026-11-05" "a higher version published before the pin is offered"
+table "$alpha" "$beta" "$gcloud"
 
-refused() { # MESSAGE TEXT_IN_STDERR
-  expect_rc 1 "$1: refused"
-  untouched "$1: no issue is read or written"
-  has err "$2" "$1: says why"
+# A pin younger than 14 days (a security fix taken early) is simply not behind.
+young=$(alpha_release 1.9.0 2026-12-15T00:00:00Z)
+for also in "" "$(alpha_release 1.10.0 2026-12-20T00:00:00Z)" "$(alpha_release 1.8.0 2026-10-01T00:00:00Z)"; do
+  reset
+  releases alpha ${also:+"$also"} "$young"
+  report
+  expect_rc 0 "a young pin is no failure"
+  has out "no pin is behind" "and is not behind"
+  lacks out "Could not check" "and was checked"
+done
+
+# gcloud is checked by hand, so an open issue that names it is not closed.
+reset
+releases alpha "$pinned_alpha"
+jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
+report
+expect_rc 0 "an open issue that names gcloud"
+lacks calls "issue close" "it is not closed"
+lacks calls "issue edit" "and not rewritten"
+has out "Issue #7 stays open: it names gcloud" "the log says why"
+
+# Without a gcloud pin there is no by-hand line, and nothing keeps it open.
+reset
+table "$alpha" "$beta"
+jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
+report
+has calls "issue close" "no gcloud pin: the issue is closed"
+table "$alpha" "$beta" "$gcloud"
+
+# ---- one tool fails: the others are still reported -----------------------------------------
+
+beta_behind=$(release v2.1.0 2026-10-01T00:00:00Z "$(asset beta_linux_amd64 "")")
+failing() { # a fresh run in which beta is behind
+  reset
+  releases beta "$beta_behind" "$beta_current"
+}
+refused() { # MESSAGE TEXT_IN_STDERR: alpha fails, beta is behind
+  expect_rc 1 "$1: the run fails"
+  has err "$2" "$1: the log says why"
+  has title "Shipped tools: 1 pin is behind" "$1: the other pin is still counted"
+  has body "## beta 2.1.0" "$1: and listed"
+  has body "## Could not check" "$1: the issue says what was not checked"
+  has body "- alpha: " "$1: and names it"
+  lacks calls "issue close" "$1: nothing is closed"
 }
 for tag in 'v1.10.0; id' 'v1.10.0
-::add-mask::x' '$(id)' 'v1.10' 'v1.10.0-hotfix' ''; do
-  reset
+::add-mask::x' '$(id)' 'v1.10' 'v1.10.0-hotfix' 'www.example.test' ''; do
+  failing
   releases alpha "$(release "$tag" 2026-11-05T00:00:00Z)" "$pinned_alpha"
   report
   refused "tag $(printf '%q' "$tag")" "alpha: unexpected release tag"
   lacks err '$(id)' "the tag is not echoed raw"
+  [ -z "$tag" ] || lacks body "${tag:0:6}." "the tag stays out of the issue"
+  lacks body 'www.' "no upstream word becomes a link in the issue"
   if grep -q '^::add-mask' "$tmp/err" "$tmp/out"; then fail "a tag forged a workflow command"; else pass "no forged workflow command"; fi
 done
 
 for digest in "sha256:$(sha x | cut -c1-63)" "sha256:$(sha x) \`id\`" "md5:abc" "sha256:$(sha x)
 sha256:$(sha y)"; do
-  reset
+  failing
   releases alpha "$(release v1.10.0 2026-11-05T00:00:00Z "$(asset alpha_1.10.0_linux_x64.tar.gz "$digest")")" "$pinned_alpha"
   report
   refused "digest $(printf '%q' "${digest:0:20}")" "alpha: unexpected digest"
+  lacks body "## alpha" "no half of alpha's section is listed"
 done
 
-reset
+failing
 releases alpha "$(release v1.10.0 'yesterday $(id)' )" "$pinned_alpha"
 report
 refused "a date that is no timestamp" "alpha: unexpected release date"
 
-reset
+failing
 releases alpha
 report
 refused "no release at all" "alpha: no stable release"
 
-reset
+failing
+releases alpha "$(alpha_release 1.10.0 2026-12-20T00:00:00Z)"
+report
+refused "the pin gone and nothing old enough" "alpha: no stable release at least 14 days old"
+
+failing
 printf '{"message":"Not Found"}' >"$tmp/api/acme_alpha.json"
 report
 refused "an answer that is no list" "alpha: the release list is not the expected JSON"
 
-reset
+failing
 printf 'UPSTREAM not json' >"$tmp/api/acme_alpha.json"
 report
 refused "an answer that is no JSON" "alpha: the release list is not the expected JSON"
 lacks err UPSTREAM "the answer is not echoed"
 
-reset
+failing
 rm "$tmp/api/acme_alpha.json"
-report
+GITHUB_STEP_SUMMARY=$tmp/summary report
 refused "the API cannot be read" "alpha: cannot read the releases of acme/alpha"
-if [ "$(grep -c '^api ' "$tmp/calls")" = 3 ]; then pass "tried three times"; else fail "want 3 tries, got $(grep -c '^api ' "$tmp/calls")"; fi
+has summary "## Could not check" "the run's summary says it too"
+if [ "$(grep -c '^api repos/acme/alpha/' "$tmp/calls")" = 3 ]; then pass "tried three times"; else fail "want 3 tries"; fi
 behind
+
+# A command that fails inside one check must end that check: were set -e off
+# there, a failed sort would read as "not behind".
+failing
+mkdir -p "$tmp/nosort"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nosort/sort"
+chmod +x "$tmp/nosort/sort"
+releases beta "$beta_current"
+PATH="$tmp/nosort:$PATH" report
+expect_rc 1 "a command that fails inside a check: the run fails"
+has out "- alpha: the check stopped on an unexpected error" "and the tool is not taken as current"
+
+failing
+table "${alpha//1.9.0\",/1.9\$(id)\",}" "$beta"
+report
+refused "a pinned version that is not x.y.z" "alpha: unexpected pinned version"
+
+# Only gcloud is checked by hand. Another pin the script cannot follow has failed.
+mirror=$(pin mirror 1.0.0 https://example.com/mirror_amd64 https://example.com/mirror_arm64)
+moved=$(pin moved 1.0.0 $dl/moved/releases/download/v0.9.0/moved_amd64 $dl/moved/releases/download/v0.9.0/moved_arm64)
+failing
+table "$mirror" "$moved" "$beta" "$gcloud"
+report
+expect_rc 1 "an address that is no release of the pin: the run fails"
+has body "- mirror: its download address is not a release of the pinned version" "another host is a failed check"
+has body "- moved: its download address is not a release of the pinned version" "so is another version's tag"
+lacks body "mirror (pinned" "and is not put down as checked by hand"
+has body "- gcloud (pinned 571.0.0): not a GitHub release" "gcloud is"
+table "$alpha" "$beta" "$gcloud"
+
+# Nothing behind and one failure: never closed, never called current.
+reset
+releases beta "$beta_current"
+rm "$tmp/api/acme_alpha.json"
+jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind"}]' >"$tmp/issues.json"
+report
+expect_rc 1 "a failure with nothing behind"
+untouched "no issue is closed, rewritten or opened"
+has out "Shipped tools: 1 tool could not be checked" "the report says so"
+lacks out "no pin is behind" "and never that no pin is behind"
+lacks out "is current" "nor that the pins are current"
+
+reset
+rm "$tmp/api/acme_beta.json"
+report
+has out "Shipped tools: 2 tools could not be checked" "each failed tool is counted"
+has out "- beta: cannot read the releases of acme/beta" "and listed"
+releases beta "$beta_current"
+behind
+
+# ---- the whole run fails: nothing is written to the issues ---------------------------------
+
+refused_all() { # MESSAGE TEXT_IN_STDERR
+  expect_rc 1 "$1: refused"
+  untouched "$1: no issue is read or written"
+  has err "$2" "$1: says why"
+}
 
 # A table the reader no longer understands must not read as "all current".
 reset
 printf 'var shippedTools = []shippedTool{}\n' >"$tmp/pins.go"
 report
-refused "an empty table" "cannot read the pins"
+refused_all "an empty table" "cannot read the pins"
 
 reset
 table "$alpha" "${tab}${tab}Name: \"nofiles\", Description: \"x\","
 report
-refused "a tool with no files" "cannot read the pins"
-
-reset
-table "${alpha//1.9.0\",/1.9\$(id)\",}"
-report
-refused "a pinned version that is not x.y.z" "alpha: unexpected pinned version"
+refused_all "a tool with no files" "cannot read the pins"
 
 table "$alpha" "$beta" "$gcloud"
 reset

@@ -8,9 +8,11 @@
 # "check by hand". -i also keeps one issue up to date: opened or updated while a
 # pin is behind, closed once none is. -p only prints the pins it read.
 #
-# It REPORTS: it never edits a file and never downloads a release file. It exits
-# 1, before it touches the issue, on anything it cannot read or does not expect,
-# and 2 on bad usage.
+# It REPORTS: it never edits a file and never downloads a release file. A tool
+# whose answer it cannot read or does not expect is listed under "Could not
+# check", the others are still reported, and it exits 1 at the end; while one
+# has failed the issue is never closed. It also exits 1, before it touches the
+# issue, when it cannot read the pins, and 2 on bad usage.
 #
 # Every value from GitHub is matched against a strict pattern before it reaches a
 # command or the report. Release names and notes are never read.
@@ -40,6 +42,16 @@ die() {
 # A refused value is shown cut short and reduced to harmless characters: a log
 # line that starts with :: is a command to the runner.
 clean() { printf '%s' "${1:0:40}" | tr -c '0-9A-Za-z._-' '?'; }
+# One tool's check fails: refuse WHY [VALUE]. It runs in check's subshell. The
+# log gets the refused value; the report gets the fixed words only, so nothing
+# from upstream reaches the issue.
+refuse() {
+  local shown=""
+  [ "$#" -lt 2 ] || shown=" '$(clean "$2")'"
+  echo "shipped-tools: $(clean "$name"): $1$shown" >&2
+  echo "$1"
+  exit 1
+}
 
 # The pins, read from the Go table itself so there is one list of them: a line
 # `name version arch url` for each file. internal/library's tests compare this
@@ -88,104 +100,129 @@ cutoff=$(jq -rn --arg d "$today" --argjson age "$min_age_days" '
   | if ($t | strftime("%Y-%m-%d")) != $d then error("no such day") else $t - $age * 86400 | strftime("%Y-%m-%d") end
 ' 2>/dev/null) || usage
 
-behind=0 sections="" by_hand=""
-
-# check NAME: adds the tool to sections when it is behind, or to by_hand.
+# check NAME: prints nothing for a current pin, the tool's "## " section for one
+# that is behind, or its "- " line under "Check by hand".
 check() {
-  local name=$1 files pin repo="" url arch try json stable list tag published day v best="" best_day=""
-  [[ $name =~ $name_re ]] || die "unexpected tool name '$(clean "$name")'"
+  local name=$1 files pin repo="" url arch try json stable list since tag published day v top best="" best_day="" pinned=""
+  [[ $name =~ $name_re ]] || refuse "unexpected tool name"
   files=$(printf '%s\n' "$rows" | awk -F '\t' -v n="$name" '$1 == n')
   pin=$(printf '%s\n' "$files" | awk -F '\t' 'NR == 1 { print $2 }')
-  [[ $pin =~ $version_re ]] || die "$name: unexpected pinned version '$(clean "$pin")'"
+  [[ $pin =~ $version_re ]] || refuse "unexpected pinned version" "$pin"
 
   while IFS=$'\t' read -r _ _ arch url; do
     if [[ $url =~ $github_re ]] && [ "${BASH_REMATCH[2]}" = "$pin" ] &&
       { [ -z "$repo" ] || [ "$repo" = "${BASH_REMATCH[1]}" ]; }; then
       repo=${BASH_REMATCH[1]}
-    else
-      local note=""
-      [ "$name" != gcloud ] || note=" Check its Python range against the image."
-      by_hand+="- $name (pinned $pin): not a GitHub release.$note"$'\n'
+    elif [ "$name" = gcloud ]; then
+      echo "- $name (pinned $pin): not a GitHub release. Check its Python range against the image."
       return 0
+    else
+      refuse "its download address is not a release of the pinned version"
     fi
   done <<<"$files"
 
   for try in 1 2 3; do
     if json=$(gh api "repos/$repo/releases?per_page=$per_page"); then break; fi
-    [ "$try" -lt 3 ] || die "$name: cannot read the releases of $repo"
+    [ "$try" -lt 3 ] || refuse "cannot read the releases of $repo"
     sleep $((try * 10))
   done
 
-  # Only releases published since the pinned one: some publishers' old tags are
-  # not versions, and those must not fail the run for ever.
+  # Every version is compared, whenever it was published: a pin may be a fix for
+  # an older line. But some publishers' old tags are not versions, and those must
+  # not fail the run for ever, so each tag is marked as published since the
+  # pinned one or not. The letters in front keep a field from being empty, which
+  # `read` would skip.
   stable=$(printf '%s' "$json" | jq -c '
     if type != "array" then error("no list") else map(select(.draft == false and .prerelease == false)) end
-  ' 2>/dev/null) || die "$name: the release list is not the expected JSON"
+  ' 2>/dev/null) || refuse "the release list is not the expected JSON"
   list=$(printf '%s' "$stable" | jq -r --arg tag "v$pin" '
     (map(select(.tag_name == $tag)) | .[0].published_at // "") as $since
-    | .[] | select(.published_at >= $since) | [.tag_name, .published_at] | @tsv
-  ' 2>/dev/null) || die "$name: the release list is not the expected JSON"
-  [ -n "$list" ] || die "$name: no stable release in the list of $repo"
+    | .[] | [if .published_at >= $since then "new" else "old" end, "d\(.published_at // "")", "t\(.tag_name // "")"] | @tsv
+  ' 2>/dev/null) || refuse "the release list is not the expected JSON"
+  [ -n "$list" ] || refuse "no stable release in the list of $repo"
 
-  while IFS=$'\t' read -r tag published; do
-    [[ $tag =~ $tag_re ]] || die "$name: unexpected release tag '$(clean "$tag")'"
-    [[ $published =~ $stamp_re ]] || die "$name: unexpected release date '$(clean "$published")'"
+  while IFS=$'\t' read -r since published tag; do
+    published=${published#d} tag=${tag#t}
+    if ! [[ $tag =~ $tag_re ]]; then
+      [ "$since" = old ] && continue
+      refuse "unexpected release tag" "$tag"
+    fi
+    [[ $published =~ $stamp_re ]] || refuse "unexpected release date" "$published"
+    v=${tag#v}
+    [ "$v" != "$pin" ] || pinned=1
     day=${published:0:10}
     [[ $day > $cutoff ]] && continue
-    v=${tag#v}
     # The highest version, not the newest release: a fix for an older line may
-    # be published later.
-    if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best" "$v" | sort -V | tail -n 1)" = "$v" ]; then
-      best=$v best_day=$day
-    fi
+    # be published later. sort stands alone, so that set -e sees it fail.
+    top=$(printf '%s\n%s\n' "$best" "$v" | sort -V | tail -n 1)
+    if [ "$top" = "$v" ]; then best=$v best_day=$day; fi
   done <<<"$list"
-  [ -n "$best" ] || die "$name: no stable release at least $min_age_days days old in the list of $repo"
-  [ "$best" != "$pin" ] && [ "$(printf '%s\n%s\n' "$pin" "$best" | sort -V | tail -n 1)" = "$best" ] || return 0
+  if [ -z "$best" ]; then
+    # A pin younger than the rule, with nothing older listed, is not behind.
+    [ -z "$pinned" ] || return 0
+    refuse "no stable release at least $min_age_days days old in the list of $repo"
+  fi
+  top=$(printf '%s\n%s\n' "$pin" "$best" | sort -V | tail -n 1)
+  [ "$best" != "$pin" ] && [ "$top" = "$best" ] || return 0
 
   local section file digest
   section="## $name $best"$'\n\n'"- pinned: $pin"$'\n'"- offered: $best, released $best_day"$'\n'
   while IFS=$'\t' read -r _ _ arch url; do
-    [[ $arch =~ $name_re ]] || die "$name: unexpected processor '$(clean "$arch")'"
+    [[ $arch =~ $name_re ]] || refuse "unexpected processor" "$arch"
     # The new file is named as the pinned one, with the new version.
     file=${url##*/}
     file=${file//"$pin"/$best}
     digest=$(printf '%s' "$stable" | jq -r --arg tag "v$best" --arg file "$file" '
       [.[] | select(.tag_name == $tag) | .assets[] | select(.name == $file) | .digest // "none"] | .[0] // "missing"
-    ' 2>/dev/null) || die "$name: the release list is not the expected JSON"
+    ' 2>/dev/null) || refuse "the release list is not the expected JSON"
     case $digest in
     missing) digest="the release has no file of this name" ;;
     none) digest="GitHub gives no digest" ;;
     *)
-      [[ $digest =~ $digest_re ]] || die "$name: unexpected digest '$(clean "$digest")'"
+      [[ $digest =~ $digest_re ]] || refuse "unexpected digest" "$digest"
       digest="\`$digest\`"
       ;;
     esac
     section+="- $arch \`$file\`: $digest"$'\n'
   done <<<"$files"
-  section+="- release notes: https://github.com/$repo/releases/tag/v$best"$'\n'
-  sections+=$'\n'"$section"
-  behind=$((behind + 1))
+  section+="- release notes: https://github.com/$repo/releases/tag/v$best"
+  printf '%s\n' "$section"
 }
 
-# Not in a pipe or $(...): check keeps its findings in this shell, and die ends
-# the run.
+behind=0 failed=0 sections="" by_hand="" unchecked=""
 names=$(printf '%s\n' "$rows" | cut -f 1 | uniq)
 for name in $names; do
-  check "$name"
+  # A subshell, so that a failure ends this tool's check and no other. Not
+  # `check ... || ...` or `if check`: bash turns set -e off inside those.
+  set +e
+  result=$(
+    set -e
+    check "$name"
+  )
+  status=$?
+  set -e
+  if [ "$status" -ne 0 ]; then
+    unchecked+="- $(clean "$name"): ${result:-the check stopped on an unexpected error}"$'\n'
+    failed=$((failed + 1))
+    continue
+  fi
+  case $result in
+  "## "*)
+    sections+=$'\n'"$result"$'\n'
+    behind=$((behind + 1))
+    ;;
+  "- "*) by_hand+="$result"$'\n' ;;
+  esac
 done
 
-if [ -n "$by_hand" ]; then
-  by_hand=$'## Check by hand\n\n'"$by_hand"
-fi
-if [ "$behind" -eq 0 ]; then
-  title="$prefix no pin is behind"
-  body="Every pin that was checked is current."
-  [ -z "$by_hand" ] || body+=$'\n\n'"${by_hand%$'\n'}"
-else
+[ -z "$by_hand" ] || by_hand=$'## Check by hand\n\n'"$by_hand"
+[ -z "$unchecked" ] || unchecked=$'## Could not check\n\n'"$unchecked"
+if [ "$behind" -gt 0 ]; then
   if [ "$behind" -eq 1 ]; then title="$prefix 1 pin is behind"; else title="$prefix $behind pins are behind"; fi
   body="A newer stable release, at least $min_age_days days old, is out for these pins of \`internal/library/shipped_tools.go\`."$'\n'
   body+="$sections"
   [ -z "$by_hand" ] || body+=$'\n'"$by_hand"
+  [ -z "$unchecked" ] || body+=$'\n'"$unchecked"
   body+=$'\n'"## To bump (a reviewed change, never automatic)
 
 1. Read the release notes.
@@ -193,21 +230,42 @@ else
 3. Run \`go test ./internal/library/\`.
 
 This issue is updated by the weekly shipped-tools workflow and closed once the pins catch up."
+elif [ "$failed" -gt 0 ]; then
+  if [ "$failed" -eq 1 ]; then title="$prefix 1 tool could not be checked"; else title="$prefix $failed tools could not be checked"; fi
+  body=${by_hand:+"$by_hand"$'\n'}${unchecked%$'\n'}
+else
+  title="$prefix no pin is behind"
+  body="Every pin that was checked is current."
+  [ -z "$by_hand" ] || body+=$'\n\n'"${by_hand%$'\n'}"
 fi
 
 printf '%s\n\n%s\n' "$title" "$body"
 [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '## %s\n\n%s\n' "$title" "$body" >>"$GITHUB_STEP_SUMMARY"
-[ -n "$keep_issue" ] || exit 0
-
-# Search by title (the repo has more open issues than one page holds) and only
-# ever touch the bot's own issue, never a human one with the same title.
-open=$(gh issue list --state open --author app/github-actions --limit 20 \
-  --search 'in:title "Shipped tools:"' --json number,title \
-  --jq "[.[] | select(.title | test(\"^$prefix [0-9]+ pins? (is|are) behind\$\"))][0].number // empty")
-if [ "$behind" -eq 0 ]; then
-  [ -z "$open" ] || gh issue close "$open" --comment "$body"$'\n\n'"Closed by the weekly check."
-elif [ -n "$open" ]; then
-  gh issue edit "$open" --title "$title" --body "$body"
-else
-  gh issue create --title "$title" --body "$body"
-fi
+# Keeps the one issue. With nothing behind and a tool unchecked there is nothing
+# to say there: closing would call that pin current.
+keep() {
+  [ "$behind" -gt 0 ] || [ "$failed" -eq 0 ] || return 0
+  # Search by title (the repo has more open issues than one page holds) and only
+  # ever touch the bot's own issue, never a human one with the same title.
+  local found open="" names_gcloud=""
+  found=$(gh issue list --state open --author app/github-actions --limit 20 \
+    --search 'in:title "Shipped tools:"' --json number,title,body \
+    --jq '[.[] | select(.title | test("^Shipped tools: [0-9]+ pins? (is|are) behind$"))][0] // empty | "\(.number) \(.body // "" | contains("gcloud"))"')
+  [ -z "$found" ] || read -r open names_gcloud <<<"$found"
+  if [ "$behind" -gt 0 ]; then
+    if [ -n "$open" ]; then
+      gh issue edit "$open" --title "$title" --body "$body"
+    else
+      gh issue create --title "$title" --body "$body"
+    fi
+  elif [ -n "$open" ]; then
+    # Nothing here reads gcloud's releases, so it may still be behind.
+    if [ -n "$by_hand" ] && [ "$names_gcloud" = true ]; then
+      echo "Issue #$open stays open: it names gcloud, which is not checked here."
+    else
+      gh issue close "$open" --comment "$body"$'\n\n'"Closed by the weekly check."
+    fi
+  fi
+}
+if [ -n "$keep_issue" ]; then keep; fi
+[ "$failed" -eq 0 ] || exit 1

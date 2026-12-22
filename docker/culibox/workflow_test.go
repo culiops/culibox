@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -443,7 +444,8 @@ func TestShippedToolsWorkflowOnlyReports(t *testing.T) {
 		t.Error(msg)
 	}
 
-	// Each mutation must be reported, or the guard is worth nothing.
+	// Each mutation must be reported for its own reason, or the guard is worth
+	// nothing.
 	replace := func(old, repl string) string {
 		if !strings.Contains(wf, old) {
 			t.Fatalf("shipped-tools.yml lacks %q", old)
@@ -451,37 +453,103 @@ func TestShippedToolsWorkflowOnlyReports(t *testing.T) {
 		return strings.Replace(wf, old, repl, 1)
 	}
 	const run = "run: bash scripts/ci/shipped-tools.sh -i"
-	for what, mutated := range map[string]string{
-		"an unpinned action":       regexp.MustCompile(`@[0-9a-f]{40}`).ReplaceAllString(wf, "@v7"),
-		"a pull_request":           replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"),
-		"a push trigger":           replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n"),
-		"contents: write":          replace("      contents: read\n", "      contents: write\n"),
-		"another write grant":      replace("      issues: write\n", "      issues: write\n      actions: write\n"),
-		"a top-level write":        replace("  contents: read\n", "  contents: read\n  issues: write\n"),
-		"credentials kept":         replace("persist-credentials: false", "persist-credentials: true"),
-		"any branch":               replace("    if: github.ref == 'refs/heads/main'\n", ""),
-		"an expression":            replace(run, run+" ${{ github.ref_name }}"),
-		"an expression in a block": replace(run, "run: |\n          bash scripts/ci/shipped-tools.sh -i\n          echo ${{ github.ref_name }}"),
+	for what, tc := range map[string]struct{ wf, want string }{
+		"an unpinned action":  {regexp.MustCompile(`@[0-9a-f]{40}`).ReplaceAllString(wf, "@v7"), "not pinned"},
+		"a pull_request":      {replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"), `"pull_request"`},
+		"a push trigger":      {replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n"), "the triggers must be"},
+		"contents: write":     {replace("      contents: read\n", "      contents: write\n"), "the one write grant"},
+		"another write grant": {replace("      issues: write\n", "      issues: write\n      actions: write\n"), "the one write grant"},
+		"a top-level write":   {replace("  contents: read\n", "  contents: read\n  issues: write\n"), "a write grant is allowed only"},
+		"credentials kept":    {replace("persist-credentials: false", "persist-credentials: true"), "persist-credentials"},
+		"any branch":          {replace("    if: github.ref == 'refs/heads/main'\n", ""), "lacks"},
+		"an expression":       {replace(run, run+" ${{ github.ref_name }}"), "an expression inside run:"},
+		// A second step, so the wanted run line is still there.
+		"an expression in a block": {wf + "      - run: |\n          echo ${{ github.ref_name }}\n", "an expression inside run:"},
 	} {
-		if len(shippedToolsViolations(mutated)) == 0 {
-			t.Errorf("%s: no violation reported", what)
+		if got := strings.Join(shippedToolsViolations(tc.wf), "\n"); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a violation with %q, got %q", what, tc.want, got)
 		}
 	}
+}
 
-	// The script holds the one token that can write: it looks up its own issue by
-	// title, and it never writes code or fetches anything but the release lists.
-	s, err := os.ReadFile(shippedToolsScriptPath)
+// The only calls of gh the script may make, as what follows `gh ` on the line.
+// The API read is given to the end of its line: a flag such as -f or --input
+// turns it into a write. The others are prefixes, and their flags are its own.
+var (
+	shippedToolsGhRead   = `api "repos/$repo/releases?per_page=$per_page"); then break; fi`
+	shippedToolsGhIssues = []string{
+		"issue list --state open ",
+		"issue create --title ",
+		`issue edit "$open" --title `,
+		`issue close "$open" --comment `,
+	}
+	wfGhWord = regexp.MustCompile(`\bgh\b`)
+)
+
+// shippedToolsScriptViolations is what the weekly check's script must hold: it
+// has the one token that can write, so it looks up its own issue by title and it
+// never writes code or fetches anything but the release lists.
+func shippedToolsScriptViolations(script string) []string {
+	const name = "shipped-tools.sh"
+	var bad []string
+	code := workflowCode(script)
+	for _, want := range []string{"--search 'in:title", "--author app/github-actions"} {
+		if !strings.Contains(code, want) {
+			bad = append(bad, fmt.Sprintf("%s: lacks %q", name, want))
+		}
+	}
+	for _, banned := range []string{"git ", "curl", "wget", "eval "} {
+		if strings.Contains(code, banned) {
+			bad = append(bad, fmt.Sprintf("%s: must not contain %q", name, banned))
+		}
+	}
+	for _, line := range strings.Split(code, "\n") {
+		for _, at := range wfGhWord.FindAllStringIndex(line, -1) {
+			rest := strings.TrimLeft(line[at[1]:], " ")
+			known := rest == shippedToolsGhRead || slices.ContainsFunc(shippedToolsGhIssues, func(call string) bool {
+				return strings.HasPrefix(rest, call)
+			})
+			if !known {
+				bad = append(bad, fmt.Sprintf("%s: not one of the known gh calls: %q", name, strings.TrimSpace(line)))
+			}
+		}
+	}
+	return bad
+}
+
+func TestShippedToolsScriptOnlyReports(t *testing.T) {
+	b, err := os.ReadFile(shippedToolsScriptPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--search 'in:title", "--author app/github-actions"} {
-		if !strings.Contains(string(s), want) {
-			t.Errorf("shipped-tools.sh lacks %q", want)
-		}
+	script := string(b)
+	for _, msg := range shippedToolsScriptViolations(script) {
+		t.Error(msg)
 	}
-	for _, banned := range []string{"git ", "curl", "wget", "eval ", "--method", " -X "} {
-		if strings.Contains(workflowCode(string(s)), banned) {
-			t.Errorf("shipped-tools.sh must not contain %q", banned)
+
+	const read = `gh api "repos/$repo/releases?per_page=$per_page"`
+	if !strings.Contains(script, read) {
+		t.Fatalf("shipped-tools.sh lacks %q", read)
+	}
+	flagged := func(flag string) string { return strings.Replace(script, read, read+" "+flag, 1) }
+	for what, mutated := range map[string]string{
+		"a release":             script + "gh release create v1\n",
+		"a quoted gh":           script + "\"gh\" release create v1\n",
+		"through command":       script + "command gh release delete v1\n",
+		"a continued line":      script + "gh \\\n  release create v1\n",
+		"a label":               script + "gh label create x\n",
+		"after a known call":    script + "gh issue close \"$open\" --comment x; gh release create v1\n",
+		"another API call":      script + "gh api repos/o/r/issues -f title=x\n",
+		"a field on the read":   flagged("-f title=x"),
+		"a typed field":         flagged("-F title=x"),
+		"a long field":          flagged("--field title=x"),
+		"an input":              flagged("--input body.json"),
+		"a method":              flagged("-XDELETE"),
+		"a flag before the url": strings.Replace(script, read, `gh api -f a=b "repos/$repo/releases?per_page=$per_page"`, 1),
+	} {
+		got := strings.Join(shippedToolsScriptViolations(mutated), "\n")
+		if !strings.Contains(got, "not one of the known gh calls") {
+			t.Errorf("%s: want an unknown gh call, got %q", what, got)
 		}
 	}
 }
