@@ -2464,7 +2464,16 @@ function pfvCustomEnumField(rec, d, claude) {
       const why = optCustomReason(sel);
       ui.customBlocks[key] = why !== "";
       if (why === "") v.options[d.key] = text;
-      if (how === "type") { pfvPaint(); return; }
+      if (how === "type") {
+        // The id became valid: the refusal that held Save goes now, not at the next blur or Save.
+        if (why === "" && rec.ferrs.some((e) => pfvFieldIs(e.field, key))) {
+          rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, key));
+          rec.nudge = false;
+          if (box) box.clear();
+        }
+        pfvPaint();
+        return;
+      }
       if (how === "commit") { pfvChanged(rec, key); return; }
       rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, key));
       rec.nudge = false;

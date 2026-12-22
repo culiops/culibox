@@ -4954,8 +4954,11 @@ function buildSeg(el, choices, value, onChange) {
 // seeing the alternatives beats saving the space a select would — and
 // anything wider (the built-in Model) stays a plain <select> so it
 // cannot overflow a narrow column. A bool option is always a checkbox.
-function renderPfOptions(current) {
+function renderPfOptions(current, keepOpen) {
   current = current || {};
+  // keepOpen (the command field's re-render, from readForm's values): a Model with Other... open and an empty field is not in those
+  // values, so it is read from the controls on screen and drawn open again (the next Save is held for it, not "not set").
+  const live = keepOpen === true ? optCustomOpenState($("pf-options")) : {};
   const bin = $("pf-bin").value.trim();
   $("pf-options").replaceChildren(...optionDefs.filter((o) => optApplies(o, bin)).map((o) => {
     const row = document.createElement("div");
@@ -4976,7 +4979,8 @@ function renderPfOptions(current) {
       const choices = o.choices || [];
       if (optAllowsCustom(o)) {
         // The defs come from GET /api/options, where the key is allow_custom (optAllowsCustom reads both shapes).
-        ctrl = optSelectWithCustom(o, typeof current[o.key] === "string" ? current[o.key] : "", { none: "(not set)", selectClass: "fld", fieldClass: "fld", fieldId: "pf-opt-" + o.key + "-custom" });
+        const open = Object.prototype.hasOwnProperty.call(live, o.key);
+        ctrl = optSelectWithCustom(o, open ? live[o.key] : typeof current[o.key] === "string" ? current[o.key] : "", { none: "(not set)", other: open, selectClass: "fld", fieldClass: "fld", fieldId: "pf-opt-" + o.key + "-custom" });
       } else if (choices.length > 0 && choices.length <= 3) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
@@ -6375,6 +6379,10 @@ function pfMovedNote(text) {
 // [] for "Save without them"; a click on #pf-save passes its event, which is no answer).
 async function saveProfile(keep) {
   const keepHosts = Array.isArray(keep) ? keep : null;
+  // A typed model id that is empty or not an id holds Save (the reason is also under the field): never saved as "not set", never sent
+  // for the server to refuse, and checked before the keep-websites question so a held Save raises nothing else.
+  const idErr = optCustomBlock($("pf-options"));
+  if (idErr) { pfSaveError(idErr); return; }
   // A question on screen is answered by its own buttons (Save is hidden then, and off while it is asked): the plain Save never goes
   // past it, so a first credential is never saved unasked.
   const k = keepHosts ? null : pfKeepAsk(readForm());
@@ -6388,10 +6396,6 @@ async function saveProfile(keep) {
   setDialogError("settings-modal", "");
   pfMovedNote("");
   $("pf-stale").hidden = true;
-  // A typed model id that is empty or not an id holds Save (the reason is also under the field): never saved as "not set", never sent
-  // for the server to refuse.
-  const idErr = optCustomBlock($("pf-options"));
-  if (idErr) { pfSaveError(idErr); return; }
   if (!p.name || !p.bin) { pfSaveError("Name and Command are required."); return; }
   const rowsErr = rowError(pfEnvRows);
   if (rowsErr) { pfSaveError(rowsErr); return; }
@@ -6781,7 +6785,7 @@ $("pf-egress-open").addEventListener("change", () => {
 });
 // Re-scope the option list when the agent binary changes.
 $("pf-bin").addEventListener("input", () => {
-  renderPfOptions(readForm().options);
+  renderPfOptions(readForm().options, true);
   syncPfReplyable();
 });
 $("pf-cwd").addEventListener("change", () => {
@@ -7515,7 +7519,9 @@ function spawnSyncValues(again) {
   const moved = src.name !== spawnValuesOf;
   const root = $("spawn");
   const touched = {};
-  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1") touched[ctrl.dataset.key] = optCtrlValue(ctrl);
+  // An open Other... with an empty or invalid field has no value to keep (optCtrlValue says ""), so it is kept as it stands.
+  const open = optCustomOpenState(root);
+  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1" && !Object.prototype.hasOwnProperty.call(open, ctrl.dataset.key)) touched[ctrl.dataset.key] = optCtrlValue(ctrl);
   let acct = spawnAcctTouched && !$("spawn-account-row").hidden ? $("spawn-account").value : undefined;
   const plan = moved ? spawnTouchedPlan(touched, acct, src, accountsCache) : { options: touched, account: acct, dropped: [] };
   if (moved && acct !== undefined && plan.account === undefined) spawnAcctTouched = false; // dropped: the select shows the project's own
@@ -7530,6 +7536,11 @@ function spawnSyncValues(again) {
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
     else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
+    ctrl.dataset.touched = "1";
+  }
+  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
+    if (!Object.prototype.hasOwnProperty.call(open, ctrl.dataset.key)) continue;
+    optCustomSet(ctrl, open[ctrl.dataset.key], true);
     ctrl.dataset.touched = "1";
   }
   if (moved) spawnTouchedNoteSet(spawnTouchedNote(src.name, plan.dropped));

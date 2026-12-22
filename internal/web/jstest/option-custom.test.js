@@ -9,7 +9,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { Node } = require("./fakedom.js");
+const { Node, EvNode } = require("./fakedom.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const APP = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
@@ -46,7 +46,7 @@ function formPage(profile, desktop) {
   for (const f of ["spawnform.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   new vm.Script(["buildSeg", "isEffortOptionKey", "renderOptions", "getOptions", "optCtrlValue", "optCustomBlock"].map(appFn).join("\n"), { filename: "app.js" }).runInContext(ctx);
   const run = (code) => new vm.Script(code).runInContext(ctx);
-  return { box, els, run, at: (sel) => els.spawn.querySelector(sel), doc };
+  return { box, els, run, ctx, at: (sel) => els.spawn.querySelector(sel), doc };
 }
 const prof = (...options) => ({ name: "claude", claude: true, options });
 const optionTexts = (sel) => sel.children.map((o) => o.textContent);
@@ -361,4 +361,108 @@ test("the profile editor holds Save for a stored id that is not valid, with the 
   assert.strictEqual(t.at('[data-optkey="model"]').parent.querySelector(".opt-custom-hint").textContent, BAD_LINE);
   await t.run("saveProfile()");
   assert.deepStrictEqual(t.calls.errors, [BAD_LINE]);
+});
+
+
+// --- Fix round 2: an open, empty "Other..." survives a re-render of the options ------------------------------------------------------
+
+// The editor's real #pf-bin input listener (cut out of app.js) over the real options loop of readForm: the Model option comes back from
+// readForm().options as it does on the page (an empty Other... is not in it), and the listener re-renders the options from that.
+function binPage(defs, stored, extra) {
+  const calls = { errors: [], sent: 0, keepAsked: 0 };
+  const rfAt = APP.indexOf("function readForm() {");
+  const from = APP.indexOf("  const opts = {};", rfAt);
+  const to = APP.indexOf("if (Object.keys(opts).length) p.options = opts;", from) + "if (Object.keys(opts).length) p.options = opts;".length;
+  const realOptionsLoop = APP.slice(from, to);
+  const binEl = new EvNode("input");
+  binEl.value = "claude";
+  const t = editorPage(defs, {
+    readForm: undefined, pfKeepAsk: () => { calls.keepAsked++; return null; }, syncPfReplyable() {},
+    setDialogError: (id, m) => { if (m) calls.errors.push(m); }, pfMovedNote() {}, pfSaveError: (m) => calls.errors.push(m),
+    pfMovedLine: () => "", pfBoxReasons: () => [], keepMerge: (p) => p, cdSendProfile: async () => { calls.sent++; return {}; },
+  });
+  t.els["pf-bin"] = binEl;
+  Object.assign(t.els, { "pf-runtime": new Node("div"), "pf-stale": new Node("div") });
+  new vm.Script("function readForm() { const p = { name: '', bin: $('pf-bin').value };\n" + realOptionsLoop + "\n return p; }", { filename: "app.js:readForm" }).runInContext(t.ctx);
+  const at = APP.indexOf("async function saveProfile(");
+  new vm.Script(APP.slice(at, APP.indexOf("\n}\n", at) + 2), { filename: "app.js:saveProfile" }).runInContext(t.ctx);
+  const l = APP.indexOf('$("pf-bin").addEventListener("input", () => {');
+  assert.ok(l >= 0, "the #pf-bin listener is in app.js");
+  new vm.Script(APP.slice(l, APP.indexOf("\n});\n", l) + 5), { filename: "app.js:pf-bin" }).runInContext(t.ctx);
+  t.run("renderPfOptions(" + JSON.stringify(stored) + ")");
+  return Object.assign(t, { calls, binEl });
+}
+
+test("the editor: an open, empty Other... survives the command field's re-render, and Save is still held (a stored model is not cleared)", async () => {
+  const t = binPage(DEFS, { model: "opus" });
+  const first = t.at('[data-optkey="model"]');
+  first.value = "__other__";
+  first.onchange();
+  t.binEl.dispatchEvent({ type: "input" });
+  const sel = t.at('[data-optkey="model"]');
+  assert.notStrictEqual(sel, first, "the options were drawn again");
+  assert.strictEqual(sel.value, "__other__", "the control still reads Other...");
+  assert.strictEqual(sel.parent.querySelector(".opt-custom").hidden, false);
+  assert.strictEqual(sel.parent.querySelector(".opt-custom-hint").textContent, EMPTY_LINE);
+  await t.run("saveProfile()");
+  assert.deepStrictEqual(t.calls.errors, [EMPTY_LINE]);
+  assert.strictEqual(t.calls.sent, 0);
+  assert.strictEqual(t.calls.keepAsked, 0, "the typed-id check comes before the keep-websites question");
+  // A typed id comes through the same re-render, and a listed pick is not held.
+  sel.parent.querySelector("input").value = "claude-opus-5-6";
+  sel.parent.querySelector("input").oninput();
+  t.binEl.dispatchEvent({ type: "input" });
+  const again = t.at('[data-optkey="model"]');
+  assert.strictEqual(again.value, "__other__");
+  assert.strictEqual(again.parent.querySelector("input").value, "claude-opus-5-6");
+  again.value = "sonnet";
+  again.onchange();
+  t.binEl.dispatchEvent({ type: "input" });
+  assert.strictEqual(t.at('[data-optkey="model"]').value, "sonnet");
+});
+
+test("loading another profile into the editor does not carry the previous profile's open Other...", () => {
+  const t = binPage(DEFS, { model: "opus" });
+  const first = t.at('[data-optkey="model"]');
+  first.value = "__other__";
+  first.onchange();
+  t.run('renderPfOptions({ model: "haiku" })');
+  assert.strictEqual(t.at('[data-optkey="model"]').value, "haiku");
+});
+
+// spawnSyncValues (app.js), cut out: the form's own controls are drawn again from the project Start will run, and what the user touched
+// is put back. An empty Other... is a touch too: it must not come back as the first choice, which Start would take.
+function syncPage() {
+  const t = formPage(prof(MODEL), true);
+  const planned = prof(Object.assign({}, MODEL, { value: "" }));
+  planned.name = "other-project";
+  Object.assign(t.box, {
+    tierPlannedProfile: () => ({ profile: planned }), accountsCache: [], applySpawnCarry: () => undefined, paintSpawnAccount() {}, spawnTouchedNoteSet() {},
+  });
+  t.els["spawn-account-row"] = new Node("div");
+  t.els["spawn-account-row"].hidden = true;
+  const at = APP.indexOf("function spawnSyncValues(");
+  new vm.Script(APP.slice(at, APP.indexOf("\n}\n", at) + 2) + "\nvar spawnAcctTouched = false;", { filename: "app.js:spawnSyncValues" }).runInContext(t.ctx);
+  return t;
+}
+
+test("the spawn form: an open, empty Other... survives spawnSyncValues (a project Start runs changed), and Start is still held", () => {
+  const t = syncPage();
+  t.run("renderOptions()");
+  const first = t.at('[data-key="model"]');
+  first.value = "__other__";
+  first.onchange();
+  assert.strictEqual(t.run("optCustomBlock()"), EMPTY_LINE);
+  t.run("spawnSyncValues()");
+  const sel = t.at('[data-key="model"]');
+  assert.notStrictEqual(sel, first, "the options were drawn again");
+  assert.strictEqual(sel.value, "__other__", "still Other..., not the first choice");
+  assert.strictEqual(t.run("optCustomBlock()"), EMPTY_LINE, "Start is still held");
+  assert.strictEqual(sel.dataset.touched, "1");
+  // A typed id comes back typed.
+  sel.parent.querySelector("input").value = "claude-opus-5-6";
+  sel.parent.querySelector("input").oninput();
+  t.run("spawnValuesOf = 'claude'"); // the form shows the first project again
+  t.run("spawnSyncValues()");
+  assert.strictEqual(t.run("getOptions()").model, "claude-opus-5-6");
 });

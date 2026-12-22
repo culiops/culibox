@@ -42,4 +42,10 @@ test("saveProfile holds Save on a typed model id that is empty or invalid, befor
   assert.ok(at > 0, "saveProfile asks optCustomBlock about #pf-options");
   assert.ok(at < fn.indexOf("cdSendProfile("), "before the PUT");
   assert.ok(at < fn.indexOf("askConfirm("), "before the containment question");
+  assert.ok(at < fn.indexOf("pfKeepAsk("), "before the keep-websites question: a held Save raises nothing else");
+});
+
+test("the command field's re-render of the options carries the open Other... (renderPfOptions keepOpen), and loading a profile does not", () => {
+  assert.match(APP, /\$\("pf-bin"\)\.addEventListener\("input", \(\) => \{\s*renderPfOptions\(readForm\(\)\.options, true\);/);
+  assert.doesNotMatch(body(APP, "fillForm"), /renderPfOptions\([^)]*true/);
 });

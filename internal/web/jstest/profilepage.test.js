@@ -1470,6 +1470,27 @@ test("(not set) picked on purpose still clears the model, and a redraw while Oth
   assert.strictEqual(u.box.puts.length, 0);
 });
 
+test("after a held Save, typing a valid id takes the Fix the Model id first line away at once, not at the next blur", async () => {
+  const t = page({ optionDefs: CUSTOM_DEFS });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  field(t, "options.model").value = "__other__";
+  field(t, "options.model").onchange();
+  pickEffort(t, "low");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), false);
+  assert.strictEqual(texts(blockOf(t, "more"), "pfv-ferr").length, 1);
+  const i = customInput(t);
+  i.value = "Bad Id";
+  i.oninput();
+  assert.strictEqual(texts(blockOf(t, "more"), "pfv-ferr").filter((x) => x !== "").length, 1, "still invalid: the refusal stays");
+  i.value = "claude-opus-5-6";
+  i.oninput();
+  const shownRefusals = () => byCls(blockOf(t, "more"), "pfv-ferr").filter((n) => !n.hidden && n.textContent !== "").length;
+  assert.strictEqual(shownRefusals(), 0, "valid: the refusal is gone before the field is left");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), true);
+  assert.strictEqual(t.box.puts[0].options.model, "claude-opus-5-6");
+});
+
 test("a stored id that is not valid holds Save from the start, with the reason under the field", async () => {
   const t = page({ optionDefs: CUSTOM_DEFS });
   t.box.docs["aws-ops"] = Object.assign({}, DOCS["aws-ops"], { options: { model: "Claude Opus 5.6", effort: "high" } });

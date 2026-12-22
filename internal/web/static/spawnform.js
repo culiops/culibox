@@ -157,13 +157,24 @@ function optCustomReason(select) {
   if (t === "") return OPT_CUSTOM_EMPTY;
   return optCustomOK(t) ? "" : OPT_CUSTOM_BAD;
 }
-// optCustomSet: puts a value on the control (a remembered choice, a duplicated session, a kept touch): a listed value on its entry,
-// any other in the field under Other...
-function optCustomSet(select, value) {
+// optCustomOpenState: the controls under `root` that have Other... picked, as {key: the field's text (trimmed)}: empty and invalid text
+// included, which a value read (optCtrlValue, readForm) cannot say. A re-render of the options from live form state passes it back in
+// (optSelectWithCustom's `other`, optCustomSet's `open`), so an open, empty Other... is not redrawn as the first choice or as (not set).
+function optCustomOpenState(root) {
+  const out = {};
+  if (!root) return out;
+  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
+    if (ctrl.value === OPT_OTHER) out[ctrl.dataset.optkey || ctrl.dataset.key] = optCustomText(ctrl);
+  }
+  return out;
+}
+// optCustomSet: puts a value on the control (a remembered choice, a duplicated session, a kept touch): a listed value on its entry, any
+// other in the field under Other.... open: Other... whatever the value, even a listed one or "" (a re-render keeping what was on screen).
+function optCustomSet(select, value, open) {
   const v = String(value);
   if (!select.customField) { select.value = v; return; }
   const listed = Array.from(select.children).some((o) => o.value === v && o.value !== OPT_OTHER);
-  if (v === "" || listed) {
+  if (open !== true && (v === "" || listed)) {
     select.value = v;
     select.customWrap.hidden = true;
     return;
@@ -816,7 +827,7 @@ if (typeof module !== "undefined" && module.exports) {
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
-    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomSet, optSelectWithCustom,
+    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };
