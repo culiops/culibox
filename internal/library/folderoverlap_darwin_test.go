@@ -15,13 +15,15 @@ func TestFolderOverlapUnicodeForms(t *testing.T) {
 	if _, err := os.Stat(nfd); err != nil {
 		t.Skip("the volume tells the two forms apart: they are two folders")
 	}
-	for _, c := range []struct{ folder, place string }{
-		{nfc, nfd},
-		{nfc, nfd + "/ws"},
-		{nfc + "/bin", nfd},
+	for _, c := range []struct{ folder, place, how string }{
+		{nfc, nfd, "is"},
+		{nfc, nfd + "/ws", "holds"},
+		{nfc + "/bin", nfd, "is inside"},
 	} {
-		if _, over := OverlapsWritable(c.folder, []WritablePlace{{c.place, "workspace"}}); !over {
-			t.Errorf("OverlapsWritable(%+q, %+q) = false", c.folder, c.place)
+		// Not OverlapsWritable: it also says yes when it cannot tell.
+		o, err := findOverlap(c.folder, []WritablePlace{{c.place, "workspace"}}, noAlias{}, foldPaths)
+		if err != nil || o.how != c.how || o.unsure != "" {
+			t.Errorf("findOverlap(%+q, %+q) = %+v, %v; want %q", c.folder, c.place, o, err, c.how)
 		}
 	}
 }

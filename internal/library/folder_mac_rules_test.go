@@ -17,6 +17,9 @@ func TestMacFolderNotSharedCanBeAdded(t *testing.T) {
 	dir := f.tools(t, "tools")
 	f.shared = &box.NotSharedError{Dir: dir}
 	r := f.check(t, dir)
+	if ns := r.Folder.NotShared; ns == nil || ns.State != "not_shared" {
+		t.Fatalf("not shared = %+v, want the check to say so", ns)
+	}
 	got, err := f.add(r.Check, "tools")
 	if err != nil || len(got) != 1 || got[0].Source.Path != dir {
 		t.Fatalf("add = %+v, %v; want the folder in the Library", got, err)
@@ -34,8 +37,11 @@ func TestMacProgramIsFlaggedByTheCheck(t *testing.T) {
 	for _, p := range f.check(t, dir).Folder.Programs {
 		other[p.Name] = p.OtherSystem
 	}
-	if !other["mac-true"] || other["deploy.sh"] {
-		t.Fatalf("other system = %v, want the Mac program alone", other)
+	if flagged, listed := other["deploy.sh"]; !listed || flagged {
+		t.Fatalf("other system = %v, want deploy.sh listed and not flagged", other)
+	}
+	if !other["mac-true"] {
+		t.Fatalf("other system = %v, want the Mac program flagged", other)
 	}
 }
 
