@@ -906,10 +906,65 @@ func TestFolderCounts(t *testing.T) {
 		}
 	}
 	close(hang)
-	if got = c.Count([]string{"/hung"}, time.Minute); got["/hung"] != 1 {
-		t.Errorf("Count once it answers = %v", got)
+	// The next list after the end of that read counts again.
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if got = c.Count([]string{"/hung"}, time.Minute); got["/hung"] == 1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("Count once it answers = %v", got)
+		}
 	}
 	if n := asked.Load(); n > 2 { // the one that hung, and maybe one after it ended
 		t.Errorf("the hung folder was asked %d times", n)
 	}
+}
+
+// A count that never ends costs one list its wait, not every list, and the
+// folder is counted again some minutes later.
+func TestFolderCountThatNeverEnds(t *testing.T) {
+	folderLog(t)
+	const wait = 300 * time.Millisecond
+	hang := make(chan struct{})
+	defer close(hang)
+	var hung atomic.Bool
+	var asked atomic.Int32
+	hung.Store(true)
+	now := fixedNow
+	c := FolderCounts{now: func() time.Time { return now }, programs: func(p string) ([]string, error) {
+		if p == "/hung" {
+			asked.Add(1)
+			if hung.Load() {
+				<-hang
+			}
+		}
+		return []string{"x"}, nil
+	}}
+	list := func(what string, waits, known bool, reads int32) {
+		t.Helper()
+		start := time.Now()
+		got := c.Count([]string{"/hung", "/srv/tools"}, wait)
+		if took := time.Since(start); (took >= wait) != waits {
+			t.Errorf("%s took %v, want a wait: %v", what, took, waits)
+		}
+		if _, ok := got["/hung"]; ok != known || got["/srv/tools"] != 1 {
+			t.Errorf("%s = %v, want the hung folder known: %v", what, got, known)
+		}
+		if n := asked.Load(); n != reads {
+			t.Errorf("%s: %d reads so far, want %d", what, n, reads)
+		}
+	}
+	list("the first list", true, false, 1)
+	list("the second", false, false, 1)
+	now = now.Add(folderReadStale - time.Second)
+	list("one before the read is stale", false, false, 1)
+	now = now.Add(time.Second)
+	list("one with a new read that hangs too", true, false, 2)
+	list("the one after it", false, false, 2)
+	now = now.Add(2*folderReadStale - time.Second)
+	hung.Store(false) // the disk is well again; the two reads never end
+	list("one before the second read is stale", false, false, 2)
+	now = now.Add(time.Second)
+	list("one with a read that answers", false, true, 3)
+	list("the list after that", false, true, 4)
 }
