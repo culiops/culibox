@@ -1189,3 +1189,17 @@ test("anRangeEstLine: nothing when no part of the range is an estimate, one sent
   assert.strictEqual(anRangeEstLine({ estUsd: 3.2 }), "≈ $3.20 of this range was priced at a fallback rate. See Models.");
   assert.strictEqual(anRangeEstLine({ estUsd: 1234 }), "≈ $1.2k of this range was priced at a fallback rate. See Models.");
 });
+
+test("an estimate under half a cent shows no mark, no row title and no range line; from half a cent it shows all three with $0.01", () => {
+  assert.strictEqual(anEstMark({ est: 0.004 }), "");
+  assert.strictEqual(anEstMark({ est: 0.006 }), "≈");
+  assert.strictEqual(anRangeEstLine({ estUsd: 0.004 }), "");
+  assert.strictEqual(anRangeEstLine({ estUsd: 0.006 }), "≈ $0.01 of this range was priced at a fallback rate. See Models.");
+  const row = (est) => anModelTableRow({ model: "claude-opus-5-7", cost: 10, est, sessions: 1, prompts: 1, tokens: 10 }, { totalCost: 10 }, {});
+  const tiny = row(0.004);
+  assert.strictEqual(tiny.cost, "$10.00");
+  assert.ok(!("costTitle" in tiny), "no title under half a cent");
+  const small = row(0.006);
+  assert.strictEqual(small.cost, "≈$10.00");
+  assert.ok(small.costTitle.includes("$0.01"), small.costTitle);
+});

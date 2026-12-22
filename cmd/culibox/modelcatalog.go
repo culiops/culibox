@@ -48,6 +48,19 @@ func (c *catalogState) get() string {
 	return ""
 }
 
+// catalogStartState is the state the pricing endpoint reports from daemon start:
+// "off" when the switch is off, whatever the cache file says (the first pass is
+// minutes away), else the state the cache holds ("" with no cache yet).
+func catalogStartState(cfg config.Config, c *modelcatalog.Cache) string {
+	if !cfg.ModelCatalogCheckOn() {
+		return modelcatalog.ClassOff
+	}
+	if c == nil {
+		return ""
+	}
+	return c.Prices.State
+}
+
 // logCatalogLoad logs a cache that could not be read as a fixed text: never the
 // error itself, which may carry a path or a value from the file.
 func logCatalogLoad(err error, logf func(string, ...any)) {

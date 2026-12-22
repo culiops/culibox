@@ -537,7 +537,7 @@ func TestCatalogStateIsWiredToTheServer(t *testing.T) {
 	src := strings.Join(code, "\n")
 	for _, want := range []string{
 		"srv.PricesState = catalogPrices.get",
-		"catalogPrices.set(catalogCache.Prices.State)",
+		"catalogPrices.set(catalogStartState(cfg, catalogCache))",
 		"modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), &catalogPrices, log.Printf)",
 	} {
 		if !strings.Contains(src, want) {
@@ -548,5 +548,27 @@ func TestCatalogStateIsWiredToTheServer(t *testing.T) {
 	a, p := strings.Index(src, "srv.Analytics = svc"), strings.Index(src, "srv.PricesState = ")
 	if a < 0 || p < a || p-a > 400 {
 		t.Errorf("srv.PricesState is not set right after srv.Analytics (analytics %d, prices %d)", a, p)
+	}
+}
+
+// With the switch off the state is "off" from the start, whatever the cache
+// file says: the first pass is two minutes away and the page must not read
+// "not checked yet" in the meantime. With the switch on the cache's state stands.
+func TestCatalogStartStateIsOffWhenTheSwitchIsOff(t *testing.T) {
+	off, on := false, true
+	for _, cacheState := range []string{"", modelcatalog.ClassOK, modelcatalog.ClassFormatChanged} {
+		c := &modelcatalog.Cache{}
+		c.Prices.State = cacheState
+		if got := catalogStartState(config.Config{ModelCatalogCheck: &off}, c); got != modelcatalog.ClassOff {
+			t.Errorf("switch off, cache %q: state = %q, want %q", cacheState, got, modelcatalog.ClassOff)
+		}
+		for _, cfg := range []config.Config{{}, {ModelCatalogCheck: &on}} {
+			if got := catalogStartState(cfg, c); got != cacheState {
+				t.Errorf("switch on, cache %q: state = %q, want the cache's", cacheState, got)
+			}
+		}
+	}
+	if got := catalogStartState(config.Config{ModelCatalogCheck: &off}, nil); got != modelcatalog.ClassOff {
+		t.Errorf("switch off, no cache: state = %q, want off", got)
 	}
 }

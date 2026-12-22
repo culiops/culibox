@@ -312,9 +312,13 @@ const AN_COPY = {
   },
 };
 
-// anEstMark: "≈" for a normalised model row whose cost includes an estimate (est > 0), "" for any other. It prefixes the dollar
-// figure in a right-aligned cell, so the digits keep their column.
-function anEstMark(x) { return x && x.est > 0 ? AN_COPY.price.mark : ""; }
+// anEstShown: an estimated part is shown only when it reads as at least $0.01. Under half a cent it would print "≈ $0.00".
+// The one threshold for the row mark, the row title and the range line.
+function anEstShown(n) { return n >= 0.005; }
+
+// anEstMark: "≈" for a normalised model row whose cost includes an estimate that reads as at least $0.01, "" for any other. It
+// prefixes the dollar figure in a right-aligned cell, so the digits keep their column.
+function anEstMark(x) { return x && anEstShown(x.est) ? AN_COPY.price.mark : ""; }
 
 // anPriceSourceLine: the line under the Models table, from GET /api/analytics/pricing's {source, readAt, state}. The page's table
 // says its read date (and a later failure, as the last good table stays in use); the built-in table says its date and why the page
@@ -338,7 +342,7 @@ function anPriceSourceLine(p) {
 // anRangeEstLine: the one line the page shows on every view when part of the range on screen was priced at a fallback rate; ""
 // when none was (or there is no answer).
 function anRangeEstLine(p) {
-  return p && p.estUsd > 0 ? AN_COPY.price.rangeLine.replace("{usd}", usd(p.estUsd)) : "";
+  return p && anEstShown(p.estUsd) ? AN_COPY.price.rangeLine.replace("{usd}", usd(p.estUsd)) : "";
 }
 
 // anPct: v as a whole percent of total, "59%".

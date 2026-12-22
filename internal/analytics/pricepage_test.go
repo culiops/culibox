@@ -254,3 +254,47 @@ func TestParsePricePageFile(t *testing.T) {
 		t.Error("opus-5-6 missing")
 	}
 }
+
+// A page cut off anywhere is either refused or gives only prices the whole page
+// gives: a half-read table must never produce a changed price or a new key.
+func TestParsePricePageEveryPrefix(t *testing.T) {
+	full := withRows()
+	want, err := ParsePricePage(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBy := byKey(t, want)
+	for n := 0; n < len(full); n++ {
+		es, err := ParsePricePage(full[:n])
+		if err != nil {
+			if !errors.Is(err, ErrPriceFormat) {
+				t.Fatalf("prefix %d: error %v, want ErrPriceFormat", n, err)
+			}
+			continue
+		}
+		for _, e := range es {
+			w, ok := wantBy[e.Key]
+			if !ok {
+				t.Fatalf("prefix %d: key %s is not in the full parse", n, e.Key)
+			}
+			if e != w {
+				t.Fatalf("prefix %d: %s = %+v, the full page gives %+v", n, e.Key, e, w)
+			}
+		}
+	}
+}
+
+// A second table with the same header could be a regional or other variant
+// whose rows pass every check, so the page is refused.
+func TestParsePricePageRefusesTheHeaderTwice(t *testing.T) {
+	page := string(withRows())
+	second := priceHeader +
+		"| Claude Opus 5.6 | $5 / MTok | $6.25 / MTok | $10 / MTok | $0.25 / MTok | $25 / MTok |\n" +
+		"| Claude Sonnet 5.5 | $3 / MTok | $3.75 / MTok | $6 / MTok | $0.15 / MTok | $15 / MTok |\n"
+	if _, err := ParsePricePage([]byte(page + "\n## Another region\n\n" + second)); !errors.Is(err, ErrPriceFormat) {
+		t.Fatalf("a page with the header twice: err = %v, want ErrPriceFormat", err)
+	}
+	if _, err := ParsePricePage([]byte(page)); err != nil {
+		t.Fatalf("the page with the header once: %v", err)
+	}
+}

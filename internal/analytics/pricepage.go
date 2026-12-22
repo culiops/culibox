@@ -51,15 +51,23 @@ type priceRow struct {
 // ParsePricePage reads the model price table out of the pricing page's
 // markdown. A row is used only when it is in the known form; any other row is
 // left out and the rest still parse. A page that does not look like the
-// pricing page, or has too few good rows, returns ErrPriceFormat: a changed
-// page must never produce a wrong price.
+// pricing page, has the price header more than once, or has too few good rows,
+// returns ErrPriceFormat: a changed page must never produce a wrong price.
 func ParsePricePage(md []byte) ([]PriceEntry, error) {
 	lines := strings.Split(string(md), "\n")
-	start := -1
-	for i := 0; i+1 < len(lines); i++ {
-		if headerIs(lines[i]) && reTableDivide.MatchString(strings.TrimSpace(lines[i+1])) {
+	start, headers := -1, 0
+	for i := 0; i < len(lines); i++ {
+		if !headerIs(lines[i]) {
+			continue
+		}
+		headers++
+		if headers > 1 {
+			// The exact header twice: the second table could be a regional or
+			// other variant whose rows would pass every check below.
+			return nil, ErrPriceFormat
+		}
+		if start < 0 && i+1 < len(lines) && reTableDivide.MatchString(strings.TrimSpace(lines[i+1])) {
 			start = i + 2
-			break
 		}
 	}
 	if start < 0 {
