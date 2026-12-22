@@ -129,7 +129,11 @@ const maxLinkHops = 40
 // path is joined on unchanged (nothing absent can be a link). Any other failure
 // (EACCES, ELOOP, a component that is not a directory, too many hops) is an
 // error: the caller must not guess where the path leads.
-func resolvePath(p string) (string, error) {
+func resolvePath(p string) (string, error) { return walkPath(p, nil) }
+
+// walkPath is resolvePath; met, when set, gets the path of every link it
+// follows, with the links above it resolved.
+func walkPath(p string, met func(link string)) (string, error) {
 	if !filepath.IsAbs(p) {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -160,6 +164,9 @@ func resolvePath(p string) (string, error) {
 		if st.Mode()&fs.ModeSymlink != 0 {
 			if hops++; hops > maxLinkHops {
 				return "", fmt.Errorf("%s: too many levels of symbolic links", p)
+			}
+			if met != nil {
+				met(next)
 			}
 			target, err := os.Readlink(next)
 			if err != nil {

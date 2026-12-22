@@ -338,9 +338,9 @@ func (c *cloneReview) Changes(ctx context.Context, sel web.CloneReviewSel) (web.
 
 // hostFiles is the list for commits base..tip of the repo, from the cache while
 // it is fresh and keyed by both commit ids and the program folders. The list is
-// made from the commit ids, not the ref names, so a branch that moves while it runs cannot put new
-// rows under an old key. A list that failed is never cached: the next look asks
-// again.
+// made from the commit ids, not the ref names, so a branch that moves while it
+// runs cannot put new rows under an old key. A list that failed is never
+// cached: the next look asks again.
 func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.HostFiles {
 	tools := c.hooks.toolFolders()
 	k := hostFilesKey{of: of, base: baseSha, tip: tip, tools: toolsKey(tools)}

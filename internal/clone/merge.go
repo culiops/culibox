@@ -654,6 +654,17 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return m.result(MergeFilter, "a file the commits change has a git filter attribute (e.g. Git LFS)", filtered)
 	}
 
+	// 4b'. No program folder of the Library, nor a file a program there links
+	// to. After the rules above, so an older reason keeps its name.
+	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
+	if len(denied) > 0 {
+		return m.result(MergeGuarded, "the commits touch a "+box.ToolFolderKind+
+			" of your Library, or a file a program there links to; merge by hand", denied)
+	}
+	if err := rules.tools.err; err != nil {
+		return m.failed("cannot check what your Library's programs link to", err)
+	}
+
 	// 4c. The handback inspection of the range; anything short of a clean,
 	// complete scan refuses. A scan that found none but could not finish (a
 	// deadline, a git failure) is run again; flags found are held above.
@@ -766,9 +777,9 @@ func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mer
 // hostRules is what the guard knows about the host: the git config the user's
 // git reads, the files CLAUDE.md imports, the files the agent configs name, the
 // Library's program folders, and (after buildLinks and setIgnored) the links
-// protected names lead through and the paths the ignore rules match. It is built once per repo and says, for a
-// path of a range, why host tools would load or run it (kind). check refuses on
-// it; ListHostFiles (#405) lists by it.
+// protected names lead through and the paths the ignore rules match. It is
+// built once per repo and says, for a path of a range, why host tools would
+// load or run it (kind). check refuses on it; ListHostFiles (#405) lists by it.
 type hostRules struct {
 	gc          *gitConfigScan
 	agentDenied func(p string) bool
@@ -813,8 +824,7 @@ func (m *merger) buildLinks(r *hostRules) *MergeResult {
 // stageOne is the guard's first test of one entry of a range, and the kind of
 // the first rule that matched, in the order the guard asks: a gitlink, the
 // MergeDeny tables and the hooks dirs, a git config file, a CLAUDE.md import,
-// a file an agent config names, a plain word of a git program value, a program
-// folder of the Library (last, so an older reason keeps its name).
+// a file an agent config names, a plain word of a git program value.
 func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 	if gitlink {
 		return KindSubmodule, true
@@ -831,8 +841,6 @@ func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 		return KindNamed, true
 	case r.gc.plain.denied(p):
 		return KindGit, true
-	case r.tools.denied(p):
-		return KindTools, true
 	}
 	return "", false
 }
@@ -847,7 +855,8 @@ func (r *hostRules) setIgnored(paths []string) {
 
 // kind is the kind of a path of a range (gitlink: either side of the change is
 // a submodule), the first of stageOne, a file a protected name links to (after
-// buildLinks), a path the ignore rules match (after setIgnored).
+// buildLinks), a path the ignore rules match (after setIgnored), a program
+// folder of the Library (last, so an older reason keeps its name).
 func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 	if k, ok := r.stageOne(p, gitlink); ok {
 		return k, true
@@ -857,6 +866,9 @@ func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 	}
 	if r.ignore[p] {
 		return KindIgnored, true
+	}
+	if r.tools.denied(p) {
+		return KindTools, true
 	}
 	return "", false
 }

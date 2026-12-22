@@ -724,6 +724,9 @@ func (d *docsRun) process() string {
 	if mres != nil {
 		return Sanitize(mres.Detail)
 	}
+	if rules.tools.err != nil {
+		return Sanitize("cannot check what your Library's programs link to: " + rules.tools.err.Error())
+	}
 	d.rules = rules
 	// A dir of the destination that is a link or a file: git refuses every path
 	// beyond a link ("beyond a symbolic link"), which would fail the whole run,
@@ -857,13 +860,14 @@ func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
 }
 
 // hostLoaded reports whether rel is counted as a file host tools load: an
-// agent instruction name, or a path the merge guard denies.
+// agent instruction name, a path the merge guard denies, or one of a program
+// folder of the Library.
 func (d *docsRun) hostLoaded(rel string) bool {
 	if agentInstructionName(path.Base(rel)) {
 		return true
 	}
 	_, denied := d.rules.stageOne(rel, false)
-	return denied
+	return denied || d.rules.tools.denied(rel)
 }
 
 // where names a refused path in the end-state line: the file name of an agent

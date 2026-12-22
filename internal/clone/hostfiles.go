@@ -29,7 +29,7 @@ const (
 	KindNamed     Kind = "named"     // a file a host tool's settings name (a hook script, a server command)
 	KindLink      Kind = "link"      // a file a protected name links to
 	KindIgnored   Kind = "ignored"   // matches the host's ignore rules (folders host tools load from)
-	KindTools     Kind = "tools"     // in a program folder of the Library: box sessions run what is there
+	KindTools     Kind = "tools"     // in a program folder of the Library, or a file a program there links to
 )
 
 var kindOrder = []Kind{KindSubmodule, KindAgent, KindMCP, KindEnv, KindMise, KindHooks, KindPackage,
@@ -166,16 +166,20 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 	if res := m.buildLinks(rules); res != nil {
 		return failRes(res)
 	}
+	if rules.tools.err != nil {
+		return failErr("cannot check what your Library's programs link to", rules.tools.err)
+	}
 
 	var rows []HostFile
 	seen := map[string]bool{}
 	for _, e := range entries {
 		// As the guard asks: every entry, a path can appear twice (a file, then a
-		// gitlink); only hits dedup.
+		// gitlink); only hits dedup. A program folder's path waits for the ignore
+		// rules below, an older reason.
 		if seen[e.path] {
 			continue
 		}
-		if k, ok := rules.kind(e.path, e.gitlink); ok {
+		if k, ok := rules.kind(e.path, e.gitlink); ok && k != KindTools {
 			seen[e.path] = true
 			rows = append(rows, HostFile{Path: e.path, Kind: k})
 		}

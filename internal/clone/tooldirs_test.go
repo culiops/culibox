@@ -2,10 +2,15 @@ package clone
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 func TestToolRule(t *testing.T) {
@@ -62,6 +67,120 @@ func TestToolRule(t *testing.T) {
 	}
 }
 
+// The same directory under another path (a bind mount, macOS's
+// /System/Volumes/Data): no string compare matches, its identity does.
+func TestToolRuleSameDirectory(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of := filepath.Join(base, "work", "repo")
+	if err := os.MkdirAll(filepath.Join(of, "tools"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// /data<p> is p, as a second mount of the disk shows it.
+	stat := func(p string) (fs.FileInfo, error) {
+		if r, ok := strings.CutPrefix(p, "/data"); ok {
+			p = r
+		}
+		return os.Stat(p)
+	}
+	r := toolRuleWith(of, []string{"/data" + of + "/tools", "/data" + of + "/gone/bin"}, stat)
+	if !r.denied("tools/x") || !r.denied("gone/bin/x") || r.denied("a.txt") {
+		t.Errorf("rule = %+v, want tools and gone/bin and nothing else", r)
+	}
+	if r := toolRuleWith(of, []string{"/data" + base + "/work"}, stat); !r.denied("a.txt") {
+		t.Errorf("rule = %+v, want every path: the folder holds the repository", r)
+	}
+	if r := toolRuleWith(of, []string{"/data" + base + "/other"}, stat); r.denied("a.txt") {
+		t.Errorf("rule = %+v, want nothing", r)
+	}
+}
+
+func symlink(t *testing.T, target, p string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Skip("no symlinks")
+	}
+}
+
+// A program of the folder that is a link to a file of the repository runs that
+// file: what the direct entries lead to is held back too.
+func TestToolRuleLinkedPrograms(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of, bin := filepath.Join(base, "repo"), filepath.Join(base, "bin")
+	for _, d := range []string{filepath.Join(of, "src"), filepath.Join(of, "lib"), filepath.Join(bin, "deep")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink(t, "../src/deploy.sh", filepath.Join(of, "tools", "deploy")) // not there yet: a merge would make it
+	symlink(t, filepath.Join(of, "cur", "run"), filepath.Join(bin, "run"))
+	symlink(t, "v1", filepath.Join(of, "cur")) // a link on the way
+	symlink(t, "../repo/lib", filepath.Join(bin, "lib"))
+	symlink(t, base, filepath.Join(bin, "above"))
+	symlink(t, "../../repo/only-deep", filepath.Join(bin, "deep", "x"))
+
+	r := newToolRule(of, []string{filepath.Join(of, "tools"), bin})
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	for _, p := range []string{"src/deploy.sh", "src", "v1/run", "cur", "lib/x", "tools/deploy"} {
+		if !r.denied(p) {
+			t.Errorf("%s passes, want denied", p)
+		}
+	}
+	// A folder's link to a place that holds the repository is not a program, and
+	// deeper links are not followed.
+	for _, p := range []string{"src/other.sh", "v1/other", "only-deep", "a.txt"} {
+		if r.denied(p) {
+			t.Errorf("%s is denied, want it to pass", p)
+		}
+	}
+	if r := newToolRule(of, []string{bin}); r.denied("src/deploy.sh") {
+		t.Error("src/deploy.sh is denied by a folder that has no link to it")
+	}
+}
+
+func TestToolRuleUnreadableFolder(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of, bin := filepath.Join(base, "repo"), filepath.Join(base, "bin")
+	for _, d := range []string{of, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range toolEntriesMax {
+		if err := os.WriteFile(filepath.Join(bin, fmt.Sprint(i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := newToolRule(of, []string{bin, filepath.Join(base, "gone")}); r.err != nil {
+		t.Errorf("%d entries and a missing folder: %v, want no error", toolEntriesMax, r.err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "one-more"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := newToolRule(of, []string{bin}); r.err == nil || !strings.Contains(r.err.Error(), bin) {
+		t.Errorf("past the cap: err = %v, want one that names the folder", r.err)
+	}
+	// Not a folder any more, and a link that loops.
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := newToolRule(of, []string{file}); r.err == nil {
+		t.Error("a file in the folder's place: no error")
+	}
+	symlink(t, "loop", filepath.Join(base, "loops", "loop"))
+	if r := newToolRule(of, []string{filepath.Join(base, "loops")}); r.err == nil {
+		t.Error("a link that loops: no error")
+	}
+}
+
 func TestDocsHomeSkipsToolFolder(t *testing.T) {
 	t.Parallel()
 	f := newDocsFx(t)
@@ -101,6 +220,31 @@ func TestDocsHomeToolFolderIsTheRepository(t *testing.T) {
 		if _, ok := f.read(p); ok {
 			t.Errorf("%s came home", p)
 		}
+	}
+}
+
+// A doc a program folder links to, and a folder that cannot be read.
+func TestDocsHomeToolFolderLinks(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	bin := filepath.Join(filepath.Dir(f.of), "bin")
+	symlink(t, filepath.Join(f.of, "out", "hosts.csv"), filepath.Join(bin, "hosts"))
+	f.toolDirs = []string{bin}
+	f.box("out/hosts.csv", "h\n")
+	f.box("out/x.md", "x\n")
+	wantCounts(t, f.run(), 1, 0, 0, 1)
+	if _, ok := f.read("out/hosts.csv"); ok {
+		t.Error("a file a program folder links to came home")
+	}
+
+	symlink(t, "loop", filepath.Join(bin, "loop"))
+	f.box("out/y.md", "y\n")
+	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, ToolDirs: f.toolDirs})
+	if !strings.Contains(res.Error, bin) || res.Copied != 0 {
+		t.Errorf("result = %+v, want an error that names the folder and nothing copied", res)
+	}
+	if _, ok := f.read("out/y.md"); ok {
+		t.Error("a doc came home though the folder could not be read")
 	}
 }
 
@@ -181,35 +325,190 @@ func TestMergeHomeRefusesToolFolder(t *testing.T) {
 	wantMergeReason(t, x.runTools(&auditRec{}), MergeFlagged)
 }
 
-// Every other change in a program folder: a data file, a deletion, a file no
-// longer there at the tip, and a link that takes the place of a folder on its path.
+// Every other way a range changes what is in a program folder.
 func TestMergeHomeRefusesToolFolderChanges(t *testing.T) {
 	t.Parallel()
-	for name, commit := range map[string]func(x *mergeFx){
-		"edit":   func(x *mergeFx) { x.box("main", map[string]string{"tools/bin/run": "changed"}) },
-		"delete": func(x *mergeFx) { x.box("main", map[string]string{"tools/bin/run": ""}) },
-		"add then delete": func(x *mergeFx) {
+	side := func(x *mergeFx, start string, f func()) {
+		fixtureGit(t, x.of, "checkout", "-q", "-b", "side", start)
+		f()
+		fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", x.out("rev-parse", "HEAD"))
+		fixtureGit(t, x.of, "checkout", "-q", "-f", "main")
+		fixtureGit(t, x.of, "branch", "-q", "-D", "side")
+	}
+	commit := func(x *mergeFx) { fixtureGit(t, x.of, "commit", "-q", "-m", "box") }
+	for _, c := range []struct {
+		name string
+		path string // the one named
+		box  func(x *mergeFx)
+	}{
+		{"edit", "tools/bin/run", func(x *mergeFx) { x.box("main", map[string]string{"tools/bin/run": "changed"}) }},
+		{"delete", "tools/bin/run", func(x *mergeFx) { x.box("main", map[string]string{"tools/bin/run": ""}) }},
+		{"add then delete", "tools/bin/new", func(x *mergeFx) {
 			x.box("main", map[string]string{"tools/bin/new": "n"}, map[string]string{"tools/bin/new": ""})
-		},
+		}},
+		{"rename in", "tools/bin/a", func(x *mergeFx) {
+			side(x, "main", func() { fixtureGit(t, x.of, "mv", "a.txt", "tools/bin/a"); commit(x) })
+		}},
+		{"rename out", "tools/bin/run", func(x *mergeFx) {
+			side(x, "main", func() { fixtureGit(t, x.of, "mv", "tools/bin/run", "run"); commit(x) })
+		}},
+		{"mode only", "tools/bin/run", func(x *mergeFx) {
+			side(x, "main", func() { fixtureGit(t, x.of, "update-index", "--chmod=+x", "tools/bin/run"); commit(x) })
+		}},
+		{"another case", "Tools/BIN/new", func(x *mergeFx) { x.box("main", map[string]string{"Tools/BIN/new": "n"}) }},
+		{"a link in place of the parent", "tools", func(x *mergeFx) {
+			side(x, "main~1", func() {
+				symlink(t, "evil", filepath.Join(x.of, "tools"))
+				fixtureGit(t, x.of, "add", "--", "tools")
+				commit(x)
+				fixtureGit(t, x.of, "merge", "-q", "-s", "ours", "-m", "m", "main")
+			})
+		}},
+		// The first-parent log does not list what comes back this way.
+		{"an old version through a merge commit", "tools/bin/run", func(x *mergeFx) {
+			old := x.tip()
+			x.commit("newer", map[string]string{"tools/bin/run": "newer"})
+			tree := x.out("rev-parse", old+"^{tree}")
+			fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", x.out("commit-tree", tree, "-p", old, "-p", x.tip(), "-m", "m"))
+		}},
 	} {
-		x := newMergeFx(t, "main")
-		x.commit("tools", map[string]string{"tools/bin/run": "r"})
-		commit(x)
-		if got := x.runTools(&auditRec{}, filepath.Join(x.of, "tools", "bin")); got == nil || got.Reason != MergeGuarded {
-			t.Errorf("%s: %+v, want guarded", name, got)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			x := newMergeFx(t, "main")
+			x.commit("tools", map[string]string{"tools/bin/run": "r"})
+			c.box(x)
+			before := x.tip()
+			got := x.runTools(&auditRec{}, filepath.Join(x.of, "tools", "bin"))
+			wantMergeReason(t, got, MergeGuarded)
+			if !slices.Contains(got.Paths, c.path) || !strings.Contains(got.Detail, box.ToolFolderKind) || x.tip() != before {
+				t.Errorf("result = %+v (main moved: %v), want %s named for the program folder", got, x.tip() != before, c.path)
+			}
+		})
 	}
 
+	// A submodule there is refused as one, as anywhere.
 	x := newMergeFx(t, "main")
-	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
-	if err := os.Symlink("evil", filepath.Join(x.of, "tools")); err != nil {
-		t.Skip("no symlinks")
+	x.commit("tools", map[string]string{"tools/bin/run": "r"})
+	side(x, "main", func() {
+		fixtureGit(t, x.of, "rm", "-q", "-r", "tools")
+		fixtureGit(t, x.of, "update-index", "--add", "--cacheinfo", "160000,"+x.out("rev-parse", "HEAD")+",tools")
+		commit(x)
+	})
+	got := x.runTools(&auditRec{}, filepath.Join(x.of, "tools", "bin"))
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"tools"}) {
+		t.Errorf("Paths = %v, want the submodule", got.Paths)
 	}
-	fixtureGit(t, x.of, "add", "--", "tools")
+
+	// clone_of spelled through a link.
+	x = newMergeFx(t, "main")
+	x.box("main", map[string]string{"tools/bin/run": "r"})
+	link := filepath.Join(t.TempDir(), "link")
+	symlink(t, x.of, link)
+	req := MergeRequest{Of: link, Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: []string{filepath.Join(resolvedDir(x.of), "tools")}}
+	wantMergeReason(t, MergeHome(context.Background(), newRec(t), req), MergeGuarded)
+	req.ToolDirs = nil
+	wantMerged(t, MergeHome(context.Background(), newRec(t), req))
+}
+
+// tools/deploy is a link to src/deploy.sh: a box that changes the script
+// changes the program, and nothing else would say so.
+func TestMergeHomeRefusesToolFolderLinkTarget(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.commitRunnable("src/deploy.sh", "#!/bin/sh\necho host\n")
+	symlink(t, "../src/deploy.sh", filepath.Join(x.of, "tools", "deploy"))
+	fixtureGit(t, x.of, "add", "--", "tools/deploy")
 	fixtureGit(t, x.of, "commit", "-q", "-m", "link")
+	x.boxRunnable("src/deploy.sh", "#!/bin/sh\necho box\n")
+	tools := filepath.Join(x.of, "tools")
+	got := x.runTools(&auditRec{}, tools)
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"src/deploy.sh"}) || !strings.Contains(got.Detail, box.ToolFolderKind) {
+		t.Errorf("result = %+v, want src/deploy.sh named for the program folder", got)
+	}
+	hf := ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{ToolDirs: []string{tools}})
+	if got := rowsMap(hf); hf.Error != "" || len(got) != 1 || got["src/deploy.sh"] != KindTools {
+		t.Errorf("list = %+v, want src/deploy.sh (tools)", hf)
+	}
+
+	// A folder that cannot be read: refused, and the list says why instead of "none".
+	bad := filepath.Join(t.TempDir(), "bad")
+	symlink(t, "loop", filepath.Join(bad, "loop"))
+	got = x.runTools(&auditRec{}, bad)
+	wantMergeReason(t, got, MergeFailed)
+	if got.Attempted || !strings.Contains(got.Detail, box.ToolFolderKind) {
+		t.Errorf("result = %+v, want a failed check that names the program folder", got)
+	}
+	hf = ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{ToolDirs: []string{bad}})
+	if hf.Error == "" || len(hf.Rows) != 0 {
+		t.Errorf("list = %+v, want an error and no rows", hf)
+	}
+	wantMerged(t, x.runTools(&auditRec{}))
+}
+
+// An older reason keeps its name, in the merge's answer and in the list.
+func TestToolFolderKeepsOlderReasons(t *testing.T) {
+	t.Parallel()
+	list := func(x *mergeFx, dir string) map[string]Kind {
+		t.Helper()
+		hf := ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{ToolDirs: []string{dir}})
+		if hf.Error != "" {
+			t.Fatal(hf.Error)
+		}
+		return rowsMap(hf)
+	}
+
+	// The target of a protected name's link.
+	x := newMergeFx(t, "main")
+	x.write("tools/notes.md", "n")
+	symlink(t, "tools/notes.md", filepath.Join(x.of, "CLAUDE.md"))
+	fixtureGit(t, x.of, "add", "--", "tools/notes.md", "CLAUDE.md")
+	fixtureGit(t, x.of, "commit", "-q", "-m", "link")
+	x.box("main", map[string]string{"tools/notes.md": "box", "tools/deploy": "d"})
+	tools := filepath.Join(x.of, "tools")
+	if got := list(x, tools); len(got) != 2 || got["tools/notes.md"] != KindLink || got["tools/deploy"] != KindTools {
+		t.Errorf("link: rows = %v, want notes.md (link) and deploy (tools)", got)
+	}
+	got := x.runTools(&auditRec{}, tools)
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"tools/notes.md"}) || strings.Contains(got.Detail, box.ToolFolderKind) {
+		t.Errorf("link: result = %+v, want the link's own reason", got)
+	}
+
+	// A path the ignore rules match.
+	x = newMergeFx(t, "main")
+	x.commit("ignore", map[string]string{".gitignore": ".venv/\n"})
+	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
+	x.write("tools/.venv/a.pth", "a")
+	x.write("tools/deploy", "d")
+	fixtureGit(t, x.of, "add", "-f", "--", "tools")
+	fixtureGit(t, x.of, "commit", "-q", "-m", "box")
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", x.out("rev-parse", "HEAD"))
 	fixtureGit(t, x.of, "checkout", "-q", "main")
-	wantMergeReason(t, x.runTools(&auditRec{}, filepath.Join(x.of, "tools", "bin")), MergeGuarded)
+	tools = filepath.Join(x.of, "tools")
+	if got := list(x, tools); len(got) != 2 || got["tools/.venv/a.pth"] != KindIgnored || got["tools/deploy"] != KindTools {
+		t.Errorf("ignored: rows = %v, want a.pth (ignored) and deploy (tools)", got)
+	}
+	got = x.runTools(&auditRec{}, tools)
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"tools/.venv/a.pth"}) {
+		t.Errorf("ignored: result = %+v, want the ignore rules' own reason", got)
+	}
+
+	// A git filter.
+	x = newMergeFx(t, "main")
+	x.commit("attrs", map[string]string{".gitattributes": "*.bin filter=lfs\n", "tools/a.bin": "one"})
+	x.box("main", map[string]string{"tools/a.bin": "two"})
+	wantMergeReason(t, x.runTools(&auditRec{}, filepath.Join(x.of, "tools")), MergeFilter)
+
+	// The folder is the repository: the three examples go to the older reason.
+	x = newMergeFx(t, "main")
+	x.box("main", map[string]string{"a/1": "1", "a/2": "2", "a/3": "3", "z/.envrc": "e"})
+	got = x.runTools(&auditRec{}, x.of)
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"z/.envrc"}) {
+		t.Errorf("the repository: Paths = %v, want z/.envrc", got.Paths)
+	}
 }
 
 func TestReturnMergeRefusesToolFolder(t *testing.T) {
