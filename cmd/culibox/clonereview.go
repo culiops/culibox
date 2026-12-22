@@ -347,7 +347,7 @@ func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, t
 	if hf, ok := c.cache.get(k); ok {
 		return hf
 	}
-	hf := c.list(ctx, g, of, c.hooks.env.Home, baseSha, tip, clone.HostFileLimits{ToolDirs: tools})
+	hf := c.list(ctx, g, of, c.hooks.env.Home, baseSha, tip, clone.HostFileLimits{ToolDirs: tools, ToolDirsErr: c.hooks.toolFoldersErr()})
 	if hf.Error == "" {
 		c.cache.put(k, hf)
 	}

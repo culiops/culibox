@@ -30,6 +30,35 @@ type toolRule struct {
 	// err: a folder could not be read, so what its programs link to is unknown.
 	// The caller refuses, after the paths the rule does know.
 	err error
+	// unlisted: err is why the list of the folders itself is not known.
+	unlisted bool
+}
+
+// errWhat is what t.err stopped, for the refusal.
+func (t toolRule) errWhat() string {
+	if t.unlisted {
+		return "cannot tell which " + box.ToolFolderKind + "s your Library holds"
+	}
+	return "cannot check what your Library's programs link to"
+}
+
+// listedToolRule is newToolRule for a list that may have failed (listErr). The
+// "/" such a list holds back every path with is left out: the refusal then gives
+// listErr as its reason and not a folder that is not there. The folders that are
+// known stay the reason for their own paths.
+func listedToolRule(of string, dirs []string, listErr error) toolRule {
+	if listErr == nil {
+		return newToolRule(of, dirs)
+	}
+	var known []string
+	for _, d := range dirs {
+		if d != "/" {
+			known = append(known, d)
+		}
+	}
+	t := newToolRule(of, known)
+	t.err, t.unlisted = listErr, true
+	return t
 }
 
 // newToolRule is the rule of the repository of for the program folders dirs

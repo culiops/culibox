@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/bundle"
@@ -29,15 +30,31 @@ import (
 // sees the other.
 type toolGuard struct {
 	mu      sync.Mutex
-	known   bool            // the Library's list was read; false until fill
+	unread  *unreadList     // why the Library's list is not known; nil once it is
 	added   map[string]bool // in the Library
 	pending map[string]int  // how many adds check the folder now
 	places  *toolPlaces     // nil until use
 }
 
 func newToolGuard() *toolGuard {
-	return &toolGuard{added: map[string]bool{}, pending: map[string]int{}}
+	return &toolGuard{unread: &unreadList{}, added: map[string]bool{}, pending: map[string]int{}}
 }
+
+// unreadList is why the program folders of the Library are not known. Nothing
+// reads the list again before a restart. The zero value: not read yet.
+type unreadList struct {
+	path string // what to repair or remove
+	err  error
+}
+
+func (e *unreadList) Error() string {
+	if e.err == nil {
+		return "it is not read yet"
+	}
+	return fmt.Sprintf("repair or remove %s and restart CuliBox (%v)", e.path, e.err)
+}
+
+func (e *unreadList) Unwrap() error { return e.err }
 
 // fill takes the folders the Library holds. Call it once at boot, before
 // anything can record or start a boxed session. st is nil when the Library is
@@ -46,7 +63,7 @@ func newToolGuard() *toolGuard {
 // cannot be all of them the list stays unknown, see Paths.
 func (g *toolGuard) fill(st *library.Store, dataDir string) {
 	var paths []string
-	known := true
+	var unread *unreadList
 	if st != nil && st.LoadErr() == nil {
 		for _, e := range st.List() {
 			if e.Kind == library.KindFolder {
@@ -54,29 +71,50 @@ func (g *toolGuard) fill(st *library.Store, dataDir string) {
 			}
 		}
 	} else {
-		var err error
-		if paths, err = foldersInFile(filepath.Join(dataDir, library.DirName, library.FileName)); err != nil {
-			known = false
-			log.Printf("library: the list of %ss cannot be read (%v): until it can, nothing a box wrote comes home by itself", box.ToolFolderKind, err)
+		if paths, unread = foldersOnDisk(filepath.Join(dataDir, library.DirName)); unread != nil {
+			log.Printf("library: cannot tell which %ss it holds, so no box starts and nothing a box wrote comes home by itself: %v", box.ToolFolderKind, unread)
 		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.known = known
+	g.unread = unread
 	for _, p := range paths {
 		g.added[p] = true
 	}
 }
 
+// foldersOnDisk is foldersInFile for the Library's folder dir, which the store
+// did not open or load. No file is no folder only in a real folder or where dir
+// is not there itself: behind a link that leads elsewhere now, nobody knows.
+func foldersOnDisk(dir string) ([]string, *unreadList) {
+	file := filepath.Join(dir, library.FileName)
+	paths, err := foldersInFile(file)
+	if err == nil {
+		return paths, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		fi, derr := os.Lstat(dir)
+		switch {
+		case errors.Is(derr, fs.ErrNotExist):
+			return nil, nil
+		case derr != nil:
+			return nil, &unreadList{dir, derr}
+		case !fi.IsDir():
+			return nil, &unreadList{dir, errors.New("it is not a real folder")}
+		}
+		if _, lerr := os.Lstat(file); errors.Is(lerr, fs.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	return paths, &unreadList{file, err}
+}
+
 // foldersInFile reads the program folders from a library.json the store did not
 // load. It asks no more of the file than it needs: a list of rows, each with a
 // kind, a folder with a path a box could mount. An error says that a folder may
-// be missing from paths. No file is no folder.
+// be missing from paths.
 func foldersInFile(file string) (paths []string, err error) {
 	f, err := os.Open(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +188,7 @@ func (g *toolGuard) Drop(p string) {
 }
 
 // list is every folder known, sorted.
-func (g *toolGuard) list() (paths []string, known bool) {
+func (g *toolGuard) list() (paths []string, unread *unreadList) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for p := range g.added {
@@ -162,14 +200,12 @@ func (g *toolGuard) list() (paths []string, known bool) {
 		}
 	}
 	slices.Sort(paths)
-	return paths, g.known
+	return paths, g.unread
 }
 
 // Dirs is the folders as directories no workspace may overlap. While the list
-// is unknown it holds the ones that could be read, and does not refuse every
-// workspace for the rest: each workspace is recorded for good before its box
-// starts, so the check of a folder at its next use finds what a box could have
-// written.
+// is unknown it holds the ones that could be read; SpawnGate refuses every box
+// for the rest, with a reason of its own.
 func (g *toolGuard) Dirs() []box.ProtectedDir {
 	paths, _ := g.list()
 	var out []box.ProtectedDir
@@ -180,14 +216,43 @@ func (g *toolGuard) Dirs() []box.ProtectedDir {
 }
 
 // Paths is the folders nothing a box wrote may come home into by itself
-// (cloneHooks.toolDirs). What comes home leaves no such record, so while the
-// list is unknown it holds "/" too: every path is held back.
+// (cloneHooks.toolDirs). While the list is unknown it holds "/" too: every path
+// is held back, for the reason ListErr gives.
 func (g *toolGuard) Paths() []string {
-	paths, known := g.list()
-	if !known {
+	paths, unread := g.list()
+	if unread != nil {
 		paths = append([]string{"/"}, paths...)
 	}
 	return paths
+}
+
+// ListErr is why Paths cannot name every folder, nil when it can
+// (cloneHooks.toolDirsErr).
+func (g *toolGuard) ListErr() error {
+	if _, unread := g.list(); unread != nil {
+		return unread
+	}
+	return nil
+}
+
+// SpawnGate refuses a boxed spawn while the list is unknown: its workspace could
+// be a program folder, and nobody could say so (launcher.SetBoxGate; a host
+// session never asks).
+func (g *toolGuard) SpawnGate() error {
+	if err := g.ListErr(); err != nil {
+		return fmt.Errorf("%w: CuliBox cannot tell which %ss your Library holds, so no box can start: %w", box.ErrBoxUnavailable, box.ToolFolderKind, err)
+	}
+	return nil
+}
+
+// bothGates is a and then b, for the launcher's one box gate.
+func bothGates(a, b func() error) func() error {
+	return func() error {
+		if err := a(); err != nil {
+			return err
+		}
+		return b()
+	}
 }
 
 // toolPlaces is what the checks of a folder read of this machine. Every func is

@@ -2,6 +2,7 @@ package clone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -602,5 +603,49 @@ func TestListHostFilesToolFolder(t *testing.T) {
 	}
 	if got := list(); len(got) != 1 || got["tools/.envrc"] != KindEnv {
 		t.Errorf("rows with no program folder = %v, want tools/.envrc alone", got)
+	}
+}
+
+// The list of the folders could not be read: "/" says that every path is held
+// back, and the cause is the reason, never a folder nobody has.
+func TestToolDirsErrIsTheReason(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.boxRunnable("src/deploy.sh", "x\n")
+	cause := errors.New("library.json is cut")
+	merge := func(dirs ...string) *MergeResult {
+		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: dirs, ToolDirsErr: cause})
+	}
+	for _, dirs := range [][]string{{"/"}, nil} {
+		got := merge(dirs...)
+		wantMergeReason(t, got, MergeFailed)
+		if got.Attempted || !strings.Contains(got.Detail, cause.Error()) || strings.Contains(got.Detail, "touch") {
+			t.Errorf("dirs %v: result = %+v, want the cause", dirs, got)
+		}
+	}
+	// A folder that is known is still the reason for its own files.
+	got := merge("/", filepath.Join(x.of, "src"))
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"src/deploy.sh"}) {
+		t.Errorf("result = %+v, want src/deploy.sh", got)
+	}
+	hf := ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{ToolDirs: []string{"/"}, ToolDirsErr: cause})
+	if len(hf.Rows) != 0 || !strings.Contains(hf.Error, cause.Error()) {
+		t.Errorf("list = %+v, want the cause and no rows", hf)
+	}
+
+	f := newDocsFx(t)
+	f.box("out/x.md", "x\n")
+	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, ToolDirs: []string{"/"}, ToolDirsErr: cause})
+	if res.Copied != 0 || res.HostLoaded != 0 || !strings.Contains(res.Error, cause.Error()) {
+		t.Errorf("docs = %+v, want the cause and nothing copied", res)
+	}
+	wantCounts(t, f.run(), 1, 0, 0, 0) // the list is back: the doc comes home
+
+	y := newReturnFx(t)
+	r := y.mergeReq(ReturnAuto, &auditRec{})
+	r.ToolDirs, r.ToolDirsErr = []string{"/"}, cause
+	if res := Return(context.Background(), y.rec, y.dock, r); res.Merge == nil || res.Merge.Reason != MergeFailed || !strings.Contains(res.Merge.Detail, cause.Error()) {
+		t.Errorf("the merge of a return = %+v, want the cause", res.Merge)
 	}
 }
