@@ -1056,8 +1056,9 @@ RUN printf '%s\n' '#!/bin/sh' \
 # it is the first release that runs Claude Opus 5.6 and Claude Sonnet 5.6. The next
 # bump returns to `stable`. The `stable` tag is the deliberate exception to the
 # two-week rule: Anthropic's own soak period stands in for ours, and it is a
-# deliberate downgrade from `latest`. Self-update is off (DISABLE_UPDATES above),
-# so the image is the only way this version moves.
+# deliberate downgrade from `latest`. The 2.1.354 pin had neither: one day old,
+# no soak of Anthropic's and none of ours. Self-update is off (DISABLE_UPDATES
+# above), so the image is the only way this version moves.
 # RESIDUAL, accepted (same class as @playwright/mcp): the package's dependency
 # tree resolves at build time. The npm cache is removed in the same RUN so it
 # never lands in a layer.
