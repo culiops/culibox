@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -76,7 +77,7 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	if h.ms == nil {
 		return false, nil
 	}
-	pw, err := WalkPath(p)
+	pd, err := readDiskPath(p)
 	if err != nil {
 		return false, err
 	}
@@ -84,21 +85,65 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// What is not there yet is where its nearest folder is, and only a folder
-	// that is there can be compared on disk.
-	real := pw.Folder
+	return h.alias(pd, dw.Folder)
+}
+
+// alias is Alias for a p that was read, the physical path of dir and a table.
+func (h HostMounts) alias(p diskPath, dir string) (bool, error) {
+	rel, err := wsAlias(h.ms, p.there, dir)
+	return rel != "", err
+}
+
+// diskPath is what the disk says of a path, for the comparisons with the mount
+// table: read once and compared with many folders.
+type diskPath struct {
+	folder string     // WalkPath's
+	there  string     // folder, or the nearest folder above it that is there
+	up     []folderID // there and each folder above it; only readFolderIDs fills it
+}
+
+// folderID is a physical path and what is there.
+type folderID struct {
+	path string
+	fi   fs.FileInfo
+}
+
+// readDiskPath reads p. What is not there yet is where its nearest folder is, and
+// only a folder that is there can be compared on disk.
+func readDiskPath(p string) (diskPath, error) {
+	w, err := WalkPath(p)
+	if err != nil {
+		return diskPath{}, err
+	}
+	d := diskPath{folder: w.Folder, there: w.Folder}
 	for {
-		_, err := diskLstat(real)
+		_, err := diskLstat(d.there)
 		if err == nil {
-			break
+			return d, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return false, err
+			return diskPath{}, err
 		}
-		real = filepath.Dir(real)
+		d.there = filepath.Dir(d.there)
 	}
-	rel, err := wsAlias(h.ms, real, dw.Folder)
-	return rel != "", err
+}
+
+// readFolderIDs is readDiskPath with up.
+func readFolderIDs(p string) (diskPath, error) {
+	d, err := readDiskPath(p)
+	if err != nil {
+		return diskPath{}, err
+	}
+	for at := d.there; ; at = filepath.Dir(at) {
+		fi, err := diskLstat(at)
+		if err != nil {
+			return diskPath{}, err
+		}
+		d.up = append(d.up, folderID{at, fi})
+		if at == filepath.Dir(at) {
+			return d, nil
+		}
+	}
 }
 
 // unreadDirError is a protected directory whose path cannot be read, so nothing
@@ -108,30 +153,83 @@ type unreadDirError struct{ err error }
 func (e *unreadDirError) Error() string { return e.err.Error() }
 func (e *unreadDirError) Unwrap() error { return e.err }
 
-// overlap says how ws, a resolved path, shows dir or a part of it under another
-// path: "it is", "it is inside", "it contains", or "" when it does not. A part
-// of dir in ws reads as "it contains", a part of ws in dir as "it is inside".
-func (h HostMounts) overlap(ws, dir string) (string, error) {
-	if _, err := WalkPath(dir); errors.Is(err, syscall.ELOOP) {
+// overlap says how a workspace is dir, in it or holds it though their paths do
+// not say so: "it is", "it is inside", "it contains", each with the way, or ""
+// when it does not. ws is what the disk says of the workspace, wsErr why that is
+// not known.
+func (h HostMounts) overlap(ws diskPath, wsErr error, dir string) (string, error) {
+	d, err := readFolderIDs(dir)
+	if errors.Is(err, syscall.ELOOP) {
 		return "", nil // it leads to no folder now
 	} else if err != nil {
 		return "", &unreadDirError{err}
 	}
-	in, err := h.Alias(ws, dir)
+	if !h.read {
+		return "", errMountsNotRead
+	}
+	if wsErr != nil {
+		return "", wsErr
+	}
+	how, err := h.shows(ws, d)
 	if err != nil {
 		return "", err
 	}
-	holds, err := h.Alias(dir, ws)
+	if how != "" {
+		return how + ", through a bind mount", nil
+	}
+	if how = h.sameFolder(ws, d); how != "" {
+		return how + ", under another name", nil
+	}
+	return "", nil
+}
+
+// sameFolder is overlap by the identity of the folders. A disk can take two names
+// for one folder, and neither path says so: the Unicode forms of a letter on
+// macOS, upper and lower case on some Linux disks (vfat, a network share). Two
+// paths that the mount table shows to be one folder are left to shows: another
+// disk mounted below one of them is not below the other.
+func (h HostMounts) sameFolder(ws, d diskPath) string {
+	same := func(a, b folderID) bool {
+		if !os.SameFile(a.fi, b.fi) {
+			return false
+		}
+		ma, mb := mountOf(h.ms, a.path), mountOf(h.ms, b.path)
+		return ma == nil || mb == nil || ma.dev != mb.dev || fsPath(ma, a.path) != fsPath(mb, b.path)
+	}
+	wsIs, dIs := ws.there == ws.folder, d.there == d.folder // else up is of what would hold it
+	if wsIs && dIs && same(ws.up[0], d.up[0]) {
+		return "it is"
+	}
+	if wsIs && slices.ContainsFunc(d.up, func(above folderID) bool { return same(ws.up[0], above) }) {
+		return "it contains"
+	}
+	if dIs && slices.ContainsFunc(ws.up, func(above folderID) bool { return same(above, d.up[0]) }) {
+		return "it is inside"
+	}
+	return ""
+}
+
+// shows is overlap by the mount table. A part of dir in the workspace reads as
+// "it contains", a part of the workspace in dir as "it is inside".
+func (h HostMounts) shows(ws, d diskPath) (string, error) {
+	if h.ms == nil {
+		return "", nil
+	}
+	in, err := h.alias(ws, d.folder)
+	if err != nil {
+		return "", err
+	}
+	holds, err := h.alias(d, ws.folder)
 	if err != nil {
 		return "", err
 	}
 	if !in && !holds {
-		if holds, err = h.PartMountedIn(dir, ws); err != nil {
+		if holds, err = h.partMountedIn(d.folder, ws.folder); err != nil {
 			return "", err
 		}
 	}
 	if !in && !holds {
-		if in, err = h.PartMountedIn(ws, dir); err != nil {
+		if in, err = h.partMountedIn(ws.folder, d.folder); err != nil {
 			return "", err
 		}
 	}
@@ -169,16 +267,24 @@ func (h HostMounts) PartMountedIn(dir, ws string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	md := mountOf(h.ms, dw.Folder)
+	return h.partMountedIn(dw.Folder, ww.Folder)
+}
+
+// partMountedIn is PartMountedIn for two physical paths.
+func (h HostMounts) partMountedIn(dir, ws string) (bool, error) {
+	if h.below(ws) == "" {
+		return false, nil
+	}
+	md := mountOf(h.ms, dir)
 	if md == nil { // also a table without /, in which nothing can be seen
-		return false, &mountTableError{fmt.Errorf("it holds no mount for %s", dw.Folder)}
+		return false, &mountTableError{fmt.Errorf("it holds no mount for %s", dir)}
 	}
 	type source struct{ dev, path string }
-	parts := []source{{md.dev, fsPath(md, dw.Folder)}}
-	for _, m := range h.mountedBelow(dw.Folder) {
+	parts := []source{{md.dev, fsPath(md, dir)}}
+	for _, m := range h.mountedBelow(dir) {
 		parts = append(parts, source{m.dev, m.root})
 	}
-	for _, m := range h.mountedBelow(ww.Folder) {
+	for _, m := range h.mountedBelow(ws) {
 		for _, part := range parts {
 			if m.dev != part.dev {
 				continue
