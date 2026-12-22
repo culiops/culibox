@@ -23,6 +23,13 @@ const (
 	// modelCatalogPassTimeout bounds one pass; the checker has its own 10 s limit
 	// per request.
 	modelCatalogPassTimeout = 30 * time.Second
+	// How long this process leaves the page alone after a request: the pace of
+	// modelcatalog's cache rules (a day after a good answer, an hour after a failed
+	// one), kept in memory too. The cache file alone cannot hold it: a cache that
+	// cannot be saved, or is from a newer CuliBox and is never written, would be
+	// due again on every tick.
+	modelCatalogOkEvery   = 24 * time.Hour
+	modelCatalogFailEvery = time.Hour
 )
 
 // logCatalogLoad logs a cache that could not be read as a fixed text: never the
@@ -58,11 +65,21 @@ func applyCatalogPrices(c *modelcatalog.Cache, logf func(string, ...any)) {
 // last pass: a fixed text and a class, never an answer, an address or an error
 // text. A pass that ends with the prices section ok makes it the table in use.
 func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker, logf func(string, ...any)) func(context.Context) {
+	now := k.Now
+	if now == nil {
+		now = time.Now
+	}
 	var lastClass string
+	var nextAsk time.Time // no request before this, by the checker's clock
 	return func(ctx context.Context) {
+		on := cfg.ModelCatalogCheckOn()
+		start := now()
+		if on && start.Before(nextAsk) {
+			return
+		}
 		ctx, cancel := context.WithTimeout(ctx, modelCatalogPassTimeout)
 		defer cancel()
-		c, changed, err := modelcatalog.RunIfDue(ctx, k, dataDir, cfg.ModelCatalogCheckOn())
+		c, changed, err := modelcatalog.RunIfDue(ctx, k, dataDir, on)
 		if errors.Is(err, context.Canceled) {
 			return // shutdown cut the check short: nothing was learned or saved
 		}
@@ -77,6 +94,13 @@ func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker,
 			parts = append(parts, "could not save model-catalog.json")
 		}
 		if changed {
+			if on {
+				every := modelCatalogFailEvery
+				if c.Prices.State == modelcatalog.ClassOK {
+					every = modelCatalogOkEvery
+				}
+				nextAsk = start.Add(every)
+			}
 			parts = append(parts, "prices: "+c.Prices.State)
 			if c.Prices.State == modelcatalog.ClassOK {
 				applyCatalogPrices(c, logf)

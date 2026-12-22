@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/culiops/culibox/internal/analytics"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/modelcatalog"
 )
 
@@ -130,7 +133,7 @@ func TestApplyCatalogPrices(t *testing.T) {
 		c := goodCatalogCache(t)
 		c.Prices.Entries = append(c.Prices.Entries, analytics.PriceEntry{Key: "SECRET-ENTRY-VALUE", Input: 1, Output: 2, CacheRead: 0.1})
 		var raw []string
-		applyCatalogPrices(c, func(f string, a ...any) { raw = append(raw, f+" "+strings.Join(strings.Fields(fmtArgs(a)), " ")) })
+		applyCatalogPrices(c, func(f string, a ...any) { raw = append(raw, f+" "+fmtArgs(a)) })
 		if got := analytics.PricingNow().Source; got != "builtin" {
 			t.Fatalf("Source = %q, want builtin", got)
 		}
@@ -143,17 +146,13 @@ func TestApplyCatalogPrices(t *testing.T) {
 	})
 }
 
+// fmtArgs formats every argument, so a log assertion sees whatever was passed.
 func fmtArgs(a []any) string {
-	var b strings.Builder
-	for _, x := range a {
-		switch v := x.(type) {
-		case string:
-			b.WriteString(v + " ")
-		case error:
-			b.WriteString(v.Error() + " ")
-		}
+	parts := make([]string, len(a))
+	for i, x := range a {
+		parts[i] = fmt.Sprint(x)
 	}
-	return b.String()
+	return strings.Join(parts, " ")
 }
 
 // fakeCatalog is the pricing page for a pass test: it fails like a dead network
@@ -298,19 +297,27 @@ func TestCatalogLoadsBeforeIngest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(b)
+	// Only code lines count: a comment that names a call must not satisfy the pin.
+	var code []string
+	for _, ln := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(ln), "//") {
+			code = append(code, ln)
+		}
+	}
+	src := strings.Join(code, "\n")
 	const start = "go analyticsSvc.Start(analyticsCtx)"
-	const apply = "applyCatalogPrices("
 	si := strings.Index(src, start)
 	if si < 0 {
 		t.Fatalf("main.go no longer starts the ingester with %q", start)
 	}
-	ai := strings.Index(src, apply)
-	if ai < 0 {
-		t.Fatalf("main.go never calls %s", apply)
-	}
-	if ai > si {
-		t.Fatal("main.go applies the cached prices after it starts the ingester")
+	for _, call := range []string{"modelcatalog.LoadCache(", "applyCatalogPrices("} {
+		i := strings.Index(src, call)
+		if i < 0 {
+			t.Fatalf("main.go never calls %s", call)
+		}
+		if i > si {
+			t.Fatalf("main.go calls %s after it starts the ingester", call)
+		}
 	}
 	if !strings.Contains(src, "modelCatalogPass(") {
 		t.Fatal("main.go does not schedule the daily pass (modelCatalogPass)")
@@ -332,5 +339,120 @@ func TestAwaitShutdownStopsModelCatalog(t *testing.T) {
 	}, func(string, ...any) {})
 	if !stopped {
 		t.Fatal("shutdown left the model catalog pass running")
+	}
+}
+
+func TestLogCatalogLoadUsesFixedTexts(t *testing.T) {
+	const secret = "/home/user/SECRET-DIR/model-catalog.json"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string // empty: no line
+	}{
+		{"nil", nil, ""},
+		{"newer", datacompat.Newer(secret, "version 99, this build understands 1"), "model catalog: model-catalog.json is from a newer CuliBox, left as it is"},
+		{"unreadable", modelcatalog.ErrCacheUnreadable, "model catalog: model-catalog.json is unreadable, built-in prices stay in use"},
+		{"other error", errors.New("open " + secret + ": permission denied"), "model catalog: model-catalog.json is unreadable, built-in prices stay in use"},
+	} {
+		var raw []string
+		logCatalogLoad(tc.err, func(f string, a ...any) { raw = append(raw, fmt.Sprintf(f, a...)) })
+		switch {
+		case tc.want == "" && len(raw) != 0:
+			t.Errorf("%s: logged %v, want nothing", tc.name, raw)
+		case tc.want != "" && (len(raw) != 1 || raw[0] != tc.want):
+			t.Errorf("%s: logged %q, want exactly %q", tc.name, raw, tc.want)
+		}
+		for _, l := range raw {
+			if strings.Contains(l, "SECRET") || strings.Contains(l, "permission denied") {
+				t.Errorf("%s: the line carries the error: %q", tc.name, l)
+			}
+		}
+	}
+}
+
+// hourlyHits runs pass at the clock's start and then every hour for 24 hours (25
+// ticks) and returns how many requests the fake page got.
+func hourlyHits(t *testing.T, f *fakeCatalog, now *time.Time, pass func(context.Context)) int32 {
+	t.Helper()
+	for i := 0; i < 25; i++ {
+		pass(context.Background())
+		*now = now.Add(time.Hour)
+	}
+	return f.hits.Load()
+}
+
+// The daily pace is kept in memory: a cache that is from a newer CuliBox is never
+// written, so the file alone would make every hourly tick fetch again.
+func TestModelCatalogPassKeepsItsPaceWithANewerCache(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	newer := []byte(`{"version": 99, "prices": {"state": "ok"}}`)
+	if err := os.WriteFile(filepath.Join(dir, modelcatalog.CacheFile), newer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	if n := hourlyHits(t, f, &now, pass); n != 2 {
+		t.Fatalf("25 hourly ticks made %d requests, want 2 (one at the start, one 24 h later)", n)
+	}
+	if len(raw) != 1 {
+		t.Fatalf("logged %d lines, want 1: %v", len(raw), raw)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, modelcatalog.CacheFile)); string(got) != string(newer) {
+		t.Fatal("the newer cache file was rewritten")
+	}
+}
+
+// A data dir that cannot be written is the same: the answer is never saved, so
+// the file never says "not due".
+func TestModelCatalogPassKeepsItsPaceWithAnUnsaveableDataDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.Create(filepath.Join(dir, "probe")); err == nil {
+		f.Close()
+		t.Skip("the directory is writable anyway")
+	}
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	if n := hourlyHits(t, f, &now, pass); n != 2 {
+		t.Fatalf("25 hourly ticks made %d requests, want 2", n)
+	}
+	if len(raw) != 1 || !strings.Contains(raw[0], "could not save") {
+		t.Fatalf("want one could-not-save line, got %v", raw)
+	}
+}
+
+// After a failed class the pass waits an hour, not a day, and not less.
+func TestModelCatalogPassRetriesAFailureAfterAnHour(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, modelcatalog.CacheFile), []byte(`{"version": 99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeCatalog(t)
+	f.down.Store(true)
+	now := time.Now().UTC()
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(string, ...any) {})
+	pass(context.Background())
+	now = now.Add(30 * time.Minute)
+	pass(context.Background())
+	if n := f.hits.Load(); n != 1 {
+		t.Fatalf("a tick 30 minutes after a failure made a request (hits = %d)", n)
+	}
+	now = now.Add(30 * time.Minute)
+	pass(context.Background())
+	if n := f.hits.Load(); n != 2 {
+		t.Fatalf("a tick an hour after a failure made no request (hits = %d)", n)
 	}
 }
