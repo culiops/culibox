@@ -486,8 +486,8 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 	if !slices.Contains(g.Env().Writable(), mine) {
 		t.Errorf("Writable() = %+v lacks the workspace a spawn recorded first", g.Env().Writable())
 	}
-	if pl, over := library.OverlapsWritable(tools, g.Env().Writable()); !over || pl != mine {
-		t.Errorf("OverlapsWritable = %+v, %v; want the workspace a spawn recorded first", pl, over)
+	if library.WritableRefusal(tools, mine) == "" {
+		t.Error("the add does not refuse the folder for the workspace a spawn recorded first")
 	}
 }
 
@@ -525,7 +525,8 @@ func TestSpawnStopsWhereItsWorkspaceIsNotRecorded(t *testing.T) {
 		t.Errorf("a spawn after the add ended = %v", err)
 	}
 	defer g.Pending(tools)()
-	if _, over := library.OverlapsWritable(tools, g.Env().Writable()); !over {
+	theirs := library.WritablePlace{Path: ws, What: "workspace"}
+	if !slices.Contains(g.Env().Writable(), theirs) || library.WritableRefusal(tools, theirs) == "" {
 		t.Error("the next add of the folder does not see the box's workspace")
 	}
 }
@@ -694,9 +695,6 @@ func TestFolderOverlapSessionWorkspace(t *testing.T) {
 		filepath.Join(base, "ws"):    "is inside ",
 		filepath.Join(tools, "lib"):  "holds ",
 	} {
-		if _, over := library.OverlapsWritable(tools, g.Env(own).Writable()); over != (how != "") {
-			t.Errorf("OverlapsWritable with the workspace %q = %v", own, over)
-		}
 		v, err := library.CheckFolder(g.Env(own), tools)
 		if err != nil {
 			t.Fatal(err)
@@ -713,9 +711,6 @@ func TestFolderOverlapSessionWorkspace(t *testing.T) {
 		t.Errorf("CheckFolder in a recorded copy = %+v, %v", v, err)
 	}
 	p.recorded = func() ([]string, error) { return nil, errors.New("damaged") }
-	if _, over := library.OverlapsWritable(tools, g.Env().Writable()); !over {
-		t.Error("OverlapsWritable passes with an unreadable record of copies")
-	}
 	if v, err := library.CheckFolder(g.Env(), tools); err == nil {
 		t.Errorf("CheckFolder with an unreadable record of copies = %+v, want an error", v)
 	}

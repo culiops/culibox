@@ -35,7 +35,7 @@ const (
 	FolderSameFormat    = "The library already has this folder as %s."
 	FolderOverlapFormat = "This folder overlaps %s, which is already in the library."
 	// FolderNotCheckedText is for a check that could not be made (code
-	// folder_not_checked). Draft, mine: not in the plan's Words table yet.
+	// folder_not_checked).
 	FolderNotCheckedText = "CuliBox could not check this folder. The full error is in the CuliBox log."
 )
 

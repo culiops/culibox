@@ -32,6 +32,9 @@ const PFL_SKILL_GROUP = "Skills";
 const PFL_PLUGIN_GROUP = "Plugins";
 // The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
 const PFL_MAX_FOLDERS = 8;
+// The server's words for a folder pick that overlaps a folder the project can read (folderReadableText): the page knows that refusal
+// by them.
+const PFL_OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -186,15 +189,22 @@ const pflPickOf = (rec, e) => rec.values.picks.find((p) => p.kind === e.kind && 
 function pflTick(rec, e, on) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
   rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
-  // A folder tick is what fixes "too many" (pflTooMany), so a refusal of the whole list is stale now.
-  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library");
+  // A folder tick is what fixes "too many" and an overlap (pflRefusal), so those refusals are stale now, the overlap's index too.
+  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && x.text !== PFL_OVERLAP);
+}
+
+// pflWait: a link that leaves the form waits, with the reason, while the block holds a change that is not saved.
+function pflWait(b, off) {
+  const go = b.onclick;
+  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
+  b.onclick = (e) => { if (b.getAttribute("aria-disabled") !== "true") go(e); };
 }
 
 // pflLink: a button.pfv-link that fixes a problem, or, while the block has unsaved ticks, waits with its reason.
 function pflLink(label, off, go) {
   const b = pfvDrawLink(label);
-  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
-  b.onclick = () => { if (b.getAttribute("aria-disabled") !== "true") go(); };
+  b.onclick = () => go();
+  pflWait(b, off);
   return b;
 }
 
@@ -285,10 +295,13 @@ function pflFolderLine(e, vm) {
 // pflFolderNeed: the desktop's line under a ticked folder. On a Mac the box VM is asked, and the line is the Library row's (libraryfolders.js
 // libfShareLines): not shared, with the way to share it, or listed and not applied yet, with the way to the list. It names no folder:
 // the tick above does.
-function pflFolderNeed(ent, e) {
+function pflFolderNeed(ent, e, off) {
   const say = (text, link) => {
     const line = pfvMk("span", "lib-need", text);
-    if (link) line.append(" ", link);
+    if (link) {
+      pflWait(link, off);
+      line.append(" ", link);
+    }
     ent.append(line);
   };
   if (e.programs < 0) return say(pflFolderLine(e));
@@ -362,7 +375,7 @@ function pflEntry(rec, c, e, row, off) {
   }
   lab.append(cb, t);
   ent.append(lab);
-  if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e);
+  if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e, off);
   if (pick !== null && e.kind === "tool") pflToolNeed(rec, ent, e);
   if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
@@ -422,15 +435,20 @@ function pflGroup(rec, c, kind, title, entries, off) {
   return [pfvMk("p", "lib-grp", title), out];
 }
 
-// pflTooMany: the save refused more folders than a project may turn on. The words are said under the folder
-// group, and the last ticked folder takes the focus, which brings them into view. Any other refusal is left to the top of the block.
-function pflTooMany(rec) {
-  const err = rec.ferrs.find((x) => x.field === "library");
+// pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
+// project may turn on, or one that overlaps a folder the project can read. The words are in sight
+// there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
+function pflRefusal(rec, c) {
   const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
-  if (!err || ticked.length <= PFL_MAX_FOLDERS) return [];
+  const err = rec.ferrs.find((x) => x.text === PFL_OVERLAP || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));
+  if (!err || !ticked.length) return [];
+  // The server names a pick by its place in the list it counted: the one that was sent (sorted), or else the stored one.
+  const at = /^library\[(\d+)\]$/.exec(err.field);
+  const pick = at ? pfcCounted(rec, c, "library", pfvSortPicks(rec.values.picks))[at[1]] : null;
+  const named = pick ? "library:" + pick.kind + ":" + pick.name : "";
   rec.consumed.add(err.field);
   const words = pfvMk("p", "pfv-ferr", err.text);
-  pfvBad(rec, rec.fields[ticked[ticked.length - 1]], words);
+  pfvBad(rec, rec.fields[ticked.includes(named) ? named : ticked[ticked.length - 1]], words);
   return [words];
 }
 
@@ -442,7 +460,7 @@ function pflDraw(rec, c) {
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
   return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
-    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflTooMany(rec), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
+    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflRefusal(rec, c), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
 // pflMountsChanged: the folders, tools, or servers that run from a tool, turned on differ from the stored project's. Each is a mount (such

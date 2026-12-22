@@ -15,9 +15,8 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 )
 
-// TestFolderWords holds the Go words of a folder of programs to the plan's Words
-// table (docs/handover/box/2026-12-11-library-3a-plan.md). Every text here is
-// typed from the table, not read from the code.
+// TestFolderWords holds the Go words of a folder of programs to the approved
+// ones. Every text here is typed, not read from the code.
 //
 // W34 (auditlog) is held by TestDescribeLibraryFolder there and, for the path,
 // by TestAuditFolderSource in web. W28 (config), W32 (session) and W33 (box) are built from box.ToolFolderKind and
@@ -76,19 +75,18 @@ func TestFolderWords(t *testing.T) {
 		words = append(words, word{"W8", o.how, c.want})
 	}
 
-	// Drafts, mine: written after the table was approved and not in it. One
-	// list, so a change to any of them has to come here.
-	drafts := []word{
-		{"draft", reasonFolderUnreadable, "CuliBox cannot read everything in it"},
-		{"draft", reasonFolderUnsure, "CuliBox cannot check whether it overlaps %s"},
-		{"draft", reasonFolderPlaceHangs, "CuliBox cannot check whether it overlaps %s, because the disk of that place does not answer"},
-		{"draft", reasonFolderLinkInto, "%s in it is a link into %s, which a box can change"},
-		{"draft", reasonFolderLinkLost, "CuliBox cannot tell where the link %s in it leads"},
-		{"draft", FolderNotCheckedText, "CuliBox could not check this folder. The full error is in the CuliBox log."},
+	// Without a row name. One list, so a change to any of them has to come here.
+	others := []word{
+		{"other", reasonFolderUnreadable, "CuliBox cannot read everything in it"},
+		{"other", reasonFolderUnsure, "CuliBox cannot check whether it overlaps %s"},
+		{"other", reasonFolderPlaceHangs, "CuliBox cannot check whether it overlaps %s, because the disk of that place does not answer"},
+		{"other", reasonFolderLinkInto, "%s in it is a link into %s, which a box can change"},
+		{"other", reasonFolderLinkLost, "CuliBox cannot tell where the link %s in it leads"},
+		{"other", FolderNotCheckedText, "CuliBox could not check this folder. The full error is in the CuliBox log."},
 	}
 
 	profile := regexp.MustCompile(`(?i)\bprofiles?\b`)
-	for _, w := range append(words, drafts...) {
+	for _, w := range append(words, others...) {
 		if w.got != w.want {
 			t.Errorf("%s: %q, want %q", w.row, w.got, w.want)
 		}
@@ -109,7 +107,7 @@ func TestFolderWordsHoldEveryReason(t *testing.T) {
 		}
 		return f
 	}
-	// Only what stands in the words and drafts lists is held to a text.
+	// Only what stands in the words and others lists is held to a text.
 	listed := map[string]bool{}
 	ast.Inspect(parse("folderwords_test.go"), func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
@@ -117,7 +115,7 @@ func TestFolderWordsHoldEveryReason(t *testing.T) {
 			return true
 		}
 		name, ok := as.Lhs[0].(*ast.Ident)
-		if !ok || (name.Name != "words" && name.Name != "drafts") {
+		if !ok || (name.Name != "words" && name.Name != "others") {
 			return true
 		}
 		if list, ok := as.Rhs[0].(*ast.CompositeLit); ok {
@@ -148,6 +146,6 @@ func TestFolderWordsHoldEveryReason(t *testing.T) {
 		return true
 	})
 	if declared < 17 {
-		t.Fatalf("the scan found %d reasons, want R1 to R13 and the four drafts", declared)
+		t.Fatalf("the scan found %d reasons, want R1 to R13 and at least four others", declared)
 	}
 }

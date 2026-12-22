@@ -1031,7 +1031,7 @@ test("folders: the save's refusals (an overlap, too many) are shown in the Libra
 });
 
 test("folders on a Mac: a ticked folder says it is not shared, or waits for Apply, each with its own link; off a Mac nothing is asked", async () => {
-  // The words are typed from the plan's Words table (W20, W20p). The tick above holds the name, so neither line repeats it.
+  // The words are typed here (W20, W20p). The tick above holds the name, so neither line repeats it.
   for (const [state, words, link] of [
     ["not_shared", "Not shared with the box VM, so a box can't read it.", "Share this folder…"],
     ["pending", "Added to the box VM folders but not applied yet, so a box can't read it.", "Open VM folders"],
@@ -1490,8 +1490,8 @@ test("folders: too many is said under the folder group, not at the top, and the 
 test("folders: another refusal of the library keeps the top of the block", async () => {
   const few = await refused(["more1"], "library", "library: at most 64 entries, got 65");
   assert.deepStrictEqual([under(few).length, above(few).length], [0, 1]);
-  const overlap = await refused(MANY.map((e) => e.name), "library[0]", "This folder overlaps a folder this project can read. Remove one of them.");
-  assert.deepStrictEqual([under(overlap).length, above(overlap).length], [0, 1]);
+  const writable = await refused(MANY.map((e) => e.name), "library[0]", "A box can change files here: this folder is inside the folder a box works in (/w). Move the programs to a folder no box works in, then add that one.");
+  assert.deepStrictEqual([under(writable).length, above(writable).length], [0, 1]);
 });
 
 test("folders: the page's limit is the server's", () => {
@@ -1499,4 +1499,88 @@ test("folders: the page's limit is the server's", () => {
   const server = /^const MaxLibraryFolders = (\d+)$/m.exec(go);
   assert.ok(server, "config/library.go names the limit");
   assert.match(read("pfv-library.js"), new RegExp("^const PFL_MAX_FOLDERS = " + server[1] + ";$", "m"));
+});
+
+// --- a folder that overlaps one the project can read (W26) ----------------------------------------------------------------
+
+const OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
+const described = (t) => ["more1", "more2", "more3"].filter((n) => tickOf(entOf(t, n)).getAttribute("aria-describedby") !== null);
+
+test("folders: an overlap is said under the folder group, and the focus goes to the folder the server names by its index", async () => {
+  // The save sends the picks sorted, folders first: index 1 of what was sent is more2, whatever order the project stores.
+  const t = await refused(["more3", "more2", "more1"], "library[1]", OVERLAP);
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.deepStrictEqual(above(t), []);
+  const kids = under(t)[0].parent.children;
+  assert.strictEqual(kids[kids.indexOf(under(t)[0]) - 1].className, "lib-list", "right after the folders' list");
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")));
+  assert.deepStrictEqual(described(t), ["more2"]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), ["One field needs a fix before this can save."]);
+  // A tick of something else is no fix: the same folder stays marked.
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual([under(t).length, described(t)], [1, ["more2"]]);
+  // A folder tick is: the refusal and its index are stale.
+  toggle(entOf(t, "more1"), false);
+  assert.deepStrictEqual([under(t).length, above(t).length, described(t)], [0, 0, []]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), []);
+});
+
+test("folders: an overlap with no index, or one that names no folder, goes to the last ticked folder", async () => {
+  // Sent: more1, more2, then mcp/sentry at index 2.
+  for (const field of ["library", "library[2]", "library[99]"]) {
+    const t = await refused(["more2", "more1"], field, OVERLAP);
+    assert.deepStrictEqual([under(t).length, above(t).length], [1, 0], field);
+    assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")), field);
+  }
+});
+
+test("folders: a block that was not part of the refused save counts the index in the stored order", async () => {
+  const library = ["more3", "more1", "more2"].map((n) => fpick(n));
+  const t = await show(withFolders({ libEntries: ENTRIES.concat(MANY), docs: { "infra-prod": doc({ library }) }, profiles: [row({ library })] }));
+  await settle();
+  assert.strictEqual(t.box.pfvOpenBlock("login"), true);
+  t.box.pfvShowError(Object.assign(new Error(OVERLAP), { status: 400, body: { error: OVERLAP, field: "library[0]" } }), "login");
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more3")));
+});
+
+test("folders: the page knows the overlap by the server's own words", () => {
+  const go = fs.readFileSync(path.join(__dirname, "..", "profile_folders.go"), "utf8");
+  const server = /^const folderReadableText = "([^"]+)"$/m.exec(go);
+  assert.ok(server, "profile_folders.go names the words");
+  assert.strictEqual(server[1], OVERLAP);
+  assert.ok(read("pfv-library.js").includes('const PFL_OVERLAP = "' + server[1] + '";'));
+});
+
+// --- the Mac share links wait like the block's other links ------------------------------------------------------------------
+
+test("folders on a Mac: with an unsaved change the share links are off with the reason, and a click opens nothing", async () => {
+  for (const [state, link] of [["not_shared", "Share this folder…"], ["pending", "Open VM folders"]]) {
+    const opened = [];
+    const t = await show(withFolders({ vmFoldersOn: true }));
+    t.box.vmrpCheck = (path) => Promise.resolve({ state, folder: path });
+    t.box.openSafetyHome = (home, ctx) => { opened.push([home, ctx.path]); };
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+    const button = () => entOf(t, "ops-scripts").all((n) => n.tag === "button")[0];
+    assert.deepStrictEqual([button().getAttribute("aria-disabled"), button().getAttribute("title")], [null, null], state);
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), true);
+    await settle();
+    assert.strictEqual(button().textContent, link);
+    assert.strictEqual(button().getAttribute("aria-disabled"), "true", state);
+    assert.strictEqual(button().getAttribute("title"), "Save or discard the library change first");
+    assert.strictEqual(button().disabled, false, "it keeps its focus and its reason");
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), false);
+    await settle();
+    assert.strictEqual(button().getAttribute("aria-disabled"), null, state);
+  }
+});
+
+test("folders on a Mac: a share link that is off does not light up under the pointer", () => {
+  // kit.css paints a ghost button that is off on hover, and the accent rule above turns its words: both need more weight here.
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\[aria-disabled="true"\]:hover \{ color: var\(--accent\); background: transparent; \}$/m);
 });

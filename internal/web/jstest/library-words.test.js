@@ -383,8 +383,7 @@ test("(f) no literal of libraryplugins.js shows a placeholder such as <name>", (
   assert.ok(checked().some((x) => x[0] === "libraryplugins.js" && x[1] === "Claude Code plugin"), "the scan finds P2 in libraryplugins.js");
 });
 
-// (g) libraryfolders.js (slice 3a): every word it shows is its row of the plan's Words table
-// (docs/handover/box/2026-12-11-library-3a-plan.md). The expected texts are typed from the table, not read from the code. The words are read
+// (g) libraryfolders.js (slice 3a): every word it shows is its row here. The expected texts are typed, not read from the code. The words are read
 // as the browser holds them: the script in a context with no require and no module.
 const FOLDER_WORDS = [
   // [row, constant or function, arguments, the text]
@@ -419,10 +418,10 @@ const FOLDER_WORDS = [
   ["N6", "LIBF_ADD_BY_PATH", null, "Add a folder by its path…"],
   ["N7", "LIBF_NOT_ON_MACHINE", null, "The folder is not on this machine."],
 ];
-// Two lines written after the table was approved (mine, not in it). One list: a change to either has to come here.
-const FOLDER_DRAFTS = [
-  ["draft", "LIBF_PARTIAL", null, "CuliBox did not list everything in this folder."],
-  ["draft", "LIBF_SECRETS_PARTIAL", null, "CuliBox did not search every file for secrets."],
+// Two lines without a row name. One list: a change to either has to come here.
+const FOLDER_OTHERS = [
+  ["other", "LIBF_PARTIAL", null, "CuliBox did not list everything in this folder."],
+  ["other", "LIBF_SECRETS_PARTIAL", null, "CuliBox did not search every file for secrets."],
 ];
 // The constants of the file that are not words.
 const FOLDER_NOT_WORDS = new Set(["LIBF_PATH_MAX"]);
@@ -436,7 +435,7 @@ function folderWord(name, args) {
 
 test("(g) every word of libraryfolders.js is its Words-table row, exactly", () => {
   const hits = [];
-  for (const [row, name, args, want] of [...FOLDER_WORDS, ...FOLDER_DRAFTS]) {
+  for (const [row, name, args, want] of [...FOLDER_WORDS, ...FOLDER_OTHERS]) {
     const got = folderWord(name, args);
     if (JSON.stringify(got) !== JSON.stringify(want)) hits.push(row + " " + name + ": " + JSON.stringify(got) + " != " + JSON.stringify(want));
   }
@@ -446,8 +445,8 @@ test("(g) every word of libraryfolders.js is its Words-table row, exactly", () =
   assert.strictEqual(one.charAt(0).toUpperCase() + one.slice(1), "Program folder");
 });
 
-test("(g) every LIBF_ constant of libraryfolders.js has a row, is one of the two drafts, or is not a word", () => {
-  const known = new Set([...FOLDER_WORDS, ...FOLDER_DRAFTS].map((r) => r[1]));
+test("(g) every LIBF_ constant of libraryfolders.js has a row, is one of the two others, or is not a word", () => {
+  const known = new Set([...FOLDER_WORDS, ...FOLDER_OTHERS].map((r) => r[1]));
   const declared = [...read("libraryfolders.js").matchAll(/^const (LIBF_\w+)\b/gm)].map((m) => m[1]);
   assert.ok(declared.length > 20, "the scan finds the constants");
   assert.deepStrictEqual(declared.filter((n) => !known.has(n) && !FOLDER_NOT_WORDS.has(n)), []);
@@ -469,7 +468,7 @@ const FOLDER_FRAGMENTS = [
 test("(g) every user-visible literal of libraryfolders.js is a whole Words-table row or a listed fragment of one", () => {
   // What is left is not a word of this slice: the strict-mode line, 1a's View and Cancel, and two class names.
   const NOT_WORDS = new Set(["use strict", "View", "View ", "Cancel", "ac-kvs lib-kvs"]);
-  const rows = [...FOLDER_WORDS, ...FOLDER_DRAFTS].flatMap((r) => folderWord(r[1], r[2]));
+  const rows = [...FOLDER_WORDS, ...FOLDER_OTHERS].flatMap((r) => folderWord(r[1], r[2]));
   const found = literals(read("libraryfolders.js")).filter(shown).filter((lit) => !NOT_WORDS.has(lit) && !rows.includes(lit));
   assert.deepStrictEqual(found.filter((lit) => !FOLDER_FRAGMENTS.includes(lit)), []);
   // A fragment the file no longer has, or one no row holds, would be an allowance for nothing.
@@ -478,7 +477,7 @@ test("(g) every user-visible literal of libraryfolders.js is a whole Words-table
 
 test("(g) the folder words are sentence case and never say profile", () => {
   const hits = [];
-  for (const [row, name, args] of [...FOLDER_WORDS, ...FOLDER_DRAFTS]) {
+  for (const [row, name, args] of [...FOLDER_WORDS, ...FOLDER_OTHERS]) {
     for (const t of [folderWord(name, args)].flat()) {
       const caps = FIXED_WORDS.has(t) ? [] : capitalised(t);
       if (caps.length) hits.push(row + " " + JSON.stringify(t) + " has capitalised " + caps.join(", "));

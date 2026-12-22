@@ -942,7 +942,7 @@ func TestDescribeLibraryRows(t *testing.T) {
 	}
 }
 
-// A folder of programs has no version: its row is its path (Words table, W34).
+// A folder of programs has no version: its row is its path.
 func TestDescribeLibraryFolder(t *testing.T) {
 	for action, want := range map[string]string{
 		"created": "Added to the library: folder/my-tools · /srv/my tools",
