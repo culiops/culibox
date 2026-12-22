@@ -241,8 +241,8 @@ func (oneSecret) Resolve(string) (string, bool, error) { return "/tmp/evil", tru
 // or none. Each case is one layer.
 func TestSpawnToolFolderStripsIncomingVar(t *testing.T) {
 	t.Setenv(config.ToolPathEnv, "/tmp/evil") // the daemon's own env, in every case
-	bash := config.AgentConfig{Name: "p", Bin: "bash", Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick("folder", "ops")}}
-	withEnv, withSecret, withOption, inherit := bash, bash, bash, bash
+	plain := config.AgentConfig{Name: "p", Bin: "sleep", Args: []string{"30"}, Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick("folder", "ops")}}
+	withEnv, withSecret, withOption, inherit := plain, plain, plain, plain
 	withEnv.Env = map[string]string{config.ToolPathEnv: "/tmp/evil"}
 	withSecret.Secrets = []string{config.ToolPathEnv}
 	inherit.Base = config.BaseInherit
