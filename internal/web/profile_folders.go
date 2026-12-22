@@ -13,17 +13,29 @@ import (
 	"github.com/culiops/culibox/internal/library"
 )
 
-// turnsPicksOffOnly reports that p is was with Library picks taken out and none
-// added, and with what the checks of the default folder and of the program
-// folders read left as it was. Such a save cannot make those checks worse, and
-// it has to get through: a program folder that does not answer refuses every box
-// until it is removed or unticked, and the default folder is checked against it.
-// A box start still checks its workspace against every program folder.
+// turnsPicksOffOnly reports that p is was with Library picks taken out: no
+// other field differs, and every pick left is one of was's, in was's order, with
+// its tokens. Both are as the project reads (merged). Such a save skips the
+// checks of the default folder and of the program folders read: it cannot make
+// them worse, and it has to get through, as a program folder that does not
+// answer refuses every box until it is removed or unticked, and the default
+// folder is checked against it. A box start still checks its workspace against
+// every program folder.
 func turnsPicksOffOnly(was, p config.AgentConfig) bool {
-	added := func(pick config.LibraryPick) bool { return !hasPick(was.Library, pick) }
-	return len(p.Library) < len(was.Library) && !slices.ContainsFunc(p.Library, added) &&
-		p.DefaultCwd == was.DefaultCwd && p.Runtime == was.Runtime &&
-		slices.Equal(p.ContextPaths, was.ContextPaths)
+	if len(p.Library) >= len(was.Library) || changedFields(was, p) != "library" {
+		return false
+	}
+	rest := was.Library
+	for _, pick := range p.Library {
+		i := slices.IndexFunc(rest, func(q config.LibraryPick) bool {
+			return q.Kind == pick.Kind && q.Name == pick.Name && slices.Equal(q.Tokens, pick.Tokens)
+		})
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+1:]
+	}
+	return true
 }
 
 // hasPick reports whether picks holds pick's entry, whatever its tokens.

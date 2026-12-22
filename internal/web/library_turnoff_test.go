@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 )
@@ -42,7 +44,14 @@ func newTurnOffRig(t *testing.T) *turnOffRig {
 	}
 	g := &turnOffRig{libRig: newLibRig(t), base: base}
 	g.withStore(t)
-	g.pm.home = filepath.Join(g.base, "home")
+	g.pm.home = g.dir(t, "home")
+	// The disk checks of main.go's cloneSaveCheck and contextSaveCheck; their
+	// box-owned halves are cmd/culibox's own.
+	g.pm.SetCloneCheck(func(c config.Clone) error { return clone.CheckProfile(c, g.pm.home, nil) })
+	g.pm.SetContextCheck(func(p string) error {
+		_, err := box.CheckContextPathID(p, g.pm.home, nil, nil)
+		return err
+	})
 	g.pm.SetLibraryKnown(func(string, string) bool { return true })
 	g.pm.SetLibraryFolders(func(name string) (string, bool) {
 		e, ok := g.lib.st.Get(library.KindFolder, name)
@@ -77,6 +86,16 @@ func (g *turnOffRig) dir(t *testing.T, rel string) string {
 	return p
 }
 
+// repo is a git repo a private copy can be made from.
+func (g *turnOffRig) repo(t *testing.T, rel string) string {
+	t.Helper()
+	p := g.dir(t, rel)
+	if out, err := exec.Command("git", "-C", p, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	return p
+}
+
 func (g *turnOffRig) boxed(t *testing.T, name, cwd string, picks ...config.LibraryPick) {
 	t.Helper()
 	if err := g.pm.Save(config.AgentConfig{Name: name, Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd, Library: picks}); err != nil {
@@ -93,7 +112,9 @@ func (g *turnOffRig) picks(name string) []string {
 	return out
 }
 
-// pagePut is the page's save of a project: what it read, changed by edit.
+// pagePut is the page's save of a project: what it read, changed by edit, with
+// the tier the page shows written again (profilepage.js pfvSaveBlock). The
+// page's own picks are in pfvSortPicks' order.
 func (g *turnOffRig) pagePut(t *testing.T, name string, edit func(doc map[string]any)) (code int, field, msg string) {
 	t.Helper()
 	r := do(g.s.handleProfile, storeReq("GET", "/api/profiles/"+name, "", "http://"+host, credCookie))
@@ -102,6 +123,7 @@ func (g *turnOffRig) pagePut(t *testing.T, name string, edit func(doc map[string
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	edit(doc)
+	doc["runtime"] = "box"
 	body, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -177,40 +199,142 @@ func TestUntickingAHungFolderOnThePage(t *testing.T) {
 	tools, other := g.dir(t, "net/tools"), g.dir(t, "net/other")
 	g.folder(t, "tools", tools)
 	g.folder(t, "other", other)
-	cwd, moved := g.dir(t, "proj"), g.dir(t, "moved")
-	g.boxed(t, "p", cwd, folderPick("tools"))
-	g.boxed(t, "q", cwd, folderPick("tools"))
+	cwd, moved, repo := g.dir(t, "proj"), g.dir(t, "moved"), g.repo(t, "repo")
+	grafana := config.LibraryPick{Kind: "mcp", Name: "grafana"}
+	// p holds what a page's save carries back: every field must come home as it
+	// was read.
+	full := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd,
+		Env: map[string]string{"A": "1"}, ContextPaths: []string{g.dir(t, "docs")}, EgressAllow: []string{"example.com"},
+		Replyable: true, Library: []config.LibraryPick{folderPick("tools"), grafana}}
+	if err := g.pm.Save(full); err != nil {
+		t.Fatal(err)
+	}
+	g.boxed(t, "q", cwd, folderPick("other"), folderPick("tools"), grafana)
 	looks := hungFolder(t, tools)
+	mcp := map[string]any{"kind": "mcp", "name": "grafana"}
 
-	// With another change to what the checks read, they run as before, and the
-	// folder is still asked.
-	for what, c := range map[string]struct {
-		field string
-		edit  func(doc map[string]any)
-	}{
-		"the default folder moves": {"default_cwd", func(d map[string]any) { d["library"], d["default_cwd"] = docPicks(), moved }},
-		"another pick is added":    {"default_cwd", func(d map[string]any) { d["library"] = docPicks("other") }},
-		"a pick is only added":     {"default_cwd", func(d map[string]any) { d["library"] = docPicks("tools", "other") }},
-		"nothing is turned off":    {"default_cwd", func(d map[string]any) { d["replyable"] = true }},
+	// With anything else in the save, the checks run as before, and the folder is
+	// still asked.
+	for what, edit := range map[string]func(doc map[string]any){
+		"the default folder moves":      func(d map[string]any) { d["library"], d["default_cwd"] = docPicks(), moved },
+		"a private copy is switched on": func(d map[string]any) { d["library"], d["clone_of"] = docPicks(), repo },
+		"another field changes":         func(d map[string]any) { d["library"], d["replyable"] = docPicks(), true },
+		"the picks left change places":  func(d map[string]any) { d["library"] = append([]map[string]any{mcp}, docPicks("tools")...) },
+		"another pick takes its place":  func(d map[string]any) { d["library"] = docPicks("other", "more", "most") },
+		"a pick is only added":          func(d map[string]any) { d["library"] = docPicks("other", "tools", "more", "most") },
+		"nothing is turned off":         func(d map[string]any) { d["replyable"] = true },
 	} {
-		code, field, msg := g.pagePut(t, "q", c.edit)
-		if code != 400 || field != c.field || !strings.Contains(msg, "does not answer") {
-			t.Errorf("%s: %d %q %q, want the refusal of a folder that does not answer on %s", what, code, field, msg, c.field)
+		code, field, msg := g.pagePut(t, "q", edit)
+		if code != 400 || field != "default_cwd" || !strings.Contains(msg, "does not answer") {
+			t.Errorf("%s: %d %q %q, want the refusal of a folder that does not answer on default_cwd", what, code, field, msg)
 		}
 	}
-	if got := g.picks("q"); !slices.Equal(got, []string{"tools"}) {
+	if got := g.picks("q"); !slices.Equal(got, []string{"other", "tools", "grafana"}) {
 		t.Errorf("a refused save changed the picks: %v", got)
 	}
 
 	before := looks.Load()
-	if code, field, msg := g.pagePut(t, "p", func(d map[string]any) { d["library"] = docPicks() }); code != 200 {
+	if code, field, msg := g.pagePut(t, "p", func(d map[string]any) { d["library"] = []map[string]any{mcp} }); code != 200 {
 		t.Fatalf("unticking the hung folder = %d %q %q", code, field, msg)
+	}
+	if got := g.picks("p"); !slices.Equal(got, []string{"grafana"}) {
+		t.Errorf("picks = %v, want grafana", got)
+	}
+	if looks.Load() != before {
+		t.Error("the save looked at the folder that does not answer")
+	}
+}
+
+// A private copy has a check of its own in every save; it does not read the
+// program folders.
+func TestRemovingAProgramFolderFromAPrivateCopyProject(t *testing.T) {
+	g := newTurnOffRig(t)
+	tools := g.dir(t, "net/tools")
+	g.folder(t, "tools", tools)
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: filepath.Join(g.base, "copy"),
+		CloneOf: g.repo(t, "repo"), Library: []config.LibraryPick{folderPick("tools")}}
+	if err := g.pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	looks := hungFolder(t, tools)
+
+	if w := g.call("DELETE", "/api/library/entries/folder/tools", ""); w.Code != 204 {
+		t.Fatalf("DELETE = %d %s", w.Code, w.Body)
 	}
 	if got := g.picks("p"); len(got) != 0 {
 		t.Errorf("picks = %v, want none", got)
 	}
-	if looks.Load() != before {
-		t.Error("the save looked at the folder that does not answer")
+	if n := looks.Load(); n != 0 {
+		t.Errorf("the removal looked %d times at the folder that does not answer", n)
+	}
+}
+
+// The checks are skipped for what was read before them, so the write must be
+// over that: a project that was something else meanwhile, and is back, would
+// take a pick no check saw.
+func TestASkippedCheckIsNotWrittenOverAnotherProject(t *testing.T) {
+	g := newTurnOffRig(t)
+	cwd := g.dir(t, "proj")
+	g.folder(t, "tools", g.dir(t, "net/tools"))
+	read := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd,
+		ContextPaths: []string{g.dir(t, "docs")}, Library: []config.LibraryPick{folderPick("tools"), {Kind: "mcp", Name: "grafana"}}}
+	if err := g.pm.Save(read); err != nil {
+		t.Fatal(err)
+	}
+	// From here the folder over's programs are inside the project's workspace.
+	g.folder(t, "over", g.dir(t, "proj/over"))
+	stored, ok := g.pm.Get("p")
+	if !ok {
+		t.Fatal("no project")
+	}
+	meanwhile := read
+	meanwhile.Library = []config.LibraryPick{folderPick("over"), folderPick("tools"), {Kind: "mcp", Name: "grafana"}}
+	if err := g.pm.store.Save(meanwhile); err != nil {
+		t.Fatal(err)
+	}
+	// The context check runs after what was read for the skip and before the
+	// write: the project goes back to what the page read.
+	g.pm.SetContextCheck(func(string) error { return g.pm.store.Save(read) })
+
+	saved := read
+	saved.Library = []config.LibraryPick{folderPick("over")}
+	if _, err := g.pm.UpdateWith(saved, profileRev(stored), SaveOpts{}); !errors.Is(err, ErrProfileChanged) {
+		t.Errorf("save = %v, want ErrProfileChanged", err)
+	}
+	if got := g.picks("p"); !slices.Equal(got, []string{"tools", "grafana"}) {
+		t.Errorf("picks = %v, want them as read", got)
+	}
+}
+
+func TestTurnsPicksOffOnly(t *testing.T) {
+	mcp := func(tokens ...string) config.LibraryPick {
+		return config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: tokens}
+	}
+	a, b := folderPick("a"), folderPick("b")
+	was := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: "/srv/p",
+		Library: []config.LibraryPick{a, b, mcp("one", "two")}}
+	for _, c := range []struct {
+		name string
+		edit func(p *config.AgentConfig)
+		want bool
+	}{
+		{"one off", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one", "two")} }, true},
+		{"all off", func(p *config.AgentConfig) { p.Library = nil }, true},
+		{"none off", func(*config.AgentConfig) {}, false},
+		{"one added", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, folderPick("c")} }, false},
+		{"one twice", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, a} }, false},
+		{"places changed", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{b, a} }, false},
+		{"a token gone", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one")} }, false},
+		{"tokens change places", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("two", "one")} }, false},
+		{"private copy on", func(p *config.AgentConfig) { p.Library, p.CloneOf = nil, "/srv/repo" }, false},
+		{"host tier", func(p *config.AgentConfig) { p.Library, p.Runtime = nil, config.RuntimeHost }, false},
+		{"websites", func(p *config.AgentConfig) { p.Library, p.EgressAllow = nil, []string{"example.com"} }, false},
+	} {
+		p := was
+		c.edit(&p)
+		if got := turnsPicksOffOnly(was, p); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -238,7 +362,7 @@ func TestTickingAHungFolderIsAnswered(t *testing.T) {
 // not known when it was saved) must not block what takes picks off it.
 func TestTurningOffGetsPastAStoredOverlap(t *testing.T) {
 	g := newTurnOffRig(t)
-	const tools, other = "/srv/ops/tools", "/srv/ops/other"
+	tools, other := g.dir(t, "ops/tools"), g.dir(t, "ops/other")
 	grafana := config.LibraryPick{Kind: "mcp", Name: "grafana"}
 	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, ContextPaths: []string{tools},
 		Library: []config.LibraryPick{folderPick("tools"), folderPick("other"), grafana}}
@@ -250,7 +374,7 @@ func TestTurningOffGetsPastAStoredOverlap(t *testing.T) {
 
 	// The overlap is still refused where the save could make it worse.
 	p.Library = p.Library[:2]
-	p.ContextPaths = []string{tools, "/srv/docs"}
+	p.ContextPaths = []string{tools, g.dir(t, "docs")}
 	wantFieldError(t, "a readable folder added", g.pm.Save(p), "library[0]", wordsFolderReadable)
 
 	// Another entry is removed; the overlapping pick stays.

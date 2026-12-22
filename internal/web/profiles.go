@@ -1379,11 +1379,10 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		return "", err
 	}
 	// A save that only turns picks off skips the checks it cannot make worse.
-	// guard still pins the stored project to the one the caller read.
 	m.mu.Lock()
-	was, existed := m.getLocked(p.Name)
+	was, found := m.getLocked(p.Name)
+	turnsOff := found && turnsPicksOffOnly(was, m.lockOf(m.scopeOptions(p)))
 	m.mu.Unlock()
-	turnsOff := existed && turnsPicksOffOnly(was, p)
 	if !turnsOff {
 		if err := m.checkGuidesCwd(p); err != nil {
 			return "", err
@@ -1462,6 +1461,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		if err := guard(); err != nil {
 			return "", err
 		}
+	}
+	// guard compares with what the caller read, and the checks were skipped for
+	// what was read above: the write must be over that very project.
+	if turnsOff && (!existed || profileRev(cur) != profileRev(was)) {
+		return "", ErrProfileChanged
 	}
 	action, detail := "created", ""
 	if existed {
