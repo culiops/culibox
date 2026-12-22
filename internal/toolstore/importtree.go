@@ -477,6 +477,9 @@ const (
 	WrapperGcloud WrapperCode = "gcloud"
 )
 
+// validWrapper reports whether w names a wrapper this package has.
+func validWrapper(w WrapperCode) bool { return w == WrapperNone || w == WrapperGcloud }
+
 // gcloudWrapper is what every program of gcloud is started through:
 //
 //   - CLOUDSDK_PYTHON: gcloud ships without the Python it bundles, and looks for
@@ -501,14 +504,11 @@ export PYTHONPYCACHEPREFIX="$HOME/.cache/culibox-tools/pycache"
 // link to it, or with a wrapper a script that starts it where a box sees it,
 // below entry and vid. A tool without a wrapper needs neither.
 func MakeBin(root *os.Root, rel, entry, vid string, programs []Program, wrapper WrapperCode) error {
-	switch wrapper {
-	case WrapperNone:
-	case WrapperGcloud:
-		if !ValidName(entry) || !ValidVid(vid) {
-			return fmt.Errorf("toolstore: the wrapper %q needs an entry and a version, not %q and %q", wrapper, entry, vid)
-		}
-	default:
+	if !validWrapper(wrapper) {
 		return fmt.Errorf("toolstore: no wrapper %q", wrapper)
+	}
+	if wrapper != WrapperNone && (!ValidName(entry) || !ValidVid(vid)) {
+		return fmt.Errorf("toolstore: the wrapper %q needs an entry and a version, not %q and %q", wrapper, entry, vid)
 	}
 	if len(programs) == 0 {
 		return refuseImport(CodeNoProgram, "no program is named")
