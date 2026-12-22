@@ -505,7 +505,7 @@ test("with state ok the select has Latest of each family, Exact version (listed 
   const groups = groupsOf(sel);
   assert.deepStrictEqual(groups.map((g) => g.label), ["Latest of each family", "Exact version (listed 2026-12-22)"]);
   assert.deepStrictEqual(groupTexts(groups[0]), ["fable", "opus", "sonnet", "haiku"]);
-  assert.deepStrictEqual(groupTexts(groups[1]), ["Claude Opus 5.6  claude-opus-5-6", "Claude Haiku 5.0  claude-haiku-5-0", "Claude Sonnet 5.4  claude-sonnet-5-4"]);
+  assert.deepStrictEqual(groupTexts(groups[1]), ["Claude Opus 5.6 \u00b7 claude-opus-5-6", "Claude Haiku 5.0 \u00b7 claude-haiku-5-0", "Claude Sonnet 5.4 \u00b7 claude-sonnet-5-4"]);
   assert.deepStrictEqual(groups[1].children.map((o) => o.value), ["claude-opus-5-6", "claude-haiku-5-0", "claude-sonnet-5-4"]);
   const last = sel.children[sel.children.length - 1];
   assert.strictEqual(last.tag, "option", "Other... is a plain option, outside the groups");
@@ -516,7 +516,7 @@ test("with state ok the select has Latest of each family, Exact version (listed 
 test("a listed label is shown as text, never as markup", () => {
   const { sel } = lone(SUGGEST, "", { suggestions: { models: [{ id: "claude-x-1", label: "<b>Bold</b>", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" } });
   const o = flatOptions(sel).find((x) => x.value === "claude-x-1");
-  assert.strictEqual(o.textContent, "<b>Bold</b>  claude-x-1");
+  assert.strictEqual(o.textContent, "<b>Bold</b> \u00b7 claude-x-1");
   assert.strictEqual(o.children.length, 0, "no element was built from the label");
 });
 
@@ -744,4 +744,63 @@ test("the editor draws the same: the groups once the list is there, the line und
   assert.strictEqual(sel.value, "opus");
   assert.ok(sel.parent.children.includes(sel.suggestLine));
   assert.strictEqual(f.calls.length, 1);
+});
+
+test("an entry reads label, a dot, id; an empty or blank label shows the id alone", () => {
+  const list = { models: [{ id: "claude-a-1", label: "", created: "2026-12-03T00:00:00Z" }, { id: "claude-b-1", label: "  \t ", created: "2026-12-02T00:00:00Z" }, { id: "claude-c-1", label: " Claude C ", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" };
+  const { sel } = lone(SUGGEST, "", { suggestions: list });
+  assert.deepStrictEqual(groupTexts(groupsOf(sel)[1]), ["claude-a-1", "claude-b-1", "Claude C \u00b7 claude-c-1"]);
+});
+
+// A late answer must not move what the user is doing: Other... stays put when it was opened on purpose, when its field has the focus,
+// and when text was typed in it, even when that text is a listed id. (A stored id in an untouched Other... does move: tested above.)
+function lateControl(value, cfg) {
+  const f = fakeFetch(OK_LIST);
+  const t = lone(SUGGEST, value, cfg || {}, { fetch: f.fn });
+  return Object.assign(t, { f });
+}
+const arrive = async (t) => { t.f.open(); await settle(); };
+
+test("a late list leaves an Other... the caller opened on purpose where it is", async () => {
+  const t = lateControl("claude-opus-5-6", { other: true });
+  assert.strictEqual(t.sel.value, "__other__");
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2, "the list did arrive");
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+  assert.strictEqual(t.sel.customField.value, "claude-opus-5-6");
+});
+
+test("a late list leaves an Other... the user picked where it is", async () => {
+  const t = lateControl("claude-opus-5-6");
+  t.sel.value = "__other__";
+  t.sel.onchange();
+  t.box.document.activeElement = null; // not the focus: only the pick keeps it
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+});
+
+test("a late list leaves an Other... whose field has the focus where it is", async () => {
+  const t = lateControl("claude-opus-5-6");
+  assert.strictEqual(t.sel.value, "__other__", "opened by the stored id alone");
+  t.sel.customField.focus();
+  assert.strictEqual(t.box.document.activeElement, t.sel.customField);
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+});
+
+test("a late list leaves typed text in Other... where it is, a listed id included", async () => {
+  const t = lateControl("claude-unlisted-9");
+  t.sel.customField.value = "claude-haiku-5-0";
+  t.sel.customField.oninput();
+  t.box.document.activeElement = null;
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customField.value, "claude-haiku-5-0");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
 });

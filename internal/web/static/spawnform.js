@@ -152,6 +152,8 @@ const OPT_SUGGEST_REASONS = {
 };
 const OPT_GROUP_ALIASES = "Latest of each family";
 const OPT_GROUP_EXACT = "Exact version";
+// A native select collapses runs of spaces, so label and id are told apart by a dot; a label that is empty shows the id alone.
+const OPT_EXACT_SEP = " \u00b7 ";
 
 // optSuggestReason: the sentence for a state class, "" for ok and for a class this table does not know.
 function optSuggestReason(state) {
@@ -186,7 +188,7 @@ const optSuggests = (opt) => !!opt && opt.suggest === "models";
 function optSuggestEntries(sug) {
   if (!sug || sug.state !== "ok" || !Array.isArray(sug.models)) return [];
   const t = (m) => { const n = Date.parse(m.created); return isNaN(n) ? 0 : n; };
-  return sug.models.filter((m) => m && optCustomOK(m.id)).map((m, i) => ({ id: m.id, label: typeof m.label === "string" ? m.label : "", at: t(m), i }))
+  return sug.models.filter((m) => m && optCustomOK(m.id)).map((m, i) => ({ id: m.id, label: typeof m.label === "string" ? m.label.trim() : "", at: t(m), i }))
     .sort((a, b) => b.at - a.at || a.i - b.i);
 }
 // optSuggestDate: the UTC day the list was read, "" when there is no real date (a never-checked section carries the zero date).
@@ -263,7 +265,7 @@ function optCustomSet(select, value, open) {
 // invalid), fieldId, suggestions ({models, state, checkedAt} from GET /api/models, or null for none) and onChange(text, how) with how
 // "pick" (the select), "type" (each key) or "commit" (the field's change). Every text is set through textContent.
 // Suggestions: with state ok the select is none, the "Latest of each family" group (opt.choices), the "Exact version (listed <day>)"
-// group (the listed models, newest first, `label  id`), then Other... as a plain option. Without ok it is the flat list it always was
+// group (the listed models, newest first, `label · id`), then Other... as a plain option. Without ok it is the flat list it always was
 // and suggestLine says why there is no list. When cfg has no `suggestions` key and the option says suggest: "models", the control uses
 // the page's one shared request (optSuggestLoad): the answer if it is in, else it draws at once without the groups and fills the same
 // select in when the answer arrives, keeping the pick (select.suggestApply). A cfg `suggestions` of null is no list, no request.
@@ -299,7 +301,7 @@ function optSelectWithCustom(opt, value, cfg) {
     if (entries.length > 0) {
       if (choices.length > 0) group(OPT_GROUP_ALIASES, choices.map((ch) => [ch, ch]));
       const day = optSuggestDate(sug.checkedAt);
-      group(OPT_GROUP_EXACT + (day ? " (listed " + day + ")" : ""), entries.map((e) => [e.id, e.label + "  " + e.id]));
+      group(OPT_GROUP_EXACT + (day ? " (listed " + day + ")" : ""), entries.map((e) => [e.id, e.label === "" ? e.id : e.label + OPT_EXACT_SEP + e.id]));
     } else {
       for (const ch of choices) add(select, ch, ch);
     }
