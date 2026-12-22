@@ -218,12 +218,17 @@ function dropLabel(d) {
   return d.name === "*" ? d.kind : d.name;
 }
 
+// dropIsShadow: a tool_shadow drop leaves nothing out: its tool or folder is in the box, and one of its programs is not the one that
+// runs. It has a row of its own (shadowRow) and the toast does not count it.
+const dropIsShadow = (d) => !!d && d.code === "tool_shadow";
+
 // toastDropsSuffix: the spawn toast's tail for a boxed session whose config
 // bundle left things out (Info.bundle_drops). A toast is a glance, so it names
 // at most three and then an ellipsis; the rail has the full list. Absent or
 // empty is "", so a clean spawn reads exactly as it did.
-function toastDropsSuffix(drops) {
-  if (!drops || !drops.length) return "";
+function toastDropsSuffix(all) {
+  const drops = (all || []).filter((d) => !dropIsShadow(d));
+  if (!drops.length) return "";
   const names = drops.slice(0, 3).map(dropLabel);
   return " \u00b7 box left out " + drops.length + ": " + names.join(", ") + (drops.length > 3 ? ", \u2026" : "");
 }
@@ -233,14 +238,14 @@ function toastDropsSuffix(drops) {
 // that reason once. null when there is nothing to say, like egressRow.
 // opts.skipCoded (#409): leaves out the mcp rows that carry a reason code; the Access tab draws those as lines of their own.
 function dropsRow(s, opts) {
-  const all = s && s.bundle_drops;
-  if (!all || !all.length) return null;
+  const all = ((s && s.bundle_drops) || []).filter((d) => !dropIsShadow(d));
+  if (!all.length) return null;
   const skip = !!(opts && opts.skipCoded);
   const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
   // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
-  // R14: a Library skill's or folder's drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It
+  // R14: a Library skill's, folder's or tool's drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It
   // is no MCP server and has no Allow: skipCoded does not skip it, and it never opens the Access link below.
-  const isEntryCoded = (d) => !!d && (d.kind === "skill" || d.kind === "folder") && typeof d.code === "string" && d.code !== "";
+  const isEntryCoded = (d) => !!d && ["skill", "folder", "tool"].includes(d.kind) && typeof d.code === "string" && d.code !== "";
   const nameless = (d) => (isCoded(d) || isEntryCoded(d)) && (typeof d.name !== "string" || d.name === "");
   const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
@@ -274,6 +279,14 @@ function dropsRow(s, opts) {
   // The row ends with a link to the Access tab, where the same servers are lines with Allow (#424). Only when it draws coded lines.
   if (coded > 0 && s.id) row.home = { label: "Open Access", state: "mcp", ctx: { sid: s.id } };
   return row;
+}
+
+// shadowRow: the tool_shadow drops' sentences, under a label that does not say "left out". null when there is none, like dropsRow.
+function shadowRow(s) {
+  const say = typeof mcpLineText === "function" ? mcpLineText : require("./accessmodel.js").mcpLineText;
+  const lines = ((s && s.bundle_drops) || []).filter((d) => dropIsShadow(d) && typeof d.name === "string" && d.name !== "")
+    .map((d) => say({ name: d.name, code: d.code, reason: typeof d.reason === "string" ? d.reason : "" }, false));
+  return lines.length ? { k: "tools", v: lines.join("; "), wrap: true } : null;
 }
 
 // hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings, and its bindings when node was missing (Info.host_dropped, #359, #360).
@@ -647,7 +660,7 @@ function renderSteerFacts(s) {
     : s.egress ? [egressRow(egressRailCache.get(s.id), s.egress)] : [];
   // The bundle's drops and the clone's refresh state ride after the egress row, and on a boxed session with
   // no egress row at all; railMeta skips null rows.
-  const extraRows = [...egressRows, policyRow(s), dropsRow(s), lockedRow(s), guardRow(s), cloneRow(s)];
+  const extraRows = [...egressRows, policyRow(s), dropsRow(s), shadowRow(s), lockedRow(s), guardRow(s), cloneRow(s)];
   const meta = railMeta(s, usage, s.cwd ? shortPath(s.cwd) : "", Date.now(), badge, extraRows);
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
@@ -1559,5 +1572,5 @@ function stRailRows(st) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostDroppedRow, hostOwnLoginRow, lockedRow, guardRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow, ghRowText, ghRailRows };
+  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, shadowRow, hostDroppedRow, hostOwnLoginRow, lockedRow, guardRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow, ghRowText, ghRailRows };
 }

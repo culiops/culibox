@@ -2,9 +2,11 @@
 
 // The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
-// draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, then Program folders, every box's own entries (playwright) left out
-// because they are always on. Under a ticked folder the one line that says why a box would not get it (pflFolderNeed). Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
-// two or more candidate tokens (or a saved token that is no longer one), a tick per token to choose which ones the entry uses (#448).
+// draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, Program folders, then Tools, every box's own entries
+// (playwright) left out because they are always on. Under a ticked tool the one line of its state, with Install or Show what happened:
+// neither waits for Save, as neither leaves the block, and the list is asked for again while a tool installs. Under a ticked folder the
+// one line that says why a box would not get it (pflFolderNeed). Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the
+// entry has two or more candidate tokens (or a saved token that is no longer one), a tick per token to choose which ones the entry uses (#448).
 // The editor registers with profilepage.js (pfvRegisterEditor), so this file loads after it; what a save writes is profileedit.js's
 // (PFE_MERGE.library).
 //
@@ -18,8 +20,9 @@
 //
 // Every top-level name here starts with pfl/PFL_ (the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk,
 // pfvReg, pfvSelect, pfvDrawLink, pfvChanged, pfvEditDirty, ...), profileview.js's (pfvLibPicks, pfvLibDraft), librarymodel.js's
-// (libRowsFor, libProblems, libTokenGroup, libTokenNext, libTokenOff, LIB_TOKEN_LABEL), libraryfolders.js's (LIBF_KIND, the folder words) and
-// librarypage.js's libState are read at call time, by bare name.
+// (libRowsFor, libProblems, libTokenGroup, libTokenNext, libTokenOff, LIB_TOKEN_LABEL), libraryfolders.js's (LIBF_KIND, the folder words),
+// librarytools.js's (LIBT_KIND, the install, the log and the pace of asking) and librarypage.js's libState are read at call time, by
+// bare name.
 
 // Every [Qn] word lives in one const (rule R12). Q10: the reason a link waits while the block has unsaved ticks.
 const PFL_SAVE_FIRST = "Save or discard the library change first";
@@ -55,32 +58,76 @@ function pflEntries() {
 }
 
 // pflLoad: ask for the entries. force: the editor opened, ask even if there is a list. Else only when there is none and the last ask did
-// not fail just now.
+// not fail just now. quiet: the poll's ask (pflWatch): an open form is drawn again only when the list changed, so a click is not lost.
 // It returns the ask in flight (resolved once the answer was taken in and pflLanded ran), or null when nothing was asked: the phone
 // editor (app.js renderLibPicker) draws its own rows when it settles.
-function pflLoad(force) {
+function pflLoad(force, quiet) {
   if (pflAsk) return pflAsk;
   if (typeof api !== "function") return null;
   if (!force && (pflLoaded || pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return null;
-  pflAsk = api("/api/library").then((v) => {
+  const before = quiet ? JSON.stringify(pflEntries()) : "";
+  const same = () => quiet === true && JSON.stringify(pflEntries()) === before;
+  pflAsk = api("/api/library", typeof LIBT_ASK_MS === "number" ? { timeoutMs: LIBT_ASK_MS } : undefined).then((v) => {
     pflAsk = null;
     pflCache = v && Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [];
     pflLoaded = true;
     pflErr = "";
     pflFailedAt = 0;
-    pflLanded();
+    pflAnswered();
+    pflLanded(same());
   }, (e) => {
     pflAsk = null;
+    if (quiet && e && e.status === 401) return; // signed out: the poll ends, as the Library tab's does (libtRefresh)
     pflErr = e && e.message ? String(e.message) : "";
     pflFailedAt = Date.now();
-    pflLanded();
+    if (typeof libtSlower === "function") pflPollMs = libtSlower(pflPollMs || LIBT_POLL_MS);
+    pflLanded(same());
   });
   return pflAsk;
 }
 
-// pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it changed.
-function pflLanded() {
-  if (typeof pfvState === "undefined") return;
+// pflAdopt: the Library tab read the list (librarytools.js). A list kept here is older, and would still miss a tool installed there.
+function pflAdopt(entries) {
+  const waiting = pflPollTimer !== null;
+  pflAnswered();
+  if (pflLoaded && Array.isArray(entries)) {
+    const before = JSON.stringify(pflCache);
+    pflCache = entries.filter((e) => e && typeof e === "object");
+    if (JSON.stringify(pflCache) !== before) pflLanded(false);
+  }
+  // A project page that was never opened asks for nothing: the tab's own look at the list is enough.
+  if (waiting || pflLoaded) pflWatch();
+}
+
+// pflReask: the list as it is from now on: an answer already on its way was asked too early to count.
+function pflReask(quiet) {
+  return pflAsk ? pflAsk.then(() => pflReask(quiet)) : pflLoad(true, quiet);
+}
+
+// The list while a tool installs, at the Library tab's pace (librarytools.js libtWatch): further apart while CuliBox does not answer.
+let pflPollTimer = null;
+let pflPollMs = 0; // 0: the usual wait
+
+// pflAnswered: the list was read, so a long wait that was set while it could not be is over (librarytools.js libtAnswered).
+function pflAnswered() {
+  if (!pflPollMs) return;
+  pflPollMs = 0;
+  if (pflPollTimer !== null) clearTimeout(pflPollTimer);
+  pflPollTimer = null;
+}
+
+function pflWatch() {
+  if (pflPollTimer !== null || typeof libtState !== "function") return;
+  if (!pflEntries().some((e) => e && e.kind === "tool" && libtState(libtTool(e)) === "installing")) return;
+  pflPollTimer = setTimeout(() => { pflPollTimer = null; pflReask(true); }, pflPollMs || LIBT_POLL_MS);
+}
+
+// pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it
+// changed. same: the poll brought nothing new. The phone's editor (app.js libPhoneRefresh) keeps its rows and words them again.
+function pflLanded(same) {
+  pflWatch();
+  if (typeof libPhoneRefresh === "function") libPhoneRefresh();
+  if (same || typeof pfvState === "undefined") return;
   const rec = pfvState.edits.library;
   if (rec && rec.nodes) {
     pfvRedrawForm(rec);
@@ -93,6 +140,7 @@ function pflLanded() {
 // pflInput: what pfvReadView reads for the block (profilepage.js pfvInputs): the entries and the tokens' meta. JSON-able: pfvKey stringifies it.
 function pflInput() {
   pflLoad(false);
+  pflWatch();
   const tokens = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   return { entries: pflEntries(), tokens: tokens.filter((t) => t && typeof t === "object").map((t) => ({ name: t.name, provider: t.provider, label: t.label, prod: t.prod === true, hosts: t.hosts })) };
 }
@@ -120,6 +168,7 @@ function pflDrawRead(b, known) {
 function pflValues(c) {
   // The editor opens: the library may have changed since it was read. The form draws what it has and again when the answer lands.
   pflLoad(true);
+  pflToolErrs.clear();
   return { picks: pfvLibPicks(c.doc.library) };
 }
 
@@ -139,13 +188,20 @@ function pflLink(label, off, go) {
   return b;
 }
 
-// pflAction: what a problem's link does. credential: Access with its picker open, or (an entry that needs a token: it names the host)
+// pflAction: what a problem's link does. A tool's (Install, Show what happened) stays in the block, so it never waits.
+// credential: Access with its picker open, or (an entry that needs a token: it names the host)
 // the Credentials tab at the tokens, where the page itself asks before it leaves unsaved changes (openSettings), so this link never waits.
 // not_allowed: Access with the host in a new row.
 // An entry with a token recipe (e.token_form) makes the picker's "New service token" item open that entry's form, so the token it
 // makes always matches the entry: the entry rides on the Access block's edit (rec.ui.tokenEntry), which the drawer reads and the
 // block's close drops. The made token is bound to the project like any other and is not ticked in the entry's choice.
-function pflAction(p, off, e) {
+function pflAction(p, off, e, rec) {
+  if (p.code === "tool_missing" || p.code === "tool_failed") {
+    const install = p.code === "tool_missing";
+    const b = pfvDrawLink(p.action, "", install ? "Install " + e.name : "Show what happened to " + e.name);
+    b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b));
+    return pfvReg(rec, "library:toolact:" + e.name, b);
+  }
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
@@ -238,6 +294,52 @@ function pflFolderRow(r) {
   return { sub: path, subMono: true, chip: "" };
 }
 
+// The words of an Install the server refused, by the tool's name, until it is tried again or the editor is opened again.
+const pflToolErrs = new Map();
+
+// pflInstall: one step where the user is. The ticks are the editor's and stay; nothing is saved.
+async function pflInstall(rec, e, btn) {
+  pflToolErrs.delete(e.name);
+  try {
+    await withPending(btn, LIBT_INSTALLING, () => api(libtPath(e.name, "install"), { method: "POST" }));
+  } catch (err) {
+    pflToolErrs.set(e.name, err && err.message ? String(err.message) : "");
+  }
+  // The link goes once the install runs: focus stays by the tool, on its tick, unless the user moved on.
+  const cb = rec.fields["library:tool:" + e.name];
+  const at = document.activeElement;
+  if (cb && !pflToolErrs.has(e.name) && (!at || at === btn || at === document.body)) cb.focus();
+  await pflReask();
+}
+
+// pflToolVM: true when the box VM cannot read the installed tools yet (a Mac, vmfolders.js).
+const pflToolVM = () => (typeof vmrpDataPending === "function" ? vmrpDataPending() : Promise.resolve(false));
+
+// pflToolNeed: the line under a ticked tool: why a box would not get it, with the one action that helps.
+function pflToolNeed(rec, ent, e) {
+  const say = (text, cls) => {
+    const line = pfvMk("span", cls ? "lib-need " + cls : "lib-need", libpShowHidden(text));
+    ent.append(line);
+    return line;
+  };
+  const need = libProblems(e, {}, [])[0];
+  if (need) {
+    const line = say(need.text, need.muted ? "lib-busy" : "");
+    const link = pflAction(need, false, e, rec);
+    if (link) line.append(" ", link);
+    const err = need.code === "tool_missing" ? pflToolErrs.get(e.name) : "";
+    if (err) say(err);
+    return;
+  }
+  if (libtState(libtTool(e)) !== "ready") return;
+  pflToolVM().then((pending) => {
+    if (!pending) return;
+    const line = say(mcpLineText({ name: e.name, code: "vm_not_shared" }, false));
+    const link = vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
+    if (link) line.append(" ", link);
+  });
+}
+
 // pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token. A plugin has the problem
 // lines (the Websites line of each remote server's host, with its link) and no token ticks.
 function pflEntry(rec, c, e, row, off) {
@@ -261,6 +363,7 @@ function pflEntry(rec, c, e, row, off) {
   lab.append(cb, t);
   ent.append(lab);
   if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e);
+  if (pick !== null && e.kind === "tool") pflToolNeed(rec, ent, e);
   if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
@@ -311,7 +414,9 @@ function pflGroup(rec, c, kind, title, entries, off) {
   const list = entries.filter((e) => e.kind === kind);
   const gone = rec.values.picks.filter((p) => p.kind === kind && !pflEntries().some((e) => e && e.kind === kind && e.name === p.name));
   if (!list.length && !gone.length) return [];
-  const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, kind === "folder" ? pflFolderRow(r) : r]));
+  // A tool's row is the Library table's: only its line under the name is a tick's (its state is the line under a ticked one).
+  const words = { folder: pflFolderRow, tool: (r) => ({ sub: libpShowHidden(r.sub), subMono: false, chip: "" }) };
+  const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, words[kind] ? words[kind](r) : r]));
   const out = pfvMk("div", "lib-list");
   out.append(...list.filter((e) => rows.has(e.name)).map((e) => pflEntry(rec, c, e, rows.get(e.name), off)), ...gone.map((p) => pflGone(rec, p)));
   return [pfvMk("p", "lib-grp", title), out];
@@ -321,15 +426,16 @@ function pflDraw(rec, c) {
   const all = pflEntries();
   if (!all.length) return [pflErr ? pfvMk("p", "pfv-ferr", PFL_LOAD_FAIL(pflErr)) : pfvMk("p", "pfv-hint", PFL_LOADING)];
   const entries = all.filter((e) => e && typeof e === "object" && e.every_box !== true && typeof e.name === "string");
+  pflWatch();
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
   return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
-    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off)];
+    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
-// pflFoldersChanged: the folders turned on differ from the stored project's. A folder is a mount, so the next session needs a new box.
-function pflFoldersChanged(rec, c) {
-  const names = (picks) => picks.filter((p) => p.kind === "folder").map((p) => p.name).sort().join("\n");
+// pflMountsChanged: the folders or tools turned on differ from the stored project's. Each is a mount, so the next session needs a new box.
+function pflMountsChanged(rec, c) {
+  const names = (picks) => picks.filter((p) => p.kind === "folder" || p.kind === "tool").map((p) => p.kind + " " + p.name).sort().join("\n");
   return names(rec.values.picks) !== names(pfvLibPicks(c.doc.library));
 }
 
@@ -346,5 +452,5 @@ pfvRegisterEditor("library", {
   // The order of the picks is not a change.
   settled: (v) => ({ picks: pfvSortPicks(v.picks) }),
   // true: the page's own new-box line.
-  note: (rec, c) => (pflFoldersChanged(rec, c) ? true : PFL_NOTE),
+  note: (rec, c) => (pflMountsChanged(rec, c) ? true : PFL_NOTE),
 });
