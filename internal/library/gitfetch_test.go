@@ -112,6 +112,31 @@ func (fx *fixture) index(mode, oid, rel string) {
 	fx.git("update-index", "--add", "--cacheinfo", mode+","+oid+","+rel)
 }
 
+// indexMany adds one index entry per path, all with the same mode and object,
+// in a single git call. A limit test needs thousands of entries, and one
+// `update-index --cacheinfo` process per entry took about a minute for 4000.
+// It then counts the index, so a fixture that came up short fails here rather
+// than passing a limit test with fewer files than it names.
+func (fx *fixture) indexMany(mode, oid string, rels []string) {
+	fx.t.Helper()
+	count := func() int {
+		out := fx.git("ls-files", "--stage")
+		if out == "" {
+			return 0
+		}
+		return strings.Count(out, "\n") + 1
+	}
+	before := count()
+	var in bytes.Buffer
+	for _, rel := range rels {
+		fmt.Fprintf(&in, "%s %s\t%s\n", mode, oid, rel)
+	}
+	runGitT(fx.t, fx.dir, in.Bytes(), "update-index", "--add", "--index-info")
+	if got := count() - before; got != len(rels) {
+		fx.t.Fatalf("indexMany added %d index entries, want %d", got, len(rels))
+	}
+}
+
 // indexFile adds a regular file to the index without a work tree file. A path
 // that differs from another only in capitals (or a file and a folder of one
 // name) cannot be made in the work tree of a case-insensitive file system, so a
@@ -514,9 +539,11 @@ func TestFetchRefusesOversize(t *testing.T) {
 		}, skillText},
 		{"201 files", func(fx *fixture) {
 			oid := fx.blob([]byte("x"))
-			for i := range 200 {
-				fx.index("100644", oid, fmt.Sprintf("skills/a/f/%03d.txt", i))
+			rels := make([]string, 200)
+			for i := range rels {
+				rels[i] = fmt.Sprintf("skills/a/f/%03d.txt", i)
 			}
+			fx.indexMany("100644", oid, rels)
 		}, skillText},
 		{"21 skills", func(fx *fixture) {
 			oid := fx.blob([]byte(skillMD("s", "x")))

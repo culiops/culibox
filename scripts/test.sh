@@ -3,8 +3,10 @@
 # (browser-side pure functions) and lint.sh (the page's cross-script references, which no
 # test can reach).
 #
-# `go test ./...` is the long pole and depends on nothing the other stages make, so it runs
-# in the background while the other stages run one after another in the foreground; the real
+# `go test ./...` depends on nothing the other stages make, so it runs in the background while
+# the other stages run one after another in the foreground (either side can end last: the
+# foreground stages compile the tree again for darwin and for the build tags, which takes a
+# few seconds with a warm build cache and minutes after a wide change); the real
 # upgrade test starts servers and a 230 MB build in /tmp (a 512 MB tmpfs in a box), so it runs
 # after go test has finished and freed its own temp files. Every stage still must pass: a failing
 # stage does not stop the run (so one run reports every failure), its output is held back and
@@ -100,8 +102,10 @@ stage_jstest() {
   node --test "internal/web/jstest/*.test.js"
 }
 # The 1cost app's python tests (stdlib unittest; -B so no __pycache__ lands in the tree).
+# The runner starts one process per test class, as many at a time as there are cores, and
+# fails unless every discovered test ran: 176 s one after another, 49 s this way (6 cores).
 stage_py1cost() {
-  python3 -B -m unittest discover -s internal/apps/catalog/testdata/1cost_tests -t internal/apps/catalog/testdata/1cost_tests
+  python3 -B scripts/py1cost-tests.py
 }
 # The slowest of the foreground stages and the one that can skip itself.
 stage_lint() {
