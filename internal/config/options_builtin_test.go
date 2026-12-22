@@ -39,9 +39,25 @@ func TestBuiltinOptionsWithoutOptionsBlock(t *testing.T) {
 	if model.Type != OptEnum || model.Flag != "--model" || !slices.Equal(model.Choices, []string{"fable", "opus", "sonnet", "haiku"}) {
 		t.Errorf("model = %+v", model)
 	}
+	if !model.AllowCustom {
+		t.Error("the built-in model option does not allow a typed id")
+	}
+	if !ValidOptionValue(model, "claude-opus-5-6") || ValidOptionValue(model, "-p") {
+		t.Error("the built-in model option must take a typed id and refuse a flag-shaped one")
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	c.Agents[0].Options = map[string]any{"model": "claude-opus-5-6"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a claude profile with a typed model default was refused: %v", err)
+	}
 	effort, ok := findOpt(c.Options, "effort")
 	if !ok {
 		t.Fatalf("no built-in effort option: %v", optKeys(c.Options))
+	}
+	if effort.AllowCustom {
+		t.Error("the built-in effort option allows a typed value")
 	}
 	if effort.Type != OptEnum || effort.Flag != "--effort" || !slices.Equal(effort.Choices, []string{"low", "medium", "high", "xhigh", "max"}) {
 		t.Errorf("effort = %+v", effort)

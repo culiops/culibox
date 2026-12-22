@@ -53,8 +53,9 @@ const (
 )
 
 // OptionDef declares a launch option and how it maps to a flag and/or env var.
-// bool: value true → append Flag / set Env="1". enum: value (∈ Choices) →
-// append Flag <value> / set Env=<value>.
+// bool: value true → append Flag / set Env="1". enum: value (∈ Choices, or a
+// model-id-shaped string when AllowCustom) → append Flag <value> / set Env=<value>.
+// Every site checks a value with ValidOptionValue.
 type OptionDef struct {
 	Key     string   `json:"key"`
 	Label   string   `json:"label"`
@@ -69,6 +70,9 @@ type OptionDef struct {
 	// Tier: "" = runs anywhere; "box" = takes effect only in a box (a host
 	// session never gets it). Any other value is refused.
 	Tier string `json:"tier,omitempty"`
+	// AllowCustom: an enum also takes a typed value with the shape of a model id
+	// (ValidModelID), not only one of Choices. Enum only. On for the built-in model.
+	AllowCustom bool `json:"allow_custom,omitempty"`
 }
 
 // AppliesTo reports whether this option is offered for an agent binary. No bins →
@@ -683,6 +687,9 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 		if o.Type == OptBool && len(o.Choices) > 0 {
 			return fmt.Errorf("config: bool option %q must not set choices", o.Key)
 		}
+		if o.Type == OptBool && o.AllowCustom {
+			return fmt.Errorf("config: bool option %q must not set allow_custom (enum only)", o.Key)
+		}
 		if o.Flag == "" && o.Env == "" {
 			return fmt.Errorf("config: option %q must set a flag and/or env", o.Key)
 		}
@@ -726,7 +733,7 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 					return fmt.Errorf("config: agent %q option %q default must be a bool", a.Name, k)
 				}
 			case OptEnum:
-				if s, ok := v.(string); !ok || !contains(def.Choices, s) {
+				if !ValidOptionValue(def, v) {
 					return fmt.Errorf("config: agent %q option %q default must be one of %v", a.Name, k, def.Choices)
 				}
 			}
@@ -850,7 +857,7 @@ func ValidateProfile(a AgentConfig, optDefs map[string]OptionDef) error {
 				return WithField(field, fmt.Errorf("profile %q option %q must be a bool", a.Name, k))
 			}
 		case OptEnum:
-			if s, ok := v.(string); !ok || !contains(def.Choices, s) {
+			if !ValidOptionValue(def, v) {
 				return WithField(field, fmt.Errorf("profile %q option %q must be one of %v", a.Name, k, def.Choices))
 			}
 		}

@@ -74,7 +74,7 @@ func IsLegacyBypassDef(d OptionDef) bool {
 // bool, so the bool stays a normal option of its own.
 func EnumOwnsLegacyBypass(defs map[string]OptionDef, bin string) bool {
 	d, ok := defs[PermissionModeKey]
-	return ok && d.AppliesTo(bin) && contains(d.Choices, BypassMode)
+	return ok && d.AppliesTo(bin) && d.hasChoice(BypassMode)
 }
 
 // LegacyBypassKey returns the first (sorted) key the profile sets, to any

@@ -268,6 +268,34 @@ func TestBuild_OptionEnumFlagAndEnv(t *testing.T) {
 	}
 }
 
+// A typed model id on an option that allows custom values reaches argv as the
+// two adjacent elements; a value shaped like a flag does not.
+func TestBuild_OptionCustomModel(t *testing.T) {
+	defs := []config.OptionDef{{Key: "model", Type: "enum", Choices: []string{"opus"}, AllowCustom: true, Flag: "--model"}}
+	l := New([]config.AgentConfig{{Name: "a", Bin: "/bin/cat", Base: "inherit"}}, fakeResolver{}, defs)
+
+	argv, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost, Options: map[string]any{"model": "claude-opus-5-6"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !argvHasPair(argv, "--model", "claude-opus-5-6") {
+		t.Fatalf("typed model id missing from argv: %v", argv)
+	}
+
+	argv, _, err = l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost, Options: map[string]any{"model": "-p"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(argv, "--model") || contains(argv, "-p") {
+		t.Fatalf("a flag-shaped model reached argv: %v", argv)
+	}
+	got := l.DroppedOptions(SpawnSpec{Agent: "a", Options: map[string]any{"model": "-p"}})
+	want := []OptionDrop{{Key: "model", Reason: "invalid value for this option"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("DroppedOptions = %v, want %v", got, want)
+	}
+}
+
 func TestBuild_OptionSecurity(t *testing.T) {
 	defs := []config.OptionDef{
 		{Key: "effort", Type: "enum", Choices: []string{"high"}, Flag: "--effort"},

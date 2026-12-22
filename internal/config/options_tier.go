@@ -20,14 +20,14 @@ func Truthy(v any) bool {
 }
 
 // On reports whether a value turns this option on: a bool when Truthy, an enum
-// when it is one of the choices and not "".
+// when ValidOptionValue accepts it and it is not "".
 func (o OptionDef) On(v any) bool {
 	switch o.Type {
 	case OptBool:
 		return Truthy(v)
 	case OptEnum:
 		s, ok := v.(string)
-		return ok && s != "" && contains(o.Choices, s)
+		return ok && s != "" && ValidOptionValue(o, s)
 	}
 	return false
 }
@@ -42,7 +42,7 @@ func sortedOptionKeys(opts map[string]any) []string {
 }
 
 // OptionFlags returns the flags the options map to, in sorted key order. A bool
-// that is on appends its Flag; an enum whose value is one of the choices
+// that is on appends its Flag; an enum whose value ValidOptionValue accepts
 // appends its Flag and the value. A key with no def or no Flag adds nothing.
 func OptionFlags(defs map[string]OptionDef, opts map[string]any) []string {
 	var out []string
@@ -57,7 +57,7 @@ func OptionFlags(defs map[string]OptionDef, opts map[string]any) []string {
 				out = append(out, def.Flag)
 			}
 		case OptEnum:
-			if s, ok := opts[k].(string); ok && contains(def.Choices, s) {
+			if s, ok := opts[k].(string); ok && ValidOptionValue(def, s) {
 				out = append(out, def.Flag, s)
 			}
 		}
