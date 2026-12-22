@@ -472,6 +472,35 @@ test("the dialog's open hooks its close", () => {
   assert.match(fnSrc("spawnpanel.js", "spawnPanelOpen"), /spawnLibHookClose\(\);/);
 });
 
+// The real spawnPanelOpen over a page: the dialog is about to show (openDialog comes after it).
+function openPanel(p) {
+  Object.assign(p.ctx, { spawnSSOReset: () => {}, syncSpawnPreview: () => p.ctx.renderSpawnReach(), spawnCredsRefetch: () => {}, spawnPanelOn: () => false });
+  vm.runInContext(fnSrc("spawnpanel.js", "spawnPanelOpen") + "\nspawnPanelOpen();", p.ctx);
+  p.dialog.open = true;
+}
+
+test("a late redraw after the dialog closed sends nothing; opening again reads", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.dialog.open = false;
+  openPanel(p);
+  assert.strictEqual(replies.length, 1, "the first read starts before the dialog is open");
+  p.close();
+  p.ctx.renderSpawnReach(); // the answer of /api/credentials, after Esc
+  assert.strictEqual(replies.length, 1, "nothing is asked for a closed dialog");
+  assert.strictEqual(p.armed(), 0);
+  assert.deepStrictEqual(waiting(p), NOTHING, "nor is it said to be loading");
+  replies[0].reject(new Error("timeout"));
+  await tick();
+  assert.strictEqual(replies.length, 1, "and no retry");
+  p.ctx.spawnLibReset();
+  openPanel(p);
+  assert.strictEqual(replies.length, 2);
+  replies[1].resolve(LIB);
+  await tick();
+  assert.ok(row(p.last().rows, "library").v.startsWith("MCP grafana"));
+});
+
 test("the second read of a pair gets the longer limit, and so does a later one of that pair", async () => {
   const replies = [];
   const p = page(replies);

@@ -465,7 +465,7 @@ function spawnMCPFetch(p, account) {
 // marks its pair `slow`, and only then does the box say the library is being read: most reads answer sooner, and must show nothing. A failed or
 // malformed read is asked once more at once, and then `failed` says it could not be read; Start is never touched. `retried` holds the pairs
 // asked again, `seq` voids stale replies.
-const spawnLib = { key: "", rows: null, failed: false, slow: "", timer: 0, retried: [], seq: 0 };
+const spawnLib = { key: "", rows: null, failed: false, slow: "", timer: 0, retried: [], seq: 0, closed: false };
 
 // spawnLibReset: a fresh open of the dialog forgets the last answer.
 function spawnLibReset() {
@@ -478,13 +478,19 @@ function spawnLibReset() {
   spawnLib.seq++;
 }
 
-// spawnLibHookClose: a dialog that closed wants neither the slow line nor the answer of a read still out. Hooked once, at the first open.
+// spawnLibHookClose: a dialog that closed wants neither the slow line nor the answer of a read still out, and starts no new one: `closed`
+// holds until spawnPanelOpen, since a late redraw (the credentials answering) would else ask again. The dialog's own `open` cannot say
+// this: the first read starts before it opens. Hooked once, at the first open.
 // The event is queued, so one that runs when the dialog is open again is the old dialog's and is ignored.
 let spawnLibCloseHooked = false;
 function spawnLibHookClose() {
   const dlg = $("spawn-modal");
   if (spawnLibCloseHooked || !dlg || !dlg.addEventListener) return;
-  dlg.addEventListener("close", () => { if (!dlg.open) spawnLibReset(); });
+  dlg.addEventListener("close", () => {
+    if (dlg.open) return;
+    spawnLibReset();
+    spawnLib.closed = true;
+  });
   spawnLibCloseHooked = true;
 }
 
@@ -492,6 +498,7 @@ function spawnLibHookClose() {
 // are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure. The retry does not
 // wait for a change in the form: a slow disk or a busy Docker may answer the second time, and the folders would else go unsaid.
 function spawnLibFetch(p, account) {
+  if (spawnLib.closed) return null;
   const key = p.name + "\u0000" + account;
   if (spawnLib.key === key) return spawnLib.rows;
   spawnLib.key = key;
@@ -590,7 +597,7 @@ function renderSpawnReach() {
     tier,
     mcpRows,
     library,
-    libraryState: library || tier === "host" ? "" : spawnLib.failed ? "failed" : spawnLib.slow === spawnLib.key ? "waiting" : "",
+    libraryState: library || tier === "host" ? "" : spawnLib.failed ? "failed" : spawnLib.slow && spawnLib.slow === spawnLib.key ? "waiting" : "",
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),
@@ -849,6 +856,7 @@ async function spawnSignIn(profile) {
 function spawnPanelOpen() {
   spawnSSOReset();
   spawnLibHookClose();
+  spawnLib.closed = false;
   const reach = $("spawn-reach");
   if (reach) reach.dataset.open = ""; // "What it gets" forgets the last toggle on every open: closed, unless a row needs you (reachNeedsYou)
   syncSpawnPreview();
