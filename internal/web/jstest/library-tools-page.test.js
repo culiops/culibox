@@ -87,8 +87,10 @@ function page(over) {
 // last answer from then on).
 function libApi(answers, view) {
   const calls = [];
+  const deadlines = [];
   const api = async (p, o) => {
     const method = (o && o.method) || "GET";
+    deadlines.push([method + " " + p, o && o.timeoutMs]);
     calls.push([p, method, o && o.body ? JSON.parse(o.body) : undefined]);
     let a = answers && answers[method + " " + p];
     if (Array.isArray(a)) a = a.length > 1 ? a.shift() : a[0];
@@ -100,7 +102,7 @@ function libApi(answers, view) {
     if (p === "/api/library" && view) return Array.isArray(view) ? (view.length > 1 ? view.shift() : view[0]) : view;
     return { entries: [] };
   };
-  return { api, calls };
+  return { api, calls, deadlines };
 }
 const refusal = (msg, code, status) => Object.assign(new Error(msg), { code, status });
 const classes = (n) => n.className.split(/\s+/).filter(Boolean);
@@ -769,7 +771,7 @@ const TEMPLATES = { templates: [
 const OPS = added("ops-cli", { state: "ready", installed: "2.3.1", version: "2.3.1", programs: ["opsctl", "ops-report"] });
 const mcpFields = (p) => {
   const form = inDialog(p, "div.libt-mcp");
-  return { labels: form.querySelectorAll("label").map((l) => l.textContent), name: form.querySelector("input.libt-name"),
+  return { labelNodes: form.querySelectorAll("label"), labels: form.querySelectorAll("label").map((l) => l.textContent), name: form.querySelector("input.libt-name"),
     program: form.querySelector("select.libt-program"), args: form.querySelector("input.libt-args"), token: form.querySelector("select.libt-token") };
 };
 
@@ -782,6 +784,9 @@ test("the MCP dialog: Name first and filled, the program, the arguments, the tok
   const f = mcpFields(p);
   assert.deepStrictEqual(f.labels, ["Name", "Program", "Arguments", "Token it needs"]);
   assert.strictEqual(f.name.value, "ops-cli");
+  const controls = [f.name, f.program, f.args, f.token];
+  assert.deepStrictEqual(f.labelNodes.map((l) => l.getAttribute("for")), controls.map((c) => c.id), "each label names its control");
+  assert.strictEqual(new Set(controls.map((c) => c.id).filter(Boolean)).size, 4);
   assert.strictEqual(p.doc.activeElement, f.name);
   assert.deepStrictEqual(f.program.children.map((o) => o.value), ["opsctl", "ops-report"]);
   assert.deepStrictEqual(f.token.children.map((o) => [o.value, o.textContent]), [["", "none"], ["sentry", "Sentry"], ["github", "GitHub personal access token"]]);
@@ -828,4 +833,208 @@ test("the project page lists the tools that are on and counts those that cannot 
 test("a tool that is not installed reads so in a left-out line", () => {
   const p = page();
   assert.strictEqual(p.run("mcpLineText({ name: 'eksctl', code: 'tool_missing' }, false)"), "eksctl — not installed yet");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Fix round 1: a newer version that failed to install, requests that fail or hang, the two other ways into a held check, and hidden
+// characters.
+
+const DOWN = "CuliBox could not download this file. Try again.";
+
+test("a failed install of a newer version shows beside the tool that still works; a cancelled one does not", async () => {
+  const failed = { state: "ready", installed: "1.0.0", version: "1.1.0", failed_code: "download", failed_text: DOWN };
+  const { p } = await loaded([
+    tool("a", failed), added("b", { state: "ready", installed: "1.0.0", failed_code: "disk", failed_text: DOWN }),
+    tool("c", Object.assign({}, failed, { failed_code: "cancelled", failed_text: "The install was cancelled." })),
+  ]);
+  assert.deepStrictEqual(["a", "b", "c"].map((n) => [chipOf(row(p, n)), actionsOf(row(p, n)), longLines(row(p, n))]), [
+    [["Ready", "chip-ok"], ["Install", "Show what happened", "Uninstall…"], [[DOWN, "amber"]]],
+    [["Ready", "chip-ok"], ["Show what happened", "Remove…", "Use as an MCP server…"], [[DOWN, "amber"]]],
+    [["Ready", "chip-ok"], ["Install", "Uninstall…"], []],
+  ]);
+  button(row(p, "a"), "Show what happened").click();
+  await asks(p, 1);
+  assert.deepStrictEqual(extra(p).children.map((n) => n.textContent), [DOWN, "line one\nline two\n"]);
+});
+
+test("a Cancel the server does not take keeps the check: the page says why and goes on asking", async () => {
+  const { p, L, flow } = await toWait({ "DELETE /api/library/check/c1": new Error("boom") });
+  cancel(p);
+  await flow;
+  await settle();
+  assert.strictEqual(p.el("library-err").textContent, "boom");
+  assert.strictEqual(headButton(p).textContent, "Checking…");
+  await fire(p);
+  assert.strictEqual(gets(L, "/api/library/check/c1"), 1);
+  assert.ok(L.deadlines.some(([k, ms]) => k === "DELETE /api/library/check/c1" && ms > 0), "a DELETE that hangs fails");
+});
+
+test("a Cancel of a check that is gone lets it go", async () => {
+  const { p, flow } = await toWait({ "DELETE /api/library/check/c1": refusal("This check has expired. Check the address again.", "check_expired", 410) });
+  cancel(p);
+  await flow;
+  assert.deepStrictEqual([p.el("library-err").textContent, headButton(p).textContent, p.box.timers.length], ["", "Add from somewhere else…", 0]);
+});
+
+test("a Cancel on step 2 that fails keeps the result to be seen again", async () => {
+  const { p, flow } = await toStep2(ready(), { "DELETE /api/library/check/c1": new Error("boom") });
+  cancel(p);
+  await flow;
+  assert.deepStrictEqual([headButton(p).textContent, p.box.timers.length], ["See the check result…", 0]);
+});
+
+test("a poll that a tab load overtakes asks again when that load fails", async () => {
+  const view = { entries: [tool("a", { state: "installing" })] };
+  let release;
+  const answers = [Promise.resolve(view), new Promise((r) => { release = r; }), Promise.reject(new Error("boom"))];
+  answers[2].catch(() => {});
+  const p = page({ api: () => answers.shift() });
+  await p.lex("loadLibrary")();
+  await fire(p);
+  await p.lex("loadLibrary")();
+  assert.strictEqual(p.el("library-err").textContent, "Could not load the library: boom");
+  release(view);
+  await settle();
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [2000]);
+});
+
+test("the list is asked with a deadline, and less often while CuliBox does not answer", async () => {
+  let down = false;
+  const deadlines = [];
+  const p = page({ api: async (path, o) => {
+    deadlines.push(o && o.timeoutMs);
+    if (down) throw new Error("The server did not answer within 10 s.");
+    return { entries: [tool("a", { state: "installing" })] };
+  } });
+  await p.lex("loadLibrary")();
+  down = true;
+  const waits = [];
+  for (let i = 0; i < 6; i++) { waits.push(p.box.timers.map((t) => t.ms)); await fire(p); }
+  assert.deepStrictEqual(waits, [[2000], [4000], [8000], [16000], [30000], [30000]]);
+  assert.ok(deadlines.slice(1).every((ms) => ms === 10000), JSON.stringify(deadlines));
+  down = false;
+  await fire(p);
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [2000], "an answer brings the pace back");
+  down = true;
+  await fire(p);
+  down = false;
+  await p.lex("loadLibrary")();
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [2000], "so does the tab's own load");
+});
+
+test("a check is asked with a deadline, and less often while CuliBox does not answer", async () => {
+  const late = new Error("The server did not answer within 10 s.");
+  const { p, L, flow } = await toWait({ "GET /api/library/check/c1": [late, late, working(8 * MB, 18 * MB)] });
+  const waits = [];
+  for (let i = 0; i < 4; i++) { waits.push(p.box.timers.map((t) => t.ms)); await fire(p); }
+  assert.deepStrictEqual(waits, [[2000], [4000], [8000], [2000]]);
+  assert.deepStrictEqual(L.deadlines.filter(([k]) => k === "GET /api/library/check/c1").map(([, ms]) => ms), [10000, 10000, 10000, 10000]);
+  cancel(p);
+  await flow;
+});
+
+const FOLDER = { check: "f1", kind: "folder", name: "tools", folder: { name: "tools", path: "/srv/tools", programs: [] } };
+
+// byPath: a check is held behind a closed dialog; then "Add from this machine…" and its folder link.
+async function byPath(second, answers) {
+  const x = await toWait(Object.assign({ "POST /api/library/check": [working(), second], "GET /api/library/host": {} }, answers));
+  closeX(x.p);
+  await x.flow;
+  const flow = x.p.lex("libhAddStart")();
+  await asks(x.p, 3);
+  extra(x.p).querySelector("button.link").click();
+  const ask = await asks(x.p, 4);
+  return Object.assign(x, { flow, ask });
+}
+
+test("Add a folder by its path… asks for the folder while a download check is held, and leaves that check alone", async () => {
+  const { p, L, flow, ask } = await byPath(FOLDER);
+  assert.deepStrictEqual([ask.label, ask.value || ""], ["Where is it?", ""]);
+  type(p.el("ask-input"), "/srv/tools");
+  ok(p);
+  const two = await asks(p, 5);
+  assert.strictEqual(two.value, "tools");
+  assert.deepStrictEqual(L.calls.filter((c) => c[1] === "POST")[1][2], { address: "/srv/tools" });
+  cancel(p);
+  await flow;
+  assert.strictEqual(headButton(p).textContent, "Checking…");
+  assert.deepStrictEqual(deletes(L), []);
+});
+
+test("a download typed in the folder's step is checked and shown", async () => {
+  const { p, flow } = await byPath(Object.assign(working(), { check: "c2" }), { "GET /api/library/check/c1": new Error("no answer") });
+  await fire(p);
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [4000], "the first check is not answered");
+  type(p.el("ask-input"), ADDR);
+  ok(p);
+  const wait = await asks(p, 5);
+  assert.strictEqual(wait.hint, "You can close this. The check goes on.");
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [2000], "the new check is not asked at the old one's pace");
+  closeX(p);
+  await flow;
+});
+
+test("step 2: the head button reads Checking… until the Add returns", async () => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const { p, flow } = await toStep2(ready(), { "POST /api/library/add": slow });
+  ok(p);
+  await settle();
+  p.lex("paintSettingsHead")("library"); // a tab change while the server waits behind another install
+  assert.strictEqual(headButton(p).textContent, "Checking…");
+  release({ added: [] });
+  await flow;
+  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+});
+
+test("step 2: a refused add gives the head button its own words back", async () => {
+  const { p, flow } = await toStep2(ready(), { "POST /api/library/add": refusal("CuliBox is installing another tool. Try again when it is done.", "busy", 429) });
+  ok(p);
+  await asks(p, 3);
+  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  cancel(p);
+  await flow;
+});
+
+// Bidi and control characters are shown marked wherever a download's own words or an address are drawn.
+const RLO = "\u202E", BEL = "\u0007";
+const marked = (s) => s.replaceAll(RLO, "\u27E6U+202E\u27E7").replaceAll(BEL, "\u27E6U+0007\u27E7");
+
+test("hidden characters are marked in the row and in the log", async () => {
+  const { p } = await loaded([added("a", { state: "ready", host: "ex" + RLO + "ample.com", installed: "1" + BEL, version: "2" + RLO, failed_code: "disk", failed_text: "full" + RLO })], {}, {
+    fetch: async () => ({ ok: true, status: 200, text: async () => "log" + RLO + BEL, json: async () => ({}) }),
+  });
+  const c = cells(row(p, "a"));
+  assert.strictEqual(c[0].querySelector("div.c-sub").textContent, marked("Download from ex" + RLO + "ample.com"));
+  assert.deepStrictEqual([c[2].querySelector("div.c-main").textContent, c[2].querySelector("div.c-sub").textContent], [marked("1" + BEL), marked("CuliBox has 2" + RLO)]);
+  assert.deepStrictEqual(longLines(row(p, "a")), [[marked("full" + RLO), "amber"]]);
+  button(row(p, "a"), "Show what happened").click();
+  await asks(p, 1);
+  assert.deepStrictEqual(extra(p).children.map((n) => n.textContent), [marked("full" + RLO), marked("log" + RLO + BEL)]);
+});
+
+test("hidden characters are marked in the running dialog and in step 2", async () => {
+  const address = "https://example.com/o" + RLO + "ps.tar.gz";
+  const res = ready({ host: "ex" + RLO + "ample.com", name: "", file: "op" + RLO + "s.tar.gz", version: "2" + BEL,
+    programs: [{ name: "op" + RLO + "s", path: "x", needs: "ru" + BEL + "by" }, { name: "b", path: "b", refuse: "other_os", refuse_text: "b" + RLO + " will not run." }] });
+  const L = libApi({ "POST /api/library/check": working(), "GET /api/library/check/c1": res });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  await asks(p, 1);
+  type(p.el("ask-input"), address);
+  ok(p);
+  await asks(p, 2);
+  assert.strictEqual(inDialog(p, "p.lib-where").textContent, marked(address));
+  await fire(p);
+  const two = await asks(p, 3);
+  assert.strictEqual(two.title, marked("Add op" + RLO + "s.tar.gz to the library?"));
+  assert.strictEqual(inDialog(p, "p.lib-where").textContent, marked(address));
+  const g = grid(p);
+  assert.deepStrictEqual([g["Downloaded from"].textContent, g.Version.textContent], [marked("ex" + RLO + "ample.com"), marked("2" + BEL)]);
+  const rows = progRows(p);
+  assert.deepStrictEqual(rows.map((r) => r.name), [marked("op" + RLO + "s"), "b"]);
+  assert.strictEqual(rows[0].why[0][0], marked("op" + RLO + "s needs ru" + BEL + "by, which the box does not have"));
+  assert.strictEqual(rows[1].why[0][0], marked("b" + RLO + " will not run."));
+  cancel(p);
+  await flow;
 });

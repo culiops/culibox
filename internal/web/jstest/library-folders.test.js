@@ -14,7 +14,7 @@ const { iconStubs } = require("./iconpage.js");
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const SCRIPTS = [...read("index.html").matchAll(/<script src="\/([\w-]+\.js)"/g)].map((m) => m[1]);
-const NEEDED = ["shellnest.js", "vmfolders.js", "libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"];
+const NEEDED = ["shellnest.js", "vmfolders.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"];
 
 const folder = (name, p, programs, onIn) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: onIn });
 const FOLDERS = [

@@ -89,7 +89,7 @@ const NEW_GLOBALS = {
   "pfv-appsdelete.js": { pfappdelOpen: "function" },
   // Library 3b: librarypage.js, settingshead.js, librarymodel.js and profileview.js call these bare.
   "librarytools.js": { libtRow: "function", libtNeedsAttention: "function", libtRowNode: "function", libtAfterRender: "function", libtHeld: "function",
-    libtHold: "function", libtShow: "function", libtHeadState: "function", libtFingerprintField: "function", LIBT_HEAD: "string" },
+    libtHold: "function", libtShow: "function", libtHeadState: "function", libtFingerprintField: "function", LIBT_HEAD: "string", LIBT_KIND: "string" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

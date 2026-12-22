@@ -10,6 +10,7 @@
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The words (the 3b Words table). Each is one constant; "draft" ones the founder has not seen.
+const LIBT_KIND = "Tools"; // the table and the group
 const LIBT_HEAD = "Tools from CuliBox are updated with CuliBox.";
 const LIBT_NOT_INSTALLED = "Not installed";
 const LIBT_INSTALLING = "Installing…";
@@ -64,8 +65,11 @@ const LIBT_MCP_NONE = "none";
 const LIBT_MCP_ADD = "Add MCP server";
 
 const LIBT_POLL_MS = 2000;
+const LIBT_POLL_MAX_MS = 30000; // while CuliBox does not answer, ask twice as far apart each time, up to this
+const LIBT_ASK_MS = 10000; // a request with no answer by then has failed
 const LIBT_BYTES_MB = 1048576; // the server's "MB" (its limits are shifted by 20 bits)
 
+const libtSlower = (ms) => Math.min(ms * 2, LIBT_POLL_MAX_MS);
 const libtStr = (v) => (typeof v === "string" ? v : "");
 const libtStrs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
 const libtObjs = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
@@ -78,6 +82,13 @@ const libtTool = (e) => (e && e.tool && typeof e.tool === "object" ? e.tool : {}
 function libtState(tool) {
   const state = libtStr(tool.state);
   return state === "failed" && tool.failed_code === "cancelled" ? "not_installed" : state;
+}
+
+// libtInstallFailed: the last install failed: of the tool itself, or (with state "ready") of a newer version while the old one works.
+function libtInstallFailed(tool) {
+  const state = libtState(tool);
+  if (state === "failed") return true;
+  return state === "ready" && tool.failed_code !== "cancelled" && (libtStr(tool.failed_code) !== "" || libtStr(tool.failed_text) !== "");
 }
 
 // libtNeedsAttention: a box of a project cannot get this tool as things stand.
@@ -108,13 +119,18 @@ function libtRow(e) {
   if (t.notice === "no_signin") lines.push({ text: LIBT_NO_SIGNIN, amber: true }, { text: LIBT_GOOGLE_HOSTS, amber: false });
   else if (hosts.length) lines.push({ text: hosts.length === 1 ? LIBT_ONE_HOST(hosts[0]) : LIBT_HOSTS(hosts.join(", ")), amber: false });
   if (state === "no_arch") lines.push({ text: LIBT_NO_ARCH, amber: true });
-  if (state === "unknown" && libtStr(t.failed_text) !== "") lines.push({ text: t.failed_text, amber: true });
+  const failedBeside = state === "ready" && libtInstallFailed(t);
+  if ((state === "unknown" || failedBeside) && libtStr(t.failed_text) !== "") lines.push({ text: t.failed_text, amber: true });
 
   const actions = [];
   if (state === "not_installed") actions.push("install");
   else if (state === "installing") actions.push("cancel");
   else if (state === "failed") actions.push("retry", "log");
-  else if (state === "ready" && shipped) actions.push(...(older ? ["install", "uninstall"] : ["uninstall"]));
+  else if (state === "ready") {
+    if (shipped && older) actions.push("install");
+    if (failedBeside) actions.push("log");
+    if (shipped) actions.push("uninstall");
+  }
   if (!shipped) actions.push(...(state === "ready" ? ["remove", "mcp"] : ["remove"]));
 
   return {
@@ -154,7 +170,7 @@ function libtRowNode(r, entry) {
   if (r.chip) name.children[0].appendChild(libpEl("span", ("chip " + r.chip.cls).trim(), r.chip.text));
   tr.appendChild(name);
   tr.appendChild(libpCell({ text: r.from }));
-  tr.appendChild(libpCell({ text: libpShowHidden(r.version), sub: r.versionNew }));
+  tr.appendChild(libpCell({ text: libpShowHidden(r.version), sub: libpShowHidden(r.versionNew) }));
   tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
@@ -166,7 +182,7 @@ function libtRowNode(r, entry) {
     const long = libpEl("tr", "libt-long");
     const td = libpEl("td");
     td.setAttribute("colspan", "5");
-    for (const l of r.lines) td.appendChild(libpEl("div", l.amber ? "c-sub lib-warn" : "c-sub", l.text));
+    for (const l of r.lines) td.appendChild(libpEl("div", l.amber ? "c-sub lib-warn" : "c-sub", libpShowHidden(l.text)));
     long.appendChild(td);
     tb.appendChild(long);
   }
@@ -199,7 +215,7 @@ async function libtShowLog(entry, btn) {
   const log = await withPending(btn, LIB_LOADING, () => libpFetchText(libtPath(entry.name, "log")));
   const t = libtTool(entry);
   const nodes = [];
-  if (libtState(t) === "failed" && libtStr(t.failed_text) !== "") nodes.push(libpHelp(t.failed_text, true));
+  if (libtInstallFailed(t) && libtStr(t.failed_text) !== "") nodes.push(libpHelp(libpShowHidden(t.failed_text), true));
   nodes.push(log.err !== undefined ? libpHelp(log.err, true) : libpEl("pre", "mono lib-file-text", libpShowHidden(log.text)));
   await askDialog({ title: entry.name, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
 }
@@ -208,20 +224,30 @@ async function libtShowLog(entry, btn) {
 // The list while something is installing.
 
 let libtTimer = null;
+let libtListMs = LIBT_POLL_MS; // how long the next look at the list waits
 let libtSeq = 0;
 // What the Tools table was last drawn from: it is drawn again only when this changes, so a button does not lose focus every 2 s.
 let libtDrawn = "";
 
 const libtEntries = () => libState.entries.filter((e) => e.kind === "tool");
 
-// libtWatch: ask again in 2 s while a tool is installing.
+// libtWatch: ask again while a tool is installing.
 function libtWatch() {
   if (libtTimer !== null || !libtEntries().some((e) => libtState(libtTool(e)) === "installing")) return;
-  libtTimer = setTimeout(() => { libtTimer = null; libtRefresh(); }, LIBT_POLL_MS);
+  libtTimer = setTimeout(() => { libtTimer = null; libtRefresh(); }, libtListMs);
+}
+
+// libtAnswered: the list was read, so a long wait that was set while it could not be is over.
+function libtAnswered() {
+  if (libtListMs === LIBT_POLL_MS) return;
+  libtListMs = LIBT_POLL_MS;
+  if (libtTimer !== null) clearTimeout(libtTimer);
+  libtTimer = null;
 }
 
 // libtAfterRender: renderLibrary drew GET /api/library's answer.
 function libtAfterRender(view) {
+  libtAnswered();
   libtDrawn = JSON.stringify(libtEntries());
   libtAdopt(view.checking);
   libtWatch();
@@ -233,13 +259,19 @@ async function libtRefresh() {
   const seq = ++libtSeq;
   let view;
   try {
-    view = await api("/api/library");
+    view = await api("/api/library", { timeoutMs: LIBT_ASK_MS });
   } catch (e) {
-    if (e.status !== 401) libtWatch(); // a blip is not an end
+    if (e.status === 401) return;
+    libtListMs = libtSlower(libtListMs);
+    libtWatch(); // a blip is not an end
     return;
   }
-  // A newer read, this one's or the tab's own, paints instead.
-  if (load !== libLoadSeq || seq !== libtSeq || !view) return;
+  libtAnswered();
+  // A newer read, this one's or the tab's own, paints instead. It may fail, so this one still goes on asking.
+  if (load !== libLoadSeq || seq !== libtSeq || !view) {
+    libtWatch();
+    return;
+  }
   libState.entries = libtObjs(view.entries);
   const now = JSON.stringify(libtEntries());
   const body = document.getElementById("library-body");
@@ -258,15 +290,19 @@ async function libtRefresh() {
 
 let libtCheck = null;
 let libtCheckTimer = null;
+let libtCheckMs = LIBT_POLL_MS; // how long the next question about the check waits
 // Checks whose result was shown, or that were stopped: the list may name them again, and the page does not take them back.
 const libtSeen = new Set();
 // The dialog of the running check while it is open: its progress nodes.
 let libtWaiting = null;
+// Step 2's Add is out. It can wait behind another install, and no other add can start until it returns.
+let libtAdding = false;
 
 const libtHeld = () => libtCheck;
 
 // libtHeadState: what the page head's add button says while the page holds a check; null for its own words (settingshead.js).
 function libtHeadState() {
+  if (libtAdding) return { label: LIB_CHECKING, busy: true };
   if (!libtCheck) return null;
   return libtCheck.tool.state === "working" ? { label: LIB_CHECKING, busy: true } : { label: LIBT_SEE_RESULT, busy: false };
 }
@@ -276,6 +312,10 @@ function libtPaintHead() {
 }
 
 function libtHold(id, address, fingerprint, tool) {
+  // A check held before (the folder's step took a download) leaves its timer and its pace behind.
+  if (libtCheckTimer !== null) clearTimeout(libtCheckTimer);
+  libtCheckTimer = null;
+  libtCheckMs = LIBT_POLL_MS;
   libtCheck = { id, address, fingerprint, tool, gone: "" };
   libtPaintHead();
   libtPoll();
@@ -295,7 +335,7 @@ function libtPoll() {
   libtCheckTimer = setTimeout(async () => {
     libtCheckTimer = null;
     if (libtCheck && (await libtAsk(libtCheck))) libtPoll();
-  }, LIBT_POLL_MS);
+  }, libtCheckMs);
 }
 
 // libtAsk: how the check stands now. An answer that the check is gone ends it; any other failure keeps the last answer. false: stop
@@ -303,12 +343,16 @@ function libtPoll() {
 async function libtAsk(check) {
   let res;
   try {
-    res = await api("/api/library/check/" + encodeURIComponent(check.id));
+    res = await api("/api/library/check/" + encodeURIComponent(check.id), { timeoutMs: LIBT_ASK_MS });
   } catch (e) {
-    if (e.status !== 410 && e.status !== 404) return e.status !== 401;
+    if (e.status !== 410 && e.status !== 404) {
+      libtCheckMs = libtSlower(libtCheckMs);
+      return e.status !== 401;
+    }
     check.gone = e.message;
     res = { tool: { state: "expired" } };
   }
+  libtCheckMs = LIBT_POLL_MS;
   if (check !== libtCheck || !res || !res.tool) return true;
   check.tool = res.tool;
   if (check.tool.state === "working") {
@@ -327,16 +371,24 @@ function libtRelease(check) {
   if (libtCheck === check) libtCheck = null;
   if (libtCheckTimer !== null) clearTimeout(libtCheckTimer);
   libtCheckTimer = null;
+  libtCheckMs = LIBT_POLL_MS;
   libtPaintHead();
 }
 
-// libtStop: the Cancel button, the only thing that stops a check or drops its files.
+// libtStop: the Cancel button, the only thing that stops a check or drops its files. A stop that did not arrive leaves the check
+// running, so the page takes it back.
 async function libtStop(check) {
   libtRelease(check);
   try {
-    await api("/api/library/check/" + encodeURIComponent(check.id), { method: "DELETE" });
+    await api("/api/library/check/" + encodeURIComponent(check.id), { method: "DELETE", timeoutMs: LIBT_ASK_MS });
   } catch (e) {
-    if (e.status !== 410) setLibraryErr(e.message);
+    if (e.status === 410) return;
+    setLibraryErr(e.message);
+    if (libtCheck) return;
+    libtSeen.delete(check.id);
+    libtCheck = check;
+    libtPaintHead();
+    libtPoll();
   }
 }
 
@@ -467,7 +519,7 @@ function libtPrograms(programs, ticked, changed) {
     label.append(tick, libpEl("span", p.refuse ? "libf-mono libf-muted" : "libf-mono", name));
     row.appendChild(label);
     const why = (text, cls) => row.appendChild(libpEl("div", "libt-why " + cls, text));
-    if (p.refuse) why(libtStr(p.refuse_text), "lib-warn");
+    if (p.refuse) why(libpShowHidden(libtStr(p.refuse_text)), "lib-warn");
     if (libtStr(p.needs) !== "") why(libfNeedsLine(name, libpShowHidden(p.needs)), "lib-warn");
     if (p.box_has === true) why(libfBoxOwnLine(name), "libf-muted");
     box.appendChild(row);
@@ -536,6 +588,8 @@ async function libtStep(check) {
       return "cancel";
     }
     note = "";
+    libtAdding = true;
+    libtPaintHead();
     try {
       // Placing the files takes a while: the page's Add button carries the pending line, as it does for the check.
       const btn = document.getElementById("set-act-library") || document.createElement("span");
@@ -545,6 +599,9 @@ async function libtStep(check) {
       // A name, a pick or a queue that is full (busy, 429): the check is still there.
       if (!libpPartial(e) && (libfKeeps(e) || e.status === 429)) { note = e.message; continue; }
       return libpAddFailed(e);
+    } finally {
+      libtAdding = false;
+      libtPaintHead();
     }
     return "added";
   }
@@ -574,19 +631,23 @@ async function libtProviders() {
 // libtMcpForm: the four fields, filled from `v`, which they write back to.
 function libtMcpForm(v, programs, providers) {
   const form = libpEl("div", "libt-mcp");
-  const field = (label, node) => { form.appendChild(libpEl("label", "libt-lbl", label)); form.appendChild(node); return node; };
+  const field = (label, key, node) => {
+    const l = libpEl("label", "libt-lbl", label);
+    node.id = "libt-mcp-" + key;
+    l.setAttribute("for", node.id);
+    form.append(l, node);
+    return node;
+  };
   const text = (cls, key) => {
     const i = libpEl("input", cls);
     i.type = "text";
     i.autocomplete = "off";
     i.spellcheck = false;
     i.value = v[key];
-    i.setAttribute("aria-label", key === "name" ? LIB_NAME_LABEL : LIBT_MCP_ARGS);
     return i;
   };
-  const select = (cls, label, key, options) => {
+  const select = (cls, key, options) => {
     const s = libpEl("select", "pfv-ctl pfv-select fld " + cls);
-    s.setAttribute("aria-label", label);
     for (const o of options) {
       const node = libpEl("option", "", o.text);
       node.value = o.value;
@@ -596,10 +657,10 @@ function libtMcpForm(v, programs, providers) {
     s.onchange = () => { v[key] = s.value; };
     return s;
   };
-  const name = field(LIB_NAME_LABEL, text("libt-name", "name"));
-  field(LIBT_MCP_PROGRAM, select("libt-program", LIBT_MCP_PROGRAM, "command", programs.map((p) => ({ value: p, text: p }))));
-  const args = field(LIBT_MCP_ARGS, text("libt-args", "args"));
-  field(LIBT_MCP_TOKEN, select("libt-token", LIBT_MCP_TOKEN, "provider", [{ value: "", text: LIBT_MCP_NONE }].concat(providers)));
+  const name = field(LIB_NAME_LABEL, "name", text("libt-name", "name"));
+  field(LIBT_MCP_PROGRAM, "program", select("libt-program", "command", programs.map((p) => ({ value: p, text: p }))));
+  const args = field(LIBT_MCP_ARGS, "args", text("libt-args", "args"));
+  field(LIBT_MCP_TOKEN, "token", select("libt-token", "provider", [{ value: "", text: LIBT_MCP_NONE }].concat(providers)));
   return { form, name, args };
 }
 
@@ -644,5 +705,5 @@ async function libtMcp(entry, btn) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { libtState, libtNeedsAttention, libtRow, libtLooksDownload };
+  module.exports = { LIBT_KIND, libtState, libtNeedsAttention, libtRow, libtLooksDownload };
 }

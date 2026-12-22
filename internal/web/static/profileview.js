@@ -637,7 +637,10 @@ function pfvLibraryBlock(x, view, doc, edit) {
     const title = typeof LIBF_KIND === "string" ? LIBF_KIND : require("./libraryfolders.js").LIBF_KIND;
     rows.push({ kind: title, line: names("folder").join(", "), attn: attention(folderAttn) });
   }
-  if (names("tool").length) rows.push({ kind: "Tools", line: names("tool").join(", "), attn: attention(toolAttn) });
+  if (names("tool").length) {
+    const title = typeof LIBT_KIND === "string" ? LIBT_KIND : require("./librarytools.js").LIBT_KIND;
+    rows.push({ kind: title, line: names("tool").join(", "), attn: attention(toolAttn) });
+  }
   return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
 }
 

@@ -74,7 +74,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   // index.html's order for the files that matter here: librarypage, libraryupdates, libraryplugins, ..., accessmodel, librarymodel.
-  for (const f of ["libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, body: byId["library-body"], lex: (name) => vm.runInContext(name, ctx), run: (code) => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx)) };
 }
 

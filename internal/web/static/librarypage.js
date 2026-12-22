@@ -26,7 +26,7 @@ const LIB_GROUPS = [
   { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
   { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
   { key: "folders", title: LIBF_KIND, glyph: "folder", kind: "folder" },
-  { key: "tools", title: "Tools", glyph: "wrench", kind: "tool" },
+  { key: "tools", title: LIBT_KIND, glyph: "wrench", kind: "tool" },
 ];
 
 // The Apps table of the catalog's apps, drawn after those above and only when the Library lists an app (an empty catalog draws no table): its
@@ -705,7 +705,8 @@ let libpAdding = false;
 // what the check found (skills, an MCP server, a plugin, a folder of programs or a tool); adding reloads the list. A marketplace answer first asks which plugin
 // (libraryplugins.js): what it returns is the next request to check, which goes the same way as a typed address. A download's check runs
 // on in the server, so the page holds it (librarytools.js): while it does, this action shows that check instead of asking for an address.
-async function libpAddStart() {
+// opts.folder: asked for from "Add a folder by its path…": a held check does not take the place of the step.
+async function libpAddStart(opts) {
   if (libpAdding) return;
   libpAdding = true;
   try {
@@ -714,9 +715,10 @@ async function libpAddStart() {
     let next = null; // a request to check without asking for an address first
     // Step 1's Fingerprint field: what was typed, the address CuliBox wants one for, and whether `note` is about it.
     const dl = { fingerprint: "", askFor: "", under: false };
+    let folder = !!(opts && opts.folder);
     for (;;) {
       let out;
-      const held = typeof libtHeld === "function" ? libtHeld() : null;
+      const held = !folder && typeof libtHeld === "function" ? libtHeld() : null;
       if (held) {
         address = held.address;
         dl.fingerprint = held.fingerprint;
@@ -745,6 +747,7 @@ async function libpAddStart() {
         }
         if (res && res.kind === "tool" && res.tool && typeof libtHold === "function") {
           libtHold(res.check, address, dl.fingerprint, res.tool);
+          folder = false; // a download was typed: it is the check to show
           continue;
         }
         if (res && res.kind === "mcp") out = await libpMcpStep(res);
