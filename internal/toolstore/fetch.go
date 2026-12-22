@@ -85,8 +85,10 @@ func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, l
 	if err != nil {
 		return FetchResult{}, fetchSaveRefusal(err)
 	}
+	// Not "err != nil": a panic on its way through here has set no error.
+	keep := false
 	defer func() {
-		if err == nil {
+		if keep {
 			return
 		}
 		f.Close()
@@ -109,6 +111,7 @@ func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, l
 	if !strings.EqualFold(got, wantSHA) {
 		return FetchResult{}, &Refusal{Code: CodeChecksum, Detail: "the file's fingerprint is " + got}
 	}
+	keep = true
 	return FetchResult{Size: n, SHA256: got}, nil
 }
 

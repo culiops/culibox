@@ -830,3 +830,19 @@ func TestFingerprintFromChecksums(t *testing.T) {
 	_, err = FingerprintFrom(context.Background(), e.d, "https://example.com/sums", "")
 	fetchWantCode(t, err, CodeChecksum)
 }
+
+// A panic on its way through Fetch is not an error Fetch sees, and the file must
+// go all the same.
+func TestFetchPanicKeepsNothing(t *testing.T) {
+	e := newFetchEnv(t, fetchServeBody)
+	root, dir := fetchDir(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("no panic")
+			}
+		}()
+		Fetch(context.Background(), e.d, fetchAsset, fetchSum(fetchTestBody), 1<<20, root, "asset", func(int64, int64) { panic("a bug") })
+	}()
+	fetchWantEmpty(t, dir)
+}

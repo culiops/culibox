@@ -254,6 +254,13 @@ func ready(root *os.Root, rel string) (Record, error) {
 // whole version that is not current: the next Sweep removes it, unless keep
 // holds it.
 func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
+	return s.place(arch, entry, vid, tmpRel, rec, func() error { return nil })
+}
+
+// place is Place that asks commit once all the slow work is done, right before
+// the version shows. An error of commit stops it there. commit runs under
+// writers and not under mu.
+func (s *Store) place(arch, entry, vid, tmpRel string, rec Record, commit func() error) error {
 	rel, err := versionRel(arch, entry, vid)
 	if err != nil {
 		return err
@@ -303,6 +310,9 @@ func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
 	}
 	// The tree is on the disk by now, so there is nothing more to add.
 	if err := s.room(root, 0); err != nil {
+		return err
+	}
+	if err := commit(); err != nil {
 		return err
 	}
 	return s.publish(root, arch, entry, vid, tmpRel, rel)
