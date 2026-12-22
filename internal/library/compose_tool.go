@@ -55,11 +55,13 @@ type InstalledTool struct {
 
 // LoadedTool is a tool whose programs a session can run by name. BoxHas are those
 // of its programs the box image has too, as far as CuliBox knows: the image's own
-// is the one that runs.
+// is the one that runs. NoSignin is a shipped tool that signs in somewhere, which
+// CuliBox does not do for it (ToolSpec.Notice).
 type LoadedTool struct {
 	Name     string
 	Programs []string
 	BoxHas   []string
+	NoSignin bool
 }
 
 // SessionTools is what a project's picks give a box from the tool store: the
@@ -138,7 +140,10 @@ func ResolveTools(entries []Entry, picks []config.LibraryPick, mcpTools []string
 		mounts = append(mounts, tool.ToolVersion)
 		if picked[name] {
 			path = append(path, tool.BoxBin())
-			loaded = append(loaded, LoadedTool{Name: name, Programs: tool.Programs})
+			noSignin := slices.ContainsFunc(entries, func(e Entry) bool {
+				return e.Kind == KindTool && e.Name == name && e.Origin == OriginShipped && e.Tool != nil && e.Tool.Notice == toolNoticeNoSignin
+			})
+			loaded = append(loaded, LoadedTool{Name: name, Programs: tool.Programs, NoSignin: noSignin})
 		}
 	}
 	return mounts, path, loaded, drops

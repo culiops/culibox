@@ -944,7 +944,7 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 	r.spawn(t, "hello")
 	note := noteOf(t, r.boxes.lastArgv)
 	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " +
-		libraryGuidanceAs(libNames("grafana"), []string{"tf-review"}, nil, func(n string) string { return "culibox-library:" + n })
+		libraryGuidanceAs(libNames("grafana"), []string{"tf-review"}, nil, func(n string) string { return "culibox-library:" + n }, nil)
 	if note != want || !strings.HasSuffix(note, libraryAskSentence) ||
 		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill culibox-library:tf-review. ") {
 		t.Fatalf("note = %q\nwant   %q", note, want)

@@ -140,6 +140,21 @@ func TestResolveToolsBadNames(t *testing.T) {
 	}
 }
 
+// That nobody is signed in is said of a tool of CuliBox's own list, by its code; an
+// added entry cannot say it.
+func TestResolveToolsNoSignin(t *testing.T) {
+	entry := func(name, origin, notice string) Entry {
+		e := toolEntry(name)
+		e.Origin, e.Tool.Notice = origin, notice
+		return e
+	}
+	_, _, loaded, _ := ResolveTools([]Entry{entry("cloud", OriginShipped, toolNoticeNoSignin), entry("mine", OriginAdded, toolNoticeNoSignin), entry("plain", OriginShipped, "")}, toolPicks("cloud", "mine", "plain"), nil,
+		readyTools(map[string]string{"cloud": "1", "mine": "1", "plain": "1"}))
+	if len(loaded) != 3 || !loaded[0].NoSignin || loaded[1].NoSignin || loaded[2].NoSignin {
+		t.Errorf("loaded %+v", loaded)
+	}
+}
+
 // A tool pick is the tool branch's: it adds nothing and says nothing here, in the
 // library or not, and whatever the entry of that name looks like.
 func TestResolveSendsToolPicksToToolBranch(t *testing.T) {

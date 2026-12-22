@@ -240,13 +240,69 @@ type libName struct {
 // loaded only libraryAsk is returned. It does not claim the list
 // is complete: an account that inherits personal config has the host's own too.
 func libraryGuidance(mcp []libName, skills, plugins []string) string {
-	return libraryGuidanceAs(mcp, skills, plugins, nil)
+	return libraryGuidanceAs(mcp, skills, plugins, nil, nil)
+}
+
+// ToolNote is a tool of the tool store in the start note: the programs the agent
+// can run, and whether CuliBox says about it that nobody is signed in.
+type ToolNote struct {
+	Name     string
+	Programs []string
+	NoSignin bool
+}
+
+// maxNotePrograms is the most programs the start note names of one tool.
+const maxNotePrograms = 3
+
+// toolNotes is the tools on the path of a session, for its start note. A program
+// the box has itself is not named, as in toolsGuidance, and a tool that has no
+// other is not either: what runs by that name is the box's.
+func toolNotes(tools []library.LoadedTool) []ToolNote {
+	var out []ToolNote
+	for _, t := range tools {
+		own := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return slices.Contains(t.BoxHas, p) })
+		if len(own) > 0 {
+			out = append(out, ToolNote{Name: t.Name, Programs: own, NoSignin: t.NoSignin})
+		}
+	}
+	return out
+}
+
+// validToolNotes is the tools as the note words them. Only names that pass
+// CuliBox's own rules are written: a tool's by the entry-name rule, a program's by
+// library.ValidProgramName.
+func validToolNotes(tools []ToolNote) []string {
+	var out []string
+	for _, t := range tools {
+		if !library.ValidName(t.Name) {
+			continue
+		}
+		var more []string
+		programs := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return !library.ValidProgramName(p) })
+		if len(programs) > 0 && !slices.Equal(programs, []string{t.Name}) {
+			runs := "runs as " + strings.Join(programs[:min(len(programs), maxNotePrograms)], ", ")
+			if n := len(programs) - maxNotePrograms; n > 0 {
+				runs += fmt.Sprintf(" and %d more", n)
+			}
+			more = append(more, runs)
+		}
+		if t.NoSignin {
+			more = append(more, "not signed in to Google Cloud")
+		}
+		if len(more) > 0 {
+			out = append(out, t.Name+" ("+strings.Join(more, "; ")+")")
+		} else {
+			out = append(out, t.Name)
+		}
+	}
+	return out
 }
 
 // libraryGuidanceAs is libraryGuidance with each skill named as the agent
 // lists it: skillAs (the layout's LibrarySkillAs) of the name, after the name
-// passed the entry-name rule; nil names it as it is.
-func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string) string {
+// passed the entry-name rule; nil names it as it is. tools are the tools of the
+// tool store on the session's path (toolNotes).
+func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string, tools []ToolNote) string {
 	var parts []string
 	if names := validLibraryServers(mcp); len(names) > 0 {
 		kind := "MCP server "
@@ -271,6 +327,13 @@ func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(str
 		kind := libraryPluginOne
 		if len(names) > 1 {
 			kind = libraryPluginMany
+		}
+		parts = append(parts, kind+guidanceNames(names))
+	}
+	if names := validToolNotes(tools); len(names) > 0 {
+		kind := "tool "
+		if len(names) > 1 {
+			kind = "tools "
 		}
 		parts = append(parts, kind+guidanceNames(names))
 	}

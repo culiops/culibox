@@ -3366,8 +3366,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		libOwnsMCP := false        // the session's MCP config is the one in its Library folder
 		var libLines []bundle.Drop // the Library's drops, after the MCP ones
+		var got libAtBox
 		if libHooks != nil {
-			got, err := libraryAtBox(libHooks, lib, boxes, plannedBox, id, spec.Agent, argv, bundleDrops)
+			var err error
+			got, err = libraryAtBox(libHooks, lib, boxes, plannedBox, id, spec.Agent, argv, bundleDrops)
 			if got.written {
 				libFolder = plannedBox
 			}
@@ -3375,9 +3377,6 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, err
 			}
 			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
-			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0) {
-				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs)), " "))
-			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)
 			}
@@ -3385,6 +3384,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				// The session-MCP mount serves the box's other sessions only.
 				mounts = libOptional(mounts)
 			}
+		}
+		// The tools of the first check: toolsAtBox mounts exactly those or refuses.
+		if notes := toolNotes(tools.tools); noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0 || len(notes) > 0) {
+			argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs, notes)), " "))
 		}
 		if len(tools.drops) > 0 { // with or without the Library's hooks
 			libLines = slices.Concat(libLines, tools.drops)

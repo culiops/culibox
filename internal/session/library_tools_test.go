@@ -30,6 +30,7 @@ type fakeStoreTools struct {
 	tools   map[string]library.InstalledTool
 	has     []string // what the box image has
 	mcp     []string // tools an MCP server runs from
+	noSign  []string // tools nobody is signed in with
 	asked   int
 	onAsk   func(n int) // runs before the n-th answer (from 1), outside the lock
 	held    int
@@ -69,6 +70,7 @@ func (f *fakeStoreTools) SessionTools(picks []config.LibraryPick) (library.Sessi
 		}
 	}
 	for i, l := range out.Loaded {
+		out.Loaded[i].NoSignin = slices.Contains(f.noSign, l.Name)
 		for _, p := range l.Programs {
 			if slices.Contains(f.has, p) {
 				out.Loaded[i].BoxHas = append(out.Loaded[i].BoxHas, p)
@@ -287,6 +289,52 @@ func TestSpawnToolMCPServer(t *testing.T) {
 	}
 	if keys[0] == "" || keys[0] != keys[1] {
 		t.Errorf("the boxes are named for %q", keys)
+	}
+}
+
+// What was left out is not in the note, nor what has no place on the path (the tool
+// of an MCP server), nor a program that the box has itself.
+func TestSpawnNoteNamesLoadedToolsOnly(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb"),
+		pick("tool", "kctx"), pick("tool", "tofu"), pick("tool", "gone"), pick("tool", "gitlike"), pick("tool", "opentofu")})
+	st := &fakeStoreTools{mcp: []string{"srv"}, has: []string{"kns", "gitlike"}, noSign: []string{"kctx"}}
+	st.set("srv", "1", 1, "srv")
+	st.set("tofu", "", 0)
+	st.set("kctx", "1", 2, "kctx", "kns")
+	st.set("gitlike", "1", 3, "gitlike")
+	st.set("opentofu", "1", 4, "tofu")
+	r.m.SetStoreTools(st)
+	r.spawn(t, "hello")
+	if got, want := noteOf(t, r.boxes.lastArgv), "From the CuliBox library for this project: MCP server docs-kb; tools kctx (not signed in to Google Cloud), opentofu (runs as tofu). "+libraryAskSentence; got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+}
+
+// Nothing else of the Library is in the project, or the Library is off.
+func TestSpawnNoteWithToolsAlone(t *testing.T) {
+	picks := []config.LibraryPick{pick("tool", "kctx")}
+	st := &fakeStoreTools{}
+	st.set("kctx", "1", 2, "kctx")
+	want := "From the CuliBox library for this project: tool kctx. " + libraryAskSentence
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
+	r.m.SetStoreTools(st)
+	r.spawn(t, "hello")
+	if got := noteOf(t, r.boxes.lastArgv); got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+	off := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
+	off.m.SetLibrary(nil)
+	off.m.SetStoreTools(st)
+	off.spawn(t, "hello")
+	if got := noteOf(t, off.boxes.lastArgv); got != want {
+		t.Errorf("without the Library's hooks: note = %q", got)
+	}
+	// A shell takes no note.
+	sh := libManager(t, "bash", account.DefaultResolved(""), libBundles(), picks)
+	sh.m.SetStoreTools(st)
+	sh.spawn(t, "")
+	if slices.Contains(sh.boxes.lastArgv, "--append-system-prompt") {
+		t.Errorf("a shell got a note: %q", sh.boxes.lastArgv)
 	}
 }
 
