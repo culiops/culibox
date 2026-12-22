@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,6 +151,8 @@ func TestCheckPricesKeepsLastGood(t *testing.T) {
 	}{
 		{"status 500", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, ClassBadAnswer},
 		{"status 403", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, ClassRefused},
+		{"status 429", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }, ClassBadAnswer},
+		{"status 401", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, ClassRefused},
 		{"status 404", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) }, ClassBadAnswer},
 		{"html 200", servePage([]byte("<html><body>Sign in to the network</body></html>")), ClassFormatChanged},
 		{"empty 200", servePage(nil), ClassFormatChanged},
@@ -161,10 +164,12 @@ func TestCheckPricesKeepsLastGood(t *testing.T) {
 		{"endless redirect on the same host", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
 		}, ClassBadAnswer},
-		{"body cut short", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Length", "100000")
-			_, _ = w.Write([]byte("# Pricing"))
-		}, ClassUnreachable},
+		// A complete page whose body is cut by the transport: never parsed.
+		{"body cut short, even if what arrived is a whole page", func(w http.ResponseWriter, _ *http.Request) {
+			page := pageExcerpt()
+			w.Header().Set("Content-Length", strconv.Itoa(len(page)+1000))
+			_, _ = w.Write(page)
+		}, ClassBadAnswer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,5 +226,116 @@ func assertKept(t *testing.T, got, prev Prices, wantState string) {
 		if got.Entries[i] != prev.Entries[i] {
 			t.Errorf("entry %d changed: %+v, want %+v", i, got.Entries[i], prev.Entries[i])
 		}
+	}
+}
+
+// hopServer redirects /hop/N to /hop/N-1 (same host, same scheme) and serves the
+// page at /hop/0.
+func hopHandler(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/hop/"))
+	if err != nil || n < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if n == 0 {
+		_, _ = w.Write(pageExcerpt())
+		return
+	}
+	http.Redirect(w, r, "/hop/"+strconv.Itoa(n-1), http.StatusFound)
+}
+
+func TestCheckPricesRedirects(t *testing.T) {
+	srv := newPageServer(t, hopHandler)
+	for hops := 1; hops <= 3; hops++ {
+		got := checkerAt(srv.URL+"/hop/"+strconv.Itoa(hops), srv.Client()).CheckPrices(context.Background(), Prices{})
+		if got.State != ClassOK || len(got.Entries) < 8 {
+			t.Errorf("%d same-host redirects: state %q, want ok", hops, got.State)
+		}
+	}
+	prev := goodPrev(t)
+	got := checkerAt(srv.URL+"/hop/4", srv.Client()).CheckPrices(context.Background(), prev)
+	assertKept(t, got, prev, ClassBadAnswer)
+}
+
+// recordSchemes notes the scheme of every request the client makes.
+type recordSchemes struct {
+	rt      http.RoundTripper
+	mu      sync.Mutex
+	schemes []string
+}
+
+func (r *recordSchemes) RoundTrip(q *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.schemes = append(r.schemes, q.URL.Scheme)
+	r.mu.Unlock()
+	return r.rt.RoundTrip(q)
+}
+
+// An https page that redirects to http on the same host must not be followed:
+// the answer would travel in the clear.
+func TestCheckPricesRefusesSchemeChange(t *testing.T) {
+	var tls *httptest.Server
+	tls = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/plain", http.StatusFound)
+	}))
+	t.Cleanup(tls.Close)
+	rec := &recordSchemes{rt: tls.Client().Transport}
+	client := tls.Client()
+	client.Transport = rec
+	prev := goodPrev(t)
+	got := checkerAt(tls.URL, client).CheckPrices(context.Background(), prev)
+	assertKept(t, got, prev, ClassBadAnswer)
+	if len(rec.schemes) != 1 || rec.schemes[0] != "https" {
+		t.Errorf("requests made over %v, want only one https request", rec.schemes)
+	}
+}
+
+func TestSameHostRedirectPolicy(t *testing.T) {
+	mk := func(u string) *http.Request { r, _ := http.NewRequest(http.MethodGet, u, nil); return r }
+	first := mk("https://example.test/a")
+	cases := []struct {
+		to   string
+		want bool // followed
+	}{
+		{"https://example.test/b", true},
+		{"http://example.test/b", false},
+		{"https://other.test/b", false},
+		{"https://example.test:8443/b", false},
+	}
+	for _, tc := range cases {
+		followed := sameHostRedirect(mk(tc.to), []*http.Request{first}) == nil
+		if followed != tc.want {
+			t.Errorf("redirect to %s followed = %v, want %v", tc.to, followed, tc.want)
+		}
+	}
+}
+
+// The limit holds for a client that has no timeout of its own.
+func TestCheckPricesTimeoutHoldsForAnyClient(t *testing.T) {
+	release := make(chan struct{})
+	srv := newPageServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	client := srv.Client()
+	client.Timeout = 0
+	k := checkerAt(srv.URL, client)
+	k.timeout = 100 * time.Millisecond
+	prev := goodPrev(t)
+	start := time.Now()
+	got := k.CheckPrices(context.Background(), prev)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	assertKept(t, got, prev, ClassUnreachable)
+}
+
+func TestCheckPricesDefaultTimeoutIsTenSeconds(t *testing.T) {
+	if requestTimeout != 10*time.Second || NewChecker().Client.Timeout != 10*time.Second {
+		t.Errorf("requestTimeout %v, client timeout %v", requestTimeout, NewChecker().Client.Timeout)
 	}
 }
