@@ -27,7 +27,7 @@ func TestFolderWords(t *testing.T) {
 	type word struct{ row, got, want string }
 	words := []word{
 		{"W1", box.ToolFolderKind, "program folder"},
-		{"W8", FolderWritableFormat, "A box can change files here: this folder %s. Move the programs to a folder no box works in, then add that one."},
+		{"W8", FolderWritableFormat, "A box can change files here: this folder %s. Copy the programs to a new folder no box works in, then add that one."},
 		// R1 to R13: the reasons of W7.
 		{"R1", reasonFolderGone, "there is no folder at this path"},
 		{"R2", reasonFolderLink, "a part of its path is a link"},

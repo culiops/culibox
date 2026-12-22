@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -32,9 +33,10 @@ type mountTable interface {
 
 // OverlapsWritable returns the first of places that folder is, is inside or
 // holds: a box can write there, so it could change the folder's programs. A
-// folder or a place that cannot be resolved counts as overlapping, and so do a
-// path that is not absolute, the empty one included, every place when the mount
-// table cannot be read, and an empty list, which only a failed one can be.
+// folder or a place that cannot be resolved counts as overlapping (a place that
+// is inAnother does not), and so do a path that is not absolute, the empty one
+// included, every place when the mount table cannot be read, and an empty list,
+// which only a failed one can be.
 func OverlapsWritable(folder string, places []WritablePlace) (WritablePlace, bool) {
 	if len(places) == 0 {
 		return WritablePlace{}, true
@@ -71,8 +73,9 @@ type overlap struct {
 }
 
 // findOverlap is OverlapsWritable with how the two lie. A place that is known to
-// overlap is preferred to one that cannot be resolved. An error is a mount table
-// that cannot be followed, or that the disk contradicts. fold ignores case.
+// overlap is preferred to one that cannot be resolved, and one of these that is
+// inAnother is left out. An error is a mount table that cannot be followed, or
+// that the disk contradicts. fold ignores case.
 func findOverlap(folder string, places []WritablePlace, mounts mountTable, fold bool) (overlap, error) {
 	var unsure overlap
 	for _, pl := range places {
@@ -80,11 +83,24 @@ func findOverlap(folder string, places []WritablePlace, mounts mountTable, fold 
 		if err != nil || o.how != "" {
 			return o, err
 		}
-		if o.unsure != "" && unsure.unsure == "" {
+		if o.unsure != "" && unsure.unsure == "" && !inAnother(pl, places) {
 			unsure = o
 		}
 	}
 	return unsure, nil
+}
+
+// inAnother reports whether pl, a place that cannot be resolved, was recorded
+// inside another of places. A box over that one can put a looping link, a file
+// or a locked folder where pl was, and would take every program folder out of
+// every session with it. Nothing is lost without pl: what is at its path now is
+// in the outer place, which is checked itself, and where a box really worked is
+// on record resolved (boxedws). Do not ask it of a place that does resolve: that
+// one can lead out of the outer place, by a link or a disk mounted there.
+func inAnother(pl WritablePlace, places []WritablePlace) bool {
+	return slices.ContainsFunc(places, func(outer WritablePlace) bool {
+		return strings.HasPrefix(filepath.Clean(pl.Path), filepath.Clean(outer.Path)+"/")
+	})
 }
 
 func overlapOf(folder string, pl WritablePlace, mounts mountTable, fold bool) (overlap, error) {
@@ -186,15 +202,24 @@ type placeFinder struct {
 	seen   map[string]*WritablePlace // the answers so far
 }
 
+// newPlaceFinder leaves out the places findOverlap does. Any other that cannot be
+// followed is an error.
 func newPlaceFinder(places []WritablePlace, mounts mountTable, fold bool) (*placeFinder, error) {
-	f := &placeFinder{places: places, mounts: mounts, fold: fold, ids: make([]os.FileInfo, len(places)),
-		byPath: map[string]*WritablePlace{}, seen: map[string]*WritablePlace{}}
-	for i := range places {
-		pl := &places[i]
+	var resolved []WritablePlace
+	var walks []box.Walk
+	for _, pl := range places {
 		w, err := box.WalkPath(pl.Path)
-		if err != nil {
+		switch {
+		case err == nil:
+			resolved, walks = append(resolved, pl), append(walks, w)
+		case !inAnother(pl, places):
 			return nil, err
 		}
+	}
+	f := &placeFinder{places: resolved, mounts: mounts, fold: fold, ids: make([]os.FileInfo, len(resolved)),
+		byPath: map[string]*WritablePlace{}, seen: map[string]*WritablePlace{}}
+	for i, w := range walks {
+		pl := &f.places[i]
 		f.byPath[f.key(filepath.Clean(pl.Path))] = pl
 		f.byPath[f.key(w.Folder)] = pl
 		if fi, err := os.Lstat(w.Folder); err == nil {
