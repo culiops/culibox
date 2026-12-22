@@ -2486,7 +2486,7 @@ function pfvCustomEnumField(rec, d, claude) {
   pfvReg(rec, key, sel);
   ui.customBlocks[key] = optCustomReason(sel) !== "";
   box = pfvFieldBox(rec, key, d.label || d.key, sel, []);
-  box.append(sel.customWrap);
+  box.append(sel.suggestLine, sel.customWrap);
   return box;
 }
 

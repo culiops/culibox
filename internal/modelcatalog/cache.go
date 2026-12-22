@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/analytics"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 )
 
@@ -47,6 +48,9 @@ const (
 	// maxFuture is how far ahead of the clock a stamp may be before it is not
 	// believed (a clock that was wrong when the file was written).
 	maxFuture = 24 * time.Hour
+	// maxModels is the most models a list holds: five pages of a hundred. A cache
+	// that holds more is not ours and is cut to it on load.
+	maxModels = 500
 )
 
 // ErrCacheUnreadable is what LoadCache returns for a file that is garbage, empty,
@@ -64,11 +68,31 @@ type Prices struct {
 	Entries   []analytics.PriceEntry `json:"entries,omitempty"`
 }
 
+// Model is one model the provider lists for an account: the id to pass to the
+// agent, the name to show and when it was released. Nothing else of the answer
+// is kept.
+type Model struct {
+	ID      string    `json:"id"`
+	Label   string    `json:"label"`
+	Created time.Time `json:"created"`
+}
+
+// Models is the models section: when the list was last asked, how that went, and
+// the last list read. After a failure Models is still the last good list. A
+// section never asked has the empty string as its State.
+type Models struct {
+	CheckedAt time.Time `json:"checkedAt"`
+	State     string    `json:"state"`
+	Models    []Model   `json:"models,omitempty"`
+}
+
 // Cache is the catalog's cache file, shared by the server and doctor
-// (<dataDir>/model-catalog.json).
+// (<dataDir>/model-catalog.json). The models section is an addition to version 1:
+// an older file simply has none (never asked).
 type Cache struct {
 	Version int    `json:"version"`
 	Prices  Prices `json:"prices"`
+	Models  Models `json:"models"`
 }
 
 func emptyCache() *Cache { return &Cache{Version: cacheVersion} }
@@ -77,13 +101,20 @@ func emptyCache() *Cache { return &Cache{Version: cacheVersion} }
 // not one of them and is allowed separately.
 var pricesStates = []string{ClassOK, ClassOff, ClassUnreachable, ClassRefused, ClassBadAnswer, ClassFormatChanged}
 
+// modelsStates are the classes a models section can be in ("" allowed separately).
+// format_changed is a pricing-page class: a models answer is bad_answer instead.
+var modelsStates = []string{ClassOK, ClassOff, ClassNoAccountToken, ClassStoreLocked, ClassUnreachable, ClassRefused, ClassBadAnswer}
+
 // LoadCache reads the cache. A missing file is an empty cache and no error. It
 // never returns a nil cache: a file that is damaged is an empty cache with
 // ErrCacheUnreadable, and a file from a newer CuliBox is an empty cache with
 // datacompat.Newer (errors.Is(err, datacompat.ErrNewer)) and must be left as it is.
 // What comes back from disk is checked before anyone uses it: a state that is not
 // one of ours reads as bad_answer, and a readAt more than a day ahead of the clock
-// drops the section's entries and stamps, so the section is due at once.
+// drops the section's entries and stamps, so the section is due at once. The models
+// section is judged the same way (its checkedAt is the stamp), and an id that is
+// not the shape of a model id (config.ValidModelID) is dropped, so a hand-edited
+// file cannot put a flag or a space into a picker.
 func LoadCache(dataDir string) (*Cache, error) { return loadCache(dataDir, time.Now()) }
 
 // loadCache is LoadCache judged against the clock now (RunIfDue's, so one run
@@ -122,7 +153,29 @@ func loadCache(dataDir string, now time.Time) (*Cache, error) {
 	if c.Prices.ReadAt.After(now.Add(maxFuture)) {
 		c.Prices.Entries, c.Prices.ReadAt, c.Prices.CheckedAt = nil, time.Time{}, time.Time{}
 	}
+	if s := c.Models.State; s != "" && !slices.Contains(modelsStates, s) {
+		c.Models.State = ClassBadAnswer
+	}
+	if c.Models.CheckedAt.After(now.Add(maxFuture)) {
+		c.Models.Models, c.Models.CheckedAt = nil, time.Time{}
+	}
+	c.Models.Models = sanitizeModels(c.Models.Models)
 	return &c, nil
+}
+
+// sanitizeModels keeps the entries whose id has the shape of a model id, at most
+// maxModels of them. It returns nil for an empty result.
+func sanitizeModels(in []Model) []Model {
+	var out []Model
+	for _, m := range in {
+		if len(out) >= maxModels {
+			break
+		}
+		if config.ValidModelID(m.ID) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // SaveCache writes the cache atomically, through os.Root with an O_EXCL temp file
@@ -188,40 +241,89 @@ func PricesDue(c *Cache, now time.Time) bool {
 	return now.Sub(p.CheckedAt) >= failEvery
 }
 
-// RunIfDue asks for what is due and saves the answer. With on == false it makes no
-// request: it only records state "off", keeping the last good ReadAt and Entries.
-// With on == true it fetches the prices when PricesDue says so. changed is true when
-// the section was replaced (a check ran, or the switch was recorded); the returned
-// cache is then the new one, saved unless the save failed (the error says so and the
-// cache on disk is the old one, so the section is due again on the next call).
-// Otherwise it returns the cache as loaded. A cache file from a newer CuliBox is never
-// written: the work is done in memory, the fresh cache is returned, and err is the
-// datacompat.ErrNewer error. A damaged file is replaced by the fresh answer. A check
-// cut short by a cancelled context returns the cache as loaded with context.Canceled
-// and writes nothing. Callers that call repeatedly (the server's tick) must
-// rate-limit themselves.
+// ModelsDue reports whether the models section should be asked again, by the
+// rules of PricesDue: at once when never asked, off, without a stamp or stamped in
+// the future; otherwise a day after an ok answer and an hour after any other class
+// (no_account_token and store_locked too, so an account added or a store unlocked
+// shows its list within the hour).
+func ModelsDue(c *Cache, now time.Time) bool {
+	if c == nil {
+		return true
+	}
+	m := c.Models
+	switch {
+	case m.State == "", m.State == ClassOff, m.CheckedAt.IsZero(), now.Before(m.CheckedAt):
+		return true
+	case m.State == ClassOK:
+		return now.Sub(m.CheckedAt) >= okEvery
+	}
+	return now.Sub(m.CheckedAt) >= failEvery
+}
+
+// Sections names the cache sections a run may ask.
+type Sections uint8
+
+const (
+	SectionPrices Sections = 1 << iota
+	SectionModels
+	SectionAll = SectionPrices | SectionModels
+)
+
+// RunIfDue is RunSections for every section. A caller whose Checker has no Token
+// records the models section as no_account_token, overwriting an ok state and
+// keeping the old list; such a caller (a future doctor, say) should use
+// RunSections with SectionPrices only.
 func RunIfDue(ctx context.Context, k Checker, dataDir string, on bool) (c *Cache, changed bool, err error) {
+	return RunSections(ctx, k, dataDir, on, SectionAll)
+}
+
+// RunSections asks for what is due, among the sections in allow, and saves the
+// answer. Each section is judged on its own due time, prices first and then models.
+// With on == false it makes no request of either kind: it only records state "off"
+// in both sections, keeping the last good data. With on == true it fetches a section
+// when it is allowed and its Due says so. changed is true when a section was
+// replaced (a check ran, or the switch was recorded); the returned cache is then the
+// new one, saved unless the save failed (the error says so and the cache on disk is
+// the old one, so the section is due again on the next call). Otherwise it returns
+// the cache as loaded. A cache file from a newer CuliBox is never written: the work
+// is done in memory, the fresh cache is returned, and err is the datacompat.ErrNewer
+// error. A damaged file is replaced by the fresh answer. A check cut short by a
+// cancelled context returns the cache as loaded with context.Canceled and writes
+// nothing, even when the other section had already been asked. Callers that call
+// repeatedly (the server's tick) must rate-limit themselves; allow is how they keep
+// one section's pace apart from the other's.
+func RunSections(ctx context.Context, k Checker, dataDir string, on bool, allow Sections) (c *Cache, changed bool, err error) {
 	c, loadErr := loadCache(dataDir, k.now())
 	newer := errors.Is(loadErr, datacompat.ErrNewer)
 	if newer {
 		err = loadErr
 	}
-	switch {
-	case !on:
-		if c.Prices.State == ClassOff {
-			return c, false, err
+	if !on {
+		if c.Prices.State != ClassOff {
+			c.Prices.State, changed = ClassOff, true
 		}
-		c.Prices.State = ClassOff
-	case !PricesDue(c, k.now()):
-		return c, false, err
-	default:
-		p := k.CheckPrices(ctx, c.Prices)
+		if c.Models.State != ClassOff {
+			c.Models.State, changed = ClassOff, true
+		}
+	} else {
+		// Work on a copy: a cancelled context returns the cache as loaded.
+		loaded := *c
+		if allow&SectionPrices != 0 && PricesDue(c, k.now()) {
+			c.Prices = k.CheckPrices(ctx, c.Prices)
+			changed = true
+		}
+		if allow&SectionModels != 0 && ModelsDue(c, k.now()) {
+			c.Models = k.CheckModels(ctx, c.Models)
+			changed = true
+		}
 		// A cancelled context is shutdown, not a page that failed: saving the
 		// "unreachable" it produced would hold the check off for an hour.
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return c, false, ctx.Err()
+		if changed && errors.Is(ctx.Err(), context.Canceled) {
+			return &loaded, false, ctx.Err()
 		}
-		c.Prices = p
+	}
+	if !changed {
+		return c, false, err
 	}
 	if newer {
 		return c, true, err

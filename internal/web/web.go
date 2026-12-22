@@ -19,6 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/modelcatalog"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -320,6 +321,10 @@ type Server struct {
 	// such as "ok" or "unreachable", "" when it was never read). It reads a value
 	// kept in memory and never fetches. Nil → "". Set only with Analytics.
 	PricesState func() string
+	// ModelList returns the provider's model list the daemon last read (a section
+	// with a State class and the models). It reads a value kept in memory and
+	// never fetches. Nil → a never-checked section: no models, State "".
+	ModelList func() modelcatalog.Models
 	// AgentIndex maps an agent conversation id to the culibox session that holds
 	// it live, so a top-sessions row can open that session. Nil → no row links.
 	AgentIndex AgentSessionIndexer
@@ -471,6 +476,7 @@ func (s *Server) Handler() http.Handler {
 		protected.HandleFunc("/api/store/values/", s.handleStoreValue)
 	}
 	protected.HandleFunc("/api/options", s.handleOptions)
+	protected.HandleFunc("/api/models", s.handleModels)
 	protected.HandleFunc("/api/tokens", s.handleTokens)
 	protected.HandleFunc("/api/tokens/", s.handleToken)
 	protected.HandleFunc("/api/bugreport", s.handleBugReport)

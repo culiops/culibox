@@ -1337,6 +1337,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// How the daily read of the pricing page stands, for the analytics pricing
 	// endpoint: the start-up load and each pass write it, the server reads it.
 	var catalogPrices catalogState
+	// The models list the same way, for the picker's endpoint.
+	var catalogModelList catalogModels
 	if cfg.Analytics.On() {
 		dbPath := cfg.Analytics.DBPath
 		if dbPath == "" {
@@ -1423,6 +1425,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	logCatalogLoad(catalogErr, log.Printf)
 	applyCatalogPrices(catalogCache, log.Printf)
 	catalogPrices.set(catalogStartState(cfg, catalogCache))
+	catalogModelList.set(catalogStartModels(cfg, catalogCache))
+	srv.ModelList = catalogModelList.get
 
 	// Start the analytics ingester (initial pass + daily ticker) in the background;
 	// its context is cancelled on shutdown below.
@@ -1456,8 +1460,13 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	stopImageCheck := runImageCheck(imageCheckPass(cfg, dataDir, newImageChecker(), log.Printf), imageCheckFirst, imageCheckTick)
 
 	// Read the public pricing page daily, with no token and nothing about the
-	// user; model_catalog_check false makes the pass record "off" and ask nothing.
-	stopModelCatalog := runImageCheck(modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), &catalogPrices, log.Printf), modelCatalogFirst, modelCatalogTick)
+	// user, and list the provider's models with one account's token; model_catalog_check
+	// false makes the pass record "off" and ask nothing.
+	// The models list is asked with the token of the first claude account that has
+	// one saved; the token goes into the request header and nowhere else.
+	catalogChecker := modelcatalog.NewChecker()
+	catalogChecker.Token = lnch.CatalogToken
+	stopModelCatalog := runImageCheck(modelCatalogPass(cfg, dataDir, catalogChecker, &catalogPrices, &catalogModelList, log.Printf), modelCatalogFirst, modelCatalogTick)
 
 	// Look daily for a newer release, on a release build with update_check not off;
 	// nil otherwise. The web server will read it (nil: no check, no banner).

@@ -173,6 +173,99 @@ const OPT_CUSTOM_HINT = "An exact version needs a Claude Code new enough to know
 const OPT_CUSTOM_EMPTY = "Type a model id, or pick one from the list.";
 const OPT_CUSTOM_BAD = "That is not a valid model id: use lowercase letters, digits, dots, dashes and square brackets.";
 
+// The Model option's suggestion source (the option says suggest: "models"): GET /api/models, what the daemon last read. A listed
+// exact version is offered beside the aliases; without a list the line under the control says why, in one sentence a class. Every
+// non-ok class ends with the same promise, because a typed id and an alias never depend on the list. One table: a class not in it
+// says nothing (a newer daemon's class is not met with a wrong sentence).
+const OPT_SUGGEST_URL = "/api/models";
+const OPT_SUGGEST_TAIL = "Aliases and a typed id still work.";
+const OPT_SUGGEST_REASONS = {
+  "": "No model list yet: CuliBox has not asked for one.",
+  off: "No model list: the daily check is turned off in config.json.",
+  no_account_token: "No model list: CuliBox holds no account token to ask with.",
+  store_locked: "No model list: the account store is locked, so CuliBox cannot use a token to ask.",
+  unreachable: "No model list: CuliBox could not reach the provider.",
+  refused: "No model list: the provider refused the account token.",
+  bad_answer: "No model list: the provider's answer could not be read.",
+};
+const OPT_GROUP_ALIASES = "Latest of each family";
+const OPT_GROUP_EXACT = "Exact version";
+// A native select collapses runs of spaces, so label and id are told apart by a dot; a label that is empty shows the id alone.
+const OPT_EXACT_SEP = " \u00b7 ";
+
+// optSuggestReason: the sentence for a state class, "" for ok and for a class this table does not know.
+function optSuggestReason(state) {
+  return Object.prototype.hasOwnProperty.call(OPT_SUGGEST_REASONS, state) ? OPT_SUGGEST_REASONS[state] + " " + OPT_SUGGEST_TAIL : "";
+}
+
+// The shared request, one for every draw of every control. The desktop shell never reloads, so an answer is kept only for a while: an
+// answer with state "ok" for 10 minutes, any other answer or a failed request (value null: network, a status, a body that is not the
+// list; the page failed, not the catalog, so no line is drawn) for 30 seconds. A draw after that window starts one new request, and
+// every draw until it settles shares it (`busy`), so concurrent draws never make a second one. `done` once an answer is in (`value` is
+// then the last one, {models, state, checkedAt} or null, still drawn while the next is asked for; a failed request keeps a last ok one,
+// with `failed` set so it is asked for again after 30 s), `at` when it came, `now` the clock
+// (a test replaces it).
+const OPT_SUGGEST_OK_FOR = 10 * 60 * 1000;
+const OPT_SUGGEST_MISS_FOR = 30 * 1000;
+const OPT_SUGGEST = { promise: null, busy: false, done: false, failed: false, value: null, at: 0, now: () => Date.now() };
+function optSuggestParse(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.models) || typeof body.state !== "string") return null;
+  const models = body.models.filter((m) => m && typeof m === "object" && typeof m.id === "string");
+  return { models, state: body.state, checkedAt: typeof body.checkedAt === "string" ? body.checkedAt : "" };
+}
+// optSuggestFresh: an answer is in and still inside its window; no draw needs a new request.
+function optSuggestFresh() {
+  if (!OPT_SUGGEST.done || OPT_SUGGEST.busy) return false;
+  const keep = OPT_SUGGEST.value && OPT_SUGGEST.value.state === "ok" && !OPT_SUGGEST.failed ? OPT_SUGGEST_OK_FOR : OPT_SUGGEST_MISS_FOR;
+  return OPT_SUGGEST.now() - OPT_SUGGEST.at < keep;
+}
+function optSuggestLoad() {
+  if (OPT_SUGGEST.promise && (OPT_SUGGEST.busy || optSuggestFresh())) return OPT_SUGGEST.promise;
+  OPT_SUGGEST.busy = true;
+  // A failed request (null) after an ok answer keeps that list for drawing, so a network blip does not drop the Exact group, but it is
+  // asked for again after 30 s (failed). A non-ok answer from the server replaces it: the server is the authority.
+  const finish = (v) => {
+    OPT_SUGGEST.busy = false;
+    OPT_SUGGEST.done = true;
+    OPT_SUGGEST.failed = v === null;
+    if (v !== null || !OPT_SUGGEST.value || OPT_SUGGEST.value.state !== "ok") OPT_SUGGEST.value = v;
+    OPT_SUGGEST.at = OPT_SUGGEST.now();
+    return v;
+  };
+  if (typeof fetch !== "function") { OPT_SUGGEST.promise = Promise.resolve(finish(null)); return OPT_SUGGEST.promise; }
+  let req;
+  try { req = Promise.resolve(fetch(OPT_SUGGEST_URL)); } catch (e) { req = Promise.reject(e); }
+  OPT_SUGGEST.promise = req
+    .then((res) => (res && res.ok ? res.json() : null))
+    .then((body) => finish(optSuggestParse(body)), () => finish(null));
+  return OPT_SUGGEST.promise;
+}
+const optSuggests = (opt) => !!opt && opt.suggest === "models";
+
+// optSuggestEntries: the listed models to offer, newest first: only with state ok, and only an id that fits the pattern (the control
+// would refuse the rest as a typed id; a label is never trusted, an id must be shaped). The sort is stable, so equal dates keep the
+// daemon's order.
+function optSuggestEntries(sug) {
+  if (!sug || sug.state !== "ok" || !Array.isArray(sug.models)) return [];
+  const t = (m) => { const n = Date.parse(m.created); return isNaN(n) ? 0 : n; };
+  return sug.models.filter((m) => m && optCustomOK(m.id)).map((m, i) => ({ id: m.id, label: typeof m.label === "string" ? m.label.trim() : "", at: t(m), i }))
+    .sort((a, b) => b.at - a.at || a.i - b.i);
+}
+// optSuggestDate: the UTC day the list was read, "" when there is no real date (a never-checked section carries the zero date).
+function optSuggestDate(checkedAt) {
+  const d = new Date(checkedAt);
+  return isNaN(d.getTime()) || d.getUTCFullYear() < 2000 ? "" : d.toISOString().slice(0, 10);
+}
+// optSelectChoices: every <option> of a select, those inside an <optgroup> too (a select's children are then the groups).
+function optSelectChoices(select) {
+  const out = [];
+  for (const c of Array.from(select.children)) {
+    const tag = String(c.tagName || c.tag || "").toLowerCase();
+    if (tag === "optgroup") out.push(...Array.from(c.children)); else out.push(c);
+  }
+  return out;
+}
+
 // optAllowsCustom: the option takes a typed value, whichever of the two shapes it arrived in.
 const optAllowsCustom = (opt) => !!opt && (opt.allowCustom === true || opt.allow_custom === true);
 const optCustomOK = (v) => typeof v === "string" && OPT_CUSTOM_RE.test(v);
@@ -211,10 +304,11 @@ function optCustomOpenState(root) {
 function optCustomSet(select, value, open) {
   const v = String(value);
   if (!select.customField) { select.value = v; return; }
-  const listed = Array.from(select.children).some((o) => o.value === v && o.value !== OPT_OTHER);
+  const listed = optSelectChoices(select).some((o) => o.value === v && o.value !== OPT_OTHER);
   if (open !== true && (v === "" || listed)) {
     select.value = v;
     select.customWrap.hidden = true;
+    select.customPaint();
     return;
   }
   select.value = OPT_OTHER;
@@ -224,27 +318,57 @@ function optCustomSet(select, value, open) {
 }
 
 // optSelectWithCustom: the select (the control: its value is a choice, "" or OPT_OTHER) and, on select.customWrap, the labelled text
-// field and its hint, hidden unless Other... is picked: the caller puts both in its layout. `value` is the stored value; one that is
-// not a choice opens on Other... with the field filled, an invalid one too (the field is marked). cfg: none (the text of the entry for
-// "no value", or none for no such entry), other (open on Other... whatever the value), selectClass, fieldClass, badClass (also set on
-// the field while its text is invalid), fieldId, and onChange(text, how) with how "pick" (the select), "type" (each key) or "commit"
-// (the field's change). Every text is set through textContent.
+// field and its hint, hidden unless Other... is picked, and on select.suggestLine the line about the model list: the caller puts them in
+// its layout, in that order (the select, the line, the field). `value` is the stored value; one that is not a choice opens on Other...
+// with the field filled, an invalid one too (the field is marked). cfg: none (the text of the entry for "no value", or none for no such
+// entry), other (open on Other... whatever the value), selectClass, fieldClass, badClass (also set on the field while its text is
+// invalid), fieldId, suggestions ({models, state, checkedAt} from GET /api/models, or null for none) and onChange(text, how) with how
+// "pick" (the select), "type" (each key) or "commit" (the field's change). Every text is set through textContent.
+// Suggestions: with state ok the select is none, the "Latest of each family" group (opt.choices), the "Exact version (listed <day>)"
+// group (the listed models, newest first, `label · id`), then Other... as a plain option. Without ok it is the flat list it always was
+// and suggestLine says why there is no list. When cfg has no `suggestions` key and the option says suggest: "models", the control uses
+// the page's shared request (optSuggestLoad): the answer if it is in, else it draws at once without the groups and fills the same
+// select in when the answer arrives, keeping the pick (select.suggestApply); an answer past its window (10 minutes for ok, 30 seconds
+// otherwise) is drawn as it is and asked for again. A cfg `suggestions` of null is no list, no request.
 function optSelectWithCustom(opt, value, cfg) {
   const c = cfg || {};
   const v = typeof value === "string" ? value : "";
   const choices = Array.isArray(opt && opt.choices) ? opt.choices : [];
-  const other = c.other === true || (v !== "" && !choices.includes(v));
+  const hasCfgList = c.suggestions !== undefined;
+  const wantsShared = !hasCfgList && optSuggests(opt);
+  let sug = hasCfgList ? c.suggestions : wantsShared && OPT_SUGGEST.done ? OPT_SUGGEST.value : null;
+  let entries = optSuggestEntries(sug);
+  let exact = new Set(entries.map((e) => e.id));
+  const other = c.other === true || (v !== "" && !choices.includes(v) && !exact.has(v));
+  let userOther = c.other === true; // Other... was opened on purpose (by the caller or the user), not just because the stored value was not listed yet
   const select = document.createElement("select");
   if (c.selectClass) select.className = c.selectClass;
-  const add = (val, text) => {
+  const add = (parent, val, text) => {
     const o = document.createElement("option");
     o.value = val;
     o.textContent = text;
-    select.appendChild(o);
+    parent.appendChild(o);
   };
-  if (typeof c.none === "string") add("", c.none);
-  for (const ch of choices) add(ch, ch);
-  add(OPT_OTHER, "Other...");
+  const group = (title, items) => {
+    const g = document.createElement("optgroup");
+    g.label = title;
+    g.setAttribute("label", title);
+    for (const [val, text] of items) add(g, val, text);
+    select.appendChild(g);
+  };
+  const fill = () => {
+    if (typeof select.replaceChildren === "function") select.replaceChildren();
+    if (typeof c.none === "string") add(select, "", c.none);
+    if (entries.length > 0) {
+      if (choices.length > 0) group(OPT_GROUP_ALIASES, choices.map((ch) => [ch, ch]));
+      const day = optSuggestDate(sug.checkedAt);
+      group(OPT_GROUP_EXACT + (day ? " (listed " + day + ")" : ""), entries.map((e) => [e.id, e.label === "" ? e.id : e.label + OPT_EXACT_SEP + e.id]));
+    } else {
+      for (const ch of choices) add(select, ch, ch);
+    }
+    add(select, OPT_OTHER, "Other...");
+  };
+  fill();
   select.value = other ? OPT_OTHER : v;
   const wrap = document.createElement("div");
   wrap.className = "opt-custom";
@@ -263,9 +387,20 @@ function optSelectWithCustom(opt, value, cfg) {
   hint.textContent = OPT_CUSTOM_HINT;
   if (c.fieldId) { hint.id = c.fieldId + "-hint"; field.setAttribute("aria-describedby", hint.id); }
   wrap.append(lab, field, hint);
+  // The line about the list, under the select whether or not Other... is open: why there is no list, else (with a listed exact version
+  // picked) the hint that Claude Code must know the id. An alias or (not set) needs neither; Other... has the hint in its own wrap.
+  const line = document.createElement("div");
+  line.className = "opt-suggest-line";
   select.dataset.custom = "1";
   select.customField = field;
   select.customWrap = wrap;
+  select.suggestLine = line;
+  const paintLine = () => {
+    let text = sug ? optSuggestReason(sug.state) : "";
+    if (text === "" && select.value !== OPT_OTHER && exact.has(select.value)) text = OPT_CUSTOM_HINT;
+    line.textContent = text;
+    line.hidden = text === "";
+  };
   // Marked only for text that is there and does not fit; an empty field is not an error to look at, Start just waits (optCustomBlock).
   // The line under the field is the reason while there is one, the hint otherwise: the reason is never left to a title or a server round trip.
   select.customPaint = () => {
@@ -277,18 +412,45 @@ function optSelectWithCustom(opt, value, cfg) {
     const why = optCustomReason(select);
     hint.textContent = why || OPT_CUSTOM_HINT;
     hint.classList.toggle("is-bad", why !== "");
+    paintLine();
   };
   select.customPaint();
+  // suggestApply: the list arrived after the draw. The select is filled again and the pick kept; an Other... that only held a stored id
+  // is moved onto that id's entry when it is listed, unless the field is being typed in or was opened on purpose.
+  select.suggestApply = (next) => {
+    const was = select.value;
+    const text = String(field.value || "").trim();
+    sug = next;
+    entries = optSuggestEntries(sug);
+    exact = new Set(entries.map((e) => e.id));
+    fill();
+    const typing = typeof document !== "undefined" && document.activeElement === field;
+    if (was === OPT_OTHER && !userOther && !typing && exact.has(text)) {
+      select.value = text;
+      wrap.hidden = true;
+    } else if (was !== "" && was !== OPT_OTHER && !optSelectChoices(select).some((o) => o.value === was)) {
+      // The pick was an exact id this answer no longer lists (a refresh that says no list, or a list without it): the select cannot hold
+      // it, so Other... opens with the id in the field and the value sent stays the same.
+      select.value = OPT_OTHER;
+      field.value = was;
+      wrap.hidden = false;
+    } else {
+      select.value = was;
+    }
+    select.customPaint();
+  };
   const say = (how) => { if (c.onChange) c.onChange(optCustomText(select), how); };
   select.onchange = () => {
     const open = select.value === OPT_OTHER;
+    if (open) userOther = true;
     wrap.hidden = !open;
     select.customPaint();
     say("pick");
     if (open && typeof field.focus === "function") field.focus();
   };
-  field.oninput = () => { select.customPaint(); say("type"); };
+  field.oninput = () => { userOther = true; select.customPaint(); say("type"); };
   field.onchange = () => say("commit");
+  if (wantsShared && !optSuggestFresh()) optSuggestLoad().then((got) => { if (got) select.suggestApply(got); });
   return select;
 }
 
@@ -865,7 +1027,7 @@ if (typeof module !== "undefined" && module.exports) {
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, PERM_MODE_UNSET_AGENT, PERM_MODE_ARGS_LINE, CRIT_RM_COPY, permModeLabel, permModeLine, permModeLineFor, permModeUnsetAsks, argsPermSrc, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
-    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom,
+    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom, optSuggestReason, optSuggestLoad, optSuggestFresh, optSuggestEntries, optSuggestDate, optSelectChoices,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };

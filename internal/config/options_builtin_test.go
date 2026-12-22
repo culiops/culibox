@@ -42,6 +42,9 @@ func TestBuiltinOptionsWithoutOptionsBlock(t *testing.T) {
 	if !model.AllowCustom {
 		t.Error("the built-in model option does not allow a typed id")
 	}
+	if model.Suggest != SuggestModels || SuggestModels != "models" {
+		t.Errorf("the built-in model option suggest = %q, want %q", model.Suggest, "models")
+	}
 	if !ValidOptionValue(model, "claude-opus-5-6") || ValidOptionValue(model, "-p") {
 		t.Error("the built-in model option must take a typed id and refuse a flag-shaped one")
 	}
@@ -58,6 +61,9 @@ func TestBuiltinOptionsWithoutOptionsBlock(t *testing.T) {
 	}
 	if effort.AllowCustom {
 		t.Error("the built-in effort option allows a typed value")
+	}
+	if effort.Suggest != "" {
+		t.Errorf("the built-in effort option suggest = %q, want none", effort.Suggest)
 	}
 	if effort.Type != OptEnum || effort.Flag != "--effort" || !slices.Equal(effort.Choices, []string{"low", "medium", "high", "xhigh", "max"}) {
 		t.Errorf("effort = %+v", effort)

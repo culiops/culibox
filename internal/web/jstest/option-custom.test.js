@@ -521,3 +521,481 @@ test("the editor redraws its options when the args change, so the empty Permissi
   assert.match(APP, /\$\("pf-args"\)\.addEventListener\("input", \(\) => \{\s*renderPfOptions\(readForm\(\)\.options, true\);/);
   assert.doesNotMatch(APP, /pfPermSrc/, "no flags kept from the saved profile");
 });
+
+// --- Task 13: the "Exact version" group and the reason line (the plan 2026-12-22, slice 3) ------------------------------------------
+// The list is GET /api/models: {models: [{id, label, created}], state, checkedAt}. The control takes it as cfg.suggestions, or fetches it
+// once per page (spawnform.js optSuggestLoad) when the option says suggest: "models".
+
+const SUGGEST = Object.assign({}, MODEL, { suggest: "models" });
+const OK_LIST = {
+  models: [
+    { id: "claude-sonnet-5-4", label: "Claude Sonnet 5.4", created: "2026-08-01T00:00:00Z" },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6", created: "2026-12-01T00:00:00Z" },
+    { id: "claude-haiku-5-0", label: "Claude Haiku 5.0", created: "2026-10-01T00:00:00Z" },
+  ],
+  state: "ok",
+  checkedAt: "2026-12-22T09:30:00Z",
+};
+const NO_TOKEN = "No model list: CuliBox holds no account token to ask with. Aliases and a typed id still work.";
+const CLASSES = ["", "off", "no_account_token", "store_locked", "unreachable", "refused", "bad_answer"];
+const groupsOf = (sel) => sel.children.filter((c) => c.tag === "optgroup");
+const groupTexts = (g) => g.children.map((o) => o.textContent);
+const flatOptions = (sel) => sel.children.flatMap((c) => (c.tag === "optgroup" ? c.children : [c]));
+
+// A control on its own, drawn by the real spawnform.js.
+function lone(opt, value, cfg, extra) {
+  const doc = { createElement: (t) => new Node(t, doc) };
+  const box = Object.assign({ document: doc, console }, extra || {});
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  new vm.Script(fs.readFileSync(path.join(STATIC, "spawnform.js"), "utf8"), { filename: "spawnform.js" }).runInContext(ctx);
+  const run = (code) => new vm.Script(code).runInContext(ctx);
+  return { box, run, sel: run("optSelectWithCustom")(opt, value, cfg) };
+}
+
+test("with state ok the select has Latest of each family, Exact version (listed date) newest first, then Other...", () => {
+  const { sel } = lone(SUGGEST, "", { none: "(agent default)", suggestions: OK_LIST });
+  assert.strictEqual(sel.children[0].textContent, "(agent default)", "the none entry stays first, outside the groups");
+  const groups = groupsOf(sel);
+  assert.deepStrictEqual(groups.map((g) => g.label), ["Latest of each family", "Exact version (listed 2026-12-22)"]);
+  assert.deepStrictEqual(groupTexts(groups[0]), ["fable", "opus", "sonnet", "haiku"]);
+  assert.deepStrictEqual(groupTexts(groups[1]), ["Claude Opus 5.6 \u00b7 claude-opus-5-6", "Claude Haiku 5.0 \u00b7 claude-haiku-5-0", "Claude Sonnet 5.4 \u00b7 claude-sonnet-5-4"]);
+  assert.deepStrictEqual(groups[1].children.map((o) => o.value), ["claude-opus-5-6", "claude-haiku-5-0", "claude-sonnet-5-4"]);
+  const last = sel.children[sel.children.length - 1];
+  assert.strictEqual(last.tag, "option", "Other... is a plain option, outside the groups");
+  assert.strictEqual(last.textContent, "Other...");
+  assert.strictEqual(sel.suggestLine.hidden, true, "no reason with ok");
+});
+
+test("a listed label is shown as text, never as markup", () => {
+  const { sel } = lone(SUGGEST, "", { suggestions: { models: [{ id: "claude-x-1", label: "<b>Bold</b>", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" } });
+  const o = flatOptions(sel).find((x) => x.value === "claude-x-1");
+  assert.strictEqual(o.textContent, "<b>Bold</b> \u00b7 claude-x-1");
+  assert.strictEqual(o.children.length, 0, "no element was built from the label");
+});
+
+test("a listed entry whose id does not fit the pattern is dropped", () => {
+  const list = { models: [{ id: "Claude Opus", label: "x", created: "" }, { id: "-bad", label: "y", created: "" }, { id: "claude-ok-1", label: "Ok", created: "" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" };
+  const { sel } = lone(SUGGEST, "", { suggestions: list });
+  assert.deepStrictEqual(groupsOf(sel)[1].children.map((o) => o.value), ["claude-ok-1"]);
+});
+
+test("a stored value in the list is selected in the exact group with the hint, one in neither opens on Other...", () => {
+  const listed = lone(SUGGEST, "claude-opus-5-6", { suggestions: OK_LIST });
+  assert.strictEqual(listed.sel.value, "claude-opus-5-6");
+  assert.strictEqual(listed.sel.customWrap.hidden, true, "not Other...");
+  assert.strictEqual(listed.sel.suggestLine.hidden, false);
+  assert.strictEqual(listed.sel.suggestLine.textContent, HINT, "the hint shows for an exact version too");
+  const alias = lone(SUGGEST, "opus", { suggestions: OK_LIST });
+  assert.strictEqual(alias.sel.value, "opus");
+  assert.strictEqual(alias.sel.suggestLine.hidden, true, "an alias needs no hint");
+  const neither = lone(SUGGEST, "claude-opus-4-1", { suggestions: OK_LIST });
+  assert.strictEqual(neither.sel.value, "__other__");
+  assert.strictEqual(neither.sel.customField.value, "claude-opus-4-1");
+  assert.strictEqual(neither.sel.customWrap.hidden, false);
+  assert.strictEqual(neither.sel.suggestLine.hidden, true, "Other... carries the hint in its own wrap");
+});
+
+test("optCustomSet finds a listed exact id inside its optgroup (it would open Other... if it read only the select's children)", () => {
+  const { sel, run } = lone(SUGGEST, "", { suggestions: OK_LIST });
+  run("optCustomSet")(sel, "claude-haiku-5-0");
+  assert.strictEqual(sel.value, "claude-haiku-5-0");
+  assert.strictEqual(sel.customWrap.hidden, true);
+  assert.strictEqual(sel.suggestLine.textContent, HINT);
+  run("optCustomSet")(sel, "claude-unlisted-1");
+  assert.strictEqual(sel.value, "__other__");
+  assert.strictEqual(sel.customField.value, "claude-unlisted-1");
+  assert.strictEqual(sel.suggestLine.hidden, true);
+  run("optCustomSet")(sel, "opus");
+  assert.strictEqual(sel.value, "opus");
+  assert.strictEqual(sel.suggestLine.hidden, true);
+});
+
+test("picking an exact version shows the hint under the control, picking an alias takes it away", () => {
+  const { sel } = lone(SUGGEST, "", { suggestions: OK_LIST });
+  sel.value = "claude-opus-5-6";
+  sel.onchange();
+  assert.strictEqual(sel.suggestLine.textContent, HINT);
+  assert.strictEqual(sel.suggestLine.hidden, false);
+  assert.strictEqual(sel.customWrap.hidden, true);
+  sel.value = "sonnet";
+  sel.onchange();
+  assert.strictEqual(sel.suggestLine.hidden, true);
+});
+
+test("without ok there are no groups, the list is as it was, and the line under the control says why", () => {
+  for (const state of CLASSES.filter((s) => s !== "ok")) {
+    const { sel, run } = lone(SUGGEST, "", { none: "(agent default)", suggestions: { models: [], state, checkedAt: "0001-01-01T00:00:00Z" } });
+    assert.strictEqual(groupsOf(sel).length, 0, state);
+    assert.deepStrictEqual(sel.children.map((o) => o.textContent), ["(agent default)", "fable", "opus", "sonnet", "haiku", "Other..."], state);
+    const why = run("optSuggestReason")(state);
+    assert.ok(why.length > 20, "a sentence for " + JSON.stringify(state));
+    assert.strictEqual(sel.suggestLine.textContent, why);
+    assert.strictEqual(sel.suggestLine.hidden, false);
+    assert.ok(!/0001/.test(sel.suggestLine.textContent), "a never-checked date is never printed");
+  }
+});
+
+test("every state has one plain sentence; every non-ok one ends with the aliases line; no_account_token is the brief's, verbatim", () => {
+  const { run } = lone(SUGGEST, "", {});
+  const f = run("optSuggestReason");
+  assert.strictEqual(f("no_account_token"), NO_TOKEN);
+  const seen = new Set();
+  for (const c of CLASSES) {
+    const s = f(c);
+    assert.strictEqual(typeof s, "string", c);
+    assert.ok(s.endsWith("Aliases and a typed id still work."), c + ": " + s);
+    assert.ok(!seen.has(s), "one sentence per class");
+    seen.add(s);
+  }
+  assert.strictEqual(f("ok"), "");
+  assert.strictEqual(f("something_new"), "", "an unknown class says nothing rather than something wrong");
+});
+
+test("the reason line shows while Other... is open too, beside the field's own hint", () => {
+  const { sel } = lone(SUGGEST, "claude-opus-5-6", { suggestions: { models: [], state: "no_account_token", checkedAt: "0001-01-01T00:00:00Z" } });
+  assert.strictEqual(sel.value, "__other__");
+  assert.strictEqual(sel.customWrap.hidden, false);
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN);
+  assert.strictEqual(sel.suggestLine.hidden, false);
+});
+
+test("ok with no usable entry, or no suggestions at all, is the flat list and no line", () => {
+  for (const s of [null, undefined, { models: [], state: "ok", checkedAt: "2026-12-22T00:00:00Z" }]) {
+    const { sel } = lone(MODEL, "", { suggestions: s });
+    assert.strictEqual(groupsOf(sel).length, 0);
+    assert.deepStrictEqual(sel.children.map((o) => o.textContent), ["fable", "opus", "sonnet", "haiku", "Other..."]);
+    assert.strictEqual(sel.suggestLine.hidden, true);
+  }
+});
+
+test("an ok list with no usable date has the group title without one, and never prints the zero date", () => {
+  const { sel } = lone(SUGGEST, "", { suggestions: Object.assign({}, OK_LIST, { checkedAt: "0001-01-01T00:00:00Z" }) });
+  assert.strictEqual(groupsOf(sel)[1].label, "Exact version");
+});
+
+// --- the one shared request ---------------------------------------------------------------------------------------------------
+
+// A fetch stand-in: records the URLs, answers with `data` (or fails like `fail`) when its gate opens.
+function fakeFetch(data, fail) {
+  const f = { calls: [], open: null };
+  const gate = new Promise((r) => { f.open = r; });
+  f.fn = (url) => {
+    f.calls.push(url);
+    return gate.then(() => {
+      if (fail === "network") throw new Error("offline");
+      if (fail === "status") return { ok: false, status: 500, json: async () => ({}) };
+      if (fail === "json") return { ok: true, status: 200, json: async () => { throw new Error("bad json"); } };
+      return { ok: true, status: 200, json: async () => data };
+    });
+  };
+  return f;
+}
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+test("an option with suggest requests /api/models once for any number of draws, and the select fills in when the list arrives, keeping the choice", async () => {
+  const f = fakeFetch(OK_LIST);
+  const t = formPage(prof(SUGGEST, EFFORT), true);
+  t.box.fetch = f.fn;
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  assert.deepStrictEqual(f.calls, ["/api/models"], "one request for three draws");
+  const sel = t.at('[data-key="model"]');
+  assert.strictEqual(groupsOf(sel).length, 0, "drawn at once, without the group");
+  sel.value = "sonnet";
+  f.open();
+  await settle();
+  assert.deepStrictEqual(groupsOf(sel).map((g) => g.label), ["Latest of each family", "Exact version (listed 2026-12-22)"]);
+  assert.strictEqual(sel.value, "sonnet", "the pick is kept");
+  assert.strictEqual(f.calls.length, 1);
+  t.run("renderOptions()");
+  assert.strictEqual(f.calls.length, 1, "a later draw uses the answer it has");
+  const again = t.at('[data-key="model"]');
+  assert.strictEqual(groupsOf(again).length, 2, "and draws the groups at once");
+});
+
+test("the fill-in moves an open Other... holding a now-listed id onto its entry, and leaves a typed unlisted id alone", async () => {
+  const f = fakeFetch(OK_LIST);
+  const a = formPage(prof(Object.assign({}, SUGGEST, { value: "claude-opus-5-6" })), true);
+  a.box.fetch = f.fn;
+  a.run("renderOptions()");
+  const sel = a.at('[data-key="model"]');
+  assert.strictEqual(sel.value, "__other__");
+  f.open();
+  await settle();
+  assert.strictEqual(sel.value, "claude-opus-5-6");
+  assert.strictEqual(sel.customWrap.hidden, true);
+  const g = fakeFetch(OK_LIST);
+  const b = formPage(prof(Object.assign({}, SUGGEST, { value: "claude-unlisted-9" })), true);
+  b.box.fetch = g.fn;
+  b.run("renderOptions()");
+  const sel2 = b.at('[data-key="model"]');
+  g.open();
+  await settle();
+  assert.strictEqual(sel2.value, "__other__");
+  assert.strictEqual(sel2.customField.value, "claude-unlisted-9");
+});
+
+test("a non-ok answer draws the reason line when it arrives", async () => {
+  const f = fakeFetch({ models: [], state: "no_account_token", checkedAt: "0001-01-01T00:00:00Z" });
+  const t = formPage(prof(SUGGEST), true);
+  t.box.fetch = f.fn;
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  assert.strictEqual(sel.suggestLine.hidden, true, "nothing is said before the answer");
+  f.open();
+  await settle();
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN);
+  assert.strictEqual(sel.suggestLine.hidden, false);
+  assert.ok(sel.parent.children.includes(sel.suggestLine), "the line is in the option's row, under the select");
+});
+
+test("a request that fails (network, status, bad JSON) gives no groups and no line: the page failed, not the catalog", async () => {
+  for (const fail of ["network", "status", "json"]) {
+    const f = fakeFetch(OK_LIST, fail);
+    const t = formPage(prof(SUGGEST), true);
+    t.box.fetch = f.fn;
+    t.run("renderOptions()");
+    f.open();
+    await settle();
+    const sel = t.at('[data-key="model"]');
+    assert.strictEqual(groupsOf(sel).length, 0, fail);
+    assert.strictEqual(sel.suggestLine.hidden, true, fail);
+    t.run("renderOptions()");
+    assert.strictEqual(f.calls.length, 1, fail + ": no retry storm");
+  }
+});
+
+// --- the shared request is asked again after its window ----------------------------------------------------------------------------
+// The clock is OPT_SUGGEST.now (spawnform.js); the tests set it to a number they move. An answer with state ok is kept 10 minutes, any
+// other answer or a failed request (null) 30 seconds.
+
+const NOT_OK = { models: [], state: "no_account_token", checkedAt: "0001-01-01T00:00:00Z" };
+// answers: one entry per call (the last repeats): a body, or "fail" for a network failure. Each call answers at once.
+function stepFetch(answers) {
+  const f = { calls: [] };
+  f.fn = (url) => {
+    const a = answers[Math.min(f.calls.length, answers.length - 1)];
+    f.calls.push(url);
+    return a === "fail" ? Promise.reject(new Error("offline")) : Promise.resolve({ ok: true, status: 200, json: async () => a });
+  };
+  return f;
+}
+function clocked(f) {
+  const t = formPage(prof(SUGGEST, EFFORT), true);
+  t.box.fetch = f.fn;
+  t.box.clock = 1000000;
+  t.run("OPT_SUGGEST.now = () => clock");
+  return t;
+}
+
+test("two draws inside the window make one request", async () => {
+  const f = stepFetch([NOT_OK]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 20 * 1000;
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 1);
+});
+
+test("after a null or non-ok answer, a draw 31 seconds later makes a second request, and the picker gets the new answer", async () => {
+  for (const first of ["fail", NOT_OK]) {
+    const f = stepFetch([first, OK_LIST]);
+    const t = clocked(f);
+    t.run("renderOptions()");
+    await settle();
+    t.box.clock += 29 * 1000;
+    t.run("renderOptions()");
+    await settle();
+    assert.strictEqual(f.calls.length, 1, "29 s: still inside the window");
+    t.box.clock += 2 * 1000;
+    t.run("renderOptions()");
+    const sel = t.at('[data-key="model"]');
+    await settle();
+    assert.strictEqual(f.calls.length, 2, "31 s: asked again");
+    assert.strictEqual(groupsOf(sel).length, 2, "the select drawn at the time is filled in when the new answer arrives");
+  }
+});
+
+test("after an ok answer a draw at 9 minutes makes no request, and at 11 minutes makes one", async () => {
+  const f = stepFetch([OK_LIST, OK_LIST]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 9 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 1, "9 min");
+  assert.strictEqual(groupsOf(t.at('[data-key="model"]')).length, 2, "drawn from the kept answer");
+  t.box.clock += 2 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "11 min");
+});
+
+test("draws while a request is in flight share it, in the first load and in a refresh", async () => {
+  const f = fakeFetch(OK_LIST);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  t.box.clock += 60 * 60 * 1000; // the clock moving while the request is out does not start another
+  t.run("renderOptions()");
+  assert.strictEqual(f.calls.length, 1, "first load");
+  f.open();
+  await settle();
+  t.box.clock += 11 * 60 * 1000;
+  const g = fakeFetch(NOT_OK);
+  t.box.fetch = g.fn;
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  assert.strictEqual(g.calls.length, 1, "refresh: one request for three draws");
+  const sel = t.at('[data-key="model"]');
+  assert.strictEqual(groupsOf(sel).length, 2, "the old list is still drawn while the refresh is out");
+  g.open();
+  await settle();
+  assert.strictEqual(g.calls.length, 1);
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN, "the refreshed answer fills the select");
+});
+
+test("a refresh that no longer lists the picked exact id opens Other... with that id, and the value sent stays", async () => {
+  const GONE = { models: [{ id: "claude-other-1", label: "Other 1", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" };
+  for (const second of [NOT_OK, GONE]) {
+    const f = stepFetch([OK_LIST, second]);
+    const t = clocked(f);
+    t.run("renderOptions()");
+    await settle();
+    t.box.clock += 11 * 60 * 1000;
+    t.run("renderOptions()"); // the old list is drawn at once and the refresh is asked for
+    const sel = t.at('[data-key="model"]');
+    assert.strictEqual(groupsOf(sel).length, 2);
+    sel.value = "claude-opus-5-6";
+    sel.onchange();
+    assert.strictEqual(t.run("optCustomValue")(sel), "claude-opus-5-6");
+    await settle(); // the refresh answers into this select
+    assert.strictEqual(f.calls.length, 2);
+    assert.strictEqual(sel.value, "__other__", second.state);
+    assert.strictEqual(sel.customWrap.hidden, false);
+    assert.strictEqual(sel.customField.value, "claude-opus-5-6");
+    assert.strictEqual(t.run("optCustomValue")(sel), "claude-opus-5-6", "the value sent is unchanged");
+  }
+});
+
+test("a refresh that fails keeps the last ok list for drawing, asks again after 30 s, and a non-ok answer replaces it", async () => {
+  const f = stepFetch([OK_LIST, "fail", NOT_OK]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 11 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "refresh after 11 min failed");
+  t.run("renderOptions()");
+  assert.strictEqual(groupsOf(t.at('[data-key="model"]')).length, 2, "the Exact group survives the blip");
+  t.box.clock += 29 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "29 s after the failure: no request");
+  t.box.clock += 2 * 1000;
+  const sel = (t.run("renderOptions()"), t.at('[data-key="model"]'));
+  await settle();
+  assert.strictEqual(f.calls.length, 3, "31 s after the failure: asked again");
+  assert.strictEqual(groupsOf(sel).length, 0, "a non-ok state from the server replaces the list");
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN);
+});
+
+test("an option without suggest never requests /api/models; a page with no fetch at all does not throw", () => {
+  const f = fakeFetch(OK_LIST);
+  const t = formPage(prof(MODEL, EFFORT, PLAIN), true);
+  t.box.fetch = f.fn;
+  t.run("renderOptions()");
+  assert.deepStrictEqual(f.calls, []);
+  const bare = formPage(prof(SUGGEST), true);
+  bare.run("renderOptions()");
+  assert.strictEqual(groupsOf(bare.at('[data-key="model"]')).length, 0);
+});
+
+test("an option with suggest is a select at every choice count on a phone as well", () => {
+  for (const choices of [["a"], ["a", "b", "c", "d"], ["a", "b", "c", "d", "e"]]) {
+    const t = formPage(prof(Object.assign({}, SUGGEST, { choices })), false);
+    t.box.fetch = fakeFetch(OK_LIST).fn;
+    t.run("renderOptions()");
+    assert.strictEqual(t.at('[data-key="model"]').tag, "select", choices.length + " choices");
+  }
+});
+
+test("the editor draws the same: the groups once the list is there, the line under the select, the pick kept", async () => {
+  const f = fakeFetch(OK_LIST);
+  const t = editorPage([Object.assign({}, DEFS[0], { suggest: "models" })], { fetch: f.fn });
+  t.run('renderPfOptions({ model: "opus" })');
+  const sel = t.at('[data-optkey="model"]');
+  f.open();
+  await settle();
+  assert.strictEqual(groupsOf(sel).length, 2);
+  assert.strictEqual(sel.value, "opus");
+  assert.ok(sel.parent.children.includes(sel.suggestLine));
+  assert.strictEqual(f.calls.length, 1);
+});
+
+test("an entry reads label, a dot, id; an empty or blank label shows the id alone", () => {
+  const list = { models: [{ id: "claude-a-1", label: "", created: "2026-12-03T00:00:00Z" }, { id: "claude-b-1", label: "  \t ", created: "2026-12-02T00:00:00Z" }, { id: "claude-c-1", label: " Claude C ", created: "2026-12-01T00:00:00Z" }], state: "ok", checkedAt: "2026-12-22T00:00:00Z" };
+  const { sel } = lone(SUGGEST, "", { suggestions: list });
+  assert.deepStrictEqual(groupTexts(groupsOf(sel)[1]), ["claude-a-1", "claude-b-1", "Claude C \u00b7 claude-c-1"]);
+});
+
+// A late answer must not move what the user is doing: Other... stays put when it was opened on purpose, when its field has the focus,
+// and when text was typed in it, even when that text is a listed id. (A stored id in an untouched Other... does move: tested above.)
+function lateControl(value, cfg) {
+  const f = fakeFetch(OK_LIST);
+  const t = lone(SUGGEST, value, cfg || {}, { fetch: f.fn });
+  return Object.assign(t, { f });
+}
+const arrive = async (t) => { t.f.open(); await settle(); };
+
+test("a late list leaves an Other... the caller opened on purpose where it is", async () => {
+  const t = lateControl("claude-opus-5-6", { other: true });
+  assert.strictEqual(t.sel.value, "__other__");
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2, "the list did arrive");
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+  assert.strictEqual(t.sel.customField.value, "claude-opus-5-6");
+});
+
+test("a late list leaves an Other... the user picked where it is", async () => {
+  const t = lateControl("claude-opus-5-6");
+  t.sel.value = "__other__";
+  t.sel.onchange();
+  t.box.document.activeElement = null; // not the focus: only the pick keeps it
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+});
+
+test("a late list leaves an Other... whose field has the focus where it is", async () => {
+  const t = lateControl("claude-opus-5-6");
+  assert.strictEqual(t.sel.value, "__other__", "opened by the stored id alone");
+  t.sel.customField.focus();
+  assert.strictEqual(t.box.document.activeElement, t.sel.customField);
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+});
+
+test("a late list leaves typed text in Other... where it is, a listed id included", async () => {
+  const t = lateControl("claude-unlisted-9");
+  t.sel.customField.value = "claude-haiku-5-0";
+  t.sel.customField.oninput();
+  t.box.document.activeElement = null;
+  await arrive(t);
+  assert.strictEqual(groupsOf(t.sel).length, 2);
+  assert.strictEqual(t.sel.value, "__other__");
+  assert.strictEqual(t.sel.customField.value, "claude-haiku-5-0");
+  assert.strictEqual(t.sel.customWrap.hidden, false);
+});

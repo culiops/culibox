@@ -123,3 +123,28 @@ func TestNoEnumCheckOutsideValidOptionValue(t *testing.T) {
 		}
 	}
 }
+
+// suggest names where the picker gets a list of suggested values. Only "" (none)
+// and "models" mean anything; any other value is refused at load, naming the key.
+func TestLoadRefusesUnknownSuggest(t *testing.T) {
+	cfg := func(suggest string) string {
+		return `{"bind_addr":"127.0.0.1:8899","options":[{"key":"m","label":"M","type":"enum","choices":["a"],"flag":"--m"` + suggest + `}],"agents":[{"name":"a","bin":"x"}]}`
+	}
+	c, err := parseConfig([]byte(cfg(`,"suggest":"nope"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Validate()
+	if err == nil || !strings.Contains(err.Error(), `"m"`) || !strings.Contains(err.Error(), "suggest") {
+		t.Fatalf("err = %v, want a refusal naming the key and suggest", err)
+	}
+	for _, ok := range []string{``, `,"suggest":""`, `,"suggest":"models"`} {
+		c, err := parseConfig([]byte(cfg(ok)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("suggest %q was refused: %v", ok, err)
+		}
+	}
+}

@@ -160,13 +160,26 @@ func fmtArgs(a []any) string {
 type fakeCatalog struct {
 	srv  *httptest.Server
 	down atomic.Bool
-	hits atomic.Int32
+	hits atomic.Int32 // requests for the pricing page (what the pace tests count)
+	// The models list: modelsStatus is the status it answers with (0 means 200 with
+	// a list) and modelHits the requests it got.
+	modelsStatus atomic.Int32
+	modelHits    atomic.Int32
 }
 
 func newFakeCatalog(t *testing.T) *fakeCatalog {
 	t.Helper()
 	f := &fakeCatalog{}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			f.modelHits.Add(1)
+			if st := int(f.modelsStatus.Load()); st != 0 {
+				w.WriteHeader(st)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-test-1","display_name":"Test One","created_at":"2026-12-01T00:00:00Z"}],"has_more":false,"last_id":"claude-test-1"}`))
+			return
+		}
 		_, _ = w.Write(catalogPage())
 	}))
 	t.Cleanup(f.srv.Close)
@@ -177,15 +190,25 @@ func (f *fakeCatalog) checker(now *time.Time) modelcatalog.Checker {
 	inner := f.srv.Client().Transport
 	return modelcatalog.Checker{
 		Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			f.hits.Add(1)
+			if r.URL.Path != "/v1/models" {
+				f.hits.Add(1)
+			}
 			if f.down.Load() {
 				return nil, errors.New("dial tcp SECRET-HOST:443: connection refused")
 			}
 			return inner.RoundTrip(r)
 		})},
-		PricePageURL: f.srv.URL,
-		Now:          func() time.Time { return *now },
+		PricePageURL:  f.srv.URL,
+		ModelsBaseURL: f.srv.URL,
+		Now:           func() time.Time { return *now },
 	}
+}
+
+// checkerWithToken is checker with an account token to list models with.
+func (f *fakeCatalog) checkerWithToken(now *time.Time) modelcatalog.Checker {
+	k := f.checker(now)
+	k.Token = func() (string, string) { return "tok-TEST", "" }
+	return k
 }
 
 func TestModelCatalogPassLogsClassChangesOnly(t *testing.T) {
@@ -195,7 +218,7 @@ func TestModelCatalogPassLogsClassChangesOnly(t *testing.T) {
 	now := time.Now().UTC()
 	var raw []string
 	logf := func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) }
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, logf)
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, nil, logf)
 
 	f.down.Store(true)
 	pass(context.Background())
@@ -236,7 +259,7 @@ func TestModelCatalogPassOffMakesNoRequest(t *testing.T) {
 	now := time.Now().UTC()
 	off := false
 	var raw []string
-	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format) })
+	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), nil, nil, func(format string, args ...any) { raw = append(raw, format) })
 	pass(context.Background())
 	pass(context.Background())
 	if n := f.hits.Load(); n != 0 {
@@ -260,7 +283,7 @@ func TestModelCatalogPassShutdownIsNotLogged(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, nil, func(format string, args ...any) { raw = append(raw, format) })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	pass(ctx)
@@ -393,7 +416,7 @@ func TestModelCatalogPassKeepsItsPaceWithANewerCache(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
 	if n := hourlyHits(t, f, &now, pass); n != 2 {
 		t.Fatalf("25 hourly ticks made %d requests, want 2 (one at the start, one 24 h later)", n)
 	}
@@ -424,7 +447,7 @@ func TestModelCatalogPassKeepsItsPaceWithAnUnsaveableDataDir(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
 	if n := hourlyHits(t, f, &now, pass); n != 2 {
 		t.Fatalf("25 hourly ticks made %d requests, want 2", n)
 	}
@@ -443,7 +466,7 @@ func TestModelCatalogPassRetriesAFailureAfterAnHour(t *testing.T) {
 	f := newFakeCatalog(t)
 	f.down.Store(true)
 	now := time.Now().UTC()
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(string, ...any) {})
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, nil, func(string, ...any) {})
 	pass(context.Background())
 	now = now.Add(30 * time.Minute)
 	pass(context.Background())
@@ -469,7 +492,7 @@ func TestCatalogStateFollowsThePass(t *testing.T) {
 	if got := st.get(); got != "" {
 		t.Fatalf("state before any pass = %q, want the empty string", got)
 	}
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st, func(string, ...any) {})
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st, nil, func(string, ...any) {})
 
 	f.down.Store(true)
 	pass(context.Background())
@@ -500,14 +523,14 @@ func TestCatalogStateOffAndNotDue(t *testing.T) {
 	off := false
 	var st catalogState
 	st.set(modelcatalog.ClassOK)
-	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), &st, func(string, ...any) {})
+	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), &st, nil, func(string, ...any) {})
 	pass(context.Background())
 	if got := st.get(); got != modelcatalog.ClassOff {
 		t.Fatalf("state with the switch off = %q, want %q", got, modelcatalog.ClassOff)
 	}
 	var st2 catalogState
 	st2.set("start-up value")
-	pass2 := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st2, func(string, ...any) {})
+	pass2 := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st2, nil, func(string, ...any) {})
 	if err := modelcatalog.SaveCache(dir, goodCatalogCache(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -537,8 +560,11 @@ func TestCatalogStateIsWiredToTheServer(t *testing.T) {
 	src := strings.Join(code, "\n")
 	for _, want := range []string{
 		"srv.PricesState = catalogPrices.get",
+		"srv.ModelList = catalogModelList.get",
 		"catalogPrices.set(catalogStartState(cfg, catalogCache))",
-		"modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), &catalogPrices, log.Printf)",
+		"modelCatalogPass(cfg, dataDir, catalogChecker, &catalogPrices, &catalogModelList, log.Printf)",
+		"catalogModelList.set(catalogStartModels(cfg, catalogCache))",
+		"catalogChecker.Token = lnch.CatalogToken",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("main.go lacks %q", want)
@@ -570,5 +596,199 @@ func TestCatalogStartStateIsOffWhenTheSwitchIsOff(t *testing.T) {
 	}
 	if got := catalogStartState(config.Config{ModelCatalogCheck: &off}, nil); got != modelcatalog.ClassOff {
 		t.Errorf("switch off, no cache: state = %q, want off", got)
+	}
+}
+
+// With a token, a good first pass is quiet and records both sections in memory;
+// without one the models class is said once.
+func TestModelCatalogPassModelsSection(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	var ms catalogModels
+	if got := ms.get(); got.State != "" || len(got.Models) != 0 {
+		t.Fatalf("a new holder reads %+v", got)
+	}
+	pass := modelCatalogPass(config.Config{}, dir, f.checkerWithToken(&now), nil, &ms, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass(context.Background())
+	if len(raw) != 0 {
+		t.Fatalf("a good first pass logged %v", raw)
+	}
+	if got := ms.get(); got.State != modelcatalog.ClassOK || len(got.Models) != 1 || got.Models[0].ID != "claude-test-1" {
+		t.Fatalf("holder after a good pass: %+v", got)
+	}
+	if f.modelHits.Load() != 1 || f.hits.Load() != 1 {
+		t.Fatalf("requests: models %d prices %d", f.modelHits.Load(), f.hits.Load())
+	}
+	c, _ := modelcatalog.LoadCache(dir)
+	if c.Models.State != modelcatalog.ClassOK || len(c.Models.Models) != 1 {
+		t.Fatalf("saved %+v", c.Models)
+	}
+	// The next hourly tick asks nothing.
+	now = now.Add(time.Hour)
+	pass(context.Background())
+	if f.modelHits.Load() != 1 || f.hits.Load() != 1 {
+		t.Fatalf("a tick an hour after a good answer asked again")
+	}
+}
+
+// A failing models list is asked hourly, not every tick, keeps the last good
+// list, logs its class once, and does not hold prices back or the other way round.
+func TestModelCatalogPassModelsPaceIsItsOwn(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	var ms catalogModels
+	pass := modelCatalogPass(config.Config{}, dir, f.checkerWithToken(&now), nil, &ms, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass(context.Background()) // both ok
+	f.modelsStatus.Store(401)
+	for i := 0; i < 25; i++ { // hourly ticks for a day
+		now = now.Add(time.Hour)
+		pass(context.Background())
+	}
+	// Models: due 24 h after the good answer (once, at the 24th tick), then failing
+	// answers hourly. Prices: due at the same moment, once.
+	if f.hits.Load() != 2 {
+		t.Fatalf("prices asked %d times in a day, want 2", f.hits.Load())
+	}
+	if got := ms.get(); got.State != modelcatalog.ClassRefused || len(got.Models) != 1 {
+		t.Fatalf("holder after a refused list: %+v (the last good list must stay)", got)
+	}
+	if len(raw) != 1 || !strings.Contains(raw[0], "models: refused") || !strings.Contains(raw[0], "prices: ok") {
+		t.Fatalf("log %v", raw)
+	}
+	before := f.modelHits.Load()
+	now = now.Add(30 * time.Minute)
+	pass(context.Background())
+	if f.modelHits.Load() != before {
+		t.Fatal("a failed list was asked again within the hour")
+	}
+	now = now.Add(31 * time.Minute)
+	f.modelsStatus.Store(0)
+	pass(context.Background())
+	if f.modelHits.Load() != before+1 || ms.get().State != modelcatalog.ClassOK {
+		t.Fatalf("a failed list was not retried after an hour: %+v", ms.get())
+	}
+	if len(raw) != 2 {
+		t.Fatalf("recovery not logged once: %v", raw)
+	}
+}
+
+func TestModelCatalogPassWithNoTokenSaysSoOnceAndAsksNothing(t *testing.T) {
+	useBuiltinAfter(t)
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var raw []string
+	var ms catalogModels
+	pass := modelCatalogPass(config.Config{}, t.TempDir(), f.checker(&now), nil, &ms, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	for i := 0; i < 5; i++ {
+		pass(context.Background())
+		now = now.Add(time.Hour)
+	}
+	if f.modelHits.Load() != 0 {
+		t.Fatalf("%d models requests with no token", f.modelHits.Load())
+	}
+	if ms.get().State != modelcatalog.ClassNoAccountToken {
+		t.Fatalf("holder %+v", ms.get())
+	}
+	if len(raw) != 1 || !strings.Contains(raw[0], "models: no_account_token") {
+		t.Fatalf("log %v", raw)
+	}
+}
+
+// Off: no request of either kind, both sections off, the list stays in memory.
+func TestModelCatalogPassOffMakesNoModelsRequest(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	pass := modelCatalogPass(config.Config{}, dir, f.checkerWithToken(&now), nil, nil, func(string, ...any) {})
+	pass(context.Background())
+	good, _ := modelcatalog.LoadCache(dir)
+	f.hits.Store(0)
+	f.modelHits.Store(0)
+
+	off := false
+	var ms catalogModels
+	ms.set(catalogStartModels(config.Config{ModelCatalogCheck: &off}, good))
+	if got := ms.get(); got.State != modelcatalog.ClassOff || len(got.Models) != 1 {
+		t.Fatalf("start-up holder with the switch off: %+v", got)
+	}
+	offPass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checkerWithToken(&now), nil, &ms, func(string, ...any) {})
+	offPass(context.Background())
+	offPass(context.Background())
+	if f.hits.Load() != 0 || f.modelHits.Load() != 0 {
+		t.Fatalf("off made requests: prices %d models %d", f.hits.Load(), f.modelHits.Load())
+	}
+	c, _ := modelcatalog.LoadCache(dir)
+	if c.Models.State != modelcatalog.ClassOff || len(c.Models.Models) != 1 {
+		t.Fatalf("saved %+v", c.Models)
+	}
+	if got := ms.get(); got.State != modelcatalog.ClassOff || len(got.Models) != 1 {
+		t.Fatalf("holder %+v", got)
+	}
+}
+
+func TestCatalogStartModels(t *testing.T) {
+	c := &modelcatalog.Cache{Models: modelcatalog.Models{State: modelcatalog.ClassOK, Models: []modelcatalog.Model{{ID: "claude-a"}}}}
+	if got := catalogStartModels(config.Config{}, c); got.State != modelcatalog.ClassOK || len(got.Models) != 1 {
+		t.Fatalf("on: %+v", got)
+	}
+	if got := catalogStartModels(config.Config{}, nil); got.State != "" {
+		t.Fatalf("no cache: %+v", got)
+	}
+}
+
+// The token reaches the provider's request and nothing else: not a log line, not
+// the cache file, after the failure shapes the pass can meet.
+func TestTokenNeverLeaksFromThePass(t *testing.T) {
+	useBuiltinAfter(t)
+	const tok = "tok-TEST"
+	for name, status := range map[string]int32{"ok": 0, "refused": 401, "bad answer": 500} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			f := newFakeCatalog(t)
+			f.modelsStatus.Store(status)
+			now := time.Now().UTC()
+			var lg catalogLog
+			var ms catalogModels
+			pass := modelCatalogPass(config.Config{}, dir, f.checkerWithToken(&now), nil, &ms, lg.logf)
+			pass(context.Background())
+			f.down.Store(true) // the network dies: the transport's error text holds the address
+			now = now.Add(48 * time.Hour)
+			pass(context.Background())
+			lg.mu.Lock()
+			defer lg.mu.Unlock()
+			if strings.Contains(strings.Join(lg.lines, "\n"), tok) {
+				t.Fatalf("a log line carries the token: %v", lg.lines)
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, modelcatalog.CacheFile))
+			if strings.Contains(string(b), tok) || strings.Contains(fmt.Sprintf("%+v", ms.get()), tok) {
+				t.Fatalf("the cache or the holder carries the token: %s", b)
+			}
+		})
+	}
+	// The request-time failure with the token in the error text.
+	dir := t.TempDir()
+	var lg catalogLog
+	now := time.Now().UTC()
+	k := modelcatalog.Checker{
+		Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("boom " + r.Header.Get("Authorization"))
+		})},
+		PricePageURL: "http://pricing.invalid/", ModelsBaseURL: "http://models.invalid",
+		Token: func() (string, string) { return tok, "" }, Now: func() time.Time { return now },
+	}
+	modelCatalogPass(config.Config{}, dir, k, nil, nil, lg.logf)(context.Background())
+	b, _ := os.ReadFile(filepath.Join(dir, modelcatalog.CacheFile))
+	if strings.Contains(strings.Join(lg.lines, "\n"), tok) || strings.Contains(string(b), tok) {
+		t.Fatalf("the transport's error text leaked: %v %s", lg.lines, b)
+	}
+	if len(lg.lines) != 1 || !strings.Contains(lg.lines[0], "models: unreachable") {
+		t.Fatalf("log %v", lg.lines)
 	}
 }

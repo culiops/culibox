@@ -21,15 +21,22 @@ const (
 	userAgent      = "culibox-model-catalog"
 )
 
-// Checker reads the public pricing page anonymously. Client carries the caller's
+// Checker reads the public pricing page anonymously (CheckPrices) and the provider's
+// models list with one account's token (CheckModels). Client carries the caller's
 // proxy and transport settings; CheckPrices keeps its transport and timeout but
-// always applies its own redirect policy and 10 s limit and sends no cookie. A nil Client is
+// always applies its own redirect policy and 10 s limit and sends no cookie (CheckModels follows no redirect at all). A nil Client is
 // http.DefaultClient, so a forgotten one cannot panic a background goroutine.
 type Checker struct {
 	Client       *http.Client
 	PricePageURL string // default DefaultPricePageURL
-	Now          func() time.Time
-	timeout      time.Duration // tests only; zero is requestTimeout
+	// ModelsBaseURL is the provider's API for CheckModels; default DefaultModelsBaseURL.
+	ModelsBaseURL string
+	// Token gives CheckModels the account token to list models with: the token and
+	// an empty class, or an empty token and the class no_account_token or
+	// store_locked. Nil means no_account_token, with no request.
+	Token   func() (token string, class string)
+	Now     func() time.Time
+	timeout time.Duration // tests only; zero is requestTimeout
 }
 
 // NewChecker is the production check: the public page, anonymous, 10 s timeout,
@@ -37,8 +44,9 @@ type Checker struct {
 // to the same host.
 func NewChecker() Checker {
 	return Checker{
-		Client:       &http.Client{Timeout: requestTimeout, CheckRedirect: sameHostRedirect},
-		PricePageURL: DefaultPricePageURL,
+		Client:        &http.Client{Timeout: requestTimeout, CheckRedirect: sameHostRedirect},
+		PricePageURL:  DefaultPricePageURL,
+		ModelsBaseURL: DefaultModelsBaseURL,
 	}
 }
 

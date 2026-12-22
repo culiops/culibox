@@ -1438,6 +1438,9 @@
     .opt-custom > input.is-bad, #spawn .opt-custom > input.is-bad { border-color: var(--red); }
     .opt-custom-hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
     .opt-custom-hint.is-bad, #spawn .opt-custom-hint.is-bad { color: var(--red); }
+    /* The line about the model list (spawnform.js optSelectWithCustom), under the select and above the typed-id field: as quiet as the hint. */
+    .opt-suggest-line { flex: none; width: 100%; margin-top: 6px; font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+    .opt-suggest-line[hidden] { display: none; }
     /* D5 draws "CONTAINMENT" and "EFFORT" as identical section labels
        (uppercase, small, muted). Containment's is the static <label> above
        (styled by the generic #spawn label rule); Effort's matching static

@@ -1633,3 +1633,52 @@ func TestViewsCarryAllowCustom(t *testing.T) {
 		}
 	}
 }
+
+// A profile view carries suggest for the option whose definition names a suggestion source (the model), so the picker knows to ask
+// GET /api/models. An option with none carries no key. The key is the same on the wire as in the definition.
+func TestViewsCarrySuggest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := []config.AgentConfig{{Name: "c", Bin: "claude"}}
+	m := NewProfileManager(seeds, cfg.Options, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	views := m.Views()
+	if len(views) != 1 {
+		t.Fatalf("views = %d", len(views))
+	}
+	got := map[string]string{}
+	for _, o := range views[0].Options {
+		got[o.Key] = o.Suggest
+	}
+	if got["model"] != config.SuggestModels {
+		t.Errorf("the model option carries suggest %q, want %q", got["model"], config.SuggestModels)
+	}
+	if v, ok := got["effort"]; !ok || v != "" {
+		t.Errorf("effort carries suggest=%q (offered %v), want offered and empty", v, ok)
+	}
+	raw, err := json.Marshal(views[0].Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range wire {
+		switch o["key"] {
+		case "model":
+			if o["suggest"] != "models" {
+				t.Errorf("model on the wire: %v", o)
+			}
+		case "effort":
+			if _, has := o["suggest"]; has {
+				t.Errorf("effort carries a suggest key: %v", o)
+			}
+		}
+	}
+}
