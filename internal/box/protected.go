@@ -94,7 +94,7 @@ func ToolsDirProtected(p string) ProtectedDir {
 }
 
 // unreadableToolsStep: draft, mine, not in the plan's Words table yet.
-const unreadableToolsStep = "make it readable or remove it from the Library"
+const unreadableToolsStep = "make that folder readable or remove it from the Library"
 
 // ReadOnlyUse is dirs without the WriteOnly ones: the list for a path a box
 // only ever reads (a context path, a clone's original and its share sources).

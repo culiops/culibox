@@ -178,7 +178,7 @@ func TestUnreadableToolsFolderSaysTheStep(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	got := ProtectedOverlap(ws, []ProtectedDir{ToolsDirProtected(tools)})
 	if !strings.Contains(got, "a "+ToolFolderKind+" in the library ("+tools+")") || !strings.Contains(got, "permission denied") ||
-		!strings.HasSuffix(got, "; make it readable or remove it from the Library") {
+		!strings.HasSuffix(got, "; make that folder readable or remove it from the Library") {
 		t.Errorf("reason = %q, want the folder, the cause and the step", got)
 	}
 }
