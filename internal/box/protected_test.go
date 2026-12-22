@@ -66,6 +66,49 @@ func TestProtectedOverlapFoldsCaseOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+// A folder that is a link to a disk that is not there now is still where the
+// link leads: a box over that place would make it.
+func TestResolveExistingFollowsALinkToNothing(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mnt := filepath.Join(base, "mnt")
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"data": "mnt/disk/data", "hop": "data", "loop": "loop"} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := filepath.Join(mnt, "disk", "data")
+	for p, want := range map[string]string{
+		"data": gone, "data/a/b": gone + "/a/b", "hop/a": gone + "/a",
+		"loop": base + "/loop", "loop/a": base + "/loop/a", // cannot be resolved: as spelled
+	} {
+		if got := resolveExisting(filepath.Join(base, p)); got != want {
+			t.Errorf("resolveExisting(%s) = %q, want %q", p, got, want)
+		}
+	}
+	for _, p := range []string{"data", "hop", "data/state"} {
+		dirs := []ProtectedDir{DataDirProtected(filepath.Join(base, p))}
+		if got := ProtectedOverlap(mnt, dirs); !strings.Contains(got, "it contains") {
+			t.Errorf("a workspace over the missing disk of %s: %q, want a refusal", p, got)
+		}
+		if got := ProtectedOverlap(filepath.Join(base, "elsewhere"), dirs); got != "" {
+			t.Errorf("another workspace than that of %s: %q, want none", p, got)
+		}
+	}
+	// The link itself can be swapped from the folder it is in.
+	if got := ProtectedOverlap(base, []ProtectedDir{DataDirProtected(filepath.Join(base, "data"))}); !strings.Contains(got, "it contains") {
+		t.Errorf("a workspace over the link: %q, want a refusal", got)
+	}
+	if got := ProtectedOverlap(filepath.Join(base, "data"), []ProtectedDir{DataDirProtected(gone)}); !strings.Contains(got, "it is ") {
+		t.Errorf("a workspace that is a link to the missing data folder: %q, want a refusal", got)
+	}
+}
+
 // A protected dir that does not exist yet, under a symlinked parent, is
 // compared in its resolved spelling, as the workspace is.
 func TestResolveExistingResolvesTheExistingPrefix(t *testing.T) {
