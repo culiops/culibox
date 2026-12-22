@@ -1,6 +1,7 @@
 # Weekly check: is a pin of a shipped tool (internal/library/shipped_tools.go)
 # behind the latest stable release that is at least 14 days old? gcloud's pin is
-# compared with the newest version in Google's components manifest instead.
+# behind only when the newest version in Google's components manifest is some
+# major versions ahead (gcloud_majors in the script).
 #
 # It only REPORTS. While a pin is behind it keeps one issue open with the offered
 # version and GitHub's digests; once none is, it closes that issue. It never edits

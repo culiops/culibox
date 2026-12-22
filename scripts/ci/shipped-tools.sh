@@ -4,11 +4,11 @@
 #   scripts/ci/shipped-tools.sh -p [-f shipped_tools.go]
 #
 # For each pin that is a GitHub release it asks for the latest stable release at
-# least 14 days old, the box image's rule. gcloud is no GitHub release: its
-# version is compared with the newest one in Google's components manifest, which
-# names no release date, so the reader checks the age. -i also keeps one issue up
-# to date: opened or updated while a pin is behind, closed once none is. -p only
-# prints the pins it read.
+# least 14 days old, the box image's rule. gcloud is no GitHub release: it is
+# behind when the newest version in Google's components manifest is far enough
+# ahead (gcloud_majors), and the reader picks one old enough. -i also keeps one
+# issue up to date: opened or updated while a pin is behind, closed once none is.
+# -p only prints the pins it read.
 #
 # It REPORTS: it never edits a file and never downloads a release file. A tool
 # whose answer it cannot read or does not expect is listed under "Could not
@@ -23,6 +23,12 @@ set -euo pipefail
 export LC_ALL=C
 
 min_age_days=14
+# Google releases gcloud about weekly and its manifest names only the newest
+# version, with no release date. By any date rule the pin would nearly always be
+# behind and the issue never close. So gcloud is reported only when the newest
+# major version is this many above the pinned one: about six weeks, so a newer
+# version at least min_age_days old surely exists.
+gcloud_majors=6
 # Not 100: opentofu's releases carry so many files that GitHub answers 504.
 per_page=30
 prefix="Shipped tools:"
@@ -108,7 +114,7 @@ cutoff=$(jq -rn --arg d "$today" --argjson age "$min_age_days" '
 # check_gcloud PIN FILES: check's work for gcloud, run from inside it, so refuse
 # knows the name.
 check_gcloud() {
-  local pin=$1 url try json latest top
+  local pin=$1 url try json latest
   while IFS=$'\t' read -r _ _ _ url; do
     [[ $url =~ $gcloud_re ]] && [ "${BASH_REMATCH[1]}" = "$pin" ] ||
       refuse "its download address is not a release of the pinned version"
@@ -122,12 +128,12 @@ check_gcloud() {
   latest=$(printf '%s' "$json" | jq -ers 'if length == 1 then .[0].version | strings else error("") end' 2>/dev/null) ||
     refuse "the components manifest is not the expected JSON"
   [[ $latest =~ $version_re ]] || refuse "unexpected version in the components manifest" "$latest"
-  top=$(printf '%s\n%s\n' "$pin" "$latest" | sort -V | tail -n 1)
-  [ "$latest" != "$pin" ] && [ "$top" = "$latest" ] || return 0
+  # 10#: a leading zero would make bash read the number as octal.
+  ((10#${latest%%.*} - 10#${pin%%.*} >= gcloud_majors)) || return 0
 
   printf '%s\n' "## gcloud $latest" "" \
     "- pinned: $pin" \
-    "- offered: $latest, the newest in Google's components manifest. It names no release date: a pin must be at least $min_age_days days old, so look that up first." \
+    "- newest: $latest, in Google's components manifest. Do not take it as it is: choose one at least $min_age_days days old." \
     "- both files: the manifest gives no digest, so download each and hash it" \
     "- check its Python range against the image (PythonMin and PythonMax in the pin)" \
     "- release notes: https://cloud.google.com/sdk/docs/release-notes"

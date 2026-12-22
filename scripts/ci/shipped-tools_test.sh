@@ -308,34 +308,50 @@ done
 
 # ---- gcloud: the newest version, from Google's components manifest ------------------------
 
+# The pin is 571.0.0. Google releases about weekly, so gcloud is behind only at
+# six major versions ahead.
 reset
 releases alpha "$pinned_alpha"
-manifest 572.0.0
+manifest 577.0.0
 report
 expect_rc 0 "gcloud behind is not a failure"
-same title "Shipped tools: 1 pin is behind" "gcloud is counted like any other pin"
-has body "## gcloud 572.0.0" "gcloud's new version is listed"
+same title "Shipped tools: 1 pin is behind" "6 above: gcloud is counted like any other pin"
+has body "## gcloud 577.0.0" "6 above: the newest version is listed"
 has body "- pinned: 571.0.0" "beside the pinned one"
+has body "choose one at least 14 days old" "the newest may be too young to pin"
 has body "check its Python range against the image" "and what to check"
-has body "at least 14 days old" "the manifest names no date, so the reader must look"
 has body "- release notes: https://cloud.google.com/sdk/docs/release-notes" "with the release notes"
 lacks body UPSTREAM "nothing but the version reaches the body"
 lacks out UPSTREAM "nothing but the version is printed"
 if [ "$(grep -c '^curl ' "$tmp/calls")" = 1 ]; then pass "one fetch"; else fail "want one curl"; fi
 
-# Compared as versions, not as text; an older answer is not behind.
-for v in 99.0.0 571.0.0 570.9.9; do
+# 5 above, equal and lower are not behind, and an open issue may close. The
+# distance counts major versions only, as numbers.
+for v in 576.0.0 576.9.9 571.0.0 571.0.1 570.0.0 99.0.0; do
   reset
   manifest "$v"
+  jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 577.0.0"}]' >"$tmp/issues.json"
   report
   expect_rc 0 "manifest $v"
   has out "no pin is behind" "manifest $v: gcloud is not behind"
   lacks out "Could not check" "manifest $v: and was checked"
+  has calls "issue close" "manifest $v: the open issue is closed"
 done
+for v in 577.9.9 1000.0.0 000577.0.0; do
+  reset
+  manifest "$v"
+  report
+  has body "## gcloud $v" "manifest $v: behind"
+done
+# A leading zero is not an octal number.
 reset
-manifest 1000.0.0
+table "$alpha" "$beta" "$(pin gcloud 008.0.0 $gdl/google-cloud-cli-008.0.0-linux-x86_64.tar.gz \
+  $gdl/google-cloud-cli-008.0.0-linux-arm.tar.gz)"
+manifest 014.0.0
 report
-has body "## gcloud 1000.0.0" "a longer number is newer"
+expect_rc 0 "versions with leading zeros"
+has body "## gcloud 014.0.0" "are read as decimal"
+table "$alpha" "$beta" "$gcloud"
 
 gfailing() { # a fresh run with gcloud's answer to come and nothing else behind
   reset
