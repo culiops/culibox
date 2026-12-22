@@ -10,6 +10,7 @@
 // that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
 // The update states, Update / Update…, "What is new" and Go back (1c) draw from libraryupdates.js: the row's update lines and its
 // action line are built here from that file's model (libuCell), and the flows it starts are in that file too.
+// The program folders table's row and the add step of a folder are libraryfolders.js'.
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
 // What the last GET /api/library returned: the entries, the update rows, and whether "Add from this machine" is wired.
@@ -18,14 +19,15 @@ let libState = { entries: [], updates: null, fromHost: false };
 let libLoadSeq = 0;
 
 const LIB_COLUMNS = ["Name", "From", "Version", "On in", ""];
-// The three tables: data-group, the title, the glyph (icons.js), and the entry kind libRowsFor takes.
+// The tables: data-group, the title, the glyph (icons.js), and the entry kind libRowsFor takes.
 const LIB_GROUPS = [
   { key: "mcp", title: "MCP servers", glyph: "server", kind: "mcp" },
   { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
   { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
+  { key: "folders", title: LIBF_KIND, glyph: "folder", kind: "folder" },
 ];
 
-// The Apps table of the catalog's apps, drawn after the three above and only when the Library lists an app (an empty catalog draws no table): its
+// The Apps table of the catalog's apps, drawn after those above and only when the Library lists an app (an empty catalog draws no table): its
 // rows are read-only (librarymodel.js libRowsFor, kind "app").
 const LIB_APPS_GROUP = { key: "apps", title: "Apps", glyph: "layout-grid", kind: "app" };
 
@@ -126,11 +128,12 @@ function libpEntryOf(kind, name) {
   return libState.entries.find((e) => e && e.kind === kind && e.name === name) || { kind, name };
 }
 
-// libpRow: one <tbody class="crow"> per entry, its five cells.
+// libpRow: one <tbody class="crow"> per entry, its five cells. A folder has no version and no update state: its row is its own.
 function libpRow(r, kind) {
+  const entry = libpEntryOf(kind, r.name);
+  if (kind === "folder") return libfRow(r, entry);
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
-  const entry = libpEntryOf(kind, r.name);
   // An added skill or plugin carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
   const upd = kind === "skill" || kind === "plugin" ? libuCell(entry, Date.now()) : null;
   tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
@@ -163,11 +166,12 @@ function libpRow(r, kind) {
 // libpTable: the group's table with one colgroup for the head and every row (desktop.css writes the column shares on it).
 function libpTable(rows, kind) {
   const table = libpEl("table", "ctab tbl");
+  const columns = kind === "folder" ? LIBF_COLUMNS : LIB_COLUMNS;
   const cols = libpEl("colgroup");
-  for (let i = 0; i < LIB_COLUMNS.length; i++) cols.appendChild(libpEl("col"));
+  for (let i = 0; i < columns.length; i++) cols.appendChild(libpEl("col"));
   table.appendChild(cols);
   const tr = libpEl("tr");
-  for (const h of LIB_COLUMNS) {
+  for (const h of columns) {
     const th = libpEl("th", null, h);
     // The actions column has no heading to see; a screen reader still needs a name.
     if (!h) th.appendChild(libpEl("span", "sr-only", "Actions"));
@@ -232,6 +236,8 @@ function setLibraryErr(msg) {
 // drawn and says why under it.
 async function loadLibrary() {
   const seq = ++libLoadSeq;
+  // The tab is shown again: what the box VM can read may have changed since a folder row last asked (vmfolders.js).
+  if (typeof vmrpForget === "function") vmrpForget();
   setLibraryErr("");
   const done = pendingRegion(document.getElementById("library-body"), "Loading the library…");
   let view;
@@ -276,7 +282,7 @@ const LIB_TAKEN = (name) => "The library already has an entry named " + name + "
 const LIB_ADD_TITLE = "Add from somewhere else";
 const LIB_ADD_LABEL = "Where is it?";
 const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo or https://mcp.example.com/mcp";
-const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins, or the address of an MCP server."; // P5
+const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins, or the address of an MCP server. " + LIBF_ADD_HELP; // P5, W4
 const LIB_ADD_CHECK = "Check";
 const LIB_ADD_CONFIRM = "Add to library";
 const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
@@ -687,7 +693,7 @@ const libpStr = (v) => (typeof v === "string" ? v : "");
 let libpAdding = false;
 
 // libpAddStart: the page head's one action. Step 1 asks for an address; a refusal asks again with the typed address; step 2 shows
-// what the check found (skills, an MCP server or a plugin); adding reloads the list. A marketplace answer first asks which plugin
+// what the check found (skills, an MCP server, a plugin or a folder of programs); adding reloads the list. A marketplace answer first asks which plugin
 // (libraryplugins.js): what it returns is the next request to check, which goes the same way as a typed address.
 async function libpAddStart() {
   if (libpAdding) return;
@@ -720,6 +726,7 @@ async function libpAddStart() {
       if (res && res.kind === "mcp") out = await libpMcpStep(res);
       else if (res && res.kind === "marketplace") out = await libp2Which(res, address);
       else if (res && res.kind === "plugin") out = await libp2Step(res);
+      else if (res && res.kind === "folder") out = await libfStep(res);
       else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
       else out = { again: LIB_BAD_ANSWER };
       if (out === "cancel") return;

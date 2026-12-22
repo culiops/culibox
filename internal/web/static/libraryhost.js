@@ -115,19 +115,34 @@ function libhListNodes(groups, ticked, onTick) {
   return list;
 }
 
+// A folder of programs is not copied, it is added by its path (N6): the end of the list, and of the empty state, is the way there.
+const LIBH_BY_PATH = "by-path";
+function libhFolderWay(onGo) {
+  const link = libpEl("button", "link", LIBF_ADD_BY_PATH);
+  link.type = "button";
+  link.onclick = onGo;
+  const row = libpEl("div", "libf-way");
+  row.appendChild(link);
+  return [libpEl("p", "libh-grp", LIBF_KIND), row];
+}
+
 // libhPick: the list (B1) or, with nothing to copy, the empty state. Next is off until a row is ticked. Nothing is ticked at first: nothing
-// is copied without the user's tick. -> [{kind, name}] in list order | null (cancelled, or the empty state's Back)
+// is copied without the user's tick. -> [{kind, name}] in list order | LIBH_BY_PATH (the folder link) | null (cancelled, or the empty
+// state's Back)
 async function libhPick(list) {
   const groups = libhGroups(list);
   if (libpBusy()) return null; // opens nothing: the gate below must not touch another dialog
+  let byPath = false;
+  const way = libhFolderWay(() => { byPath = true; libpCloseAsk(); });
   if (!groups.length) {
-    await askDialog({ title: LIBH_TITLE, body: "", extra: [libpEl("p", "libh-body", LIBH_NOTHING)], info: true, confirmLabel: LIB_BACK });
-    return null;
+    await askDialog({ title: LIBH_TITLE, body: "", extra: [libpEl("p", "libh-body", LIBH_NOTHING), ...way], info: true, confirmLabel: LIB_BACK });
+    return byPath ? LIBH_BY_PATH : null;
   }
   const ticked = new Set();
   let ok = null;
   const sync = () => { if (ok) ok.disabled = libhPicked(groups, ticked).length === 0; };
   const nodes = [libhListNodes(groups, ticked, sync)];
+  nodes[0].append(...way);
   const asked = askDialog({
     title: LIBH_TITLE, body: LIBH_LEAD, extra: nodes, confirmLabel: LIBP_NEXT, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
   });
@@ -135,6 +150,7 @@ async function libhPick(list) {
   sync();
   libpScrollTop();
   const r = await asked;
+  if (byPath) return LIBH_BY_PATH;
   if (r.outcome !== "confirm") return null;
   const picks = libhPicked(groups, ticked);
   return picks.length ? picks : null;
@@ -189,6 +205,7 @@ async function libhRun(items) {
 async function libhAddStart() {
   if (libpAdding) return;
   libpAdding = true;
+  let byPath = false;
   try {
     const btn = document.getElementById("set-act-library-host") || document.createElement("span");
     let list;
@@ -200,8 +217,11 @@ async function libhAddStart() {
     }
     setLibraryErr("");
     const items = await libhPick(list);
-    if (items) await libhRun(items);
+    if (items === LIBH_BY_PATH) byPath = true;
+    else if (items) await libhRun(items);
   } finally {
     libpAdding = false;
   }
+  // Step 1 of Add from somewhere else, once this flow has let go of the one-add-at-a-time flag.
+  if (byPath) await libpAddStart();
 }

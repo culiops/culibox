@@ -51,7 +51,7 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "libraryfolders.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
@@ -70,6 +70,10 @@ const FIXED_WORDS = new Set([
   // way there as Q6's.
   "Settings, Library, Add from this machine says why.",
   "On a computer, Settings, Library, Add from this machine says why.",
+  // Slice 3a, W20 and W20p, and the name of the VM folders link: "VM" is capitals wherever it stands. Exactly these literals.
+  "Not shared with the box VM, so a box can't read it.",
+  "Added to the box VM folders but not applied yet, so a box can't read it.",
+  "Open VM folders",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
@@ -155,9 +159,9 @@ function pageOrder(files) {
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all eight are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all nine are page scripts");
   assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("libraryhost.js"), "libraryhost.js loads after libraryplugins.js");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
   assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");

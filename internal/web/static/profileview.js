@@ -597,9 +597,10 @@ function pfvLibDraft(view, doc, chosen) {
 
 // pfvLibraryBlock: the Library block (design section 5, mock D3a), a box project's only. x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
-// the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, then Plugins, a kind
-// with none left out; on the MCP row (the Skills row when no MCP server is on) the count of picks that need attention: the library lacks
-// the entry, or libProblems says it cannot load as things stand. A plugin's count is its own, under the Plugins row (mock L3a).
+// the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, Plugins, then Program
+// folders, a kind with none left out; on the MCP row (the Skills row when no MCP server is on) the count of MCP and skill picks that need
+// attention: the library lacks the entry, or libProblems says it cannot load as things stand. A plugin's and a folder's counts are their
+// own, under their rows (mocks L3a, F6a); a folder that is gone from this machine needs attention.
 // Nothing on is one line, PFV_LIB_NOTHING_ON.
 function pfvLibraryBlock(x, view, doc, edit) {
   const lib = x.library && typeof x.library === "object" ? x.library : null;
@@ -614,10 +615,12 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const needs = (p) => {
     const e = entries.find((q) => q && q.kind === p.kind && q.name === p.name);
     if (!e) return entries.length > 0;
+    if (p.kind === "folder") return e.programs < 0;
     return (p.kind === "mcp" || p.kind === "plugin") && problems(e, pfvLibDraft(view, doc, p.tokens), tokens).length > 0;
   };
-  const attn = picks.filter((p) => p.kind !== "plugin" && needs(p)).length;
+  const attn = picks.filter((p) => (p.kind === "mcp" || p.kind === "skill") && needs(p)).length;
   const pluginAttn = picks.filter((p) => p.kind === "plugin" && needs(p)).length;
+  const folderAttn = picks.filter((p) => p.kind === "folder" && needs(p)).length;
   // The count sits under the MCP names, or under the Skills when no MCP server is on.
   const rows = [];
   // An MCP pick that chose tokens reads "sentry: sentry-prod (PROD), sentry-staging". Their commas are the names' own, so the picks are
@@ -627,6 +630,10 @@ function pfvLibraryBlock(x, view, doc, edit) {
   if (names("mcp").length) rows.push({ kind: "MCP", line: mcpWords.join(picks.some((p) => p.kind === "mcp" && p.tokens) ? "; " : ", "), attn: attention(attn) });
   if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length ? "" : attention(attn) });
   if (names("plugin").length) rows.push({ kind: PFV_LIB_PLUGINS, line: names("plugin").join(", "), attn: attention(pluginAttn) });
+  if (names("folder").length) {
+    const title = typeof LIBF_KIND === "string" ? LIBF_KIND : require("./libraryfolders.js").LIBF_KIND;
+    rows.push({ kind: title, line: names("folder").join(", "), attn: attention(folderAttn) });
+  }
   return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
 }
 
