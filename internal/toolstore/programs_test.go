@@ -38,10 +38,13 @@ var (
 // asked. Like the real one it answers no for anything it does not know.
 type programImage struct {
 	have     []string
+	libs     []string
 	nameErr  error
 	pathErr  error
+	libErr   error
 	askNames [][]string
 	askPaths [][]string
+	askLibs  int
 }
 
 func (f *programImage) answer(asked []string) map[string]bool {
@@ -69,7 +72,52 @@ func (f *programImage) HasPaths(paths []string) (map[string]bool, error) {
 }
 
 func (f *programImage) Libraries() (map[string]bool, error) {
-	return nil, errors.New("not asked for by a header check")
+	f.askLibs++
+	if f.libErr != nil {
+		return nil, f.libErr
+	}
+	m := map[string]bool{}
+	for _, l := range f.libs {
+		m[l] = true
+	}
+	return m, nil
+}
+
+// programDynamic is a whole 64-bit Linux program for amd64 that asks for this
+// loader and these libraries.
+func programDynamic(loader string, libs ...string) string {
+	strtab := []byte{0}
+	var dynamic []elf.Dyn64
+	for _, l := range libs {
+		dynamic = append(dynamic, elf.Dyn64{Tag: int64(elf.DT_NEEDED), Val: uint64(len(strtab))})
+		strtab = append(append(strtab, l...), 0)
+	}
+	dynamic = append(dynamic, elf.Dyn64{})
+	interp := []byte(loader + "\x00")
+
+	// The header, one program header, the loader, the two tables, the sections.
+	at := uint64(64 + 56)
+	sections := []elf.Section64{{},
+		{Type: uint32(elf.SHT_STRTAB), Off: at + uint64(len(interp)), Size: uint64(len(strtab))},
+		{Type: uint32(elf.SHT_DYNAMIC), Link: 1, Size: uint64(16 * len(dynamic))},
+	}
+	sections[2].Off = sections[1].Off + sections[1].Size
+	header := elf.Header64{Type: uint16(elf.ET_EXEC), Machine: uint16(elf.EM_X86_64), Version: 1,
+		Ehsize: 64, Phoff: 64, Phentsize: 56, Phnum: 1,
+		Shoff: sections[2].Off + sections[2].Size, Shentsize: 64, Shnum: 3}
+	copy(header.Ident[:], elf.ELFMAG)
+	header.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	header.Ident[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	header.Ident[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	phdr := elf.Prog64{Type: uint32(elf.PT_INTERP), Off: at, Filesz: uint64(len(interp))}
+
+	var b bytes.Buffer
+	for _, v := range []any{header, phdr, interp, strtab, dynamic, sections} {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			panic(err)
+		}
+	}
+	return b.String()
 }
 
 // programRel is where programTree puts the tool under its root.
@@ -111,6 +159,10 @@ func programRefused(path, code string) ProgramFact {
 
 func programLacks(path, interp string) ProgramFact {
 	return ProgramFact{Program: filepath.Base(path), Path: path, Interp: interp}
+}
+
+func programNeeds(path, library string) ProgramFact {
+	return ProgramFact{Program: filepath.Base(path), Path: path, Library: library}
 }
 
 func wantProgramFacts(t *testing.T, root *os.Root, programs []Program, arch Arch, image Facts, want ...ProgramFact) {
@@ -232,8 +284,9 @@ func TestCheckProgramsFactsErrorIsNoFact(t *testing.T) {
 		"path": "#!/usr/bin/lua\n",
 		"rel":  "#!python3\n",
 		"mac":  programMachO,
+		"lib":  programDynamic(programLoader, "libgone.so.1"),
 	})
-	programs := programsNamed("env", "path", "rel", "mac")
+	programs := programsNamed("env", "path", "rel", "mac", "lib")
 	// These two need no answer from the image.
 	rel := programLacks("rel", "python3")
 	mac := programRefused("mac", CodeOtherSystem)
@@ -243,9 +296,14 @@ func TestCheckProgramsFactsErrorIsNoFact(t *testing.T) {
 		image *programImage
 		want  []ProgramFact
 	}{
-		{"both", &programImage{nameErr: down, pathErr: down}, []ProgramFact{rel, mac}},
-		{"names", &programImage{nameErr: down}, []ProgramFact{programLacks("path", "/usr/bin/lua"), rel, mac}},
-		{"paths", &programImage{pathErr: down}, []ProgramFact{programLacks("env", "ruby"), rel, mac}},
+		{"all", &programImage{nameErr: down, pathErr: down, libErr: down}, []ProgramFact{rel, mac}},
+		{"names", &programImage{nameErr: down, have: []string{programLoader}},
+			[]ProgramFact{programLacks("path", "/usr/bin/lua"), rel, mac, programNeeds("lib", "libgone.so.1")}},
+		// The loader goes unchecked, the libraries do not.
+		{"paths", &programImage{pathErr: down},
+			[]ProgramFact{programLacks("env", "ruby"), rel, mac, programNeeds("lib", "libgone.so.1")}},
+		{"libraries", &programImage{libErr: down, have: []string{programLoader}},
+			[]ProgramFact{programLacks("env", "ruby"), programLacks("path", "/usr/bin/lua"), rel, mac}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -391,5 +449,126 @@ func TestCheckProgramsUnknownArchIsAnError(t *testing.T) {
 		if err == nil || refusedCode(err) != "" || got != nil {
 			t.Errorf("arch %q: %v, %v; want an error that is no refusal", arch, got, err)
 		}
+	}
+}
+
+const programLoader = "/lib64/ld-linux-x86-64.so.2"
+
+func TestCheckProgramsMissingLibraryIsAFact(t *testing.T) {
+	const musl = "/lib/ld-musl-x86_64.so.1"
+	env := func(name string) string { return "#!/usr/bin/env " + name + "\n" }
+	root, at := programTree(t, map[string]string{
+		"fine": programDynamic(programLoader, "libc.so.6", "libz.so.1"),
+		// Only the first of the two it lacks is named.
+		"ssl": programDynamic(programLoader, "libc.so.6", "libssl.so.3", "libcrypto.so.3"),
+		// The loader comes before any library.
+		"musl":    programDynamic(musl, "libc.musl-x86_64.so.1"),
+		"shared":  programDynamic(programLoader, "libssl.so.3"),
+		"static":  programAMD64,
+		"a-env":   env("ssl"),
+		"b-env":   env("a-env"),
+		"c-env":   env("shared"),
+		"d-env":   env("fine"),
+		"arm-lib": programARM64,
+	})
+	// A file that can run is what a loader of the tool's own must be.
+	mustWrite(t, filepath.Join(at, "o-ssl"), programDynamic(programLoader, "libssl.so.3"), 0o500)
+	image := &programImage{have: []string{programLoader, "shared"}, libs: []string{"libc.so.6", "libz.so.1"}}
+	wantProgramFacts(t, root,
+		programsNamed("fine", "ssl", "musl", "shared", "static", "a-env", "b-env", "c-env", "d-env", "arm-lib", "o-ssl"),
+		ArchAMD64, image,
+		programNeeds("ssl", "libssl.so.3"),
+		programNeeds("musl", musl),
+		programNeeds("shared", "libssl.so.3"),
+		// A script cannot run through a program that will not start. c-env can:
+		// the box has a "shared" of its own.
+		programLacks("a-env", "ssl"),
+		programLacks("b-env", "a-env"),
+		programRefused("arm-lib", CodeOtherArch),
+		programNeeds("o-ssl", "libssl.so.3"))
+	// One ask for all paths, loaders among them, and one for the libraries.
+	if len(image.askPaths) != 1 || !slices.Equal(image.askPaths[0], []string{musl, programLoader}) {
+		t.Errorf("asked for paths %q", image.askPaths)
+	}
+	if image.askLibs != 1 {
+		t.Errorf("asked %d times for the libraries", image.askLibs)
+	}
+}
+
+func TestCheckProgramsOwnLibraryIsNoFact(t *testing.T) {
+	const own = "/opt/culibox-tools/mytool/1.2.3-0a1b/files/"
+	root, at := programTree(t, map[string]string{
+		"run":                  programDynamic(programLoader, "libdeep.so.1", "liblink.so.2"),
+		"by-own-loader":        programDynamic(own+"lib/ld.so", "libdeep.so.1"),
+		"a/b/libdeep.so.1":     "x",
+		"lib/ld.so":            programAMD64,
+		"real/liblink.so.2.0":  "x",
+		"dir.so.3/placeholder": "x",
+	})
+	if err := os.Symlink("liblink.so.2.0", filepath.Join(at, "real/liblink.so.2")); err != nil {
+		t.Fatal(err)
+	}
+	image := &programImage{have: []string{programLoader}}
+	wantProgramFacts(t, root, programsNamed("run", "by-own-loader"), ArchAMD64, image)
+	// The tool has them all, so there is nothing to ask the image about.
+	if image.askLibs != 0 || len(image.askPaths) != 1 || !slices.Equal(image.askPaths[0], []string{programLoader}) {
+		t.Errorf("asked %d times for the libraries, and for paths %q", image.askLibs, image.askPaths)
+	}
+
+	// A folder of that name is no library, and nothing behind a link is in the
+	// tool.
+	mustWrite(t, filepath.Join(at, "needs"), programDynamic(programLoader, "dir.so.3"), 0o500)
+	mustWrite(t, filepath.Join(at, "far"), programDynamic(programLoader, "libfar.so.4"), 0o500)
+	out := filepath.Join(at, "../../../../outside")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(out, "libfar.so.4"), "x", 0o400)
+	if err := os.Symlink("../../../../outside", filepath.Join(at, "out")); err != nil {
+		t.Fatal(err)
+	}
+	wantProgramFacts(t, root, programsNamed("needs", "far"), ArchAMD64, image,
+		programNeeds("needs", "dir.so.3"), programNeeds("far", "libfar.so.4"))
+}
+
+// A tree with more in it than a tool may hold is not walked to its end, and then
+// nobody knows what it carries.
+func TestCheckProgramsTreeTooBigIsNoFact(t *testing.T) {
+	root, _ := programTree(t, map[string]string{
+		"run": programDynamic(programLoader, "libgone.so.1"), "b": "x", "c": "x",
+	})
+	image := &programImage{have: []string{programLoader}}
+	defer func(n int) { maxTreeNames = n }(maxTreeNames)
+	maxTreeNames = 3
+	wantProgramFacts(t, root, programsNamed("run"), ArchAMD64, image, programNeeds("run", "libgone.so.1"))
+
+	maxTreeNames = 2
+	image.askLibs = 0
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	wantProgramFacts(t, root, programsNamed("run"), ArchAMD64, image)
+	if text := strings.TrimSuffix(out.String(), "\n"); !strings.Contains(text, "more than 2 files") || !programPlain(text) || image.askLibs != 0 {
+		t.Errorf("log = %q, asked %d times; want one line and no ask", out.String(), image.askLibs)
+	}
+	// No file name of the tool, which is the download's own text.
+	if strings.Contains(out.String(), "run") {
+		t.Errorf("log = %q names a file of the tool", out.String())
+	}
+}
+
+// A name with anything odd in it is no fact, and is printed nowhere.
+func TestCheckProgramsHostileLibraryNameIsNoFact(t *testing.T) {
+	root, _ := programTree(t, map[string]string{
+		"run":    programDynamic(programLoader, "libgone.so.1", "x\n\x1b[31m\u202e"),
+		"loader": programDynamic("/lib/x\x1b[31m", "libgone.so.1"),
+	})
+	image := &programImage{}
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	wantProgramFacts(t, root, programsNamed("run", "loader"), ArchAMD64, image)
+	if out.Len() != 0 || image.askPaths != nil || image.askLibs != 0 {
+		t.Errorf("log %q, paths %q, %d asks for libraries", out.String(), image.askPaths, image.askLibs)
 	}
 }
