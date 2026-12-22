@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -1297,7 +1298,7 @@ func TestJobCheckStages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g.docker.out = jobTar(t, map[string]string{"lib/y": programAMD64})
+	g.docker.out = jobTar(t, map[string]string{"lib/deep/y": programAMD64})
 	g.wantFailed(g.submit(checkJob()), CodeNoProgram)
 	g.wantNothing()
 }
@@ -1343,6 +1344,86 @@ func TestJobCheckTakesTheFileThatStarts(t *testing.T) {
 		if c.facts == 1 && res.Facts[0].Path != c.want {
 			t.Errorf("the fact is about %s", res.Facts[0].Path)
 		}
+	}
+}
+
+// Many publishers pack a tool in one folder, which often names the version. It is
+// looked into only when the top holds nothing else.
+func TestJobCheckLooksIntoALoneFolder(t *testing.T) {
+	long := strings.Repeat("d", maxToolNamePart)
+	prog := func(name string) importEntry {
+		e := fileEntry("files/"+name, programAMD64)
+		e.mode = 0o755
+		return e
+	}
+	for name, c := range map[string]struct {
+		entries []importEntry
+		want    []Program
+		code    string
+	}{
+		"helm": {entries: []importEntry{fileEntry("files/linux-amd64/README.md", "r"), prog("linux-amd64/helm")},
+			want: []Program{{"helm", "linux-amd64/helm"}}},
+		"gh": {entries: []importEntry{fileEntry("files/gh_2_linux_amd64/LICENSE", "l"), prog("gh_2_linux_amd64/bin/gh"), prog("gh_2_linux_amd64/share/x")},
+			want: []Program{{"gh", "gh_2_linux_amd64/bin/gh"}}},
+		"both places":             {entries: []importEntry{prog("d/bin/b"), prog("d/a")}, want: []Program{{"a", "d/a"}, {"b", "d/bin/b"}}},
+		"no program":              {entries: []importEntry{fileEntry("files/d/README.md", "r")}, code: CodeNoProgram},
+		"one level only":          {entries: []importEntry{prog("d/e/tool"), prog("d/e/bin/tool")}, code: CodeNoProgram},
+		"an empty folder":         {entries: []importEntry{dirEntry("files/d/")}, code: CodeNoProgram},
+		"a file beside it":        {entries: []importEntry{fileEntry("files/README.md", "r"), prog("d/tool")}, code: CodeNoProgram},
+		"two folders":             {entries: []importEntry{prog("d/tool"), prog("e/tool")}, code: CodeNoProgram},
+		"an empty one beside it":  {entries: []importEntry{prog("d/tool"), dirEntry("files/e/")}, code: CodeNoProgram},
+		"a link beside it":        {entries: []importEntry{prog("d/tool"), linkEntry("files/l", "d")}, code: CodeNoProgram},
+		"the folder is a link":    {entries: []importEntry{linkEntry("files/d", ".")}, code: CodeNoProgram},
+		"a link out of the tool":  {entries: []importEntry{linkEntry("files/d", "../..")}, code: CodeLinkOut},
+		"255 bytes":               {entries: []importEntry{prog(long + "/tool")}, want: []Program{{"tool", long + "/tool"}}},
+		"256 bytes":               {entries: []importEntry{prog(long + "d/tool")}, code: CodeBadName},
+		"a control character":     {entries: []importEntry{prog("d\x1b[31m/tool")}, code: CodeBadName},
+		"a turn of the direction": {entries: []importEntry{prog("d\u202e/tool")}, code: CodeBadName},
+		// As before: what the top or bin/ gives ends the search.
+		"only bin":         {entries: []importEntry{prog("bin/tool"), prog("bin/bin/x")}, want: []Program{{"tool", "bin/tool"}}},
+		"top and a folder": {entries: []importEntry{prog("tool"), prog("d/x")}, want: []Program{{"tool", "tool"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newJobRig(t)
+			g.docker.out = importTar(t, append([]importEntry{dirEntry("files/")}, c.entries...)...)
+			id := g.submit(checkJob())
+			if c.code != "" {
+				g.wantFailed(id, c.code)
+				g.wantNothing()
+				return
+			}
+			if got := g.wantDone(id).Result.Programs; !slices.Equal(got, c.want) {
+				t.Errorf("programs %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// The files stay where the archive has them, and the version's bin/ leads there.
+func TestJobPicksOutOfALoneFolder(t *testing.T) {
+	g := newJobRig(t)
+	g.docker.out = jobTar(t, map[string]string{"gh_2_linux_amd64/bin/gh": programAMD64})
+	res := g.wantDone(g.submit(checkJob()))
+	id, err := g.SubmitPick(pick(res.ID, res.Result.Programs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.wantDone(id)
+	var link string
+	err = filepath.WalkDir(filepath.Join(g.dir, storeDir), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == "gh" && d.Type()&fs.ModeSymlink != 0 {
+			link = p
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(link); err != nil || to != "../files/gh_2_linux_amd64/bin/gh" {
+		t.Errorf("bin/gh is a link to %q, %v", to, err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != programAMD64 {
+		t.Errorf("through bin/gh: %d bytes, %v", len(b), err)
 	}
 }
 

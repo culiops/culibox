@@ -669,7 +669,7 @@ export PYTHONPYCACHEPREFIX="$HOME/.cache/culibox-tools/pycache"
 // text.
 func TestShippedGcloudWrapperQuotesThePath(t *testing.T) {
 	root, dir := importRoot(t)
-	const name = `it's $(id)`
+	const name = `it's $(id)/bin/x` // also in a folder of the archive
 	if _, err := Import(bytes.NewReader(importTar(t, importEntry{name: "files/" + name, typ: tar.TypeReg, body: "#!/bin/sh\necho ran\n", mode: 0o755})), root, treeRel, DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}

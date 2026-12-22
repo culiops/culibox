@@ -22,6 +22,10 @@ import (
 // Inventory lists the files of an unpacked tool, sorted by path.
 type Inventory struct {
 	Files []InventoryFile `json:"files"`
+	// Folder is the folder everything is in, when the top holds one folder and
+	// nothing else, not even a link; "" otherwise. It is left out of the digest,
+	// which is about the files.
+	Folder string `json:"-"`
 }
 
 // InventoryFile is one regular file. Path is below the version's files/ folder,
@@ -85,7 +89,15 @@ func Import(r io.Reader, root *os.Root, rel string, lim Limits) (inv Inventory, 
 		return Inventory{}, err
 	}
 	slices.SortFunc(im.files, func(a, b InventoryFile) int { return cmp.Compare(a.Path, b.Path) })
-	return Inventory{Files: im.files}, nil
+	inv = Inventory{Files: im.files}
+	if len(im.top.kids) == 1 {
+		for _, kid := range im.top.kids {
+			if kid.kind == importDir {
+				inv.Folder = kid.name
+			}
+		}
+	}
+	return inv, nil
 }
 
 type importKind uint8

@@ -881,6 +881,41 @@ func TestAddToolReservedNames(t *testing.T) {
 	}
 }
 
+// The program's path keeps the archive's own folder, also when the entry installs it
+// again.
+func TestAddToolPackedInOneFolder(t *testing.T) {
+	g := newToolEnv(t)
+	folder := strings.Repeat("d", 255)
+	g.out = map[string]string{folder + "/helm": linuxAMD64, folder + "/bin/other": macProgram}
+	id := g.check(CheckRequest{}).Check
+	v := g.checked(id, checkReady)
+	if len(v.Programs) != 2 || v.Programs[0].Name != "helm" || v.Programs[0].Refuse != "" || v.Programs[1].Refuse != "other_system" || len(v.Programs[0].Path) > maxShownPath+8 {
+		t.Errorf("programs %+v", v.Programs)
+	}
+	es, err := g.Add(t.Context(), id, AddPick{Name: "helm", Version: "3.1", Programs: []string{"helm"}}, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []ToolProgram{{"helm", folder + "/helm"}}; !slices.Equal(es[0].Tool.Programs, want) {
+		t.Errorf("programs %+v", es[0].Tool.Programs)
+	}
+	if err := g.tools.Store.Uninstall("helm"); err != nil {
+		t.Fatal(err)
+	}
+	g.install("helm")
+	st, _ := g.tools.Store.State()
+	at := filepath.Join(g.dir, "store/amd64/helm", st.Current["helm"]["amd64"], "bin/helm")
+	if b, err := os.ReadFile(at); err != nil || string(b) != linuxAMD64 {
+		t.Errorf("through bin/: %d bytes, %v", len(b), err)
+	}
+
+	// With anything beside the folder it is not looked into.
+	g.set(func() { g.out = map[string]string{"READ ME": "#", "d/tool": linuxAMD64} })
+	if v := g.checked(g.check(CheckRequest{}).Check, checkRefused); v.Code != "no_program" || v.Text != "No program was found in this download." {
+		t.Errorf("%+v", v)
+	}
+}
+
 func TestAddToolUntickedProgramsAreNotLinked(t *testing.T) {
 	g := newToolEnv(t)
 	g.out = map[string]string{"tool": linuxAMD64, "bin/other": linuxAMD64}

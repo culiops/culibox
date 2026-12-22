@@ -896,7 +896,7 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 	found := len(res.Programs) == 0
 	if found {
 		if res.Programs = findPrograms(inv); len(res.Programs) == 0 {
-			return nil, &Refusal{Code: CodeNoProgram, Detail: "no program at the top or in bin/"}
+			return nil, &Refusal{Code: CodeNoProgram, Detail: "no program at the top, in bin/, or there in the one folder that holds it all"}
 		}
 	}
 	if res.Facts, err = CheckPrograms(root, tree, res.Programs, string(j.Arch), imageWithin{ctx, r.Facts}); err != nil {
@@ -1076,11 +1076,24 @@ func unpackError(runErr, impErr error, lim Limits) error {
 }
 
 // findPrograms is the programs of a download nobody has named yet: the files that
-// can be run at its top or in its bin/ folder. Two can have one name.
+// can be run at its top or in its bin/ folder. Two can have one name. When there
+// are none and one folder holds the whole download, as many publishers pack it, the
+// same two places in that folder are looked at, and nothing deeper. Nothing is
+// moved: a path keeps the folder.
 func findPrograms(inv Inventory) []Program {
+	out := programsIn(inv, "")
+	if len(out) == 0 && inv.Folder != "" {
+		out = programsIn(inv, inv.Folder+"/")
+	}
+	return out
+}
+
+// programsIn is the programs right in the folder at, "" or with a slash at its
+// end, and in the bin/ folder there.
+func programsIn(inv Inventory, at string) []Program {
 	var out []Program
 	// The top before bin/, whatever the order of the paths.
-	for _, dir := range []string{"", binDir + "/"} {
+	for _, dir := range []string{at, at + binDir + "/"} {
 		for _, f := range inv.Files {
 			name, ok := strings.CutPrefix(f.Path, dir)
 			if !ok || !f.Exec || !ValidProgramName(name) {
