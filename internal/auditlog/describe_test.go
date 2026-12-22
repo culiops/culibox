@@ -1111,3 +1111,23 @@ func TestDescribeAppRows(t *testing.T) {
 		t.Errorf("unknown action: %q", got.What)
 	}
 }
+
+// The rows of the tool store. A check has no entry yet, so its row names none.
+func TestDescribeLibraryTools(t *testing.T) {
+	for _, c := range []struct{ action, name, detail, want string }{
+		{"uninstalled", "tool/tofu", "github.com @ 1.2.3", "Uninstalled: tool/tofu · github.com @ 1.2.3"},
+		{"install_started", "tool/tofu", "1.2.3 · amd64", "Install started: tool/tofu · 1.2.3 · amd64"},
+		{"installed", "tool/tofu", "1.2.3 · amd64", "Installed: tool/tofu · 1.2.3 · amd64"},
+		{"install_failed", "tool/tofu", "1.2.3 · amd64 · checksum", "Install failed: tool/tofu · 1.2.3 · amd64 · checksum"},
+		{"install_cancelled", "tool/tofu", "1.2.3 · amd64 · cancelled", "Install cancelled: tool/tofu · 1.2.3 · amd64 · cancelled"},
+		{"check_started", "tool", "amd64", "Check of a download started · amd64"},
+		{"checked", "tool", "amd64", "Check of a download finished · amd64"},
+		{"check_failed", "tool", "amd64 · checksum", "Check of a download failed · amd64 · checksum"},
+		{"check_cancelled", "tool", "amd64 · cancelled", "Check of a download cancelled · amd64 · cancelled"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: "library", c: c.name, d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings {
+			t.Errorf("%s: %q kind %q, want %q", c.action, ev.What, ev.Kind, c.want)
+		}
+	}
+}

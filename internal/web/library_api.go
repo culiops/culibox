@@ -179,7 +179,7 @@ type libraryEntryView struct {
 }
 
 // libraryToolRecent is how young a release is flagged on its tool's row.
-const libraryToolRecent = 14 * 24 * time.Hour
+const libraryToolRecent = library.ToolRecent
 
 // libraryToolView is what a tool entry pins, and how it stands on this
 // computer. Installer is how it is installed (the source type) and Host the
@@ -194,10 +194,12 @@ type libraryToolView struct {
 	Published string   `json:"published,omitempty"` // RFC 3339; absent: unknown
 	Recent    bool     `json:"recent"`              // published less than libraryToolRecent ago
 	// For this computer's processor: "not_installed", "installing", "ready",
-	// "failed" or "no_arch", and why it failed. The list cannot tell yet, so
-	// both are left out.
+	// "failed" or "no_arch", why it failed, and the version that is installed,
+	// which can be older than Version. Absent without a tool store.
 	State      string `json:"state,omitempty"`
 	FailedCode string `json:"failed_code,omitempty"`
+	FailedText string `json:"failed_text,omitempty"`
+	Installed  string `json:"installed,omitempty"`
 }
 
 func libraryToolInfo(e library.Entry) *libraryToolView {
@@ -358,6 +360,7 @@ func (s *Server) libraryListView() map[string]any {
 	if s.LibraryFromHost != nil {
 		out["from_host"] = true
 	}
+	s.libraryToolsInto(out, rows)
 	return out
 }
 
@@ -408,6 +411,7 @@ func (s *Server) handleLibrarySub(w http.ResponseWriter, r *http.Request) {
 		s.handleLibraryBack(w, r, library.Kind(seg[1]), seg[2])
 	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "declined" && libraryEntryRef(seg[1], seg[2]) && s.LibraryUpdates != nil:
 		s.handleLibraryDeclined(w, r, library.Kind(seg[1]), seg[2])
+	case s.handleLibraryTool(w, r, seg): // library_tools_api.go
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -429,13 +433,15 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 		Address string `json:"address"`
 		Plugin  string `json:"plugin"`
 		Skills  bool   `json:"skills"`
+		// Fingerprint is of a download: itself, or the address of the publisher's list.
+		Fingerprint string `json:"fingerprint"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills})
+	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills, Fingerprint: req.Fingerprint, Actor: storeActor})
 	if err != nil {
 		writeLibraryErr(w, "check", err, nil)
 		return
@@ -457,6 +463,9 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		Name   string   `json:"name"`
 		Token  string   `json:"token"`
 		Plugin string   `json:"plugin"`
+		// Of a download that becomes a tool: its version and the programs to add.
+		Version  string   `json:"version"`
+		Programs []string `json:"programs"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -468,7 +477,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 	// A token add asks the server once, so it has the same bound as a check.
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin}, storeActor)
+	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin, Version: req.Version, Programs: req.Programs}, storeActor)
 	if err != nil {
 		writeLibraryErr(w, "add", err, added)
 		return
@@ -632,7 +641,7 @@ func setLibraryTextHeaders(h http.Header) {
 
 // writeLibraryErr maps a service error to the coded reply the page acts on.
 // A refusal carries its own words; a name clash (name_taken, name_reserved,
-// bad_name) is a 409, busy a 429, store_locked a 423 and every other refusal
+// bad_name) and a tool that is installing are a 409, busy a 429, store_locked a 423 and every other refusal
 // (auth_form, token_refused, token_check_failed and token_choice among them)
 // a 422. Anything else (a store or disk error, a deadline) gets one fixed
 // line: the text can name a path, so it goes to the log only. added, from a
@@ -645,7 +654,7 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 	case errors.As(err, &ref):
 		status, code, msg = http.StatusUnprocessableEntity, ref.Code, ref.Text
 		switch ref.Code {
-		case "name_taken", "name_reserved", "bad_name":
+		case "name_taken", "name_reserved", "bad_name", "installing":
 			status = http.StatusConflict
 		case "busy":
 			status = http.StatusTooManyRequests

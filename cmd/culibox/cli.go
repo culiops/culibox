@@ -376,6 +376,9 @@ type shutdownSteps struct {
 	// StopLibraryUpdates cancels the daily check of the Library's skill sources
 	// and waits (bounded) for it. Nil when the Library did not open.
 	StopLibraryUpdates func()
+	// StopLibraryTools cancels the tool store's clean-ups and waits (bounded) for
+	// them. Nil when no tool can be installed.
+	StopLibraryTools func()
 	// StopLibrary cancels the Library's timed sweep of expired checks and waits
 	// for it. Nil when the Library did not open.
 	StopLibrary func()
@@ -463,6 +466,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopLibraryUpdates != nil {
 		s.StopLibraryUpdates()
+	}
+	if s.StopLibraryTools != nil {
+		s.StopLibraryTools()
 	}
 	if s.StopLibrary != nil {
 		s.StopLibrary()

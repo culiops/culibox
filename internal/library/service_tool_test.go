@@ -1,0 +1,1275 @@
+package library
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/toolstore"
+)
+
+func elfProgram(m elf.Machine) string {
+	b := make([]byte, 64)
+	copy(b, elf.ELFMAG)
+	b[elf.EI_CLASS], b[elf.EI_DATA] = byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB)
+	binary.LittleEndian.PutUint16(b[18:], uint16(m))
+	return string(b)
+}
+
+var (
+	linuxAMD64 = elfProgram(elf.EM_X86_64)
+	linuxARM64 = elfProgram(elf.EM_AARCH64)
+	macProgram = "\xcf\xfa\xed\xfe" + strings.Repeat("\x00", 60)
+)
+
+const (
+	toolBody = "the download"
+	toolURL  = "https://github.com/o/r/releases/download/v1.2.3/tool_1.2.3_linux_amd64.tar.gz"
+	// toolMark is a value of the user's that must not come back anywhere.
+	toolMark = "marker-of-the-user"
+)
+
+func toolSHA() string {
+	sum := sha256.Sum256([]byte(toolBody))
+	return hex.EncodeToString(sum[:])
+}
+
+// toolEnv is the service with a real tool store and runner over a fake docker,
+// box image and network.
+type toolEnv struct {
+	*svcEnv
+	t     *testing.T
+	tools *Tools
+	dir   string // <data>/tools
+
+	mu        sync.Mutex
+	clock     time.Time
+	out       map[string]string // the files of the next download
+	arch      toolstore.Arch
+	archErr   error
+	has       []string // the box image's programs
+	published time.Time
+	sums      func(url, file string) (string, error)
+	fetchErr  error
+	block     chan struct{} // a download waits for it
+	progress  [2]int64
+	fetches   int
+	events    []toolstore.AuditEvent
+	rows      []string // the Library's own audit rows
+	auditErr  error
+}
+
+func (g *toolEnv) now() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.clock }
+func (g *toolEnv) advance(d time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.clock = g.clock.Add(d)
+}
+func (g *toolEnv) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
+
+func (g *toolEnv) Arch() (toolstore.Arch, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.arch, g.archErr
+}
+func (g *toolEnv) ImageID() (string, error) { return "sha256:" + strings.Repeat("a", 64), nil }
+func (g *toolEnv) Has(names []string) (map[string]bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = slices.Contains(g.has, n)
+	}
+	return m, nil
+}
+func (g *toolEnv) HasPaths(ps []string) (map[string]bool, error) { return g.Has(ps) }
+func (g *toolEnv) Libraries() (map[string]bool, error)           { return map[string]bool{}, nil }
+
+func (g *toolEnv) docker(_ context.Context, argv, _ []string, stdin io.Reader, stdout, _ io.Writer) error {
+	if argv[1] != "run" {
+		return nil
+	}
+	if _, err := io.Copy(io.Discard, stdin); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	files := g.out
+	g.mu.Unlock()
+	tw := tar.NewWriter(stdout)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "files/", Mode: 0o755}); err != nil {
+		return err
+	}
+	var names []string
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "files/" + n, Mode: 0o755, Size: int64(len(files[n]))}); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(tw, files[n]); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
+}
+
+func (g *toolEnv) fetch(ctx context.Context, _, want string, _ int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
+	g.mu.Lock()
+	g.fetches++
+	block, err, p := g.block, g.fetchErr, g.progress
+	g.mu.Unlock()
+	if p[0] > 0 {
+		progress(p[0], p[1])
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return toolstore.FetchResult{}, &toolstore.Refusal{Code: toolstore.CodeDownload}
+		}
+	}
+	if err != nil {
+		return toolstore.FetchResult{}, err
+	}
+	if want != toolSHA() {
+		return toolstore.FetchResult{}, &toolstore.Refusal{Code: toolstore.CodeChecksum}
+	}
+	f, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return toolstore.FetchResult{}, err
+	}
+	_, err = io.WriteString(f, toolBody)
+	return toolstore.FetchResult{Size: int64(len(toolBody)), SHA256: want}, errors.Join(err, f.Close())
+}
+
+func newToolEnv(t *testing.T) *toolEnv {
+	t.Helper()
+	g := &toolEnv{t: t, clock: fixedNow, arch: toolstore.ArchAMD64, has: []string{"sh", "git"}, out: map[string]string{"tool": linuxAMD64}}
+	g.svcEnv = newSvcEnvAudit(t, func(action string, e Entry, _ string) error {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.rows = append(g.rows, action+" "+string(e.Kind)+"/"+e.Name)
+		return g.auditErr
+	})
+	g.Service.now = g.now
+	g.probeErr = errNotFound()
+	g.Service.fileProbe = func(context.Context, Address, *http.Client) bool { return false }
+	st, err := toolstore.Open(g.svcEnv.st.data, g.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Limits.FreeBytes = 0
+	g.dir = filepath.Join(g.svcEnv.st.data, toolstore.DirName)
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(g.dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+	})
+	g.tools = &Tools{Store: st, Image: g,
+		Runner: &toolstore.Runner{Docker: "docker", Instance: "test", Store: st, Exec: g.docker, Facts: g, Fetch: g.fetch, Now: g.now,
+			Audit: func(e toolstore.AuditEvent) error {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				g.events = append(g.events, e)
+				return nil
+			}},
+		Published: func(context.Context, string) (time.Time, bool) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return g.published, !g.published.IsZero()
+		},
+		Fingerprint: func(_ context.Context, url, file string) (string, error) { return g.sums(url, file) },
+	}
+	g.SetTools(g.tools)
+	t.Cleanup(g.stop)
+	return g
+}
+
+// stop ends what a test left running, before its folder goes.
+func (g *toolEnv) stop() {
+	var jobs []string
+	g.Service.mu.Lock()
+	for _, c := range g.checks {
+		if c.tool != nil {
+			jobs = append(jobs, c.tool.job)
+		}
+	}
+	g.Service.mu.Unlock()
+	for _, e := range g.svcEnv.st.List() {
+		if e.Kind == KindTool {
+			jobs = append(jobs, g.tools.active(e.Name)...)
+		}
+	}
+	for _, id := range jobs {
+		_ = g.tools.Runner.Cancel(id)
+	}
+	for _, id := range jobs {
+		g.tools.Runner.Wait(context.Background(), id)
+	}
+}
+
+func (g *toolEnv) check(r CheckRequest) CheckResult {
+	g.t.Helper()
+	if r.Address == "" {
+		r.Address = toolURL
+	}
+	if r.Fingerprint == "" {
+		r.Fingerprint = toolSHA()
+	}
+	res, err := g.Check(g.t.Context(), r)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if res.Kind != KindTool || res.Check == "" || res.Tool == nil || res.Tool.State != checkWorking {
+		g.t.Fatalf("check %+v, tool %+v", res, res.Tool)
+	}
+	return res
+}
+
+func (g *toolEnv) eventually(what string, f func() bool) {
+	g.t.Helper()
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		if f() {
+			return
+		}
+	}
+	g.t.Fatalf("not reached: %s", what)
+}
+
+// checked is the end of a check.
+func (g *toolEnv) checked(id, want string) *CheckTool {
+	g.t.Helper()
+	var v *CheckTool
+	g.eventually("the check ends", func() bool {
+		res, err := g.CheckState(id)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		v = res.Tool
+		return v.State != checkWorking
+	})
+	if v.State != want {
+		g.t.Fatalf("check %+v, want %s", v, want)
+	}
+	return v
+}
+
+// ready is a check that can be added.
+func (g *toolEnv) ready() string {
+	g.t.Helper()
+	id := g.check(CheckRequest{}).Check
+	g.checked(id, checkReady)
+	return id
+}
+
+func (g *toolEnv) dirNames(rel string) []string {
+	g.t.Helper()
+	ents, err := os.ReadDir(filepath.Join(g.dir, rel))
+	if err != nil && !os.IsNotExist(err) {
+		g.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func (g *toolEnv) add(name string, programs ...string) (Entry, error) {
+	g.t.Helper()
+	es, err := g.Add(g.t.Context(), g.ready(), AddPick{Name: name, Programs: programs}, "web")
+	if err != nil {
+		return Entry{}, err
+	}
+	return es[0], nil
+}
+
+// ship puts a tool on CuliBox's own list for this test, for both processors.
+func (g *toolEnv) ship(name string) Entry {
+	g.t.Helper()
+	e := Entry{Name: name, Kind: KindTool, Origin: OriginShipped, Source: Source{Type: SourceRelease},
+		Tool: &ToolSpec{Version: "1.2.3", Programs: []ToolProgram{{Name: "tool", Path: "tool"}}}}
+	for _, a := range []string{"amd64", "arm64"} {
+		e.Tool.Files = append(e.Tool.Files, ToolFile{Arch: a, URL: "https://github.com/o/r/releases/download/v1.2.3/tool_" + a + ".tar.gz",
+			SHA256: toolSHA(), Size: int64(len(toolBody)), Format: "tar.gz"})
+	}
+	old := shipped
+	shipped = append(slices.Clone(shipped), e)
+	g.t.Cleanup(func() { shipped = old })
+	return e
+}
+
+func (g *toolEnv) waitState(name, want string) ToolState {
+	g.t.Helper()
+	var v ToolState
+	g.eventually(name+" is "+want, func() bool { v = g.ToolStates()[name]; return v.State == want })
+	return v
+}
+
+func (g *toolEnv) install(name string) {
+	g.t.Helper()
+	if err := g.InstallTool(name, "web"); err != nil {
+		g.t.Fatal(err)
+	}
+	g.waitState(name, ToolReady)
+}
+
+func TestCheckDownloadNeedsFingerprint(t *testing.T) {
+	g := newToolEnv(t)
+	for _, given := range []string{"", "  ", "abc", toolSHA()[:63], toolSHA() + "0", toolMark, "http://example.com/sums?" + toolMark} {
+		_, err := g.Check(t.Context(), CheckRequest{Address: toolURL, Fingerprint: given})
+		wantRefusal(t, err, "no_fingerprint", "Paste the fingerprint the publisher lists for this file.")
+	}
+	if g.fetches != 0 || len(g.dirNames("tmp")) != 0 || len(g.events) != 0 {
+		t.Errorf("%d downloads, tmp/ %q, events %+v", g.fetches, g.dirNames("tmp"), g.events)
+	}
+	// As it stands on a release's page, and in capitals.
+	for _, given := range []string{" " + toolSHA() + "\n", strings.ToUpper(toolSHA()), "sha256:" + toolSHA()} {
+		g.checked(g.check(CheckRequest{Fingerprint: given}).Check, checkReady)
+	}
+}
+
+func TestCheckDownloadNoFingerprintCode(t *testing.T) {
+	g := newToolEnv(t)
+	// The publisher's list.
+	g.sums = func(url, file string) (string, error) {
+		if url != "https://example.com/sums.txt" || file != "tool_1.2.3_linux_amd64.tar.gz" {
+			t.Errorf("asked %q for %q", url, file)
+		}
+		return toolSHA(), nil
+	}
+	g.checked(g.check(CheckRequest{Fingerprint: "https://example.com/sums.txt"}).Check, checkReady)
+
+	// What fails there is told about the list and not about the download, and
+	// nothing of the address comes back.
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	for _, c := range []struct {
+		ref  toolstore.Refusal
+		want string
+	}{
+		{toolstore.Refusal{Code: toolstore.CodeTooLarge, Limit: 64 << 10}, "The file at the fingerprint's address is too large (limit: 64 KB). Paste the fingerprint itself."},
+		{toolstore.Refusal{Code: toolstore.CodeChecksum}, ToolSumsText},
+		{toolstore.Refusal{Code: toolstore.CodeDownload}, ToolSumsText},
+	} {
+		g.sums = func(string, string) (string, error) { return "", &c.ref }
+		_, err := g.Check(t.Context(), CheckRequest{Address: toolURL, Fingerprint: "https://example.com/sums?x=" + toolMark})
+		wantRefusal(t, err, "no_fingerprint", c.want)
+	}
+	if _, err := g.Check(t.Context(), CheckRequest{Address: toolURL, Fingerprint: "https://10.0.0.1/" + toolMark}); refusalCode(err) != "no_fingerprint" || strings.Contains(err.Error(), toolMark) {
+		t.Errorf("a list on a private address: %v", err)
+	}
+	if strings.Contains(logged.String(), toolMark) {
+		t.Errorf("the log holds the user's address: %s", logged.String())
+	}
+}
+
+func TestCheckDownloadKinds(t *testing.T) {
+	g := newToolEnv(t)
+	asked := 0
+	g.Service.fileProbe = func(_ context.Context, a Address, _ *http.Client) bool {
+		asked++
+		return strings.HasSuffix(a.Raw, "/program")
+	}
+	for addr, code := range map[string]string{
+		"https://example.com/a/tool.tar.gz": "no_fingerprint", "https://example.com/tool.TGZ": "no_fingerprint",
+		"https://example.com/tool.tar.xz": "no_fingerprint", "https://example.com/tool.zip": "no_fingerprint",
+		"https://github.com/o/r/releases/download/v1/tool-linux-amd64": "no_fingerprint",
+		"https://github.com/o/r/releases/download/v1/tool.deb":         "no_program",
+		"https://github.com/o/r/releases/download/v1/sums.txt":         "no_program",
+		"https://github.com/o/r/releases/download/v1/tool.tar.bz2":     "no_program",
+		"https://example.com/program":                                  "no_fingerprint",
+		"https://example.com/page":                                     "not_found",
+		"https://github.com/o/r/releases/tag/v1":                       "not_found",
+		"https://example.com":                                          "not_found",
+		"https://example.com/tool.tar.gz?x=" + toolMark:                "bad_address",
+	} {
+		_, err := g.Check(t.Context(), CheckRequest{Address: addr})
+		if refusalCode(err) != code || strings.Contains(err.Error(), toolMark) {
+			t.Errorf("%s: %v, want %s", addr, err, code)
+		}
+	}
+	if asked != 3 {
+		t.Errorf("the server was asked %d times, want only where the name says nothing", asked)
+	}
+	// A git repository or an MCP server at the address comes first.
+	g.probeErr, g.kind = nil, KindMCP
+	if res, err := g.Check(t.Context(), CheckRequest{Address: "https://example.com/tool.zip"}); err != nil || res.Kind != KindMCP {
+		t.Errorf("%+v, %v", res, err)
+	}
+	// Without a tool store it is what it was.
+	g.probeErr = errNotFound()
+	g.SetTools(nil)
+	_, err := g.Check(t.Context(), CheckRequest{Address: toolURL})
+	wantRefusal(t, err, "not_found", "No git repository, MCP server or download answered at this address.")
+}
+
+func TestProbeFile(t *testing.T) {
+	for _, c := range []struct {
+		status         int
+		ctype, dispose string
+		want           bool
+	}{
+		{200, "application/octet-stream", "", true}, {200, "text/html; charset=utf-8", "", false}, {200, "text/plain", "", true},
+		{200, "text/html", "attachment; filename=x", true}, {200, "application/json", "", false}, {200, "text/event-stream", "", false},
+		{404, "application/octet-stream", "", false}, {302, "application/octet-stream", "", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead {
+				t.Errorf("asked with %s", r.Method)
+			}
+			w.Header().Set("Content-Type", c.ctype)
+			if c.dispose != "" {
+				w.Header().Set("Content-Disposition", c.dispose)
+			}
+			w.WriteHeader(c.status)
+		}))
+		client := srv.Client()
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		if got := probeFile(t.Context(), Address{Raw: srv.URL + "/x"}, client); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+		srv.Close()
+	}
+}
+
+func TestCheckDownloadStagesAndListsPrograms(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": linuxAMD64, "bin/other": linuxAMD64, "lib/no": linuxAMD64}
+	id := g.check(CheckRequest{Actor: "web"}).Check
+	v := g.checked(id, checkReady)
+	if v.Host != "github.com" || v.File != "tool_1.2.3_linux_amd64.tar.gz" || v.Name != "tool" || v.Version != "1.2.3" ||
+		v.Size != int64(len(toolBody)) || v.Fingerprint != toolSHA() || v.Published != "" || v.Recent {
+		t.Errorf("%+v", v)
+	}
+	if want := []CheckToolProgram{{Name: "tool", Path: "tool"}, {Name: "other", Path: "bin/other"}}; !slices.Equal(v.Programs, want) {
+		t.Errorf("programs %+v", v.Programs)
+	}
+	if len(g.dirNames("tmp")) != 1 || len(g.dirNames("store")) != 0 {
+		t.Errorf("tmp/ %q, store/ %q", g.dirNames("tmp"), g.dirNames("store"))
+	}
+	if g.events[0].Action != toolstore.AuditCheckStarted || g.events[0].Actor != "web" || g.events[1].Action != toolstore.AuditChecked {
+		t.Errorf("events %+v", g.events)
+	}
+	b, err := json.Marshal(CheckResult{Check: id, Kind: KindTool, Tool: v})
+	if err != nil || !strings.Contains(string(b), `"kind":"tool","tool":{"state":"ready"`) {
+		t.Errorf("%s, %v", b, err)
+	}
+}
+
+// A file that is itself the program.
+func TestCheckDownloadBareProgram(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"sops": linuxAMD64}
+	res := g.check(CheckRequest{Address: "https://github.com/o/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64"})
+	if v := g.checked(res.Check, checkReady); v.Name != "sops" || v.Version != "3.13.3" || !slices.Equal(v.Programs, []CheckToolProgram{{Name: "sops", Path: "sops"}}) {
+		t.Errorf("%+v", v)
+	}
+	es, err := g.Add(t.Context(), res.Check, AddPick{Name: "my-sops", Programs: []string{"sops"}}, "web")
+	if err != nil || es[0].Tool.Files[0].Format != "bare" {
+		t.Fatalf("%+v, %v", es, err)
+	}
+	// A Mac's or a Windows installer is refused before the download.
+	_, err = g.Check(t.Context(), CheckRequest{Address: "https://github.com/o/r/releases/download/v1/tool.exe", Fingerprint: toolSHA()})
+	wantRefusal(t, err, "other_system", "This program is not built for Linux. Choose the publisher's file for Linux on amd64 (also called x86_64).")
+}
+
+func TestToolNameFromFile(t *testing.T) {
+	for file, want := range map[string][2]string{
+		"tofu_1.13.11_linux_amd64.tar.gz": {"tofu", "tofu"}, "eksctl_Linux_arm64.tar.gz": {"eksctl", "eksctl"},
+		"google-cloud-cli-595.0.0-linux-x86_64.tar.gz": {"google-cloud-cli", "google-cloud-cli"},
+		"jq-linux64": {"jq", "jq"}, "k9s_Linux_amd64.tar.gz": {"k9s", "k9s"}, "kubectl": {"kubectl", "kubectl"},
+		"My.Tool.zip": {"my-tool", "My.Tool"}, "_x.zip": {"", "x"}, "é": {"", "program"}, "a b-v2.zip": {"a-b", "a-b"},
+		strings.Repeat("a", 70): {strings.Repeat("a", 63), strings.Repeat("a", 64)},
+	} {
+		if got := toolNameFromFile(file); got != want[0] {
+			t.Errorf("name of %q: %q, want %q", file, got, want[0])
+		}
+		if got := programFromFile(file); got != want[1] {
+			t.Errorf("program of %q: %q, want %q", file, got, want[1])
+		}
+	}
+	for tag, want := range map[string]string{"v1.2.3": "1.2.3", "1.2": "1.2", "v": "v", "vault-1": "vault-1", "": "", "a\u202eb": "", strings.Repeat("1", 65): ""} {
+		if got := toolVersionFromTag(tag); got != want {
+			t.Errorf("version of %q: %q, want %q", tag, got, want)
+		}
+	}
+}
+
+func TestCheckDownloadRecentFlag(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, c := range []struct {
+		age    time.Duration // 0: not known
+		recent bool
+	}{{13 * day, true}, {15 * day, false}, {0, false}} {
+		g := newToolEnv(t)
+		want := ""
+		if c.age > 0 {
+			g.published = fixedNow.Add(-c.age)
+			want = g.published.Format(time.RFC3339)
+		}
+		if v := g.checked(g.check(CheckRequest{}).Check, checkReady); v.Recent != c.recent || v.Published != want {
+			t.Errorf("%v: recent %v, published %q", c.age, v.Recent, v.Published)
+		}
+	}
+}
+
+func TestCheckDownloadProgramsImageHas(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"git": linuxAMD64, "tool": linuxAMD64}
+	v := g.checked(g.check(CheckRequest{}).Check, checkReady)
+	if want := []CheckToolProgram{{Name: "git", Path: "git", BoxHas: true}, {Name: "tool", Path: "tool"}}; !slices.Equal(v.Programs, want) {
+		t.Errorf("programs %+v", v.Programs)
+	}
+}
+
+func TestCheckDownloadOtherArchRefused(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": linuxARM64}
+	v := g.checked(g.check(CheckRequest{}).Check, checkRefused)
+	if v.Code != "other_arch" || v.Text != "This program is built for another kind of processor. Choose the publisher's file for Linux on amd64 (also called x86_64)." {
+		t.Errorf("%+v", v)
+	}
+	if n := append(g.dirNames("tmp"), g.dirNames("store")...); len(n) != 0 {
+		t.Errorf("left %q", n)
+	}
+	g = newToolEnv(t)
+	g.arch = toolstore.ArchARM64
+	if v := g.checked(g.check(CheckRequest{}).Check, checkRefused); !strings.HasSuffix(v.Text, "for Linux on arm64.") {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestCheckDownloadMachORefused(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": macProgram}
+	v := g.checked(g.check(CheckRequest{}).Check, checkRefused)
+	if v.Code != "other_system" || v.Text != "This program is not built for Linux. Choose the publisher's file for Linux on amd64 (also called x86_64)." {
+		t.Errorf("%+v", v)
+	}
+	if n := append(g.dirNames("tmp"), g.dirNames("store")...); len(n) != 0 {
+		t.Errorf("left %q", n)
+	}
+}
+
+func TestCheckDownloadMixedArchive(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"mac": macProgram, "tool": linuxAMD64, "arm": linuxARM64}
+	id := g.check(CheckRequest{}).Check
+	v := g.checked(id, checkReady)
+	want := []CheckToolProgram{
+		{Name: "arm", Path: "arm", Refuse: "other_arch", RefuseText: "arm will not run in a box: it is built for another kind of processor."},
+		{Name: "mac", Path: "mac", Refuse: "other_system", RefuseText: "mac will not run in a box: it is not built for Linux."},
+		{Name: "tool", Path: "tool"}}
+	if !slices.Equal(v.Programs, want) {
+		t.Errorf("programs %+v", v.Programs)
+	}
+	_, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool", "mac"}}, "web")
+	wantRefusal(t, err, "other_system", "mac will not run in a box: it is not built for Linux.")
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web"); err != nil {
+		t.Errorf("the one that runs: %v", err)
+	}
+}
+
+func TestCheckDownloadUnknownInterpreterIsAFact(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": "#!/usr/bin/env ruby\n"}
+	id := g.check(CheckRequest{}).Check
+	if v := g.checked(id, checkReady); v.Programs[0].Needs != "ruby" || v.Programs[0].Refuse != "" {
+		t.Errorf("%+v", v.Programs)
+	}
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckDownloadInterpreterInTree(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": "#!/usr/bin/env myrun\n", "myrun": linuxAMD64}
+	if v := g.checked(g.check(CheckRequest{}).Check, checkReady); v.Programs[0].Needs != "" || v.Programs[1].Needs != "" {
+		t.Errorf("%+v", v.Programs)
+	}
+}
+
+func TestCheckDownloadAnswersAtOnce(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	id := g.check(CheckRequest{}).Check // it answers while the download stands still
+	if res, err := g.CheckState(id); err != nil || res.Tool.State != checkWorking {
+		t.Errorf("%+v, %v", res.Tool, err)
+	}
+	close(g.block)
+	if v := g.checked(id, checkReady); len(v.Programs) != 1 {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestCheckDownloadOutlivesTheRequest(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	res, err := g.Check(ctx, CheckRequest{Address: toolURL, Fingerprint: toolSHA()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	close(g.block)
+	g.checked(res.Check, checkReady)
+}
+
+func TestCheckStateProgress(t *testing.T) {
+	g := newToolEnv(t)
+	g.block, g.progress = make(chan struct{}), [2]int64{3, 12}
+	id := g.check(CheckRequest{}).Check
+	g.eventually("progress", func() bool {
+		res, err := g.CheckState(id)
+		return err == nil && res.Tool.State == checkWorking && res.Tool.Done == 3 && res.Tool.Total == 12
+	})
+	close(g.block)
+	g.checked(id, checkReady)
+	if _, err := g.CheckState("nope"); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("an unknown check: %v", err)
+	}
+}
+
+func TestCheckDownloadCancel(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	id := g.check(CheckRequest{}).Check
+	if err := g.CancelCheck(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CheckState(id); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("a cancelled check: %v", err)
+	}
+	g.eventually("the job is cancelled", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.events) == 2 && g.events[1].Action == toolstore.AuditCheckCancelled
+	})
+	// One that is done goes with its files.
+	g.set(func() { g.block = nil })
+	id = g.ready()
+	if err := g.CancelCheck(id); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("tmp/ is empty", func() bool { return len(g.dirNames("tmp")) == 0 })
+	if err := g.CancelCheck(id); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("twice: %v", err)
+	}
+}
+
+func TestCheckDownloadExpires(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	id := g.check(CheckRequest{}).Check
+	// Longer than a check lives: the time starts at its end.
+	g.advance(checkTTL + time.Minute)
+	g.Sweep()
+	close(g.block)
+	g.checked(id, checkReady)
+	g.advance(checkTTL)
+	g.Sweep()
+	g.checked(id, checkReady)
+	g.advance(time.Second)
+	if _, err := g.CheckState(id); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("after 15 minutes: %v", err)
+	}
+	g.eventually("tmp/ is empty", func() bool { return len(g.dirNames("tmp")) == 0 })
+	// The sweep finds one that nobody asks about.
+	g.ready()
+	g.advance(checkTTL + time.Second)
+	g.Sweep()
+	g.eventually("tmp/ is empty", func() bool { return len(g.dirNames("tmp")) == 0 })
+}
+
+func TestCheckDownloadRefusedIsKept(t *testing.T) {
+	g := newToolEnv(t)
+	id := g.check(CheckRequest{Fingerprint: strings.Repeat("ab", 32)}).Check
+	for range 2 {
+		if v := g.checked(id, checkRefused); v.Code != "checksum" || v.Text != "The downloaded file does not match the fingerprint. CuliBox kept nothing." {
+			t.Errorf("%+v", v)
+		}
+		g.advance(checkTTL)
+	}
+	if got, ok := g.RunningCheck(); ok {
+		t.Errorf("a refused check is offered again: %+v", got)
+	}
+	_, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web")
+	if err == nil {
+		t.Error("a refused check was added")
+	}
+	g.advance(time.Second)
+	if _, err := g.CheckState(id); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("after 15 minutes: %v", err)
+	}
+}
+
+func TestCheckDownloadHoldsNoCheckPlace(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	defer close(g.block)
+	for range maxChecksInFlight + 1 {
+		g.check(CheckRequest{})
+	}
+	g.probeErr, g.kind = nil, KindMCP
+	if _, err := g.Check(t.Context(), CheckRequest{Address: "https://mcp.example.com/mcp"}); err != nil {
+		t.Errorf("another check: %v", err)
+	}
+}
+
+func TestWorkingCheckIsNotDropped(t *testing.T) {
+	g := newToolEnv(t)
+	g.block = make(chan struct{})
+	id := g.check(CheckRequest{}).Check
+	mcp := func() string {
+		g.advance(time.Second)
+		g.probeErr, g.kind = nil, KindMCP
+		defer func() { g.probeErr = errNotFound() }()
+		res, err := g.Check(t.Context(), CheckRequest{Address: "https://mcp.example.com/mcp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Check
+	}
+	for range maxChecks + 2 {
+		mcp()
+	}
+	if _, err := g.CheckState(id); err != nil {
+		t.Errorf("the working check: %v", err)
+	}
+	// And as many of them as can work take no room from the others.
+	for range 8 {
+		g.check(CheckRequest{})
+	}
+	last := mcp()
+	if _, err := g.Add(t.Context(), last, AddPick{Name: "kb"}, "web"); err != nil {
+		t.Errorf("a check made meanwhile: %v", err)
+	}
+	_, err := g.Check(t.Context(), CheckRequest{Address: toolURL, Fingerprint: toolSHA()})
+	wantRefusal(t, err, "busy", ToolQueueText)
+	close(g.block)
+	g.checked(id, checkReady)
+}
+
+func TestRunningCheck(t *testing.T) {
+	g := newToolEnv(t)
+	if _, ok := g.RunningCheck(); ok {
+		t.Error("a check out of nothing")
+	}
+	g.block = make(chan struct{})
+	id := g.check(CheckRequest{}).Check
+	want := RunningCheck{ID: id, Address: toolURL}
+	if got, ok := g.RunningCheck(); !ok || got != want {
+		t.Errorf("while it works: %+v", got)
+	}
+	close(g.block)
+	g.checked(id, checkReady)
+	if got, ok := g.RunningCheck(); !ok || got != want {
+		t.Errorf("while it waits to be added: %+v", got)
+	}
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := g.RunningCheck(); ok {
+		t.Errorf("after it was added: %+v", got)
+	}
+}
+
+func TestAddToolPlacesThenWrites(t *testing.T) {
+	g := newToolEnv(t)
+	g.published = fixedNow.Add(-time.Hour)
+	id := g.ready()
+	es, err := g.Add(t.Context(), id, AddPick{Name: "mine", Version: "1.2.3", Programs: []string{"tool"}}, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := es[0]
+	want := ToolSpec{Version: "1.2.3", Programs: []ToolProgram{{"tool", "tool"}}, Published: g.published,
+		Files: []ToolFile{{Arch: "amd64", URL: toolURL, SHA256: toolSHA(), Size: int64(len(toolBody)), Format: "tar.gz"}}}
+	if got := *e.Tool; got.Version != want.Version || !slices.Equal(got.Programs, want.Programs) || !slices.Equal(got.Files, want.Files) || !got.Published.Equal(want.Published) {
+		t.Errorf("spec %+v", got)
+	}
+	if v := g.ToolStates()["mine"]; v != (ToolState{State: ToolReady, Installed: "1.2.3"}) {
+		t.Errorf("state %+v", v)
+	}
+	if !slices.Equal(g.rows, []string{"created tool/mine"}) || g.fetches != 1 || len(g.dirNames("tmp")) != 0 {
+		t.Errorf("rows %q, %d downloads, tmp/ %q", g.rows, g.fetches, g.dirNames("tmp"))
+	}
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "again", Programs: []string{"tool"}}, "web"); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("a check that was added: %v", err)
+	}
+
+	// The entry cannot be written: the version goes again.
+	g.set(func() { g.auditErr = errors.New("no audit") })
+	if _, err := g.add("other", "tool"); err == nil {
+		t.Fatal("added without its audit row")
+	}
+	if got := g.dirNames("store/amd64"); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("store/ holds %q", got)
+	}
+	if known, err := g.tools.Store.Entries(); err != nil || !slices.Equal(known, []string{"mine"}) {
+		t.Errorf("the store knows %q, %v", known, err)
+	}
+}
+
+func TestAddToolVersion(t *testing.T) {
+	g := newToolEnv(t)
+	for given, want := range map[string]string{" 2.0 beta ": "2.0 beta", "": toolSHA()[:7]} {
+		id := g.ready()
+		name := "n" + fmt.Sprint(len(given))
+		_, err := g.Add(t.Context(), id, AddPick{Name: name, Version: given, Programs: []string{"tool"}}, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e, _ := g.svcEnv.st.Get(KindTool, name); e.Tool.Version != want {
+			t.Errorf("version %q, want %q", e.Tool.Version, want)
+		}
+	}
+	id := g.ready()
+	for _, bad := range []string{strings.Repeat("1", 65), "a\u202eb"} {
+		_, err := g.Add(t.Context(), id, AddPick{Name: "mine", Version: bad, Programs: []string{"tool"}}, "web")
+		wantRefusal(t, err, "bad_version", ToolBadVersionText)
+	}
+}
+
+func TestAddToolReservedNames(t *testing.T) {
+	g := newToolEnv(t)
+	id := g.ready()
+	add := func(name string, programs ...string) error {
+		_, err := g.Add(t.Context(), id, AddPick{Name: name, Programs: programs}, "web")
+		return err
+	}
+	wantRefusal(t, add("eksctl", "tool"), "name_reserved", "eksctl is a name CuliBox uses. Choose another.")
+	wantRefusal(t, add("Bad Name", "tool"), "bad_name", BadNameText)
+	wantRefusal(t, add("mine"), "no_program", ToolNothingPickedText)
+	wantRefusal(t, add("mine", "nope"), "no_program", ToolNotInCheckText)
+	if err := add("mine", "tool", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	id = g.ready()
+	wantRefusal(t, add("mine", "tool"), "name_taken", "The library already has an entry named mine.")
+	// Only for tools: an MCP server of that name stays possible.
+	if err := g.mcpNameErr("eksctl"); err != nil {
+		t.Errorf("an MCP server: %v", err)
+	}
+}
+
+func TestAddToolUntickedProgramsAreNotLinked(t *testing.T) {
+	g := newToolEnv(t)
+	g.out = map[string]string{"tool": linuxAMD64, "bin/other": linuxAMD64}
+	e, err := g.add("mine", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Tool.Programs, []ToolProgram{{"other", "bin/other"}}) {
+		t.Errorf("programs %+v", e.Tool.Programs)
+	}
+	st, _ := g.tools.Store.State()
+	if got := g.dirNames("store/amd64/mine/" + st.Current["mine"]["amd64"] + "/bin"); !slices.Equal(got, []string{"other"}) {
+		t.Errorf("bin/ holds %q", got)
+	}
+}
+
+// An add behind a long install gives up with its request, and the check stays.
+func TestAddToolWaitsNoLongerThanItsRequest(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	id := g.ready()
+	g.set(func() { g.block = make(chan struct{}) })
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err := g.Add(ctx, id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web")
+	wantRefusal(t, err, "busy", ToolWaitText)
+	close(g.block)
+	g.waitState("shiptool", ToolReady)
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web"); err != nil {
+		t.Errorf("again: %v", err)
+	}
+}
+
+func TestInstallShippedIsAClick(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	// A project that ticks it, and a session that asks for it, start nothing.
+	picks := []config.LibraryPick{{Kind: config.LibraryKindTool, Name: "shiptool"}}
+	Resolve(g.svcEnv.st.List(), picks, nil, nil, "", ResolveEnv{})
+	if v := g.ToolStates()["shiptool"]; v != (ToolState{State: ToolNotInstalled}) || g.fetches != 0 || len(g.events) != 0 {
+		t.Errorf("state %+v, %d downloads, events %+v", v, g.fetches, g.events)
+	}
+	g.set(func() { g.block = make(chan struct{}) })
+	for range 2 { // a second click changes nothing
+		if err := g.InstallTool("shiptool", "web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := g.ToolStates()["shiptool"]; v.State != ToolInstalling {
+		t.Errorf("state %+v", v)
+	}
+	close(g.block)
+	if v := g.waitState("shiptool", ToolReady); v.Installed != "1.2.3" {
+		t.Errorf("%+v", v)
+	}
+	if err := g.InstallTool("shiptool", "web"); err != nil || len(g.tools.active("shiptool")) != 0 || g.fetches != 1 {
+		t.Errorf("%v, jobs %q, %d downloads", err, g.tools.active("shiptool"), g.fetches)
+	}
+	if e := g.events[0]; e.Actor != "web" || e.Entry != "shiptool" || e.Vid != "1.2.3" {
+		t.Errorf("event %+v", e)
+	}
+	if err := g.InstallTool("nope", "web"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such tool: %v", err)
+	}
+}
+
+// A new CuliBox pins a new version. The old one stays in use until a click, and is
+// named.
+func TestInstallAfterThePinChanged(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	e := &shipped[len(shipped)-1]
+	e.Tool = &ToolSpec{Version: "1.3", Programs: e.Tool.Programs, Files: slices.Clone(e.Tool.Files)}
+	for i := range e.Tool.Files {
+		e.Tool.Files[i].SHA256 = strings.Repeat("cd", 32)
+	}
+	if v := g.ToolStates()["shiptool"]; v != (ToolState{State: ToolReady, Installed: "1.2.3"}) {
+		t.Errorf("%+v", v)
+	}
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the new file is fetched", func() bool {
+		st, err := g.tools.Store.State()
+		return err == nil && st.Failed["shiptool"]["amd64"].Code == toolstore.CodeChecksum
+	})
+	if v := g.waitState("shiptool", ToolReady); v.Installed != "1.2.3" {
+		t.Errorf("a failed update took the old version: %+v", v)
+	}
+}
+
+func TestToolStates(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	e := goodTool()
+	e.Files = slices.DeleteFunc(e.Files, func(f ToolFile) bool { return f.Arch == "amd64" })
+	if len(e.Files) == 0 {
+		t.Fatal("goodTool has no arm64 file")
+	}
+	if err := g.svcEnv.st.Add(Entry{Name: "armonly", Kind: KindTool, Source: Source{Type: SourceRelease}, Tool: &e}, "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["armonly"]; v != (ToolState{State: ToolNoArch}) {
+		t.Errorf("%+v", v)
+	}
+	wantRefusal(t, g.InstallTool("armonly", "web"), "no_arch", "Not available for this computer's processor.")
+
+	g.set(func() { g.fetchErr = &toolstore.Refusal{Code: toolstore.CodeDownload} })
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.waitState("shiptool", ToolFailed); v.FailedCode != "download" || v.FailedText != "CuliBox could not download this file. Try again." {
+		t.Errorf("%+v", v)
+	}
+	lines, err := g.ToolLog("shiptool")
+	if err != nil || len(lines) == 0 || !strings.HasPrefix(lines[0], "Downloading github.com") {
+		t.Errorf("log %q, %v", lines, err)
+	}
+	if _, err := g.ToolLog("armonly"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no log: %v", err)
+	}
+
+	// Docker does not answer: the list does not fail and nothing starts.
+	g.set(func() { g.archErr = errors.New("no docker") })
+	if v := g.ToolStates()["shiptool"]; v.State != ToolFailed {
+		t.Errorf("%+v", v)
+	}
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	wantRefusal(t, g.InstallTool("shiptool", "web"), "container", ToolFailedText)
+}
+
+func TestCancelRunningJob(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.set(func() { g.block = make(chan struct{}) })
+	if err := g.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CancelTool("shiptool"); err != nil {
+		t.Fatal(err)
+	}
+	// What the user stopped has not failed.
+	g.waitState("shiptool", ToolNotInstalled)
+	if err := g.CancelTool("shiptool"); err != nil {
+		t.Errorf("nothing to cancel: %v", err)
+	}
+	if got := g.dirNames("tmp"); len(got) != 0 {
+		t.Errorf("tmp/ holds %q", got)
+	}
+}
+
+func TestRemoveCancelsAndSweeps(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	// Its files are lost, and it is being installed again.
+	if err := g.tools.Store.Uninstall("mine"); err != nil {
+		t.Fatal(err)
+	}
+	g.set(func() { g.block = make(chan struct{}) })
+	if err := g.InstallTool("mine", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Remove(KindTool, "mine", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.svcEnv.st.Get(KindTool, "mine"); ok {
+		t.Error("the entry is there")
+	}
+	if known, err := g.tools.Store.Entries(); err != nil || len(known) != 0 || len(g.dirNames("tmp")) != 0 || len(g.dirNames("logs/amd64")) != 0 {
+		t.Errorf("the store knows %q (%v), tmp/ %q, logs %q", known, err, g.dirNames("tmp"), g.dirNames("logs/amd64"))
+	}
+	// Any other kind goes the old way.
+	if err := g.svcEnv.st.Add(mcpEntry("kb"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Remove(KindMCP, "kb", "web"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUninstallRemovesEveryVersion(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	g.set(func() { g.arch, g.out = toolstore.ArchARM64, map[string]string{"tool": linuxARM64} })
+	g.advance(2 * toolArchTime) // the list asks for the processor again
+	g.eventually("the new processor is known", func() bool { return g.ToolStates()["shiptool"].State == ToolNotInstalled })
+	g.install("shiptool")
+	if a, b := g.dirNames("store/amd64/shiptool"), g.dirNames("store/arm64/shiptool"); len(a) != 1 || len(b) != 1 {
+		t.Fatalf("installed %q and %q", a, b)
+	}
+	if err := g.UninstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if known, err := g.tools.Store.Entries(); err != nil || len(known) != 0 {
+		t.Errorf("the store knows %q, %v", known, err)
+	}
+	if n := append(g.dirNames("logs/amd64"), g.dirNames("logs/arm64")...); len(n) != 0 {
+		t.Errorf("logs of %q", n)
+	}
+	if v, ok := g.ToolStates()["shiptool"]; !ok || v != (ToolState{State: ToolNotInstalled}) {
+		t.Errorf("state %+v, listed %v", v, ok)
+	}
+	if !slices.Equal(g.rows, []string{"uninstalled tool/shiptool"}) {
+		t.Errorf("rows %q", g.rows)
+	}
+	// Nothing left to uninstall: no row either.
+	if err := g.UninstallTool("shiptool", "web"); err != nil || len(g.rows) != 1 {
+		t.Errorf("%v, rows %q", err, g.rows)
+	}
+}
+
+func TestUninstallRefusedWhileInstalling(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.ship("later")
+	g.set(func() { g.block = make(chan struct{}) })
+	for _, n := range []string{"shiptool", "later"} { // one runs, one waits
+		if err := g.InstallTool(n, "web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"shiptool", "later"} {
+		wantRefusal(t, g.UninstallTool(n, "web"), "installing", n+" is installing. Cancel the install first.")
+	}
+	if len(g.rows) != 0 {
+		t.Errorf("rows %q", g.rows)
+	}
+	close(g.block)
+	g.waitState("shiptool", ToolReady)
+	g.waitState("later", ToolReady)
+}
+
+func TestUninstallAuditFailureChangesNothing(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	g.set(func() { g.auditErr = errors.New("no audit") })
+	if err := g.UninstallTool("shiptool", "web"); err == nil {
+		t.Error("uninstalled without its audit row")
+	}
+	g.waitState("shiptool", ToolReady)
+}
+
+func TestUninstallKeepsAHeldVersion(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	held := map[string]bool{"amd64/shiptool/1.2.3": true}
+	g.tools.Keep = func(arch, entry, vid string) bool { return held[arch+"/"+entry+"/"+vid] }
+	release := g.tools.Store.Hold("amd64", "shiptool", "1.2.3")
+	if err := g.UninstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["shiptool"]; v.State != ToolNotInstalled {
+		t.Errorf("state %+v", v)
+	}
+	release()
+	for _, want := range []int{1, 0} { // what keep names stays, then nothing does
+		if err := g.SweepTools(); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.dirNames("store/amd64/shiptool"); len(got) != want {
+			t.Errorf("left %q, want %d", got, want)
+		}
+		clear(held)
+	}
+}
+
+func TestInstallAfterUninstallTakesANewVid(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	release := g.tools.Store.Hold("amd64", "shiptool", "1.2.3")
+	defer release()
+	if err := g.UninstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.install("shiptool")
+	if got := g.dirNames("store/amd64/shiptool"); !slices.Equal(got, []string{"1.2.3", "1.2.3-2"}) {
+		t.Errorf("versions %q", got)
+	}
+	if v := g.ToolStates()["shiptool"]; v.Installed != "1.2.3" {
+		t.Errorf("shown as %+v", v)
+	}
+}
+
+func TestUninstallAddedToolRefused(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, g.UninstallTool("mine", "web"), "not_shipped", ToolRemoveInsteadText)
+	if v := g.ToolStates()["mine"]; v.State != ToolReady {
+		t.Errorf("%+v", v)
+	}
+}
+
+// CuliBox can stop between placing a tool's files and writing its entry.
+func TestSweepToolsRemovesWhatNoEntryNames(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	old := shipped
+	shipped = shipped[:len(shipped)-1]
+	defer func() { shipped = old }()
+	release, err := g.claimTool("shiptool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64")) != 1 {
+		t.Errorf("one that is being added: %v, store %q", err, g.dirNames("store/amd64"))
+	}
+	release()
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64")) != 0 {
+		t.Errorf("%v, store %q", err, g.dirNames("store/amd64"))
+	}
+}
+
+// A file that cannot be read may name the tools.
+func TestSweepToolsKeepsAllWhenTheLibraryIsDamaged(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.lib, FileName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(g.svcEnv.st.data, nil, g.now)
+	if err != nil || st.LoadErr() == nil {
+		t.Fatalf("%v, load error %v", err, st.LoadErr())
+	}
+	g.Service.st = st
+	if err := g.SweepTools(); err != nil || len(g.dirNames("store/amd64/mine")) != 1 {
+		t.Errorf("%v, store %q", err, g.dirNames("store/amd64/mine"))
+	}
+}
+
+// Every code of the store has its words, and only its own.
+func TestToolRefusalWords(t *testing.T) {
+	const gib = 1 << 30
+	for _, c := range []struct {
+		code  string
+		limit int64
+		want  string
+	}{
+		{"download", 0, "CuliBox could not download this file. Try again."},
+		{"too_large", 2 * gib, "This download is too large (limit: 2048 MB)."}, {"too_large", 0, "This download is too large (limit: 1024 MB)."},
+		{"redirect", 0, "The download moved to another site, which CuliBox does not follow."},
+		{"checksum", 0, "The downloaded file does not match the fingerprint. CuliBox kept nothing."},
+		{"address", 0, AddressNotValidText},
+		{"link_out", 0, "CuliBox did not install this: it contains a link to a file outside the tool."},
+		{"hard_link", 0, "CuliBox did not install this: it contains a hard link."},
+		{"device", 0, "CuliBox did not install this: it contains a device file."},
+		{"case_clash", 0, "CuliBox did not install this: two files have names that differ only in capital letters."},
+		{"too_many_files", 200000, "CuliBox did not install this: it holds too many files (limit: 200000)."},
+		{"too_big_unpacked", 2 * gib, "CuliBox did not install this: it is too large when unpacked (limit: 2 GB)."},
+		{"bad_name", 0, "CuliBox did not install this: it contains a file name CuliBox cannot keep."},
+		{"no_program", 0, "No program was found in this download."},
+		{"other_arch", 0, "This program is built for another kind of processor. Choose the publisher's file for Linux on arm64."},
+		{"other_system", 0, "This program is not built for Linux. Choose the publisher's file for Linux on arm64."},
+		{"disk", 2*gib + 1, "There is not enough free disk space for this (it needs 3 GB)."},
+		{"disk", 6 * gib, "There is not enough free disk space for this (it needs 6 GB)."},
+		{"disk", 0, "There is not enough free disk space for this."},
+		{"store_full", 20 * gib, "The tool store is full (limit: 20 GB). Uninstall a tool you do not use."},
+		{"timeout", 20, "The install took longer than 20 minutes and was stopped."},
+		{"cancelled", 0, "The install was cancelled."},
+		{"container", 0, ToolFailedText},
+	} {
+		got := toolRefusal(&toolstore.Refusal{Code: c.code, Limit: c.limit, Detail: toolMark}, toolstore.ArchARM64)
+		if got.Code != c.code || got.Text != c.want {
+			t.Errorf("%s %d: %q, want %q", c.code, c.limit, got.Text, c.want)
+		}
+	}
+}
+
+func TestShowToolText(t *testing.T) {
+	for in, want := range map[string]string{
+		"bin/tool": "bin/tool", "a\nb": `a\nb`, "a\u202eb": `a\u202eb`, "\xff": `\ufffd`, "é": "é",
+		strings.Repeat("x", 300): strings.Repeat("x", 201) + "...",
+	} {
+		if got := showToolText(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

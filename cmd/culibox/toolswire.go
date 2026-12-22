@@ -1,0 +1,96 @@
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"time"
+
+	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/toolstore"
+)
+
+// newLibraryTools opens the tool store (<state root>/tools) and builds what
+// installs into it. The store is under the state root and not in the data
+// folder's own spelling, because boxes mount its versions: on macOS that is the
+// path the box VM shares. run is toolstore.DockerExec, or a test's.
+func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (*library.Tools, error) {
+	st, err := toolstore.Open(layer.stateRoot, nil)
+	if err != nil {
+		return nil, err
+	}
+	facts := toolstore.NewImageFacts(layer.prober(image), run, instance)
+	d := egress.PinnedDialer{}
+	return &library.Tools{
+		Store: st,
+		Image: facts,
+		Runner: &toolstore.Runner{Docker: layer.dockerBin, Args: layer.dockerArgs, Instance: instance, Store: st, Exec: run, Facts: facts, Audit: audit,
+			Fetch: func(ctx context.Context, rawURL, wantSHA string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (toolstore.FetchResult, error) {
+				return toolstore.Fetch(ctx, d, rawURL, wantSHA, limit, dst, name, progress)
+			}},
+		Fingerprint: func(ctx context.Context, checksumsURL, file string) (string, error) {
+			return toolstore.FingerprintFrom(ctx, d, checksumsURL, file)
+		},
+		Published: func(ctx context.Context, rawURL string) (time.Time, bool) { return toolstore.Published(ctx, d, rawURL) },
+	}, nil
+}
+
+// wireLibraryTools gives the Library its tool store and starts the store's
+// clean-ups. It reports false, and the Library works without tools, when there is
+// no Library, no box layer to install with, or a store that cannot open.
+func wireLibraryTools(svc *library.Service, layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (stop func(), on bool) {
+	if svc == nil || layer == nil {
+		return nil, false
+	}
+	tools, err := newLibraryTools(layer, image, instance, audit, run)
+	if err != nil {
+		log.Printf("library: installing tools is off: %v", err)
+		return nil, false
+	}
+	svc.SetTools(tools)
+	return startLibraryTools(tools.Runner.Boot, svc.SweepTools, librarySweepEvery, log.Printf), true
+}
+
+// startLibraryTools cleans up after the last run, which asks docker and so must
+// not hold the start back (a job submitted meanwhile waits for it), and then
+// removes the versions nobody uses, now and every `every`. The returned stop ends
+// it and waits, bounded.
+func startLibraryTools(boot func(context.Context) error, sweep func() error, every time.Duration, logf func(string, ...any)) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// What it could not remove is tried again before the next job.
+		if err := boot(ctx); err != nil && ctx.Err() == nil {
+			logf("library: cleaning up after interrupted installs: %v", err)
+		}
+		t := time.NewTicker(every)
+		defer t.Stop()
+		var failed logOnChange
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			msg := ""
+			if err := sweep(); err != nil {
+				msg = err.Error()
+			}
+			if failed.changed(msg) {
+				logf("library: removing tools that are not used: %s", msg)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(retentionStopWait):
+		}
+	}
+}

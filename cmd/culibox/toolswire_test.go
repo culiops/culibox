@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/web"
+)
+
+var _ web.LibraryToolService = (*library.Service)(nil)
+
+// The tool store is made under the state root, which boxes mount from, and what an
+// earlier run left in it is cleaned up without holding the start back.
+func TestWireLibraryTools(t *testing.T) {
+	data, state := t.TempDir(), t.TempDir()
+	_, svc, _, err := newLibrary(data, state, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(state, "tools", "tmp", "job-0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	asked, answer := make(chan []string, 16), make(chan struct{})
+	docker := func(ctx context.Context, argv, _ []string, _ io.Reader, _, _ io.Writer) error {
+		asked <- slices.Clone(argv)
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}
+	layer := &boxLayer{dockerBin: "/usr/bin/docker", dockerArgs: []string{"--context", "here"}, stateRoot: state}
+	stop, on := wireLibraryTools(svc, layer, "img:1", "DEV", nil, docker)
+	if !on || stop == nil {
+		t.Fatal("the tool store is off")
+	}
+	defer stop()
+	if argv := <-asked; !slices.Equal(argv[:3], []string{"/usr/bin/docker", "--context", "here"}) {
+		t.Errorf("docker was asked %q", argv)
+	}
+	for _, d := range []string{"store", "tmp", "logs"} {
+		if fi, err := os.Lstat(filepath.Join(state, "tools", d)); err != nil || !fi.IsDir() {
+			t.Errorf("tools/%s: %v", d, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(data, "tools")); !os.IsNotExist(err) {
+		t.Errorf("a store in the data folder: %v", err)
+	}
+	if svc.ToolStates() == nil {
+		t.Error("the service has no tool store")
+	}
+	close(answer)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Lstat(left); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("what the last run left is still there")
+		}
+	}
+}
+
+func TestWireLibraryToolsOff(t *testing.T) {
+	data, state := t.TempDir(), t.TempDir()
+	_, svc, _, err := newLibrary(data, state, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	layer := &boxLayer{dockerBin: "docker", stateRoot: state}
+	if _, on := wireLibraryTools(nil, layer, "img:1", "DEV", nil, nil); on {
+		t.Error("on without the Library")
+	}
+	if _, on := wireLibraryTools(svc, nil, "img:1", "DEV", nil, nil); on {
+		t.Error("on without docker")
+	}
+	if said.Len() != 0 {
+		t.Errorf("said %q", said.String())
+	}
+	// A store that cannot open turns off the tools alone.
+	if err := os.WriteFile(filepath.Join(state, "tools"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, on := wireLibraryTools(svc, layer, "img:1", "DEV", nil, nil); on || !strings.Contains(said.String(), "installing tools is off") {
+		t.Errorf("on %v, said %q", on, said.String())
+	}
+	if svc.ToolStates() != nil {
+		t.Error("the service has a tool store")
+	}
+}
+
+// The boot clean-up comes before the first sweep, and the sweep runs also when
+// docker could not be asked. The same error is said once.
+func TestStartLibraryTools(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var steps, said []string
+		stop := startLibraryTools(
+			func(context.Context) error { steps = append(steps, "boot"); return errors.New("no docker") },
+			func() error { steps = append(steps, "sweep"); return errors.New("in use") },
+			time.Minute, func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+		time.Sleep(2*time.Minute + time.Second)
+		stop()
+		n := len(steps)
+		time.Sleep(5 * time.Minute)
+		if got := strings.Join(steps, ","); got != "boot,sweep,sweep,sweep" || len(steps) != n {
+			t.Errorf("steps %s", got)
+		}
+		want := []string{"library: cleaning up after interrupted installs: no docker", "library: removing tools that are not used: in use"}
+		if !slices.Equal(said, want) {
+			t.Errorf("said %q", said)
+		}
+	})
+}
+
+// A stop while docker does not answer ends the clean-up and says nothing.
+func TestStopLibraryToolsDuringTheBoot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stop := startLibraryTools(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			func() error { t.Error("swept after the stop"); return nil }, time.Minute, t.Errorf)
+		synctest.Wait()
+		stop()
+	})
+}
+
+func TestAwaitShutdownStopsTheLibraryTools(t *testing.T) {
+	var steps []string
+	stop := make(chan os.Signal, 1)
+	stop <- syscall.SIGTERM
+	awaitShutdown(stop, shutdownSteps{
+		DetachAll:        func() int { return 0 },
+		StopAnalytics:    func() {},
+		StopLibraryTools: func() { steps = append(steps, "tools") },
+		StopLibrary:      func() { steps = append(steps, "library") },
+		ShutdownHTTP:     func(context.Context) error { steps = append(steps, "http"); return nil },
+	}, func(string, ...any) {})
+	if got := strings.Join(steps, ","); got != "tools,library,http" {
+		t.Errorf("steps = %s", got)
+	}
+}

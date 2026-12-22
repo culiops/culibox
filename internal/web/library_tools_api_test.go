@@ -1,0 +1,243 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/toolstore"
+)
+
+type fakeLibraryTools struct {
+	calls   []string
+	err     error
+	res     library.CheckResult
+	running *library.RunningCheck
+	log     []string
+	states  map[string]library.ToolState
+}
+
+func (f *fakeLibraryTools) call(s ...string) error {
+	f.calls = append(f.calls, strings.Join(s, " "))
+	return f.err
+}
+func (f *fakeLibraryTools) CheckState(id string) (library.CheckResult, error) {
+	return f.res, f.call("state", id)
+}
+func (f *fakeLibraryTools) CancelCheck(id string) error { return f.call("cancel check", id) }
+func (f *fakeLibraryTools) RunningCheck() (library.RunningCheck, bool) {
+	if f.running == nil {
+		return library.RunningCheck{}, false
+	}
+	return *f.running, true
+}
+func (f *fakeLibraryTools) InstallTool(n, actor string) error   { return f.call("install", n, actor) }
+func (f *fakeLibraryTools) CancelTool(n string) error           { return f.call("cancel", n) }
+func (f *fakeLibraryTools) UninstallTool(n, actor string) error { return f.call("uninstall", n, actor) }
+func (f *fakeLibraryTools) ToolLog(n string) ([]string, error)  { return f.log, f.call("log", n) }
+func (f *fakeLibraryTools) ToolStates() map[string]library.ToolState {
+	return f.states
+}
+
+var toolRoutes = []struct{ method, path, call string }{
+	{"POST", "/api/library/entries/tool/tofu/install", "install tofu web"},
+	{"POST", "/api/library/entries/tool/tofu/uninstall", "uninstall tofu web"},
+	{"POST", "/api/library/entries/tool/tofu/cancel", "cancel tofu"},
+	{"GET", "/api/library/entries/tool/tofu/log", "log tofu"},
+	{"GET", "/api/library/check/abc", "state abc"},
+	{"DELETE", "/api/library/check/abc", "cancel check abc"},
+}
+
+// toolReq is a request as the page's own browser sends it.
+func toolReq(method, path string) *http.Request {
+	origin := "http://" + host
+	if method == "GET" {
+		origin = ""
+	}
+	return storeReq(method, path, "", origin, credCookie)
+}
+
+func TestToolRoutesBrowserOnly(t *testing.T) {
+	f := &fakeLibraryTools{log: []string{"a line"}}
+	s := &Server{Library: &fakeLibrary{}, LibraryTools: f}
+	for _, rt := range toolRoutes {
+		reqs := map[string]*http.Request{
+			"API token":      storeReq(rt.method, rt.path, "", "http://"+host, credBearer),
+			"no credential":  storeReq(rt.method, rt.path, "", "http://"+host, credNone),
+			"foreign origin": storeReq(rt.method, rt.path, "", "https://evil.example", credCookie),
+		}
+		cross := storeReq(rt.method, rt.path, "", "", credCookie)
+		cross.Header.Set("Sec-Fetch-Site", "cross-site")
+		reqs["cross-site"] = cross
+		for name, r := range reqs {
+			if w := do(s.handleLibrarySub, r); w.Code != 403 || !strings.Contains(w.Body.String(), libBrowserOnlyMsg) {
+				t.Errorf("%s %s as %s: %d %s", rt.method, rt.path, name, w.Code, w.Body)
+			}
+		}
+		if len(f.calls) != 0 {
+			t.Fatalf("%s %s: a refused request did %q", rt.method, rt.path, f.calls)
+		}
+		if w := do(s.handleLibrarySub, toolReq(rt.method, rt.path)); w.Code >= 300 || !slices.Equal(f.calls, []string{rt.call}) {
+			t.Errorf("%s %s: %d %s, calls %q", rt.method, rt.path, w.Code, w.Body, f.calls)
+		}
+		f.calls = nil
+		// Another method, and no tool store.
+		if w := do(s.handleLibrarySub, toolReq("PUT", rt.path)); w.Code != 405 || !strings.Contains(w.Header().Get("Allow"), rt.method) {
+			t.Errorf("PUT %s: %d %v", rt.path, w.Code, w.Header())
+		}
+		if w := do((&Server{Library: &fakeLibrary{}}).handleLibrarySub, toolReq(rt.method, rt.path)); w.Code != 404 {
+			t.Errorf("%s %s without tools: %d", rt.method, rt.path, w.Code)
+		}
+	}
+	for _, p := range []string{"/api/library/check/", "/api/library/entries/tool/tofu/other", "/api/library/entries/tool/Bad_Name/install",
+		"/api/library/entries/skill/tofu/install"} {
+		if w := do(s.handleLibrarySub, toolReq("POST", p)); w.Code != 404 || len(f.calls) != 0 {
+			t.Errorf("%s: %d, calls %q", p, w.Code, f.calls)
+		}
+	}
+}
+
+func TestToolRouteErrors(t *testing.T) {
+	f := &fakeLibraryTools{}
+	s := &Server{Library: &fakeLibrary{}, LibraryTools: f}
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{&library.Refusal{Code: "installing", Text: "words"}, 409, "installing"},
+		{&library.Refusal{Code: "busy", Text: "words"}, 429, "busy"},
+		{&library.Refusal{Code: "no_arch", Text: "words"}, 422, "no_arch"},
+		{fmt.Errorf("%w: tool tofu", library.ErrNotFound), 404, "not_found"},
+		{errors.New("/a/path"), 500, "failed"},
+	} {
+		f.err = c.err
+		quietLog(t)
+		w := do(s.handleLibrarySub, toolReq("POST", "/api/library/entries/tool/tofu/uninstall"))
+		var got struct{ Error, Code string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != c.status || got.Code != c.code || strings.Contains(got.Error, "/a/") {
+			t.Errorf("%v: %d %+v %v", c.err, w.Code, got, err)
+		}
+	}
+	f.err = library.ErrCheckExpired
+	if w := do(s.handleLibrarySub, toolReq("GET", "/api/library/check/abc")); w.Code != 410 || !strings.Contains(w.Body.String(), "check_expired") {
+		t.Errorf("an expired check: %d %s", w.Code, w.Body)
+	}
+	f.err = library.ErrNotFound
+	if w := do(s.handleLibrarySub, toolReq("GET", "/api/library/entries/tool/tofu/log")); w.Code != 404 || !strings.Contains(w.Body.String(), libToolNoLogMsg) {
+		t.Errorf("no log: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestToolLogIsText(t *testing.T) {
+	s := &Server{Library: &fakeLibrary{}, LibraryTools: &fakeLibraryTools{log: []string{"<b>one", "two"}}}
+	w := do(s.handleLibrarySub, toolReq("GET", "/api/library/entries/tool/tofu/log"))
+	if w.Body.String() != "<b>one\ntwo\n" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("%q %v", w.Body, w.Header())
+	}
+}
+
+func TestToolCheckAndAddBodies(t *testing.T) {
+	l := &fakeLibrary{checkRes: library.CheckResult{Check: "abc", Kind: library.KindTool, Tool: &library.CheckTool{State: "working"}}}
+	s := &Server{Library: l, LibraryTools: &fakeLibraryTools{res: library.CheckResult{Check: "abc", Kind: library.KindTool,
+		Tool: &library.CheckTool{State: "refused", Code: "checksum", Text: "words"}}}}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		return do(s.handleLibrarySub, storeReq("POST", path, body, "http://"+host, credCookie))
+	}
+	w := post("/api/library/check", `{"address":"https://example.com/t.zip","fingerprint":"abcd"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"tool":{"state":"working"`) || l.checkReq.Fingerprint != "abcd" || l.checkReq.Actor != storeActor {
+		t.Errorf("%d %s, asked %+v", w.Code, w.Body, l.checkReq)
+	}
+	// The end of a check that was refused is an answer like any other.
+	w = do(s.handleLibrarySub, toolReq("GET", "/api/library/check/abc"))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"code":"checksum","text":"words"`) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	w = post("/api/library/add", `{"check":"abc","name":"tofu","version":"1.2.3","programs":["tofu","x"]}`)
+	if want := (library.AddPick{Name: "tofu", Version: "1.2.3", Programs: []string{"tofu", "x"}}); w.Code != 201 || !reflect.DeepEqual(l.addPick, want) {
+		t.Errorf("%d %s, picked %+v", w.Code, w.Body, l.addPick)
+	}
+}
+
+func TestLibraryListNamesTheRunningCheck(t *testing.T) {
+	f := &fakeLibraryTools{states: map[string]library.ToolState{
+		"tofu": {State: "failed", FailedCode: "checksum", FailedText: "words"}, "k9s": {State: "ready", Installed: "0.50"}}}
+	tool := func(name string) library.Entry {
+		return library.Entry{Name: name, Kind: library.KindTool, Source: library.Source{Type: library.SourceRelease}, Tool: &library.ToolSpec{Version: "1"}}
+	}
+	mcp := library.Entry{Name: "tofu", Kind: library.KindMCP, Source: library.Source{Type: "url", URL: "https://mcp.example.com"}}
+	s := &Server{Library: &fakeLibrary{entries: []library.Entry{tool("tofu"), tool("k9s"), mcp}}}
+	list := func() string {
+		t.Helper()
+		w := do(s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie))
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if b := list(); strings.Contains(b, `"state"`) || strings.Contains(b, `"checking"`) {
+		t.Errorf("without a tool store: %s", b)
+	}
+	s.LibraryTools = f
+	if b := list(); strings.Contains(b, `"checking"`) || !strings.Contains(b, `"state":"failed","failed_code":"checksum","failed_text":"words"`) ||
+		!strings.Contains(b, `"state":"ready","installed":"0.50"`) {
+		t.Errorf("%s", b)
+	}
+	f.running = &library.RunningCheck{ID: "abc", Address: "https://example.com/t.zip"}
+	if b := list(); !strings.Contains(b, `"checking":{"id":"abc","address":"https://example.com/t.zip"}`) {
+		t.Errorf("%s", b)
+	}
+}
+
+func TestLibraryToolAudit(t *testing.T) {
+	rec := &fakeCredRec{}
+	audit := LibraryToolAudit(rec)
+	for _, e := range []toolstore.AuditEvent{
+		{Action: "install_failed", Job: "j", Entry: "tofu", Vid: "1.2.3-2", Arch: toolstore.ArchAMD64, Code: "checksum", Actor: "web"},
+		{Action: "check_started", Job: "j", Arch: toolstore.ArchARM64, Actor: "web", Check: true},
+	} {
+		if err := audit(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []broker.CredEvent{
+		{Action: "install_failed", Kind: "library", Name: "tool/tofu", Actor: "web", Detail: "1.2.3-2 · amd64 · checksum"},
+		{Action: "check_started", Kind: "library", Name: "tool", Actor: "web", Detail: "arm64"},
+	}
+	if !reflect.DeepEqual(rec.events, want) {
+		t.Errorf("rows %+v", rec.events)
+	}
+	rec.err = errors.New("no row")
+	if audit(toolstore.AuditEvent{}) == nil {
+		t.Error("an error of the audit is lost")
+	}
+}
+
+// A project that ticks a tool installs nothing when it is saved, and keeps its tick
+// when the tool is uninstalled: only a removal from the library takes it out.
+func TestUninstallKeepsProjectPicks(t *testing.T) {
+	g := newLibRig(t)
+	f := &fakeLibraryTools{}
+	g.s.LibraryTools = f
+	pick := config.LibraryPick{Kind: "tool", Name: "tofu"}
+	g.project(t, "p", pick)
+	if len(f.calls) != 0 {
+		t.Errorf("saving the project did %q", f.calls)
+	}
+	g.rec.events = nil
+	if w := g.call("POST", "/api/library/entries/tool/tofu/uninstall", ""); w.Code != 204 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if p, _ := g.pm.Get("p"); !reflect.DeepEqual(p.Library, []config.LibraryPick{pick}) || len(g.rec.events) != 0 {
+		t.Errorf("picks %+v, rows %+v", p.Library, g.rec.events)
+	}
+}

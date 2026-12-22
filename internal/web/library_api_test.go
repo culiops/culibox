@@ -1284,6 +1284,7 @@ func TestLibraryCheckBodyPlugin(t *testing.T) {
 		{`{"address":"https://github.com/o/r","skills":true}`, library.CheckRequest{Address: "https://github.com/o/r", Skills: true}},
 		{`{"address":"https://github.com/o/r","plugin":"p","skills":true}`, library.CheckRequest{Address: "https://github.com/o/r", Plugin: "p", Skills: true}},
 	} {
+		c.want.Actor = storeActor
 		g.lib.checkReq = library.CheckRequest{}
 		if w := g.call("POST", "/api/library/check", c.body); w.Code != 200 {
 			t.Fatalf("%s: %d %s", c.body, w.Code, w.Body)

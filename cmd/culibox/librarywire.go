@@ -323,7 +323,7 @@ func (l libraryService) Add(ctx context.Context, id string, p library.AddPick, a
 	return l.svc.Add(ctx, id, p, actor)
 }
 func (l libraryService) Remove(k library.Kind, name, actor string) error {
-	return l.st.Remove(k, name, actor)
+	return l.svc.Remove(k, name, actor) // a tool's files go with it
 }
 func (l libraryService) File(k library.Kind, name, rel string) ([]byte, error) {
 	return l.svc.File(k, name, rel)

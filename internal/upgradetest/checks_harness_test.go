@@ -113,6 +113,12 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 		Rule{Pattern: p("default-account.json"), Why: "Library slice 2: the default account's inherit tick",
 			AllowNew: true, CheckNew: regularFile("default-account.json")},
 	)
+	for _, d := range []string{"tools", "tools/store", "tools/tmp", "tools/logs"} {
+		rules = append(rules, Rule{Pattern: p(d), Why: "Library tool store (slice 3b): created at start, empty until a tool is installed",
+			AllowNew: true, CheckNew: newFolder(d)})
+	}
+	rules = append(rules, Rule{Pattern: p("tools/state.json"), Why: "Library tool store (slice 3b): the versions in use",
+		AllowNew: true, CheckNew: regularFile("tools/state.json")})
 	rules = append(rules,
 		Rule{Pattern: p("library-sessions"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
 		Rule{Pattern: p("library-sessions/**"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},

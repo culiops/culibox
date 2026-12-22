@@ -82,7 +82,7 @@ func TestCategoryOfRelUsesTopLevelOnly(t *testing.T) {
 }
 
 func TestCategoryOfLibrary(t *testing.T) {
-	for _, name := range []string{"library", "library-sessions"} {
+	for _, name := range []string{"library", "library-sessions", "tools"} {
 		if got := categoryOf(name, true); got != "bundle" {
 			t.Errorf("categoryOf(%q, dir) = %q, want bundle", name, got)
 		}
