@@ -277,10 +277,7 @@ func (s *Store) place(arch, entry, vid, tmpRel string, rec Record, commit func()
 	}
 	defer root.Close()
 	// What the last step would refuse is refused before the tree is touched.
-	s.mu.Lock()
-	_, err = s.vacant(root, rel)
-	s.mu.Unlock()
-	if err != nil {
+	if err := s.vacantNow(root, rel); err != nil {
 		return err
 	}
 	if err := checkStaged(root, tmpRel); err != nil {
@@ -316,6 +313,14 @@ func (s *Store) place(arch, entry, vid, tmpRel string, rec Record, commit func()
 		return err
 	}
 	return s.publish(root, arch, entry, vid, tmpRel, rel)
+}
+
+// vacantNow is vacant for a caller without mu.
+func (s *Store) vacantNow(root *os.Root, rel string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.vacant(root, rel)
+	return err
 }
 
 // vacant reads state.json and refuses a version that is already at rel. The
@@ -955,7 +960,8 @@ func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
 // walk calls fn for everything in dir, a folder before its contents, and never
 // follows a link. Each folder is opened once, as its own Root, and fn works by
 // name in it: a path from the top would be opened part by part for every file.
-// rel is dir's path, for errors. Something that goes away during the walk is
+// rel is dir's path, for errors: a name in it comes from a download, so an error
+// holds it quoted and only there. Something that goes away during the walk is
 // skipped: a running job writes in tmp/. visit, when not nil, is told of
 // everything the walk meets, before fn: a store's test hook.
 func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
@@ -964,7 +970,7 @@ func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.R
 		return nil
 	}
 	if err != nil {
-		return err
+		return walkError(rel, err)
 	}
 	for _, d := range ents {
 		name := d.Name()
@@ -973,7 +979,7 @@ func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.R
 			visit(at)
 		}
 		if err := fn(dir, name, d.Type()); err != nil {
-			return fmt.Errorf("toolstore: %s: %w", at, err)
+			return walkError(at, err)
 		}
 		if !d.IsDir() {
 			continue
@@ -983,7 +989,7 @@ func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.R
 			continue
 		}
 		if err != nil {
-			return err
+			return walkError(at, err)
 		}
 		err = walk(sub, at, visit, fn)
 		sub.Close()
@@ -992,6 +998,10 @@ func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.R
 		}
 	}
 	return nil
+}
+
+func walkError(at string, err error) error {
+	return fmt.Errorf("toolstore: %s: %w", quoteToolName(at), diskCause(err))
 }
 
 // seal gives a staged tree the store's modes: folders 0700, files 0500 when

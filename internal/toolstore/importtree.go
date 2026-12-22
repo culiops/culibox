@@ -473,11 +473,14 @@ type WrapperCode string
 // WrapperNone is a tool whose programs run as they are.
 const WrapperNone WrapperCode = ""
 
+// validWrapper reports whether w names a wrapper this package has.
+func validWrapper(w WrapperCode) bool { return w == WrapperNone }
+
 // MakeBin makes the bin/ folder of the imported tree rel: one link per named
 // program, and nothing for the other programs the tool holds. A program is a file
 // that can be run, or a link that ends at one, both inside files/.
 func MakeBin(root *os.Root, rel string, programs []Program, wrapper WrapperCode) error {
-	if wrapper != WrapperNone {
+	if !validWrapper(wrapper) {
 		return fmt.Errorf("toolstore: no wrapper %q", wrapper)
 	}
 	if len(programs) == 0 {

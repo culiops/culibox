@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,13 +135,14 @@ func (d *jobDocker) left() int {
 type jobImage struct {
 	programImage
 	idHook, hasHook func()
+	idErr           error
 }
 
 func (f *jobImage) ImageID() (string, error) {
 	if f.idHook != nil {
 		f.idHook()
 	}
-	return testImageID, nil
+	return testImageID, f.idErr
 }
 
 func (f *jobImage) Has(names []string) (map[string]bool, error) {
@@ -283,7 +285,7 @@ func (g *jobRig) actions() []string {
 	defer g.mu.Unlock()
 	var out []string
 	for _, e := range g.rows {
-		out = append(out, strings.TrimSuffix(strings.Join([]string{e.Action, e.Entry, e.Code}, " "), " "))
+		out = append(out, strings.TrimRight(strings.Join([]string{e.Action, e.Entry, e.Code}, " "), " "))
 	}
 	return out
 }
@@ -489,11 +491,19 @@ func TestRunnerSameEntryOnce(t *testing.T) {
 func TestRunnerSubmitRefuses(t *testing.T) {
 	g := newJobRig(t)
 	for name, change := range map[string]func(*Job){
-		"entry":     func(j *Job) { j.Entry = "../x" },
-		"vid":       func(j *Job) { j.Vid = "a/b" },
-		"arch":      func(j *Job) { j.Arch = "riscv64" },
-		"programs":  func(j *Job) { j.Programs = nil },
-		"bare name": func(j *Job) { j.Check, j.Format, j.Programs = true, "bare", nil },
+		"entry":      func(j *Job) { j.Entry = "../x" },
+		"vid":        func(j *Job) { j.Vid = "a/b" },
+		"arch":       func(j *Job) { j.Arch = "riscv64" },
+		"programs":   func(j *Job) { j.Programs = nil },
+		"bare name":  func(j *Job) { j.Check, j.Format, j.Programs = true, "bare", nil },
+		"wrapper":    func(j *Job) { j.Wrapper = "nobody" },
+		"format":     func(j *Job) { j.Format = "rar" },
+		"no format":  func(j *Job) { j.Format = "" },
+		"strip":      func(j *Job) { j.Strip = -1 },
+		"size":       func(j *Job) { j.Size = -1 },
+		"zip strip":  func(j *Job) { j.Format, j.Strip = "zip", 1 },
+		"zip excl":   func(j *Job) { j.Format, j.Exclude = "zip", []string{"a"} },
+		"bare strip": func(j *Job) { j.Format, j.Strip = "bare", 1 },
 	} {
 		j := toolJob("a")
 		change(&j)
@@ -567,6 +577,9 @@ func TestRunnerTimeoutAndCancelRemoveTheContainer(t *testing.T) {
 					t.Errorf("%s: the cancel took %v", name, took-time.Minute)
 				}
 				g.wantNothing()
+				if slices.Contains(st.Log, "Placing it in the store") {
+					t.Errorf("%s: it went on to the next step: %q", name, st.Log)
+				}
 				if removed := g.docker.seen("rm") > 0; removed != strings.HasSuffix(name, "container") {
 					t.Errorf("%s: docker calls %q", name, g.docker.calls)
 				}
@@ -706,7 +719,7 @@ func TestRunnerLogCapAndNoQuery(t *testing.T) {
 	}
 	st := g.wantFailed(g.submit(toolJob("tofu")), CodeContainer)
 
-	b, err := os.ReadFile(filepath.Join(g.dir, "logs/tofu/1.2.3.log"))
+	b, err := os.ReadFile(filepath.Join(g.dir, "logs/amd64/tofu/1.2.3.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -714,10 +727,10 @@ func TestRunnerLogCapAndNoQuery(t *testing.T) {
 	if len(b) > 256<<10 || len(b) < 200<<10 {
 		t.Errorf("the log is %d bytes", len(b))
 	}
-	if want := `tar: bad\x1b[2J\u202egpj\u2028x\u009b\xff\ré` + "\n"; !strings.Contains(text, want) {
+	if want := `| tar: bad\x1b[2J\u202egpj\u2028x\u009b\xff\ré` + "\n"; !strings.Contains(text, want) {
 		t.Errorf("no line %q in\n%s", want, text[:600])
 	}
-	for _, want := range []string{"github.com/o/r/releases/download/v1.2.3/tool.tar.gz", "\nline 0\n", "\nline 39999\n", "left out"} {
+	for _, want := range []string{"github.com/o/r/releases/download/v1.2.3/tool.tar.gz", "\n| line 0\n", "\n| line 39999\n", "left out"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the log has no %q", want)
 		}
@@ -725,13 +738,13 @@ func TestRunnerLogCapAndNoQuery(t *testing.T) {
 	if strings.Contains(text, fetchMark) || strings.Contains(text, "?sig") {
 		t.Error("the log holds the query of the address")
 	}
-	if len(st.Log) != 40 || !strings.HasPrefix(st.Log[0], "line 399") {
+	if len(st.Log) != 40 || !strings.HasPrefix(st.Log[0], "| line 399") {
 		t.Errorf("%d log lines, first %q", len(st.Log), st.Log[0])
 	}
 	if s, err := g.Store.State(); err != nil || s.Failed["tofu"][ArchAMD64].Code != CodeContainer {
 		t.Errorf("state.json %+v, %v", s, err)
 	}
-	if fi, err := os.Stat(filepath.Join(g.dir, "logs/tofu/1.2.3.log")); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(filepath.Join(g.dir, "logs/amd64/tofu/1.2.3.log")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("log mode %v, %v", fi.Mode(), err)
 	}
 	g.wantNothing()
@@ -744,17 +757,25 @@ func TestJobLogBounds(t *testing.T) {
 	}{{"one line without an end", "\u00e9", 5000}, {"escaped", "\x01", 5000}, {"lines", "ab\n", 5000}, {"small", "x", 10}} {
 		l := &jobLog{max: 1000}
 		for range c.n {
-			io.WriteString(l, c.unit)
+			io.WriteString(containerLog{l}, c.unit)
 		}
 		text := l.text()
-		if len(text) > 1000 || !utf8.ValidString(text) || (c.n == 10) != (text == strings.Repeat("x", 10)) {
+		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+			if !strings.HasPrefix(line, "| ") && !strings.HasSuffix(line, " bytes left out]") {
+				t.Errorf("%s: the line %.40q could be CuliBox's own", c.name, line)
+			}
+		}
+		if len(text) > 1000 || !utf8.ValidString(text) || (c.n == 10) != (text == "| "+strings.Repeat("x", 10)) {
 			t.Errorf("%s: %d bytes, valid %v", c.name, len(text), utf8.ValidString(text))
 		}
 	}
 	l := &jobLog{max: 1000}
-	io.WriteString(l, "half\xc3")
+	io.WriteString(containerLog{l}, "half\xc3")
 	l.line("two\nlines")
-	if got, want := l.text(), "half\\xc3\ntwo; lines\n"; got != want {
+	// The container's lines can never look like CuliBox's own.
+	io.WriteString(containerLog{l}, "Done\n\n\xc3")
+	l.line("end")
+	if got, want := l.text(), "| half\\xc3\ntwo; lines\n| Done\n| \n| \\xc3\nend\n"; got != want {
 		t.Errorf("text %q, want %q", got, want)
 	}
 }
@@ -951,56 +972,129 @@ func TestJobMachOLeavesNothing(t *testing.T) {
 	g.wantNothing()
 }
 
-func TestJobDiskCheckedTwice(t *testing.T) {
+// needOf is the ruled formula: the floor, and twice what the tool can take.
+func needOf(lim Limits, size int64) int64 { return lim.FreeBytes + 2*min(lim.UnpackedBytes, 8*size) }
+
+func TestJobDiskNeed(t *testing.T) {
 	g := newJobRig(t)
-	lim := g.Store.Limits
-	const size = int64(len(jobBody))
-	// What the volume and the imported tree can both take, and the floor.
-	need := lim.FreeBytes + 2*lim.UnpackedBytes
-	var free uint64
-	g.Store.free = func(dir string) (uint64, error) {
-		if dir != g.dir {
-			t.Errorf("asked about %s", dir)
+	const gib = int64(1) << 30
+	for _, c := range []struct {
+		format     string
+		size, want int64
+	}{
+		{"tar.gz", 0, 2 * gib}, {"tar.gz", 10 << 20, 2*gib + 160<<20}, {"zip", 256 << 20, 6 * gib},
+		{"tar.xz", 1 << 62, 6 * gib}, {"bare", 100 << 20, 2*gib + 200<<20}, {"bare", 1 << 62, 4 * gib},
+	} {
+		if got := g.diskNeed(Job{Format: c.format}, c.size); got != c.want {
+			t.Errorf("%s of %d bytes needs %d, want %d", c.format, c.size, got, c.want)
 		}
-		return free, nil
 	}
-	fetched := 0
-	g.Fetch = func(_ context.Context, _, _ string, _ int64, dst *os.Root, name string, _ func(done, total int64)) (FetchResult, error) {
-		fetched++
-		free = uint64(need+size) - 1 // something else filled the disk meanwhile
-		return saveDownload(dst, name)
+}
+
+func TestJobDiskCheckedTwice(t *testing.T) {
+	lim := DefaultLimits()
+	const size = int64(len(jobBody))
+	real := needOf(lim, size)
+	for _, c := range []struct {
+		name            string
+		declared        int64 // Job.Size
+		length          int64 // what the server says
+		before, after   int64 // free disk
+		fetched, copied bool
+		limit           int64
+	}{
+		{"declared size", 1 << 20, 0, needOf(lim, 1<<20) - 1, 0, false, false, needOf(lim, 1<<20)},
+		{"content length", 0, 1 << 20, needOf(lim, 1<<20) - 1, 0, true, false, needOf(lim, 1<<20)},
+		{"no size, floor", 0, 0, lim.FreeBytes - 1, 0, false, false, lim.FreeBytes},
+		{"no size, second look", 0, 0, lim.FreeBytes, lim.FreeBytes, true, true, real},
+		{"filled meanwhile", size, size, real, real - 1, true, true, real},
+	} {
+		g := newJobRig(t)
+		free := uint64(c.before)
+		g.Store.free = func(dir string) (uint64, error) {
+			if dir != g.dir {
+				t.Errorf("asked about %s", dir)
+			}
+			return free, nil
+		}
+		fetched, copied := false, false
+		g.Fetch = func(ctx context.Context, _, _ string, _ int64, dst *os.Root, name string, progress func(done, total int64)) (FetchResult, error) {
+			fetched = true
+			progress(1, c.length)
+			if ctx.Err() != nil {
+				return FetchResult{}, &Refusal{Code: CodeDownload, Detail: "stopped"}
+			}
+			copied, free = true, uint64(c.after)
+			return saveDownload(dst, name)
+		}
+		j := toolJob("tofu")
+		j.Size = c.declared
+		st := g.wantFailed(g.submit(j), CodeDisk)
+		if fetched != c.fetched || copied != c.copied || st.Refusal.Limit != c.limit || g.docker.seen("run") != 0 {
+			t.Errorf("%s: fetched %v copied %v limit %d (want %d), calls %q", c.name, fetched, copied, st.Refusal.Limit, c.limit, g.docker.calls)
+		}
+		g.wantNothing()
 	}
 
-	free = uint64(need) - 1
-	st := g.wantFailed(g.submit(toolJob("tofu")), CodeDisk)
-	if fetched != 0 || st.Refusal.Limit != need {
-		t.Errorf("%d downloads, limit %d, want none and %d", fetched, st.Refusal.Limit, need)
-	}
-	free = uint64(need)
-	st = g.wantFailed(g.submit(toolJob("tofu")), CodeDisk)
-	if fetched != 1 || g.docker.seen("run") != 0 || st.Refusal.Limit != need+size {
-		t.Errorf("%d downloads, calls %q, limit %d, want %d", fetched, g.docker.calls, st.Refusal.Limit, need+size)
-	}
-	g.wantNothing()
+	// Exactly enough is enough.
+	g := newJobRig(t)
+	g.Store.free = func(string) (uint64, error) { return uint64(real), nil }
+	g.wantDone(g.submit(toolJob("tofu")))
 
-	// The disk fills in the middle of a step: the same code, and a number.
-	free = 1 << 40
+	// The disk fills in the middle of a step: the same code, and a number that is
+	// enough whatever the tool holds.
+	most := lim.FreeBytes + 2*lim.UnpackedBytes
+	g = newJobRig(t)
 	g.Fetch = func(context.Context, string, string, int64, *os.Root, string, func(done, total int64)) (FetchResult, error) {
 		return FetchResult{}, fetchSaveRefusal(syscall.ENOSPC)
 	}
-	if st := g.wantFailed(g.submit(toolJob("tofu")), CodeDisk); st.Refusal.Limit != need {
-		t.Errorf("limit %d, want %d", st.Refusal.Limit, need)
-	}
-	if ref := g.refusal(fmt.Errorf("toolstore: import a tool: %w", syscall.ENOSPC)); ref.Code != CodeDisk || ref.Limit != need {
-		t.Errorf("a full disk in the import: %+v", ref)
+	if st := g.wantFailed(g.submit(toolJob("tofu")), CodeDisk); st.Refusal.Limit != most {
+		t.Errorf("limit %d, want %d", st.Refusal.Limit, most)
 	}
 
 	// The disk has room and the store has not.
+	g = newJobRig(t)
 	place(t, g.Store, g.dir, "amd64", "other", "1")
 	g.Store.Limits.StoreBytes = 1
-	st = g.wantFailed(g.submit(toolJob("tofu")), CodeStoreFull)
+	st := g.wantFailed(g.submit(toolJob("tofu")), CodeStoreFull)
 	if st.Refusal.Limit != 1 || g.docker.seen("run") != 0 {
 		t.Errorf("limit %d, calls %q", st.Refusal.Limit, g.docker.calls)
+	}
+}
+
+// Nothing bounds the work volume, so the disk is watched while the container and
+// the import run.
+func TestJobDiskWatched(t *testing.T) {
+	for _, c := range []struct {
+		format string
+		limit  int64
+	}{{"tar.gz", 6 << 30}, {"bare", 2<<30 + 2*int64(len(jobBody))}} {
+		synctest.Test(t, func(t *testing.T) {
+			g := newJobRig(t)
+			var mu sync.Mutex
+			free := uint64(10 << 30)
+			g.Store.free = func(string) (uint64, error) { mu.Lock(); defer mu.Unlock(); return free, nil }
+			g.docker.run = func(r containerRun) error {
+				r.stdout.Write(g.docker.out[:700])
+				time.Sleep(time.Minute)
+				mu.Lock()
+				free = 2<<30 - 1
+				mu.Unlock()
+				<-r.ctx.Done()
+				return errKilled
+			}
+			j := toolJob("tofu")
+			j.Format = c.format
+			start := time.Now()
+			st := g.wantFailed(g.submit(j), CodeDisk)
+			if took := time.Since(start); took < time.Minute || took > time.Minute+5*time.Second {
+				t.Errorf("%s: ended after %v", c.format, took)
+			}
+			if st.Refusal.Limit != c.limit {
+				t.Errorf("%s: limit %d, want %d", c.format, st.Refusal.Limit, c.limit)
+			}
+			g.wantNothing()
+		})
 	}
 }
 
@@ -1118,7 +1212,7 @@ func TestJobCheckStages(t *testing.T) {
 	if left := names(t, filepath.Join(g.dir, logsDir)); len(left) != 0 {
 		t.Errorf("logs/ holds %q", left)
 	}
-	if g.rows[1] != (AuditEvent{Action: AuditInstalled, Job: id, Arch: ArchAMD64, Actor: "me", Check: true}) {
+	if g.rows[1] != (AuditEvent{Action: AuditChecked, Job: id, Arch: ArchAMD64, Actor: "me", Check: true}) {
 		t.Errorf("row %+v", g.rows[1])
 	}
 	if err := g.Store.RemoveTmp(id); err != nil {
@@ -1137,14 +1231,6 @@ func TestJobFactsAreInTheResult(t *testing.T) {
 	if want := []ProgramFact{{Program: "tool", Path: "bin/tool", Interp: "python3"}}; !slices.Equal(st.Result.Facts, want) {
 		t.Errorf("facts %+v, want %+v", st.Result.Facts, want)
 	}
-}
-
-func TestJobUnknownWrapper(t *testing.T) {
-	g := newJobRig(t)
-	j := toolJob("tofu")
-	j.Wrapper = "gcloud"
-	g.wantFailed(g.submit(j), CodeContainer)
-	g.wantNothing()
 }
 
 // An install that cannot be recorded does not start, as a Library change does not.
@@ -1182,5 +1268,471 @@ func TestJobInventoryDigest(t *testing.T) {
 	}
 	if got := inventoryDigest(inv); got != importSum(string(bytes.TrimSpace(b))) {
 		t.Errorf("digest %q", got)
+	}
+}
+
+func (g *jobRig) wantInternalError(id string) {
+	g.t.Helper()
+	st := g.wantFailed(id, CodeContainer)
+	if all := st.Refusal.Detail + strings.Join(st.Log, ""); strings.Contains(all, "raw value") {
+		g.t.Errorf("the panic's value is shown: %s", all)
+	}
+	g.wantNothing()
+}
+
+// A panic in a job is a failed install and not the end of the server.
+func TestJobPanic(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for name, setUp := range map[string]func(g *jobRig, on *bool){
+		"import": func(g *jobRig, on *bool) {
+			g.stream = func(r io.Reader) io.Reader {
+				if *on {
+					return readerFunc(func([]byte) (int, error) { panic("raw value") })
+				}
+				return r
+			}
+			// It writes on for ever, and does not look at its context.
+			g.docker.run = func(c containerRun) error {
+				if !*on {
+					io.Copy(io.Discard, c.stdin)
+					_, err := c.stdout.Write(g.docker.out)
+					return err
+				}
+				for {
+					if _, err := c.stdout.Write(make([]byte, 512)); err != nil {
+						return err
+					}
+				}
+			}
+		},
+		"exec": func(g *jobRig, on *bool) {
+			real := g.Exec
+			g.Exec = func(ctx context.Context, argv, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+				if *on && argv[1] == "run" {
+					g.docker.mu.Lock()
+					g.docker.there[argv[slices.Index(argv, "--name")+1]] = true
+					g.docker.mu.Unlock()
+					panic("raw value")
+				}
+				return real(ctx, argv, env, stdin, stdout, stderr)
+			}
+		},
+		"image": func(g *jobRig, on *bool) {
+			g.image.idHook = func() {
+				if *on {
+					panic("raw value")
+				}
+			}
+		},
+		"download": func(g *jobRig, on *bool) {
+			real := g.Fetch
+			g.Fetch = func(ctx context.Context, u, sha string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (FetchResult, error) {
+				if *on {
+					panic("raw value")
+				}
+				return real(ctx, u, sha, limit, dst, name, progress)
+			}
+		},
+	} {
+		g := newJobRig(t)
+		on := true
+		setUp(g, &on)
+		g.wantInternalError(g.submit(toolJob("tofu")))
+		if got, want := g.actions(), []string{"install_started tofu", "install_failed tofu container"}; !slices.Equal(got, want) {
+			t.Errorf("%s: audit %q, want %q", name, got, want)
+		}
+		if s, err := g.Store.State(); err != nil || s.Failed["tofu"][ArchAMD64].Code != CodeContainer {
+			t.Errorf("%s: state.json %+v, %v", name, s, err)
+		}
+		if _, err := g.Store.Log("amd64", "tofu", "1.2.3"); err != nil {
+			t.Errorf("%s: no log: %v", name, err)
+		}
+		on = false
+		g.wantDone(g.submit(toolJob("tofu")))
+	}
+	if !strings.Contains(out.String(), "internal error") || strings.Contains(out.String(), "raw value") {
+		t.Errorf("the server's log:\n%s", out.String())
+	}
+
+	// The audit hook is the caller's code. The queue goes on all the same.
+	g := newJobRig(t)
+	record := g.Audit
+	g.Audit = func(AuditEvent) error { panic("raw value") }
+	g.wantFailed(g.submit(toolJob("tofu")), CodeContainer)
+	g.Audit = record
+	g.wantDone(g.submit(toolJob("tofu")))
+}
+
+// readerFunc calls itself for each read.
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// The answer of a cancel is never a promise the job does not keep.
+func TestRunnerCancelAfterTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		g.docker.run = func(c containerRun) error {
+			<-c.ctx.Done()
+			// Never there: the removal looks for it for some seconds.
+			g.docker.mu.Lock()
+			defer g.docker.mu.Unlock()
+			delete(g.docker.there, containerName(c.job))
+			return errKilled
+		}
+		id := g.submit(toolJob("tofu"))
+		time.Sleep(20*time.Minute + time.Second)
+		if st := g.State(id); st.Status != JobWorking {
+			t.Fatalf("not cleaning up any more: %+v", st)
+		}
+		if err := g.Cancel(id); !errors.Is(err, ErrJobEnded) {
+			t.Errorf("a cancel after the deadline: %v", err)
+		}
+		g.wantFailed(id, CodeTimeout)
+
+		// A second cancel in the clean-up of the first one is as good as the first.
+		id = g.submit(toolJob("tofu"))
+		time.Sleep(time.Second)
+		for range 2 {
+			if err := g.Cancel(id); err != nil {
+				t.Error(err)
+			}
+			time.Sleep(time.Second)
+		}
+		g.wantFailed(id, CodeCancelled)
+	})
+}
+
+// A name out of the archive is quoted in every error of a walk, and is there once.
+func TestJobWalkErrorHoldsNoRawName(t *testing.T) {
+	const bad = "x\u202egpj"
+	g := newJobRig(t)
+	root, err := g.Store.openRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	mustWrite(t, filepath.Join(g.dir, tmpDir, "a", bad, bad), "x", 0o600)
+	tree, err := root.OpenRoot(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	for _, typ := range []bool{true, false} { // at a folder, at a file in it
+		err = walk(tree, "", nil, func(parent *os.Root, name string, _ os.FileMode) error {
+			if fi, _ := parent.Lstat(name); name == bad && fi.IsDir() == typ {
+				return &os.PathError{Op: "chmod", Path: "p/" + name, Err: syscall.EPERM}
+			}
+			return nil
+		})
+		if err == nil || !errors.Is(err, syscall.EPERM) || strings.Contains(err.Error(), "\u202e") || strings.Contains(err.Error(), "p/") {
+			t.Errorf("err = %q", fmt.Sprint(err))
+		}
+	}
+	// A folder that cannot be read, on its own error.
+	if os.Getuid() != 0 {
+		if err := os.Chmod(filepath.Join(g.dir, tmpDir, "a", bad), 0); err != nil {
+			t.Fatal(err)
+		}
+		err = walk(tree, "", nil, func(*os.Root, string, os.FileMode) error { return nil })
+		if err == nil || strings.Contains(err.Error(), "\u202e") {
+			t.Errorf("err = %q", fmt.Sprint(err))
+		}
+	}
+}
+
+func TestJobStoppedDockerFailsBeforeTheDownload(t *testing.T) {
+	g := newJobRig(t)
+	g.image.idErr = errors.New("cannot connect to docker")
+	g.Fetch = func(context.Context, string, string, int64, *os.Root, string, func(done, total int64)) (FetchResult, error) {
+		t.Error("the download started")
+		return FetchResult{}, errors.New("no")
+	}
+	g.wantFailed(g.submit(toolJob("tofu")), CodeContainer)
+	g.wantNothing()
+}
+
+func TestJobStuckContainerIsTriedAgain(t *testing.T) {
+	g := newJobRig(t)
+	g.docker.rmErr = errors.New("exit status 1")
+	g.docker.run = func(c containerRun) error { io.Copy(io.Discard, c.stdin); return errKilled }
+	id := g.submit(toolJob("a"))
+	g.wantFailed(id, CodeContainer)
+	g.docker.run = nil
+	b := g.wantDone(g.submit(toolJob("b"))) // still stuck, and no reason to fail
+	if g.docker.left() != 1 || !slices.Equal(names(t, filepath.Join(g.dir, tmpDir)), []string{id}) {
+		t.Errorf("%d containers, tmp/ %q, after %s", g.docker.left(), names(t, filepath.Join(g.dir, tmpDir)), b.ID)
+	}
+	g.docker.rmErr = nil
+	g.wantDone(g.submit(toolJob("c")))
+	if left := names(t, filepath.Join(g.dir, tmpDir)); g.docker.left() != 0 || len(left) != 0 {
+		t.Errorf("%d containers, tmp/ %q", g.docker.left(), left)
+	}
+	n := g.docker.seen("rm")
+	g.wantDone(g.submit(toolJob("d")))
+	if g.docker.seen("rm") != n {
+		t.Error("one that is gone is tried again")
+	}
+
+	// The same for one that a boot could not remove.
+	g = newJobRig(t)
+	stage(t, g.Store, g.dir, "job-00ff")
+	g.docker.there[containerName("job-00ff")] = true
+	g.docker.rmErr = errors.New("exit status 1")
+	if err := g.Boot(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	g.docker.rmErr = nil
+	g.wantDone(g.submit(toolJob("tofu")))
+	if left := names(t, filepath.Join(g.dir, tmpDir)); g.docker.left() != 0 || len(left) != 0 {
+		t.Errorf("%d containers, tmp/ %q", g.docker.left(), left)
+	}
+}
+
+// A look at the store's disk must not hold up State and Cancel.
+func TestRunnerSubmitDoesNotHoldTheLock(t *testing.T) {
+	g := newJobRig(t)
+	g.Store.mu.Lock()
+	done := make(chan string, 1)
+	go func() { id, _ := g.Submit(toolJob("tofu")); done <- id }()
+	time.Sleep(50 * time.Millisecond)
+	_, ok := within(5*time.Second, func() { g.State("x") })
+	g.Store.mu.Unlock()
+	if !ok {
+		t.Error("State waited for the disk")
+	}
+	g.wantDone(<-done)
+}
+
+func TestRunnerCheckAuditWords(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		_, letGo := g.blockingFetch()
+		a, b := g.submit(checkJob()), g.submit(checkJob())
+		synctest.Wait()
+		g.Cancel(b)
+		close(letGo)
+		g.wantDone(a)
+		g.docker.out = jobTar(t, map[string]string{"tool": programMachO})
+		g.wantFailed(g.submit(checkJob()), CodeOtherSystem)
+		want := []string{"check_started", "check_cancelled  cancelled", "checked", "check_started", "check_failed  other_system"}
+		if got := g.actions(); !slices.Equal(got, want) {
+			t.Errorf("audit %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRunnerJobOf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		_, letGo := g.blockingFetch()
+		if st := g.JobOf("a", ArchAMD64); st.Status != JobUnknown {
+			t.Errorf("%+v", st)
+		}
+		a, b := g.submit(toolJob("a")), g.submit(toolJob("b"))
+		g.submit(checkJob())
+		if st := g.JobOf("a", ArchAMD64); st.ID != a || st.Status != JobWorking {
+			t.Errorf("%+v", st)
+		}
+		if st := g.JobOf("b", ArchAMD64); st.ID != b || st.Status != JobWaiting {
+			t.Errorf("%+v", st)
+		}
+		if st := g.JobOf("a", ArchARM64); st.Status != JobUnknown {
+			t.Errorf("another processor: %+v", st)
+		}
+		if st := g.JobOf("", ArchAMD64); st.Status != JobUnknown {
+			t.Errorf("a check has no entry: %+v", st)
+		}
+		// The one that is not over comes before the ended ones, then the newest.
+		if err := g.Cancel(b); err != nil {
+			t.Fatal(err)
+		}
+		b2 := g.submit(toolJob("b"))
+		if st := g.JobOf("b", ArchAMD64); st.ID != b2 {
+			t.Errorf("%+v, want %s", st, b2)
+		}
+		close(letGo)
+		g.wantDone(b2)
+		if st := g.JobOf("b", ArchAMD64); st.ID != b2 || st.Status != JobDone {
+			t.Errorf("%+v, want %s", st, b2)
+		}
+	})
+}
+
+func pick(check string, programs ...Program) Pick {
+	return Pick{Check: check, Entry: "tofu", Vid: "1", Version: "v1", Programs: programs, Actor: "you"}
+}
+
+func TestRunnerPlacesAStagedCheck(t *testing.T) {
+	g := newJobRig(t)
+	g.docker.out = jobTar(t, map[string]string{"a": programAMD64, "bin/b": "#!/usr/bin/env python3\n", "mac": programMachO})
+	check := g.wantDone(g.submit(checkJob()))
+	tmp := func() []string { return names(t, filepath.Join(g.dir, tmpDir)) }
+
+	// A pick that cannot be placed leaves the check as it was.
+	for code, p := range map[string]Program{
+		CodeOtherSystem: {Name: "mac", Path: "mac"}, CodeNoProgram: {Name: "x", Path: "x"},
+	} {
+		id, err := g.SubmitPick(pick(check.ID, Program{Name: "a", Path: "a"}, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.wantFailed(id, code)
+		if !slices.Equal(tmp(), []string{check.ID}) || len(names(t, filepath.Join(g.dir, storeDir))) != 0 {
+			t.Errorf("%s: tmp/ %q", code, tmp())
+		}
+	}
+	// The entry is not in the Library yet, so nothing may be kept under its name.
+	if s, err := g.Store.State(); err != nil || len(s.Failed) != 0 || len(names(t, filepath.Join(g.dir, logsDir))) != 0 {
+		t.Errorf("state.json %+v, %v; logs/ %q", s, err, names(t, filepath.Join(g.dir, logsDir)))
+	}
+
+	id, err := g.SubmitPick(pick(check.ID, Program{Name: "bee", Path: "bin/b"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := g.wantDone(id)
+	if want := []ProgramFact{{Program: "bee", Path: "bin/b", Interp: "python3"}}; !slices.Equal(st.Result.Facts, want) || st.Result.Tree != "" {
+		t.Errorf("result %+v", st.Result)
+	}
+	rec, ok := g.Store.Ready("amd64", "tofu", "1")
+	if !ok || rec.Inventory == "" || rec.Version != "v1" || rec.Actor != "you" || rec.SHA256 != check.Result.SHA256 || rec.SourceHost != "github.com" ||
+		rec.ImageID != testImageID || rec.Files != 3 || !slices.Equal(rec.Programs, []Program{{"bee", "bin/b"}}) {
+		t.Errorf("record %+v, %v", rec, ok)
+	}
+	if got := names(t, filepath.Join(g.dir, "store/amd64/tofu/1/bin")); !slices.Equal(got, []string{"bee"}) {
+		t.Errorf("bin/ holds %q, want the picked program only", got)
+	}
+	if len(tmp()) != 0 || current(t, g.Store, "amd64", "tofu") != "1" {
+		t.Errorf("tmp/ %q", tmp())
+	}
+	if g.docker.seen("run") != 1 {
+		t.Errorf("calls %q, want no second container", g.docker.calls)
+	}
+	// What the download and the container said is in the entry's log.
+	if text, err := g.Store.Log("amd64", "tofu", "1"); err != nil || !strings.Contains(text, "Downloading github.com") || strings.Contains(text, fetchMark) {
+		t.Errorf("log %q, %v", text, err)
+	}
+	if e := g.rows[len(g.rows)-1]; e != (AuditEvent{Action: AuditInstalled, Job: id, Entry: "tofu", Vid: "1", Arch: ArchAMD64, Actor: "you"}) {
+		t.Errorf("row %+v", e)
+	}
+
+	again := pick(check.ID, Program{Name: "a", Path: "a"})
+	again.Vid = "2"
+	if _, err := g.SubmitPick(again); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a check that was placed: %v", err)
+	}
+	if _, err := g.SubmitPick(pick(id, Program{Name: "a", Path: "a"})); !errors.Is(err, ErrNoJob) {
+		t.Errorf("not a check: %v", err)
+	}
+	if _, err := g.SubmitPick(pick("check-0", Program{Name: "a", Path: "a"})); !errors.Is(err, ErrNoJob) {
+		t.Errorf("an unknown check: %v", err)
+	}
+}
+
+func TestRunnerPickWaitsAndCancels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		check := g.wantDone(g.submit(checkJob()))
+		_, letGo := g.blockingFetch()
+		other := g.submit(toolJob("other"))
+		p := pick(check.ID, Program{Name: "tool", Path: "bin/tool"})
+		if _, err := g.SubmitPick(pick(check.ID)); err == nil {
+			t.Error("a pick of nothing")
+		}
+		id, err := g.SubmitPick(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := g.JobOf("tofu", ArchAMD64); st.ID != id || st.Status != JobWaiting {
+			t.Errorf("%+v", st)
+		}
+		if _, err := g.SubmitPick(p); !errors.Is(err, ErrInstalling) {
+			t.Errorf("twice: %v", err)
+		}
+		q := p
+		q.Entry = "elsewhere"
+		if _, err := g.SubmitPick(q); !errors.Is(err, ErrNotFound) {
+			t.Errorf("one check for two entries: %v", err)
+		}
+		// Cancelled while it waits: the check can be picked again.
+		if err := g.Cancel(id); err != nil {
+			t.Fatal(err)
+		}
+		if id, err = g.SubmitPick(p); err != nil {
+			t.Fatal(err)
+		}
+		close(letGo)
+		g.wantDone(other)
+		g.wantDone(id)
+		if _, err := g.SubmitPick(p); !errors.Is(err, ErrExists) {
+			t.Errorf("a version that is there: %v", err)
+		}
+	})
+	// Cancelled while it is placed.
+	g := newJobRig(t)
+	check := g.wantDone(g.submit(checkJob()))
+	id := make(chan string, 1)
+	var once sync.Once
+	g.Store.visit = func(rel string) {
+		if rel == "files/bin/tool" {
+			once.Do(func() { g.Cancel(<-id) })
+		}
+	}
+	p := pick(check.ID, Program{Name: "tool", Path: "bin/tool"})
+	job, err := g.SubmitPick(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id <- job
+	g.wantFailed(job, CodeCancelled)
+	if job, err = g.SubmitPick(p); err != nil {
+		t.Fatal(err)
+	}
+	g.wantDone(job)
+}
+
+func TestStoreLog(t *testing.T) {
+	s, dir := openStore(t)
+	if _, err := s.Log("amd64", "tofu", "1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no log: %v", err)
+	}
+	if err := s.saveLog("amd64", "tofu", "1", "one\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveLog("arm64", "tofu", "1", "arm\n"); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := s.Log("amd64", "tofu", "1"); err != nil || text != "one\n" {
+		t.Errorf("%q, %v", text, err)
+	}
+	for _, bad := range [][3]string{{"../x", "tofu", "1"}, {"amd64", "..", "1"}, {"amd64", "tofu", "a/b"}} {
+		if _, err := s.Log(bad[0], bad[1], bad[2]); err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if err := s.saveLog(bad[0], bad[1], bad[2], "x"); err == nil {
+			t.Errorf("%q was saved", bad)
+		}
+	}
+	// Larger than a log can be: its end, from a whole line on.
+	s.Limits.LogBytes = 10
+	mustWrite(t, filepath.Join(dir, "logs/amd64/tofu/2.log"), "aaaa\nbbbb\ncccc\n", 0o600)
+	if text, err := s.Log("amd64", "tofu", "2"); err != nil || text != "cccc\n" {
+		t.Errorf("%q, %v", text, err)
+	}
+	// Never through a link.
+	mustWrite(t, filepath.Join(dir, "outside"), "x", 0o600)
+	if err := os.Symlink("../../../outside", filepath.Join(dir, "logs/amd64/tofu/3.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("tofu", filepath.Join(dir, "logs/amd64/link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range [][2]string{{"tofu", "3"}, {"link", "1"}} {
+		if text, err := s.Log("amd64", p[0], p[1]); err == nil {
+			t.Errorf("%q through a link: %q", p, text)
+		}
 	}
 }

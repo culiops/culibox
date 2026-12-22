@@ -8,8 +8,13 @@ import (
 	"unicode/utf8"
 )
 
-// logMarkBytes is room for the line that stands for what was left out.
-const logMarkBytes = 64
+const (
+	// logMarkBytes is room for the line that stands for what was left out.
+	logMarkBytes = 64
+	// containerMark starts every line the container wrote. What it says comes from
+	// a hostile archive, and without the mark it could read as CuliBox's own word.
+	containerMark = "| "
+)
 
 // jobLog is the log of one job: its own lines and the container's stderr. It
 // keeps the first and the last part of at most max bytes together. A container
@@ -26,31 +31,54 @@ type jobLog struct {
 	open       bool   // the last line has no end yet
 }
 
-func (l *jobLog) Write(p []byte) (int, error) {
+// containerLog is the end of a jobLog that the container's stderr goes to.
+type containerLog struct{ l *jobLog }
+
+// Write runs in a goroutine of os/exec, where nobody else could catch a panic.
+func (w containerLog) Write(p []byte) (int, error) {
+	err := guarded("the log of a container", func() error { w.l.container(p); return nil })
+	return len(p), err
+}
+
+func (l *jobLog) container(p []byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b := append(l.rest, p...)
+	l.rest = nil
 	for len(b) > 0 && utf8.FullRune(b) {
 		r, n := utf8.DecodeRune(b)
-		l.put(escapeLogRune(r, b[:n]))
+		l.putMarked(escapeLogRune(r, b[:n]))
 		b = b[n:]
 	}
 	l.rest = append([]byte(nil), b...)
-	return len(p), nil
 }
 
 // line adds one line of CuliBox's own.
 func (l *jobLog) line(s string) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	for _, b := range l.rest {
-		l.put(fmt.Sprintf(`\x%02x`, b))
+		l.putMarked(fmt.Sprintf(`\x%02x`, b))
 	}
 	l.rest = nil
 	if l.open {
 		l.put("\n")
 	}
-	l.mu.Unlock()
-	l.Write([]byte(strings.ReplaceAll(s, "\n", "; ") + "\n"))
+	b := []byte(strings.ReplaceAll(s, "\n", "; "))
+	for len(b) > 0 {
+		r, n := utf8.DecodeRune(b)
+		l.put(escapeLogRune(r, b[:n]))
+		b = b[n:]
+	}
+	l.put("\n")
+}
+
+// putMarked is put for the container's text. Callers hold mu.
+func (l *jobLog) putMarked(s string) {
+	if !l.open {
+		l.put(containerMark)
+	}
+	l.put(s)
 }
 
 // put adds one escaped character. Callers hold mu.
@@ -83,11 +111,14 @@ func (l *jobLog) text() string {
 		return string(l.head) + string(tail)
 	}
 	// The cut fell anywhere: go on at the next line, or at least at a character.
-	skip := strings.IndexByte(string(tail), '\n') + 1
+	skip, mark := strings.IndexByte(string(tail), '\n')+1, ""
+	if skip == 0 {
+		mark = containerMark // only the container writes a line this long
+	}
 	for skip < len(tail) && !utf8.RuneStart(tail[skip]) {
 		skip++
 	}
-	return fmt.Sprintf("%s\n[%d bytes left out]\n%s", l.head, cut+int64(skip), tail[skip:])
+	return fmt.Sprintf("%s\n[%d bytes left out]\n%s%s", strings.TrimSuffix(string(l.head), "\n"), cut+int64(skip), mark, tail[skip:])
 }
 
 // last is the last n lines.
