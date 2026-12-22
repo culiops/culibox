@@ -1194,11 +1194,25 @@ func oneOfEachName(programs []Program, facts []ProgramFact) ([]Program, []Progra
 	return out, facts
 }
 
-// inventoryDigest is one fingerprint for the whole list of files.
+// inventoryDigest is one fingerprint for the whole list of files: the SHA-256 of
+// the Inventory's JSON. It is fed row by row, because the JSON of a list of very
+// long names would be as large again as the list.
 func inventoryDigest(inv Inventory) string {
-	b, _ := json.Marshal(inv) // strings, numbers and bools: it cannot fail
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	start, end := `{"files":[`, `]}`
+	if inv.Files == nil {
+		start, end = `{"files":null`, `}`
+	}
+	io.WriteString(h, start)
+	for i, f := range inv.Files {
+		if i > 0 {
+			io.WriteString(h, ",")
+		}
+		b, _ := json.Marshal(f) // strings, numbers and bools: it cannot fail
+		h.Write(b)
+	}
+	io.WriteString(h, end)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // unlessEnded is f's answer, or ctx's error when that ends first. The calls about the

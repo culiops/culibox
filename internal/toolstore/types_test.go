@@ -66,9 +66,18 @@ func TestDefaultLimits(t *testing.T) {
 		Memory:        "2g",
 		PidsLimit:     256,
 		TmpSize:       "256m",
+		NameBytes:     64 << 20,
 	}
 	if got := DefaultLimits(); got != want {
 		t.Errorf("DefaultLimits() = %+v\nwant %+v", got, want)
+	}
+}
+
+// A real tool is far inside the bound on the names: gcloud has 37,159 entries.
+func TestNameBytesHoldsGcloudAtTheLongestPath(t *testing.T) {
+	lim := DefaultLimits()
+	if all := 37159 * lim.PathBytes; all >= lim.NameBytes {
+		t.Errorf("gcloud with the longest paths needs %d bytes, the bound is %d", all, lim.NameBytes)
 	}
 }
 

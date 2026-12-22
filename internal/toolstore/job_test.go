@@ -1462,14 +1462,23 @@ func TestJobCheckBoundsThePrograms(t *testing.T) {
 	}
 }
 
+// The digest is that of the list's JSON, whether or not the JSON is built whole.
 func TestJobInventoryDigest(t *testing.T) {
-	inv := Inventory{Files: []InventoryFile{{Path: "a", Size: 1, SHA256: importSum("a")}}}
-	b, err := json.Marshal(inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := inventoryDigest(inv); got != importSum(string(bytes.TrimSpace(b))) {
-		t.Errorf("digest %q", got)
+	a := InventoryFile{Path: "a", Size: 1, SHA256: importSum("a")}
+	odd := InventoryFile{Path: "bin/<a&b>\u00e9", Size: 2, SHA256: importSum("b"), Exec: true}
+	for _, inv := range []Inventory{
+		{},
+		{Files: []InventoryFile{}},
+		{Files: []InventoryFile{a}},
+		{Files: []InventoryFile{a, odd, a}, Folder: "not part of it"},
+	} {
+		b, err := json.Marshal(inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := inventoryDigest(inv); got != importSum(string(b)) {
+			t.Errorf("digest %q of %s", got, b)
+		}
 	}
 }
 

@@ -56,6 +56,12 @@ type Program struct {
 	Path string `json:"path"`
 }
 
+// maxToolNameBytes bounds the paths and link targets of one tool together. The
+// import keeps each of them in memory, and the other limits allow 200 MB of them.
+// A real tool is far inside: gcloud's 37,159 entries at the longest path allowed
+// are 36 MiB.
+const maxToolNameBytes = 64 << 20
+
 // Limits bound the store and one install.
 type Limits struct {
 	DownloadBytes int64 // one download
@@ -63,6 +69,7 @@ type Limits struct {
 	Files         int   // files of one tool
 	PathBytes     int   // one path inside a tool
 	Depth         int   // folders of one path inside a tool
+	NameBytes     int   // all paths and link targets of one tool together
 	StoreBytes    int64 // the whole store, every processor
 	FreeBytes     int64 // free disk that must remain after an install
 
@@ -82,7 +89,7 @@ type Limits struct {
 // not measured, in the style of the Library's.
 func DefaultLimits() Limits {
 	return Limits{
-		DownloadBytes: 1 << 30, UnpackedBytes: 2 << 30, Files: 200000, PathBytes: 1024, Depth: 48,
+		DownloadBytes: 1 << 30, UnpackedBytes: 2 << 30, Files: 200000, PathBytes: 1024, Depth: 48, NameBytes: maxToolNameBytes,
 		StoreBytes: 20 << 30, FreeBytes: 2 << 30,
 		JobTime: 20 * time.Minute, Waiting: 8, CheckTTL: 15 * time.Minute, LogBytes: 256 << 10, LogTail: 40,
 		Memory: "2g", PidsLimit: 256, TmpSize: "256m",
