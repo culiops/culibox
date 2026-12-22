@@ -52,8 +52,9 @@ def run(name):
     p = subprocess.run(
         [sys.executable, "-B", "-m", "unittest", name],
         cwd=TESTS, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    m = re.search(r"^Ran (\d+) tests? in ", p.stdout, re.M)
-    return name, p.returncode, int(m.group(1)) if m else -1, p.stdout, time.monotonic() - start
+    # The last such line is unittest's own summary; a test can print one before it.
+    ran = re.findall(r"^Ran (\d+) tests? in ", p.stdout, re.M)
+    return name, p.returncode, int(ran[-1]) if ran else -1, p.stdout, time.monotonic() - start
 
 
 def main():
