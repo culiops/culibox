@@ -15,8 +15,8 @@ type StoreTools interface {
 	// a coded drop for each other one. They stay in the store until release is
 	// called; a second release does nothing. A spawn asks twice.
 	SessionTools(picks []config.LibraryPick) (tools library.SessionTools, release func())
-	// SessionEnded says that a boxed session ended, so a version it had may be free
-	// now. It can be called twice for one session, and must not wait for the store.
+	// SessionEnded says that a boxed session ended, or that the sessions of before a
+	// restart are known, so a version may be free now. It can be called twice for one session, and must not wait for the store.
 	SessionEnded()
 }
 
@@ -37,22 +37,22 @@ func (m *Manager) StoreTools() StoreTools {
 
 // KeepsTool reports whether the box of a session that runs has the version vid of
 // the tool entry mounted, so the store must not remove it. It reads the records,
-// which name the versions from the start of a session, so it is right after a
-// restart too, before the sessions are attached again: a record without an end
-// counts as running, and as long as no records are read everything is kept.
+// which name the versions from the start of a session. Until Reconcile has found
+// the sessions that run, and without records, everything is kept. So it is while a
+// session runs that was found without its record: nobody knows what its box has.
 //
 // The store asks it with its own locks held: it only reads, and never calls the
 // store.
 func (m *Manager) KeepsTool(entry, vid string) bool {
 	m.mu.Lock()
-	sc := m.sidecar
+	sc, reconciled := m.sidecar, m.reconciled
 	m.mu.Unlock()
-	if sc == nil {
+	if sc == nil || !reconciled {
 		return true
 	}
 	name := library.ToolVersion{Entry: entry, Vid: vid}.String()
 	for id, md := range sc.all() {
-		if md.EndedAt != nil || md.StoppedAt != nil || !slices.Contains(md.Tools, name) {
+		if md.EndedAt != nil || md.StoppedAt != nil || !md.ToolsUnknown && !slices.Contains(md.Tools, name) {
 			continue
 		}
 		m.mu.Lock()
@@ -64,6 +64,18 @@ func (m *Manager) KeepsTool(entry, vid string) bool {
 		}
 	}
 	return false
+}
+
+// toolsKnown is the end of Reconcile: KeepsTool can answer now, so the store, which
+// kept everything in its first clean-up, can look again.
+func (m *Manager) toolsKnown() {
+	m.mu.Lock()
+	m.reconciled = true
+	st := m.storeTools
+	m.mu.Unlock()
+	if st != nil {
+		st.SessionEnded()
+	}
 }
 
 // toolReplacedMsg is what a refused reuse of a box says when the files of a tool

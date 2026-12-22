@@ -2090,6 +2090,8 @@ type Manager struct {
 	toolHolds   map[string]func()
 	// storeTools is the Library's tool store (SetStoreTools), nil for none.
 	storeTools StoreTools
+	// reconciled is set once Reconcile knows which sessions run (KeepsTool).
+	reconciled bool
 	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
 	// may be in its guides folder. Nil: neither applies.
 	desk DeskPrep
@@ -3535,10 +3537,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// After every other layer of env, which could carry the variable, and after
 		// the context mounts, which the box layer names by position.
-		toolMounts, toolEnv, err := m.toolsAtBox(id, tools, env)
+		toolMounts, toolEnv, shadows, err := m.toolsAtBox(id, tools, env)
 		if err != nil {
 			return nil, err
 		}
+		bundleDrops = slices.Concat(bundleDrops, shadows)
 		mounts, env = append(slices.Clip(mounts), toolMounts...), toolEnv
 		if recordBoxed != nil {
 			// Last step before the box exists: from here the agent may write in
@@ -4880,6 +4883,7 @@ func (m *Manager) removeSession(id string, s *Session) {
 func (m *Manager) Reconcile() error {
 	if m.backend == nil {
 		m.sweepHostDirs(nil)
+		m.toolsKnown()
 		return nil
 	}
 	live, err := m.backend.List()
@@ -4934,7 +4938,7 @@ func (m *Manager) Reconcile() error {
 			if !parsed {
 				agent = "unknown"
 			}
-			md = sessionMeta{Agent: agent, Created: time.Now(), createdGuessed: true}
+			md = sessionMeta{Agent: agent, Created: time.Now(), createdGuessed: true, ToolsUnknown: true}
 			if sc != nil {
 				sc.put(id, md)
 			}
@@ -4993,6 +4997,7 @@ func (m *Manager) Reconcile() error {
 		}
 	}
 	m.sweepHostDirs(keep)
+	m.toolsKnown()
 	return nil
 }
 

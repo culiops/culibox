@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -163,7 +165,7 @@ func TestSweepKeepsLiveSessionVersions(t *testing.T) {
 		if err := os.WriteFile(side, []byte(records), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := mgr.SetSidecarPath(side); err != nil {
+		if err := errors.Join(mgr.SetSidecarPath(side), mgr.Reconcile()); err != nil {
 			t.Fatal(err)
 		}
 		return mgr
@@ -174,6 +176,7 @@ func TestSweepKeepsLiveSessionVersions(t *testing.T) {
 	}{
 		"runs":            {manager(t, `{"p-1":{"agent":"p","runtime":"box","box":"b","tools":["one@1"]}}`), []string{"one"}},
 		"ended":           {manager(t, `{"p-1":{"agent":"p","runtime":"box","box":"b","tools":["one@1"],"ended_at":"2026-12-01T00:00:00Z"}}`), nil},
+		"no record of it": {manager(t, `{}`), []string{"one", "two"}},
 		"no records read": {session.NewManager(nil, aliveBackend{}, 1<<10, time.Minute), []string{"one", "two"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -309,7 +312,7 @@ func TestLibraryPreviewFuncStoreTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`libraryPreviewFunc\(.*, mgr\.StoreTools\(\), brokerSvc != nil\)`).Match(b) {
+	if !regexp.MustCompile(`libraryPreviewFunc\(.*, newPreviewTools\(mgr\.StoreTools\(\)\), brokerSvc != nil\)`).Match(b) {
 		t.Error("main.go: the preview does not ask the tool store")
 	}
 	// The records are read before the first clean-up can ask about them.
@@ -318,3 +321,83 @@ func TestLibraryPreviewFuncStoreTools(t *testing.T) {
 		t.Error("main.go: the tool store is wired before the session records are read")
 	}
 }
+
+// A page asks for a preview at each open, and what the box image has is a question
+// to docker: one answer serves the previews of the next seconds.
+func TestPreviewToolsReusesAnAnswer(t *testing.T) {
+	if newPreviewTools(nil) != nil {
+		t.Error("without a tool store a preview asks one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := &countingStore{}
+		p := newPreviewTools(h)
+		ask := func(want int, picks ...config.LibraryPick) {
+			t.Helper()
+			got, release := p.SessionTools(picks)
+			release()
+			if len(got.Loaded) != 1 || got.Loaded[0].Name != fmt.Sprint(want) {
+				t.Errorf("got the answer %+v, want number %d", got.Loaded, want)
+			}
+		}
+		a, b := toolPick("a"), toolPick("b")
+		ask(1, a, b)
+		ask(1, b, a, folderPick("ops")) // the same tools
+		ask(2, a)
+		ask(3, a, b, config.LibraryPick{Kind: config.LibraryKindMCP, Name: "b"}) // it can run from a tool
+		time.Sleep(previewToolsFor)
+		ask(4, a, b)
+		if h.held != 0 {
+			t.Errorf("%d answers held: a preview must keep no version from being removed", h.held)
+		}
+	})
+}
+
+// Previews that come together share one question, and none waits past the limit of
+// the page.
+func TestPreviewToolsWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &countingStore{takes: 4 * time.Second}
+		p := newPreviewTools(h)
+		from := time.Now()
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Go(func() {
+				got, _ := p.SessionTools([]config.LibraryPick{toolPick("a"), folderPick("ops")})
+				if want := []bundle.Drop{library.NotInBox(library.KindTool, "a", "a")}; !reflect.DeepEqual(got.Drops, want) || got.Loaded != nil {
+					t.Errorf("before the answer: %+v", got)
+				}
+			})
+		}
+		wg.Wait()
+		if d := time.Since(from); d != previewToolsWait || previewToolsWait > previewFoldersWait || previewFoldersWait > 3*time.Second {
+			t.Errorf("a preview waited %v", d)
+		}
+		time.Sleep(2 * time.Second)
+		if got, _ := p.SessionTools([]config.LibraryPick{toolPick("a")}); len(got.Loaded) != 1 || got.Loaded[0].Name != "1" {
+			t.Errorf("the late answer is not used: %+v", got)
+		}
+	})
+}
+
+// countingStore gives the number of its answer, from 1, as a loaded tool.
+type countingStore struct {
+	mu          sync.Mutex
+	asked, held int
+	takes       time.Duration
+}
+
+func (c *countingStore) SessionTools([]config.LibraryPick) (library.SessionTools, func()) {
+	c.mu.Lock()
+	c.asked++
+	c.held++
+	n := c.asked
+	c.mu.Unlock()
+	time.Sleep(c.takes)
+	return library.SessionTools{Loaded: []library.LoadedTool{{Name: fmt.Sprint(n)}}}, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.held--
+	}
+}
+
+func (c *countingStore) SessionEnded() {}

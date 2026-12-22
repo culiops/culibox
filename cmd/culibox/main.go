@@ -1305,7 +1305,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
 		srv.LibraryTools = libTools
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), mgr.StoreTools(), brokerSvc != nil)
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), newPreviewTools(mgr.StoreTools()), brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -256,25 +257,29 @@ func TestToolPathShadowing(t *testing.T) {
 	st := &fakeStoreTools{has: []string{"helm", "jq"}}
 	st.set("a", "1", 1, "helm", "one", "same")
 	st.set("b", "1", 2, "same", "two")
-	folders := &fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", BoxHas: []string{"jq"}, Programs: []string{"two", "helm", "jq", "own", "one", "two\n"}}}}
+	folders := &fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", BoxHas: []string{"jq"}, Programs: []string{"two", "helm", "jq", "own", "one", "two\n"}},
+		{Name: "ops-again", Path: "/srv/ops", BoxHas: []string{"jq"}, Programs: []string{"own"}}, // the same folder: its own programs run
+		{Name: "ops2", Path: "/srv/ops2", BoxHas: []string{"jq"}, Programs: []string{"own", "jq", "two\n"}}}}
 	s := composeTools(toolSources{folders, st}, []config.LibraryPick{pick("folder", "ops"), pick("tool", "b"), pick("tool", "a")}, "", nil)
 	want := []bundle.Drop{
-		bundle.ToolShadowDrop("tool", "a", "helm"), // the image has it
-		bundle.ToolShadowDrop("tool", "b", "same"), // a comes first
-		bundle.ToolShadowDrop("folder", "ops", "one"), bundle.ToolShadowDrop("folder", "ops", "two"),
+		bundle.ToolShadowDrop("tool", "a", "helm"),     // the image has it
+		bundle.ToolOtherDrop("tool", "b", "same", "a"), // a comes first
+		bundle.ToolOtherDrop("folder", "ops", "one", "a"), bundle.ToolOtherDrop("folder", "ops", "two", "b"),
+		bundle.ToolOtherDrop("folder", "ops2", "own", "ops"),
 	}
-	if !reflect.DeepEqual(s.drops, want) {
-		t.Errorf("drops =\n%+v, want\n%+v", s.drops, want)
+	if got := s.shadows(); s.drops != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("drops %+v, shadows =\n%+v, want\n%+v", s.drops, got, want)
 	}
-	if len(s.parts) != 3 {
+	if len(s.parts) != 4 {
 		t.Errorf("%d parts; a tool stays on the path for its other programs", len(s.parts))
 	}
 }
 
 func TestSpawnToolVersionChangedBeforeWrap(t *testing.T) {
 	for name, change := range map[string]func(st *fakeStoreTools){
-		"uninstalled":     func(st *fakeStoreTools) { st.set("tofu", "", 0) },
-		"another version": func(st *fakeStoreTools) { st.set("tofu", "1.12.6", 30, "tofu") },
+		"uninstalled":                 func(st *fakeStoreTools) { st.set("tofu", "", 0) },
+		"another version":             func(st *fakeStoreTools) { st.set("tofu", "1.12.6", 30, "tofu") },
+		"another folder in its place": func(st *fakeStoreTools) { st.set("tofu", "1.12.5", 31, "tofu") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, st := storeRig(t, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu")}, opsFolder())
@@ -308,8 +313,10 @@ func TestSpawnToolVersionChangedBeforeWrap(t *testing.T) {
 	if _, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()}); !errors.Is(err, errToolsChanged) {
 		t.Errorf("a folder that changed: %v", err)
 	}
-	// The mount carries the identity of the last look.
+	// What a session has of a tool it had at both looks is the last one's identity,
+	// also when only one of them knew it (a box VM reads it itself).
 	r, st := storeRig(t, []config.LibraryPick{pick("tool", "tofu")})
+	st.tools["tofu"] = library.InstalledTool{ToolVersion: library.ToolVersion{Entry: "tofu", Vid: "1.12.5", Host: toolHost("tofu", "1.12.5")}, Programs: []string{"tofu"}}
 	st.onAsk = func(n int) {
 		if n == 2 {
 			st.set("tofu", "1.12.5", 31, "tofu")
@@ -326,7 +333,7 @@ func TestSpawnToolVersionChangedBeforeWrap(t *testing.T) {
 func TestSessionRecordsToolVersions(t *testing.T) {
 	r, st := storeRig(t, []config.LibraryPick{pick("tool", "tofu"), pick("tool", "kctx"), pick("folder", "ops")}, opsFolder())
 	side := filepath.Join(t.TempDir(), "sessions.json")
-	if err := r.m.SetSidecarPath(side); err != nil {
+	if err := errors.Join(r.m.SetSidecarPath(side), r.m.Reconcile()); err != nil {
 		t.Fatal(err)
 	}
 	r.boxes.onWrap = func() {
@@ -381,11 +388,11 @@ func TestToolVersionFreeOnceTheAgentExits(t *testing.T) {
 	st := &fakeStoreTools{}
 	st.set("tofu", "1.12.5", 21, "tofu")
 	free := make(chan bool, 1)
-	st.onEnded = func() { free <- !r.m.KeepsTool("tofu", "1.12.5") }
-	r.m.SetStoreTools(st)
-	if err := r.m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+	if err := errors.Join(r.m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")), r.m.Reconcile()); err != nil {
 		t.Fatal(err)
 	}
+	st.onEnded = func() { free <- !r.m.KeepsTool("tofu", "1.12.5") } // from here: Reconcile says it once too
+	r.m.SetStoreTools(st)
 	s := r.spawn(t, "p", t.TempDir())
 	select {
 	case ok := <-free:
@@ -397,8 +404,9 @@ func TestToolVersionFreeOnceTheAgentExits(t *testing.T) {
 	}
 }
 
-// Before the sessions are attached again after a restart, every record without an
-// end counts as running, and so does one whose session could not be attached.
+// Before Reconcile nobody knows what runs, so everything stays. After it a record
+// without an end counts as running when its agent does, also one whose session
+// could not be attached.
 func TestKeepsToolAfterARestart(t *testing.T) {
 	side := filepath.Join(t.TempDir(), "sessions.json")
 	if err := os.WriteFile(side, []byte(`{
@@ -411,6 +419,8 @@ func TestKeepsToolAfterARestart(t *testing.T) {
 	be := newFakeBackend()
 	be.seedLive("p-1")
 	m := NewManager(toolLauncher{}, failingAttachBackend{be}, 1<<10, time.Minute)
+	st := &fakeStoreTools{}
+	m.SetStoreTools(st)
 	if !m.KeepsTool("any", "1") {
 		t.Error("without records nobody knows what runs, so everything stays")
 	}
@@ -429,11 +439,92 @@ func TestKeepsToolAfterARestart(t *testing.T) {
 			t.Errorf("%s: kept %q, want %q", when, got, want)
 		}
 	}
-	keeps("before Reconcile", "tofu", "kctx")
+	keeps("before Reconcile", "tofu", "kctx", "old", "off")
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	keeps("after Reconcile", "tofu") // p-2's agent did not survive
+	if _, _, ended := st.counts(); ended == 0 {
+		t.Error("the store was not told that it can look again")
+	}
+}
+
+// A session that was found without its record has a box nobody knows the tools of:
+// while its agent lives nothing is removed, after another restart too.
+func TestKeepsEveryToolOfASessionWithoutARecord(t *testing.T) {
+	side := filepath.Join(t.TempDir(), "sessions.json")
+	be := newFakeBackend()
+	be.seedLive("p-1")
+	for _, when := range []string{"found", "found again"} {
+		m := NewManager(toolLauncher{}, failingAttachBackend{be}, 1<<10, time.Minute)
+		if err := errors.Join(m.SetSidecarPath(side), m.Reconcile()); err != nil {
+			t.Fatal(err)
+		}
+		if !m.KeepsTool("any", "1") {
+			t.Errorf("%s: a version of its box can go", when)
+		}
+		m.sidecar.setEndedAt("p-1", time.Now())
+		if m.KeepsTool("any", "1") {
+			t.Errorf("%s: everything stays after its end", when)
+		}
+		m.sidecar.mu.Lock()
+		md := m.sidecar.m["p-1"]
+		m.sidecar.mu.Unlock()
+		md.EndedAt = nil
+		m.sidecar.put("p-1", md)
+	}
+}
+
+// What the box image has can be known only at the last look: the first one asks
+// while the box VM is still stopped.
+func TestSpawnShadowLinesOfTheLastLook(t *testing.T) {
+	r, st := storeRig(t, []config.LibraryPick{pick("tool", "kctx"), pick("tool", "early"), pick("folder", "ops"), pick("folder", "late")}, opsFolder())
+	// Neither of these was there at the first look, so neither is in the box.
+	r.tools.onCheck = func(n int) {
+		if n == 2 {
+			r.tools.mu.Lock()
+			defer r.tools.mu.Unlock()
+			r.tools.folders = []ToolFolder{opsFolder(), {Name: "late", Path: "/srv/late", ID: folderID(41), Programs: []string{"kctx"}}}
+		}
+	}
+	st.onAsk = func(n int) {
+		if n == 2 {
+			st.set("early", "1", 40, "kctx")
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.has = []string{"kns"}
+		}
+	}
+	s := r.spawn(t, "p", t.TempDir())
+	if want := []bundle.Drop{{Kind: "tool", Name: "early", Entry: "early", Code: bundle.CodeNotInLibrary, Reason: library.ReasonNotInLibrary}, bundle.ToolShadowDrop("tool", "kctx", "kns")}; !reflect.DeepEqual(s.Info().BundleDrops, want) {
+		t.Errorf("drops = %+v", s.Info().BundleDrops)
+	}
+}
+
+// A copy of a folder hides each program of the other: not one line for each.
+func TestToolPathShadowLinesAreBounded(t *testing.T) {
+	var programs []string
+	for i := range 3 * maxShadowLines {
+		programs = append(programs, fmt.Sprintf("p%03d", i))
+	}
+	s := toolSet{folders: []ToolFolder{{Name: "a", Path: "/a", Programs: programs}, {Name: "b", Path: "/b", Programs: programs}}}
+	if got := s.shadows(); len(got) != maxShadowLines || got[0] != bundle.ToolOtherDrop("folder", "b", "p000", "a") {
+		t.Errorf("%d lines, first %+v", len(got), got[:min(1, len(got))])
+	}
+}
+
+// The store and the folders are asked at the same time: a preview has one limit
+// for both.
+func TestPreviewAsksBothSourcesAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &fakeStoreTools{onAsk: func(int) { time.Sleep(3 * time.Second) }}
+		f := &fakeToolFolders{onCheck: func(int) { time.Sleep(3 * time.Second) }}
+		from := time.Now()
+		PreviewTools(f, st, []config.LibraryPick{pick("folder", "ops"), pick("tool", "x")}, nil)
+		if got := time.Since(from); got != 3*time.Second {
+			t.Errorf("a preview took %v", got)
+		}
+	})
 }
 
 func TestPreviewLibraryShowsToolLines(t *testing.T) {

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,7 +56,7 @@ func TestUninstallWhileASessionRuns(t *testing.T) {
 	}
 
 	r := toolManager(t, toolLauncher{picks: []config.LibraryPick{pick("tool", "mine")}}, nil)
-	if err := r.m.SetSidecarPath(filepath.Join(data, "sessions.json")); err != nil {
+	if err := errors.Join(r.m.SetSidecarPath(filepath.Join(data, "sessions.json")), r.m.Reconcile()); err != nil {
 		t.Fatal(err)
 	}
 	keep := func(_, entry, vid string) bool { return r.m.KeepsTool(entry, vid) }

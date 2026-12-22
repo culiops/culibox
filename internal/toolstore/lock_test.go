@@ -404,6 +404,37 @@ func TestStoreHold(t *testing.T) {
 	}
 }
 
+// A start writes its record and then lets go of its hold. A clean-up that asked for
+// the record before it was there must not look for the hold only after that.
+func TestSweepBetweenAHoldAndARecord(t *testing.T) {
+	for name, clean := range map[string]func(s *Store, keep func(arch, entry, vid string) bool) error{
+		"sweep":     func(s *Store, keep func(string, string, string) bool) error { return s.Sweep(keep) },
+		"uninstall": func(s *Store, keep func(string, string, string) bool) error { return s.Uninstall("tofu", keep) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := openStore(t)
+			place(t, s, dir, "amd64", "tofu", "1.0")
+			if err := s.ClearCurrent("amd64", "tofu"); err != nil {
+				t.Fatal(err)
+			}
+			release := s.Hold("amd64", "tofu", "1.0")
+			record := false
+			keep := func(string, string, string) bool {
+				was := record
+				record = true // the start goes on right after this answer
+				release()
+				return was
+			}
+			if err := clean(s, keep); err != nil {
+				t.Fatal(err)
+			}
+			if got := names(t, filepath.Join(dir, "store/amd64/tofu")); !slices.Equal(got, []string{"1.0"}) {
+				t.Errorf("a version in use is gone: %v", got)
+			}
+		})
+	}
+}
+
 // The tree is on the disk before it shows in store/, and the folders that name
 // it are synced after, before state.json says it is current.
 func TestStorePlaceIsDurable(t *testing.T) {

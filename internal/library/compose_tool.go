@@ -152,6 +152,9 @@ func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, 
 	s.logToolFault(stErr)
 	var holds []func()
 	tools.Mounts, tools.Path, tools.Loaded, tools.Drops = ResolveTools(entries, picks, nil, func(name string) (InstalledTool, ToolState) {
+		if s.st.toolRowKept(name) {
+			return InstalledTool{}, ToolState{State: ToolUnknown} // the files may be the other tool's
+		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == KindTool && e.Name == name })
 		rec, v := t.standing(st, stErr, entries[i], arch)
 		if v.State != ToolReady {

@@ -619,7 +619,8 @@ func TestToolsAtBoxPathFromTheLastCheck(t *testing.T) {
 	at := func(now ...toolPart) ([]box.Mount, []string, error) {
 		ts := toolSpawn{toolSet: toolSet{parts: []toolPart{part("/srv/a", "/srv/a"), part("/srv/b", "/srv/b")}},
 			check: func() toolSet { return toolSet{parts: now} }}
-		return NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+		mounts, env, _, err := NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+		return mounts, env, err
 	}
 	// Another part that only the last check has is not of this box: neither its
 	// mount nor its path. The order is the first check's.

@@ -113,6 +113,13 @@ func ToolShadowDrop(kind, name, program string) Drop {
 	return Drop{Kind: kind, Name: name, Code: CodeToolShadow, Entry: name, Reason: fmt.Sprintf("the box's own %s is used", program)}
 }
 
+// ToolOtherDrop is ToolShadowDrop when the program that runs is another entry's:
+// a tool or a folder that comes before it on the path. program and winner are
+// checked names, not text of a folder.
+func ToolOtherDrop(kind, name, program, winner string) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolShadow, Entry: name, Reason: fmt.Sprintf("%s from %s is used", program, winner)}
+}
+
 // ToolCapDrop is the drop for a tool or a folder of programs (kind) past the most
 // folders a box's path takes.
 func ToolCapDrop(kind, name string, most int) Drop {

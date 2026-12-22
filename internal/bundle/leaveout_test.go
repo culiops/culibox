@@ -126,6 +126,9 @@ func TestToolDropWords(t *testing.T) {
 	if got := ToolShadowDrop("folder", "ops", "helm"); got != (Drop{Kind: "folder", Name: "ops", Entry: "ops", Code: "tool_shadow", Reason: "the box's own helm is used"}) {
 		t.Errorf("shadow: %+v", got)
 	}
+	if got := ToolOtherDrop("folder", "ops", "helm", "kctx"); got != (Drop{Kind: "folder", Name: "ops", Entry: "ops", Code: "tool_shadow", Reason: "helm from kctx is used"}) {
+		t.Errorf("another entry's: %+v", got)
+	}
 	if got := ToolCapDrop("tool", "z", 32); got != (Drop{Kind: "tool", Name: "z", Entry: "z", Code: "tool_cap", Reason: "a box can take at most 32 tool folders"}) {
 		t.Errorf("cap: %+v", got)
 	}

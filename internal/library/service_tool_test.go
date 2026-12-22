@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/toolstore"
 )
@@ -1891,6 +1893,11 @@ func TestShippedNameOfAnAddedToolKeepsItsFiles(t *testing.T) {
 	}
 	if v := g.ToolStates()["sops"]; v != (ToolState{State: ToolUnknown, FailedText: ToolNameHeldText}) {
 		t.Errorf("state %+v", v)
+	}
+	got, release := g.SessionTools(toolPicks("sops"))
+	release()
+	if want := []bundle.Drop{NotInBox(KindTool, "sops", "sops")}; got.Mounts != nil || got.Path != nil || got.Loaded != nil || !reflect.DeepEqual(got.Drops, want) {
+		t.Errorf("a session gets %+v", got)
 	}
 	wantRefusal(t, g.InstallTool("sops", "web"), "name_taken", ToolNameHeldText)
 	wantRefusal(t, g.UninstallTool("sops", "web"), "name_taken", ToolNameHeldText)
