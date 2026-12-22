@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/toolstore"
 )
@@ -25,6 +26,8 @@ type LibraryToolService interface {
 	// install has stopped; its error comes back and nothing is removed.
 	RemoveTool(name, actor string, before func() error) error
 	ToolLog(name string) ([]string, error)
+	// AddToolMCP adds an MCP server that runs a program of an added tool.
+	AddToolMCP(tool string, p library.ToolMCPPick, actor string) (library.Entry, error)
 	ToolStates() map[string]library.ToolState
 }
 
@@ -58,6 +61,7 @@ func (s *Server) libraryToolsInto(out map[string]any, rows []libraryEntryView) {
 	for _, r := range rows {
 		if st, ok := states[r.Name]; ok && r.Tool != nil {
 			r.Tool.State, r.Tool.FailedCode, r.Tool.FailedText, r.Tool.Installed = st.State, st.FailedCode, st.FailedText, st.Installed
+			r.Tool.NotShared = st.NotShared
 		}
 	}
 	if c, ok := s.LibraryTools.RunningCheck(); ok {
@@ -66,7 +70,7 @@ func (s *Server) libraryToolsInto(out map[string]any, rows []libraryEntryView) {
 }
 
 // handleLibraryTool serves check/{id} and entries/tool/{name}/install, uninstall,
-// cancel and log. It reports false for any other path, and for every path without
+// cancel, log and mcp. It reports false for any other path, and for every path without
 // a tool store.
 func (s *Server) handleLibraryTool(w http.ResponseWriter, r *http.Request, seg []string) bool {
 	if s.LibraryTools == nil {
@@ -90,6 +94,9 @@ func (s *Server) handleLibraryTool(w http.ResponseWriter, r *http.Request, seg [
 	case "log":
 		s.handleLibraryToolLog(w, r, seg[2])
 		return true
+	case "mcp":
+		s.handleLibraryToolMCP(w, r, seg[2])
+		return true
 	default:
 		return false
 	}
@@ -107,6 +114,60 @@ func (s *Server) handleLibraryTool(w http.ResponseWriter, r *http.Request, seg [
 	// An install goes on after this answer; the list says how it stands.
 	w.WriteHeader(http.StatusNoContent)
 	return true
+}
+
+// handleLibraryToolMCP makes an MCP server of a program of the tool. The body names
+// the tool again, as a check that the page and the address mean the same one.
+func (s *Server) handleLibraryToolMCP(w http.ResponseWriter, r *http.Request, tool string) {
+	if r.Method != http.MethodPost {
+		libraryNotAllowed(w, "POST")
+		return
+	}
+	if !browserOnly(w, r, libBrowserOnlyMsg) {
+		return
+	}
+	var req struct {
+		Tool     string   `json:"tool"`
+		Name     string   `json:"name"`
+		Command  string   `json:"command"`
+		Args     []string `json:"args"`
+		Provider string   `json:"provider"`
+	}
+	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
+		return
+	}
+	if req.Tool != tool {
+		writeErr(w, http.StatusBadRequest, "the body names another tool")
+		return
+	}
+	p := library.ToolMCPPick{Name: strings.TrimSpace(req.Name), Command: req.Command, Args: req.Args, Provider: req.Provider}
+	if p.Provider != "" {
+		if p.ProviderLabel = tokenProviderLabel(p.Provider); p.ProviderLabel == "" {
+			writeLibraryErr(w, "tool mcp", &library.Refusal{Code: "bad_provider", Text: library.ToolMCPProviderText}, nil)
+			return
+		}
+	}
+	e, err := s.LibraryTools.AddToolMCP(tool, p, storeActor)
+	if err != nil {
+		writeLibraryErr(w, "tool mcp", err, nil)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"added": libraryAdded([]library.Entry{e})})
+}
+
+// tokenProviderLabel is the name of a provider that Credentials has a token form
+// for, "" for any other. "other" is a form for whatever the user names there, not a
+// provider.
+func tokenProviderLabel(provider string) string {
+	for _, t := range credtemplates.All() {
+		if t.Provider == provider && provider != "other" {
+			if t.Group == "github" {
+				return "GitHub" // the form's own label names the kind of token
+			}
+			return t.Label
+		}
+	}
+	return ""
 }
 
 // handleLibraryCheckState: GET is how the check of a download stands, DELETE

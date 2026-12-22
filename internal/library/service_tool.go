@@ -78,9 +78,12 @@ type ToolImage interface {
 // FailedCode and FailedText say why the last install failed, with ToolReady that of
 // a newer version than the one that works; with ToolUnknown the text says why
 // CuliBox does not say more. Installed is the version that is there, which is older
-// than the entry's when CuliBox was updated after the install.
+// than the entry's when CuliBox was updated after the install. NotShared is only
+// with ToolReady, on macOS: the box VM does not see the store's folder before its
+// next restart, so no box gets the tool yet.
 type ToolState struct {
 	State, FailedCode, FailedText, Installed string
+	NotShared                                bool
 }
 
 // SetTools gives the service the tool store. Without it a download is not an
@@ -437,6 +440,55 @@ func (s *Service) UninstallTool(name, actor string) error {
 	return nil
 }
 
+// ToolMCPPick is an MCP server the user makes of a tool they added. ProviderLabel
+// is the provider's name for people; the caller knows the providers.
+type ToolMCPPick struct {
+	Name, Command string
+	Args          []string
+	Provider      string
+	ProviderLabel string
+}
+
+// AddToolMCP adds an MCP server that runs a program of an installed tool that the
+// user added. It starts nothing and turns the server on in no project.
+func (s *Service) AddToolMCP(tool string, p ToolMCPPick, actor string) (Entry, error) {
+	// Claimed, so the tool does not go while an entry that needs it is written.
+	release, err := s.claimTool(tool)
+	if err != nil {
+		return Entry{}, err
+	}
+	defer release()
+	t, e, err := s.tool(tool)
+	if err != nil {
+		return Entry{}, err
+	}
+	if e.Origin != OriginAdded {
+		return Entry{}, &Refusal{Code: "shipped", Text: ToolMCPAddedOnlyText}
+	}
+	st, stErr := t.Store.State()
+	rec, v := t.standing(st, stErr, e, s.sessionArch(t))
+	if v.State != ToolReady {
+		return Entry{}, &Refusal{Code: ToolNotInstalled, Text: fmt.Sprintf(ToolMCPNotReadyFormat, tool)}
+	}
+	if !slices.ContainsFunc(rec.Programs, func(g toolstore.Program) bool { return g.Name == p.Command }) {
+		return Entry{}, refuseBadPick(toolstore.CodeNoProgram, ToolMCPProgramText)
+	}
+	if ref := toolMCPArgs(p.Args); ref != nil {
+		return Entry{}, ref
+	}
+	if err := s.mcpNameErr(p.Name); err != nil {
+		return Entry{}, err
+	}
+	err = s.st.Add(Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: SourceTool, Tool: tool, Command: p.Command, Args: p.Args},
+		Needs:  Needs{Provider: p.Provider, ProviderLabel: p.ProviderLabel}}, "", actor)
+	if err != nil {
+		return Entry{}, storeErr(KindMCP, p.Name, err)
+	}
+	added, _ := s.st.Get(KindMCP, p.Name)
+	return added, nil
+}
+
 // Remove removes an added entry (Store.Remove): a tool as RemoveTool does, and a
 // folder with its protection (removeFolder).
 func (s *Service) Remove(k Kind, name, actor string) error {
@@ -531,6 +583,7 @@ func (s *Service) ToolStates() map[string]ToolState {
 	var arch toolstore.Arch
 	var st toolstore.InstallState
 	var stErr error
+	askShared, notShared := t.Shared != nil, false
 	for _, e := range s.st.List() {
 		if e.Kind != KindTool {
 			continue
@@ -540,13 +593,20 @@ func (s *Service) ToolStates() map[string]ToolState {
 			st, stErr = t.Store.State()
 			s.logToolFault(stErr)
 		}
-		_, v := t.standing(st, stErr, e, arch)
+		rec, v := t.standing(st, stErr, e, arch)
 		if len(t.active(e.Name)) > 0 {
 			v = ToolState{State: ToolInstalling, Installed: v.Installed}
 		}
 		if s.st.toolRowKept(e.Name) {
 			v = ToolState{State: ToolUnknown, FailedText: ToolNameHeldText}
 		}
+		if v.State == ToolReady && askShared {
+			// The box VM is given one folder for all versions, so one answer is for all.
+			if host, _, err := t.Store.VersionDir(string(arch), e.Name, rec.Vid); err == nil {
+				askShared, notShared = false, errors.Is(t.Shared(host), ErrNotShared)
+			}
+		}
+		v.NotShared = v.State == ToolReady && notShared
 		out[e.Name] = v
 	}
 	return out

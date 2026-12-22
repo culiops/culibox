@@ -65,7 +65,9 @@ type toolSet struct {
 	folders []ToolFolder         // the program folders of parts
 	tools   []library.LoadedTool // the tools of parts that are on the path
 	drops   []bundle.Drop        // the ones left out
-	release func()               // lets go of the tool versions of parts; nil for none
+	// mcp is what the MCP servers of the picks run from (library.SessionTools.MCP).
+	mcp     map[string]library.MCPTool
+	release func() // lets go of the tool versions of parts; nil for none
 }
 
 // letGo ends the hold this check has on its tool versions. The store may remove
@@ -84,8 +86,8 @@ func composeTools(src toolSources, picks []config.LibraryPick, workspace string,
 	var s toolSet
 	var capped []bundle.Drop
 	onPath := 0
-	// room takes a place on the path. What gets none is not mounted either: its
-	// programs could not be run by name.
+	// room takes a place on the path. What gets none is not mounted either, unless
+	// an MCP server runs from it: its programs could not be run by name.
 	room := func(kind, name string) bool {
 		if onPath == config.MaxToolPathEntries {
 			capped = append(capped, bundle.ToolCapDrop(kind, name, config.MaxToolPathEntries))
@@ -113,17 +115,18 @@ func composeTools(src toolSources, picks []config.LibraryPick, workspace string,
 		}
 	}
 	wg.Wait()
-	s.drops = slices.Concat(store.Drops, folderDrops)
+	s.drops, s.mcp = slices.Concat(store.Drops, folderDrops), store.MCP
 	for _, v := range store.Mounts {
 		part := toolPart{mount: box.ToolMount(v.Host, v.BoxDir(), v.ID), version: v.String()}
 		part.mount.ReplacedMsg = toolReplacedMsg
 		if slices.Contains(store.Path, v.BoxBin()) {
-			if !room(config.LibraryKindTool, v.Entry) {
-				continue
-			}
-			part.path = v.BoxBin()
-			if i := slices.IndexFunc(store.Loaded, func(l library.LoadedTool) bool { return l.Name == v.Entry }); i >= 0 {
-				s.tools = append(s.tools, store.Loaded[i])
+			if room(config.LibraryKindTool, v.Entry) {
+				part.path = v.BoxBin()
+				if i := slices.IndexFunc(store.Loaded, func(l library.LoadedTool) bool { return l.Name == v.Entry }); i >= 0 {
+					s.tools = append(s.tools, store.Loaded[i])
+				}
+			} else if _, ok := store.MCP[v.Entry]; !ok {
+				continue // an MCP server runs by its full path, so it needs only the mount
 			}
 		}
 		s.parts = append(s.parts, part)
@@ -376,6 +379,7 @@ type ToolPreview struct {
 	Folders []ToolFolder
 	Tools   []library.LoadedTool
 	LeftOut []bundle.Drop
+	MCP     map[string]library.MCPTool // for PreviewLibrary
 }
 
 // PreviewTools is what the next boxed session of a project with these picks and
@@ -384,5 +388,5 @@ type ToolPreview struct {
 func PreviewTools(folders ToolFolders, store StoreTools, picks []config.LibraryPick, ctxPaths []string) ToolPreview {
 	s := composeTools(toolSources{folders, store}, picks, "", ctxPaths)
 	s.letGo()
-	return ToolPreview{Folders: s.folders, Tools: s.tools, LeftOut: slices.Concat(s.drops, s.shadows())}
+	return ToolPreview{Folders: s.folders, Tools: s.tools, MCP: s.mcp, LeftOut: slices.Concat(s.drops, s.shadows())}
 }

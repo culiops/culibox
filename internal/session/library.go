@@ -36,8 +36,10 @@ type LibraryHooks interface {
 	// broker is whether a broker runs to forward for a server that needs a
 	// token (library.ResolveEnv.Broker); without one such a server is left out.
 	// pluginsAt is the in-box folder the session's plugin copies will be in
-	// (library.ResolveEnv.PluginsAt): a plugin server's paths name it.
-	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) library.SessionSet
+	// (library.ResolveEnv.PluginsAt): a plugin server's paths name it. tools is
+	// what the session's box mounts for the servers that run from a tool of the
+	// tool store (library.SessionTools.MCP).
+	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string, tools map[string]library.MCPTool) library.SessionSet
 	// Sessions is where the per-session folders live.
 	Sessions() library.Sessions
 }
@@ -106,7 +108,7 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 |
 // out and every Library skill is left out.
 // broker is whether the spawn has a broker (LibraryHooks.Resolve).
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
-	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool) *libSession {
+	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool, tools map[string]library.MCPTool) *libSession {
 	if h == nil {
 		return nil
 	}
@@ -124,7 +126,7 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	// composed with the plugins folder inside it, and libraryAtBox swaps the
 	// folder for the session's own in the config as it does in argv.
 	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), folder: libFolder(layout), skillAs: layout.LibrarySkillAs}
-	set := h.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(l.pending, layout.LibraryPlugins))
+	set := h.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(l.pending, layout.LibraryPlugins), tools)
 	// own is the Library's own lines, true in any box. mcpLines and skillLines
 	// are the fallback's: per entry the session gets, "not available in this
 	// box", and for a server the composition left out, its own coded line.
@@ -810,7 +812,7 @@ const previewFolder = ".preview"
 // bundle off. Only coded drops are in LeftOut; a Library server's drops come
 // from its own name, never the user's other servers'. broker is whether a
 // broker runs, as the spawn passes it.
-func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick, broker bool) (LibraryPreview, error) {
+func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick, broker bool, tools map[string]library.MCPTool) (LibraryPreview, error) {
 	var out LibraryPreview
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
@@ -818,7 +820,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 		return out, nil
 	}
 	includeUser := acct.InheritPersonal
-	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
+	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins), tools)
 	left := slices.Clone(set.Drops)
 	for _, pc := range set.Plugins {
 		if layout.LibraryPluginFlags == nil || !takes || bundle.ReservedPluginName(pc.Name) {

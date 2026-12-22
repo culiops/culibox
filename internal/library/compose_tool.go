@@ -64,12 +64,48 @@ type LoadedTool struct {
 
 // SessionTools is what a project's picks give a box from the tool store: the
 // versions to mount, the in-box folders for its path and the tools those are of,
-// each by entry name, and one coded drop for each pick that gave nothing.
+// each by entry name, and one coded drop for each tool pick that gave nothing. MCP
+// is by tool name what the MCP servers of the picks run from, for Resolve.
 type SessionTools struct {
 	Mounts []ToolVersion
 	Path   []string
 	Loaded []LoadedTool
 	Drops  []bundle.Drop
+	MCP    map[string]MCPTool
+}
+
+// MCPTool is a tool that an MCP server runs from: the version in Mounts, or with a
+// Drop that has a code, why there is none.
+type MCPTool struct {
+	InstalledTool
+	Drop bundle.Drop
+}
+
+// command is the program of the server e by its full path in the box, so it does
+// not depend on the box's path, or the server's line for why it cannot run. The
+// zero MCPTool, a tool nobody asked the store about, runs nothing.
+func (t MCPTool) command(e Entry) (string, bundle.Drop) {
+	drop := NotInBox(KindMCP, e.Name, e.Name)
+	if t.Drop.Code != "" {
+		drop.Code, drop.Reason = t.Drop.Code, t.Drop.Reason
+		return "", drop
+	}
+	if t.Entry != e.Source.Tool || !slices.Contains(t.Programs, e.Source.Command) {
+		return "", drop
+	}
+	return t.BoxBin() + "/" + e.Source.Command, bundle.Drop{}
+}
+
+// mcpToolsOf is the tools that the MCP servers of picks run from.
+func mcpToolsOf(entries []Entry, picks []config.LibraryPick) []string {
+	var out []string
+	for _, e := range entries {
+		if e.Kind == KindMCP && e.Source.Type == SourceTool && !slices.Contains(out, e.Source.Tool) &&
+			slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == string(KindMCP) && p.Name == e.Name }) {
+			out = append(out, e.Source.Tool)
+		}
+	}
+	return out
 }
 
 // ResolveTools turns a project's tool picks into the versions its box mounts.
@@ -92,17 +128,7 @@ func ResolveTools(entries []Entry, picks []config.LibraryPick, mcpTools []string
 	}
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
-		tool, drop := InstalledTool{}, bundle.Drop{}
-		if slices.ContainsFunc(entries, func(e Entry) bool { return e.Kind == KindTool && e.Name == name }) {
-			var st ToolState
-			tool, st = ready(name)
-			drop = toolDrop(name, st)
-			if drop.Code == "" && (tool.Entry != name || !tool.valid()) {
-				drop = NotInBox(KindTool, name, name)
-			}
-		} else {
-			drop = bundle.Drop{Kind: string(KindTool), Name: name, Code: bundle.CodeNotInLibrary, Entry: name, Reason: ReasonNotInLibrary}
-		}
+		tool, drop := resolveTool(entries, name, ready)
 		if drop.Code != "" {
 			if picked[name] {
 				drops = append(drops, drop)
@@ -116,6 +142,22 @@ func ResolveTools(entries []Entry, picks []config.LibraryPick, mcpTools []string
 		}
 	}
 	return mounts, path, loaded, drops
+}
+
+// resolveTool is the version of one tool that a box can mount, or its line.
+func resolveTool(entries []Entry, name string, ready func(entry string) (InstalledTool, ToolState)) (InstalledTool, bundle.Drop) {
+	if !slices.ContainsFunc(entries, func(e Entry) bool { return e.Kind == KindTool && e.Name == name }) {
+		return InstalledTool{}, bundle.Drop{Kind: string(KindTool), Name: name, Code: bundle.CodeNotInLibrary, Entry: name, Reason: ReasonNotInLibrary}
+	}
+	tool, st := ready(name)
+	drop := toolDrop(name, st)
+	if drop.Code == "" && (tool.Entry != name || !tool.valid()) {
+		drop = NotInBox(KindTool, name, name)
+	}
+	if drop.Code != "" {
+		return InstalledTool{}, drop
+	}
+	return tool, drop
 }
 
 // toolDrop is the line of a tool that is not ready, the zero Drop for one that is.
@@ -136,24 +178,60 @@ func toolDrop(name string, st ToolState) bundle.Drop {
 }
 
 // SessionTools is the tools that picks give a box now, each with the identity its
-// mount is checked against. The versions stay in the store until release is
+// mount is checked against. A tool that only an MCP server of the picks runs from
+// is mounted too, whatever the agent is: it is part of what the project's box is,
+// and a shell shares that box. The versions stay in the store until release is
 // called, so nothing removes one between this answer and the mount. It asks docker
 // only for a bounded time.
 func (s *Service) SessionTools(picks []config.LibraryPick) (tools SessionTools, release func()) {
-	if !slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == string(KindTool) }) {
+	if !slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == string(KindTool) || p.Kind == string(KindMCP) }) {
 		return SessionTools{}, func() {}
 	}
 	entries := s.st.List()
+	mcpTools := mcpToolsOf(entries, picks)
+	if len(mcpTools) == 0 && !slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == string(KindTool) }) {
+		return SessionTools{}, func() {}
+	}
+	// Each tool is asked about once, so a server runs from the version that is
+	// mounted.
+	type answer struct {
+		tool  InstalledTool
+		state ToolState
+	}
+	asked := map[string]answer{}
+	resolve := func(ready func(name string) (InstalledTool, ToolState)) {
+		once := func(name string) (InstalledTool, ToolState) {
+			a, ok := asked[name]
+			if !ok {
+				a.tool, a.state = ready(name)
+				asked[name] = a
+			}
+			return a.tool, a.state
+		}
+		tools.Mounts, tools.Path, tools.Loaded, tools.Drops = ResolveTools(entries, picks, mcpTools, once)
+		for _, name := range mcpTools {
+			tool, drop := resolveTool(entries, name, once)
+			if drop.Code == bundle.CodeNotInLibrary {
+				// The line is the server's, which is in the Library: its tool is what is
+				// missing.
+				drop = bundle.ToolDrop(name, bundle.CodeToolMissing)
+			}
+			if tools.MCP == nil {
+				tools.MCP = map[string]MCPTool{}
+			}
+			tools.MCP[name] = MCPTool{tool, drop}
+		}
+	}
 	t := s.toolset()
 	if t == nil {
-		_, _, _, tools.Drops = ResolveTools(entries, picks, nil, func(string) (InstalledTool, ToolState) { return InstalledTool{}, ToolState{State: ToolUnknown} })
+		resolve(func(string) (InstalledTool, ToolState) { return InstalledTool{}, ToolState{State: ToolUnknown} })
 		return tools, func() {}
 	}
 	arch := s.sessionArch(t)
 	st, stErr := t.Store.State()
 	s.logToolFault(stErr)
 	var holds []func()
-	tools.Mounts, tools.Path, tools.Loaded, tools.Drops = ResolveTools(entries, picks, nil, func(name string) (InstalledTool, ToolState) {
+	resolve(func(name string) (InstalledTool, ToolState) {
 		if s.st.toolRowKept(name) {
 			return InstalledTool{}, ToolState{State: ToolUnknown} // the files may be the other tool's
 		}

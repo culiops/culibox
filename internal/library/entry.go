@@ -94,9 +94,10 @@ type Entry struct {
 // Source says where an entry's content comes from. Type is "image" (inside
 // the box image), "git", "url", "host", "builtin" (an app of the catalog
 // shipped inside CuliBox; no other kind has it), "folder" (a folder of
-// programs on this machine, read live; no other kind has it) or "release"
+// programs on this machine, read live; no other kind has it), "release"
 // (the files a tool pins, downloaded from their publisher; no other kind has
-// it).
+// it) or "tool" (an MCP server only: Command is a program of the tool entry
+// Tool, run with Args from the version the box mounts).
 // "host" is a skill or a plugin copied
 // from this machine's own setup (slice 2 Part B): Path is then display text
 // only, "~/..." under the user's home, and is never used to read again; the
@@ -106,6 +107,7 @@ type Source struct {
 	Type    string   `json:"type"`
 	Command string   `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`
+	Tool    string   `json:"tool,omitempty"`
 	Repo    string   `json:"repo,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	URL     string   `json:"url,omitempty"`
@@ -289,7 +291,7 @@ func (e Entry) Validate() error {
 			return fmt.Errorf("library: a plugin cannot have a %q source", e.Source.Type)
 		}
 	case KindMCP:
-		if e.Source.Type != "image" && e.Source.Type != "url" {
+		if e.Source.Type != "image" && e.Source.Type != "url" && e.Source.Type != SourceTool {
 			return fmt.Errorf("library: an mcp entry cannot have a %q source", e.Source.Type)
 		}
 	case KindFolder:
@@ -338,6 +340,14 @@ func (e Entry) Validate() error {
 		if err := e.validateTool(); err != nil {
 			return err
 		}
+	}
+	if e.Source.Type == SourceTool {
+		// Only an MCP server gets here: every other kind refuses this type above.
+		if err := e.validateToolMCP(); err != nil {
+			return err
+		}
+	} else if e.Source.Tool != "" {
+		return fmt.Errorf("library: a %q source runs from no tool", e.Source.Type)
 	}
 	if e.Tool != nil && e.Kind != KindTool {
 		return fmt.Errorf("library: a %s has no tool spec", e.Kind)

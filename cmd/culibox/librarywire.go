@@ -348,11 +348,11 @@ func libraryKnown(st *library.Store) func(kind, name string) bool {
 // them, also one of a program for which PreviewLibrary has nothing to say.
 func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer, folders session.ToolFolders, tools session.StoreTools, broker bool) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
 	return func(_ string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
-		pv, err := session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker)
+		own := session.PreviewTools(folders, tools, p.Library, p.ContextPaths)
+		pv, err := session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker, own.MCP)
 		if err != nil {
 			return pv, err
 		}
-		own := session.PreviewTools(folders, tools, p.Library, p.ContextPaths)
 		pv.Folders, pv.Tools = own.Folders, own.Tools
 		pv.LeftOut = append(pv.LeftOut, own.LeftOut...)
 		return pv, nil

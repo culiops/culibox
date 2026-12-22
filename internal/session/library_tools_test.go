@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
@@ -58,6 +59,15 @@ func (f *fakeStoreTools) SessionTools(picks []config.LibraryPick) (library.Sessi
 		}
 		return tool, library.ToolState{State: library.ToolReady}
 	})
+	for _, name := range f.mcp {
+		if out.MCP == nil {
+			out.MCP = map[string]library.MCPTool{}
+		}
+		out.MCP[name] = library.MCPTool{InstalledTool: f.tools[name]}
+		if f.tools[name].Vid == "" {
+			out.MCP[name] = library.MCPTool{Drop: bundle.ToolDrop(name, bundle.CodeToolMissing)}
+		}
+	}
 	for i, l := range out.Loaded {
 		for _, p := range l.Programs {
 			if slices.Contains(f.has, p) {
@@ -230,6 +240,53 @@ func TestToolPathCap32(t *testing.T) {
 	}
 	if len(s.tools) != 32 || slices.ContainsFunc(s.tools, func(l library.LoadedTool) bool { return l.Name == "u2" }) {
 		t.Errorf("loaded %+v", s.tools)
+	}
+	// An MCP server runs from the one without a place: it is mounted all the same.
+	st.mcp = []string{"srv", "u2"}
+	s = composeTools(toolSources{folders, st}, append(picks, pick("tool", "u2"), pick("tool", "u1")), "", nil)
+	i := slices.IndexFunc(s.parts, func(p toolPart) bool { return p.version == "u2@1" })
+	if i < 0 || s.parts[i].path != "" || len(s.tools) != 32 || !slices.Contains(s.drops, bundle.ToolCapDrop("tool", "u2", 32)) {
+		t.Errorf("parts %+v, drops %+v", s.parts, s.drops)
+	}
+	if v, err := s.pathValue(); err != nil || strings.Contains(v, "u2") {
+		t.Errorf("path = %q, %v", v, err)
+	}
+}
+
+// An MCP server of the project runs from the version its session's box mounts, and
+// a shell of the project shares that box.
+func TestSpawnToolMCPServer(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "srv")}
+	entry := library.Entry{Name: "srv", Kind: library.KindMCP, Origin: library.OriginAdded, Source: library.Source{Type: library.SourceTool, Tool: "kctx", Command: "kns", Args: []string{"serve"}}}
+	var keys []string
+	for _, bin := range []string{"claude", "bash"} {
+		r := libManager(t, bin, account.DefaultResolved(""), libBundles(), picks)
+		r.lib.entries = append(r.lib.entries, entry)
+		st := &fakeStoreTools{mcp: []string{"kctx"}}
+		st.set("kctx", "0.9-ab", 22, "kctx", "kns")
+		r.m.SetStoreTools(st)
+		s := r.spawn(t, "")
+		keys = append(keys, r.boxes.lastKey.Tools)
+		if !slices.ContainsFunc(r.boxes.lastRO, func(m box.Mount) bool { return reflect.DeepEqual(m, storeMount("kctx", "0.9-ab", 22)) }) {
+			t.Errorf("%s: mounts %+v", bin, r.boxes.lastRO)
+		}
+		if slices.ContainsFunc(r.boxes.lastEnv, func(e string) bool { return strings.HasPrefix(e, config.ToolPathEnv+"=") }) {
+			t.Errorf("%s: a tool nobody turned on is on the path: %q", bin, r.boxes.lastEnv)
+		}
+		if bin != "claude" {
+			continue
+		}
+		if got, want := r.readLibDoc(t, s.ID)["srv"], map[string]any{"type": "stdio", "command": "/opt/culibox-tools/kctx/0.9-ab/bin/kns", "args": []any{"serve"}}; !reflect.DeepEqual(got, want) || len(s.Info().BundleDrops) != 0 {
+			t.Errorf("server %+v, drops %+v", got, s.Info().BundleDrops)
+		}
+		// The next session, without the tool: the server says what is missing.
+		st.set("kctx", "", 0)
+		if got, want := r.spawn(t, "").Info().BundleDrops, []bundle.Drop{{Kind: "mcp", Name: "srv", Entry: "srv", Code: bundle.CodeToolMissing, Reason: bundle.ToolDrop("x", bundle.CodeToolMissing).Reason}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("drops %+v, want %+v", got, want)
+		}
+	}
+	if keys[0] == "" || keys[0] != keys[1] {
+		t.Errorf("the boxes are named for %q", keys)
 	}
 }
 
@@ -528,11 +585,14 @@ func TestPreviewAsksBothSourcesAtOnce(t *testing.T) {
 }
 
 func TestPreviewLibraryShowsToolLines(t *testing.T) {
-	st := &fakeStoreTools{has: []string{"kns"}}
+	st := &fakeStoreTools{has: []string{"kns"}, mcp: []string{"srv"}}
 	st.set("tofu", "", 0)
 	st.set("kctx", "1", 5, "kctx", "kns")
 	f := &fakeToolFolders{folders: []ToolFolder{opsFolder()}}
 	pv := PreviewTools(f, st, []config.LibraryPick{pick("folder", "ops"), pick("tool", "tofu"), pick("tool", "kctx"), pick("mcp", "x")}, nil)
+	if pv.MCP["srv"].Drop.Code != bundle.CodeToolMissing {
+		t.Errorf("for its MCP servers: %+v", pv.MCP)
+	}
 	if want := []library.LoadedTool{{Name: "kctx", Programs: []string{"kctx", "kns"}, BoxHas: []string{"kns"}}}; !reflect.DeepEqual(pv.Tools, want) {
 		t.Errorf("tools = %+v", pv.Tools)
 	}

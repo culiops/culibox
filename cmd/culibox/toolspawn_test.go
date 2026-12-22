@@ -308,6 +308,19 @@ func TestLibraryPreviewFuncStoreTools(t *testing.T) {
 	if len(pv.LeftOut) != 1 || pv.LeftOut[0].Name != "gone" || pv.LeftOut[0].Code != bundle.CodeNotInLibrary {
 		t.Errorf("left out = %+v", pv.LeftOut)
 	}
+	// What the store said about the tool of an MCP server reaches its composition.
+	h := &fakeLibHooks{}
+	w := newToolWire(t, mgr, "mine")
+	if _, err := w.svc.AddToolMCP("mine", library.ToolMCPPick{Name: "srv", Command: "mine"}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	p = config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: config.LibraryKindMCP, Name: "srv"}}}
+	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return config.Bindings{} }, h, nil, nil, newPreviewTools(mgr.hooks), false)("p", account.Resolved{IsDefault: true}, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.tools["mine"]; got.Vid != "1" || got.Drop.Code != "" {
+		t.Errorf("the servers run from %+v", h.tools)
+	}
 	b, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)

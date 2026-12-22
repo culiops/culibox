@@ -354,11 +354,12 @@ type fakeLibHooks struct {
 	bs        config.Bindings
 	broker    bool
 	pluginsAt string
+	tools     map[string]library.MCPTool
 	set       library.SessionSet
 }
 
-func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool, pluginsAt string) library.SessionSet {
-	f.picks, f.bs, f.broker, f.pluginsAt = p, bs, broker, pluginsAt
+func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool, pluginsAt string, tools map[string]library.MCPTool) library.SessionSet {
+	f.picks, f.bs, f.broker, f.pluginsAt, f.tools = p, bs, broker, pluginsAt, tools
 	return f.set
 }
 func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
@@ -492,7 +493,9 @@ func TestLibraryWireStoreLocked(t *testing.T) {
 	var locked atomic.Bool
 	hooks := newLibraryHooks(st, sess, libraryTokenFunc(&holder), locked.Load)
 	picks := []config.LibraryPick{{Kind: "mcp", Name: "kb"}}
-	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true, "") }
+	resolve := func() library.SessionSet {
+		return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil)
+	}
 	drop := func(s library.SessionSet) string {
 		if len(s.Drops) != 1 {
 			return ""

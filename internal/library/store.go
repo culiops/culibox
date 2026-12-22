@@ -595,8 +595,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an added plugin needs its staged files")
 		}
 	case KindMCP:
-		if e.Source.Type != "url" {
-			return errors.New("library: an added MCP server comes from a url source")
+		if e.Source.Type != "url" && e.Source.Type != SourceTool {
+			return errors.New("library: an added MCP server comes from a url source or runs from a tool")
 		}
 		if filesDir != "" {
 			return errors.New("library: an MCP entry holds no files")
@@ -1127,14 +1127,18 @@ func rowIsFolder(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindFolder
 }
 
-// rowIsTool reports whether a row of the file is a tool: an entry this build
-// marshalled, or a kept row it did not load. An older build would not know the
-// kind, so the file is then written as 7, which that reader refuses as newer.
+// rowIsTool reports whether a row of the file is a tool or an MCP server that runs
+// from one: an entry this build marshalled, or a kept row it did not load. An older
+// build would not know the kind or the source, so the file is then written as 7,
+// which that reader refuses as newer.
 func rowIsTool(raw json.RawMessage) bool {
 	var r struct {
-		Kind Kind `json:"kind"`
+		Kind   Kind `json:"kind"`
+		Source struct {
+			Type string `json:"type"`
+		} `json:"source"`
 	}
-	return json.Unmarshal(raw, &r) == nil && r.Kind == KindTool
+	return json.Unmarshal(raw, &r) == nil && (r.Kind == KindTool || r.Source.Type == SourceTool)
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the

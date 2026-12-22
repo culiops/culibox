@@ -3185,7 +3185,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// The project's Library entries: plan stays as it is (the fallback for a
 		// box that cannot show the session's Library folder goes back to it).
-		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan, brk != nil)
+		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan, brk != nil, tools.mcp)
 		mcpPlan = plan
 		if mcpPlan.mount != nil {
 			mounts = append(slices.Clip(mounts), *mcpPlan.mount)

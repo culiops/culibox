@@ -768,21 +768,21 @@ func TestSpawnHooksForwardsTokensStoreLockedAndBroker(t *testing.T) {
 		return s.Drops[0].Code
 	}
 
-	got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, "")
+	got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil)
 	if len(got.MCP) != 1 || len(got.Grants) != 1 || len(got.Drops) != 0 {
 		t.Fatalf("loaded: %+v", got)
 	}
-	if got := hooks(true, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); code(got) != bundle.CodeStoreLocked || len(got.Grants) != 0 {
+	if got := hooks(true, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil); code(got) != bundle.CodeStoreLocked || len(got.Grants) != 0 {
 		t.Fatalf("store locked: %+v", got)
 	}
-	if got := hooks(false).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); code(got) != bundle.CodeCredential || len(got.Grants) != 0 {
+	if got := hooks(false).Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil); code(got) != bundle.CodeCredential || len(got.Grants) != 0 {
 		t.Fatalf("no token: %+v", got)
 	}
-	if got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", false, ""); code(got) == "none" || len(got.Grants) != 0 {
+	if got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", false, "", nil); code(got) == "none" || len(got.Grants) != 0 {
 		t.Fatalf("no broker: %+v", got)
 	}
 	// Unset hooks read as no tokens: the entry is left out, not loaded.
-	if got := (SpawnHooks{Store: st}).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); len(got.Grants) != 0 || code(got) != bundle.CodeCredential {
+	if got := (SpawnHooks{Store: st}).Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil); len(got.Grants) != 0 || code(got) != bundle.CodeCredential {
 		t.Fatalf("unset hooks: %+v", got)
 	}
 }

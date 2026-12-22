@@ -41,22 +41,13 @@ func credentialReason(srv mcpServer) (string, bool) {
 			return "command carries " + what + "; materializing it would write a secret into the bundle", true
 		}
 	}
-	args, _ := srv["args"].([]any)
-	for i, a := range args {
-		s := argString(a)
-		var next string
-		if i+1 < len(args) {
-			next = argString(args[i+1])
-		}
-		if what, ok := argCredential(s, next); ok {
-			return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-		}
-		// sh -c "npx pkg --token X" hides flags inside one arg.
-		if strings.ContainsAny(s, " \t") {
-			if what, ok := wordsCredential(s); ok {
-				return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-			}
-		}
+	raw, _ := srv["args"].([]any)
+	args := make([]string, len(raw))
+	for i, a := range raw {
+		args[i] = argString(a)
+	}
+	if i, what, ok := ArgsCredential(args); ok {
+		return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
 	}
 	// Keys this filter has no rule for (oauth.clientSecret, a misspelled
 	// Headers) are copied as-is, so walk everything else too.
@@ -73,6 +64,27 @@ func credentialReason(srv mcpServer) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ArgsCredential finds the first of a server's arguments that carries a literal
+// credential: its place, and what it is in words that never repeat the value.
+func ArgsCredential(args []string) (i int, what string, ok bool) {
+	for i, s := range args {
+		var next string
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		if what, ok := argCredential(s, next); ok {
+			return i, what, true
+		}
+		// sh -c "npx pkg --token X" hides flags inside one arg.
+		if strings.ContainsAny(s, " \t") {
+			if what, ok := wordsCredential(s); ok {
+				return i, what, true
+			}
+		}
+	}
+	return 0, "", false
 }
 
 func argString(a any) string {

@@ -41,13 +41,13 @@ type fakeLibrary struct {
 	locked     bool                 // the credential store is locked
 }
 
-func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) library.SessionSet {
+func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string, tools map[string]library.MCPTool) library.SessionSet {
 	f.mu.Lock()
 	f.launchers = append(f.launchers, launcher)
 	f.bound = append(f.bound, bs.Tokens)
 	f.brokers = append(f.brokers, broker)
 	f.pluginsAts = append(f.pluginsAts, pluginsAt)
-	env := library.ResolveEnv{Broker: broker, PluginsAt: pluginsAt}
+	env := library.ResolveEnv{Broker: broker, PluginsAt: pluginsAt, MCPTools: tools}
 	if f.tokens != nil {
 		tokens, locked := slices.Clone(f.tokens), f.locked
 		env.Tokens = func() []config.StaticToken { return tokens }
