@@ -219,9 +219,10 @@ type runnerJob struct {
 	settled bool
 	stays   bool // its container could not be removed
 
-	rec    Record     // what is known of the download, for install.json
-	staged bool       // a check whose tree is there and that no pick has taken
-	check  *runnerJob // of a pick: the check it places
+	done   chan struct{} // closed when the job has ended
+	rec    Record        // what is known of the download, for install.json
+	staged bool          // a check whose tree is there and that no pick has taken
+	check  *runnerJob    // of a pick: the check it places
 }
 
 // Submit queues a job and returns its id, which is also the name of its folder in
@@ -305,7 +306,7 @@ func (r *Runner) enqueue(kind string, j Job, check *runnerJob) (string, error) {
 	var b [16]byte
 	rand.Read(b[:])
 	id := kind + hex.EncodeToString(b[:])
-	rj := &runnerJob{id: id, job: j, check: check, log: &jobLog{max: int(r.Store.Limits.LogBytes)}, state: JobState{ID: id, Status: JobWaiting}}
+	rj := &runnerJob{id: id, job: j, check: check, done: make(chan struct{}), log: &jobLog{max: int(r.Store.Limits.LogBytes)}, state: JobState{ID: id, Status: JobWaiting}}
 	if check != nil {
 		check.staged = false
 	}
@@ -419,6 +420,23 @@ func (r *Runner) State(id string) JobState {
 	if !ok {
 		return JobState{ID: id}
 	}
+	return r.stateOf(rj)
+}
+
+// Wait is State when the job has ended, or as it is when ctx ends first.
+func (r *Runner) Wait(ctx context.Context, id string) JobState {
+	r.mu.Lock()
+	rj, ok := r.jobs[id]
+	r.mu.Unlock()
+	if !ok {
+		return JobState{ID: id}
+	}
+	select {
+	case <-rj.done:
+	case <-ctx.Done():
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.stateOf(rj)
 }
 
@@ -559,6 +577,10 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 	} else {
 		rj.log.line("Done")
 	}
+	if ref != nil && ref.Code == CodeContainer && err != nil {
+		// Not the tool's fault, and a check leaves no log of its own.
+		log.Printf("toolstore: %s failed: %q", rj.id, err)
+	}
 	// Each on its own, so that a panic in one does not cost the other.
 	_ = guarded("the clean-up of "+rj.id, func() error { r.cleanUp(rj, ref); return nil })
 	_ = guarded("the record of "+rj.id, func() error {
@@ -690,6 +712,7 @@ func (r *Runner) end(rj *runnerJob, res *JobResult, ref *Refusal, worked bool) {
 			r.ended = slices.Delete(r.ended, i, i+1)
 		}
 	}
+	close(rj.done)
 	if worked {
 		r.startNext()
 	}
@@ -870,13 +893,17 @@ func (r *Runner) steps(ctx context.Context, rj *runnerJob) (*JobResult, error) {
 
 	rj.log.line("Checking the programs")
 	res := rj.result()
-	if len(res.Programs) == 0 {
+	found := len(res.Programs) == 0
+	if found {
 		if res.Programs = findPrograms(inv); len(res.Programs) == 0 {
 			return nil, &Refusal{Code: CodeNoProgram, Detail: "no program at the top or in bin/"}
 		}
 	}
 	if res.Facts, err = CheckPrograms(root, tree, res.Programs, string(j.Arch), imageWithin{ctx, r.Facts}); err != nil {
 		return nil, err
+	}
+	if found {
+		res.Programs, res.Facts = oneOfEachName(res.Programs, res.Facts)
 	}
 	// The user still picks, so one that can run is enough.
 	if refused := refusedPrograms(res.Facts); len(refused) == len(res.Programs) {
@@ -1049,26 +1076,54 @@ func unpackError(runErr, impErr error, lim Limits) error {
 }
 
 // findPrograms is the programs of a download nobody has named yet: the files that
-// can be run at its top or in its bin/ folder. Of two with one name only the
-// first can be added.
+// can be run at its top or in its bin/ folder. Two can have one name.
 func findPrograms(inv Inventory) []Program {
 	var out []Program
-	seen := map[string]bool{}
 	// The top before bin/, whatever the order of the paths.
 	for _, dir := range []string{"", binDir + "/"} {
 		for _, f := range inv.Files {
 			name, ok := strings.CutPrefix(f.Path, dir)
-			if !ok || !f.Exec || !ValidProgramName(name) || seen[name] {
+			if !ok || !f.Exec || !ValidProgramName(name) {
 				continue
 			}
 			if len(out) == maxFoundPrograms {
 				return out
 			}
-			seen[name] = true
 			out = append(out, Program{Name: name, Path: f.Path})
 		}
 	}
 	return out
+}
+
+// oneOfEachName leaves out all but one of the programs with one name, because only
+// one can be added: the one that starts, else one that only lacks something, else
+// the first. Names that differ only in capitals are one name, as in ToolSpec. A
+// fact about a program that is left out goes too.
+func oneOfEachName(programs []Program, facts []ProgramFact) ([]Program, []ProgramFact) {
+	against := map[string]int{} // by path: how much speaks against the program
+	for _, f := range facts {
+		against[f.Path] = 1
+		if f.Refuse != "" {
+			against[f.Path] = 2
+		}
+	}
+	var out []Program
+	at := map[string]int{}
+	for _, p := range programs {
+		name := foldToolName(p.Name)
+		i, seen := at[name]
+		switch {
+		case !seen:
+			at[name] = len(out)
+			out = append(out, p)
+		case against[p.Path] < against[out[i].Path]:
+			out[i] = p
+		}
+	}
+	facts = slices.DeleteFunc(facts, func(f ProgramFact) bool {
+		return !slices.ContainsFunc(out, func(p Program) bool { return p.Path == f.Path })
+	})
+	return out, facts
 }
 
 // inventoryDigest is one fingerprint for the whole list of files.

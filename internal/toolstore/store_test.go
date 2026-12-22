@@ -704,3 +704,84 @@ func TestRemoveTreeNeedsNoStore(t *testing.T) {
 		t.Error("the visit hook was told nothing")
 	}
 }
+
+// An uninstall takes every version of the entry on every processor, with what is
+// written about them, and nothing of another entry.
+func TestStoreUninstall(t *testing.T) {
+	s, dir := openStore(t)
+	place(t, s, dir, "amd64", "tofu", "1")
+	place(t, s, dir, "amd64", "tofu", "2")
+	place(t, s, dir, "arm64", "tofu", "1")
+	place(t, s, dir, "amd64", "tofu2", "1")
+	for _, v := range [][2]string{{"amd64", "3"}, {"arm64", "3"}} {
+		if err := s.SetFailed(v[0], "tofu", v[1], CodeChecksum); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.saveLog(v[0], "tofu", v[1], "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.saveLog("amd64", "tofu2", "1", "x"); err != nil {
+		t.Fatal(err)
+	}
+	release := s.Hold("amd64", "tofu", "1")
+	if err := s.Uninstall("tofu"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.State()
+	if err != nil || len(st.Failed) != 0 || len(st.Current) != 1 || st.Current["tofu2"][ArchAMD64] != "1" {
+		t.Errorf("state %+v, %v", st, err)
+	}
+	if got := names(t, filepath.Join(dir, "store/amd64/tofu")); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("left %q, want the held version", got)
+	}
+	if got := names(t, filepath.Join(dir, "store/arm64")); len(got) != 0 {
+		t.Errorf("arm64 holds %q", got)
+	}
+	if got := names(t, filepath.Join(dir, "logs/amd64")); !slices.Equal(got, []string{"tofu2"}) {
+		t.Errorf("logs of %q", got)
+	}
+	if got := names(t, filepath.Join(dir, "logs/arm64")); len(got) != 0 {
+		t.Errorf("logs of %q", got)
+	}
+	if got, err := s.Entries(); err != nil || !slices.Equal(got, []string{"tofu", "tofu2"}) {
+		t.Errorf("entries %q, %v", got, err)
+	}
+	// Nothing mounts it any more: the next sweep takes it.
+	release()
+	if err := s.Sweep(func(_, _, _ string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Entries(); err != nil || !slices.Equal(got, []string{"tofu2"}) {
+		t.Errorf("entries %q, %v", got, err)
+	}
+	if err := s.Uninstall("tofu"); err != nil {
+		t.Errorf("an entry that is not there: %v", err)
+	}
+	if err := s.Uninstall("../x"); err == nil {
+		t.Error("a bad name")
+	}
+}
+
+func TestStoreNewVid(t *testing.T) {
+	s, dir := openStore(t)
+	long := strings.Repeat("9", 64)
+	for _, v := range []string{"1.2.3", "1.2.3-2", "RC", long} {
+		place(t, s, dir, "amd64", "tofu", v)
+	}
+	for version, want := range map[string]string{
+		"0.1": "0.1", "1.2.3": "1.2.3-3", "rc": "rc-2", long: long[:62] + "-2", // a Mac's disk does not tell capitals apart
+		"v1 (beta)/x": "v1--beta--x", "._1": "1", "é": "v", "": "v", long + "1": long[:62] + "-2",
+	} {
+		got, err := s.NewVid("amd64", "tofu", version)
+		if err != nil || got != want || !ValidVid(got) {
+			t.Errorf("%q gives %q, %v; want %q", version, got, err, want)
+		}
+	}
+	if got, err := s.NewVid("arm64", "tofu", "1.2.3"); err != nil || got != "1.2.3" {
+		t.Errorf("the other processor: %q, %v", got, err)
+	}
+	if _, err := s.NewVid("amd64", "..", "1"); err == nil {
+		t.Error("a bad entry")
+	}
+}

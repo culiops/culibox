@@ -1323,6 +1323,49 @@ func TestRunnerAuditFailure(t *testing.T) {
 	g.wantNothing()
 }
 
+// Of two files with one name only one can be added: the one that starts.
+func TestJobCheckTakesTheFileThatStarts(t *testing.T) {
+	for _, c := range []struct {
+		top, bin, want string
+		facts          int
+	}{
+		{programMachO, programAMD64, "bin/tool", 0},
+		{programAMD64, programMachO, "tool", 0},
+		{programMachO, "#!/usr/bin/env python3\n", "bin/tool", 1},
+		{"#!/usr/bin/env python3\n", programMachO, "tool", 1},
+	} {
+		g := newJobRig(t)
+		g.docker.out = jobTar(t, map[string]string{"tool": c.top, "bin/tool": c.bin})
+		res := g.wantDone(g.submit(checkJob())).Result
+		if !slices.Equal(res.Programs, []Program{{"tool", c.want}}) || len(res.Facts) != c.facts {
+			t.Errorf("programs %+v, facts %+v; want %s", res.Programs, res.Facts, c.want)
+		}
+		if c.facts == 1 && res.Facts[0].Path != c.want {
+			t.Errorf("the fact is about %s", res.Facts[0].Path)
+		}
+	}
+}
+
+func TestRunnerWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		_, letGo := g.blockingFetch()
+		id := g.submit(toolJob("tofu"))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if st := g.Wait(ctx, id); st.Status != JobWorking {
+			t.Errorf("before the end: %+v", st)
+		}
+		time.AfterFunc(time.Minute, func() { close(letGo) })
+		if st := g.Wait(t.Context(), id); st.Status != JobDone || st.Result == nil {
+			t.Errorf("after the end: %+v", st)
+		}
+		if st := g.Wait(t.Context(), "job-0"); st.Status != JobUnknown {
+			t.Errorf("no such job: %+v", st)
+		}
+	})
+}
+
 // The size of one state is bounded: a hostile archive decides how many programs
 // there are.
 func TestJobCheckBoundsThePrograms(t *testing.T) {

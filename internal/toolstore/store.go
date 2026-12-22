@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -849,6 +851,122 @@ func (s *Store) ClearCurrent(arch, entry string) error {
 	}
 	drop(st.Current, entry, Arch(arch))
 	return s.saveState(root, st)
+}
+
+// Uninstall removes an entry: every version of it, for every processor, with what
+// state.json says about it and its logs. No version is in use from the first
+// step on. A held version (Hold) is no error: it stays on the disk until a Sweep
+// after its last hold. The caller sees to it that no job installs the entry
+// meanwhile.
+func (s *Store) Uninstall(entry string) error {
+	if !ValidName(entry) {
+		return fmt.Errorf("toolstore: bad entry %q", entry)
+	}
+	s.writers.Lock()
+	defer s.writers.Unlock()
+	root, err := s.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	all, err := s.forget(root, entry)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, v := range all {
+		if v[1] != entry {
+			continue
+		}
+		if err := s.remove(v[0], entry, v[2]); !errors.Is(err, ErrInUse) {
+			errs = append(errs, err)
+		}
+	}
+	for _, a := range []Arch{ArchAMD64, ArchARM64} {
+		dir := path.Join(logsDir, string(a))
+		if there, err := realDirs(root, dir); err != nil || !there {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, removeTree(root, path.Join(dir, entry), s.visit))
+	}
+	return errors.Join(errs...)
+}
+
+// forget takes an entry out of state.json and returns every version in store/.
+func (s *Store) forget(root *os.Root, entry string) ([][3]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := loadState(root, s.dir)
+	if err != nil {
+		return nil, err
+	}
+	all, err := versions(root)
+	if err != nil {
+		return nil, err
+	}
+	if len(st.Current[entry])+len(st.Failed[entry]) == 0 {
+		return all, nil
+	}
+	delete(st.Current, entry)
+	delete(st.Failed, entry)
+	return all, s.saveState(root, st)
+}
+
+// Entries is the names the store knows, sorted: those with a version on the disk
+// and those state.json tells something about.
+func (s *Store) Entries() ([]string, error) {
+	all, st, err := s.sweepList()
+	if err != nil {
+		return nil, err
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(st.Current)), slices.Collect(maps.Keys(st.Failed)))
+	for _, v := range all {
+		names = append(names, v[1])
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// NewVid is a version id for version, a text for people, that no folder of the
+// entry has: Place refuses one that is there, and a version a box still holds
+// stays after an uninstall. The ids of two calls can be equal until one is placed.
+func (s *Store) NewVid(arch, entry, version string) (string, error) {
+	base := strings.TrimLeft(strings.Map(func(r rune) rune {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', strings.ContainsRune("._+-", r):
+			return r
+		}
+		return '-'
+	}, version), "._+-")
+	if base == "" {
+		base = "v"
+	}
+	const most = 64 // VidPattern's
+	vid := base[:min(len(base), most)]
+	rel, err := versionRel(arch, entry, vid)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root, err := s.openRoot()
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	ents, err := readDir(root, path.Dir(rel))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	for n := 2; ; n++ {
+		// A Mac's disk does not tell capitals apart.
+		if !slices.ContainsFunc(ents, func(d os.DirEntry) bool { return strings.EqualFold(d.Name(), vid) }) {
+			return vid, nil
+		}
+		tail := fmt.Sprintf("-%d", n)
+		vid = base[:min(len(base), most-len(tail))] + tail
+	}
 }
 
 // SetFailed records that the install of vid for one processor did not work.
