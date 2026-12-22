@@ -419,7 +419,7 @@ func TestLibraryListTellsAFailedNewerVersion(t *testing.T) {
 		}
 	}
 	install("1.0.0")
-	if err := ts.SetFailed("amd64", "opentofu", "1.13.11", toolstore.CodeDownload); err != nil {
+	if err := ts.SetFailure("amd64", "opentofu", "1.13.11", toolstore.CodeDownload, true); err != nil {
 		t.Fatal(err)
 	}
 	svc := library.NewService(st, library.Fetcher{}, nil, dir, nil)

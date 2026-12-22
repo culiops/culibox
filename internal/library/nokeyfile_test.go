@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
@@ -49,8 +50,10 @@ func TestNoKeyFilePathAnywhere(t *testing.T) {
 		}
 		return nil
 	}
-	// The docs at the repository's root, the first a user reads.
-	rootDocs, err := fs.Glob(repo, "*.md")
+	// The docs at the repository's root, the first a user reads. Those git
+	// tracks: a local CLAUDE.md is not part of the repository.
+	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z", "--", ":(glob)*.md").Output()
+	rootDocs := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	if err != nil || !slices.Contains(rootDocs, "README.md") {
 		t.Fatalf("the root docs are %q, %v", rootDocs, err)
 	}

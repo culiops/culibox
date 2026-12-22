@@ -298,12 +298,19 @@ func (t *Tools) active(name string) []string {
 	return ids
 }
 
-// owns reports that the version rec is the tool name's own. The store knows a
-// tool by its name alone, and a later CuliBox can ship a name the user gave a
-// download: neither tool then shows or runs the other's files.
-func (t *Tools) owns(name string, rec toolstore.Record) bool {
+// owns reports that what the store holds of a pin, CuliBox's own (shipped) or
+// not, is the tool name's own. The store knows a tool by its name alone, and a
+// later CuliBox can ship a name the user gave a download: neither tool then
+// shows or runs what is the other's.
+func (t *Tools) owns(name string, shipped bool) bool {
 	e, ok := t.list.Get(KindTool, name)
-	return !ok || rec.Shipped == (e.Origin == OriginShipped) && !t.list.toolRowKept(name)
+	return !ok || shipped == (e.Origin == OriginShipped) && !t.list.toolRowKept(name)
+}
+
+// failure is the last install that did not work, if it was the tool's own.
+func (t *Tools) failure(st toolstore.InstallState, name string, arch toolstore.Arch) (toolstore.Failure, bool) {
+	f, ok := st.Failed[name][arch]
+	return f, ok && t.owns(name, f.Shipped)
 }
 
 // current is the record of the version in use, if it is there, whole and the
@@ -314,7 +321,7 @@ func (t *Tools) current(st toolstore.InstallState, name string, arch toolstore.A
 		return toolstore.Record{}, false
 	}
 	rec, ok := t.Store.Ready(string(arch), name, vid)
-	if !ok || !t.owns(name, rec) {
+	if !ok || !t.owns(name, rec.Shipped) {
 		return toolstore.Record{}, false
 	}
 	return rec, true
@@ -555,8 +562,11 @@ func (s *Service) ToolLog(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	vid := st.Current[name][arch]
-	if f, ok := st.Failed[name][arch]; ok {
+	var vid string
+	if rec, ok := t.current(st, name, arch); ok {
+		vid = rec.Vid
+	}
+	if f, ok := t.failure(st, name, arch); ok {
 		vid = f.Vid
 	}
 	if vid == "" {
@@ -621,7 +631,7 @@ func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch t
 		v := ToolState{State: ToolReady, Installed: rec.Version}
 		// An older version still works when the pinned one did not install.
 		if hasFile && file.SHA256 != rec.SHA256 {
-			v.FailedCode, v.FailedText = lastFailure(st, e.Name, arch)
+			v.FailedCode, v.FailedText = t.lastFailure(st, e.Name, arch)
 		}
 		return rec, v
 	}
@@ -630,7 +640,7 @@ func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch t
 		v.State = ToolNoArch
 	} else if stErr != nil {
 		v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
-	} else if code, text := lastFailure(st, e.Name, arch); code != "" {
+	} else if code, text := t.lastFailure(st, e.Name, arch); code != "" {
 		v.State, v.FailedCode, v.FailedText = ToolFailed, code, text
 	}
 	return toolstore.Record{}, v
@@ -638,8 +648,8 @@ func (t *Tools) standing(st toolstore.InstallState, stErr error, e Entry, arch t
 
 // lastFailure is why the last install did not work, in words, both empty when
 // there is none. A cancelled install is what the user wanted, not a failure.
-func lastFailure(st toolstore.InstallState, name string, arch toolstore.Arch) (code, text string) {
-	f, ok := st.Failed[name][arch]
+func (t *Tools) lastFailure(st toolstore.InstallState, name string, arch toolstore.Arch) (code, text string) {
+	f, ok := t.failure(st, name, arch)
 	if !ok || f.Code == toolstore.CodeCancelled {
 		return "", ""
 	}
@@ -662,12 +672,14 @@ func (s *Service) logToolFault(err error) {
 	s.toolFault = text
 }
 
-// shownArch is the box image's processor for what is only shown. It never waits
-// long for docker: until that answers it is what it was last, or this machine's,
-// which an image that runs here is built for.
+// shownArch is the box image's processor for what is only shown. Only the
+// request that asks docker waits for it, and not long: until it answers it is
+// what it was last, or this machine's, which an image that runs here is built
+// for.
 func (s *Service) shownArch(t *Tools) toolstore.Arch {
 	s.mu.Lock()
-	if s.toolArchAsk == nil && s.now().Sub(s.toolArchAt) >= toolArchTime {
+	asks := s.toolArchAsk == nil && s.now().Sub(s.toolArchAt) >= toolArchTime
+	if asks {
 		asked := make(chan struct{})
 		s.toolArchAsk = asked
 		go func() {
@@ -683,7 +695,9 @@ func (s *Service) shownArch(t *Tools) toolstore.Arch {
 	}
 	ask, known := s.toolArchAsk, s.toolArch != ""
 	s.mu.Unlock()
-	if ask != nil && !known {
+	// Only the request that asked waits: with a docker that hangs, the others
+	// would each wait as long for nothing.
+	if asks && !known {
 		select {
 		case <-ask:
 		case <-time.After(toolArchWait):
