@@ -62,6 +62,10 @@ type Server struct {
 	// root, config and profiles directories). The picker marks a directory that
 	// overlaps one unboxable, matching the daemon's refusal.
 	Protected []box.ProtectedDir
+	// LiveProtected lists the directories a boxed workspace must not overlap that
+	// come and go (the Library's program folders, #437), read on every request;
+	// nil = none.
+	LiveProtected func() []box.ProtectedDir
 	// Shares reads the box VM's live folder list (macOS); nil = no VM, every
 	// directory is visible. The workspace picker marks an unshared one.
 	Shares box.SharesFunc
@@ -599,7 +603,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, meta)
 	})
 	protected.HandleFunc("/api/workspaces", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, listWorkspaces(s.Home, s.Protected, s.Shares))
+		writeJSON(w, http.StatusOK, listWorkspaces(s.Home, protectedNow(s.Protected, s.LiveProtected), s.Shares))
 	})
 	if s.Roots != nil {
 		protected.HandleFunc("/api/workspace-roots", s.handleWorkspaceRoots)

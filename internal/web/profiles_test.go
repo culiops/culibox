@@ -1682,3 +1682,47 @@ func TestViewsCarrySuggest(t *testing.T) {
 		}
 	}
 }
+
+// #437: a program folder of the Library is read at every save, so a project
+// that spawns boxed cannot name it, a folder in it or one that holds it.
+func TestProfileSaveRefusesCwdOverToolsFolder(t *testing.T) {
+	home := t.TempDir()
+	tools := filepath.Join(home, "work", "tools")
+	mustMkdir(t, filepath.Join(home, "work"))
+	mustMkdir(t, tools)
+	mustMkdir(t, filepath.Join(tools, "lib"))
+	mustMkdir(t, filepath.Join(home, "proj"))
+	st := newFakeStore()
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.home = home
+	var live []box.ProtectedDir
+	pm.SetLiveProtected(func() []box.ProtectedDir { return live })
+	save := func(cwd, runtime string) error {
+		return pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Runtime: runtime, DefaultCwd: cwd})
+	}
+
+	live = []box.ProtectedDir{box.ToolsDirProtected(tools)}
+	for _, cwd := range []string{tools, filepath.Join(tools, "lib"), filepath.Join(home, "work")} {
+		err := save(cwd, config.RuntimeBox)
+		if err == nil || !strings.Contains(err.Error(), "default working dir cannot be contained: it ") || !strings.Contains(err.Error(), box.ToolFolderKind) {
+			t.Errorf("Save with default_cwd %s = %v, want a refusal that names the %s", cwd, err, box.ToolFolderKind)
+		}
+		var fe *config.FieldError
+		if !errors.As(err, &fe) || fe.Path != "default_cwd" {
+			t.Errorf("Save with default_cwd %s: the error is not on default_cwd: %v", cwd, err)
+		}
+	}
+	if len(st.m) != 0 {
+		t.Fatalf("a refused project was stored: %v", st.m)
+	}
+	if err := save(filepath.Join(home, "proj"), config.RuntimeBox); err != nil {
+		t.Errorf("a project beside the folder: %v", err)
+	}
+	if err := save(tools, config.RuntimeHost); err != nil {
+		t.Errorf("a Host project in the folder: %v", err)
+	}
+	live = nil
+	if err := save(tools, config.RuntimeBox); err != nil {
+		t.Errorf("once the folder is out of the Library: %v", err)
+	}
+}

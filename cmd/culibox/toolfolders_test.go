@@ -1,0 +1,490 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxedws"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/store"
+	"github.com/culiops/culibox/internal/vmshares"
+	"github.com/culiops/culibox/internal/web"
+)
+
+func guardDirs(g *toolGuard) []string {
+	var out []string
+	for _, d := range g.Dirs() {
+		out = append(out, d.Path)
+	}
+	return out
+}
+
+func wantPaths(t *testing.T, what string, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+// knownGuard is a guard whose Library was read and holds paths.
+func knownGuard(paths ...string) *toolGuard {
+	g := newToolGuard()
+	g.known = true
+	for _, p := range paths {
+		g.Commit(p)
+	}
+	return g
+}
+
+func TestToolGuardPendingCommitDrop(t *testing.T) {
+	g := knownGuard("/srv/b")
+	wantPaths(t, "Dirs", guardDirs(g), "/srv/b")
+	for _, d := range g.Dirs() {
+		if d != box.ToolsDirProtected(d.Path) {
+			t.Errorf("Dirs holds %+v", d)
+		}
+	}
+
+	// A check holds its folder, and so does a second one of the same folder.
+	one, two := g.Pending("/srv/a"), g.Pending("/srv/a")
+	wantPaths(t, "Dirs while checked", guardDirs(g), "/srv/a", "/srv/b")
+	wantPaths(t, "Paths while checked", g.Paths(), "/srv/a", "/srv/b")
+	one()
+	one() // once only: the second check still holds it
+	wantPaths(t, "Dirs, one check ended", guardDirs(g), "/srv/a", "/srv/b")
+	two()
+	wantPaths(t, "Dirs, both ended", guardDirs(g), "/srv/b")
+
+	// Added: the end of its check does not let it go.
+	release := g.Pending("/srv/a")
+	g.Commit("/srv/a")
+	release()
+	wantPaths(t, "Dirs, added", guardDirs(g), "/srv/a", "/srv/b")
+
+	// Removed while someone adds it again: the new check still holds it.
+	release = g.Pending("/srv/a")
+	g.Drop("/srv/a")
+	wantPaths(t, "Dirs, removed during a check", guardDirs(g), "/srv/a", "/srv/b")
+	release()
+	g.Drop("/srv/b")
+	if d, p := g.Dirs(), g.Paths(); len(d) != 0 || len(p) != 0 {
+		t.Errorf("Dirs, Paths of an empty Library = %v, %v", d, p)
+	}
+}
+
+func TestToolGuardConcurrent(t *testing.T) {
+	g := knownGuard()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				release := g.Pending("/srv/a")
+				g.Commit("/srv/b")
+				if !slices.Contains(g.Paths(), "/srv/a") || len(g.Dirs()) == 0 {
+					t.Error("a folder under check is not listed")
+				}
+				g.Drop("/srv/b")
+				release()
+			}
+		})
+	}
+	wg.Wait()
+	if p := g.Paths(); len(p) != 0 {
+		t.Errorf("Paths = %v at the end", p)
+	}
+}
+
+func folderEntry(name, path string) library.Entry {
+	return library.Entry{Name: name, Kind: library.KindFolder, Origin: library.OriginAdded,
+		Source: library.Source{Type: library.SourceFolder, Path: path}}
+}
+
+func writeLibraryFile(t *testing.T, data, body string) {
+	t.Helper()
+	p := filepath.Join(data, library.DirName, library.FileName)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openLibrary(t *testing.T, data string) *library.Store {
+	t.Helper()
+	st, err := library.Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestToolGuardFill(t *testing.T) {
+	data := t.TempDir()
+	st := openLibrary(t, data)
+	for _, e := range []library.Entry{folderEntry("ops-b", "/srv/ops-b"), folderEntry("ops-a", "/srv/ops-a")} {
+		if err := st.Add(e, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newToolGuard()
+	wantPaths(t, "Paths before the Library is read", g.Paths(), "/")
+	g.fill(openLibrary(t, data), data)
+	wantPaths(t, "Paths", g.Paths(), "/srv/ops-a", "/srv/ops-b")
+	wantPaths(t, "Dirs", guardDirs(g), "/srv/ops-a", "/srv/ops-b")
+
+	g = newToolGuard()
+	empty := t.TempDir()
+	g.fill(openLibrary(t, empty), empty)
+	if p := g.Paths(); len(p) != 0 {
+		t.Errorf("Paths of a Library with no file = %v", p)
+	}
+	if path, ok := libraryFolderPath(st)("ops-a"); !ok || path != "/srv/ops-a" {
+		t.Errorf("libraryFolderPath(ops-a) = %q, %v", path, ok)
+	}
+	if path, ok := libraryFolderPath(st)("gone"); ok || path != "" {
+		t.Errorf("libraryFolderPath(gone) = %q, %v", path, ok)
+	}
+}
+
+// A library.json the store cannot load still names its folders where its rows
+// can be read. Where they cannot, nothing says there are none: every path is
+// held back from what comes home by itself.
+func TestToolGuardFillFromAFileTheStoreRefuses(t *testing.T) {
+	const a = `{"name":"a","kind":"folder","origin":"added","source":{"type":"folder","path":"/srv/a"}}`
+	for _, c := range []struct {
+		name, body string
+		dirs       []string
+		known      bool
+	}{
+		{"newer", `{"version":99,"entries":[` + a + `,{"name":"x","kind":"later","source":{"path":7}}]}`, []string{"/srv/a"}, true},
+		{"newer, no folder", `{"version":99,"entries":[]}`, nil, true},
+		{"one bad row of another kind", `{"version":6,"entries":[{"name":"??","kind":"mcp"},` + a + `]}`, []string{"/srv/a"}, true},
+		{"cut", `{"version":6,"entries":[` + a, nil, false},
+		{"empty", ``, nil, false},
+		{"no entries", `{"version":99}`, nil, false},
+		{"a row of no kind", `{"version":6,"entries":[` + a + `,{"name":"b"}]}`, []string{"/srv/a"}, false},
+		{"a folder with no path", `{"version":99,"entries":[` + a + `,{"kind":"folder","source":{"type":"folder"}}]}`, []string{"/srv/a"}, false},
+		{"a folder no box could mount", `{"version":99,"entries":[` + a + `,{"kind":"folder","source":{"path":"/"}}]}`, []string{"/srv/a"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := t.TempDir()
+			writeLibraryFile(t, data, c.body)
+			st := openLibrary(t, data)
+			if st.LoadErr() == nil {
+				t.Fatal("the store loads this file; the row tests nothing")
+			}
+			for what, s := range map[string]*library.Store{"a store with an error": st, "no store": nil} {
+				g := newToolGuard()
+				g.fill(s, data)
+				wantPaths(t, what+": Dirs", guardDirs(g), c.dirs...)
+				want := c.dirs
+				if !c.known {
+					want = append([]string{"/"}, want...)
+				}
+				wantPaths(t, what+": Paths", g.Paths(), want...)
+			}
+		})
+	}
+
+	// No store and no file: a Library that never held anything.
+	g := newToolGuard()
+	g.fill(nil, t.TempDir())
+	if p := g.Paths(); len(p) != 0 {
+		t.Errorf("no store, no file: Paths = %v", p)
+	}
+}
+
+func testPlaces() *toolPlaces {
+	none := func() []string { return nil }
+	return &toolPlaces{home: "/h", registry: none, sessions: none, projects: none, desk: none,
+		clones: noClones, recorded: func() ([]string, error) { return nil, nil }, data: []string{"/data"}}
+}
+
+func TestWritableSetHoldsEveryPlace(t *testing.T) {
+	p := testPlaces()
+	p.registry = func() []string { return []string{"/w/reg", "/w/copy"} }
+	p.sessions = func() []string { return []string{"/w/live", "/w/reg", ""} }
+	p.projects = func() []string { return []string{"/w/project", "/w/live"} }
+	p.desk = func() []string { return []string{"/w/desk"} }
+	p.clones = func() []config.Clone { return []config.Clone{{Of: "/src/repo", Dir: "/w/copy"}, {Of: "/src/x"}} }
+	p.recorded = func() ([]string, error) { return []string{"/w/copy", "/w/old-copy"}, nil }
+	p.data = []string{"/data", "/state", ""}
+	g := knownGuard()
+	g.use(p)
+	want := []library.WritablePlace{
+		{Path: "/w/copy", What: "copy"}, {Path: "/w/old-copy", What: "copy"},
+		{Path: "/w/reg", What: "workspace"}, {Path: "/w/live", What: "workspace"},
+		{Path: "/w/project", What: "workspace"}, {Path: "/w/desk", What: "workspace"},
+		{Path: "/data", What: "data"}, {Path: "/state", What: "data"},
+	}
+	if got := g.Env().Writable(); !slices.Equal(got, want) {
+		t.Errorf("Writable() =\n%+v, want\n%+v", got, want)
+	}
+
+	// Asked at every call: a session started a moment ago counts.
+	p.sessions = func() []string { return []string{"/w/new"} }
+	if got := g.Env().Writable(); !slices.Contains(got, library.WritablePlace{Path: "/w/new", What: "workspace"}) {
+		t.Errorf("Writable() = %+v lacks a new session's folder", got)
+	}
+	// A spawn's own workspace, also when nothing recorded it yet.
+	if got := g.Env("/w/mine", "").Writable(); !slices.Contains(got, library.WritablePlace{Path: "/w/mine", What: "workspace"}) || len(got) == 0 {
+		t.Errorf("Writable() = %+v lacks the spawn's own folder", got)
+	}
+	// The record of copies cannot be read: an empty list, which no check takes
+	// for a pass (library.FolderEnv).
+	p.recorded = func() ([]string, error) { return nil, errors.New("damaged") }
+	if got := g.Env("/w/mine").Writable(); len(got) != 0 {
+		t.Errorf("Writable() with an unreadable record = %+v, want none", got)
+	}
+}
+
+func TestToolGuardEnv(t *testing.T) {
+	if e := newToolGuard().Env(); e.Disk != nil || e.Shared != nil || e.Writable != nil {
+		t.Error("a guard with no places gives hooks, so a check would run on nothing")
+	}
+	base := resolvedTemp(t)
+	tools, data := filepath.Join(base, "tools"), filepath.Join(base, "data")
+	for _, d := range []string{tools, filepath.Join(data, "x")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, p := knownGuard(tools), testPlaces()
+	p.protected = []box.ProtectedDir{box.DataDirProtected(data)}
+	g.use(p)
+	if _, err := g.Env().Disk(tools); err != nil {
+		t.Errorf("Disk of a folder already in the Library = %v", err)
+	}
+	if _, err := g.Env().Disk(filepath.Join(data, "x")); err == nil {
+		t.Error("Disk passes a folder in the data folder")
+	}
+	if err := g.Env().Shared(tools); err != nil {
+		t.Errorf("Shared without a VM = %v", err)
+	}
+	p.shares = func() (box.ShareView, error) { return box.ShareView{Listed: []box.VMShare{{Path: base}}}, nil }
+	var ns *box.NotSharedError
+	if err := g.Env().Shared(tools); !errors.As(err, &ns) || !ns.Pending || ns.NeedWrite {
+		t.Errorf("Shared of a listed folder = %v, want a pending, read-only NotSharedError", err)
+	}
+	p.shares = func() (box.ShareView, error) { return box.ShareView{}, errors.New("damaged") }
+	if err := g.Env().Shared(tools); err == nil || errors.As(err, &ns) {
+		t.Errorf("Shared with an unreadable list = %v, want an error that is no NotSharedError", err)
+	}
+}
+
+// guardedLayer is a Linux layer over a fake docker that asks g.
+func guardedLayer(t *testing.T, g *toolGuard) *boxLayer {
+	t.Helper()
+	l, err := newBoxLayer(config.Config{DockerBin: newFakeDocker(t).bin}, t.TempDir(), t.TempDir(), "linux", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.setLiveProtected(g.Dirs)
+	return l
+}
+
+// An add and a spawn that race: whichever comes first, the other sees it. The
+// add lists its folder before it reads where boxes write; the spawn records its
+// workspace before it asks the list.
+func TestAddPendingBlocksRacingSpawn(t *testing.T) {
+	base := resolvedTemp(t)
+	tools, ws := filepath.Join(base, "ws", "tools"), filepath.Join(base, "ws")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := knownGuard()
+	l := guardedLayer(t, g)
+	reg, _, err := boxedws.Open(t.TempDir(), l.boxes.UnboxableIgnoringShares)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPlaces()
+	p.registry = reg.List
+	g.use(p)
+	record := boxedRecorder(reg, noClones)
+	wrap := func() error {
+		_, _, _, err := l.boxes.Wrap(context.Background(), ws, "s-1", box.BoxKey{}, []string{"claude"}, nil, nil)
+		return err
+	}
+	mine := library.WritablePlace{Path: ws, What: "workspace"}
+
+	// The add comes first: the spawn is refused.
+	release := g.Pending(tools)
+	if err := record(ws, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrap(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
+		t.Fatalf("Wrap over a folder under check = %v, want a refusal that names the %s", err, box.ToolFolderKind)
+	}
+	if slices.Contains(g.Env().Writable(), mine) {
+		t.Error("a refused workspace is recorded as one a box wrote")
+	}
+	release() // the add failed
+	if reason, bad := l.boxes.Unboxable(ws); bad {
+		t.Errorf("still refused after the check ended: %s", reason)
+	}
+	if err := wrap(); errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("Wrap after the check ended = %v", err)
+	}
+	g.Commit(tools)
+	if _, bad := l.boxes.Unboxable(ws); !bad {
+		t.Error("a workspace over a folder in the Library passes")
+	}
+	g.Drop(tools)
+	if reason, bad := l.boxes.Unboxable(ws); bad {
+		t.Errorf("still refused once the folder is out of the Library: %s", reason)
+	}
+
+	// The spawn comes first: the add sees its workspace.
+	if err := record(ws, ""); err != nil {
+		t.Fatal(err)
+	}
+	defer g.Pending(tools)()
+	if !slices.Contains(g.Env().Writable(), mine) {
+		t.Errorf("Writable() = %+v lacks the workspace a spawn recorded first", g.Env().Writable())
+	}
+}
+
+// A program folder is only read by a box, so a read & write share of the box VM
+// may hold it (the usual share of a folder in the home).
+func TestToolsFolderNotInVMShareEnv(t *testing.T) {
+	l, _, _ := darwinLayer(t, false)
+	home := l.vm.Config().Home
+	tools := filepath.Join(home, "work", "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l.setLiveProtected(knownGuard(tools).Dirs)
+	if _, bad := l.boxes.UnboxableIgnoringShares(tools); !bad {
+		t.Fatal("the layer does not ask the guard; the rest tests nothing")
+	}
+	vf := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, noSessionInfo, nil)
+	svc, ok := vf.(*vmShareSvc)
+	if !ok {
+		t.Fatalf("bootVMFolders = %T", vf)
+	}
+	for _, env := range []vmshares.Env{svc.env, {Protected: l.protected}} {
+		for _, d := range env.Protected {
+			if strings.Contains(d.What, box.ToolFolderKind) {
+				t.Errorf("the VM folder rules hold %+v", d)
+			}
+		}
+	}
+}
+
+// A clone_of that holds a program folder is only read by its box: the project
+// saves and its repository checks pass. A copy made in the folder is refused.
+func TestCloneProfileWithToolsFolderInRepoSaves(t *testing.T) {
+	home := resolvedTemp(t)
+	t.Setenv("HOME", home)
+	of := gitRepo(t, filepath.Join(home, "repo"))
+	tools := filepath.Join(of, "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := knownGuard(tools)
+	st, err := store.Open(filepath.Join(home, "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := web.NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.SetCloneCheck(cloneSaveCheck(testHooks(t, noClones), home, nil))
+	pm.SetLiveProtected(g.Dirs)
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: of, DefaultCwd: filepath.Join(home, "copy")}
+	if err := pm.Save(p); err != nil {
+		t.Errorf("Save of a project whose repository holds a %s = %v", box.ToolFolderKind, err)
+	}
+	// The hooks of a spawn run the same repository check.
+	h := testHooks(t, noClones)
+	h.toolDirs = g.Paths
+	if err := h.checkOf(of); err != nil {
+		t.Errorf("checkOf = %v", err)
+	}
+	g.Commit(filepath.Join(home, "bin"))
+	p.DefaultCwd = filepath.Join(home, "bin", "copy")
+	if err := pm.Save(p); err == nil || !strings.Contains(err.Error(), box.ToolFolderKind) {
+		t.Errorf("Save with the copy in a %s = %v, want a refusal", box.ToolFolderKind, err)
+	}
+}
+
+func TestFolderProbe(t *testing.T) {
+	d := newFakeDocker(t)
+	probe := folderProbe(bundle.ImageProber{Docker: d.bin, Image: "img"})
+	if _, err := probe([]string{"jq"}); err == nil {
+		t.Error("no error though the image is not there")
+	}
+	for name, body := range map[string]string{"image": "sha256:abc\n", "probe": "NOMCP\nOK jq\n"} {
+		if err := os.WriteFile(filepath.Join(d.dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := probe([]string{"jq", "nope"})
+	if err != nil || !got["jq"] || got["nope"] {
+		t.Errorf("probe = %v, %v; want jq only", got, err)
+	}
+}
+
+// main cannot be run here, so the order is read from its text: the guard is
+// there before the box layer and asked by it from its first moment, it is filled
+// before anything records or starts a boxed session, and everything that asks
+// it is wired.
+func TestMainWiresToolGuardBeforeAnySession(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	at := func(re string) int {
+		t.Helper()
+		k := regexp.MustCompile(re).FindAllStringIndex(src, -1)
+		if len(k) != 1 {
+			t.Fatalf("main.go has %d of %s, want 1", len(k), re)
+		}
+		return k[0][0]
+	}
+	// Each line comes after the one above it.
+	last, was := -1, ""
+	for _, re := range []string{
+		`tools := newToolGuard\(\)`,
+		`newBoxLayer\(cfg, `,
+		`l\.setLiveProtected\(tools\.Dirs\)`,
+		`mgr\.SetBoxes\(boxes\)`,
+		`mgr\.SetBoxedRecorder\(`,
+		`newLibrary\(dataDir`,
+		`tools\.fill\(libStore, dataDir\)`,
+		`h\.toolDirs = tools\.Paths`,
+		`mgr\.SetClone\(h\)`,
+		`tools\.use\(&toolPlaces\{`,
+		`wireFolderSpawn\(mgr, libStore, tools\)`,
+		`mgr\.Reconcile\(\)`,
+		`seedBoxedRegistry\(boxedReg`,
+		`recordBoxedProfiles\(boxedReg`,
+		`startApps\(appsDeps`,
+		`httpSrv\.Serve\(ln\)`,
+	} {
+		k := at(re)
+		if k < last {
+			t.Errorf("main.go: %s comes before %s", re, was)
+		}
+		last, was = k, re
+	}
+	for _, re := range []string{
+		`wireFolderService\(libSvc, libStore, tools, `,
+		`pm\.SetLiveProtected\(tools\.Dirs\)`,
+		`pm\.SetLibraryFolders\(libraryFolderPath\(libStore\)\)`,
+		`LiveProtected: +tools\.Dirs`,
+	} {
+		at(re)
+	}
+}
