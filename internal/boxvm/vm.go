@@ -419,6 +419,11 @@ func (v *VM) Provision(ctx context.Context, recreate bool, w io.Writer) error {
 	if _, statErr := os.Stat(cfg.StampPath()); statErr == nil && v.Drifted() && !recreate {
 		return errors.New("the box VM was set up with a different configuration (VM size, mounts, extra_ca_certs or the provision script); run `culibox box setup -recreate` (deletes the VM's images and cache, not box homes)")
 	}
+	// virtiofs needs every mount source to exist before the VM starts. Before a
+	// recreate deletes the VM: a refused folder must not cost it.
+	if err := EnsureDataMountDirs(cfg.Root); err != nil {
+		return err
+	}
 	if recreate {
 		fmt.Fprintln(w, "deleting the box VM …")
 		if _, err := v.r.Run(ctx, cfg.Env(os.Environ()), cfg.ColimaBin, "delete", "--profile", Profile, "--force"); err != nil {
@@ -431,10 +436,6 @@ func (v *VM) Provision(ctx context.Context, recreate bool, w io.Writer) error {
 		return err
 	}
 	if err := os.MkdirAll(cfg.DockerConfigDir(), 0o700); err != nil {
-		return err
-	}
-	// virtiofs needs every mount source to exist before the VM starts.
-	if err := EnsureDataMountDirs(cfg.Root); err != nil {
 		return err
 	}
 	if err := writeOwnerOnly(cfg.YAMLPath(), y); err != nil {

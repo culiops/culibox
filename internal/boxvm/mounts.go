@@ -3,6 +3,7 @@ package boxvm
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,12 +72,38 @@ func (c Config) Mounts() []Mount {
 }
 
 // EnsureDataMountDirs creates the data-root subfolders: virtiofs needs the
-// source to exist before the VM starts.
+// source to exist before the VM starts. The tool store and the folder above it
+// must be real folders (ErrStoreNotFolder); the older folders are taken as they
+// are, as they always were.
 func EnsureDataMountDirs(root string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	// The parent first, so nothing is made through a link.
+	for _, dir := range []string{filepath.Join(root, "tools"), filepath.Join(root, "tools", "store")} {
+		if err := ensureRealDir(dir); err != nil {
+			return err
+		}
+	}
 	for _, m := range DataMounts(root) {
 		if err := os.MkdirAll(m.Location, 0o700); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ensureRealDir makes dir when nothing is there, and refuses a link or a file.
+func ensureRealDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s", ErrStoreNotFolder, dir)
 	}
 	return nil
 }

@@ -308,6 +308,8 @@ func applyErrorText(step string, err error) string {
 		return boxvm.ErrApplyLocked.Error()
 	case errors.Is(err, boxvm.ErrMountsOverlap):
 		return boxvm.ErrMountsOverlap.Error()
+	case errors.Is(err, boxvm.ErrStoreNotFolder): // refused before the stop; the path stays in the log
+		return boxvm.ErrStoreNotFolder.Error()
 	case errors.Is(err, boxvm.ErrStartTimeout):
 		return boxvm.ErrStartTimeout.Error()
 	case errors.Is(err, boxvm.ErrNeedsRecreate):

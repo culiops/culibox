@@ -96,7 +96,7 @@ func TestEnsureRunningAddsAMissingDataFolderToAStoppedVM(t *testing.T) {
 	if k, _ := v.DriftKind(); k != DriftNone {
 		t.Errorf("after the start drift = %v", k)
 	}
-	if !strings.Contains(logs.String(), "(library-sessions, tools/store)") || !strings.Contains(logs.String(), "box VM") {
+	if !strings.Contains(logs.String(), "its own folders (library-sessions, tools/store)") || !strings.Contains(logs.String(), "box VM") {
 		t.Errorf("no plain log line: %q", logs.String())
 	}
 }
