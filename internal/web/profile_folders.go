@@ -13,6 +13,24 @@ import (
 	"github.com/culiops/culibox/internal/library"
 )
 
+// turnsPicksOffOnly reports that p is was with Library picks taken out and none
+// added, and with what the checks of the default folder and of the program
+// folders read left as it was. Such a save cannot make those checks worse, and
+// it has to get through: a program folder that does not answer refuses every box
+// until it is removed or unticked, and the default folder is checked against it.
+// A box start still checks its workspace against every program folder.
+func turnsPicksOffOnly(was, p config.AgentConfig) bool {
+	added := func(pick config.LibraryPick) bool { return !hasPick(was.Library, pick) }
+	return len(p.Library) < len(was.Library) && !slices.ContainsFunc(p.Library, added) &&
+		p.DefaultCwd == was.DefaultCwd && p.Runtime == was.Runtime &&
+		slices.Equal(p.ContextPaths, was.ContextPaths)
+}
+
+// hasPick reports whether picks holds pick's entry, whatever its tokens.
+func hasPick(picks []config.LibraryPick, pick config.LibraryPick) bool {
+	return slices.ContainsFunc(picks, func(q config.LibraryPick) bool { return q.Kind == pick.Kind && q.Name == pick.Name })
+}
+
 // pickedFolder is the path of a pick's program folder; ok is false for another
 // kind, and for a pick the Library has no folder for.
 func pickedFolder(folders func(name string) (string, bool), pick config.LibraryPick) (path string, ok bool) {
@@ -44,10 +62,15 @@ func (m *ProfileManager) checkNewFolderPicks(p config.AgentConfig) error {
 	m.mu.Unlock() // the comparison reads the disk
 	for i, pick := range p.Library {
 		folder, ok := pickedFolder(folders, pick)
-		if !ok || slices.ContainsFunc(cur.Library, func(q config.LibraryPick) bool { return q.Kind == pick.Kind && q.Name == pick.Name }) {
+		if !ok || hasPick(cur.Library, pick) {
 			continue
 		}
-		if words := library.WritableRefusal(folder, place); words != "" {
+		// The comparison reads the folder, whose disk may not answer. Without
+		// its answer the default_cwd check that follows refuses, and says that.
+		words, err := box.ListFolder(box.ToolReads, folder, func() (string, error) {
+			return library.WritableRefusal(folder, place), nil
+		})
+		if err == nil && words != "" {
 			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(words))
 		}
 	}

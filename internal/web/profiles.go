@@ -1378,8 +1378,16 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := m.CheckLocked(p); err != nil {
 		return "", err
 	}
-	if err := m.checkGuidesCwd(p); err != nil {
-		return "", err
+	// A save that only turns picks off skips the checks it cannot make worse.
+	// guard still pins the stored project to the one the caller read.
+	m.mu.Lock()
+	was, existed := m.getLocked(p.Name)
+	m.mu.Unlock()
+	turnsOff := existed && turnsPicksOffOnly(was, p)
+	if !turnsOff {
+		if err := m.checkGuidesCwd(p); err != nil {
+			return "", err
+		}
 	}
 	if err := config.ValidateProfile(p, m.optDefs); err != nil {
 		return "", err
@@ -1387,7 +1395,7 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	// ValidateProfile lets a whitespace-only box.image through; it is no image,
 	// so drop it rather than store a blank the config layer would ignore.
 	p.Box = config.BoxConfig{}
-	if p.DefaultCwd != "" {
+	if p.DefaultCwd != "" && !turnsOff {
 		rt := config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
 		if rt == config.RuntimeBox {
 			m.mu.Lock()
@@ -1439,8 +1447,10 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
 		}
 	}
-	if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
-		return "", err
+	if !turnsOff {
+		if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
+			return "", err
+		}
 	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
