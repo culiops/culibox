@@ -4956,13 +4956,13 @@ function buildSeg(el, choices, value, onChange) {
 // seeing the alternatives beats saving the space a select would — and
 // anything wider (the built-in Model) stays a plain <select> so it
 // cannot overflow a narrow column. A bool option is always a checkbox.
-// pfPermSrc: the edited profile's view flags (bypass_args, mode_args) that decide an unset Permission mode; set when the editor opens.
-let pfPermSrc = {};
 // pfPermUnsetLabel: the empty entry of an enum. For Permission mode it says what an unset mode runs (#472), since this editor has no
-// consequence lines: Manual where CuliBox adds it (spawnform.js permModeUnsetAsks), else the profile's args or Claude Code decide.
+// consequence lines: Manual where CuliBox adds it (spawnform.js permModeUnsetAsks), else what the args in the form (spawnform.js
+// argsPermSrc: a Duplicate draft's or typed ones, not the saved profile's) or Claude Code decide. The pf-args input redraws it.
 function pfPermUnsetLabel(o) {
   if (!o || o.key !== "permission_mode" || typeof permModeUnsetAsks !== "function") return "(not set)";
-  const src = pfPermSrc || {};
+  const argsEl = $("pf-args");
+  const src = argsEl ? argsPermSrc(String(argsEl.value || "").split("\n").map((s) => s.trim()).filter(Boolean)) : {};
   if (src.bypass_args === true) return "(not set: Bypass, from its arguments)";
   if (src.mode_args === true) return "(not set: its arguments decide)";
   return permModeUnsetAsks(o.choices) ? "(not set: Manual, asks first)" : "(not set: Claude Code's default)";
@@ -5911,7 +5911,6 @@ function fillForm(p) {
   renderPfNotHome(p.name);
   $("pf-copy-warn").hidden = true;
   $("pf-copy-err").hidden = true;
-  pfPermSrc = { bypass_args: row.bypass_args === true, mode_args: row.mode_args === true };
   renderPfOptions(p.options || {});
   $("pf-context").value = contextPathsToText(p.context_paths);
   pfContextVMSync(false, true);
@@ -6801,6 +6800,10 @@ $("pf-egress-open").addEventListener("change", () => {
 $("pf-bin").addEventListener("input", () => {
   renderPfOptions(readForm().options, true);
   syncPfReplyable();
+});
+// The args decide what an unset Permission mode runs (pfPermUnsetLabel): redraw the options as they change.
+$("pf-args").addEventListener("input", () => {
+  renderPfOptions(readForm().options, true);
 });
 $("pf-cwd").addEventListener("change", () => {
   $("pf-cwd-custom").hidden = $("pf-cwd").value !== "__custom__";

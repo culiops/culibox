@@ -468,23 +468,32 @@ test("the spawn form: an open, empty Other... survives spawnSyncValues (a projec
 });
 
 // #472: the phone's editor has no consequence lines, so the empty Permission mode entry itself says what runs: Manual where
-// CuliBox adds it, else what the profile's own args or Claude Code decide.
-function permEditor(choices, src) {
+// CuliBox adds it, else what the args in the form (not the saved profile: a Duplicate draft or typed args) or Claude Code decide.
+function permEditor(choices, args) {
   const defs = [{ key: "permission_mode", label: "Permission mode", type: "enum", choices, bins: ["claude"] }];
-  const t = editorPage(defs, { pfPermSrc: src || {} });
+  const t = editorPage(defs);
+  t.els["pf-args"] = new Node("textarea", t.box.document);
+  t.els["pf-args"].value = (args || []).join("\n");
   new vm.Script(appFn("pfPermUnsetLabel"), { filename: "app.js" }).runInContext(t.ctx);
   t.run("renderPfOptions({})");
   return optionTexts(t.at('[data-optkey="permission_mode"]'))[0];
 }
 
-test("the profile editor's empty Permission mode entry says what an unset mode runs", () => {
+test("the profile editor's empty Permission mode entry says what an unset mode runs, from the args in the form", () => {
   const five = ["manual", "acceptEdits", "auto", "plan", "bypassPermissions"];
   assert.strictEqual(permEditor(five), "(not set: Manual, asks first)");
   assert.strictEqual(permEditor(["plan", "auto", "acceptEdits", "x"]), "(not set: Claude Code's default)");
-  assert.strictEqual(permEditor(five, { bypass_args: true, mode_args: true }), "(not set: Bypass, from its arguments)");
-  assert.strictEqual(permEditor(five, { mode_args: true }), "(not set: its arguments decide)");
+  assert.strictEqual(permEditor(five, ["--dangerously-skip-permissions"]), "(not set: Bypass, from its arguments)");
+  assert.strictEqual(permEditor(five, ["--permission-mode", "bypassPermissions"]), "(not set: Bypass, from its arguments)");
+  assert.strictEqual(permEditor(five, ["  --permission-mode=plan  "]), "(not set: its arguments decide)");
+  assert.strictEqual(permEditor(five, ["--", "--permission-mode=plan"]), "(not set: Manual, asks first)");
   // Without the helper (an older harness), the entry stays as it was.
   const t = editorPage([{ key: "permission_mode", label: "Permission mode", type: "enum", choices: five, bins: ["claude"] }]);
   t.run("renderPfOptions({})");
   assert.strictEqual(optionTexts(t.at('[data-optkey="permission_mode"]'))[0], "(not set)");
+});
+
+test("the editor redraws its options when the args change, so the empty Permission mode entry follows them", () => {
+  assert.match(APP, /\$\("pf-args"\)\.addEventListener\("input", \(\) => \{\s*renderPfOptions\(readForm\(\)\.options, true\);/);
+  assert.doesNotMatch(APP, /pfPermSrc/, "no flags kept from the saved profile");
 });

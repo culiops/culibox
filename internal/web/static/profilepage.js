@@ -2417,7 +2417,7 @@ function pfvPermModeField(rec, c, d) {
   const hint = lines.map((s, i) => (i < lines.length - 1 ? s + " " : s));
   const choices = pfvWithValue(d.choices, v.options[d.key] || "");
   if (choices.length > 6) {
-    const none = { value: "", label: c.view.mode_args === true ? "not set" : permModeUnsetAsks(d.choices) ? "not set: " + permModeLabel("manual") : "not set: Claude Code's default" };
+    const none = { value: "", label: src.unowned || src.bypass_args ? "not set: " + permModeLabel(BYPASS_MODE) : src.mode_args ? "not set" : permModeUnsetAsks(d.choices) ? "not set: " + permModeLabel("manual") : "not set: Claude Code's default" };
     const ctl = pfvSelect(rec, key, [none].concat(choices.map((x) => ({ value: x, label: permModeLabel(x) }))), st.mode, false, pick);
     return pfvFieldBox(rec, key, d.label || d.key, ctl, hint);
   }
