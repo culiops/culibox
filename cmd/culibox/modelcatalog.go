@@ -21,9 +21,10 @@ const (
 	// cache decides whether a request is due (a day after a good answer, an hour
 	// after a failed one).
 	modelCatalogTick = time.Hour
-	// modelCatalogPassTimeout bounds one pass; the checker has its own 10 s limit
-	// per request.
-	modelCatalogPassTimeout = 30 * time.Second
+	// modelCatalogPassTimeout bounds one pass. A pass is one price request plus
+	// at most five model pages, each with its own 10 s limit, so 6 x 10 s is the
+	// longest it can honestly take; 70 s leaves a little over.
+	modelCatalogPassTimeout = 70 * time.Second
 	// How long this process leaves the page alone after a request: the pace of
 	// modelcatalog's cache rules (a day after a good answer, an hour after a failed
 	// one), kept in memory too. The cache file alone cannot hold it: a cache that

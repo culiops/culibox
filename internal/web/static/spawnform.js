@@ -160,18 +160,30 @@ function optSuggestReason(state) {
   return Object.prototype.hasOwnProperty.call(OPT_SUGGEST_REASONS, state) ? OPT_SUGGEST_REASONS[state] + " " + OPT_SUGGEST_TAIL : "";
 }
 
-// The one request of a page load, shared by every draw of every control: `done` once it has answered, `value` the list as
-// {models, state, checkedAt} or null when the request failed (network, a status, a body that is not the list: the page failed, not the
-// catalog, so no line is drawn). Never retried within the page load.
-const OPT_SUGGEST = { promise: null, done: false, value: null };
+// The shared request, one for every draw of every control. The desktop shell never reloads, so an answer is kept only for a while: an
+// answer with state "ok" for 10 minutes, any other answer or a failed request (value null: network, a status, a body that is not the
+// list; the page failed, not the catalog, so no line is drawn) for 30 seconds. A draw after that window starts one new request, and
+// every draw until it settles shares it (`busy`), so concurrent draws never make a second one. `done` once an answer is in (`value` is
+// then the last one, {models, state, checkedAt} or null, still drawn while the next is asked for), `at` when it came, `now` the clock
+// (a test replaces it).
+const OPT_SUGGEST_OK_FOR = 10 * 60 * 1000;
+const OPT_SUGGEST_MISS_FOR = 30 * 1000;
+const OPT_SUGGEST = { promise: null, busy: false, done: false, value: null, at: 0, now: () => Date.now() };
 function optSuggestParse(body) {
   if (!body || typeof body !== "object" || !Array.isArray(body.models) || typeof body.state !== "string") return null;
   const models = body.models.filter((m) => m && typeof m === "object" && typeof m.id === "string");
   return { models, state: body.state, checkedAt: typeof body.checkedAt === "string" ? body.checkedAt : "" };
 }
+// optSuggestFresh: an answer is in and still inside its window; no draw needs a new request.
+function optSuggestFresh() {
+  if (!OPT_SUGGEST.done || OPT_SUGGEST.busy) return false;
+  const keep = OPT_SUGGEST.value && OPT_SUGGEST.value.state === "ok" ? OPT_SUGGEST_OK_FOR : OPT_SUGGEST_MISS_FOR;
+  return OPT_SUGGEST.now() - OPT_SUGGEST.at < keep;
+}
 function optSuggestLoad() {
-  if (OPT_SUGGEST.promise) return OPT_SUGGEST.promise;
-  const finish = (v) => { OPT_SUGGEST.done = true; OPT_SUGGEST.value = v; return v; };
+  if (OPT_SUGGEST.promise && (OPT_SUGGEST.busy || optSuggestFresh())) return OPT_SUGGEST.promise;
+  OPT_SUGGEST.busy = true;
+  const finish = (v) => { OPT_SUGGEST.busy = false; OPT_SUGGEST.done = true; OPT_SUGGEST.value = v; OPT_SUGGEST.at = OPT_SUGGEST.now(); return v; };
   if (typeof fetch !== "function") { OPT_SUGGEST.promise = Promise.resolve(finish(null)); return OPT_SUGGEST.promise; }
   let req;
   try { req = Promise.resolve(fetch(OPT_SUGGEST_URL)); } catch (e) { req = Promise.reject(e); }
@@ -267,8 +279,9 @@ function optCustomSet(select, value, open) {
 // Suggestions: with state ok the select is none, the "Latest of each family" group (opt.choices), the "Exact version (listed <day>)"
 // group (the listed models, newest first, `label · id`), then Other... as a plain option. Without ok it is the flat list it always was
 // and suggestLine says why there is no list. When cfg has no `suggestions` key and the option says suggest: "models", the control uses
-// the page's one shared request (optSuggestLoad): the answer if it is in, else it draws at once without the groups and fills the same
-// select in when the answer arrives, keeping the pick (select.suggestApply). A cfg `suggestions` of null is no list, no request.
+// the page's shared request (optSuggestLoad): the answer if it is in, else it draws at once without the groups and fills the same
+// select in when the answer arrives, keeping the pick (select.suggestApply); an answer past its window (10 minutes for ok, 30 seconds
+// otherwise) is drawn as it is and asked for again. A cfg `suggestions` of null is no list, no request.
 function optSelectWithCustom(opt, value, cfg) {
   const c = cfg || {};
   const v = typeof value === "string" ? value : "";
@@ -383,7 +396,7 @@ function optSelectWithCustom(opt, value, cfg) {
   };
   field.oninput = () => { userOther = true; select.customPaint(); say("type"); };
   field.onchange = () => say("commit");
-  if (wantsShared && !OPT_SUGGEST.done) optSuggestLoad().then((got) => { if (got) select.suggestApply(got); });
+  if (wantsShared && !optSuggestFresh()) optSuggestLoad().then((got) => { if (got) select.suggestApply(got); });
   return select;
 }
 
@@ -960,7 +973,7 @@ if (typeof module !== "undefined" && module.exports) {
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
-    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom, optSuggestReason, optSuggestLoad, optSuggestEntries, optSuggestDate, optSelectChoices,
+    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom, optSuggestReason, optSuggestLoad, optSuggestFresh, optSuggestEntries, optSuggestDate, optSelectChoices,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };

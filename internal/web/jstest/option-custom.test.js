@@ -713,6 +713,101 @@ test("a request that fails (network, status, bad JSON) gives no groups and no li
   }
 });
 
+// --- the shared request is asked again after its window ----------------------------------------------------------------------------
+// The clock is OPT_SUGGEST.now (spawnform.js); the tests set it to a number they move. An answer with state ok is kept 10 minutes, any
+// other answer or a failed request (null) 30 seconds.
+
+const NOT_OK = { models: [], state: "no_account_token", checkedAt: "0001-01-01T00:00:00Z" };
+// answers: one entry per call (the last repeats): a body, or "fail" for a network failure. Each call answers at once.
+function stepFetch(answers) {
+  const f = { calls: [] };
+  f.fn = (url) => {
+    const a = answers[Math.min(f.calls.length, answers.length - 1)];
+    f.calls.push(url);
+    return a === "fail" ? Promise.reject(new Error("offline")) : Promise.resolve({ ok: true, status: 200, json: async () => a });
+  };
+  return f;
+}
+function clocked(f) {
+  const t = formPage(prof(SUGGEST, EFFORT), true);
+  t.box.fetch = f.fn;
+  t.box.clock = 1000000;
+  t.run("OPT_SUGGEST.now = () => clock");
+  return t;
+}
+
+test("two draws inside the window make one request", async () => {
+  const f = stepFetch([NOT_OK]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 20 * 1000;
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 1);
+});
+
+test("after a null or non-ok answer, a draw 31 seconds later makes a second request, and the picker gets the new answer", async () => {
+  for (const first of ["fail", NOT_OK]) {
+    const f = stepFetch([first, OK_LIST]);
+    const t = clocked(f);
+    t.run("renderOptions()");
+    await settle();
+    t.box.clock += 29 * 1000;
+    t.run("renderOptions()");
+    await settle();
+    assert.strictEqual(f.calls.length, 1, "29 s: still inside the window");
+    t.box.clock += 2 * 1000;
+    t.run("renderOptions()");
+    const sel = t.at('[data-key="model"]');
+    await settle();
+    assert.strictEqual(f.calls.length, 2, "31 s: asked again");
+    assert.strictEqual(groupsOf(sel).length, 2, "the select drawn at the time is filled in when the new answer arrives");
+  }
+});
+
+test("after an ok answer a draw at 9 minutes makes no request, and at 11 minutes makes one", async () => {
+  const f = stepFetch([OK_LIST, OK_LIST]);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  await settle();
+  t.box.clock += 9 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 1, "9 min");
+  assert.strictEqual(groupsOf(t.at('[data-key="model"]')).length, 2, "drawn from the kept answer");
+  t.box.clock += 2 * 60 * 1000;
+  t.run("renderOptions()");
+  await settle();
+  assert.strictEqual(f.calls.length, 2, "11 min");
+});
+
+test("draws while a request is in flight share it, in the first load and in a refresh", async () => {
+  const f = fakeFetch(OK_LIST);
+  const t = clocked(f);
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  t.box.clock += 60 * 60 * 1000; // the clock moving while the request is out does not start another
+  t.run("renderOptions()");
+  assert.strictEqual(f.calls.length, 1, "first load");
+  f.open();
+  await settle();
+  t.box.clock += 11 * 60 * 1000;
+  const g = fakeFetch(NOT_OK);
+  t.box.fetch = g.fn;
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  t.run("renderOptions()");
+  assert.strictEqual(g.calls.length, 1, "refresh: one request for three draws");
+  const sel = t.at('[data-key="model"]');
+  assert.strictEqual(groupsOf(sel).length, 2, "the old list is still drawn while the refresh is out");
+  g.open();
+  await settle();
+  assert.strictEqual(g.calls.length, 1);
+  assert.strictEqual(sel.suggestLine.textContent, NO_TOKEN, "the refreshed answer fills the select");
+});
+
 test("an option without suggest never requests /api/models; a page with no fetch at all does not throw", () => {
   const f = fakeFetch(OK_LIST);
   const t = formPage(prof(MODEL, EFFORT, PLAIN), true);
