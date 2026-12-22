@@ -225,6 +225,7 @@ func TestASessionsEndIsAnotherSweep(t *testing.T) {
 			h.SessionEnded()
 		}
 		time.Sleep(time.Minute)
+		synctest.Wait() // the sleep alone does not order the read after the sweep's write
 		if sweeps != 2 {
 			t.Errorf("%d sweeps, want the first and one more", sweeps)
 		}
