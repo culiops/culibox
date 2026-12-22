@@ -207,6 +207,10 @@ func (v *VM) ApplyMounts(ctx context.Context, h ApplyHooks) error {
 	if err := checkMountsDisjoint(cfg.Mounts(), cfg.Fold); err != nil {
 		return err
 	}
+	// Also before the stop: a linked tool store is refused and the VM stays up.
+	if err := EnsureDataMountDirs(cfg.Root); err != nil {
+		return err
+	}
 	st, err := v.Status(ctx)
 	if err != nil {
 		return err
@@ -223,9 +227,6 @@ func (v *VM) ApplyMounts(ctx context.Context, h ApplyHooks) error {
 		}
 	}
 	h.step(StepStop, StepEvent{Done: true})
-	if err := EnsureDataMountDirs(cfg.Root); err != nil {
-		return err
-	}
 	if err := writeOwnerOnly(cfg.YAMLPath(), y); err != nil {
 		return err
 	}
@@ -515,6 +516,11 @@ func (v *VM) ApplyLockHeld() bool {
 // are followed: colima refuses to start with that, so the apply stops first.
 var ErrMountsOverlap = errors.New("two of the box VM's folders overlap once links are followed, and colima cannot start with one inside another; the VM was not touched. Remove one of them in Settings › VM folders (or `culibox box share rm`)")
 
+// ErrStoreNotFolder means the tool store, or the folder above it, is a link or a
+// file. The VM would share whatever a link points at, and a box runs what it
+// finds in the store.
+var ErrStoreNotFolder = errors.New("tools or tools/store in CuliBox's data folder is a link or a file, not a real folder, so it is not shared with the box VM; the VM was not touched. Move it aside and try again")
+
 // checkMountsDisjoint refuses a mount list where one location (resolved now)
 // equals or lies inside another.
 func checkMountsDisjoint(ms []Mount, fold bool) error {
@@ -637,7 +643,11 @@ func (v *VM) addMissingDataMounts(ctx context.Context) {
 	}
 	names := make([]string, len(missing))
 	for i, m := range missing {
-		names[i] = filepath.Base(m.Location)
+		names[i] = DataMountName(cfg.Root, m)
 	}
-	log.Printf("box VM: it was stopped and your folder list is unchanged, so CuliBox added its own folder (%s) to the VM's folders before this start; nothing to apply", strings.Join(names, ", "))
+	what := "folder"
+	if len(names) > 1 {
+		what = "folders"
+	}
+	log.Printf("box VM: it was stopped and your folder list is unchanged, so CuliBox added its own %s (%s) to the VM's folders before this start; nothing to apply", what, strings.Join(names, ", "))
 }

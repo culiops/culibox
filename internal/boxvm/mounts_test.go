@@ -15,7 +15,7 @@ func TestMountsAreDataSubfoldersAndShares(t *testing.T) {
 	c.Root = "/r"
 	c.Shares = []vmshares.Share{{Path: "/Users/a/b", Mode: vmshares.RW}, {Path: "/Users/a/a", Mode: vmshares.RO}}
 	want := []Mount{{"/r/boxstate", true}, {"/r/bundle", false}, {"/r/broker", false}, {"/r/ca", false},
-		{"/r/library-sessions", false}, {"/Users/a/a", false}, {"/Users/a/b", true}}
+		{"/r/library-sessions", false}, {"/r/tools/store", false}, {"/Users/a/a", false}, {"/Users/a/b", true}}
 	if got := c.Mounts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Mounts = %v, want %v", got, want)
 	}
@@ -251,8 +251,8 @@ func TestMissingDataMountsAndIsDataMount(t *testing.T) {
 	if got := MissingDataMounts(c, all); len(got) != 0 {
 		t.Fatalf("a full list misses %v", got)
 	}
-	if got := MissingDataMounts(c, all[:4]); len(got) != 1 || got[0].Location != "/r/library-sessions" {
-		t.Fatalf("the four older mounts miss %v, want the Library folder", got)
+	if got := MissingDataMounts(c, all[:4]); len(got) != 2 || got[0].Location != "/r/library-sessions" || got[1].Location != "/r/tools/store" {
+		t.Fatalf("the four older mounts miss %v, want the Library folder and the tool store", got)
 	}
 	flipped := append([]Mount(nil), all...)
 	flipped[4].Writable = true
@@ -264,5 +264,83 @@ func TestMissingDataMountsAndIsDataMount(t *testing.T) {
 	}
 	if !IsDataMount("/r", Mount{"/r/ca", false}, false) || IsDataMount("/r", Mount{"/r/ca", true}, false) || IsDataMount("/r", Mount{"/x", false}, false) {
 		t.Fatal("IsDataMount must match location and mode")
+	}
+}
+
+// The box VM sees the tool store and nothing else of tools/: the install state,
+// the logs and the half-done work beside it stay out of the VM. Read-only, so a
+// box that breaks out of its container cannot plant a program there.
+func TestDataMountsHaveToolsReadOnly(t *testing.T) {
+	all := DataMounts("/r")
+	if len(all) != 6 || all[5] != (Mount{"/r/tools/store", false}) {
+		t.Fatalf("DataMounts = %v, want the tool store, read-only, as the sixth", all)
+	}
+	for _, p := range []string{"/r/tools", "/r/tools/state.json", "/r/tools/logs", "/r/tools/tmp"} {
+		for _, m := range all {
+			if vmshares.Within(p, m.Location, false) {
+				t.Errorf("%s is inside the VM mount %s", p, m.Location)
+			}
+		}
+	}
+}
+
+// olderFiveMounts is spelled out, not DataMounts: it is what a build from before
+// the tool store wrote.
+func olderFiveMounts(root string) []Mount {
+	return []Mount{
+		{filepath.Join(root, "boxstate"), true},
+		{filepath.Join(root, "bundle"), false},
+		{filepath.Join(root, "broker"), false},
+		{filepath.Join(root, "ca"), false},
+		{filepath.Join(root, "library-sessions"), false},
+	}
+}
+
+func TestOlderVMReportsToolsMissing(t *testing.T) {
+	c := testCfg()
+	c.Root = "/r"
+	got := MissingDataMounts(c, olderFiveMounts(c.Root))
+	if !reflect.DeepEqual(got, []Mount{{"/r/tools/store", false}}) {
+		t.Fatalf("the five older mounts miss %v, want the tool store", got)
+	}
+}
+
+// A VM without the tool store still reads as the list CuliBox wrote, so it is a
+// folder-list change an apply fixes, never a damaged file (#438's rule).
+func TestCheckAppliedWithoutToolsIsAccepted(t *testing.T) {
+	v := setUpVM(t, &fakeRunner{})
+	c := v.Config()
+	y, err := renderYAML(c, olderFiveMounts(c.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.YAMLPath(), y, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.StampPath(), []byte(yamlHash(y)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.AppliedMounts(); err != nil || len(got) != 5 {
+		t.Fatalf("the older five-mount list must read as applied: %v %v", got, err)
+	}
+	if k, err := v.DriftKind(); err != nil || k != DriftMountsOnly {
+		t.Fatalf("older VM: drift = %v %v, want a folder-list change only", k, err)
+	}
+}
+
+// Two data folders can end in the same word, and "store" alone says nothing, so
+// a data folder is named by its path below the data root.
+func TestDataMountNameIsTheRelativePath(t *testing.T) {
+	var got []string
+	for _, m := range DataMounts("/r") {
+		got = append(got, DataMountName("/r", m))
+	}
+	want := []string{"boxstate", "bundle", "broker", "ca", "library-sessions", "tools/store"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("names = %v, want %v", got, want)
+	}
+	// The terminal's folder line asks with no root at all.
+	if n := DataMountName("", DataMounts("")[5]); n != "tools/store" {
+		t.Fatalf("name without a root = %q", n)
 	}
 }

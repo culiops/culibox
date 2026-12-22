@@ -84,19 +84,19 @@ func TestEnsureRunningAddsAMissingDataFolderToAStoppedVM(t *testing.T) {
 		t.Fatalf("EnsureRunning = %v %v", started, err)
 	}
 	c := v.Config()
-	if len(r.atStart) != 7 || r.atStart[4] != (Mount{filepath.Join(c.Root, "library-sessions"), false}) {
-		t.Fatalf("mounts at the start = %v, want the five data mounts then the shares", r.atStart)
+	if len(r.atStart) != 8 || r.atStart[4] != (Mount{filepath.Join(c.Root, "library-sessions"), false}) {
+		t.Fatalf("mounts at the start = %v, want the six data mounts then the shares", r.atStart)
 	}
 	if !r.libraryDir {
 		t.Error("the Library folder did not exist when the VM started")
 	}
-	if len(hooked) != 1 || len(hooked[0]) != 1 || hooked[0][0].Location != filepath.Join(c.Root, "library-sessions") {
-		t.Errorf("hook = %v, want one call naming the Library folder", hooked)
+	if len(hooked) != 1 || len(hooked[0]) != 2 || hooked[0][0].Location != filepath.Join(c.Root, "library-sessions") || hooked[0][1].Location != filepath.Join(c.Root, "tools", "store") {
+		t.Errorf("hook = %v, want one call naming the Library folder and the tool store", hooked)
 	}
 	if k, _ := v.DriftKind(); k != DriftNone {
 		t.Errorf("after the start drift = %v", k)
 	}
-	if !strings.Contains(logs.String(), "library-sessions") || !strings.Contains(logs.String(), "box VM") {
+	if !strings.Contains(logs.String(), "its own folders (library-sessions, tools/store)") || !strings.Contains(logs.String(), "box VM") {
 		t.Errorf("no plain log line: %q", logs.String())
 	}
 }

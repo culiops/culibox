@@ -39,7 +39,7 @@ type demoVMControl struct {
 
 func (d *demoVMControl) DataPendingFolders() []string {
 	if d.DataPending() {
-		return []string{"library-sessions"}
+		return []string{"tools/store"}
 	}
 	return nil
 }

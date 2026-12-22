@@ -808,7 +808,8 @@ func vmAppliedParts(r rawRow) []Part {
 		if !ok || names == "" {
 			return nil
 		}
-		return []Part{txt("CuliBox added its own folder "), ident(names), txt(" to the box VM at its start; no sessions ended")}
+		folder := plural(int64(strings.Count(names, ", ")+1), "folder", "folders")
+		return []Part{txt("CuliBox added its own " + folder + " "), ident(names), txt(" to the box VM at its start; no sessions ended")}
 	}
 	head, names, hasNames := strings.Cut(r.e, ": ")
 	num, noun, ok := strings.Cut(strings.TrimPrefix(head, "ended "), " ")

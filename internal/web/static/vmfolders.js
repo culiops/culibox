@@ -139,8 +139,8 @@ function vmfStrip(view, n) {
     if (view.removed > 0) parts.push(view.removed + " removed");
     if (view.switched > 0) parts.push(view.switched + " switched");
     // A folder of CuliBox's own that the VM lacks (set up by an older build) is an apply the user's list does not show.
-    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once so boxes get their Library skills and MCP servers." :
-      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also gives boxes their Library skills and MCP servers." : "");
+    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once so boxes get their Library skills, MCP servers and tools." :
+      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also gives boxes their Library skills, MCP servers and tools." : "");
     return { dot: false, status: "Changes not applied yet", detail, action: "Apply (restart box VM)" };
   }
   return null;

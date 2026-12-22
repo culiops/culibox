@@ -1058,7 +1058,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	vmShares := layer.sharesFunc() // the box VM's live folder list; nil without a VM
 	pm.SetShares(vmShares)
 	if layer != nil && layer.vm != nil {
-		layer.vm.SetDataMountsHook(vmDataMountsHook(vmAuditOf(storeAudit)))
+		layer.vm.SetDataMountsHook(vmDataMountsHook(layer.vm.Config().Root, vmAuditOf(storeAudit)))
 	}
 	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, mgr.List, vmAuditOf(storeAudit))
 	if vmFolders == nil && uidemoVMFolders != nil {

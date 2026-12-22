@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -309,6 +308,8 @@ func applyErrorText(step string, err error) string {
 		return boxvm.ErrApplyLocked.Error()
 	case errors.Is(err, boxvm.ErrMountsOverlap):
 		return boxvm.ErrMountsOverlap.Error()
+	case errors.Is(err, boxvm.ErrStoreNotFolder): // refused before the stop; the path stays in the log
+		return boxvm.ErrStoreNotFolder.Error()
 	case errors.Is(err, boxvm.ErrStartTimeout):
 		return boxvm.ErrStartTimeout.Error()
 	case errors.Is(err, boxvm.ErrNeedsRecreate):
@@ -396,7 +397,7 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 // match what the VM has and an apply is still owed.
 func (c *layerVMControl) DataPending() bool { return len(c.DataPendingFolders()) > 0 }
 
-// DataPendingFolders names those folders (the last element of each missing data mount).
+// DataPendingFolders names those folders (boxvm.DataMountName of each missing data mount).
 func (c *layerVMControl) DataPendingFolders() []string {
 	vm := c.l.vm
 	if !vm.SetUp() {
@@ -407,8 +408,9 @@ func (c *layerVMControl) DataPendingFolders() []string {
 		return nil
 	}
 	var out []string
-	for _, m := range boxvm.MissingDataMounts(vm.Config(), ms) {
-		out = append(out, filepath.Base(m.Location))
+	cfg := vm.Config()
+	for _, m := range boxvm.MissingDataMounts(cfg, ms) {
+		out = append(out, boxvm.DataMountName(cfg.Root, m))
 	}
 	return out
 }

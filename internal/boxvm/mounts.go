@@ -3,6 +3,7 @@ package boxvm
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,8 +38,25 @@ func coreDataMounts(root string) []Mount {
 // these: on macOS the box runs in the VM, which has only what is listed here
 // (and the user's shares). library-sessions is read-only: it holds the Library
 // skills and MCP config each session's box reads, composed on the host (#438).
+// tools/store is read-only: it holds the installed tools a box runs. It must not
+// sit under boxstate, which the VM can write, or a box that broke out of its
+// container could plant a program for later sessions. The rest of tools/ (state,
+// logs, work in progress) is not shared.
 func DataMounts(root string) []Mount {
-	return append(coreDataMounts(root), Mount{filepath.Join(root, "library-sessions"), false})
+	return append(coreDataMounts(root),
+		Mount{filepath.Join(root, "library-sessions"), false},
+		Mount{filepath.Join(root, "tools", "store"), false})
+}
+
+// DataMountName names a data mount by its path below the data root (the root ""
+// goes with DataMounts("")). The last element alone would call the tool store
+// "store", which names nothing.
+func DataMountName(root string, m Mount) string {
+	rel, err := filepath.Rel(root, m.Location)
+	if err != nil {
+		return m.Location
+	}
+	return rel
 }
 
 // Mounts are what the VM shares: the data-root subfolders, then the
@@ -54,12 +72,38 @@ func (c Config) Mounts() []Mount {
 }
 
 // EnsureDataMountDirs creates the data-root subfolders: virtiofs needs the
-// source to exist before the VM starts.
+// source to exist before the VM starts. The tool store and the folder above it
+// must be real folders (ErrStoreNotFolder); the older folders are taken as they
+// are, as they always were.
 func EnsureDataMountDirs(root string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	// The parent first, so nothing is made through a link.
+	for _, dir := range []string{filepath.Join(root, "tools"), filepath.Join(root, "tools", "store")} {
+		if err := ensureRealDir(dir); err != nil {
+			return err
+		}
+	}
 	for _, m := range DataMounts(root) {
 		if err := os.MkdirAll(m.Location, 0o700); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ensureRealDir makes dir when nothing is there, and refuses a link or a file.
+func ensureRealDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s", ErrStoreNotFolder, dir)
 	}
 	return nil
 }
