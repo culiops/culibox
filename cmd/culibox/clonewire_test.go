@@ -2899,8 +2899,8 @@ func TestNotHomeCarriesOverridable(t *testing.T) {
 }
 
 // A box start refuses a copy over a program folder, but only once the copy is
-// there: it is refused before anything is written, by the paths alone, so the
-// folder's disk is not asked.
+// there: it is refused before anything is written, by the folder's path as it is
+// written, with no look (box.ToolReads) at it.
 func TestPrepareWritesNoCopyOverAProgramFolder(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

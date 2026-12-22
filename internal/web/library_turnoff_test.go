@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -306,35 +307,201 @@ func TestASkippedCheckIsNotWrittenOverAnotherProject(t *testing.T) {
 	}
 }
 
+// Two ways of writing what means the same count as one, and every real change of
+// a field written two ways still runs the checks. In each row a pick is taken off
+// too.
 func TestTurnsPicksOffOnly(t *testing.T) {
+	a, b := folderPick("a"), folderPick("b")
 	mcp := func(tokens ...string) config.LibraryPick {
 		return config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: tokens}
 	}
-	a, b := folderPick("a"), folderPick("b")
-	was := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: "/srv/p",
+	base := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: "/srv/p",
 		Library: []config.LibraryPick{a, b, mcp("one", "two")}}
+	gh := func(perms map[string]string) *config.GitHubBinding {
+		return &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "cb", Repos: []string{"r"}}}, Permissions: perms}
+	}
+	off := func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one", "two")} }
+	type edit = func(p *config.AgentConfig)
+	opts := func(o map[string]any) edit { return func(p *config.AgentConfig) { p.Options = o } }
+	baseIs := func(v string) edit { return func(p *config.AgentConfig) { p.Base = v } }
+	tokens := func(v ...string) edit { return func(p *config.AgentConfig) { p.Tokens = v } }
+	conns := func(v ...string) edit { return func(p *config.AgentConfig) { p.AWSConnections = v } }
+	perms := func(v map[string]string) edit { return func(p *config.AgentConfig) { p.GitHub = gh(v) } }
+	env := func(v string) edit { return func(p *config.AgentConfig) { p.Env = map[string]string{"A": v} } }
+	const rm, mode = config.CriticalRmKey, config.PermissionModeKey
 	for _, c := range []struct {
-		name string
-		edit func(p *config.AgentConfig)
-		want bool
+		name        string
+		stored, now edit // the two forms; nil leaves the field out
+		want        bool
 	}{
-		{"one off", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one", "two")} }, true},
-		{"all off", func(p *config.AgentConfig) { p.Library = nil }, true},
-		{"none off", func(*config.AgentConfig) {}, false},
-		{"one added", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, folderPick("c")} }, false},
-		{"one twice", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, a} }, false},
-		{"places changed", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{b, a} }, false},
-		{"a token gone", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one")} }, false},
-		{"tokens change places", func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("two", "one")} }, false},
-		{"private copy on", func(p *config.AgentConfig) { p.Library, p.CloneOf = nil, "/srv/repo" }, false},
-		{"host tier", func(p *config.AgentConfig) { p.Library, p.Runtime = nil, config.RuntimeHost }, false},
-		{"websites", func(p *config.AgentConfig) { p.Library, p.EgressAllow = nil, []string{"example.com"} }, false},
+		{"one off", nil, nil, true},
+		// Written two ways.
+		{"an option off and not set", nil, opts(map[string]any{rm: false}), true},
+		{"an option not set and off", opts(map[string]any{rm: false}), nil, true},
+		{"base inherit and not set", nil, baseIs(config.BaseInherit), true},
+		{"tokens in another order", tokens("x", "y"), tokens("y", "x"), true},
+		{"connections in another order", conns("x", "y"), conns("y", "x"), true},
+		{"the default permissions and none", perms(nil), perms(config.DefaultGitHubPermissions()), true},
+		{"a left pick's tokens in another order", nil, func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("two", "one")} }, true},
+		{"a left pick's empty token list", nil, func(p *config.AgentConfig) {
+			p.Library = []config.LibraryPick{{Kind: a.Kind, Name: a.Name, Tokens: []string{}}, mcp("one", "two")}
+		}, true},
+		// Real changes of those fields.
+		{"an option on", nil, opts(map[string]any{rm: true}), false},
+		{"an option off again", opts(map[string]any{rm: true}), opts(map[string]any{rm: false}), false},
+		{"an enum picked", nil, opts(map[string]any{mode: "plan"}), false},
+		{"an enum gone", opts(map[string]any{mode: "plan"}), opts(map[string]any{rm: false}), false},
+		{"base clean", nil, baseIs(config.BaseClean), false},
+		{"base login to inherit", baseIs(config.BaseLogin), baseIs(config.BaseInherit), false},
+		{"a token added", nil, tokens("x"), false},
+		{"a token swapped", tokens("x"), tokens("y"), false},
+		{"a connection gone", conns("x", "y"), conns("x"), false},
+		{"a connection swapped", conns("x"), conns("y"), false},
+		{"a permission changed", perms(nil), perms(map[string]string{"contents": "write"}), false},
+		{"permissions narrowed", perms(config.DefaultGitHubPermissions()), perms(map[string]string{"contents": "read"}), false},
+		{"a binding added", nil, perms(nil), false},
+		{"a binding's websites", perms(nil), func(p *config.AgentConfig) { p.GitHub = gh(nil); p.GitHub.EgressAllow = []string{"example.com"} }, false},
+		{"a left pick's token gone", nil, func(p *config.AgentConfig) { p.Library = []config.LibraryPick{a, mcp("one")} }, false},
+		// Never written two ways.
+		{"spaces around an env value", env("v"), env(" v "), false},
+		{"a working folder spelled another way", nil, func(p *config.AgentConfig) { p.DefaultCwd = "/srv/p/" }, false},
+		{"readable folders in another order", func(p *config.AgentConfig) { p.ContextPaths = []string{"/a", "/b"} },
+			func(p *config.AgentConfig) { p.ContextPaths = []string{"/b", "/a"} }, false},
+		{"websites in another order", func(p *config.AgentConfig) { p.EgressAllow = []string{"a.com", "b.com"} },
+			func(p *config.AgentConfig) { p.EgressAllow = []string{"b.com", "a.com"} }, false},
+		{"secrets in another order", func(p *config.AgentConfig) { p.Secrets = []string{"A", "B"} },
+			func(p *config.AgentConfig) { p.Secrets = []string{"B", "A"} }, false},
+		{"private copy on", nil, func(p *config.AgentConfig) { p.CloneOf = "/srv/repo" }, false},
+		{"host tier", nil, func(p *config.AgentConfig) { p.Runtime = config.RuntimeHost }, false},
 	} {
-		p := was
-		c.edit(&p)
+		was, p := base, base
+		off(&p)
+		if c.stored != nil {
+			c.stored(&was)
+			c.stored(&p)
+		}
+		// p starts from the stored form; a row with a now replaces its field, and a
+		// row with only a stored leaves it out again.
+		switch {
+		case c.now != nil:
+			c.now(&p)
+		case c.stored != nil:
+			p.Options = nil
+		}
 		if got := turnsPicksOffOnly(was, p); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+	// The picks themselves: these are not a pick taken off.
+	for name, picks := range map[string][]config.LibraryPick{
+		"none off":       base.Library,
+		"one added":      {a, folderPick("c")},
+		"one twice":      {a, a},
+		"places changed": {b, a},
+	} {
+		p := base
+		p.Library = picks
+		if turnsPicksOffOnly(base, p) {
+			t.Errorf("%s: taken for a pick turned off", name)
+		}
+	}
+	p := base
+	p.Library = nil
+	if !turnsPicksOffOnly(base, p) {
+		t.Error("all off: not taken for picks turned off")
+	}
+}
+
+// A field a pick gets later is part of the pick: a change of it is a change.
+func TestEveryFieldOfALeftPickIsCompared(t *testing.T) {
+	left := config.LibraryPick{Kind: "mcp", Name: "grafana"}
+	was := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{folderPick("a"), left}}
+	for i := range reflect.TypeOf(left).NumField() {
+		changed := left
+		f := reflect.ValueOf(&changed).Elem().Field(i)
+		switch f.Interface().(type) {
+		case string:
+			f.SetString("other")
+		case []string:
+			f.Set(reflect.ValueOf([]string{"other"}))
+		case bool:
+			f.SetBool(true)
+		default:
+			t.Fatalf("no change is known for the pick's field %s", reflect.TypeOf(left).Field(i).Name)
+		}
+		p := was
+		p.Library = []config.LibraryPick{changed}
+		if turnsPicksOffOnly(was, p) {
+			t.Errorf("a change of %s is taken for no change", reflect.TypeOf(left).Field(i).Name)
+		}
+	}
+}
+
+// What the phone posts for an untick (testdata/phone-untick.json, held to the
+// real form by phone-untick-skip.test.js), given to the real server while the
+// unticked folder does not answer. The stored project is held to what GET
+// answers, and the options to the built-in ones, so neither side drifts alone.
+func TestThePhonesUntickGetsPastAHungFolder(t *testing.T) {
+	raw, err := os.ReadFile("testdata/phone-untick.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newTurnOffRig(t)
+	cwd, tools := g.dir(t, "proj"), g.dir(t, "net/tools")
+	g.folder(t, "tools", tools)
+	g.folder(t, "other", g.dir(t, "net/other"))
+	var fx struct {
+		Options []config.OptionDef
+		Stored  map[string]any
+		Posted  map[string]any
+	}
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(string(raw), `"/srv/p"`, `"`+cwd+`"`)), &fx); err != nil {
+		t.Fatal(err)
+	}
+	// A config that declares no option has the built-in ones.
+	empty := filepath.Join(g.base, "config.json")
+	if err := os.WriteFile(empty, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fx.Options, cfg.Options) {
+		t.Fatalf("the fixture's options are not the built-in ones:\n%+v\n%+v", fx.Options, cfg.Options)
+	}
+	g.pm.options = cfg.Options
+	g.pm.setSeeds(nil, cfg.Options)
+	var stored config.AgentConfig
+	b, _ := json.Marshal(fx.Stored)
+	if err := json.Unmarshal(b, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.pm.store.Save(stored); err != nil {
+		t.Fatal(err)
+	}
+	r := do(g.s.handleProfile, storeReq("GET", "/api/profiles/p", "", "http://"+host, credCookie))
+	var got map[string]any
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	fx.Posted["rev"], fx.Posted["schema"] = got["rev"], got["schema"]
+	delete(got, "rev")
+	delete(got, "schema")
+	if !reflect.DeepEqual(got, fx.Stored) {
+		t.Fatalf("GET answers %v, the fixture stores %v", got, fx.Stored)
+	}
+
+	hungFolder(t, tools)
+	b, _ = json.Marshal(fx.Posted)
+	w := do(g.s.handleProfile, storeReq("PUT", "/api/profiles/p", string(b), "http://"+host, credCookie))
+	if w.Code != 200 {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body)
+	}
+	p, _ := g.pm.Get("p")
+	// What is saved is what the request says, not the compared form.
+	if !slices.Equal(g.picks("p"), []string{"other"}) || p.Base != config.BaseInherit || p.Options[config.CriticalRmKey] != false {
+		t.Errorf("saved %v, base %q, options %v", g.picks("p"), p.Base, p.Options)
 	}
 }
 
