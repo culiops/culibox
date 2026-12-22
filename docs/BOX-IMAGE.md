@@ -44,7 +44,7 @@ must run that way too.
 | mcp-grafana | 2.3.0 | MCP server | github.com/grafana/mcp-grafana releases | sha256 per arch, pinned |
 | @sentry/mcp-server | 0.49.0 | MCP server | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here; its dependencies are bundled in the package, nothing else resolves |
 | mcp-atlassian | 0.23.1 | MCP server | PyPI | pip hash lock per arch (--require-hashes, wheels only) |
-| Claude Code (@anthropic-ai/claude-code) | 2.1.345 | tool | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
+| Claude Code (@anthropic-ai/claude-code) | 2.1.354 | tool | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
 
 ## Debian packages
 

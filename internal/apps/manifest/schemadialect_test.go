@@ -21,9 +21,9 @@ func validateWithSchema(t *testing.T, schema string) string {
 	return ""
 }
 
-// What the agent CLI (Claude Code 2.1.345, Ajv draft-07 strict) refuses at
-// --json-schema must be refused at validation, with the first offending place
-// and the fix named.
+// What the agent CLI (Claude Code 2.1.345 and again 2.1.354, Ajv draft-07
+// strict) refuses at --json-schema must be refused at validation, with the
+// first offending place and the fix named.
 func TestSchemaDialectRefusals(t *testing.T) {
 	const fix = "draft-07"
 	cases := []struct {
@@ -232,7 +232,8 @@ func TestSchemaDialectDepthBound(t *testing.T) {
 }
 
 // Item 1: structure forms Ajv strict mode refuses and the Go compiler takes
-// (measured on Claude Code 2.1.345, 2026-12-19).
+// (measured on Claude Code 2.1.345, 2026-12-19; same result on 2.1.354,
+// 2026-12-22).
 func TestSchemaDialectStructureRefusals(t *testing.T) {
 	cases := []struct {
 		name, schema string
