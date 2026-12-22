@@ -1400,7 +1400,7 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 				return nil
 			}
 			// What no box may work in, whatever the Library holds, comes first:
-			// W8 would send the user to move the programs, to be refused again.
+			// W8 would send the user to copy the programs, to be refused again.
 			// The VM's share list waits for the last check: sharing the folder
 			// would not lift W8.
 			if err := check(m.protected, nil); err != nil {

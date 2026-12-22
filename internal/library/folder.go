@@ -76,8 +76,10 @@ type WritablePlace struct {
 }
 
 // FolderWritableFormat refuses a folder a box can write. It takes how the
-// folder lies to the place, as in FolderVerdict.Reason.
-const FolderWritableFormat = "A box can change files here: this folder %s. Move the programs to a folder no box works in, then add that one."
+// folder lies to the place, as in FolderVerdict.Reason. It says copy, not move:
+// a moved file is still the same file, so a box that has it open, or the folder
+// it was in, can go on writing it.
+const FolderWritableFormat = "A box can change files here: this folder %s. Copy the programs to a new folder no box works in, then add that one."
 
 // FolderEnv is what the checks of a folder ask of this machine.
 type FolderEnv struct {

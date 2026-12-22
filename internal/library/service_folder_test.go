@@ -247,7 +247,7 @@ func TestCheckFolderRefusalWords(t *testing.T) {
 		{open, "folder_unsafe", unsafe("other users of this computer can change it")},
 		{into, "folder_unsafe", unsafe("x in it is a link into the folder a box works in (" + f.m.ws + "), which a box can change")},
 		{inWS, "folder_writable", "A box can change files here: this folder is inside the folder a box works in (" + f.m.ws +
-			"). Move the programs to a folder no box works in, then add that one."},
+			"). Copy the programs to a new folder no box works in, then add that one."},
 		{dir, "folder_same", "The library already has this folder as mine."},
 		{folderMkdir(t, dir, "sub"), "folder_overlap", "This folder overlaps mine, which is already in the library."},
 	} {

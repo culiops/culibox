@@ -1736,7 +1736,7 @@ const (
 
 func wordsFolderWritable(how, place string) string {
 	return "A box can change files here: this folder " + how + " " + place +
-		". Move the programs to a folder no box works in, then add that one."
+		". Copy the programs to a new folder no box works in, then add that one."
 }
 
 // folderPickManager is a manager whose Library knows every pick, and has the
@@ -1897,7 +1897,7 @@ func TestSaveNineFolderPicksRefused(t *testing.T) {
 }
 
 // A working dir no box may have, whatever the Library holds, is what to change:
-// W8 would send the user to move the programs and be refused again.
+// W8 would send the user to copy the programs and be refused again.
 func TestSaveNamesAnUnusableWorkspaceBeforeTheFolderPick(t *testing.T) {
 	home := t.TempDir()
 	data := filepath.Join(home, "culibox-data")
