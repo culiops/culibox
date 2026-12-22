@@ -3,6 +3,7 @@ package library
 import (
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +125,41 @@ func TestShippedToolsValidate(t *testing.T) {
 		if err := st.Spec.validate(OriginShipped); err != nil {
 			t.Errorf("%s: %v", st.Name, err)
 		}
+	}
+}
+
+// Where each pin downloads from, up to the repository. A bumped pin that points
+// at a fork or another project's release fails here.
+func TestShippedToolPinsKeepTheirRepository(t *testing.T) {
+	repos := map[string]string{
+		"eksctl":     "https://github.com/eksctl-io/eksctl/",
+		"terragrunt": "https://github.com/gruntwork-io/terragrunt/",
+		"opentofu":   "https://github.com/opentofu/opentofu/",
+		"sops":       "https://github.com/getsops/sops/",
+		"gitleaks":   "https://github.com/gitleaks/gitleaks/",
+	}
+	for _, st := range shippedTools {
+		repo, ok := repos[st.Name]
+		if !ok {
+			t.Errorf("%s: name its repository here", st.Name)
+			continue
+		}
+		for _, f := range st.Spec.Files {
+			if !strings.HasPrefix(f.URL, repo+"releases/download/") {
+				t.Errorf("%s %s: %s is not a release of %s", st.Name, f.Arch, f.URL, repo)
+			}
+		}
+	}
+}
+
+// Terragrunt runs Terraform or OpenTofu, so its row names both registries.
+func TestShippedTerragruntHosts(t *testing.T) {
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "terragrunt" })
+	if i < 0 {
+		t.Fatal("terragrunt is not listed")
+	}
+	want := []string{"registry.terraform.io", "releases.hashicorp.com", "registry.opentofu.org"}
+	if got := shippedTools[i].Spec.Hosts; !slices.Equal(got, want) {
+		t.Errorf("hosts = %v, want %v", got, want)
 	}
 }
