@@ -57,6 +57,8 @@ type Tools struct {
 	// long as no box mounts a tool: whoever adds the mounts sets it. It may only
 	// read the store and must take no lock of the Library's (toolstore.Store.Sweep).
 	Keep func(arch, entry, vid string) bool
+
+	list *Store // the Library's list, set by SetTools
 }
 
 // keep is Keep, also when that is nil.
@@ -82,6 +84,9 @@ func (s *Service) SetTools(t *Tools) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tools = t
+	if t != nil {
+		t.list = s.st
+	}
 }
 
 func (s *Service) toolset() *Tools {
@@ -282,13 +287,35 @@ func (t *Tools) active(name string) []string {
 	return ids
 }
 
-// current is the record of the version in use, if it is there and whole.
+// owns reports that the version rec is the tool name's own. The store knows a
+// tool by its name alone, and a later CuliBox can ship a name the user gave a
+// download: neither tool then shows or runs the other's files.
+func (t *Tools) owns(name string, rec toolstore.Record) bool {
+	e, ok := t.list.Get(KindTool, name)
+	return !ok || rec.Shipped == (e.Origin == OriginShipped) && !t.list.toolRowKept(name)
+}
+
+// current is the record of the version in use, if it is there, whole and the
+// tool's own.
 func (t *Tools) current(st toolstore.InstallState, name string, arch toolstore.Arch) (toolstore.Record, bool) {
 	vid, ok := st.Current[name][arch]
 	if !ok {
 		return toolstore.Record{}, false
 	}
-	return t.Store.Ready(string(arch), name, vid)
+	rec, ok := t.Store.Ready(string(arch), name, vid)
+	if !ok || !t.owns(name, rec) {
+		return toolstore.Record{}, false
+	}
+	return rec, true
+}
+
+// nameHeld refuses to change what the store holds under a shipped tool's name
+// while a row of the user's own has it (Store.toolRowKept).
+func (s *Service) nameHeld(name string) error {
+	if s.st.toolRowKept(name) {
+		return &Refusal{Code: "name_taken", Text: ToolNameHeldText}
+	}
+	return nil
 }
 
 func (t ToolSpec) fileFor(arch toolstore.Arch) (ToolFile, bool) {
@@ -304,6 +331,9 @@ func (t ToolSpec) fileFor(arch toolstore.Arch) (ToolFile, bool) {
 func (s *Service) InstallTool(name, actor string) error {
 	t, _, err := s.tool(name)
 	if err != nil {
+		return err
+	}
+	if err := s.nameHeld(name); err != nil {
 		return err
 	}
 	release, err := s.claimTool(name)
@@ -336,7 +366,7 @@ func (s *Service) InstallTool(name, actor string) error {
 		return toolFailure("naming a tool's version", err)
 	}
 	j := toolstore.Job{Entry: name, Vid: vid, Version: e.Tool.Version, Arch: arch, URL: f.URL, SHA256: f.SHA256, Size: f.Size,
-		Format: f.Format, Strip: f.Strip, Exclude: e.Tool.Exclude, Wrapper: e.Tool.Env, Actor: actor}
+		Format: f.Format, Strip: f.Strip, Exclude: e.Tool.Exclude, Wrapper: e.Tool.Env, Shipped: e.Origin == OriginShipped, Actor: actor}
 	for _, p := range e.Tool.Programs {
 		j.Programs = append(j.Programs, toolstore.Program(p))
 	}
@@ -369,6 +399,9 @@ func (s *Service) UninstallTool(name, actor string) error {
 	}
 	if e.Origin != OriginShipped {
 		return &Refusal{Code: "not_shipped", Text: ToolRemoveInsteadText}
+	}
+	if err := s.nameHeld(name); err != nil {
+		return err
 	}
 	release, err := s.claimTool(name)
 	if err != nil {
@@ -451,6 +484,9 @@ func (s *Service) ToolLog(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.st.toolRowKept(name) {
+		return nil, fmt.Errorf("%w: tool %s has no log", ErrNotFound, name)
+	}
 	arch := s.shownArch(t)
 	for _, id := range t.active(name) {
 		return t.Runner.State(id).Log, nil
@@ -511,6 +547,9 @@ func (s *Service) ToolStates() map[string]ToolState {
 		}
 		if len(t.active(e.Name)) > 0 {
 			v = ToolState{State: ToolInstalling, Installed: v.Installed}
+		}
+		if s.st.toolRowKept(e.Name) {
+			v = ToolState{State: ToolUnknown, FailedText: ToolNameHeldText}
 		}
 		out[e.Name] = v
 	}

@@ -59,6 +59,7 @@ const (
 	ToolStillCheckingText    = "CuliBox is still checking this download."
 	ToolBeingAddedText       = "This tool is being added."
 	ToolRemoveInsteadText    = "You added this tool. Remove it instead."
+	ToolNameHeldText         = "A tool you added has this name, so CuliBox keeps its files and does not install its own. Rename yours in library.json, then restart CuliBox."
 	ToolBadVersionText       = "A version is up to 64 characters of visible text."
 	ToolNothingPickedText    = "Tick at least one program to add."
 	ToolNotInCheckText       = "That program is not in this check. Check the address again."

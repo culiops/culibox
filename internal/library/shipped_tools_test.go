@@ -1,11 +1,13 @@
 package library
 
 import (
+	"errors"
 	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -317,5 +319,83 @@ func TestShippedTerragruntHosts(t *testing.T) {
 	want := []string{"registry.terraform.io", "releases.hashicorp.com", "registry.opentofu.org"}
 	if got := shippedTools[i].Spec.Hosts; !slices.Equal(got, want) {
 		t.Errorf("hosts = %v, want %v", got, want)
+	}
+}
+
+func TestShippedToolsAreInTheList(t *testing.T) {
+	got := ShippedTools()
+	if len(got) != len(shippedTools) {
+		t.Fatalf("%d entries for %d pins", len(got), len(shippedTools))
+	}
+	for i, e := range got {
+		st := shippedTools[i]
+		if e.Name != st.Name || e.Kind != KindTool || e.Origin != OriginShipped || e.Source.Type != SourceRelease ||
+			e.Description != st.Description || e.Tool == nil || !reflect.DeepEqual(*e.Tool, st.Spec) {
+			t.Errorf("%s: %+v, tool %+v", st.Name, e, e.Tool)
+		}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", e.Name, err)
+		}
+	}
+	// A copy all the way down.
+	for _, e := range got {
+		e.Tool.Files[0].URL, e.Tool.Programs[0].Name = "x", "x"
+		for i := range e.Tool.Hosts {
+			e.Tool.Hosts[i] = "x"
+		}
+		for i := range e.Tool.Exclude {
+			e.Tool.Exclude[i] = "x"
+		}
+	}
+	for i, e := range ShippedTools() {
+		if !reflect.DeepEqual(*e.Tool, shippedTools[i].Spec) || e.Tool.Files[0].URL == "x" {
+			t.Errorf("%s: the table changed: %+v", e.Name, e.Tool)
+		}
+	}
+
+	s := newTestStore(t)
+	var listed []string
+	for _, e := range s.List() {
+		if e.Kind == KindTool {
+			listed = append(listed, e.Name)
+		}
+	}
+	if want := []string{"eksctl", "terragrunt", "opentofu", "sops", "gitleaks", "gcloud"}; !slices.Equal(listed, want) {
+		t.Errorf("listed %q, want %q", listed, want)
+	}
+	e, ok := s.Get(KindTool, "gcloud")
+	if !ok || e.Tool.Env != toolEnvGcloud || e.Tool.Notice != toolNoticeNoSignin || len(e.Tool.Exclude) != 1 {
+		t.Errorf("gcloud: %v %+v", ok, e.Tool)
+	}
+}
+
+// Ruling R4: the names are reserved for tools only.
+func TestShippedToolNamesReserved(t *testing.T) {
+	s := newTestStore(t)
+	for _, st := range shippedTools {
+		spec := goodTool()
+		err := s.Add(Entry{Name: st.Name, Kind: KindTool, Source: Source{Type: SourceRelease}, Tool: &spec}, "", "web")
+		if !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%s: an added tool: %v", st.Name, err)
+		}
+		if err := s.Add(mcpEntry(st.Name), "", "web"); err != nil {
+			t.Errorf("%s: an MCP server: %v", st.Name, err)
+		}
+		if err := s.vacant(KindSkill, st.Name); err != nil {
+			t.Errorf("%s: a skill: %v", st.Name, err)
+		}
+		if err := s.Remove(KindTool, st.Name, "web"); !errors.Is(err, ErrShipped) {
+			t.Errorf("%s: removing the shipped tool: %v", st.Name, err)
+		}
+	}
+	// An MCP server of such a name still loads at the next start.
+	again, err := Open(s.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range shippedTools {
+		if _, ok := again.Get(KindMCP, st.Name); !ok {
+			t.Errorf("%s: the MCP server is gone after a restart, left out %q", st.Name, again.LeftOut())
+		}
 	}
 }

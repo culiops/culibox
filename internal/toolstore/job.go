@@ -77,6 +77,7 @@ type Job struct {
 	Strip       int    // the tar formats only, as Exclude
 	Exclude     []string
 	Wrapper     string // a WrapperCode
+	Shipped     bool   // the pin is CuliBox's own, not a download a person added
 	// Programs are the ones an install adds. A check may leave them out and gets
 	// those it finds, but a "bare" file needs its one program named.
 	Programs []Program
@@ -1004,7 +1005,7 @@ func (r *Runner) finish(ctx context.Context, rj *runnerJob, root *os.Root, tree 
 	}
 	rj.log.line("Placing it in the store")
 	rec := rj.rec
-	rec.Version, rec.Programs, rec.FinishedAt, rec.Actor = j.Version, j.Programs, r.now().UTC(), j.Actor
+	rec.Version, rec.Programs, rec.FinishedAt, rec.Actor, rec.Shipped = j.Version, j.Programs, r.now().UTC(), j.Actor, j.Shipped
 	if rec.Version == "" {
 		rec.Version = j.Vid
 	}

@@ -64,6 +64,9 @@ type Record struct {
 	Arch      Arch   `json:"arch"`
 	Installer string `json:"installer"`
 	Version   string `json:"version"` // the label shown
+	// Shipped: installed from a pin of CuliBox's own list. A name alone does not
+	// say: a later CuliBox can ship one the user gave a download.
+	Shipped bool `json:"shipped,omitempty"`
 
 	SourceHost string `json:"source_host"`
 	SourcePath string `json:"source_path"` // never with a query string

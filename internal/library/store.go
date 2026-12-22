@@ -263,7 +263,8 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if e.Origin != OriginAdded {
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
 		}
-		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) ||
+			e.Kind == KindTool && shippedToolName(e.Name) {
 			// A later CuliBox started to use this name (for a plugin: the one
 			// a session's Library skills come in, #453). The row is not loaded
 			// and not dropped: it stays in the file for the user to sort out.
@@ -501,6 +502,14 @@ func (s *Store) keptRow(k Kind, name string) bool {
 	})
 }
 
+// toolRowKept reports that library.json has a tool of that name which was not
+// loaded, because CuliBox ships the name: the store's files are that row's.
+func (s *Store) toolRowKept(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keptRow(KindTool, name)
+}
+
 // vacant is nil when an entry of that kind and name can be added. Without a list
 // that was read, or for a name in a row that was not, "there is none" means nothing.
 func (s *Store) vacant(k Kind, name string) error {
@@ -671,7 +680,7 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	for _, sh := range shipped {
+	for _, sh := range Shipped() {
 		if sh.Kind == k && sh.Name == name {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
