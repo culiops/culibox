@@ -267,12 +267,104 @@ test("Install, Try again and Cancel post to the tool and the list is read again"
   }
 });
 
-test("a refused action says its words under the page and keeps them after the list is read again", async () => {
-  const { p, L } = await loaded([tool("eksctl")], { "POST /api/library/entries/tool/eksctl/install": refusal("Too many installs are waiting. Try again in a few minutes.", "busy", 429) });
+// ---- A refused click: its reason is on the tool's own row (the page's foot is far below the table).
+
+const NO_BOX = "Docker is not running. Start it, then try again.";
+const noBox = () => refusal(NO_BOX, "box_unavailable", 422);
+const refusedRow = (tb) => tb.querySelector("tr.libt-refused");
+const reason = (tb) => (refusedRow(tb) ? refusedRow(tb).textContent : "");
+const INSTALL = (name) => "POST /api/library/entries/tool/" + name + "/install";
+// A browser drops the focus of a button that is disabled while its request is out (withPending).
+const dropsFocus = (p) => { p.box.withPending = (el, label, fn) => { p.doc.activeElement = null; return fn(); }; };
+
+test("a refused Install says why on the tool's row, announced once, not under the page, and the focus stays on the button", async () => {
+  const { p, L } = await loaded([tool("eksctl"), tool("sops")], { [INSTALL("eksctl")]: noBox() });
+  dropsFocus(p);
+  const b = button(row(p, "eksctl"), "Install");
+  b.click();
+  await settle();
+  assert.strictEqual(reason(row(p, "eksctl")), NO_BOX);
+  const line = refusedRow(row(p, "eksctl")).querySelector("div");
+  assert.deepStrictEqual([line.getAttribute("role"), classes(line).includes("lib-warn")], ["alert", true]);
+  assert.strictEqual(refusedRow(row(p, "eksctl")).children[0].getAttribute("colspan"), "5");
+  assert.strictEqual(reason(row(p, "sops")), "");
+  assert.strictEqual(p.el("library-err").textContent, "");
+  assert.strictEqual(p.doc.activeElement, b);
+  assert.strictEqual(gets(L, "/api/library"), 2);
+});
+
+test("a refusal's reason survives the list's redraw, which keeps the focus on the row's button, and two rows hold their own", async () => {
+  const at = (sops) => ({ entries: [tool("eksctl"), tool("gcloud"), tool("sops", { state: sops })] });
+  const { p } = await loaded(at("installing").entries, {
+    "GET /api/library": [at("installing"), at("installing"), at("installing"), at("ready")],
+    [INSTALL("eksctl")]: noBox(), [INSTALL("gcloud")]: refusal("Too many installs are waiting.", "busy", 429),
+  });
+  dropsFocus(p);
+  button(row(p, "gcloud"), "Install").click();
+  await settle();
   button(row(p, "eksctl"), "Install").click();
   await settle();
-  assert.strictEqual(p.el("library-err").textContent, "Too many installs are waiting. Try again in a few minutes.");
-  assert.strictEqual(gets(L, "/api/library"), 2);
+  const before = button(row(p, "eksctl"), "Install");
+  p.doc.activeElement = before;
+  await fire(p); // sops is ready: the table is drawn again
+  const after = button(row(p, "eksctl"), "Install");
+  assert.notStrictEqual(after, before);
+  assert.strictEqual(p.doc.activeElement, after);
+  assert.deepStrictEqual([reason(row(p, "eksctl")), reason(row(p, "gcloud"))], [NO_BOX, "Too many installs are waiting."]);
+  assert.strictEqual(refusedRow(row(p, "eksctl")).querySelector("div").getAttribute("role"), null, "not announced again");
+});
+
+test("a refusal's reason goes with the next click on that row, before any answer", async () => {
+  let release;
+  const second = new Promise((r) => { release = r; });
+  const { p } = await loaded([tool("eksctl"), tool("sops")], { [INSTALL("eksctl")]: [noBox(), second], [INSTALL("sops")]: noBox() });
+  for (const name of ["eksctl", "sops", "eksctl"]) {
+    button(row(p, name), "Install").click();
+    await settle();
+  }
+  assert.deepStrictEqual([reason(row(p, "eksctl")), reason(row(p, "sops"))], ["", NO_BOX]);
+  release(null);
+  await settle();
+  // Any button of the row is a next click.
+  const added1 = added("ops", { state: "failed", failed_code: "download", failed_text: "It failed." });
+  for (const label of ["Show what happened", "Remove…"]) {
+    const q = (await loaded([added1], { [INSTALL("ops")]: noBox() })).p;
+    button(row(q, "ops"), "Try again").click();
+    await settle();
+    assert.strictEqual(reason(row(q, "ops")), NO_BOX);
+    button(row(q, "ops"), label).click();
+    assert.strictEqual(reason(row(q, "ops")), "", label);
+    await settle();
+  }
+});
+
+test("a refusal's reason goes when the tool's state changes, and when the tab is left", async () => {
+  const at = (state) => ({ entries: [tool("eksctl", { state }), tool("sops", { state: "installing" })] });
+  const { p } = await loaded(at("not_installed").entries, {
+    "GET /api/library": [at("not_installed"), at("not_installed"), at("installing")], [INSTALL("eksctl")]: noBox(),
+  });
+  button(row(p, "eksctl"), "Install").click();
+  await settle();
+  await fire(p);
+  assert.strictEqual(reason(row(p, "eksctl")), "", "it installs now: the old refusal says nothing");
+
+  const q = (await loaded([tool("eksctl")], { [INSTALL("eksctl")]: noBox() })).p;
+  q.doc.querySelectorAll = () => [];
+  button(row(q, "eksctl"), "Install").click();
+  await settle();
+  q.lex("selectSettingsTab")("creds");
+  assert.strictEqual(reason(row(q, "eksctl")), "");
+  await q.lex("loadLibrary")();
+  assert.strictEqual(reason(row(q, "eksctl")), "", "and it does not come back");
+});
+
+test("a refusal of a tool that has no row any more is said under the page", async () => {
+  const { p } = await loaded([tool("eksctl")], {
+    "GET /api/library": [{ entries: [tool("eksctl")] }, { entries: [] }], [INSTALL("eksctl")]: refusal("There is no such tool.", "not_found", 404),
+  });
+  button(row(p, "eksctl"), "Install").click();
+  await settle();
+  assert.strictEqual(p.el("library-err").textContent, "There is no such tool.");
 });
 
 test("an installing row is asked about every 2 s, redrawn when it changes, and left alone once nothing installs", async () => {
@@ -329,7 +421,8 @@ test("an uninstall of a tool no project uses says so; Cancel posts nothing; a re
   await asks(p, 2);
   ok(p);
   await settle();
-  assert.strictEqual(p.el("library-err").textContent, words);
+  assert.strictEqual(reason(row(p, "eksctl")), words);
+  assert.strictEqual(p.el("library-err").textContent, "");
   assert.strictEqual(gets(L, "/api/library"), 2);
 });
 

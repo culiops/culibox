@@ -191,12 +191,20 @@ const LIBT_ACTIONS = {
 };
 
 function libtActionButton(action, entry) {
-  if (action === "remove") return libpActionButton("remove", entry);
-  const a = LIBT_ACTIONS[action];
-  const b = libpEl("button", a.cls, a.text);
-  b.type = "button";
-  b.setAttribute("aria-label", a.name(entry.name));
-  b.onclick = () => a.run(entry, b);
+  let b;
+  let run;
+  if (action === "remove") {
+    b = libpActionButton("remove", entry);
+    run = b.onclick;
+  } else {
+    const a = LIBT_ACTIONS[action];
+    b = libpEl("button", a.cls, a.text);
+    b.type = "button";
+    b.setAttribute("aria-label", a.name(entry.name));
+    run = () => a.run(entry, b);
+  }
+  // A refused click's reason is about that click: the next one on the row takes it away.
+  b.onclick = () => { libtForget(entry.name); return run(); };
   return b;
 }
 
@@ -225,20 +233,101 @@ function libtRowNode(r, entry) {
     long.appendChild(td);
     tb.appendChild(long);
   }
+  const said = libtRefusalRow(entry);
+  if (said) tb.appendChild(said);
   return tb;
+}
+
+// ---- A refused click ----------------------------------------------------------------------------------------------------------
+// The server's reason stands on the tool's own row, where the click was: the page's foot is far below the table. It goes with the next
+// click on the row, with a change of the tool's state, and with the tab (shell.js selectSettingsTab).
+
+const libtRefused = new Map(); // tool name -> {text, state: the tool's when it was refused}
+const libtStateKey = (entry) => { const t = libtTool(entry); return [libtState(t), libtStr(t.installed), libtStr(t.failed_code)].join(" "); };
+
+// libtRowOf: a tool's row as the table draws it now, null with none.
+function libtRowOf(name) {
+  const body = document.getElementById("library-body");
+  return (body && Array.from(body.querySelectorAll("tbody.crow")).find((r) => r.getAttribute("data-tool") === name)) || null;
+}
+
+// libtRefusalRow: the reason's line for a tool's row, null with none to say.
+function libtRefusalRow(entry) {
+  const said = libtRefused.get(entry.name);
+  if (!said) return null;
+  if (said.state !== libtStateKey(entry)) { libtRefused.delete(entry.name); return null; }
+  const tr = libpEl("tr", "libt-long libt-refused");
+  const td = libpEl("td");
+  td.setAttribute("colspan", "5");
+  td.appendChild(libpEl("div", "c-sub lib-warn", libpShowHidden(said.text)));
+  tr.appendChild(td);
+  return tr;
+}
+
+function libtForget(name) {
+  libtRefused.delete(name);
+  const tb = libtRowOf(name);
+  const line = tb && tb.querySelector("tr.libt-refused");
+  if (line) line.remove();
+}
+
+// libtRefuse: put the reason on the tool's row. false when the table has no such row.
+function libtRefuse(name, text) {
+  const tb = libtRowOf(name);
+  const entry = libtEntries().find((e) => e.name === name);
+  if (!tb || !entry) return false;
+  libtForget(name);
+  libtRefused.set(name, { text, state: libtStateKey(entry) });
+  const line = libtRefusalRow(entry);
+  line.querySelector("div").setAttribute("role", "alert"); // said once: a redraw draws it without
+  tb.appendChild(line);
+  return true;
+}
+
+// libtLeave: the tab is left, or shown afresh.
+function libtLeave() {
+  for (const name of Array.from(libtRefused.keys())) libtForget(name);
+}
+
+// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one.
+function libtFocusRow(name, label) {
+  const tb = libtRowOf(name);
+  const buttons = tb ? Array.from(tb.querySelectorAll("button")) : [];
+  const to = buttons.find((b) => b.getAttribute("aria-label") === label) || buttons[0];
+  if (to) to.focus();
+}
+
+// libtHeldFocus: which row's button has the focus inside `box`, for a redraw to give it back; null when none has.
+function libtHeldFocus(box) {
+  const at = document.activeElement;
+  if (!at || !box.contains(at)) return null;
+  for (let n = at; n && n !== box; n = n.parentNode) {
+    const name = n.getAttribute("data-tool");
+    if (name) return { name, label: at.getAttribute("aria-label") };
+  }
+  return null;
 }
 
 const libtPath = (name, action) => "/api/library/entries/tool/" + encodeURIComponent(name) + "/" + action;
 
-// libtPost: a click on Install, Cancel or Uninstall. A refusal says its words under the page; the list is read again either way.
+// libtPost: a click on Install, Cancel or Uninstall. A refusal says its words on the tool's row; the list is read again either way.
 async function libtPost(name, action, btn, pending) {
   setLibraryErr("");
   try {
     await withPending(btn, pending, () => api(libtPath(name, action), { method: "POST" }));
   } catch (e) {
-    setLibraryErr(e.message);
+    if (!libtRefuse(name, e.message)) setLibraryErr(e.message);
+    // The button was disabled while the request was out, which drops its focus. Back to it, unless the user went elsewhere.
+    const at = document.activeElement;
+    if (!at || at === document.body || at === btn) libtFocusRow(name, btn.getAttribute("aria-label"));
   }
   await libtRefresh();
+  // The list no longer has the tool: its reason has no row to stand on.
+  const said = libtRefused.get(name);
+  if (said && !libtRowOf(name)) {
+    libtRefused.delete(name);
+    setLibraryErr(said.text);
+  }
 }
 
 async function libtUninstall(entry, btn) {
@@ -251,8 +340,7 @@ async function libtUninstall(entry, btn) {
 
 // libtRowControl: a tool's "Show what happened" as the table draws it now, else its row's first button; null with no row.
 function libtRowControl(name) {
-  const body = document.getElementById("library-body");
-  const tb = body && Array.from(body.querySelectorAll("tbody.crow")).find((r) => r.getAttribute("data-tool") === name);
+  const tb = libtRowOf(name);
   if (!tb) return null;
   const buttons = Array.from(tb.querySelectorAll("button"));
   return buttons.find((b) => b.textContent === LIBT_LOG) || buttons[0] || null;
@@ -338,7 +426,9 @@ async function libtRefresh() {
   if (old && now !== libtDrawn) {
     libtDrawn = now;
     const group = LIB_GROUPS.find((g) => g.key === "tools");
+    const held = libtHeldFocus(old);
     old.replaceChildren(...Array.from(libpSection(group, libRowsFor(libState.entries, group.kind), LIBT_HEAD).children));
+    if (held) libtFocusRow(held.name, held.label);
   }
   libtAdopt(view.checking);
   libtWatch();
