@@ -81,6 +81,11 @@ type cloneHooks struct {
 	// the store audit.
 	audit func(broker.CredEvent) error
 
+	// toolDirs is the program folders of the Library now (absolute paths), read
+	// on every call; nil means none. Nothing a box wrote lands in one by itself
+	// (#437): not a doc that comes home, not a file of an automatic merge.
+	toolDirs func() []string
+
 	// handback records what a returned branch flagged for review (#346); nil
 	// records nothing.
 	handback *handbackHooks
@@ -500,7 +505,16 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 		Clone: c, Mode: mode, Overwrite: ov.overwrite, AllowOldHistory: ov.allowOldHistory, Image: h.image, Instance: h.instance,
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
+		ToolDirs: h.toolFolders(),
 	}
+}
+
+// toolFolders is what toolDirs answers now, nil without one.
+func (h *cloneHooks) toolFolders() []string {
+	if h.toolDirs == nil {
+		return nil
+	}
+	return h.toolDirs()
 }
 
 // overrideAudit is a return's BeforeOverride for one profile: it writes the

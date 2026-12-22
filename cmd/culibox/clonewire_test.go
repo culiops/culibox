@@ -2539,6 +2539,24 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 	}
 }
 
+func TestReturnRequestPassesToolDirs(t *testing.T) {
+	h := testHooks(t, noClones)
+	c := config.Clone{Of: "/r", Dir: "/c", Profile: "dev"}
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; len(got) != 0 {
+		t.Fatalf("ToolDirs with no source = %v, want none", got)
+	}
+	dirs := []string{"/r/tools"}
+	h.toolDirs = func() []string { return dirs }
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; !reflect.DeepEqual(got, dirs) {
+		t.Fatalf("ToolDirs = %v, want %v", got, dirs)
+	}
+	// Read on every call: a folder added after boot counts.
+	dirs = []string{"/r/tools", "/r/bin"}
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; !reflect.DeepEqual(got, dirs) {
+		t.Fatalf("ToolDirs = %v, want %v", got, dirs)
+	}
+}
+
 func TestReturnSummaryOfMerge(t *testing.T) {
 	at := time.Date(2026, 11, 25, 1, 2, 3, 0, time.UTC)
 	m := &clone.MergeResult{

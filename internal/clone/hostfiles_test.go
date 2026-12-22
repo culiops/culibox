@@ -15,7 +15,7 @@ import (
 )
 
 var allKinds = []Kind{KindSubmodule, KindAgent, KindMCP, KindEnv, KindMise, KindHooks, KindPackage,
-	KindEditor, KindGit, KindImport, KindNamed, KindLink, KindIgnored}
+	KindEditor, KindGit, KindImport, KindNamed, KindLink, KindIgnored, KindTools}
 
 func validKind(k Kind) bool { return slices.Contains(allKinds, k) }
 
@@ -23,8 +23,8 @@ func validKind(k Kind) bool { return slices.Contains(allKinds, k) }
 // fails here instead of reaching the list as an unlabelled row (#405).
 func TestHostRulesKindTable(t *testing.T) {
 	t.Parallel()
-	if len(allKinds) != 13 {
-		t.Fatalf("%d kinds, want 13", len(allKinds))
+	if len(allKinds) != 14 {
+		t.Fatalf("%d kinds, want 14", len(allKinds))
 	}
 	for _, n := range MergeDenyNames {
 		if k := mergeNameKinds[n]; !validKind(k) {
