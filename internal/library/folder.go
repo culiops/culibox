@@ -19,8 +19,11 @@ import (
 // is live, so nothing about its files is kept.
 type FolderFacts struct {
 	// BoxHas are the folder's program names the box image resolved by itself.
-	BoxHas  []string  `json:"box_has,omitempty"`
-	Checked time.Time `json:"checked"`
+	BoxHas []string `json:"box_has,omitempty"`
+	// BoxAsked: the box image answered. Without it an empty BoxHas says nothing:
+	// the box may have some of the programs.
+	BoxAsked bool      `json:"box_asked,omitempty"`
+	Checked  time.Time `json:"checked"`
 }
 
 // programNameRE is the entry name rule plus a dot inside, so deploy.sh is a
@@ -71,6 +74,10 @@ func (e Entry) validateFolder() error {
 type WritablePlace struct {
 	Path, What string
 }
+
+// FolderWritableFormat refuses a folder a box can write. It takes how the
+// folder lies to the place, as in FolderVerdict.Reason.
+const FolderWritableFormat = "A box can change files here: this folder %s. Move the programs to a folder no box works in, then add that one."
 
 // FolderEnv is what the checks of a folder ask of this machine.
 type FolderEnv struct {

@@ -396,12 +396,17 @@ func (s *Service) UninstallTool(name, actor string) error {
 	return nil
 }
 
-// Remove removes an added entry (Store.Remove), a tool as RemoveTool does.
+// Remove removes an added entry (Store.Remove): a tool as RemoveTool does, and a
+// folder with its protection (removeFolder).
 func (s *Service) Remove(k Kind, name, actor string) error {
-	if k != KindTool {
-		return s.st.Remove(k, name, actor)
+	switch k {
+	case KindTool:
+		return s.RemoveTool(name, actor, func() error { return nil })
+	case KindFolder:
+		return s.removeFolder(name, actor)
+	case KindMCP, KindSkill, KindPlugin, KindApp:
 	}
-	return s.RemoveTool(name, actor, func() error { return nil })
+	return s.st.Remove(k, name, actor)
 }
 
 // RemoveTool removes an added tool: its install is stopped, then before runs, which

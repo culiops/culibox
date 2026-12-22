@@ -2,6 +2,7 @@ package clone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -144,6 +145,14 @@ func TestToolRuleLinkedPrograms(t *testing.T) {
 	}
 }
 
+// overfill puts one entry more in dir than a program folder is read for.
+func overfill(t *testing.T, dir string) {
+	t.Helper()
+	for i := range toolEntriesMax + 1 {
+		writeMode(t, filepath.Join(dir, fmt.Sprint(i)), "")
+	}
+}
+
 func TestToolRuleUnreadableFolder(t *testing.T) {
 	t.Parallel()
 	base := resolvedDir(t.TempDir())
@@ -153,31 +162,76 @@ func TestToolRuleUnreadableFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := range toolEntriesMax {
-		if err := os.WriteFile(filepath.Join(bin, fmt.Sprint(i)), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	overfill(t, bin)
+	if err := os.Remove(filepath.Join(bin, "0")); err != nil {
+		t.Fatal(err)
 	}
 	if r := newToolRule(of, []string{bin, filepath.Join(base, "gone")}); r.err != nil {
 		t.Errorf("%d entries and a missing folder: %v, want no error", toolEntriesMax, r.err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "one-more"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	overfill(t, bin)
 	if r := newToolRule(of, []string{bin}); r.err == nil || !strings.Contains(r.err.Error(), bin) {
 		t.Errorf("past the cap: err = %v, want one that names the folder", r.err)
 	}
-	// Not a folder any more, and a link that loops.
-	file := filepath.Join(base, "file")
-	if err := os.WriteFile(file, nil, 0o644); err != nil {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	// A folder, and one a program's link runs through, that this user cannot read.
+	locked := filepath.Join(base, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "in"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if r := newToolRule(of, []string{file}); r.err == nil {
-		t.Error("a file in the folder's place: no error")
+	symlink(t, "../locked/in/run", filepath.Join(base, "links", "run"))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
 	}
-	symlink(t, "loop", filepath.Join(base, "loops", "loop"))
-	if r := newToolRule(of, []string{filepath.Join(base, "loops")}); r.err == nil {
-		t.Error("a link that loops: no error")
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	for _, d := range []string{locked, filepath.Join(base, "links")} {
+		if r := newToolRule(of, []string{d}); r.err == nil || !strings.Contains(r.err.Error(), d) {
+			t.Errorf("%s: err = %v, want one that names the folder", d, r.err)
+		}
+	}
+}
+
+// A folder that is gone, with a file in its place or above it, and a link that
+// leads nowhere stop nothing else: what is known is held back and the rule goes
+// on to the next link and the next folder.
+func TestToolRuleGoneFolderAndLostLinks(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of, bin := filepath.Join(base, "repo"), filepath.Join(base, "bin")
+	for _, d := range []string{filepath.Join(of, "src"), bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(of, "tools"), filepath.Join(of, "file")} {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink(t, "loop-b", filepath.Join(of, "loop-a"))
+	symlink(t, "loop-a", filepath.Join(of, "loop-b"))
+	symlink(t, "../repo/loop-a", filepath.Join(bin, "a-loop"))
+	symlink(t, "../repo/file/run", filepath.Join(bin, "b-through-a-file"))
+	symlink(t, "../repo/src/deploy.sh", filepath.Join(bin, "c-deploy"))
+
+	gone := []string{filepath.Join(of, "tools"), filepath.Join(of, "tools", "deep")}
+	r := newToolRule(of, append(gone, bin))
+	if r.err != nil {
+		t.Fatalf("err = %v, want none", r.err)
+	}
+	// A merge that makes a folder of the file puts its own program behind the
+	// link, so the file and the path under it are held back too.
+	for _, p := range []string{"tools", "tools/x", "tools/deep/x", "loop-a", "loop-b", "file", "file/run", "src/deploy.sh"} {
+		if !r.denied(p) {
+			t.Errorf("%s passes, want denied", p)
+		}
+	}
+	for _, p := range []string{"src/other.sh", "file/other", "loop-c", "a.txt"} {
+		if r.denied(p) {
+			t.Errorf("%s is denied, want it to pass", p)
+		}
 	}
 }
 
@@ -238,6 +292,10 @@ func TestDocsHomeToolFolderLinks(t *testing.T) {
 	}
 
 	symlink(t, "loop", filepath.Join(bin, "loop"))
+	f.box("out/z.md", "z\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0) // a link that loops stops nothing
+
+	overfill(t, bin)
 	f.box("out/y.md", "y\n")
 	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, ToolDirs: f.toolDirs})
 	if !strings.Contains(res.Error, bin) || res.Copied != 0 {
@@ -289,6 +347,15 @@ func (x *mergeFx) runTools(a *auditRec, dirs ...string) *MergeResult {
 	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
 }
 
+// The sentence a person reads, typed here: draft, mine, not in the plan's Words
+// table. The page shows it with the paths after it.
+func TestMergeToolsWords(t *testing.T) {
+	const want = "the commits touch a program folder of your Library, or a file a link there leads to; merge by hand"
+	if mergeToolsDetail != want {
+		t.Errorf("mergeToolsDetail = %q, want %q", mergeToolsDetail, want)
+	}
+}
+
 func TestMergeHomeRefusesToolFolder(t *testing.T) {
 	t.Parallel()
 	// The box changes a program the folder has. The hand-back inspection does
@@ -301,6 +368,9 @@ func TestMergeHomeRefusesToolFolder(t *testing.T) {
 		a := &auditRec{}
 		got := x.runTools(a, dir)
 		wantMergeReason(t, got, MergeGuarded)
+		if got.Rule != MergeRuleTools || got.Detail != mergeToolsDetail {
+			t.Errorf("%s: Rule = %q, Detail = %q, want the tools rule and its sentence", dir, got.Rule, got.Detail)
+		}
 		if !slices.Equal(got.Paths, []string{"tools/deploy"}) {
 			t.Errorf("%s: Paths = %v, want tools/deploy", dir, got.Paths)
 		}
@@ -433,7 +503,7 @@ func TestMergeHomeRefusesToolFolderLinkTarget(t *testing.T) {
 
 	// A folder that cannot be read: refused, and the list says why instead of "none".
 	bad := filepath.Join(t.TempDir(), "bad")
-	symlink(t, "loop", filepath.Join(bad, "loop"))
+	overfill(t, bad)
 	got = x.runTools(&auditRec{}, bad)
 	wantMergeReason(t, got, MergeFailed)
 	if got.Attempted || !strings.Contains(got.Detail, box.ToolFolderKind) {
@@ -471,7 +541,7 @@ func TestToolFolderKeepsOlderReasons(t *testing.T) {
 	}
 	got := x.runTools(&auditRec{}, tools)
 	wantMergeReason(t, got, MergeGuarded)
-	if !slices.Equal(got.Paths, []string{"tools/notes.md"}) || strings.Contains(got.Detail, box.ToolFolderKind) {
+	if !slices.Equal(got.Paths, []string{"tools/notes.md"}) || got.Rule != "" || strings.Contains(got.Detail, box.ToolFolderKind) {
 		t.Errorf("link: result = %+v, want the link's own reason", got)
 	}
 
@@ -491,7 +561,7 @@ func TestToolFolderKeepsOlderReasons(t *testing.T) {
 	}
 	got = x.runTools(&auditRec{}, tools)
 	wantMergeReason(t, got, MergeGuarded)
-	if !slices.Equal(got.Paths, []string{"tools/.venv/a.pth"}) {
+	if !slices.Equal(got.Paths, []string{"tools/.venv/a.pth"}) || got.Rule != "" {
 		t.Errorf("ignored: result = %+v, want the ignore rules' own reason", got)
 	}
 
@@ -545,5 +615,49 @@ func TestListHostFilesToolFolder(t *testing.T) {
 	}
 	if got := list(); len(got) != 1 || got["tools/.envrc"] != KindEnv {
 		t.Errorf("rows with no program folder = %v, want tools/.envrc alone", got)
+	}
+}
+
+// The list of the folders could not be read: "/" says that every path is held
+// back, and the cause is the reason, never a folder nobody has.
+func TestToolDirsErrIsTheReason(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.boxRunnable("src/deploy.sh", "x\n")
+	cause := errors.New("library.json is cut")
+	merge := func(dirs ...string) *MergeResult {
+		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: dirs, ToolDirsErr: cause})
+	}
+	for _, dirs := range [][]string{{"/"}, nil} {
+		got := merge(dirs...)
+		wantMergeReason(t, got, MergeFailed)
+		if got.Attempted || !strings.Contains(got.Detail, cause.Error()) || strings.Contains(got.Detail, "touch") {
+			t.Errorf("dirs %v: result = %+v, want the cause", dirs, got)
+		}
+	}
+	// A folder that is known is still the reason for its own files.
+	got := merge("/", filepath.Join(x.of, "src"))
+	wantMergeReason(t, got, MergeGuarded)
+	if !slices.Equal(got.Paths, []string{"src/deploy.sh"}) {
+		t.Errorf("result = %+v, want src/deploy.sh", got)
+	}
+	hf := ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{ToolDirs: []string{"/"}, ToolDirsErr: cause})
+	if len(hf.Rows) != 0 || !strings.Contains(hf.Error, cause.Error()) {
+		t.Errorf("list = %+v, want the cause and no rows", hf)
+	}
+
+	f := newDocsFx(t)
+	f.box("out/x.md", "x\n")
+	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, ToolDirs: []string{"/"}, ToolDirsErr: cause})
+	if res.Copied != 0 || res.HostLoaded != 0 || !strings.Contains(res.Error, cause.Error()) {
+		t.Errorf("docs = %+v, want the cause and nothing copied", res)
+	}
+	wantCounts(t, f.run(), 1, 0, 0, 0) // the list is back: the doc comes home
+
+	y := newReturnFx(t)
+	r := y.mergeReq(ReturnAuto, &auditRec{})
+	r.ToolDirs, r.ToolDirsErr = []string{"/"}, cause
+	if res := Return(context.Background(), y.rec, y.dock, r); res.Merge == nil || res.Merge.Reason != MergeFailed || !strings.Contains(res.Merge.Detail, cause.Error()) {
+		t.Errorf("the merge of a return = %+v, want the cause", res.Merge)
 	}
 }

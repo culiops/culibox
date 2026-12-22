@@ -80,6 +80,10 @@ type boxLayer struct {
 	// installed once the store exists (setAudit); nil until then, and the rows
 	// are then not written (the pass logs that and goes on).
 	audit atomic.Pointer[func(broker.CredEvent) error]
+	// liveProtected lists the Library's program folders (setLiveProtected); nil =
+	// none. Never part of protected, which the VM folder rules read too: a box
+	// only reads a program folder, so a VM share may hold one.
+	liveProtected atomic.Pointer[func() []box.ProtectedDir]
 	// daemon is the local docker daemon's state (nil on darwin: the box VM starts
 	// on the first boxed spawn, and prepare reports what stops it). See boxdaemon.go.
 	daemon *daemonWatch
@@ -284,6 +288,11 @@ func (l *boxLayer) setAudit(f func(broker.CredEvent) error) {
 	l.audit.Store(&f)
 }
 
+// setLiveProtected installs the list of the Library's program folders, which
+// every workspace check asks (box.Options.LiveProtected). Call once at boot,
+// before the first check.
+func (l *boxLayer) setLiveProtected(f func() []box.ProtectedDir) { l.liveProtected.Store(&f) }
+
 // options is what the box manager is built with. Off darwin there are no hooks:
 // Linux behaves exactly as before the VM existed.
 func (l *boxLayer) options(cfg config.Config) box.Options {
@@ -315,6 +324,12 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 			if f := l.onStop.Load(); f != nil {
 				(*f)(name, workspace)
 			}
+		},
+		LiveProtected: func() []box.ProtectedDir {
+			if f := l.liveProtected.Load(); f != nil {
+				return (*f)()
+			}
+			return nil
 		},
 		// The kept stores' rows, for the store's profile: the keep pass's
 		// (box_kept, box_kept_held) with the actor "culibox", like the clone

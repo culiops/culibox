@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -66,5 +67,28 @@ func TestLibPickKindsMatchConfig(t *testing.T) {
 	}
 	if !slices.Equal(got, config.LibraryPickKinds) {
 		t.Errorf("librarymodel.js LIB_PICK_KINDS = %v, config.LibraryPickKinds = %v", got, config.LibraryPickKinds)
+	}
+}
+
+// The page words these left-out folders by their code, the running session's
+// rail by the server's reason: one sentence each.
+func TestFolderLeftOutWordsMatchThePage(t *testing.T) {
+	b, err := os.ReadFile("static/accessmodel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, code := range map[string]string{
+		"ACC_FOLDER_GONE_LINE": bundle.CodeFolderGone, "ACC_FOLDER_WRITABLE_LINE": bundle.CodeFolderWritable,
+		"ACC_FOLDER_NOT_SHARED_LINE": bundle.CodeFolderNotShared, "ACC_FOLDER_OVERLAP_LINE": bundle.CodeFolderOverlap,
+	} {
+		if line := "const " + name + " = " + strconv.Quote(bundle.FolderDrop("x", code, "").Reason) + ";"; !strings.Contains(string(b), line) {
+			t.Errorf("accessmodel.js has no line %s", line)
+		}
+		if !strings.Contains(string(b), "case "+strconv.Quote(code)+": return name + \" \\u2014 \" + "+name+";") {
+			t.Errorf("accessmodel.js does not show %s for %s", name, code)
+		}
+	}
+	if !strings.Contains(string(b), "case "+strconv.Quote(bundle.CodeFolderUnsafe)+": return name + \" \\u2014 \" + (it.reason") {
+		t.Error("accessmodel.js does not show the reason of a folder CuliBox cannot use")
 	}
 }

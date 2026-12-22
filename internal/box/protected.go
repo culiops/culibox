@@ -1,6 +1,7 @@
 package box
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +30,14 @@ type ProtectedDir struct {
 	// (context paths, clone sources) and read-only VM shares are not. See
 	// ReadOnlyUse and vmshares.CheckMode.
 	WriteOnly bool
+
+	// Mounts also compares Path with the workspace through the mount table: a
+	// bind mount shows one folder at two paths, and neither path says so.
+	Mounts bool
+
+	// UnreadStep, when set, ends the refusal of a workspace that could not be
+	// compared because Path cannot be read: such a directory refuses every one.
+	UnreadStep string
 
 	// ContextHint, when set, is appended to a context_paths refusal that names
 	// this directory (never to a workspace refusal): where to go instead.
@@ -69,6 +78,23 @@ func ProgramDirProtected(p string) ProtectedDir {
 		Why:       "a box that could write there could replace the program, and CuliBox would run it on the host",
 		WriteOnly: true}
 }
+
+// ToolsDirProtected is a program folder of the Library (#437): other boxes run
+// its programs by name, so a box that could write there would run code in them.
+// Inside is set: the files a program calls sit in subdirectories too. WriteOnly,
+// because a box that can only read the folder changes nothing in it.
+func ToolsDirProtected(p string) ProtectedDir {
+	return ProtectedDir{Path: p, What: "a " + ToolFolderKind + " in the library",
+		Why:       "holds programs your boxes run, so no box may write there; to work in it, remove it from the Library first",
+		Inside:    true,
+		WriteOnly: true,
+		Mounts:    true,
+
+		UnreadStep: unreadableToolsStep}
+}
+
+// unreadableToolsStep: draft, mine, not in the plan's Words table yet.
+const unreadableToolsStep = "make that folder readable or remove it from the Library"
 
 // ReadOnlyUse is dirs without the WriteOnly ones: the list for a path a box
 // only ever reads (a context path, a clone's original and its share sources).
@@ -279,6 +305,14 @@ func ProtectedOverlap(workspace string, dirs []ProtectedDir) string {
 	return protectedOverlap(workspace, dirs, runtime.GOOS == "darwin")
 }
 
+// ProtectedOverlapWith is ProtectedOverlap with the caller's reader of the mount
+// table, for one that asks about many workspaces at once. It is called only when
+// one of dirs needs the table.
+func ProtectedOverlapWith(workspace string, dirs []ProtectedDir, mounts func() (HostMounts, error)) string {
+	reason, _ := protectedOverlapHintAt(resolveExisting(workspace), dirs, runtime.GOOS == "darwin", mounts)
+	return reason
+}
+
 // ProtectedOverlapHint is ProtectedOverlap for a context_paths entry: it also
 // returns the matched directory's ContextHint ("" when it has none), so the
 // refusal can say where to go instead. A workspace refusal does not use it.
@@ -292,7 +326,7 @@ func protectedOverlap(workspace string, dirs []ProtectedDir, fold bool) string {
 }
 
 func protectedOverlapHint(workspace string, dirs []ProtectedDir, fold bool) (string, string) {
-	return protectedOverlapHintAt(resolveExisting(workspace), dirs, fold)
+	return protectedOverlapHintAt(resolveExisting(workspace), dirs, fold, ReadHostMounts)
 }
 
 // protectedOverlapResolved is ProtectedOverlap for a workspace the caller has
@@ -301,14 +335,14 @@ func protectedOverlapHint(workspace string, dirs []ProtectedDir, fold bool) (str
 // name, guard and mount. Called with an unresolved path it would compare the
 // spelling, not the directory; ProtectedOverlap is the one that resolves.
 func protectedOverlapResolved(ws string, dirs []ProtectedDir) string {
-	reason, _ := protectedOverlapHintAt(ws, dirs, runtime.GOOS == "darwin")
+	reason, _ := protectedOverlapHintAt(ws, dirs, runtime.GOOS == "darwin", ReadHostMounts)
 	return reason
 }
 
 // protectedOverlapHintAt is protectedOverlapHint for a ws that is already
 // absolute and resolved. The protected directories themselves are still
 // resolved here: they are configuration, not the workspace.
-func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool) (string, string) {
+func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool, mounts func() (HostMounts, error)) (string, string) {
 	for _, d := range dirs {
 		if d.Path == "" {
 			continue
@@ -339,6 +373,38 @@ func protectedOverlapHintAt(ws string, dirs []ProtectedDir, fold bool) (string, 
 				continue
 			}
 			return how + d.What + " (" + p + "), which " + d.Why, d.ContextHint
+		}
+	}
+	return mountedOverlap(ws, dirs, mounts)
+}
+
+// mountedOverlap is protectedOverlapHintAt for the dirs with Mounts, once no
+// path has said that they overlap. The mount table is read once, and only when
+// there is such a dir. What cannot be told is a refusal.
+func mountedOverlap(ws string, dirs []ProtectedDir, mounts func() (HostMounts, error)) (string, string) {
+	var hm HostMounts
+	for _, d := range dirs {
+		if !d.Mounts || d.Path == "" {
+			continue
+		}
+		var err error
+		if !hm.read {
+			hm, err = mounts()
+		}
+		var how string
+		if err == nil {
+			how, err = hm.overlap(ws, d.Path)
+		}
+		if err != nil {
+			reason := "CuliBox cannot tell whether it shows " + d.What + " (" + d.Path + ") through a bind mount: " + err.Error()
+			var unread *unreadDirError
+			if errors.As(err, &unread) && d.UnreadStep != "" {
+				reason += "; " + d.UnreadStep
+			}
+			return reason, d.ContextHint
+		}
+		if how != "" {
+			return how + ", through a bind mount, " + d.What + " (" + d.Path + "), which " + d.Why, d.ContextHint
 		}
 	}
 	return "", ""

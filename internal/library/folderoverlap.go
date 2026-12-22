@@ -2,6 +2,7 @@ package library
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ var readHostMounts = box.ReadHostMounts
 // mountTable is what is asked of box.HostMounts.
 type mountTable interface {
 	Alias(p, dir string) (bool, error)
+	PartMountedIn(dir, ws string) (bool, error)
 	MountedAt(p string) bool
 	MountsIn(dir string) bool
 }
@@ -43,6 +45,21 @@ func OverlapsWritable(folder string, places []WritablePlace) (WritablePlace, boo
 	}
 	o, err := findOverlap(folder, places, mounts, foldPaths)
 	return o.place, err != nil || o.how != "" || o.unsure != ""
+}
+
+// WritableRefusal is the refusal of folder for lying over place, "" when the two
+// are apart or that cannot be told. Unlike OverlapsWritable it does not fail
+// closed: it words a save, and a spawn checks the folder again.
+func WritableRefusal(folder string, place WritablePlace) string {
+	mounts, err := readHostMounts()
+	if err != nil {
+		return ""
+	}
+	o, err := findOverlap(folder, []WritablePlace{place}, mounts, foldPaths)
+	if err != nil || o.how == "" {
+		return ""
+	}
+	return fmt.Sprintf(FolderWritableFormat, o.how+" "+o.place.words())
 }
 
 // overlap is how a folder and a place lie: how is "is", "is inside" or "holds"
@@ -90,6 +107,18 @@ func overlapOf(folder string, pl WritablePlace, mounts mountTable, fold bool) (o
 		}
 		if holds, err = mounts.Alias(pl.Path, folder); err != nil {
 			return o, err
+		}
+		// A part of the folder mounted in the place is written there, and a part
+		// of the place mounted in the folder is written here.
+		if !inside && !holds {
+			if inside, err = mounts.PartMountedIn(folder, pl.Path); err != nil {
+				return o, err
+			}
+		}
+		if !inside && !holds {
+			if holds, err = mounts.PartMountedIn(pl.Path, folder); err != nil {
+				return o, err
+			}
 		}
 	}
 	switch {

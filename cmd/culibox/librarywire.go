@@ -328,7 +328,9 @@ func (l libraryService) Remove(k library.Kind, name, actor string) error {
 func (l libraryService) File(k library.Kind, name, rel string) ([]byte, error) {
 	return l.svc.File(k, name, rel)
 }
-func (l libraryService) StagedFile(id, rel string) ([]byte, error) { return l.svc.StagedFile(id, rel) }
+func (l libraryService) StagedFile(ctx context.Context, id, rel string) ([]byte, error) {
+	return l.svc.StagedFile(ctx, id, rel)
+}
 
 // libraryKnown is the project save's existence check.
 func libraryKnown(st *library.Store) func(kind, name string) bool {
@@ -341,10 +343,19 @@ func libraryKnown(st *library.Store) func(kind, name string) bool {
 // libraryPreviewFunc answers GET /api/profiles/{name}/library: the project's
 // picks and draft bindings through session.PreviewLibrary. src is the bundle
 // provider, or a nil interface with the bundle off (never a typed nil). broker
-// is whether the credential broker runs, as a spawn sees it.
-func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer, broker bool) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
+// is whether the credential broker runs, as a spawn sees it. The project's
+// folders of programs are asked beside it, because every boxed session gets them,
+// also one of a program for which PreviewLibrary has nothing to say.
+func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer, folders session.ToolFolders, broker bool) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
 	return func(_ string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
-		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker)
+		pv, err := session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker)
+		if err != nil {
+			return pv, err
+		}
+		var left []bundle.Drop
+		pv.Folders, left = session.PreviewToolFolders(folders, p.Library, p.ContextPaths)
+		pv.LeftOut = append(pv.LeftOut, left...)
+		return pv, nil
 	}
 }
 

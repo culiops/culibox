@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
@@ -183,6 +184,30 @@ func guidanceNames(names []string) string {
 		return strings.Join(names, ", ")
 	}
 	return strings.Join(names[:maxGuidanceNames], ", ") + fmt.Sprintf(", and %d more", len(names)-maxGuidanceNames)
+}
+
+// toolsGuidance is the part of the start note that names the programs of the
+// project's program folders, so the agent knows it can run them. folders are the
+// ones the first check of the spawn kept. A program the box has itself is not
+// named: the box's own wins on the path. While nobody knows what the box has
+// (library.FolderFacts.BoxAsked), BoxHas is empty and every program is named: the
+// sentence says what is in the folders, not what runs. The names are those of
+// files, so only ones that pass library.ValidProgramName are written. "" when
+// there are none.
+func toolsGuidance(folders []ToolFolder) string {
+	var names []string
+	for _, f := range folders {
+		for _, n := range f.Programs {
+			if library.ValidProgramName(n) && !slices.Contains(f.BoxHas, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	return "Programs from the user's " + box.ToolFolderKind + "s: " + guidanceNames(slices.Compact(names)) + "."
 }
 
 // libraryAsk is the part of the start note every boxed claude spawn gets, with

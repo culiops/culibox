@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/wsroots"
@@ -31,8 +33,20 @@ type Workspace struct {
 // shares is the live VM folder list (macOS), nil without a VM: a directory the
 // VM does not share read & write cannot be a workspace, so it is refused too.
 func UnboxableDefaultCwd(dir, home string, protected []box.ProtectedDir, shares box.SharesFunc) (string, bool) {
-	reason, _, bad := unboxableCwdCode(dir, home, protected, shares)
+	reason, _, bad := unboxableCwdCode(dir, home, protected, shares, readHostMounts)
 	return reason, bad
+}
+
+// readHostMounts is a variable so a test can count the reads.
+var readHostMounts = box.ReadHostMounts
+
+// protectedNow is fixed plus what live lists now (nil: nothing). fixed is not
+// changed.
+func protectedNow(fixed []box.ProtectedDir, live func() []box.ProtectedDir) []box.ProtectedDir {
+	if live == nil {
+		return fixed
+	}
+	return append(slices.Clip(fixed), live()...)
 }
 
 // codeNotShared is the machine-readable code of a refusal that came from the
@@ -41,8 +55,9 @@ const codeNotShared = "not_shared"
 
 // unboxableCwdCode is UnboxableDefaultCwd plus a code: codeNotShared when the
 // reason came from the VM share check (a folder the VM does not share, shares
-// read-only or has pending), "" for every other refusal.
-func unboxableCwdCode(dir, home string, protected []box.ProtectedDir, shares box.SharesFunc) (reason, code string, bad bool) {
+// read-only or has pending), "" for every other refusal. mounts reads the mount
+// table; a caller that asks about many directories reads it once for all.
+func unboxableCwdCode(dir, home string, protected []box.ProtectedDir, shares box.SharesFunc, mounts func() (box.HostMounts, error)) (reason, code string, bad bool) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", "", false
@@ -72,7 +87,7 @@ func unboxableCwdCode(dir, home string, protected []box.ProtectedDir, shares box
 	if reason := wsroots.Refusal(abs, wsroots.Env{Home: h}); reason != "" {
 		return reason, "", true
 	}
-	if reason := box.ProtectedOverlap(abs, protected); reason != "" {
+	if reason := box.ProtectedOverlapWith(abs, protected, mounts); reason != "" {
 		return reason, "", true
 	}
 	if shares != nil {
@@ -114,6 +129,7 @@ func listWorkspaces(home string, protected []box.ProtectedDir, shares box.Shares
 	if err != nil {
 		return out // still offer home even if it can't be listed
 	}
+	mounts := sync.OnceValues(readHostMounts)
 	var dirs []Workspace
 	for _, e := range entries {
 		name := e.Name()
@@ -130,7 +146,7 @@ func listWorkspaces(home string, protected []box.ProtectedDir, shares box.Shares
 		if !isDir {
 			continue
 		}
-		reason, bad := UnboxableDefaultCwd(full, home, protected, shares)
+		reason, _, bad := unboxableCwdCode(full, home, protected, shares, mounts)
 		dirs = append(dirs, Workspace{Label: name, Path: full, Boxable: !bad, Reason: reason})
 	}
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].Label < dirs[j].Label })

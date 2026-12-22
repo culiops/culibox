@@ -3,6 +3,7 @@ package desk
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -729,5 +732,41 @@ func TestInspectAppliesTheOneDeskRule(t *testing.T) {
 	// Desk's own path is not "elsewhere".
 	if got := f.d.Inspect(f.desk()); got.Kind != Ours {
 		t.Fatalf("Inspect(own) = %+v", got)
+	}
+}
+
+// A program folder added after the start is one Desk must not be made over or
+// repaired in: the list is asked at each call.
+func TestCreateAndRepairAskTheLiveList(t *testing.T) {
+	f := newFixture(t, true)
+	var live []box.ProtectedDir
+	f.d.opts.LiveProtected = func() []box.ProtectedDir { return live }
+	tools := []box.ProtectedDir{box.ToolsDirProtected(filepath.Join(f.desk(), "tools"))}
+	refused := func(what string, st State, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrInvalid) || st.Kind != Invalid || !strings.Contains(st.Reason, box.ToolFolderKind) {
+			t.Errorf("%s = %+v, %v; want a refusal that names the %s", what, st, err, box.ToolFolderKind)
+		}
+	}
+	live = tools
+	st, err := f.d.Create("")
+	refused("Create", st, err)
+	if _, err := os.Lstat(f.desk()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Desk's folder was made: %v", err)
+	}
+	refused("Inspect", f.d.Inspect(f.desk()), ErrInvalid)
+	live = nil
+	if st, err := f.d.Create(""); err != nil || st.Kind != Ours {
+		t.Fatalf("Create = %+v, %v", st, err)
+	}
+	if err := os.Remove(filepath.Join(f.desk(), MarkerName)); err != nil {
+		t.Fatal(err)
+	}
+	live = tools
+	st, err = f.d.Repair()
+	refused("Repair", st, err)
+	live = nil
+	if st, err := f.d.Repair(); err != nil || st.Kind != Ours {
+		t.Errorf("Repair = %+v, %v", st, err)
 	}
 }

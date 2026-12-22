@@ -90,7 +90,7 @@ type CheckResult struct {
 	Skills  []CheckSkill `json:"skills,omitempty"`
 	URL     string       `json:"url,omitempty"`
 	Host    string       `json:"host,omitempty"`
-	Name    string       `json:"name,omitempty"` // MCP only; see MarshalJSON
+	Name    string       `json:"name,omitempty"` // MCP and folder only; see MarshalJSON
 	// Marketplace is a marketplace answer: its name, its plugins and how many
 	// skill folders the repository holds (sent as "skills", see MarshalJSON).
 	// Plugin is a plugin check's view of its one plugin.
@@ -113,10 +113,12 @@ type CheckResult struct {
 	Secrets []string `json:"secrets,omitempty"`
 	// Tool is the check of a download (service_tool_check.go).
 	Tool *CheckTool `json:"tool,omitempty"`
+	// Folder is a folder check's view of its folder.
+	Folder *FolderCheck `json:"folder,omitempty"`
 }
 
-// MarshalJSON sends "name" for an MCP result even when it is empty (no usable
-// prefill), and never for a skill result. It sends "tokens" (possibly []) when
+// MarshalJSON sends "name" for an MCP server and a folder even when it is empty
+// (no usable prefill), and never for a skill result. It sends "tokens" (possibly []) when
 // Auth is "bearer", and never otherwise. A marketplace answer sends its
 // skill-folder count as "skills" (a number, 0 included) and its "marketplace"
 // and "plugins" always; the tag "skills" is the skill list's, so the count
@@ -140,7 +142,7 @@ func (r CheckResult) MarshalJSON() ([]byte, error) {
 		Name   *string        `json:"name,omitempty"`
 		Tokens *[]TokenChoice `json:"tokens,omitempty"`
 	}{plain: plain(r)}
-	if r.Kind == KindMCP {
+	if r.Kind == KindMCP || r.Kind == KindFolder {
 		w.Name = &r.Name
 	}
 	if r.Auth == AuthBearer {
@@ -166,7 +168,7 @@ type CheckSkill struct {
 }
 
 // AddPick is what the user ticked: the skills of a repository, or the name of
-// an MCP server.
+// an MCP server or a folder.
 type AddPick struct {
 	Skills []string
 	Name   string
@@ -205,6 +207,8 @@ type check struct {
 	from *hostFrom
 	// tool is set for the check of a download (service_tool_check.go).
 	tool *toolCheck
+	// folder is set for a folder check (service_folder.go). It is never changed.
+	folder *stagedFolder
 }
 
 // Service runs a check of an address (address rules, probe, hardened fetch,
@@ -248,6 +252,12 @@ type Service struct {
 	toolArchAsk chan struct{} // closed when the question that runs is answered
 	toolFault   string        // why state.json cannot be read, as last logged
 	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
+
+	// folders is what the checks of a folder need (SetFolderEnv), guarded by mu;
+	// nil until set.
+	folders *folderHooks
+	// folderReads has a lock of its own.
+	folderReads folderReads
 }
 
 // NewService makes the service. client builds the probe's HTTP client for a
@@ -316,8 +326,16 @@ func failure(ctx context.Context, err error) error {
 // check id) unless r names a plugin or asks for skills. Every refusal is a
 // *Refusal; a ctx the caller ended gives its own error, and a host with the
 // fetch off gives ErrFetchOff.
+//
+// An address that starts with "/" is a folder on this machine: it is checked
+// here and never reaches the probe or a fetch (service_folder.go).
 func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error) {
 	s.Sweep()
+	if p := strings.TrimSpace(r.Address); strings.HasPrefix(p, "/") {
+		if h := s.folderHooks(); h != nil {
+			return s.checkFolder(ctx, h, p)
+		}
+	}
 	a, err := ParseAddress(r.Address)
 	if err != nil {
 		return CheckResult{}, err
@@ -369,11 +387,16 @@ func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 	default:
 		return CheckResult{}, errNotFound()
 	}
-	s.mu.Lock()
-	s.checks[id] = c
-	s.dropExtraLocked()
-	s.mu.Unlock()
+	s.stage(c)
 	return s.result(a, c), nil
+}
+
+// stage keeps c for its Add; the oldest check goes when there are too many.
+func (s *Service) stage(c *check) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checks[c.id] = c
+	s.dropExtraLocked()
 }
 
 // takeSlot reserves one of the maxChecksInFlight places, or reports none free.
@@ -612,6 +635,8 @@ func refuseTooMany(k Kind) *Refusal {
 		word = "apps"
 	case KindTool:
 		word = "tools"
+	case KindFolder:
+		word = "folders"
 	case KindSkill:
 	}
 	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, maxPerKind(k), word)}
@@ -638,7 +663,8 @@ func storeErr(kind Kind, name string, err error) error {
 // token_refused, token_check_failed, busy). A refusal is a *Refusal
 // (name_reserved, name_taken, too_many, bad_name, no_skill and those); a check
 // that is gone is ErrCheckExpired. When a refusal comes before anything was
-// added, the check stays so the user can choose again. ctx bounds the verify.
+// added, the check stays so the user can choose again. ctx bounds the verify. A
+// folder is checked again before it is added (addFolder).
 func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor string) ([]Entry, error) {
 	s.mu.Lock()
 	c, ok := s.checks[checkID]
@@ -661,6 +687,11 @@ func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor stri
 		cp := *c
 		s.mu.Unlock()
 		return s.addBearer(ctx, &cp, p, actor)
+	}
+	if c.kind == KindFolder {
+		cp := *c
+		s.mu.Unlock()
+		return s.addFolder(ctx, &cp, p, actor)
 	}
 	defer s.mu.Unlock()
 	switch c.kind {
@@ -774,11 +805,10 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 
 // StagedFile is a file of a staged check, for viewing: rel is
 // "<skill name>/<path within the skill>". At most 256 KiB; the path must be a
-// regular file reached without a link, "..", or an absolute path.
-func (s *Service) StagedFile(checkID, rel string) ([]byte, error) {
-	if err := validRel(rel); err != nil {
-		return nil, err
-	}
+// regular file reached without a link, "..", or an absolute path. For a folder
+// check rel is the text of a file it listed, and ctx bounds the read
+// (folderFile).
+func (s *Service) StagedFile(ctx context.Context, checkID, rel string) ([]byte, error) {
 	s.mu.Lock()
 	c, ok := s.checks[checkID]
 	var live bool
@@ -790,6 +820,12 @@ func (s *Service) StagedFile(checkID, rel string) ([]byte, error) {
 		}
 	}
 	s.mu.Unlock()
+	if live && c.folder != nil {
+		return s.folderFile(ctx, c.folder, rel)
+	}
+	if err := validRel(rel); err != nil {
+		return nil, err
+	}
 	if !live {
 		return nil, ErrCheckExpired
 	}
@@ -910,6 +946,11 @@ func readUnder(base, sub, rel string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, ErrBadPath
 	}
+	return readView(f)
+}
+
+// readView reads a file for viewing: MaxViewBytes at most.
+func readView(f io.Reader) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(f, MaxViewBytes+1))
 	if err != nil {
 		return nil, err

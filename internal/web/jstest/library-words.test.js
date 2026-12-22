@@ -204,6 +204,16 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
     "1 more of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why."]);
   const ncBlockedSum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [], skills: [], left_out: [], not_carried: { mcp_blocked: 1, plugins_blocked: 1 } } })');
   assert.deepStrictEqual(ncBlockedSum[ncBlockedSum.length - 1], { t: "2 of your own no longer come along", tone: "warn", closed: true });
+  // Slice 3a: the folder words are read by bare name from libraryfolders.js, by the model, New session and both editors.
+  const folder = JSON.stringify({ name: "ops", kind: "folder", origin: "added", source: { type: "folder" }, path: "/srv/ops", programs: -1, version: {}, on_in: [] });
+  const frow = run("libRowsFor([" + folder + '], "folder")')[0];
+  assert.deepStrictEqual([frow.programs, frow.programsGone, frow.actions], ["Folder not found", true, ["remove"]]);
+  assert.strictEqual(run('libCount([], [], [], ["ops", "rel"])'), "library: 2 folders");
+  assert.strictEqual(run('libReachValue([], [], [], ["ops"])'), "Folders ops");
+  assert.strictEqual(run("pflFolderLine(" + folder + ")"), "The folder is not on this machine.");
+  assert.strictEqual(run('pflFolderLine({ name: "ops", programs: 1 }, "pending")'), "ops — its folder is not shared with the box VM");
+  const fsum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [], skills: [], folders: [{ name: "ops" }], left_out: [{ kind: "folder", name: "old", code: "folder_gone" }] } })').map((p) => p.t);
+  assert.ok(fsum.includes("library: 1 folder") && fsum.includes("1 folder left out"), JSON.stringify(fsum));
   // libraryupdates.js (1c): the row, the nav count and the Health row, as the page calls them, with the version label read by librarymodel.js
   // by bare name (libuVersionLabel).
   const NOW = Date.parse("2026-12-12T10:00:00Z");
@@ -367,6 +377,157 @@ test("(f) no literal of libraryplugins.js shows a placeholder such as <name>", (
   const hits = literals(read("libraryplugins.js")).filter((s) => /<[a-z][a-z-]*>/i.test(s));
   assert.deepStrictEqual(hits, []);
   assert.ok(checked().some((x) => x[0] === "libraryplugins.js" && x[1] === "Claude Code plugin"), "the scan finds P2 in libraryplugins.js");
+});
+
+// (g) libraryfolders.js (slice 3a): every word it shows is its row of the plan's Words table
+// (docs/handover/box/2026-12-11-library-3a-plan.md). The expected texts are typed from the table, not read from the code. The words are read
+// as the browser holds them: the script in a context with no require and no module.
+const FOLDER_WORDS = [
+  // [row, constant or function, arguments, the text]
+  ["W1", "LIBF_KIND", null, "Program folders"],
+  ["W1", "LIBF_KIND_ONE", null, "program folder"],
+  ["W2", "LIBF_COLUMNS", null, ["Name", "Folder", "Programs", "On in", ""]],
+  ["W3", "LIBF_PROGRAMS", [1], "1 program"],
+  ["W3", "LIBF_PROGRAMS", [3], "3 programs"],
+  ["W3b", "LIBF_GONE", null, "Folder not found"],
+  ["W4", "LIBF_ADD_HELP", null, "Or the full path of a folder on this machine that holds your own programs."],
+  ["W9", "LIBF_STEP2_TITLE", null, "Add this folder to the library?"],
+  ["W10", "LIBF_ROW_KIND", null, "Kind"],
+  ["W10", "LIBF_ROW_FOLDER", null, "Folder"],
+  ["W10", "LIBF_ROW_PROGRAMS", null, "Programs"],
+  ["W11", "LIBF_NOTE", null, "Boxes read this folder as it is on this machine. A change you make here reaches running sessions at once. A box cannot change it."],
+  ["W13", "libfNeedsLine", ["deploy", "python3"], "deploy needs python3, which the box does not have"],
+  ["W14", "LIBF_WONT_RUN", ["deploy"], "deploy: will not run in a box"],
+  ["W15", "libfBoxOwnLine", ["jq"], "jq: the box's own jq is used"],
+  ["W16", "LIBF_LINK", ["py", "/usr/bin/python3"], "py links to /usr/bin/python3"],
+  ["W16b", "LIBF_LINK_OUTSIDE", ["/usr/bin/python3"], "; in a box it leads to the box's own /usr/bin/python3"],
+  ["W17", "LIBF_ROW_SECRETS", null, "Files that look like secrets"],
+  ["W18", "LIBF_SECRETS_READ", null, "The agent will be able to read these."],
+  ["W19", "LIBF_PROBE_FAILED", null, "CuliBox could not check which programs the box has."],
+  ["W20", "LIBF_NOT_SHARED", null, "Not shared with the box VM, so a box can't read it."],
+  ["W20p", "LIBF_PENDING", null, "Added to the box VM folders but not applied yet, so a box can't read it."],
+  ["W20p", "LIBF_OPEN_VM", null, "Open VM folders"],
+  ["W29", "LIBF_COUNT", [1], "1 folder"],
+  ["W29", "LIBF_COUNT", [2], "2 folders"],
+  ["N4", "LIBF_REACH", null, "Folders"],
+  ["N5", "LIBF_LEFT_OUT", [1], "1 folder left out"],
+  ["N5", "LIBF_LEFT_OUT", [2], "2 folders left out"],
+  ["N6", "LIBF_ADD_BY_PATH", null, "Add a folder by its path…"],
+  ["N7", "LIBF_NOT_ON_MACHINE", null, "The folder is not on this machine."],
+];
+// Two lines written after the table was approved (mine, not in it). One list: a change to either has to come here.
+const FOLDER_DRAFTS = [
+  ["draft", "LIBF_PARTIAL", null, "CuliBox did not list everything in this folder."],
+  ["draft", "LIBF_SECRETS_PARTIAL", null, "CuliBox did not search every file for secrets."],
+];
+// The constants of the file that are not words.
+const FOLDER_NOT_WORDS = new Set(["LIBF_PATH_MAX"]);
+
+function folderWord(name, args) {
+  const ctx = vm.createContext({});
+  new vm.Script(read("libraryfolders.js"), { filename: "libraryfolders.js" }).runInContext(ctx);
+  const code = name + (args === null ? "" : "(..." + JSON.stringify(args) + ")");
+  return JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx));
+}
+
+test("(g) every word of libraryfolders.js is its Words-table row, exactly", () => {
+  const hits = [];
+  for (const [row, name, args, want] of [...FOLDER_WORDS, ...FOLDER_DRAFTS]) {
+    const got = folderWord(name, args);
+    if (JSON.stringify(got) !== JSON.stringify(want)) hits.push(row + " " + name + ": " + JSON.stringify(got) + " != " + JSON.stringify(want));
+  }
+  assert.deepStrictEqual(hits, []);
+  // W1: step 2's Kind cell opens the one-of-them word with a capital (library-folders.test.js draws it).
+  const one = folderWord("LIBF_KIND_ONE", null);
+  assert.strictEqual(one.charAt(0).toUpperCase() + one.slice(1), "Program folder");
+});
+
+test("(g) every LIBF_ constant of libraryfolders.js has a row, is one of the two drafts, or is not a word", () => {
+  const known = new Set([...FOLDER_WORDS, ...FOLDER_DRAFTS].map((r) => r[1]));
+  const declared = [...read("libraryfolders.js").matchAll(/^const (LIBF_\w+)\b/gm)].map((m) => m[1]);
+  assert.ok(declared.length > 20, "the scan finds the constants");
+  assert.deepStrictEqual(declared.filter((n) => !known.has(n) && !FOLDER_NOT_WORDS.has(n)), []);
+});
+
+// The pieces the file joins to a name, a path or a count to make a row. Listed one by one: "any part of a row" would let a cut or a
+// reworded sentence through.
+const FOLDER_FRAGMENTS = [
+  " program", " programs", // W3
+  " needs ", ", which the box does not have", // W13
+  ": will not run in a box", // W14
+  ": the box's own ", " is used", // W15
+  " links to ", // W16
+  "; in a box it leads to the box's own ", // W16b
+  " folder", " folders", // W29
+  " left out", // N5
+];
+
+test("(g) every user-visible literal of libraryfolders.js is a whole Words-table row or a listed fragment of one", () => {
+  // What is left is not a word of this slice: the strict-mode line, 1a's View and Cancel, and two class names.
+  const NOT_WORDS = new Set(["use strict", "View", "View ", "Cancel", "ac-kvs lib-kvs"]);
+  const rows = [...FOLDER_WORDS, ...FOLDER_DRAFTS].flatMap((r) => folderWord(r[1], r[2]));
+  const found = literals(read("libraryfolders.js")).filter(shown).filter((lit) => !NOT_WORDS.has(lit) && !rows.includes(lit));
+  assert.deepStrictEqual(found.filter((lit) => !FOLDER_FRAGMENTS.includes(lit)), []);
+  // A fragment the file no longer has, or one no row holds, would be an allowance for nothing.
+  assert.deepStrictEqual(FOLDER_FRAGMENTS.filter((f) => !found.includes(f) || !rows.some((r) => r.includes(f))), []);
+});
+
+test("(g) the folder words are sentence case and never say profile", () => {
+  const hits = [];
+  for (const [row, name, args] of [...FOLDER_WORDS, ...FOLDER_DRAFTS]) {
+    for (const t of [folderWord(name, args)].flat()) {
+      const caps = FIXED_WORDS.has(t) ? [] : capitalised(t);
+      if (caps.length) hits.push(row + " " + JSON.stringify(t) + " has capitalised " + caps.join(", "));
+      if (/\bprofiles?\b/i.test(t)) hits.push(row + " " + JSON.stringify(t) + " says profile");
+    }
+  }
+  assert.deepStrictEqual(hits, []);
+});
+
+// The founder's name of the kind (2026-12-22) is typed in two files; everywhere else it is read from them, so a rename is two edits.
+const KIND_NAME = /\bprogram folders?\b/i;
+// goStrings: the string literals of a Go source. Comments and runes are matched too, so that nothing inside one is taken for a string.
+function goStrings(src) {
+  const out = [];
+  for (const m of src.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\\n]|\\.)*)"|`([^`]*)`|'(?:[^'\\\n]|\\.)+'/g)) {
+    if (m[1] !== undefined) out.push(m[1]);
+    else if (m[2] !== undefined) out.push(m[2]);
+  }
+  return out;
+}
+const ROOT = path.join(__dirname, "..", "..", "..");
+// sources: every file under dir (from the repository's root) that keep accepts, as repository paths.
+function sources(dir, keep) {
+  return fs.readdirSync(path.join(ROOT, dir), { recursive: true }).map((f) => path.join(dir, f)).filter(keep);
+}
+// namingFiles: path -> the literals of that file that hold the kind's name. Of a page or a style sheet, the lines that do, comments aside.
+function namingFiles() {
+  const files = sources("internal/web/static", (f) => /\.(js|html|css)$/.test(f))
+    .concat(sources("internal", (f) => f.endsWith(".go") && !f.endsWith("_test.go")), sources("cmd", (f) => f.endsWith(".go") && !f.endsWith("_test.go")));
+  assert.ok(files.includes("internal/box/foldername.go") && files.includes("internal/web/static/index.html") && files.some((f) => f.startsWith("cmd/")), "the scan finds the sources");
+  const out = {};
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(ROOT, f), "utf8");
+    const texts = f.endsWith(".go") ? goStrings(src) : f.endsWith(".js") ? literals(src) : src.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, "").split("\n").map((l) => l.trim());
+    const named = texts.filter((t) => KIND_NAME.test(t));
+    if (named.length) out[f] = named;
+  }
+  return out;
+}
+
+test("(g) the kind's name is typed in libraryfolders.js and foldername.go alone", () => {
+  assert.deepStrictEqual(namingFiles(), {
+    "internal/box/foldername.go": ["program folder"],
+    "internal/web/static/libraryfolders.js": ["Program folders", "program folder"],
+  });
+  // "Add from this machine" is slice 2b's button, a copy and not this live folder: its words stay.
+  assert.ok(literals(read("settingshead.js")).includes("Add from this machine…"));
+});
+
+test("(g) the check itself: it reads Go strings and not comments", () => {
+  const go = '// a "program folder" in a comment\nx := "a // program folder" /* "no" */\nr := \'"\'\ny := `raw program folders`';
+  assert.deepStrictEqual(goStrings(go), ["a // program folder", "raw program folders"]);
+  assert.ok(KIND_NAME.test("Program folders") && !KIND_NAME.test("programs in a folder"));
 });
 
 // (d) the specificity list of phone-handback-css.test.js (a kit-style link needs a selector heavier than .btn).

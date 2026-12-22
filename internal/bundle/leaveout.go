@@ -17,7 +17,7 @@ type ReachVerdict struct {
 
 // Codes of a Library drop (a Library entry a session could not get). They sit
 // beside the reach codes: a coded drop shows in New session. A Library drop
-// carries Kind "mcp", "skill", "plugin" or "tool". A plugin's server left out
+// carries Kind "mcp", "skill", "plugin", "folder" or "tool". A plugin's server left out
 // when the picks are resolved is Kind "plugin", named "<plugin>/<server>"; one
 // left out when the session's servers are composed (image, reach, replaced) is
 // Kind "mcp", named as composed, with the plugin as its Entry.
@@ -40,11 +40,44 @@ const (
 	CodeUnresolvedVar = "unresolved_var" // a plugin's MCP server uses ${VAR} substitution (Host: the url's host, for a url server)
 )
 
+// Codes of a folder of programs a session could not get (Kind "folder"); see
+// FolderDrop.
+const (
+	CodeFolderGone      = "folder_gone"       // nothing is there now
+	CodeFolderWritable  = "folder_writable"   // a box can write there
+	CodeFolderNotShared = "folder_not_shared" // macOS: the box VM does not see it
+	CodeFolderUnsafe    = "folder_unsafe"     // every other rule; the drop's reason says which
+	CodeFolderOverlap   = "folder_overlap"    // it is, is in or holds a folder the project reads
+)
+
+// ReasonFolderUnsafeFmt is the words for CodeFolderUnsafe, without the entry's
+// name. The page shows them as they are, because only they say what is wrong.
+const ReasonFolderUnsafeFmt = "CuliBox cannot use its folder: %s"
+
 // ReasonNotInBox is the words for CodeImage, without the entry's name.
 const ReasonNotInBox = "not available in this box"
 
 // ReasonVMNotShared is the words for CodeVMNotShared, without the entry's name.
 const ReasonVMNotShared = "needs a box VM restart first: press Apply in Settings › VM folders"
+
+// FolderDrop is the drop for a folder of programs left out, in the words of its
+// code. why is used for CodeFolderUnsafe only.
+func FolderDrop(name, code, why string) Drop {
+	d := Drop{Kind: "folder", Name: name, Code: code, Entry: name}
+	switch code {
+	case CodeFolderGone:
+		d.Reason = "its folder is not on this machine"
+	case CodeFolderWritable:
+		d.Reason = "a box can change its folder"
+	case CodeFolderNotShared:
+		d.Reason = "its folder is not shared with the box VM"
+	case CodeFolderUnsafe:
+		d.Reason = fmt.Sprintf(ReasonFolderUnsafeFmt, why)
+	case CodeFolderOverlap:
+		d.Reason = "this project can already read its folder"
+	}
+	return d
+}
 
 // Reach answers whether a box can connect to a remote MCP server's url.
 type Reach func(rawURL string) ReachVerdict

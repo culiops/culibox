@@ -110,7 +110,8 @@ func (f *fakeLibrary) File(k library.Kind, name, rel string) ([]byte, error) {
 	return f.file, f.fileErr
 }
 
-func (f *fakeLibrary) StagedFile(id, rel string) ([]byte, error) {
+func (f *fakeLibrary) StagedFile(ctx context.Context, id, rel string) ([]byte, error) {
+	f.ctx = ctx
 	f.note("staged " + id)
 	f.stagedPath = rel
 	return f.staged, f.stagedErr
@@ -905,7 +906,9 @@ func (r realLibrary) Remove(k library.Kind, n, actor string) error { return r.st
 func (r realLibrary) File(k library.Kind, n, rel string) ([]byte, error) {
 	return r.svc.File(k, n, rel)
 }
-func (r realLibrary) StagedFile(id, rel string) ([]byte, error) { return r.svc.StagedFile(id, rel) }
+func (r realLibrary) StagedFile(ctx context.Context, id, rel string) ([]byte, error) {
+	return r.svc.StagedFile(ctx, id, rel)
+}
 
 // Through the real service: the path rules are the service's, and a request
 // that breaks them is a 400 before any entry is looked at.
@@ -1668,5 +1671,132 @@ func TestLibraryAuditSourceTool(t *testing.T) {
 	want := broker.CredEvent{Action: "created", Kind: "library", Name: "tool/opentofu", Actor: "web", Detail: "downloads.example.com @ 1.2.3"}
 	if len(rec.events) != 1 || rec.events[0] != want {
 		t.Errorf("%+v, want %+v", rec.events, want)
+	}
+}
+
+func libFolder(name, path string) library.Entry {
+	return library.Entry{Name: name, Kind: library.KindFolder, Origin: library.OriginAdded,
+		Source: library.Source{Type: library.SourceFolder, Path: path}}
+}
+
+func TestLibraryListFolderView(t *testing.T) {
+	g := newLibRig(t)
+	base := t.TempDir()
+	tools, empty := base+"/tools", base+"/empty"
+	for _, d := range []string{tools, empty} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(tools+"/deploy.sh", []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.lib.entries = []library.Entry{libFolder("tools", tools), libFolder("empty", empty), libFolder("gone", base+"/gone"),
+		{Name: "docs", Kind: library.KindMCP, Origin: library.OriginAdded, Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}}}
+	g.project(t, "ops", config.LibraryPick{Kind: "folder", Name: "tools"})
+
+	rows := func() map[string]map[string]any {
+		t.Helper()
+		w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie))
+		out := map[string]map[string]any{}
+		for _, e := range decodeAny(t, w)["entries"].([]any) {
+			m := e.(map[string]any)
+			out[m["name"].(string)] = m
+		}
+		return out
+	}
+	got := rows()
+	for name, want := range map[string]struct {
+		path     string
+		programs float64
+	}{"tools": {tools, 1}, "empty": {empty, 0}, "gone": {base + "/gone", -1}} {
+		if e := got[name]; e["kind"] != "folder" || e["path"] != want.path || e["programs"] != want.programs {
+			t.Errorf("%s = %v, want %+v", name, e, want)
+		}
+	}
+	if on := got["tools"]["on_in"]; !reflect.DeepEqual(on, []any{"ops"}) {
+		t.Errorf("on_in = %v", on)
+	}
+	for _, k := range []string{"path", "programs"} {
+		if v, ok := got["docs"][k]; ok {
+			t.Errorf("an MCP server has %s = %v", k, v)
+		}
+	}
+
+	// Live: read at every list.
+	if err := os.WriteFile(empty+"/new", nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows()["empty"]["programs"]; n != 1.0 {
+		t.Errorf("programs after one was added = %v", n)
+	}
+	// Not known: sent, and neither a number nor "gone".
+	b, err := json.Marshal(libraryFolderView(libFolder("tools", tools), nil, nil))
+	if err != nil || !strings.Contains(string(b), `"programs":null`) {
+		t.Errorf("a folder that did not answer = %s, %v", b, err)
+	}
+}
+
+func TestAuditFolderSource(t *testing.T) {
+	rec := &fakeCredRec{}
+	f := LibraryAudit(rec)
+	long := "/srv/" + strings.Repeat("é", 200)
+	exact := "/srv/" + strings.Repeat("x", 195)
+	for _, c := range []struct{ action, path, want string }{
+		{"created", "/srv/my tools", "/srv/my tools"},
+		{"deleted", "/srv/my tools", "/srv/my tools"},
+		// What would turn or hide the text is written out.
+		{"created", "/srv/a\u202egnp.sh", `/srv/a\xe2\x80\xaegnp.sh`},
+		{"deleted", "/srv/a\u200bb", `/srv/a\xe2\x80\x8bb`},
+		// 200 bytes at most, the mark included, never a part of a letter or of
+		// what stands for one.
+		{"created", exact, exact},
+		{"created", exact + "x", exact[:197] + "…"},
+		{"created", long, long[:197] + "…"},
+		{"created", exact[:190] + "\u202e" + exact, exact[:190] + "…"},
+	} {
+		rec.events = nil
+		if err := f(c.action, libFolder("tools", c.path), "web"); err != nil {
+			t.Fatal(err)
+		}
+		want := broker.CredEvent{Action: c.action, Kind: "library", Name: "folder/tools", Actor: "web", Detail: c.want}
+		if len(rec.events) != 1 || rec.events[0] != want {
+			t.Errorf("%s %s: %+v, want %+v", c.action, c.path, rec.events, want)
+		}
+	}
+}
+
+// What the page keeps its dialog open for: a 409 for the name, a 422 for the
+// folder, both with the words to show.
+func TestLibraryAPIFolderRefusals(t *testing.T) {
+	g := newLibRig(t)
+	for code, status := range map[string]int{
+		"folder_path": 422, "folder_file": 422, "folder_unsafe": 422, "folder_writable": 422, "folder_same": 422,
+		"folder_overlap": 422, "folder_not_checked": 422, "name_taken": 409, "bad_name": 409,
+	} {
+		ref := &library.Refusal{Code: code, Text: "words for " + code}
+		g.lib.checkErr, g.lib.addErr = ref, ref
+		for path, body := range map[string]string{"/api/library/check": `{"address":"/srv/tools"}`, "/api/library/add": `{"check":"c1","name":"tools"}`} {
+			w := g.call("POST", path, body)
+			if c, msg := libErr(t, w); w.Code != status || c != code || msg != ref.Text {
+				t.Errorf("%s %s = %d %s %q", path, code, w.Code, c, msg)
+			}
+		}
+	}
+}
+
+// A view reads the user's live folder, which can be on a disk that hangs.
+func TestLibraryStagedFileHasATimeLimit(t *testing.T) {
+	g := newLibRig(t)
+	g.call("GET", "/api/library/check/c1/file?path=x", "")
+	at, ok := g.lib.ctx.Deadline()
+	if left := time.Until(at); !ok || left > libraryViewTimeout {
+		t.Errorf("deadline in %v, %v; want at most %v", left, ok, libraryViewTimeout)
+	}
+}
+
+func TestFolderIsNotUpdatable(t *testing.T) {
+	if libraryUpdatable(library.KindFolder) {
+		t.Error("a folder has updates")
 	}
 }

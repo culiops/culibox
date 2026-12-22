@@ -30,6 +30,35 @@ type toolRule struct {
 	// err: a folder could not be read, so what its programs link to is unknown.
 	// The caller refuses, after the paths the rule does know.
 	err error
+	// unlisted: err is why the list of the folders itself is not known.
+	unlisted bool
+}
+
+// errWhat is what t.err stopped, for the refusal.
+func (t toolRule) errWhat() string {
+	if t.unlisted {
+		return "cannot tell which " + box.ToolFolderKind + "s your Library holds"
+	}
+	return "cannot check what your Library's programs link to"
+}
+
+// listedToolRule is newToolRule for a list that may have failed (listErr). The
+// "/" such a list holds back every path with is left out: the refusal then gives
+// listErr as its reason and not a folder that is not there. The folders that are
+// known stay the reason for their own paths.
+func listedToolRule(of string, dirs []string, listErr error) toolRule {
+	if listErr == nil {
+		return newToolRule(of, dirs)
+	}
+	var known []string
+	for _, d := range dirs {
+		if d != "/" {
+			known = append(known, d)
+		}
+	}
+	t := newToolRule(of, known)
+	t.err, t.unlisted = listErr, true
+	return t
 }
 
 // newToolRule is the rule of the repository of for the program folders dirs
@@ -188,12 +217,15 @@ func absComps(p string) []string {
 
 // toolLinks is where the links directly in the folder dir lead: every link on
 // the way (one replaced leads elsewhere) and the end, there or not. A folder
-// that is not there has none; one that cannot be read, holds too many entries
-// or has a link that cannot be followed is an error.
+// that is not there has none, also when a file is in its place or above it. A
+// link that loops has no end, and one that runs through a file ends where it
+// would if the file were a folder: neither runs anything now, and a change that
+// makes it run something changes one of these paths. A folder or a link that
+// cannot be read, and a folder with too many entries, are an error.
 func toolLinks(dir string) ([]string, error) {
 	// O_DIRECTORY: a pipe put in the folder's place would block the open.
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, nil
 	}
 	if err != nil {
@@ -213,7 +245,10 @@ func toolLinks(dir string) ([]string, error) {
 			continue
 		}
 		end, err := walkPath(filepath.Join(dir, e.Name()), func(link string) { out = append(out, link) })
-		if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			continue
+		}
+		if err != nil && end == "" {
 			return nil, fmt.Errorf("the link %s cannot be followed: %w", e.Name(), linkReason(err))
 		}
 		out = append(out, end)

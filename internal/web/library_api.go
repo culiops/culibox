@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -17,8 +18,8 @@ import (
 )
 
 // LibraryService is the Library as the web layer sees it. The wiring in
-// cmd/culibox puts a *library.Store (List, Remove) and a *library.Service
-// (Check, Add, File, StagedFile) behind it.
+// cmd/culibox puts a *library.Store (List) and a *library.Service (Check, Add,
+// Remove, File, StagedFile) behind it.
 type LibraryService interface {
 	List() []library.Entry
 	// LoadErr is why the store refuses writes (library.ErrNewerFile or
@@ -28,7 +29,7 @@ type LibraryService interface {
 	Add(ctx context.Context, checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
 	File(k library.Kind, name, rel string) ([]byte, error)
-	StagedFile(checkID, rel string) ([]byte, error)
+	StagedFile(ctx context.Context, checkID, rel string) ([]byte, error)
 }
 
 const (
@@ -58,6 +59,13 @@ const (
 	// libraryBodyMax is the cap of a request body (the same 64 KiB the profile
 	// API takes).
 	libraryBodyMax = 64 << 10
+	// libraryViewTimeout bounds the view of a checked file: a folder of programs
+	// is read where it is, which can be a network disk that hangs.
+	libraryViewTimeout = 10 * time.Second
+	// libraryCountWait is how long the list waits for the program counts of all
+	// its folders. A local folder answers in milliseconds; one on a network disk
+	// that hangs must not hold up the page.
+	libraryCountWait = 2 * time.Second
 
 	libraryKind = "library"
 )
@@ -72,6 +80,8 @@ const libraryMaxDetail = 200
 // server's address; the version the short commit (and the tag), or "live
 // service". A tool's is the host it is downloaded from and its exact version.
 // The detail is cut to fit 200 bytes at the source, never the version.
+// The detail of a folder is its path alone, with what does not print written out
+// (library.ShownPath): it has no version.
 // An update, a go back or a closed "What is new" (slice 1c) has
 // libraryUpdateDetail's detail instead.
 func LibraryAudit(rec CredRecorder) library.AuditFunc {
@@ -88,6 +98,8 @@ func LibraryAudit(rec CredRecorder) library.AuditFunc {
 func libraryAuditSource(e library.Entry) string {
 	var src, ver string
 	switch e.Source.Type {
+	case library.SourceFolder:
+		return library.ShownPath(e.Source.Path, libraryMaxDetail)
 	case "git":
 		src = strings.TrimPrefix(e.Source.Repo, "https://")
 		if e.Source.Path != "" {
@@ -176,6 +188,10 @@ type libraryEntryView struct {
 	Plugin *libraryPluginView `json:"plugin,omitempty"`
 	// What a tool entry pins. Absent for every other kind.
 	Tool *libraryToolView `json:"tool,omitempty"`
+	// A folder entry's folder and how many programs are in it now. Absent for
+	// every other kind.
+	Path     string             `json:"path,omitempty"`
+	Programs *libraryFolderSize `json:"programs,omitempty"`
 }
 
 // libraryToolRecent is how young a release is flagged on its tool's row.
@@ -215,6 +231,13 @@ func libraryToolInfo(e library.Entry) *libraryToolView {
 	}
 	return v
 }
+
+// libraryFolderSize is a folder's count of programs, -1 when the folder is gone.
+// It is sent as null when it is not known: the folder did not answer in time or
+// cannot be read, and the page then says nothing of it.
+type libraryFolderSize struct{ n *int }
+
+func (z libraryFolderSize) MarshalJSON() ([]byte, error) { return json.Marshal(z.n) }
 
 // libraryPluginView is what a plugin entry holds, as the list shows it. The
 // counts and the hook events are for a row; a plugin's server is named here and
@@ -335,6 +358,16 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	return v
 }
 
+// libraryFolderView is libraryView of a folder entry. counts is by path.
+func libraryFolderView(e library.Entry, onIn []string, counts map[string]int) libraryEntryView {
+	v := libraryView(e, onIn)
+	v.Path, v.Programs = e.Source.Path, &libraryFolderSize{}
+	if n, ok := counts[e.Source.Path]; ok {
+		v.Programs.n = &n
+	}
+	return v
+}
+
 // libraryListView is the reply of GET /api/library.
 func (s *Server) libraryListView() map[string]any {
 	var on map[string][]string
@@ -344,11 +377,22 @@ func (s *Server) libraryListView() map[string]any {
 	// An app is never a pick: where it is on is its instances (task F2).
 	appsOn := s.Apps.onIn()
 	entries := s.Library.List()
+	var folders []string
+	for _, e := range entries {
+		if e.Kind == library.KindFolder {
+			folders = append(folders, e.Source.Path)
+		}
+	}
+	counts := s.folderCounts.Count(folders, libraryCountWait)
 	rows := make([]libraryEntryView, 0, len(entries))
 	for _, e := range entries {
 		k := string(e.Kind) + "/" + e.Name
 		if e.Kind == library.KindApp {
 			rows = append(rows, libraryView(e, appsOn[k]))
+			continue
+		}
+		if e.Kind == library.KindFolder {
+			rows = append(rows, libraryFolderView(e, on[k], counts))
 			continue
 		}
 		rows = append(rows, libraryView(e, on[k]))
@@ -637,7 +681,9 @@ func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusForbidden, libBrowserOnlyMsg)
 		return
 	}
-	b, err := s.Library.StagedFile(id, r.URL.Query().Get("path"))
+	ctx, cancel := context.WithTimeout(r.Context(), libraryViewTimeout)
+	defer cancel()
+	b, err := s.Library.StagedFile(ctx, id, r.URL.Query().Get("path"))
 	if err != nil {
 		writeLibraryErr(w, "staged file", err, nil)
 		return

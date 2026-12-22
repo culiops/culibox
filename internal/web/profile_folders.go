@@ -1,0 +1,72 @@
+package web
+
+// A project's picks of the Library's program folders: what a save refuses them for.
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+)
+
+// pickedFolder is the path of a pick's program folder; ok is false for another
+// kind, and for a pick the Library has no folder for.
+func pickedFolder(folders func(name string) (string, bool), pick config.LibraryPick) (path string, ok bool) {
+	if folders == nil || pick.Kind != config.LibraryKindFolder {
+		return "", false
+	}
+	return folders(pick.Name)
+}
+
+// checkNewFolderPicks refuses a program folder that this save turns on and that
+// lies over the project's own workspace, where its box could change the
+// programs. A pick that was on already is left to the default_cwd check: then it
+// is the working dir that moved.
+func (m *ProfileManager) checkNewFolderPicks(p config.AgentConfig) error {
+	if p.DefaultCwd == "" {
+		return nil
+	}
+	cwd, err := filepath.Abs(p.DefaultCwd)
+	if err != nil {
+		return nil
+	}
+	place := library.WritablePlace{What: "workspace", Path: cwd}
+	if p.CloneOf != "" {
+		place.What = "copy"
+	}
+	m.mu.Lock()
+	folders := m.libraryFolders
+	cur, _ := m.getLocked(p.Name)
+	m.mu.Unlock() // the comparison reads the disk
+	for i, pick := range p.Library {
+		folder, ok := pickedFolder(folders, pick)
+		if !ok || slices.ContainsFunc(cur.Library, func(q config.LibraryPick) bool { return q.Kind == pick.Kind && q.Name == pick.Name }) {
+			continue
+		}
+		if words := library.WritableRefusal(folder, place); words != "" {
+			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(words))
+		}
+	}
+	return nil
+}
+
+// folderReadableText refuses a program folder over one of the project's
+// context_paths, and the other way round.
+const folderReadableText = "This folder overlaps a folder this project can read. Remove one of them."
+
+// checkFoldersReadable refuses a program folder that is, holds or sits in one of
+// the project's context_paths: context paths may not nest either, and two
+// read-only binds of one subtree add nothing.
+func checkFoldersReadable(p config.AgentConfig, folders func(name string) (string, bool)) error {
+	for i, pick := range p.Library {
+		folder, ok := pickedFolder(folders, pick)
+		if ok && slices.ContainsFunc(p.ContextPaths, func(read string) bool { return box.Overlaps(folder, read) }) {
+			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(folderReadableText))
+		}
+	}
+	return nil
+}

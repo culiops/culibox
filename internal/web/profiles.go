@@ -240,6 +240,12 @@ type ProfileManager struct {
 	// root, config and profiles directories; box.ProtectedOverlap). nil only in
 	// tests.
 	protected []box.ProtectedDir
+	// liveProtected lists the ones that come and go (the Library's program
+	// folders, #437), read at every save; nil = none.
+	liveProtected func() []box.ProtectedDir
+	// libraryFolders is the path of a program folder of the Library by its entry
+	// name; nil = the Library is off.
+	libraryFolders func(name string) (path string, ok bool)
 	// shares is the box VM's live folder list (macOS), nil without a VM.
 	shares box.SharesFunc
 	// accounts validates a profile's agent account on save; nil = only the
@@ -443,6 +449,22 @@ func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {
 func (m *ProfileManager) SetLibraryKnown(known func(kind, name string) bool) {
 	m.mu.Lock()
 	m.libraryKnown = known
+	m.mu.Unlock()
+}
+
+// SetLiveProtected installs the list of directories a boxed default_cwd must not
+// overlap that come and go, which Save reads each time. Not wired = none.
+func (m *ProfileManager) SetLiveProtected(dirs func() []box.ProtectedDir) {
+	m.mu.Lock()
+	m.liveProtected = dirs
+	m.mu.Unlock()
+}
+
+// SetLibraryFolders installs the look-up of a program folder's path by its entry
+// name in the Library.
+func (m *ProfileManager) SetLibraryFolders(folders func(name string) (path string, ok bool)) {
+	m.mu.Lock()
+	m.libraryFolders = folders
 	m.mu.Unlock()
 }
 
@@ -1369,10 +1391,28 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		rt := config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
 		if rt == config.RuntimeBox {
 			m.mu.Lock()
-			shares := m.shares
+			shares, live := m.shares, m.liveProtected
 			m.mu.Unlock()
-			if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, m.protected, shares); bad {
-				return "", config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
+			check := func(protected []box.ProtectedDir, shares box.SharesFunc) error {
+				if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, protected, shares); bad {
+					return config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
+				}
+				return nil
+			}
+			// What no box may work in, whatever the Library holds, comes first:
+			// W8 would send the user to move the programs, to be refused again.
+			// The VM's share list waits for the last check: sharing the folder
+			// would not lift W8.
+			if err := check(m.protected, nil); err != nil {
+				return "", err
+			}
+			// Before the Library's folders are refused in words about the working
+			// dir: for a pick just turned on, the pick is what to take back.
+			if err := m.checkNewFolderPicks(p); err != nil {
+				return "", err
+			}
+			if err := check(protectedNow(m.protected, live), shares); err != nil {
+				return "", err
 			}
 		}
 	}
@@ -1398,6 +1438,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		if err := config.CheckLibrary(p, cur.Library, m.libraryKnown); err != nil {
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
 		}
+	}
+	if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
+		return "", err
 	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)

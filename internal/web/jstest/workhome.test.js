@@ -467,6 +467,18 @@ test("merge toast parts: each refusal reason has its exact words", () => {
   assert.strictEqual(mergeReasonText(MG({ reason: "from-a-newer-server" })), "it was not merged");
 });
 
+test("a merge refused for a program folder says the server's sentence; every other guarded one reads as before", () => {
+  const { LIBF_KIND_ONE } = require("../static/libraryfolders.js");
+  const why = "the commits touch a " + LIBF_KIND_ONE + " of your Library, or a file a link there leads to; merge by hand";
+  const guarded = (over) => mergeToastPart(MG({ reason: "guarded", paths: ["tools/deploy", "tools/lib/a"], ...over }));
+  const older = "box/main not merged into main: it changes files host tools load by themselves: tools/deploy, tools/lib/a";
+  assert.strictEqual(guarded({ rule: "tools", detail: why }), "box/main not merged into main: " + why + ": tools/deploy, tools/lib/a");
+  assert.strictEqual(guarded({ detail: "the commits touch files host tools load or run by themselves (hooks) or a submodule" }), older, "stored without a rule");
+  assert.strictEqual(guarded({ rule: "from-a-newer-server", detail: why }), older);
+  assert.strictEqual(guarded({ rule: "tools" }), older, "no sentence to show");
+  assert.strictEqual(mergeLastLine(MG({ reason: "guarded", rule: "tools", detail: why, paths: ["tools/deploy"] })).endsWith(why + ": tools/deploy"), true);
+});
+
 test("merge toast parts: a refusal with no branch does not name empty branches", () => {
   const part = (m) => mergeToastPart({ at: "t1", branch: "", merged: false, ...m });
   assert.strictEqual(part({ reason: "detached" }), "box work not merged: the repo has no branch checked out");

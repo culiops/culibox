@@ -38,6 +38,14 @@ const (
 	MergeOverride = "override" // box/X carries a tip that came home over a refusal (#426) X does not have
 )
 
+// MergeRuleTools is MergeResult.Rule for commits that touch a program folder of
+// the Library, or a file a link there leads to.
+const MergeRuleTools = "tools"
+
+// mergeToolsDetail is the sentence of that refusal; the page shows it, then the
+// paths. Draft, mine, not in the Words table.
+const mergeToolsDetail = "the commits touch a " + box.ToolFolderKind + " of your Library, or a file a link there leads to; merge by hand"
+
 // MergeResult is what one MergeHome call did or why it did not.
 type MergeResult struct {
 	At      time.Time `json:"at"`
@@ -48,6 +56,10 @@ type MergeResult struct {
 	Commits int       `json:"commits,omitempty"` // in From..To
 	Files   int       `json:"files,omitempty"`   // distinct paths in From..To
 	Reason  string    `json:"reason,omitempty"`  // "" when Merged
+	// Rule names the rule of a refusal whose reason covers several, so that the
+	// page can say which (MergeRuleTools); "" for the others, and in a result
+	// stored before the field.
+	Rule string `json:"rule,omitempty"`
 	// Attempted is true only when `git merge` ran and git refused it: the one
 	// failure the retry window holds. A failed pre-check or audit is not.
 	Attempted bool     `json:"attempted,omitempty"`
@@ -81,6 +93,9 @@ type MergeRequest struct {
 	// that touches one is refused (MergeGuarded), so its files get there only by
 	// a merge the user makes by hand.
 	ToolDirs []string
+	// ToolDirsErr is why that list is not all of them, nil when it is: nothing is
+	// merged then, and this is the reason given.
+	ToolDirsErr error
 }
 
 // MergeDenyNames are file names, matched case-insensitively against the
@@ -193,7 +208,7 @@ func MergeHome(ctx context.Context, g Git, r MergeRequest) (res *MergeResult) {
 	if now == nil {
 		now = time.Now
 	}
-	m := &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs}
+	m := &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs, toolDirsErr: r.ToolDirsErr}
 	defer func() {
 		// Parsing what a box wrote must never take the daemon down; a panic
 		// before the merge call means nothing was merged.
@@ -219,6 +234,7 @@ type merger struct {
 	commits, files int
 	pins           []string // filterPins once read; nil before
 	toolDirs       []string // the Library's program folders, for hostRules
+	toolDirsErr    error    // why toolDirs is not all of them
 }
 
 // env is the environment of every auto-merge git call: CleanEnv, with
@@ -654,15 +670,16 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return m.result(MergeFilter, "a file the commits change has a git filter attribute (e.g. Git LFS)", filtered)
 	}
 
-	// 4b'. No program folder of the Library, nor a file a program there links
-	// to. After the rules above, so an older reason keeps its name.
+	// 4b'. No program folder of the Library, nor a file a link there leads to.
+	// After the rules above, so an older reason keeps its name.
 	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
 	if len(denied) > 0 {
-		return m.result(MergeGuarded, "the commits touch a "+box.ToolFolderKind+
-			" of your Library, or a file a program there links to; merge by hand", denied)
+		res := m.result(MergeGuarded, mergeToolsDetail, denied)
+		res.Rule = MergeRuleTools
+		return res
 	}
 	if err := rules.tools.err; err != nil {
-		return m.failed("cannot check what your Library's programs link to", err)
+		return m.failed(rules.tools.errWhat(), err)
 	}
 
 	// 4c. The handback inspection of the range; anything short of a clean,
@@ -807,7 +824,7 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 		return nil, m.scanFailed("cannot read the Claude Code config", err)
 	}
 	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd,
-		tools: newToolRule(m.of, m.toolDirs)}, nil
+		tools: listedToolRule(m.of, m.toolDirs, m.toolDirsErr)}, nil
 }
 
 // buildLinks reads what the protected names really lead to (linkDenies). A
