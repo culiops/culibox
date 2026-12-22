@@ -825,7 +825,7 @@ test("the MCP dialog stays open on each refusal and says the server's words at t
   // [code, status, the field the words sit under ("" the dialog's foot)]
   const cases = [
     ["bad_name", 409, "name"], ["name_reserved", 409, "name"], ["name_taken", 409, "name"], ["no_program", 422, "program"],
-    ["bad_args", 422, "args"], ["secret_arg", 422, "args"], ["bad_provider", 422, "token"],
+    ["bad_args", 422, "args"], ["secret_arg", 422, "args"], ["variable_arg", 422, "args"], ["bad_provider", 422, "token"],
     ["shipped", 422, ""], ["not_installed", 422, ""], ["too_many", 422, ""], ["busy", 429, ""],
   ];
   for (const [code, status, field] of cases) {
@@ -886,7 +886,11 @@ test("Remove of a tool names the servers that run from it, and never says no pro
     [[added("ops-cli"), serverOf("ops-mcp", "ops-cli", { on_in: ["infra-prod", "web"], provider: "sentry" })],
       "The MCP server ops-mcp (on in: infra-prod, web) runs from it and will stop working. If you add a tool under the same name with the same program later, that server will run it, with its token."],
     [[added("ops-cli", {}, { on_in: ["dev"] }), serverOf("a-mcp", "ops-cli", { on_in: ["dev"], provider: "sentry" }), serverOf("b-mcp", "ops-cli")],
-      "It is on in: dev. Removing it turns it off there for new sessions. The MCP servers a-mcp (on in: dev), b-mcp run from it and will stop working. If you add a tool under the same name with the same program later, those servers will run it, with their tokens."],
+      "It is on in: dev. Removing it turns it off there for new sessions. The MCP servers a-mcp (on in: dev), b-mcp run from it and will stop working. If you add a tool under the same name with the same program later, those servers will run it, with any token they have."],
+    [[added("ops-cli"), serverOf("a-mcp", "ops-cli", { provider: "sentry" }), serverOf("b-mcp", "ops-cli", { provider: "grafana" })],
+      UNUSED + " The MCP servers a-mcp, b-mcp run from it and will stop working. If you add a tool under the same name with the same program later, those servers will run it, with their tokens."],
+    [[added("ops-cli"), serverOf("a-mcp", "ops-cli"), serverOf("b-mcp", "ops-cli")],
+      UNUSED + " The MCP servers a-mcp, b-mcp run from it and will stop working. If you add a tool under the same name with the same program later, those servers will run it."],
   ];
   for (const [entries, body] of cases) {
     const { p, L } = await loaded(entries);

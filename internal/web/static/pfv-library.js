@@ -445,9 +445,12 @@ function pflDraw(rec, c) {
     ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflTooMany(rec), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
-// pflMountsChanged: the folders or tools turned on differ from the stored project's. Each is a mount, so the next session needs a new box.
+// pflMountsChanged: the folders, tools, or servers that run from a tool, turned on differ from the stored project's. Each is a mount (such
+// a server mounts its tool), so the next session needs a new box.
 function pflMountsChanged(rec, c) {
-  const names = (picks) => picks.filter((p) => p.kind === "folder" || p.kind === "tool").map((p) => p.kind + " " + p.name).sort().join("\n");
+  const fromTool = new Set(pflEntries().filter((e) => e && e.kind === "mcp" && e.source && e.source.type === "tool").map((e) => e.name));
+  const mounts = (p) => p.kind === "folder" || p.kind === "tool" || (p.kind === "mcp" && fromTool.has(p.name));
+  const names = (picks) => picks.filter(mounts).map((p) => p.kind + " " + p.name).sort().join("\n");
   return names(rec.values.picks) !== names(pfvLibPicks(c.doc.library));
 }
 

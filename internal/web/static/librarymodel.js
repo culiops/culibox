@@ -68,7 +68,8 @@ const LIB_SERVER_TOOL = {
   tool_arch: (tool) => "Its tool " + tool + " is not available for this computer's processor.",
   tool_unknown: (tool) => "Its tool " + tool + " is not available in this box.",
 };
-const LIB_SERVER_TOOL_GONE = (tool) => "Its tool " + tool + " is no longer in the library.";
+const LIB_SERVER_TOOL_GONE = (tool) => "Its tool " + tool + " is no longer in your Library."; // the server side's words for it
+const LIB_SERVER_TOOL_PROGRAM = (tool, command) => "Its tool " + tool + " has no program " + command + ".";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";
 
@@ -428,8 +429,12 @@ function libServerToolProblem(entry, entries) {
   if (!tool) return { code: "tool_gone", text: LIB_SERVER_TOOL_GONE(name) };
   // The Mac line names what is left out: the server.
   const need = libToolNeed(Object.assign({}, tool, { name: entry.name }));
-  if (!need) return null;
-  return need.code === "vm_not_shared" ? need : { code: need.code, text: LIB_SERVER_TOOL[need.code](name), muted: need.muted === true };
+  if (need) return need.code === "vm_not_shared" ? need : { code: need.code, text: LIB_SERVER_TOOL[need.code](name), muted: need.muted === true };
+  // A tool a box gets, but not the server's program: the box leaves the server out too (library/compose_tool.go MCPTool.command).
+  const info = tool.tool && typeof tool.tool === "object" ? tool.tool : {};
+  const command = libStr(src.command);
+  if (info.state !== "ready" || command === "" || libList(info.programs).includes(command)) return null;
+  return { code: "tool_program", text: LIB_SERVER_TOOL_PROGRAM(name, command) };
 }
 
 // libServerProblems: libProblems' lines of an MCP server's own: its token and its website.

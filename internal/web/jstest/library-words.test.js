@@ -76,6 +76,8 @@ const FIXED_WORDS = new Set([
   "Open VM folders",
   // Slice 3b: the uninstall body quotes the row's line "Not installed yet.", which opens a quotation mid-sentence (draft words).
   ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
+  // Slice 3b: a server's gone tool, in the words of the server side's left-out line ("your Library", draft words).
+  " is no longer in your Library.",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).

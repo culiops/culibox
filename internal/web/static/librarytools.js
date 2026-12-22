@@ -685,7 +685,7 @@ async function libtProviders() {
 
 // libtMcpForm: the four fields, filled from `v`, which they write back to.
 // The field each refusal of the route is about; any other (the tool itself, a full Library, a busy tool) is said at the foot.
-const LIBT_MCP_FIELD = { bad_name: "name", name_reserved: "name", name_taken: "name", no_program: "program", bad_args: "args", secret_arg: "args", bad_provider: "token" };
+const LIBT_MCP_FIELD = { bad_name: "name", name_reserved: "name", name_taken: "name", no_program: "program", bad_args: "args", secret_arg: "args", variable_arg: "args", bad_provider: "token" };
 
 // err: {code, text} of the last refusal, or null. `bad` is the field it was drawn under.
 function libtMcpForm(v, programs, providers, err) {

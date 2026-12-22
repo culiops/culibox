@@ -1340,7 +1340,7 @@ test("a server from a tool says under its tick why that tool would keep it out, 
     ["leaks-mcp", ["The install of its tool gitleaks failed."], []],
     ["eks-mcp", ["Its tool eksctl is installing."], []],
     ["gc-mcp", ["Its tool gcloud is not available for this computer's processor."], []],
-    ["lost-mcp", ["Its tool gone-tool is no longer in the library."], []],
+    ["lost-mcp", ["Its tool gone-tool is no longer in your Library."], []],
   ]);
   assert.ok(hasCls("lib-busy")(byCls(entOf(t, "eks-mcp"), "lib-need")[0]), "installing is muted");
   assert.ok(!hasCls("lib-busy")(byCls(entOf(t, "tg-mcp"), "lib-need")[0]));
@@ -1350,6 +1350,32 @@ test("a server from a tool says under its tick why that tool would keep it out, 
 test("a server whose tool keeps it out counts on the read view; one whose tool installs does not", async () => {
   const t = await serverPage({ edit: false });
   assert.deepStrictEqual(arows(block(t, "library"))[0][2], ["4 need attention"]);
+});
+
+test("a server whose ready tool has no program of its command says so, and counts", async () => {
+  const other = Object.assign(server("ctx-mcp", "kubectl"), { source: { type: "tool", tool: "kubectl", command: "kubectx" } });
+  const early = Object.assign(server("tg-mcp", "terragrunt"), { source: { type: "tool", tool: "terragrunt", command: "tg-server" } });
+  const o = { picks: [{ kind: "mcp", name: "ctx-mcp" }, { kind: "mcp", name: "tg-mcp" }], over: { libEntries: toolsIn().concat(other, early) } };
+  const t = await serverPage(o);
+  assert.deepStrictEqual(needs(t, "ctx-mcp"), ["Its tool kubectl has no program kubectx."]);
+  assert.deepStrictEqual(needs(t, "tg-mcp"), ["Its tool terragrunt is not installed."], "what stops the tool comes first");
+  const read = await serverPage(Object.assign({ edit: false }, o));
+  assert.deepStrictEqual(arows(block(read, "library"))[0][2], ["2 need attention"]);
+});
+
+test("a ticked or unticked server that runs from a tool says the next session gets a new box, as the tool's own tick does", async () => {
+  const NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
+  const OWN = "A library change reaches new sessions only.";
+  const t = await serverPage({ picks: [{ kind: "mcp", name: "kube-mcp" }] });
+  toggle(entOf(t, "tg-mcp"), true);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+  toggle(entOf(t, "tg-mcp"), false);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "kube-mcp"), false);
+  assert.deepStrictEqual(foot(t), [NEW_BOX], "unticking a stored one");
+  toggle(entOf(t, "kube-mcp"), true);
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual(foot(t), [OWN], "a server with an address mounts nothing");
 });
 
 test("a server from a tool the box VM lacks says so under the server's name, with the way to Apply", async () => {

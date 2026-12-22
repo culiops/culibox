@@ -52,7 +52,7 @@ test("the read view lists Tools after Program folders", () => {
 
 test("a server whose tool left the Library has the server side's code, tool_gone", () => {
   const server = { kind: "mcp", name: "lost-mcp", source: { type: "tool", tool: "gone-tool" } };
-  assert.deepStrictEqual(libProblems(server, {}, [], ENTRIES).map((p) => [p.code, p.text]), [["tool_gone", "Its tool gone-tool is no longer in the library."]]);
+  assert.deepStrictEqual(libProblems(server, {}, [], ENTRIES).map((p) => [p.code, p.text]), [["tool_gone", "Its tool gone-tool is no longer in your Library."]]);
 });
 
 test("libProblems words a tool by its state, and the phone shows the same words with no action", () => {
