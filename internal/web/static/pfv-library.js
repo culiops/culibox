@@ -73,10 +73,11 @@ function pflLoad(force, quiet) {
     pflLoaded = true;
     pflErr = "";
     pflFailedAt = 0;
-    pflPollMs = 0;
+    pflAnswered();
     pflLanded(same());
   }, (e) => {
     pflAsk = null;
+    if (quiet && e && e.status === 401) return; // signed out: the poll ends, as the Library tab's does (libtRefresh)
     pflErr = e && e.message ? String(e.message) : "";
     pflFailedAt = Date.now();
     if (typeof libtSlower === "function") pflPollMs = libtSlower(pflPollMs || LIBT_POLL_MS);
@@ -87,10 +88,13 @@ function pflLoad(force, quiet) {
 
 // pflAdopt: the Library tab read the list (librarytools.js). A list kept here is older, and would still miss a tool installed there.
 function pflAdopt(entries) {
-  if (!pflLoaded || !Array.isArray(entries)) return;
-  const before = JSON.stringify(pflCache);
-  pflCache = entries.filter((e) => e && typeof e === "object");
-  if (JSON.stringify(pflCache) !== before) pflLanded(false);
+  pflAnswered();
+  if (pflLoaded && Array.isArray(entries)) {
+    const before = JSON.stringify(pflCache);
+    pflCache = entries.filter((e) => e && typeof e === "object");
+    if (JSON.stringify(pflCache) !== before) pflLanded(false);
+  }
+  pflWatch();
 }
 
 // pflReask: the list as it is from now on: an answer already on its way was asked too early to count.
@@ -101,6 +105,14 @@ function pflReask(quiet) {
 // The list while a tool installs, at the Library tab's pace (librarytools.js libtWatch): further apart while CuliBox does not answer.
 let pflPollTimer = null;
 let pflPollMs = 0; // 0: the usual wait
+
+// pflAnswered: the list was read, so a long wait that was set while it could not be is over (librarytools.js libtAnswered).
+function pflAnswered() {
+  if (!pflPollMs) return;
+  pflPollMs = 0;
+  if (pflPollTimer !== null) clearTimeout(pflPollTimer);
+  pflPollTimer = null;
+}
 
 function pflWatch() {
   if (pflPollTimer !== null || typeof libtState !== "function") return;

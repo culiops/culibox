@@ -603,6 +603,7 @@ function accessModel(o) {
   // A box session's coded MCP drops are lines of their own (#409); dropsRow keeps the rest as its text.
   const mcp = tier === "box" ? mcpLeftOutLines(s.bundle_drops, meta.profile, s.agent) : null;
   const drops = accDep("dropsRow", "./steerrail.js")(s, { skipCoded: mcp !== null });
+  const shadowed = accDep("shadowRow", "./steerrail.js")(s);
   const locked = accDep("lockedRow", "./steerrail.js")(s);
   const guard = accDep("guardRow", "./steerrail.js")(s);
   const policy = accDep("policyRow", "./steerrail.js")(s);
@@ -626,6 +627,7 @@ function accessModel(o) {
     clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
     mcp,
     dropped: drops || null,
+    shadowed: shadowed || null,
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,
     locked: locked || null,

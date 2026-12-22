@@ -11,7 +11,7 @@ const { editorPage } = require("./phoneeditor.js");
 const { pfvReadView } = require("../static/profileview.js");
 const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
 const { mcpLineText, mcpLeftOutLines } = require("../static/accessmodel.js");
-const { dropsRow, toastDropsSuffix } = require("../static/steerrail.js");
+const { dropsRow, shadowRow, toastDropsSuffix } = require("../static/steerrail.js");
 const { libCount, libReachValue, libProblems, libPhoneProblemText } = require("../static/librarymodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -95,15 +95,28 @@ test("mcpLineText words each tool code, and mcpLeftOutLines passes the reason on
   assert.strictEqual(mcpLineText({ name: "x", code: "tool_shadow" }, false), "x — a program of the same name is used", "no words from the server: it must not read as left out");
 });
 
-test("a running session's rail words a tool drop as New session does, a folder's shadowed program too", () => {
-  for (const [d, want] of LINES) {
+test("a running session's rail words a tool drop as New session does", () => {
+  for (const [d, want] of LINES.filter(([d]) => d.code !== "tool_shadow")) {
     const r = dropsRow({ id: "s1", bundle_drops: [Object.assign({ reason: "engine words" }, d)] });
     assert.strictEqual(r.v, want, d.code);
     assert.strictEqual(r.home, undefined, "no Access link: there is nothing to allow");
   }
-  const folder = { kind: "folder", name: "ops-scripts", code: "tool_shadow", reason: SHADOW };
-  assert.strictEqual(dropsRow({ bundle_drops: [folder] }).v, "ops-scripts — " + SHADOW);
   assert.strictEqual(dropsRow({ bundle_drops: [drop("tool_missing", "")] }), null, "a nameless coded drop draws nothing");
+});
+
+test("a shadowed program has a row of its own: its tool is in the box, so nothing heads it as left out", () => {
+  const own = drop("tool_shadow", "terragrunt", { reason: SHADOW });
+  const folder = { kind: "folder", name: "ops-scripts", code: "tool_shadow", reason: SHADOW };
+  assert.strictEqual(dropsRow({ bundle_drops: [own, folder] }), null);
+  assert.strictEqual(dropsRow({ bundle_drops: [own, folder] }, { skipCoded: true }), null);
+  assert.deepStrictEqual(shadowRow({ bundle_drops: [own, folder] }), { k: "tools", v: "terragrunt — " + SHADOW + "; ops-scripts — " + SHADOW, wrap: true });
+  const both = { bundle_drops: [own, drop("tool_missing", "sops")] };
+  assert.strictEqual(dropsRow(both).v, "sops — not installed yet");
+  assert.strictEqual(shadowRow(both).v, "terragrunt — " + SHADOW);
+  assert.strictEqual(shadowRow({ bundle_drops: [drop("tool_missing", "sops")] }), null);
+  assert.strictEqual(shadowRow({ bundle_drops: [drop("tool_shadow", "", { reason: SHADOW })] }), null, "no name: no line");
+  assert.strictEqual(shadowRow({}), null);
+  assert.match(read("steerrail.js"), /dropsRow\(s\), shadowRow\(s\),/, "the rail draws it beside the left-out row");
 });
 
 test("the spawn toast does not count a shadowed program as something left out", () => {

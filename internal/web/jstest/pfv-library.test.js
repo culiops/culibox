@@ -1325,3 +1325,29 @@ test("tools: a list the Library tab reads later reaches the project page, so a t
     assert.deepStrictEqual(shown(), [], edit ? "the open form" : "the read view");
   }
 });
+
+test("tools: after a sign-out the project page stops asking", async () => {
+  const t = await toolsPage();
+  t.box.libFail = Object.assign(new Error("unauthorized"), { status: 401 });
+  const asked = t.box.libGets.length;
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+  assert.deepStrictEqual(t.clock.timers, []);
+});
+
+test("tools: an answer ends a long wait that was set while the list could not be read", async () => {
+  for (const [name, answer] of [
+    ["an ask of the page's own", "pflLoad(true)"],
+    ["the Library tab's list, unchanged", "pflAdopt(pflEntries().slice())"],
+  ]) {
+    const t = await toolsPage();
+    t.box.libFail = new Error("fetch failed");
+    await fire(t.clock);
+    await fire(t.clock);
+    assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [8000], name);
+    t.box.libFail = null;
+    t.run(answer);
+    await settle();
+    assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000], name);
+  }
+});

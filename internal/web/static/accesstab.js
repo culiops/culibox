@@ -346,6 +346,7 @@ function accContainment(c, s) {
     if (c.dropped) nodes.push(accEl("div", "t-md mcp-rest", c.dropped.v));
     kv("Left out of the box", nodes, "", true);
   } else if (c.dropped) kv("Left out of the box", c.dropped.v);
+  if (c.shadowed) kv("Tools", c.shadowed.v); // tool_shadow: in the box, so not under "Left out" (draft label)
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);
   if (c.hostOwnLogin) kv(c.hostOwnLogin.k, c.hostOwnLogin.v);
   if (c.locked) kv("Locked files", c.locked.v);
