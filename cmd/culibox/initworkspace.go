@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // workspaceTries is how many answers step 3 takes before it stops.
@@ -107,11 +108,27 @@ func deskReason(st desk.State, err error) string {
 	return err.Error()
 }
 
+// initProtected is what no box may work in: protectedDirsOf and the program
+// folders of the Library, as a box start refuses them. A list that cannot be read
+// whole does not stop init: the folders it could read are in, and unread says
+// what to repair, because no box starts until then.
+func initProtected(cfg config.Config, dataDir string, cfgFiles []string) (dirs []box.ProtectedDir, unread *unreadList) {
+	dirs = protectedDirsOf(cfg, dataDir, cfgFiles)
+	tools, unread := foldersOnDisk(filepath.Join(dataDir, library.DirName))
+	for _, p := range tools {
+		dirs = append(dirs, box.ToolsDirProtected(p))
+	}
+	return dirs, unread
+}
+
 // askWorkspace asks for the folder, up to workspaceTries answers. offerDesk
 // lets an empty answer mean Desk: it is created then, u.desk.made is set, and
 // the Desk path comes back.
 func askWorkspace(u *initUI, cfg config.Config, dataDir, home string, cfgFiles []string, offerDesk bool) (string, bool) {
-	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	protected, unread := initProtected(cfg, dataDir, cfgFiles)
+	if unread != nil {
+		u.say("%v", unread.noBox())
+	}
 	// The configured folder in the form the answers are compared in (symlinks
 	// resolved), so a hand-written default_cwd that runs through a link (a /home
 	// that is a link to /var/home) still counts as the same folder.

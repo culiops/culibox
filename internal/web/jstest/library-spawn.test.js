@@ -235,7 +235,7 @@ function page(replies, over) {
 const tick = () => new Promise((r) => setImmediate(r));
 const { PENDING_DELAY_MS } = require("../static/pending.js");
 const partsText = (p) => p.last().parts.map((x) => x.t).join(" · ");
-// The Library's line while there is no answer, and after none came (drafts).
+// The Library's line while there is no answer, and after none came.
 const LOADING_ROW = { k: "Library", id: "library", v: "Loading the library…", tone: "muted" };
 const LOADING_PART = { t: "library: loading…", tone: "muted" };
 const UNREAD_ROW = { k: "Library", id: "library", v: "Could not read the library. Reopen to retry.", tone: "muted" };

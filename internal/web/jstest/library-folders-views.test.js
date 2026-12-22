@@ -1,7 +1,7 @@
 "use strict";
 // Library slice 3a, Task 11: a project's program folders on the project page's read view, the phone's editor, New session, the left-out
 // lines and the hand-back's review list (mocks F6a, F7, F8 of 2026-12-22). The desktop editor's own tests are pfv-library.test.js'.
-// The words are typed from the plan's Words table, not read from the code.
+// The words are typed here, not read from the code.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");

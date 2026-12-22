@@ -20,7 +20,7 @@ func TestFolderOverlapUnicodeForms(t *testing.T) {
 		{nfc, nfd + "/ws", "holds"},
 		{nfc + "/bin", nfd, "is inside"},
 	} {
-		// Not OverlapsWritable: it also says yes when it cannot tell.
+		// Not overlapsWritable: it also says yes when it cannot tell.
 		o, err := findOverlap(c.folder, []WritablePlace{{c.place, "workspace"}}, noAlias{}, foldPaths)
 		if err != nil || o.how != c.how || o.unsure != "" {
 			t.Errorf("findOverlap(%+q, %+q) = %+v, %v; want %q", c.folder, c.place, o, err, c.how)

@@ -34,10 +34,19 @@ func finvWrite(t *testing.T, dir, rel, body string, mode os.FileMode) {
 	}
 }
 
-// finvRun is InventoryFolder of dir for an amd64 box whose image has nothing.
+// inventoryFolder is readFolder and inventory of the folder p in one.
+func inventoryFolder(p string, probe func(names []string) (map[string]bool, error), arch string) (FolderInventory, error) {
+	d, err := readFolder(p)
+	if err != nil {
+		return d.inv, err
+	}
+	return d.inventory(probe, arch), nil
+}
+
+// finvRun is inventoryFolder of dir for an amd64 box whose image has nothing.
 func finvRun(t *testing.T, dir string) FolderInventory {
 	t.Helper()
-	inv, err := InventoryFolder(dir, finvImage(nil), "linux/amd64")
+	inv, err := inventoryFolder(dir, finvImage(nil), "linux/amd64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +95,7 @@ func TestInventoryPrograms(t *testing.T) {
 		got = append(got, p.Name)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("InventoryFolder programs = %q, want %q", got, want)
+		t.Errorf("inventoryFolder programs = %q, want %q", got, want)
 	}
 	names, err := FolderPrograms(dir)
 	if err != nil || !slices.Equal(names, want) {
@@ -96,7 +105,7 @@ func TestInventoryPrograms(t *testing.T) {
 
 func TestInventoryEmptyAndMissing(t *testing.T) {
 	dir := t.TempDir()
-	inv, err := InventoryFolder(dir, func([]string) (map[string]bool, error) {
+	inv, err := inventoryFolder(dir, func([]string) (map[string]bool, error) {
 		t.Error("the image was asked about an empty folder")
 		return nil, nil
 	}, "linux/amd64")
@@ -115,8 +124,8 @@ func TestInventoryEmptyAndMissing(t *testing.T) {
 	}
 
 	gone := filepath.Join(dir, "gone")
-	if _, err := InventoryFolder(gone, nil, "linux/amd64"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("InventoryFolder of a missing folder: %v", err)
+	if _, err := inventoryFolder(gone, nil, "linux/amd64"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("inventoryFolder of a missing folder: %v", err)
 	}
 	if _, err := FolderPrograms(gone); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("FolderPrograms of a missing folder: %v", err)
@@ -181,7 +190,7 @@ func TestInventoryOtherSystem(t *testing.T) {
 		{"", nil},
 		{"linux/riscv64", nil},
 	} {
-		inv, err := InventoryFolder(dir, finvImage(nil), c.arch)
+		inv, err := inventoryFolder(dir, finvImage(nil), c.arch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +340,7 @@ func TestInventoryProbe(t *testing.T) {
 
 	var asked []string
 	calls := 0
-	inv, err := InventoryFolder(dir, func(names []string) (map[string]bool, error) {
+	inv, err := inventoryFolder(dir, func(names []string) (map[string]bool, error) {
 		calls++
 		asked = slices.Clone(names)
 		return finvImage([]string{"git", "/bin/sh", "python3"})(names)
@@ -362,7 +371,7 @@ func TestInventoryProbe(t *testing.T) {
 		return map[string]bool{"git": true, "/bin/sh": true}, errors.New("docker is down")
 	}
 	for _, probe := range []func([]string) (map[string]bool, error){down, nil} {
-		inv, err := InventoryFolder(dir, probe, "linux/amd64")
+		inv, err := inventoryFolder(dir, probe, "linux/amd64")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -526,7 +535,7 @@ func TestInventoryInterpInFolder(t *testing.T) {
 	}
 
 	var asked []string
-	inv, err := InventoryFolder(dir, func(names []string) (map[string]bool, error) {
+	inv, err := inventoryFolder(dir, func(names []string) (map[string]bool, error) {
 		asked = slices.Clone(names)
 		return finvImage(nil)(names)
 	}, "linux/amd64")
@@ -553,10 +562,10 @@ func TestInventoryInterpInFolder(t *testing.T) {
 	}
 }
 
-// finvDown is InventoryFolder of dir when the image cannot be asked.
+// finvDown is inventoryFolder of dir when the image cannot be asked.
 func finvDown(t *testing.T, dir string) FolderInventory {
 	t.Helper()
-	inv, err := InventoryFolder(dir, nil, "linux/amd64")
+	inv, err := inventoryFolder(dir, nil, "linux/amd64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +589,7 @@ func TestInventoryProbeAsksOnlyNames(t *testing.T) {
 		finvWrite(t, dir, name, "#!"+line+"\n", 0o755)
 	}
 	var asked []string
-	inv, err := InventoryFolder(dir, func(names []string) (map[string]bool, error) {
+	inv, err := inventoryFolder(dir, func(names []string) (map[string]bool, error) {
 		asked = slices.Clone(names)
 		return finvImage(names)(names) // yes to everything
 	}, "linux/amd64")
@@ -680,7 +689,7 @@ func TestInventoryNotAFolder(t *testing.T) {
 	for _, p := range []string{filepath.Join(dir, "file"), filepath.Join(dir, "pipe"), ""} {
 		done := make(chan [2]error, 1)
 		go func() {
-			_, a := InventoryFolder(p, nil, "linux/amd64")
+			_, a := inventoryFolder(p, nil, "linux/amd64")
 			_, b := FolderPrograms(p)
 			done <- [2]error{a, b}
 		}()

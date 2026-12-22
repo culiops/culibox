@@ -1031,7 +1031,7 @@ test("folders: the save's refusals (an overlap, too many) are shown in the Libra
 });
 
 test("folders on a Mac: a ticked folder says it is not shared, or waits for Apply, each with its own link; off a Mac nothing is asked", async () => {
-  // The words are typed from the plan's Words table (W20, W20p). The tick above holds the name, so neither line repeats it.
+  // The words are typed here (W20, W20p). The tick above holds the name, so neither line repeats it.
   for (const [state, words, link] of [
     ["not_shared", "Not shared with the box VM, so a box can't read it.", "Share this folder…"],
     ["pending", "Added to the box VM folders but not applied yet, so a box can't read it.", "Open VM folders"],

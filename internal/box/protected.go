@@ -96,7 +96,7 @@ func ToolsDirProtected(p string) ProtectedDir {
 		UnreadStep: unreadableToolsStep}
 }
 
-// unreadableToolsStep: draft, mine, not in the plan's Words table yet.
+// unreadableToolsStep ends a refusal over a program folder that cannot be read.
 const unreadableToolsStep = "make that folder readable or remove it from the Library"
 
 // ReadOnlyUse is dirs without the WriteOnly ones: the list for a path a box
