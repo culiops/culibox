@@ -888,7 +888,7 @@ func (r *Runner) finish(ctx context.Context, rj *runnerJob, root *os.Root, tree 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := MakeBin(root, tree, j.Programs, WrapperCode(j.Wrapper)); err != nil {
+	if err := MakeBin(root, tree, j.Entry, j.Vid, j.Programs, WrapperCode(j.Wrapper)); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

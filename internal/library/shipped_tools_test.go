@@ -1,14 +1,22 @@
 package library
 
 import (
+	"io/fs"
 	"net/url"
+	"os"
+	"os/exec"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/toolstore"
 )
 
-// The row's line for each shipped tool, gcloud too, so Task 14 finds its own.
+// The row's line for each shipped tool.
 var shippedToolLines = map[string]string{
 	"eksctl":     "Create and manage EKS clusters",
 	"terragrunt": "Run Terraform or OpenTofu across many modules",
@@ -109,7 +117,7 @@ func TestShippedToolsHaveADescription(t *testing.T) {
 			t.Errorf("%s: description %q, want %q", st.Name, st.Description, want)
 		}
 	}
-	for _, name := range []string{"eksctl", "terragrunt", "opentofu", "sops", "gitleaks"} {
+	for _, name := range []string{"eksctl", "terragrunt", "opentofu", "sops", "gitleaks", "gcloud"} {
 		if !seen[name] {
 			t.Errorf("%s is not listed", name)
 		}
@@ -124,5 +132,190 @@ func TestShippedToolsValidate(t *testing.T) {
 		if err := st.Spec.validate(OriginShipped); err != nil {
 			t.Errorf("%s: %v", st.Name, err)
 		}
+	}
+}
+
+// The weekly check reads the pins out of shipped_tools.go as text. A change of
+// the table's shape that it can no longer read fails here, not some Monday.
+func TestShippedToolPinsReadByScript(t *testing.T) {
+	var want []string
+	for _, st := range shippedTools {
+		for _, f := range st.Spec.Files {
+			want = append(want, strings.Join([]string{st.Name, st.Spec.Version, f.Arch, f.URL}, "\t"))
+		}
+	}
+	out, err := exec.Command("bash", "../../scripts/ci/shipped-tools.sh", "-p").Output()
+	if err != nil {
+		t.Fatalf("shipped-tools.sh -p: %v", err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !slices.Equal(got, want) {
+		t.Errorf("the script reads\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The shipped gitleaks and the one that scans this repository are bumped together.
+func TestShippedGitleaksMatchesCI(t *testing.T) {
+	b, err := os.ReadFile("../../scripts/ci/gitleaks-install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^version=(\S+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("scripts/ci/gitleaks-install.sh has no version= line")
+	}
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "gitleaks" })
+	if i < 0 {
+		t.Fatal("gitleaks is not a shipped tool")
+	}
+	if got := shippedTools[i].Spec.Version; got != string(m[1]) {
+		t.Errorf("shipped gitleaks is %s, scripts/ci/gitleaks-install.sh has %s", got, m[1])
+	}
+}
+
+// Where each pin downloads from: the repository's releases, or for gcloud the
+// publisher's own download folder. A bumped pin that points at a fork, another
+// project's release or another host fails here.
+func TestShippedToolPinsKeepTheirRepository(t *testing.T) {
+	from := map[string]string{
+		"eksctl":     "https://github.com/eksctl-io/eksctl/releases/download/",
+		"terragrunt": "https://github.com/gruntwork-io/terragrunt/releases/download/",
+		"opentofu":   "https://github.com/opentofu/opentofu/releases/download/",
+		"sops":       "https://github.com/getsops/sops/releases/download/",
+		"gitleaks":   "https://github.com/gitleaks/gitleaks/releases/download/",
+		"gcloud":     "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/",
+	}
+	for _, st := range shippedTools {
+		prefix, ok := from[st.Name]
+		if !ok {
+			t.Errorf("%s: name where it downloads from here", st.Name)
+			continue
+		}
+		for _, f := range st.Spec.Files {
+			if !strings.HasPrefix(f.URL, prefix) {
+				t.Errorf("%s %s: %s does not start with %s", st.Name, f.Arch, f.URL, prefix)
+			}
+		}
+	}
+}
+
+// gcloud ships without the Python it bundles: that folder alone holds names
+// that differ only in capitals, which the store refuses. Its programs then run
+// on the image's Python, through the wrapper.
+func TestShippedGcloudExcludesItsPython(t *testing.T) {
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "gcloud" })
+	if i < 0 {
+		t.Fatal("gcloud is not listed")
+	}
+	spec := shippedTools[i].Spec
+	if want := []string{"google-cloud-sdk/platform/bundledpythonunix"}; !slices.Equal(spec.Exclude, want) {
+		t.Errorf("exclude = %q, want %q", spec.Exclude, want)
+	}
+	for _, f := range spec.Files {
+		if f.Format != "tar.gz" || f.Strip != 1 {
+			t.Errorf("%s: format %q strip %d, want tar.gz and 1", f.Arch, f.Format, f.Strip)
+		}
+	}
+	want := []ToolProgram{{Name: "gcloud", Path: "bin/gcloud"}, {Name: "gsutil", Path: "bin/gsutil"}, {Name: "bq", Path: "bin/bq"}}
+	if !slices.Equal(spec.Programs, want) {
+		t.Errorf("programs = %v, want %v", spec.Programs, want)
+	}
+	if spec.Env != string(toolstore.WrapperGcloud) {
+		t.Errorf("env = %q, want the store's wrapper %q", spec.Env, toolstore.WrapperGcloud)
+	}
+	if spec.Notice != toolNoticeNoSignin {
+		t.Errorf("notice = %q, want %q", spec.Notice, toolNoticeNoSignin)
+	}
+	// Its hosts are a wildcard, which a row cannot add by name.
+	if len(spec.Hosts) != 0 {
+		t.Errorf("hosts = %v, want none", spec.Hosts)
+	}
+}
+
+// askedImage fails the test when the image cannot be asked. CheckPrograms only
+// logs that and leaves the fact out, which here would pass unchecked.
+type askedImage struct {
+	t     *testing.T
+	facts toolstore.Facts
+}
+
+func (a askedImage) answer(got map[string]bool, err error) (map[string]bool, error) {
+	if err != nil {
+		a.t.Errorf("the box image could not be asked: %v", err)
+	}
+	return got, err
+}
+
+func (a askedImage) Has(programs []string) (map[string]bool, error) {
+	return a.answer(a.facts.Has(programs))
+}
+
+func (a askedImage) HasPaths(paths []string) (map[string]bool, error) {
+	return a.answer(a.facts.HasPaths(paths))
+}
+
+func (a askedImage) Libraries() (map[string]bool, error) { return a.answer(a.facts.Libraries()) }
+
+// What only the real files can show: that no shipped program is for the wrong
+// processor or needs something the box image lacks. CULIBOX_TOOL_FILES is the
+// store's folder of one processor, <data>/tools/store/<arch>, and
+// CULIBOX_TOOL_IMAGE the box image docker has. A tool that is not installed
+// there is skipped. Nothing is downloaded and no program is run.
+func TestShippedToolHasNoFact(t *testing.T) {
+	dir := os.Getenv("CULIBOX_TOOL_FILES")
+	if dir == "" {
+		t.Skip("set CULIBOX_TOOL_FILES to a folder of installed tools")
+	}
+	image := os.Getenv("CULIBOX_TOOL_IMAGE")
+	if image == "" {
+		t.Fatal("set CULIBOX_TOOL_IMAGE to the box image: only it can say what a box has")
+	}
+	facts := toolstore.NewImageFacts(bundle.ImageProber{Docker: "docker", Image: image}, toolstore.DockerExec, "shipped-tool-test")
+	arch, err := facts.Arch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	checked := 0
+	for _, st := range shippedTools {
+		versions, err := fs.Glob(root.FS(), st.Name+"/*/files")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(versions) == 0 {
+			t.Logf("%s: not installed, not checked", st.Name)
+		}
+		var programs []toolstore.Program
+		for _, p := range st.Spec.Programs {
+			programs = append(programs, toolstore.Program(p))
+		}
+		for _, files := range versions {
+			checked++
+			found, err := toolstore.CheckPrograms(root, path.Dir(files), programs, string(arch), askedImage{t, facts})
+			if err != nil {
+				t.Errorf("%s: %v", path.Dir(files), err)
+			}
+			for _, f := range found {
+				t.Errorf("%s: %+v", path.Dir(files), f)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("no shipped tool is installed under %s", dir)
+	}
+}
+
+// Terragrunt runs Terraform or OpenTofu, so its row names both registries.
+func TestShippedTerragruntHosts(t *testing.T) {
+	i := slices.IndexFunc(shippedTools, func(st shippedTool) bool { return st.Name == "terragrunt" })
+	if i < 0 {
+		t.Fatal("terragrunt is not listed")
+	}
+	want := []string{"registry.terraform.io", "releases.hashicorp.com", "registry.opentofu.org"}
+	if got := shippedTools[i].Spec.Hosts; !slices.Equal(got, want) {
+		t.Errorf("hosts = %v, want %v", got, want)
 	}
 }

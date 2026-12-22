@@ -465,6 +465,13 @@ test("merge writes the picks, keeping each pick's tokens, and Save sends them", 
   ]);
 });
 
+test("an unchanged Save keeps a program folder pick and a tool pick, which the editor draws no row for", async () => {
+  const picks = [{ kind: "folder", name: "ops-bin" }, { kind: "mcp", name: "grafana" }, { kind: "tool", name: "opentofu" }];
+  const t = await openEdit({ docs: { "infra-prod": doc({ library: picks }) } });
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, picks);
+});
+
 test("the desktop saves two picks ticked in reverse order in the phone's order, so the page saved last never changes which server wins a name", async () => {
   const t = await openEdit({ docs: { "infra-prod": doc({ library: undefined }) } });
   toggle(entOf(t, "sentry"), false);

@@ -2351,6 +2351,40 @@ func TestPublishedDigest(t *testing.T) {
 	}
 }
 
+// gcloud runs on the image's own python3, not on the one it bundles, so its pin
+// names the Python versions it takes. This fails when a new base image or a new
+// gcloud leaves that range.
+func TestShippedGcloudPythonFitsTheImage(t *testing.T) {
+	// Debian's python3, by the release the image is built on.
+	pythons := map[string]string{"bookworm": "3.11"}
+	var final string
+	for _, in := range dockerfileInstructions() {
+		if strings.HasPrefix(in, "FROM ") {
+			final = in
+		}
+	}
+	m := regexp.MustCompile(`^FROM node:[0-9]+-([a-z]+)-slim@sha256:`).FindStringSubmatch(final)
+	if m == nil {
+		t.Fatalf("the final stage is not a node Debian image: %q", final)
+	}
+	python, ok := pythons[m[1]]
+	if !ok {
+		t.Fatalf("Debian %s: add its Python here", m[1])
+	}
+	low, high := library.ShippedToolPython("gcloud")
+	minor := func(v string) int {
+		rest, ok := strings.CutPrefix(v, "3.")
+		n, err := strconv.Atoi(rest)
+		if !ok || err != nil {
+			t.Fatalf("not a Python 3 version: %q", v)
+		}
+		return n
+	}
+	if got := minor(python); got < minor(low) || got > minor(high) {
+		t.Errorf("the image has Python %s; the shipped gcloud takes %s to %s", python, low, high)
+	}
+}
+
 // TestLibraryShippedVersionsMatchTheImage pins the Library's compiled table of
 // shipped MCP servers to the Dockerfile: a version bump there fails this test
 // until internal/library/shipped.go follows.

@@ -936,6 +936,10 @@ func TestDescribeLibraryRows(t *testing.T) {
 	if got := describe(rawRow{src: srcCred, a: "created", b: "library", c: "mcp/x", d: "web"}); got.What != "Added to the library: mcp/x" {
 		t.Errorf("no detail: %q", got.What)
 	}
+	// A kind is printed as it is stored.
+	if got := describe(rawRow{src: srcCred, a: "created", b: "library", c: "tool/opentofu", d: "web", e: "github.com @ 1.2.3"}); got.What != "Added to the library: tool/opentofu · github.com @ 1.2.3" {
+		t.Errorf("a tool: %q", got.What)
+	}
 }
 
 // An exchange row reads "MCP <entry> · <host> · <bytes> · <ms> ms · <word>". The

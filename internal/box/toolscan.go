@@ -1,0 +1,193 @@
+package box
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+)
+
+// What a library folder of programs is checked for beyond a context path: a
+// file or folder in it that is changed through another path, and its size.
+
+// HostMounts is this machine's mount table as one check of a folder read it
+// (ReadHostMounts). The zero value was never read, and what is asked of it is
+// an error.
+type HostMounts struct {
+	read bool
+	ms   []mountEntry // nil where the OS has no table (macOS)
+}
+
+// ReadHostMounts reads the mount table, all of it or an error: a mount left out
+// could be the one that leads to a folder a box can write. On an OS without a
+// table (see hostMountInfo) the result holds none.
+func ReadHostMounts() (HostMounts, error) {
+	if hostMountInfo == nil {
+		return HostMounts{read: true}, nil
+	}
+	b, err := hostMountInfo()
+	if err != nil {
+		return HostMounts{}, &mountTableError{err}
+	}
+	return ParseHostMounts(b)
+}
+
+// ParseHostMounts is ReadHostMounts for the bytes of a table.
+func ParseHostMounts(b []byte) (HostMounts, error) {
+	ms, err := parseMountTable(b)
+	if err != nil {
+		return HostMounts{}, &mountTableError{err}
+	}
+	return HostMounts{read: true, ms: ms}, nil
+}
+
+var errMountsNotRead = &mountTableError{errors.New("it was not read")}
+
+// below is a mount point strictly below the folder p, a file mounted there
+// included, or "". p is a physical path, as the table's are.
+func (h HostMounts) below(p string) string {
+	for _, m := range h.ms {
+		if rel, ok := relUnder(m.point, p); ok && rel != "." {
+			return m.point
+		}
+	}
+	return ""
+}
+
+// MountedAt reports whether something is mounted at p itself.
+func (h HostMounts) MountedAt(p string) bool {
+	return slices.ContainsFunc(h.ms, func(m mountEntry) bool { return m.point == p })
+}
+
+// MountsIn reports whether something is mounted strictly below the folder dir.
+func (h HostMounts) MountsIn(dir string) bool { return h.below(dir) != "" }
+
+// Alias reports whether p is dir, or is in it, under another path: a bind mount
+// shows one folder at two places, and neither the spelling nor the parents of
+// one say so (#308, wsAlias). What two paths say by themselves is not asked
+// here, that is clone.BoxOwned. p need not exist. Without a mount table there
+// are no such mounts and the answer is no.
+func (h HostMounts) Alias(p, dir string) (bool, error) {
+	if !h.read {
+		return false, errMountsNotRead
+	}
+	if h.ms == nil {
+		return false, nil
+	}
+	pw, err := WalkPath(p)
+	if err != nil {
+		return false, err
+	}
+	dw, err := WalkPath(dir)
+	if err != nil {
+		return false, err
+	}
+	// What is not there yet is where its nearest folder is, and only a folder
+	// that is there can be compared on disk.
+	real := pw.Folder
+	for {
+		_, err := os.Lstat(real)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false, err
+		}
+		real = filepath.Dir(real)
+	}
+	rel, err := wsAlias(h.ms, real, dw.Folder)
+	return rel != "", err
+}
+
+// ToolScan is what ScanToolFolder found. A path in it is the first one of its
+// kind, in walk order, or "".
+type ToolScan struct {
+	Entries int // everything seen, the folder itself included
+	Direct  int // entries directly in the folder
+	// HardLink is a regular file with more than one name: a write through the
+	// other name changes the program.
+	HardLink string
+	// MountPoint is a folder or file in the folder where something else is
+	// mounted. A scan that finds one in the mount table reports nothing else.
+	MountPoint string
+	IPC        string // a unix socket or named pipe
+}
+
+var (
+	// ErrToolFolderTooLarge marks a folder with more entries than a scan reads.
+	ErrToolFolderTooLarge = errors.New("too large to scan")
+	// ErrToolFolderUnreadable marks a folder with something in it that CuliBox
+	// cannot read.
+	ErrToolFolderUnreadable = errors.New("cannot be read")
+)
+
+// ScanToolFolder walks the folder p once, no symlink followed, over at most
+// socketScanMaxEntries entries. It fails closed: a tree over the limit and a
+// folder it cannot read are errors, because either could hide what it looks
+// for, and an error comes with no result.
+//
+// Mounts are read from the mount table, which also shows one from the same
+// disk. Without a table (macOS) a folder on another device is one. Only a
+// folder's device is compared: on an overlay file system the files of one plain
+// folder can be on another device than the folder.
+func ScanToolFolder(p string, mounts HostMounts) (ToolScan, error) {
+	if !mounts.read {
+		return ToolScan{}, errMountsNotRead
+	}
+	if point := mounts.below(p); point != "" {
+		return ToolScan{MountPoint: point}, nil
+	}
+	var scan ToolScan
+	var top *syscall.Stat_t
+	unreadable := func(path string, err error) error {
+		return fmt.Errorf("%s %q: %q %w: %q", ToolFolderKind, p, path, ErrToolFolderUnreadable, err)
+	}
+	err := filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return unreadable(path, err)
+		}
+		if scan.Entries >= socketScanMaxEntries {
+			return fmt.Errorf("%s %q: %w (over %d entries)", ToolFolderKind, p, ErrToolFolderTooLarge, socketScanMaxEntries)
+		}
+		scan.Entries++
+		if path != p && filepath.Dir(path) == p {
+			scan.Direct++
+		}
+		fi, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) && path != p && !d.IsDir() {
+			return nil // deleted since its folder was listed: an editor's temporary file
+		}
+		if err != nil {
+			return unreadable(path, err)
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return unreadable(path, errors.New("no device and link count"))
+		}
+		if path == p {
+			if !fi.IsDir() {
+				return unreadable(path, syscall.ENOTDIR)
+			}
+			top = st
+		}
+		switch {
+		case fi.IsDir() && mounts.ms == nil && st.Dev != top.Dev:
+			if scan.MountPoint == "" {
+				scan.MountPoint = path
+			}
+			return fs.SkipDir
+		case fi.Mode().IsRegular() && st.Nlink > 1 && scan.HardLink == "":
+			scan.HardLink = path
+		case fi.Mode()&(fs.ModeSocket|fs.ModeNamedPipe) != 0 && scan.IPC == "":
+			scan.IPC = path
+		}
+		return nil
+	})
+	if err != nil {
+		return ToolScan{}, err
+	}
+	return scan, nil
+}

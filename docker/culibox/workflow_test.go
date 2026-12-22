@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -379,6 +380,226 @@ func TestClaudeCodeStableWorkflowOnlyReports(t *testing.T) {
 	} {
 		if !strings.Contains(wf, want) {
 			t.Errorf("workflow lacks %q", want)
+		}
+	}
+}
+
+const (
+	shippedToolsWorkflowPath = "../../.github/workflows/shipped-tools.yml"
+	shippedToolsScriptPath   = "../../scripts/ci/shipped-tools.sh"
+)
+
+// shippedToolsViolations is what the weekly check of the shipped tool pins must
+// hold besides the rules of every workflow: two triggers, one write grant (the
+// issue), and no upstream or event text expanded into a script.
+func shippedToolsViolations(content string) []string {
+	const name = "shipped-tools.yml"
+	bad := checkWorkflowSupplyChain(name, content)
+	code := workflowCode(content)
+	if !regexp.MustCompile(`(?m)^on:\n  schedule:\n    - cron: "[^"\n]+"\n  workflow_dispatch:\n\n?permissions:\n  contents: read\n`).MatchString(code) {
+		bad = append(bad, name+": the triggers must be a schedule and workflow_dispatch alone, with a top-level `contents: read`")
+	}
+	var grants []string
+	for _, l := range parseWorkflow(content) {
+		if m := wfWriteScope.FindStringSubmatch(l.text); m != nil {
+			grants = append(grants, fmt.Sprintf("job=%s perms=%v %s", l.job, l.inPerms, m[1]))
+		}
+		if l.inScript || wfSingleRunKey.MatchString(l.text) {
+			if strings.Contains(l.text, "${{") {
+				bad = append(bad, fmt.Sprintf("%s:%d: an expression inside run:", name, l.n))
+			}
+		}
+	}
+	if len(grants) != 1 || grants[0] != "job=check perms=true issues" {
+		bad = append(bad, fmt.Sprintf("%s: the one write grant must be issues in job check, got %v", name, grants))
+	}
+	for _, banned := range []string{
+		"pull_request", "write-all", "git push", "git commit", "github.event.", "secrets.",
+	} {
+		if strings.Contains(code, banned) {
+			bad = append(bad, fmt.Sprintf("%s: must not contain %q", name, banned))
+		}
+	}
+	for _, want := range []string{
+		"\n    if: github.ref == 'refs/heads/main'\n",
+		"persist-credentials: false",
+		"run: bash scripts/ci/shipped-tools.sh -i",
+	} {
+		if !strings.Contains(code, want) {
+			bad = append(bad, fmt.Sprintf("%s: lacks %q", name, want))
+		}
+	}
+	return bad
+}
+
+// The weekly check of the shipped pins only REPORTS, as the Claude Code one does:
+// a new pin is a reviewed change, since the tool runs inside a box.
+func TestShippedToolsWorkflowOnlyReports(t *testing.T) {
+	b, err := os.ReadFile(shippedToolsWorkflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(b)
+	for _, msg := range shippedToolsViolations(wf) {
+		t.Error(msg)
+	}
+
+	// Each mutation must be reported for its own reason, or the guard is worth
+	// nothing.
+	replace := func(old, repl string) string {
+		if !strings.Contains(wf, old) {
+			t.Fatalf("shipped-tools.yml lacks %q", old)
+		}
+		return strings.Replace(wf, old, repl, 1)
+	}
+	const run = "run: bash scripts/ci/shipped-tools.sh -i"
+	for what, tc := range map[string]struct{ wf, want string }{
+		"an unpinned action":  {regexp.MustCompile(`@[0-9a-f]{40}`).ReplaceAllString(wf, "@v7"), "not pinned"},
+		"a pull_request":      {replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"), `"pull_request"`},
+		"a push trigger":      {replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n"), "the triggers must be"},
+		"contents: write":     {replace("      contents: read\n", "      contents: write\n"), "the one write grant"},
+		"another write grant": {replace("      issues: write\n", "      issues: write\n      actions: write\n"), "the one write grant"},
+		"a top-level write":   {replace("  contents: read\n", "  contents: read\n  issues: write\n"), "a write grant is allowed only"},
+		"credentials kept":    {replace("persist-credentials: false", "persist-credentials: true"), "persist-credentials"},
+		"any branch":          {replace("    if: github.ref == 'refs/heads/main'\n", ""), "lacks"},
+		"an expression":       {replace(run, run+" ${{ github.ref_name }}"), "an expression inside run:"},
+		// A second step, so the wanted run line is still there.
+		"an expression in a block": {wf + "      - run: |\n          echo ${{ github.ref_name }}\n", "an expression inside run:"},
+	} {
+		if got := strings.Join(shippedToolsViolations(tc.wf), "\n"); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a violation with %q, got %q", what, tc.want, got)
+		}
+	}
+}
+
+// The only calls of gh the script may make, as what follows `gh ` on the line.
+// The API read is given to the end of its line: a flag such as -f or --input
+// turns it into a write. The others are prefixes, and their flags are its own.
+var (
+	shippedToolsGhRead   = `api "repos/$repo/releases?per_page=$per_page"); then break; fi`
+	shippedToolsGhIssues = []string{
+		"issue list --state open ",
+		"issue create --title ",
+		`issue edit "$open" --title `,
+		`issue close "$open" --comment `,
+	}
+	wfGhWord = regexp.MustCompile(`\bgh\b`)
+)
+
+// The one fetch that is no gh call: gcloud's components manifest. The line and
+// the address are given whole, so no flag and no other address gets in.
+const (
+	shippedToolsCurlRead = `if json=$(curl -fsS --proto =https --max-time 60 --max-filesize 5000000 "$gcloud_manifest"); then break; fi`
+	shippedToolsManifest = `gcloud_manifest=https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json`
+)
+
+// shippedToolsScriptViolations is what the weekly check's script must hold: it
+// has the one token that can write, so it looks up its own issue by title and it
+// never writes code or fetches anything but the release lists and gcloud's
+// manifest.
+func shippedToolsScriptViolations(script string) []string {
+	const name = "shipped-tools.sh"
+	var bad []string
+	code := workflowCode(script)
+	for _, want := range []string{"--search 'in:title", "--author app/github-actions"} {
+		if !strings.Contains(code, want) {
+			bad = append(bad, fmt.Sprintf("%s: lacks %q", name, want))
+		}
+	}
+	for _, banned := range []string{"git ", "wget", "eval "} {
+		if strings.Contains(code, banned) {
+			bad = append(bad, fmt.Sprintf("%s: must not contain %q", name, banned))
+		}
+	}
+	curls, addresses := 0, 0
+	for _, line := range strings.Split(code, "\n") {
+		if n := strings.Count(line, "curl"); n > 0 {
+			curls += n
+			if strings.TrimSpace(line) != shippedToolsCurlRead {
+				bad = append(bad, fmt.Sprintf("%s: not the known curl: %q", name, strings.TrimSpace(line)))
+			}
+		}
+		if strings.Contains(line, "gcloud_manifest") {
+			switch strings.TrimSpace(line) {
+			case shippedToolsManifest:
+				addresses++
+			case shippedToolsCurlRead:
+			default:
+				bad = append(bad, fmt.Sprintf("%s: gcloud_manifest is set once and only fetched: %q", name, strings.TrimSpace(line)))
+			}
+		}
+		for _, at := range wfGhWord.FindAllStringIndex(line, -1) {
+			rest := strings.TrimLeft(line[at[1]:], " ")
+			known := rest == shippedToolsGhRead || slices.ContainsFunc(shippedToolsGhIssues, func(call string) bool {
+				return strings.HasPrefix(rest, call)
+			})
+			if !known {
+				bad = append(bad, fmt.Sprintf("%s: not one of the known gh calls: %q", name, strings.TrimSpace(line)))
+			}
+		}
+	}
+	if curls != 1 || addresses != 1 {
+		bad = append(bad, fmt.Sprintf("%s: %d curl and %d manifest address, want one each", name, curls, addresses))
+	}
+	return bad
+}
+
+func TestShippedToolsScriptOnlyReports(t *testing.T) {
+	b, err := os.ReadFile(shippedToolsScriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	for _, msg := range shippedToolsScriptViolations(script) {
+		t.Error(msg)
+	}
+
+	const read = `gh api "repos/$repo/releases?per_page=$per_page"`
+	if !strings.Contains(script, read) {
+		t.Fatalf("shipped-tools.sh lacks %q", read)
+	}
+	flagged := func(flag string) string { return strings.Replace(script, read, read+" "+flag, 1) }
+	for what, mutated := range map[string]string{
+		"a release":             script + "gh release create v1\n",
+		"a quoted gh":           script + "\"gh\" release create v1\n",
+		"through command":       script + "command gh release delete v1\n",
+		"a continued line":      script + "gh \\\n  release create v1\n",
+		"a label":               script + "gh label create x\n",
+		"after a known call":    script + "gh issue close \"$open\" --comment x; gh release create v1\n",
+		"another API call":      script + "gh api repos/o/r/issues -f title=x\n",
+		"a field on the read":   flagged("-f title=x"),
+		"a typed field":         flagged("-F title=x"),
+		"a long field":          flagged("--field title=x"),
+		"an input":              flagged("--input body.json"),
+		"a method":              flagged("-XDELETE"),
+		"a flag before the url": strings.Replace(script, read, `gh api -f a=b "repos/$repo/releases?per_page=$per_page"`, 1),
+	} {
+		got := strings.Join(shippedToolsScriptViolations(mutated), "\n")
+		if !strings.Contains(got, "not one of the known gh calls") {
+			t.Errorf("%s: want an unknown gh call, got %q", what, got)
+		}
+	}
+
+	const fetch = `curl -fsS --proto =https --max-time 60 --max-filesize 5000000 "$gcloud_manifest"`
+	if !strings.Contains(script, fetch) || !strings.Contains(script, shippedToolsManifest) {
+		t.Fatalf("shipped-tools.sh lacks %q or %q", fetch, shippedToolsManifest)
+	}
+	refetched := func(old, repl string) string { return strings.Replace(script, old, repl, 1) }
+	for what, tc := range map[string]struct{ script, want string }{
+		"a second curl":        {script + "curl -fsS https://example.com\n", "not the known curl"},
+		"the same curl twice":  {script + shippedToolsCurlRead + "\n", "want one each"},
+		"no curl":              {refetched(shippedToolsCurlRead, "true"), "want one each"},
+		"through command":      {script + "command curl https://example.com\n", "not the known curl"},
+		"a followed redirect":  {refetched(fetch, fetch+" -L"), "not the known curl"},
+		"a body to send":       {refetched(fetch, fetch+" -d @secrets"), "not the known curl"},
+		"a file to write":      {refetched(fetch, fetch+" -o tool.tar.gz"), "not the known curl"},
+		"run as a script":      {refetched(fetch, fetch+" | sh"), "not the known curl"},
+		"another address":      {refetched("components-2.json", "google-cloud-cli.tar.gz"), "set once and only fetched"},
+		"an address set later": {script + "gcloud_manifest=https://example.com\n", "set once and only fetched"},
+		"an address read in":   {script + "read -r gcloud_manifest\n", "set once and only fetched"},
+	} {
+		if got := strings.Join(shippedToolsScriptViolations(tc.script), "\n"); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a violation with %q, got %q", what, tc.want, got)
 		}
 	}
 }
@@ -1614,6 +1835,7 @@ func TestCIWorkflow(t *testing.T) {
 		"sh scripts/ci/install-grype_test.sh",
 		"sh scripts/ci/install-syft_test.sh",
 		"sh scripts/ci/image-scan-report_test.sh",
+		"bash scripts/ci/shipped-tools_test.sh",
 		// The custom private-identifier rules are tested with the pinned scanner, and
 		// the run fails (not skips) when the scanner is missing.
 		"GITLEAKS_RULES_TEST_REQUIRE=1 bash scripts/ci/gitleaks-rules_test.sh",

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -513,7 +514,7 @@ func importedTool(t *testing.T) (*os.Root, string) {
 
 func TestMakeBin(t *testing.T) {
 	root, tree := importedTool(t)
-	err := MakeBin(root, treeRel, []Program{{Name: "tofu", Path: "pkg/tofu"}, {Name: "tofu-latest", Path: "latest"}}, WrapperNone)
+	err := MakeBin(root, treeRel, "", "", []Program{{Name: "tofu", Path: "pkg/tofu"}, {Name: "tofu-latest", Path: "latest"}}, WrapperNone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +571,7 @@ func TestMakeBinRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got := wantImportCode(t, MakeBin(root, treeRel, c.programs, WrapperNone), c.code)
+			got := wantImportCode(t, MakeBin(root, treeRel, "", "", c.programs, WrapperNone), c.code)
 			if strings.ContainsAny(got.Detail, "\n\u202e\u2028") || strings.Contains(got.Detail, `go"ne`) {
 				t.Errorf("the detail holds raw text: %s", got.Detail)
 			}
@@ -585,11 +586,123 @@ func TestMakeBinRefuses(t *testing.T) {
 // to a plain link: the tool would run without what the wrapper sets.
 func TestMakeBinUnknownWrapper(t *testing.T) {
 	root, tree := importedTool(t)
-	if err := MakeBin(root, treeRel, []Program{{"tofu", "pkg/tofu"}}, "nosuch"); err == nil {
+	if err := MakeBin(root, treeRel, "tofu", "1.0.0", []Program{{"tofu", "pkg/tofu"}}, "nosuch"); err == nil {
 		t.Fatal("an unknown wrapper was accepted")
 	}
 	if _, err := os.Lstat(filepath.Join(tree, "bin")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a bin folder was made: %v", err)
+	}
+}
+
+// The programs of a fake google-cloud-sdk, each of which prints what it was
+// started with.
+func gcloudTree(t *testing.T) (*os.Root, string, []Program) {
+	t.Helper()
+	root, dir := importRoot(t)
+	entries := []importEntry{dirEntry("files/"), dirEntry("files/bin/")}
+	var programs []Program
+	for _, name := range []string{"gcloud", "gsutil", "bq"} {
+		body := "#!/bin/sh\necho ran=" + name + ` python="$CLOUDSDK_PYTHON" config="$CLOUDSDK_CONFIG"` +
+			` reporting="$CLOUDSDK_CORE_DISABLE_USAGE_REPORTING" updates="$CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK"` +
+			` pycache="$PYTHONPYCACHEPREFIX"` + "\n" + `for a do echo "arg=$a"; done` + "\n"
+		entries = append(entries, importEntry{name: "files/bin/" + name, typ: tar.TypeReg, body: body, mode: 0o755})
+		programs = append(programs, Program{Name: name, Path: "bin/" + name})
+	}
+	if _, err := Import(bytes.NewReader(importTar(t, entries...)), root, treeRel, DefaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+	return root, filepath.Join(dir, treeRel), programs
+}
+
+func TestShippedGcloudWrapper(t *testing.T) {
+	root, tree, programs := gcloudTree(t)
+	if err := MakeBin(root, treeRel, "gcloud", "595.0.0", programs, WrapperGcloud); err != nil {
+		t.Fatal(err)
+	}
+	const lines = `#!/bin/sh
+export CLOUDSDK_PYTHON=/usr/bin/python3
+export CLOUDSDK_CONFIG="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
+export CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true
+export CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=true
+export PYTHONPYCACHEPREFIX="$HOME/.cache/culibox-tools/pycache"
+`
+	for _, p := range programs {
+		at := filepath.Join(tree, "bin", p.Name)
+		fi, err := os.Lstat(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o500 {
+			t.Errorf("bin/%s: mode %v, want a file of 0500", p.Name, fi.Mode())
+		}
+		b, err := os.ReadFile(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := lines + "exec '/opt/culibox-tools/gcloud/595.0.0/files/bin/" + p.Name + `' "$@"` + "\n"
+		if string(b) != want {
+			t.Errorf("bin/%s =\n%s\nwant\n%s", p.Name, b, want)
+		}
+
+		// Run it, with the box's path to the version pointed at this tree.
+		script := strings.Replace(string(b), "/opt/culibox-tools/gcloud/595.0.0", tree, 1)
+		for _, c := range []struct{ preset, config string }{{"", "/nohome/.config/gcloud"}, {"/own/config", "/own/config"}} {
+			cmd := exec.Command("sh", "-c", script, "sh", "a b", "$HOME", "")
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nohome", "CLOUDSDK_PYTHON=/elsewhere/python"}
+			if c.preset != "" {
+				cmd.Env = append(cmd.Env, "CLOUDSDK_CONFIG="+c.preset)
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bin/%s: %v\n%s", p.Name, err, out)
+			}
+			want := "ran=" + p.Name + " python=/usr/bin/python3 config=" + c.config +
+				" reporting=true updates=true pycache=/nohome/.cache/culibox-tools/pycache\narg=a b\narg=$HOME\narg=\n"
+			if string(out) != want {
+				t.Errorf("bin/%s printed\n%s\nwant\n%s", p.Name, out, want)
+			}
+		}
+	}
+}
+
+// The path of a program is text in a shell script, so a quote in it must stay
+// text.
+func TestShippedGcloudWrapperQuotesThePath(t *testing.T) {
+	root, dir := importRoot(t)
+	const name = `it's $(id)`
+	if _, err := Import(bytes.NewReader(importTar(t, importEntry{name: "files/" + name, typ: tar.TypeReg, body: "#!/bin/sh\necho ran\n", mode: 0o755})), root, treeRel, DefaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeBin(root, treeRel, "gcloud", "1", []Program{{"x", name}}, WrapperGcloud); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, treeRel, "bin/x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(b), "/opt/culibox-tools/gcloud/1", filepath.Join(dir, treeRel), 1)
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nohome"}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ran\n" {
+		t.Errorf("the wrapper printed %q, %v", out, err)
+	}
+}
+
+// The entry and the version id are part of the path the wrapper starts.
+func TestMakeBinWrapperNeedsItsVersion(t *testing.T) {
+	for name, at := range map[string]struct{ entry, vid string }{
+		"no entry":               {"", "1"},
+		"no version":             {"gcloud", ""},
+		"an entry that climbs":   {"..", "1"},
+		"a version with a quote": {"gcloud", "1'"},
+	} {
+		root, tree, programs := gcloudTree(t)
+		if err := MakeBin(root, treeRel, at.entry, at.vid, programs, WrapperGcloud); err == nil {
+			t.Errorf("%s: a wrapper was made", name)
+		}
+		if _, err := os.Lstat(filepath.Join(tree, "bin")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: a bin folder was made: %v", name, err)
+		}
 	}
 }
 
@@ -611,7 +724,7 @@ func TestImportedToolIsPlaced(t *testing.T) {
 	if _, err := Import(bytes.NewReader(stream), root, rel, DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	if err := MakeBin(root, rel, []Program{{"tofu", "tofu"}}, WrapperNone); err != nil {
+	if err := MakeBin(root, rel, "", "", []Program{{"tofu", "tofu"}}, WrapperNone); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Place("amd64", "opentofu", "1.0.0", rel, Record{}); err != nil {
@@ -633,7 +746,7 @@ func TestImportLongestLinkChain(t *testing.T) {
 	if _, err := Import(bytes.NewReader(importTar(t, entries...)), root, treeRel, DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	if err := MakeBin(root, treeRel, []Program{{"x", "l8"}}, WrapperNone); err != nil {
+	if err := MakeBin(root, treeRel, "", "", []Program{{"x", "l8"}}, WrapperNone); err != nil {
 		t.Error(err)
 	}
 }

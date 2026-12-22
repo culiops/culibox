@@ -39,14 +39,15 @@ const (
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
 // (Needs.Recipe). Version 4 adds the plugin kind. Version 5 adds the "host"
 // source of a skill or plugin copied from this machine. Version 6 adds the
-// folder kind. The file is written as version 6 only while a row is a folder,
+// folder kind. Version 7 adds the tool kind. The file is written as version 7
+// only while a row is a tool, as version 6 only while a row is a folder,
 // as version 5 only while a row has a host source, as version 4 only while a row
 // is a plugin, as version 3 only while a row carries
 // a recipe, as version 2 only while a row carries an auth, and as version 1
 // otherwise, so a file with none of them stays readable by a build that knows
 // only version 1. An older build reads a newer version as "newer", never as
 // "damaged", and never rewrites the file without the plugin or the recipe.
-var FormatVersion = 6
+var FormatVersion = 7
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
@@ -55,7 +56,7 @@ func maxPerKind(k Kind) int {
 		return maxPlugins
 	case KindApp:
 		return 0 // an app is never added
-	case KindMCP, KindSkill, KindFolder:
+	case KindMCP, KindSkill, KindFolder, KindTool:
 		return MaxPerKind
 	}
 	return 0 // a kind this build does not know holds nothing
@@ -547,6 +548,10 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		if filesDir != "" {
 			return errors.New("library: a folder entry holds no files: boxes read the folder itself")
 		}
+	case KindTool:
+		if filesDir != "" {
+			return errors.New("library: a tool entry holds no files: its programs are in the tool store")
+		}
 	case KindApp:
 		// Validate refuses an added app above; this arm keeps the switch
 		// explicit for every kind: an app comes from the catalog, never an Add.
@@ -951,6 +956,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowIsFolder) {
 		version = 6
 	}
+	if slices.ContainsFunc(rows, rowIsTool) {
+		version = 7
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -1022,6 +1030,16 @@ func rowIsFolder(raw json.RawMessage) bool {
 		Kind Kind `json:"kind"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindFolder
+}
+
+// rowIsTool reports whether a row of the file is a tool: an entry this build
+// marshalled, or a kept row it did not load. An older build would not know the
+// kind, so the file is then written as 7, which that reader refuses as newer.
+func rowIsTool(raw json.RawMessage) bool {
+	var r struct {
+		Kind Kind `json:"kind"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Kind == KindTool
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -1097,6 +1115,10 @@ func (e Entry) clone() Entry {
 		f := *e.Facts
 		f.BoxHas = slices.Clone(f.BoxHas)
 		e.Facts = &f
+	}
+	if e.Tool != nil {
+		t := e.Tool.clone()
+		e.Tool = &t
 	}
 	return e
 }

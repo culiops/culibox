@@ -1736,3 +1736,15 @@ func TestStoreLog(t *testing.T) {
 		}
 	}
 }
+
+// The wrapper starts the program where a box sees this entry and version.
+func TestRunnerWrapsGcloud(t *testing.T) {
+	g := newJobRig(t)
+	j := toolJob("gcloud")
+	j.Wrapper = string(WrapperGcloud)
+	g.wantDone(g.submit(j))
+	b, err := os.ReadFile(filepath.Join(g.dir, "store/amd64/gcloud/1.2.3/bin/tool"))
+	if err != nil || !strings.HasSuffix(string(b), "exec '/opt/culibox-tools/gcloud/1.2.3/files/bin/tool' \"$@\"\n") {
+		t.Errorf("bin/tool = %q, %v", b, err)
+	}
+}

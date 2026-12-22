@@ -693,7 +693,7 @@ func TestStoreSweepVersions(t *testing.T) {
 	if err := os.MkdirAll(mcpDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	unknownKind := filepath.Join(ts.data, DirName, "versions", "tool", "p")
+	unknownKind := filepath.Join(ts.data, DirName, "versions", "widget", "p")
 	if err := os.MkdirAll(unknownKind, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -790,8 +790,8 @@ func fileVersion(t *testing.T, data string) int {
 
 func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	ts := newTestStore(t)
-	if FormatVersion != 6 {
-		t.Fatalf("FormatVersion = %d, want 6", FormatVersion)
+	if FormatVersion != 7 {
+		t.Fatalf("FormatVersion = %d, want 7", FormatVersion)
 	}
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
 		t.Fatal(err)
@@ -1971,7 +1971,7 @@ func TestStoreFormatVersionsOneToFolderLoad(t *testing.T) {
 	if err := os.MkdirAll(lib, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for v := 1; v <= 7; v++ {
+	for v := 1; v <= 8; v++ {
 		if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d,"entries":[]}`, v), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1979,11 +1979,11 @@ func TestStoreFormatVersionsOneToFolderLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v <= 6 && s.LoadErr() != nil {
+		if v <= 7 && s.LoadErr() != nil {
 			t.Errorf("version %d: LoadErr = %v", v, s.LoadErr())
 		}
-		if v == 7 && !errors.Is(s.LoadErr(), ErrNewerFile) {
-			t.Errorf("version 7: LoadErr = %v, want ErrNewerFile", s.LoadErr())
+		if v == 8 && !errors.Is(s.LoadErr(), ErrNewerFile) {
+			t.Errorf("version 8: LoadErr = %v, want ErrNewerFile", s.LoadErr())
 		}
 	}
 }

@@ -344,7 +344,7 @@ func TestConfigRefusesAppPick(t *testing.T) {
 	if !strings.Contains(err.Error(), "apps are turned on from the project's Apps block") {
 		t.Fatalf("error = %q", err)
 	}
-	if want := []string{"mcp", "skill", "plugin", "folder"}; !slices.Equal(LibraryPickKinds, want) {
+	if want := []string{"mcp", "skill", "plugin", "folder", "tool"}; !slices.Equal(LibraryPickKinds, want) {
 		t.Fatalf("LibraryPickKinds = %v, want %v", LibraryPickKinds, want)
 	}
 }
@@ -374,5 +374,25 @@ func TestValidateLibraryFolderPick(t *testing.T) {
 	err = validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindFolder, Name: "f", Tokens: []string{"t"}}))
 	if err == nil || !strings.Contains(err.Error(), "a token applies only to an mcp entry") {
 		t.Fatalf("a token on a folder pick: %v", err)
+	}
+}
+
+// A tool is a kind a project may pick; it takes no token, and the refusal of a
+// kind nobody knows names every kind a pick may have.
+func TestConfigLibraryToolPick(t *testing.T) {
+	if LibraryKindTool != "tool" {
+		t.Fatalf("LibraryKindTool = %q", LibraryKindTool)
+	}
+	if err := validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindTool, Name: "x"})); err != nil {
+		t.Fatalf("a tool pick: %v", err)
+	}
+	err := validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindTool, Name: "x", Tokens: []string{"t"}}))
+	var fe *FieldError
+	if err == nil || !errors.As(err, &fe) || fe.Path != "library[0]" || !strings.Contains(err.Error(), "a token applies only to an mcp entry") {
+		t.Fatalf("a token on a tool pick: %v", err)
+	}
+	err = validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: "widget", Name: "x"}))
+	if err == nil || !strings.Contains(err.Error(), "(want mcp|skill|plugin|folder|tool)") {
+		t.Fatalf("an unknown kind: %v", err)
 	}
 }
