@@ -142,6 +142,9 @@ func TestWorkspaceMountTableUnreadable(t *testing.T) {
 	if got := ProtectedOverlap(ws, two); !strings.Contains(got, "denied") || !strings.Contains(got, ToolFolderKind) {
 		t.Errorf("reason = %q, want one that names the %s and the cause", got, ToolFolderKind)
 	}
+	if got := ProtectedOverlap(ws, two); strings.Contains(got, unreadableToolsStep) {
+		t.Errorf("reason = %q: the folder is not what cannot be read", got)
+	}
 	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
 	read = hostMountInfo
 	hostMountInfo = func() ([]byte, error) { reads++; return read() }
@@ -155,6 +158,28 @@ func TestWorkspaceMountTableUnreadable(t *testing.T) {
 	}
 	if got := ProtectedOverlap(ws, []ProtectedDir{ToolsDirProtected(filepath.Join(base, "loop"))}); got != "" {
 		t.Errorf("a looped folder refuses another workspace: %s", got)
+	}
+}
+
+// One program folder that cannot be read refuses every workspace, so the refusal
+// says what to do with it.
+func TestUnreadableToolsFolderSaysTheStep(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
+	base := ctxTmp(t)
+	locked, ws := filepath.Join(base, "locked"), filepath.Join(base, "ws")
+	tools := filepath.Join(locked, "tools")
+	mkdirs(t, tools, ws)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	got := ProtectedOverlap(ws, []ProtectedDir{ToolsDirProtected(tools)})
+	if !strings.Contains(got, "a "+ToolFolderKind+" in the library ("+tools+")") || !strings.Contains(got, "permission denied") ||
+		!strings.HasSuffix(got, "; make it readable or remove it from the Library") {
+		t.Errorf("reason = %q, want the folder, the cause and the step", got)
 	}
 }
 

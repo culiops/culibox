@@ -102,6 +102,13 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	return rel != "", err
 }
 
+// unreadDirError is a protected directory whose path cannot be read, so nothing
+// can be compared with it.
+type unreadDirError struct{ err error }
+
+func (e *unreadDirError) Error() string { return e.err.Error() }
+func (e *unreadDirError) Unwrap() error { return e.err }
+
 // overlap says how ws, a resolved path, shows dir or a part of it under another
 // path: "it is", "it is inside", "it contains", or "" when it does not. A part
 // of dir in ws reads as "it contains", a part of ws in dir as "it is inside".
@@ -109,7 +116,7 @@ func (h HostMounts) overlap(ws, dir string) (string, error) {
 	if _, err := WalkPath(dir); errors.Is(err, syscall.ELOOP) {
 		return "", nil // it leads to no folder now
 	} else if err != nil {
-		return "", err
+		return "", &unreadDirError{err}
 	}
 	in, err := h.Alias(ws, dir)
 	if err != nil {

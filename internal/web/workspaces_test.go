@@ -288,3 +288,51 @@ func TestWorkspaceRoutesMarkCwdOverToolsFolder(t *testing.T) {
 		t.Errorf("check: %v %q %q, want %q", ok, reason, code, want)
 	}
 }
+
+// The picker asks about every folder of the home, and reads the mount table once
+// for all of them, and again at the next request.
+func TestWorkspacePickerReadsTheMountTableOnce(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"a", "b", "c", "tools"} {
+		mustMkdir(t, filepath.Join(home, d))
+	}
+	tools := []box.ProtectedDir{box.ToolsDirProtected(filepath.Join(home, "tools"))}
+	old, reads := readHostMounts, 0
+	t.Cleanup(func() { readHostMounts = old })
+	var fail error
+	readHostMounts = func() (box.HostMounts, error) {
+		if reads++; fail != nil {
+			return box.HostMounts{}, fail
+		}
+		return old()
+	}
+	for request := 1; request <= 2; request++ {
+		boxable := 0
+		for _, w := range listWorkspaces(home, tools, nil) {
+			if w.Boxable {
+				boxable++
+			}
+		}
+		if boxable != 3 || reads != request {
+			t.Errorf("request %d: %d folders boxable, %d reads; want 3 and %d", request, boxable, reads, request)
+		}
+	}
+	// A failed read is the answer for every folder, not asked again for each.
+	reads, fail = 0, errors.New("denied")
+	for _, w := range listWorkspaces(home, tools, nil) {
+		if w.Boxable || w.Label != "~ (home)" && w.Label != "tools" && !strings.Contains(w.Reason, "denied") {
+			t.Errorf("without a mount table: %+v", w)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("without a mount table: %d reads, want 1", reads)
+	}
+	reads = 0
+	listWorkspaces(home, nil, nil)
+	if reads != 0 {
+		t.Errorf("without a %s: %d reads", box.ToolFolderKind, reads)
+	}
+}

@@ -219,7 +219,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 	if root == "" {
 		refused = wsroots.Refusal(addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
 	}
-	reason, code, bad := unboxableCwdCode(path, s.Home, protectedNow(s.Protected, s.LiveProtected), s.Shares)
+	reason, code, bad := unboxableCwdCode(path, s.Home, protectedNow(s.Protected, s.LiveProtected), s.Shares, readHostMounts)
 	vmShared, vmPending := s.vmShared(addRoot)
 	if bad && code == "" {
 		code = "unboxable"
