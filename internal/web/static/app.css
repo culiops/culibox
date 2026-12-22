@@ -3247,8 +3247,9 @@
     .vmrp-lines .btn.vm-share-link, .lib-need .btn.vm-share-link { color: var(--accent); padding: 0; margin-bottom: 8px; }
     .vmrp-lines .btn.vm-share-link:hover, .lib-need .btn.vm-share-link:hover { color: var(--fg); }
     .lib-need .btn.vm-share-link[aria-disabled="true"]:hover { color: var(--accent); background: transparent; }
-    /* In a need line of the project page the link follows its sentence, as the line's other links do. */
-    .lib-need .btn.vm-share-link { display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; }
+    /* Under a tool (or a server that runs from one) the link follows its sentence, as that line's other links do; under a folder it has a
+       line of its own. */
+    .lib-need .btn.vm-share-link.vm-inline { display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; }
     /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
        beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
     .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

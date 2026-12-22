@@ -1122,6 +1122,7 @@ async function toolsPage(o) {
     if (own instanceof Error) throw own;
     return own;
   };
+  if (opts.before) opts.before(t); // what the page holds before the project is first shown
   await t.box.pfvShow("infra-prod");
   await settle();
   if (opts.edit !== false) {
@@ -1304,9 +1305,20 @@ test("tools: while the Library tab asks during an install, the project page does
   assert.strictEqual(t.box.libGets.length, asked + 1);
 });
 
-test("desktop.css keeps the group gap under a refusal, and app.css keeps a need line's Open VM folders inline", () => {
+test("tools: a read view that never asked for the list itself still sees an install end while the Library tab's poll waits", async () => {
+  // The Library tab read the list, with eksctl installing, before the project page was first shown.
+  const tab = (t) => { t.box.fresh = toolsIn(); t.run("libState.entries = fresh; libtTimer = 1"); };
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false, before: tab });
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", []]]);
+  assert.strictEqual(t.box.libGets.length, 0, "the list at hand is enough to draw it");
+  t.box.libEntries = toolsIn({ eksctl: "failed" });
+  await fire(t.clock);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", ["1 needs attention"]]]);
+});
+
+test("desktop.css keeps the group gap under a refusal, and app.css keeps a tool line's Open VM folders inline", () => {
   assert.match(read("desktop.css"), /#pfv \.pfv-form > \.lib-list \+ \.lib-grp, #page-host > #settings-modal\.as-page #pfv \.pfv-form > \.pfv-ferr \+ \.lib-grp \{ margin-top: 18px; \}/);
-  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\.vm-inline \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
 });
 
 test("tools: while the list cannot be read the block asks further apart, and a redraw waits for a change", async () => {
@@ -1357,6 +1369,7 @@ test("tools on a Mac: a tool that the list says the box VM lacks says so, with t
   const t = await toolsPage({ picks: [tpick("kubectl"), tpick("opentofu")], over: Object.assign({}, over, { libEntries: notShared(true).concat(tool("opentofu", "ready")) }) });
   assert.deepStrictEqual(needs(t, "kubectl"), [MAC_LINE("kubectl") + " Open VM folders"]);
   assert.deepStrictEqual(actsOf(entOf(t, "kubectl")), ["Open VM folders"]);
+  assert.match(linkOf(entOf(t, "kubectl"), "Open VM folders").className, /\bvm-inline\b/, "a tool line's link follows its sentence");
   assert.deepStrictEqual(needs(t, "opentofu"), [], "the field is each tool's own");
   assert.strictEqual(t.calls.filter((c) => c.includes("/api/vm-folders")).length, 0, "the list says it: nothing else is asked");
   const read = await toolsPage({ picks: [tpick("kubectl")], over, edit: false });

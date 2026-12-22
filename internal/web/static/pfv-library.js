@@ -132,8 +132,9 @@ function pflWatch() {
   if (!pflEntries().some((e) => e && e.kind === "tool" && libtState(libtTool(e)) === "installing")) return;
   pflPollTimer = setTimeout(() => {
     pflPollTimer = null;
-    // The Library tab is already asking, and hands this page each answer (libtShare, pflAdopt): one of the two asks.
-    if (typeof libtTimer === "undefined" || libtTimer === null) pflReask(true);
+    // The Library tab is already asking, and hands each answer to a page that has a list of its own (libtShare, pflAdopt): one of the two
+    // asks. A page that never asked takes no answer from the tab, so it asks itself.
+    if (!pflLoaded || typeof libtTimer === "undefined" || libtTimer === null) pflReask(true);
   }, pflPollMs || LIBT_POLL_MS);
 }
 
@@ -229,7 +230,7 @@ function pflAction(p, off, e, rec) {
     b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b, again));
     return pfvReg(rec, "library:toolact:" + e.name, b);
   }
-  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
+  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM, cls: "vm-share-link vm-inline" });
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
