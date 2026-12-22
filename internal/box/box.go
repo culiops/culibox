@@ -1156,7 +1156,12 @@ func ensureMountpointsUnder(root *os.Root, base string, mounts []Mount) error {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("box: checking mountpoint %q: %w", rel, err)
 		}
-		if fi, err := os.Stat(mt.Host); err == nil && fi.IsDir() {
+		isDir := mt.kind == mountTool // always a folder, and not asked: its disk may not answer
+		if !isDir {
+			fi, err := os.Stat(mt.Host)
+			isDir = err == nil && fi.IsDir()
+		}
+		if isDir {
 			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return fmt.Errorf("box: creating mountpoint %q: %w", rel, err)
 			}
@@ -3152,14 +3157,27 @@ func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
 		if !mt.CheckID || pathWithin(mt.Box, ws, false) {
 			continue
 		}
-		for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
-			if st, err := os.Stat(p); err == nil && os.SameFile(st, wst) {
-				return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
-					ErrBoxUnavailable, mt.Host, ws, mt.Box)
+		inWs := func() (bool, error) {
+			for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
+				if st, err := diskStat(p); err == nil && os.SameFile(st, wst) {
+					return true, nil
+				}
+				if filepath.Dir(p) == p {
+					return false, nil
+				}
 			}
-			if filepath.Dir(p) == p {
-				break
+		}
+		var in bool
+		if mt.kind == mountTool {
+			if in, err = lookInTime(ToolReads, mt.Host, inWs); err != nil {
+				return fmt.Errorf("%w: %s: %w; %s", ErrBoxUnavailable, toolMountName(mt), err, unreadableToolsStep)
 			}
+		} else {
+			in, _ = inWs()
+		}
+		if in {
+			return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
+				ErrBoxUnavailable, mt.Host, ws, mt.Box)
 		}
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -89,7 +88,7 @@ func (h HostMounts) Alias(p, dir string) (bool, error) {
 	// that is there can be compared on disk.
 	real := pw.Folder
 	for {
-		_, err := os.Lstat(real)
+		_, err := diskLstat(real)
 		if err == nil {
 			break
 		}

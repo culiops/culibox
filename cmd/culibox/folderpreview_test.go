@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,20 +14,36 @@ import (
 	"github.com/culiops/culibox/internal/session"
 )
 
-// countingFolders gives each pick back as a folder, and says how often it was
-// asked and what is held.
+// countingFolders gives each pick back as a folder that has the number of its
+// check, from 1, as its program. block runs in a check before it answers.
 type countingFolders struct {
-	asked int
+	mu    sync.Mutex
+	asked map[string]int
 	held  []string
+	block func(name string, n int)
 }
 
 func (c *countingFolders) ToolFolders(picks []config.LibraryPick, _ string) ([]session.ToolFolder, []bundle.Drop) {
-	c.asked++
 	var out []session.ToolFolder
+	var drops []bundle.Drop
 	for _, p := range picks {
-		out = append(out, session.ToolFolder{Name: p.Name})
+		c.mu.Lock()
+		if c.asked == nil {
+			c.asked = map[string]int{}
+		}
+		c.asked[p.Name]++
+		n := c.asked[p.Name]
+		c.mu.Unlock()
+		if c.block != nil {
+			c.block(p.Name, n)
+		}
+		if strings.HasPrefix(p.Name, "bad") {
+			drops = append(drops, bundle.FolderDrop(p.Name, bundle.CodeFolderGone, ""))
+			continue
+		}
+		out = append(out, session.ToolFolder{Name: p.Name, Programs: []string{fmt.Sprint(n)}})
 	}
-	return out, []bundle.Drop{{Kind: "folder", Name: fmt.Sprint(c.asked)}}
+	return out, drops
 }
 
 func (c *countingFolders) Mounted(paths []string) func() {
@@ -34,65 +51,213 @@ func (c *countingFolders) Mounted(paths []string) func() {
 	return func() { c.held = nil }
 }
 
+// previewOf is "<folder>:<number of the check>" for each folder, then the names
+// of the ones left out.
+func previewOf(h session.ToolFolders, ws string, names ...string) string {
+	var picks []config.LibraryPick
+	for _, n := range names {
+		picks = append(picks, folderPick(n))
+	}
+	folders, drops := h.ToolFolders(picks, ws)
+	var out []string
+	for _, f := range folders {
+		out = append(out, f.Name+":"+strings.Join(f.Programs, "+"))
+	}
+	for _, d := range drops {
+		out = append(out, "-"+d.Name)
+	}
+	return strings.Join(out, " ")
+}
+
+// clock is a time that a test moves while checks read it.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// previewRig is a preview that waits as long as a loaded host needs: a test that
+// is about giving up sets wait. With none, a preview has only what is kept.
+func previewRig(src session.ToolFolders) (*previewFolders, *clock) {
+	h, c := newPreviewFolders(src), &clock{t: time.Unix(1000, 0)}
+	h.now, h.wait = c.now, time.Minute
+	return h, c
+}
+
 func TestPreviewFoldersKeepsAnswerAMoment(t *testing.T) {
-	src, now := &countingFolders{}, time.Unix(1000, 0)
-	h := newPreviewFolders(src)
-	h.now = func() time.Time { return now }
-	ask := func(ws string, names ...string) string {
+	h, c := previewRig(&countingFolders{})
+	want := func(what, want, ws string, names ...string) {
 		t.Helper()
-		var picks []config.LibraryPick
-		for _, n := range names {
-			picks = append(picks, folderPick(n))
-		}
-		got, drops := h.ToolFolders(picks, ws)
-		var gotNames []string
-		for _, f := range got {
-			gotNames = append(gotNames, f.Name)
-		}
-		slices.Sort(gotNames)
-		slices.Sort(names)
-		if !slices.Equal(gotNames, names) || len(drops) != 1 {
-			t.Fatalf("asked %q, got %q and %+v", names, gotNames, drops)
-		}
-		return drops[0].Name // the number of the check that answered
-	}
-	for _, c := range []struct {
-		what, ws string
-		names    []string
-		want     string
-	}{
-		{"the first open", "", []string{"ops", "aws"}, "1"},
-		{"again", "", []string{"ops", "aws"}, "1"},
-		{"the ticks in another order", "", []string{"aws", "ops"}, "1"},
-		{"another choice", "", []string{"ops"}, "2"},
-		{"another workspace", "/ws", []string{"ops"}, "3"},
-	} {
-		if got := ask(c.ws, c.names...); got != c.want {
-			t.Errorf("%s: answered by check %s, want %s", c.what, got, c.want)
+		if got := previewOf(h, ws, names...); got != want {
+			t.Errorf("%s: %q, want %q", what, got, want)
 		}
 	}
-	now = now.Add(previewFoldersFor - time.Millisecond)
-	if got := ask("", "ops"); got != "2" {
-		t.Errorf("just before the end: check %s", got)
+	want("the first open", "aws:1 ops:1 -bad", "", "ops", "aws", "bad")
+	want("again, the ticks in another order", "aws:1 ops:1 -bad", "", "bad", "aws", "ops")
+	want("another choice checks only what is new", "docs:1 ops:1", "", "ops", "docs")
+	want("another workspace", "ops:2", "/ws", "ops")
+	c.add(previewFoldersFor - time.Millisecond)
+	want("just before the end", "ops:1", "", "ops")
+	c.add(time.Millisecond)
+	want("after it", "ops:3", "", "ops")
+}
+
+// A page that asks again and again about a slow folder must not queue checks: a
+// start's own check of the folder would wait behind all of them.
+func TestPreviewsOfASlowFolderShareOneCheck(t *testing.T) {
+	started, release := make(chan struct{}, 100), make(chan struct{})
+	src := &countingFolders{block: func(string, int) { started <- struct{}{}; <-release }}
+	h, c := previewRig(src)
+	h.wait = 0
+	for range 20 {
+		if got := previewOf(h, "", "net"); got != "-net" {
+			t.Fatalf("a preview that does not wait = %q", got)
+		}
+		c.add(previewFoldersFor) // however long it takes
 	}
-	now = now.Add(time.Millisecond)
-	if got := ask("", "ops"); got != "4" {
-		t.Errorf("after %s: check %s", previewFoldersFor, got)
+	h.wait = time.Minute
+	joined := make(chan string)
+	for range 20 {
+		go func() { joined <- previewOf(h, "", "net") }()
+	}
+	<-started
+	close(release)
+	for range 20 {
+		if got := <-joined; got != "net:1" {
+			t.Errorf("a preview that waited = %q, want the answer of the one check", got)
+		}
+	}
+	if len(started) != 0 || src.asked["net"] != 1 {
+		t.Errorf("%d checks for 40 previews", src.asked["net"])
 	}
 }
 
+// The answer of a check that takes longer than answers are kept is still the
+// next preview's: else such a folder would be "still checking" for ever.
+func TestPreviewFoldersAgeIsFromTheEndOfTheCheck(t *testing.T) {
+	src := &countingFolders{}
+	h, c := previewRig(src)
+	src.block = func(_ string, n int) {
+		if n == 1 {
+			c.add(2 * previewFoldersFor)
+		}
+	}
+	if a, b := previewOf(h, "", "ops"), previewOf(h, "", "ops"); a != "ops:1" || b != "ops:1" {
+		t.Errorf("a slow check, then the next preview: %q, %q", a, b)
+	}
+	c.add(previewFoldersFor)
+	if got := previewOf(h, "", "ops"); got != "ops:2" {
+		t.Errorf("after %s: %q", previewFoldersFor, got)
+	}
+}
+
+// A folder that takes long costs the page previewFoldersWait and is named as
+// still being checked; the other folders of the same preview, and every other
+// preview, have their answer.
+func TestPreviewFoldersDoesNotWaitForASlowFolder(t *testing.T) {
+	// spawnpanel.js gives the whole request 5 s (spawnLibFetch); then the page
+	// has no Library row at all.
+	if previewFoldersWait > 4*time.Second {
+		t.Errorf("a preview waits %s, longer than the page does", previewFoldersWait)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	src := &countingFolders{block: func(name string, _ int) {
+		if name == "net" {
+			close(started)
+			<-release
+		}
+	}}
+	h, _ := previewRig(src)
+	slow := make(chan string)
+	go func() { slow <- previewOf(h, "", "net") }()
+	<-started
+	if got := previewOf(h, "", "ops"); got != "ops:1" {
+		t.Errorf("another folder's preview = %q", got)
+	}
+	close(release)
+	if got := <-slow; got != "net:1" {
+		t.Errorf("a preview that waited long enough = %q", got)
+	}
+
+	hold := make(chan struct{})
+	defer close(hold)
+	src = &countingFolders{block: func(name string, _ int) {
+		if name == "net" {
+			<-hold
+		}
+	}}
+	h = newPreviewFolders(src)
+	h.wait = 2 * time.Second
+	folders, drops := h.ToolFolders([]config.LibraryPick{folderPick("net"), folderPick("ops")}, "")
+	if len(folders) != 1 || folders[0].Name != "ops" {
+		t.Errorf("folders = %+v, want ops", folders)
+	}
+	want := bundle.Drop{Kind: "folder", Name: "net", Entry: "net", Code: bundle.CodeFolderUnsafe, Reason: "CuliBox is still checking its folder; a start waits longer for it"}
+	if len(drops) != 1 || drops[0] != want {
+		t.Errorf("drops = %+v, want %+v", drops, want)
+	}
+}
+
+// Previews share one check, so one that never ended would be the folder's last.
+// The limits of box.ToolReads end it, on a disk that still hangs, and once the
+// disk is back a preview shows the folder.
+func TestPreviewOfAFolderOnAHungDisk(t *testing.T) {
+	r := newFolderRig(t, "net")
+	back := hangFolders(t, r.dir("net"))
+	h, c := previewRig(r.h)
+	for range 2 {
+		_, drops := h.ToolFolders([]config.LibraryPick{folderPick("net")}, "")
+		if want := bundle.FolderDrop("net", bundle.CodeFolderUnsafe, box.ErrFolderNoAnswer.Error()); len(drops) != 1 || drops[0] != want {
+			t.Fatalf("drops = %+v, want %+v", drops, want)
+		}
+		c.add(previewFoldersFor)
+	}
+	back()
+	got := ""
+	for end := time.Now().Add(30 * time.Second); got != "net:run-net" && time.Now().Before(end); c.add(previewFoldersFor) {
+		got = previewOf(h, "", "net") // the read that hung ends a moment after back
+	}
+	if got != "net:run-net" {
+		t.Errorf("with the disk back = %q", got)
+	}
+}
+
+func TestPreviewFoldersAtTheSameTime(t *testing.T) {
+	src := &countingFolders{}
+	h, _ := previewRig(src)
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			own := fmt.Sprint("f", i%7)
+			if got, want := previewOf(h, "", "ops", own), own+":1 ops:1"; got != want {
+				t.Errorf("preview = %q, want %q", got, want)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestPreviewFoldersIsBounded(t *testing.T) {
-	src, now := &countingFolders{}, time.Unix(1000, 0)
-	h := newPreviewFolders(src)
-	h.now = func() time.Time { return now }
+	h, c := previewRig(&countingFolders{})
 	for i := range 3 * maxPreviewFolders {
-		h.ToolFolders([]config.LibraryPick{folderPick(fmt.Sprint("f", i))}, "")
+		previewOf(h, "", fmt.Sprint("f", i))
 		if len(h.kept) > maxPreviewFolders {
 			t.Fatalf("%d answers kept", len(h.kept))
 		}
 	}
-	now = now.Add(previewFoldersFor)
-	h.ToolFolders([]config.LibraryPick{folderPick("ops")}, "")
+	c.add(previewFoldersFor)
+	previewOf(h, "", "ops")
 	if len(h.kept) != 1 {
 		t.Errorf("%d answers kept, the old ones too", len(h.kept))
 	}
@@ -102,7 +267,8 @@ func TestPreviewFoldersIsBounded(t *testing.T) {
 // under the preview's, so it checks each folder itself, every time.
 func TestSpawnFoldersAreNotThePreviews(t *testing.T) {
 	r := newFolderRig(t, "ops")
-	picks, h := []config.LibraryPick{folderPick("ops")}, newPreviewFolders(r.h)
+	picks := []config.LibraryPick{folderPick("ops")}
+	h, _ := previewRig(r.h)
 	if got, _ := h.ToolFolders(picks, ""); len(got) != 1 {
 		t.Fatalf("folders = %+v", got)
 	}
@@ -125,12 +291,17 @@ func TestSpawnFoldersAreNotThePreviews(t *testing.T) {
 	}
 }
 
-// CuliBox's sessions outlive it (KillMode=process, and they are attached again),
-// so the obvious thing to try does not help and the refusal says so.
-func TestRemovedFolderRefusalSaysRestartDoesNotHelp(t *testing.T) {
+// A session that runs on without its row in the list cannot be ended there. A
+// restart ends no session, and gives such a one its row back. Both refusals over
+// a removed folder end with the same step.
+func TestRemovedFolderRefusalsNameTheStep(t *testing.T) {
 	g := knownGuard()
 	g.Mounted([]string{"/srv/a"})
-	if d := g.Dirs()[0]; !strings.HasSuffix(d.Why, "; end those sessions first (restarting CuliBox does not end them)") {
-		t.Errorf("why = %q", d.Why)
+	d := g.Dirs()[0]
+	if want := "holds programs they run, so no box may write there; end those sessions first; if one is not in the list, restart CuliBox to get it back"; d.Why != want {
+		t.Errorf("why = %q, want %q", d.Why, want)
+	}
+	if want := "make that folder readable or end those sessions; if one is not in the list, restart CuliBox to get it back"; d.UnreadStep != want {
+		t.Errorf("the step of a folder that cannot be read = %q, want %q", d.UnreadStep, want)
 	}
 }
