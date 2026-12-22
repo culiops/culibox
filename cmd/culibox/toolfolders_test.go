@@ -238,6 +238,33 @@ func TestToolGuardFillFromAFileTheStoreRefuses(t *testing.T) {
 	}
 }
 
+// A library.json that is a link to nothing is a list that is gone, not one that
+// was never made, however the link spells its target.
+func TestToolGuardFillFromALinkToNothing(t *testing.T) {
+	for name, target := range map[string]string{
+		"relative":              "gone.json",
+		"relative, in a folder": "gone/library.json",
+		"relative, out":         "../gone.json",
+		"absolute":              filepath.Join(t.TempDir(), "gone.json"),
+	} {
+		data := t.TempDir()
+		file := filepath.Join(data, library.DirName, library.FileName)
+		if err := errors.Join(os.Mkdir(filepath.Dir(file), 0o700), os.Symlink(target, file)); err != nil {
+			t.Fatal(err)
+		}
+		st := openLibrary(t, data)
+		if !errors.Is(st.LoadErr(), library.ErrCorrupt) {
+			t.Errorf("%s: LoadErr = %v, want ErrCorrupt", name, st.LoadErr())
+		}
+		g := newToolGuard()
+		g.fill(st, data)
+		wantPaths(t, name+": Paths", g.Paths(), "/")
+		if err := g.SpawnGate(); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf("%s: SpawnGate = %v, want a refusal that names %s", name, err, file)
+		}
+	}
+}
+
 // While the list is unknown no box starts, and the refusal says what to do. A
 // host session starts, and Docker's own reason still refuses once the list is
 // read.
