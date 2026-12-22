@@ -344,7 +344,9 @@ func TestBootCleanupOnlyOwnJobs(t *testing.T) {
 
 func TestSweepOnlyStoppedOldOwn(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	old, young := "2026-12-22 16:50:00 +0700 +07", "2026-12-22 09:59:00 +0000 UTC"
+	// 31 and 29 minutes: a job may take 20, and a container that shows up late in
+	// one can still be started.
+	old, young := "2026-12-22 16:29:00 +0700 +07", "2026-12-22 09:31:00 +0000 UTC"
 	row := func(name, state, created, instance string) string {
 		return strings.Join([]string{name, state, created, instance}, "\t") + "\n"
 	}

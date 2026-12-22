@@ -44,15 +44,19 @@ const (
 	lateTime  = 5 * time.Second
 	latePause = 250 * time.Millisecond
 
-	// sweepGrace is how old a container that is not running must be before Sweep
-	// takes it for a leftover: docker starts one right after it is made.
-	sweepGrace = 2 * time.Minute
 	// createdLayout is how docker ps prints {{.CreatedAt}}.
 	createdLayout = "2006-01-02 15:04:05 -0700 MST"
 
 	maxListBytes = 1 << 20
 	maxHintBytes = 200 // docker's first error line, as shown in an error
 )
+
+// sweepGrace is how old a container that is not running must be before Sweep
+// takes it for a leftover: older than any docker CLI that could still start it.
+// Docker counts the age from the start of the create, before the files and the
+// volume are there, so after a slow create a container is already old when it
+// first shows, just before its CLI starts it. A job's CLI ends with the job.
+var sweepGrace = DefaultLimits().JobTime + 10*time.Minute
 
 // dockerWaitDelay is how long the last output may take to be read after the
 // docker CLI has ended. The import hashes and writes while it reads, so it gets
@@ -295,7 +299,7 @@ func (d dockerCLI) BootCleanup(ctx context.Context, jobs []string) error {
 // docker CLI was killed while it created them) or could not be removed. Call it
 // at boot and before a job. Another instance's are never touched. Where two
 // CuliBoxes share an instance name, the state and the age are what keep it off
-// the other's work: nobody starts a container that old.
+// the other's work: the CLI that could start a container that old has ended.
 func (d dockerCLI) Sweep(ctx context.Context, instance string, now time.Time) error {
 	rows, err := d.list(ctx, "{{.Names}}\t{{.State}}\t{{.CreatedAt}}\t{{.Label \""+labelInstallInstance+"\"}}",
 		"label="+labelInstallInstance+"="+instance)
