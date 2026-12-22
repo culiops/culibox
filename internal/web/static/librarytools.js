@@ -68,6 +68,7 @@ const LIBT_MCP_TITLE = (tool) => "Use " + tool + " as an MCP server";
 const LIBT_MCP_PROGRAM = "Program";
 const LIBT_MCP_ARGS = "Arguments";
 const LIBT_MCP_TOKEN = "Token it needs";
+const LIBT_MCP_SPLIT = "Split at spaces; quotes are not read.";
 const LIBT_MCP_NONE = "none";
 const LIBT_MCP_ADD = "Add MCP server";
 
@@ -163,7 +164,8 @@ function libtRow(e) {
   else if (state === "installing") actions.push("cancel");
   else if (state === "failed") actions.push("retry", "log");
   else if (state === "ready") {
-    if (shipped && older) actions.push("install");
+    // A newer version that failed to install is tried again, in the words its line under the row ends with.
+    if (shipped && older) actions.push(failedBeside ? "retry" : "install");
     if (failedBeside) actions.push("log");
     if (shipped) actions.push("uninstall");
   }
@@ -183,7 +185,7 @@ const LIBT_ACTIONS = {
   install: { text: LIBT_INSTALL, cls: "btn btn-sm", name: (n) => "Install " + n, run: (e, b) => libtPost(e.name, "install", b, LIBT_INSTALLING) },
   retry: { text: LIBT_RETRY, cls: "btn btn-sm", name: (n) => "Try again to install " + n, run: (e, b) => libtPost(e.name, "install", b, LIBT_INSTALLING) },
   cancel: { text: LIBT_CANCEL, cls: "btn btn-ghost btn-sm", name: (n) => "Cancel the install of " + n, run: (e, b) => libtPost(e.name, "cancel", b, LIBT_CANCEL) },
-  log: { text: LIBT_LOG, cls: "btn btn-ghost btn-sm", name: (n) => "Show what happened to " + n, run: (e, b) => libtShowLog(e, b) },
+  log: { text: LIBT_LOG, cls: "btn btn-ghost btn-sm", name: (n) => "Show what happened to " + n, run: (e, b) => libtShowLog(e, b, () => libtRowControl(e.name)) },
   uninstall: { text: LIBT_UNINSTALL, cls: "btn btn-ghost btn-sm", name: (n) => "Uninstall " + n, run: (e, b) => libtUninstall(e, b) },
   mcp: { text: LIBT_MCP, cls: "btn btn-ghost btn-sm", name: (n) => "Use " + n + " as an MCP server", run: (e, b) => libtMcp(e, b) },
 };
@@ -201,6 +203,7 @@ function libtActionButton(action, entry) {
 // libtRowNode: one tool's <tbody>, from its libRowsFor row: the five cells, then the lines that run across all of them.
 function libtRowNode(r, entry) {
   const tb = libpEl("tbody", "crow");
+  tb.setAttribute("data-tool", r.name);
   const tr = libpEl("tr");
   const name = libpCell({ text: r.name, mono: true, sub: libpShowHidden(r.sub) });
   if (r.chip) name.children[0].appendChild(libpEl("span", ("chip " + r.chip.cls).trim(), r.chip.text));
@@ -246,14 +249,27 @@ async function libtUninstall(entry, btn) {
   await libtPost(entry.name, "uninstall", btn, LIBT_UNINSTALL_BTN);
 }
 
-// libtShowLog: why the last install failed, then the last lines of what it said, as plain text.
-async function libtShowLog(entry, btn) {
+// libtRowControl: a tool's "Show what happened" as the table draws it now, else its row's first button; null with no row.
+function libtRowControl(name) {
+  const body = document.getElementById("library-body");
+  const tb = body && Array.from(body.querySelectorAll("tbody.crow")).find((r) => r.getAttribute("data-tool") === name);
+  if (!tb) return null;
+  const buttons = Array.from(tb.querySelectorAll("button"));
+  return buttons.find((b) => b.textContent === LIBT_LOG) || buttons[0] || null;
+}
+
+// libtShowLog: why the last install failed, then the last lines of what it said, as plain text. again: what to focus on close when a
+// redraw replaced `btn` meanwhile.
+async function libtShowLog(entry, btn, again) {
   const log = await withPending(btn, LIB_LOADING, () => libpFetchText(libtPath(entry.name, "log")));
   const t = libtTool(entry);
   const nodes = [];
   if (libtInstallFailed(t) && libtStr(t.failed_text) !== "") nodes.push(libpHelp(libpShowHidden(t.failed_text), true));
   nodes.push(log.err !== undefined ? libpHelp(log.err, true) : libpEl("pre", "mono lib-file-text", libpShowHidden(log.text)));
   await askDialog({ title: entry.name, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
+  // The button was disabled while the log was read, so the dialog did not see it as its opener and gives the focus back to nothing.
+  const to = btn.isConnected === false ? again && again() : btn;
+  if (to) to.focus();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -728,6 +744,10 @@ function libtMcpForm(v, programs, providers, err) {
   const name = field(LIB_NAME_LABEL, "name", text("libt-name", "name"));
   field(LIBT_MCP_PROGRAM, "program", select("libt-program", "command", programs.map((p) => ({ value: p, text: p }))));
   const args = field(LIBT_MCP_ARGS, "args", text("libt-args", "args"));
+  const split = libpHelp(LIBT_MCP_SPLIT);
+  split.id = "libt-mcp-args-help";
+  form.appendChild(split);
+  args.setAttribute("aria-describedby", bad === args ? said.id + " " + split.id : split.id);
   field(LIBT_MCP_TOKEN, "token", select("libt-token", "provider", [{ value: "", text: LIBT_MCP_NONE }].concat(providers)));
   if (said && !bad) form.appendChild(said);
   return { form, name, args, bad };

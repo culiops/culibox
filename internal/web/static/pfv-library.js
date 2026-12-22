@@ -130,7 +130,11 @@ function pflAnswered() {
 function pflWatch() {
   if (pflPollTimer !== null || typeof libtState !== "function") return;
   if (!pflEntries().some((e) => e && e.kind === "tool" && libtState(libtTool(e)) === "installing")) return;
-  pflPollTimer = setTimeout(() => { pflPollTimer = null; pflReask(true); }, pflPollMs || LIBT_POLL_MS);
+  pflPollTimer = setTimeout(() => {
+    pflPollTimer = null;
+    // The Library tab is already asking, and hands this page each answer (libtShare, pflAdopt): one of the two asks.
+    if (typeof libtTimer === "undefined" || libtTimer === null) pflReask(true);
+  }, pflPollMs || LIBT_POLL_MS);
 }
 
 // pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it
@@ -220,7 +224,9 @@ function pflAction(p, off, e, rec) {
   if ((p.code === "tool_missing" || p.code === "tool_failed") && p.action) {
     const install = p.code === "tool_missing";
     const b = pfvDrawLink(p.action, "", install ? "Install " + e.name : "Show what happened to " + e.name);
-    b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b));
+    // A redraw while the log is open makes a new link, or none: then the tool's tick keeps the focus.
+    const again = () => rec.fields["library:toolact:" + e.name] || rec.fields["library:" + e.kind + ":" + e.name];
+    b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b, again));
     return pfvReg(rec, "library:toolact:" + e.name, b);
   }
   if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
@@ -436,8 +442,9 @@ function pflGroup(rec, c, kind, title, entries, off) {
 }
 
 // pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
-// project may turn on, or one that overlaps a folder the project can read. The words are in sight
-// there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
+// project may turn on, or one that overlaps a folder the project can read. The words are in sight there; at the top of a long block
+// they are not. The Tools group follows the line, with the gap between groups (desktop.css). Another refusal of the library stays
+// where the page puts it.
 function pflRefusal(rec, c) {
   const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
   const err = rec.ferrs.find((x) => x.text === PFL_OVERLAP || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));

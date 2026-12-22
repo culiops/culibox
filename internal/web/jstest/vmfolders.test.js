@@ -854,3 +854,8 @@ test("#428 readable line: a file path offers its folder; a pending path's link i
   // vmrpState still answers the state alone.
   assert.strictEqual(await new vm.Script("vmrpState").runInContext(p.ctx)("/Users/me/docs/todo.md"), "not_shared");
 });
+
+test("desktop.css keeps the strip's status on one line, however long the sentence beside it", () => {
+  const css = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "desktop.css"), "utf8");
+  assert.match(css, /#vmfolders \.vmf-status \{ flex: none; white-space: nowrap; font-weight: 500; \}/);
+});

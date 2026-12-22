@@ -1259,6 +1259,57 @@ test("tools: Show what happened opens the log with unsaved ticks, and keeps them
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
 });
 
+test("tools: closing the log gives the focus back to the link, or to what a redraw put in its place", async () => {
+  let during = async () => {};
+  const over = {
+    askDialog: async () => { Node.focused = null; await during(); return { outcome: "cancel" }; },
+    fetch: async () => ({ ok: true, status: 200, text: async () => "line one\n" }),
+  };
+  const t = await toolsPage({ over });
+  const link = () => linkOf(entOf(t, "gitleaks"), "Show what happened");
+  const first = link();
+  await click(first);
+  assert.strictEqual(t.box.document.activeElement, first);
+
+  during = async () => {
+    first.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(first);
+  assert.notStrictEqual(link(), first, "drawn again");
+  assert.strictEqual(t.box.document.activeElement, link());
+
+  const second = link();
+  during = async () => {
+    second.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready", gitleaks: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(second);
+  assert.strictEqual(t.box.document.activeElement, tickOf(entOf(t, "gitleaks")), "no link left: the tool's tick");
+});
+
+test("tools: while the Library tab asks during an install, the project page does not ask as well", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false });
+  const asked = t.box.libGets.length;
+  t.run("libtTimer = 1"); // the tab's own poll is waiting
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked);
+  t.run("pflAdopt(pflEntries())"); // what the tab read is handed over
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+  t.run("libtTimer = null"); // the tab stopped asking: the page goes on
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+});
+
+test("desktop.css keeps the group gap under a refusal, and app.css keeps a need line's Open VM folders inline", () => {
+  assert.match(read("desktop.css"), /#pfv \.pfv-form > \.lib-list \+ \.lib-grp, #page-host > #settings-modal\.as-page #pfv \.pfv-form > \.pfv-ferr \+ \.lib-grp \{ margin-top: 18px; \}/);
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
+});
+
 test("tools: while the list cannot be read the block asks further apart, and a redraw waits for a change", async () => {
   const t = await toolsPage();
   assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);

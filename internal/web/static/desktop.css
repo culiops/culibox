@@ -2470,7 +2470,7 @@
   #vmfolders .vmf-stripwrap { display: flex; flex-direction: column; gap: 8px; }
   #vmfolders .vmf-stripwrap > .vmf-note { margin: 0; padding: 0 2px; }
   #vmfolders .vmf-strip { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px 6px 14px; background: var(--panel); border-radius: var(--r-card); font-size: var(--t-md); }
-  #vmfolders .vmf-status { font-weight: 500; }
+  #vmfolders .vmf-status { flex: none; white-space: nowrap; font-weight: 500; }
   #vmfolders .vmf-detail { flex: 1 1 auto; min-width: 0; }
   #vmfolders .vmf-apply { flex: none; margin-left: auto; }
   #vmfolders .vmf-banner { margin: 0; padding: 12px 16px; gap: 8px; background: var(--panel); box-shadow: none; }
@@ -3687,8 +3687,11 @@
   /* A download (mocks T2 to T6, librarytools.js): step 1's Fingerprint field and the MCP dialog's inputs are the prompt field's look; the
      running check is its line, the kit's meter and a count; a tool's step 2 has a wider label column, a tick for each program and its
      reasons under it. */
-  #ask-modal .libt-lbl { display: block; margin: var(--sp-3) 0 6px; font-size: var(--t-sm); color: var(--muted); }
+  #ask-modal .libt-lbl { display: block; margin: var(--sp-3) 0 6px; font-size: var(--t-sm); color: var(--muted); text-transform: uppercase; letter-spacing: var(--track-caps); }
   #ask-modal .libt-mcp .libt-lbl:first-child { margin-top: 0; }
+  /* The Library head's add button is as wide while it reads "Checking…" or "See the check result…" (librarytools.js libtHeadState): a
+     narrower one lets the head buttons jump up beside the title and the description wrap again, at both ends of every check. */
+  #set-act-library { min-width: 208px; }
   #ask-modal .libt-fp, #ask-modal .libt-name, #ask-modal .libt-args { box-sizing: border-box; width: 100%; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--faint); border-radius: var(--r-ctl); font: 400 var(--t-md) var(--font-ui); }
   #ask-modal .libt-fp:focus-visible, #ask-modal .libt-name:focus-visible, #ask-modal .libt-args:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   #ask-modal .libt-mcp { display: flex; flex-direction: column; min-width: 0; }
@@ -4220,7 +4223,7 @@
   #page-host > #settings-modal.as-page #pfv .lib-grp { margin: 0; font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .lib-grp + .lib-list { margin-top: 6px; }
   #page-host > #settings-modal.as-page #pfv .lib-list { display: grid; gap: 10px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp { margin-top: 18px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp, #page-host > #settings-modal.as-page #pfv .pfv-form > .pfv-ferr + .lib-grp { margin-top: 18px; }
   #page-host > #settings-modal.as-page #pfv .lib-ent { display: grid; gap: 2px; }
   /* A program folder's whole path sits under its tick and has no spaces to wrap at. */
   #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-check-t { min-width: 0; }
