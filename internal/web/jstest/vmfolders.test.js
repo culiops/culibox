@@ -92,7 +92,7 @@ const DATA_ONLY = Object.assign({}, APPLIED, { state: "pending", data_pending: t
 
 test("a data folder the VM lacks: the pending strip with Apply and one plain sentence, no row marked", () => {
   const m = vmfModel(DATA_ONLY);
-  assert.deepStrictEqual(m.strip, { dot: false, status: "Changes not applied yet", detail: "CuliBox needs to restart the box VM once so boxes get their Library skills and MCP servers.", action: "Apply (restart box VM)" });
+  assert.deepStrictEqual(m.strip, { dot: false, status: "Changes not applied yet", detail: "CuliBox needs to restart the box VM once so boxes get their Library skills, MCP servers and tools.", action: "Apply (restart box VM)" });
   assert.match(m.note, /^Applying restarts the box VM, about 20 s\./);
   assert.ok(m.rows.filter((r) => !r.data).every((r) => r.chip === ""), "no folder row is marked");
   assert.strictEqual(vmfFootModel(DATA_ONLY, null, false).apply, true, "the phone footer carries Apply too");
@@ -103,7 +103,7 @@ test("a data folder the VM lacks: the pending strip with Apply and one plain sen
 
 test("a data folder and list changes together: the parts, then the one extra sentence", () => {
   const m = vmfModel(Object.assign({}, PENDING, { data_pending: true }));
-  assert.strictEqual(m.strip.detail, "1 added, 1 removed. The box VM still sees the old list. The restart also gives boxes their Library skills and MCP servers.");
+  assert.strictEqual(m.strip.detail, "1 added, 1 removed. The box VM still sees the old list. The restart also gives boxes their Library skills, MCP servers and tools.");
   assert.strictEqual(vmfModel(PENDING).strip.detail, "1 added, 1 removed. The box VM still sees the old list.", "without it the words are as before");
 });
 

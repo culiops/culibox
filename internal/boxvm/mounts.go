@@ -37,8 +37,25 @@ func coreDataMounts(root string) []Mount {
 // these: on macOS the box runs in the VM, which has only what is listed here
 // (and the user's shares). library-sessions is read-only: it holds the Library
 // skills and MCP config each session's box reads, composed on the host (#438).
+// tools/store is read-only: it holds the installed tools a box runs. It must not
+// sit under boxstate, which the VM can write, or a box that broke out of its
+// container could plant a program for later sessions. The rest of tools/ (state,
+// logs, work in progress) is not shared.
 func DataMounts(root string) []Mount {
-	return append(coreDataMounts(root), Mount{filepath.Join(root, "library-sessions"), false})
+	return append(coreDataMounts(root),
+		Mount{filepath.Join(root, "library-sessions"), false},
+		Mount{filepath.Join(root, "tools", "store"), false})
+}
+
+// DataMountName names a data mount by its path below the data root (the root ""
+// goes with DataMounts("")). The last element alone would call the tool store
+// "store", which names nothing.
+func DataMountName(root string, m Mount) string {
+	rel, err := filepath.Rel(root, m.Location)
+	if err != nil {
+		return m.Location
+	}
+	return rel
 }
 
 // Mounts are what the VM shares: the data-root subfolders, then the

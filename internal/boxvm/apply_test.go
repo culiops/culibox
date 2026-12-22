@@ -117,7 +117,7 @@ func TestApplyMountsStopsWritesStarts(t *testing.T) {
 	}
 	c := v.Config()
 	got, err := ReadMounts(c.YAMLPath())
-	if err != nil || len(got) != 7 || got[5] != (Mount{"/Users/a/code", true}) || got[6] != (Mount{"/Users/a/docs", false}) {
+	if err != nil || len(got) != 8 || got[6] != (Mount{"/Users/a/code", true}) || got[7] != (Mount{"/Users/a/docs", false}) {
 		t.Fatalf("mounts = %v %v", got, err)
 	}
 	y, _ := c.YAML()
@@ -176,7 +176,7 @@ func TestApplyMountsStartTimeout(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	ms, _ := ReadMounts(v.Config().YAMLPath())
-	if len(ms) != 7 {
+	if len(ms) != 8 {
 		t.Fatalf("yaml not rewritten: %v", ms)
 	}
 	y, _ := v.Config().YAML()
@@ -304,7 +304,7 @@ func TestAppliedMountsCacheInvalidatesOnWrite(t *testing.T) {
 	if err := v.ApplyMounts(context.Background(), ApplyHooks{}); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := v.AppliedMounts(); err != nil || len(c) != 7 {
+	if c, err := v.AppliedMounts(); err != nil || len(c) != 8 {
 		t.Fatalf("after write = %v %v", c, err)
 	}
 }
@@ -323,21 +323,22 @@ func TestVerifyMountsExactSet(t *testing.T) {
 		"m2 " + root + "/broker virtiofs ro,relatime 0 0\n" +
 		"m3 " + root + "/ca virtiofs ro,relatime 0 0\n" +
 		"m4 " + root + "/library-sessions virtiofs ro,relatime 0 0\n" +
-		"m5 /Users/a/code virtiofs rw,relatime 0 0\n" +
-		"m6 /Users/a/docs virtiofs ro,relatime 0 0\n"
+		"m5 " + root + "/tools/store virtiofs ro,relatime 0 0\n" +
+		"m6 /Users/a/code virtiofs rw,relatime 0 0\n" +
+		"m7 /Users/a/docs virtiofs ro,relatime 0 0\n"
 	r.mountsOut = exact
 	if err := v.VerifyMounts(context.Background()); err != nil {
 		t.Fatalf("exact: %v", err)
 	}
-	r.mountsOut = exact + "m7 /Users/x virtiofs rw,relatime 0 0\n"
+	r.mountsOut = exact + "m8 /Users/x virtiofs rw,relatime 0 0\n"
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "/Users/x") {
 		t.Fatalf("extra: %v", err)
 	}
-	r.mountsOut = strings.Replace(exact, "m6 /Users/a/docs virtiofs ro", "m6 /Users/a/docs virtiofs rw", 1)
+	r.mountsOut = strings.Replace(exact, "m7 /Users/a/docs virtiofs ro", "m7 /Users/a/docs virtiofs rw", 1)
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "/Users/a/docs") {
 		t.Fatalf("flipped: %v", err)
 	}
-	r.mountsOut = strings.Replace(exact, "m5 /Users/a/code virtiofs rw,relatime 0 0\n", "", 1)
+	r.mountsOut = strings.Replace(exact, "m6 /Users/a/code virtiofs rw,relatime 0 0\n", "", 1)
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "missing /Users/a/code") {
 		t.Fatalf("missing: %v", err)
 	}
@@ -360,8 +361,8 @@ func TestVerifyMountsEscapedMountpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := v.Config().Root
-	r.mountsOut = "m0 " + root + "/boxstate virtiofs rw 0 0\nm1 " + root + "/bundle virtiofs ro 0 0\nm2 " + root + "/broker virtiofs ro 0 0\nm3 " + root + "/ca virtiofs ro 0 0\nm4 " + root + "/library-sessions virtiofs ro 0 0\n" +
-		"m5 /Users/a/My\\040Docs virtiofs rw,relatime 0 0\n"
+	r.mountsOut = "m0 " + root + "/boxstate virtiofs rw 0 0\nm1 " + root + "/bundle virtiofs ro 0 0\nm2 " + root + "/broker virtiofs ro 0 0\nm3 " + root + "/ca virtiofs ro 0 0\nm4 " + root + "/library-sessions virtiofs ro 0 0\nm5 " + root + "/tools/store virtiofs ro 0 0\n" +
+		"m6 /Users/a/My\\040Docs virtiofs rw,relatime 0 0\n"
 	if err := v.VerifyMounts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -511,8 +512,8 @@ func TestAVMWithTheFourOlderDataMountsIsAMountsOnlyDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := ReadMounts(c.YAMLPath())
-	if err != nil || len(got) != 5 || got[4] != (Mount{filepath.Join(c.Root, "library-sessions"), false}) {
-		t.Fatalf("applied mounts = %v %v, want the Library folder, read-only, as the fifth", got, err)
+	if err != nil || len(got) != 6 || got[4] != (Mount{filepath.Join(c.Root, "library-sessions"), false}) || got[5] != (Mount{filepath.Join(c.Root, "tools", "store"), false}) {
+		t.Fatalf("applied mounts = %v %v, want the Library folder and the tool store, read-only, as the fifth and sixth", got, err)
 	}
 	if fi, err := os.Stat(filepath.Join(c.Root, "library-sessions")); err != nil || !fi.IsDir() {
 		t.Fatalf("the Library folder was not made before the start: %v", err)

@@ -172,9 +172,9 @@ func dataMountNames() (rw, ro string) {
 	var w, r []string
 	for _, m := range boxvm.DataMounts("") {
 		if m.Writable {
-			w = append(w, filepath.Base(m.Location))
+			w = append(w, boxvm.DataMountName("", m))
 		} else {
-			r = append(r, filepath.Base(m.Location))
+			r = append(r, boxvm.DataMountName("", m))
 		}
 	}
 	return strings.Join(w, ", "), strings.Join(r, ", ")

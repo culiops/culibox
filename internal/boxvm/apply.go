@@ -637,7 +637,7 @@ func (v *VM) addMissingDataMounts(ctx context.Context) {
 	}
 	names := make([]string, len(missing))
 	for i, m := range missing {
-		names[i] = filepath.Base(m.Location)
+		names[i] = DataMountName(cfg.Root, m)
 	}
 	log.Printf("box VM: it was stopped and your folder list is unchanged, so CuliBox added its own folder (%s) to the VM's folders before this start; nothing to apply", strings.Join(names, ", "))
 }
