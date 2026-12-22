@@ -90,6 +90,8 @@ func TestWorkspaceShowsToolsFolderThroughBindMount(t *testing.T) {
 		{"what holds it", root + mountLine(2, 1, "8:1", filepath.Join(base, "over"), ws), "it contains, through a bind mount, "},
 		{"the folder mounted in the workspace", root + mountLine(2, 1, "8:1", tools, filepath.Join(ws, "in")), "it contains, through a bind mount, "},
 		{"a part of it mounted in the workspace", root + mountLine(2, 1, "8:1", filepath.Join(tools, "lib"), filepath.Join(ws, "in")), "it contains, through a bind mount, "},
+		{"a part of the workspace mounted in the folder", root + mountLine(2, 1, "8:1", filepath.Join(ws, "in"), filepath.Join(tools, "lib")), "it is inside, through a bind mount, "},
+		{"one folder mounted in both", root + mountLine(2, 1, "8:1", "/third/a", filepath.Join(tools, "lib")) + mountLine(3, 1, "8:1", "/third", filepath.Join(ws, "in")), "it contains, through a bind mount, "},
 		{"another disk", root + mountLine(2, 1, "8:2", tools, ws), ""},
 		{"another folder", root + mountLine(2, 1, "8:1", filepath.Join(base, "far"), ws), ""},
 		{"a mount beside the workspace", root + mountLine(2, 1, "8:1", tools, filepath.Join(base, "ws2")), ""},

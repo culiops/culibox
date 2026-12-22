@@ -243,6 +243,56 @@ func TestHostMountsAlias(t *testing.T) {
 	}
 }
 
+// A part of one folder can be mounted in the other, or a part of both can come
+// from a third place. The table alone says so.
+func TestHostMountsPartMountedIn(t *testing.T) {
+	d := toolTree(t, "tools/lib/deep/", "ws/x/", "ws/deep/", "far/", "link-to/")
+	if err := os.Symlink(d+"/ws", d+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	root := mountLine(1, 0, "8:1", "/", "/")
+	bind := func(id int, dev, src, point string) string { return mountLine(id, 1, dev, src, d+"/"+point) }
+	for _, c := range []struct {
+		name, table   string
+		inWS, inTools bool // a part of tools in ws, a part of ws in tools
+	}{
+		{"no mount", root, false, false},
+		{"a part of tools", root + bind(2, "8:1", d+"/tools/lib", "ws/x"), true, false},
+		{"tools itself", root + bind(2, "8:1", d+"/tools", "ws/x"), true, false},
+		{"what holds tools", root + bind(2, "8:1", d, "ws/x"), true, false},
+		{"a part of ws", root + bind(2, "8:1", d+"/ws/deep", "tools/lib"), false, true},
+		{"from a third place, below ws's", root + bind(2, "8:1", "/third/a", "tools/lib") + bind(3, "8:1", "/third", "ws/x"), true, true},
+		{"from a third place, above ws's", root + bind(2, "8:1", "/third", "tools/lib") + bind(3, "8:1", "/third/a", "ws/x"), true, true},
+		{"third places apart", root + bind(2, "8:1", "/third/a", "tools/lib") + bind(3, "8:1", "/third/ab", "ws/x"), false, false},
+		{"another disk", root + bind(2, "8:2", d+"/tools/lib", "ws/x"), false, false},
+		{"tools is a mount itself", root + bind(2, "8:1", "/src", "tools") + bind(3, "8:1", "/src/lib", "ws/x"), true, false},
+		{"what tools covers", root + bind(2, "8:1", "/src", "tools") + bind(3, "8:1", d+"/tools/lib", "ws/x"), false, false},
+		{"a mount that is covered", root + bind(2, "8:1", d+"/tools/lib", "ws/x/y") + bind(3, "8:3", "/", "ws/x"), false, false},
+		{"beside ws", root + bind(2, "8:1", d+"/tools/lib", "ws2"), false, false},
+	} {
+		withMountInfo(t, c.table, nil, nil)
+		hm := readMounts(t)
+		for _, ws := range []string{d + "/ws", d + "/link"} {
+			if got, err := hm.PartMountedIn(d+"/tools", ws); err != nil || got != c.inWS {
+				t.Errorf("%s: tools in %s = %v, %v; want %v", c.name, ws, got, err, c.inWS)
+			}
+			if got, err := hm.PartMountedIn(ws, d+"/tools"); err != nil || got != c.inTools {
+				t.Errorf("%s: %s in tools = %v, %v; want %v", c.name, ws, got, err, c.inTools)
+			}
+		}
+	}
+	if got, err := noTable.PartMountedIn(d+"/tools", d+"/ws"); got || err != nil {
+		t.Errorf("no table: %v, %v", got, err)
+	}
+	if _, err := (HostMounts{}).PartMountedIn(d+"/tools", d+"/ws"); err == nil {
+		t.Error("a table that was never read: no error")
+	}
+	withMountInfo(t, mountLine(2, 1, "8:1", "/x", d+"/ws/x"), nil, nil)
+	if _, err := readMounts(t).PartMountedIn(d+"/tools", d+"/ws"); err == nil {
+		t.Error("a table that cannot be followed: no error")
+	}
+}
+
 func TestScanToolFolderErrors(t *testing.T) {
 	old := socketScanMaxEntries
 	socketScanMaxEntries = 5

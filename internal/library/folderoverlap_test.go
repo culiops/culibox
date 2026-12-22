@@ -132,6 +132,8 @@ type noAlias struct{}
 
 func (noAlias) Alias(string, string) (bool, error) { return false, nil }
 
+func (noAlias) PartMountedIn(string, string) (bool, error) { return false, nil }
+
 func (noAlias) MountedAt(string) bool { return false }
 func (noAlias) MountsIn(string) bool  { return false }
 
@@ -150,6 +152,8 @@ func (a aliases) Alias(p, dir string) (bool, error) {
 	p, dir = on(p), on(dir)
 	return p == dir || strings.HasPrefix(p, dir+"/"), nil
 }
+
+func (a aliases) PartMountedIn(string, string) (bool, error) { return false, nil }
 
 func (a aliases) MountedAt(p string) bool { return a[p] != "" }
 func (a aliases) MountsIn(string) bool    { return false }
@@ -186,6 +190,50 @@ func TestFolderOverlapAlias(t *testing.T) {
 		}
 	}
 	if o, err := findOverlap(base+"/tools", []WritablePlace{ws}, brokenAlias{}, false); err == nil {
+		t.Errorf("a table that cannot be followed: findOverlap = %+v, no error", o)
+	}
+}
+
+type brokenPart struct{ noAlias }
+
+func (brokenPart) PartMountedIn(string, string) (bool, error) { return false, errors.New("no table") }
+
+// A box that can write a part of the folder can change its programs, and so can
+// one whose workspace is partly mounted in the folder.
+func TestFolderOverlapPartMounted(t *testing.T) {
+	e := newFolderTestEnv(t)
+	tools := folderMkdir(t, e.home, "tools")
+	lib := folderMkdir(t, tools, "lib")
+	x := folderMkdir(t, e.ws, "x")
+	ws := WritablePlace{e.ws, "workspace"}
+	far := folderMkdir(t, e.base, "far", "sub")
+	for _, c := range []struct {
+		name  string
+		binds [][2]string
+		how   string
+	}{
+		{"a part of the folder in the workspace", [][2]string{{lib, x}}, "is inside"},
+		{"a program of it", [][2]string{{tools + "/prog", x}}, "is inside"},
+		{"a part of the workspace in the folder", [][2]string{{x, lib}}, "holds"},
+		{"one folder in both", [][2]string{{far, lib}, {filepath.Dir(far), x}}, "is inside"},
+		{"another folder in the workspace", [][2]string{{far, x}}, ""},
+	} {
+		hm := folderMounts(t, c.binds...)
+		o, err := findOverlap(tools, []WritablePlace{ws}, hm, false)
+		if err != nil || o.how != c.how || o.unsure != "" {
+			t.Errorf("%s: findOverlap = %+v, %v; want %q", c.name, o, err, c.how)
+		}
+		withHostMounts(t, hm, nil)
+		if _, over := OverlapsWritable(tools, []WritablePlace{ws}); over != (c.how != "") {
+			t.Errorf("%s: OverlapsWritable = %v", c.name, over)
+		}
+	}
+	withHostMounts(t, folderMounts(t, [2]string{lib, x}), nil)
+	want := FolderVerdict{Code: FolderWritable, Reason: "is inside the folder a box works in (" + e.ws + ")"}
+	if v, err := CheckFolder(e.FolderEnv, tools); err != nil || v != want {
+		t.Errorf("CheckFolder = %+v, %v; want %+v", v, err, want)
+	}
+	if o, err := findOverlap(tools, []WritablePlace{ws}, brokenPart{}, false); err == nil {
 		t.Errorf("a table that cannot be followed: findOverlap = %+v, no error", o)
 	}
 }
