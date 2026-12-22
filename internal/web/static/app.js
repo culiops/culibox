@@ -4711,7 +4711,7 @@ function renderOptions(src) {
     row.append(lbl, ctrl);
     // The typed-id field takes a line of its own under the select: the row wraps (the same .opt-note the lines below use).
     if (ctrl.customWrap) {
-      row.append(ctrl.customWrap);
+      row.append(ctrl.suggestLine, ctrl.customWrap);
       row.className = "opt opt-note";
     }
     // Lines under the control: what the choice does (the slot is redrawn on every pick), then, for the Claude rules, where it
@@ -5007,7 +5007,7 @@ function renderPfOptions(current, keepOpen) {
       // The Model id label is a field label of this editor too (the same .flab as Model above it).
       const idLabel = ctrl.customWrap.querySelector("label");
       if (idLabel) idLabel.className = "flab";
-      col.append(ctrl.customWrap);
+      col.append(ctrl.suggestLine, ctrl.customWrap);
     }
     row.appendChild(col);
     return row;
