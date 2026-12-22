@@ -4814,7 +4814,7 @@ function syncCritRmRow() {
     };
     const p = currentProfile();
     const def = p && Array.isArray(p.options) ? p.options.find((o) => o && o.key === PERM_MODE_KEY) : null;
-    set("mode", permModeLine(v, def ? def.choices : undefined));
+    set("mode", permModeLineFor(v, def ? def.choices : undefined, p || {}));
     set("legacy", mode.dataset.legacy === "1" && v === BYPASS_MODE ? CRIT_RM_COPY.legacy(mode.dataset.legacyLabel || "") : "");
   }
   const where = spawnWhere();

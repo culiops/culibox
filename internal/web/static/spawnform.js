@@ -66,6 +66,18 @@ function permModeUnsetAsks(choices) {
   return !Array.isArray(choices) || choices.includes("manual");
 }
 
+const PERM_MODE_ARGS_LINE = "This project's own arguments set the mode.";
+
+// permModeLineFor: the line for the mode a run is in. An unset mode is the unset Manual only when nothing else decides it: an older
+// bypass bool the enum does not own (src.unowned) or the profile's own args turning Bypass on (src.bypass_args, the profile view's
+// flag) run Bypass, and args that pick another mode (src.mode_args) run that, since CuliBox then adds no Manual (#472).
+function permModeLineFor(mode, choices, src) {
+  const s = src || {};
+  if (mode === "" && (s.unowned || s.bypass_args === true)) return PERM_MODE_LINES[BYPASS_MODE];
+  if (mode === "" && s.mode_args === true) return PERM_MODE_ARGS_LINE;
+  return permModeLine(mode, choices);
+}
+
 // permModeLine: the consequence line under the control; "" for a choice with none. choices (optional): the def's, for the unset line.
 function permModeLine(choice, choices) {
   if (choice === "" && !permModeUnsetAsks(choices)) return PERM_MODE_UNSET_AGENT;
@@ -837,7 +849,7 @@ if (typeof module !== "undefined" && module.exports) {
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
-    PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, PERM_MODE_UNSET_AGENT, CRIT_RM_COPY, permModeLabel, permModeLine, permModeUnsetAsks, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
+    PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, PERM_MODE_UNSET_AGENT, PERM_MODE_ARGS_LINE, CRIT_RM_COPY, permModeLabel, permModeLine, permModeLineFor, permModeUnsetAsks, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
     OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,

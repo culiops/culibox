@@ -162,7 +162,7 @@ func UnsetModeAsksFirst(defs map[string]OptionDef, bin string, args []string, op
 	if !ok || d.Flag == "" || !d.AppliesTo(bin) || !d.hasChoice(ManualMode) {
 		return opts
 	}
-	if argsPickMode(args) || argsPickMode(OptionFlags(defs, opts)) {
+	if ArgsPickMode(args) || ArgsPickMode(OptionFlags(defs, opts)) {
 		return opts
 	}
 	out := make(map[string]any, len(opts)+1)
@@ -173,9 +173,9 @@ func UnsetModeAsksFirst(defs map[string]OptionDef, bin string, args []string, op
 	return out
 }
 
-// argsPickMode reports whether args (up to a "--") name a permission mode: any
+// ArgsPickMode reports whether args (up to a "--") name a permission mode: any
 // --permission-mode, or the bare bypass flag.
-func argsPickMode(args []string) bool {
+func ArgsPickMode(args []string) bool {
 	for _, a := range args {
 		if a == "--" {
 			return false

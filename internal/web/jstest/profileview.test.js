@@ -810,6 +810,27 @@ test("Agent read rows: Permission mode reads by its label with its line; the cri
   assert.deepStrictEqual(byId(odd, "agent").rows.map((r) => [r.name, r.sub]), [["default", ""]]);
 });
 
+// #472: an unset mode starts in Manual where the def can pass it, so More settings says Manual with the unset line, not "default".
+test("More settings: an unset Permission mode reads as Manual, and as default where the def has no manual choice", () => {
+  const perm = (options, defs) => {
+    const v = pfvReadView({ ...WORK_INPUTS, defs: defs || PM_READ_DEFS, doc: { ...WORK_INPUTS.doc, options } });
+    const r = byId(v, "more").rows.find((x) => x.kind === "Permissions");
+    return [r.name, r.sub || ""];
+  };
+  assert.deepStrictEqual(perm({}), ["Manual", "Not set: CuliBox starts Claude Code in Manual, which asks before edits and commands."]);
+  const noManual = PM_READ_DEFS.map((d) => (d.key === "permission_mode" ? { ...d, choices: ["plan", "auto"] } : d));
+  assert.deepStrictEqual(perm({}, noManual), ["default", ""]);
+  assert.strictEqual(perm({ permission_mode: "plan" })[0], "Plan");
+  // The profile's own args decide an unset mode: Bypass, or the mode they set, never the unset Manual.
+  const permView = (view) => {
+    const v = pfvReadView({ ...WORK_INPUTS, view: { ...WORK_INPUTS.view, ...view }, defs: PM_READ_DEFS, doc: { ...WORK_INPUTS.doc, options: {} } });
+    const r = byId(v, "more").rows.find((x) => x.kind === "Permissions");
+    return [r.name, r.sub || ""];
+  };
+  assert.deepStrictEqual(permView({ bypass_args: true, mode_args: true }), ["Bypass", "Runs every action without asking. This project's own arguments also turn Bypass on."]);
+  assert.deepStrictEqual(permView({ mode_args: true }), ["set by its arguments", "This project's own arguments set the mode."]);
+});
+
 test("Agent read rows: the older bypass bool reads as Bypass only when true, with its (older form) line, and is never an Advanced row", () => {
   const on = pmRead({ skip_permissions_legacy: true });
   assert.deepStrictEqual(byId(on, "agent").rows.map((r) => [r.kind, r.name, r.sub]), [["Mode", "Bypass", "Runs every action without asking. Set by Skip permissions (older form)"]]);

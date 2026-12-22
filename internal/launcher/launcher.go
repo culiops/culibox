@@ -1082,7 +1082,9 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	}
 	opts = l.claudeGateOptions(cfg, opts)
 	// No mode picked anywhere: ask first, not Claude Code's own default (#472).
+	before := opts
 	opts = config.UnsetModeAsksFirst(l.optionDefs, cfg.Bin, cfg.Args, opts)
+	addedAskFirst := before[config.PermissionModeKey] != opts[config.PermissionModeKey]
 	if spec.Login {
 		opts = l.loginAskFirst(cfg, opts)
 	}
@@ -1165,6 +1167,10 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 
 	if spec.Login && config.ArgsBypass(cmd) {
 		return nil, nil, fmt.Errorf("%w: profile %q skips permission checks in its arguments, and a login session never does; Log in uses a claude profile without that", ErrAccountConflict, cfg.Name)
+	}
+
+	if addedAskFirst && !config.ArgsAskFirst(cmd) {
+		return nil, nil, fmt.Errorf("launcher: profile %q sets no permission mode, so CuliBox starts Claude in Manual, but its own arguments end the options (\"--\") before that flag; remove the \"--\" from its arguments or pick a Permission mode", cfg.Name)
 	}
 
 	if spec.Login && l.loginCannotAskFirst(cfg, cmd) {

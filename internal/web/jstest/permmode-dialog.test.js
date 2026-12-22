@@ -136,6 +136,20 @@ test("a profile whose own args turn Bypass on says so under Permission mode", ()
   assert.doesNotMatch(rowText(seg(u)), /own arguments/);
 });
 
+// #472 review: the unset line in New session follows what the server will run.
+test("an unset mode the profile's own args decide does not read as Manual in New session", () => {
+  const off = Object.assign({}, LEGACY, { value: false });
+  const b = page(prof({ legacy_bypass_key: "yolo", bypass_args: true, mode_args: true, options: [off, MODE, CRIT] }), { runtime: "box", clone: true });
+  b.run("renderOptions()");
+  b.run("syncSpawnExtras(false)");
+  assert.doesNotMatch(rowText(seg(b)), /Not set: CuliBox starts/);
+  assert.match(rowText(seg(b)), /Runs every action without asking\./);
+  const m = page(prof({ legacy_bypass_key: "yolo", mode_args: true, options: [off, MODE, CRIT] }), { runtime: "box", clone: true });
+  m.run("renderOptions()");
+  m.run("syncSpawnExtras(false)");
+  assert.match(rowText(seg(m)), /This project's own arguments set the mode\./);
+});
+
 test("a config.json permission_mode def with other choices shows them as written and has no line for them", () => {
   const def = Object.assign({}, MODE, { choices: ["default", "plan", "bypassPermissions"], value: "default" });
   const t = page(prof({ options: [def] }), { runtime: "box", clone: true });

@@ -321,3 +321,21 @@ func TestUnsetModePromptDoesNotPickMode(t *testing.T) {
 		t.Fatalf("argv does not ask first: %v", argv)
 	}
 }
+
+// A profile whose own args hold a "--" would put the added mode after it, where
+// Claude Code reads it as the prompt: the start is refused instead of running
+// in Claude Code's default while the page says Manual.
+func TestUnsetModeRefusedWhenArgsEndOptions(t *testing.T) {
+	fakeClaudeOnPath(t)
+	l := New([]config.AgentConfig{{Name: "a", Bin: "claude", Base: config.BaseInherit, Args: []string{"--", "hello"}}}, fakeResolver{}, permDefs())
+	_, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost})
+	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), "Manual") {
+		t.Fatalf("err = %v, want a refusal naming the profile and Manual", err)
+	}
+	// A mode the profile picks itself is its own choice: no refusal.
+	l = New([]config.AgentConfig{{Name: "a", Bin: "claude", Base: config.BaseInherit, Args: []string{"--", "hello"},
+		Options: map[string]any{config.PermissionModeKey: "plan"}}}, fakeResolver{}, permDefs())
+	if _, _, err := l.Build(SpawnSpec{Agent: "a", Runtime: config.RuntimeHost}); err != nil {
+		t.Fatalf("a picked mode must not be refused: %v", err)
+	}
+}

@@ -8585,6 +8585,19 @@ test("Agent: the profile's own arguments that turn Bypass on say so and keep cri
   assert.ok(!agentHints(plain).includes("own arguments"));
 });
 
+// #472 review: with no mode set, a profile whose own args turn Bypass on runs in Bypass (CuliBox adds no Manual), and one whose
+// args pick another mode runs in that: neither may read as the unset Manual.
+test("Agent: an unset mode the profile's own arguments decide does not read as Manual", async () => {
+  const withArgs = (f) => PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, f) : p));
+  const b = await pmPage({ options: {} }, { profiles: withArgs({ bypass_args: true, mode_args: true }) });
+  assert.ok(!agentHints(b).includes(PM_UNSET));
+  assert.ok(agentHints(b).includes("Runs every action without asking."));
+  assert.ok(agentHints(b).includes("This project's own arguments also turn Bypass on."));
+  const m = await pmPage({ options: {} }, { profiles: withArgs({ mode_args: true }) });
+  assert.ok(!agentHints(m).includes(PM_UNSET));
+  assert.ok(agentHints(m).includes("This project's own arguments set the mode."));
+});
+
 test("Agent: a config.json choice outside the five shows as it is, with no line of its own", async () => {
   const defs = PM_DEFS.map((d) => (d.key === "permission_mode" ? Object.assign({}, d, { choices: ["default", "plan", "bypassPermissions"] }) : d));
   const t = await pmPage({ options: { permission_mode: "default" } }, { optionDefs: defs });
