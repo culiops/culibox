@@ -1656,6 +1656,62 @@ func TestJobStoppedDockerFailsBeforeTheDownload(t *testing.T) {
 	g.wantNothing()
 }
 
+// When docker or the box image is what stops a job, the job says so in the words it
+// is given, and they stay for the page that asks later.
+func TestJobSaysWhyDockerCannotBeUsed(t *testing.T) {
+	const why = "Docker is not running. Start it."
+	g := newJobRig(t)
+	asked, say := 0, why
+	g.Blocked = func(ctx context.Context) string {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("asked without an end")
+		}
+		asked++
+		return say
+	}
+	want := func(id, code, text string, times int) {
+		t.Helper()
+		st := g.wantFailed(id, code)
+		if st.Refusal.Text != text || asked != times {
+			t.Errorf("text %q, asked %d times; want %q, %d", st.Refusal.Text, asked, text, times)
+		}
+		if s, err := g.Store.State(); err != nil || s.Failed["tofu"][ArchAMD64].Code != code || s.Failed["tofu"][ArchAMD64].Text != text {
+			t.Errorf("state.json %+v, %v", s, err)
+		}
+		asked = 0
+	}
+	g.image.idErr = errors.New("cannot connect to docker")
+	want(g.submit(toolJob("tofu")), CodeBoxUnavailable, why, 1)
+	if got := g.actions(); !slices.Equal(got, []string{"install_started tofu", "install_failed tofu box_unavailable"}) {
+		t.Errorf("audit %q", got)
+	}
+	// It stops between the first look and the container.
+	g.image.idErr = nil
+	g.docker.run = func(containerRun) error { return exitError(125) }
+	want(g.submit(toolJob("tofu")), CodeBoxUnavailable, why, 1)
+	// Nothing is known to be wrong with docker.
+	say = ""
+	want(g.submit(toolJob("tofu")), CodeContainer, "", 1)
+	// The download's own fault: nobody asks.
+	say = why
+	g.docker.run = nil
+	g.docker.out = jobTar(t, map[string]string{"readme": "x"})
+	want(g.submit(toolJob("tofu")), CodeNoProgram, "", 0)
+	g.wantNothing()
+}
+
+// A pick runs no container, so docker is not why it failed.
+func TestPickThatFailsDoesNotBlameDocker(t *testing.T) {
+	g := newJobRig(t)
+	id := g.wantDone(g.submit(checkJob())).ID
+	g.Blocked = func(context.Context) string { t.Error("asked"); return "Docker is not running." }
+	pick, err := g.SubmitPick(Pick{Check: id, Entry: "mine", Vid: "1", Programs: []Program{{Name: "tool", Path: "bin/tool"}}, Finish: func() error { return errors.New("the list is damaged") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.wantFailed(pick, CodeContainer)
+}
+
 func TestJobStuckContainerIsTriedAgain(t *testing.T) {
 	g := newJobRig(t)
 	g.docker.rmErr = errors.New("exit status 1")

@@ -336,6 +336,23 @@ func (s *Service) nameHeld(name string) error {
 	return nil
 }
 
+// boxArch is the box image's processor for a click, or a refusal that says why docker
+// cannot tell. A page that is only shown uses shownArch.
+func (t *Tools) boxArch() (toolstore.Arch, *Refusal) {
+	arch, err := t.Image.Arch()
+	if err == nil {
+		return arch, nil
+	}
+	if text := t.Runner.WhyBlocked(); text != "" {
+		return "", &Refusal{Code: toolstore.CodeBoxUnavailable, Text: text}
+	}
+	// To ask can have helped: the image of an older CuliBox gets its new name then.
+	if arch, err = t.Image.Arch(); err != nil {
+		return "", toolFailure("asking for the box image's processor", err)
+	}
+	return arch, nil
+}
+
 func (t ToolSpec) fileFor(arch toolstore.Arch) (ToolFile, bool) {
 	i := slices.IndexFunc(t.Files, func(f ToolFile) bool { return f.Arch == string(arch) })
 	if i < 0 {
@@ -364,9 +381,9 @@ func (s *Service) InstallTool(name, actor string) error {
 	if err != nil {
 		return err
 	}
-	arch, err := t.Image.Arch()
-	if err != nil {
-		return toolFailure("asking for the box image's processor", err)
+	arch, ref := t.boxArch()
+	if ref != nil {
+		return ref
 	}
 	f, ok := e.Tool.fileFor(arch)
 	if !ok {
@@ -670,7 +687,7 @@ func (t *Tools) lastFailure(st toolstore.InstallState, name string, arch toolsto
 	if !ok || f.Code == toolstore.CodeCancelled {
 		return "", ""
 	}
-	ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
+	ref := toolRefusal(&toolstore.Refusal{Code: f.Code, Text: f.Text}, arch)
 	return ref.Code, ref.Text
 }
 

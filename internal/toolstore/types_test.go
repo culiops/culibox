@@ -92,10 +92,10 @@ func TestRefusalCodes(t *testing.T) {
 	got := []string{
 		CodeDownload, CodeTooLarge, CodeRedirect, CodeChecksum, CodeAddress, CodeLinkOut, CodeHardLink,
 		CodeDevice, CodeCaseClash, CodeTooManyFiles, CodeTooBigUnpacked, CodeBadName, CodeNoProgram,
-		CodeOtherArch, CodeOtherSystem, CodeDisk, CodeTimeout, CodeCancelled, CodeContainer,
+		CodeOtherArch, CodeOtherSystem, CodeDisk, CodeTimeout, CodeCancelled, CodeContainer, CodeBoxUnavailable,
 	}
 	want := "download too_large redirect checksum address link_out hard_link device case_clash " +
-		"too_many_files too_big_unpacked bad_name no_program other_arch other_system disk timeout cancelled container"
+		"too_many_files too_big_unpacked bad_name no_program other_arch other_system disk timeout cancelled container box_unavailable"
 	if strings.Join(got, " ") != want {
 		t.Errorf("codes = %q\nwant %q", strings.Join(got, " "), want)
 	}

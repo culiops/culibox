@@ -478,6 +478,53 @@ func TestCheckDownloadKinds(t *testing.T) {
 	wantRefusal(t, err, "not_found", "No git repository, MCP server or download answered at this address.")
 }
 
+// The question for a git repository and an MCP server is the real one here: what a
+// site that only serves files answers to it must lead to the download.
+func TestCheckDownloadAfterTheRealProbe(t *testing.T) {
+	const program = "https://github.com/o/r/files/42/program" // only the server knows that this is a file
+	for _, c := range []struct {
+		name, addr string
+		status     int // to all but the HEAD of a file
+		asked      []string
+	}{
+		{"a release file", toolURL, http.StatusNotFound, []string{"GET", "POST"}},
+		{"a server that refuses the method", toolURL, http.StatusMethodNotAllowed, []string{"GET", "POST"}},
+		{"a server that cannot read the question", toolURL, http.StatusUnprocessableEntity, []string{"GET", "POST"}},
+		{"a name that says nothing", program, http.StatusNotFound, []string{"GET", "POST", "HEAD"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newToolEnv(t)
+			g.out["program"] = linuxAMD64
+			var asked []string
+			client, _ := probeEnvHost(t, "github.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				g.set(func() { asked = append(asked, r.Method) })
+				if r.Method == http.MethodHead {
+					w.Header().Set("Content-Type", "application/octet-stream")
+					return
+				}
+				w.WriteHeader(c.status)
+			}))
+			g.Service.client = func(string) *http.Client { return client }
+			g.Service.probe, g.Service.fileProbe = Probe, probeFile
+			_, err := g.Check(t.Context(), CheckRequest{Address: c.addr})
+			wantRefusal(t, err, codeNoFingerprint, ToolNoFingerprintText)
+			g.set(func() {
+				if !slices.Equal(asked, c.asked) {
+					t.Errorf("asked %q, want %q", asked, c.asked)
+				}
+			})
+			if g.fetches != 0 {
+				t.Error("downloaded without a fingerprint")
+			}
+			res, err := g.Check(t.Context(), CheckRequest{Address: c.addr, Fingerprint: toolSHA()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.checked(res.Check, checkReady)
+		})
+	}
+}
+
 func TestProbeFile(t *testing.T) {
 	for _, c := range []struct {
 		status         int
@@ -1141,6 +1188,60 @@ func TestToolStates(t *testing.T) {
 	wantRefusal(t, g.InstallTool("shiptool", "web"), "container", ToolFailedText)
 }
 
+// With docker stopped or the box image missing, a click says which and what to do,
+// and the list, which is asked for again and again, does not ask why.
+func TestToolsSayWhyDockerCannotBeUsed(t *testing.T) {
+	const why = "Docker is not running. Start it."
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	asked, then := 0, func() {}
+	g.tools.Runner.Blocked = func(ctx context.Context) string {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("asked without an end")
+		}
+		asked++
+		then()
+		return why
+	}
+	g.set(func() { g.archErr = errors.New("no docker") })
+	g.ToolStates()
+	if asked != 0 {
+		t.Errorf("the list asked %d times", asked)
+	}
+	wantRefusal(t, g.InstallTool("shiptool", "web"), "box_unavailable", why)
+	_, err := g.Check(t.Context(), CheckRequest{Address: toolURL, Fingerprint: toolSHA()})
+	wantRefusal(t, err, "box_unavailable", why)
+	if v := g.ToolStates()["shiptool"]; asked != 2 || v.State != ToolNotInstalled {
+		t.Errorf("asked %d times, %+v", asked, v)
+	}
+	// To ask can be what helps: an image of an older CuliBox gets its new name.
+	g.tools.Runner.Blocked = func(context.Context) string { g.set(func() { g.archErr = nil }); return "" }
+	g.set(func() { g.archErr = errors.New("no such image") })
+	g.install("shiptool")
+
+	// A job that docker stops later keeps the words.
+	g2 := newToolEnv(t)
+	g2.ship("shiptool")
+	g2.tools.Runner.Blocked = func(context.Context) string { return why }
+	g2.tools.Runner.Exec = func(_ context.Context, argv, _ []string, _ io.Reader, _, _ io.Writer) error {
+		if argv[1] == "run" {
+			return errors.New("exit status 125")
+		}
+		return nil
+	}
+	if err := g2.InstallTool("shiptool", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g2.waitState("shiptool", ToolFailed); v.FailedCode != "box_unavailable" || v.FailedText != why {
+		t.Errorf("%+v", v)
+	}
+	if v := g2.checked(g2.check(CheckRequest{}).Check, checkRefused); v.Code != "box_unavailable" || v.Text != why {
+		t.Errorf("%+v", v)
+	}
+}
+
 func TestCancelRunningJob(t *testing.T) {
 	g := newToolEnv(t)
 	g.ship("shiptool")
@@ -1471,7 +1572,7 @@ func TestToolRefusalWords(t *testing.T) {
 		{"redirect", 0, "The download moved to another site, which CuliBox does not follow."},
 		{"checksum", 0, "The downloaded file does not match the fingerprint. CuliBox kept nothing."},
 		{"address", 0, AddressNotValidText},
-		{"link_out", 0, "CuliBox did not install this: it contains a link to a file outside the tool."},
+		{"link_out", 0, "CuliBox did not install this: it contains a link that leads out of the tool or to nothing."},
 		{"hard_link", 0, "CuliBox did not install this: it contains a hard link."},
 		{"device", 0, "CuliBox did not install this: it contains a device file."},
 		{"case_clash", 0, "CuliBox did not install this: two files have names that differ only in capital letters."},
@@ -1484,7 +1585,7 @@ func TestToolRefusalWords(t *testing.T) {
 		{"disk", 2*gib + 1, "There is not enough free disk space for this (it needs 3 GB)."},
 		{"disk", 6 * gib, "There is not enough free disk space for this (it needs 6 GB)."},
 		{"disk", 0, "There is not enough free disk space for this."},
-		{"store_full", 20 * gib, "The tool store is full (limit: 20 GB). Uninstall a tool you do not use."},
+		{"store_full", 20 * gib, "The tool store is full (limit: 20 GB). Uninstall or remove a tool you do not use."},
 		{"timeout", 20, "The install took longer than 20 minutes and was stopped."},
 		{"cancelled", 0, "The install was cancelled."},
 		{"container", 0, ToolFailedText},

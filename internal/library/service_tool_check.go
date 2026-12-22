@@ -170,7 +170,8 @@ var toolNotFiles = map[string]string{
 
 // checkDownload starts the check of a download and answers at once: a job fetches
 // and unpacks it, and CheckState says how far it is. It outlives ctx, which is
-// the request's. Without a fingerprint nothing is asked of the download's server.
+// the request's. Check has asked the address for a git repository and an MCP server
+// before this. Without a fingerprint the file itself is not downloaded.
 func (s *Service) checkDownload(ctx context.Context, t *Tools, a Address, d download, r CheckRequest) (CheckResult, error) {
 	// An entry keeps its address, so one that carries a query is refused.
 	if !downloadableURL(a.Raw) {
@@ -183,9 +184,9 @@ func (s *Service) checkDownload(ctx context.Context, t *Tools, a Address, d down
 	if strings.TrimSpace(r.Fingerprint) == "" {
 		return CheckResult{}, &Refusal{Code: codeNoFingerprint, Text: ToolNoFingerprintText}
 	}
-	arch, err := t.Image.Arch()
-	if err != nil {
-		return CheckResult{}, toolFailure("asking for the box image's processor", err)
+	arch, ref := t.boxArch()
+	if ref != nil {
+		return CheckResult{}, ref
 	}
 	if bad && d.format == "bare" {
 		return CheckResult{}, toolRefusal(&toolstore.Refusal{Code: toolstore.CodeOtherSystem}, arch)

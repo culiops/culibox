@@ -88,6 +88,7 @@ type Record struct {
 type Failure struct {
 	Vid  string    `json:"vid"`
 	Code string    `json:"code"`
+	Text string    `json:"text,omitempty"` // Refusal's
 	At   time.Time `json:"at"`
 	// Shipped is Record's: the install was of a pin of CuliBox's own list.
 	Shipped bool `json:"shipped,omitempty"`
@@ -994,16 +995,17 @@ func (s *Store) NewVid(arch, entry, version string) (string, error) {
 // SetFailed records that the install of vid for one processor did not work, one
 // of a download a person added.
 func (s *Store) SetFailed(arch, entry, vid, code string) error {
-	return s.SetFailure(arch, entry, vid, code, false)
+	return s.SetFailure(arch, entry, Failure{Vid: vid, Code: code})
 }
 
-// SetFailure is SetFailed that says whose pin it was (Record.Shipped).
-func (s *Store) SetFailure(arch, entry, vid, code string, shipped bool) error {
-	return s.change(arch, entry, vid, func(_ *os.Root, st *InstallState) error {
+// SetFailure is SetFailed with all that is known. It sets the time itself.
+func (s *Store) SetFailure(arch, entry string, f Failure) error {
+	f.At = s.now().UTC()
+	return s.change(arch, entry, f.Vid, func(_ *os.Root, st *InstallState) error {
 		if st.Failed[entry] == nil {
 			st.Failed[entry] = map[Arch]Failure{}
 		}
-		st.Failed[entry][Arch(arch)] = Failure{Vid: vid, Code: code, At: s.now().UTC(), Shipped: shipped}
+		st.Failed[entry][Arch(arch)] = f
 		return nil
 	})
 }
