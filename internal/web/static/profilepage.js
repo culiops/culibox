@@ -1820,7 +1820,8 @@ function pfvFillForm(rec) {
 }
 
 // pfvRedrawForm: draw it again after a change that alters what the form shows, keeping focus on the same control.
-function pfvRedrawForm(rec) {
+// still: the redraw is not the user's doing (a list read by a poll), so the focus it keeps must not scroll the page back.
+function pfvRedrawForm(rec, still) {
   if (!rec.nodes) return;
   const at = typeof document !== "undefined" ? document.activeElement : null;
   // The control itself, or a button of a segmented control (its container is the field).
@@ -1829,7 +1830,7 @@ function pfvRedrawForm(rec) {
   const el = key ? rec.fields[key] : null;
   if (!el) return;
   const target = pfvFocusTarget(el);
-  if (target && typeof target.focus === "function") target.focus();
+  if (target && typeof target.focus === "function") target.focus(still ? { preventScroll: true } : undefined);
 }
 
 // pfvChanged: a control changed a value. Its refusal is stale now, a nudge was about this very

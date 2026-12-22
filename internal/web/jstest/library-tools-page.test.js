@@ -290,6 +290,7 @@ test("a refused Install says why on the tool's row, announced once, not under th
   assert.strictEqual(reason(row(p, "sops")), "");
   assert.strictEqual(p.el("library-err").textContent, "");
   assert.strictEqual(p.doc.activeElement, b);
+  assert.strictEqual(b.focusOpts, undefined, "after the user's own click the page may scroll to it");
   assert.strictEqual(gets(L, "/api/library"), 2);
 });
 
@@ -310,6 +311,7 @@ test("a refusal's reason survives the list's redraw, which keeps the focus on th
   const after = button(row(p, "eksctl"), "Install");
   assert.notStrictEqual(after, before);
   assert.strictEqual(p.doc.activeElement, after);
+  assert.strictEqual(after.focusOpts && after.focusOpts.preventScroll, true, "a redraw does not move the page");
   assert.deepStrictEqual([reason(row(p, "eksctl")), reason(row(p, "gcloud"))], [NO_BOX, "Too many installs are waiting."]);
   assert.strictEqual(refusedRow(row(p, "eksctl")).querySelector("div").getAttribute("role"), null, "not announced again");
 });

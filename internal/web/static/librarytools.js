@@ -289,12 +289,12 @@ function libtLeave() {
   for (const name of Array.from(libtRefused.keys())) libtForget(name);
 }
 
-// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one.
-function libtFocusRow(name, label) {
+// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one. how: focus()'s options.
+function libtFocusRow(name, label, how) {
   const tb = libtRowOf(name);
   const buttons = tb ? Array.from(tb.querySelectorAll("button")) : [];
   const to = buttons.find((b) => b.getAttribute("aria-label") === label) || buttons[0];
-  if (to) to.focus();
+  if (to) to.focus(how);
 }
 
 // libtHeldFocus: which row's button has the focus inside `box`, for a redraw to give it back; null when none has.
@@ -428,7 +428,7 @@ async function libtRefresh() {
     const group = LIB_GROUPS.find((g) => g.key === "tools");
     const held = libtHeldFocus(old);
     old.replaceChildren(...Array.from(libpSection(group, libRowsFor(libState.entries, group.kind), LIBT_HEAD).children));
-    if (held) libtFocusRow(held.name, held.label);
+    if (held) libtFocusRow(held.name, held.label, { preventScroll: true }); // not the user's doing: the page stays where it is
   }
   libtAdopt(view.checking);
   libtWatch();

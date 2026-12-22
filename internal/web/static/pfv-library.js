@@ -146,7 +146,7 @@ function pflLanded(same) {
   if (same || typeof pfvState === "undefined") return;
   const rec = pfvState.edits.library;
   if (rec && rec.nodes) {
-    pfvRedrawForm(rec);
+    pfvRedrawForm(rec, true);
     pfvPaint();
     return;
   }

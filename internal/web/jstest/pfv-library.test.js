@@ -55,10 +55,11 @@ class Node {
   addEventListener(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
   contains(n) { for (let x = n; x; x = x.parent) if (x === this) return true; return false; }
   // As a browser: only a control takes focus (a div, a fieldset or a paragraph does not), so a test cannot pass on a focus that never landed.
-  focus() {
+  focus(opts) {
     if (!["input", "select", "textarea", "button"].includes(this.tag) && !("tabindex" in this.attrs)) return;
     if (this.disabled) return;
     Node.focused = this;
+    this.focusOpts = opts;
     for (const f of (this.handlers.focus || []).slice()) f({ target: this });
   }
   click() { if (this.onclick) return this.onclick({ target: this }); }
@@ -1319,6 +1320,20 @@ test("tools: a read view that never asked for the list itself still sees an inst
 test("desktop.css keeps the group gap under a refusal, and app.css keeps a tool line's Open VM folders inline", () => {
   assert.match(read("desktop.css"), /#pfv \.pfv-form > \.lib-list \+ \.lib-grp, #page-host > #settings-modal\.as-page #pfv \.pfv-form > \.pfv-ferr \+ \.lib-grp \{ margin-top: 18px; \}/);
   assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\.vm-inline \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
+});
+
+test("tools: a redraw the list's poll brings keeps the focus without moving the page", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")] });
+  const before = tickOf(entOf(t, "kubectl"));
+  before.focus();
+  t.box.libEntries = toolsIn({ eksctl: "ready" });
+  await fire(t.clock);
+  const after = tickOf(entOf(t, "kubectl"));
+  assert.notStrictEqual(after, before, "drawn again");
+  assert.strictEqual(t.box.document.activeElement, after);
+  assert.strictEqual(after.focusOpts && after.focusOpts.preventScroll, true);
+  toggle(entOf(t, "kubectl"), true); // the user's own click draws it again too, and may scroll
+  assert.strictEqual(tickOf(entOf(t, "kubectl")).focusOpts, undefined);
 });
 
 test("tools: while the list cannot be read the block asks further apart, and a redraw waits for a change", async () => {
