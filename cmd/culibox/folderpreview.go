@@ -36,22 +36,31 @@ type previewFolders struct {
 	now  func() time.Time
 	wait time.Duration
 
-	mu   sync.Mutex
-	kept map[previewKey]folderAnswer
+	mu      sync.Mutex
+	kept    map[previewKey]folderAnswer
+	running map[previewKey]*folderCheck
 }
 
 type previewKey struct{ folder, workspace string }
 
-// folderAnswer is what the hook says about one folder: at is when its check
-// started, so what it says was true then or later.
+// folderAnswer is what the hook says about one folder. at is when it said so,
+// not when it was asked: a folder whose check takes longer than an answer is
+// kept would never have one for the next preview.
 type folderAnswer struct {
 	at      time.Time
 	folders []session.ToolFolder
 	drops   []bundle.Drop
 }
 
+// folderCheck is a check that runs: answer is there once done is closed.
+type folderCheck struct {
+	done   chan struct{}
+	answer folderAnswer
+}
+
 func newPreviewFolders(h session.ToolFolders) *previewFolders {
-	return &previewFolders{hook: h, now: time.Now, wait: previewFoldersWait, kept: map[previewKey]folderAnswer{}}
+	return &previewFolders{hook: h, now: time.Now, wait: previewFoldersWait,
+		kept: map[previewKey]folderAnswer{}, running: map[previewKey]*folderCheck{}}
 }
 
 // ToolFolders asks for each folder by itself and at the same time, so one that
@@ -76,49 +85,57 @@ func (p *previewFolders) ToolFolders(picks []config.LibraryPick, workspace strin
 }
 
 // folder is the answer about one pick, or that there is none before ctx ends.
-// The check goes on then, and what it finds is kept for the next preview; the
-// hook's own limits end it.
+//
+// One check of a folder runs at a time, and every preview that comes meanwhile
+// waits for that one: the checks of a folder run one after another
+// (box.ReadFolder), so a check for each preview would put a start behind all of
+// them. For the same reason no answer can take the place of a newer one. A check
+// goes on when nobody waits for it; the hook's own limits (box.ToolReads) end
+// it, on a disk that never answers too.
 func (p *previewFolders) folder(ctx context.Context, pick config.LibraryPick, workspace string) folderAnswer {
 	key := previewKey{pick.Name, workspace}
 	p.mu.Lock()
-	a, ok := p.kept[key]
-	ok = ok && p.now().Sub(a.at) < previewFoldersFor
-	p.mu.Unlock()
-	if ok {
+	if a, ok := p.kept[key]; ok && p.now().Sub(a.at) < previewFoldersFor {
+		p.mu.Unlock()
 		return a
 	}
-	ch := make(chan folderAnswer, 1)
-	go func() {
-		a := folderAnswer{at: p.now()}
-		a.folders, a.drops = p.hook.ToolFolders([]config.LibraryPick{pick}, workspace)
-		p.keep(key, a)
-		ch <- a
-	}()
+	c := p.running[key]
+	if c == nil {
+		c = &folderCheck{done: make(chan struct{})}
+		p.running[key] = c
+		go p.check(c, key, pick)
+	}
+	p.mu.Unlock()
 	select {
-	case a := <-ch:
-		return a
+	case <-c.done:
+		return c.answer
 	case <-ctx.Done():
 		return folderAnswer{drops: []bundle.Drop{{Kind: pick.Kind, Name: pick.Name, Entry: pick.Name,
 			Code: bundle.CodeFolderUnsafe, Reason: reasonFolderStillChecked}}}
 	}
 }
 
+// check runs c, the only check of key, and keeps its answer.
+func (p *previewFolders) check(c *folderCheck, key previewKey, pick config.LibraryPick) {
+	c.answer.folders, c.answer.drops = p.hook.ToolFolders([]config.LibraryPick{pick}, key.workspace)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c.answer.at = p.now()
+	delete(p.running, key)
+	p.keepLocked(key, c.answer)
+	close(c.done)
+}
+
 // Mounted is the hook's own: nothing is kept of it.
 func (p *previewFolders) Mounted(paths []string) (release func()) { return p.hook.Mounted(paths) }
 
-// keep records a, unless a check that started later has answered already. It
-// lets go of the old answers, or of the oldest when there are too many.
-func (p *previewFolders) keep(key previewKey, a folderAnswer) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.kept[key].at.After(a.at) {
-		return
-	}
+// keepLocked records a, and lets go of the old answers, or of the oldest when
+// there are too many. Under p.mu.
+func (p *previewFolders) keepLocked(key previewKey, a folderAnswer) {
 	p.kept[key] = a
-	now := p.now()
 	var oldest previewKey
 	for k, o := range p.kept {
-		if now.Sub(o.at) >= previewFoldersFor {
+		if a.at.Sub(o.at) >= previewFoldersFor {
 			delete(p.kept, k)
 		} else if at := p.kept[oldest].at; at.IsZero() || o.at.Before(at) {
 			oldest = k
