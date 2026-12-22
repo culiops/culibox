@@ -423,9 +423,9 @@ func TestInventoryNamesEscaped(t *testing.T) {
 
 	inv := finvRun(t, dir)
 	finvProgram(t, inv, shown)
-	finvProgram(t, inv, strings.Repeat("é", 120))
-	finvProgram(t, inv, strings.Repeat("e", 118))
-	if got, want := finvProgram(t, inv, "interp").Interp, "/"+strings.Repeat("i", 119); got != want {
+	finvProgram(t, inv, strings.Repeat("é", 119)+"…")
+	finvProgram(t, inv, strings.Repeat("e", 118)+"…")
+	if got, want := finvProgram(t, inv, "interp").Interp, "/"+strings.Repeat("i", 118)+"…"; got != want {
 		t.Errorf("interp = %q", got)
 	}
 	if len(inv.Links) != 1 || inv.Links[0].Name != `l\x0a` || inv.Links[0].Target != `x\x0ay` {
@@ -439,6 +439,27 @@ func TestInventoryNamesEscaped(t *testing.T) {
 	names, err := FolderPrograms(dir)
 	if err != nil || !slices.Contains(names, raw) || !slices.Contains(names, long) {
 		t.Errorf("FolderPrograms = %q, %v", names, err)
+	}
+}
+
+// A cut text ends with the mark, within the limit, and never inside a character
+// or an escape.
+func TestShownNameCut(t *testing.T) {
+	e := func(n int) string { return strings.Repeat("e", n) }
+	for _, c := range []struct{ in, want string }{
+		{e(120), e(120)},
+		{e(121), e(119) + "…"},
+		{strings.Repeat("é", 120), strings.Repeat("é", 120)},
+		{strings.Repeat("é", 121), strings.Repeat("é", 119) + "…"},
+		// The escape is four characters: it is there whole or not at all.
+		{e(116) + "\n", e(116) + `\x0a`},
+		{e(117) + "\n", e(117) + "…"},
+		{e(115) + "\nee", e(115) + `\x0a…`},
+		{e(116) + "\ne", e(116) + "…"},
+	} {
+		if got := shownName(c.in); got != c.want {
+			t.Errorf("shownName(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

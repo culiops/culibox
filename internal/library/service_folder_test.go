@@ -1138,3 +1138,45 @@ func TestFolderCountForgetsARunningOne(t *testing.T) {
 		t.Errorf("added again = %d, want a count of its own", n)
 	}
 }
+
+// A path that is not a full one is told so, and is never taken for an address:
+// no address and no git source starts like that.
+func TestCheckFolderRelativePath(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	for _, a := range []string{"~/ops/bin", "./bin", "../ops/bin", "  ~/ops/bin\n", "~/github.com/owner/repo"} {
+		_, err := f.Check(context.Background(), CheckRequest{Address: a})
+		wantFolderRefusal(t, "Check "+a, err, "folder_path", "Give the full path of a folder, starting with /.")
+		if _, err := ParseAddress(a); err == nil {
+			t.Errorf("ParseAddress(%q) accepts it: the folder refusal would hide an address", a)
+		}
+	}
+	if calls := f.took(); len(calls) != 0 {
+		t.Errorf("a path that is not full was looked at: %v", calls)
+	}
+}
+
+// View finds a listed file by its shown text, a cut one included.
+func TestStagedFileOfACutName(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	dir := f.tools(t, "tools")
+	long := strings.Repeat("s", 150) + ".pem"
+	target := filepath.Join("sub", strings.Repeat("t", 150))
+	folderWrite(t, 0o644, dir, long)
+	folderWrite(t, 0o644, dir, target)
+	if err := os.Symlink(target, filepath.Join(dir, "far")); err != nil {
+		t.Fatal(err)
+	}
+	// Two that are cut to the same text: neither is read.
+	for _, end := range []string{"a.key", "b.key"} {
+		folderWrite(t, 0o644, dir, strings.Repeat("k", 130)+end)
+	}
+	r := f.check(t, dir)
+	for _, shown := range []string{strings.Repeat("s", 119) + "…", "sub/" + strings.Repeat("t", 115) + "…"} {
+		if b, err := f.StagedFile(context.Background(), r.Check, shown); err != nil || len(b) == 0 {
+			t.Errorf("StagedFile(%q) = %q, %v", shown, b, err)
+		}
+	}
+	if _, err := f.StagedFile(context.Background(), r.Check, strings.Repeat("k", 119)+"…"); !errors.Is(err, ErrBadPath) {
+		t.Errorf("StagedFile of a text two files have = %v", err)
+	}
+}

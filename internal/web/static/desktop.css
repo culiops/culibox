@@ -2242,9 +2242,11 @@
   #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
   /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in amber. */
   #spawn-reach .reach-sum .tone-warn { color: var(--amber); }
+  #spawn-reach .reach-sum .tone-muted { color: var(--muted); }
   #spawn-reach .reach-body[hidden] { display: none; }
   #spawn-reach .reach-body { margin-top: var(--sp-2); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }
+  .sr-row.tone-muted .sr-v { color: var(--muted); }
   /* U3: an AWS row's sign-in line and Sign in, after the value; wraps with it. Amber only for "needs you" (expired, ends
      within 15 minutes); the rest is muted status text. */
   #spawn-reach .sr-signin { display: inline-block; white-space: nowrap; margin-left: var(--sp-2); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }

@@ -489,35 +489,41 @@ func compiled(f io.ReaderAt) bool {
 }
 
 // shownName is a text from the folder as the screen may show it: a character
-// that does not print is written out (shownPiece), and the whole is cut at
-// shownNameMax characters, never inside one of those.
+// that does not print is written out (shownPiece). One longer than shownNameMax
+// characters ends with "…", within them and never inside one of those: a cut
+// path that does not say so reads as a path that does not exist.
 func shownName(s string) string {
 	var b strings.Builder
-	n := 0
+	n, cut := 0, 0 // cut: how much of b leaves place for the mark
 	for s != "" {
 		piece, size := shownPiece(s)
 		if n += utf8.RuneCountInString(piece); n > shownNameMax {
-			break
+			return b.String()[:cut] + cutMark
 		}
 		b.WriteString(piece)
+		if n < shownNameMax {
+			cut = b.Len()
+		}
 		s = s[size:]
 	}
 	return b.String()
 }
 
+// cutMark ends a text that was cut.
+const cutMark = "…"
+
 // ShownPath is a folder's path written as shownName writes a name, for a field
 // of room bytes. One that does not fit ends with "…", within room.
 func ShownPath(p string, room int) string {
-	const mark = "…"
 	var b strings.Builder
 	cut := 0 // how much of b leaves place for the mark
 	for p != "" {
 		piece, size := shownPiece(p)
 		if b.Len()+len(piece) > room {
-			return b.String()[:cut] + mark
+			return b.String()[:cut] + cutMark
 		}
 		b.WriteString(piece)
-		if b.Len()+len(mark) <= room {
+		if b.Len()+len(cutMark) <= room {
 			cut = b.Len()
 		}
 		p = p[size:]

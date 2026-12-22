@@ -308,12 +308,17 @@ func failure(ctx context.Context, err error) error {
 // fetch off gives ErrFetchOff.
 //
 // An address that starts with "/" is a folder on this machine: it is checked
-// here and never reaches the probe or a fetch (service_folder.go).
+// here and never reaches the probe or a fetch (service_folder.go). A path that
+// is not a full one is told to give the full one.
 func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error) {
 	s.Sweep()
-	if p := strings.TrimSpace(r.Address); strings.HasPrefix(p, "/") {
-		if h := s.folderHooks(); h != nil {
+	p := strings.TrimSpace(r.Address)
+	if h := s.folderHooks(); h != nil {
+		if strings.HasPrefix(p, "/") {
 			return s.checkFolder(ctx, h, p)
+		}
+		if relativeFolder(p) {
+			return CheckResult{}, &Refusal{Code: "folder_path", Text: FolderPathText}
 		}
 	}
 	a, err := ParseAddress(r.Address)
@@ -364,6 +369,13 @@ func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 	}
 	s.stage(c)
 	return s.result(a, c), nil
+}
+
+// relativeFolder says whether p is written as a path from the home or the
+// current folder. No address starts like that: one that is accepted starts with
+// its scheme.
+func relativeFolder(p string) bool {
+	return strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../")
 }
 
 // stage keeps c for its Add; the oldest check goes when there are too many.

@@ -211,7 +211,7 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(run('libCount([], [], [], ["ops", "rel"])'), "library: 2 folders");
   assert.strictEqual(run('libReachValue([], [], [], ["ops"])'), "Folders ops");
   assert.strictEqual(run("pflFolderLine(" + folder + ")"), "The folder is not on this machine.");
-  assert.strictEqual(run('pflFolderLine({ name: "ops", programs: 1 }, "pending")'), "ops — its folder is not shared with the box VM");
+  assert.strictEqual(run('pflFolderLine({ name: "ops", programs: 1 }, "pending")'), "Added to the box VM folders but not applied yet, so a box can't read it.");
   const fsum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [], skills: [], folders: [{ name: "ops" }], left_out: [{ kind: "folder", name: "old", code: "folder_gone" }] } })').map((p) => p.t);
   assert.ok(fsum.includes("library: 1 folder") && fsum.includes("1 folder left out"), JSON.stringify(fsum));
   // libraryupdates.js (1c): the row, the nav count and the Health row, as the page calls them, with the version label read by librarymodel.js

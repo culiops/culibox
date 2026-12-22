@@ -461,38 +461,45 @@ function spawnMCPFetch(p, account) {
 
 // The Library preview of a Box start (Task 21): what the project's Library picks add to the session and what they leave out, as
 // GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
-// {mcp, skills, plugins, folders, left_out}, once the reply for `key` is in; a failed or malformed read leaves it null (the box keeps today's rows
-// and draws no Library row, and the dialog is never touched), `retried` holds the pairs asked again, `seq` voids stale replies.
-const spawnLib = { key: "", rows: null, retried: [], seq: 0 };
+// {mcp, skills, plugins, folders, left_out}, once the reply for `key` is in. Until then the box says the library is being read. A failed or
+// malformed read is asked once more at once, and then `failed` says it could not be read; Start is never touched. `retried` holds the pairs
+// asked again, `seq` voids stale replies.
+const spawnLib = { key: "", rows: null, failed: false, retried: [], seq: 0 };
 
 // spawnLibReset: a fresh open of the dialog forgets the last answer.
 function spawnLibReset() {
   spawnLib.key = "";
   spawnLib.rows = null;
+  spawnLib.failed = false;
   spawnLib.retried = [];
   spawnLib.seq++;
 }
 
 // spawnLibFetch: the preview known now for the project and account on screen, or null while there is none. The URL and the rules
-// are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure.
+// are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure. The retry does not
+// wait for a change in the form: a slow disk or a busy Docker may answer the second time, and the folders would else go unsaid.
 function spawnLibFetch(p, account) {
   const key = p.name + "\u0000" + account;
   if (spawnLib.key === key) return spawnLib.rows;
   spawnLib.key = key;
   spawnLib.rows = null;
+  spawnLib.failed = false;
   const seq = ++spawnLib.seq;
   (async () => {
     let v = null;
     try {
       v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
-    } catch (_) { /* no answer: no Library row */ }
+    } catch (_) { /* no answer: handled as a malformed one */ }
     if (spawnLib.seq !== seq || spawnLib.key !== key) return;
     const ok = v && typeof v === "object" && !Array.isArray(v) && (Array.isArray(v.mcp) || Array.isArray(v.skills) || Array.isArray(v.left_out));
     if (!ok) {
       if (!spawnLib.retried.includes(key)) {
         spawnLib.retried.push(key);
-        spawnLib.key = "";
+        spawnLib.key = ""; // the redraw asks again
+      } else {
+        spawnLib.failed = true;
       }
+      renderSpawnReach();
       return;
     }
     spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
@@ -556,6 +563,7 @@ function renderSpawnReach() {
     tier,
     mcpRows,
     library,
+    libraryState: library || tier === "host" ? "" : spawnLib.failed ? "failed" : "waiting",
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),

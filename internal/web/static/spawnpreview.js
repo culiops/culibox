@@ -609,6 +609,13 @@ function reachMcpNames(l) {
   return (l && Array.isArray(l.mcp) ? l.mcp : []).map((m) => (m && typeof m === "object" ? m.name : "")).filter((n) => typeof n === "string" && n !== "");
 }
 
+// The Library's words while a Box start has no preview (libraryState "waiting"), and after none came ("failed"). Drafts.
+const REACH_LIB_WAIT = {
+  waiting: { part: "library: loading…", row: "Loading the library…" },
+  failed: { part: "library: not read", row: "Could not read the library. Reopen to retry." },
+};
+const reachLibWait = (x) => (x.tier !== "host" && !x.library && REACH_LIB_WAIT[x.libraryState]) || null;
+
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
 // nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, folders?,
 // left_out, remote?, not_carried?}. folders is [{name, programs}]; a folder's left_out entries are lines under the row too.
@@ -720,6 +727,8 @@ function reachSummary(o) {
     if (lib.pluginLeft) out.push({ t: spawnDep("pluginLeftOutWord", "./accessmodel.js")(lib.pluginLeft), tone: "warn" });
     if (lib.folderLeft) out.push({ t: spawnDep("libfLeftOutWord", "./libraryfolders.js")(lib.folderLeft), tone: "warn" });
   }
+  const wait = reachLibWait(x);
+  if (wait) out.push({ t: wait.part, tone: "muted" });
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", in amber.
@@ -826,6 +835,9 @@ function reachRows(o) {
     if (lib.lines) row.libLines = lib.lines; // R14: the skills, plugin parts and folders it left out, one line each under the value
     rows.push(row);
   }
+
+  const wait = reachLibWait(x);
+  if (wait) rows.push({ k: "Library", id: "library", v: wait.row, tone: "muted" });
 
   // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
   // 1b: the servers CuliBox reaches for the box come first, then the left-out ones; the row is there for either.

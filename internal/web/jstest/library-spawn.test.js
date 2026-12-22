@@ -226,6 +226,12 @@ function page(replies, over) {
 }
 const tick = () => new Promise((r) => setImmediate(r));
 const partsText = (p) => p.last().parts.map((x) => x.t).join(" · ");
+// The Library's line while there is no answer, and after none came (drafts).
+const LOADING_ROW = { k: "Library", id: "library", v: "Loading the library…", tone: "muted" };
+const LOADING_PART = { t: "library: loading…", tone: "muted" };
+const UNREAD_ROW = { k: "Library", id: "library", v: "Could not read the library. Reopen to retry.", tone: "muted" };
+const UNREAD_PART = { t: "library: not read", tone: "muted" };
+const waiting = (p) => JSON.parse(JSON.stringify([row(p.last().rows, "library"), p.last().parts.find((x) => x.tone === "muted")]));
 
 test("renderSpawnReach asks the library preview once per project and account, then draws the Library row and the part", async () => {
   const replies = [];
@@ -233,7 +239,7 @@ test("renderSpawnReach asks the library preview once per project and account, th
   p.ctx.renderSpawnReach();
   p.ctx.renderSpawnReach();
   assert.deepStrictEqual(p.calls, ["/api/profiles/infra-prod/library"], "one read for the pair, however often the box redraws");
-  assert.strictEqual(row(p.last().rows, "library"), undefined, "nothing drawn before the answer");
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "one muted line while there is no answer");
   replies[0].resolve(LIB);
   await tick();
   assert.strictEqual(row(p.last().rows, "library").v, "MCP grafana · Skills pre-flight, terraform-review");
@@ -265,26 +271,79 @@ test("Host asks nothing and draws neither", () => {
   assert.strictEqual(row(p.last().rows, "library"), undefined);
 });
 
-test("a failed or malformed read leaves today's rows and draws no Library row; it is asked again once, and never loops", async () => {
+test("a failed or malformed read is asked again at once, quietly, and then says it could not be read; it never loops", async () => {
   for (const fail of [(r) => r.reject(new Error("HTTP 404")), (r) => r.resolve(null), (r) => r.resolve([]), (r) => r.resolve({ nothing: 1 })]) {
     const replies = [];
     const p = page(replies, { today: TODAY });
     p.ctx.renderSpawnReach();
     fail(replies[0]);
     await tick();
-    assert.strictEqual(p.painted.length, 1, "a failure does not redraw by itself");
-    assert.strictEqual(row(p.last().rows, "library"), undefined);
-    assert.deepStrictEqual(names(row(p.last().rows, "mcp")), ["docs-kb"], "today's MCP row is kept");
-    p.ctx.renderSpawnReach();
-    assert.strictEqual(replies.length, 2, "the next redraw asks once more");
+    assert.strictEqual(replies.length, 2, "one quiet retry, with no change in the form");
+    assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "still being asked");
     fail(replies[1]);
     await tick();
+    assert.deepStrictEqual(waiting(p), [UNREAD_ROW, UNREAD_PART]);
+    assert.deepStrictEqual(names(row(p.last().rows, "mcp")), ["docs-kb"], "today's MCP row is kept");
     p.ctx.renderSpawnReach();
     p.ctx.renderSpawnReach();
     assert.strictEqual(replies.length, 2, "one retry per pair per open");
+    assert.deepStrictEqual(waiting(p), [UNREAD_ROW, UNREAD_PART]);
     p.ctx.spawnLibReset();
     p.ctx.renderSpawnReach();
     assert.strictEqual(replies.length, 3, "a fresh open asks again");
+    assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
+  }
+});
+
+test("the quiet retry's answer draws the Library row as a first answer does", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("timeout"));
+  await tick();
+  replies[1].resolve(LIB);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").v, "MCP grafana · Skills pre-flight, terraform-review");
+  assert.strictEqual(row(p.last().rows, "library").tone, undefined);
+  assert.ok(!partsText(p).includes(UNREAD_PART.t) && !partsText(p).includes(LOADING_PART.t), partsText(p));
+});
+
+test("another pair after a failed one is asked about, and says so, not what the last one said", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("timeout"));
+  await tick();
+  replies[1].reject(new Error("timeout"));
+  await tick();
+  p.ctx.account = "work";
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
+  p.ctx.account = "";
+  p.ctx.renderSpawnReach();
+  replies[3].reject(new Error("timeout"));
+  await tick();
+  assert.deepStrictEqual(waiting(p), [UNREAD_ROW, UNREAD_PART], "a pair that was retried once is not retried twice");
+  assert.strictEqual(replies.length, 4);
+});
+
+test("the waiting and the unread line open nothing and are drawn muted, on the phone too", () => {
+  const { reachRows, reachSummary, reachNeedsYou } = require("../static/spawnpreview.js");
+  for (const libraryState of ["waiting", "failed"]) {
+    for (const desktop of [true, false]) {
+      const input = { tier: "box", desktop, profile: PROFILE, meta: {}, cwd: "~/infra", library: null, libraryState };
+      const r = reachRows(input).find((x) => x.id === "library");
+      assert.strictEqual(r.tone, "muted");
+      assert.strictEqual(reachNeedsYou([r]), false);
+      assert.strictEqual(reachSummary(input).filter((x) => x.tone === "muted").length, 1);
+    }
+    const host = { tier: "host", profile: PROFILE, meta: {}, cwd: "~/infra", library: null, libraryState };
+    assert.strictEqual(reachRows(host).find((x) => x.id === "library"), undefined);
+    assert.strictEqual(reachSummary(host).filter((x) => x.tone === "muted").length, 0);
+  }
+  for (const css of ["app.css", "desktop.css"]) {
+    assert.match(read(css), /\.sr-row\.tone-muted \.sr-v \{ color: var\(--muted\); \}/, css);
+    assert.match(read(css), /#spawn-reach \.reach-sum \.tone-muted \{ color: var\(--muted\); \}/, css);
   }
 });
 
@@ -296,15 +355,15 @@ test("a reply for a pair no longer on screen, or one a reset voided, is dropped"
   p.ctx.renderSpawnReach();
   replies[0].resolve(LIB);
   await tick();
-  assert.strictEqual(row(p.last().rows, "library"), undefined, "the late answer for infra-prod is not drawn on other");
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "the late answer for infra-prod is not drawn on other");
   p.ctx.spawnLibReset();
   p.ctx.renderSpawnReach();
   replies[1].resolve(LIB);
   await tick();
-  assert.strictEqual(row(p.last().rows, "library"), undefined, "a reset voids the read in flight");
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "a reset voids the read in flight");
   replies[2].resolve(LIB);
   await tick();
-  assert.ok(row(p.last().rows, "library"));
+  assert.strictEqual(row(p.last().rows, "library").v, "MCP grafana · Skills pre-flight, terraform-review");
 });
 
 test("spawnMCPReset also forgets the library answer (app.js calls only spawnMCPReset)", () => {
