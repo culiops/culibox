@@ -44,6 +44,17 @@ func folderMkdir(t *testing.T, elem ...string) string {
 	return p
 }
 
+// overlapsWritable is findOverlap with this machine's mount table, as a yes or no:
+// what cannot be told counts as overlapping.
+func overlapsWritable(folder string, places []WritablePlace) (WritablePlace, bool) {
+	mounts, err := readHostMounts()
+	if err != nil {
+		return places[0], true
+	}
+	o, err := findOverlap(folder, places, mounts, foldPaths)
+	return o.place, err != nil || o.how != "" || o.unsure != ""
+}
+
 func TestFolderOverlapBothWays(t *testing.T) {
 	base := folderBase(t)
 	ws := WritablePlace{folderMkdir(t, base, "work", "ws"), "workspace"}
@@ -121,8 +132,8 @@ func TestFolderOverlapBothWays(t *testing.T) {
 			if r.fold {
 				return
 			}
-			if got, ok := OverlapsWritable(r.folder, r.places); ok != (r.how != "") || got != r.want {
-				t.Fatalf("OverlapsWritable(%q) = %+v, %v; want %+v", r.folder, got, ok, r.want)
+			if got, ok := overlapsWritable(r.folder, r.places); ok != (r.how != "") || got != r.want {
+				t.Fatalf("overlapsWritable(%q) = %+v, %v; want %+v", r.folder, got, ok, r.want)
 			}
 		})
 	}
@@ -225,8 +236,8 @@ func TestFolderOverlapPartMounted(t *testing.T) {
 			t.Errorf("%s: findOverlap = %+v, %v; want %q", c.name, o, err, c.how)
 		}
 		withHostMounts(t, hm, nil)
-		if _, over := OverlapsWritable(tools, []WritablePlace{ws}); over != (c.how != "") {
-			t.Errorf("%s: OverlapsWritable = %v", c.name, over)
+		if _, over := overlapsWritable(tools, []WritablePlace{ws}); over != (c.how != "") {
+			t.Errorf("%s: overlapsWritable = %v", c.name, over)
 		}
 	}
 	withHostMounts(t, folderMounts(t, [2]string{lib, x}), nil)
@@ -337,8 +348,8 @@ func TestFolderOverlapPlaceSpoiledInsideAnother(t *testing.T) {
 	if v, err := CheckFolder(e.FolderEnv, tools); err != nil || v.Code != "" {
 		t.Errorf("CheckFolder = %+v, %v; want a pass", v, err)
 	}
-	if pl, over := OverlapsWritable(tools, places); over {
-		t.Errorf("OverlapsWritable = %+v; want none", pl)
+	if pl, over := overlapsWritable(tools, places); over {
+		t.Errorf("overlapsWritable = %+v; want none", pl)
 	}
 }
 
@@ -379,26 +390,9 @@ func TestPlaceFinder(t *testing.T) {
 	}
 }
 
-func TestOverlapsWritableWithoutMountTable(t *testing.T) {
-	base := folderBase(t)
-	pl := WritablePlace{folderMkdir(t, base, "ws"), "workspace"}
-	withHostMounts(t, box.HostMounts{}, errors.New("denied"))
-	if got, ok := OverlapsWritable(folderMkdir(t, base, "tools"), []WritablePlace{pl}); !ok || got != pl {
-		t.Fatalf("OverlapsWritable = %+v, %v; want an overlap", got, ok)
-	}
-}
-
 func withHostMounts(t *testing.T, hm box.HostMounts, err error) {
 	t.Helper()
 	old := readHostMounts
 	readHostMounts = func() (box.HostMounts, error) { return hm, err }
 	t.Cleanup(func() { readHostMounts = old })
-}
-
-// No place at all means the list could not be made: the data folder is always in
-// a true one. It must not read as "nothing overlaps".
-func TestOverlapsWritableWithoutPlaces(t *testing.T) {
-	if _, ok := OverlapsWritable(t.TempDir(), nil); !ok {
-		t.Fatal("an empty list of writable places reads as no overlap")
-	}
 }

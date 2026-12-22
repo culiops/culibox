@@ -279,6 +279,13 @@ const LIB_BACK = "Back"; // Q2: closes a file view, back to the dialog it came f
 const LIB_REMOVE_TITLE = (name) => "Remove " + name + " from the library?"; // Q2
 const LIB_REMOVE_ON = (projects) => "It is on in: " + projects.join(", ") + ". Removing it turns it off there for new sessions."; // Q2
 const LIB_REMOVE_NONE = "No project uses it."; // Q2
+// An MCP server that runs from a tool (source.tool) outlives it: it stops working, and runs the program of a later tool of that name.
+const LIB_REMOVE_SERVERS = (names) => (names.length === 1 ? "The MCP server " + names[0] + " runs from it and will stop working." : // draft
+  "The MCP servers " + names.join(", ") + " run from it and will stop working."); // draft
+// tokens: how many of the n servers have one.
+const LIB_REMOVE_LATER = (n, tokens) => "If you add a tool under the same name with the same program later, " + // draft
+  (n === 1 ? "that server will run it" : "those servers will run it") +
+  (tokens === 0 ? "." : n === 1 ? ", with its token." : tokens === n ? ", with their tokens." : ", with any token they have.");
 const LIB_NOTE_MCP = "This is a live service: its owner can change what it offers at any time. It starts turned off in every project."; // Q1
 const LIB_RUN_TITLE = (title, i, n) => title + " (" + i + " of " + n + ")"; // N2: step 2's title when several items are ticked in "Add from this machine"
 const LIB_TAKEN = (name) => "The library already has an entry named " + name + "."; // Q5: a skill whose name is taken, unticked
@@ -373,12 +380,26 @@ async function libpView(entry, btn) {
   await libpViewFiles(entry.name, [file], (path) => base + encodeURIComponent(path), btn);
 }
 
+// libpRemoveWords: what the Remove dialog says goes with the entry. LIB_REMOVE_NONE only when no project has the entry, or a server
+// that runs from it, turned on.
+function libpRemoveWords(entry) {
+  const on = libpNames(entry.on_in);
+  const servers = entry.kind !== "tool" ? [] : libState.entries.filter((e) => e && e.kind === "mcp" && e.source && e.source.type === "tool" && e.source.tool === entry.name);
+  const words = [];
+  if (on.length) words.push(LIB_REMOVE_ON(on));
+  else if (!servers.some((s) => libpNames(s.on_in).length)) words.push(LIB_REMOVE_NONE);
+  if (servers.length) {
+    const named = servers.map((s) => (libpNames(s.on_in).length ? s.name + " (on in: " + libpNames(s.on_in).join(", ") + ")" : s.name));
+    words.push(LIB_REMOVE_SERVERS(named), LIB_REMOVE_LATER(servers.length, servers.filter((s) => !!s.provider).length));
+  }
+  return words.join(" ");
+}
+
 // libpRemove: the Remove dialog of an added entry. A refusal (an entry a config.json project names, 409 library_in_config) says its
 // words under the page; the list is read again after a removal.
 async function libpRemove(entry) {
   if (!entry || typeof entry.name !== "string" || typeof entry.kind !== "string") return;
-  const on = libpNames(entry.on_in);
-  const r = await askDialog({ danger: true, title: LIB_REMOVE_TITLE(entry.name), body: on.length ? LIB_REMOVE_ON(on) : LIB_REMOVE_NONE, confirmLabel: "Remove" });
+  const r = await askDialog({ danger: true, title: LIB_REMOVE_TITLE(entry.name), body: libpRemoveWords(entry), confirmLabel: "Remove" });
   if (r.outcome !== "confirm") return;
   setLibraryErr("");
   try {

@@ -64,12 +64,14 @@ const SourceTool = "tool"
 
 const (
 	maxToolMCPArgs = 16
-	maxToolMCPArg  = 256
+	maxToolMCPArg  = 256 // characters
 )
 
 // validateToolMCP checks an MCP server that runs from a tool: which program, with
-// which arguments, and at most the provider of the token it is started with. No
-// argument may hold a secret: a box can read its servers' command lines.
+// which arguments, and at most the provider of the token it is started with. What
+// the arguments say is not checked here (toolMCPArgs): a row that fails this costs
+// the whole list, and a later CuliBox may know more shapes of a secret. Such a
+// server is left out of the session instead (MCPTool.command).
 func (e Entry) validateToolMCP() error {
 	s, n := e.Source, e.Needs
 	if s.Repo != "" || s.URL != "" || s.Path != "" || s.Follows != nil {
@@ -84,22 +86,35 @@ func (e Entry) validateToolMCP() error {
 	if n.Provider != "" && !toolProviderRE.MatchString(n.Provider) || n.ProviderLabel != "" && (n.Provider == "" || len(n.ProviderLabel) > maxToolVersion || !versionText(n.ProviderLabel)) {
 		return errors.New("library: the provider of a server that runs from a tool is not a provider's name")
 	}
-	if ref := toolMCPArgs(s.Args); ref != nil {
-		return fmt.Errorf("library: arguments: %s", ref.Text)
+	if !toolMCPArgsShape(s.Args) {
+		return fmt.Errorf("library: arguments: "+ToolMCPArgsFormat, maxToolMCPArgs, maxToolMCPArg)
 	}
 	return nil
 }
 
-// toolMCPArgs refuses arguments a server cannot be started with. The words never
-// repeat one.
+func toolMCPArgsShape(args []string) bool {
+	return len(args) <= maxToolMCPArgs && !slices.ContainsFunc(args, func(a string) bool {
+		return utf8.RuneCountInString(a) > maxToolMCPArg || !utf8.ValidString(a) || strings.ContainsFunc(a, unicode.IsControl)
+	})
+}
+
+// codeVariableArg is the refusal of an argument with a ${VAR} in it. The agent
+// fills those in from its own environment, and one it cannot fill in can cost the
+// session its whole MCP config.
+const codeVariableArg = "variable_arg"
+
+// toolMCPArgs refuses arguments a server cannot be started with: a wrong shape, a
+// secret (a box can read its servers' command lines) and a variable. The words
+// never repeat an argument.
 func toolMCPArgs(args []string) *Refusal {
-	if len(args) > maxToolMCPArgs || slices.ContainsFunc(args, func(a string) bool {
-		return len(a) > maxToolMCPArg || !utf8.ValidString(a) || strings.ContainsFunc(a, unicode.IsControl)
-	}) {
+	if !toolMCPArgsShape(args) {
 		return &Refusal{Code: "bad_args", Text: fmt.Sprintf(ToolMCPArgsFormat, maxToolMCPArgs, maxToolMCPArg)}
 	}
 	if i, what, ok := bundle.ArgsCredential(args); ok {
 		return &Refusal{Code: "secret_arg", Text: fmt.Sprintf(ToolMCPSecretFormat, i+1, what)}
+	}
+	if i, ok := bundle.ArgsVariable(args); ok {
+		return &Refusal{Code: codeVariableArg, Text: fmt.Sprintf(ToolMCPVariableFormat, i+1)}
 	}
 	return nil
 }

@@ -50,6 +50,11 @@ test("the read view lists Tools after Program folders", () => {
   assert.deepStrictEqual(rows.map((r) => [r.kind, r.line, r.attn]), [["MCP", "grafana", ""], ["Program folders", "ops-scripts", ""], ["Tools", "terragrunt", "1 needs attention"]]);
 });
 
+test("a server whose tool left the Library has the server side's code, tool_gone", () => {
+  const server = { kind: "mcp", name: "lost-mcp", source: { type: "tool", tool: "gone-tool" } };
+  assert.deepStrictEqual(libProblems(server, {}, [], ENTRIES).map((p) => [p.code, p.text]), [["tool_gone", "Its tool gone-tool is no longer in your Library."]]);
+});
+
 test("libProblems words a tool by its state, and the phone shows the same words with no action", () => {
   const of = (name) => libProblems(ENTRIES.find((e) => e.name === name), {}, []);
   assert.deepStrictEqual(of("kubectl"), []);
@@ -220,7 +225,6 @@ async function phone(o) {
   p.timers = timers;
   p.entries = opts.entries || ENTRIES;
   p.lists = 0;
-  if (opts.pending !== undefined) p.box.vmrpDataPending = () => Promise.resolve(opts.pending);
   const before = p.box.api;
   p.box.api = async (u, op) => {
     if (u !== "/api/library") return before(u, op);
@@ -303,12 +307,60 @@ test("phone: a project with a tool turned on asks for the list again when its ed
   assert.strictEqual(none.lists, first, "no tool: the list at hand is enough, as before");
 });
 
-test("phone on a Mac: a ready tool the box VM cannot read yet says so", async () => {
-  const p = await phone({ pending: true });
+const server = (name, from) => ({ name, kind: "mcp", origin: "added", source: { type: "tool", tool: from, command: from }, version: {}, scripts: 0, extra: [], on_in: [] });
+
+test("phone on a Mac: a tool the list says the box VM lacks says so, with no link", async () => {
+  const p = await phone({ entries: ENTRIES.map((e) => (e.name === "kubectl" ? tool("kubectl", "ready", { not_shared: true }) : e)) });
   assert.strictEqual(toolRows(p)[1], "[x] kubectl -- kubectl — " + VM_LINE);
   assert.strictEqual(toolRows(p)[2], "[x] terragrunt -- " + NOT_YET);
-  const ok = await phone({ pending: false });
-  assert.strictEqual(toolRows(ok)[1], "[x] kubectl");
+  assert.strictEqual(p.$("pf-lib-list").querySelectorAll("button").length, 0);
+});
+
+test("phone: a server from a tool says why that tool would keep it out, and its editor asks for the list again", async () => {
+  const entries = ENTRIES.concat(server("tg-mcp", "terragrunt"), server("eks-mcp", "eksctl"));
+  const stored = { work: Object.assign({}, STORED.work, { library: [pick("mcp", "eks-mcp"), pick("mcp", "tg-mcp")] }) };
+  const p = await phone({ entries, stored });
+  assert.deepStrictEqual(lines(p).slice(1, 4), ["[ ] grafana", "[x] tg-mcp -- Its tool terragrunt is not installed.", "[x] eks-mcp -- Its tool eksctl is installing."]);
+  assert.ok(rowOf(p, "eks-mcp").querySelector(".lib-need").className.split(" ").includes("lib-busy"));
+  assert.ok(!rowOf(p, "tg-mcp").querySelector(".lib-need").className.split(" ").includes("lib-busy"));
+  const asked = p.lists;
+  p.open("work");
+  await p.flush();
+  assert.strictEqual(p.lists, asked + 1);
+});
+
+test("libProblems words a server's tool only when the list is at hand, and keeps what else is wrong", () => {
+  const tg = server("tg-mcp", "terragrunt");
+  assert.deepStrictEqual(libProblems(tg, {}, [], ENTRIES).map((q) => [q.code, q.text]), [["tool_missing", "Its tool terragrunt is not installed."]]);
+  assert.deepStrictEqual(libProblems(tg, {}, []), [], "no list: nothing is claimed");
+  assert.deepStrictEqual(libProblems(tg, {}, [], []), []);
+  const sentry = Object.assign({ provider: "sentry", provider_label: "Sentry" }, tg);
+  assert.deepStrictEqual(libProblems(sentry, { tokens: [] }, [], ENTRIES).map((q) => q.code), ["tool_missing", "credential"]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// A server left out for its tool: New session, a running session's rail and Access tab, and the phone's sheet.
+
+test("a server left out for its tool is a line in New session, on the rail and in the sheet's model", () => {
+  for (const [code, words] of [["tool_missing", "not installed yet"], ["tool_failed", "install failed"], ["tool_arch", "not available for this computer's processor"]]) {
+    const d = { kind: "mcp", name: "tg-mcp", entry: "tg-mcp", code };
+    const lib = { mcp: [], skills: [], left_out: [d] };
+    assert.deepStrictEqual(reachRows(input(lib)).find((r) => r.id === "mcp").mcp.lines.map((l) => l.text), ["tg-mcp — " + words], code);
+    assert.deepStrictEqual(reachSummary(input(lib)).filter((q) => q.tone === "warn").map((q) => q.t), ["1 MCP server left out"], code);
+    assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [d] }).v, "tg-mcp — " + words, code);
+    assert.deepStrictEqual(mcpLeftOutLines([d], null, "").lines.map((l) => l.text), ["tg-mcp — " + words], code);
+  }
+});
+
+test("a left-out line of a code the page does not know says the server's words", () => {
+  const words = "its tool kubectl is no longer in your Library";
+  for (const kind of ["mcp", "tool", "folder", "skill"]) {
+    const d = { kind, name: "k", code: "newer_code", reason: words };
+    assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [d] }).v, "k — " + words, kind);
+  }
+  assert.strictEqual(mcpLeftOutLines([{ kind: "mcp", name: "k", code: "newer_code", reason: words }], null, "").lines[0].text, "k — " + words);
+  assert.strictEqual(mcpLineText({ name: "k", code: "newer_code" }, false), "k — not available in this box", "no words from the server");
+  assert.strictEqual(dropsRow({ bundle_drops: [{ kind: "mcp", name: "p", code: "plugin_server", reason: "engine words" }] }).v, "p — not available in this box", "a code with words of the page's own");
 });
 
 test("desktop.css and phone.css draw the installing line muted, not amber", () => {

@@ -63,6 +63,9 @@ const (
 	ToolMCPProgramText       = "The installed version of this tool has no program of that name."
 	ToolMCPArgsFormat        = "Use at most %d arguments of at most %d characters each, without line breaks."
 	ToolMCPSecretFormat      = "Argument %d holds %s, and a box can read the arguments. Add the secret in Credentials and choose it under Token it needs."
+	ToolMCPVariableFormat    = "Argument %d has a variable in ${ }, and a box does not fill those in. Write the value itself. For a secret, use Token it needs."
+	ToolMCPInstallingFormat  = "%s is still installing. Try again when it is done."
+	ToolMCPFailedFormat      = "The last install of %s failed. %s" // then why, a sentence of its own
 	ToolMCPProviderText      = "CuliBox has no token form for this provider."
 	ToolRemoveInsteadText    = "You added this tool. Remove it instead."
 	ToolNameHeldText         = "A tool you added has this name, so CuliBox keeps its files and does not install its own. Rename yours in library.json, then restart CuliBox."

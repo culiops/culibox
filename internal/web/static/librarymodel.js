@@ -60,6 +60,16 @@ const LIB_NO_PROJECT = "no project";
 // turned on, as a link to the project's Apps block (librarypage.js). Its On cell is on_in, which the server fills from the app instances
 // (library_api.go), never from picks.
 const LIB_APP_TURN_ON = "Turn on from the project's Apps block";
+// An MCP server that runs from a tool, under its tick, when that tool would keep it out of a box (drafts).
+const LIB_SERVER_TOOL = {
+  tool_missing: (tool) => "Its tool " + tool + " is not installed.",
+  tool_installing: (tool) => "Its tool " + tool + " is installing.",
+  tool_failed: (tool) => "The install of its tool " + tool + " failed.",
+  tool_arch: (tool) => "Its tool " + tool + " is not available for this computer's processor.",
+  tool_unknown: (tool) => "Its tool " + tool + " is not available in this box.",
+};
+const LIB_SERVER_TOOL_GONE = (tool) => "Its tool " + tool + " is no longer in your Library."; // the server side's words for it
+const LIB_SERVER_TOOL_PROGRAM = (tool, command) => "Its tool " + tool + " has no program " + command + ".";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";
 
@@ -123,6 +133,7 @@ function libRowSub(e) {
   const repo = libStr(src.repo).replace(/^https:\/\//, "");
   const host = libStr(src.host) || libUrlHost(src.url);
   if (desc !== "") out = { sub: desc, subMono: false };
+  else if (src.type === "tool" && libStr(src.tool) !== "") out = { sub: src.tool, subMono: true }; // a server from a tool: the tool's name
   else if (repo !== "") out = { sub: repo, subMono: true };
   else if (host !== "") out = { sub: host, subMono: true };
   if (e.kind === "plugin") return { sub: libpKindWord() + (out.sub !== "" ? " · " + out.sub : ""), subMono: false };
@@ -189,8 +200,8 @@ function libToolRow(e) {
 // librarytools.js' words for a project's tools, bare names behind typeof (see libHolds).
 function libToolNeed(e) {
   const tool = e.tool && typeof e.tool === "object" ? e.tool : {};
-  if (typeof libtNeed === "function") return libtNeed(tool);
-  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtNeed(tool) : null;
+  if (typeof libtNeed === "function") return libtNeed(tool, e.name);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtNeed(tool, e.name) : null;
 }
 function libToolCount(n) {
   if (typeof libtCountPart === "function") return libtCountPart(n);
@@ -385,6 +396,7 @@ function libKindLeftOut(entry, tokenMeta) {
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
+//   entries      the Library's list, for a server that runs from a tool (libServerToolProblem): that line comes first
 //   -> [] | [{code: "credential" | "token_choice" | "token_stale" | "token_kind" | "not_allowed", text, action?, host?, token?}]
 //   token_kind (#460): a token of the project's is of a kind the entry leaves out; text is the entry's own reason. With a token, it sits
 //   by that token's tick as a stale line does; without one, it is the entry's line, in place of "needs a token" (no candidate is left).
@@ -394,13 +406,39 @@ function libKindLeftOut(entry, tokenMeta) {
 //   With a choice, a saved name that is not a candidate is a token_stale line each; the others still load. All of them stale: with a
 //   candidate the entry also asks for the choice (a token_choice line first, as Go's drop); with none it needs a token. The choice is the
 //   candidates (libTokenCands).
-function libProblems(entry, draft, tokensMeta) {
+function libProblems(entry, draft, tokensMeta, entries) {
   if (entry && typeof entry === "object" && entry.kind === "plugin") return libPluginProblems(entry, draft, tokensMeta);
   if (entry && typeof entry === "object" && entry.kind === "tool") {
     const need = libToolNeed(entry);
     return need ? [need] : [];
   }
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
+  const tool = libServerToolProblem(entry, entries);
+  const own = libServerProblems(entry, draft, tokensMeta);
+  return tool ? [tool].concat(own) : own;
+}
+
+// libServerToolProblem: a server that runs from a tool (source.type "tool") is left out of a box with that tool, so the tool's state
+// is the server's problem. null without the list, or when a box gets the tool. No action: the tool's own line has it.
+function libServerToolProblem(entry, entries) {
+  const src = entry.source && typeof entry.source === "object" ? entry.source : {};
+  const name = src.type === "tool" ? libStr(src.tool) : "";
+  const list = Array.isArray(entries) ? entries : [];
+  if (name === "" || !list.length) return null;
+  const tool = list.find((e) => e && e.kind === "tool" && e.name === name);
+  if (!tool) return { code: "tool_gone", text: LIB_SERVER_TOOL_GONE(name) };
+  // The Mac line names what is left out: the server.
+  const need = libToolNeed(Object.assign({}, tool, { name: entry.name }));
+  if (need) return need.code === "vm_not_shared" ? need : { code: need.code, text: LIB_SERVER_TOOL[need.code](name), muted: need.muted === true };
+  // A tool a box gets, but not the server's program: the box leaves the server out too (library/compose_tool.go MCPTool.command).
+  const info = tool.tool && typeof tool.tool === "object" ? tool.tool : {};
+  const command = libStr(src.command);
+  if (info.state !== "ready" || command === "" || libList(info.programs).includes(command)) return null;
+  return { code: "tool_program", text: LIB_SERVER_TOOL_PROGRAM(name, command) };
+}
+
+// libServerProblems: libProblems' lines of an MCP server's own: its token and its website.
+function libServerProblems(entry, draft, tokensMeta) {
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
   const saved = libList(p.tokens_chosen);

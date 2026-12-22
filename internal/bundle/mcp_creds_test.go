@@ -106,6 +106,45 @@ func TestMCPServersWithoutCredentialsAreKept(t *testing.T) {
 	}
 }
 
+// A header that was split at its spaces: the name in one argument, the value in
+// the next. A pasted header can bring its quote along.
+func TestArgsCredentialSplitHeader(t *testing.T) {
+	for _, args := range [][]string{
+		{"--header", "Authorization:", "Bearer", "zz-literal-1"},
+		{"--header", `"Authorization:`, "Bearer", `zz-literal-1"`},
+		{"--header", "'X-Api-Key:", "zz-literal-1'"},
+		{"--header", `"Authorization:Bearer`, `zz-literal-1"`},
+		{"--header=Authorization:", "Basic", "zz-literal-1"},
+		{"--header='Cookie:", "zz-literal-1'"},
+		{"-H", "x-key:", "zz-literal-1"},
+		{"-c", `run -H "Authorization: Bearer zz-literal-1"`},
+	} {
+		i, what, ok := ArgsCredential(args)
+		if want := min(1, len(args)-1); !ok || i > want || !strings.HasSuffix(what, " header") || strings.Contains(what, "zz-literal") {
+			t.Errorf("%q: %d %q %v", args, i, what, ok)
+		}
+	}
+	for _, args := range [][]string{
+		{"--header", "Authorization:"},              // no value
+		{"--header", "Authorization:", "--verbose"}, // an empty header, then a flag
+		{"--header", "Accept:", "text/plain"},
+		{"--label", "token-type:", "x"},
+		{"serve", ":", "x"},
+	} {
+		if _, what, ok := ArgsCredential(args); ok {
+			t.Errorf("%q refused: %s", args, what)
+		}
+	}
+}
+
+func TestArgsVariable(t *testing.T) {
+	for arg, want := range map[string]bool{"${HOME}": true, "--dir=${HOME}/x": true, "${A:-b c}": true, "$HOME": false, "${}": false, "a}{b": false, "$ {A}": false} {
+		if i, ok := ArgsVariable([]string{"serve", arg}); ok != want || ok && i != 1 {
+			t.Errorf("%q: %d %v", arg, i, ok)
+		}
+	}
+}
+
 func keys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

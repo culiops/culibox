@@ -108,19 +108,6 @@ type SecretFile struct {
 	File string `json:"-"`
 }
 
-// InventoryFolder lists what the folder p holds. probe asks the box image
-// which of these names (program names and interpreters) it resolves; a nil
-// probe is a failed one. What is not asked about, nothing is claimed of.
-// arch is the image's platform, "linux/amd64" or "linux/arm64"; with any other
-// value no program is called another system's.
-func InventoryFolder(p string, probe func(names []string) (map[string]bool, error), arch string) (FolderInventory, error) {
-	d, err := readFolder(p)
-	if err != nil {
-		return d.inv, err
-	}
-	return d.inventory(probe, arch), nil
-}
-
 // folderOnDisk is what an inventory reads of the folder itself: everything but
 // the programs, which need the box image's answer.
 type folderOnDisk struct {
@@ -180,8 +167,11 @@ func readFolder(p string) (folderOnDisk, error) {
 	return folderOnDisk{inv: inv, names: names, heads: heads, ownInterp: ownInterp, ask: slices.Compact(ask)}, nil
 }
 
-// inventory is the whole inventory of d, with what probe and arch say of its
-// programs (InventoryFolder). It reads nothing of the folder.
+// inventory is the whole inventory of d. probe asks the box image which of these
+// names (program names and interpreters) it resolves; a nil probe is a failed
+// one. What is not asked about, nothing is claimed of. arch is the image's
+// platform, "linux/amd64" or "linux/arm64"; with any other value no program is
+// called another system's. It reads nothing of the folder.
 func (d folderOnDisk) inventory(probe func(names []string) (map[string]bool, error), arch string) FolderInventory {
 	inv := d.inv
 	var has map[string]bool

@@ -475,7 +475,7 @@ func (s *Service) AddToolMCP(tool string, p ToolMCPPick, actor string) (Entry, e
 	st, stErr := t.Store.State()
 	rec, v := t.standing(st, stErr, e, s.sessionArch(t))
 	if v.State != ToolReady {
-		return Entry{}, &Refusal{Code: ToolNotInstalled, Text: fmt.Sprintf(ToolMCPNotReadyFormat, tool)}
+		return Entry{}, t.notReady(tool, v)
 	}
 	if !slices.ContainsFunc(rec.Programs, func(g toolstore.Program) bool { return g.Name == p.Command }) {
 		return Entry{}, refuseBadPick(toolstore.CodeNoProgram, ToolMCPProgramText)
@@ -494,6 +494,23 @@ func (s *Service) AddToolMCP(tool string, p ToolMCPPick, actor string) (Entry, e
 	}
 	added, _ := s.st.Get(KindMCP, p.Name)
 	return added, nil
+}
+
+// notReady is why nothing can run from the tool name now. v is how it stands
+// (standing), which does not know of a running install.
+func (t *Tools) notReady(name string, v ToolState) *Refusal {
+	if len(t.active(name)) > 0 {
+		return &Refusal{Code: codeInstalling, Text: fmt.Sprintf(ToolMCPInstallingFormat, name)}
+	}
+	switch v.State {
+	case ToolNoArch:
+		return &Refusal{Code: v.State, Text: ToolNoArchText}
+	case ToolUnknown:
+		return &Refusal{Code: v.State, Text: v.FailedText}
+	case ToolFailed:
+		return &Refusal{Code: v.State, Text: fmt.Sprintf(ToolMCPFailedFormat, name, v.FailedText)}
+	}
+	return &Refusal{Code: ToolNotInstalled, Text: fmt.Sprintf(ToolMCPNotReadyFormat, name)}
 }
 
 // Remove removes an added entry (Store.Remove): a tool as RemoveTool does, and a

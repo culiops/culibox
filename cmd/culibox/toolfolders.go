@@ -58,6 +58,11 @@ func (e *unreadList) Error() string {
 
 func (e *unreadList) Unwrap() error { return e.err }
 
+// noBox is what the user reads of it.
+func (e *unreadList) noBox() error {
+	return fmt.Errorf("CuliBox cannot tell which %ss your Library holds, so no box can start: %w", box.ToolFolderKind, e)
+}
+
 // fill takes the folders the Library holds. Call it once at boot, before
 // anything can record or start a boxed session. st is nil when the Library is
 // off. When library.json was not loaded (it is damaged, or from a newer
@@ -213,12 +218,13 @@ func (g *toolGuard) protected(p string) box.ProtectedDir {
 	return d
 }
 
-// mountedUnreadStep: draft, mine, not in the plan's Words table yet.
+// mountedUnreadStep is unreadableToolsStep (internal/box) for a folder that only
+// sessions still hold.
 const mountedUnreadStep = "make that folder readable or end those sessions" + mountedListStep
 
 // mountedListStep ends both refusals over a removed folder: a restart ends no
 // session, and gives one that runs on without a row its row back, so it can be
-// ended. Draft, mine.
+// ended.
 const mountedListStep = "; if one is not in the list, restart CuliBox to get it back"
 
 // Commit keeps p protected: it is in the Library now.
@@ -294,8 +300,8 @@ func (g *toolGuard) ListErr() error {
 // be a program folder, and nobody could say so (launcher.SetBoxGate; a host
 // session never asks).
 func (g *toolGuard) SpawnGate() error {
-	if err := g.ListErr(); err != nil {
-		return fmt.Errorf("%w: CuliBox cannot tell which %ss your Library holds, so no box can start: %w", box.ErrBoxUnavailable, box.ToolFolderKind, err)
+	if _, unread := g.list(); unread != nil {
+		return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, unread.noBox())
 	}
 	return nil
 }

@@ -338,6 +338,82 @@ func TestSpawnNoteWithToolsAlone(t *testing.T) {
 	}
 }
 
+// A name is said once, for the entry whose program runs: the image's before a tool's,
+// a tool's before a later tool's and before a folder's.
+func TestSpawnNoteNamesOnlyWhatRuns(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("folder", "ops"), pick("folder", "own"), pick("tool", "helm"),
+		pick("tool", "opentofu"), pick("tool", "opentofu-old"), pick("tool", "opentofu-older")})
+	st := &fakeStoreTools{has: []string{"helm"}}
+	st.set("helm", "1", 1, "helm", "helm-docs")
+	st.set("opentofu", "1", 2, "tofu")
+	st.set("opentofu-old", "1", 3, "tofu", "tofu-old")
+	st.set("opentofu-older", "1", 4, "tofu")
+	r.m.SetStoreTools(st)
+	r.m.SetToolFolders(&fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", ID: folderID(5), Programs: []string{"tofu", "deploy.sh"}},
+		{Name: "own", Path: "/srv/own", ID: folderID(6), Programs: []string{"helm-docs"}}}})
+	r.spawn(t, "hello")
+	want := "Programs from the user's " + box.ToolFolderKind + "s: deploy.sh. From the CuliBox library for this project: tools helm (adds helm-docs), opentofu (runs as tofu), opentofu-old (adds tofu-old). " + libraryAskSentence
+	if got := noteOf(t, r.boxes.lastArgv); got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+}
+
+// The box image did not answer at the first look, and a folder's programs changed
+// since: the note and the lines of the session are both of the last look.
+func TestSpawnNoteIsOfTheLastLook(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("folder", "ops"), pick("tool", "kctx")})
+	st := &fakeStoreTools{}
+	st.set("kctx", "1", 1, "kctx", "kns")
+	st.onAsk = func(n int) {
+		if n == 2 {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.has = []string{"kctx"}
+		}
+	}
+	r.m.SetStoreTools(st)
+	folders := &fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", ID: folderID(5), Programs: []string{"old.sh"}}}}
+	folders.onCheck = func(n int) {
+		if n == 2 {
+			folders.mu.Lock()
+			defer folders.mu.Unlock()
+			folders.folders = []ToolFolder{{Name: "ops", Path: "/srv/ops", ID: folderID(5), Programs: []string{"new.sh"}}}
+		}
+	}
+	r.m.SetToolFolders(folders)
+	s := r.spawn(t, "hello")
+	want := "Programs from the user's " + box.ToolFolderKind + "s: new.sh. From the CuliBox library for this project: tool kctx (adds kns). " + libraryAskSentence
+	if got := noteOf(t, r.boxes.lastArgv); got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+	if want := []bundle.Drop{bundle.ToolShadowDrop("tool", "kctx", "kctx")}; !reflect.DeepEqual(s.Info().BundleDrops, want) {
+		t.Errorf("lines %+v", s.Info().BundleDrops)
+	}
+}
+
+// A tool that is turned off while a server still runs from it stays in the box: the
+// box is the same one, only its programs cannot be run by name any more.
+func TestToolOffKeepsTheBoxOfItsServer(t *testing.T) {
+	look := func(picks ...config.LibraryPick) (key, path string) {
+		st := &fakeStoreTools{mcp: []string{"kctx"}}
+		st.set("kctx", "1", 1, "kctx")
+		s := composeTools(toolSources{store: st}, append(picks, pick("mcp", "srv")), "", nil)
+		path, err := s.pathValue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.key(), path
+	}
+	onKey, onPath := look(pick("tool", "kctx"))
+	offKey, offPath := look()
+	if onKey == "" || onKey != offKey {
+		t.Errorf("the box is %q with the tool on and %q with it off", onKey, offKey)
+	}
+	if onPath == "" || offPath != "" {
+		t.Errorf("path %q with the tool on and %q with it off", onPath, offPath)
+	}
+}
+
 func TestToolsHashCoversBothSlices(t *testing.T) {
 	key := func(picks ...config.LibraryPick) string {
 		r, _ := storeRig(t, picks, opsFolder())

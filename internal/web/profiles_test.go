@@ -1727,8 +1727,8 @@ func TestProfileSaveRefusesCwdOverToolsFolder(t *testing.T) {
 	}
 }
 
-// The words of a folder pick's refusals are typed from the plan's Words table
-// (W8, W26, W28), not read from the code.
+// The words of a folder pick's refusals are typed here (W8, W26
+// and W28 of the approved words), not read from the code.
 const (
 	wordsFolderReadable = "This folder overlaps a folder this project can read. Remove one of them."
 	wordsFolderNine     = "A project can turn on at most 8 program folders."
@@ -1897,7 +1897,7 @@ func TestSaveNineFolderPicksRefused(t *testing.T) {
 }
 
 // A working dir no box may have, whatever the Library holds, is what to change:
-// W8 would send the user to copy the programs and be refused again.
+// that refusal would send the user to copy the programs and be refused again.
 func TestSaveNamesAnUnusableWorkspaceBeforeTheFolderPick(t *testing.T) {
 	home := t.TempDir()
 	data := filepath.Join(home, "culibox-data")

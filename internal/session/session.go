@@ -3210,12 +3210,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if s := credGuidance(bs); s != "" {
 				guide = append(guide, s)
 			}
-			if s := toolsGuidance(tools.folders); s != "" {
-				guide = append(guide, s)
-			}
-			// The Library's part closes the note for every boxed spawn. Which
-			// entries loaded is only known at the box step, so the note is set
-			// here with none named and completed there (setStartNote).
+			// The Library's part closes the note for every boxed spawn, after the
+			// programs of the user's folders. Which entries loaded and which
+			// programs run is only known at the box step, so the note is set here
+			// with none named and completed there (setStartNote).
 			noteParts = guide
 			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil, nil)), " ")
 			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", noteValue)
@@ -3385,10 +3383,6 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				mounts = libOptional(mounts)
 			}
 		}
-		// The tools of the first check: toolsAtBox mounts exactly those or refuses.
-		if notes := toolNotes(tools.tools); noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0 || len(notes) > 0) {
-			argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs, notes)), " "))
-		}
 		if len(tools.drops) > 0 { // with or without the Library's hooks
 			libLines = slices.Concat(libLines, tools.drops)
 			bundleDrops = slices.Concat(bundleDrops, tools.drops)
@@ -3540,11 +3534,20 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// After every other layer of env, which could carry the variable, and after
 		// the context mounts, which the box layer names by position.
-		toolMounts, toolEnv, shadows, err := m.toolsAtBox(id, tools, env)
+		toolMounts, toolEnv, seen, err := m.toolsAtBox(id, tools, env)
 		if err != nil {
 			return nil, err
 		}
+		// The note and the lines are of one look, so they cannot disagree.
+		noteTools, noteFolders, shadows := seen.runs()
 		bundleDrops = slices.Concat(bundleDrops, shadows)
+		if noteValue != "" {
+			if s := toolsGuidance(noteFolders); s != "" {
+				noteParts = append(noteParts, s)
+			}
+			noteParts = append(noteParts, libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs, noteTools))
+			argv = setStartNote(argv, noteValue, strings.Join(noteParts, " "))
+		}
 		mounts, env = append(slices.Clip(mounts), toolMounts...), toolEnv
 		if recordBoxed != nil {
 			// Last step before the box exists: from here the agent may write in

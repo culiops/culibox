@@ -43,7 +43,7 @@ const (
 const MergeRuleTools = "tools"
 
 // mergeToolsDetail is the sentence of that refusal; the page shows it, then the
-// paths. Draft, mine, not in the Words table.
+// paths.
 const mergeToolsDetail = "the commits touch a " + box.ToolFolderKind + " of your Library, or a file a link there leads to; merge by hand"
 
 // MergeResult is what one MergeHome call did or why it did not.

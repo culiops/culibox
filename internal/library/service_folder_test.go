@@ -216,7 +216,7 @@ func TestCheckFolderNotShared(t *testing.T) {
 	}
 }
 
-// The words are the plan's Words table (W5-W8, W23, W24), so they are
+// The words are the approved ones (W5-W8, W23, W24 of TestFolderWords), so they are
 // written out here and not taken from the constants.
 func TestCheckFolderRefusalWords(t *testing.T) {
 	f := newSvcFolders(t, nil)

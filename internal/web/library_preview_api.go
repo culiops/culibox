@@ -30,10 +30,11 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
-	// Reason is sent only for the three codes a line cannot word by themselves:
+	// Reason is sent only for the four codes a line cannot word by themselves:
 	// bundle.CodeTokenKind (a shipped entry's fixed text, the CLI route),
-	// bundle.CodeFolderUnsafe (what is wrong with the folder) and
-	// bundle.CodeToolShadow (which program another one hides). Every other code is
+	// bundle.CodeFolderUnsafe (what is wrong with the folder),
+	// bundle.CodeToolShadow (which program another one hides) and
+	// bundle.CodeToolGone (which tool the server ran from). Every other code is
 	// worded by the page.
 	Reason string `json:"reason,omitempty"`
 	// Plugin is true for a server a plugin brings that was left out when the
@@ -182,7 +183,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		v := libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
 			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)}
-		if slices.Contains([]string{bundle.CodeTokenKind, bundle.CodeFolderUnsafe, bundle.CodeToolShadow}, d.Code) {
+		if slices.Contains([]string{bundle.CodeTokenKind, bundle.CodeFolderUnsafe, bundle.CodeToolShadow, bundle.CodeToolGone}, d.Code) {
 			v.Reason = d.Reason
 		}
 		out.LeftOut = append(out.LeftOut, v)

@@ -140,6 +140,21 @@ func TestResolveToolsBadNames(t *testing.T) {
 	}
 }
 
+// A program is loaded by the rule it was added by: a capital or a "+" is no reason
+// to say nothing about it, or to leave out the server that runs it.
+func TestSessionToolsKeepsEveryProgramName(t *testing.T) {
+	g := newToolEnv(t)
+	g.set(func() { g.out = map[string]string{"Tool++": linuxAMD64} })
+	if _, err := g.add("mytool", "Tool++"); err != nil {
+		t.Fatal(err)
+	}
+	got, release := g.SessionTools(toolPicks("mytool"))
+	release()
+	if len(got.Loaded) != 1 || !slices.Equal(got.Loaded[0].Programs, []string{"Tool++"}) {
+		t.Errorf("loaded %+v", got.Loaded)
+	}
+}
+
 // That nobody is signed in is said of a tool of CuliBox's own list, by its code; an
 // added entry cannot say it.
 func TestResolveToolsNoSignin(t *testing.T) {

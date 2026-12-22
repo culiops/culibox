@@ -500,8 +500,8 @@ func TestFolderCheckCost(t *testing.T) {
 		return err
 	}
 	median("CheckFolder", check)
-	median("InventoryFolder", func() error {
-		_, err := InventoryFolder(d, nil, "amd64")
+	median("inventoryFolder", func() error {
+		_, err := inventoryFolder(d, nil, "amd64")
 		return err
 	})
 	median("ScanToolFolder", func() error {

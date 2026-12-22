@@ -261,12 +261,12 @@ function dropsRow(s, opts) {
       coded++;
       // M4: a plugin's server is named <plugin>/<server>, as in the Access tab (accessmodel.js accPluginServer).
       const shown = am.accPluginServer(d);
-      const it = { name: shown !== "" ? shown : d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: shown !== "", reason: d.code === "token_kind" && typeof d.reason === "string" ? d.reason : "" };
+      const it = { name: shown !== "" ? shown : d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: shown !== "", reason: typeof d.reason === "string" ? d.reason : "" };
       groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }
     if (isEntryCoded(d)) {
-      const reason = d.code === "folder_unsafe" && typeof d.reason === "string" ? d.reason : "";
+      const reason = typeof d.reason === "string" ? d.reason : "";
       groups.set("\u0001" + groups.size, { line: am.mcpLineText({ name: d.name, host: "", port: 0, code: d.code, provider: "", reason }, false) });
       continue;
     }

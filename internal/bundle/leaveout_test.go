@@ -98,7 +98,7 @@ func TestLeaveOutSeesNamedServerType(t *testing.T) {
 	}
 }
 
-// Rows W30a to W30e of the slice's Words table, after "<name>, dash,". The page
+// What the user reads after "<name>, dash," (W30a to W30e). The page
 // words four of them by the code (internal/web checks that the two agree); the
 // session's rail and the row of a folder CuliBox cannot use show Reason as it is.
 func TestFolderDropWords(t *testing.T) {
@@ -118,6 +118,7 @@ func TestFolderDropWords(t *testing.T) {
 func TestToolDropWords(t *testing.T) {
 	for code, want := range map[string]string{
 		"tool_missing": "not installed yet", "tool_failed": "install failed", "tool_arch": "not available for this computer's processor",
+		"tool_gone": "its tool eksctl is no longer in your Library; add it again, or remove this server",
 	} {
 		if got := ToolDrop("eksctl", code); got != (Drop{Kind: "tool", Name: "eksctl", Entry: "eksctl", Code: code, Reason: want}) {
 			t.Errorf("%s: %+v", code, got)

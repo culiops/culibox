@@ -609,7 +609,7 @@ function reachMcpNames(l) {
   return (l && Array.isArray(l.mcp) ? l.mcp : []).map((m) => (m && typeof m === "object" ? m.name : "")).filter((n) => typeof n === "string" && n !== "");
 }
 
-// The Library's words while a Box start has no preview (libraryState "waiting"), and after none came ("failed"). Drafts.
+// The Library's words while a Box start has no preview (libraryState "waiting"), and after none came ("failed").
 const REACH_LIB_WAIT = {
   waiting: { part: "library: loading…", row: "Loading the library…" },
   failed: { part: "library: not read", row: "Could not read the library. Reopen to retry." },

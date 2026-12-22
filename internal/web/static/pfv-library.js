@@ -32,6 +32,9 @@ const PFL_SKILL_GROUP = "Skills";
 const PFL_PLUGIN_GROUP = "Plugins";
 // The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
 const PFL_MAX_FOLDERS = 8;
+// The server's words for a folder pick that overlaps a folder the project can read (folderReadableText): the page knows that refusal
+// by them.
+const PFL_OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -99,6 +102,12 @@ function pflAdopt(entries) {
   }
   // A project page that was never opened asks for nothing: the tab's own look at the list is enough.
   if (waiting || pflLoaded) pflWatch();
+}
+
+// pflShown: the page shows a project again. A tool the box VM lacked may have it now (Apply, in Settings > VM folders), and only a new
+// list says so.
+function pflShown() {
+  if (pflEntries().some((e) => e && e.kind === "tool" && e.tool && e.tool.not_shared === true)) pflReask(true);
 }
 
 // pflReask: the list as it is from now on: an answer already on its way was asked too early to count.
@@ -180,15 +189,22 @@ const pflPickOf = (rec, e) => rec.values.picks.find((p) => p.kind === e.kind && 
 function pflTick(rec, e, on) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
   rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
-  // A folder tick is what fixes "too many" (pflTooMany), so a refusal of the whole list is stale now.
-  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library");
+  // A folder tick is what fixes "too many" and an overlap (pflRefusal), so those refusals are stale now, the overlap's index too.
+  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && x.text !== PFL_OVERLAP);
+}
+
+// pflWait: a link that leaves the form waits, with the reason, while the block holds a change that is not saved.
+function pflWait(b, off) {
+  const go = b.onclick;
+  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
+  b.onclick = (e) => { if (b.getAttribute("aria-disabled") !== "true") go(e); };
 }
 
 // pflLink: a button.pfv-link that fixes a problem, or, while the block has unsaved ticks, waits with its reason.
 function pflLink(label, off, go) {
   const b = pfvDrawLink(label);
-  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
-  b.onclick = () => { if (b.getAttribute("aria-disabled") !== "true") go(); };
+  b.onclick = () => go();
+  pflWait(b, off);
   return b;
 }
 
@@ -200,12 +216,14 @@ function pflLink(label, off, go) {
 // makes always matches the entry: the entry rides on the Access block's edit (rec.ui.tokenEntry), which the drawer reads and the
 // block's close drops. The made token is bound to the project like any other and is not ticked in the entry's choice.
 function pflAction(p, off, e, rec) {
-  if (p.code === "tool_missing" || p.code === "tool_failed") {
+  // A tool's own line has an action; a server's line about its tool has none.
+  if ((p.code === "tool_missing" || p.code === "tool_failed") && p.action) {
     const install = p.code === "tool_missing";
     const b = pfvDrawLink(p.action, "", install ? "Install " + e.name : "Show what happened to " + e.name);
     b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b));
     return pfvReg(rec, "library:toolact:" + e.name, b);
   }
+  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
@@ -277,10 +295,13 @@ function pflFolderLine(e, vm) {
 // pflFolderNeed: the desktop's line under a ticked folder. On a Mac the box VM is asked, and the line is the Library row's (libraryfolders.js
 // libfShareLines): not shared, with the way to share it, or listed and not applied yet, with the way to the list. It names no folder:
 // the tick above does.
-function pflFolderNeed(ent, e) {
+function pflFolderNeed(ent, e, off) {
   const say = (text, link) => {
     const line = pfvMk("span", "lib-need", text);
-    if (link) line.append(" ", link);
+    if (link) {
+      pflWait(link, off);
+      line.append(" ", link);
+    }
     ent.append(line);
   };
   if (e.programs < 0) return say(pflFolderLine(e));
@@ -316,9 +337,6 @@ async function pflInstall(rec, e, btn) {
   await pflReask();
 }
 
-// pflToolVM: true when the box VM cannot read the installed tools yet (a Mac, vmfolders.js).
-const pflToolVM = () => (typeof vmrpDataPending === "function" ? vmrpDataPending() : Promise.resolve(false));
-
 // pflToolNeed: the line under a ticked tool: why a box would not get it, with the one action that helps.
 function pflToolNeed(rec, ent, e) {
   const say = (text, cls) => {
@@ -327,21 +345,12 @@ function pflToolNeed(rec, ent, e) {
     return line;
   };
   const need = libProblems(e, {}, [])[0];
-  if (need) {
-    const line = say(need.text, need.muted ? "lib-busy" : "");
-    const link = pflAction(need, false, e, rec);
-    if (link) line.append(" ", link);
-    const err = need.code === "tool_missing" ? pflToolErrs.get(e.name) : "";
-    if (err) say(err);
-    return;
-  }
-  if (libtState(libtTool(e)) !== "ready") return;
-  pflToolVM().then((pending) => {
-    if (!pending) return;
-    const line = say(mcpLineText({ name: e.name, code: "vm_not_shared" }, false));
-    const link = vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
-    if (link) line.append(" ", link);
-  });
+  if (!need) return;
+  const line = say(need.text, need.muted ? "lib-busy" : "");
+  const link = pflAction(need, false, e, rec);
+  if (link) line.append(" ", link);
+  const err = need.code === "tool_missing" ? pflToolErrs.get(e.name) : "";
+  if (err) say(err);
 }
 
 // pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token. A plugin has the problem
@@ -366,16 +375,16 @@ function pflEntry(rec, c, e, row, off) {
   }
   lab.append(cb, t);
   ent.append(lab);
-  if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e);
+  if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e, off);
   if (pick !== null && e.kind === "tool") pflToolNeed(rec, ent, e);
   if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
   const draft = pfvLibDraft(c.view, c.doc, saved);
-  const problems = libProblems(e, draft, meta);
+  const problems = libProblems(e, draft, meta, pflEntries());
   // A stale token's line (and a left-out token's, #460) sits by its own tick (pflTokenTicks); the rest are drawn here.
   for (const p of problems.filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token))) {
-    const line = pfvMk("span", "lib-need");
+    const line = pfvMk("span", p.muted ? "lib-need lib-busy" : "lib-need");
     // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials", or with the token's name
     // when its entry is gone): drawn once, as the link.
     const ends = p.code === "credential" && !!p.host;
@@ -426,15 +435,20 @@ function pflGroup(rec, c, kind, title, entries, off) {
   return [pfvMk("p", "lib-grp", title), out];
 }
 
-// pflTooMany: the save refused more folders than a project may turn on. The words are said under the folder
-// group, and the last ticked folder takes the focus, which brings them into view. Any other refusal is left to the top of the block.
-function pflTooMany(rec) {
-  const err = rec.ferrs.find((x) => x.field === "library");
+// pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
+// project may turn on, or one that overlaps a folder the project can read. The words are in sight
+// there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
+function pflRefusal(rec, c) {
   const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
-  if (!err || ticked.length <= PFL_MAX_FOLDERS) return [];
+  const err = rec.ferrs.find((x) => x.text === PFL_OVERLAP || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));
+  if (!err || !ticked.length) return [];
+  // The server names a pick by its place in the list it counted: the one that was sent (sorted), or else the stored one.
+  const at = /^library\[(\d+)\]$/.exec(err.field);
+  const pick = at ? pfcCounted(rec, c, "library", pfvSortPicks(rec.values.picks))[at[1]] : null;
+  const named = pick ? "library:" + pick.kind + ":" + pick.name : "";
   rec.consumed.add(err.field);
   const words = pfvMk("p", "pfv-ferr", err.text);
-  pfvBad(rec, rec.fields[ticked[ticked.length - 1]], words);
+  pfvBad(rec, rec.fields[ticked.includes(named) ? named : ticked[ticked.length - 1]], words);
   return [words];
 }
 
@@ -446,12 +460,15 @@ function pflDraw(rec, c) {
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
   return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
-    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflTooMany(rec), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
+    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflRefusal(rec, c), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
-// pflMountsChanged: the folders or tools turned on differ from the stored project's. Each is a mount, so the next session needs a new box.
+// pflMountsChanged: the folders, tools, or servers that run from a tool, turned on differ from the stored project's. Each is a mount (such
+// a server mounts its tool), so the next session needs a new box.
 function pflMountsChanged(rec, c) {
-  const names = (picks) => picks.filter((p) => p.kind === "folder" || p.kind === "tool").map((p) => p.kind + " " + p.name).sort().join("\n");
+  const fromTool = new Set(pflEntries().filter((e) => e && e.kind === "mcp" && e.source && e.source.type === "tool").map((e) => e.name));
+  const mounts = (p) => p.kind === "folder" || p.kind === "tool" || (p.kind === "mcp" && fromTool.has(p.name));
+  const names = (picks) => picks.filter(mounts).map((p) => p.kind + " " + p.name).sort().join("\n");
   return names(rec.values.picks) !== names(pfvLibPicks(c.doc.library));
 }
 

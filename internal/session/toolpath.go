@@ -155,16 +155,25 @@ func composeTools(src toolSources, picks []config.LibraryPick, workspace string,
 // hides every program of the other, and the first few say so as well.
 const maxShadowLines = 8
 
-// shadows is a line for each program that another one of its name hides: the box
-// image's own runs before a tool, and a tool before a later tool and before a
-// folder. The programs that a folder shares with the image are not in it: the
-// folder's page has said so since it was added.
+// shadows is the lines of runs.
 func (s toolSet) shadows() []bundle.Drop {
-	var out []bundle.Drop
+	_, _, lines := s.runs()
+	return lines
+}
+
+// runs decides which programs run by their names: the box image's own before a
+// tool's, and a tool's before those of a later tool and of a folder. tools and
+// folders are for the start note, so an agent is told about no program that is
+// another one: the tools with a program that runs, and the folders, each with only
+// those. lines has one for each program that another one of its name hides. The
+// programs that a folder shares with the image have none: the folder's page has
+// said so since it was added.
+func (s toolSet) runs() (tools []ToolNote, folders []ToolFolder, out []bundle.Drop) {
 	type winner struct{ entry, folder string }
 	first := map[string]winner{}
 	for _, t := range s.tools {
 		var lines []bundle.Drop
+		note := ToolNote{Name: t.Name, NoSignin: t.NoSignin}
 		for _, p := range t.Programs {
 			if slices.Contains(t.BoxHas, p) {
 				lines = append(lines, bundle.ToolShadowDrop(config.LibraryKindTool, t.Name, p))
@@ -172,25 +181,33 @@ func (s toolSet) shadows() []bundle.Drop {
 				lines = append(lines, bundle.ToolOtherDrop(config.LibraryKindTool, t.Name, p, w.entry))
 			} else {
 				first[p] = winner{entry: t.Name}
+				note.Programs = append(note.Programs, p)
 			}
+		}
+		if note.Partial = len(lines) > 0; len(note.Programs) > 0 {
+			tools = append(tools, note)
 		}
 		out = append(out, lines[:min(len(lines), maxShadowLines)]...)
 	}
 	for _, f := range s.folders {
 		var lines []bundle.Drop
+		var own []string
 		for _, p := range slices.Sorted(slices.Values(f.Programs)) {
 			if !library.ValidProgramName(p) || slices.Contains(f.BoxHas, p) {
 				continue // a file's name is untrusted text
 			}
 			if w, ok := first[p]; !ok {
 				first[p] = winner{f.Name, f.Path}
+				own = append(own, p)
 			} else if w.folder != f.Path { // two entries can be the same folder
 				lines = append(lines, bundle.ToolOtherDrop(config.LibraryKindFolder, f.Name, p, w.entry))
 			}
 		}
 		out = append(out, lines[:min(len(lines), maxShadowLines)]...)
+		f.Programs = own
+		folders = append(folders, f)
 	}
-	return out
+	return tools, folders, out
 }
 
 // key is the box's identity component (box.BoxKey.Tools): a box holds the
@@ -274,8 +291,9 @@ var errToolsChanged = box.WithNext(refusal("A "+box.ToolFolderKind+" changed whi
 
 // toolsAtBox is the last look at a spawn's programs, right before its box, once
 // env holds every other layer: it returns the mounts, env with the path of ts, and
-// the lines of what the box hides. Those are of this look because only here the
-// box VM surely runs, which has to say what the box image has.
+// the parts of ts as this look saw them. What runs in the box (toolSet.runs) is
+// read from those, because only here the box VM surely runs, which has to say what
+// the box image has.
 // The variable is CuliBox's alone, so whatever another layer says is dropped,
 // with or without a folder.
 //
@@ -284,10 +302,10 @@ var errToolsChanged = box.WithNext(refusal("A "+box.ToolFolderKind+" changed whi
 // held before it (holdToolFolders), so none can leave the Library and become
 // another box's workspace between the check and the mount; the first check holds
 // the tool versions, so what this one holds beside them can go at its end.
-func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount, []string, []bundle.Drop, error) {
+func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount, []string, toolSet, error) {
 	env = withoutEnv(env, []string{config.ToolPathEnv})
 	if len(ts.parts) == 0 {
-		return nil, env, nil, nil
+		return nil, env, toolSet{}, nil
 	}
 	m.holdToolFolders(id, ts.folderPaths())
 	now := ts.check()
@@ -298,22 +316,22 @@ func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount
 		i := slices.IndexFunc(now.parts, func(q toolPart) bool { return q.mount.Host == p.mount.Host && q.mount.Box == p.mount.Box })
 		if i < 0 {
 			if p.version != "" {
-				return nil, nil, nil, errStoreToolChanged
+				return nil, nil, toolSet{}, errStoreToolChanged
 			}
-			return nil, nil, nil, errToolsChanged
+			return nil, nil, toolSet{}, errToolsChanged
 		}
 		// A version is never written again in place, so other files at its path are
 		// not the ones that were checked. A folder's owner may replace it.
 		was, is := p.mount.ID, now.parts[i].mount.ID
 		if p.version != "" && was != nil && is != nil && !was.Same(*is) {
-			return nil, nil, nil, errStoreToolChanged
+			return nil, nil, toolSet{}, errStoreToolChanged
 		}
 		last.parts = append(last.parts, now.parts[i])
 		mounts = append(mounts, now.parts[i].mount)
 	}
 	v, err := last.pathValue()
 	if err != nil {
-		return nil, nil, nil, errToolsChanged // it was fine at the first check
+		return nil, nil, toolSet{}, errToolsChanged // it was fine at the first check
 	}
 	if v != "" {
 		env = append(env, config.ToolPathEnv+"="+v)
@@ -328,7 +346,7 @@ func (m *Manager) toolsAtBox(id string, ts toolSpawn, env []string) ([]box.Mount
 			last.folders = append(last.folders, f)
 		}
 	}
-	return mounts, env, last.shadows(), nil
+	return mounts, env, last, nil
 }
 
 // holdToolFolders keeps the program folders that session id has mounted from

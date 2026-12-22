@@ -55,6 +55,7 @@ const (
 	CodeToolMissing = "tool_missing" // it is not installed
 	CodeToolFailed  = "tool_failed"  // its last install failed
 	CodeToolArch    = "tool_arch"    // it has no download for the box image's processor
+	CodeToolGone    = "tool_gone"    // an MCP server runs from it, and it is not in the Library any more
 )
 
 // Codes that a tool and a folder of programs share.
@@ -92,7 +93,8 @@ func FolderDrop(name, code, why string) Drop {
 	return d
 }
 
-// ToolDrop is the drop for a tool left out, in the words of its code.
+// ToolDrop is the drop for a tool left out, in the words of its code. Those of
+// CodeToolGone are for the server that runs from the tool.
 func ToolDrop(name, code string) Drop {
 	d := Drop{Kind: "tool", Name: name, Code: code, Entry: name}
 	switch code {
@@ -102,6 +104,8 @@ func ToolDrop(name, code string) Drop {
 		d.Reason = "install failed"
 	case CodeToolArch:
 		d.Reason = "not available for this computer's processor"
+	case CodeToolGone:
+		d.Reason = fmt.Sprintf("its tool %s is no longer in your Library; add it again, or remove this server", name)
 	}
 	return d
 }

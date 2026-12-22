@@ -1031,7 +1031,7 @@ test("folders: the save's refusals (an overlap, too many) are shown in the Libra
 });
 
 test("folders on a Mac: a ticked folder says it is not shared, or waits for Apply, each with its own link; off a Mac nothing is asked", async () => {
-  // The words are typed from the plan's Words table (W20, W20p). The tick above holds the name, so neither line repeats it.
+  // The words are typed here (W20, W20p). The tick above holds the name, so neither line repeats it.
   for (const [state, words, link] of [
     ["not_shared", "Not shared with the box VM, so a box can't read it.", "Share this folder…"],
     ["pending", "Added to the box VM folders but not applied yet, so a box can't read it.", "Open VM folders"],
@@ -1299,19 +1299,88 @@ test("tools: a Save sends the tool picks", async () => {
   assert.deepStrictEqual(t.box.puts[0].library.filter((p) => p.kind === "tool"), [tpick("terragrunt")]);
 });
 
-test("tools on a Mac: a ready tool the box VM cannot read yet says so, with the way to Apply; off a Mac nothing is asked", async () => {
-  const vmView = (pending) => (m, p) => (p === "/api/vm-folders" ? { data_pending: pending } : undefined);
-  const t = await toolsPage({ over: { vmFoldersOn: true }, api: vmView(true) });
-  const line = "kubectl — needs a box VM restart first: press Apply in Settings › VM folders";
-  assert.deepStrictEqual(needs(t, "kubectl"), [line + " Open VM folders"]);
+const MAC_LINE = (name) => name + " \u2014 needs a box VM restart first: press Apply in Settings \u203a VM folders";
+const notShared = (on) => toolsIn().map((e) => (e.name === "kubectl" ? tool("kubectl", "ready", on ? { not_shared: true } : {}) : e));
+
+test("tools on a Mac: a tool that the list says the box VM lacks says so, with the way to Apply, and counts", async () => {
+  const over = { vmFoldersOn: true, libEntries: notShared(true) };
+  const t = await toolsPage({ picks: [tpick("kubectl"), tpick("opentofu")], over: Object.assign({}, over, { libEntries: notShared(true).concat(tool("opentofu", "ready")) }) });
+  assert.deepStrictEqual(needs(t, "kubectl"), [MAC_LINE("kubectl") + " Open VM folders"]);
   assert.deepStrictEqual(actsOf(entOf(t, "kubectl")), ["Open VM folders"]);
-  assert.deepStrictEqual(needs(t, "terragrunt"), ["Not installed yet. Install"], "a tool that is not ready says that");
-  assert.strictEqual(t.calls.filter((c) => c === "GET /api/vm-folders").length, 1, "asked once, however often the form is drawn");
-  const shared = await toolsPage({ over: { vmFoldersOn: true }, api: vmView(false) });
-  assert.deepStrictEqual(needs(shared, "kubectl"), []);
-  const linux = await toolsPage({ api: vmView(true) });
-  assert.deepStrictEqual(needs(linux, "kubectl"), []);
-  assert.strictEqual(linux.calls.filter((c) => c === "GET /api/vm-folders").length, 0);
+  assert.deepStrictEqual(needs(t, "opentofu"), [], "the field is each tool's own");
+  assert.strictEqual(t.calls.filter((c) => c.includes("/api/vm-folders")).length, 0, "the list says it: nothing else is asked");
+  const read = await toolsPage({ picks: [tpick("kubectl")], over, edit: false });
+  assert.deepStrictEqual(arows(block(read, "library")), [["Tools", "kubectl", ["1 needs attention"]]]);
+});
+
+test("tools on a Mac: the page shown again asks for the list, so a VM restart that was applied ends the line", async () => {
+  const t = await toolsPage({ picks: [tpick("kubectl")], over: { vmFoldersOn: true, libEntries: notShared(true) }, edit: false });
+  const asked = t.box.libGets.length;
+  t.box.libEntries = notShared(false);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "kubectl", []]]);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1, "nothing waits for a restart: the list at hand is enough");
+});
+
+// --- an MCP server that runs a program from a tool ---------------------------------------------------------------------
+
+const server = (name, from) => ({ name, kind: "mcp", origin: "added", source: { type: "tool", tool: from, command: from }, version: {}, scripts: 0, extra: [], on_in: [] });
+const SERVERS = [server("kube-mcp", "kubectl"), server("tg-mcp", "terragrunt"), server("leaks-mcp", "gitleaks"), server("eks-mcp", "eksctl"), server("gc-mcp", "gcloud"), server("lost-mcp", "gone-tool")];
+const serverPage = (o) => toolsPage(Object.assign({ picks: SERVERS.map((s) => ({ kind: "mcp", name: s.name })) }, o, { over: Object.assign({ libEntries: toolsIn().concat(SERVERS) }, o && o.over) }));
+
+test("a server from a tool says under its tick why that tool would keep it out, with no action of the tool's", async () => {
+  const t = await serverPage();
+  assert.deepStrictEqual(SERVERS.map((s) => [s.name, needs(t, s.name), actsOf(entOf(t, s.name))]), [
+    ["kube-mcp", [], []],
+    ["tg-mcp", ["Its tool terragrunt is not installed."], []],
+    ["leaks-mcp", ["The install of its tool gitleaks failed."], []],
+    ["eks-mcp", ["Its tool eksctl is installing."], []],
+    ["gc-mcp", ["Its tool gcloud is not available for this computer's processor."], []],
+    ["lost-mcp", ["Its tool gone-tool is no longer in your Library."], []],
+  ]);
+  assert.ok(hasCls("lib-busy")(byCls(entOf(t, "eks-mcp"), "lib-need")[0]), "installing is muted");
+  assert.ok(!hasCls("lib-busy")(byCls(entOf(t, "tg-mcp"), "lib-need")[0]));
+  assert.deepStrictEqual(texts(entOf(t, "tg-mcp"), "pfv-check-d"), ["terragrunt"], "where it comes from");
+});
+
+test("a server whose tool keeps it out counts on the read view; one whose tool installs does not", async () => {
+  const t = await serverPage({ edit: false });
+  assert.deepStrictEqual(arows(block(t, "library"))[0][2], ["4 need attention"]);
+});
+
+test("a server whose ready tool has no program of its command says so, and counts", async () => {
+  const other = Object.assign(server("ctx-mcp", "kubectl"), { source: { type: "tool", tool: "kubectl", command: "kubectx" } });
+  const early = Object.assign(server("tg-mcp", "terragrunt"), { source: { type: "tool", tool: "terragrunt", command: "tg-server" } });
+  const o = { picks: [{ kind: "mcp", name: "ctx-mcp" }, { kind: "mcp", name: "tg-mcp" }], over: { libEntries: toolsIn().concat(other, early) } };
+  const t = await serverPage(o);
+  assert.deepStrictEqual(needs(t, "ctx-mcp"), ["Its tool kubectl has no program kubectx."]);
+  assert.deepStrictEqual(needs(t, "tg-mcp"), ["Its tool terragrunt is not installed."], "what stops the tool comes first");
+  const read = await serverPage(Object.assign({ edit: false }, o));
+  assert.deepStrictEqual(arows(block(read, "library"))[0][2], ["2 need attention"]);
+});
+
+test("a ticked or unticked server that runs from a tool says the next session gets a new box, as the tool's own tick does", async () => {
+  const NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
+  const OWN = "A library change reaches new sessions only.";
+  const t = await serverPage({ picks: [{ kind: "mcp", name: "kube-mcp" }] });
+  toggle(entOf(t, "tg-mcp"), true);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+  toggle(entOf(t, "tg-mcp"), false);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "kube-mcp"), false);
+  assert.deepStrictEqual(foot(t), [NEW_BOX], "unticking a stored one");
+  toggle(entOf(t, "kube-mcp"), true);
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual(foot(t), [OWN], "a server with an address mounts nothing");
+});
+
+test("a server from a tool the box VM lacks says so under the server's name, with the way to Apply", async () => {
+  const t = await serverPage({ over: { vmFoldersOn: true, libEntries: notShared(true).concat(SERVERS) } });
+  assert.deepStrictEqual(needs(t, "kube-mcp"), [MAC_LINE("kube-mcp") + " Open VM folders"]);
 });
 
 test("tools: a list the Library tab reads later reaches the project page, so a tool installed there is not still missing here", async () => {
@@ -1421,8 +1490,8 @@ test("folders: too many is said under the folder group, not at the top, and the 
 test("folders: another refusal of the library keeps the top of the block", async () => {
   const few = await refused(["more1"], "library", "library: at most 64 entries, got 65");
   assert.deepStrictEqual([under(few).length, above(few).length], [0, 1]);
-  const overlap = await refused(MANY.map((e) => e.name), "library[0]", "This folder overlaps a folder this project can read. Remove one of them.");
-  assert.deepStrictEqual([under(overlap).length, above(overlap).length], [0, 1]);
+  const writable = await refused(MANY.map((e) => e.name), "library[0]", "A box can change files here: this folder is inside the folder a box works in (/w). Move the programs to a folder no box works in, then add that one.");
+  assert.deepStrictEqual([under(writable).length, above(writable).length], [0, 1]);
 });
 
 test("folders: the page's limit is the server's", () => {
@@ -1430,4 +1499,88 @@ test("folders: the page's limit is the server's", () => {
   const server = /^const MaxLibraryFolders = (\d+)$/m.exec(go);
   assert.ok(server, "config/library.go names the limit");
   assert.match(read("pfv-library.js"), new RegExp("^const PFL_MAX_FOLDERS = " + server[1] + ";$", "m"));
+});
+
+// --- a folder that overlaps one the project can read (W26) ----------------------------------------------------------------
+
+const OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
+const described = (t) => ["more1", "more2", "more3"].filter((n) => tickOf(entOf(t, n)).getAttribute("aria-describedby") !== null);
+
+test("folders: an overlap is said under the folder group, and the focus goes to the folder the server names by its index", async () => {
+  // The save sends the picks sorted, folders first: index 1 of what was sent is more2, whatever order the project stores.
+  const t = await refused(["more3", "more2", "more1"], "library[1]", OVERLAP);
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.deepStrictEqual(above(t), []);
+  const kids = under(t)[0].parent.children;
+  assert.strictEqual(kids[kids.indexOf(under(t)[0]) - 1].className, "lib-list", "right after the folders' list");
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")));
+  assert.deepStrictEqual(described(t), ["more2"]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), ["One field needs a fix before this can save."]);
+  // A tick of something else is no fix: the same folder stays marked.
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual([under(t).length, described(t)], [1, ["more2"]]);
+  // A folder tick is: the refusal and its index are stale.
+  toggle(entOf(t, "more1"), false);
+  assert.deepStrictEqual([under(t).length, above(t).length, described(t)], [0, 0, []]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), []);
+});
+
+test("folders: an overlap with no index, or one that names no folder, goes to the last ticked folder", async () => {
+  // Sent: more1, more2, then mcp/sentry at index 2.
+  for (const field of ["library", "library[2]", "library[99]"]) {
+    const t = await refused(["more2", "more1"], field, OVERLAP);
+    assert.deepStrictEqual([under(t).length, above(t).length], [1, 0], field);
+    assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")), field);
+  }
+});
+
+test("folders: a block that was not part of the refused save counts the index in the stored order", async () => {
+  const library = ["more3", "more1", "more2"].map((n) => fpick(n));
+  const t = await show(withFolders({ libEntries: ENTRIES.concat(MANY), docs: { "infra-prod": doc({ library }) }, profiles: [row({ library })] }));
+  await settle();
+  assert.strictEqual(t.box.pfvOpenBlock("login"), true);
+  t.box.pfvShowError(Object.assign(new Error(OVERLAP), { status: 400, body: { error: OVERLAP, field: "library[0]" } }), "login");
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more3")));
+});
+
+test("folders: the page knows the overlap by the server's own words", () => {
+  const go = fs.readFileSync(path.join(__dirname, "..", "profile_folders.go"), "utf8");
+  const server = /^const folderReadableText = "([^"]+)"$/m.exec(go);
+  assert.ok(server, "profile_folders.go names the words");
+  assert.strictEqual(server[1], OVERLAP);
+  assert.ok(read("pfv-library.js").includes('const PFL_OVERLAP = "' + server[1] + '";'));
+});
+
+// --- the Mac share links wait like the block's other links ------------------------------------------------------------------
+
+test("folders on a Mac: with an unsaved change the share links are off with the reason, and a click opens nothing", async () => {
+  for (const [state, link] of [["not_shared", "Share this folder…"], ["pending", "Open VM folders"]]) {
+    const opened = [];
+    const t = await show(withFolders({ vmFoldersOn: true }));
+    t.box.vmrpCheck = (path) => Promise.resolve({ state, folder: path });
+    t.box.openSafetyHome = (home, ctx) => { opened.push([home, ctx.path]); };
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+    const button = () => entOf(t, "ops-scripts").all((n) => n.tag === "button")[0];
+    assert.deepStrictEqual([button().getAttribute("aria-disabled"), button().getAttribute("title")], [null, null], state);
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), true);
+    await settle();
+    assert.strictEqual(button().textContent, link);
+    assert.strictEqual(button().getAttribute("aria-disabled"), "true", state);
+    assert.strictEqual(button().getAttribute("title"), "Save or discard the library change first");
+    assert.strictEqual(button().disabled, false, "it keeps its focus and its reason");
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), false);
+    await settle();
+    assert.strictEqual(button().getAttribute("aria-disabled"), null, state);
+  }
+});
+
+test("folders on a Mac: a share link that is off does not light up under the pointer", () => {
+  // kit.css paints a ghost button that is off on hover, and the accent rule above turns its words: both need more weight here.
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\[aria-disabled="true"\]:hover \{ color: var\(--accent\); background: transparent; \}$/m);
 });
