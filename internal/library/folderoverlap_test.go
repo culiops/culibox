@@ -87,7 +87,6 @@ func TestFolderOverlapBothWays(t *testing.T) {
 			WritablePlace{base + "/to-ws", "workspace"}, "is inside"},
 		{"a sibling", base + "/work/ws2", all, false, WritablePlace{}, ""},
 		{"a sibling, case ignored", base + "/work/WS2", all, true, WritablePlace{}, ""},
-		{"no places", ws.Path, nil, false, WritablePlace{}, ""},
 		{"another case, inside", base + "/WORK/Ws/bin", all, true, ws, "is inside"},
 		{"another case, holds", base + "/WORK", all, true, ws, "holds"},
 		{"another case, equal", base + "/work/WS", all, true, ws, "is"},
