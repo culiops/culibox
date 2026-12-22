@@ -591,17 +591,17 @@ func TestServiceAddPluginMustBeTheOneInTheCheck(t *testing.T) {
 func TestServiceStagedFilePlugin(t *testing.T) {
 	e := pluginEnv(t)
 	res := e.checkPlugin(t)
-	b, err := e.StagedFile(res.Check, testPluginName+"/hooks/hooks.json")
+	b, err := e.StagedFile(context.Background(), res.Check, testPluginName+"/hooks/hooks.json")
 	if err != nil || !strings.Contains(string(b), "echo hi") {
 		t.Fatalf("StagedFile = %q, %v", b, err)
 	}
 	for _, rel := range []string{"../x", testPluginName + "/../etc", testPluginName + "/hooks/../hooks/hooks.json", "/etc/passwd",
 		testPluginName + "//hooks", testPluginName + "/hooks", testPluginName + "\\hooks.json", ""} {
-		if _, err := e.StagedFile(res.Check, rel); !errors.Is(err, ErrBadPath) {
+		if _, err := e.StagedFile(context.Background(), res.Check, rel); !errors.Is(err, ErrBadPath) {
 			t.Errorf("StagedFile(%q) = %v, want ErrBadPath", rel, err)
 		}
 	}
-	if _, err := e.StagedFile(res.Check, "other/hooks/hooks.json"); !errors.Is(err, ErrNotFound) {
+	if _, err := e.StagedFile(context.Background(), res.Check, "other/hooks/hooks.json"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another plugin's name: %v", err)
 	}
 	// A link planted in the staged folder is refused.
@@ -610,7 +610,7 @@ func TestServiceStagedFilePlugin(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(e.lib, "staging", res.Check, testPluginName, "evil")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.StagedFile(res.Check, testPluginName+"/evil"); !errors.Is(err, ErrBadPath) {
+	if _, err := e.StagedFile(context.Background(), res.Check, testPluginName+"/evil"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("planted link: %v", err)
 	}
 }

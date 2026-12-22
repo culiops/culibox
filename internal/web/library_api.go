@@ -29,7 +29,7 @@ type LibraryService interface {
 	Add(ctx context.Context, checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
 	File(k library.Kind, name, rel string) ([]byte, error)
-	StagedFile(checkID, rel string) ([]byte, error)
+	StagedFile(ctx context.Context, checkID, rel string) ([]byte, error)
 }
 
 const (
@@ -59,6 +59,9 @@ const (
 	// libraryBodyMax is the cap of a request body (the same 64 KiB the profile
 	// API takes).
 	libraryBodyMax = 64 << 10
+	// libraryViewTimeout bounds the view of a checked file: a folder of programs
+	// is read where it is, which can be a network disk that hangs.
+	libraryViewTimeout = 10 * time.Second
 	// libraryCountWait is how long the list waits for the program counts of all
 	// its folders. A local folder answers in milliseconds; one on a network disk
 	// that hangs must not hold up the page.
@@ -76,7 +79,8 @@ const libraryMaxDetail = 200
 // repository (without "https://") and the skill's path, or the host of an MCP
 // server's address; the version the short commit (and the tag), or "live
 // service". The detail is cut to fit 200 bytes at the source, never the version.
-// The detail of a folder is its path alone: it has no version.
+// The detail of a folder is its path alone, with what does not print written out
+// (library.ShownPath): it has no version.
 // An update, a go back or a closed "What is new" (slice 1c) has
 // libraryUpdateDetail's detail instead.
 func LibraryAudit(rec CredRecorder) library.AuditFunc {
@@ -94,7 +98,7 @@ func libraryAuditSource(e library.Entry) string {
 	var src, ver string
 	switch e.Source.Type {
 	case library.SourceFolder:
-		return cutLibraryDetail(e.Source.Path, libraryMaxDetail)
+		return library.ShownPath(e.Source.Path, libraryMaxDetail)
 	case "git":
 		src = strings.TrimPrefix(e.Source.Repo, "https://")
 		if e.Source.Path != "" {
@@ -130,18 +134,14 @@ func libraryAuditSource(e library.Entry) string {
 		ver += " · token " + e.Needs.Token
 	}
 	tail := " @ " + ver
-	return cutLibraryDetail(src, max(libraryMaxDetail-len(tail), 0)) + tail
-}
-
-// cutLibraryDetail is s cut to room bytes, never inside a character.
-func cutLibraryDetail(s string, room int) string {
-	if len(s) > room {
-		s = s[:room]
-		for !utf8.ValidString(s) {
-			s = s[:len(s)-1]
+	room := max(libraryMaxDetail-len(tail), 0)
+	if len(src) > room {
+		src = src[:room]
+		for !utf8.ValidString(src) {
+			src = src[:len(src)-1]
 		}
 	}
-	return s
+	return src + tail
 }
 
 // libraryURLHost is the host of an address ("" when it is not one).
@@ -603,7 +603,9 @@ func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusForbidden, libBrowserOnlyMsg)
 		return
 	}
-	b, err := s.Library.StagedFile(id, r.URL.Query().Get("path"))
+	ctx, cancel := context.WithTimeout(r.Context(), libraryViewTimeout)
+	defer cancel()
+	b, err := s.Library.StagedFile(ctx, id, r.URL.Query().Get("path"))
 	if err != nil {
 		writeLibraryErr(w, "staged file", err, nil)
 		return

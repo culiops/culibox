@@ -237,6 +237,8 @@ type Service struct {
 	// folders is what the checks of a folder need (SetFolderEnv), guarded by mu;
 	// nil until set.
 	folders *folderHooks
+	// folderReads has a lock of its own.
+	folderReads folderReads
 }
 
 // NewService makes the service. client builds the probe's HTTP client for a
@@ -769,8 +771,9 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 // StagedFile is a file of a staged check, for viewing: rel is
 // "<skill name>/<path within the skill>". At most 256 KiB; the path must be a
 // regular file reached without a link, "..", or an absolute path. For a folder
-// check rel is the text of a file it listed (stagedFolder.read).
-func (s *Service) StagedFile(checkID, rel string) ([]byte, error) {
+// check rel is the text of a file it listed, and ctx bounds the read
+// (folderFile).
+func (s *Service) StagedFile(ctx context.Context, checkID, rel string) ([]byte, error) {
 	s.mu.Lock()
 	c, ok := s.checks[checkID]
 	var live bool
@@ -783,7 +786,7 @@ func (s *Service) StagedFile(checkID, rel string) ([]byte, error) {
 	}
 	s.mu.Unlock()
 	if live && c.folder != nil {
-		return c.folder.read(rel)
+		return s.folderFile(ctx, c.folder, rel)
 	}
 	if err := validRel(rel); err != nil {
 		return nil, err

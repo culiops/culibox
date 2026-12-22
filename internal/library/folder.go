@@ -19,8 +19,11 @@ import (
 // is live, so nothing about its files is kept.
 type FolderFacts struct {
 	// BoxHas are the folder's program names the box image resolved by itself.
-	BoxHas  []string  `json:"box_has,omitempty"`
-	Checked time.Time `json:"checked"`
+	BoxHas []string `json:"box_has,omitempty"`
+	// BoxAsked: the box image answered. Without it an empty BoxHas says nothing:
+	// the box may have some of the programs.
+	BoxAsked bool      `json:"box_asked,omitempty"`
+	Checked  time.Time `json:"checked"`
 }
 
 // programNameRE is the entry name rule plus a dot inside, so deploy.sh is a

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -113,14 +114,14 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 	if p = strings.TrimRight(p, "/"); p == "" {
 		p = "/"
 	}
-	v, err := passFolder(ctx, h.env, p)
+	v, err := s.passFolder(ctx, h.env, p)
 	if err != nil {
 		return CheckResult{}, err
 	}
 	if err := s.folderClash(p); err != nil {
 		return CheckResult{}, err
 	}
-	inv, err := waitFor(ctx, func() (FolderInventory, error) { return InventoryFolder(p, h.probe, boxPlatform) })
+	inv, err := readAlone(ctx, &s.folderReads, p, func() (FolderInventory, error) { return InventoryFolder(p, h.probe, boxPlatform) })
 	if err != nil {
 		return CheckResult{}, folderCheckFailed(ctx, p, quotedError{err})
 	}
@@ -143,8 +144,8 @@ func (s *Service) checkFolder(ctx context.Context, h *folderHooks, p string) (Ch
 // passFolder is CheckFolder with its answer as an error: nil for a folder boxes
 // may use, a *Refusal for one they may not or that could not be checked, and
 // ctx's own error when the caller gave up.
-func passFolder(ctx context.Context, env FolderEnv, p string) (FolderVerdict, error) {
-	v, err := waitFor(ctx, func() (FolderVerdict, error) { return CheckFolder(env, p) })
+func (s *Service) passFolder(ctx context.Context, env FolderEnv, p string) (FolderVerdict, error) {
+	v, err := readAlone(ctx, &s.folderReads, p, func() (FolderVerdict, error) { return CheckFolder(env, p) })
 	if err != nil {
 		return v, folderCheckFailed(ctx, p, err)
 	}
@@ -185,6 +186,7 @@ func waitFor[T any](ctx context.Context, f func() (T, error)) (T, error) {
 		var a answer
 		defer func() {
 			if r := recover(); r != nil {
+				logFolderPanic(r)
 				a.err = fmt.Errorf("panic: %q", fmt.Sprint(r))
 			}
 			ch <- a
@@ -198,6 +200,54 @@ func waitFor[T any](ctx context.Context, f func() (T, error)) (T, error) {
 		var none T
 		return none, ctx.Err()
 	}
+}
+
+// logFolderPanic logs what a read of a folder panicked with, and where.
+func logFolderPanic(r any) {
+	log.Printf("library: a read of a %s panicked: %q\n%s", box.ToolFolderKind, fmt.Sprint(r), debug.Stack())
+}
+
+// folderReads is the folders that are being read, each with a channel that is
+// closed at the end of the read. The zero value is ready to use.
+type folderReads struct {
+	mu      sync.Mutex
+	running map[string]chan struct{}
+}
+
+// readAlone is waitFor for a read of the folder p, one at a time: a folder that
+// hangs then holds one read, however often it is asked for. A later read waits
+// for the running one and then makes its own. It does not take the other's
+// answer: an add must read where boxes write after its Pending.
+func readAlone[T any](ctx context.Context, r *folderReads, p string, f func() (T, error)) (T, error) {
+	for {
+		r.mu.Lock()
+		before := r.running[p]
+		if before == nil {
+			break
+		}
+		r.mu.Unlock()
+		select {
+		case <-before:
+		case <-ctx.Done():
+			var none T
+			return none, ctx.Err()
+		}
+	}
+	if r.running == nil {
+		r.running = map[string]chan struct{}{}
+	}
+	done := make(chan struct{})
+	r.running[p] = done
+	r.mu.Unlock()
+	return waitFor(ctx, func() (T, error) {
+		defer func() {
+			r.mu.Lock()
+			delete(r.running, p)
+			r.mu.Unlock()
+			close(done)
+		}()
+		return f()
+	})
 }
 
 // folderClash refuses p when it is, is inside or holds a folder of the Library:
@@ -274,7 +324,7 @@ func (s *Service) addFolder(ctx context.Context, c *check, p AddPick, actor stri
 	}
 	release := h.guard.Pending(dir)
 	defer release()
-	if _, err := passFolder(ctx, h.env, dir); err != nil {
+	if _, err := s.passFolder(ctx, h.env, dir); err != nil {
 		return nil, err
 	}
 
@@ -292,7 +342,7 @@ func (s *Service) addFolder(ctx context.Context, c *check, p AddPick, actor stri
 	if err := s.folderClash(dir); err != nil {
 		return nil, err
 	}
-	facts := &FolderFacts{Checked: c.at}
+	facts := &FolderFacts{BoxAsked: !c.folder.inv.ProbeFailed, Checked: c.at}
 	for _, pr := range c.folder.inv.Programs {
 		if pr.BoxHas && ValidProgramName(pr.File) {
 			facts.BoxHas = append(facts.BoxHas, pr.File)
@@ -328,12 +378,13 @@ func (s *Service) Remove(k Kind, name, actor string) error {
 	return err
 }
 
-// read is a file the check listed, for viewing, as it is now: a program, a file
+// folderFile is a file the check of f listed, for viewing, as it is now: a program, a file
 // that looks like a secret, or the file in the folder a link leads to. shown is
 // its text on the page. Two files can have the same one (it is cut and
 // escaped), and then neither is read. Whatever stops the read is ErrBadPath,
-// but for a file that is too large.
-func (f *stagedFolder) read(shown string) ([]byte, error) {
+// but for a file that is too large; a folder that does not answer before ctx ends
+// is one of them.
+func (s *Service) folderFile(ctx context.Context, f *stagedFolder, shown string) ([]byte, error) {
 	var files []string
 	take := func(text, file string) {
 		if text == shown && file != "" && !slices.Contains(files, file) {
@@ -346,13 +397,13 @@ func (f *stagedFolder) read(shown string) ([]byte, error) {
 	for _, l := range f.inv.Links {
 		take(l.Target, l.File)
 	}
-	for _, s := range f.inv.Secrets {
-		take(s.Path, s.File)
+	for _, x := range f.inv.Secrets {
+		take(x.Path, x.File)
 	}
 	if len(files) != 1 {
 		return nil, ErrBadPath
 	}
-	b, err := readInFolder(f.path, files[0])
+	b, err := readAlone(ctx, &s.folderReads, f.path, func() ([]byte, error) { return readInFolder(f.path, files[0]) })
 	if err != nil && !errors.Is(err, ErrFileTooLarge) {
 		return nil, fmt.Errorf("%w: %q", ErrBadPath, err.Error())
 	}
@@ -450,6 +501,15 @@ func (c *FolderCounts) start(p string) *folderCount {
 	fc := &folderCount{done: make(chan struct{})}
 	c.running[p] = fc
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logFolderPanic(r) // the count stays unknown
+			}
+			c.mu.Lock()
+			delete(c.running, p)
+			c.mu.Unlock()
+			close(fc.done)
+		}()
 		names, err := read(p)
 		switch {
 		case err == nil, errors.Is(err, ErrFolderPartial):
@@ -457,10 +517,6 @@ func (c *FolderCounts) start(p string) *folderCount {
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 			fc.n, fc.ok = -1, true
 		}
-		c.mu.Lock()
-		delete(c.running, p)
-		c.mu.Unlock()
-		close(fc.done)
 	}()
 	return fc
 }

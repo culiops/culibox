@@ -464,28 +464,52 @@ func compiled(f io.ReaderAt) bool {
 }
 
 // shownName is a text from the folder as the screen may show it: a character
-// that does not print (controls, the ones that turn the text around, bytes
-// that are no UTF-8) is written as \xNN for each of its bytes, and the whole is
-// cut at shownNameMax characters, never inside one of those.
+// that does not print is written out (shownPiece), and the whole is cut at
+// shownNameMax characters, never inside one of those.
 func shownName(s string) string {
 	var b strings.Builder
 	n := 0
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		piece, width := s[i:i+size], 1
-		if !unicode.IsPrint(r) || (r == utf8.RuneError && size == 1) {
-			piece = ""
-			for _, c := range []byte(s[i : i+size]) {
-				piece += fmt.Sprintf(`\x%02x`, c)
-			}
-			width = len(piece)
-		}
-		if n+width > shownNameMax {
+	for s != "" {
+		piece, size := shownPiece(s)
+		if n += utf8.RuneCountInString(piece); n > shownNameMax {
 			break
 		}
 		b.WriteString(piece)
-		n += width
-		i += size
+		s = s[size:]
 	}
 	return b.String()
+}
+
+// ShownPath is a folder's path written as shownName writes a name, for a field
+// of room bytes. One that does not fit ends with "…", within room.
+func ShownPath(p string, room int) string {
+	const mark = "…"
+	var b strings.Builder
+	cut := 0 // how much of b leaves place for the mark
+	for p != "" {
+		piece, size := shownPiece(p)
+		if b.Len()+len(piece) > room {
+			return b.String()[:cut] + mark
+		}
+		b.WriteString(piece)
+		if b.Len()+len(mark) <= room {
+			cut = b.Len()
+		}
+		p = p[size:]
+	}
+	return b.String()
+}
+
+// shownPiece is the first character of s as a screen may show it, and its
+// length in s: one that does not print (controls, the ones that turn the text
+// around, bytes that are no UTF-8) is written as \xNN for each of its bytes.
+func shownPiece(s string) (piece string, size int) {
+	r, size := utf8.DecodeRuneInString(s)
+	if unicode.IsPrint(r) && (r != utf8.RuneError || size > 1) {
+		return s[:size], size
+	}
+	for _, c := range []byte(s[:size]) {
+		piece += fmt.Sprintf(`\x%02x`, c)
+	}
+	return piece, size
 }

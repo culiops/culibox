@@ -328,7 +328,9 @@ func (l libraryService) Remove(k library.Kind, name, actor string) error {
 func (l libraryService) File(k library.Kind, name, rel string) ([]byte, error) {
 	return l.svc.File(k, name, rel)
 }
-func (l libraryService) StagedFile(id, rel string) ([]byte, error) { return l.svc.StagedFile(id, rel) }
+func (l libraryService) StagedFile(ctx context.Context, id, rel string) ([]byte, error) {
+	return l.svc.StagedFile(ctx, id, rel)
+}
 
 // libraryKnown is the project save's existence check.
 func libraryKnown(st *library.Store) func(kind, name string) bool {

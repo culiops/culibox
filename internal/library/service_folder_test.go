@@ -1,10 +1,12 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -281,6 +283,7 @@ func TestCheckFolderNotMade(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
 	f.disk = func(string) error { <-hang; return nil }
+	f.took()
 	for range maxChecksInFlight + 1 { // each gives its place back
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		_, err = f.Check(ctx, CheckRequest{Address: dir})
@@ -288,6 +291,10 @@ func TestCheckFolderNotMade(t *testing.T) {
 		_, err = f.Add(ctx, good.Check, AddPick{Name: "tools"}, "web")
 		wantFolderRefusal(t, "Add of a folder that never answers", err, "folder_not_checked", text)
 		cancel()
+	}
+	// Nothing ends a read that hangs, so the later ones waited for the first.
+	if n := len(slices.DeleteFunc(f.took(), func(s string) bool { return s != "disk" })); n != 1 {
+		t.Errorf("the hung folder was read %d times", n)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -299,6 +306,85 @@ func TestCheckFolderNotMade(t *testing.T) {
 	}
 	if c := f.took(); slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "commit") }) {
 		t.Errorf("calls = %q", c)
+	}
+}
+
+// An add waits for a check of its folder that is running, and does not take its
+// answer: that check may have read where boxes write before the add's Pending.
+func TestAddFolderWaitsForARunningCheck(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	dir := f.tools(t, "tools")
+	r := f.check(t, dir)
+	inDisk, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.disk = func(string) error {
+		once.Do(func() { close(inDisk); <-goOn })
+		return nil
+	}
+	f.took()
+	checked, added := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := f.Check(context.Background(), CheckRequest{Address: dir})
+		checked <- err
+	}()
+	<-inDisk
+	go func() { _, err := f.add(r.Check, "tools"); added <- err }()
+	for pending := false; !pending; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		pending = slices.Contains(f.calls, "pending tools")
+		f.mu.Unlock()
+	}
+	close(goOn)
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	<-checked // passed, or refused because the folder is in the Library by then
+	c := f.took()
+	if i := slices.Index(c, "pending tools"); !slices.Contains(c[i:], "disk") {
+		t.Errorf("the add took the answer of an older check: %q", c)
+	}
+}
+
+func TestFolderPanicIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	f := newSvcFolders(t, nil)
+	f.disk = func(string) error { panic("boom\n") }
+	_, _ = f.Check(context.Background(), CheckRequest{Address: f.tools(t, "tools")})
+	c := FolderCounts{programs: func(string) ([]string, error) { panic("bang\n") }}
+	for range 2 { // the count is over: the folder is asked again
+		if got := c.Count([]string{"/srv/tools"}, time.Minute); len(got) != 0 {
+			t.Errorf("Count that panics = %v, want no count", got)
+		}
+	}
+	for what, want := range map[string]int{`"boom\n"`: 1, `"bang\n"`: 2, "service_folder_test.go:": 3} {
+		if n := strings.Count(buf.String(), what); n < want {
+			t.Errorf("the log has %d of %s, want %d:\n%s", n, what, want, buf.String())
+		}
+	}
+}
+
+func TestStagedFileFolderHangs(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	dir := f.tools(t, "tools")
+	r := f.check(t, dir)
+	hang := make(chan struct{})
+	f.disk = func(string) error { <-hang; return nil }
+	short := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 20*time.Millisecond)
+	}
+	ctx, cancel := short()
+	defer cancel()
+	_, _ = f.Check(ctx, CheckRequest{Address: dir}) // its read of the folder hangs
+	ctx, cancel = short()
+	defer cancel()
+	if _, err := f.StagedFile(ctx, r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
+		t.Errorf("StagedFile of a folder that hangs = %v", err)
+	}
+	close(hang)
+	if _, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); err != nil {
+		t.Errorf("StagedFile once it answers = %v", err)
 	}
 }
 
@@ -333,7 +419,7 @@ func TestAddFolder(t *testing.T) {
 		t.Errorf("entry = %+v", e)
 	}
 	// What the check found, at the time it was made.
-	if e.Facts == nil || !slices.Equal(e.Facts.BoxHas, []string{"deploy.sh"}) || !e.Facts.Checked.Equal(fixedNow) {
+	if e.Facts == nil || !e.Facts.BoxAsked || !slices.Equal(e.Facts.BoxHas, []string{"deploy.sh"}) || !e.Facts.Checked.Equal(fixedNow) {
 		t.Errorf("facts = %+v", e.Facts)
 	}
 	if _, err := f.add(r.Check, "again"); !errors.Is(err, ErrCheckExpired) {
@@ -343,7 +429,7 @@ func TestAddFolder(t *testing.T) {
 	// The image could not be asked: nothing is claimed, the folder is added.
 	f.probeErr = errors.New("no docker")
 	got, err = f.add(f.check(t, f.tools(t, "other")).Check, "other")
-	if err != nil || got[0].Facts == nil || len(got[0].Facts.BoxHas) != 0 {
+	if err != nil || got[0].Facts == nil || got[0].Facts.BoxAsked || len(got[0].Facts.BoxHas) != 0 {
 		t.Errorf("Add after a failed probe = %+v, %v", got, err)
 	}
 }
@@ -562,13 +648,13 @@ func TestStagedFileFolderOnlyListed(t *testing.T) {
 		"./lib/deep/run":                    "a link leads here",
 		filepath.Join(dir, "/lib/deep/run"): "a link leads here",
 	} {
-		if b, err := f.StagedFile(r.Check, rel); err != nil || string(b) != want {
+		if b, err := f.StagedFile(context.Background(), r.Check, rel); err != nil || string(b) != want {
 			t.Errorf("StagedFile(%q) = %q, %v, want %q", rel, b, err, want)
 		}
 	}
 	// Live: what is there now is shown.
 	put(".env", "changed", 0o600)
-	if b, err := f.StagedFile(r.Check, ".env"); err != nil || string(b) != "changed" {
+	if b, err := f.StagedFile(context.Background(), r.Check, ".env"); err != nil || string(b) != "changed" {
 		t.Errorf("StagedFile of a changed file = %q, %v", b, err)
 	}
 
@@ -588,11 +674,11 @@ func TestStagedFileFolderOnlyListed(t *testing.T) {
 	}
 	for _, rel := range []string{"", ".", "..", "notes.txt", "lib/deep/run", "../elsewhere/file", outside, "out", "inside", "lib", "odd\x01.pem",
 		strings.Repeat("n", 120), "later.pem", "sub/later.pem", "gone.pem", "./lib/deep/run", "conf/../.env", filepath.Join(dir, ".env")} {
-		if b, err := f.StagedFile(r.Check, rel); !errors.Is(err, ErrBadPath) {
+		if b, err := f.StagedFile(context.Background(), r.Check, rel); !errors.Is(err, ErrBadPath) {
 			t.Errorf("StagedFile(%q) = %q, %v, want ErrBadPath", rel, b, err)
 		}
 	}
-	if _, err := f.StagedFile(r.Check, "big.pem"); !errors.Is(err, ErrFileTooLarge) {
+	if _, err := f.StagedFile(context.Background(), r.Check, "big.pem"); !errors.Is(err, ErrFileTooLarge) {
 		t.Errorf("a big file = %v", err)
 	}
 
@@ -604,7 +690,7 @@ func TestStagedFileFolderOnlyListed(t *testing.T) {
 	if err := os.Symlink(moved, dir); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := f.StagedFile(r.Check, ".env"); !errors.Is(err, ErrBadPath) {
+	if b, err := f.StagedFile(context.Background(), r.Check, ".env"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("through a folder that is a link now = %q, %v", b, err)
 	}
 	below := f.tools(t, "above", "tools")
@@ -616,11 +702,11 @@ func TestStagedFileFolderOnlyListed(t *testing.T) {
 	if err := os.Symlink(above+".old", above); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := f.StagedFile(under.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
+	if b, err := f.StagedFile(context.Background(), under.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("below a folder that is a link now = %q, %v", b, err)
 	}
 	*f.now = f.now.Add(checkTTL + time.Second)
-	if _, err := f.StagedFile(r.Check, ".env"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := f.StagedFile(context.Background(), r.Check, ".env"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("an old check = %v", err)
 	}
 }
