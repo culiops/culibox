@@ -48,27 +48,27 @@ The box gets the list in `AGENTBOX_CONTEXT_PATHS`, `:`-separated, so the agent (
 
 ## Program folders
 
-A program folder is a folder of your own scripts and tools on this machine that boxes run by name. You add it to the Library once and turn it on in each project that needs it. It differs from a readable path: its programs are on the box's `PATH`, it is set up in the Library and not as a line in the project, a folder a box can write is refused and not just warned about, and hard links, mounts inside and folders that other users can change are refused.
+A program folder is a folder of your own scripts and tools on this machine that boxes run by name. You add it to the Library once and turn it on in each project that needs it. It differs from a readable path: its programs are on the box's `PATH`, you set it up once in the Library and not as a line in each project, and its rules are stricter (see **Refusals** below).
 
 - **Add it** in Settings › Library, on a desktop: **Add from somewhere else…** with the folder's full path, or **Add a folder by its path…** at the end of **Add from this machine…**. A second step shows its programs before anything is kept, with those that will not work in a box, its links, and files that look like secrets. Nothing is copied: the Library keeps the path.
 - **Turn it on** in the project's Library block, up to 8 folders per project; the Library holds up to 64. In `config.json` it is a `library` pick of kind `folder` ([Configuration](CONFIG.md)).
 - **In the box** the folder is read-only at the same absolute path, and live: what you change on this machine reaches running sessions at once, and the box cannot change it. The agent can read every file in it.
-- **By name.** A program is a file directly in the folder with the execute bit. CuliBox adds the folder at the end of the box's `PATH`, so a program named like one the box has is never used in its place. When two folders hold one name, the folder whose Library name sorts first wins. A login `sh` or `bash` (`bash -l`) resets the path, so the programs are not found by name there; a login `zsh` keeps them.
+- **By name.** A program is a file directly in the folder with the execute bit. CuliBox adds the folder at the end of the box's `PATH`, so a program named like one the box has is never used in its place. When two folders hold one name, the folder whose Library name sorts first wins. A link in the folder is not listed or counted as a program, but the box can still run it by name when what it leads to is there in the box. Not every shell finds these programs by name ([known limits](SECURITY.md#known-limits)).
 - **The start note** names the programs to Claude Code: up to 8 names, then "and N more". A program the box already has is not named, and neither is one whose name has other characters than lower-case letters, digits, `.`, `_` and `-`.
-- **Who gets them.** Every boxed session of the project, a shell too. The companion shell beside a session runs with the quick-shell settings, so it does not get them. On Host they do not apply.
+- **Who gets them.** Every boxed session of the project, a shell too, except an app's Open session, which loads no program folders. The companion shell beside a session runs with the quick-shell settings, so it does not get them. On Host they do not apply.
 
-**Refusals** (when you add the folder, and again when a session starts)
+**Refusals** (when you add the folder, and again when a session starts, except where noted)
 
 - A path that is not full and clean, is a file, or has a link in any part of it.
 - Your home folder or a folder above it, a system folder or one boxes use for themselves, `~/.ssh` and the other folders a readable path may not name, your `~/.claude`, and CuliBox's own folders.
-- A folder a box can write: it is, is inside or holds a folder a box works in or has worked in, a private copy of a repository, or CuliBox's data folder. A link directly in it that leads to such a place, or that CuliBox cannot follow, refuses it too.
-- A socket or a named pipe at any depth, more than 20,000 entries in all, more than 1,000 directly in it, or something CuliBox cannot read.
-- A file in it that has another name on this computer (a hard link), another disk or folder mounted inside it, or a folder that other users of this computer can change.
-- A folder that is, is inside or holds one already in the Library.
+- A folder a box can write: it is, is inside or holds a folder a box works in or has worked in, the default folder of any box project (also one no box has worked in yet), a private copy of a repository, or CuliBox's data folder. A link directly in it that leads to such a place, or that CuliBox cannot follow, refuses it too.
+- A socket or a named pipe at any depth, more than 20,000 entries in all, more than 1,000 directly in it, or a folder (this one or one inside it) that CuliBox cannot open. A file that CuliBox cannot read is accepted.
+- A file in it that has another name on this computer (a hard link), another disk or folder mounted inside it, or a folder that every user of this computer can write (the folder, a folder above it that lacks the sticky bit `/tmp` has, or something directly in it).
+- Checked only when you add it: a folder that is, is inside or holds one already in the Library.
 
-A project cannot turn on a folder that it also reads through `context_paths`, or that it works in. At a session start, a folder that no longer passes is left out: the session starts without it, and New session and the session's Access tab say why. A folder that changes while the session is starting refuses the start; start it again.
+A project cannot turn on a folder that it also reads through `context_paths`, or that it works in. At a session start, a folder that no longer passes is left out: the session starts without it, and New session and the session's Access tab say why. A folder that stops passing these checks while the session is starting refuses the start.
 
-While a folder is in the Library, turned on or not, no box can work in it, inside it or around it: remove it from the Library first. Removing it turns it off in the projects that use it and leaves your files alone. Docs that come home and the automatic merge never put a box's file into it (see [Security](SECURITY.md#known-limits)).
+While a folder is in the Library, turned on or not, no box can work in it, inside it or around it: remove it from the Library first. Removing it turns it off in the projects that use it and leaves your files alone. A project defined in `config.json` must be edited there first; until then the removal is refused. Docs that come home and the automatic merge never put a box's file into it (see [Security](SECURITY.md#known-limits)).
 
 **Lifecycle.** It is that of the readable list above: another set of folders gives the next session a new box, and running sessions keep theirs. A change to the files inside needs nothing. When the folder itself is replaced, an idle box is made anew; while sessions use the box, the next start is refused until they end.
 
