@@ -763,6 +763,9 @@ type LibraryPreview struct {
 	// plugin. A row of MCP or LeftOut whose name is a key and whose entry is the
 	// value is the plugin's, not a stand-alone entry's.
 	PluginServers map[string]string
+	// Folders are the folders of programs that load (PreviewToolFolders), for a
+	// program that takes no other Library content too.
+	Folders []ToolFolder
 }
 
 // OwnsServer reports whether the server of this name and Library entry is one

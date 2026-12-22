@@ -7,14 +7,15 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/bundle"
 )
 
 // TestFolderWords holds the Go words of a folder of programs to the plan's Words
 // table (docs/handover/box/2026-12-11-library-3a-plan.md). Every text here is
 // typed from the table, not read from the code.
 //
-// W28 (config) and W33 (box) are built from box.ToolFolderKind and no other
-// package can reach them: their own packages' tests hold the whole sentence, and
+// W28 (config), W32 (session) and W33 (box) are built from box.ToolFolderKind and
+// this package cannot reach them: their own packages' tests hold the whole sentence, and
 // the kind's name is held here.
 func TestFolderWords(t *testing.T) {
 	type word struct{ row, got, want string }
@@ -37,6 +38,12 @@ func TestFolderWords(t *testing.T) {
 		{"W8p", WritablePlace{What: "workspace", Path: "/srv/w"}.words(), "the folder a box works in (/srv/w)"},
 		{"W8p", WritablePlace{What: "copy", Path: "/srv/c"}.words(), "a private copy of a repository (/srv/c)"},
 		{"W8p", WritablePlace{What: "data", Path: "/srv/d"}.words(), "CuliBox's data folder (/srv/d)"},
+		// The session's left-out lines, after "<name>" and the dash.
+		{"W30a", bundle.FolderDrop("x", bundle.CodeFolderGone, "").Reason, "its folder is not on this machine"},
+		{"W30b", bundle.FolderDrop("x", bundle.CodeFolderWritable, "").Reason, "a box can change its folder"},
+		{"W30c", bundle.FolderDrop("x", bundle.CodeFolderNotShared, "").Reason, "its folder is not shared with the box VM"},
+		{"W30d", bundle.ReasonFolderUnsafeFmt, "CuliBox cannot use its folder: %s"},
+		{"W30e", bundle.FolderDrop("x", bundle.CodeFolderOverlap, "").Reason, "this project can already read its folder"},
 	}
 
 	// W8's "is inside / holds / is": how the folder and the place lie.

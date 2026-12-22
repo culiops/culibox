@@ -2084,6 +2084,10 @@ type Manager struct {
 	// the one the box sees, so the box layer reads the identity inside the VM
 	// instead (box.Mount.CheckID, box.Options.VMIDs).
 	contextCheck func(path string) (*box.FileID, error)
+	// toolFolders is the Library's folders of programs (SetToolFolders), nil for
+	// none. toolHolds is, per session, how to let go of the ones it has mounted.
+	toolFolders ToolFolders
+	toolHolds   map[string]func()
 	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
 	// may be in its guides folder. Nil: neither applies.
 	desk DeskPrep
@@ -2874,6 +2878,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			return nil, err
 		}
 	}
+	// The project's folders of programs (toolpath.go), whatever the agent: a shell
+	// that went without them would get another box. Checked like the context
+	// paths, but one that does not pass is left out, not a refusal.
+	var tools toolSpawn
+	if runtime == config.RuntimeBox {
+		if tools, err = m.toolsFor(spec.Agent, absCwd, ctxPaths); err != nil {
+			return nil, err
+		}
+	}
 
 	// After every cheap refusal and before the box VM starts. Desk's mounts
 	// (guides/ and the marker, read-only) join the box's below, and its guides and
@@ -3249,6 +3262,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if libFolder != "" && !started {
 			m.endLibrary(libFolder, id)
 		}
+		if !started {
+			m.releaseToolFolders(id)
+		}
 		if watched && !started {
 			brk.Forget(id)
 		}
@@ -3289,6 +3305,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if len(ctxPaths) > 0 {
 			key.Context = config.ContextHash(ctxPaths)
 		}
+		key.Tools = tools.key()
 		// A session with Library grants holds a broker token for them: its box
 		// is shared only with sessions of the same grants (box.BoxKey.Library).
 		// Bindings, the egress mode and the credential note are unchanged.
@@ -3358,6 +3375,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				// The session-MCP mount serves the box's other sessions only.
 				mounts = libOptional(mounts)
 			}
+		}
+		if len(tools.drops) > 0 { // with or without the Library's hooks
+			libLines = slices.Concat(libLines, tools.drops)
+			bundleDrops = slices.Concat(bundleDrops, tools.drops)
 		}
 		if libBrokered && len(libGrants) == 0 {
 			// The Library fallback: no pipe loaded, nothing needs the socket.
@@ -3504,6 +3525,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			// refused, an idle one recreated (reuseMounts).
 			mounts = append(slices.Clip(mounts), deskMounts...)
 		}
+		// After every other layer of env, which could carry the variable, and after
+		// the context mounts, which the box layer names by position.
+		toolMounts, toolEnv, err := m.toolsAtBox(id, tools, env)
+		if err != nil {
+			return nil, err
+		}
+		mounts, env = append(slices.Clip(mounts), toolMounts...), toolEnv
 		if recordBoxed != nil {
 			// Last step before the box exists: from here the agent may write in
 			// the workspace, so the host must already remember that it did.
@@ -3851,7 +3879,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
-			ContextPaths: slices.Clone(ctxPaths), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
+			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
 	}
 	m.watchRetention(id, sess)
@@ -4256,6 +4284,7 @@ func (m *Manager) releaseSessionBox(s *Session) {
 		m.releaseBoxNamed(s.Box)
 		m.brokerReleaseBox(s)
 		m.endLibrary(s.Box, s.ID)
+		m.releaseToolFolders(s.ID)
 	})
 }
 
@@ -4869,6 +4898,13 @@ func (m *Manager) Reconcile() error {
 		meta = sc.all()
 	}
 	aliveIDs = m.endAppOpenRecords(sc, meta, aliveSet, aliveIDs) // G5: an app's Open session never comes back
+
+	// Before any session is attached: what one does as it comes back (its work
+	// returns) must see the folders of all. A session whose attach fails keeps
+	// them too, since its agent still runs.
+	for _, id := range aliveIDs {
+		m.holdToolFolders(id, meta[id].ToolFolders)
+	}
 
 	// Adopt every surviving box BEFORE attaching anything. Attaching can fail,
 	// and Reconcile deliberately leaves such an abduco session running for a
