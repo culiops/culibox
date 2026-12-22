@@ -66,13 +66,65 @@ func TestMCPServersCarryingCredentialsAreRefused(t *testing.T) {
 	// The reason is shown in the UI and the lock file: it must never echo the
 	// credential it is refusing to copy.
 	for _, d := range drops {
-		if d.Reason == "" {
-			t.Errorf("drop %q has no reason", d.Name)
+		if want := credentialReasons[d.Name]; want == "" || d.Reason != want {
+			t.Errorf("drop %q: reason %q, want %q", d.Name, d.Reason, want)
 		}
 		if strings.Contains(d.Reason, "zz-literal") || strings.Contains(d.Reason, "ghp_") || strings.Contains(d.Reason, "sk-") || strings.Contains(d.Reason, "Zz9literal") {
 			t.Errorf("drop %q reason leaks the value: %q", d.Name, d.Reason)
 		}
 	}
+}
+
+// credentialReasons is the answer for each server above, taken at 700eee0e. A rule
+// that is for tool servers only (ToolArgsCredential) must change none of them.
+const wouldWrite = "; materializing it would write a secret into the bundle"
+
+var credentialReasons = map[string]string{
+	"arg-assign":     "arg 0 carries an assignment to GITHUB_TOKEN" + wouldWrite,
+	"arg-bearer":     "arg 2 carries an authorization scheme value" + wouldWrite,
+	"arg-camel":      "arg 1 carries a value for --accessToken" + wouldWrite,
+	"arg-flag-eq":    "arg 2 carries a value for --api-key" + wouldWrite,
+	"arg-flag-next":  "arg 2 carries a value for --access-token" + wouldWrite,
+	"arg-hdr-assign": "arg 1 carries an assignment to X-Api-Key" + wouldWrite,
+	"arg-hdr-eq":     "arg 1 carries the Authorization header" + wouldWrite,
+	"arg-header":     "arg 3 carries the Authorization header" + wouldWrite,
+	"arg-key":        "arg 1 carries a value for --key" + wouldWrite,
+	"arg-number":     "arg 1 carries a value for --password" + wouldWrite,
+	"arg-prefix":     "arg 1 carries a value shaped like an API token" + wouldWrite,
+	"arg-scheme":     "arg 2 carries an authorization scheme value" + wouldWrite,
+	"arg-sh-c":       "arg 1 carries a value for --token" + wouldWrite,
+	"arg-sh-export":  "arg 1 carries an assignment to API_KEY" + wouldWrite,
+	"arg-url-query":  "arg 1 carries a url with a credential (token) in its query" + wouldWrite,
+	"bare-query":     "url carries a credential-like value in its query" + wouldWrite,
+	"cap-headers":    "key Headers carries literal headers" + wouldWrite,
+	"cmd-secret":     "command carries a value for --token" + wouldWrite,
+	"flag-name-val":  "arg 1 carries a value for --(name withheld)" + wouldWrite,
+	"hdr-bearer":     "declares literal headers (Authorization); materializing them would write a secret into the bundle",
+	"hdr-helper":     "builds its headers with a host command (headersHelper); that command is a host path and may embed a secret",
+	"hdr-line-key":   "declares literal headers ((name withheld)); materializing them would write a secret into the bundle",
+	"hdr-other":      "declares literal headers (X-Client); materializing them would write a secret into the bundle",
+	"lead-space":     "key oauth carries a url with userinfo (user:password@)" + wouldWrite,
+	"oauth-secret":   "key oauth carries a value for clientSecret" + wouldWrite,
+	"path-b64":       "url carries a random-looking path segment" + wouldWrite,
+	"path-disguise":  "arg 1 carries a value for --password" + wouldWrite,
+	"path-random":    "arg 1 carries a value for --token" + wouldWrite,
+	"q-accesskey":    "url carries a credential (accesskey) in its query" + wouldWrite,
+	"q-escaped-eq":   "url carries a credential-like value in its query" + wouldWrite,
+	"q-name-value":   "url carries a credential-like value in its query" + wouldWrite,
+	"q-session":      "url carries a credential (session) in its query" + wouldWrite,
+	"server-url":     "key serverUrl carries a url with a credential (apiKey) in its query" + wouldWrite,
+	"token-key":      "key oauth carries a key shaped like an API token" + wouldWrite,
+	"top-token-key":  "has a key shaped like an API token" + wouldWrite,
+	"url-badescape":  "url carries a credential (token) in its query" + wouldWrite,
+	"url-badport":    "url carries a url that could not be parsed" + wouldWrite,
+	"url-camel":      "url carries a credential (tavilyApiKey) in its query" + wouldWrite,
+	"url-fc":         "url carries a value shaped like an API token" + wouldWrite,
+	"url-fragment":   "url carries a credential (token) in its fragment" + wouldWrite,
+	"url-path":       "url carries a random-looking path segment" + wouldWrite,
+	"url-query":      "url carries a credential (api_key) in its query" + wouldWrite,
+	"url-semicolon":  "url carries a credential (token) in its query" + wouldWrite,
+	"url-userinfo":   "url carries userinfo (user:password@)" + wouldWrite,
+	"url-username":   "url carries userinfo (user:password@)" + wouldWrite,
 }
 
 // Ordinary servers must survive: a credential rule that drops playwright or a
@@ -94,21 +146,26 @@ func TestMCPServersWithoutCredentialsAreKept(t *testing.T) {
       "author-q":    {"url":"https://x.invalid/mcp?author=me&keyword=x&design=y"},
       "slug-path":   {"url":"https://gitmcp.io/culiops/agent-box-v2-2026-release/projects/acme-production-cluster-01"},
       "sha-arg":     {"command":"npx","args":["pkg","https://raw.githubusercontent.com/o/r/0123456789abcdef0123456789abcdef01234567/x.json"]},
-      "auth-mode":   {"command":"npx","args":["pkg","--auth","oauth"]}
+      "auth-mode":   {"command":"npx","args":["pkg","--auth","oauth"]},
+      "sh-header":   {"command":"npx","args":["-c","npx mcp-remote https://x.example/mcp --header \"Authorization: Bearer $TOKEN\""]},
+      "prose-1":     {"command":"npx","args":["pkg","--instructions","Never print a password: ask the user first"]},
+      "prose-2":     {"command":"npx","args":["pkg","--description","Rotates an API token: read only"]},
+      "redact":      {"command":"npx","args":["pkg","--redact","password:","token:","cookie:"]}
     }}`)
 	kept, drops := filterMCP(path, fakeProber{"npx": true})
 	for _, want := range []string{"playwright", "fs", "remote", "empty-hdrs", "token-limit", "bool-flag",
 		"origins", "tok-limit", "pw-file", "cookie-jar", "uuid-path", "oauth-plain",
-		"author-q", "slug-path", "sha-arg", "auth-mode"} {
+		"author-q", "slug-path", "sha-arg", "auth-mode", "sh-header", "prose-1", "prose-2", "redact"} {
 		if _, ok := kept[want]; !ok {
 			t.Errorf("%s should have been kept; drops=%+v", want, drops)
 		}
 	}
 }
 
-// A header that was split at its spaces: the name in one argument, the value in
-// the next. A pasted header can bring its quote along.
-func TestArgsCredentialSplitHeader(t *testing.T) {
+// A tool server's header that was split at its spaces: the name in one argument, the
+// value in the next. A pasted header can bring its quote along. For a server of
+// the host or of a plugin the split form is not looked for.
+func TestToolArgsCredentialSplitHeader(t *testing.T) {
 	for _, args := range [][]string{
 		{"--header", "Authorization:", "Bearer", "zz-literal-1"},
 		{"--header", `"Authorization:`, "Bearer", `zz-literal-1"`},
@@ -119,7 +176,10 @@ func TestArgsCredentialSplitHeader(t *testing.T) {
 		{"-H", "x-key:", "zz-literal-1"},
 		{"-c", `run -H "Authorization: Bearer zz-literal-1"`},
 	} {
-		i, what, ok := ArgsCredential(args)
+		if _, what, ok := argsCredential(args); ok {
+			t.Errorf("%q refused for a host server: %s", args, what)
+		}
+		i, what, ok := ToolArgsCredential(args)
 		if want := min(1, len(args)-1); !ok || i > want || !strings.HasSuffix(what, " header") || strings.Contains(what, "zz-literal") {
 			t.Errorf("%q: %d %q %v", args, i, what, ok)
 		}
@@ -130,9 +190,23 @@ func TestArgsCredentialSplitHeader(t *testing.T) {
 		{"--header", "Accept:", "text/plain"},
 		{"--label", "token-type:", "x"},
 		{"serve", ":", "x"},
+		{"--redact", "password:", "token:", "cookie:"}, // no header flag before them
+		{"--instructions", "Never print a password: ask the user first"},
+		{"--description", "Rotates an API token: read only"},
+		{"--header"},
 	} {
-		if _, what, ok := ArgsCredential(args); ok {
+		if _, what, ok := ToolArgsCredential(args); ok {
 			t.Errorf("%q refused: %s", args, what)
+		}
+	}
+}
+
+// What is refused for a host server is refused for a tool server, in the same words.
+func TestToolArgsCredentialHasTheHostRules(t *testing.T) {
+	for _, args := range [][]string{{"serve"}, {"-y", "--token", "zz-literal-1"}, {"--header", "Authorization: Bearer zz-literal-1"}, {"-c", "run --password zz-literal-1"}, {"--header", "Authorization:", "--token", "zz-literal-1"}} {
+		i, what, ok := argsCredential(args)
+		if ti, twhat, tok := ToolArgsCredential(args); ti != i || twhat != what || tok != ok {
+			t.Errorf("%q: %d %q %v, want %d %q %v", args, ti, twhat, tok, i, what, ok)
 		}
 	}
 }

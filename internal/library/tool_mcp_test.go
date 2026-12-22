@@ -1,7 +1,9 @@
 package library
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -234,7 +236,14 @@ func TestToolMCPStoredArgsLeaveOnlyThatServerOut(t *testing.T) {
 	}
 	tools, release := g.SessionTools(picks)
 	defer release()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
 	got := Resolve(g.st.List(), picks, nil, noVersions, "agentbox-env", ResolveEnv{MCPTools: tools.MCP})
+	if s := logged.String(); strings.Count(s, "\n") != 2 || !strings.Contains(s, `library: the server "secret" is left out: secret_arg`) ||
+		!strings.Contains(s, `library: the server "variable" is left out: variable_arg`) || strings.Contains(s, "hunter2") || strings.Contains(s, "HOME") {
+		t.Errorf("logged %q", s)
+	}
 	if !slices.Equal(serverNames(got), []string{"good"}) {
 		t.Errorf("servers %+v", got.MCP)
 	}

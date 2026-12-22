@@ -47,7 +47,7 @@ func credentialReason(srv mcpServer) (string, bool) {
 	for i, a := range raw {
 		args[i] = argString(a)
 	}
-	if i, what, ok := ArgsCredential(args); ok {
+	if i, what, ok := argsCredential(args); ok {
 		return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
 	}
 	// Keys this filter has no rule for (oauth.clientSecret, a misspelled
@@ -67,9 +67,9 @@ func credentialReason(srv mcpServer) (string, bool) {
 	return "", false
 }
 
-// ArgsCredential finds the first of a server's arguments that carries a literal
+// argsCredential finds the first of a server's arguments that carries a literal
 // credential: its place, and what it is in words that never repeat the value.
-func ArgsCredential(args []string) (i int, what string, ok bool) {
+func argsCredential(args []string) (i int, what string, ok bool) {
 	for i, s := range args {
 		var next string
 		if i+1 < len(args) {
@@ -86,6 +86,53 @@ func ArgsCredential(args []string) (i int, what string, ok bool) {
 		}
 	}
 	return 0, "", false
+}
+
+// ToolArgsCredential is the rule for an MCP server that runs from a tool: what is
+// refused for a server of the host or of a plugin, and a header that was split at
+// its spaces, as the page splits what is typed. The others are not asked for the
+// split form: they are written as a list, where a name and a colon at the end of
+// an argument is most often prose.
+func ToolArgsCredential(args []string) (i int, what string, ok bool) {
+	if i, what, ok := argsCredential(args); ok {
+		return i, what, true
+	}
+	for i, s := range args {
+		if n, what, ok := splitHeader(args[i:min(i+3, len(args))]); ok {
+			return i + n, what, true
+		}
+		words := strings.Fields(s)
+		for j := range words {
+			if _, what, ok := splitHeader(words[j:]); ok {
+				return i, what, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// headerNameArg is a header's name with the start of its value, if that is there.
+var headerNameArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*(\S?)`)
+
+// splitHeader reports whether args begins with a header flag and a credential
+// header whose value is in the same or the next argument. n is the header's place.
+// A header pasted with its quotes keeps them when it is split at spaces.
+func splitHeader(args []string) (n int, what string, ok bool) {
+	header, inFlag := strings.CutPrefix(args[0], "--header=")
+	if !inFlag {
+		if len(args) < 2 || args[0] != "-H" && args[0] != "--header" {
+			return 0, "", false
+		}
+		n, header = 1, args[1]
+	}
+	h := headerNameArg.FindStringSubmatch(strings.Trim(header, `"'`))
+	if h == nil || !secretName(h[1]) && !strings.EqualFold(h[1], "x-key") {
+		return 0, "", false
+	}
+	if h[2] == "" && (n+1 >= len(args) || args[n+1] == "" || strings.HasPrefix(args[n+1], "-")) {
+		return 0, "", false // a header without a value
+	}
+	return n, "the " + echoName(h[1]) + " header", true
 }
 
 // ArgsVariable finds the first of a server's arguments that uses ${VAR}
@@ -251,13 +298,13 @@ func pointerValue(v string) bool {
 var (
 	flagArg   = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]*)(=(.*))?$`)
 	assignArg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)=(.+)$`)
-	headerArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*(\S?)`)
+	headerArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*\S`)
 	schemeArg = regexp.MustCompile(`(?i)^\s*(bearer|basic|token)\s+\S`)
 	urlArg    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 )
 
 // argCredential checks one arg; next is the arg after it, the value of a
-// "--flag value" pair or of a header that was split at its spaces.
+// "--flag value" pair.
 func argCredential(arg, next string) (string, bool) {
 	if tokenShaped.MatchString(arg) {
 		return "a value shaped like an API token", true
@@ -286,14 +333,8 @@ func argCredential(arg, next string) (string, bool) {
 			return "an assignment to " + echoName(a[1]), true
 		}
 	}
-	header := arg
-	if m != nil && m[3] != "" {
-		header = m[3]
-	}
-	// A header pasted with its quotes keeps them when it is split at spaces.
-	if h := headerArg.FindStringSubmatch(strings.Trim(header, `"'`)); h != nil && !strings.Contains(arg, "://") &&
-		(secretName(h[1]) || strings.EqualFold(h[1], "x-key")) &&
-		(h[2] != "" || next != "" && !strings.HasPrefix(next, "-")) {
+	if h := headerArg.FindStringSubmatch(arg); h != nil && !strings.Contains(arg, "://") &&
+		(secretName(h[1]) || strings.EqualFold(h[1], "x-key")) {
 		return "the " + echoName(h[1]) + " header", true
 	}
 	// Only url-shaped pieces are parsed (a list like a,b of origins is split),

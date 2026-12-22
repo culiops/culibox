@@ -110,7 +110,7 @@ func toolMCPArgs(args []string) *Refusal {
 	if !toolMCPArgsShape(args) {
 		return &Refusal{Code: "bad_args", Text: fmt.Sprintf(ToolMCPArgsFormat, maxToolMCPArgs, maxToolMCPArg)}
 	}
-	if i, what, ok := bundle.ArgsCredential(args); ok {
+	if i, what, ok := bundle.ToolArgsCredential(args); ok {
 		return &Refusal{Code: "secret_arg", Text: fmt.Sprintf(ToolMCPSecretFormat, i+1, what)}
 	}
 	if i, ok := bundle.ArgsVariable(args); ok {

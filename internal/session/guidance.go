@@ -259,8 +259,8 @@ const maxNotePrograms = 3
 // validToolNotes is the tools as the note words them. Only names that pass
 // CuliBox's own rules are written: a tool's by the entry-name rule, a program's by
 // the one it was installed by, which has no space, quote or control character.
-// A tool "runs as" its programs only when all of them run. With its main program
-// hidden that would say the tool is another command, so it "adds" the others.
+// A tool "runs as" its programs, unless the one of its own name is hidden: that
+// would say the tool is another command, so it "adds" the others.
 func validToolNotes(tools []ToolNote) []string {
 	var out []string
 	for _, t := range tools {
@@ -271,7 +271,7 @@ func validToolNotes(tools []ToolNote) []string {
 		programs := slices.DeleteFunc(slices.Clone(t.Programs), func(p string) bool { return !toolstore.ValidProgramName(p) })
 		if len(programs) > 0 && !slices.Equal(programs, []string{t.Name}) {
 			verb := "runs as "
-			if t.Partial {
+			if t.Partial && !slices.Contains(programs, t.Name) {
 				verb = "adds "
 			}
 			runs := verb + strings.Join(programs[:min(len(programs), maxNotePrograms)], ", ")

@@ -89,6 +89,7 @@ type MCPTool struct {
 func (t MCPTool) command(e Entry) (string, bundle.Drop) {
 	drop := NotInBox(KindMCP, e.Name, e.Name)
 	if ref := toolMCPArgs(e.Source.Args); ref != nil {
+		log.Printf("library: the server %q is left out: %s", e.Name, ref.Code) // never the argument
 		if ref.Code == codeVariableArg {
 			drop.Code, drop.Reason = bundle.CodeUnresolvedVar, bundle.ReasonUnresolvedVar
 		}
