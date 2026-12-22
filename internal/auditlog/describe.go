@@ -562,6 +562,9 @@ var (
 	libraryToolActions = map[string]string{
 		"uninstalled": "Uninstalled", "installed": "Installed", "install_started": "Install started",
 		"install_failed": "Install failed", "install_cancelled": "Install cancelled",
+		// A second row, after the one of a change that then did not happen or not whole.
+		"uninstall_failed": "Could not finish the uninstall", "create_failed": "Could not add to the library",
+		"delete_failed": "Could not remove from the library",
 	}
 	libraryCheckActions = map[string]string{
 		"check_started": "Check of a download started", "checked": "Check of a download finished",

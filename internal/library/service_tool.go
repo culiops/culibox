@@ -56,6 +56,7 @@ const (
 	ToolStoreFullFormat      = "The tool store is full (limit: %d GB). Uninstall a tool you do not use."
 	ToolDiskText             = "There is not enough free disk space for this."
 	ToolCancelledText        = "The install was cancelled."
+	ToolStoreDamagedText     = "CuliBox cannot read which tools are installed. The full error is in the CuliBox log."
 	ToolFailedText           = "CuliBox could not finish this. The full error is in the CuliBox log."
 	ToolSumsText             = "CuliBox could not read a fingerprint for this file at that address. Paste the fingerprint itself."
 	ToolSumsTooLargeFormat   = "The file at the fingerprint's address is too large (limit: %d KB). Paste the fingerprint itself."
@@ -86,6 +87,7 @@ const (
 	ToolReady        = "ready"
 	ToolFailed       = "failed"
 	ToolNoArch       = "no_arch"
+	ToolUnknown      = "unknown" // the tool store's list cannot be read
 
 	checkWorking = "working"
 	checkReady   = "ready"
@@ -126,6 +128,9 @@ type Tools struct {
 	Keep func(arch, entry, vid string) bool
 }
 
+// keep is Keep, also when that is nil.
+func (t *Tools) keep(arch, entry, vid string) bool { return t.Keep != nil && t.Keep(arch, entry, vid) }
+
 // ToolImage is what the service asks about the box image (toolstore.ImageFacts).
 type ToolImage interface {
 	Arch() (toolstore.Arch, error)
@@ -133,9 +138,9 @@ type ToolImage interface {
 }
 
 // ToolState is how a tool stands on this computer, for the box image's processor.
-// FailedCode and FailedText say why the last install failed. Installed is the
-// version that is there, which is older than the entry's when CuliBox was updated
-// after the install.
+// FailedCode and FailedText say why the last install failed; with ToolUnknown the
+// text says that CuliBox cannot know. Installed is the version that is there, which
+// is older than the entry's when CuliBox was updated after the install.
 type ToolState struct {
 	State, FailedCode, FailedText, Installed string
 }
@@ -445,11 +450,7 @@ func (s *Service) dropExtraLocked() {
 // caller holds Service.mu.
 func (t *Tools) dropTool(job string) {
 	go func() {
-		_ = t.Runner.Cancel(job) // an error says it had ended
-		if st := t.Runner.Wait(context.Background(), job); st.Status == toolstore.JobFailed {
-			return // the runner has cleaned up
-		}
-		if err := t.Store.RemoveTmp(job); err != nil {
+		if err := t.Runner.Discard(job); err != nil && !errors.Is(err, toolstore.ErrNoJob) {
 			log.Printf("library: removing a checked download: %q", err)
 		}
 	}()
@@ -732,9 +733,10 @@ func shippedToolName(name string) bool {
 
 // addTool makes a tool of a check that is done: the picked programs are checked
 // again and the unpacked files placed as the tool's first version, and only then is
-// the entry written. When that fails the version goes again. It is not called with
-// s.mu held. ctx bounds the time it waits behind another install; once the files
-// are being placed it goes on to the end, or a version could stay without its entry.
+// the entry written, as the last step of the runner's job. When that fails the job
+// takes its version out again, and only its own. It is not called with s.mu held.
+// ctx bounds the time it waits behind another install; once the files are being
+// placed it goes on to the end, or a version could stay without its entry.
 func (s *Service) addTool(ctx context.Context, id string, p AddPick, actor string) ([]Entry, error) {
 	t := s.toolset()
 	if t == nil {
@@ -751,8 +753,8 @@ func (s *Service) addTool(ctx context.Context, id string, p AddPick, actor strin
 		return nil, err
 	}
 	defer release()
-	if _, ok := s.st.Get(KindTool, p.Name); ok {
-		return nil, refuseTaken(p.Name)
+	if err := s.st.vacant(KindTool, p.Name); err != nil {
+		return nil, storeErr(KindTool, p.Name, err)
 	}
 	added := 0
 	for _, e := range s.st.List() {
@@ -768,7 +770,8 @@ func (s *Service) addTool(ctx context.Context, id string, p AddPick, actor strin
 	if err != nil {
 		return nil, err
 	}
-	placed := false
+	// The entry is written by the runner's job; both are read after its end.
+	placed, writeErr := false, error(nil)
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -784,7 +787,12 @@ func (s *Service) addTool(ctx context.Context, id string, p AddPick, actor strin
 	if err != nil {
 		return nil, toolFailure("naming a tool's version", err)
 	}
-	job, err := t.Runner.SubmitPick(toolstore.Pick{Check: c.tool.job, Entry: p.Name, Vid: vid, Version: e.Tool.Version, Programs: programs, Actor: actor})
+	job, err := t.Runner.SubmitPick(toolstore.Pick{Check: c.tool.job, Entry: p.Name, Vid: vid, Version: e.Tool.Version, Programs: programs, Actor: actor,
+		Finish: func() error {
+			placed = true
+			writeErr = s.st.Add(e, "", actor)
+			return writeErr
+		}})
 	switch {
 	case errors.Is(err, toolstore.ErrNoJob), errors.Is(err, toolstore.ErrNotFound):
 		return nil, ErrCheckExpired
@@ -801,15 +809,11 @@ func (s *Service) addTool(ctx context.Context, id string, p AddPick, actor strin
 		return nil, &Refusal{Code: codeBusy, Text: ToolWaitText}
 	}
 	st = t.Runner.Wait(context.Background(), job)
+	if writeErr != nil {
+		return nil, storeErr(KindTool, p.Name, writeErr)
+	}
 	if st.Refusal != nil {
 		return nil, toolRefusal(st.Refusal, c.tool.arch)
-	}
-	placed = true
-	if err := s.st.Add(e, "", actor); err != nil {
-		if rmErr := t.Store.Uninstall(p.Name); rmErr != nil {
-			log.Printf("library: removing the files of a tool that was not added: %q", rmErr) // SweepTools tries again
-		}
-		return nil, storeErr(KindTool, p.Name, err)
 	}
 	got, _ := s.st.Get(KindTool, p.Name)
 	return []Entry{got}, nil
@@ -971,8 +975,8 @@ func (s *Service) CancelTool(name string) error {
 }
 
 // UninstallTool removes every installed version of a shipped tool, for every
-// processor. The entry stays, and so do the projects' ticks. A version a running
-// session holds stays on the disk until a sweep after that session.
+// processor. The entry stays, and so do the projects' ticks. A version a session
+// holds or a box mounts (Tools.Keep) stays on the disk until a sweep after that.
 func (s *Service) UninstallTool(name, actor string) error {
 	t, e, err := s.tool(name)
 	if err != nil {
@@ -1001,18 +1005,31 @@ func (s *Service) UninstallTool(name, actor string) error {
 			return err
 		}
 	}
-	if err := t.Store.Uninstall(name); err != nil {
-		return toolFailure("uninstalling a tool", err)
+	if err := t.Store.Uninstall(name, t.keep); err != nil {
+		return toolFailure("uninstalling a tool", s.st.failedRow("uninstall_failed", e, actor, err))
 	}
 	return nil
 }
 
-// Remove removes an added entry (Store.Remove). A tool's install is cancelled
-// first, and its files go after the entry.
+// Remove removes an added entry (Store.Remove), a tool as RemoveTool does.
 func (s *Service) Remove(k Kind, name, actor string) error {
-	t := s.toolset()
-	if e, ok := s.st.Get(k, name); k != KindTool || t == nil || !ok || e.Origin != OriginAdded {
+	if k != KindTool {
 		return s.st.Remove(k, name, actor)
+	}
+	return s.RemoveTool(name, actor, func() error { return nil })
+}
+
+// RemoveTool removes an added tool: its install is stopped, then before runs, which
+// takes the tool out of the projects, then the entry goes and last its files. A
+// refusal, before's too, leaves the entry; one because of the tool itself comes
+// before anything else has changed.
+func (s *Service) RemoveTool(name, actor string, before func() error) error {
+	t := s.toolset()
+	if e, ok := s.st.Get(KindTool, name); t == nil || !ok || e.Origin != OriginAdded {
+		if err := before(); err != nil {
+			return err
+		}
+		return s.st.Remove(KindTool, name, actor)
 	}
 	release, err := s.claimTool(name)
 	if err != nil {
@@ -1028,10 +1045,13 @@ func (s *Service) Remove(k Kind, name, actor string) error {
 	if len(t.active(name)) > 0 {
 		return &Refusal{Code: codeInstalling, Text: fmt.Sprintf(ToolInstallingFormat, name)}
 	}
-	if err := s.st.Remove(k, name, actor); err != nil {
+	if err := before(); err != nil {
 		return err
 	}
-	return t.Store.Uninstall(name)
+	if err := s.st.Remove(KindTool, name, actor); err != nil {
+		return err
+	}
+	return t.Store.Uninstall(name, t.keep)
 }
 
 // ToolLog is the last lines of what a tool's install said: the running one, else
@@ -1076,17 +1096,15 @@ func (s *Service) ToolStates() map[string]ToolState {
 	out := map[string]ToolState{}
 	var arch toolstore.Arch
 	var st toolstore.InstallState
+	var stErr error
 	for _, e := range s.st.List() {
 		if e.Kind != KindTool {
 			continue
 		}
 		if arch == "" {
 			arch = s.shownArch(t)
-			var err error
-			if st, err = t.Store.State(); err != nil {
-				log.Printf("library: reading the tool store: %q", err)
-				return nil
-			}
+			st, stErr = t.Store.State()
+			s.logToolFault(stErr)
 		}
 		v := ToolState{State: ToolNotInstalled}
 		rec, ready := t.current(st, e.Name, arch)
@@ -1094,6 +1112,8 @@ func (s *Service) ToolStates() map[string]ToolState {
 			v.State, v.Installed = ToolReady, rec.Version
 		} else if _, ok := e.Tool.fileFor(arch); !ok {
 			v.State = ToolNoArch
+		} else if stErr != nil {
+			v.State, v.FailedText = ToolUnknown, ToolStoreDamagedText
 		} else if f, ok := st.Failed[e.Name][arch]; ok && f.Code != toolstore.CodeCancelled {
 			// A cancelled install is what the user wanted, not a failure.
 			ref := toolRefusal(&toolstore.Refusal{Code: f.Code}, arch)
@@ -1105,6 +1125,21 @@ func (s *Service) ToolStates() map[string]ToolState {
 		out[e.Name] = v
 	}
 	return out
+}
+
+// logToolFault logs why state.json cannot be read, once until that changes: the page
+// asks for the list again and again. nil is that it can be read.
+func (s *Service) logToolFault(err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if text != "" && text != s.toolFault {
+		log.Printf("library: reading the tool store: %q", text)
+	}
+	s.toolFault = text
 }
 
 // shownArch is the box image's processor for what is only shown. It never waits
@@ -1157,11 +1192,7 @@ func (s *Service) SweepTools() error {
 			errs = append(errs, s.sweepTool(t, n))
 		}
 	}
-	keep := t.Keep
-	if keep == nil {
-		keep = func(_, _, _ string) bool { return false } // see Tools.Keep
-	}
-	return errors.Join(append(errs, t.Store.Sweep(keep))...)
+	return errors.Join(append(errs, t.Store.Sweep(t.keep))...)
 }
 
 func (s *Service) sweepTool(t *Tools, name string) error {
@@ -1173,5 +1204,5 @@ func (s *Service) sweepTool(t *Tools, name string) error {
 	if _, ok := s.st.Get(KindTool, name); ok || len(t.active(name)) > 0 {
 		return nil
 	}
-	return t.Store.Uninstall(name)
+	return t.Store.Uninstall(name, t.keep)
 }

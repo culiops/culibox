@@ -419,7 +419,8 @@ func (s *Store) publish(root *os.Root, arch, entry, vid, tmpRel, rel string) (er
 // Remove deletes a version and what state.json says about it. The version
 // leaves store/ in one rename before anything is deleted, so a delete that stops
 // part way leaves no half tool there. A held version is ErrInUse and nothing
-// changes. A version that is not there is no error.
+// changes. A version that is not there is no error. Remove asks no keep (Sweep): it
+// is for a version that was placed just now.
 func (s *Store) Remove(arch, entry, vid string) error {
 	s.writers.Lock()
 	defer s.writers.Unlock()
@@ -855,10 +856,10 @@ func (s *Store) ClearCurrent(arch, entry string) error {
 
 // Uninstall removes an entry: every version of it, for every processor, with what
 // state.json says about it and its logs. No version is in use from the first
-// step on. A held version (Hold) is no error: it stays on the disk until a Sweep
-// after its last hold. The caller sees to it that no job installs the entry
-// meanwhile.
-func (s *Store) Uninstall(entry string) error {
+// step on. A version that is held (Hold) or that keep names is no error: it stays on
+// the disk until a Sweep finds that neither does any more. keep is as Sweep's, and
+// nil keeps none. The caller sees to it that no job installs the entry meanwhile.
+func (s *Store) Uninstall(entry string, keep func(arch, entry, vid string) bool) error {
 	if !ValidName(entry) {
 		return fmt.Errorf("toolstore: bad entry %q", entry)
 	}
@@ -875,7 +876,7 @@ func (s *Store) Uninstall(entry string) error {
 	}
 	var errs []error
 	for _, v := range all {
-		if v[1] != entry {
+		if v[1] != entry || keep != nil && keep(v[0], entry, v[2]) {
 			continue
 		}
 		if err := s.remove(v[0], entry, v[2]); !errors.Is(err, ErrInUse) {

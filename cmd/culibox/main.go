@@ -727,7 +727,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Library folder (its entries left out, with the reason) until it is applied.
 	libSessions.Shared = layer.dataShared()
 	var stopLibrarySweep, stopLibraryUpdates, stopLibraryTools func()
-	libTools := false
+	var libTools web.LibraryToolService
 	if libErr != nil {
 		// A store that cannot open leaves the Library off: no routes, and a
 		// spawn gets no Library content (only the start note's second sentence).
@@ -739,7 +739,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// The daily look at each skill's source: it keeps the update bookkeeping
 		// and stores candidates that waited; it never switches a version.
 		stopLibraryUpdates = startLibraryUpdates(cfg, libStore, libSvc.Fetcher(), log.Printf)
-		stopLibraryTools, libTools = wireLibraryTools(libSvc, layer, cfg.BoxImageOrDefault(), cfg.BoxInstance(), web.LibraryToolAudit(storeAudit), toolstore.DockerExec)
+		libTools, stopLibraryTools = wireLibraryTools(libSvc, layer, cfg.BoxImageOrDefault(), cfg.BoxInstance(), web.LibraryToolAudit(storeAudit), toolstore.DockerExec)
 	}
 
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
@@ -1267,9 +1267,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
-		if libTools {
-			srv.LibraryTools = libSvc // never a service without a tool store
-		}
+		srv.LibraryTools = libTools
 		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.

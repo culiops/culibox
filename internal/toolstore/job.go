@@ -30,7 +30,8 @@ const (
 
 	installerRelease = "release" // Record.Installer: a file the publisher released
 
-	// maxEndedJobs is how many ended jobs State still knows.
+	// maxEndedJobs is how many ended jobs State still knows. Checks that wait for
+	// their pick can make it more.
 	maxEndedJobs = 32
 	// maxFoundPrograms bounds what a check lists: a download decides how many
 	// programs there are.
@@ -81,8 +82,8 @@ type Job struct {
 	Programs []Program
 
 	// Check stops after the program check and leaves the tree staged in
-	// tmp/<id>/. SubmitPick makes a tool of it, or the caller removes it with
-	// Store.RemoveTmp(id).
+	// tmp/<id>/, and the job is known until SubmitPick makes a tool of it or
+	// Discard removes it. One of the two must follow.
 	Check bool
 	Actor string
 }
@@ -95,6 +96,11 @@ type Pick struct {
 	Version    string // as Job's
 	Programs   []Program
 	Actor      string
+	// Finish, when not nil, is called once the tool is in the store, and only when
+	// it returns nil the job is done and has its row: that way nothing says the tool
+	// was installed while what it is for is not there. An error takes the version out
+	// again and uses the check up.
+	Finish func() error
 }
 
 // JobStatus is where a job is.
@@ -223,6 +229,8 @@ type runnerJob struct {
 	rec    Record        // what is known of the download, for install.json
 	staged bool          // a check whose tree is there and that no pick has taken
 	check  *runnerJob    // of a pick: the check it places
+	finish func() error  // of a pick
+	spent  bool          // of a pick: the check's tree is gone, however the pick ends
 }
 
 // Submit queues a job and returns its id, which is also the name of its folder in
@@ -238,7 +246,7 @@ func (r *Runner) Submit(j Job) (string, error) {
 		return "", err
 	}
 	j.Exclude = slices.Clone(j.Exclude)
-	return r.enqueue(kind, j, nil)
+	return r.enqueue(kind, j, nil, nil)
 }
 
 // SubmitPick queues a job that makes a tool of a check that is done, without a
@@ -260,7 +268,35 @@ func (r *Runner) SubmitPick(p Pick) (string, error) {
 	if err := j.valid(); err != nil {
 		return "", err
 	}
-	return r.enqueue("pick-", j, check)
+	return r.enqueue("pick-", j, check, p.Finish)
+}
+
+// Discard forgets a check nobody wants any more and removes its tree. One that
+// waits or works is stopped first, and Discard waits for that. A check that a pick
+// is placing is ErrInstalling.
+func (r *Runner) Discard(id string) error {
+	r.mu.Lock()
+	rj, ok := r.jobs[id]
+	r.mu.Unlock()
+	if !ok || !rj.job.Check {
+		return ErrNoJob
+	}
+	_ = r.Cancel(id) // an error says it had ended
+	<-rj.done
+	r.mu.Lock()
+	held, done := r.held(id), rj.state.Status == JobDone
+	if !held {
+		rj.staged = false
+		r.forget()
+	}
+	r.mu.Unlock()
+	switch {
+	case held:
+		return ErrInstalling
+	case !done:
+		return nil // it has cleaned up itself
+	}
+	return r.Store.RemoveTmp(id)
 }
 
 // valid refuses a job that could only fail after its download.
@@ -287,8 +323,9 @@ func (j Job) valid() error {
 	return nil
 }
 
-// enqueue adds a job that is valid. check is the one a pick places, else nil.
-func (r *Runner) enqueue(kind string, j Job, check *runnerJob) (string, error) {
+// enqueue adds a job that is valid. check is the one a pick places, else nil, and
+// finish is the pick's.
+func (r *Runner) enqueue(kind string, j Job, check *runnerJob, finish func() error) (string, error) {
 	j.Programs = slices.Clone(j.Programs)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -306,7 +343,7 @@ func (r *Runner) enqueue(kind string, j Job, check *runnerJob) (string, error) {
 	var b [16]byte
 	rand.Read(b[:])
 	id := kind + hex.EncodeToString(b[:])
-	rj := &runnerJob{id: id, job: j, check: check, done: make(chan struct{}), log: &jobLog{max: int(r.Store.Limits.LogBytes)}, state: JobState{ID: id, Status: JobWaiting}}
+	rj := &runnerJob{id: id, job: j, check: check, finish: finish, done: make(chan struct{}), log: &jobLog{max: int(r.Store.Limits.LogBytes)}, state: JobState{ID: id, Status: JobWaiting}}
 	if check != nil {
 		check.staged = false
 	}
@@ -600,11 +637,12 @@ func (r *Runner) do(ctx context.Context, rj *runnerJob) {
 }
 
 // cleanUp removes the folder a job worked in. Two stay: that of a check that is
-// done, which is what the check is for, and that of a check whose pick failed.
+// done, which is what the check is for, and that of a check whose pick failed
+// before it took the tree.
 func (r *Runner) cleanUp(rj *runnerJob, ref *Refusal) {
 	id := rj.id
 	switch {
-	case rj.check != nil && ref != nil, rj.job.Check && ref == nil:
+	case rj.check != nil && ref != nil && !rj.spent, rj.job.Check && ref == nil:
 		return
 	case rj.check != nil:
 		id = rj.check.id
@@ -701,20 +739,27 @@ func (r *Runner) end(rj *runnerJob, res *JobResult, ref *Refusal, worked bool) {
 	rj.staged = rj.job.Check && ref == nil
 	r.endings++
 	r.ended = append(r.ended, rj.id)
-	if rj.check != nil && ref != nil {
-		// It can be picked again, so it is not the oldest one to forget now.
-		rj.check.staged = true
-		r.ended = append(slices.DeleteFunc(r.ended, func(id string) bool { return id == rj.check.id }), rj.check.id)
+	if rj.check != nil && ref != nil && !rj.spent {
+		rj.check.staged = true // it can be picked again
 	}
-	if len(r.ended) > maxEndedJobs {
-		if i := slices.IndexFunc(r.ended, func(id string) bool { return !r.held(id) }); i >= 0 {
-			delete(r.jobs, r.ended[i])
-			r.ended = slices.Delete(r.ended, i, i+1)
-		}
-	}
+	r.forget()
 	close(rj.done)
 	if worked {
 		r.startNext()
+	}
+}
+
+// forget drops the oldest ended jobs past maxEndedJobs. A check whose tree waits for
+// a pick stays, because a page shows it as ready: whoever made it discards it. So
+// does one that a pick is placing. Callers hold mu.
+func (r *Runner) forget() {
+	for len(r.ended) > maxEndedJobs {
+		i := slices.IndexFunc(r.ended, func(id string) bool { return !r.jobs[id].staged && !r.held(id) })
+		if i < 0 {
+			return
+		}
+		delete(r.jobs, r.ended[i])
+		r.ended = slices.Delete(r.ended, i, i+1)
 	}
 }
 
@@ -965,6 +1010,15 @@ func (r *Runner) finish(ctx context.Context, rj *runnerJob, root *os.Root, tree 
 	}
 	if err := r.Store.place(string(j.Arch), j.Entry, j.Vid, tree, rec, func() error { return r.commit(ctx, rj) }); err != nil {
 		return nil, err
+	}
+	rj.spent = true
+	if rj.finish != nil {
+		if err := guarded("the end of "+rj.id, rj.finish); err != nil {
+			if rmErr := r.Store.Remove(string(j.Arch), j.Entry, j.Vid); rmErr != nil {
+				log.Printf("toolstore: taking %s %s out again: %q", j.Entry, j.Vid, rmErr)
+			}
+			return nil, err
+		}
 	}
 	return res, nil
 }

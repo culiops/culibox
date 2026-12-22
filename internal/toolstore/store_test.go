@@ -725,7 +725,7 @@ func TestStoreUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := s.Hold("amd64", "tofu", "1")
-	if err := s.Uninstall("tofu"); err != nil {
+	if err := s.Uninstall("tofu", nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := s.State()
@@ -755,11 +755,38 @@ func TestStoreUninstall(t *testing.T) {
 	if got, err := s.Entries(); err != nil || !slices.Equal(got, []string{"tofu2"}) {
 		t.Errorf("entries %q, %v", got, err)
 	}
-	if err := s.Uninstall("tofu"); err != nil {
+	if err := s.Uninstall("tofu", nil); err != nil {
 		t.Errorf("an entry that is not there: %v", err)
 	}
-	if err := s.Uninstall("../x"); err == nil {
+	if err := s.Uninstall("../x", nil); err == nil {
 		t.Error("a bad name")
+	}
+}
+
+// A version a box mounts stays until nobody keeps it, but it is not in use any more.
+func TestStoreUninstallKeeps(t *testing.T) {
+	s, dir := openStore(t)
+	place(t, s, dir, "amd64", "tofu", "1")
+	place(t, s, dir, "amd64", "tofu", "2")
+	place(t, s, dir, "arm64", "tofu", "2")
+	keep := func(arch, entry, vid string) bool { return arch == "amd64" && entry == "tofu" && vid == "2" }
+	if err := s.Uninstall("tofu", keep); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.State(); err != nil || len(st.Current) != 0 {
+		t.Errorf("state %+v, %v", st, err)
+	}
+	if got := names(t, filepath.Join(dir, "store/amd64/tofu")); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("left %q", got)
+	}
+	if got := names(t, filepath.Join(dir, "store/arm64")); len(got) != 0 {
+		t.Errorf("arm64 holds %q", got)
+	}
+	if err := s.Sweep(keep); err != nil || len(names(t, filepath.Join(dir, "store/amd64/tofu"))) != 1 {
+		t.Errorf("a sweep while it is kept: %v", err)
+	}
+	if err := s.Sweep(func(_, _, _ string) bool { return false }); err != nil || len(names(t, filepath.Join(dir, "store/amd64"))) != 0 {
+		t.Errorf("a sweep after that: %v", err)
 	}
 }
 

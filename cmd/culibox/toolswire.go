@@ -9,6 +9,7 @@ import (
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/toolstore"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // newLibraryTools opens the tool store (<state root>/tools) and builds what
@@ -37,19 +38,20 @@ func newLibraryTools(layer *boxLayer, image, instance string, audit toolstore.Au
 }
 
 // wireLibraryTools gives the Library its tool store and starts the store's
-// clean-ups. It reports false, and the Library works without tools, when there is
-// no Library, no box layer to install with, or a store that cannot open.
-func wireLibraryTools(svc *library.Service, layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (stop func(), on bool) {
+// clean-ups. What it returns is the web layer's Server.LibraryTools: nil, never a
+// typed nil, when there is no Library, no box layer to install with, or a store that
+// cannot open. The Library then works without tools.
+func wireLibraryTools(svc *library.Service, layer *boxLayer, image, instance string, audit toolstore.AuditFunc, run toolstore.Exec) (tools web.LibraryToolService, stop func()) {
 	if svc == nil || layer == nil {
-		return nil, false
+		return nil, nil
 	}
-	tools, err := newLibraryTools(layer, image, instance, audit, run)
+	t, err := newLibraryTools(layer, image, instance, audit, run)
 	if err != nil {
 		log.Printf("library: installing tools is off: %v", err)
-		return nil, false
+		return nil, nil
 	}
-	svc.SetTools(tools)
-	return startLibraryTools(tools.Runner.Boot, svc.SweepTools, librarySweepEvery, log.Printf), true
+	svc.SetTools(t)
+	return svc, startLibraryTools(t.Runner.Boot, svc.SweepTools, librarySweepEvery, log.Printf)
 }
 
 // startLibraryTools cleans up after the last run, which asks docker and so must

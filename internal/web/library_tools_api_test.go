@@ -24,6 +24,23 @@ type fakeLibraryTools struct {
 	running *library.RunningCheck
 	log     []string
 	states  map[string]library.ToolState
+
+	onRemove func()
+	removed  bool // before returned nil
+}
+
+func (f *fakeLibraryTools) RemoveTool(n, actor string, before func() error) error {
+	if err := f.call("remove", n, actor); err != nil {
+		return err
+	}
+	if f.onRemove != nil {
+		f.onRemove()
+	}
+	if err := before(); err != nil {
+		return err
+	}
+	f.removed = true
+	return nil
 }
 
 func (f *fakeLibraryTools) call(s ...string) error {
@@ -239,5 +256,54 @@ func TestUninstallKeepsProjectPicks(t *testing.T) {
 	}
 	if p, _ := g.pm.Get("p"); !reflect.DeepEqual(p.Library, []config.LibraryPick{pick}) || len(g.rec.events) != 0 {
 		t.Errorf("picks %+v, rows %+v", p.Library, g.rec.events)
+	}
+}
+
+// A tool that cannot be removed now stays on in the projects: its install is stopped
+// before any project is saved.
+func TestRemoveToolStopsItBeforeTheProjects(t *testing.T) {
+	g := newLibRig(t)
+	pick := config.LibraryPick{Kind: "tool", Name: "tofu"}
+	g.project(t, "p", pick)
+	tofu := library.Entry{Name: "tofu", Kind: library.KindTool, Origin: library.OriginAdded, Source: library.Source{Type: library.SourceRelease}, Tool: &library.ToolSpec{Version: "1"}}
+	g.lib.entries = []library.Entry{tofu, {Name: "kb", Kind: library.KindMCP, Origin: library.OriginAdded}}
+	f := &fakeLibraryTools{err: &library.Refusal{Code: "installing", Text: "words"}}
+	g.s.LibraryTools = f
+	has := func() bool { p, _ := g.pm.Get("p"); return len(p.Library) == 1 }
+
+	w := g.call("DELETE", "/api/library/entries/tool/tofu", "")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"installing"`) || !has() {
+		t.Errorf("%d %s, still in the project: %v", w.Code, w.Body, has())
+	}
+	f.err, f.calls = nil, nil
+	f.onRemove = func() {
+		if !has() {
+			t.Error("the project lost the tool before it was claimed")
+		}
+	}
+	if w := g.call("DELETE", "/api/library/entries/tool/tofu", ""); w.Code != 204 || has() || !slices.Equal(f.calls, []string{"remove tofu web"}) {
+		t.Errorf("%d %s, still in the project: %v, calls %q", w.Code, w.Body, has(), f.calls)
+	}
+	// Any other kind goes to the store, as before.
+	f.calls, g.lib.calls = nil, nil
+	if w := g.call("DELETE", "/api/library/entries/mcp/kb", ""); w.Code != 204 || len(f.calls) != 0 || len(g.lib.calls) == 0 {
+		t.Errorf("%d %s, calls %q %q", w.Code, w.Body, f.calls, g.lib.calls)
+	}
+}
+
+// A project of config.json keeps the tool: its answer comes back once and nothing
+// is removed.
+func TestRemoveToolThatConfigNames(t *testing.T) {
+	g := newLibRig(t, config.AgentConfig{Name: "cfg", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{{Kind: "tool", Name: "tofu"}}})
+	g.lib.entries = []library.Entry{{Name: "tofu", Kind: library.KindTool, Origin: library.OriginAdded, Tool: &library.ToolSpec{Version: "1"}}}
+	f := &fakeLibraryTools{}
+	g.s.LibraryTools = f
+	w := g.call("DELETE", "/api/library/entries/tool/tofu", "")
+	var got struct{ Code string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 409 || got.Code != "library_in_config" {
+		t.Errorf("%d %s, %v", w.Code, w.Body, err)
+	}
+	if f.removed || slices.ContainsFunc(g.lib.calls, func(c string) bool { return c != "list" }) {
+		t.Errorf("removed: %v, calls %q", f.removed, g.lib.calls)
 	}
 }

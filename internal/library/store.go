@@ -479,6 +479,44 @@ func (s *Store) get(k Kind, name string) (Entry, bool) {
 	return Entry{}, false
 }
 
+// keptRow reports whether library.json has a row of that kind and name that this
+// build did not load. The name is taken: what belongs to it may be on the disk.
+func (s *Store) keptRow(k Kind, name string) bool {
+	return slices.ContainsFunc(s.kept, func(raw json.RawMessage) bool {
+		var r struct {
+			Kind Kind   `json:"kind"`
+			Name string `json:"name"`
+		}
+		return json.Unmarshal(raw, &r) == nil && r.Kind == k && r.Name == name
+	})
+}
+
+// vacant is nil when an entry of that kind and name can be added. Without a list
+// that was read, or for a name in a row that was not, "there is none" means nothing.
+func (s *Store) vacant(k Kind, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if _, ok := s.get(k, name); ok || s.keptRow(k, name) {
+		return fmt.Errorf("%w: %s %s", ErrNameTaken, k, name)
+	}
+	return nil
+}
+
+// failedRow writes a second row, action, after the row of a change to a tool that
+// then did not happen, and returns err. For the other kinds the first row stands
+// alone, as before.
+func (s *Store) failedRow(action string, e Entry, actor string, err error) error {
+	if e.Kind == KindTool && s.audit != nil {
+		if aerr := s.audit(action, e, actor); aerr != nil {
+			return errors.Join(err, aerr)
+		}
+	}
+	return err
+}
+
 // Reserved is every name an added MCP entry may not take: the shipped names,
 // then the servers the box image declares.
 func (s *Store) Reserved() []string {
@@ -560,7 +598,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
 		return fmt.Errorf("%w: %s", ErrReserved, e.Name)
 	}
-	if _, ok := s.get(e.Kind, e.Name); ok {
+	if _, ok := s.get(e.Kind, e.Name); ok || s.keptRow(e.Kind, e.Name) {
 		return fmt.Errorf("%w: %s %s", ErrNameTaken, e.Kind, e.Name)
 	}
 	n := 0
@@ -609,7 +647,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		if undo != nil {
 			undo()
 		}
-		return err
+		return s.failedRow("create_failed", e, actor, err)
 	}
 	s.added = next
 	return nil
@@ -645,12 +683,12 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
-		return err
+		return s.failedRow("delete_failed", e, actor, err)
 	}
 	defer root.Close()
 	next := slices.Delete(slices.Clone(s.added), idx, idx+1)
 	if err := s.writeIndex(root, next); err != nil {
-		return err
+		return s.failedRow("delete_failed", e, actor, err)
 	}
 	s.added = next
 	if err := removeVersions(root, k, name); err != nil {

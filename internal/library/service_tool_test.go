@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/culiops/culibox/internal/config"
@@ -76,6 +77,8 @@ type toolEnv struct {
 	events    []toolstore.AuditEvent
 	rows      []string // the Library's own audit rows
 	auditErr  error
+	order     []string                   // both kinds of rows, as they were written
+	atEvent   func(toolstore.AuditEvent) // called before an event is kept
 }
 
 func (g *toolEnv) now() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.clock }
@@ -169,7 +172,11 @@ func newToolEnv(t *testing.T) *toolEnv {
 	g.svcEnv = newSvcEnvAudit(t, func(action string, e Entry, _ string) error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.rows = append(g.rows, action+" "+string(e.Kind)+"/"+e.Name)
+		row := action + " " + string(e.Kind) + "/" + e.Name
+		g.rows = append(g.rows, row)
+		if g.auditErr == nil {
+			g.order = append(g.order, row)
+		}
 		return g.auditErr
 	})
 	g.Service.now = g.now
@@ -193,8 +200,17 @@ func newToolEnv(t *testing.T) *toolEnv {
 		Runner: &toolstore.Runner{Docker: "docker", Instance: "test", Store: st, Exec: g.docker, Facts: g, Fetch: g.fetch, Now: g.now,
 			Audit: func(e toolstore.AuditEvent) error {
 				g.mu.Lock()
+				at := g.atEvent
+				g.mu.Unlock()
+				if at != nil {
+					at(e)
+				}
+				g.mu.Lock()
 				defer g.mu.Unlock()
 				g.events = append(g.events, e)
+				if !e.Check {
+					g.order = append(g.order, strings.TrimSpace(e.Action+" "+e.Entry+" "+e.Code))
+				}
 				return nil
 			}},
 		Published: func(context.Context, string) (time.Time, bool) {
@@ -899,7 +915,7 @@ func TestAddToolPackedInOneFolder(t *testing.T) {
 	if want := []ToolProgram{{"helm", folder + "/helm"}}; !slices.Equal(es[0].Tool.Programs, want) {
 		t.Errorf("programs %+v", es[0].Tool.Programs)
 	}
-	if err := g.tools.Store.Uninstall("helm"); err != nil {
+	if err := g.tools.Store.Uninstall("helm", nil); err != nil {
 		t.Fatal(err)
 	}
 	g.install("helm")
@@ -1078,7 +1094,7 @@ func TestRemoveCancelsAndSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Its files are lost, and it is being installed again.
-	if err := g.tools.Store.Uninstall("mine"); err != nil {
+	if err := g.tools.Store.Uninstall("mine", nil); err != nil {
 		t.Fatal(err)
 	}
 	g.set(func() { g.block = make(chan struct{}) })
@@ -1307,5 +1323,318 @@ func TestShowToolText(t *testing.T) {
 		if got := showToolText(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// placing starts an add and stops it while its files are being placed. The rest
+// happens when letGo is called.
+func (g *toolEnv) placing(ctx context.Context, id string) (letGo func(), added chan error) {
+	g.t.Helper()
+	at, hold := make(chan struct{}), make(chan struct{})
+	g.set(func() {
+		g.atEvent = func(e toolstore.AuditEvent) {
+			if e.Action == toolstore.AuditInstallStarted {
+				close(at)
+				<-hold
+			}
+		}
+	})
+	added = make(chan error, 1)
+	go func() {
+		_, err := g.Add(ctx, id, AddPick{Name: "mine", Programs: []string{"tool"}}, "web")
+		added <- err
+	}()
+	<-at
+	letGo = sync.OnceFunc(func() { close(hold) })
+	g.t.Cleanup(letGo)
+	return letGo, added
+}
+
+func TestCheckIsNotCancelledOrAddedTwiceWhileItIsPlaced(t *testing.T) {
+	g := newToolEnv(t)
+	id := g.ready()
+	letGo, added := g.placing(t.Context(), id)
+	wantRefusal(t, g.CancelCheck(id), "busy", ToolBeingAddedText)
+	_, err := g.Add(t.Context(), id, AddPick{Name: "other", Programs: []string{"tool"}}, "web")
+	wantRefusal(t, err, "busy", ToolBeingAddedText)
+	letGo()
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["mine"]; v.State != ToolReady {
+		t.Errorf("%+v", v)
+	}
+}
+
+// The files are being placed, so the entry must follow, whoever still listens.
+func TestAddToolGoesOnWhenItsRequestEnds(t *testing.T) {
+	g := newToolEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	letGo, added := g.placing(ctx, g.ready())
+	cancel()
+	select {
+	case err := <-added:
+		t.Fatalf("the add ended with its request: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	letGo()
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.svcEnv.st.Get(KindTool, "mine"); !ok || g.ToolStates()["mine"].State != ToolReady {
+		t.Errorf("entry %v, state %+v", ok, g.ToolStates()["mine"])
+	}
+}
+
+// An install that does not stop keeps the tool in the Library: it would place files
+// nobody names.
+func TestRemoveWaitsForTheInstallToStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newToolEnv(t)
+		if err := g.svcEnv.st.Add(toolEntry("mine"), "", "web"); err != nil {
+			t.Fatal(err)
+		}
+		name, deaf := "mine", make(chan struct{})
+		g.tools.Runner.Fetch = func(context.Context, string, string, int64, *os.Root, string, func(done, total int64)) (toolstore.FetchResult, error) {
+			<-deaf
+			return toolstore.FetchResult{}, errors.New("stopped")
+		}
+		if err := g.InstallTool(name, "web"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		wantRefusal(t, g.Remove(KindTool, name, "web"), "installing", name+" is installing. Cancel the install first.")
+		if _, ok := g.svcEnv.st.Get(KindTool, name); !ok || slices.Contains(g.rows, "deleted tool/"+name) {
+			t.Errorf("the entry is there: %v, rows %q", ok, g.rows)
+		}
+		close(deaf)
+	})
+}
+
+// After a restart no session holds a version any more, but its box may still mount
+// it: Keep alone must save it from all three ways an entry's files go.
+func TestToolFilesABoxMountsStay(t *testing.T) {
+	for name, remove := range map[string]func(g *toolEnv) error{
+		"uninstall": func(g *toolEnv) error { return g.UninstallTool("shiptool", "web") },
+		"remove":    func(g *toolEnv) error { return g.Remove(KindTool, "mine", "web") },
+		"sweep": func(g *toolEnv) error {
+			g.svcEnv.st.mu.Lock()
+			g.svcEnv.st.added = nil
+			g.svcEnv.st.mu.Unlock()
+			return g.SweepTools()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newToolEnv(t)
+			tool := "mine"
+			if name == "uninstall" {
+				tool = "shiptool"
+				g.ship(tool)
+				g.install(tool)
+			} else if _, err := g.add(tool, "tool"); err != nil {
+				t.Fatal(err)
+			}
+			mounted := true
+			g.tools.Keep = func(_, entry, _ string) bool { return mounted && entry == tool }
+			if err := remove(g); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.SweepTools(); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.dirNames("store/amd64/" + tool); len(got) != 1 {
+				t.Errorf("left %q, want the version a box mounts", got)
+			}
+			if st, err := g.tools.Store.State(); err != nil || len(st.Current) != 0 || len(st.Failed) != 0 {
+				t.Errorf("state %+v, %v", st, err)
+			}
+			mounted = false
+			if err := g.SweepTools(); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.dirNames("store/amd64/" + tool); len(got) != 0 {
+				t.Errorf("left %q when no box mounts it", got)
+			}
+		})
+	}
+}
+
+// With a list that could not be read, "there is no such entry" means nothing.
+func TestAddToolIntoADamagedLibrary(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.lib, FileName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(g.svcEnv.st.data, nil, g.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := g.Service.st
+	g.Service.st = st
+	id := g.ready()
+	pick := AddPick{Name: "mine", Programs: []string{"tool"}}
+	if _, err := g.Add(t.Context(), id, pick, "web"); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("%v", err)
+	}
+	if got := g.dirNames("store/amd64/mine"); !slices.Equal(got, []string{toolSHA()[:7]}) {
+		t.Errorf("store/ holds %q", got)
+	}
+	// The check was not used up.
+	g.Service.st = good
+	pick.Name = "other"
+	if _, err := g.Add(t.Context(), id, pick, "web"); err != nil {
+		t.Errorf("once it can be read: %v", err)
+	}
+}
+
+// A row this build could not load may name the tool whose files are there.
+func TestAddToolOfAnUnreadableRow(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	g.svcEnv.st.mu.Lock()
+	g.svcEnv.st.added, g.svcEnv.st.leftOut = nil, []string{"mine is left out"}
+	g.svcEnv.st.kept = []json.RawMessage{[]byte(`{"kind":"tool","name":"mine"}`), []byte(`{"kind":"skill","name":"other"}`)}
+	g.svcEnv.st.mu.Unlock()
+	_, err := g.add("mine", "tool")
+	wantRefusal(t, err, "name_taken", "The library already has an entry named mine.")
+	if got := g.dirNames("store/amd64/mine"); len(got) != 1 {
+		t.Errorf("store/ holds %q", got)
+	}
+	if _, err := g.add("other", "tool"); err != nil {
+		t.Errorf("a name of another kind: %v", err)
+	}
+}
+
+// Only what this add placed goes when its entry cannot be written.
+func TestAddToolThatFailsLeavesOtherVersions(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	vid := toolSHA()[:7]
+	arm := filepath.Join(g.dir, "store/arm64/mine/9")
+	if err := os.MkdirAll(arm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g.svcEnv.st.mu.Lock()
+	g.svcEnv.st.added = nil
+	g.svcEnv.st.mu.Unlock()
+	g.set(func() { g.auditErr = errors.New("no audit") })
+	if _, err := g.add("mine", "tool"); err == nil {
+		t.Fatal("added without its audit row")
+	}
+	if a, b := g.dirNames("store/amd64/mine"), g.dirNames("store/arm64/mine"); !slices.Equal(a, []string{vid}) || !slices.Equal(b, []string{"9"}) {
+		t.Errorf("store/ holds %q and %q", a, b)
+	}
+	if n := g.dirNames("tmp"); len(n) != 0 {
+		t.Errorf("tmp/ holds %q", n)
+	}
+}
+
+// "installed" is the last row, so what is read after a stop in between is a start
+// without an end.
+func TestAddToolRows(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"install_started mine", "created tool/mine", "installed mine"}; !slices.Equal(g.order, want) {
+		t.Errorf("rows %q, want %q", g.order, want)
+	}
+	// Its row cannot be written: nothing says that it was added.
+	g.set(func() { g.order, g.auditErr = nil, errors.New("no audit") })
+	if _, err := g.add("other", "tool"); err == nil {
+		t.Error("added without its row")
+	}
+	if want := []string{"install_started other", "install_failed other container"}; !slices.Equal(g.order, want) {
+		t.Errorf("rows %q, want %q", g.order, want)
+	}
+	// Its row is there and the list cannot be written.
+	g.blockIndex()
+	g.set(func() { g.order, g.auditErr = nil, nil })
+	if _, err := g.add("other", "tool"); err == nil {
+		t.Error("added to a list that cannot be written")
+	}
+	if want := []string{"install_started other", "created tool/other", "create_failed tool/other", "install_failed other container"}; !slices.Equal(g.order, want) {
+		t.Errorf("rows %q, want %q", g.order, want)
+	}
+	if got := g.dirNames("store/amd64"); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("store/ holds %q", got)
+	}
+	// The same for a removal.
+	g.set(func() { g.order = nil })
+	if err := g.Remove(KindTool, "mine", "web"); err == nil {
+		t.Error("removed from a list that cannot be written")
+	}
+	if want := []string{"deleted tool/mine", "delete_failed tool/mine"}; !slices.Equal(g.order, want) {
+		t.Errorf("rows %q, want %q", g.order, want)
+	}
+	if got := g.dirNames("store/amd64"); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("store/ holds %q", got)
+	}
+}
+
+// blockIndex makes library.json a folder, which no rename replaces.
+func (g *toolEnv) blockIndex() {
+	g.t.Helper()
+	p := filepath.Join(g.lib, FileName)
+	if err := errors.Join(os.Remove(p), os.MkdirAll(filepath.Join(p, "x"), 0o700)); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestUninstallThatFailsSaysSo(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	g.install("shiptool")
+	// Its logs are behind a link, which the store does not follow.
+	logs := filepath.Join(g.dir, "logs", "amd64")
+	if err := errors.Join(os.RemoveAll(logs), os.Symlink(t.TempDir(), logs)); err != nil {
+		t.Fatal(err)
+	}
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	wantRefusal(t, g.UninstallTool("shiptool", "web"), "container", ToolFailedText)
+	if want := []string{"uninstalled tool/shiptool", "uninstall_failed tool/shiptool"}; !slices.Equal(g.rows, want) {
+		t.Errorf("rows %q, want %q", g.rows, want)
+	}
+}
+
+// The page asks for the list again and again.
+func TestToolStatesOfADamagedStore(t *testing.T) {
+	g := newToolEnv(t)
+	g.ship("shiptool")
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	damage := func() {
+		if err := os.WriteFile(filepath.Join(g.dir, "state.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage()
+	for range 3 {
+		if v := g.ToolStates()["shiptool"]; v.State != "unknown" || v.FailedText != "CuliBox cannot read which tools are installed. The full error is in the CuliBox log." {
+			t.Errorf("%+v", v)
+		}
+	}
+	if n := strings.Count(said.String(), "\n"); n != 1 {
+		t.Errorf("%d lines: %s", n, said.String())
+	}
+	if err := os.Remove(filepath.Join(g.dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.ToolStates()["shiptool"]; v != (ToolState{State: ToolNotInstalled}) {
+		t.Errorf("%+v", v)
+	}
+	damage()
+	g.ToolStates()
+	if n := strings.Count(said.String(), "\n"); n != 2 {
+		t.Errorf("%d lines after it came back: %s", n, said.String())
 	}
 }

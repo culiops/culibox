@@ -194,8 +194,9 @@ type libraryToolView struct {
 	Published string   `json:"published,omitempty"` // RFC 3339; absent: unknown
 	Recent    bool     `json:"recent"`              // published less than libraryToolRecent ago
 	// For this computer's processor: "not_installed", "installing", "ready",
-	// "failed" or "no_arch", why it failed, and the version that is installed,
-	// which can be older than Version. Absent without a tool store.
+	// "failed", "no_arch" or "unknown", why it failed or is not known, and the
+	// version that is installed, which can be older than Version. Absent without a
+	// tool store.
 	State      string `json:"state,omitempty"`
 	FailedCode string `json:"failed_code,omitempty"`
 	FailedText string `json:"failed_text,omitempty"`
@@ -532,32 +533,19 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 		writeErrCode(w, http.StatusForbidden, libShippedMsg, "shipped")
 		return
 	}
-	if s.Profiles != nil {
-		inConfig, err := s.Profiles.TurnOffLibrary(string(k), name)
-		if len(inConfig) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
-			return
-		}
-		var pe *LibraryProjectError
-		if errors.As(err, &pe) {
-			log.Printf("library: turn off %s/%s: %v", k, name, err)
-			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
-				"code": "project_not_saved", "projects": []string{pe.Project}})
-			return
-		}
-		var ch *LibraryProjectChanged
-		if errors.As(err, &ch) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libChangedFmt, "%s", ch.Project, 1),
-				"code": "project_changed", "projects": []string{ch.Project}})
-			return
-		}
-		if err != nil {
-			log.Printf("library: turn off %s/%s: %v", k, name, err)
-			writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
-			return
-		}
+	// A tool that cannot be removed now must stay on in the projects, so its service
+	// claims it first and calls turnOff then.
+	turnOff := func() error { return s.turnOffLibrary(w, k, name) }
+	var err error
+	if k == library.KindTool && s.LibraryTools != nil {
+		err = s.LibraryTools.RemoveTool(name, storeActor, turnOff)
+	} else if err = turnOff(); err == nil {
+		err = s.Library.Remove(k, name, storeActor)
 	}
-	if err := s.Library.Remove(k, name, storeActor); err != nil {
+	if errors.Is(err, errLibraryAnswered) {
+		return
+	}
+	if err != nil {
 		// The store writes the index first and deletes the files after: when the
 		// entry is gone (its row audited) only the files are left behind, which
 		// is not the user's to act on. Log it and answer as for a removal.
@@ -570,6 +558,41 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// errLibraryAnswered says that the reply is already written.
+var errLibraryAnswered = errors.New("answered")
+
+// turnOffLibrary takes an entry out of the projects that turn it on. When it cannot,
+// it answers the request and returns errLibraryAnswered.
+func (s *Server) turnOffLibrary(w http.ResponseWriter, k library.Kind, name string) error {
+	if s.Profiles == nil {
+		return nil
+	}
+	inConfig, err := s.Profiles.TurnOffLibrary(string(k), name)
+	if len(inConfig) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
+		return errLibraryAnswered
+	}
+	var pe *LibraryProjectError
+	if errors.As(err, &pe) {
+		log.Printf("library: turn off %s/%s: %v", k, name, err)
+		writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
+			"code": "project_not_saved", "projects": []string{pe.Project}})
+		return errLibraryAnswered
+	}
+	var ch *LibraryProjectChanged
+	if errors.As(err, &ch) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libChangedFmt, "%s", ch.Project, 1),
+			"code": "project_changed", "projects": []string{ch.Project}})
+		return errLibraryAnswered
+	}
+	if err != nil {
+		log.Printf("library: turn off %s/%s: %v", k, name, err)
+		writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
+		return errLibraryAnswered
+	}
+	return nil
 }
 
 func libraryHas(l LibraryService, k library.Kind, name string) bool {

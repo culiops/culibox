@@ -21,6 +21,9 @@ type LibraryToolService interface {
 	InstallTool(name, actor string) error
 	CancelTool(name string) error
 	UninstallTool(name, actor string) error
+	// RemoveTool removes an added tool. before runs once the tool is claimed and its
+	// install has stopped; its error comes back and nothing is removed.
+	RemoveTool(name, actor string, before func() error) error
 	ToolLog(name string) ([]string, error)
 	ToolStates() map[string]library.ToolState
 }

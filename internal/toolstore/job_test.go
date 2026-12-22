@@ -1834,6 +1834,143 @@ func TestRunnerPlacesAStagedCheck(t *testing.T) {
 	}
 }
 
+// What a pick is for comes between the placing and its row. When that fails the
+// version goes again, alone, and the check is used up.
+func TestRunnerPickFinish(t *testing.T) {
+	g := newJobRig(t)
+	place(t, g.Store, g.dir, "amd64", "tofu", "0")
+	do := func(finish func() error) (check string, st JobState) {
+		t.Helper()
+		g.rows = nil
+		check = g.submit(checkJob())
+		g.wantDone(check)
+		p := pick(check, Program{Name: "tool", Path: "bin/tool"})
+		p.Finish = finish
+		id, err := g.SubmitPick(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return check, g.wait(id)
+	}
+	for name, finish := range map[string]func() error{
+		"an error": func() error { return errors.New("no entry") },
+		"a panic":  func() error { panic("raw value") },
+	} {
+		log.SetOutput(io.Discard)
+		check, st := do(finish)
+		log.SetOutput(os.Stderr)
+		if st.Status != JobFailed || st.Refusal.Code != CodeContainer {
+			t.Errorf("%s: %+v", name, st)
+		}
+		if got := g.actions(); got[len(got)-1] != "install_failed tofu container" || slices.Contains(got, "installed tofu") {
+			t.Errorf("%s: rows %q", name, got)
+		}
+		if got := names(t, filepath.Join(g.dir, "store/amd64/tofu")); !slices.Equal(got, []string{"0"}) {
+			t.Errorf("%s: store/ holds %q", name, got)
+		}
+		if got := names(t, filepath.Join(g.dir, tmpDir)); len(got) != 0 {
+			t.Errorf("%s: tmp/ holds %q", name, got)
+		}
+		if _, err := g.SubmitPick(pick(check, Program{Name: "tool", Path: "bin/tool"})); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: the check again: %v", name, err)
+		}
+	}
+	_, st := do(func() error {
+		if _, ok := g.Store.Ready("amd64", "tofu", "1"); !ok {
+			t.Error("called before the version is there")
+		}
+		if got := g.actions(); got[len(got)-1] != "install_started tofu" {
+			t.Errorf("rows %q", got)
+		}
+		return nil
+	})
+	if st.Status != JobDone || g.actions()[len(g.actions())-1] != "installed tofu" {
+		t.Errorf("%+v, rows %q", st, g.actions())
+	}
+}
+
+// A page can show a check as ready for a long time. It is forgotten only once it
+// was added or discarded.
+func TestRunnerKeepsACheckThatWaits(t *testing.T) {
+	g := newJobRig(t)
+	check := g.submit(checkJob())
+	g.wantDone(check)
+	other := g.submit(checkJob())
+	g.wantDone(other)
+	fetch := g.Fetch
+	failing := func(context.Context, string, string, int64, *os.Root, string, func(done, total int64)) (FetchResult, error) {
+		return FetchResult{}, &Refusal{Code: CodeChecksum}
+	}
+	many := func() {
+		t.Helper()
+		g.Fetch = failing
+		for range maxEndedJobs + 3 {
+			g.wantFailed(g.submit(toolJob("a")), CodeChecksum)
+		}
+		g.Fetch = fetch
+	}
+	many()
+	id, err := g.SubmitPick(pick(check, Program{Name: "tool", Path: "bin/tool"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.wantDone(id)
+	if err := g.Discard(other); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, filepath.Join(g.dir, tmpDir)); len(got) != 0 {
+		t.Errorf("tmp/ holds %q", got)
+	}
+	p := pick(other, Program{Name: "tool", Path: "bin/tool"})
+	p.Vid = "2"
+	if _, err := g.SubmitPick(p); !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNoJob) {
+		t.Errorf("a discarded check: %v", err)
+	}
+	many()
+	g.Runner.mu.Lock()
+	defer g.Runner.mu.Unlock()
+	if len(g.Runner.jobs) > maxEndedJobs+1 {
+		t.Errorf("%d jobs are remembered", len(g.Runner.jobs))
+	}
+	if g.Runner.jobs[check] != nil || g.Runner.jobs[other] != nil {
+		t.Error("a check that is over is still known")
+	}
+}
+
+func TestRunnerDiscard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newJobRig(t)
+		started, _ := g.blockingFetch()
+		id := g.submit(checkJob())
+		<-started
+		if err := g.Discard(id); err != nil { // one that works is stopped first
+			t.Fatal(err)
+		}
+		if st := g.State(id); st.Status != JobFailed || st.Refusal.Code != CodeCancelled {
+			t.Errorf("%+v", st)
+		}
+		if err := g.Discard("check-0"); !errors.Is(err, ErrNoJob) {
+			t.Errorf("no such check: %v", err)
+		}
+	})
+	// One that a pick places is not taken from under it.
+	g := newJobRig(t)
+	check := g.submit(checkJob())
+	g.wantDone(check)
+	p := pick(check, Program{Name: "tool", Path: "bin/tool"})
+	p.Finish = func() error {
+		if err := g.Discard(check); !errors.Is(err, ErrInstalling) {
+			t.Errorf("discarded while it is placed: %v", err)
+		}
+		return nil
+	}
+	id, err := g.SubmitPick(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.wantDone(id)
+}
+
 func TestRunnerPickWaitsAndCancels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newJobRig(t)

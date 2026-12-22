@@ -643,9 +643,7 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 	c.from = &hostFrom{path: item.Path, secrets: secrets}
 	s.mu.Lock()
 	s.checks[id] = c
-	for len(s.checks) > maxChecks {
-		s.dropOldestLocked()
-	}
+	s.dropExtraLocked()
 	s.mu.Unlock()
 	return s.result(Address{}, c), nil
 }

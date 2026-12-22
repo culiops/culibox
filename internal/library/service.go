@@ -246,6 +246,7 @@ type Service struct {
 	toolArch    toolstore.Arch  // the box image's processor, asked at toolArchAt
 	toolArchAt  time.Time
 	toolArchAsk chan struct{} // closed when the question that runs is answered
+	toolFault   string        // why state.json cannot be read, as last logged
 	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
 }
 
@@ -395,6 +396,8 @@ func (s *Service) freeSlot() {
 func errBusy() *Refusal { return &Refusal{Code: "busy", Text: BusyText} }
 
 // dropOldestLocked removes the oldest check that is not busy, and its staged files.
+// With only busy ones it does nothing, so no caller may loop until it did: use
+// dropExtraLocked.
 func (s *Service) dropOldestLocked() {
 	var old *check
 	for _, c := range s.checks {
