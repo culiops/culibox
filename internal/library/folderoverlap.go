@@ -31,26 +31,8 @@ type mountTable interface {
 	MountsIn(dir string) bool
 }
 
-// OverlapsWritable returns the first of places that folder is, is inside or
-// holds: a box can write there, so it could change the folder's programs. A
-// folder or a place that cannot be resolved counts as overlapping (a place that
-// is inAnother does not), and so do a path that is not absolute, the empty one
-// included, every place when the mount table cannot be read, and an empty list,
-// which only a failed one can be.
-func OverlapsWritable(folder string, places []WritablePlace) (WritablePlace, bool) {
-	if len(places) == 0 {
-		return WritablePlace{}, true
-	}
-	mounts, err := readHostMounts()
-	if err != nil {
-		return places[0], true
-	}
-	o, err := findOverlap(folder, places, mounts, foldPaths)
-	return o.place, err != nil || o.how != "" || o.unsure != ""
-}
-
 // WritableRefusal is the refusal of folder for lying over place, "" when the two
-// are apart or that cannot be told. Unlike OverlapsWritable it does not fail
+// are apart or that cannot be told. Unlike CheckFolder it does not fail
 // closed: it words a save, and a spawn checks the folder again.
 func WritableRefusal(folder string, place WritablePlace) string {
 	mounts, err := readHostMounts()
@@ -72,10 +54,12 @@ type overlap struct {
 	how, unsure string
 }
 
-// findOverlap is OverlapsWritable with how the two lie. A place that is known to
-// overlap is preferred to one that cannot be resolved, and one of these that is
-// inAnother is left out. An error is a mount table that cannot be followed, or
-// that the disk contradicts. fold ignores case.
+// findOverlap is how folder and the first of places that it is, is inside or
+// holds lie: a box can write there, so it could change the folder's programs. A
+// place that is known to overlap is preferred to one that cannot be resolved, and
+// one of these that is inAnother is left out. A path that is not absolute, the
+// empty one included, cannot be resolved. An error is a mount table that cannot be
+// followed, or that the disk contradicts. fold ignores case.
 func findOverlap(folder string, places []WritablePlace, mounts mountTable, fold bool) (overlap, error) {
 	var unsure overlap
 	for _, pl := range places {

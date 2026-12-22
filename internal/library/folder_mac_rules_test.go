@@ -52,8 +52,8 @@ func TestMacFolderOverlapIgnoresCase(t *testing.T) {
 	folder := filepath.Join(base, "later", "tools")
 	place := WritablePlace{filepath.Join(base, "LATER", "Tools", "ws"), "workspace"}
 	mac := runtime.GOOS == "darwin"
-	if _, over := OverlapsWritable(folder, []WritablePlace{place}); over != mac {
-		t.Errorf("OverlapsWritable on %s = %v", runtime.GOOS, over)
+	if _, over := overlapsWritable(folder, []WritablePlace{place}); over != mac {
+		t.Errorf("overlapsWritable on %s = %v", runtime.GOOS, over)
 	}
 	if words := WritableRefusal(folder, place); (words != "") != mac {
 		t.Errorf("WritableRefusal on %s = %q", runtime.GOOS, words)
