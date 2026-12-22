@@ -1,6 +1,8 @@
 package toolstore
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,6 +69,11 @@ func (e *fetchEnv) dials() int {
 
 func newFetchEnv(t *testing.T, h http.HandlerFunc) *fetchEnv {
 	t.Helper()
+	return newFetchEnvProto(t, false, h)
+}
+
+func newFetchEnvProto(t *testing.T, http2 bool, h http.HandlerFunc) *fetchEnv {
+	t.Helper()
 	e := &fetchEnv{answers: map[string][]netip.Addr{}}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
@@ -76,6 +84,7 @@ func newFetchEnv(t *testing.T, h http.HandlerFunc) *fetchEnv {
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	cert, pool := fetchTestCert(t, "github.com", "api.github.com", fetchStorage, "example.com", "other.example.com")
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.EnableHTTP2 = http2
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
@@ -382,6 +391,7 @@ func TestFetchRedirectTable(t *testing.T) {
 		{"an address", fetchAsset, []string{"https://127.0.0.1/x"}, CodeRedirect, 1},
 		{"an IPv6 address", fetchAsset, []string{"https://[::1]/x"}, CodeRedirect, 1},
 		{"no address", fetchAsset, []string{""}, CodeRedirect, 1},
+		{"an address that cannot be read", fetchAsset, []string{"https://%zz/x"}, CodeRedirect, 1},
 		{"another first host to another host", other, []string{"https://other.example.com/x"}, CodeRedirect, 1},
 		{"another first host to github's storage", other, []string{"https://" + fetchStorage + "/x"}, CodeRedirect, 1},
 		{"through the storage to another host", fetchAsset, []string{"https://" + fetchStorage + "/x", "https://example.com/x"}, CodeRedirect, 2},
@@ -525,19 +535,20 @@ func TestFetchErrorsHaveNoQuery(t *testing.T) {
 		url string
 		h   http.HandlerFunc
 	}{
-		"not found":                  {fetchAsset + q, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }},
-		"closed":                     {fetchAsset + q, raw("")},
-		"an answer that echoes it":   {fetchAsset + q, raw("GET " + fetchMark + "\r\n\r\n")},
-		"a header that echoes it":    {fetchAsset + q, raw("HTTP/1.1 200 OK\r\n" + fetchMark + "\r\n\r\n")},
-		"a status that echoes it":    {fetchAsset + q, raw("HTTP/1.1 404 " + fetchMark + "\r\nContent-Length: 0\r\n\r\n")},
-		"a short body":               {fetchAsset + q, raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nx")},
-		"a mismatch":                 {fetchAsset + q, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "x") }},
-		"a bad address":              {"https://github.com:x/" + q, fetchServeBody},
-		"a refused scheme":           {"http://github.com/" + q, fetchServeBody},
-		"a refused redirect":         {fetchAsset, redirect("https://example.com/" + q)},
-		"a redirect in clear":        {fetchAsset, redirect("http://" + fetchStorage + "/" + q)},
-		"a redirect nobody can read": {fetchAsset, redirect("https://%zz/" + q)},
-		"a wrong certificate":        {"https://not-in-the-certificate.example.net/" + q, fetchServeBody},
+		"not found":                           {fetchAsset + q, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }},
+		"closed":                              {fetchAsset + q, raw("")},
+		"an answer that echoes it":            {fetchAsset + q, raw("GET " + fetchMark + "\r\n\r\n")},
+		"a header that echoes it":             {fetchAsset + q, raw("HTTP/1.1 200 OK\r\n" + fetchMark + "\r\n\r\n")},
+		"a status that echoes it":             {fetchAsset + q, raw("HTTP/1.1 404 " + fetchMark + "\r\nContent-Length: 0\r\n\r\n")},
+		"a short body":                        {fetchAsset + q, raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nx")},
+		"a mismatch":                          {fetchAsset + q, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "x") }},
+		"a bad address":                       {"https://github.com:x/" + q, fetchServeBody},
+		"a refused scheme":                    {"http://github.com/" + q, fetchServeBody},
+		"a refused redirect":                  {fetchAsset, redirect("https://example.com/" + q)},
+		"a redirect to a host that echoes it": {fetchAsset + q, redirect("https://" + fetchMark + ".example.com/")},
+		"a redirect in clear":                 {fetchAsset, redirect("http://" + fetchStorage + "/" + q)},
+		"a redirect nobody can read":          {fetchAsset, redirect("https://%zz/" + q)},
+		"a wrong certificate":                 {"https://not-in-the-certificate.example.net/" + q, fetchServeBody},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newFetchEnv(t, tc.h)
@@ -581,6 +592,120 @@ func TestFetchCreatesItsOwnFile(t *testing.T) {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s: %v, want nothing there", p, err)
 		}
+	}
+}
+
+// A full disk is told as one: "try again" would not help.
+func TestFetchSaveRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{&os.PathError{Op: "write", Path: "asset", Err: syscall.ENOSPC}, CodeDisk},
+		{&os.PathError{Op: "write", Path: "asset", Err: syscall.EDQUOT}, CodeDisk},
+		{fmt.Errorf("closing: %w", syscall.ENOSPC), CodeDisk},
+		{&os.PathError{Op: "write", Path: "asset", Err: syscall.EIO}, CodeDownload},
+		{os.ErrExist, CodeDownload},
+	} {
+		if r := fetchSaveRefusal(tc.err); r.Code != tc.code || !strings.Contains(r.Detail, tc.err.Error()) {
+			t.Errorf("%v: refusal = %v, want code %q and the cause", tc.err, r, tc.code)
+		}
+	}
+}
+
+func TestFetchSaysWhenTheFileStays(t *testing.T) {
+	e := newFetchEnv(t, fetchServeBody)
+	dst, _ := fetchDir(t)
+	// A closed folder handle can remove nothing; the open file still takes the
+	// bytes.
+	_, err := Fetch(context.Background(), e.d, fetchAsset, fetchSum("another file"), 1<<20, dst, "asset",
+		func(int64, int64) { dst.Close() })
+	if r := fetchWantCode(t, err, CodeChecksum); !strings.Contains(r.Detail, "could not be removed") {
+		t.Fatalf("detail = %q, want it to say the file is still there", r.Detail)
+	}
+}
+
+// The time is for the download, not for each hop: three answers that
+// are each in time do not add up to more of it.
+func TestFetchOneDeadline(t *testing.T) {
+	was := fetchTime
+	fetchTime = time.Second
+	t.Cleanup(func() { fetchTime = was })
+	e := newFetchEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		if r.URL.Path != "/abc" {
+			http.Redirect(w, r, map[string]string{"/a": "/ab", "/ab": "/abc"}[r.URL.Path], http.StatusFound)
+			return
+		}
+		fetchServeBody(w, r)
+	})
+	dst, dir := fetchDir(t)
+	_, err := Fetch(context.Background(), e.d, "https://example.com/a", fetchSum(fetchTestBody), 1<<20, dst, "asset", nil)
+	fetchWantCode(t, err, CodeDownload)
+	fetchWantEmpty(t, dir)
+}
+
+// What a server may send to fill the disk or the memory, over both protocols.
+func TestFetchHostileAnswers(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(bytes.Repeat([]byte("a"), 1<<20))
+	zw.Close()
+	packed := gz.String()
+
+	for _, http2 := range []bool{false, true} {
+		major := 1
+		if http2 {
+			major = 2
+		}
+		env := func(t *testing.T, h http.HandlerFunc) *fetchEnv {
+			return newFetchEnvProto(t, http2, func(w http.ResponseWriter, r *http.Request) {
+				if r.ProtoMajor != major {
+					t.Errorf("HTTP/%d, want %d", r.ProtoMajor, major)
+				}
+				h(w, r)
+			})
+		}
+		// Kept as sent: the fingerprint and the limit are of those bytes.
+		t.Run(fmt.Sprintf("HTTP%d compressed body", major), func(t *testing.T) {
+			e := env(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Encoding", "gzip")
+				io.WriteString(w, packed)
+			})
+			dst, dir := fetchDir(t)
+			limit := int64(len(packed))
+			if _, err := Fetch(context.Background(), e.d, fetchAsset, fetchSum(packed), limit, dst, "asset", nil); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(filepath.Join(dir, "asset")); err != nil || string(b) != packed {
+				t.Fatalf("%d bytes saved, %v, want the %d sent", len(b), err, len(packed))
+			}
+		})
+		t.Run(fmt.Sprintf("HTTP%d header flood", major), func(t *testing.T) {
+			e := env(t, func(w http.ResponseWriter, r *http.Request) {
+				for i := range 200 {
+					w.Header().Set(fmt.Sprintf("X-Flood-%d", i), strings.Repeat("f", 1<<10))
+				}
+				fetchServeBody(w, r)
+			})
+			dst, dir := fetchDir(t)
+			_, err := Fetch(context.Background(), e.d, fetchAsset, fetchSum(fetchTestBody), 1<<20, dst, "asset", nil)
+			fetchWantCode(t, err, CodeDownload)
+			fetchWantEmpty(t, dir)
+		})
+		t.Run(fmt.Sprintf("HTTP%d endless body", major), func(t *testing.T) {
+			e := env(t, func(w http.ResponseWriter, r *http.Request) {
+				for b := bytes.Repeat([]byte("e"), 4<<10); ; {
+					if _, err := w.Write(b); err != nil {
+						return
+					}
+				}
+			})
+			dst, dir := fetchDir(t)
+			_, err := Fetch(context.Background(), e.d, fetchAsset, fetchSum(fetchTestBody), 64<<10, dst, "asset", nil)
+			fetchWantCode(t, err, CodeTooLarge)
+			fetchWantEmpty(t, dir)
+		})
 	}
 }
 
@@ -663,6 +788,8 @@ func TestFingerprintFromChecksums(t *testing.T) {
 		name, body, code string
 	}{
 		{"one match", fmt.Sprintf("%s  other\n%s  %s\n%s  %s.sig\n", sum2, strings.ToUpper(sum), name, sum2, name), ""},
+		{"Windows line ends", sum2 + "  other\r\n" + sum + "  " + name + "\r\n", ""},
+		{"more than a line end", sum + "  " + name + "\r\r\n", CodeChecksum},
 		{"a binary mark", sum + " *" + name, ""},
 		{"none", sum + "  other\n", CodeChecksum},
 		{"a file in a folder", sum + "  dist/" + name + "\n", CodeChecksum},

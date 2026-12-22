@@ -28,7 +28,7 @@ const (
 	// fetchSmallBytes caps a checksums file and what is read of a release's
 	// description.
 	fetchSmallBytes = 64 << 10
-	// fetchSmallTime bounds one request for either.
+	// fetchSmallTime bounds reading either, redirects included.
 	fetchSmallTime = 30 * time.Second
 )
 
@@ -43,6 +43,10 @@ var fetchRedirects = map[string][]string{
 // own certificate.
 var fetchClient = egress.PinnedClient
 
+// fetchTime bounds one whole download, redirects and body together. A variable so
+// a test can shorten it.
+var fetchTime = DefaultLimits().JobTime
+
 // fetchProgressEvery is the shortest time between two progress calls. A variable
 // so a test can change it.
 var fetchProgressEvery = 250 * time.Millisecond
@@ -54,20 +58,22 @@ type FetchResult struct {
 }
 
 // Fetch downloads rawURL into dst/name, a new file only this user can read, and
-// returns only once its sha256 is wantSHA. On any error the file is gone. An
-// error is always a *Refusal with the code address, redirect, download,
-// too_large or checksum, and never holds the query of an address: a signed one
-// carries its key there. A ctx that ended reads as download, so a caller that
-// tells a timeout from a cancel asks its ctx.
+// returns only once its sha256 is wantSHA. On any error the file is removed, or
+// the detail says why it could not be. An error is always a *Refusal with the
+// code address, redirect, download, too_large, disk or checksum, and never holds
+// the query of an address: a signed one carries its key there. A ctx that ended
+// reads as download, so a caller that tells a timeout from a cancel asks its ctx.
 //
 // progress, when not nil, is told how many bytes are saved and how many the server
 // declared (0 when it did not say): at the first bytes, then a few times a second,
 // and once all are there. The download waits for it, so it must return at once.
-func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (FetchResult, error) {
+func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, limit int64, dst *os.Root, name string, progress func(done, total int64)) (res FetchResult, err error) {
 	if !fetchIsSHA256(wantSHA) {
 		return FetchResult{}, &Refusal{Code: CodeChecksum, Detail: "the fingerprint is not 64 hex digits"}
 	}
-	resp, err := fetchOpen(ctx, d, http.MethodGet, rawURL, fetchMaxRedirects, DefaultLimits().JobTime)
+	ctx, cancel := context.WithTimeout(ctx, fetchTime)
+	defer cancel()
+	resp, err := fetchOpen(ctx, d, http.MethodGet, rawURL, fetchMaxRedirects)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -79,11 +85,14 @@ func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, l
 	if err != nil {
 		return FetchResult{}, fetchSaveRefusal(err)
 	}
-	keep := false
 	defer func() {
-		if !keep {
-			f.Close()
-			dst.Remove(name)
+		if err == nil {
+			return
+		}
+		f.Close()
+		var r *Refusal
+		if rmErr := dst.Remove(name); rmErr != nil && errors.As(err, &r) {
+			r.Detail += "; the file could not be removed: " + rmErr.Error()
 		}
 	}()
 	h := sha256.New()
@@ -100,7 +109,6 @@ func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, l
 	if !strings.EqualFold(got, wantSHA) {
 		return FetchResult{}, &Refusal{Code: CodeChecksum, Detail: "the file's fingerprint is " + got}
 	}
-	keep = true
 	return FetchResult{Size: n, SHA256: got}, nil
 }
 
@@ -112,8 +120,10 @@ func Published(ctx context.Context, d egress.PinnedDialer, rawURL string) (time.
 	if !ok {
 		return time.Time{}, false
 	}
+	ctx, cancel := context.WithTimeout(ctx, fetchSmallTime)
+	defer cancel()
 	if u.Host != "github.com" {
-		resp, err := fetchOpen(ctx, d, http.MethodHead, rawURL, fetchMaxRedirects, fetchSmallTime)
+		resp, err := fetchOpen(ctx, d, http.MethodHead, rawURL, fetchMaxRedirects)
 		if err != nil {
 			return time.Time{}, false
 		}
@@ -128,7 +138,7 @@ func Published(ctx context.Context, d egress.PinnedDialer, rawURL string) (time.
 	if !ok {
 		return time.Time{}, false
 	}
-	resp, err := fetchOpen(ctx, d, http.MethodGet, api, 0, fetchSmallTime)
+	resp, err := fetchOpen(ctx, d, http.MethodGet, api, 0)
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -144,7 +154,9 @@ func FingerprintFrom(ctx context.Context, d egress.PinnedDialer, checksumsURL, a
 	if assetName == "" {
 		return "", &Refusal{Code: CodeChecksum, Detail: "no file name to look for"}
 	}
-	resp, err := fetchOpen(ctx, d, http.MethodGet, checksumsURL, fetchMaxRedirects, fetchSmallTime)
+	ctx, cancel := context.WithTimeout(ctx, fetchSmallTime)
+	defer cancel()
+	resp, err := fetchOpen(ctx, d, http.MethodGet, checksumsURL, fetchMaxRedirects)
 	if err != nil {
 		return "", err
 	}
@@ -158,6 +170,7 @@ func FingerprintFrom(ctx context.Context, d egress.PinnedDialer, checksumsURL, a
 	}
 	found, count := "", 0
 	for _, line := range strings.Split(buf.String(), "\n") {
+		line = strings.TrimSuffix(line, "\r") // a file made on Windows
 		if len(line) > 66 && fetchIsSHA256(line[:64]) && line[64] == ' ' && (line[65] == ' ' || line[65] == '*') {
 			if line[66:] == assetName {
 				found = strings.ToLower(line[:64])
@@ -178,8 +191,8 @@ func FingerprintFrom(ctx context.Context, d egress.PinnedDialer, checksumsURL, a
 // fetchOpen asks for rawURL and follows at most hops redirects, each only to a
 // host the first one may send to. A pinned client serves one host and never
 // follows a redirect itself, so every hop is checked here and gets its own. The
-// caller closes the body of the answer, which is always a 200.
-func fetchOpen(ctx context.Context, d egress.PinnedDialer, method, rawURL string, hops int, timeout time.Duration) (*http.Response, error) {
+// caller bounds ctx, and closes the body of the answer, which is always a 200.
+func fetchOpen(ctx context.Context, d egress.PinnedDialer, method, rawURL string, hops int) (*http.Response, error) {
 	u, ok := fetchParse(rawURL)
 	if !ok {
 		return nil, &Refusal{Code: CodeAddress, Detail: "not an https address on port 443 of a public host name"}
@@ -195,7 +208,9 @@ func fetchOpen(ctx context.Context, d egress.PinnedDialer, method, rawURL string
 		req.Header.Set("Accept-Encoding", "identity")
 		// One request per client: no connection is worth keeping.
 		req.Close = true
-		resp, err := fetchClient(u.Host, d, timeout).Do(req)
+		// Not Do: it reads the Location header itself, and one it cannot read
+		// becomes an error that quotes it.
+		resp, err := fetchClient(u.Host, d, 0).Transport.RoundTrip(req)
 		if err != nil {
 			return nil, fetchFailed(u.Host, err)
 		}
@@ -217,7 +232,8 @@ func fetchOpen(ctx context.Context, d egress.PinnedDialer, method, rawURL string
 			return nil, &Refusal{Code: CodeRedirect, Detail: u.Host + " redirected to something that is not an https address on port 443 of a public host name"}
 		}
 		if next.Host != first && !slices.Contains(fetchRedirects[first], next.Host) {
-			return nil, &Refusal{Code: CodeRedirect, Detail: fmt.Sprintf("%s redirected to %s", u.Host, next.Host)}
+			// The server chose that name, so it is not repeated.
+			return nil, &Refusal{Code: CodeRedirect, Detail: u.Host + " redirected to another host"}
 		}
 		u = next
 	}
@@ -354,8 +370,14 @@ func (p *fetchProgress) flush() {
 	p.tell(p.done, p.total)
 }
 
+// fetchSaveRefusal is the refusal for a file that could not be written. A full
+// disk has its own code, because trying again does not help there.
 func fetchSaveRefusal(err error) *Refusal {
-	return &Refusal{Code: CodeDownload, Detail: "could not save the file: " + err.Error()}
+	code := CodeDownload
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		code = CodeDisk
+	}
+	return &Refusal{Code: code, Detail: "could not save the file: " + err.Error()}
 }
 
 func fetchIsSHA256(s string) bool {
