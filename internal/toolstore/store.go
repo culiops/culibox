@@ -45,8 +45,10 @@ const (
 var (
 	// ErrExists: the store already holds that version.
 	ErrExists = errors.New("toolstore: that version is already there")
-	// ErrNotFound: the store holds no such version.
+	// ErrNotFound: the store holds no such version, or not a whole one.
 	ErrNotFound = errors.New("toolstore: not found")
+	// ErrInUse: the version is held (Hold), so it stays.
+	ErrInUse = errors.New("toolstore: that version is in use")
 	// ErrCorrupt: state.json exists but cannot be trusted. It is never
 	// rewritten; the user fixes or removes it.
 	ErrCorrupt = errors.New("tools/state.json is damaged")
@@ -100,19 +102,35 @@ type stateJSON struct {
 // an os.Root on that folder and refuses a symlink where a folder or a file of
 // the store belongs. Only CuliBox writes it. A box runs as the same user, so the
 // modes here protect nothing from a box: the read-only mount does.
+//
+// A walk of a large tool takes many seconds and a session start reads the
+// store, so there are two locks. writers is held by whatever walks the trees or
+// changes which versions there are or which is current. mu is held only to
+// check, to rename and to read or write state.json, never over a walk: Ready,
+// State, VersionDir and Hold take it alone. Take writers before mu.
 type Store struct {
 	// Limits are DefaultLimits unless a caller changes them before first use.
 	Limits Limits
 
-	mu     sync.Mutex
+	writers sync.Mutex
+	mu      sync.Mutex
+	holds   map[string]int // by the version's path under the store; under mu
+
 	dir    string
 	now    func() time.Time
 	free   func(dir string) (uint64, error)
 	rename func(root *os.Root, from, to string) error
+
+	syncTree func(tree *os.Root) error
+	syncDir  func(root *os.Root, name string) error
+	syncEach bool // each file and folder of a tree is synced on its own
+	syncFile func(f *os.File) error
+	visit    func(rel string) // set by tests: called for everything a walk meets
 }
 
-// Open opens (and creates, 0700) <dataDir>/tools. now may be nil. A damaged or
-// newer state.json does not fail Open: State and every change then do.
+// Open opens (and creates) <dataDir>/tools, and gives it and its three folders
+// mode 0700. now may be nil. A damaged or newer state.json does not fail Open:
+// State and every change then do.
 func Open(dataDir string, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
@@ -121,8 +139,9 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{Limits: DefaultLimits(), dir: dir, now: now, free: freeBytes,
-		rename: func(r *os.Root, from, to string) error { return r.Rename(from, to) }}
+	s := &Store{Limits: DefaultLimits(), dir: dir, now: now, free: freeBytes, holds: map[string]int{},
+		rename:   func(r *os.Root, from, to string) error { return r.Rename(from, to) },
+		syncTree: syncTree, syncDir: syncDir, syncEach: syncEach, syncFile: syncFile}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -131,8 +150,15 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 		return nil, err
 	}
 	defer root.Close()
+	// openRoot has refused a link, so no mode is set through one.
+	if err := root.Chmod(".", 0o700); err != nil {
+		return nil, err
+	}
 	for _, d := range []string{storeDir, tmpDir, logsDir} {
-		if err := mkdir(root, d); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := root.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if err := root.Chmod(d, 0o700); err != nil {
 			return nil, err
 		}
 	}
@@ -183,27 +209,48 @@ func (s *Store) Ready(arch, entry, vid string) (Record, bool) {
 		return Record{}, false
 	}
 	defer root.Close()
+	rec, err := ready(root, rel)
+	return rec, err == nil
+}
+
+// ready reads the version at rel: real folders down to its files/ and bin/, and
+// an install.json that names it. ErrNotFound when it is not there or not whole.
+// The caller holds mu.
+func ready(root *os.Root, rel string) (Record, error) {
 	for _, d := range []string{rel, path.Join(rel, filesDir), path.Join(rel, binDir)} {
-		if ok, err := realDirs(root, d); err != nil || !ok {
-			return Record{}, false
+		ok, err := realDirs(root, d)
+		if err != nil {
+			return Record{}, err
+		}
+		if !ok {
+			return Record{}, ErrNotFound
 		}
 	}
 	b, err := readFile(root, path.Join(rel, recordFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Record{}, ErrNotFound
+	}
 	if err != nil {
-		return Record{}, false
+		return Record{}, err
 	}
 	var rec Record
-	if json.Unmarshal(b, &rec) != nil || rec.Entry != entry || rec.Vid != vid || rec.Arch != Arch(arch) {
-		return Record{}, false
+	if json.Unmarshal(b, &rec) != nil || path.Join(storeDir, string(rec.Arch), rec.Entry, rec.Vid) != rel {
+		return Record{}, fmt.Errorf("%w: %s/%s does not name that version", ErrNotFound, rel, recordFile)
 	}
-	return rec, true
+	return rec, nil
 }
 
 // Place puts the finished tree at tmpRel (a folder under tmp/ holding files/
-// and bin/) into the store as this version, in one rename, so a box never sees
-// half of it. It sets every mode, writes install.json, and refuses a version
+// and bin/ and nothing else) into the store as this version and makes it the
+// current one. It sets every mode, writes install.json, and refuses a version
 // that is already there or one that passes the store's bounds. On an error the
 // tree stays in tmp/ for the caller to remove.
+//
+// The tree is on the disk before it shows in store/, in one rename, so a box
+// never sees half of it and a power loss leaves none either. The rename and the
+// current entry happen under one hold of mu. A crash between the two leaves a
+// whole version that is not current: a Sweep whose keep is built from State
+// removes it.
 func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
 	rel, err := versionRel(arch, entry, vid)
 	if err != nil {
@@ -213,35 +260,29 @@ func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
 	if tmpRel != path.Clean(tmpRel) || !strings.HasPrefix(tmpRel, tmpDir+"/") {
 		return fmt.Errorf("toolstore: %q is not a folder under %s/", tmpRel, tmpDir)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if _, err := loadState(root, s.dir); err != nil {
+	// What the last step would refuse is refused before the tree is touched.
+	s.mu.Lock()
+	_, err = s.vacant(root, rel)
+	s.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	for _, d := range []string{tmpRel, path.Join(tmpRel, filesDir), path.Join(tmpRel, binDir)} {
-		ok, err := realDirs(root, d)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("toolstore: the staged folder %s is not there", d)
-		}
-	}
-	if _, err := realDirs(root, path.Dir(rel)); err != nil {
+	if err := checkStaged(root, tmpRel); err != nil {
 		return err
 	}
-	if _, err := root.Lstat(rel); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	tree, err := root.OpenRoot(tmpRel)
+	if err != nil {
 		return err
 	}
-
-	if err := seal(root, tmpRel); err != nil {
+	defer tree.Close()
+	if err := s.seal(tree); err != nil {
 		return err
 	}
 	rec.Entry, rec.Vid, rec.Arch = entry, vid, Arch(arch)
@@ -252,64 +293,155 @@ func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
 	if err != nil {
 		return err
 	}
-	if err := s.writeFile(root, path.Join(tmpRel, recordFile), append(b, '\n'), 0o400); err != nil {
+	if err := s.writeFile(tree, recordFile, append(b, '\n'), 0o400); err != nil {
 		return err
+	}
+	if err := s.syncTree(tree); err != nil {
+		return fmt.Errorf("toolstore: sync %s: %w", tmpRel, err)
 	}
 	// The tree is on the disk by now, so there is nothing more to add.
 	if err := s.room(root, 0); err != nil {
 		return err
 	}
+	return s.publish(root, arch, entry, vid, tmpRel, rel)
+}
 
-	// The parents made here go again if the rename fails.
+// vacant reads state.json and refuses a version that is already at rel. The
+// caller holds mu.
+func (s *Store) vacant(root *os.Root, rel string) (InstallState, error) {
+	st, err := loadState(root, s.dir)
+	if err != nil {
+		return st, err
+	}
+	if _, err := realDirs(root, path.Dir(rel)); err != nil {
+		return st, err
+	}
+	if _, err := root.Lstat(rel); err == nil {
+		return st, ErrExists
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return st, err
+	}
+	return st, nil
+}
+
+// checkStaged refuses a staged tree that is not files/ and bin/, both real
+// folders. The install.json of an earlier try may be there too.
+func checkStaged(root *os.Root, tmpRel string) error {
+	for _, d := range []string{tmpRel, path.Join(tmpRel, filesDir), path.Join(tmpRel, binDir)} {
+		ok, err := realDirs(root, d)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("toolstore: the staged folder %s is not there", d)
+		}
+	}
+	ents, err := readDir(root, tmpRel)
+	if err != nil {
+		return err
+	}
+	for _, d := range ents {
+		if n := d.Name(); n != filesDir && n != binDir && (n != recordFile || !d.Type().IsRegular()) {
+			return fmt.Errorf("toolstore: the staged folder %s holds %q", tmpRel, n)
+		}
+	}
+	return nil
+}
+
+// publish renames the sealed tree into store/ and makes it current, as one step
+// for everything that takes mu. When the second half fails the tree goes back.
+func (s *Store) publish(root *os.Root, arch, entry, vid, tmpRel, rel string) (err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.vacant(root, rel)
+	if err != nil {
+		return err
+	}
+	entryDir := path.Dir(rel)
+	archDir := path.Dir(entryDir)
+	// The parents made here go again if the version does not stay.
 	var made []string
-	for _, d := range []string{path.Dir(path.Dir(rel)), path.Dir(rel)} {
-		switch err = mkdir(root, d); {
+	defer func() {
+		if err != nil {
+			for i := len(made) - 1; i >= 0; i-- {
+				_ = root.Remove(made[i])
+			}
+		}
+	}()
+	for _, d := range []string{archDir, entryDir} {
+		switch err := mkdir(root, d); {
 		case err == nil:
 			made = append(made, d)
-		case errors.Is(err, fs.ErrExist):
-			err = nil
+		case !errors.Is(err, fs.ErrExist):
+			return err
 		}
-		if err != nil {
+	}
+	if err := s.rename(root, tmpRel, rel); err != nil {
+		return err
+	}
+	// The folders that name the version, down from store/ itself.
+	for _, d := range []string{entryDir, archDir, storeDir} {
+		if err = s.syncDir(root, d); err != nil {
 			break
 		}
 	}
 	if err == nil {
-		err = s.rename(root, tmpRel, rel)
+		a := Arch(arch)
+		setCurrent(&st, a, entry, vid)
+		err = s.saveState(root, st)
 	}
 	if err != nil {
-		for i := len(made) - 1; i >= 0; i-- {
-			_ = root.Remove(made[i])
-		}
-		return err
+		return errors.Join(err, s.rename(root, rel, tmpRel))
 	}
 	return nil
 }
 
 // Remove deletes a version and what state.json says about it. The version
 // leaves store/ in one rename before anything is deleted, so a delete that stops
-// part way leaves no half tool there. A version that is not there is no error.
+// part way leaves no half tool there. A held version is ErrInUse and nothing
+// changes. A version that is not there is no error.
 func (s *Store) Remove(arch, entry, vid string) error {
+	s.writers.Lock()
+	defer s.writers.Unlock()
+	return s.remove(arch, entry, vid)
+}
+
+// remove is Remove for a caller that holds writers.
+func (s *Store) remove(arch, entry, vid string) error {
 	rel, err := versionRel(arch, entry, vid)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	gone, err := s.retire(root, Arch(arch), entry, vid, rel)
+	if err != nil || gone == "" {
+		return err
+	}
+	return s.removeTree(root, gone)
+}
+
+// retire takes a version out of state.json and out of store/, and returns
+// where in tmp/ it now is, or "" when there was none.
+func (s *Store) retire(root *os.Root, a Arch, entry, vid, rel string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	st, err := loadState(root, s.dir)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if s.holds[rel] > 0 {
+		return "", ErrInUse
 	}
 	there, err := realDirs(root, rel)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// state.json first: it never names a version that is gone.
-	a, changed := Arch(arch), false
+	changed := false
 	if st.Current[entry][a] == vid {
 		drop(st.Current, entry, a)
 		changed = true
@@ -320,38 +452,68 @@ func (s *Store) Remove(arch, entry, vid string) error {
 	}
 	if changed {
 		if err := s.saveState(root, st); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if !there {
-		return nil
+		return "", nil
 	}
 	if err := mkdir(root, tmpDir); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+		return "", err
 	}
 	var id [8]byte
 	rand.Read(id[:])
 	// No job can have this name: a job's starts with a letter or a digit.
 	gone := path.Join(tmpDir, ".del-"+hex.EncodeToString(id[:]))
 	if err := s.rename(root, rel, gone); err != nil {
-		return err
+		return "", err
 	}
 	// Empty parents go; Remove fails on one that still holds a version.
 	_ = root.Remove(path.Dir(rel))
-	return removeTree(root, gone)
+	return gone, nil
 }
 
-// Sweep removes every version keep does not hold. keep may call the store.
-// Anything in store/ that the store did not name is left alone.
+// Hold keeps a version where it is until release is called: Remove answers
+// ErrInUse and Sweep passes over it. Take the hold first and then call
+// VersionDir, so nothing can remove the version in between, and release it when
+// the mount is no longer being made or used. Holds are counted, and are in
+// memory only: after a restart, the keep of a Sweep must cover the versions that
+// running boxes mount. Holding a version that is not there does no harm.
+func (s *Store) Hold(arch, entry, vid string) (release func()) {
+	rel, err := versionRel(arch, entry, vid)
+	if err != nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holds[rel]++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.holds[rel]--; s.holds[rel] == 0 {
+			delete(s.holds, rel)
+		}
+	})
+}
+
+// Sweep removes every version keep does not hold, except the ones held (Hold).
+// No version is placed, removed or made current while it runs, so keep may only
+// read the store (Ready, State, VersionDir, Hold): anything else in it would
+// wait for itself. Anything in store/ that the store did not name is left alone.
 func (s *Store) Sweep(keep func(arch, entry, vid string) bool) error {
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	all, err := s.sweepList()
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, v := range all {
-		if !keep(v[0], v[1], v[2]) {
-			errs = append(errs, s.Remove(v[0], v[1], v[2]))
+		if keep(v[0], v[1], v[2]) {
+			continue
+		}
+		if err := s.remove(v[0], v[1], v[2]); !errors.Is(err, ErrInUse) {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -372,27 +534,28 @@ func (s *Store) sweepList() ([][3]string, error) {
 	return versions(root)
 }
 
-// Usage is the bytes of the files under store/ and tmp/.
+// Usage is the sum of the lengths of the files under store/ and tmp/, not of
+// the disk blocks they take.
 func (s *Store) Usage() (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
 		return 0, err
 	}
 	defer root.Close()
-	return usage(root)
+	return s.usage(root)
 }
 
-// Room refuses, with CodeDisk, when need more bytes would take the store past
-// its bound or leave less than the floor free on the disk. An install asks
-// before the download; Place asks again.
+// Room refuses when need more bytes would take the store past its bound
+// (CodeStoreFull) or leave less than the floor free on the disk (CodeDisk). An
+// install asks before the download; Place asks again.
 func (s *Store) Room(need int64) error {
 	if need < 0 {
 		return fmt.Errorf("toolstore: a negative size")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
 		return err
@@ -401,8 +564,9 @@ func (s *Store) Room(need int64) error {
 	return s.room(root, need)
 }
 
+// room is Room for a caller that holds writers.
 func (s *Store) room(root *os.Root, need int64) error {
-	used, err := usage(root)
+	used, err := s.usage(root)
 	if err != nil {
 		return err
 	}
@@ -420,8 +584,9 @@ func (s *Store) room(root *os.Root, need int64) error {
 	return nil
 }
 
-// VersionDir is a version's host path and its identity, which a box mount is
-// checked against (the identity is nil off Linux, where the box VM reads it).
+// VersionDir is the host path of a version that is there and whole, and its
+// identity, which a box mount is checked against (the identity is nil off Linux,
+// where the box VM reads it). A caller that mounts it takes a Hold first.
 func (s *Store) VersionDir(arch, entry, vid string) (string, *box.FileID, error) {
 	rel, err := versionRel(arch, entry, vid)
 	if err != nil {
@@ -434,12 +599,8 @@ func (s *Store) VersionDir(arch, entry, vid string) (string, *box.FileID, error)
 		return "", nil, err
 	}
 	defer root.Close()
-	ok, err := realDirs(root, rel)
-	if err != nil {
+	if _, err := ready(root, rel); err != nil {
 		return "", nil, err
-	}
-	if !ok {
-		return "", nil, ErrNotFound
 	}
 	fi, err := root.Lstat(rel)
 	if err != nil {
@@ -476,10 +637,11 @@ func (s *Store) NewTmp(job string) (string, error) {
 	return rel, nil
 }
 
-// ClearTmp deletes everything in tmp/: what a job or a removal left behind.
+// ClearTmp deletes everything in tmp/: what a job or a removal left behind. It
+// takes a running job's folder too, so it is for a start, before any job.
 func (s *Store) ClearTmp() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writers.Lock()
+	defer s.writers.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
 		return err
@@ -494,7 +656,7 @@ func (s *Store) ClearTmp() error {
 	}
 	var errs []error
 	for _, d := range ents {
-		errs = append(errs, removeTree(root, path.Join(tmpDir, d.Name())))
+		errs = append(errs, s.removeTree(root, path.Join(tmpDir, d.Name())))
 	}
 	return errors.Join(errs...)
 }
@@ -512,29 +674,37 @@ func (s *Store) State() (InstallState, error) {
 	return loadState(root, s.dir)
 }
 
-// SetCurrent makes vid the version in use for one processor, and forgets that
-// processor's failure.
+// SetCurrent makes a version that is there and whole the one in use for one
+// processor, and forgets that processor's failure. ErrNotFound otherwise.
 func (s *Store) SetCurrent(arch, entry, vid string) error {
-	return s.change(arch, entry, vid, func(st *InstallState) {
-		if st.Current[entry] == nil {
-			st.Current[entry] = map[Arch]string{}
+	rel, err := versionRel(arch, entry, vid)
+	if err != nil {
+		return err
+	}
+	// writers: a Sweep must not remove what became current after its keep.
+	s.writers.Lock()
+	defer s.writers.Unlock()
+	return s.change(arch, entry, vid, func(root *os.Root, st *InstallState) error {
+		if _, err := ready(root, rel); err != nil {
+			return err
 		}
-		st.Current[entry][Arch(arch)] = vid
-		drop(st.Failed, entry, Arch(arch))
+		setCurrent(st, Arch(arch), entry, vid)
+		return nil
 	})
 }
 
 // SetFailed records that the install of vid for one processor did not work.
 func (s *Store) SetFailed(arch, entry, vid, code string) error {
-	return s.change(arch, entry, vid, func(st *InstallState) {
+	return s.change(arch, entry, vid, func(_ *os.Root, st *InstallState) error {
 		if st.Failed[entry] == nil {
 			st.Failed[entry] = map[Arch]Failure{}
 		}
 		st.Failed[entry][Arch(arch)] = Failure{Vid: vid, Code: code, At: s.now().UTC()}
+		return nil
 	})
 }
 
-func (s *Store) change(arch, entry, vid string, f func(*InstallState)) error {
+func (s *Store) change(arch, entry, vid string, f func(*os.Root, *InstallState) error) error {
 	if _, err := versionRel(arch, entry, vid); err != nil {
 		return err
 	}
@@ -549,8 +719,18 @@ func (s *Store) change(arch, entry, vid string, f func(*InstallState)) error {
 	if err != nil {
 		return err
 	}
-	f(&st)
+	if err := f(root, &st); err != nil {
+		return err
+	}
 	return s.saveState(root, st)
+}
+
+func setCurrent(st *InstallState, a Arch, entry, vid string) {
+	if st.Current[entry] == nil {
+		st.Current[entry] = map[Arch]string{}
+	}
+	st.Current[entry][a] = vid
+	drop(st.Failed, entry, a)
 }
 
 func drop[V any](m map[string]map[Arch]V, entry string, a Arch) {
@@ -706,11 +886,13 @@ func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
 	return f.ReadDir(-1)
 }
 
-// walk calls fn for everything below dir, a folder before its contents, and
-// never follows a link. Something that goes away during the walk is skipped: a
-// running job writes and deletes in tmp/.
-func walk(root *os.Root, dir string, fn func(rel string, typ fs.FileMode) error) error {
-	ents, err := readDir(root, dir)
+// walk calls fn for everything in dir, a folder before its contents, and never
+// follows a link. Each folder is opened once, as its own Root, and fn works by
+// name in it: a path from the top would be opened part by part for every file.
+// rel is dir's path, for errors. Something that goes away during the walk is
+// skipped: a running job writes in tmp/.
+func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
+	ents, err := readDir(dir, ".")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -718,14 +900,28 @@ func walk(root *os.Root, dir string, fn func(rel string, typ fs.FileMode) error)
 		return err
 	}
 	for _, d := range ents {
-		rel := path.Join(dir, d.Name())
-		if err := fn(rel, d.Type()); err != nil {
+		name := d.Name()
+		at := path.Join(rel, name)
+		if s.visit != nil {
+			s.visit(at)
+		}
+		if err := fn(dir, name, d.Type()); err != nil {
+			return fmt.Errorf("toolstore: %s: %w", at, err)
+		}
+		if !d.IsDir() {
+			continue
+		}
+		sub, err := dir.OpenRoot(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if err := walk(root, rel, fn); err != nil {
-				return err
-			}
+		err = s.walk(sub, at, fn)
+		sub.Close()
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -733,44 +929,68 @@ func walk(root *os.Root, dir string, fn func(rel string, typ fs.FileMode) error)
 
 // seal gives a staged tree the store's modes: folders 0700, files 0500 when
 // executable and 0400 otherwise, which drops setuid, setgid and sticky. A link
-// stays as it is; anything else does not belong in a tool.
-func seal(root *os.Root, dir string) error {
-	if err := root.Chmod(dir, 0o700); err != nil {
+// stays as it is; anything else does not belong in a tool. With syncEach it
+// also syncs each file and folder; syncTree does the tree's own folder.
+func (s *Store) seal(tree *os.Root) error {
+	if err := tree.Chmod(".", 0o700); err != nil {
 		return err
 	}
-	return walk(root, dir, func(rel string, typ fs.FileMode) error {
+	return s.walk(tree, "", func(parent *os.Root, name string, typ fs.FileMode) error {
+		mode := fs.FileMode(0o700)
 		switch {
-		case typ.IsDir():
-			return root.Chmod(rel, 0o700)
 		case typ&fs.ModeSymlink != 0:
 			return nil
 		case typ.IsRegular():
-			fi, err := root.Lstat(rel)
+			fi, err := parent.Lstat(name)
 			if err != nil {
 				return err
 			}
+			mode = 0o400
 			if fi.Mode()&0o111 != 0 {
-				return root.Chmod(rel, 0o500)
+				mode = 0o500
 			}
-			return root.Chmod(rel, 0o400)
+		case !typ.IsDir():
+			return errors.New("not a file, a folder or a link")
 		}
-		return fmt.Errorf("toolstore: %s is not a file, a folder or a link", rel)
+		if err := parent.Chmod(name, mode); err != nil {
+			return err
+		}
+		if !s.syncEach {
+			return nil
+		}
+		f, err := parent.Open(name)
+		if err != nil {
+			return err
+		}
+		return errors.Join(s.syncFile(f), f.Close())
 	})
+}
+
+// syncDir makes the names in one folder of the store durable.
+func syncDir(root *os.Root, name string) error {
+	d, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // removeTree is the one deletion of the store: rel and everything below it,
 // inside the Root. A link is removed as a link and never followed. Folders get
 // their owner write bit back first, or what they hold cannot be deleted.
-func removeTree(root *os.Root, rel string) error {
+func (s *Store) removeTree(root *os.Root, rel string) error {
 	if fi, err := root.Lstat(rel); err == nil && fi.IsDir() {
 		// Best effort: RemoveAll reports what could not be deleted.
 		_ = root.Chmod(rel, 0o700)
-		_ = walk(root, rel, func(p string, typ fs.FileMode) error {
-			if typ.IsDir() {
-				_ = root.Chmod(p, 0o700)
-			}
-			return nil
-		})
+		if tree, err := root.OpenRoot(rel); err == nil {
+			_ = s.walk(tree, rel, func(parent *os.Root, name string, typ fs.FileMode) error {
+				if typ.IsDir() {
+					_ = parent.Chmod(name, 0o700)
+				}
+				return nil
+			})
+			tree.Close()
+		}
 	}
 	if err := root.RemoveAll(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -820,18 +1040,25 @@ func versions(root *os.Root) ([][3]string, error) {
 	return out, list(storeDir, nil)
 }
 
-func usage(root *os.Root) (int64, error) {
+func (s *Store) usage(root *os.Root) (int64, error) {
 	// The layout is checked first, so a planted link fails the count.
 	if _, err := versions(root); err != nil {
 		return 0, err
 	}
 	var total int64
 	for _, dir := range []string{storeDir, tmpDir} {
-		err := walk(root, dir, func(rel string, typ fs.FileMode) error {
+		tree, err := root.OpenRoot(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		err = s.walk(tree, dir, func(parent *os.Root, name string, typ fs.FileMode) error {
 			if !typ.IsRegular() {
 				return nil
 			}
-			fi, err := root.Lstat(rel)
+			fi, err := parent.Lstat(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
@@ -841,6 +1068,7 @@ func usage(root *os.Root) (int64, error) {
 			total += fi.Size()
 			return nil
 		})
+		tree.Close()
 		if err != nil {
 			return 0, err
 		}

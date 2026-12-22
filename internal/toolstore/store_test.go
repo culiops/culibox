@@ -396,6 +396,9 @@ func TestStoreRefusesLinkedFiles(t *testing.T) {
 		away := filepath.Join(dir, "away")
 		if name == "state.json" {
 			mustWrite(t, away, `{"version":1}`, 0o600)
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
 		} else if err := os.Rename(p, away); err != nil {
 			t.Fatal(err)
 		}
@@ -480,9 +483,7 @@ func TestStoreStateFile(t *testing.T) {
 	}
 
 	// A success ends that processor's failure only.
-	if err := s.SetCurrent("amd64", "tofu", "1.0"); err != nil {
-		t.Fatal(err)
-	}
+	place(t, s, dir, "amd64", "tofu", "1.0")
 	st, err = s.State()
 	if err != nil {
 		t.Fatal(err)
@@ -492,10 +493,7 @@ func TestStoreStateFile(t *testing.T) {
 	}
 
 	// Remove forgets what state.json says about that version, and only that one.
-	place(t, s, dir, "amd64", "tofu", "1.0")
-	if err := s.SetCurrent("amd64", "kubectl", "9"); err != nil {
-		t.Fatal(err)
-	}
+	place(t, s, dir, "amd64", "kubectl", "9")
 	if err := s.Remove("amd64", "tofu", "1.0"); err != nil {
 		t.Fatal(err)
 	}
