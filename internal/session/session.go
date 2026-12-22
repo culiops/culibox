@@ -3203,6 +3203,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if s := credGuidance(bs); s != "" {
 				guide = append(guide, s)
 			}
+			if s := toolsGuidance(tools.folders); s != "" {
+				guide = append(guide, s)
+			}
 			// The Library's part closes the note for every boxed spawn. Which
 			// entries loaded is only known at the box step, so the note is set
 			// here with none named and completed there (setStartNote).

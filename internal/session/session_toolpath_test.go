@@ -620,3 +620,52 @@ func TestToolsAtBoxPathFromTheLastCheck(t *testing.T) {
 		t.Errorf("a path that cannot be on the variable any more: %v", err)
 	}
 }
+
+// toolCloneLauncher is a project with a private copy that picks a folder.
+type toolCloneLauncher struct{ argvLauncher }
+
+func (toolCloneLauncher) LibraryFor(string) []config.LibraryPick {
+	return []config.LibraryPick{pick("folder", "ops")}
+}
+
+// One note, its parts in one order. A folder that was left out is not named.
+func TestStartNoteHasToolsPart(t *testing.T) {
+	const tools = "Programs from the user's " + box.ToolFolderKind + "s: deploy.sh."
+	// With a credential and Library entries: the part stays when the Library's
+	// own is completed at the box step.
+	hook := &fakeToolFolders{folders: []ToolFolder{opsFolder()}, drops: []bundle.Drop{bundle.FolderDrop("gone", bundle.CodeFolderGone, "")}}
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "grafana"), pick("folder", "ops"), pick("folder", "gone")}, grafanaTok(t))
+	r.m.SetToolFolders(hook)
+	r.spawn(t, "hello")
+	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + tools + " " + libraryGuidance(libNames("grafana"), nil, nil)
+	if got := noteOf(t, r.boxes.lastArgv); got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+
+	// In a private copy: the clone line is first.
+	gh := &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "culiops", App: "main", Repos: []string{"agent-box"}}}}
+	cl, dir := testCloneLauncher(t, config.RuntimeBox)
+	m, boxes := NewManager(toolCloneLauncher{argvLauncher{cloneGHLauncher: cloneGHLauncher{cloneLauncher: cl, gh: gh}, bin: "claude"}}, nil, 1<<16, time.Minute), &fakeBoxes{}
+	m.SetBoxes(boxes)
+	m.SetClone(&fakeCloneHooks{origin: "https://github.com/culiops/agent-box.git"})
+	m.SetBroker(&fakeBrokerHooks{})
+	m.SetEgress(&fakeEgressHooks{})
+	m.SetToolFolders(hook)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	note := noteOf(t, boxes.lastArgv)
+	want = cloneGuidance("/home/u/repo", false, true) + " " + credGuidance(config.Bindings{GitHub: gh}) + " " + tools + " " + libraryAsk
+	if note != want {
+		t.Errorf("clone note = %q\nwant         %q", note, want)
+	}
+
+	// A shell takes no note, with folders or without.
+	sh := toolManager(t, toolLauncher{bin: "bash"}, nil, opsFolder())
+	sh.spawn(t, "p", t.TempDir())
+	if slices.Contains(sh.boxes.lastArgv, "--append-system-prompt") {
+		t.Errorf("a shell got a note: %q", sh.boxes.lastArgv)
+	}
+}
