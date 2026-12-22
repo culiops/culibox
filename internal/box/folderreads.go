@@ -20,14 +20,14 @@ var (
 	diskEvalSymlinks = filepath.EvalSymlinks
 )
 
-// folderNoAnswer: draft, mine, not in the plan's Words table yet.
+// folderNoAnswer is what the user reads of ErrFolderNoAnswer.
 const folderNoAnswer = "the disk it is on does not answer"
 
 // ErrFolderNoAnswer is a read of a folder that was given up: the folder is on a
 // disk that does not answer, a dead network mount for one.
 var ErrFolderNoAnswer = errors.New(folderNoAnswer)
 
-// folderBusy, with its step: draft, mine, not in the plan's Words table yet.
+// folderBusy is what the user reads of errFolderBusy; the step is in it.
 const folderBusy = "other starts are still reading that folder; try again"
 
 // errFolderBusy is a read that found no place in time while none of the others
@@ -50,7 +50,7 @@ func andStep(err error, step string) string {
 }
 
 // The step of a refusal for a disk that did not answer. A slow one that works
-// needs only another try. Drafts, mine, not in the plan's Words table yet.
+// needs only another try.
 const (
 	tryAgainFirst = "try again first, and if it still does not answer, " // then the step for the folder
 	tryAgainOnce  = "try again once it does"

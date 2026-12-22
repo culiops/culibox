@@ -25,7 +25,7 @@ const (
 )
 
 // reasonFolderStillChecked is the left-out line of a folder whose check a
-// preview did not wait for. Draft, mine, not in the plan's Words table yet.
+// preview did not wait for.
 const reasonFolderStillChecked = "CuliBox is still checking its folder; a start waits longer for it"
 
 // previewFolders is session.ToolFolders for previews only: the check of a

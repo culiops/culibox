@@ -348,8 +348,8 @@ func (x *mergeFx) runTools(a *auditRec, dirs ...string) *MergeResult {
 	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
 }
 
-// The sentence a person reads, typed here: draft, mine, not in the plan's Words
-// table. The page shows it with the paths after it.
+// The sentence a person reads, typed here. The page shows it with the paths
+// after it.
 func TestMergeToolsWords(t *testing.T) {
 	const want = "the commits touch a program folder of your Library, or a file a link there leads to; merge by hand"
 	if mergeToolsDetail != want {

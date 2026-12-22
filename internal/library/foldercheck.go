@@ -43,7 +43,7 @@ const (
 	reasonFolderOthers    = "other users of this computer can change it"
 	reasonFolderChar      = "its path has a character CuliBox cannot pass to a box"
 
-	// Draft, mine: not in the plan's Words table yet.
+	// What the check itself could not do, and the links in the folder.
 	reasonFolderUnreadable = "CuliBox cannot read everything in it"
 	reasonFolderUnsure     = "CuliBox cannot check whether it overlaps %s" // a place
 	reasonFolderPlaceHangs = reasonFolderUnsure + ", because the disk of that place does not answer"

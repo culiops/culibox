@@ -98,7 +98,7 @@ func TestLeaveOutSeesNamedServerType(t *testing.T) {
 	}
 }
 
-// Rows W30a to W30e of the slice's Words table, after "<name>, dash,". The page
+// What the user reads after "<name>, dash," (W30a to W30e). The page
 // words four of them by the code (internal/web checks that the two agree); the
 // session's rail and the row of a folder CuliBox cannot use show Reason as it is.
 func TestFolderDropWords(t *testing.T) {

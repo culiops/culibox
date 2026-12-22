@@ -218,12 +218,13 @@ func (g *toolGuard) protected(p string) box.ProtectedDir {
 	return d
 }
 
-// mountedUnreadStep: draft, mine, not in the plan's Words table yet.
+// mountedUnreadStep is unreadableToolsStep (internal/box) for a folder that only
+// sessions still hold.
 const mountedUnreadStep = "make that folder readable or end those sessions" + mountedListStep
 
 // mountedListStep ends both refusals over a removed folder: a restart ends no
 // session, and gives one that runs on without a row its row back, so it can be
-// ended. Draft, mine.
+// ended.
 const mountedListStep = "; if one is not in the list, restart CuliBox to get it back"
 
 // Commit keeps p protected: it is in the Library now.

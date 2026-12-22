@@ -9,7 +9,7 @@
 // LIBF_ or libf.
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The words (the 3a Words table). Each is one constant.
+// The words. Each is one constant; W, N and the like are its row in jstest/library-words.test.js.
 const LIBF_KIND = "Program folders"; // W1: the table and the group
 const LIBF_KIND_ONE = "program folder"; // one of them; step 2's Kind cell opens it with a capital
 const LIBF_COLUMNS = ["Name", "Folder", "Programs", "On in", ""]; // W2
@@ -30,8 +30,8 @@ const LIBF_PROBE_FAILED = "CuliBox could not check which programs the box has.";
 const LIBF_NOT_SHARED = "Not shared with the box VM, so a box can't read it."; // W20
 const LIBF_PENDING = "Added to the box VM folders but not applied yet, so a box can't read it."; // W20p
 const LIBF_OPEN_VM = "Open VM folders";
-const LIBF_PARTIAL = "CuliBox did not list everything in this folder."; // draft
-const LIBF_SECRETS_PARTIAL = "CuliBox did not search every file for secrets."; // draft
+const LIBF_PARTIAL = "CuliBox did not list everything in this folder.";
+const LIBF_SECRETS_PARTIAL = "CuliBox did not search every file for secrets.";
 const LIBF_COUNT = (n) => n + (n === 1 ? " folder" : " folders"); // W29
 const LIBF_REACH = "Folders"; // N4
 const LIBF_ADD_BY_PATH = "Add a folder by its path…"; // N6
