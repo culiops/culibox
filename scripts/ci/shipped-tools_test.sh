@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline test for scripts/ci/shipped-tools.sh: a fake pin table, a fake `gh`
-# that answers from files and records every call, and a fake `sleep`. Nothing
-# here reaches GitHub.
+# and a fake `curl` that answer from files and record every call, and a fake
+# `sleep`. Nothing here reaches GitHub or Google.
 # The hostile answers below are shell text meant literally.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -51,14 +51,26 @@ case "$1 $2" in
   ;;
 esac
 EOF
+# The one address the script may fetch, with no other word after the flags it
+# is known to use.
+cat >"$tmp/bin/curl" <<'EOF2'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'curl %s\n' "$*" >>"$FAKE/calls"
+if [ "$*" != "-fsS --proto =https --max-time 60 --max-filesize 5000000 https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json" ]; then
+  echo "fake curl: unexpected call: $*" >&2
+  exit 64
+fi
+cat "$FAKE/api/gcloud.json"
+EOF2
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/sleep"
-chmod +x "$tmp/bin/gh" "$tmp/bin/sleep"
+chmod +x "$tmp/bin/gh" "$tmp/bin/curl" "$tmp/bin/sleep"
 export FAKE=$tmp PATH="$tmp/bin:$PATH"
 # Were the fake ever missed, the real gh would have no login to write with.
 export GH_CONFIG_DIR=$tmp/ghconfig
 unset GH_TOKEN GITHUB_TOKEN GH_REPO GITHUB_STEP_SUMMARY
-[ "$(command -v gh)" = "$tmp/bin/gh" ] || {
-  echo "FAIL: the fake gh is not first on PATH" >&2
+[ "$(command -v gh)" = "$tmp/bin/gh" ] && [ "$(command -v curl)" = "$tmp/bin/curl" ] || {
+  echo "FAIL: the fake gh and curl are not first on PATH" >&2
   exit 1
 }
 
@@ -106,7 +118,7 @@ untouched() { # MESSAGE: nothing was asked of or written to the issues
 # ---- fixtures ------------------------------------------------------------------------------
 
 # The shape of internal/library/shipped_tools.go. alpha names its version in the
-# file, beta does not, gcloud is not a GitHub release.
+# file, beta does not, gcloud is not a GitHub release and has its own check.
 tab=$(printf '\t')
 pin() { # NAME VERSION URL_AMD64 URL_ARM64
   cat <<EOF
@@ -132,8 +144,9 @@ alpha=$(pin alpha 1.9.0 $dl/alpha/releases/download/v1.9.0/alpha_1.9.0_linux_x64
   $dl/alpha/releases/download/v1.9.0/alpha_1.9.0_linux_arm64.tar.gz)
 beta=$(pin beta 2.0.0 $dl/beta/releases/download/v2.0.0/beta_linux_amd64 \
   $dl/beta/releases/download/v2.0.0/beta_linux_arm64)
-gcloud=$(pin gcloud 571.0.0 https://dl.google.com/x/cli-571.0.0-linux-x86_64.tar.gz \
-  https://dl.google.com/x/cli-571.0.0-linux-arm.tar.gz)
+gdl=https://dl.google.com/dl/cloudsdk/channels/rapid/downloads
+gcloud=$(pin gcloud 571.0.0 $gdl/google-cloud-cli-571.0.0-linux-x86_64.tar.gz \
+  $gdl/google-cloud-cli-571.0.0-linux-arm.tar.gz)
 table() { { echo 'var shippedTools = []shippedTool{'; printf '%s\n' "$@"; echo '}'; } >"$tmp/pins.go"; }
 
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
@@ -157,8 +170,14 @@ alpha_release() { # VERSION PUBLISHED
 }
 pinned_alpha=$(alpha_release 1.9.0 2026-10-01T10:00:00Z)
 beta_current=$(release v2.0.0 2026-09-01T00:00:00Z "$(asset beta_linux_amd64 "sha256:$(sha b)")")
+# The shape of Google's components manifest, as far as it is read.
+manifest() { # VERSION
+  jq -cn --arg v "$1" '{components: [{id: "core", data: {source: "UPSTREAM $(id)"}}], version: $v,
+    revision: 20261217203511, post_processing_command: "UPSTREAM components post-process"}' >"$tmp/api/gcloud.json"
+}
 table "$alpha" "$beta" "$gcloud"
 releases beta "$beta_current"
+manifest 571.0.0
 
 # 1.10.0 is the newest old-enough one by version. 1.9.1 is a backport published
 # after it, 2.0.0 and 3.0.0 are a draft and a prerelease, 1.11.0 is 13 days old.
@@ -174,7 +193,7 @@ behind() {
     "$(release 0.1 2019-01-01T00:00:00Z)"
 }
 
-want_body="A newer stable release, at least 14 days old, is out for these pins of \`internal/library/shipped_tools.go\`.
+want_body="A newer release is out for these pins of \`internal/library/shipped_tools.go\`. A GitHub release is listed once it is 14 days old; gcloud's age is not checked here.
 
 ## alpha 1.10.0
 
@@ -183,10 +202,6 @@ want_body="A newer stable release, at least 14 days old, is out for these pins o
 - amd64 \`alpha_1.10.0_linux_x64.tar.gz\`: \`sha256:$(sha amd-1.10.0)\`
 - arm64 \`alpha_1.10.0_linux_arm64.tar.gz\`: \`sha256:$(sha arm-1.10.0)\`
 - release notes: https://github.com/acme/alpha/releases/tag/v1.10.0
-
-## Check by hand
-
-- gcloud (pinned 571.0.0): not a GitHub release. Check its Python range against the image.
 
 ## To bump (a reviewed change, never automatic)
 
@@ -256,11 +271,11 @@ lacks calls "issue create" "nothing to report: no issue"
 lacks calls "issue close" "and none to close"
 
 reset
-jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind"}]' >"$tmp/issues.json"
+jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
 report
-has calls "issue close" "every pin caught up: the issue is closed"
+has calls "issue close" "every pin caught up, gcloud too: the issue is closed"
 same number 7 "the report's issue"
-has comment "gcloud (pinned 571.0.0): not a GitHub release" "the comment says what was not checked"
+lacks comment "by hand" "no tool is left to check by hand"
 
 # The pin has left the page GitHub gives: everything listed is newer.
 reset
@@ -291,22 +306,92 @@ for also in "" "$(alpha_release 1.10.0 2026-12-20T00:00:00Z)" "$(alpha_release 1
   lacks out "Could not check" "and was checked"
 done
 
-# gcloud is checked by hand, so an open issue that names it is not closed.
+# ---- gcloud: the newest version, from Google's components manifest ------------------------
+
 reset
 releases alpha "$pinned_alpha"
-jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
+manifest 572.0.0
 report
-expect_rc 0 "an open issue that names gcloud"
-lacks calls "issue close" "it is not closed"
-lacks calls "issue edit" "and not rewritten"
-has out "Issue #7 stays open: it names gcloud" "the log says why"
+expect_rc 0 "gcloud behind is not a failure"
+same title "Shipped tools: 1 pin is behind" "gcloud is counted like any other pin"
+has body "## gcloud 572.0.0" "gcloud's new version is listed"
+has body "- pinned: 571.0.0" "beside the pinned one"
+has body "check its Python range against the image" "and what to check"
+has body "at least 14 days old" "the manifest names no date, so the reader must look"
+has body "- release notes: https://cloud.google.com/sdk/docs/release-notes" "with the release notes"
+lacks body UPSTREAM "nothing but the version reaches the body"
+lacks out UPSTREAM "nothing but the version is printed"
+if [ "$(grep -c '^curl ' "$tmp/calls")" = 1 ]; then pass "one fetch"; else fail "want one curl"; fi
 
-# Without a gcloud pin there is no by-hand line, and nothing keeps it open.
+# Compared as versions, not as text; an older answer is not behind.
+for v in 99.0.0 571.0.0 570.9.9; do
+  reset
+  manifest "$v"
+  report
+  expect_rc 0 "manifest $v"
+  has out "no pin is behind" "manifest $v: gcloud is not behind"
+  lacks out "Could not check" "manifest $v: and was checked"
+done
 reset
-table "$alpha" "$beta"
-jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
+manifest 1000.0.0
 report
-has calls "issue close" "no gcloud pin: the issue is closed"
+has body "## gcloud 1000.0.0" "a longer number is newer"
+
+gfailing() { # a fresh run with gcloud's answer to come and nothing else behind
+  reset
+  releases alpha "$pinned_alpha"
+  jq -n '[{number: 7, title: "Shipped tools: 1 pin is behind", body: "## gcloud 572.0.0"}]' >"$tmp/issues.json"
+}
+grefused() { # MESSAGE TEXT_IN_STDERR: gcloud fails, and is never taken as current
+  expect_rc 1 "$1: the run fails"
+  has err "$2" "$1: the log says why"
+  has out "- gcloud: " "$1: the report says gcloud was not checked"
+  has out "## Could not check" "$1: under its heading"
+  lacks out "no pin is behind" "$1: and never that no pin is behind"
+  untouched "$1: no issue is closed, rewritten or opened"
+  lacks out UPSTREAM "$1: the answer is not printed"
+  lacks err '$(id)' "$1: the answer is not echoed raw"
+  if grep -q '^::add-mask' "$tmp/err" "$tmp/out"; then fail "$1: a forged workflow command"; else pass "$1: no forged workflow command"; fi
+}
+for v in '572.0.0; id' '572.0.0
+::add-mask::x' '$(id)' '572.0' '572.0.0-rc1' ' 572.0.0' ''; do
+  gfailing
+  manifest "$v"
+  report
+  grefused "version $(printf '%q' "$v")" "gcloud: unexpected version"
+done
+for answer in '{"version": 572}' '{"version": ["572.0.0"]}' '{"revision": 1}' '[]' 'UPSTREAM not json' ''; do
+  gfailing
+  printf '%s' "$answer" >"$tmp/api/gcloud.json"
+  report
+  grefused "manifest $(printf '%q' "$answer")" "gcloud: the components manifest is not the expected JSON"
+done
+gfailing
+rm "$tmp/api/gcloud.json"
+report
+grefused "the manifest cannot be read" "gcloud: cannot read Google's components manifest"
+if [ "$(grep -c '^curl ' "$tmp/calls")" = 3 ]; then pass "the manifest is tried three times"; else fail "want 3 tries of the manifest"; fi
+
+# Another tool behind: its issue is updated and says gcloud was not checked.
+gfailing
+releases beta "$(release v2.1.0 2026-10-01T00:00:00Z "$(asset beta_linux_amd64 "")")" "$beta_current"
+report
+expect_rc 1 "gcloud unread while another pin is behind"
+has body "## beta 2.1.0" "the other pin is listed"
+has body "- gcloud: cannot read Google's components manifest" "and gcloud is put under what was not checked"
+lacks body "## gcloud" "never as a pin behind"
+releases beta "$beta_current"
+manifest 571.0.0
+
+# A pin whose address is no download of the pinned version is not followed.
+for moved_url in "https://example.com/google-cloud-cli-571.0.0-linux-x86_64.tar.gz" \
+  "$gdl/google-cloud-cli-570.0.0-linux-x86_64.tar.gz" "$gdl/other-571.0.0-linux-x86_64.tar.gz"; do
+  reset
+  table "$alpha" "$beta" "$(pin gcloud 571.0.0 "$moved_url" $gdl/google-cloud-cli-571.0.0-linux-arm.tar.gz)"
+  report
+  expect_rc 1 "gcloud at $moved_url"
+  has out "- gcloud: its download address is not a release of the pinned version" "$moved_url is a failed check"
+done
 table "$alpha" "$beta" "$gcloud"
 
 # ---- one tool fails: the others are still reported -----------------------------------------
@@ -396,7 +481,7 @@ table "${alpha//1.9.0\",/1.9\$(id)\",}" "$beta"
 report
 refused "a pinned version that is not x.y.z" "alpha: unexpected pinned version"
 
-# Only gcloud is checked by hand. Another pin the script cannot follow has failed.
+# Only gcloud has another source. Another pin the script cannot follow has failed.
 mirror=$(pin mirror 1.0.0 https://example.com/mirror_amd64 https://example.com/mirror_arm64)
 moved=$(pin moved 1.0.0 $dl/moved/releases/download/v0.9.0/moved_amd64 $dl/moved/releases/download/v0.9.0/moved_arm64)
 failing
@@ -405,8 +490,7 @@ report
 expect_rc 1 "an address that is no release of the pin: the run fails"
 has body "- mirror: its download address is not a release of the pinned version" "another host is a failed check"
 has body "- moved: its download address is not a release of the pinned version" "so is another version's tag"
-lacks body "mirror (pinned" "and is not put down as checked by hand"
-has body "- gcloud (pinned 571.0.0): not a GitHub release" "gcloud is"
+lacks body "- gcloud" "gcloud is current and not listed"
 table "$alpha" "$beta" "$gcloud"
 
 # Nothing behind and one failure: never closed, never called current.

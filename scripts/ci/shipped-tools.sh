@@ -4,9 +4,11 @@
 #   scripts/ci/shipped-tools.sh -p [-f shipped_tools.go]
 #
 # For each pin that is a GitHub release it asks for the latest stable release at
-# least 14 days old, the box image's rule. A pin from anywhere else is listed as
-# "check by hand". -i also keeps one issue up to date: opened or updated while a
-# pin is behind, closed once none is. -p only prints the pins it read.
+# least 14 days old, the box image's rule. gcloud is no GitHub release: its
+# version is compared with the newest one in Google's components manifest, which
+# names no release date, so the reader checks the age. -i also keeps one issue up
+# to date: opened or updated while a pin is behind, closed once none is. -p only
+# prints the pins it read.
 #
 # It REPORTS: it never edits a file and never downloads a release file. A tool
 # whose answer it cannot read or does not expect is listed under "Could not
@@ -14,8 +16,9 @@
 # has failed the issue is never closed. It also exits 1, before it touches the
 # issue, when it cannot read the pins, and 2 on bad usage.
 #
-# Every value from GitHub is matched against a strict pattern before it reaches a
-# command or the report. Release names and notes are never read.
+# Every value from GitHub or Google is matched against a strict pattern before it
+# reaches a command or the report. Release names and notes are never read, and of
+# the manifest only the version.
 set -euo pipefail
 export LC_ALL=C
 
@@ -30,6 +33,8 @@ stamp_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 digest_re='^sha256:[0-9a-f]{64}$'
 name_re='^[a-z0-9][a-z0-9-]{0,63}$'
 github_re='^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/download/v([0-9.]+)/([A-Za-z0-9_.-]+)$'
+gcloud_re='^https://dl\.google\.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-([0-9.]+)-linux-[a-z0-9_]+\.tar\.gz$'
+gcloud_manifest=https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json
 
 usage() {
   echo "usage: $0 [-i] [-p] [-d YYYY-MM-DD] [-f shipped_tools.go]" >&2
@@ -100,22 +105,51 @@ cutoff=$(jq -rn --arg d "$today" --argjson age "$min_age_days" '
   | if ($t | strftime("%Y-%m-%d")) != $d then error("no such day") else $t - $age * 86400 | strftime("%Y-%m-%d") end
 ' 2>/dev/null) || usage
 
-# check NAME: prints nothing for a current pin, the tool's "## " section for one
-# that is behind, or its "- " line under "Check by hand".
+# check_gcloud PIN FILES: check's work for gcloud, run from inside it, so refuse
+# knows the name.
+check_gcloud() {
+  local pin=$1 url try json latest top
+  while IFS=$'\t' read -r _ _ _ url; do
+    [[ $url =~ $gcloud_re ]] && [ "${BASH_REMATCH[1]}" = "$pin" ] ||
+      refuse "its download address is not a release of the pinned version"
+  done <<<"$2"
+
+  for try in 1 2 3; do
+    if json=$(curl -fsS --proto =https --max-time 60 --max-filesize 5000000 "$gcloud_manifest"); then break; fi
+    [ "$try" -lt 3 ] || refuse "cannot read Google's components manifest"
+    sleep $((try * 10))
+  done
+  latest=$(printf '%s' "$json" | jq -ers 'if length == 1 then .[0].version | strings else error("") end' 2>/dev/null) ||
+    refuse "the components manifest is not the expected JSON"
+  [[ $latest =~ $version_re ]] || refuse "unexpected version in the components manifest" "$latest"
+  top=$(printf '%s\n%s\n' "$pin" "$latest" | sort -V | tail -n 1)
+  [ "$latest" != "$pin" ] && [ "$top" = "$latest" ] || return 0
+
+  printf '%s\n' "## gcloud $latest" "" \
+    "- pinned: $pin" \
+    "- offered: $latest, the newest in Google's components manifest. It names no release date: a pin must be at least $min_age_days days old, so look that up first." \
+    "- both files: the manifest gives no digest, so download each and hash it" \
+    "- check its Python range against the image (PythonMin and PythonMax in the pin)" \
+    "- release notes: https://cloud.google.com/sdk/docs/release-notes"
+}
+
+# check NAME: prints nothing for a current pin, or the tool's "## " section for
+# one that is behind.
 check() {
   local name=$1 files pin repo="" url arch try json stable list since tag published day v top best="" best_day="" pinned=""
   [[ $name =~ $name_re ]] || refuse "unexpected tool name"
   files=$(printf '%s\n' "$rows" | awk -F '\t' -v n="$name" '$1 == n')
   pin=$(printf '%s\n' "$files" | awk -F '\t' 'NR == 1 { print $2 }')
   [[ $pin =~ $version_re ]] || refuse "unexpected pinned version" "$pin"
+  if [ "$name" = gcloud ]; then
+    check_gcloud "$pin" "$files"
+    return 0
+  fi
 
   while IFS=$'\t' read -r _ _ arch url; do
     if [[ $url =~ $github_re ]] && [ "${BASH_REMATCH[2]}" = "$pin" ] &&
       { [ -z "$repo" ] || [ "$repo" = "${BASH_REMATCH[1]}" ]; }; then
       repo=${BASH_REMATCH[1]}
-    elif [ "$name" = gcloud ]; then
-      echo "- $name (pinned $pin): not a GitHub release. Check its Python range against the image."
-      return 0
     else
       refuse "its download address is not a release of the pinned version"
     fi
@@ -189,7 +223,7 @@ check() {
   printf '%s\n' "$section"
 }
 
-behind=0 failed=0 sections="" by_hand="" unchecked=""
+behind=0 failed=0 sections="" unchecked=""
 names=$(printf '%s\n' "$rows" | cut -f 1 | uniq)
 for name in $names; do
   # A subshell, so that a failure ends this tool's check and no other. Not
@@ -211,17 +245,14 @@ for name in $names; do
     sections+=$'\n'"$result"$'\n'
     behind=$((behind + 1))
     ;;
-  "- "*) by_hand+="$result"$'\n' ;;
   esac
 done
 
-[ -z "$by_hand" ] || by_hand=$'## Check by hand\n\n'"$by_hand"
 [ -z "$unchecked" ] || unchecked=$'## Could not check\n\n'"$unchecked"
 if [ "$behind" -gt 0 ]; then
   if [ "$behind" -eq 1 ]; then title="$prefix 1 pin is behind"; else title="$prefix $behind pins are behind"; fi
-  body="A newer stable release, at least $min_age_days days old, is out for these pins of \`internal/library/shipped_tools.go\`."$'\n'
+  body="A newer release is out for these pins of \`internal/library/shipped_tools.go\`. A GitHub release is listed once it is $min_age_days days old; gcloud's age is not checked here."$'\n'
   body+="$sections"
-  [ -z "$by_hand" ] || body+=$'\n'"$by_hand"
   [ -z "$unchecked" ] || body+=$'\n'"$unchecked"
   body+=$'\n'"## To bump (a reviewed change, never automatic)
 
@@ -232,11 +263,10 @@ if [ "$behind" -gt 0 ]; then
 This issue is updated by the weekly shipped-tools workflow and closed once the pins catch up."
 elif [ "$failed" -gt 0 ]; then
   if [ "$failed" -eq 1 ]; then title="$prefix 1 tool could not be checked"; else title="$prefix $failed tools could not be checked"; fi
-  body=${by_hand:+"$by_hand"$'\n'}${unchecked%$'\n'}
+  body=${unchecked%$'\n'}
 else
   title="$prefix no pin is behind"
-  body="Every pin that was checked is current."
-  [ -z "$by_hand" ] || body+=$'\n\n'"${by_hand%$'\n'}"
+  body="Every pin is current."
 fi
 
 printf '%s\n\n%s\n' "$title" "$body"
@@ -247,11 +277,10 @@ keep() {
   [ "$behind" -gt 0 ] || [ "$failed" -eq 0 ] || return 0
   # Search by title (the repo has more open issues than one page holds) and only
   # ever touch the bot's own issue, never a human one with the same title.
-  local found open="" names_gcloud=""
-  found=$(gh issue list --state open --author app/github-actions --limit 20 \
-    --search 'in:title "Shipped tools:"' --json number,title,body \
-    --jq '[.[] | select(.title | test("^Shipped tools: [0-9]+ pins? (is|are) behind$"))][0] // empty | "\(.number) \(.body // "" | contains("gcloud"))"')
-  [ -z "$found" ] || read -r open names_gcloud <<<"$found"
+  local open
+  open=$(gh issue list --state open --author app/github-actions --limit 20 \
+    --search 'in:title "Shipped tools:"' --json number,title \
+    --jq '[.[] | select(.title | test("^Shipped tools: [0-9]+ pins? (is|are) behind$"))][0].number // empty')
   if [ "$behind" -gt 0 ]; then
     if [ -n "$open" ]; then
       gh issue edit "$open" --title "$title" --body "$body"
@@ -259,12 +288,7 @@ keep() {
       gh issue create --title "$title" --body "$body"
     fi
   elif [ -n "$open" ]; then
-    # Nothing here reads gcloud's releases, so it may still be behind.
-    if [ -n "$by_hand" ] && [ "$names_gcloud" = true ]; then
-      echo "Issue #$open stays open: it names gcloud, which is not checked here."
-    else
-      gh issue close "$open" --comment "$body"$'\n\n'"Closed by the weekly check."
-    fi
+    gh issue close "$open" --comment "$body"$'\n\n'"Closed by the weekly check."
   fi
 }
 if [ -n "$keep_issue" ]; then keep; fi

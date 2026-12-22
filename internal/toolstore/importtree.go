@@ -470,14 +470,44 @@ func (s *importStream) checkEnd() error {
 // whose programs need settings of CuliBox to run.
 type WrapperCode string
 
-// WrapperNone is a tool whose programs run as they are.
-const WrapperNone WrapperCode = ""
+const (
+	// WrapperNone is a tool whose programs run as they are.
+	WrapperNone WrapperCode = ""
+	// WrapperGcloud is gcloud on the image's Python.
+	WrapperGcloud WrapperCode = "gcloud"
+)
 
-// MakeBin makes the bin/ folder of the imported tree rel: one link per named
+// gcloudWrapper is what every program of gcloud is started through:
+//
+//   - CLOUDSDK_PYTHON: gcloud ships without the Python it bundles, and looks for
+//     that one unless told;
+//   - CLOUDSDK_CONFIG: its settings folder, in the box home;
+//   - the two CLOUDSDK_ switches: the store is read-only and the pin is exact,
+//     so it neither looks for updates nor reports usage;
+//   - PYTHONPYCACHEPREFIX: Python cannot keep what it compiles beside the
+//     read-only files. The full source path goes below the prefix, so two
+//     versions never share a file.
+const gcloudWrapper = `#!/bin/sh
+export CLOUDSDK_PYTHON=/usr/bin/python3
+export CLOUDSDK_CONFIG="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
+export CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true
+export CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=true
+export PYTHONPYCACHEPREFIX="$HOME/.cache/culibox-tools/pycache"
+`
+
+// MakeBin makes the bin/ folder of the imported tree rel: one entry per named
 // program, and nothing for the other programs the tool holds. A program is a file
-// that can be run, or a link that ends at one, both inside files/.
-func MakeBin(root *os.Root, rel string, programs []Program, wrapper WrapperCode) error {
-	if wrapper != WrapperNone {
+// that can be run, or a link that ends at one, both inside files/. Its entry is a
+// link to it, or with a wrapper a script that starts it where a box sees it,
+// below entry and vid. A tool without a wrapper needs neither.
+func MakeBin(root *os.Root, rel, entry, vid string, programs []Program, wrapper WrapperCode) error {
+	switch wrapper {
+	case WrapperNone:
+	case WrapperGcloud:
+		if !ValidName(entry) || !ValidVid(vid) {
+			return fmt.Errorf("toolstore: the wrapper %q needs an entry and a version, not %q and %q", wrapper, entry, vid)
+		}
+	default:
 		return fmt.Errorf("toolstore: no wrapper %q", wrapper)
 	}
 	if len(programs) == 0 {
@@ -518,12 +548,33 @@ func MakeBin(root *os.Root, rel string, programs []Program, wrapper WrapperCode)
 		return fmt.Errorf("toolstore: make the bin folder: %w", err)
 	}
 	for _, p := range programs {
-		if err := root.Symlink("../"+filesDir+"/"+p.Path, bin+"/"+p.Name); err != nil {
-			return fmt.Errorf("toolstore: link a program: %w", diskCause(err))
+		if wrapper == WrapperNone {
+			err = root.Symlink("../"+filesDir+"/"+p.Path, bin+"/"+p.Name)
+		} else {
+			// Only the template and checked names go into the script, never
+			// anything a download holds.
+			at := path.Join(programsBoxDir, entry, vid, filesDir, p.Path)
+			err = writeScript(root, bin+"/"+p.Name, gcloudWrapper+"exec "+shellQuote(at)+` "$@"`+"\n")
+		}
+		if err != nil {
+			return fmt.Errorf("toolstore: add a program: %w", diskCause(err))
 		}
 	}
 	return nil
 }
+
+// writeScript makes a script that can be run, with the mode the store keeps.
+func writeScript(root *os.Root, name, text string) error {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Chmod(0o500), f.Close())
+}
+
+// shellQuote is s as one word of a shell script, with nothing in it expanded.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // splitToolPath takes a relative path apart. It refuses every spelling with a
 // second meaning: absolute, "." and ".." and empty parts, and text plainToolText

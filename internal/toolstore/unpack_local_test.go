@@ -156,7 +156,7 @@ func TestUnpackScriptLocal(t *testing.T) {
 		if want := []string{"doc/LICENSE", "tofu*"}; !reflect.DeepEqual(names, want) {
 			t.Errorf("files = %q, want %q", names, want)
 		}
-		if err := MakeBin(root, treeRel, []Program{{"tofu", "latest"}}, WrapperNone); err != nil {
+		if err := MakeBin(root, treeRel, "", "", []Program{{"tofu", "latest"}}, WrapperNone); err != nil {
 			t.Error(err)
 		}
 	})
