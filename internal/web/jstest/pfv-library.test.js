@@ -1351,3 +1351,24 @@ test("tools: an answer ends a long wait that was set while the list could not be
     assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000], name);
   }
 });
+
+test("tools: the Library tab's list starts no ask for a project page that was never opened", async () => {
+  const clock = fakeTimers();
+  const t = page({ setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout });
+  t.box.fresh = toolsIn(); // eksctl installs
+  t.run("libState.entries = fresh; libtAfterRender({})");
+  await settle();
+  assert.strictEqual(clock.timers.length, 1, "the tab's own look at the list, and no second one");
+  assert.deepStrictEqual(t.box.libGets, []);
+});
+
+test("tools: a long wait set before any answer of the page's own still ends with the tab's list", async () => {
+  const clock = fakeTimers();
+  const t = page({ setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, libFail: new Error("fetch failed") });
+  t.box.fresh = toolsIn();
+  t.run("libState.entries = fresh; pflWatch()");
+  await fire(clock);
+  assert.deepStrictEqual(clock.timers.map((x) => x.ms), [4000]);
+  t.run("pflAdopt(libState.entries)");
+  assert.deepStrictEqual(clock.timers.map((x) => x.ms), [2000]);
+});

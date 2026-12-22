@@ -88,13 +88,15 @@ function pflLoad(force, quiet) {
 
 // pflAdopt: the Library tab read the list (librarytools.js). A list kept here is older, and would still miss a tool installed there.
 function pflAdopt(entries) {
+  const waiting = pflPollTimer !== null;
   pflAnswered();
   if (pflLoaded && Array.isArray(entries)) {
     const before = JSON.stringify(pflCache);
     pflCache = entries.filter((e) => e && typeof e === "object");
     if (JSON.stringify(pflCache) !== before) pflLanded(false);
   }
-  pflWatch();
+  // A project page that was never opened asks for nothing: the tab's own look at the list is enough.
+  if (waiting || pflLoaded) pflWatch();
 }
 
 // pflReask: the list as it is from now on: an answer already on its way was asked too early to count.
