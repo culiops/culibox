@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS session_rollup (
   cache_creation INTEGER NOT NULL DEFAULT 0,
   cache_creation_1h INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
+  est_usd REAL NOT NULL DEFAULT 0,
   prompts INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, session_id, project, model)
 );
@@ -133,8 +134,9 @@ func Open(path string) (*Store, error) {
 // per-message cost and the 1h cache-write split, and counts each message once;
 // rollups written before that (version 0) are ~2x inflated and are rebuilt.
 // Version 3 adds session_dim, driver_rollup and ingest_state.backfilled and keeps
-// every existing row.
-const schemaVersion = 3
+// every existing row. Version 4 adds session_rollup.est_usd, the part of cost_usd
+// that was priced at a fallback rate, and keeps every existing row and cost.
+const schemaVersion = 4
 
 // migrate brings a DB to schemaVersion.
 //
@@ -144,10 +146,13 @@ const schemaVersion = 3
 // old DB is first copied to <path>.pre-dedupe.bak through SQLite (VACUUM INTO — a
 // consistent snapshot that includes the WAL, safe while the DB is live). The
 // backup is made once and never overwritten. If it cannot be made, nothing is
-// dropped and the error is returned. That path creates the current (v3) schema.
+// dropped and the error is returned. That path creates the current (v4) schema.
 //
-// A v2 DB is only added to: its session_rollup history may outlive the
-// transcripts it came from, so nothing is dropped or rewritten (migrateV2ToV3).
+// A v2 or v3 DB is only added to: its session_rollup history may outlive the
+// transcripts it came from, so nothing is dropped or rewritten. The steps chain,
+// and each one stamps its own number: v2 -> v3 (migrateV2ToV3), then v3 -> v4
+// (migrateV3ToV4). A crash between them leaves a v3 DB that takes the second step
+// on the next start. The rebuild never runs for a v2 or newer DB.
 func migrate(db *sql.DB, path string) error {
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
@@ -158,9 +163,13 @@ func migrate(db *sql.DB, path string) error {
 		return nil
 	case version < 2:
 		return migrateRebuild(db, path)
-	default:
-		return migrateV2ToV3(db, path)
 	}
+	if version < 3 {
+		if err := migrateV2ToV3(db, path); err != nil {
+			return err
+		}
+	}
+	return migrateV3ToV4(db)
 }
 
 // migrateRebuild is the pre-v2 path: back up, drop the analytics tables, create
@@ -228,13 +237,42 @@ func migrateV2ToV3(db *sql.DB, path string) error {
 			return fmt.Errorf("add ingest_state.backfilled: %w", err)
 		}
 	}
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	log.Printf("analytics: schema v3 — added session and cost-driver tables, kept all rows (backup %s)", bak)
+	return nil
+}
+
+// migrateV3ToV4 adds session_rollup.est_usd and sets user_version = 4, in one
+// transaction. Nothing is dropped, rewritten or backed up: the column is added
+// with a default of 0, and cost_usd is not touched (history is never repriced; a
+// row from before this version simply has no estimated part on record).
+func migrateV3ToV4(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var has int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('session_rollup') WHERE name='est_usd'`).Scan(&has); err != nil {
+		return fmt.Errorf("inspect session_rollup: %w", err)
+	}
+	if has == 0 {
+		if _, err := tx.Exec(`ALTER TABLE session_rollup ADD COLUMN est_usd REAL NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add session_rollup.est_usd: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	log.Printf("analytics: schema v4 — added the estimated-cost column, kept all rows and costs")
 	return nil
 }
 
@@ -468,8 +506,8 @@ func (s *Store) Apply(sessionID, project, path string, info RootInfo, p *Parsed,
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 
 	const upsertSession = `
-INSERT INTO session_rollup(day,session_id,project,model,input_tokens,output_tokens,cache_read,cache_creation,cache_creation_1h,cost_usd,prompts)
-VALUES(?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO session_rollup(day,session_id,project,model,input_tokens,output_tokens,cache_read,cache_creation,cache_creation_1h,cost_usd,est_usd,prompts)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(day,session_id,project,model) DO UPDATE SET
   input_tokens=input_tokens+excluded.input_tokens,
   output_tokens=output_tokens+excluded.output_tokens,
@@ -477,10 +515,11 @@ ON CONFLICT(day,session_id,project,model) DO UPDATE SET
   cache_creation=cache_creation+excluded.cache_creation,
   cache_creation_1h=cache_creation_1h+excluded.cache_creation_1h,
   cost_usd=cost_usd+excluded.cost_usd,
+  est_usd=est_usd+excluded.est_usd,
   prompts=prompts+excluded.prompts`
 	for k, t := range p.Tokens {
 		if _, err := tx.Exec(upsertSession, k.Day, sessionID, project, k.Model,
-			t.Input, t.Output, t.CacheRead, t.CacheCreation, t.CacheWrite1h, t.Cost, t.Prompts); err != nil {
+			t.Input, t.Output, t.CacheRead, t.CacheCreation, t.CacheWrite1h, t.Cost, t.Est, t.Prompts); err != nil {
 			return fmt.Errorf("session upsert: %w", err)
 		}
 	}
@@ -769,6 +808,7 @@ type DayModelRow struct {
 	CacheCreation int64   `json:"cacheCreation"`
 	Prompts       int64   `json:"prompts"`
 	Cost          float64 `json:"costUsd"`
+	Est           float64 `json:"estUsd"` // the part of Cost priced at a fallback rate
 }
 
 // ModelRow aggregates one model across the whole window (all days/projects),
@@ -782,6 +822,7 @@ type ModelRow struct {
 	Prompts       int64   `json:"prompts"`
 	Sessions      int64   `json:"sessions"`
 	Cost          float64 `json:"costUsd"`
+	Est           float64 `json:"estUsd"` // the part of Cost priced at a fallback rate
 }
 
 // ProjectRow is one (project, model) aggregate over the window. Returning the
@@ -856,7 +897,7 @@ func (s *Store) ByDayModel(from, to string, w Where) ([]DayModelRow, error) {
 	src, and, wargs := w.source("session_rollup")
 	rows, err := s.db.Query(`
 SELECT r.day, r.model,
-  SUM(r.input_tokens), SUM(r.output_tokens), SUM(r.cache_read), SUM(r.cache_creation), SUM(r.prompts), SUM(r.cost_usd)
+  SUM(r.input_tokens), SUM(r.output_tokens), SUM(r.cache_read), SUM(r.cache_creation), SUM(r.prompts), SUM(r.cost_usd), SUM(r.est_usd)
 FROM `+src+` WHERE r.day BETWEEN ? AND ?`+and+`
 GROUP BY r.day, r.model ORDER BY r.day, r.model`, append([]any{from, to}, wargs...)...)
 	if err != nil {
@@ -866,7 +907,7 @@ GROUP BY r.day, r.model ORDER BY r.day, r.model`, append([]any{from, to}, wargs.
 	var out []DayModelRow
 	for rows.Next() {
 		var r DayModelRow
-		if err := rows.Scan(&r.Day, &r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheCreation, &r.Prompts, &r.Cost); err != nil {
+		if err := rows.Scan(&r.Day, &r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheCreation, &r.Prompts, &r.Cost, &r.Est); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -881,7 +922,7 @@ func (s *Store) ByModel(from, to string, w Where) ([]ModelRow, error) {
 	src, and, wargs := w.source("session_rollup")
 	rows, err := s.db.Query(`
 SELECT r.model,
-  SUM(r.input_tokens), SUM(r.output_tokens), SUM(r.cache_read), SUM(r.cache_creation), SUM(r.prompts), SUM(r.cost_usd),
+  SUM(r.input_tokens), SUM(r.output_tokens), SUM(r.cache_read), SUM(r.cache_creation), SUM(r.prompts), SUM(r.cost_usd), SUM(r.est_usd),
   COUNT(DISTINCT r.session_id || char(31) || r.project)
 FROM `+src+` WHERE r.day BETWEEN ? AND ?`+and+`
 GROUP BY r.model`, append([]any{from, to}, wargs...)...)
@@ -892,7 +933,7 @@ GROUP BY r.model`, append([]any{from, to}, wargs...)...)
 	var out []ModelRow
 	for rows.Next() {
 		var r ModelRow
-		if err := rows.Scan(&r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheCreation, &r.Prompts, &r.Cost, &r.Sessions); err != nil {
+		if err := rows.Scan(&r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheCreation, &r.Prompts, &r.Cost, &r.Est, &r.Sessions); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -902,6 +943,17 @@ GROUP BY r.model`, append([]any{from, to}, wargs...)...)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Cost > out[j].Cost })
 	return out, nil
+}
+
+// EstInRange returns the part of the cost in [from,to] (inclusive) that was
+// priced at a fallback rate, over the sessions w selects.
+func (s *Store) EstInRange(from, to string, w Where) (float64, error) {
+	src, and, wargs := w.source("session_rollup")
+	var est float64
+	err := s.db.QueryRow(`
+SELECT COALESCE(SUM(r.est_usd), 0)
+FROM `+src+` WHERE r.day BETWEEN ? AND ?`+and, append([]any{from, to}, wargs...)...).Scan(&est)
+	return est, err
 }
 
 // ByProject returns per-(project, model) aggregates over the window, each with a

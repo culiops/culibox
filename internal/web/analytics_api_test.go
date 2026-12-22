@@ -31,15 +31,21 @@ func analyticsTranscript(sid string, models ...string) string {
 // ingested two sessions ("abc" on one model, "def" on two), plus a cookie.
 func analyticsServer(t *testing.T) (*Server, http.Handler, *http.Cookie) {
 	t.Helper()
+	return analyticsServerWith(t, map[string][]string{
+		"abc": {"claude-opus-4-8"},
+		"def": {"claude-opus-4-8", "claude-sonnet-4-6"},
+	})
+}
+
+// analyticsServerWith is analyticsServer over the given sessions (id -> models).
+func analyticsServerWith(t *testing.T, sessions map[string][]string) (*Server, http.Handler, *http.Cookie) {
+	t.Helper()
 	projects := filepath.Join(t.TempDir(), "projects")
 	dir := filepath.Join(projects, "-p")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for sid, models := range map[string][]string{
-		"abc": {"claude-opus-4-8"},
-		"def": {"claude-opus-4-8", "claude-sonnet-4-6"},
-	} {
+	for sid, models := range sessions {
 		if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(analyticsTranscript(sid, models...)), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -212,5 +218,85 @@ func TestSessionCostsLiveId(t *testing.T) {
 	e := analyticsJSON(t, h, ck, "/api/analytics/session-costs?from=2020-01-01&to=2020-01-02")
 	if string(e["sessions"]) != "[]" || string(e["modelCosts"]) != "[]" {
 		t.Errorf("empty window: sessions=%s modelCosts=%s, want []", e["sessions"], e["modelCosts"])
+	}
+}
+
+// The pricing endpoint reports where the prices came from, how the daily read
+// stands (the state func the server was given, read and never fetched), and the
+// estimated part of the cost in the window.
+func TestAnalyticsPricingEndpoint(t *testing.T) {
+	t.Cleanup(analytics.UseBuiltinPrices)
+	analytics.UseBuiltinPrices()
+	// "claude-opus-5-9" has no exact key: only the family word prices it, so its
+	// whole cost is the estimated part. "claude-opus-4-8" is exact.
+	s, h, ck := analyticsServerWith(t, map[string][]string{
+		"abc": {"claude-opus-4-8"},
+		"def": {"claude-opus-5-9"},
+	})
+	calls := 0
+	s.PricesState = func() string { calls++; return "unreachable" }
+
+	m := analyticsJSON(t, h, ck, "/api/analytics/pricing"+aWin)
+	anWantKeys(t, m, "source", "readAt", "state", "estUsd")
+	if len(m) != 4 {
+		t.Errorf("response has %d fields, want exactly 4: %v", len(m), m)
+	}
+	var source, readAt, state string
+	var est float64
+	for k, dst := range map[string]any{"source": &source, "readAt": &readAt, "state": &state, "estUsd": &est} {
+		if err := json.Unmarshal(m[k], dst); err != nil {
+			t.Fatalf("%s: %v", k, err)
+		}
+	}
+	now := analytics.PricingNow()
+	if source != now.Source || source != "builtin" {
+		t.Errorf("source = %q, want %q", source, now.Source)
+	}
+	if want := now.ReadAt.Format("2006-01-02"); readAt != want {
+		t.Errorf("readAt = %q, want %q", readAt, want)
+	}
+	if state != "unreachable" {
+		t.Errorf("state = %q, want the func's answer", state)
+	}
+	// 1000 input + 200 output tokens of the fallback model, all of it estimated.
+	rows, err := s.Analytics.ByModel("2026-08-01", "2026-08-31", analytics.Where{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantEst float64
+	for _, r := range rows {
+		wantEst += r.Est
+	}
+	if est <= 0 || est != wantEst {
+		t.Errorf("estUsd = %v, want %v (> 0)", est, wantEst)
+	}
+	// The where filter narrows it like it narrows every other endpoint: the
+	// estimated session is not the one that ran in the box (none did).
+	m = analyticsJSON(t, h, ck, "/api/analytics/pricing"+aWin+"&where=box")
+	if string(m["estUsd"]) != "0" {
+		t.Errorf("estUsd with where=box = %s, want 0", m["estUsd"])
+	}
+	if calls != 2 {
+		t.Errorf("state func called %d times for 2 requests, want 2 (a read, never a fetch)", calls)
+	}
+	anWantReadOnly(t, h, ck, "/api/analytics/pricing")
+}
+
+// With no state func the state is the empty string, and with analytics off the
+// route does not exist, as for every other analytics route.
+func TestAnalyticsPricingWithoutStateFunc(t *testing.T) {
+	_, h, ck := analyticsServer(t)
+	m := analyticsJSON(t, h, ck, "/api/analytics/pricing"+aWin)
+	if string(m["state"]) != `""` {
+		t.Errorf("state = %s, want the empty string", m["state"])
+	}
+	off, _ := routedServer(t)
+	oh := off.Handler()
+	if w := analyticsReq(oh, "GET", "/api/analytics/pricing"+aWin, issueCookie(t, off)); w.Code == http.StatusOK {
+		t.Errorf("GET /api/analytics/pricing with analytics off = 200, want it to answer as /summary does")
+	}
+	if a, b := analyticsReq(oh, "GET", "/api/analytics/pricing"+aWin, issueCookie(t, off)).Code,
+		analyticsReq(oh, "GET", "/api/analytics/summary"+aWin, issueCookie(t, off)).Code; a != b {
+		t.Errorf("pricing with analytics off = %d, summary = %d, want the same", a, b)
 	}
 }

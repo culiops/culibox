@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 	"io/fs"
 	"os"
@@ -788,6 +789,19 @@ func TestSchemaCapIs64KiB(t *testing.T) {
 	err := Validate(m, files)
 	if err == nil || !strings.Contains(err.Error(), "too big (over 64 KiB)") {
 		t.Fatalf("a schema over 64 KiB: %v", err)
+	}
+}
+
+// config.ValidModelID and ValidModel are two copies of one shape (config cannot
+// import manifest); the same table must give the same answer from both.
+func TestModelShapeMatchesConfig(t *testing.T) {
+	for _, s := range []string{
+		"opus", "claude-opus-5-6", "opus[1m]", "claude-haiku-4-5-20251001", "a", strings.Repeat("a", 64),
+		"", "-opus", "--model", "Claude-Opus", "opus 5", "opus;rm", "$(evil)", "a/b", "opus\n", strings.Repeat("a", 65),
+	} {
+		if got, want := ValidModel(s), config.ValidModelID(s); got != want {
+			t.Errorf("ValidModel(%q) = %v, config.ValidModelID = %v", s, got, want)
+		}
 	}
 }
 

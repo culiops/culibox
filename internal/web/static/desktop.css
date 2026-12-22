@@ -1996,6 +1996,8 @@
      same fields only set the border, so they gain the shadow. */
   #spawn :is(select, textarea, input:not([type=checkbox]):not([type=radio])):focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   #spawn-ws-input:focus, #spawn textarea:focus { box-shadow: 0 0 0 1px var(--accent); }
+  /* A typed model id that does not fit keeps the red border while it has the focus, as the project page's invalid fields do. */
+  #spawn .opt-custom > input.is-bad:focus-visible { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
   /* The submit is app.css's filled primary; its hover is the kit's (F11). */
   #spawn button[type="submit"]:where(:not(:disabled)):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
   /* Blocked (boxes unavailable, #142): aria-disabled, so the reason stays in its title; no hover lift. */
@@ -3366,6 +3368,8 @@
   #page-host > #analytics-modal.as-page .an-sw { display: inline-block; width: 8px; height: 8px; flex: none; }
   /* The footnote is a plain line: the section's 8px gap sets it off the card. */
   #page-host > #analytics-modal.as-page .an-foot { margin: 0; }
+  /* The range line (analytics.js anRender) opens the body of every view, as a footnote does its end: a step above the first card. */
+  #page-host > #analytics-modal.as-page #analytics-body > .an-estline { margin: 0 0 var(--sp-3); }
   /* Cost by model and by project (§B7): label, track, value; 22px rows with no separators. The track is the kit's .meter (4px, radius
      2, on --line), the fills are placed by the script. The project card's label column is 184px. */
   #page-host > #analytics-modal.as-page #analytics-body > .an-pgrid { margin-bottom: var(--sp-4); }

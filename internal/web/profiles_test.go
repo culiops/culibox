@@ -1575,3 +1575,53 @@ func TestLibraryAuditListsTokens(t *testing.T) {
 		t.Fatalf("a save that changes only the tokens must write a row: %q", rows)
 	}
 }
+
+// A profile view carries allowCustom for the options whose definition allows a typed value, so the picker can draw "Other...". The
+// list is built the production way (config.Load adds the built-ins). ProfileOption is the only struct that copies an OptionDef; the
+// JSON key is camelCase here, where GET /api/options sends the definition itself as allow_custom.
+func TestViewsCarryAllowCustom(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := []config.AgentConfig{{Name: "c", Bin: "claude"}}
+	m := NewProfileManager(seeds, cfg.Options, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	views := m.Views()
+	if len(views) != 1 {
+		t.Fatalf("views = %d", len(views))
+	}
+	custom := map[string]bool{}
+	for _, o := range views[0].Options {
+		custom[o.Key] = o.AllowCustom
+	}
+	if !custom["model"] {
+		t.Errorf("the model option does not carry allowCustom: %v", custom)
+	}
+	if v, ok := custom["effort"]; !ok || v {
+		t.Errorf("effort carries allowCustom=%v (offered %v), want offered and false", v, ok)
+	}
+	raw, err := json.Marshal(views[0].Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range wire {
+		switch o["key"] {
+		case "model":
+			if o["allowCustom"] != true {
+				t.Errorf("model on the wire: %v", o)
+			}
+		case "effort":
+			if _, has := o["allowCustom"]; has {
+				t.Errorf("effort carries an allowCustom key: %v", o)
+			}
+		}
+	}
+}

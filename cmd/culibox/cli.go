@@ -362,6 +362,9 @@ type shutdownSteps struct {
 	// StopImageCheck cancels the daily box image check and waits for it. It makes
 	// network calls only, so its order among the others does not matter.
 	StopImageCheck func()
+	// StopModelCatalog cancels the daily read of the pricing page and waits for
+	// it. It makes network calls only, so its order among the others does not matter.
+	StopModelCatalog func()
 	// StopUpdateCheck cancels the daily release check and waits for it. It makes
 	// network calls only, so its order among the others does not matter. Nil when
 	// it does not run (not a release build, or update_check is off).
@@ -448,6 +451,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopImageCheck != nil {
 		s.StopImageCheck()
+	}
+	if s.StopModelCatalog != nil {
+		s.StopModelCatalog()
 	}
 	if s.StopUpdateCheck != nil {
 		s.StopUpdateCheck()

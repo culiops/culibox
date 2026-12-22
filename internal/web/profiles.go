@@ -35,7 +35,10 @@ type ProfileOption struct {
 	Label   string   `json:"label"`
 	Type    string   `json:"type"`
 	Choices []string `json:"choices,omitempty"`
-	Value   any      `json:"value"`
+	// AllowCustom marks an enum that also takes a typed value (OptionDef.AllowCustom): the picker ends its list with
+	// "Other..." and a text field. GET /api/options sends the definition itself, where the key is allow_custom.
+	AllowCustom bool `json:"allowCustom,omitempty"`
+	Value       any  `json:"value"`
 	// Tier is the lowest tier the option runs on ("box" = only in a box); ""
 	// means every tier. The UI dims a box-only row when the Host card is picked.
 	Tier string `json:"tier,omitempty"`
@@ -1073,7 +1076,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 				v = ""
 			}
 			pv.Options = append(pv.Options, ProfileOption{
-				Key: def.Key, Label: def.Label, Type: def.Type, Choices: def.Choices, Value: v, Tier: def.Tier,
+				Key: def.Key, Label: def.Label, Type: def.Type, Choices: def.Choices, AllowCustom: def.AllowCustom, Value: v, Tier: def.Tier,
 				Bypass: config.IsLegacyBypassDef(def),
 			})
 		}

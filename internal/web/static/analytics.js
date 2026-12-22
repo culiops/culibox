@@ -80,6 +80,7 @@ function normModels(rows) {
         cacheRead: r.cacheRead || 0, cacheCreation: r.cacheCreation || 0,
         tokens, prompts: r.prompts || 0, sessions: r.sessions || 0,
         cost: r.costUsd || 0,
+        est: r.estUsd || 0, // the part of cost priced at a family's fallback rate (anEstMark)
         outPerPrompt: r.prompts ? Math.round((r.output || 0) / r.prompts) : 0,
       };
     })
@@ -89,17 +90,18 @@ function normModels(rows) {
 // collapseZeroCost: fold every $0-cost model (unknown/synthetic families — they
 // price to exactly 0) into a single "other (unpriced)" row, so the model views
 // aren't cluttered with rows that cost nothing. Activity is annotated, not hidden:
-// the other row keeps the summed tokens/prompts/sessions. Input is normModels output.
+// the other row keeps the summed tokens/prompts/sessions (and est). Input is normModels output.
 function collapseZeroCost(rows) {
   const priced = [], zero = [];
   for (const r of rows || []) (r.cost > 0 ? priced : zero).push(r);
   if (!zero.length) return priced;
   const other = {
-    model: "other (unpriced)", cost: 0,
+    model: "other (unpriced)", cost: 0, est: 0,
     input: 0, output: 0, cacheRead: 0, cacheCreation: 0,
     tokens: 0, prompts: 0, sessions: 0, outPerPrompt: 0,
   };
   for (const z of zero) {
+    other.est += z.est || 0;
     other.input += z.input || 0; other.output += z.output || 0;
     other.cacheRead += z.cacheRead || 0; other.cacheCreation += z.cacheCreation || 0;
     other.tokens += z.tokens || 0; other.prompts += z.prompts || 0; other.sessions += z.sessions || 0;
@@ -283,7 +285,65 @@ const AN_COPY = {
     sessionsTitle: "A session that used several models counts once in each.",
     note: "Descriptive only: a difference between models reflects the tasks you gave each one, not model quality. \"other (unpriced)\" are models with no published rate; their tokens are counted, their value is not.",
   },
+  // What is an estimate and where the prices came from (Task 8). {usd} is a dollar figure, {date} a day.
+  price: {
+    mark: "≈",
+    rowTitle: "Includes {usd} priced at this family's fallback rate: this model had no listed price when its messages were read.",
+    rangeLine: "≈ {usd} of this range was priced at a fallback rate. See Models.",
+    page: "Prices: Anthropic's pricing page, read {date}.",
+    pageNoDate: "Prices: Anthropic's pricing page.",
+    builtin: "Prices: built in ({date}).",
+    builtinNoDate: "Prices: built in.",
+    check: "Daily price check: ",
+    notRun: "The daily price check has not run yet.",
+    nothingNewer: "Anthropic's pricing page was read and has nothing newer.",
+    other: "it could not finish.", // a class this page has no sentence for: still a plain line, never the class's name
+    // One sentence per failure class (modelcatalog/cache.go Class*; a jstest reads that file and fails when one has none here).
+    // "ok" is not a failure and has none. no_account_token and store_locked belong to the model list; they are here because Go has them.
+    states: {
+      off: "turned off.",
+      no_account_token: "no account token is saved, so it cannot ask.",
+      store_locked: "the saved tokens are locked, so it cannot ask.",
+      unreachable: "Anthropic's pricing page could not be reached.",
+      refused: "Anthropic's pricing page refused the request.",
+      bad_answer: "Anthropic's pricing page gave an answer CuliBox could not use.",
+      format_changed: "Anthropic's pricing page has a layout CuliBox does not read yet.",
+    },
+  },
 };
+
+// anEstShown: an estimated part is shown only when it reads as at least $0.01. Under half a cent it would print "≈ $0.00".
+// The one threshold for the row mark, the row title and the range line.
+function anEstShown(n) { return n >= 0.005; }
+
+// anEstMark: "≈" for a normalised model row whose cost includes an estimate that reads as at least $0.01, "" for any other. It
+// prefixes the dollar figure in a right-aligned cell, so the digits keep their column.
+function anEstMark(x) { return x && anEstShown(x.est) ? AN_COPY.price.mark : ""; }
+
+// anPriceSourceLine: the line under the Models table, from GET /api/analytics/pricing's {source, readAt, state}. The page's table
+// says its read date (and a later failure, as the last good table stays in use); the built-in table says its date and why the page
+// is not used: never checked yet, read with nothing newer, or one failure class's sentence. "" when there is no answer.
+function anPriceSourceLine(p) {
+  const C = AN_COPY.price;
+  if (!p || (p.source !== "page" && p.source !== "builtin")) return "";
+  const date = typeof p.readAt === "string" && p.readAt ? p.readAt : "";
+  const state = p.state || "";
+  const failure = () => C.check + (Object.prototype.hasOwnProperty.call(C.states, state) ? C.states[state] : C.other);
+  if (p.source === "page") {
+    const head = date ? C.page.replace("{date}", date) : C.pageNoDate;
+    return !state || state === "ok" ? head : head + " " + failure();
+  }
+  const head = date ? C.builtin.replace("{date}", date) : C.builtinNoDate;
+  if (!state) return head + " " + C.notRun;
+  if (state === "ok") return head + " " + C.nothingNewer;
+  return head + " " + failure();
+}
+
+// anRangeEstLine: the one line the page shows on every view when part of the range on screen was priced at a fallback rate; ""
+// when none was (or there is no answer).
+function anRangeEstLine(p) {
+  return p && anEstShown(p.estUsd) ? AN_COPY.price.rangeLine.replace("{usd}", usd(p.estUsd)) : "";
+}
 
 // anPct: v as a whole percent of total, "59%".
 function anPct(v, total) { return Math.round(v / total * 100) + "%"; }
@@ -370,15 +430,18 @@ function anModelTableRow(x, fold, medians) {
   const other = x.model === "other (unpriced)";
   const ch = cacheHit(x);
   const med = medians ? medians[x.model] : null;
+  const mark = other ? "" : anEstMark(x);
   return {
     other,
-    cost: other ? "—" : usd(x.cost),
+    cost: other ? "—" : mark + usd(x.cost),
     pct: other ? "—" : anPct(x.cost, fold.totalCost),
     sessions: String(x.sessions),
     median: other || med == null ? "—" : usd(med),
     perPrompt: other ? "—" : anPerPrompt(x.cost, x.prompts),
     cache: other || ch == null ? "—" : (ch * 100).toFixed(1) + "%",
     tokens: fmtCompact(x.tokens),
+    // only a marked row has a title: every other row's cells are exactly what they were
+    ...(mark ? { costTitle: AN_COPY.price.rowTitle.replace("{usd}", usd(x.est)) } : {}),
   };
 }
 
@@ -652,7 +715,7 @@ if (typeof module !== "undefined" && module.exports) {
     anCountText, anSessionKpis,
     median, cacheHit, kpiDelta, anOverviewKpis, anWorkspaceRows, anDriverCards, anModelMedians, AN_COPY,
     anWorkspaceRowModel, anWorkspaceTiles, anDriverTiles, anCoverageText,
-    anModelFold, anPct, anWorkspaceBars, anSessionRow,
+    anModelFold, anPct, anWorkspaceBars, anSessionRow, anEstMark, anPriceSourceLine, anRangeEstLine,
     anWhereText, anTabKey, anWhereLabel, anWhereOptions, anDeltaParts, anPerPrompt, anModelTableRow,
     anYTicks, AN_PAGE_CHART, anLegendItems, anXLabels,
   };
@@ -662,7 +725,9 @@ if (typeof module !== "undefined" && module.exports) {
 
 // where: the Where select's key ("" is All: host, box, "box:{profile}"; the API ignores a key it does not know). whereOpts: the
 // select's options for the window, [{key, label, costUsd}]. failed: the newest load failed (data is null until one succeeds).
-const AN = { tab: "overview", from: null, to: null, range: "30d", compare: false, customOpen: false, data: null, where: "", whereOpts: [], failed: false };
+// pricing: GET /api/analytics/pricing for the window on screen ({source, readAt, state, estUsd}); null while a load is in flight, when it
+// failed, or when there is none: then neither the range line nor the source line is drawn.
+const AN = { tab: "overview", from: null, to: null, range: "30d", compare: false, customOpen: false, data: null, where: "", whereOpts: [], failed: false, pricing: null };
 const AN_LOAD_FAILED = "Could not load analytics.";
 
 const RANGES = { "7d": 6, "30d": 29, "90d": 89, all: null };
@@ -761,18 +826,21 @@ async function anLoad() {
   if (anIsPage()) { body.replaceChildren(); done = pendingRegion(body, "Loading…"); }
   else body.replaceChildren(anEmpty("Loading…"));
   anLoadDone = done;
+  AN.pricing = null; // the last window's estimate is not this one's (the body is blanked above, so no line shows)
   try {
     const win = `from=${AN.from}&to=${AN.to}`;
     const q = `${win}&where=${encodeURIComponent(AN.where)}`; // one code path: an empty where is "All"
-    let summary, models, workspaces, sessions, drivers, where;
+    let summary, models, workspaces, sessions, drivers, where, pricing;
     try {
-      [summary, models, workspaces, sessions, drivers, where] = await Promise.all([
+      [summary, models, workspaces, sessions, drivers, where, pricing] = await Promise.all([
         api(`/api/analytics/summary?${q}`),
         api(`/api/analytics/models?${q}`),
         api(`/api/analytics/workspaces?${q}`),
         api(`/api/analytics/session-costs?${q}`),
         api(`/api/analytics/drivers?${q}`),
         api(`/api/analytics/where?${win}`),
+        // The two estimate lines are a note on the figures, not the figures: a failed answer costs the lines, never the window.
+        api(`/api/analytics/pricing?${q}`).catch(() => null),
       ]);
     } catch (_) {
       // The newest load failed: the window it was to replace is dropped with it, so no later draw (a tab switch) shows the figures
@@ -785,6 +853,7 @@ async function anLoad() {
     const byDayModel = (summary && summary.byDayModel) || [];
     const sessRows = (sessions && sessions.sessions) || [];
     AN.whereOpts = (where && where.options) || [];
+    AN.pricing = pricing || null;
     AN.data = {
       from: summary ? summary.from : AN.from,
       to: summary ? summary.to : AN.to,
@@ -860,6 +929,10 @@ function anRender() {
     body.appendChild(anEmpty(!d && AN.failed ? AN_LOAD_FAILED : "No usage recorded in this window. Try a wider range or Re-scan."));
     return;
   }
+  // The range line: first in the body of every view (under the page's toolbar, under the phone's controls), only when some of the
+  // window is an estimate.
+  const estLine = anRangeEstLine(AN.pricing);
+  if (estLine) body.appendChild(anIsPage() ? el("p", "an-foot an-estline t-sm muted", estLine) : anPhoneNote(estLine));
   // The five views are the phone's builders; on the page each hands over to its an...Page builder (anIsPage), both reading AN.data.
   const R = { overview: anOverview, workspaces: anWorkspaces, drivers: anDrivers, sessions: anSessions, models: anModels };
   (R[AN.tab] || anOverview)(body);
@@ -1170,11 +1243,15 @@ function anModels(root) {
     const nm = el("td", c.other ? "dim" : "mono");
     const sw = el("span", "an-swatch"); sw.style.background = anModelColor(d.models, x.model);
     nm.append(sw, document.createTextNode(shortModel(x.model)));
-    tr.append(nm, anTd(c.cost, "num"), anTd(c.pct, "dim num"), anTd(c.sessions, "dim num"), anTd(c.median, "dim num"),
+    const cost = anTd(c.cost, "num an-cost");
+    if (c.costTitle) cost.setAttribute("title", c.costTitle);
+    tr.append(nm, cost, anTd(c.pct, "dim num"), anTd(c.sessions, "dim num"), anTd(c.median, "dim num"),
       anTd(c.perPrompt, "dim num"), anTd(c.cache, "dim num"), anTd(c.tokens, "dim num"));
     tbl.appendChild(tr);
   }
   box.appendChild(anTableWrap(tbl)); sec.appendChild(box); root.appendChild(sec);
+  const src = anPriceSourceLine(AN.pricing);
+  if (src) root.appendChild(anPhoneNote(src));
   root.appendChild(anPhoneNote(AN_COPY.models.note));
 }
 
@@ -1317,14 +1394,19 @@ function anModelsPage(root) {
     const nm = el("td");
     const sw = el("span", "an-swatch"); sw.style.background = anModelColor(d.models, x.model);
     nm.append(sw, el("span", c.other ? "muted" : "mono t-sm", shortModel(x.model)));
-    tr.append(nm, anTd(c.cost, "num w-500"), anTd(c.pct, "num"), anTd(c.sessions, "num"), anTd(c.median, "num"), anTd(c.perPrompt, "num"),
+    const cost = anTd(c.cost, "num w-500");
+    if (c.costTitle) cost.setAttribute("title", c.costTitle);
+    tr.append(nm, cost, anTd(c.pct, "num"), anTd(c.sessions, "num"), anTd(c.median, "num"), anTd(c.perPrompt, "num"),
       anTd(c.cache, "num"), anTd(c.tokens, "num sub"));
     tbl.appendChild(tr);
   }
   const sec = el("section", "an-psec");
   const card = anCard();
   card.appendChild(anTableWrap(tbl));
-  sec.append(card, anFootnote(AN_COPY.models.note));
+  const src = anPriceSourceLine(AN.pricing);
+  sec.append(card);
+  if (src) sec.appendChild(anFootnote(src));
+  sec.appendChild(anFootnote(AN_COPY.models.note));
   root.appendChild(sec);
 }
 

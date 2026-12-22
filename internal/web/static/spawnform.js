@@ -122,6 +122,138 @@ function effectiveBypass(profile, options) {
     || o[BYPASS_OPTION_KEY] === true);
 }
 
+// --- "Other..." on an option that allows a typed value ---------------------------------------------------------------------------------
+// An enum option whose definition says allow_custom (GET /api/options sends the definition itself) or allowCustom (GET /api/profiles
+// copies it into ProfileOption) is drawn as a select that ends in "Other...", with a text field for the value. Three places draw it (the
+// New session form, the project page, the older profile editor), all through optSelectWithCustom. This file holds it, though it builds
+// DOM, because it loads before app.js and profilepage.js and is already in every page harness. The pattern is the server's
+// (config.ValidModelID): the page only says early what the server would refuse; the server decides.
+const OPT_OTHER = "__other__"; // the select's value for "Other...": no valid id has an underscore
+const OPT_CUSTOM_RE = /^[a-z0-9][a-z0-9.\[\]-]{0,63}$/;
+const OPT_CUSTOM_LABEL = "Model id";
+const OPT_CUSTOM_HINT = "An exact version needs a Claude Code new enough to know it.";
+const OPT_CUSTOM_EMPTY = "Type a model id, or pick one from the list.";
+const OPT_CUSTOM_BAD = "That is not a valid model id: use lowercase letters, digits, dots, dashes and square brackets.";
+
+// optAllowsCustom: the option takes a typed value, whichever of the two shapes it arrived in.
+const optAllowsCustom = (opt) => !!opt && (opt.allowCustom === true || opt.allow_custom === true);
+const optCustomOK = (v) => typeof v === "string" && OPT_CUSTOM_RE.test(v);
+
+// optCustomText: what the control holds, as typed: the field's text (trimmed) while Other... is picked, else the select's value.
+function optCustomText(select) {
+  if (select.value === OPT_OTHER && select.customField) return String(select.customField.value || "").trim();
+  return select.value;
+}
+// optCustomValue: what a spawn sends: a typed id only when it fits the pattern, "" when it does not.
+function optCustomValue(select) {
+  const t = optCustomText(select);
+  return select.value === OPT_OTHER && !optCustomOK(t) ? "" : t;
+}
+// optCustomReason: why the control cannot be used as it stands, in a sentence, "" when it can: Other... is picked and its field is empty or
+// holds text that is not an id. A listed choice and (not set) are never held.
+function optCustomReason(select) {
+  if (select.value !== OPT_OTHER) return "";
+  const t = optCustomText(select);
+  if (t === "") return OPT_CUSTOM_EMPTY;
+  return optCustomOK(t) ? "" : OPT_CUSTOM_BAD;
+}
+// optCustomOpenState: the controls under `root` that have Other... picked, as {key: the field's text (trimmed)}: empty and invalid text
+// included, which a value read (optCtrlValue, readForm) cannot say. A re-render of the options from live form state passes it back in
+// (optSelectWithCustom's `other`, optCustomSet's `open`), so an open, empty Other... is not redrawn as the first choice or as (not set).
+function optCustomOpenState(root) {
+  const out = {};
+  if (!root) return out;
+  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
+    if (ctrl.value === OPT_OTHER) out[ctrl.dataset.optkey || ctrl.dataset.key] = optCustomText(ctrl);
+  }
+  return out;
+}
+// optCustomSet: puts a value on the control (a remembered choice, a duplicated session, a kept touch): a listed value on its entry, any
+// other in the field under Other.... open: Other... whatever the value, even a listed one or "" (a re-render keeping what was on screen).
+function optCustomSet(select, value, open) {
+  const v = String(value);
+  if (!select.customField) { select.value = v; return; }
+  const listed = Array.from(select.children).some((o) => o.value === v && o.value !== OPT_OTHER);
+  if (open !== true && (v === "" || listed)) {
+    select.value = v;
+    select.customWrap.hidden = true;
+    return;
+  }
+  select.value = OPT_OTHER;
+  select.customField.value = v;
+  select.customWrap.hidden = false;
+  select.customPaint();
+}
+
+// optSelectWithCustom: the select (the control: its value is a choice, "" or OPT_OTHER) and, on select.customWrap, the labelled text
+// field and its hint, hidden unless Other... is picked: the caller puts both in its layout. `value` is the stored value; one that is
+// not a choice opens on Other... with the field filled, an invalid one too (the field is marked). cfg: none (the text of the entry for
+// "no value", or none for no such entry), other (open on Other... whatever the value), selectClass, fieldClass, badClass (also set on
+// the field while its text is invalid), fieldId, and onChange(text, how) with how "pick" (the select), "type" (each key) or "commit"
+// (the field's change). Every text is set through textContent.
+function optSelectWithCustom(opt, value, cfg) {
+  const c = cfg || {};
+  const v = typeof value === "string" ? value : "";
+  const choices = Array.isArray(opt && opt.choices) ? opt.choices : [];
+  const other = c.other === true || (v !== "" && !choices.includes(v));
+  const select = document.createElement("select");
+  if (c.selectClass) select.className = c.selectClass;
+  const add = (val, text) => {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = text;
+    select.appendChild(o);
+  };
+  if (typeof c.none === "string") add("", c.none);
+  for (const ch of choices) add(ch, ch);
+  add(OPT_OTHER, "Other...");
+  select.value = other ? OPT_OTHER : v;
+  const wrap = document.createElement("div");
+  wrap.className = "opt-custom";
+  wrap.hidden = !other;
+  const lab = document.createElement("label");
+  lab.textContent = OPT_CUSTOM_LABEL;
+  const field = document.createElement("input");
+  field.type = "text";
+  if (c.fieldClass) field.className = c.fieldClass;
+  field.setAttribute("autocomplete", "off");
+  field.setAttribute("spellcheck", "false");
+  field.value = other ? v : "";
+  if (c.fieldId) { field.id = c.fieldId; lab.setAttribute("for", c.fieldId); }
+  const hint = document.createElement("div");
+  hint.className = "opt-custom-hint";
+  hint.textContent = OPT_CUSTOM_HINT;
+  if (c.fieldId) { hint.id = c.fieldId + "-hint"; field.setAttribute("aria-describedby", hint.id); }
+  wrap.append(lab, field, hint);
+  select.dataset.custom = "1";
+  select.customField = field;
+  select.customWrap = wrap;
+  // Marked only for text that is there and does not fit; an empty field is not an error to look at, Start just waits (optCustomBlock).
+  // The line under the field is the reason while there is one, the hint otherwise: the reason is never left to a title or a server round trip.
+  select.customPaint = () => {
+    const t = String(field.value || "").trim();
+    const bad = t !== "" && !optCustomOK(t);
+    field.classList.toggle("is-bad", bad);
+    if (c.badClass) field.classList.toggle(c.badClass, bad);
+    if (bad) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
+    const why = optCustomReason(select);
+    hint.textContent = why || OPT_CUSTOM_HINT;
+    hint.classList.toggle("is-bad", why !== "");
+  };
+  select.customPaint();
+  const say = (how) => { if (c.onChange) c.onChange(optCustomText(select), how); };
+  select.onchange = () => {
+    const open = select.value === OPT_OTHER;
+    wrap.hidden = !open;
+    select.customPaint();
+    say("pick");
+    if (open && typeof field.focus === "function") field.focus();
+  };
+  field.oninput = () => { select.customPaint(); say("type"); };
+  field.onchange = () => say("commit");
+  return select;
+}
+
 // Per-profile memory of the last Start (U2). Pure: no DOM, no storage; app.js reads and writes the string. What a spawn carries
 // forward is a widening decision, so the rules below never carry a choice that lets the agent do more than the profile's own.
 const SPAWN_CHOICES_KEY = "agent-box:spawnChoices";
@@ -200,9 +332,11 @@ function spawnCarryPlan(entry, profile, accounts) {
   const plan = { options: {}, account: undefined, dropped: [] };
   const defOf = (key) => defs.find((o) => o && o.key === key);
   const offers = (o, v) => !!o && o.type === "enum" && typeof v === "string" && v !== "" && Array.isArray(o.choices) && o.choices.includes(v);
+  // An option that takes a typed value (the Model) also keeps a remembered id that is not a choice, when it fits the id pattern.
+  const offersCarried = (o, v) => offers(o, v) || (!!o && o.type === "enum" && optAllowsCustom(o) && optCustomOK(v));
 
   for (const k of SPAWN_CARRY_KEYS) {
-    if (offers(defOf(k), last[k])) plan.options[k] = last[k];
+    if (offersCarried(defOf(k), last[k])) plan.options[k] = last[k];
   }
 
   const modeDef = defOf(PERM_MODE_KEY);
@@ -693,6 +827,7 @@ if (typeof module !== "undefined" && module.exports) {
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
+    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomOpenState, optCustomSet, optSelectWithCustom,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };

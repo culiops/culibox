@@ -33,7 +33,8 @@ type Tok struct {
 	CacheCreation int64 // total of the 5m and 1h cache writes
 	CacheWrite1h  int64 // the 1h part of CacheCreation (the rest is 5m)
 	Prompts       int64
-	Cost          float64 // USD: the sum of MessageCostUSD per counted message
+	Cost          float64 // USD: the sum of MessageCost per counted message
+	Est           float64 // USD: the part of Cost priced at a fallback rate (see MessageCost)
 }
 
 // AttrKey identifies a skill/plugin/MCP attribution bucket. Kind is one of
@@ -405,11 +406,12 @@ func processLine(line []byte, p *Parsed, dd *dedupe, pending map[string]int64, c
 		t.CacheRead += cr
 		t.CacheCreation += cc
 		t.CacheWrite1h += w1h
-		cost := MessageCostUSD(rec.Message.Model, MsgUsage{
+		cost, est := MessageCost(rec.Message.Model, MsgUsage{
 			Input: in, Output: out, CacheRead: cr,
 			CacheWrite5m: cc - w1h, CacheWrite1h: w1h,
 		})
 		t.Cost += cost
+		t.Est += est
 		addDrivers(p, day, &rec, cost, in+out+cr+cc)
 		*cur = rec.Message.Model
 		flushPending(*cur)

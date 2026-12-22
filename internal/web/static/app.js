@@ -4651,6 +4651,9 @@ function renderOptions(src) {
     // Desktop: Model sits beside Effort ("Model · effort", spec 5.6) as a select,
     // which is as narrow as the model name rather than a seg of long names.
     const deskModel = deskModelSlot && o.key === "model" && o.type !== "bool";
+    // An option that takes a typed value (the Model) is always a select ending in "Other...", at any choice count: a seg has no room
+    // for a field, and the list is not the whole answer (spawnform.js optSelectWithCustom).
+    const custom = o.type !== "bool" && optAllowsCustom(o);
     if (o.type === "bool") {
       ctrl = document.createElement("input");
       ctrl.type = "checkbox";
@@ -4660,7 +4663,15 @@ function renderOptions(src) {
       ctrl.onchange = () => { ctrl.dataset.touched = "1"; syncSpawnExtras(false); }; // the bypass warning reads it
     } else {
       const choices = o.choices || [];
-      if (!deskModel && choices.length > 0 && choices.length <= 5) {
+      if (custom) {
+        // A value that is not a choice opens on Other... with the field filled; with no value the agent's own default is the first entry.
+        const pick = optSelectWithCustom(o, startValue, {
+          none: startValue ? undefined : "(agent default)", fieldId: "opt-" + o.key + "-custom",
+          onChange: () => { pick.dataset.touched = "1"; if (typeof syncSpawnGate === "function") syncSpawnGate(); },
+        });
+        ctrl = pick;
+        lbl.htmlFor = "opt-" + o.key;
+      } else if (!deskModel && choices.length > 0 && choices.length <= 5) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
         const seg = ctrl;
@@ -4698,6 +4709,11 @@ function renderOptions(src) {
       ctrl.dataset.legacyLabel = (legacyOpt && (legacyOpt.label || legacyOpt.key)) || legacyKey;
     }
     row.append(lbl, ctrl);
+    // The typed-id field takes a line of its own under the select: the row wraps (the same .opt-note the lines below use).
+    if (ctrl.customWrap) {
+      row.append(ctrl.customWrap);
+      row.className = "opt opt-note";
+    }
     // Lines under the control: what the choice does (the slot is redrawn on every pick), then, for the Claude rules, where it
     // came from. Each slot is a .opt-line (the critical-rm slot turns .warnbox when the in-place card makes it a danger).
     const slot = (name) => {
@@ -4733,6 +4749,7 @@ function renderOptions(src) {
   const advGroup = $("spawn-adv");
   if (advGroup) advGroup.style.display = advRows.length ? "" : "none";
   syncCritRmRow();
+  if (typeof syncSpawnGate === "function") syncSpawnGate(); // a stored id that does not fit holds Start
 }
 // getOptions reads every option's control by [data-key] across the WHOLE
 // form, not just #options — Effort now lives in #effort-slot instead, and a
@@ -4755,7 +4772,20 @@ function getOptions() {
 function optCtrlValue(ctrl) {
   if (ctrl.dataset.type === "bool") return ctrl.checked;
   if (ctrl.classList.contains("seg")) return segValue(ctrl);
+  if (ctrl.dataset.custom === "1") return optCustomValue(ctrl); // a typed id that does not fit is no value
   return ctrl.value;
+}
+// optCustomBlock: why Start (or the editor's Save) waits on an option that takes a typed value ("" for no reason): Other... is picked
+// and its field is empty or holds text that is not an id. root: the form to read, the New session form by default. Read by
+// syncSpawnGate and saveProfile; the field's own typing asks the gate again.
+function optCustomBlock(root) {
+  const form = root || $("spawn");
+  if (!form) return "";
+  for (const ctrl of Array.from(form.querySelectorAll('[data-custom="1"]'))) {
+    const why = optCustomReason(ctrl);
+    if (why) return why;
+  }
+  return "";
 }
 // dialogOptions: getOptions with the Permission mode the dialog SHOWS. An untouched legacy profile sends "" (the profile decides)
 // while the seg reads Bypass, and the bypass decisions (the replies warning, the critical-rm row) follow what the seg reads.
@@ -4924,8 +4954,11 @@ function buildSeg(el, choices, value, onChange) {
 // seeing the alternatives beats saving the space a select would — and
 // anything wider (the built-in Model) stays a plain <select> so it
 // cannot overflow a narrow column. A bool option is always a checkbox.
-function renderPfOptions(current) {
+function renderPfOptions(current, keepOpen) {
   current = current || {};
+  // keepOpen (the command field's re-render, from readForm's values): a Model with Other... open and an empty field is not in those
+  // values, so it is read from the controls on screen and drawn open again (the next Save is held for it, not "not set").
+  const live = keepOpen === true ? optCustomOpenState($("pf-options")) : {};
   const bin = $("pf-bin").value.trim();
   $("pf-options").replaceChildren(...optionDefs.filter((o) => optApplies(o, bin)).map((o) => {
     const row = document.createElement("div");
@@ -4944,7 +4977,11 @@ function renderPfOptions(current) {
       lbl.className = "flab";
       lbl.textContent = o.label || o.key;
       const choices = o.choices || [];
-      if (choices.length > 0 && choices.length <= 3) {
+      if (optAllowsCustom(o)) {
+        // The defs come from GET /api/options, where the key is allow_custom (optAllowsCustom reads both shapes).
+        const open = Object.prototype.hasOwnProperty.call(live, o.key);
+        ctrl = optSelectWithCustom(o, open ? live[o.key] : typeof current[o.key] === "string" ? current[o.key] : "", { none: "(not set)", other: open, selectClass: "fld", fieldClass: "fld", fieldId: "pf-opt-" + o.key + "-custom" });
+      } else if (choices.length > 0 && choices.length <= 3) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
         // A seg has no empty state: "not set" is how a picked value is cleared.
@@ -4966,6 +5003,12 @@ function renderPfOptions(current) {
     ctrl.dataset.optkey = o.key;
     ctrl.dataset.opttype = o.type;
     col.append(lbl, ctrl);
+    if (ctrl.customWrap) {
+      // The Model id label is a field label of this editor too (the same .flab as Model above it).
+      const idLabel = ctrl.customWrap.querySelector("label");
+      if (idLabel) idLabel.className = "flab";
+      col.append(ctrl.customWrap);
+    }
     row.appendChild(col);
     return row;
   }));
@@ -6208,6 +6251,10 @@ function readForm() {
     else if (ctrl.classList.contains("seg")) {
       const v = segValue(ctrl);
       if (v) opts[ctrl.dataset.optkey] = v;
+    } else if (ctrl.dataset.custom === "1") {
+      // The typed id as it stands, valid or not: the server refuses one that does not fit, in words, rather than the save dropping it.
+      const v = optCustomText(ctrl);
+      if (v) opts[ctrl.dataset.optkey] = v;
     } else if (ctrl.value) opts[ctrl.dataset.optkey] = ctrl.value;
   }
   if (Object.keys(opts).length) p.options = opts;
@@ -6332,6 +6379,10 @@ function pfMovedNote(text) {
 // [] for "Save without them"; a click on #pf-save passes its event, which is no answer).
 async function saveProfile(keep) {
   const keepHosts = Array.isArray(keep) ? keep : null;
+  // A typed model id that is empty or not an id holds Save (the reason is also under the field): never saved as "not set", never sent
+  // for the server to refuse, and checked before the keep-websites question so a held Save raises nothing else.
+  const idErr = optCustomBlock($("pf-options"));
+  if (idErr) { pfSaveError(idErr); return; }
   // A question on screen is answered by its own buttons (Save is hidden then, and off while it is asked): the plain Save never goes
   // past it, so a first credential is never saved unasked.
   const k = keepHosts ? null : pfKeepAsk(readForm());
@@ -6734,7 +6785,7 @@ $("pf-egress-open").addEventListener("change", () => {
 });
 // Re-scope the option list when the agent binary changes.
 $("pf-bin").addEventListener("input", () => {
-  renderPfOptions(readForm().options);
+  renderPfOptions(readForm().options, true);
   syncPfReplyable();
 });
 $("pf-cwd").addEventListener("change", () => {
@@ -7468,7 +7519,9 @@ function spawnSyncValues(again) {
   const moved = src.name !== spawnValuesOf;
   const root = $("spawn");
   const touched = {};
-  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1") touched[ctrl.dataset.key] = optCtrlValue(ctrl);
+  // An open Other... with an empty or invalid field has no value to keep (optCtrlValue says ""), so it is kept as it stands.
+  const open = optCustomOpenState(root);
+  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1" && !Object.prototype.hasOwnProperty.call(open, ctrl.dataset.key)) touched[ctrl.dataset.key] = optCtrlValue(ctrl);
   let acct = spawnAcctTouched && !$("spawn-account-row").hidden ? $("spawn-account").value : undefined;
   const plan = moved ? spawnTouchedPlan(touched, acct, src, accountsCache) : { options: touched, account: acct, dropped: [] };
   if (moved && acct !== undefined && plan.account === undefined) spawnAcctTouched = false; // dropped: the select shows the project's own
@@ -7481,7 +7534,13 @@ function spawnSyncValues(again) {
     const v = kept.get(ctrl.dataset.key);
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
+    ctrl.dataset.touched = "1";
+  }
+  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
+    if (!Object.prototype.hasOwnProperty.call(open, ctrl.dataset.key)) continue;
+    optCustomSet(ctrl, open[ctrl.dataset.key], true);
     ctrl.dataset.touched = "1";
   }
   if (moved) spawnTouchedNoteSet(spawnTouchedNote(src.name, plan.dropped));
@@ -7721,6 +7780,7 @@ function syncSpawnExtras(resetReplies) {
   if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
   syncCritRmRow();
+  if (typeof syncSpawnGate === "function") syncSpawnGate(); // a value put on the controls (carry, duplicate) may hold Start
 }
 
 // applySpawnPrefill fills the dialog from a session (Duplicate): cwd, tier and
@@ -7744,6 +7804,7 @@ function applySpawnPrefill(pf) {
     const v = pf.options[k];
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, ctrl.dataset.legacy === "1" && v === "" ? BYPASS_MODE : String(v)); // a legacy session recorded "": it ran as Bypass
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
   }
   updateRuntimeWarning();
@@ -7780,6 +7841,7 @@ function applySpawnCarry(src) {
     const v = plan.options[k];
     if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
     else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else if (ctrl.dataset.custom === "1") optCustomSet(ctrl, v);
     else ctrl.value = String(v);
   }
   spawnCarryNoteSet(spawnCarryNote(plan.dropped));

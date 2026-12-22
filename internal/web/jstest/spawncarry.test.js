@@ -58,6 +58,29 @@ test("spawnCarryPlan: a value the profile no longer offers is dropped, silently"
   assert.deepStrictEqual(gone.dropped, []);
 });
 
+// The Model option allows a typed id (allowCustom on a profile's option): a remembered id that is not a listed choice is kept when it fits
+// the id pattern, and dropped, silently as any value the profile no longer offers, when it does not. An option without allowCustom keeps the
+// strict rule (the test above).
+test("spawnCarryPlan: with allowCustom a remembered id that fits the pattern is kept, one that does not is dropped", () => {
+  const open = (extra) => carryProf("manual", { options: [Object.assign({}, CARRY_MODEL, { allowCustom: true }), CARRY_EFFORT, ...(extra || [])] });
+  const kept = f.spawnCarryPlan({ options: { model: "claude-opus-5-6" } }, open(), CARRY_ACCTS);
+  assert.deepStrictEqual(kept.options, { model: "claude-opus-5-6" });
+  assert.deepStrictEqual(kept.dropped, []);
+  for (const bad of ["gpt-x!", "Claude-Opus", "-p", "", " opus", "x".repeat(65)]) {
+    const r = f.spawnCarryPlan({ options: { model: bad } }, open(), CARRY_ACCTS);
+    assert.deepStrictEqual(r.options, {}, JSON.stringify(bad));
+    assert.deepStrictEqual(r.dropped, []);
+  }
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { model: "opus" } }, open(), CARRY_ACCTS).options, { model: "opus" }, "a listed choice still goes");
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { model: "claude-opus-5-6" } }, carryProf("manual"), CARRY_ACCTS).options, {}, "no allowCustom: dropped as before");
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { effort: "ultra" } }, open(), CARRY_ACCTS).options, {}, "effort does not allow a typed value");
+});
+
+test("optCustomOK: the model id pattern, exactly", () => {
+  for (const ok of ["opus", "claude-opus-5-6", "claude-opus-5-6[1m]", "claude-haiku-4-5-20251001", "a", "0x", "x".repeat(64)]) assert.strictEqual(f.optCustomOK(ok), true, ok);
+  for (const bad of ["", "Opus", "-opus", ".opus", "[1m]", "claude opus", "claude_opus", "x".repeat(65), "opus\n", "opus!", 5, null, undefined]) assert.strictEqual(f.optCustomOK(bad), false, String(bad));
+});
+
 test("spawnCarryPlan: a key that is not a carry key is not carried, and nothing is said", () => {
   const other = { key: "theme", label: "Theme", type: "enum", choices: ["dark", "light"] };
   const r = f.spawnCarryPlan({ options: { theme: "dark" } }, carryProf("manual", { options: [other] }), CARRY_ACCTS);

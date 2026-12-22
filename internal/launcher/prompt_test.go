@@ -168,6 +168,7 @@ func TestShellJoinRoundTripsHostileText(t *testing.T) {
 		"--dangerously-skip-permissions please",
 		"tab\there",
 		"$HOME ${PATH} %s %d",
+		"opus[1m]",
 	}
 	// Production runs zsh as `-l -i -c` (rc files loaded, per argv()'s login
 	// wrap). Here we add -f (no rc) so the round trip is deterministic and

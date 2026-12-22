@@ -12,6 +12,7 @@ const {
   median, cacheHit, kpiDelta, anOverviewKpis, anWorkspaceRows, anDriverCards, anModelMedians, AN_COPY,
   anWhereText, anTabKey, anWhereLabel, anWhereOptions, anDeltaParts, anPerPrompt, anModelTableRow,
   anWorkspaceRowModel, anWorkspaceTiles, anDriverTiles, anCoverageText, anWorkspaceBars,
+  anEstMark, anPriceSourceLine, anRangeEstLine,
 } = require("../static/analytics.js");
 
 test("fmtCompact: units at the right thresholds", () => {
@@ -1077,4 +1078,128 @@ test("anWorkspaceRowModel: an unmatched workspace's box child is compared with t
     ] }] })[0];
   assert.equal(row.path, "unmatched · folder no longer known");
   assert.deepEqual(anWorkspaceRowModel(row).children.map((c) => c.line), ["", "clone · /clone/acme"]);
+});
+
+
+// ---- Task 8: the page says what is an estimate -------------------------------------------------------------------------
+
+const EST_TITLE = "Includes $2.50 priced at this family's fallback rate: this model had no listed price when its messages were read.";
+
+test("normModels maps estUsd to est (0 when absent) and collapseZeroCost sums it", () => {
+  const rows = normModels([
+    { model: "claude-opus-5-7", input: 1, output: 1, prompts: 1, sessions: 1, costUsd: 10, estUsd: 2.5 },
+    { model: "claude-opus-5-5", input: 1, output: 1, prompts: 1, sessions: 1, costUsd: 4 },
+    { model: "", input: 1, prompts: 1, sessions: 1, costUsd: 0 },
+    { model: "<synthetic>", input: 1, prompts: 1, sessions: 1, costUsd: 0, estUsd: 0 },
+  ]);
+  assert.deepStrictEqual(rows.map((r) => [r.model, r.est]), [["claude-opus-5-7", 2.5], ["claude-opus-5-5", 0], ["", 0], ["<synthetic>", 0]]);
+  const out = collapseZeroCost(rows);
+  assert.strictEqual(out[out.length - 1].model, "other (unpriced)");
+  assert.strictEqual(out[out.length - 1].est, 0);
+  // the fold carries the sum of its members' estimates, whatever they are
+  const folded = collapseZeroCost([{ model: "a", cost: 0, est: 1.25, tokens: 0 }, { model: "b", cost: 0, est: 0.5, tokens: 0 }]);
+  assert.strictEqual(folded[0].est, 1.75);
+});
+
+test("anEstMark is the mark for a row with an estimated part, and nothing for a row without", () => {
+  assert.strictEqual(anEstMark({ est: 2.5 }), "≈");
+  assert.strictEqual(anEstMark({ est: 0 }), "");
+  assert.strictEqual(anEstMark({}), "");
+  assert.strictEqual(anEstMark(null), "");
+});
+
+test("anModelTableRow: an estimated row's dollar cell starts with the mark and carries the title; a row with estUsd 0 is as before", () => {
+  const rows = collapseZeroCost(normModels([
+    { model: "claude-opus-5-7", input: 40, output: 10, cacheRead: 950, cacheCreation: 10, prompts: 100, sessions: 12, costUsd: 10, estUsd: 2.5 },
+    { model: "claude-opus-5-5", input: 40, output: 10, cacheRead: 950, cacheCreation: 10, prompts: 100, sessions: 12, costUsd: 30, estUsd: 0 },
+    { model: "claude-fable-5-1", input: 100, output: 5, cacheRead: 0, cacheCreation: 0, prompts: 2, sessions: 6, costUsd: 0 },
+  ]));
+  const fold = anModelFold(rows);
+  // rows are cost-descending: opus-5-5 ($30), opus-5-7 ($10), then other (unpriced)
+  assert.deepStrictEqual(rows.map((r) => r.model), ["claude-opus-5-5", "claude-opus-5-7", "other (unpriced)"]);
+  const [priced, plain, other] = rows.map((r) => anModelTableRow(r, fold, {}));
+  assert.strictEqual(priced.cost, "$30.00");
+  assert.ok(!("costTitle" in priced), "an unmarked row has no title");
+  assert.strictEqual(plain.cost, "≈$10.00");
+  assert.strictEqual(plain.costTitle, EST_TITLE);
+  assert.strictEqual(other.cost, "—");
+  assert.ok(!("costTitle" in other));
+  assert.strictEqual(plain.pct, "25%", "the share is still of the whole figure");
+});
+
+test("the fold into other (unpriced) is unchanged by est: a $0 model stays folded and has no mark", () => {
+  const rows = collapseZeroCost(normModels([
+    { model: "a", prompts: 1, sessions: 1, costUsd: 5, estUsd: 1 },
+    { model: "b", prompts: 2, sessions: 1, costUsd: 0 },
+    { model: "c", prompts: 3, sessions: 2, costUsd: 0 },
+  ]));
+  assert.deepStrictEqual(rows.map((r) => r.model), ["a", "other (unpriced)"]);
+  assert.strictEqual(rows[1].prompts, 5);
+  assert.strictEqual(anModelTableRow(rows[1], anModelFold(rows), {}).cost, "—");
+});
+
+test("anPriceSourceLine: the page and the built-in table, one sentence per state", () => {
+  assert.strictEqual(anPriceSourceLine({ source: "page", readAt: "2026-12-22", state: "ok" }), "Prices: Anthropic's pricing page, read 2026-12-22.");
+  assert.strictEqual(anPriceSourceLine({ source: "page", readAt: "2026-12-22" }), "Prices: Anthropic's pricing page, read 2026-12-22.");
+  assert.strictEqual(anPriceSourceLine({ source: "builtin", readAt: "2026-12-22", state: "unreachable" }),
+    "Prices: built in (2026-12-22). Daily price check: Anthropic's pricing page could not be reached.");
+  // never asked yet; asked and nothing newer than the built-in table
+  assert.strictEqual(anPriceSourceLine({ source: "builtin", readAt: "2026-12-22", state: "" }), "Prices: built in (2026-12-22). The daily price check has not run yet.");
+  assert.strictEqual(anPriceSourceLine({ source: "builtin", readAt: "2026-12-22", state: "ok" }),
+    "Prices: built in (2026-12-22). Anthropic's pricing page was read and has nothing newer.");
+  // the last good page table stays in use after a later failure: both sentences
+  assert.strictEqual(anPriceSourceLine({ source: "page", readAt: "2026-12-20", state: "format_changed" }),
+    "Prices: Anthropic's pricing page, read 2026-12-20. Daily price check: " + AN_COPY.price.states.format_changed);
+});
+
+test("anPriceSourceLine: no answer, no source, a missing date or a class this page does not know is still a plain line or nothing", () => {
+  assert.strictEqual(anPriceSourceLine(null), "");
+  assert.strictEqual(anPriceSourceLine({ from: "2026-10-05", to: "2026-11-01" }), "");
+  assert.strictEqual(anPriceSourceLine({ source: "builtin", state: "off" }), "Prices: built in. Daily price check: " + AN_COPY.price.states.off);
+  assert.strictEqual(anPriceSourceLine({ source: "page", state: "ok" }), "Prices: Anthropic's pricing page.");
+  const odd = anPriceSourceLine({ source: "builtin", readAt: "2026-12-22", state: "some_new_class" });
+  assert.ok(/^Prices: built in \(2026-12-22\)\. Daily price check: [A-Z a-z',.]+\.$/.test(odd) && !odd.includes("some_new_class"), odd);
+});
+
+test("every class in the Go list has a sentence, and every combination of source and state is a plain line", () => {
+  const go = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "modelcatalog", "cache.go"), "utf8");
+  const classes = [...go.matchAll(/^\s*Class\w+\s*=\s*"([a-z_]+)"/gm)].map((m) => m[1]);
+  assert.ok(classes.length >= 8 && classes.includes("format_changed") && classes.includes("ok"), "the class constants were read: " + classes);
+  for (const c of classes) {
+    if (c === "ok") continue; // ok is not a failure: it has no failure sentence
+    const s = AN_COPY.price.states[c];
+    assert.ok(typeof s === "string" && /^[^.]+\.$/.test(s) && !(c.includes("_") && s.includes(c)), c + " has one plain sentence: " + s);
+  }
+  assert.deepStrictEqual(Object.keys(AN_COPY.price.states).sort(), classes.filter((c) => c !== "ok").sort(), "no sentence for a class Go does not have");
+  for (const source of ["page", "builtin"]) {
+    for (const state of ["", ...classes]) {
+      for (const readAt of ["2026-12-22", ""]) {
+        const line = anPriceSourceLine({ source, readAt, state, estUsd: 0 });
+        assert.ok(line.startsWith("Prices: ") && line.length > 12 && !/undefined|null|\[object/.test(line), JSON.stringify({ source, state, readAt }) + ": " + line);
+        if (state.includes("_")) assert.ok(!line.includes(state), "never the raw class: " + line);
+      }
+    }
+  }
+});
+
+test("anRangeEstLine: nothing when no part of the range is an estimate, one sentence when some is", () => {
+  assert.strictEqual(anRangeEstLine({ estUsd: 0 }), "");
+  assert.strictEqual(anRangeEstLine({}), "");
+  assert.strictEqual(anRangeEstLine(null), "");
+  assert.strictEqual(anRangeEstLine({ estUsd: 3.2 }), "≈ $3.20 of this range was priced at a fallback rate. See Models.");
+  assert.strictEqual(anRangeEstLine({ estUsd: 1234 }), "≈ $1.2k of this range was priced at a fallback rate. See Models.");
+});
+
+test("an estimate under half a cent shows no mark, no row title and no range line; from half a cent it shows all three with $0.01", () => {
+  assert.strictEqual(anEstMark({ est: 0.004 }), "");
+  assert.strictEqual(anEstMark({ est: 0.006 }), "≈");
+  assert.strictEqual(anRangeEstLine({ estUsd: 0.004 }), "");
+  assert.strictEqual(anRangeEstLine({ estUsd: 0.006 }), "≈ $0.01 of this range was priced at a fallback rate. See Models.");
+  const row = (est) => anModelTableRow({ model: "claude-opus-5-7", cost: 10, est, sessions: 1, prompts: 1, tokens: 10 }, { totalCost: 10 }, {});
+  const tiny = row(0.004);
+  assert.strictEqual(tiny.cost, "$10.00");
+  assert.ok(!("costTitle" in tiny), "no title under half a cent");
+  const small = row(0.006);
+  assert.strictEqual(small.cost, "≈$10.00");
+  assert.ok(small.costTitle.includes("$0.01"), small.costTitle);
 });

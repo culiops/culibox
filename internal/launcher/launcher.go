@@ -1211,7 +1211,7 @@ func (l *AgentLauncher) checkOverride(cfg config.AgentConfig, k string, v any) (
 	if s, isStr := v.(string); isStr && s == "" && def.Type == config.OptEnum {
 		return false, ""
 	}
-	if !validOptionValue(def, v) {
+	if !config.ValidOptionValue(def, v) {
 		return false, dropInvalidValue
 	}
 	return true, ""
@@ -1324,20 +1324,8 @@ func (l *AgentLauncher) ReplyableFor(spec SpawnSpec) bool {
 	return cfg.Replyable
 }
 
-func validOptionValue(def config.OptionDef, v any) bool {
-	switch def.Type {
-	case config.OptBool:
-		_, ok := v.(bool)
-		return ok
-	case config.OptEnum:
-		s, ok := v.(string)
-		return ok && contains(def.Choices, s)
-	}
-	return false
-}
-
-// applyOptionEnv sets option-mapped env vars. Enum values are validated against
-// choices (an untrusted override with a bogus value is ignored, not injected).
+// applyOptionEnv sets option-mapped env vars. Enum values are validated with
+// config.ValidOptionValue (an untrusted override with a bogus value is ignored, not injected).
 func (l *AgentLauncher) applyOptionEnv(opts map[string]any, env map[string]string) {
 	for _, k := range sortedKeys(opts) {
 		def, ok := l.optionDefs[k]
@@ -1350,7 +1338,7 @@ func (l *AgentLauncher) applyOptionEnv(opts map[string]any, env map[string]strin
 				env[def.Env] = "1"
 			}
 		case config.OptEnum:
-			if s, ok := opts[k].(string); ok && contains(def.Choices, s) {
+			if s, ok := opts[k].(string); ok && config.ValidOptionValue(def, s) {
 				env[def.Env] = s
 			}
 		}
@@ -1358,7 +1346,7 @@ func (l *AgentLauncher) applyOptionEnv(opts map[string]any, env map[string]strin
 }
 
 // applyOptionFlags appends option-mapped flags to the agent command. Enum values
-// are validated against choices before use.
+// are validated with config.ValidOptionValue before use.
 func (l *AgentLauncher) applyOptionFlags(opts map[string]any, cmd []string) []string {
 	return append(cmd, config.OptionFlags(l.optionDefs, opts)...)
 }
