@@ -3181,7 +3181,7 @@ func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
 		var in bool
 		if mt.kind == mountTool {
 			if in, err = lookInTime(ToolReads, mt.Host, inWs); err != nil {
-				return mountHung([]Mount{mt}, mt.Host)
+				return mountHung([]Mount{mt}, mt.Host, err)
 			}
 		} else {
 			in, _ = inWs()

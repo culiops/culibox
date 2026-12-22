@@ -488,3 +488,86 @@ func TestToolReadsFitTheRestart(t *testing.T) {
 		t.Errorf("they can take %v", all)
 	}
 }
+
+// holdPlaces takes every place for a look at p until the test ends, with reads
+// that are far from being stuck.
+func holdPlaces(t *testing.T, p string) {
+	t.Helper()
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for range foldersAtOnce {
+		key := folderReadKey{path: p}
+		until, err := ToolReads.begin(key, time.Hour, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() { <-release; ToolReads.end(key, until) })
+	}
+	t.Cleanup(func() { close(release); wg.Wait() })
+}
+
+// A start that found no place, while no read is stuck, does not blame the disk:
+// the others are still at it, and the step is to try again.
+func TestStartBehindOthersSaysSo(t *testing.T) {
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
+	base := ctxTmp(t)
+	tools, ws, src := filepath.Join(base, "tools"), filepath.Join(base, "ws"), filepath.Join(base, "src")
+	mkdirs(t, tools, ws, src)
+	hangDisk(t, filepath.Join(base, "none")) // for its limits
+	live := []ProtectedDir{ToolsDirProtected(tools)}
+	busy := func(what, got string) {
+		t.Helper()
+		if !strings.HasSuffix(got, ": "+folderBusy) || strings.Contains(got, folderNoAnswer) || strings.Contains(got, "readable or remove") {
+			t.Errorf("%s = %q, want that others still read the folder and nothing else to do", what, got)
+		}
+	}
+	t.Run("the check", func(t *testing.T) {
+		release := make(chan struct{})
+		var wg sync.WaitGroup
+		slow := &FolderReads{Answer: 200 * time.Millisecond, Check: time.Hour}
+		for range foldersAtOnce {
+			started := make(chan struct{})
+			wg.Go(func() {
+				_, _ = ReadFolder(slow, tools, func() (int, error) { close(started); <-release; return 0, nil })
+			})
+			<-started
+		}
+		_, err := ListFolder(slow, tools, func() (int, error) { return 0, nil })
+		if !errors.Is(err, ErrFolderNoAnswer) || err.Error() != folderBusy {
+			t.Errorf("ListFolder = %v, want %q, and to be handled like a time-out", err, folderBusy)
+		}
+		close(release)
+		wg.Wait()
+	})
+	t.Run("the workspace check", func(t *testing.T) {
+		holdPlaces(t, tools)
+		got := protectedOverlapResolved(ws, live)
+		busy("the reason", got)
+		if !strings.Contains(got, tools) {
+			t.Errorf("%q does not name the folder", got)
+		}
+	})
+	t.Run("the workspace", func(t *testing.T) {
+		holdPlaces(t, ws)
+		got := protectedOverlapResolved(ws, live)
+		busy("the reason", got)
+		if !strings.Contains(got, ws) || !strings.Contains(got, tools) {
+			t.Errorf("%q does not name both", got)
+		}
+	})
+	t.Run("a mount", func(t *testing.T) {
+		holdPlaces(t, src)
+		for what, err := range map[string]error{
+			ToolFolderKind + " " + src: overlayOutsideWorkspace(ws, []Mount{ToolMount(src, src, nil)}),
+			"folder " + src:            sourcesAnswer([]Mount{{Host: src, Box: src}}),
+		} {
+			if !errors.Is(err, ErrBoxUnavailable) || !errors.Is(err, ErrFolderNoAnswer) || !strings.Contains(err.Error(), what) {
+				t.Fatalf("%v, want a refusal that names %s", err, what)
+			}
+			busy(what, err.Error())
+		}
+		if err := lookUpAll([]string{src}); !errors.Is(err, ErrFolderNoAnswer) || !strings.HasSuffix(err.Error(), folderBusy) {
+			t.Errorf("the look-up = %v", err)
+		}
+	})
+}

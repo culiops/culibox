@@ -146,9 +146,13 @@ func CheckFolder(env FolderEnv, p string) (FolderVerdict, error) {
 	for i, pl := range places {
 		paths[i] = pl.Path
 	}
-	if hung := box.ToolReads.NoAnswer(paths); hung != "" {
-		pl := places[slices.Index(paths, hung)]
-		return folderRefused(p, FolderUnsafe, fmt.Sprintf(reasonFolderPlaceHangs, pl.words()), box.ErrFolderNoAnswer)
+	if hung, err := box.ToolReads.NoAnswer(paths); err != nil {
+		place := places[slices.Index(paths, hung)].words()
+		reason := fmt.Sprintf(reasonFolderPlaceHangs, place)
+		if err != box.ErrFolderNoAnswer { // other starts still read the place, and err says so
+			reason = fmt.Sprintf(reasonFolderUnsure, place) + ": " + err.Error()
+		}
+		return folderRefused(p, FolderUnsafe, reason, err)
 	}
 	o, err := findOverlap(p, places, mounts, foldPaths)
 	switch {
