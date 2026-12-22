@@ -10,11 +10,27 @@ type shippedTool struct {
 	// day the pin was read, both as "2006-01-02". A pin is at least 14 days old
 	// when it is read, the box image's rule.
 	Released, Checked string
+	// PythonMin and PythonMax are the oldest and newest Python a tool that runs
+	// on the image's own takes, read from the pinned archive. Empty for a tool
+	// that needs none.
+	PythonMin, PythonMax string
 }
 
-// shippedTools are the pins. Each sha256 and size is what GitHub's release API
-// gave for the asset. The publisher's own checksums file was not compared: a box
-// cannot download release assets.
+// ShippedToolPython is the Python range of the shipped tool name, both empty
+// when it needs none. The box image's tests hold its Python against it.
+func ShippedToolPython(name string) (low, high string) {
+	for _, st := range shippedTools {
+		if st.Name == name {
+			return st.PythonMin, st.PythonMax
+		}
+	}
+	return "", ""
+}
+
+// shippedTools are the pins. For a GitHub release each sha256 and size is what
+// the release API gave for the asset; the publisher's own checksums file was not
+// compared, because a box cannot download release assets. For gcloud they are of
+// the files as downloaded from dl.google.com, not compared with Google's table.
 //
 // Hosts names only the websites a row can add by exact name. AWS hosts are a
 // wildcard, so eksctl and sops name none.
@@ -107,5 +123,30 @@ var shippedTools = []shippedTool{
 			Published: time.Date(2026, 3, 21, 2, 17, 58, 0, time.UTC),
 		},
 		Released: "2026-03-21", Checked: "2026-12-22",
+	},
+	// The archive without the Python it bundles, and without its install step,
+	// which needs the network. Its programs run on the image's Python through
+	// the wrapper. Before a bump, read the range in the new archive's bin/gcloud
+	// and lib/googlecloudsdk/core/util/platforms.py.
+	{
+		Name: "gcloud", Description: "Manage Google Cloud from the command line",
+		Spec: ToolSpec{
+			Version: "595.0.0",
+			Files: []ToolFile{
+				{Arch: "amd64", Format: "tar.gz", Strip: 1, Size: 95783979,
+					URL:    "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-595.0.0-linux-x86_64.tar.gz",
+					SHA256: "74261a128caf8741c2b6aefff463cc452d2d39c0ece612b8d105a50526853134"},
+				{Arch: "arm64", Format: "tar.gz", Strip: 1, Size: 91809508,
+					URL:    "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-595.0.0-linux-arm.tar.gz",
+					SHA256: "3b18e6179c79ec5b29b8adc4b8b4084f80c2d59cdd2d438bcc3cd0f960808895"},
+			},
+			Programs:  []ToolProgram{{Name: "gcloud", Path: "bin/gcloud"}, {Name: "gsutil", Path: "bin/gsutil"}, {Name: "bq", Path: "bin/bq"}},
+			Published: time.Date(2026, 12, 8, 14, 26, 18, 0, time.UTC),
+			Notice:    toolNoticeNoSignin,
+			Env:       toolEnvGcloud,
+			Exclude:   []string{"google-cloud-sdk/platform/bundledpythonunix"},
+		},
+		Released: "2026-12-08", Checked: "2026-12-22",
+		PythonMin: "3.10", PythonMax: "3.14",
 	},
 }

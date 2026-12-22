@@ -486,9 +486,17 @@ var (
 	wfGhWord = regexp.MustCompile(`\bgh\b`)
 )
 
+// The one fetch that is no gh call: gcloud's components manifest. The line and
+// the address are given whole, so no flag and no other address gets in.
+const (
+	shippedToolsCurlRead = `if json=$(curl -fsS --proto =https --max-time 60 --max-filesize 5000000 "$gcloud_manifest"); then break; fi`
+	shippedToolsManifest = `gcloud_manifest=https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json`
+)
+
 // shippedToolsScriptViolations is what the weekly check's script must hold: it
 // has the one token that can write, so it looks up its own issue by title and it
-// never writes code or fetches anything but the release lists.
+// never writes code or fetches anything but the release lists and gcloud's
+// manifest.
 func shippedToolsScriptViolations(script string) []string {
 	const name = "shipped-tools.sh"
 	var bad []string
@@ -498,12 +506,28 @@ func shippedToolsScriptViolations(script string) []string {
 			bad = append(bad, fmt.Sprintf("%s: lacks %q", name, want))
 		}
 	}
-	for _, banned := range []string{"git ", "curl", "wget", "eval "} {
+	for _, banned := range []string{"git ", "wget", "eval "} {
 		if strings.Contains(code, banned) {
 			bad = append(bad, fmt.Sprintf("%s: must not contain %q", name, banned))
 		}
 	}
+	curls, addresses := 0, 0
 	for _, line := range strings.Split(code, "\n") {
+		if n := strings.Count(line, "curl"); n > 0 {
+			curls += n
+			if strings.TrimSpace(line) != shippedToolsCurlRead {
+				bad = append(bad, fmt.Sprintf("%s: not the known curl: %q", name, strings.TrimSpace(line)))
+			}
+		}
+		if strings.Contains(line, "gcloud_manifest") {
+			switch strings.TrimSpace(line) {
+			case shippedToolsManifest:
+				addresses++
+			case shippedToolsCurlRead:
+			default:
+				bad = append(bad, fmt.Sprintf("%s: gcloud_manifest is set once and only fetched: %q", name, strings.TrimSpace(line)))
+			}
+		}
 		for _, at := range wfGhWord.FindAllStringIndex(line, -1) {
 			rest := strings.TrimLeft(line[at[1]:], " ")
 			known := rest == shippedToolsGhRead || slices.ContainsFunc(shippedToolsGhIssues, func(call string) bool {
@@ -513,6 +537,9 @@ func shippedToolsScriptViolations(script string) []string {
 				bad = append(bad, fmt.Sprintf("%s: not one of the known gh calls: %q", name, strings.TrimSpace(line)))
 			}
 		}
+	}
+	if curls != 1 || addresses != 1 {
+		bad = append(bad, fmt.Sprintf("%s: %d curl and %d manifest address, want one each", name, curls, addresses))
 	}
 	return bad
 }
@@ -550,6 +577,29 @@ func TestShippedToolsScriptOnlyReports(t *testing.T) {
 		got := strings.Join(shippedToolsScriptViolations(mutated), "\n")
 		if !strings.Contains(got, "not one of the known gh calls") {
 			t.Errorf("%s: want an unknown gh call, got %q", what, got)
+		}
+	}
+
+	const fetch = `curl -fsS --proto =https --max-time 60 --max-filesize 5000000 "$gcloud_manifest"`
+	if !strings.Contains(script, fetch) || !strings.Contains(script, shippedToolsManifest) {
+		t.Fatalf("shipped-tools.sh lacks %q or %q", fetch, shippedToolsManifest)
+	}
+	refetched := func(old, repl string) string { return strings.Replace(script, old, repl, 1) }
+	for what, tc := range map[string]struct{ script, want string }{
+		"a second curl":        {script + "curl -fsS https://example.com\n", "not the known curl"},
+		"the same curl twice":  {script + shippedToolsCurlRead + "\n", "want one each"},
+		"no curl":              {refetched(shippedToolsCurlRead, "true"), "want one each"},
+		"through command":      {script + "command curl https://example.com\n", "not the known curl"},
+		"a followed redirect":  {refetched(fetch, fetch+" -L"), "not the known curl"},
+		"a body to send":       {refetched(fetch, fetch+" -d @secrets"), "not the known curl"},
+		"a file to write":      {refetched(fetch, fetch+" -o tool.tar.gz"), "not the known curl"},
+		"run as a script":      {refetched(fetch, fetch+" | sh"), "not the known curl"},
+		"another address":      {refetched("components-2.json", "google-cloud-cli.tar.gz"), "set once and only fetched"},
+		"an address set later": {script + "gcloud_manifest=https://example.com\n", "set once and only fetched"},
+		"an address read in":   {script + "read -r gcloud_manifest\n", "set once and only fetched"},
+	} {
+		if got := strings.Join(shippedToolsScriptViolations(tc.script), "\n"); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a violation with %q, got %q", what, tc.want, got)
 		}
 	}
 }
