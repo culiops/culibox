@@ -423,7 +423,7 @@ func (s *Store) remove(arch, entry, vid string) error {
 	if err != nil || gone == "" {
 		return err
 	}
-	return s.removeTree(root, gone)
+	return removeTree(root, gone, s.visit)
 }
 
 // retire takes a version out of state.json and out of store/, and returns
@@ -663,7 +663,7 @@ func (s *Store) RemoveTmp(job string) error {
 		return err
 	}
 	defer root.Close()
-	return s.removeTree(root, path.Join(tmpDir, job))
+	return removeTree(root, path.Join(tmpDir, job), s.visit)
 }
 
 // ClearTmp deletes everything in tmp/: what a job or a removal left behind. It
@@ -685,7 +685,7 @@ func (s *Store) ClearTmp() error {
 	}
 	var errs []error
 	for _, d := range ents {
-		errs = append(errs, s.removeTree(root, path.Join(tmpDir, d.Name())))
+		errs = append(errs, removeTree(root, path.Join(tmpDir, d.Name()), s.visit))
 	}
 	return errors.Join(errs...)
 }
@@ -1034,13 +1034,14 @@ func syncDir(root *os.Root, name string) error {
 
 // removeTree is the one deletion of the store: rel and everything below it,
 // inside the Root. A link is removed as a link and never followed. Folders get
-// their owner write bit back first, or what they hold cannot be deleted.
-func (s *Store) removeTree(root *os.Root, rel string) error {
+// their owner write bit back first, or what they hold cannot be deleted. visit
+// is walk's.
+func removeTree(root *os.Root, rel string, visit func(rel string)) error {
 	if fi, err := root.Lstat(rel); err == nil && fi.IsDir() {
 		// Best effort: RemoveAll reports what could not be deleted.
 		_ = root.Chmod(rel, 0o700)
 		if tree, err := root.OpenRoot(rel); err == nil {
-			_ = walk(tree, rel, s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
+			_ = walk(tree, rel, visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 				if typ.IsDir() {
 					_ = parent.Chmod(name, 0o700)
 				}
