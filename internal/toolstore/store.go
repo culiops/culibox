@@ -423,7 +423,7 @@ func (s *Store) remove(arch, entry, vid string) error {
 	if err != nil || gone == "" {
 		return err
 	}
-	return s.removeTree(root, gone)
+	return removeTree(root, gone, s.visit)
 }
 
 // retire takes a version out of state.json and out of store/, and returns
@@ -663,7 +663,7 @@ func (s *Store) RemoveTmp(job string) error {
 		return err
 	}
 	defer root.Close()
-	return s.removeTree(root, path.Join(tmpDir, job))
+	return removeTree(root, path.Join(tmpDir, job), s.visit)
 }
 
 // ClearTmp deletes everything in tmp/: what a job or a removal left behind. It
@@ -685,7 +685,7 @@ func (s *Store) ClearTmp() error {
 	}
 	var errs []error
 	for _, d := range ents {
-		errs = append(errs, s.removeTree(root, path.Join(tmpDir, d.Name())))
+		errs = append(errs, removeTree(root, path.Join(tmpDir, d.Name()), s.visit))
 	}
 	return errors.Join(errs...)
 }
@@ -946,8 +946,9 @@ func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
 // follows a link. Each folder is opened once, as its own Root, and fn works by
 // name in it: a path from the top would be opened part by part for every file.
 // rel is dir's path, for errors. Something that goes away during the walk is
-// skipped: a running job writes in tmp/.
-func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
+// skipped: a running job writes in tmp/. visit, when not nil, is told of
+// everything the walk meets, before fn: a store's test hook.
+func walk(dir *os.Root, rel string, visit func(rel string), fn func(parent *os.Root, name string, typ fs.FileMode) error) error {
 	ents, err := readDir(dir, ".")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -958,8 +959,8 @@ func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name str
 	for _, d := range ents {
 		name := d.Name()
 		at := path.Join(rel, name)
-		if s.visit != nil {
-			s.visit(at)
+		if visit != nil {
+			visit(at)
 		}
 		if err := fn(dir, name, d.Type()); err != nil {
 			return fmt.Errorf("toolstore: %s: %w", at, err)
@@ -974,7 +975,7 @@ func (s *Store) walk(dir *os.Root, rel string, fn func(parent *os.Root, name str
 		if err != nil {
 			return err
 		}
-		err = s.walk(sub, at, fn)
+		err = walk(sub, at, visit, fn)
 		sub.Close()
 		if err != nil {
 			return err
@@ -991,7 +992,7 @@ func (s *Store) seal(tree *os.Root) error {
 	if err := tree.Chmod(".", 0o700); err != nil {
 		return err
 	}
-	return s.walk(tree, "", func(parent *os.Root, name string, typ fs.FileMode) error {
+	return walk(tree, "", s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 		mode := fs.FileMode(0o700)
 		switch {
 		case typ&fs.ModeSymlink != 0:
@@ -1033,13 +1034,14 @@ func syncDir(root *os.Root, name string) error {
 
 // removeTree is the one deletion of the store: rel and everything below it,
 // inside the Root. A link is removed as a link and never followed. Folders get
-// their owner write bit back first, or what they hold cannot be deleted.
-func (s *Store) removeTree(root *os.Root, rel string) error {
+// their owner write bit back first, or what they hold cannot be deleted. visit
+// is walk's.
+func removeTree(root *os.Root, rel string, visit func(rel string)) error {
 	if fi, err := root.Lstat(rel); err == nil && fi.IsDir() {
 		// Best effort: RemoveAll reports what could not be deleted.
 		_ = root.Chmod(rel, 0o700)
 		if tree, err := root.OpenRoot(rel); err == nil {
-			_ = s.walk(tree, rel, func(parent *os.Root, name string, typ fs.FileMode) error {
+			_ = walk(tree, rel, visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 				if typ.IsDir() {
 					_ = parent.Chmod(name, 0o700)
 				}
@@ -1110,7 +1112,7 @@ func (s *Store) usage(root *os.Root) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		err = s.walk(tree, dir, func(parent *os.Root, name string, typ fs.FileMode) error {
+		err = walk(tree, dir, s.visit, func(parent *os.Root, name string, typ fs.FileMode) error {
 			if !typ.IsRegular() {
 				return nil
 			}
