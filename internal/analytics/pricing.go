@@ -28,7 +28,13 @@ import "strings"
 // + both cache writes) exceeds 100K tokens is priced at the upper tier, with
 // cache reads and writes derived from that tier's input rate.
 //
-// The table is keyed by a substring of the model id and is matched
+// A message is priced in this order (see pricetable.go): (1) a fetched table's
+// exact key, (2) builtinExact below, both by equality on PriceKey(model), so
+// "opus-5" can never price "claude-opus-5-6"; (3) familyRates, by substring.
+// A price from (1) or (2) is exact; one from (3) is an estimate and MessageCost
+// reports it as such.
+//
+// familyRates is keyed by a substring of the model id and is matched
 // MOST-SPECIFIC-FIRST: "claude-opus-5-5" contains "opus",
 // "claude-sonnet-5-6" contains "sonnet-5" and "claude-haiku-5-5" contains
 // "haiku", so the order of familyRates below is
@@ -82,15 +88,47 @@ const (
 	cacheWrite1hMult = 2.0 // cache_creation (1h) costs 2x the input rate
 )
 
-// rateFor returns the pricing for a model id, and whether a family matched.
-// The first (most specific) matching key wins.
-func rateFor(model string) (modelRate, bool) {
-	for _, f := range familyRates {
-		if strings.Contains(model, f.key) {
-			return f.rate, true
+// builtinExact is the built-in table of exact keys: the versions the header
+// above names, with the same numbers as familyRates. Where the header derives
+// the cache read, cacheRead is left 0 and cacheReadRate derives 0.1x input.
+var builtinExact = []struct {
+	key  string
+	rate modelRate
+}{
+	{"opus-5-6", modelRate{input: 4, output: 20, cacheRead: 0.2}},
+	{"opus-5-5", modelRate{input: 4, output: 20, cacheRead: 0.2}},
+	{"opus-5", modelRate{input: 5, output: 25}},
+	{"opus-4-8", modelRate{input: 5, output: 25}},
+	{"opus-4-7", modelRate{input: 5, output: 25}},
+	{"opus-4-6", modelRate{input: 5, output: 25}},
+	{"sonnet-5-6", modelRate{input: 2, output: 10, cacheRead: 0.1}},
+	{"sonnet-5-5", modelRate{input: 2, output: 10, cacheRead: 0.1}},
+	{"sonnet-5", modelRate{input: 2, output: 10, cacheRead: 0.2}},
+	{"sonnet-4-6", modelRate{input: 3, output: 15}},
+	{"haiku-5-5", modelRate{input: 0.10, output: 0.50, tierAbove: 100_000,
+		tier: &modelRate{input: 0.50, output: 2.50}}},
+	{"haiku-4-5", modelRate{input: 1, output: 5}},
+	{"fable-5-2", modelRate{input: 8, output: 40, cacheRead: 0.2}},
+	{"fable-5-1", modelRate{input: 10, output: 50, cacheRead: 0.25}},
+	{"fable-5", modelRate{input: 10, output: 50}},
+}
+
+// rateFor returns the pricing for a model id from table t, whether a rate was
+// found, and whether it is exact (an exact key) rather than the substring
+// fallback. The exact step is equality on PriceKey; the fallback's first (most
+// specific) matching key wins.
+func (t *priceTable) rateFor(model string) (r modelRate, found, exact bool) {
+	if k := PriceKey(model); k != "" {
+		if r, ok := t.exact[k]; ok {
+			return r, true, true
 		}
 	}
-	return modelRate{}, false
+	for _, f := range familyRates {
+		if strings.Contains(model, f.key) {
+			return f.rate, true, false
+		}
+	}
+	return modelRate{}, false, false
 }
 
 // cacheReadRate returns the per-1M cache-read price: the family's explicit rate
@@ -111,9 +149,18 @@ type MsgUsage struct {
 // because the Haiku 5.5 tier depends on that message's own prompt size. Unknown
 // model families (including "" and "<synthetic>") return 0.
 func MessageCostUSD(model string, u MsgUsage) float64 {
-	r, ok := rateFor(model)
-	if !ok {
-		return 0
+	usd, _ := MessageCost(model, u)
+	return usd
+}
+
+// MessageCost returns the dollar cost of one message and est, the part of it
+// that came from the substring fallback rather than an exact key: est == usd
+// when the fallback priced it, else 0. The price table is loaded once, so one
+// message is priced by one whole table even while the table is swapped.
+func MessageCost(model string, u MsgUsage) (usd, est float64) {
+	r, found, exact := current.Load().rateFor(model)
+	if !found {
+		return 0, 0
 	}
 	if r.tier != nil && u.Input+u.CacheRead+u.CacheWrite5m+u.CacheWrite1h > r.tierAbove {
 		r = *r.tier
@@ -121,9 +168,13 @@ func MessageCostUSD(model string, u MsgUsage) float64 {
 	perTok := func(n int64, ratePerM float64) float64 {
 		return float64(n) / 1_000_000 * ratePerM
 	}
-	return perTok(u.Input, r.input) +
+	usd = perTok(u.Input, r.input) +
 		perTok(u.Output, r.output) +
 		perTok(u.CacheRead, r.cacheReadRate()) +
 		perTok(u.CacheWrite5m, r.input*cacheWriteMult) +
 		perTok(u.CacheWrite1h, r.input*cacheWrite1hMult)
+	if exact {
+		return usd, 0
+	}
+	return usd, usd
 }
