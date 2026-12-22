@@ -253,7 +253,8 @@ test("New session with no require: the folder words come from libraryfolders.js 
 test("spawnpanel.js keeps the preview's folders: it rebuilds the reply field by field", async () => {
   const src = read("spawnpanel.js");
   const at = src.indexOf("function spawnLibFetch(");
-  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, encodeURIComponent, Array });
+  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, encodeURIComponent, Array,
+    setTimeout: () => 0, clearTimeout: () => {}, PENDING_DELAY_MS: 300 });
   vm.runInContext(src.match(/^const spawnLib = .*$/m)[0] + "\n" + src.slice(at, src.indexOf("\n}\n", at) + 2), ctx);
   vm.runInContext('spawnLibFetch({ name: "infra-prod" }, "")', ctx);
   await tick();

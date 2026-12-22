@@ -372,10 +372,10 @@ func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 }
 
 // relativeFolder says whether p is written as a path from the home or the
-// current folder. No address starts like that: one that is accepted starts with
-// its scheme.
+// current folder. No address is written like that: one that is accepted starts
+// with its scheme.
 func relativeFolder(p string) bool {
-	return strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../")
+	return p == "~" || p == ".." || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../")
 }
 
 // stage keeps c for its Add; the oldest check goes when there are too many.

@@ -196,11 +196,16 @@ function page(replies, over) {
   const calls = [];
   const painted = [];
   const reach = new Node("div");
+  const timers = []; // {fn, ms, live}: nothing fires by itself
+  const deadlines = []; // the limit each read was given
+  const dialog = { open: true, handlers: [], addEventListener(ev, fn) { if (ev === "close") this.handlers.push(fn); } };
   const ctx = vm.createContext(Object.assign({
     console, Object, Array, String, Number, Promise, Error, encodeURIComponent,
     window: { innerWidth: 1280 }, document: {},
     mobileActive: (w) => Number(w) <= 700,
-    $: (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? { hidden: false } : id === "spawn-account" ? { value: ctx.account } : null),
+    setTimeout: (fn, ms) => timers.push({ fn, ms, live: true }), clearTimeout: (n) => { if (timers[n - 1]) timers[n - 1].live = false; },
+    PENDING_DELAY_MS,
+    $: (id) => (id === "spawn-reach" ? reach : id === "spawn-modal" ? dialog : id === "spawn-account-row" ? { hidden: false } : id === "spawn-account" ? { value: ctx.account } : null),
     account: "", profile: PROFILE, tier: "box",
     currentProfile: () => ctx.profile,
     spawnGateInput: () => ({}), spawnBoxGate: () => ({ noLayer: false, blocked: false }), spawnReachNeedsBox: () => [],
@@ -211,7 +216,7 @@ function page(replies, over) {
     spawnCreds: null, bundleImports: [], spawnMCPFetch: () => ctx.today,
     today: null,
     api: (url) => { calls.push(url); return new Promise((resolve, reject) => replies.push({ url, resolve, reject })); },
-    deadlineSignal: () => undefined,
+    deadlineSignal: (ms) => { deadlines.push(ms); },
     paintReachRows: (box, rows, opts) => painted.push({ rows, parts: opts && opts.summary ? opts.summary.parts : null }),
     reachNeedsYou: () => false, REACH_TITLE: "What it gets",
   }, over || {}));
@@ -219,18 +224,23 @@ function page(replies, over) {
   for (const f of files) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "no module system");
   const sp = read("spawnpanel.js");
-  vm.runInContext(sp.match(/^const spawnLib = .*$/m)[0] + "\n" + ["spawnLibFetch", "spawnLibReset", "renderSpawnReach"].map((n) => fnSrc("spawnpanel.js", n)).join("\n"), ctx);
+  vm.runInContext(sp.match(/^const spawnLib = .*$/m)[0] + "\n" + ["spawnLibFetch", "spawnLibReset", "spawnLibHookClose", "renderSpawnReach"].map((n) => fnSrc("spawnpanel.js", n)).join("\n") + "\n" + sp.match(/^let spawnLibCloseHooked = .*$/m)[0], ctx);
   ctx.spawnLibFetch = vm.runInContext("spawnLibFetch", ctx);
   ctx.spawnLibReset = vm.runInContext("spawnLibReset", ctx);
-  return { ctx, calls, painted, last: () => painted[painted.length - 1] };
+  // wait: the delay of a slow line passes; every timer still armed for it fires, once.
+  const wait = () => { for (const t of timers.filter((x) => x.live)) { t.live = false; assert.strictEqual(t.ms, PENDING_DELAY_MS); t.fn(); } };
+  const close = () => { dialog.open = false; for (const fn of dialog.handlers) fn(); };
+  return { ctx, calls, painted, deadlines, dialog, wait, close, armed: () => timers.filter((x) => x.live).length, last: () => painted[painted.length - 1] };
 }
 const tick = () => new Promise((r) => setImmediate(r));
+const { PENDING_DELAY_MS } = require("../static/pending.js");
 const partsText = (p) => p.last().parts.map((x) => x.t).join(" · ");
 // The Library's line while there is no answer, and after none came (drafts).
 const LOADING_ROW = { k: "Library", id: "library", v: "Loading the library…", tone: "muted" };
 const LOADING_PART = { t: "library: loading…", tone: "muted" };
 const UNREAD_ROW = { k: "Library", id: "library", v: "Could not read the library. Reopen to retry.", tone: "muted" };
 const UNREAD_PART = { t: "library: not read", tone: "muted" };
+const NOTHING = [null, null];
 const waiting = (p) => JSON.parse(JSON.stringify([row(p.last().rows, "library"), p.last().parts.find((x) => x.tone === "muted")]));
 
 test("renderSpawnReach asks the library preview once per project and account, then draws the Library row and the part", async () => {
@@ -239,6 +249,8 @@ test("renderSpawnReach asks the library preview once per project and account, th
   p.ctx.renderSpawnReach();
   p.ctx.renderSpawnReach();
   assert.deepStrictEqual(p.calls, ["/api/profiles/infra-prod/library"], "one read for the pair, however often the box redraws");
+  assert.deepStrictEqual(waiting(p), NOTHING, "nothing at once");
+  p.wait();
   assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "one muted line while there is no answer");
   replies[0].resolve(LIB);
   await tick();
@@ -276,6 +288,7 @@ test("a failed or malformed read is asked again at once, quietly, and then says 
     const replies = [];
     const p = page(replies, { today: TODAY });
     p.ctx.renderSpawnReach();
+    p.wait();
     fail(replies[0]);
     await tick();
     assert.strictEqual(replies.length, 2, "one quiet retry, with no change in the form");
@@ -291,6 +304,8 @@ test("a failed or malformed read is asked again at once, quietly, and then says 
     p.ctx.spawnLibReset();
     p.ctx.renderSpawnReach();
     assert.strictEqual(replies.length, 3, "a fresh open asks again");
+    assert.deepStrictEqual(waiting(p), NOTHING, "and waits again before it says so");
+    p.wait();
     assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
   }
 });
@@ -318,6 +333,8 @@ test("another pair after a failed one is asked about, and says so, not what the 
   await tick();
   p.ctx.account = "work";
   p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(waiting(p), NOTHING);
+  p.wait();
   assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
   p.ctx.account = "";
   p.ctx.renderSpawnReach();
@@ -355,15 +372,121 @@ test("a reply for a pair no longer on screen, or one a reset voided, is dropped"
   p.ctx.renderSpawnReach();
   replies[0].resolve(LIB);
   await tick();
-  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "the late answer for infra-prod is not drawn on other");
+  assert.deepStrictEqual(waiting(p), NOTHING, "the late answer for infra-prod is not drawn on other");
   p.ctx.spawnLibReset();
   p.ctx.renderSpawnReach();
   replies[1].resolve(LIB);
   await tick();
-  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "a reset voids the read in flight");
+  assert.deepStrictEqual(waiting(p), NOTHING, "a reset voids the read in flight");
   replies[2].resolve(LIB);
   await tick();
   assert.strictEqual(row(p.last().rows, "library").v, "MCP grafana · Skills pre-flight, terraform-review");
+});
+
+test("a fast answer never shows the loading line, and leaves no timer behind", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.armed(), 1);
+  replies[0].resolve(LIB);
+  await tick();
+  assert.strictEqual(p.armed(), 0);
+  p.wait();
+  assert.ok(p.painted.every((x) => !x.parts.some((q) => q.tone === "muted") && x.rows.every((r) => r.tone !== "muted")), "no paint held the line");
+});
+
+test("a read unanswered after the delay shows the line, and the quiet retry keeps it on screen", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.armed(), 1, "one timer for the read, however often the box redraws");
+  const before = p.painted.length;
+  p.wait();
+  assert.strictEqual(p.painted.length, before + 1, "the delay redraws by itself");
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
+  replies[0].reject(new Error("timeout"));
+  await tick();
+  assert.strictEqual(replies.length, 2);
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART], "no blink while it is asked again");
+  replies[1].resolve(LIB);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").tone, undefined);
+});
+
+test("a read that fails at once waits the delay again before the retry says it is loading", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("HTTP 500"));
+  await tick();
+  assert.deepStrictEqual(waiting(p), NOTHING);
+  assert.strictEqual(p.armed(), 1, "the retry's own");
+  p.wait();
+  assert.deepStrictEqual(waiting(p), [LOADING_ROW, LOADING_PART]);
+});
+
+test("a newer read takes the timer of the one it replaces, and the mark does not come back with the old pair", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  p.wait();
+  p.ctx.account = "work";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.armed(), 1);
+  assert.deepStrictEqual(waiting(p), NOTHING);
+  p.ctx.account = "";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.armed(), 1);
+  assert.deepStrictEqual(waiting(p), NOTHING, "a new read of the first pair waits its own delay");
+});
+
+test("closing the dialog inside the delay renders nothing, then or later", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.spawnLibHookClose();
+  p.ctx.spawnLibHookClose();
+  assert.strictEqual(p.dialog.handlers.length, 1, "hooked once, however often the dialog opens");
+  p.ctx.renderSpawnReach();
+  const before = p.painted.length;
+  p.close();
+  assert.strictEqual(p.armed(), 0);
+  p.wait();
+  replies[0].resolve(LIB);
+  await tick();
+  assert.strictEqual(p.painted.length, before);
+});
+
+test("a close event that arrives when the dialog is open again leaves the new read alone", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.spawnLibHookClose();
+  p.ctx.renderSpawnReach();
+  for (const fn of p.dialog.handlers) fn(); // the event is queued: the dialog was reopened before it ran
+  replies[0].resolve(LIB);
+  await tick();
+  assert.ok(row(p.last().rows, "library"));
+});
+
+test("the dialog's open hooks its close", () => {
+  assert.match(fnSrc("spawnpanel.js", "spawnPanelOpen"), /spawnLibHookClose\(\);/);
+});
+
+test("the second read of a pair gets the longer limit, and so does a later one of that pair", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("timeout"));
+  await tick();
+  assert.deepStrictEqual(p.deadlines, [5000, 20000]);
+  p.ctx.account = "work";
+  p.ctx.renderSpawnReach();
+  p.ctx.account = "";
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.deadlines, [5000, 20000, 5000, 20000], "another pair starts short; the one that was slow does not");
+  p.ctx.spawnLibReset();
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.deadlines[4], 5000);
 });
 
 test("spawnMCPReset also forgets the library answer (app.js calls only spawnMCPReset)", () => {
