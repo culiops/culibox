@@ -461,38 +461,79 @@ function spawnMCPFetch(p, account) {
 
 // The Library preview of a Box start (Task 21): what the project's Library picks add to the session and what they leave out, as
 // GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
-// {mcp, skills, plugins, folders, tools, left_out}, once the reply for `key` is in; a failed or malformed read leaves it null (the box keeps today's rows
-// and draws no Library row, and the dialog is never touched), `retried` holds the pairs asked again, `seq` voids stale replies.
-const spawnLib = { key: "", rows: null, retried: [], seq: 0 };
+// {mcp, skills, plugins, folders, tools, left_out}, once the reply for `key` is in. A read still unanswered after PENDING_DELAY_MS (pending.js)
+// marks its pair `slow`, and only then does the box say the library is being read: most reads answer sooner, and must show nothing. A failed or
+// malformed read is asked once more at once, and then `failed` says it could not be read; Start is never touched. `retried` holds the pairs
+// asked again, `seq` voids stale replies.
+const spawnLib = { key: "", rows: null, failed: false, slow: "", timer: 0, retried: [], seq: 0, closed: false };
 
 // spawnLibReset: a fresh open of the dialog forgets the last answer.
 function spawnLibReset() {
   spawnLib.key = "";
   spawnLib.rows = null;
+  spawnLib.failed = false;
+  spawnLib.slow = "";
+  clearTimeout(spawnLib.timer);
   spawnLib.retried = [];
   spawnLib.seq++;
 }
 
+// spawnLibHookClose: a dialog that closed wants neither the slow line nor the answer of a read still out, and starts no new one: `closed`
+// holds until spawnPanelOpen, since a late redraw (the credentials answering) would else ask again. The dialog's own `open` cannot say
+// this: the first read starts before it opens. Hooked once, at the first open.
+// The event is queued, so one that runs when the dialog is open again is the old dialog's and is ignored.
+let spawnLibCloseHooked = false;
+function spawnLibHookClose() {
+  const dlg = $("spawn-modal");
+  if (spawnLibCloseHooked || !dlg || !dlg.addEventListener) return;
+  dlg.addEventListener("close", () => {
+    if (dlg.open) return;
+    spawnLibReset();
+    spawnLib.closed = true;
+  });
+  spawnLibCloseHooked = true;
+}
+
 // spawnLibFetch: the preview known now for the project and account on screen, or null while there is none. The URL and the rules
-// are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure.
+// are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure. The retry does not
+// wait for a change in the form: a slow disk or a busy Docker may answer the second time, and the folders would else go unsaid.
 function spawnLibFetch(p, account) {
+  if (spawnLib.closed) return null;
   const key = p.name + "\u0000" + account;
   if (spawnLib.key === key) return spawnLib.rows;
   spawnLib.key = key;
   spawnLib.rows = null;
+  spawnLib.failed = false;
   const seq = ++spawnLib.seq;
+  // The mark is the pair's: the quiet retry of a slow read finds it and does not blink the line off. Another pair's read drops it.
+  clearTimeout(spawnLib.timer);
+  if (spawnLib.slow !== key) {
+    spawnLib.slow = "";
+    spawnLib.timer = setTimeout(() => {
+      if (spawnLib.seq !== seq) return;
+      spawnLib.slow = key;
+      renderSpawnReach();
+    }, PENDING_DELAY_MS);
+  }
+  // The server gives up on one look at a disk only after 5 s (box.ToolReads), so an answer can take longer than the page's usual 5 s, and a
+  // second read with the same limit would be lost the same way. It gets the time of four such looks.
+  const limit = spawnLib.retried.includes(key) ? 20000 : 5000;
   (async () => {
     let v = null;
     try {
-      v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
-    } catch (_) { /* no answer: no Library row */ }
+      v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(limit) });
+    } catch (_) { /* no answer: handled as a malformed one */ }
     if (spawnLib.seq !== seq || spawnLib.key !== key) return;
+    clearTimeout(spawnLib.timer);
     const ok = v && typeof v === "object" && !Array.isArray(v) && (Array.isArray(v.mcp) || Array.isArray(v.skills) || Array.isArray(v.left_out));
     if (!ok) {
       if (!spawnLib.retried.includes(key)) {
         spawnLib.retried.push(key);
-        spawnLib.key = "";
+        spawnLib.key = ""; // the redraw asks again
+      } else {
+        spawnLib.failed = true;
       }
+      renderSpawnReach();
       return;
     }
     spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], tools: Array.isArray(v.tools) ? v.tools : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
@@ -556,6 +597,7 @@ function renderSpawnReach() {
     tier,
     mcpRows,
     library,
+    libraryState: library || tier === "host" ? "" : spawnLib.failed ? "failed" : spawnLib.slow && spawnLib.slow === spawnLib.key ? "waiting" : "",
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),
@@ -813,6 +855,8 @@ async function spawnSignIn(profile) {
 // and repaint. A failed or stale read leaves the box as it was: never throws.
 function spawnPanelOpen() {
   spawnSSOReset();
+  spawnLibHookClose();
+  spawnLib.closed = false;
   const reach = $("spawn-reach");
   if (reach) reach.dataset.open = ""; // "What it gets" forgets the last toggle on every open: closed, unless a row needs you (reachNeedsYou)
   syncSpawnPreview();

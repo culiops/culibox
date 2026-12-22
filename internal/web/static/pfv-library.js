@@ -30,6 +30,8 @@ const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
 // P1: the third group, after Skills (mock L3b).
 const PFL_PLUGIN_GROUP = "Plugins";
+// The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
+const PFL_MAX_FOLDERS = 8;
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -178,6 +180,8 @@ const pflPickOf = (rec, e) => rec.values.picks.find((p) => p.kind === e.kind && 
 function pflTick(rec, e, on) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
   rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
+  // A folder tick is what fixes "too many" (pflTooMany), so a refusal of the whole list is stale now.
+  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library");
 }
 
 // pflLink: a button.pfv-link that fixes a problem, or, while the block has unsaved ticks, waits with its reason.
@@ -263,11 +267,11 @@ function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
 }
 
 // pflFolderLine: why a box would not get this folder, "" for no reason: it is gone from this machine, or (a Mac) the box VM cannot read it.
-// vm: the box VM's state for its path (vmfolders.js vmrpCheck), undefined where there is none or it is not known yet. These are the phone
-// editor's words (app.js syncLibBlock), which has no link; the desktop (pflFolderNeed) words the VM's two states apart.
+// vm: the box VM's state for its path (vmfolders.js vmrpCheck), undefined where there is none or it is not known yet. This is the phone
+// editor's line (app.js syncLibBlock): the desktop's sentences (pflFolderNeed), which name no folder, without the link.
 function pflFolderLine(e, vm) {
   if (e.programs < 0) return LIBF_NOT_ON_MACHINE;
-  return vm === "not_shared" || vm === "pending" ? mcpLineText({ name: e.name, code: "folder_not_shared" }, false) : "";
+  return vm === "pending" ? LIBF_PENDING : vm === "not_shared" ? LIBF_NOT_SHARED : "";
 }
 
 // pflFolderNeed: the desktop's line under a ticked folder. On a Mac the box VM is asked, and the line is the Library row's (libraryfolders.js
@@ -422,6 +426,18 @@ function pflGroup(rec, c, kind, title, entries, off) {
   return [pfvMk("p", "lib-grp", title), out];
 }
 
+// pflTooMany: the save refused more folders than a project may turn on. The words are said under the folder
+// group, and the last ticked folder takes the focus, which brings them into view. Any other refusal is left to the top of the block.
+function pflTooMany(rec) {
+  const err = rec.ferrs.find((x) => x.field === "library");
+  const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
+  if (!err || ticked.length <= PFL_MAX_FOLDERS) return [];
+  rec.consumed.add(err.field);
+  const words = pfvMk("p", "pfv-ferr", err.text);
+  pfvBad(rec, rec.fields[ticked[ticked.length - 1]], words);
+  return [words];
+}
+
 function pflDraw(rec, c) {
   const all = pflEntries();
   if (!all.length) return [pflErr ? pfvMk("p", "pfv-ferr", PFL_LOAD_FAIL(pflErr)) : pfvMk("p", "pfv-hint", PFL_LOADING)];
@@ -430,7 +446,7 @@ function pflDraw(rec, c) {
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
   return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
-    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
+    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflTooMany(rec), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
 // pflMountsChanged: the folders or tools turned on differ from the stored project's. Each is a mount, so the next session needs a new box.

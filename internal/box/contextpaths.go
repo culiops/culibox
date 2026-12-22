@@ -303,7 +303,7 @@ func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) 
 	host, box, err := m.boxMountTables(ctx, name, look)
 	var hung *hungPathError
 	if errors.As(err, &hung) {
-		return nil, mountHung(checked, hung.path)
+		return nil, mountHung(checked, hung.path, hung.err)
 	}
 	if err != nil {
 		return nil, m.mountChanged(checked[0], false, err)
@@ -360,10 +360,10 @@ func (m *Manager) boxMountTables(ctx context.Context, name string, look []string
 	return host, box, nil
 }
 
-// mountHung is the refusal of a start because the disk that the host path p is on
-// does not answer; p is that of one of ms. It wraps ErrFolderNoAnswer, and says
-// nothing about the box, which can stay.
-func mountHung(ms []Mount, p string) error {
+// mountHung is the refusal of a start because a look at the host path p got no
+// answer in time; p is that of one of ms. It wraps err, the ErrFolderNoAnswer of
+// it, and says nothing about the box, which can stay.
+func mountHung(ms []Mount, p string, err error) error {
 	what, step := "folder "+p, tryAgainOnce
 	for _, mt := range ms {
 		switch {
@@ -374,7 +374,7 @@ func mountHung(ms []Mount, p string) error {
 			what, step = toolMountName(mt), tryAgainFirst+unreadableToolsStep
 		}
 	}
-	return fmt.Errorf("%w: %s: %w; %s", ErrBoxUnavailable, what, ErrFolderNoAnswer, step)
+	return fmt.Errorf("%w: %s: %w%s", ErrBoxUnavailable, what, err, andStep(err, step))
 }
 
 // sourcesAnswer refuses, as mountHung, when the disk of the host path of one of
@@ -385,8 +385,8 @@ func sourcesAnswer(ms []Mount) error {
 	for i, mt := range ms {
 		paths[i] = mt.Host
 	}
-	if p := ToolReads.NoAnswer(paths); p != "" {
-		return mountHung(ms, p)
+	if p, err := ToolReads.NoAnswer(paths); err != nil {
+		return mountHung(ms, p, err)
 	}
 	return nil
 }

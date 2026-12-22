@@ -195,7 +195,7 @@ test("New session with no require: the tool words come from librarytools.js as t
 test("spawnpanel.js keeps the preview's tools: it rebuilds the reply field by field", async () => {
   const src = read("spawnpanel.js");
   const at = src.indexOf("function spawnLibFetch(");
-  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, encodeURIComponent, Array });
+  const ctx = vm.createContext({ api: async () => LIB, deadlineSignal: () => undefined, renderSpawnReach: () => {}, setTimeout: () => 1, clearTimeout: () => {}, PENDING_DELAY_MS: 300, encodeURIComponent, Array });
   vm.runInContext(src.match(/^const spawnLib = .*$/m)[0] + "\n" + src.slice(at, src.indexOf("\n}\n", at) + 2), ctx);
   vm.runInContext('spawnLibFetch({ name: "infra-prod" }, "")', ctx);
   await tick();

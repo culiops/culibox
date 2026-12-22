@@ -12,7 +12,7 @@ const {
   pfvGhPreset, pfvGhPresetLevels, pfvGithubError, pfvSaveError, pfvNewDoc, pfvDuplicateDoc, pfvCopyList,
 } = require("../static/profileedit.js");
 const { pfvAdvancedCount, pfvDetailView } = require("../static/profileview.js");
-const { ghPermLevels, ghBindingFromForm, ghFormError, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE } = require("../static/profileform.js");
+const { ghPermLevels, ghBindingFromForm, ghFormError, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, pfAutoBox } = require("../static/profileform.js");
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
@@ -917,4 +917,14 @@ test("save error github_not_installed names the owner and carries the install li
   }
   // Other field refusals carry no href.
   assert.ok(!("href" in pfvSaveError(400, { error: "x", field: "aws_connections[0]" })));
+});
+
+// The server skips its folder checks only for a save that changes nothing but the library (profiles.go turnsPicksOffOnly), so
+// unticking a program folder that does not answer must post every other field as it read it.
+test("a save of the Library block changes nothing but the library", () => {
+  const read = { name: "p", bin: "claude", runtime: "box", box: {}, default_cwd: "/srv/p", env: { A: "1" }, context_paths: ["/srv/docs"],
+    egress_allow: ["example.com"], replyable: true, library: [{ kind: "folder", name: "other" }, { kind: "folder", name: "tools" }, { kind: "mcp", name: "grafana" }], rev: "r", schema: "s" };
+  const unticked = pfvMergeBlock(read, "library", { library: [read.library[0], read.library[2]] });
+  const posted = pfAutoBox(pfvMergeBlock(unticked, "runs", { tier: "box", boxAvailable: true })).doc;
+  assert.deepStrictEqual(posted, Object.assign({}, read, { library: [read.library[0], read.library[2]] }));
 });

@@ -1372,3 +1372,62 @@ test("tools: a long wait set before any answer of the page's own still ends with
   t.run("pflAdopt(libState.entries)");
   assert.deepStrictEqual(clock.timers.map((x) => x.ms), [2000]);
 });
+
+test("folders on a Mac: the line's link looks as in the Library tab: the accent, flush with the words", () => {
+  // app.css loads before kit.css: the rule needs more weight than .btn-ghost and .btn-sm, and it must hold outside any media block.
+  const css = read("app.css");
+  assert.match(css, /^ {4}\.vmrp-lines \.btn\.vm-share-link, \.lib-need \.btn\.vm-share-link \{ color: var\(--accent\); padding: 0; margin-bottom: 8px; \}$/m);
+  assert.match(css, /^ {4}\.vmrp-lines \.btn\.vm-share-link:hover, \.lib-need \.btn\.vm-share-link:hover \{ color: var\(--fg\); \}$/m);
+});
+
+// --- more folders than a project may turn on -------------------------------------------------------------------------------
+
+const TOO_MANY = "A project can turn on at most 8 program folders.";
+const MANY = Array.from({ length: 9 }, (_, i) => folder("more" + (i + 1), "/home/user/more" + (i + 1), 1));
+const refused = async (picks, field, words) => {
+  const library = picks.map((n) => fpick(n));
+  const t = await openEdit(withFolders({ libEntries: ENTRIES.concat(MANY), docs: { "infra-prod": doc({ library }) }, profiles: [row({ library })] }));
+  await settle();
+  const before = t.box.api;
+  t.box.api = async (p, o) => {
+    if (o && o.method === "PUT") throw Object.assign(new Error(words), { status: 400, body: { error: words, field } });
+    return before(p, o);
+  };
+  toggle(entOf(t, "sentry"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), false);
+  return t;
+};
+const under = (t) => byCls(block(t, "library"), "pfv-ferr");
+const above = (t) => texts(block(t, "library"), "pfv-top-err");
+
+test("folders: too many is said under the folder group, not at the top, and the focus goes to the last ticked folder there", async () => {
+  const t = await refused(MANY.map((e) => e.name), "library", TOO_MANY);
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [TOO_MANY]);
+  assert.deepStrictEqual(above(t), []);
+  const kids = under(t)[0].parent.children;
+  assert.strictEqual(kids[kids.indexOf(under(t)[0]) - 1].className, "lib-list", "right after the folders' list");
+  assert.ok(kids[kids.indexOf(under(t)[0]) - 1].textContent.includes("more9"));
+  const last = tickOf(entOf(t, "more9"));
+  assert.strictEqual(Node.focused, last, "the focus brings the sentence into view");
+  assert.strictEqual(last.getAttribute("aria-describedby"), under(t)[0].id);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), ["One field needs a fix before this can save."]);
+  // A folder tick is the fix: the refusal is stale.
+  toggle(entOf(t, "more9"), false);
+  assert.deepStrictEqual(under(t), []);
+  assert.deepStrictEqual(above(t), []);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), []);
+});
+
+test("folders: another refusal of the library keeps the top of the block", async () => {
+  const few = await refused(["more1"], "library", "library: at most 64 entries, got 65");
+  assert.deepStrictEqual([under(few).length, above(few).length], [0, 1]);
+  const overlap = await refused(MANY.map((e) => e.name), "library[0]", "This folder overlaps a folder this project can read. Remove one of them.");
+  assert.deepStrictEqual([under(overlap).length, above(overlap).length], [0, 1]);
+});
+
+test("folders: the page's limit is the server's", () => {
+  const go = fs.readFileSync(path.join(__dirname, "..", "..", "config", "library.go"), "utf8");
+  const server = /^const MaxLibraryFolders = (\d+)$/m.exec(go);
+  assert.ok(server, "config/library.go names the limit");
+  assert.match(read("pfv-library.js"), new RegExp("^const PFL_MAX_FOLDERS = " + server[1] + ";$", "m"));
+});
