@@ -295,14 +295,15 @@ let libtCheckMs = LIBT_POLL_MS; // how long the next question about the check wa
 const libtSeen = new Set();
 // The dialog of the running check while it is open: its progress nodes.
 let libtWaiting = null;
-// Step 2's Add is out. It can wait behind another install, and no other add can start until it returns.
+// Step 2's Add, or a Cancel, is out. No other add can start until it returns, so the head's button is off.
 let libtAdding = false;
+let libtStopping = false;
 
 const libtHeld = () => libtCheck;
 
 // libtHeadState: what the page head's add button says while the page holds a check; null for its own words (settingshead.js).
 function libtHeadState() {
-  if (libtAdding) return { label: LIB_CHECKING, busy: true };
+  if (libtAdding || libtStopping) return { label: LIB_CHECKING, busy: true, off: true };
   if (!libtCheck) return null;
   return libtCheck.tool.state === "working" ? { label: LIB_CHECKING, busy: true } : { label: LIBT_SEE_RESULT, busy: false };
 }
@@ -336,6 +337,13 @@ function libtPoll() {
     libtCheckTimer = null;
     if (libtCheck && (await libtAsk(libtCheck))) libtPoll();
   }, libtCheckMs);
+}
+
+// libtAskNow: CuliBox was not answering and the next question is far off: ask without waiting for it.
+async function libtAskNow(check) {
+  if (libtCheckTimer !== null) clearTimeout(libtCheckTimer);
+  libtCheckTimer = null;
+  if (await libtAsk(check)) libtPoll();
 }
 
 // libtAsk: how the check stands now. An answer that the check is gone ends it; any other failure keeps the last answer. false: stop
@@ -378,6 +386,7 @@ function libtRelease(check) {
 // libtStop: the Cancel button, the only thing that stops a check or drops its files. A stop that did not arrive leaves the check
 // running, so the page takes it back.
 async function libtStop(check) {
+  libtStopping = true;
   libtRelease(check);
   try {
     await api("/api/library/check/" + encodeURIComponent(check.id), { method: "DELETE", timeoutMs: LIBT_ASK_MS });
@@ -387,8 +396,10 @@ async function libtStop(check) {
     if (libtCheck) return;
     libtSeen.delete(check.id);
     libtCheck = check;
-    libtPaintHead();
     libtPoll();
+  } finally {
+    libtStopping = false;
+    libtPaintHead();
   }
 }
 
@@ -424,6 +435,7 @@ async function libtWait(check) {
   let stopped = false;
   libtOnCancel(() => { stopped = true; });
   libtWaiting = nodes;
+  if (libtCheckMs > LIBT_POLL_MS) libtAskNow(check); // the dialog is open already, so an end of the check closes it
   try {
     await asked;
   } finally {

@@ -1038,3 +1038,83 @@ test("hidden characters are marked in the running dialog and in step 2", async (
   cancel(p);
   await flow;
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Task 11's leftovers: a dialog opened after CuliBox was away, and the head while a Cancel is on its way.
+
+const checkGets = (L) => gets(L, "/api/library/check/c1");
+
+// awayThenOpen: the dialog closed, two questions unanswered (the next one is 8 s off), then the head button is clicked.
+async function awayThenOpen(after) {
+  const late = new Error("The server did not answer within 10 s.");
+  const x = await toWait({ "GET /api/library/check/c1": [late, late, after] });
+  closeX(x.p);
+  await x.flow;
+  await fire(x.p);
+  await fire(x.p);
+  assert.deepStrictEqual([checkGets(x.L), x.p.box.timers.map((t) => t.ms)], [2, [8000]]);
+  headButton(x.p).click();
+  await settle();
+  return x;
+}
+
+test("the check dialog asks at once when the next question is far off", async () => {
+  const { p, L } = await awayThenOpen(working(8 * MB, 18 * MB));
+  assert.strictEqual(checkGets(L), 3, "asked without waiting for the timer");
+  assert.strictEqual(inDialog(p, "p.libt-count").textContent, "8 MB of 18 MB");
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [2000], "one timer, at the normal pace");
+  closeX(p);
+});
+
+test("a check that ended while CuliBox was away is shown by the click that opens it", async () => {
+  const { p } = await awayThenOpen(ready());
+  assert.strictEqual((await asks(p, 4)).title, "Add ops-cli to the library?");
+  assert.strictEqual(p.box.timers.length, 0);
+  closeX(p);
+});
+
+test("the check dialog waits for the timer when the pace is normal", async () => {
+  const { p, L, flow } = await toWait();
+  closeX(p);
+  await flow;
+  headButton(p).click();
+  await asks(p, 3);
+  assert.strictEqual(checkGets(L), 0);
+  closeX(p);
+});
+
+test("while a Cancel is on its way the head is busy and off, not a button that does nothing", async () => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const { p, flow } = await toWait({ "DELETE /api/library/check/c1": slow });
+  cancel(p);
+  await settle();
+  const busy = () => [headButton(p).textContent, !!headButton(p).disabled, !!headButton(p).querySelector("span.libt-dot")];
+  assert.deepStrictEqual(busy(), ["Checking…", true, true]);
+  p.lex("paintSettingsHead")("library");
+  assert.deepStrictEqual(busy(), ["Checking…", true, true]);
+  release(null);
+  await flow;
+  assert.deepStrictEqual(busy(), ["Add from somewhere else…", false, false]);
+});
+
+test("a Cancel that fails leaves the head open for the check again", async () => {
+  const { p, flow } = await toWait({ "DELETE /api/library/check/c1": new Error("boom") });
+  cancel(p);
+  await flow;
+  await settle();
+  assert.deepStrictEqual([headButton(p).textContent, !!headButton(p).disabled], ["Checking…", false]);
+});
+
+test("while step 2's Add is out the head is off too", async () => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const { p, flow } = await toStep2(ready(), { "POST /api/library/add": slow });
+  ok(p);
+  await settle();
+  p.lex("paintSettingsHead")("library");
+  assert.strictEqual(headButton(p).disabled, true);
+  release({ added: [] });
+  await flow;
+  assert.ok(!headButton(p).disabled);
+});
