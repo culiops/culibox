@@ -621,7 +621,7 @@ func TestStoreBounds(t *testing.T) {
 	if err := s.Room(10); err != nil {
 		t.Errorf("Room up to the bound: %v", err)
 	}
-	if err := s.Room(11); refusedCode(err) != CodeDisk {
+	if err := s.Room(11); refusedCode(err) != CodeStoreFull {
 		t.Errorf("Room past the store's bound: %v", err)
 	}
 	s.Limits.StoreBytes = 1 << 30
@@ -643,7 +643,7 @@ func TestStoreBounds(t *testing.T) {
 	}
 	free = 1000
 	s.Limits.StoreBytes = used - 1
-	if err := s.Place("amd64", "tofu", "1.0", rel, Record{}); refusedCode(err) != CodeDisk {
+	if err := s.Place("amd64", "tofu", "1.0", rel, Record{}); refusedCode(err) != CodeStoreFull {
 		t.Errorf("Place in a full store: %v", err)
 	}
 	if got := names(t, filepath.Join(dir, "store")); len(got) != 0 {

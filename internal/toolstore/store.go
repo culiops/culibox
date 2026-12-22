@@ -407,7 +407,7 @@ func (s *Store) room(root *os.Root, need int64) error {
 		return err
 	}
 	if max := s.Limits.StoreBytes; used > max || need > max-used {
-		return &Refusal{Code: CodeDisk, Detail: "the tool store would pass its size limit", Limit: max}
+		return &Refusal{Code: CodeStoreFull, Detail: "the tool store would pass its size limit", Limit: max}
 	}
 	free, err := s.free(s.dir)
 	if err != nil {

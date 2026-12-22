@@ -100,3 +100,16 @@ func TestRefusalCodes(t *testing.T) {
 		t.Errorf("codes = %q\nwant %q", strings.Join(got, " "), want)
 	}
 }
+
+func TestValidProgramName(t *testing.T) {
+	for _, s := range []string{"tofu", "ops-cli", "A.b_c+d", "7z", strings.Repeat("a", 64)} {
+		if !ValidProgramName(s) {
+			t.Errorf("%q refused", s)
+		}
+	}
+	for _, s := range []string{"", ".", "..", ".x", "-x", "a/b", "a:b", "a b", "a\n", "é", strings.Repeat("a", 65)} {
+		if ValidProgramName(s) {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}

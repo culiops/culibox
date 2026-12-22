@@ -29,11 +29,15 @@ const (
 	// own copy because it does not import the Library; a test there pins the
 	// two equal.
 	NamePattern = `^[a-z0-9][a-z0-9_-]{0,62}$`
+	// ProgramNamePattern is the rule for the name a program is run by: one file
+	// name in the version's bin/ folder. The Library pins its copy equal.
+	ProgramNamePattern = `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`
 )
 
 var (
 	vidRE  = regexp.MustCompile(VidPattern)
 	nameRE = regexp.MustCompile(NamePattern)
+	progRE = regexp.MustCompile(ProgramNamePattern)
 )
 
 // ValidVid reports whether v is an acceptable version id.
@@ -41,6 +45,9 @@ func ValidVid(v string) bool { return vidRE.MatchString(v) }
 
 // ValidName reports whether s is an acceptable entry name.
 func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+// ValidProgramName reports whether s is an acceptable program name.
+func ValidProgramName(s string) bool { return progRE.MatchString(s) }
 
 // Program is one command a tool adds: the name it is run by, and where its file
 // is inside the version's files/ folder.
@@ -101,6 +108,7 @@ const (
 	CodeOtherArch      = "other_arch"
 	CodeOtherSystem    = "other_system"
 	CodeDisk           = "disk"
+	CodeStoreFull      = "store_full"
 	CodeTimeout        = "timeout"
 	CodeCancelled      = "cancelled"
 	CodeContainer      = "container"
