@@ -83,6 +83,9 @@ var (
 	// reads (maxFileBytes). Nothing is written, so the file on disk stays the
 	// one that loads; the change is refused instead of making the store damaged.
 	ErrIndexTooLarge = errors.New("library: the change would make library.json too large")
+	// ErrListNotRead: library.json is on the disk and this run has not read it: it
+	// was put back, or came, after the start. Writing would lose what it names.
+	ErrListNotRead = errors.New(ListNotReadText)
 )
 
 // newerError is the load error for a file from a newer CuliBox.
@@ -148,8 +151,6 @@ func Open(dataDir string, audit AuditFunc, now func() time.Time) (*Store, error)
 	}
 	defer root.Close()
 	s.added, s.kept, s.leftOut, s.loadErr = s.load(root)
-	_, err = root.Lstat(FileName)
-	s.listed = err == nil && s.loadErr == nil
 	return s, nil
 }
 
@@ -216,6 +217,8 @@ func (s *Store) LeftOut() []string {
 	return slices.Clone(s.leftOut)
 }
 
+// load reads library.json, and sets listed when it did: a second look at the disk
+// could find what load did not read.
 func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, leftOut []string, err error) {
 	file := filepath.Join(s.dir, FileName)
 	f, err := root.Open(FileName)
@@ -283,6 +286,7 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
+	s.listed = true
 	return entries, kept, leftOut, nil
 }
 
@@ -499,8 +503,8 @@ func (s *Store) keptRow(k Kind, name string) bool {
 func (s *Store) vacant(k Kind, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.writableLocked(); err != nil {
+		return err
 	}
 	if _, ok := s.get(k, name); ok || s.keptRow(k, name) {
 		return fmt.Errorf("%w: %s %s", ErrNameTaken, k, name)
@@ -550,8 +554,8 @@ func (s *Store) reserved() []string {
 func (s *Store) Add(e Entry, filesDir, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.writableLocked(); err != nil {
+		return err
 	}
 	e.Origin = OriginAdded
 	if err := e.Validate(); err != nil {
@@ -1010,6 +1014,10 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if len(b) > maxFileBytes {
 		return ErrIndexTooLarge
 	}
+	// Asked again: it can have come since the change began.
+	if err := s.writableLocked(); err != nil {
+		return err
+	}
 	if err := writeFile(root, FileName, b); err != nil {
 		return err
 	}
@@ -1026,9 +1034,25 @@ func (s *Store) hasList() bool {
 	return s.hasListLocked()
 }
 
-func (s *Store) hasListLocked() bool {
+func (s *Store) hasListLocked() bool { return s.listed && s.fileThere() }
+
+// fileThere reports whether something is at library.json's place, a link too.
+func (s *Store) fileThere() bool {
 	_, err := os.Lstat(filepath.Join(s.dir, FileName))
-	return err == nil && s.listed
+	return err == nil
+}
+
+// writableLocked is why library.json must not be written now, or nil: it did not
+// load, or it is there and this run neither read nor wrote it. No file at all is a
+// new library, and the first write makes the file this run's own.
+func (s *Store) writableLocked() error {
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if !s.listed && s.fileThere() {
+		return ErrListNotRead
+	}
+	return nil
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this

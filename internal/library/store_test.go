@@ -824,6 +824,115 @@ func TestStoreSweepKeepsAllWhileThereIsNoList(t *testing.T) {
 	}
 }
 
+// A link to nothing is on the disk, and yet there was no list to read. (LoadErr may
+// name it: then too nothing is removed or written.)
+func TestStoreKeepsAllBehindALinkToNothing(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(skillEntry("s1", 'a'), ts.stage(t, "s1"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(ts.data, DirName, FileName)
+	if err := errors.Join(os.Remove(file), os.Symlink("gone.json", file)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.hasList() {
+		t.Error("the link counts as a list")
+	}
+	_ = s.SweepVersions()
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions/skill/s1", commitOf('a'), "files")); err != nil {
+		t.Error(err)
+	}
+	if err := s.Add(mcpEntry("plain"), "", "a"); err == nil {
+		t.Error("written over the link")
+	}
+	if to, err := os.Readlink(file); err != nil || to != "gone.json" {
+		t.Errorf("the link is now %q, %v", to, err)
+	}
+}
+
+// A list that was put back while CuliBox runs names what this run does not know.
+func TestStoreDoesNotOverwriteAListPutBack(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(skillEntry("s1", 'a'), ts.stage(t, "s1"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(ts.data, DirName, FileName)
+	list, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBack := func() {
+		t.Helper()
+		if err := os.WriteFile(file, list, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unchanged := func(when string) {
+		t.Helper()
+		if b, err := os.ReadFile(file); err != nil || string(b) != string(list) {
+			t.Errorf("%s: %v\n%s", when, err, b)
+		}
+	}
+	var rows []string
+	during := func() {}
+	open := func() *Store {
+		t.Helper()
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(ts.data, func(action string, e Entry, _ string) error {
+			rows = append(rows, action+" "+e.Name)
+			during()
+			return nil
+		}, nil)
+		if err != nil || s.LoadErr() != nil {
+			t.Fatalf("%v, load error %v", err, s.LoadErr())
+		}
+		return s
+	}
+	s := open()
+	putBack()
+	if err := s.Add(mcpEntry("plain"), "", "a"); !errors.Is(err, ErrListNotRead) || len(rows) != 0 {
+		t.Errorf("got %v, rows %q", err, rows)
+	}
+	unchanged("before the add")
+	// It comes back in the middle of an add.
+	s = open()
+	during = putBack
+	if err := s.Add(mcpEntry("plain"), "", "a"); !errors.Is(err, ErrListNotRead) || len(s.List()) != len(ts.List())-1 {
+		t.Errorf("got %v, %d entries", err, len(s.List()))
+	}
+	unchanged("during the add")
+	// The restart the words ask for.
+	during = func() {}
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Error(err)
+	}
+	if _, ok := s2.Get(KindSkill, "s1"); !ok {
+		t.Error("the restored entry is not there")
+	}
+	// Without the file a first add makes one, and the next writes go on, also when
+	// that file is taken away or another is put in its place: this run has a list.
+	s = open()
+	for i, step := range []func(){func() {}, func() {}, func() { os.Remove(file) }, putBack} {
+		step()
+		if err := s.Add(mcpEntry(fmt.Sprintf("m%d", i)), "", "a"); err != nil {
+			t.Errorf("add %d: %v", i, err)
+		}
+	}
+	if err := s.Remove(KindMCP, "m0", "a"); err != nil {
+		t.Error(err)
+	}
+}
+
 // A new computer has no list and nothing to say about it.
 func TestStoreSweepOfANewLibrary(t *testing.T) {
 	ts := newTestStore(t)

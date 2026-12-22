@@ -41,6 +41,8 @@ const (
 	// plural ("skills", "MCP servers"). It is true whether the library is
 	// full or this add would pass the limit.
 	TooManyFormat = "The library can keep at most %d added %s. Remove some and try again."
+	// ListNotReadText is ErrListNotRead's. Draft words.
+	ListNotReadText = "CuliBox found a library list on disk that it has not read. Restart CuliBox, then try again."
 	// NothingPickedText is for an add that names no skill.
 	NothingPickedText = "Tick at least one skill to add."
 	// NotInCheckText is for a pick that is not in the check.

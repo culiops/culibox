@@ -1317,7 +1317,16 @@ func TestSweepToolsKeepsAllWhileThereIsNoList(t *testing.T) {
 	if want := "library: keeping the files of tools the Library does not name: library.json was not there to read\n"; said.String() != want {
 		t.Errorf("said %q, want %q", said, want)
 	}
+	// A download is refused before its check is used up.
+	id := g.ready()
+	g.set(func() { g.order = nil })
+	if _, err := g.Add(t.Context(), id, AddPick{Name: "other", Programs: []string{"tool"}}, "web"); !errors.Is(err, ErrListNotRead) || len(g.order) != 0 {
+		t.Errorf("an add: %v, rows %q", err, g.order)
+	}
 	// The next write makes it a list again.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
 	said.Reset()
 	if err := st.Add(mcpEntry("plain"), "", "web"); err != nil {
 		t.Fatal(err)
