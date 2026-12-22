@@ -99,7 +99,14 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 	for i, name := range names {
 		heads[i] = programHead(root, name)
 		ask = append(ask, name)
-		if h := heads[i]; h.ViaEnv || path.IsAbs(h.Interp) {
+	}
+	// ownInterp: the interpreter comes with the folder, so the box has it and
+	// the image is not asked.
+	ownInterp := make([]bool, len(names))
+	for i, name := range names {
+		h := heads[i]
+		ownInterp[i] = inFolder(root, dir, name, names, h)
+		if !ownInterp[i] && (h.ViaEnv || path.IsAbs(h.Interp)) {
 			ask = append(ask, h.Interp)
 		}
 	}
@@ -127,6 +134,8 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 		}
 		switch {
 		case h.Interp == "":
+		case ownInterp[i]:
+			pr.InterpInBox = new(true)
 		case !h.ViaEnv && !path.IsAbs(h.Interp):
 			// Linux takes this path from the current folder, so no image has
 			// it for certain: missing, whatever the image holds.
@@ -196,14 +205,32 @@ func listFolder(root *os.Root, rel string) ([]os.DirEntry, error) {
 func programNames(root *os.Root, ents []os.DirEntry) []string {
 	out := []string{}
 	for _, e := range ents {
-		if !e.Type().IsRegular() {
-			continue
-		}
-		if st, err := root.Lstat(e.Name()); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+		if e.Type().IsRegular() && runnable(root, e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
 	return out
+}
+
+// runnable says whether rel of root is a regular file with an execute bit.
+func runnable(root *os.Root, rel string) bool {
+	st, err := root.Lstat(rel)
+	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+}
+
+// inFolder says whether the box gets the interpreter of the program name from
+// the folder dir itself, which is mounted at the same path and whose programs
+// are on the path.
+func inFolder(root *os.Root, dir, name string, programs []string, h progcheck.Head) bool {
+	if h.ViaEnv {
+		// Not the script itself: env would only find it again.
+		return h.Interp != name && slices.Contains(programs, h.Interp)
+	}
+	if !filepath.IsAbs(h.Interp) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, h.Interp)
+	return err == nil && filepath.IsLocal(rel) && runnable(root, rel)
 }
 
 // openRegular opens the regular file rel of root for reading. It does not
@@ -261,10 +288,12 @@ func secretFiles(root *os.Root, top []os.DirEntry) []SecretFile {
 		s := SecretFile{Path: shownName(rel), File: rel, ByName: box.LooksSecret(e.Name())}
 		if left > 0 {
 			if f, err := openRegular(root, rel); err == nil {
-				n, _ := io.ReadFull(f, buf[:min(len(buf), left)])
+				if !compiled(f) {
+					n, _ := io.ReadFull(f, buf[:min(len(buf), left)])
+					left -= n
+					_, s.ByContent = secretshape.Find(buf[:n])
+				}
 				f.Close()
-				left -= n
-				_, s.ByContent = secretshape.Find(buf[:n])
 			}
 		}
 		if s.ByName || s.ByContent {
@@ -287,6 +316,14 @@ func secretFiles(root *os.Root, top []os.DirEntry) []SecretFile {
 		}
 	}
 	return found
+}
+
+// compiled says whether f is a compiled program. Its content is not searched:
+// strings built into ordinary programs read like secrets, and a line that is
+// often wrong is not read any more. f is left at its start.
+func compiled(f io.ReaderAt) bool {
+	h, err := progcheck.Read(f)
+	return err == nil && (h.Kind == progcheck.ELF || h.Kind == progcheck.MachO || h.Kind == progcheck.PE)
 }
 
 // shownName is a text from the folder as the screen may show it: a character

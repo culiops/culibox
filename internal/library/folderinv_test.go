@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -435,4 +436,94 @@ func TestInventoryNamesEscaped(t *testing.T) {
 	if err != nil || !slices.Contains(names, raw) || !slices.Contains(names, long) {
 		t.Errorf("FolderPrograms = %q, %v", names, err)
 	}
+}
+
+func TestInventorySecretsCompiled(t *testing.T) {
+	pad := func(head string) string { return head + strings.Repeat("\x00", 64-len(head)) + finvToken() }
+	dir := t.TempDir()
+	finvWrite(t, dir, "elf", finvELF(elf.EM_X86_64)+finvToken(), 0o755)
+	finvWrite(t, dir, "macho", pad("\xcf\xfa\xed\xfe"), 0o755)
+	finvWrite(t, dir, "pe.exe", pad("MZ"), 0o644)
+	finvWrite(t, dir, "sub/elf", finvELF(elf.EM_AARCH64)+finvToken(), 0o755)
+	// The name still tells.
+	finvWrite(t, dir, "elf.key", finvELF(elf.EM_X86_64)+finvToken(), 0o644)
+	// A Java class starts like a Mach-O file and is not one.
+	finvWrite(t, dir, "Main.class", pad("\xca\xfe\xba\xbe\x00\x00\x00\x41"), 0o644)
+
+	got := finvSecrets(t, dir)
+	want := map[string][2]bool{"Main.class": {false, true}, "elf.key": {true, false}}
+	if !maps.Equal(got, want) {
+		t.Errorf("secrets = %v, want %v", got, want)
+	}
+
+	// A compiled program takes nothing from the bytes that may be read.
+	old := secretsMaxTotal
+	t.Cleanup(func() { secretsMaxTotal = old })
+	secretsMaxTotal = 100
+	dir = t.TempDir()
+	finvWrite(t, dir, "a", finvELF(elf.EM_X86_64)+strings.Repeat(" ", 200), 0o755)
+	finvWrite(t, dir, "b", finvToken(), 0o644)
+	if got := finvSecrets(t, dir); got["b"] != [2]bool{false, true} {
+		t.Errorf("after a compiled program: %v", got)
+	}
+}
+
+func TestInventoryInterpInFolder(t *testing.T) {
+	dir := t.TempDir()
+	finvWrite(t, dir, "myrun", "x", 0o755)
+	finvWrite(t, dir, "lib/interp", "x", 0o755)
+	finvWrite(t, dir, "lib/noexec", "x", 0o644)
+	cases := []struct{ name, line, want string }{
+		{"abs-program", filepath.Join(dir, "myrun"), "true"},
+		{"abs-below", dir + "/lib/interp", "true"},
+		{"env-program", "/usr/bin/env myrun", "true"},
+		{"abs-noexec", dir + "/lib/noexec", "false"},
+		{"abs-folder", dir + "/lib", "false"},
+		{"abs-gone", dir + "/gone", "false"},
+		{"abs-outside", dir + "/../myrun", "false"},
+		// Only the programs directly in the folder are on the path.
+		{"env-below", "/usr/bin/env interp", "false"},
+		// env would find this script again, not an interpreter.
+		{"python3", "/usr/bin/env python3", "false"},
+	}
+	for _, c := range cases {
+		finvWrite(t, dir, c.name, "#!"+c.line+"\n", 0o755)
+	}
+
+	var asked []string
+	inv, err := InventoryFolder(dir, func(names []string) (map[string]bool, error) {
+		asked = slices.Clone(names)
+		return finvImage(nil)(names)
+	}, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if got := finvClaim(finvProgram(t, inv, c.name).InterpInBox); got != c.want {
+			t.Errorf("%s: InterpInBox = %s, want %s", c.name, got, c.want)
+		}
+	}
+	for _, path := range []string{filepath.Join(dir, "myrun"), dir + "/lib/interp"} {
+		if slices.Contains(asked, path) {
+			t.Errorf("the image was asked for %s", path)
+		}
+	}
+
+	// What comes with the folder is known without the image.
+	inv = finvDown(t, dir)
+	for name, want := range map[string]string{"abs-program": "true", "abs-below": "true", "env-program": "true", "abs-gone": "-", "env-below": "-"} {
+		if got := finvClaim(finvProgram(t, inv, name).InterpInBox); got != want {
+			t.Errorf("failed probe, %s: InterpInBox = %s, want %s", name, got, want)
+		}
+	}
+}
+
+// finvDown is InventoryFolder of dir when the image cannot be asked.
+func finvDown(t *testing.T, dir string) FolderInventory {
+	t.Helper()
+	inv, err := InventoryFolder(dir, nil, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
 }
