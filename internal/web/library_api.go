@@ -744,6 +744,8 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 		status, code, msg = http.StatusConflict, "library_newer", libNewerFileMsg
 	case errors.Is(err, library.ErrCorrupt):
 		status, code, msg = http.StatusConflict, "library_damaged", libDamagedFileMsg
+	case errors.Is(err, library.ErrListNotRead):
+		status, code, msg = http.StatusConflict, "library_not_read", library.ListNotReadText
 	default:
 		log.Printf("library: %s: %v", op, err)
 	}

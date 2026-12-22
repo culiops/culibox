@@ -41,6 +41,8 @@ const (
 	// plural ("skills", "MCP servers"). It is true whether the library is
 	// full or this add would pass the limit.
 	TooManyFormat = "The library can keep at most %d added %s. Remove some and try again."
+	// ListNotReadText is ErrListNotRead's. Draft words.
+	ListNotReadText = "CuliBox found a library list on disk that it has not read. Restart CuliBox, then try again."
 	// NothingPickedText is for an add that names no skill.
 	NothingPickedText = "Tick at least one skill to add."
 	// NotInCheckText is for a pick that is not in the check.
@@ -251,6 +253,7 @@ type Service struct {
 	toolArchAt  time.Time
 	toolArchAsk chan struct{} // closed when the question that runs is answered
 	toolFault   string        // why state.json cannot be read, as last logged
+	toolOrphans []string      // what the last sweep of the tools logged
 	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
 
 	// folders is what the checks of a folder need (SetFolderEnv), guarded by mu;

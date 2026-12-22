@@ -578,21 +578,46 @@ func (s *Service) SweepTools() error {
 	if s.st.LoadErr() == nil && len(s.st.LeftOut()) == 0 {
 		names, err := t.Store.Entries()
 		errs = append(errs, err)
+		listed := s.st.hasList()
+		var said []string
 		for _, n := range names {
-			errs = append(errs, s.sweepTool(t, n))
+			line, err := s.sweepTool(t, n, listed)
+			errs = append(errs, err)
+			if line != "" && !slices.Contains(said, line) {
+				said = append(said, line)
+			}
 		}
+		s.logOrphans(said)
 	}
 	return errors.Join(append(errs, t.Store.Sweep(t.keep))...)
 }
 
-func (s *Service) sweepTool(t *Tools, name string) error {
+// sweepTool removes the files of a tool that has no entry, and returns the line for
+// the log. Without a list (Store.hasList) it only says that they stay.
+func (s *Service) sweepTool(t *Tools, name string, listed bool) (line string, err error) {
 	release, err := s.claimTool(name)
 	if err != nil {
-		return nil // being added or removed: the next sweep looks again
+		return "", nil // being added or removed: the next sweep looks again
 	}
 	defer release()
 	if _, ok := s.st.Get(KindTool, name); ok || len(t.active(name)) > 0 {
-		return nil
+		return "", nil
 	}
-	return t.Store.Uninstall(name, t.keep)
+	if !listed {
+		return "keeping the files of tools the Library does not name: " + FileName + " was not there to read", nil
+	}
+	return fmt.Sprintf("removing the files of the tool %q: the Library has no tool of that name", name), t.Store.Uninstall(name, t.keep)
+}
+
+// logOrphans logs the lines the last sweep did not have: files that stay, because a
+// box mounts them or there is no list, are met again at every sweep.
+func (s *Service) logOrphans(lines []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range lines {
+		if !slices.Contains(s.toolOrphans, l) {
+			log.Printf("library: %s", l)
+		}
+	}
+	s.toolOrphans = lines
 }
