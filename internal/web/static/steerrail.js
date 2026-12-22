@@ -238,10 +238,10 @@ function dropsRow(s, opts) {
   const skip = !!(opts && opts.skipCoded);
   const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
   // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
-  // R14: a Library skill drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It is no
-  // MCP server and has no Allow: skipCoded does not skip it, and it never opens the Access link below.
-  const isSkillCoded = (d) => !!d && d.kind === "skill" && typeof d.code === "string" && d.code !== "";
-  const nameless = (d) => (isCoded(d) || isSkillCoded(d)) && (typeof d.name !== "string" || d.name === "");
+  // R14: a Library skill's or folder's drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It
+  // is no MCP server and has no Allow: skipCoded does not skip it, and it never opens the Access link below.
+  const isEntryCoded = (d) => !!d && (d.kind === "skill" || d.kind === "folder") && typeof d.code === "string" && d.code !== "";
+  const nameless = (d) => (isCoded(d) || isEntryCoded(d)) && (typeof d.name !== "string" || d.name === "");
   const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
   // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
@@ -260,8 +260,9 @@ function dropsRow(s, opts) {
       groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }
-    if (isSkillCoded(d)) {
-      groups.set("\u0001" + groups.size, { line: am.mcpLineText({ name: d.name, host: "", port: 0, code: d.code, provider: "" }, false) });
+    if (isEntryCoded(d)) {
+      const reason = d.code === "folder_unsafe" && typeof d.reason === "string" ? d.reason : "";
+      groups.set("\u0001" + groups.size, { line: am.mcpLineText({ name: d.name, host: "", port: 0, code: d.code, provider: "", reason }, false) });
       continue;
     }
     const key = d.kind + "\u0000" + d.reason;

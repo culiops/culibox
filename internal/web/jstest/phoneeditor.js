@@ -98,7 +98,7 @@ function slice(start, end) {
 
 // The static scripts the editor reads, in page order. They run with no module system, as the page runs them.
 const SCRIPTS = ["fsops.js", "profileview.js", "accounts.js", "envrows.js", "workhome.js", "handbackmodel.js", "workmode.js", "importsmodel.js", "tier.js", "spawnpreview.js", "spawnform.js",
-  "profileform.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
+  "profileform.js", "libraryfolders.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
 // app.js's editor, cut out by name.
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",

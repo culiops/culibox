@@ -35,6 +35,8 @@ const LIBF_SECRETS_PARTIAL = "CuliBox did not search every file for secrets."; /
 const LIBF_COUNT = (n) => n + (n === 1 ? " folder" : " folders"); // W29
 const LIBF_REACH = "Folders"; // N4
 const LIBF_ADD_BY_PATH = "Add a folder by its path…"; // N6
+const LIBF_LEFT_OUT = (n) => LIBF_COUNT(n) + " left out"; // N5
+const LIBF_NOT_ON_MACHINE = "The folder is not on this machine."; // N7
 
 // The longest path the table's cell spells out; a longer one loses its middle, and the cell's title holds it whole.
 const LIBF_PATH_MAX = 30;
@@ -50,6 +52,8 @@ function libfProgramsCell(n) {
 }
 function libfCountPart(n) { return LIBF_COUNT(n); }
 function libfReachPart(names) { return LIBF_REACH + " " + names.join(", "); }
+// For spawnpreview.js: the amber part of the New session summary.
+function libfLeftOutWord(n) { return LIBF_LEFT_OUT(n); }
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The table and step 2 (browser only).
@@ -221,5 +225,5 @@ async function libfStep(res) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { LIBF_KIND, LIBF_KIND_ONE, LIBF_COLUMNS, LIBF_ADD_HELP, libfBoxOwnLine, libfNeedsLine, libfProgramsCell, libfCountPart, libfReachPart };
+  module.exports = { LIBF_KIND, LIBF_KIND_ONE, LIBF_COLUMNS, LIBF_ADD_HELP, libfBoxOwnLine, libfNeedsLine, libfProgramsCell, libfCountPart, libfReachPart, libfLeftOutWord };
 }
