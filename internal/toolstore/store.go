@@ -105,9 +105,10 @@ type stateJSON struct {
 //
 // A walk of a large tool takes many seconds and a session start reads the
 // store, so there are two locks. writers is held by whatever walks the trees or
-// changes which versions there are or which is current. mu is held only to
-// check, to rename and to read or write state.json, never over a walk: Ready,
-// State, VersionDir and Hold take it alone. Take writers before mu.
+// changes which versions there are or which is current (ClearCurrent alone
+// does not need it). mu is held only to check, to rename and to read or write
+// state.json, never over a walk: Ready, State, VersionDir and Hold take it
+// alone. Take writers before mu.
 type Store struct {
 	// Limits are DefaultLimits unless a caller changes them before first use.
 	Limits Limits
@@ -234,7 +235,8 @@ func ready(root *os.Root, rel string) (Record, error) {
 		return Record{}, err
 	}
 	var rec Record
-	if json.Unmarshal(b, &rec) != nil || path.Join(storeDir, string(rec.Arch), rec.Entry, rec.Vid) != rel {
+	// rel is versionRel's: store/<arch>/<entry>/<vid>, each part checked.
+	if p := strings.Split(rel, "/"); json.Unmarshal(b, &rec) != nil || string(rec.Arch) != p[1] || rec.Entry != p[2] || rec.Vid != p[3] {
 		return Record{}, fmt.Errorf("%w: %s/%s does not name that version", ErrNotFound, rel, recordFile)
 	}
 	return rec, nil
@@ -249,8 +251,8 @@ func ready(root *os.Root, rel string) (Record, error) {
 // The tree is on the disk before it shows in store/, in one rename, so a box
 // never sees half of it and a power loss leaves none either. The rename and the
 // current entry happen under one hold of mu. A crash between the two leaves a
-// whole version that is not current: a Sweep whose keep is built from State
-// removes it.
+// whole version that is not current: the next Sweep removes it, unless keep
+// holds it.
 func (s *Store) Place(arch, entry, vid, tmpRel string, rec Record) error {
 	rel, err := versionRel(arch, entry, vid)
 	if err != nil {
@@ -496,42 +498,53 @@ func (s *Store) Hold(arch, entry, vid string) (release func()) {
 	})
 }
 
-// Sweep removes every version keep does not hold, except the ones held (Hold).
-// No version is placed, removed or made current while it runs, so keep may only
-// read the store (Ready, State, VersionDir, Hold): anything else in it would
-// wait for itself. Anything in store/ that the store did not name is left alone.
+// Sweep removes every version that is not current, not held (Hold) and not
+// kept by keep. It reads state.json itself, once no version can be placed or
+// made current any more, so what keep knows about current versions does not
+// matter: keep is asked only about the others. An entry that is gone keeps its
+// current version until ClearCurrent. Anything in store/ that the store did not
+// name is left alone.
+//
+// keep runs under writers. It may only read the store (Ready, State,
+// VersionDir, Hold): anything else in it would wait for itself. It must not
+// take a session or Library lock either, if a caller of Remove, Place or Room
+// may hold that lock: each would wait for the other.
 func (s *Store) Sweep(keep func(arch, entry, vid string) bool) error {
 	s.writers.Lock()
 	defer s.writers.Unlock()
-	all, err := s.sweepList()
+	all, st, err := s.sweepList()
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, v := range all {
-		if keep(v[0], v[1], v[2]) {
+		arch, entry, vid := v[0], v[1], v[2]
+		if st.Current[entry][Arch(arch)] == vid || keep(arch, entry, vid) {
 			continue
 		}
-		if err := s.remove(v[0], v[1], v[2]); !errors.Is(err, ErrInUse) {
+		if err := s.remove(arch, entry, vid); !errors.Is(err, ErrInUse) {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (s *Store) sweepList() ([][3]string, error) {
+// sweepList is the versions in store/ and state.json as of now.
+func (s *Store) sweepList() ([][3]string, InstallState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	root, err := s.openRoot()
 	if err != nil {
-		return nil, err
+		return nil, InstallState{}, err
 	}
 	defer root.Close()
 	// A newer CuliBox's store may hold versions this one knows nothing about.
-	if _, err := loadState(root, s.dir); err != nil {
-		return nil, err
+	st, err := loadState(root, s.dir)
+	if err != nil {
+		return nil, st, err
 	}
-	return versions(root)
+	all, err := versions(root)
+	return all, st, err
 }
 
 // Usage is the sum of the lengths of the files under store/ and tmp/, not of
@@ -637,6 +650,22 @@ func (s *Store) NewTmp(job string) (string, error) {
 	return rel, nil
 }
 
+// RemoveTmp deletes one job's folder, tmp/<job>: what a failed job staged. The
+// other jobs' folders stay. A folder that is not there is no error.
+func (s *Store) RemoveTmp(job string) error {
+	if !ValidName(job) {
+		return fmt.Errorf("toolstore: bad job id %q", job)
+	}
+	s.writers.Lock()
+	defer s.writers.Unlock()
+	root, err := s.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return s.removeTree(root, path.Join(tmpDir, job))
+}
+
 // ClearTmp deletes everything in tmp/: what a job or a removal left behind. It
 // takes a running job's folder too, so it is for a start, before any job.
 func (s *Store) ClearTmp() error {
@@ -691,6 +720,33 @@ func (s *Store) SetCurrent(arch, entry, vid string) error {
 		setCurrent(st, Arch(arch), entry, vid)
 		return nil
 	})
+}
+
+// ClearCurrent leaves an entry with no version in use for one processor. No
+// file goes: a box that holds the version keeps it, and a Sweep removes it once
+// nothing does. It takes mu alone, so it does not wait for a walk: it only
+// makes a version removable, and a Sweep that is running read what was current
+// before.
+func (s *Store) ClearCurrent(arch, entry string) error {
+	if !ValidArch(Arch(arch)) || !ValidName(entry) {
+		return fmt.Errorf("toolstore: bad entry %q %q", arch, entry)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root, err := s.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	st, err := loadState(root, s.dir)
+	if err != nil {
+		return err
+	}
+	if _, ok := st.Current[entry][Arch(arch)]; !ok {
+		return nil
+	}
+	drop(st.Current, entry, Arch(arch))
+	return s.saveState(root, st)
 }
 
 // SetFailed records that the install of vid for one processor did not work.
