@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -84,14 +85,14 @@ func TestToolRuleSameDirectory(t *testing.T) {
 		}
 		return os.Stat(p)
 	}
-	r := toolRuleWith(of, []string{"/data" + of + "/tools", "/data" + of + "/gone/bin"}, stat)
+	r := toolRuleWith(of, []string{"/data" + of + "/tools", "/data" + of + "/gone/bin"}, stat, box.ToolReads)
 	if !r.denied("tools/x") || !r.denied("gone/bin/x") || r.denied("a.txt") {
 		t.Errorf("rule = %+v, want tools and gone/bin and nothing else", r)
 	}
-	if r := toolRuleWith(of, []string{"/data" + base + "/work"}, stat); !r.denied("a.txt") {
+	if r := toolRuleWith(of, []string{"/data" + base + "/work"}, stat, box.ToolReads); !r.denied("a.txt") {
 		t.Errorf("rule = %+v, want every path: the folder holds the repository", r)
 	}
-	if r := toolRuleWith(of, []string{"/data" + base + "/other"}, stat); r.denied("a.txt") {
+	if r := toolRuleWith(of, []string{"/data" + base + "/other"}, stat, box.ToolReads); r.denied("a.txt") {
 		t.Errorf("rule = %+v, want nothing", r)
 	}
 }
@@ -347,6 +348,15 @@ func (x *mergeFx) runTools(a *auditRec, dirs ...string) *MergeResult {
 	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
 }
 
+// The sentence a person reads, typed here: draft, mine, not in the plan's Words
+// table. The page shows it with the paths after it.
+func TestMergeToolsWords(t *testing.T) {
+	const want = "the commits touch a program folder of your Library, or a file a link there leads to; merge by hand"
+	if mergeToolsDetail != want {
+		t.Errorf("mergeToolsDetail = %q, want %q", mergeToolsDetail, want)
+	}
+}
+
 func TestMergeHomeRefusesToolFolder(t *testing.T) {
 	t.Parallel()
 	// The box changes a program the folder has. The hand-back inspection does
@@ -359,8 +369,8 @@ func TestMergeHomeRefusesToolFolder(t *testing.T) {
 		a := &auditRec{}
 		got := x.runTools(a, dir)
 		wantMergeReason(t, got, MergeGuarded)
-		if got.Rule != MergeRuleTools {
-			t.Errorf("%s: Rule = %q, want the tools rule", dir, got.Rule)
+		if got.Rule != MergeRuleTools || got.Detail != mergeToolsDetail {
+			t.Errorf("%s: Rule = %q, Detail = %q, want the tools rule and its sentence", dir, got.Rule, got.Detail)
 		}
 		if !slices.Equal(got.Paths, []string{"tools/deploy"}) {
 			t.Errorf("%s: Paths = %v, want tools/deploy", dir, got.Paths)
@@ -650,5 +660,40 @@ func TestToolDirsErrIsTheReason(t *testing.T) {
 	r.ToolDirs, r.ToolDirsErr = []string{"/"}, cause
 	if res := Return(context.Background(), y.rec, y.dock, r); res.Merge == nil || res.Merge.Reason != MergeFailed || !strings.Contains(res.Merge.Detail, cause.Error()) {
 		t.Errorf("the merge of a return = %+v, want the cause", res.Merge)
+	}
+}
+
+// A folder whose disk does not answer: the rule is made in time and holds the
+// reason, and what the paths alone say still counts.
+func TestToolRuleHungFolder(t *testing.T) {
+	t.Parallel()
+	base := resolvedDir(t.TempDir())
+	of := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(of, "tools"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	defer close(gone)
+	hung := filepath.Join(base, "net")
+	under := func(p, dir string) bool { return foldPrefix(absComps(dir), absComps(p)) }
+	reads := &box.FolderReads{Answer: 200 * time.Millisecond, Check: 200 * time.Millisecond, Look: func(p string) error {
+		if under(p, hung) || under(p, of) {
+			<-gone
+		}
+		return nil
+	}}
+	start := time.Now()
+	r := toolRuleWith(of, []string{filepath.Join(hung, "a"), filepath.Join(hung, "b"), filepath.Join(of, "tools")}, os.Stat, reads)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("it took %v", d)
+	}
+	if !errors.Is(r.err, box.ErrFolderNoAnswer) || !strings.Contains(r.err.Error(), box.ToolFolderKind) {
+		t.Errorf("err = %v, want one that says the folder does not answer", r.err)
+	}
+	if !r.denied("tools/x") || r.denied("src/x") {
+		t.Error("the paths the rule knows are not the ones held back")
+	}
+	if r := toolRuleWith(of, []string{base}, os.Stat, &box.FolderReads{Look: func(string) error { <-gone; return nil }}); !r.all {
+		t.Error("a folder that holds the repository by its path does not hold back every path")
 	}
 }

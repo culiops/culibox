@@ -1895,3 +1895,55 @@ func TestSaveNineFolderPicksRefused(t *testing.T) {
 		t.Errorf("eight folders: %v", err)
 	}
 }
+
+// A working dir no box may have, whatever the Library holds, is what to change:
+// W8 would send the user to move the programs and be refused again.
+func TestSaveNamesAnUnusableWorkspaceBeforeTheFolderPick(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "culibox-data")
+	for _, d := range []string{"culibox-data", ".ssh"} {
+		mustMkdirAll(t, filepath.Join(home, d))
+	}
+	for what, cwd := range map[string]string{
+		"the home folder":      home,
+		"a credential folder":  filepath.Join(home, ".ssh"),
+		"a system folder":      "/etc",
+		"CuliBox's own folder": data,
+	} {
+		tools := filepath.Join(cwd, "tools") // under the working dir: W8 applies too
+		pm, st := folderPickManager(home, map[string]string{"tools": tools})
+		pm.protected = []box.ProtectedDir{{Path: data, What: "CuliBox's data", Why: "holds its state", Inside: true}}
+		pm.SetLiveProtected(func() []box.ProtectedDir { return []box.ProtectedDir{box.ToolsDirProtected(tools)} })
+		err := pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+			DefaultCwd: cwd, Library: []config.LibraryPick{folderPick("tools")}})
+		var fe *config.FieldError
+		if !errors.As(err, &fe) || fe.Path != "default_cwd" || !strings.HasPrefix(err.Error(), "default working dir cannot be contained: ") || strings.Contains(err.Error(), box.ToolFolderKind) {
+			t.Errorf("%s: %v, want a refusal of the working dir itself", what, err)
+		}
+		if len(st.m) != 0 {
+			t.Errorf("%s: a refused project was stored", what)
+		}
+	}
+}
+
+// "Share this folder" is no way out for a working dir that lies over a program
+// folder: once shared, W8 refuses it. So the pick is named first.
+func TestSaveNamesTheFolderPickBeforeTheVMShareAdvice(t *testing.T) {
+	home := t.TempDir()
+	cwd := filepath.Join(home, "work")
+	tools := filepath.Join(cwd, "tools")
+	mustMkdirAll(t, tools)
+	pm, _ := folderPickManager(home, map[string]string{"tools": tools})
+	pm.shares = func() (box.ShareView, error) { return box.ShareView{}, nil } // a VM that shares nothing
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd}
+
+	// Without a pick the share is what is missing, so the fake VM does count.
+	err := pm.Save(p)
+	var fe *config.FieldError
+	if !errors.As(err, &fe) || fe.Path != "default_cwd" || !strings.Contains(err.Error(), notSharedReason) {
+		t.Fatalf("an unshared working dir = %v, want the share advice on default_cwd", err)
+	}
+	p.Library = []config.LibraryPick{folderPick("tools")}
+	wantFieldError(t, "a new pick under an unshared working dir", pm.Save(p), "library[0]",
+		wordsFolderWritable("is inside", "the folder a box works in ("+cwd+")"))
+}

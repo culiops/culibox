@@ -29,7 +29,7 @@ const (
 	KindNamed     Kind = "named"     // a file a host tool's settings name (a hook script, a server command)
 	KindLink      Kind = "link"      // a file a protected name links to
 	KindIgnored   Kind = "ignored"   // matches the host's ignore rules (folders host tools load from)
-	KindTools     Kind = "tools"     // in a program folder of the Library, or a file a program there links to
+	KindTools     Kind = "tools"     // in a program folder of the Library, or a file a link there leads to
 )
 
 var kindOrder = []Kind{KindSubmodule, KindAgent, KindMCP, KindEnv, KindMise, KindHooks, KindPackage,

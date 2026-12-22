@@ -576,3 +576,96 @@ func TestPreviewToolFolders(t *testing.T) {
 		t.Error("a project with no folder pick was checked")
 	}
 }
+
+// Only a library.json edited by hand has two entries for one folder. One box
+// cannot mount a path twice; both entries still load, and both are shown.
+func TestToolFolderTwiceIsOnePart(t *testing.T) {
+	again := opsFolder()
+	again.Name = "ops-again"
+	h := &fakeToolFolders{folders: []ToolFolder{opsFolder(), again}}
+	s := composeTools(h, []config.LibraryPick{pick("folder", "ops"), pick("folder", "ops-again")}, "", nil)
+	if len(s.parts) != 1 || len(s.folders) != 2 || len(s.drops) != 0 {
+		t.Fatalf("%d parts, %d folders, drops %+v; want 1, 2 and none", len(s.parts), len(s.folders), s.drops)
+	}
+	if v, err := s.pathValue(); v != "/srv/ops" || err != nil {
+		t.Errorf("path = %q, %v", v, err)
+	}
+	if got := s.folderPaths(); !slices.Equal(got, []string{"/srv/ops"}) {
+		t.Errorf("held paths = %q", got)
+	}
+	if s.key() != config.ToolsHash([]string{"/srv/ops"}) {
+		t.Error("the box is not the one of a single entry")
+	}
+}
+
+// The last check decides what the box gets, the variable too: a part keeps its
+// mounts and can have lost its place on the path since the first check.
+func TestToolsAtBoxPathFromTheLastCheck(t *testing.T) {
+	part := func(host, path string) toolPart { return toolPart{mount: box.ToolMount(host, host, nil), path: path} }
+	at := func(now ...toolPart) ([]box.Mount, []string, error) {
+		ts := toolSpawn{toolSet: toolSet{parts: []toolPart{part("/srv/a", "/srv/a"), part("/srv/b", "/srv/b")}},
+			check: func() toolSet { return toolSet{parts: now} }}
+		return NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+	}
+	// Another part that only the last check has is not of this box: neither its
+	// mount nor its path. The order is the first check's.
+	mounts, env, err := at(part("/srv/new", "/srv/new"), part("/srv/b", "/srv/b/bin"), part("/srv/a", ""))
+	if err != nil || len(mounts) != 2 || mounts[0].Host != "/srv/a" || mounts[1].Host != "/srv/b" {
+		t.Fatalf("mounts = %+v, %v", mounts, err)
+	}
+	if !slices.Equal(env, []string{"X=1", config.ToolPathEnv + "=/srv/b/bin"}) {
+		t.Errorf("env = %q", env)
+	}
+	if _, _, err := at(part("/srv/a", "/srv/a:/tmp"), part("/srv/b", "/srv/b")); !errors.Is(err, errToolsChanged) {
+		t.Errorf("a path that cannot be on the variable any more: %v", err)
+	}
+}
+
+// toolCloneLauncher is a project with a private copy that picks a folder.
+type toolCloneLauncher struct{ argvLauncher }
+
+func (toolCloneLauncher) LibraryFor(string) []config.LibraryPick {
+	return []config.LibraryPick{pick("folder", "ops")}
+}
+
+// One note, its parts in one order. A folder that was left out is not named.
+func TestStartNoteHasToolsPart(t *testing.T) {
+	const tools = "Programs from the user's " + box.ToolFolderKind + "s: deploy.sh."
+	// With a credential and Library entries: the part stays when the Library's
+	// own is completed at the box step.
+	hook := &fakeToolFolders{folders: []ToolFolder{opsFolder()}, drops: []bundle.Drop{bundle.FolderDrop("gone", bundle.CodeFolderGone, "")}}
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "grafana"), pick("folder", "ops"), pick("folder", "gone")}, grafanaTok(t))
+	r.m.SetToolFolders(hook)
+	r.spawn(t, "hello")
+	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + tools + " " + libraryGuidance(libNames("grafana"), nil, nil)
+	if got := noteOf(t, r.boxes.lastArgv); got != want {
+		t.Errorf("note = %q\nwant   %q", got, want)
+	}
+
+	// In a private copy: the clone line is first.
+	gh := &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "culiops", App: "main", Repos: []string{"agent-box"}}}}
+	cl, dir := testCloneLauncher(t, config.RuntimeBox)
+	m, boxes := NewManager(toolCloneLauncher{argvLauncher{cloneGHLauncher: cloneGHLauncher{cloneLauncher: cl, gh: gh}, bin: "claude"}}, nil, 1<<16, time.Minute), &fakeBoxes{}
+	m.SetBoxes(boxes)
+	m.SetClone(&fakeCloneHooks{origin: "https://github.com/culiops/agent-box.git"})
+	m.SetBroker(&fakeBrokerHooks{})
+	m.SetEgress(&fakeEgressHooks{})
+	m.SetToolFolders(hook)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	note := noteOf(t, boxes.lastArgv)
+	want = cloneGuidance("/home/u/repo", false, true) + " " + credGuidance(config.Bindings{GitHub: gh}) + " " + tools + " " + libraryAsk
+	if note != want {
+		t.Errorf("clone note = %q\nwant         %q", note, want)
+	}
+
+	// A shell takes no note, with folders or without.
+	sh := toolManager(t, toolLauncher{bin: "bash"}, nil, opsFolder())
+	sh.spawn(t, "p", t.TempDir())
+	if slices.Contains(sh.boxes.lastArgv, "--append-system-prompt") {
+		t.Errorf("a shell got a note: %q", sh.boxes.lastArgv)
+	}
+}

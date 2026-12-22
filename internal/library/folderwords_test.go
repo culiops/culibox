@@ -81,6 +81,7 @@ func TestFolderWords(t *testing.T) {
 	drafts := []word{
 		{"draft", reasonFolderUnreadable, "CuliBox cannot read everything in it"},
 		{"draft", reasonFolderUnsure, "CuliBox cannot check whether it overlaps %s"},
+		{"draft", reasonFolderPlaceHangs, "CuliBox cannot check whether it overlaps %s, because the disk of that place does not answer"},
 		{"draft", reasonFolderLinkInto, "%s in it is a link into %s, which a box can change"},
 		{"draft", reasonFolderLinkLost, "CuliBox cannot tell where the link %s in it leads"},
 		{"draft", FolderNotCheckedText, "CuliBox could not check this folder. The full error is in the CuliBox log."},
@@ -108,10 +109,24 @@ func TestFolderWordsHoldEveryReason(t *testing.T) {
 		}
 		return f
 	}
+	// Only what stands in the words and drafts lists is held to a text.
 	listed := map[string]bool{}
 	ast.Inspect(parse("folderwords_test.go"), func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			listed[id.Name] = true
+		as, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		name, ok := as.Lhs[0].(*ast.Ident)
+		if !ok || (name.Name != "words" && name.Name != "drafts") {
+			return true
+		}
+		if list, ok := as.Rhs[0].(*ast.CompositeLit); ok {
+			ast.Inspect(list, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					listed[id.Name] = true
+				}
+				return true
+			})
 		}
 		return true
 	})

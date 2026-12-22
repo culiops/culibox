@@ -33,6 +33,7 @@ type svcFolders struct {
 	shared   error
 	writable []WritablePlace
 	disk     func(p string) error // runs before the real check of the disk
+	probing  func()               // runs when the image is asked
 }
 
 func (f *svcFolders) note(s string) {
@@ -84,6 +85,9 @@ func newSvcFolders(t *testing.T, audit AuditFunc) *svcFolders {
 		Shared:   func(string) error { return f.shared },
 		Writable: func() []WritablePlace { f.note("writable"); return f.writable },
 	}, func(names []string) (map[string]bool, error) {
+		if f.probing != nil {
+			f.probing()
+		}
 		if f.probeErr != nil {
 			return nil, f.probeErr
 		}
@@ -345,10 +349,126 @@ func TestAddFolderWaitsForARunningCheck(t *testing.T) {
 	}
 }
 
+// folderLog is what is logged from now to the end of the test.
+func folderLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := new(bytes.Buffer)
+	log.SetOutput(buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return buf
+}
+
+func folderTurn(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := folderTurnWait
+	folderTurnWait = d
+	t.Cleanup(func() { folderTurnWait = was })
+}
+
+func within(d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	context.AfterFunc(ctx, cancel)
+	return ctx
+}
+
+// A read that never ends holds up its folder for some minutes, not until a
+// restart, and a request that waits for it not at all long.
+func TestFolderReadThatNeverEnds(t *testing.T) {
+	const text = "CuliBox could not check this folder. The full error is in the CuliBox log."
+	f := newSvcFolders(t, nil)
+	folderTurn(t, 20*time.Millisecond)
+	dir := f.tools(t, "tools")
+	good := f.check(t, dir)
+	hang := make(chan struct{})
+	defer close(hang)
+	var hung atomic.Bool
+	f.disk = func(string) error {
+		if !hung.Swap(true) {
+			<-hang
+		}
+		return nil
+	}
+	_, err := f.Check(within(20*time.Millisecond), CheckRequest{Address: dir})
+	wantFolderRefusal(t, "the read that hangs", err, "folder_not_checked", text)
+
+	began := *f.now
+	for _, after := range []time.Duration{time.Second, folderReadStale - time.Second} {
+		*f.now = began.Add(after)
+		out := folderLog(t)
+		start := time.Now()
+		_, err := f.Check(context.Background(), CheckRequest{Address: dir})
+		wantFolderRefusal(t, "Check", err, "folder_not_checked", text)
+		_, err = f.add(good.Check, "tools")
+		wantFolderRefusal(t, "Add", err, "folder_not_checked", text)
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("two refusals took %v", took)
+		}
+		if n := strings.Count(out.String(), "has not ended since "+began.Format(time.RFC3339)); n != 2 {
+			t.Errorf("the log says since when %d times, want 2:\n%s", n, out)
+		}
+	}
+	*f.now = began.Add(folderReadStale)
+	if _, err := f.add(good.Check, "tools"); err != nil {
+		t.Errorf("Add once the old read is stale = %v", err)
+	}
+}
+
+// However long a folder hangs and however often it is asked for, few reads of it
+// are left behind, and all of them are forgotten when it answers.
+func TestFolderStuckReadsAreFew(t *testing.T) {
+	folderLog(t)
+	f := newSvcFolders(t, nil)
+	folderTurn(t, time.Millisecond)
+	dir := f.tools(t, "tools")
+	hang := make(chan struct{})
+	f.disk = func(string) error { <-hang; return nil }
+	reads := func() int {
+		f.folderReads.mu.Lock()
+		defer f.folderReads.mu.Unlock()
+		return len(f.folderReads.running[dir])
+	}
+	for range 24 * 12 { // a day, asked every five minutes
+		_, _ = f.Check(within(2*time.Millisecond), CheckRequest{Address: dir})
+		*f.now = f.now.Add(5 * time.Minute)
+	}
+	if n := reads(); n != 9 {
+		t.Errorf("%d reads after a day, want 9", n)
+	}
+	close(hang)
+	for end := time.Now().Add(time.Minute); reads() > 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+	}
+	if n := reads(); n != 0 {
+		t.Errorf("%d reads are left once the folder answers", n)
+	}
+	folderTurn(t, time.Minute)
+	f.check(t, dir)
+}
+
+// The box image can take minutes to answer, and needs nothing of the folder.
+func TestFolderProbeLeavesTheFolderFree(t *testing.T) {
+	f := newSvcFolders(t, nil)
+	folderTurn(t, 200*time.Millisecond)
+	dir := f.tools(t, "tools")
+	r := f.check(t, dir)
+	asked, goOn := make(chan struct{}), make(chan struct{})
+	f.probing = func() { close(asked); <-goOn }
+	checked := make(chan error, 1)
+	go func() {
+		_, err := f.Check(context.Background(), CheckRequest{Address: dir})
+		checked <- err
+	}()
+	<-asked
+	if b, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); err != nil || len(b) == 0 {
+		t.Errorf("StagedFile while the image is asked = %q, %v", b, err)
+	}
+	close(goOn)
+	if err := <-checked; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestFolderPanicIsLogged(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	buf := folderLog(t)
 	f := newSvcFolders(t, nil)
 	f.disk = func(string) error { panic("boom\n") }
 	_, _ = f.Check(context.Background(), CheckRequest{Address: f.tools(t, "tools")})
@@ -367,8 +487,9 @@ func TestFolderPanicIsLogged(t *testing.T) {
 
 func TestStagedFileFolderHangs(t *testing.T) {
 	f := newSvcFolders(t, nil)
-	dir := f.tools(t, "tools")
+	dir := f.tools(t, "to\u202eols")
 	r := f.check(t, dir)
+	out := folderLog(t)
 	hang := make(chan struct{})
 	f.disk = func(string) error { <-hang; return nil }
 	short := func() (context.Context, context.CancelFunc) {
@@ -381,6 +502,21 @@ func TestStagedFileFolderHangs(t *testing.T) {
 	defer cancel()
 	if _, err := f.StagedFile(ctx, r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("StagedFile of a folder that hangs = %v", err)
+	}
+	folderTurn(t, time.Millisecond)
+	if _, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) {
+		t.Errorf("StagedFile that waited its time = %v", err)
+	}
+	if n := strings.Count(out.String(), `to\u202eols": a file was not shown: `); n != 2 {
+		t.Errorf("the log has %d of the views that ran out of time, want 2:\n%s", n, out)
+	}
+	// The user closed the page: nothing went wrong.
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	folderTurn(t, time.Minute)
+	was := out.Len()
+	if _, err := f.StagedFile(gone, r.Check, "deploy.sh"); !errors.Is(err, ErrBadPath) || out.Len() != was {
+		t.Errorf("StagedFile the caller ended = %v, log %s", err, out)
 	}
 	close(hang)
 	if _, err := f.StagedFile(context.Background(), r.Check, "deploy.sh"); err != nil {
@@ -770,10 +906,235 @@ func TestFolderCounts(t *testing.T) {
 		}
 	}
 	close(hang)
-	if got = c.Count([]string{"/hung"}, time.Minute); got["/hung"] != 1 {
-		t.Errorf("Count once it answers = %v", got)
+	// The next list after the end of that read counts again.
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if got = c.Count([]string{"/hung"}, time.Minute); got["/hung"] == 1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("Count once it answers = %v", got)
+		}
 	}
 	if n := asked.Load(); n > 2 { // the one that hung, and maybe one after it ended
 		t.Errorf("the hung folder was asked %d times", n)
+	}
+}
+
+// A count that never ends costs one list its wait, not every list, and the
+// folder is counted again some minutes later.
+func TestFolderCountThatNeverEnds(t *testing.T) {
+	folderLog(t)
+	const wait = 300 * time.Millisecond
+	hang := make(chan struct{})
+	defer close(hang)
+	var hung atomic.Bool
+	var asked atomic.Int32
+	hung.Store(true)
+	now := fixedNow
+	c := FolderCounts{now: func() time.Time { return now }, programs: func(p string) ([]string, error) {
+		if p == "/hung" {
+			asked.Add(1)
+			if hung.Load() {
+				<-hang
+			}
+		}
+		return []string{"x"}, nil
+	}}
+	list := func(what string, waits, known bool, reads int32) {
+		t.Helper()
+		start := time.Now()
+		got := c.Count([]string{"/hung", "/srv/tools"}, wait)
+		if took := time.Since(start); (took >= wait) != waits {
+			t.Errorf("%s took %v, want a wait: %v", what, took, waits)
+		}
+		if _, ok := got["/hung"]; ok != known || got["/srv/tools"] != 1 {
+			t.Errorf("%s = %v, want the hung folder known: %v", what, got, known)
+		}
+		if n := asked.Load(); n != reads {
+			t.Errorf("%s: %d reads so far, want %d", what, n, reads)
+		}
+	}
+	list("the first list", true, false, 1)
+	list("the second", false, false, 1)
+	now = now.Add(folderReadStale - time.Second)
+	list("one before the read is stale", false, false, 1)
+	now = now.Add(time.Second)
+	list("one with a new read that hangs too", true, false, 2)
+	list("the one after it", false, false, 2)
+	now = now.Add(2*folderReadStale - time.Second)
+	hung.Store(false) // the disk is well again; the two reads never end
+	list("one before the second read is stale", false, false, 2)
+	now = now.Add(time.Second)
+	list("one with a read that answers", false, true, 3)
+	list("the list after that", false, true, 4)
+}
+
+// slowCounts counts folders with reads the test answers: reads[i] is what the
+// i-th read waits for (nil: nothing), and it finds i+1 programs. Later reads
+// answer at once.
+type slowCounts struct {
+	FolderCounts
+	at    time.Time // the clock; set only between lists
+	began atomic.Int32
+}
+
+func newSlowCounts(reads ...chan struct{}) *slowCounts {
+	s := &slowCounts{at: fixedNow}
+	s.programs = func(string) ([]string, error) {
+		i := int(s.began.Add(1))
+		if i <= len(reads) && reads[i-1] != nil {
+			<-reads[i-1]
+		}
+		return make([]string, i), nil
+	}
+	s.now = func() time.Time { return s.at }
+	return s
+}
+
+func (s *slowCounts) unended(p string) int {
+	if f := s.byPath[p]; f != nil {
+		return len(f.running)
+	}
+	return 0
+}
+
+// settled waits until only n reads of p have not ended.
+func (s *slowCounts) settled(t *testing.T, p string, n int) {
+	t.Helper()
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		left := s.unended(p)
+		s.mu.Unlock()
+		if left == n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d reads of %s have not ended, want %d", left, p, n)
+		}
+	}
+}
+
+// A healthy folder whose count always takes longer than a list waits: its count
+// shows on a later list, and only the first list waits.
+func TestFolderCountSlow(t *testing.T) {
+	const wait, p = 200 * time.Millisecond, "/slow"
+	for _, spaced := range []bool{false, true} {
+		var reads atomic.Int32
+		c := &slowCounts{}
+		c.programs = func(string) ([]string, error) {
+			i := int(reads.Add(1))
+			time.Sleep(wait + wait/2)
+			return make([]string, i), nil
+		}
+		if n, ok := c.Count([]string{p}, wait)[p]; ok {
+			t.Fatalf("spaced %v: the first list has %d", spaced, n)
+		}
+		first, was := 0, 0
+		for list := 1; list <= 100 && (first == 0 || list < first+12); list++ {
+			if spaced {
+				c.settled(t, p, 0)
+			} else {
+				time.Sleep(wait / 10)
+			}
+			start := time.Now()
+			n, ok := c.Count([]string{p}, wait)[p]
+			if took := time.Since(start); took >= wait {
+				t.Errorf("spaced %v: list %d took %v", spaced, list, took)
+			}
+			switch {
+			case ok && first == 0:
+				first = list
+			case !ok && first > 0:
+				t.Errorf("spaced %v: list %d lost the count", spaced, list)
+			}
+			if n < was || spaced && n != list {
+				t.Errorf("spaced %v: list %d has %d after %d", spaced, list, n, was)
+			}
+			was = n
+		}
+		if first == 0 || spaced && first != 1 {
+			t.Errorf("spaced %v: the count first shows on list %d", spaced, first)
+		}
+		c.settled(t, p, 0)
+	}
+}
+
+// A folder that was slow once is counted freshly again when it is fast.
+func TestFolderCountFastAgain(t *testing.T) {
+	const p = "/once"
+	slow := make(chan struct{})
+	c := newSlowCounts(slow)
+	c.Count([]string{p}, 20*time.Millisecond)
+	close(slow)
+	c.settled(t, p, 0)
+	for i, want := range []int{1, 3, 4} { // the second read is the one behind the first answer
+		if n := c.Count([]string{p}, time.Minute)[p]; n != want {
+			t.Errorf("list %d = %d, want %d", i+2, n, want)
+		}
+		c.settled(t, p, 0)
+	}
+}
+
+func TestFolderCountOlderEndsLast(t *testing.T) {
+	folderLog(t)
+	const p, wait = "/hung", 20 * time.Millisecond
+	for _, slow := range []bool{true, false} { // the newer count
+		older, newer := make(chan struct{}), make(chan struct{})
+		c := newSlowCounts(older, newer)
+		c.Count([]string{p}, wait)
+		c.at = c.at.Add(folderReadStale)
+		want := 2 // kept
+		if slow {
+			c.Count([]string{p}, wait)
+			close(newer)
+		} else {
+			want = 3 // nothing is kept, so the next list counts
+			close(newer)
+			if n := c.Count([]string{p}, time.Minute)[p]; n != 2 {
+				t.Fatalf("the newer count = %d", n)
+			}
+		}
+		c.settled(t, p, 1)
+		close(older)
+		c.settled(t, p, 0)
+		if n := c.Count([]string{p}, time.Minute)[p]; n != want {
+			t.Errorf("newer slow %v: %d once the older count ended, want %d", slow, n, want)
+		}
+	}
+}
+
+// A folder that left the list and came back shows nothing from before.
+func TestFolderCountForgets(t *testing.T) {
+	const p, wait = "/back", 20 * time.Millisecond
+	first, second := make(chan struct{}), make(chan struct{})
+	c := newSlowCounts(first, second)
+	c.Count([]string{p}, wait)
+	close(first)
+	c.settled(t, p, 0) // its answer is kept
+	c.Count(nil, wait) // removed
+	if n, ok := c.Count([]string{p}, wait)[p]; ok {
+		t.Errorf("added again = %d, from before it was removed", n)
+	}
+	close(second)
+	c.settled(t, p, 0)
+	if n := c.Count([]string{p}, wait)[p]; n != 2 {
+		t.Errorf("the list after that = %d, want 2", n)
+	}
+}
+
+func TestFolderCountForgetsARunningOne(t *testing.T) {
+	const p, wait = "/back", 20 * time.Millisecond
+	first := make(chan struct{})
+	c := newSlowCounts(first)
+	c.Count([]string{p}, wait)
+	c.Count(nil, wait) // removed while its count runs
+	start := time.Now()
+	if n, ok := c.Count([]string{p}, time.Minute)[p]; ok || time.Since(start) > 30*time.Second {
+		t.Errorf("added again, with the old count running = %d, %v after %v", n, ok, time.Since(start))
+	}
+	close(first)
+	c.settled(t, p, 0)
+	if n := c.Count([]string{p}, time.Minute)[p]; n != 2 {
+		t.Errorf("added again = %d, want a count of its own", n)
 	}
 }

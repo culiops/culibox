@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,10 +88,21 @@ func TestToolFoldersOfThePicks(t *testing.T) {
 		t.Errorf("drop = %+v, want %+v", drops[0], want)
 	}
 
-	// What the box image had when the folder was added goes with it.
+	// What the box image had when the folder was added goes with it, but only
+	// when it was asked: without box_asked the list says nothing (a row edited
+	// by hand), and a program would be missing from the start note.
 	e := folderEntry("facts", r.dir("facts"))
 	r.program(t, "facts", "git")
-	e.Facts = &library.FolderFacts{BoxHas: []string{"git"}, Checked: time.Now()}
+	e.Facts = &library.FolderFacts{BoxHas: []string{"git"}, BoxAsked: true, Checked: time.Now()}
+	r.program(t, "unasked", "git")
+	un := folderEntry("unasked", r.dir("unasked"))
+	un.Facts = &library.FolderFacts{BoxHas: []string{"git"}, Checked: time.Now()}
+	if err := r.st.Add(un, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.h.ToolFolders([]config.LibraryPick{folderPick("unasked")}, ""); len(got) != 1 || got[0].BoxHas != nil {
+		t.Errorf("the box was not asked: folders = %+v", got)
+	}
 	if err := r.st.Add(e, "", "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +233,123 @@ func TestRemovedFolderIsNoWorkspaceWhileMounted(t *testing.T) {
 	}
 }
 
+// hangFolders stands in for a disk that does not answer, under dir: every look
+// at a folder there blocks until back.
+func hangFolders(t *testing.T, dir string) (back func()) {
+	t.Helper()
+	gone := make(chan struct{})
+	back = sync.OnceFunc(func() { close(gone) })
+	old := box.ToolReads
+	box.ToolReads = &box.FolderReads{Answer: 200 * time.Millisecond, Check: 200 * time.Millisecond, Look: func(p string) error {
+		if box.Overlaps(p, dir) {
+			<-gone
+		}
+		return nil
+	}}
+	t.Cleanup(func() { back(); box.ToolReads = old })
+	return back
+}
+
+// A project that picks a folder on a disk that does not answer: the folder is
+// left out, the guard refuses the box, a host session starts, and once the
+// folder is out of the Library the next box starts though the read is still
+// stuck.
+func TestHungFolderIsLeftOutAndRefusesBoxes(t *testing.T) {
+	r := newFolderRig(t, "a", "net")
+	l := guardedLayer(t, r.guard)
+	ws := filepath.Join(r.base, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := func() error {
+		if err := r.guard.SpawnGate(); err != nil {
+			return err
+		}
+		_, _, _, err := l.boxes.Wrap(t.Context(), ws, "s-1", box.BoxKey{}, []string{"true"}, nil, nil)
+		return err
+	}
+	back := hangFolders(t, r.dir("net"))
+
+	begin := time.Now()
+	folders, drops := r.h.ToolFolders([]config.LibraryPick{folderPick("net"), folderPick("a")}, ws)
+	if len(folders) != 1 || folders[0].Name != "a" || len(folders[0].Programs) != 1 {
+		t.Errorf("folders = %+v, want a with its program", folders)
+	}
+	want := bundle.FolderDrop("net", bundle.CodeFolderUnsafe, box.ErrFolderNoAnswer.Error())
+	if len(drops) != 1 || !reflect.DeepEqual(drops[0], want) {
+		t.Errorf("drops = %+v, want %+v", drops, want)
+	}
+	if err := start(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), r.dir("net")) || !strings.Contains(err.Error(), box.ErrFolderNoAnswer.Error()) {
+		t.Errorf("a box = %v, want a refusal that names the folder", err)
+	}
+	if d := time.Since(begin); d > 5*time.Second {
+		t.Errorf("it took %v", d)
+	}
+
+	// Still mounted by a live session: the step is to end it.
+	release := r.h.Mounted([]string{r.dir("net")})
+	r.guard.Drop(r.dir("net"))
+	if err := start(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "try again first, and if it still does not answer, "+mountedUnreadStep) || strings.Contains(err.Error(), "from the Library") {
+		t.Errorf("a box while a session has the folder = %v, want the step for that", err)
+	}
+	release()
+	if err := start(); errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a box after the folder was removed = %v", err)
+	}
+	r.guard.Commit(r.dir("net"))
+	back()
+	if err := start(); errors.Is(err, box.ErrUnboxableWorkspace) && !strings.Contains(err.Error(), box.ErrFolderNoAnswer.Error()) {
+		t.Errorf("a box on a disk that is back = %v", err)
+	}
+}
+
+// The check and the listing of a folder have a time limit of their own.
+func TestHungFolderCheckIsLeftOut(t *testing.T) {
+	r := newFolderRig(t, "a")
+	hangFolders(t, "/nowhere")
+	stuck := make(chan struct{})
+	defer close(stuck)
+	oldCheck, oldList := checkFolder, folderPrograms
+	t.Cleanup(func() { checkFolder, folderPrograms = oldCheck, oldList })
+	picks := []config.LibraryPick{folderPick("a")}
+
+	folderPrograms = func(string) ([]string, error) { <-stuck; return []string{"late"}, nil }
+	if folders, _ := r.h.ToolFolders(picks, ""); len(folders) != 1 || len(folders[0].Programs) != 0 {
+		t.Errorf("folders = %+v, want one with no names", folders)
+	}
+
+	box.ToolReads = &box.FolderReads{Answer: time.Second, Check: 200 * time.Millisecond}
+	checkFolder = func(library.FolderEnv, string) (library.FolderVerdict, error) {
+		<-stuck
+		return library.FolderVerdict{}, nil
+	}
+	folders, drops := r.h.ToolFolders(picks, "")
+	if len(folders) != 0 || len(drops) != 1 || !strings.Contains(drops[0].Reason, box.ErrFolderNoAnswer.Error()) {
+		t.Errorf("folders = %+v, drops = %+v; want the folder left out", folders, drops)
+	}
+	if reason, bad := guardedLayer(t, r.guard).boxes.Unboxable(resolvedTemp(t)); bad {
+		t.Errorf("a stuck check refuses another box: %s", reason)
+	}
+}
+
+// A folder is compared with every place a box writes. One of those on a disk that
+// does not answer is what the left-out line names, and the folder itself stays
+// free for boxes of other projects.
+func TestHungPlaceIsNamed(t *testing.T) {
+	r := newFolderRig(t, "a")
+	hung := r.dir("net")
+	r.p.registry = func() []string { return []string{hung} }
+	hangFolders(t, hung)
+	box.ToolReads.Check = 5 * time.Second
+	folders, drops := r.h.ToolFolders([]config.LibraryPick{folderPick("a")}, "")
+	if len(folders) != 0 || len(drops) != 1 || !strings.Contains(drops[0].Reason, "("+hung+")") || strings.Contains(drops[0].Reason, box.ErrFolderNoAnswer.Error()) {
+		t.Errorf("folders = %+v, drops = %+v; want the place named", folders, drops)
+	}
+	if reason, bad := guardedLayer(t, r.guard).boxes.Unboxable(resolvedTemp(t)); bad {
+		t.Errorf("another box is refused: %s", reason)
+	}
+}
+
 // The folders are resolved beside the Library's own preview, which answers
 // nothing for a program that takes no Library content.
 func TestLibraryPreviewFuncToolFolders(t *testing.T) {
@@ -269,7 +398,7 @@ func TestMainWiresToolFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`libraryPreviewFunc\(pm\.DraftBindings, libHooks, libPreviewSrc, folderHooks\{libStore, tools\}, `).Match(b) {
+	if !regexp.MustCompile(`libraryPreviewFunc\(pm\.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders\(folderHooks\{libStore, tools\}\), `).Match(b) {
 		t.Error("main.go: the preview does not ask the guard's folders")
 	}
 	g := knownGuard()

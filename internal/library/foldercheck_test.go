@@ -550,3 +550,29 @@ func folderCostTree(t *testing.T, d string) string {
 	}
 	return d
 }
+
+// A place a box writes whose disk does not answer: the folder is refused in
+// time, and the reason names the place, not the folder.
+func TestCheckFolderNamesAPlaceThatHangs(t *testing.T) {
+	e := newFolderTestEnv(t)
+	p := folderMkdir(t, e.base, "tools")
+	hung, gone := filepath.Join(e.base, "net"), make(chan struct{})
+	old := box.ToolReads
+	box.ToolReads = &box.FolderReads{Answer: 200 * time.Millisecond, Check: 5 * time.Second, Look: func(p string) error {
+		if p == hung {
+			<-gone
+		}
+		return nil
+	}}
+	t.Cleanup(func() { close(gone); box.ToolReads = old })
+	e.Writable = func() []WritablePlace { return []WritablePlace{{e.ws, "workspace"}, {hung, "copy"}} }
+	start := time.Now()
+	got, err := CheckFolder(e.FolderEnv, p)
+	want := FolderVerdict{Code: FolderUnsafe, Reason: "CuliBox cannot check whether it overlaps a private copy of a repository (" + hung + "), because the disk of that place does not answer"}
+	if err != nil || got != want {
+		t.Errorf("verdict = %+v, %v; want %+v", got, err, want)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("it took %v", d)
+	}
+}

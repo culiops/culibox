@@ -285,6 +285,7 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, checked []Mount) 
 //
 // A table that cannot be read, parsed or confirmed as the box's is a check that
 // could not run, named on the first checked mount (mountChanged with the cause).
+// A host path whose disk does not answer is mountHung.
 func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
 	// Only the host path is looked up. For a mount bound at its own path (the
 	// workspace, an in-place guard, a context path, Desk's mounts) that is enough:
@@ -300,6 +301,10 @@ func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) 
 		look[i] = mt.Host
 	}
 	host, box, err := m.boxMountTables(ctx, name, look)
+	var hung *hungPathError
+	if errors.As(err, &hung) {
+		return nil, mountHung(checked, hung.path)
+	}
 	if err != nil {
 		return nil, m.mountChanged(checked[0], false, err)
 	}
@@ -353,6 +358,37 @@ func (m *Manager) boxMountTables(ctx context.Context, name string, look []string
 		return nil, nil, err
 	}
 	return host, box, nil
+}
+
+// mountHung is the refusal of a start because the disk that the host path p is on
+// does not answer; p is that of one of ms. It wraps ErrFolderNoAnswer, and says
+// nothing about the box, which can stay.
+func mountHung(ms []Mount, p string) error {
+	what, step := "folder "+p, tryAgainOnce
+	for _, mt := range ms {
+		switch {
+		case mt.Host != p:
+		case mt.kind == mountWorkspace:
+			what = "workspace " + p
+		case mt.kind == mountTool:
+			what, step = toolMountName(mt), tryAgainFirst+unreadableToolsStep
+		}
+	}
+	return fmt.Errorf("%w: %s: %w; %s", ErrBoxUnavailable, what, ErrFolderNoAnswer, step)
+}
+
+// sourcesAnswer refuses, as mountHung, when the disk of the host path of one of
+// ms does not answer: called before a box is made of them, because docker would
+// wait for that disk while opMu is held.
+func sourcesAnswer(ms []Mount) error {
+	paths := make([]string, len(ms))
+	for i, mt := range ms {
+		paths[i] = mt.Host
+	}
+	if p := ToolReads.NoAnswer(paths); p != "" {
+		return mountHung(ms, p)
+	}
+	return nil
 }
 
 // droppedWhy is why a reused box is refused when a mount shows another file than

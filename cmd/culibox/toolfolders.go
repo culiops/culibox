@@ -207,10 +207,19 @@ func (g *toolGuard) protected(p string) box.ProtectedDir {
 	defer g.mu.Unlock()
 	if !g.added[p] && g.pending[p] == 0 && g.mounted[p] > 0 {
 		d.What = "a " + box.ToolFolderKind + " that running sessions use"
-		d.Why = "holds programs they run, so no box may write there; end those sessions first"
+		d.Why = "holds programs they run, so no box may write there; end those sessions first" + mountedListStep
+		d.UnreadStep = mountedUnreadStep
 	}
 	return d
 }
+
+// mountedUnreadStep: draft, mine, not in the plan's Words table yet.
+const mountedUnreadStep = "make that folder readable or end those sessions" + mountedListStep
+
+// mountedListStep ends both refusals over a removed folder: a restart ends no
+// session, and gives one that runs on without a row its row back, so it can be
+// ended. Draft, mine.
+const mountedListStep = "; if one is not in the list, restart CuliBox to get it back"
 
 // Commit keeps p protected: it is in the Library now.
 func (g *toolGuard) Commit(p string) {

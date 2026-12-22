@@ -114,15 +114,36 @@ type SecretFile struct {
 // arch is the image's platform, "linux/amd64" or "linux/arm64"; with any other
 // value no program is called another system's.
 func InventoryFolder(p string, probe func(names []string) (map[string]bool, error), arch string) (FolderInventory, error) {
+	d, err := readFolder(p)
+	if err != nil {
+		return d.inv, err
+	}
+	return d.inventory(probe, arch), nil
+}
+
+// folderOnDisk is what an inventory reads of the folder itself: everything but
+// the programs, which need the box image's answer.
+type folderOnDisk struct {
+	inv   FolderInventory // without Programs and ProbeFailed
+	names []string        // of the programs
+	heads []progcheck.Head
+	// ownInterp: the interpreter comes with the folder, so the box has it and
+	// the image is not asked.
+	ownInterp []bool
+	ask       []string // what the image is asked for, sorted, each once
+}
+
+// readFolder reads the folder p for its inventory. It asks nothing of the image.
+func readFolder(p string) (folderOnDisk, error) {
 	inv := FolderInventory{Programs: []Program{}, Links: []Link{}, Secrets: []SecretFile{}}
 	root, ents, partial, err := openFolder(p)
 	if err != nil {
-		return inv, err
+		return folderOnDisk{inv: inv}, err
 	}
 	defer root.Close()
 	dir, err := filepath.Abs(p)
 	if err != nil {
-		return inv, err
+		return folderOnDisk{inv: inv}, err
 	}
 	inv.Partial = partial
 
@@ -135,8 +156,6 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 			ask = append(ask, name)
 		}
 	}
-	// ownInterp: the interpreter comes with the folder, so the box has it and
-	// the image is not asked.
 	ownInterp := make([]bool, len(names))
 	for i, name := range names {
 		h := heads[i]
@@ -146,42 +165,6 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 		}
 	}
 	slices.Sort(ask)
-	var has map[string]bool
-	if len(ask) > 0 {
-		if probe == nil {
-			inv.ProbeFailed = true
-		} else if found, err := probe(slices.Compact(ask)); err != nil {
-			inv.ProbeFailed = true
-		} else {
-			has = found
-		}
-	}
-
-	cpu := strings.TrimPrefix(arch, "linux/")
-	knownCPU := cpu == "amd64" || cpu == "arm64"
-	for i, name := range names {
-		h := heads[i]
-		pr := Program{
-			Name:        shownName(name),
-			File:        name,
-			Interp:      shownName(h.Interp),
-			OtherSystem: knownCPU && h.Refusal(cpu) != "",
-			BoxHas:      has[name],
-		}
-		switch {
-		case h.Interp == "":
-		case ownInterp[i]:
-			pr.InterpInBox = new(true)
-		case !h.ViaEnv && !path.IsAbs(h.Interp):
-			// Linux takes this path from the current folder, so no image has
-			// it for certain: missing, whatever the image holds.
-			pr.InterpInBox = new(false)
-		case askable(h) && !inv.ProbeFailed:
-			pr.InterpInBox = new(has[h.Interp])
-		}
-		inv.Programs = append(inv.Programs, pr)
-	}
-
 	for _, e := range ents {
 		if e.Type()&fs.ModeSymlink == 0 {
 			continue
@@ -194,7 +177,49 @@ func InventoryFolder(p string, probe func(names []string) (map[string]bool, erro
 		inv.Links = append(inv.Links, Link{Name: shownName(e.Name()), Target: shownName(target), Outside: !inside, File: rel})
 	}
 	inv.Secrets, inv.SecretsPartial = secretFiles(root, ents, partial)
-	return inv, nil
+	return folderOnDisk{inv: inv, names: names, heads: heads, ownInterp: ownInterp, ask: slices.Compact(ask)}, nil
+}
+
+// inventory is the whole inventory of d, with what probe and arch say of its
+// programs (InventoryFolder). It reads nothing of the folder.
+func (d folderOnDisk) inventory(probe func(names []string) (map[string]bool, error), arch string) FolderInventory {
+	inv := d.inv
+	var has map[string]bool
+	if len(d.ask) > 0 {
+		if probe == nil {
+			inv.ProbeFailed = true
+		} else if found, err := probe(d.ask); err != nil {
+			inv.ProbeFailed = true
+		} else {
+			has = found
+		}
+	}
+
+	cpu := strings.TrimPrefix(arch, "linux/")
+	knownCPU := cpu == "amd64" || cpu == "arm64"
+	for i, name := range d.names {
+		h := d.heads[i]
+		pr := Program{
+			Name:        shownName(name),
+			File:        name,
+			Interp:      shownName(h.Interp),
+			OtherSystem: knownCPU && h.Refusal(cpu) != "",
+			BoxHas:      has[name],
+		}
+		switch {
+		case h.Interp == "":
+		case d.ownInterp[i]:
+			pr.InterpInBox = new(true)
+		case !h.ViaEnv && !path.IsAbs(h.Interp):
+			// Linux takes this path from the current folder, so no image has
+			// it for certain: missing, whatever the image holds.
+			pr.InterpInBox = new(false)
+		case askable(h) && !inv.ProbeFailed:
+			pr.InterpInBox = new(has[h.Interp])
+		}
+		inv.Programs = append(inv.Programs, pr)
+	}
+	return inv
 }
 
 // FolderPrograms is the names of the programs directly in p, sorted, as they
