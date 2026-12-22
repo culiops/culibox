@@ -2,7 +2,10 @@ package box
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -113,5 +116,94 @@ func TestProbeUserNeverEqualsTheBoxUser(t *testing.T) {
 	}
 	if got := ProbeUser(); got != probeUserFor(os.Getuid()) {
 		t.Errorf("ProbeUser() = %q, want it built from the host uid", got)
+	}
+}
+
+// wrapPath is the PATH the wrapper tests run under, standing for the image's.
+const wrapPath = "/usr/bin:/bin"
+
+// runWrap runs inContainerWrap as execArgv does, under wrapPath plus env, with a
+// /bin/sh that runs script as the agent. It fails the test unless the wrapper
+// exits 0, prints nothing and the agent is the recorded process (exec replaced
+// the shell). It returns what script wrote to "$OUT".
+func runWrap(t *testing.T, script string, env ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	a, b, c, out := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c"), filepath.Join(dir, "out")
+	cmd := exec.Command("/bin/sh", "-c", inContainerWrap, a, b, "/bin/sh", "-c", `echo $$ > "$PIDOUT"; `+script)
+	cmd.Env = append([]string{"PATH=" + wrapPath, "PIDOUT=" + c, "OUT=" + out}, env...)
+	if got, err := cmd.CombinedOutput(); err != nil || len(got) != 0 {
+		t.Fatalf("wrapper: %v, output %q; want a silent success", err, got)
+	}
+	if pa, pb, pc := readTrim(t, a), readTrim(t, b), readTrim(t, c); pa == "" || pa != pb || pa != pc {
+		t.Fatalf("the agent is not the recorded process: %q %q %q", pa, pb, pc)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+const printPath = `printf "%s" "$PATH" > "$OUT"`
+
+// The wrapper appends the variable's valid entries after the image's PATH and
+// skips the others without a word. The name is a literal: box cannot import
+// config (TestWrapperNamesToolPathEnv there keeps the two in step).
+func TestInContainerWrapAppendsToolPath(t *testing.T) {
+	var many, first32 string
+	for i := 1; i <= 40; i++ {
+		many += fmt.Sprintf(":/e%d", i)
+		if i == 32 {
+			first32 = many
+		}
+	}
+	for _, c := range []struct{ name, value, added string }{
+		{"one", "/srv/tools", ":/srv/tools"},
+		{"two, in order", "/b:/a", ":/b:/a"},
+		{"a space in it", "/srv/my tools:/a", ":/srv/my tools:/a"},
+		{"empty", "", ""},
+		{"dot", ".", ""},
+		{"relative", "relative/x", ""},
+		{"an empty entry", "/a::/b", ":/a:/b"},
+		{"dot in the middle", "/a/./b", ""},
+		{"dot dot in the middle", "/a/../b", ""},
+		{"dot at the end", "/a/.", ""},
+		{"dot dot at the end", "/a/..", ""},
+		{"relative after a good one", "/a:relative", ":/a"},
+		{"never globbed", "/*:/a", ":/*:/a"},
+		{"never run", "/$(echo x):/`echo y`", ":/$(echo x):/`echo y`"},
+		{"a name that starts with dots", "/a/..b/.c", ":/a/..b/.c"},
+		{"over the cap", many[1:], first32},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, want := runWrap(t, printPath, "CULIBOX_TOOL_PATH="+c.value), wrapPath+c.added; got != want {
+				t.Errorf("PATH = %q, want %q", got, want)
+			}
+			if got := runWrap(t, `printf "%s" "$CULIBOX_TOOL_PATH" > "$OUT"`, "CULIBOX_TOOL_PATH="+c.value); got != c.value {
+				t.Errorf("the variable became %q, want it kept as %q", got, c.value)
+			}
+		})
+	}
+}
+
+// A program of an added folder is found by name, and never takes the place of
+// one the box has.
+func TestInContainerWrapToolPathNeverShadows(t *testing.T) {
+	tools := t.TempDir()
+	for _, n := range []string{"kctx", "cat"} {
+		if err := os.WriteFile(filepath.Join(tools, n), []byte("#!/bin/sh\necho from-tools\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := runWrap(t, `{ kctx; command -v cat; } > "$OUT"`, "CULIBOX_TOOL_PATH="+tools)
+	if lines := strings.Split(got, "\n"); len(lines) != 3 || lines[0] != "from-tools" || strings.HasPrefix(lines[1], tools) {
+		t.Fatalf("got %q, want kctx from the folder and the box's own cat", got)
+	}
+}
+
+func TestInContainerWrapNoVariableUnchanged(t *testing.T) {
+	if got := runWrap(t, printPath); got != wrapPath {
+		t.Fatalf("PATH = %q, want %q", got, wrapPath)
 	}
 }

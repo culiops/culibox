@@ -372,3 +372,10 @@ func TestUnsetModeAsksFirst(t *testing.T) {
 		}
 	}
 }
+
+// Only a box has the folders the variable names: a host process never gets it.
+func TestBoxOnlyEnvHasToolPath(t *testing.T) {
+	if !slices.Contains(BoxOnlyEnv, ToolPathEnv) {
+		t.Fatalf("BoxOnlyEnv = %q lacks %s", BoxOnlyEnv, ToolPathEnv)
+	}
+}

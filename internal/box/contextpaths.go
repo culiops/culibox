@@ -327,14 +327,17 @@ const droppedWhy = "it was replaced on the host since the box started, so the bo
 // mountDropped is mountChanged for a mount of a reused box that does not show
 // the file its bind was made on (born): the bind is gone, and the box sees what
 // the host has at that path now, through the writable workspace. ReplacedMsg is
-// the whole text when set (Desk's); a guard is named as one, any other mount as
-// a context path, in mountChanged's kinds of refusal.
+// the whole text when set (Desk's); a guard is named as one, a tool folder has
+// its own words (toolMountReplaced), and any other mount is named as a context
+// path, in mountChanged's kinds of refusal.
 func mountDropped(mt Mount) error {
 	switch {
 	case mt.ReplacedMsg != "":
 		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
 	case mt.kind == mountGuard:
 		return &wsMountError{msg: "guard " + mt.Host + ": " + droppedWhy + "; refusing"}
+	case mt.kind == mountTool:
+		return toolMountReplaced(mt)
 	}
 	return ctxMountChanged(mt.Host, droppedWhy)
 }
@@ -376,7 +379,8 @@ const wsHostFilesHint = "If this repeats for every folder, CuliBox's docker does
 // mount changed while it started, and otherwise the box was reused and its mount
 // was replaced since it started. A workspace that differs in a box this spawn
 // created, with no VM hook, also carries wsHostFilesHint. A guard is named as one, and as a file or
-// folder, because it is not the workspace.
+// folder, because it is not the workspace. A tool folder that differs has one
+// text for both kinds of box (toolMountReplaced).
 func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	var what, verdict string
 	switch mt.kind {
@@ -398,6 +402,12 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	}
 	if mt.kind == mountExtra && mt.ReplacedMsg != "" && checkErr == nil && !created {
 		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+	}
+	if mt.kind == mountTool {
+		if checkErr == nil {
+			return toolMountReplaced(mt)
+		}
+		return &ctxMountError{ctxPathError{mt.Host + ": " + why + "; refusing"}}
 	}
 	if mt.kind == mountWorkspace || mt.kind == mountGuard {
 		msg := what + " " + mt.Host + ": " + why + "; refusing"
