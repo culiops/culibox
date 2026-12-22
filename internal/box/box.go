@@ -1258,21 +1258,21 @@ func unboxableResolved(abs string, protected []ProtectedDir, view func() (*Share
 	return "", nil
 }
 
-// errUnboxable is Wrap's refusal of a workspace unboxableWorkspace (or
+// UnboxableError is Wrap's refusal of a workspace unboxableWorkspace (or
 // unboxableResolved) gave a reason for. It names cwd, the path the user chose.
-func errUnboxable(cwd, reason string) error {
+func UnboxableError(cwd, reason string) error {
 	return fmt.Errorf("%w: %s (%s). Pick a project folder, "+
 		"or start it on Host (not contained) if you mean the agent to run as you.",
 		ErrUnboxableWorkspace, cwd, reason)
 }
 
 // refuseUnboxable is Wrap's refusal: the typed *NotSharedError as it is (it
-// names the folder and the fix), else errUnboxable's wording of the reason.
+// names the folder and the fix), else UnboxableError's wording of the reason.
 func refuseUnboxable(cwd, reason string, serr error) error {
 	if serr != nil {
 		return serr
 	}
-	return errUnboxable(cwd, reason)
+	return UnboxableError(cwd, reason)
 }
 
 // homeReason reports why abs (absolute, symlinks resolved) cannot be mounted

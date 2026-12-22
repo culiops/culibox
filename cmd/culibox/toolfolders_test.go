@@ -321,8 +321,10 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 
 	// The add comes first: the spawn is refused.
 	release := g.Pending(tools)
-	if err := record(ws, ""); err != nil {
-		t.Fatal(err)
+	for what, err := range map[string]error{"the folder": record(ws, ""), "a copy": record(filepath.Join(ws, "sub"), ws)} {
+		if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) || !strings.Contains(err.Error(), ws) {
+			t.Errorf("recording %s = %v, want a refusal that names the %s", what, err, box.ToolFolderKind)
+		}
 	}
 	if err := wrap(); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
 		t.Fatalf("Wrap over a folder under check = %v, want a refusal that names the %s", err, box.ToolFolderKind)
@@ -356,6 +358,45 @@ func TestAddPendingBlocksRacingSpawn(t *testing.T) {
 	}
 	if pl, over := library.OverlapsWritable(tools, g.Env().Writable()); !over || pl != mine {
 		t.Errorf("OverlapsWritable = %+v, %v; want the workspace a spawn recorded first", pl, over)
+	}
+}
+
+// The add ends between a spawn's record and its box: Wrap passes then, so the
+// spawn has to stop at the record, or a box runs in a folder nothing remembers
+// and the next add of the same folder passes.
+func TestSpawnStopsWhereItsWorkspaceIsNotRecorded(t *testing.T) {
+	base := resolvedTemp(t)
+	tools, ws := filepath.Join(base, "ws", "tools"), filepath.Join(base, "ws")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g, p := knownGuard(), testPlaces()
+	l := guardedLayer(t, g)
+	reg, _, err := boxedws.Open(t.TempDir(), boxedFilter(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.registry = reg.List
+	g.use(p)
+	// spawn is the session manager's order; between runs after the record.
+	spawn := func(between func()) error {
+		err := boxedRecorder(reg, noClones)(ws, "")
+		between()
+		if err != nil {
+			return err
+		}
+		_, _, _, err = l.boxes.Wrap(context.Background(), ws, "s-1", box.BoxKey{}, []string{"claude"}, nil, nil)
+		return err
+	}
+	if err := spawn(g.Pending(tools)); !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) {
+		t.Errorf("the spawn = %v, want a refusal that names the %s", err, box.ToolFolderKind)
+	}
+	if err := spawn(func() {}); errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a spawn after the add ended = %v", err)
+	}
+	defer g.Pending(tools)()
+	if _, over := library.OverlapsWritable(tools, g.Env().Writable()); !over {
+		t.Error("the next add of the folder does not see the box's workspace")
 	}
 }
 
