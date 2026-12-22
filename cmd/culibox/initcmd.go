@@ -400,7 +400,8 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		return 1
 	}
 	if u.noConfig {
-		u.desk = &initDesk{d: newInitDesk(home, dataDir, src.Root.Kind, a.ConfigSet, protectedDirsOf(cfg, dataDir, cfgFiles), version, buildCommit())}
+		protected, _ := initProtected(cfg, dataDir, cfgFiles) // the workspace step says what it cannot read
+		u.desk = &initDesk{d: newInitDesk(home, dataDir, src.Root.Kind, a.ConfigSet, protected, version, buildCommit())}
 	}
 	workspace, ok := initWorkspaceStep(u, cfg, dataDir, home, cfgFiles, d)
 	if !ok {
