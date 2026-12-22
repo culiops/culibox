@@ -382,9 +382,10 @@ test("dropsRow(s, {skipCoded}): leaves out the mcp rows that carry a reason code
 test("dropsRow: each coded mcp line reads as mcpLineText does, and the row carries the Open Access link with the session id (#424)", () => {
   const { mcpLineText } = require("../static/accessmodel.js");
   const mk = (code, extra) => Object.assign({ kind: "mcp", name: "kb", reason: "old reason words", host: "mcp.example-kb.com", code }, extra);
-  const drops = [mk("not_allowed"), mk("http", { name: "web" }), mk("port", { name: "p", port: 8443 }), mk("local", { name: "loc", host: "10.0.0.1" }), mk("bad_url", { name: "bad" }), mk("brand_new", { name: "nw" })];
+  const drops = [mk("not_allowed"), mk("http", { name: "web" }), mk("port", { name: "p", port: 8443 }), mk("local", { name: "loc", host: "10.0.0.1" }), mk("bad_url", { name: "bad" }), mk("brand_new", { name: "nw", reason: "a newer server's words" })];
   const row = dropsRow({ id: "s1", bundle_drops: drops });
-  assert.strictEqual(row.v, drops.map((d) => mcpLineText({ name: d.name, host: d.host, port: Number(d.port) || 0, code: d.code }, false)).join("; "));
+  assert.strictEqual(row.v, drops.map((d) => mcpLineText({ name: d.name, host: d.host, port: Number(d.port) || 0, code: d.code, reason: d.code === "brand_new" ? d.reason : "" }, false)).join("; "));
+  assert.ok(/nw \u2014 a newer server's words$/.test(row.v), "a code this page does not know says the server's words");
   assert.ok(!/old reason words/.test(row.v), "the drop's own reason is not the words");
   assert.deepStrictEqual(row.home, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
   assert.strictEqual(row.k, "left out");

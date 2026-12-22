@@ -101,6 +101,12 @@ function pflAdopt(entries) {
   if (waiting || pflLoaded) pflWatch();
 }
 
+// pflShown: the page shows a project again. A tool the box VM lacked may have it now (Apply, in Settings > VM folders), and only a new
+// list says so.
+function pflShown() {
+  if (pflEntries().some((e) => e && e.kind === "tool" && e.tool && e.tool.not_shared === true)) pflReask(true);
+}
+
 // pflReask: the list as it is from now on: an answer already on its way was asked too early to count.
 function pflReask(quiet) {
   return pflAsk ? pflAsk.then(() => pflReask(quiet)) : pflLoad(true, quiet);
@@ -200,12 +206,14 @@ function pflLink(label, off, go) {
 // makes always matches the entry: the entry rides on the Access block's edit (rec.ui.tokenEntry), which the drawer reads and the
 // block's close drops. The made token is bound to the project like any other and is not ticked in the entry's choice.
 function pflAction(p, off, e, rec) {
-  if (p.code === "tool_missing" || p.code === "tool_failed") {
+  // A tool's own line has an action; a server's line about its tool has none.
+  if ((p.code === "tool_missing" || p.code === "tool_failed") && p.action) {
     const install = p.code === "tool_missing";
     const b = pfvDrawLink(p.action, "", install ? "Install " + e.name : "Show what happened to " + e.name);
     b.onclick = () => (install ? pflInstall(rec, e, b) : libtShowLog(e, b));
     return pfvReg(rec, "library:toolact:" + e.name, b);
   }
+  if (p.code === "vm_not_shared") return vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
@@ -316,9 +324,6 @@ async function pflInstall(rec, e, btn) {
   await pflReask();
 }
 
-// pflToolVM: true when the box VM cannot read the installed tools yet (a Mac, vmfolders.js).
-const pflToolVM = () => (typeof vmrpDataPending === "function" ? vmrpDataPending() : Promise.resolve(false));
-
 // pflToolNeed: the line under a ticked tool: why a box would not get it, with the one action that helps.
 function pflToolNeed(rec, ent, e) {
   const say = (text, cls) => {
@@ -327,21 +332,12 @@ function pflToolNeed(rec, ent, e) {
     return line;
   };
   const need = libProblems(e, {}, [])[0];
-  if (need) {
-    const line = say(need.text, need.muted ? "lib-busy" : "");
-    const link = pflAction(need, false, e, rec);
-    if (link) line.append(" ", link);
-    const err = need.code === "tool_missing" ? pflToolErrs.get(e.name) : "";
-    if (err) say(err);
-    return;
-  }
-  if (libtState(libtTool(e)) !== "ready") return;
-  pflToolVM().then((pending) => {
-    if (!pending) return;
-    const line = say(mcpLineText({ name: e.name, code: "vm_not_shared" }, false));
-    const link = vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM });
-    if (link) line.append(" ", link);
-  });
+  if (!need) return;
+  const line = say(need.text, need.muted ? "lib-busy" : "");
+  const link = pflAction(need, false, e, rec);
+  if (link) line.append(" ", link);
+  const err = need.code === "tool_missing" ? pflToolErrs.get(e.name) : "";
+  if (err) say(err);
 }
 
 // pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token. A plugin has the problem
@@ -372,10 +368,10 @@ function pflEntry(rec, c, e, row, off) {
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
   const draft = pfvLibDraft(c.view, c.doc, saved);
-  const problems = libProblems(e, draft, meta);
+  const problems = libProblems(e, draft, meta, pflEntries());
   // A stale token's line (and a left-out token's, #460) sits by its own tick (pflTokenTicks); the rest are drawn here.
   for (const p of problems.filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token))) {
-    const line = pfvMk("span", "lib-need");
+    const line = pfvMk("span", p.muted ? "lib-need lib-busy" : "lib-need");
     // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials", or with the token's name
     // when its entry is gone): drawn once, as the link.
     const ends = p.code === "credential" && !!p.host;
@@ -449,9 +445,12 @@ function pflDraw(rec, c) {
     ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflTooMany(rec), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
-// pflMountsChanged: the folders or tools turned on differ from the stored project's. Each is a mount, so the next session needs a new box.
+// pflMountsChanged: the folders, tools, or servers that run from a tool, turned on differ from the stored project's. Each is a mount (such
+// a server mounts its tool), so the next session needs a new box.
 function pflMountsChanged(rec, c) {
-  const names = (picks) => picks.filter((p) => p.kind === "folder" || p.kind === "tool").map((p) => p.kind + " " + p.name).sort().join("\n");
+  const fromTool = new Set(pflEntries().filter((e) => e && e.kind === "mcp" && e.source && e.source.type === "tool").map((e) => e.name));
+  const mounts = (p) => p.kind === "folder" || p.kind === "tool" || (p.kind === "mcp" && fromTool.has(p.name));
+  const names = (picks) => picks.filter(mounts).map((p) => p.kind + " " + p.name).sort().join("\n");
   return names(rec.values.picks) !== names(pfvLibPicks(c.doc.library));
 }
 

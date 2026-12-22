@@ -2129,7 +2129,7 @@ test("MCP lines: the host is its own span for not_allowed, port and local, and n
   const hosts = p.host.querySelectorAll(".mcp-line").map((l) => l.querySelectorAll(".mcp-host").map((h) => h.textContent));
   assert.deepStrictEqual(hosts, [["mcp.example-kb.com"], ["h.example.com"], ["10.0.0.5"], [], [], []]);
   assert.strictEqual(p.host.querySelectorAll(".mcp-line")[0].textContent.startsWith("kb \u2014 mcp.example-kb.com is not allowed"), true);
-  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 not available in this box");
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 r", "a code this page does not know says the server's words");
 });
 
 test("MCP lines: a project saved as Host that holds a credential still gets Allow in the Access tab (#409)", async () => {
