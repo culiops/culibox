@@ -341,8 +341,8 @@ func TestOpenMigratesOnceAndBacksUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := userVersion(t, s); v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v := userVersion(t, s); v != 4 {
+		t.Errorf("user_version = %d, want 4", v)
 	}
 	for _, tbl := range []string{"session_rollup", "ingest_state", "attribution_rollup"} {
 		if n := countRows(t, path, tbl); n != 0 {
@@ -422,8 +422,8 @@ func TestOpenFreshDBMakesNoBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if v := userVersion(t, s); v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v := userVersion(t, s); v != 4 {
+		t.Errorf("user_version = %d, want 4", v)
 	}
 	if _, err := os.Stat(path + ".pre-dedupe.bak"); !os.IsNotExist(err) {
 		t.Errorf("fresh DB made a backup: %v", err)
@@ -565,8 +565,8 @@ func TestMigrateV2ToV3KeepsRows(t *testing.T) {
 	if cost != wantCost {
 		t.Errorf("SUM(cost_usd) = %v, want %v", cost, wantCost)
 	}
-	if v := userVersion(t, s); v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v := userVersion(t, s); v != 4 {
+		t.Errorf("user_version = %d, want 4", v)
 	}
 	fi, err := os.Stat(path + ".pre-v3.bak")
 	if err != nil {
@@ -623,8 +623,8 @@ func TestMigrateV3Reopen(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer s2.Close()
-	if v := userVersion(t, s2); v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v := userVersion(t, s2); v != 4 {
+		t.Errorf("user_version = %d, want 4", v)
 	}
 	fi2, err := os.Stat(path + ".pre-v3.bak")
 	if err != nil {
@@ -638,7 +638,7 @@ func TestMigrateV3Reopen(t *testing.T) {
 	}
 }
 
-// A version-0 DB still takes the v2 drop-and-rebuild path, then lands on v3.
+// A version-0 DB still takes the v2 drop-and-rebuild path, then lands on v4.
 func TestMigrateV0StillRebuilds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "analytics.db")
 	old := makeV0DB(t, path)
@@ -649,8 +649,8 @@ func TestMigrateV0StillRebuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if v := userVersion(t, s); v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v := userVersion(t, s); v != 4 {
+		t.Errorf("user_version = %d, want 4", v)
 	}
 	fi, err := os.Stat(path + ".pre-dedupe.bak")
 	if err != nil || !fi.Mode().IsRegular() {
@@ -1082,5 +1082,273 @@ func TestSeedLegacyDimsAfterARootMove(t *testing.T) {
 	}
 	if n, err := s.SeedLegacyDims(cl); err != nil || n != 0 {
 		t.Errorf("second seed = %d, %v; want 0", n, err)
+	}
+}
+
+// deltaEst is delta with an estimated part: est of the cost was priced at a
+// fallback rate.
+func deltaEst(day, model string, in int64, cost, est float64) *Parsed {
+	p := newParsed()
+	p.Tokens[TokKey{Day: day, Model: model}] = &Tok{Input: in, Prompts: 1, Cost: cost, Est: est}
+	return p
+}
+
+// makeV3DB builds a version-3 DB (the v3 schema has no est_usd) with two
+// rollup rows whose costs are awkward floats, then closes it. A migration that
+// recomputed or rounded cost_usd would show.
+func makeV3DB(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	v3 := strings.Replace(schemaV2, "seen_ids TEXT NOT NULL DEFAULT ''\n", "seen_ids TEXT NOT NULL DEFAULT '',\n  backfilled INTEGER NOT NULL DEFAULT 0\n", 1) + schemaV3Tables
+	for _, q := range []string{
+		v3,
+		`INSERT INTO session_rollup(day,session_id,project,model,input_tokens,cost_usd,prompts) VALUES
+		  ('2026-08-05','S1','p','m1',100,0.1234567891234,2),
+		  ('2026-08-06','S2','q','m2',300,7.000000000001,4)`,
+		`PRAGMA user_version = 3`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func hasEstColumn(t *testing.T, s *Store) bool {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('session_rollup') WHERE name='est_usd'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+// v3 -> v4 adds est_usd and rewrites nothing: cost_usd keeps its exact value,
+// est_usd is 0, and neither the rebuild backup nor a rebuild happens. A v2 DB
+// walks v2 -> v3 -> v4 and a fresh DB is created at v4.
+func TestSchemaV4AddsEstWithoutRewriting(t *testing.T) {
+	t.Run("v3", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "analytics.db")
+		makeV3DB(t, path)
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if v := userVersion(t, s); v != 4 {
+			t.Errorf("user_version = %d, want 4", v)
+		}
+		if !hasEstColumn(t, s) {
+			t.Fatal("session_rollup.est_usd missing")
+		}
+		got := map[string]float64{}
+		rows, err := s.db.Query(`SELECT session_id, cost_usd, est_usd FROM session_rollup`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sid string
+			var cost, est float64
+			if err := rows.Scan(&sid, &cost, &est); err != nil {
+				t.Fatal(err)
+			}
+			got[sid] = cost
+			if est != 0 {
+				t.Errorf("%s est_usd = %v, want 0", sid, est)
+			}
+		}
+		if got["S1"] != 0.1234567891234 || got["S2"] != 7.000000000001 {
+			t.Errorf("cost_usd changed: %v", got)
+		}
+		for _, bak := range []string{".pre-dedupe.bak", ".pre-v3.bak"} {
+			if _, err := os.Stat(path + bak); !os.IsNotExist(err) {
+				t.Errorf("a v3 DB must take no %s backup: %v", bak, err)
+			}
+		}
+		if n := countRows(t, path, "session_rollup"); n != 2 {
+			t.Errorf("rows = %d, want 2 (no rebuild)", n)
+		}
+	})
+	t.Run("v2", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "analytics.db")
+		wantCost := makeV2DB(t, path)
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if v := userVersion(t, s); v != 4 {
+			t.Errorf("user_version = %d, want 4", v)
+		}
+		if !hasEstColumn(t, s) {
+			t.Error("session_rollup.est_usd missing after v2 -> v4")
+		}
+		var cost, est float64
+		if err := s.db.QueryRow(`SELECT SUM(cost_usd), SUM(est_usd) FROM session_rollup`).Scan(&cost, &est); err != nil {
+			t.Fatal(err)
+		}
+		if cost != wantCost || est != 0 {
+			t.Errorf("cost=%v est=%v, want %v and 0", cost, est, wantCost)
+		}
+		if _, err := os.Stat(path + ".pre-dedupe.bak"); !os.IsNotExist(err) {
+			t.Errorf("v2 must not take the rebuild backup: %v", err)
+		}
+	})
+	t.Run("v0", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "analytics.db")
+		old := makeV0DB(t, path)
+		defer old.Close()
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if v := userVersion(t, s); v != 4 || !hasEstColumn(t, s) {
+			t.Errorf("v0 DB: user_version = %d, est column = %v, want 4 and true", v, hasEstColumn(t, s))
+		}
+	})
+	t.Run("fresh", func(t *testing.T) {
+		s := openTemp(t)
+		if v := userVersion(t, s); v != 4 || !hasEstColumn(t, s) {
+			t.Errorf("fresh DB: user_version = %d, est column = %v, want 4 and true", v, hasEstColumn(t, s))
+		}
+	})
+	t.Run("reopen", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "analytics.db")
+		makeV3DB(t, path)
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		s2, err := Open(path)
+		if err != nil {
+			t.Fatalf("reopen at v4: %v", err)
+		}
+		defer s2.Close()
+		if v := userVersion(t, s2); v != 4 {
+			t.Errorf("user_version = %d, want 4", v)
+		}
+	})
+}
+
+// A DB from a newer CuliBox is left alone.
+func TestSchemaNewerIsLeftAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "analytics.db")
+	makeV3DB(t, path)
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 5`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v := userVersion(t, s); v != 5 {
+		t.Errorf("user_version = %d, want 5 (untouched)", v)
+	}
+	if hasEstColumn(t, s) {
+		t.Error("a newer DB must not be altered")
+	}
+}
+
+func TestUpsertAccumulatesEst(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Apply("S1", "p", "/t/a.jsonl", RootInfo{}, deltaEst("2026-08-05", "m1", 10, 3, 1.5), true, 1, 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply("S1", "p", "/t/a.jsonl", RootInfo{}, deltaEst("2026-08-05", "m1", 10, 2, 0.25), false, 2, 2, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	var cost, est float64
+	if err := s.db.QueryRow(`SELECT cost_usd, est_usd FROM session_rollup`).Scan(&cost, &est); err != nil {
+		t.Fatal(err)
+	}
+	if !approx(cost, 5) || !approx(est, 1.75) {
+		t.Errorf("cost=%v est=%v, want 5 and 1.75", cost, est)
+	}
+}
+
+func TestModelRowsCarryEst(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Apply("S1", "p", "/t/a.jsonl", RootInfo{}, deltaEst("2026-08-05", "m1", 10, 3, 3), true, 1, 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply("S2", "q", "/t/b.jsonl", RootInfo{}, deltaEst("2026-08-05", "m1", 10, 2, 0.5), true, 1, 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply("S3", "q", "/t/c.jsonl", RootInfo{}, deltaEst("2026-08-05", "m2", 10, 4, 0), true, 1, 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	bm, err := s.ByModel("2026-08-01", "2026-08-31", Where{})
+	if err != nil || len(bm) != 2 {
+		t.Fatalf("ByModel err=%v rows=%d", err, len(bm))
+	}
+	for _, r := range bm {
+		want := map[string]float64{"m1": 3.5, "m2": 0}[r.Model]
+		if !approx(r.Est, want) {
+			t.Errorf("ByModel %s Est = %v, want %v", r.Model, r.Est, want)
+		}
+	}
+	dm, err := s.ByDayModel("2026-08-01", "2026-08-31", Where{})
+	if err != nil || len(dm) != 2 {
+		t.Fatalf("ByDayModel err=%v rows=%d", err, len(dm))
+	}
+	for _, r := range dm {
+		want := map[string]float64{"m1": 3.5, "m2": 0}[r.Model]
+		if !approx(r.Est, want) {
+			t.Errorf("ByDayModel %s Est = %v, want %v", r.Model, r.Est, want)
+		}
+	}
+}
+
+func TestEstInRange(t *testing.T) {
+	s := openTemp(t)
+	apply := func(sid, day, runtime string, est float64) {
+		t.Helper()
+		if err := s.Apply(sid, "p", "/t/"+sid+".jsonl", RootInfo{Runtime: runtime}, deltaEst(day, "m1", 10, est+1, est), true, 1, 1, 1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("S1", "2026-07-31", "host", 100) // before the range
+	apply("S2", "2026-08-01", "host", 1)
+	apply("S3", "2026-08-31", "box", 2)
+	apply("S4", "2026-09-01", "box", 100) // after the range
+	got, err := s.EstInRange("2026-08-01", "2026-08-31", Where{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !approx(got, 3) {
+		t.Errorf("EstInRange = %v, want 3 (only days inside the range)", got)
+	}
+	none, err := s.EstInRange("2027-01-01", "2027-01-31", Where{})
+	if err != nil || none != 0 {
+		t.Errorf("empty range = %v, %v, want 0 and no error", none, err)
+	}
+	for _, c := range []struct {
+		w    Where
+		want float64
+	}{
+		{Where{Kind: "host"}, 1},
+		{Where{Kind: "box"}, 2},
+		{Where{Kind: "unknown"}, 0},
+	} {
+		got, err := s.EstInRange("2026-08-01", "2026-08-31", c.w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !approx(got, c.want) {
+			t.Errorf("EstInRange where %+v = %v, want %v", c.w, got, c.want)
+		}
 	}
 }

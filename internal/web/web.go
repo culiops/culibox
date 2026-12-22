@@ -316,6 +316,10 @@ type Server struct {
 	// Analytics serves the token/prompt analytics endpoints and view. Nil → the
 	// feature is disabled: no routes registered, no data shown.
 	Analytics *analytics.Service
+	// PricesState returns how the daily read of the pricing page stands (a class
+	// such as "ok" or "unreachable", "" when it was never read). It reads a value
+	// kept in memory and never fetches. Nil → "". Set only with Analytics.
+	PricesState func() string
 	// AgentIndex maps an agent conversation id to the culibox session that holds
 	// it live, so a top-sessions row can open that session. Nil → no row links.
 	AgentIndex AgentSessionIndexer
@@ -630,6 +634,7 @@ func (s *Server) Handler() http.Handler {
 	if s.Analytics != nil {
 		protected.HandleFunc("/api/analytics/summary", s.handleAnalyticsSummary)
 		protected.HandleFunc("/api/analytics/models", s.handleAnalyticsModels)
+		protected.HandleFunc("/api/analytics/pricing", s.handleAnalyticsPricing)
 		protected.HandleFunc("/api/analytics/projects", s.handleAnalyticsProjects)
 		protected.HandleFunc("/api/analytics/sessions", s.handleAnalyticsSessions)
 		protected.HandleFunc("/api/analytics/session-costs", s.handleAnalyticsSessionCosts)

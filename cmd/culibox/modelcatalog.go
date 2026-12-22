@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/analytics"
@@ -31,6 +32,21 @@ const (
 	modelCatalogOkEvery   = 24 * time.Hour
 	modelCatalogFailEvery = time.Hour
 )
+
+// catalogState is the prices section's latest state, kept in memory. The start-up
+// load and every pass that records an answer set it; the web server reads it, so
+// a request never reads the cache file and never asks the page. The zero value
+// reads as "" (nothing known yet).
+type catalogState struct{ v atomic.Pointer[string] }
+
+func (c *catalogState) set(state string) { c.v.Store(&state) }
+
+func (c *catalogState) get() string {
+	if p := c.v.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
 
 // logCatalogLoad logs a cache that could not be read as a fixed text: never the
 // error itself, which may carry a path or a value from the file.
@@ -63,8 +79,9 @@ func applyCatalogPrices(c *modelcatalog.Cache, logf func(string, ...any)) {
 // page. With model_catalog_check false it still runs, so the cache says "off",
 // but it makes no request. It logs a line only when the outcome differs from the
 // last pass: a fixed text and a class, never an answer, an address or an error
-// text. A pass that ends with the prices section ok makes it the table in use.
-func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker, logf func(string, ...any)) func(context.Context) {
+// text. A pass that ends with the prices section ok makes it the table in use. A
+// pass that records an answer also puts its state in st (nil: not kept).
+func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker, st *catalogState, logf func(string, ...any)) func(context.Context) {
 	now := k.Now
 	if now == nil {
 		now = time.Now
@@ -94,6 +111,9 @@ func modelCatalogPass(cfg config.Config, dataDir string, k modelcatalog.Checker,
 			parts = append(parts, "could not save model-catalog.json")
 		}
 		if changed {
+			if st != nil {
+				st.set(c.Prices.State)
+			}
 			if on {
 				every := modelCatalogFailEvery
 				if c.Prices.State == modelcatalog.ClassOK {

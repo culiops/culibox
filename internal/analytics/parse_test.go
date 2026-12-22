@@ -466,3 +466,27 @@ func TestParseHostileLabelsAreCleanAndCapped(t *testing.T) {
 		t.Errorf("mcp_tool row with cleaned parent missing: %+v", p.Drivers)
 	}
 }
+
+// The estimated part of a cost is what the substring fallback priced: a model
+// with an exact key has none, a model only a family word prices has all of it.
+func TestParseRecordsEstimatedCost(t *testing.T) {
+	usage := `{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}`
+	rec := func(id, model string) string {
+		return `{"type":"assistant","sessionId":"S1","timestamp":"2026-08-05T10:00:00Z","message":{"id":"` + id + `","role":"assistant","model":"` + model + `","usage":` + usage + `}}` + "\n"
+	}
+	p, _, _, err := ParseTranscript(strings.NewReader(rec("msg_A", "claude-opus-5-6") + rec("msg_B", "claude-opus-5-7")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := p.Tokens[TokKey{Day: "2026-08-05", Model: "claude-opus-5-6"}]
+	fallback := p.Tokens[TokKey{Day: "2026-08-05", Model: "claude-opus-5-7"}]
+	if exact == nil || fallback == nil {
+		t.Fatalf("missing buckets: %+v", p.Tokens)
+	}
+	if exact.Cost <= 0 || exact.Est != 0 {
+		t.Errorf("exact-key model: Cost=%v Est=%v, want Cost>0 and Est==0", exact.Cost, exact.Est)
+	}
+	if fallback.Cost <= 0 || fallback.Est != fallback.Cost {
+		t.Errorf("fallback-priced model: Cost=%v Est=%v, want Est==Cost>0", fallback.Cost, fallback.Est)
+	}
+}

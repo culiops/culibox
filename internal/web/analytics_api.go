@@ -98,6 +98,34 @@ func (s *Server) handleAnalyticsModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "byModel": rows})
 }
 
+// handleAnalyticsPricing → where the prices in use came from, how the daily read
+// of the pricing page stands, and the part of the window's cost priced at a
+// fallback rate (an estimate). It only reads: the state is whatever the daemon
+// last learned, and no request is made to the page.
+func (s *Server) handleAnalyticsPricing(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	from, to := analyticsWindow(r)
+	est, err := s.Analytics.EstInRange(from, to, analytics.ParseWhere(r.URL.Query().Get("where")))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	state := ""
+	if s.PricesState != nil {
+		state = s.PricesState()
+	}
+	p := analytics.PricingNow()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source": p.Source,
+		"readAt": p.ReadAt.Format("2006-01-02"),
+		"state":  state,
+		"estUsd": est,
+	})
+}
+
 // handleAnalyticsProjects → per-(project,model) aggregates for the window (the
 // frontend derives project totals and the per-project model mix).
 func (s *Server) handleAnalyticsProjects(w http.ResponseWriter, r *http.Request) {

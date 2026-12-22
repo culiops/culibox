@@ -1334,6 +1334,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// direct usage — the bulk) plus this instance's boxed-session, conversations
 	// folder and agent-account transcript dirs.
 	var analyticsSvc *analytics.Service
+	// How the daily read of the pricing page stands, for the analytics pricing
+	// endpoint: the start-up load and each pass write it, the server reads it.
+	var catalogPrices catalogState
 	if cfg.Analytics.On() {
 		dbPath := cfg.Analytics.DBPath
 		if dbPath == "" {
@@ -1368,6 +1371,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, runtime.GOOS == "darwin"))
 			analyticsSvc = svc
 			srv.Analytics = svc
+			srv.PricesState = catalogPrices.get
 			srv.AgentIndex = mgr
 			// Only a live service: a nil *Service must never reach the manager.
 			mgr.SetCostSource(svc)
@@ -1418,6 +1422,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	catalogCache, catalogErr := modelcatalog.LoadCache(dataDir)
 	logCatalogLoad(catalogErr, log.Printf)
 	applyCatalogPrices(catalogCache, log.Printf)
+	catalogPrices.set(catalogCache.Prices.State)
 
 	// Start the analytics ingester (initial pass + daily ticker) in the background;
 	// its context is cancelled on shutdown below.
@@ -1452,7 +1457,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 	// Read the public pricing page daily, with no token and nothing about the
 	// user; model_catalog_check false makes the pass record "off" and ask nothing.
-	stopModelCatalog := runImageCheck(modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), log.Printf), modelCatalogFirst, modelCatalogTick)
+	stopModelCatalog := runImageCheck(modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), &catalogPrices, log.Printf), modelCatalogFirst, modelCatalogTick)
 
 	// Look daily for a newer release, on a release build with update_check not off;
 	// nil otherwise. The web server will read it (nil: no check, no banner).

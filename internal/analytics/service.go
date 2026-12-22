@@ -244,6 +244,9 @@ func (s *Service) ByDayModel(from, to string, w Where) ([]DayModelRow, error) {
 func (s *Service) ByModel(from, to string, w Where) ([]ModelRow, error) {
 	return s.store.ByModel(from, to, w)
 }
+func (s *Service) EstInRange(from, to string, w Where) (float64, error) {
+	return s.store.EstInRange(from, to, w)
+}
 func (s *Service) ByProject(from, to string, w Where) ([]ProjectRow, error) {
 	return s.store.ByProject(from, to, w)
 }

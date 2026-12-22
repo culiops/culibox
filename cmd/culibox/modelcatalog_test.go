@@ -195,7 +195,7 @@ func TestModelCatalogPassLogsClassChangesOnly(t *testing.T) {
 	now := time.Now().UTC()
 	var raw []string
 	logf := func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) }
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), logf)
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, logf)
 
 	f.down.Store(true)
 	pass(context.Background())
@@ -236,7 +236,7 @@ func TestModelCatalogPassOffMakesNoRequest(t *testing.T) {
 	now := time.Now().UTC()
 	off := false
 	var raw []string
-	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format) })
+	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format) })
 	pass(context.Background())
 	pass(context.Background())
 	if n := f.hits.Load(); n != 0 {
@@ -260,7 +260,7 @@ func TestModelCatalogPassShutdownIsNotLogged(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format) })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	pass(ctx)
@@ -393,7 +393,7 @@ func TestModelCatalogPassKeepsItsPaceWithANewerCache(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
 	if n := hourlyHits(t, f, &now, pass); n != 2 {
 		t.Fatalf("25 hourly ticks made %d requests, want 2 (one at the start, one 24 h later)", n)
 	}
@@ -424,7 +424,7 @@ func TestModelCatalogPassKeepsItsPaceWithAnUnsaveableDataDir(t *testing.T) {
 	f := newFakeCatalog(t)
 	now := time.Now().UTC()
 	var raw []string
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(format string, args ...any) { raw = append(raw, format+" "+fmtArgs(args)) })
 	if n := hourlyHits(t, f, &now, pass); n != 2 {
 		t.Fatalf("25 hourly ticks made %d requests, want 2", n)
 	}
@@ -443,7 +443,7 @@ func TestModelCatalogPassRetriesAFailureAfterAnHour(t *testing.T) {
 	f := newFakeCatalog(t)
 	f.down.Store(true)
 	now := time.Now().UTC()
-	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), func(string, ...any) {})
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), nil, func(string, ...any) {})
 	pass(context.Background())
 	now = now.Add(30 * time.Minute)
 	pass(context.Background())
@@ -454,5 +454,99 @@ func TestModelCatalogPassRetriesAFailureAfterAnHour(t *testing.T) {
 	pass(context.Background())
 	if n := f.hits.Load(); n != 2 {
 		t.Fatalf("a tick an hour after a failure made no request (hits = %d)", n)
+	}
+}
+
+// The prices state the web endpoint shows is the one the passes learned: held in
+// memory, "" before anything is known, and moved by every pass that records an
+// answer. A reader never triggers a request.
+func TestCatalogStateFollowsThePass(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	var st catalogState
+	if got := st.get(); got != "" {
+		t.Fatalf("state before any pass = %q, want the empty string", got)
+	}
+	pass := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st, func(string, ...any) {})
+
+	f.down.Store(true)
+	pass(context.Background())
+	if got := st.get(); got != modelcatalog.ClassUnreachable {
+		t.Fatalf("after a failed pass state = %q, want %q", got, modelcatalog.ClassUnreachable)
+	}
+	hits := f.hits.Load()
+	for i := 0; i < 3; i++ {
+		_ = st.get()
+	}
+	if f.hits.Load() != hits {
+		t.Fatal("reading the state made a request")
+	}
+	f.down.Store(false)
+	now = now.Add(2 * time.Hour)
+	pass(context.Background())
+	if got := st.get(); got != modelcatalog.ClassOK {
+		t.Fatalf("after a good pass state = %q, want %q", got, modelcatalog.ClassOK)
+	}
+}
+
+// A pass that is not due leaves the state alone, and the off switch shows as off.
+func TestCatalogStateOffAndNotDue(t *testing.T) {
+	useBuiltinAfter(t)
+	dir := t.TempDir()
+	f := newFakeCatalog(t)
+	now := time.Now().UTC()
+	off := false
+	var st catalogState
+	st.set(modelcatalog.ClassOK)
+	pass := modelCatalogPass(config.Config{ModelCatalogCheck: &off}, dir, f.checker(&now), &st, func(string, ...any) {})
+	pass(context.Background())
+	if got := st.get(); got != modelcatalog.ClassOff {
+		t.Fatalf("state with the switch off = %q, want %q", got, modelcatalog.ClassOff)
+	}
+	var st2 catalogState
+	st2.set("start-up value")
+	pass2 := modelCatalogPass(config.Config{}, dir, f.checker(&now), &st2, func(string, ...any) {})
+	if err := modelcatalog.SaveCache(dir, goodCatalogCache(t)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute) // after the cache's stamp, a day short of due
+	pass2(context.Background())
+	if n := f.hits.Load(); n != 0 {
+		t.Fatalf("a fresh cache made %d request(s)", n)
+	}
+	if got := st2.get(); got != "start-up value" {
+		t.Fatalf("a pass that was not due changed the state to %q", got)
+	}
+}
+
+// The server reads the state from the holder the passes write, and only with
+// analytics on. The pins read main.go, as the others here do.
+func TestCatalogStateIsWiredToTheServer(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code []string
+	for _, ln := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(ln), "//") {
+			code = append(code, ln)
+		}
+	}
+	src := strings.Join(code, "\n")
+	for _, want := range []string{
+		"srv.PricesState = catalogPrices.get",
+		"catalogPrices.set(catalogCache.Prices.State)",
+		"modelCatalogPass(cfg, dataDir, modelcatalog.NewChecker(), &catalogPrices, log.Printf)",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("main.go lacks %q", want)
+		}
+	}
+	// Set beside srv.Analytics, so it exists only with analytics on.
+	a, p := strings.Index(src, "srv.Analytics = svc"), strings.Index(src, "srv.PricesState = ")
+	if a < 0 || p < a || p-a > 400 {
+		t.Errorf("srv.PricesState is not set right after srv.Analytics (analytics %d, prices %d)", a, p)
 	}
 }
