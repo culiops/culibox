@@ -35,11 +35,11 @@ var inPlaceFold = runtime.GOOS == "darwin"
 // Linux test can stand in for a case-insensitive volume, where two spellings
 // of a folder are one directory.
 var sameHostDir = func(a, b string) bool {
-	fa, err := os.Stat(a)
+	fa, err := diskStat(a)
 	if err != nil {
 		return false
 	}
-	fb, err := os.Stat(b)
+	fb, err := diskStat(b)
 	return err == nil && os.SameFile(fa, fb)
 }
 

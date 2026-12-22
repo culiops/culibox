@@ -3,7 +3,9 @@
 package box
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,5 +159,93 @@ func TestReusedBoxWithAPathThatCannotBeLookedUpIsRefused(t *testing.T) {
 		x.ws + " on the host: " + x.ws + ": permission denied); refusing"
 	if err == nil || err.Error() != want || !errors.Is(err, ErrWorkspaceMountChanged) || reads != 0 {
 		t.Fatalf("locked: %v, %d table reads; want %q and no table read", err, reads, want)
+	}
+}
+
+// A spawn into a running box looks its mounts up while it holds the lock of box
+// starts. A disk that dies then, after the spawn's last check: the spawn is
+// refused with the folder and the step, the box is kept as it is, and the next
+// start of another project is not held up. So for a program folder and for a
+// project's readable folder, with sessions in the box and without.
+func TestHungMountOfARunningBoxDoesNotHoldTheLock(t *testing.T) {
+	base := ctxTmp(t)
+	src, ws, other := filepath.Join(base, "net", "src"), filepath.Join(base, "ws"), filepath.Join(base, "other")
+	mkdirs(t, src, ws, other)
+	for _, c := range []struct {
+		name, step string
+		mt         Mount
+	}{
+		{ToolFolderKind + " " + src, tryAgainFirst + unreadableToolsStep, ToolMount(src, src, hostIDPtr(t, src))},
+		{"folder " + src, tryAgainOnce, Mount{Host: src, Box: src, ID: hostIDPtr(t, src), CheckID: true}},
+	} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%.6s live %v", c.name, live), func(t *testing.T) {
+				m, f := newTestManagerWithFake(t)
+				serveFakeTables(t, f)
+				h := hangDisk(t, filepath.Join(base, "net"))
+				h.setWell(true)
+				start := func(ws, id string, ro ...Mount) (string, error) {
+					_, _, name, err := m.Wrap(context.Background(), ws, id, BoxKey{}, []string{"claude"}, nil, ro)
+					return name, err
+				}
+				name, err := start(ws, "s-1", c.mt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := start(ws, "s-2", c.mt); err != nil {
+					t.Fatalf("a second session while the disk answers: %v", err)
+				}
+				m.ReleaseBox(name)
+				if !live {
+					m.ReleaseBox(name)
+				}
+				runs := f.runs()
+				f.inspectHook = func(string) { h.setWell(false) }
+				soon(t, "a start into the running box", func() {
+					_, err := start(ws, "s-3", c.mt)
+					want := c.name + ": " + folderNoAnswer + "; " + c.step
+					if !errors.Is(err, ErrBoxUnavailable) || !errors.Is(err, ErrFolderNoAnswer) || !strings.HasSuffix(err.Error(), want) {
+						t.Errorf("%v, want %q", err, want)
+					}
+				})
+				if f.stops() != 0 || f.runs() != runs {
+					t.Errorf("%d boxes removed, %d made; want the box kept", f.stops(), f.runs()-runs)
+				}
+				soon(t, "a start of another project", func() {
+					if _, err := start(other, "s-4"); err != nil {
+						t.Errorf("another project = %v", err)
+					}
+				})
+				h.back()
+				ToolReads.idle(t)
+				f.inspectHook = nil
+				if _, err := start(ws, "s-5", c.mt); err != nil {
+					t.Errorf("once the disk is back = %v", err)
+				}
+			})
+		}
+	}
+}
+
+// serveFakeTables runs the real readProcMountTables, look-ups included, on the
+// tables of f's boxes.
+func serveFakeTables(t *testing.T, f *fakeClient) {
+	t.Helper()
+	oldProc, oldRead := procMountTables, readMountTable
+	t.Cleanup(func() { procMountTables, readMountTable = oldProc, oldRead })
+	procMountTables = readProcMountTables
+	readMountTable = func(p string) ([]byte, error) {
+		if p == "/proc/self/mountinfo" {
+			return []byte(fakeHostTable), nil
+		}
+		pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(p, "/proc/"), "/mountinfo"))
+		if err != nil {
+			return nil, err
+		}
+		fakePidsMu.Lock()
+		name := fakePids[pid].name
+		fakePidsMu.Unlock()
+		_, box, err := f.mountTables(name, pid, nil)
+		return box, err
 	}
 }
