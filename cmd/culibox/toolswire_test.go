@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/toolstore"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -72,6 +73,34 @@ func TestWireLibraryTools(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("what the last run left is still there")
 		}
+	}
+}
+
+// The runner's rows go to the audit it is given, and a download and a fingerprint are
+// asked for with the dialer that refuses this computer's own addresses.
+func TestNewLibraryToolsParts(t *testing.T) {
+	var rows []string
+	audit := func(e toolstore.AuditEvent) error { rows = append(rows, e.Action); return nil }
+	layer := &boxLayer{dockerBin: "docker", stateRoot: t.TempDir()}
+	tools, err := newLibraryTools(layer, "img:1", "DEV", audit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tools.Runner.Audit == nil || tools.Runner.Audit(toolstore.AuditEvent{Action: "x"}) != nil || !slices.Equal(rows, []string{"x"}) {
+		t.Errorf("rows %q", rows)
+	}
+	// Nothing leaves the machine: the address is refused before any connection.
+	if got, err := tools.Fingerprint(t.Context(), "https://127.0.0.1/SHA256SUMS", "tool.zip"); err == nil {
+		t.Errorf("a fingerprint from this computer: %q", got)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var ref *toolstore.Refusal
+	if _, err := tools.Runner.Fetch(t.Context(), "https://127.0.0.1/tool.zip", strings.Repeat("ab", 32), 1<<20, root, "f", nil); !errors.As(err, &ref) || ref.Code != toolstore.CodeAddress {
+		t.Errorf("a download from this computer: %v", err)
 	}
 }
 
@@ -136,6 +165,27 @@ func TestStopLibraryToolsDuringTheBoot(t *testing.T) {
 			func() error { t.Error("swept after the stop"); return nil }, time.Minute, t.Errorf)
 		synctest.Wait()
 		stop()
+	})
+}
+
+// A stop waits for the sweep that runs, so none is cut off in the middle, but not
+// for ever.
+func TestStopLibraryToolsWaitsForTheSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, c := range []struct{ sweep, want time.Duration }{
+			{time.Second, time.Second},
+			{retentionStopWait + time.Minute, retentionStopWait},
+		} {
+			stop := startLibraryTools(func(context.Context) error { return nil },
+				func() error { time.Sleep(c.sweep); return nil }, time.Hour, t.Errorf)
+			synctest.Wait()
+			from := time.Now()
+			stop()
+			if got := time.Since(from); got != c.want {
+				t.Errorf("a sweep of %v: stopped after %v, want %v", c.sweep, got, c.want)
+			}
+		}
+		time.Sleep(time.Hour) // the long sweep ends
 	})
 }
 

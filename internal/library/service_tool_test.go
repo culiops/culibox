@@ -1411,6 +1411,33 @@ func TestRemoveWaitsForTheInstallToStop(t *testing.T) {
 	})
 }
 
+// What must come first can refuse: then nothing is removed. Nobody else changes the
+// tool meanwhile.
+func TestRemoveToolAsksBefore(t *testing.T) {
+	g := newToolEnv(t)
+	if _, err := g.add("mine", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	no := errors.New("a project needs it")
+	err := g.RemoveTool("mine", "web", func() error {
+		wantRefusal(t, g.InstallTool("mine", "web"), "busy", fmt.Sprintf(ToolBusyFormat, "mine"))
+		return no
+	})
+	if !errors.Is(err, no) {
+		t.Errorf("got %v", err)
+	}
+	if _, ok := g.svcEnv.st.Get(KindTool, "mine"); !ok || g.ToolStates()["mine"].State != ToolReady {
+		t.Errorf("entry %v, state %+v", ok, g.ToolStates()["mine"])
+	}
+	// Refused before it was asked: nothing of the projects changed.
+	release, err := g.claimTool("mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	wantRefusal(t, g.RemoveTool("mine", "web", func() error { t.Error("asked"); return nil }), "busy", fmt.Sprintf(ToolBusyFormat, "mine"))
+}
+
 // After a restart no session holds a version any more, but its box may still mount
 // it: Keep alone must save it from all three ways an entry's files go.
 func TestToolFilesABoxMountsStay(t *testing.T) {
@@ -1500,8 +1527,15 @@ func TestAddToolOfAnUnreadableRow(t *testing.T) {
 	g.svcEnv.st.added, g.svcEnv.st.leftOut = nil, []string{"mine is left out"}
 	g.svcEnv.st.kept = []json.RawMessage{[]byte(`{"kind":"tool","name":"mine"}`), []byte(`{"kind":"skill","name":"other"}`)}
 	g.svcEnv.st.mu.Unlock()
+	g.set(func() { g.order = nil })
 	_, err := g.add("mine", "tool")
 	wantRefusal(t, err, "name_taken", "The library already has an entry named mine.")
+	if len(g.order) != 0 {
+		t.Errorf("it is refused before anything is placed, rows %q", g.order)
+	}
+	if err := g.svcEnv.st.Add(toolEntry("mine"), "", "web"); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("the store itself: %v", err)
+	}
 	if got := g.dirNames("store/amd64/mine"); len(got) != 1 {
 		t.Errorf("store/ holds %q", got)
 	}
@@ -1555,6 +1589,10 @@ func TestAddToolRows(t *testing.T) {
 		t.Errorf("rows %q, want %q", g.order, want)
 	}
 	// Its row is there and the list cannot be written.
+	g.set(func() { g.auditErr = nil })
+	if err := g.svcEnv.st.Add(mcpEntry("plain"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
 	g.blockIndex()
 	g.set(func() { g.order, g.auditErr = nil, nil })
 	if _, err := g.add("other", "tool"); err == nil {
@@ -1576,6 +1614,14 @@ func TestAddToolRows(t *testing.T) {
 	}
 	if got := g.dirNames("store/amd64"); !slices.Equal(got, []string{"mine"}) {
 		t.Errorf("store/ holds %q", got)
+	}
+	// The other kinds have no such second row.
+	g.set(func() { g.order = nil })
+	if err := g.Remove(KindMCP, "plain", "web"); err == nil {
+		t.Error("removed from a list that cannot be written")
+	}
+	if want := []string{"deleted mcp/plain"}; !slices.Equal(g.order, want) {
+		t.Errorf("rows %q, want %q", g.order, want)
 	}
 }
 
