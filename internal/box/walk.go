@@ -75,7 +75,7 @@ func WalkPath(p string) (Walk, error) {
 			w.Looked = append(w.Looked, cur)
 		}
 		next := filepath.Join(cur, name)
-		fi, err := os.Lstat(next)
+		fi, err := diskLstat(next)
 		if errors.Is(err, fs.ErrNotExist) {
 			w.Folder = filepath.Join(append([]string{next}, names...)...)
 			return w, nil

@@ -5,6 +5,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/bundle"
@@ -39,39 +40,69 @@ func wireFolderSpawn(mgr *session.Manager, st *library.Store, g *toolGuard) {
 func (h folderHooks) ToolFolders(picks []config.LibraryPick, workspace string) ([]session.ToolFolder, []bundle.Drop) {
 	picks = slices.Clone(picks)
 	slices.SortFunc(picks, func(a, b config.LibraryPick) int { return strings.Compare(a.Name, b.Name) })
+	// Together, so all the folders of a disk that does not answer cost one limit.
+	folders, left := make([]session.ToolFolder, len(picks)), make([]*bundle.Drop, len(picks))
+	var wg sync.WaitGroup
+	for i, p := range picks {
+		wg.Go(func() { folders[i], left[i] = h.toolFolder(p, workspace) })
+	}
+	wg.Wait()
 	var out []session.ToolFolder
 	var drops []bundle.Drop
-	for _, p := range picks {
-		var e library.Entry
-		ok := false
-		if h.st != nil {
-			e, ok = h.st.Get(library.KindFolder, p.Name)
+	for i, d := range left {
+		if d != nil {
+			drops = append(drops, *d)
+		} else {
+			out = append(out, folders[i])
 		}
-		if !ok {
-			drops = append(drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: library.ReasonNotInLibrary})
-			continue
-		}
-		dir := e.Source.Path
-		id, code, why := h.check(dir, workspace)
-		if code != "" {
-			drops = append(drops, bundle.FolderDrop(e.Name, code, why))
-			continue
-		}
-		f := session.ToolFolder{Name: e.Name, Path: dir, ID: id, Programs: programsOf(dir, library.FolderPrograms)}
-		if e.Facts != nil {
-			f.BoxHas = slices.Clone(e.Facts.BoxHas)
-		}
-		out = append(out, f)
 	}
 	return out, drops
 }
 
+// toolFolder is the folder of the pick p, or why it is left out.
+func (h folderHooks) toolFolder(p config.LibraryPick, workspace string) (session.ToolFolder, *bundle.Drop) {
+	var e library.Entry
+	ok := false
+	if h.st != nil {
+		e, ok = h.st.Get(library.KindFolder, p.Name)
+	}
+	if !ok {
+		return session.ToolFolder{}, &bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: library.ReasonNotInLibrary}
+	}
+	dir := e.Source.Path
+	id, code, why := h.check(dir, workspace)
+	if code != "" {
+		d := bundle.FolderDrop(e.Name, code, why)
+		return session.ToolFolder{}, &d
+	}
+	list := folderPrograms
+	f := session.ToolFolder{Name: e.Name, Path: dir, ID: id, Programs: programsOf(dir, func(dir string) ([]string, error) {
+		return box.ReadFolder(box.ToolReads, dir, func() ([]string, error) { return list(dir) })
+	})}
+	if e.Facts != nil {
+		f.BoxHas = slices.Clone(e.Facts.BoxHas)
+	}
+	return f, nil
+}
+
+// The reads of a folder at a spawn. Variables so a test's can block; taken before
+// a read starts, which can outlive its test.
+var (
+	checkFolder    = library.CheckFolder
+	folderPrograms = library.FolderPrograms
+)
+
 // check is library.CheckFolder as a spawn needs it: the folder's identity, or the
 // code of its left-out line and, for an unsafe one, what is wrong. A check that
-// could not be made leaves the folder out too.
+// could not be made leaves the folder out too, and so does a disk that does not
+// answer in time (box.ToolReads); the guard still decides about the workspace.
 func (h folderHooks) check(dir, workspace string) (id *box.FileID, code, why string) {
-	v, err := library.CheckFolder(h.guard.Env(workspace), dir)
+	env, check := h.guard.Env(workspace), checkFolder
+	v, err := box.ReadFolder(box.ToolReads, dir, func() (library.FolderVerdict, error) { return check(env, dir) })
 	switch {
+	case errors.Is(err, box.ErrFolderNoAnswer):
+		log.Printf("library: %s %q is left out of the session: %v", box.ToolFolderKind, dir, err)
+		return nil, bundle.CodeFolderUnsafe, box.ErrFolderNoAnswer.Error()
 	case err != nil:
 		log.Printf("library: left out of the session: %v", err)
 		return nil, bundle.CodeFolderUnsafe, reasonFolderNotChecked
