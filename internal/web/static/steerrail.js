@@ -222,8 +222,10 @@ function dropLabel(d) {
 // bundle left things out (Info.bundle_drops). A toast is a glance, so it names
 // at most three and then an ellipsis; the rail has the full list. Absent or
 // empty is "", so a clean spawn reads exactly as it did.
-function toastDropsSuffix(drops) {
-  if (!drops || !drops.length) return "";
+function toastDropsSuffix(all) {
+  // A shadowed program (tool_shadow) leaves nothing out: its tool or folder is in the box.
+  const drops = (all || []).filter((d) => !d || d.code !== "tool_shadow");
+  if (!drops.length) return "";
   const names = drops.slice(0, 3).map(dropLabel);
   return " \u00b7 box left out " + drops.length + ": " + names.join(", ") + (drops.length > 3 ? ", \u2026" : "");
 }
@@ -238,9 +240,9 @@ function dropsRow(s, opts) {
   const skip = !!(opts && opts.skipCoded);
   const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
   // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
-  // R14: a Library skill's or folder's drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It
+  // R14: a Library skill's, folder's or tool's drop with a code reads in the same words (mcpLineText), where the engine's reason may be absent. It
   // is no MCP server and has no Allow: skipCoded does not skip it, and it never opens the Access link below.
-  const isEntryCoded = (d) => !!d && (d.kind === "skill" || d.kind === "folder") && typeof d.code === "string" && d.code !== "";
+  const isEntryCoded = (d) => !!d && ["skill", "folder", "tool"].includes(d.kind) && typeof d.code === "string" && d.code !== "";
   const nameless = (d) => (isCoded(d) || isEntryCoded(d)) && (typeof d.name !== "string" || d.name === "");
   const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
@@ -261,7 +263,7 @@ function dropsRow(s, opts) {
       continue;
     }
     if (isEntryCoded(d)) {
-      const reason = d.code === "folder_unsafe" && typeof d.reason === "string" ? d.reason : "";
+      const reason = (d.code === "folder_unsafe" || d.code === "tool_shadow") && typeof d.reason === "string" ? d.reason : "";
       groups.set("\u0001" + groups.size, { line: am.mcpLineText({ name: d.name, host: "", port: 0, code: d.code, provider: "", reason }, false) });
       continue;
     }

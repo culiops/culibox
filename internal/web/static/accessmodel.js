@@ -253,6 +253,13 @@ const ACC_FOLDER_WRITABLE_LINE = "a box can change its folder";
 const ACC_FOLDER_NOT_SHARED_LINE = "its folder is not shared with the box VM";
 const ACC_FOLDER_OVERLAP_LINE = "this project can already read its folder";
 
+// A tool of the Library (3b). A shadowed program's words name it, so the server sends them (the drop's reason). ACC_TOOL_SHADOW_LINE
+// stands in where there are none: the tool loads, so it must never read as left out.
+const ACC_TOOL_FAILED_LINE = "install failed";
+const ACC_TOOL_ARCH_LINE = "not available for this computer's processor";
+const ACC_TOOL_CAP_LINE = "a box can take at most 32 tool folders";
+const ACC_TOOL_SHADOW_LINE = "a program of the same name is used"; // draft
+
 // accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
 const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
 
@@ -282,6 +289,10 @@ function mcpLineText(it, listed) {
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
     case "tool_missing": return name + " \u2014 " + ACC_TOOL_MISSING_LINE;
+    case "tool_failed": return name + " \u2014 " + ACC_TOOL_FAILED_LINE;
+    case "tool_arch": return name + " \u2014 " + ACC_TOOL_ARCH_LINE;
+    case "tool_cap": return name + " \u2014 " + ACC_TOOL_CAP_LINE;
+    case "tool_shadow": return name + " \u2014 " + (it.reason || ACC_TOOL_SHADOW_LINE);
     case "image": return name + " \u2014 not available in this box";
     case "vm_not_shared": return name + " \u2014 " + ACC_VM_NOT_SHARED_LINE;
     case "folder_gone": return name + " \u2014 " + ACC_FOLDER_GONE_LINE;
@@ -323,7 +334,7 @@ function mcpLeftOutLines(items, p, project) {
     const entry = typeof d.entry === "string" ? d.entry : "";
     const shown = accPluginServer(d);
     const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "",
-      reason: (d.code === "token_kind" || d.code === "folder_unsafe") && typeof d.reason === "string" ? d.reason : "" };
+      reason: ["token_kind", "folder_unsafe", "tool_shadow"].includes(d.code) && typeof d.reason === "string" ? d.reason : "" };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library

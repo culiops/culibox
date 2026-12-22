@@ -461,7 +461,7 @@ function spawnMCPFetch(p, account) {
 
 // The Library preview of a Box start (Task 21): what the project's Library picks add to the session and what they leave out, as
 // GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
-// {mcp, skills, plugins, folders, left_out}, once the reply for `key` is in; a failed or malformed read leaves it null (the box keeps today's rows
+// {mcp, skills, plugins, folders, tools, left_out}, once the reply for `key` is in; a failed or malformed read leaves it null (the box keeps today's rows
 // and draws no Library row, and the dialog is never touched), `retried` holds the pairs asked again, `seq` voids stale replies.
 const spawnLib = { key: "", rows: null, retried: [], seq: 0 };
 
@@ -495,7 +495,7 @@ function spawnLibFetch(p, account) {
       }
       return;
     }
-    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
+    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], tools: Array.isArray(v.tools) ? v.tools : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
       // Library slice 2 Part B (Q6): the account's own items its boxes no longer get, {skills, mcp, plugins}; absent for an account the record does not name.
       not_carried: v.not_carried && typeof v.not_carried === "object" ? v.not_carried : null };
     renderSpawnReach();

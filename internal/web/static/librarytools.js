@@ -30,6 +30,13 @@ const LIBT_ONE_HOST = (host) => "It reaches " + host + ". Add it to the project'
 const LIBT_HOSTS = (hosts) => "It reaches " + hosts + ". Add them to the project's Websites when it needs them.";
 const LIBT_NO_ARCH = "Not available for this computer's processor.";
 
+// Under a tool a project turns on (the project page and the phone), and in New session.
+const LIBT_NOT_YET = "Not installed yet.";
+const LIBT_ITS_FAILED = "Its install failed.";
+const LIBT_NOT_IN_BOX = "Not available in this box."; // draft: the store cannot say why
+const LIBT_COUNT = (n) => n + (n === 1 ? " tool" : " tools");
+const LIBT_LEFT_OUT = (n) => LIBT_COUNT(n) + " left out";
+
 const LIBT_UNINSTALL_TITLE = (name) => "Uninstall " + name + "?"; // draft, with the three below
 const LIBT_UNINSTALL_BTN = "Uninstall";
 const LIBT_UNINSTALL_ON = (projects) => "It is on in: " + projects + '. Those projects keep it ticked and show "Not installed yet." until you install it again.';
@@ -95,6 +102,24 @@ function libtInstallFailed(tool) {
 function libtNeedsAttention(entry) {
   return ["not_installed", "failed", "no_arch", "unknown"].includes(libtState(libtTool(entry)));
 }
+
+// libtNeed: why a box of a project that turns the tool on would not get it, as a problem for librarymodel.js libProblems: its words
+// and, where one click helps, the action's. null for a tool that is ready, and where there is no tool store to say.
+function libtNeed(tool) {
+  switch (libtState(tool)) {
+    case "not_installed": return { code: "tool_missing", text: LIBT_NOT_YET, action: LIBT_INSTALL };
+    case "installing": return { code: "tool_installing", text: LIBT_INSTALLING, muted: true };
+    case "failed": return { code: "tool_failed", text: LIBT_ITS_FAILED, action: LIBT_LOG };
+    case "no_arch": return { code: "tool_arch", text: LIBT_NO_ARCH };
+    case "unknown": return { code: "tool_unknown", text: libtStr(tool.failed_text) || LIBT_NOT_IN_BOX };
+    default: return null;
+  }
+}
+
+// For librarymodel.js and spawnpreview.js: the New session summary's part, the Library row's part and the summary's amber part.
+function libtCountPart(n) { return LIBT_COUNT(n); }
+function libtReachPart(names) { return LIBT_KIND + " " + names.join(", "); }
+function libtLeftOutWord(n) { return LIBT_LEFT_OUT(n); }
 
 // libtRow: what librarymodel.js libRowsFor adds to a tool's row. `versionNew`: CuliBox was updated and pins a newer version than the
 // one installed, which keeps working. `lines`: what runs across the whole row. `actions`: in the order they stack.
@@ -245,8 +270,14 @@ function libtAnswered() {
   libtTimer = null;
 }
 
+// libtShare: the project page keeps a list of its own (pfv-library.js pflAdopt): it gets each one the tab reads.
+function libtShare() {
+  if (typeof pflAdopt === "function") pflAdopt(libState.entries);
+}
+
 // libtAfterRender: renderLibrary drew GET /api/library's answer.
 function libtAfterRender(view) {
+  libtShare();
   libtAnswered();
   libtDrawn = JSON.stringify(libtEntries());
   libtAdopt(view.checking);
@@ -273,6 +304,7 @@ async function libtRefresh() {
     return;
   }
   libState.entries = libtObjs(view.entries);
+  libtShare();
   const now = JSON.stringify(libtEntries());
   const body = document.getElementById("library-body");
   const old = body && Array.from(body.children).find((s) => s.getAttribute("data-group") === "tools");
@@ -717,5 +749,5 @@ async function libtMcp(entry, btn) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { LIBT_KIND, libtState, libtNeedsAttention, libtRow, libtLooksDownload };
+  module.exports = { LIBT_KIND, libtState, libtNeedsAttention, libtNeed, libtCountPart, libtReachPart, libtLeftOutWord, libtRow, libtLooksDownload };
 }

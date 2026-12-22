@@ -186,6 +186,21 @@ function libToolRow(e) {
   return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtRow(e) : { sub: "", version: "", lines: [], actions: [] };
 }
 
+// librarytools.js' words for a project's tools, bare names behind typeof (see libHolds).
+function libToolNeed(e) {
+  const tool = e.tool && typeof e.tool === "object" ? e.tool : {};
+  if (typeof libtNeed === "function") return libtNeed(tool);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtNeed(tool) : null;
+}
+function libToolCount(n) {
+  if (typeof libtCountPart === "function") return libtCountPart(n);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtCountPart(n) : "";
+}
+function libToolReach(names) {
+  if (typeof libtReachPart === "function") return libtReachPart(names);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtReachPart(names) : "";
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
 //   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "tool" | "app". A tool's row is libtRow's (its
 //   state chip, versions, long lines and actions) with its From and On in. A folder's row is its path and its
@@ -223,8 +238,8 @@ function libRowsFor(entries, kind) {
 }
 
 // libCount: the New session summary part, "library: 1 MCP server, 2 skills, 1 plugin" (a zero kind left out); "" when all are zero.
-// Each argument is a count or the list of names it counts. plugins (P28) and folders are optional.
-function libCount(mcp, skills, plugins, folders) {
+// Each argument is a count or the list of names it counts. plugins (P28), folders and tools are optional.
+function libCount(mcp, skills, plugins, folders, tools) {
   const m = libN(mcp);
   const s = libN(skills);
   const g = libN(plugins);
@@ -234,12 +249,14 @@ function libCount(mcp, skills, plugins, folders) {
   if (g > 0) parts.push(g + (g === 1 ? " plugin" : " plugins"));
   const f = libN(folders);
   if (f > 0) parts.push(libFolderCount(f));
+  const t = libN(tools);
+  if (t > 0) parts.push(libToolCount(t));
   return parts.length ? "library: " + parts.join(", ") : "";
 }
 
 // libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review · Plugins deploy-tools"; "" when nothing
 // is on (P29).
-function libReachValue(mcp, skills, plugins, folders) {
+function libReachValue(mcp, skills, plugins, folders, tools) {
   const m = libList(mcp);
   const s = libList(skills);
   const g = libList(plugins);
@@ -249,6 +266,8 @@ function libReachValue(mcp, skills, plugins, folders) {
   if (g.length) parts.push("Plugins " + g.join(", "));
   const f = libList(folders);
   if (f.length) parts.push(libFolderReach(f));
+  const t = libList(tools);
+  if (t.length) parts.push(libToolReach(t));
   return parts.join(" · ");
 }
 
@@ -361,7 +380,8 @@ function libKindLeftOut(entry, tokenMeta) {
 
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
 // an action has a button that fixes it; token_choice and token_stale have none (the tick group under the entry is the fix).
-//   entry        an /api/library entry (an MCP server; a plugin has only the Websites line of each remote server's host)
+//   entry        an /api/library entry (an MCP server; a plugin has only the Websites line of each remote server's host; a tool has
+//                the one line of its state, librarytools.js libtNeed, whatever the project)
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
@@ -376,6 +396,10 @@ function libKindLeftOut(entry, tokenMeta) {
 //   candidates (libTokenCands).
 function libProblems(entry, draft, tokensMeta) {
   if (entry && typeof entry === "object" && entry.kind === "plugin") return libPluginProblems(entry, draft, tokensMeta);
+  if (entry && typeof entry === "object" && entry.kind === "tool") {
+    const need = libToolNeed(entry);
+    return need ? [need] : [];
+  }
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
