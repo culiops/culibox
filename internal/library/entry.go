@@ -33,12 +33,15 @@ const (
 	// read-only, is never added, removed or picked as a Library entry (a project
 	// turns an app on from its Apps block), and is never composed into a session.
 	KindApp Kind = "app"
+	// KindFolder is a folder of the user's own programs on this machine. Only
+	// its path is kept: a box reads the folder itself, read-only and live.
+	KindFolder Kind = "folder"
 )
 
 // Kinds is every kind this build handles. internal/config keeps its own list of
 // the kinds a project may pick (config.LibraryPickKinds) and TestKindListsAgree
 // pins the two together: every kind here is one of those or is KindApp.
-func Kinds() []Kind { return []Kind{KindMCP, KindSkill, KindPlugin, KindApp} }
+func Kinds() []Kind { return []Kind{KindMCP, KindSkill, KindPlugin, KindApp, KindFolder} }
 
 // Known reports whether k is a kind this build handles.
 func (k Kind) Known() bool { return slices.Contains(Kinds(), k) }
@@ -74,6 +77,8 @@ type Entry struct {
 	EveryBox    bool     `json:"every_box,omitempty"`
 	Added       *Added   `json:"added,omitempty"`
 	Update      *Update  `json:"update,omitempty"`
+	// Facts is only on a folder entry.
+	Facts *FolderFacts `json:"facts,omitempty"`
 	// FromHost is set by the service on an entry made from this machine's
 	// setup, for the audit row of its Add only: the store clears it before it
 	// keeps the entry and it is never written (an MCP server copied from this
@@ -82,8 +87,10 @@ type Entry struct {
 }
 
 // Source says where an entry's content comes from. Type is "image" (inside
-// the box image), "git", "url", "host" or "builtin" (an app of the catalog
-// shipped inside CuliBox; no other kind has it). "host" is a skill or a plugin copied
+// the box image), "git", "url", "host", "builtin" (an app of the catalog
+// shipped inside CuliBox; no other kind has it) or "folder" (a folder of
+// programs on this machine, read live; no other kind has it).
+// "host" is a skill or a plugin copied
 // from this machine's own setup (slice 2 Part B): Path is then display text
 // only, "~/..." under the user's home, and is never used to read again; the
 // copy is pinned by Version.Commit, a content digest (see HostDigest). A host
@@ -278,6 +285,10 @@ func (e Entry) Validate() error {
 		if e.Source.Type != "image" && e.Source.Type != "url" {
 			return fmt.Errorf("library: an mcp entry cannot have a %q source", e.Source.Type)
 		}
+	case KindFolder:
+		if e.Source.Type != SourceFolder {
+			return fmt.Errorf("library: a folder entry cannot have a %q source", e.Source.Type)
+		}
 	case KindApp:
 		if e.Source.Type != SourceBuiltin {
 			return fmt.Errorf("library: an app cannot have a %q source", e.Source.Type)
@@ -306,6 +317,14 @@ func (e Entry) Validate() error {
 		if err := e.validateHost(); err != nil {
 			return err
 		}
+	case SourceFolder:
+		// Only a folder gets here: every other kind refuses this type above.
+		if err := e.validateFolder(); err != nil {
+			return err
+		}
+	}
+	if e.Facts != nil && e.Kind != KindFolder {
+		return fmt.Errorf("library: a %s has no folder facts", e.Kind)
 	}
 	if err := e.validateInventory(); err != nil {
 		return err
@@ -322,6 +341,10 @@ const SourceHost = "host"
 // SourceBuiltin is the Source.Type of an app of the catalog shipped inside
 // CuliBox: valid for kind app only, and for no other kind.
 const SourceBuiltin = "builtin"
+
+// SourceFolder is the Source.Type of a folder of programs: Path is the folder
+// itself, absolute. It is not SourceHost, which is a pinned copy.
+const SourceFolder = "folder"
 
 // MaxHostPath bounds Source.Path of a host source, in bytes.
 const MaxHostPath = 512

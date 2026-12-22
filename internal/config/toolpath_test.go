@@ -10,14 +10,14 @@ import (
 )
 
 func TestValidToolPathEntry(t *testing.T) {
-	for _, p := range []string{"/a", "/srv/my tools", "/opt/culibox-tools/kctx/v1/bin", "/a/..b/.c", "/" + strings.Repeat("a", maxToolPathEntryLen-1)} {
+	for _, p := range []string{"/a", "/srv/my tools", "/opt/culibox-tools/kctx/v1/bin", "/a/..b/.c", "/" + strings.Repeat("a", 4094)} {
 		if err := ValidToolPathEntry(p); err != nil {
 			t.Errorf("ValidToolPathEntry(%.40q) = %v, want nil", p, err)
 		}
 	}
 	for _, p := range []string{
 		"", ".", "a", "relative/x", "./a", "/", "/a/", "/a//b", "//a", "/a/./b", "/a/../b", "/a/.", "/a/..",
-		"/a:/b", "/a\nb", "/a\x00b", "/a\x7fb", "/a\u0085b", "/a\xffb", "/" + strings.Repeat("a", maxToolPathEntryLen),
+		"/a:/b", "/a\nb", "/a\x00b", "/a\x7fb", "/a\u0085b", "/a\xffb", "/" + strings.Repeat("a", 4095),
 	} {
 		if err := ValidToolPathEntry(p); err == nil {
 			t.Errorf("ValidToolPathEntry(%.40q) = nil, want a refusal", p)

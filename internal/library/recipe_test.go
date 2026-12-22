@@ -178,8 +178,8 @@ func recipeEntry(name string) Entry {
 }
 
 func TestStoreFormatV3(t *testing.T) {
-	if FormatVersion != 5 {
-		t.Fatalf("FormatVersion = %d, want 5", FormatVersion)
+	if FormatVersion != 6 {
+		t.Fatalf("FormatVersion = %d, want 6", FormatVersion)
 	}
 	ts := newTestStore(t)
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
@@ -358,9 +358,9 @@ func TestRecipeShippedOnlyKeysRefusedOnAddedEntry(t *testing.T) {
 	}
 }
 
-func TestFormatVersionStaysFive(t *testing.T) {
-	if FormatVersion != 5 {
-		t.Fatalf("FormatVersion = %d, want 5 (the new recipe keys are shipped-only and live in code)", FormatVersion)
+func TestFormatVersionStaysSix(t *testing.T) {
+	if FormatVersion != 6 {
+		t.Fatalf("FormatVersion = %d, want 6 (the new recipe keys are shipped-only and live in code)", FormatVersion)
 	}
 }
 

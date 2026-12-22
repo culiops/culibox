@@ -8,10 +8,24 @@ func ToolMount(host, boxPath string, id *FileID) Mount {
 	return Mount{Host: host, Box: boxPath, ID: id, CheckID: true, kind: mountTool}
 }
 
+// toolMountName names a ToolMount in a refusal: by the kind's name, or as a
+// plain folder when the mount has words of its own (ReplacedMsg), which says it
+// is not a folder of that kind.
+func toolMountName(mt Mount) string {
+	if mt.ReplacedMsg != "" {
+		return "folder " + mt.Host
+	}
+	return ToolFolderKind + " " + mt.Host
+}
+
 // toolMountReplaced is the refusal when the box does not show the checked folder
-// at a ToolMount. It is the context mounts' kind of refusal, so callers show it
-// the same way, in words of its own: the folder is not a context path.
+// at a ToolMount: ReplacedMsg when the mount has one, else the kind's words. It
+// is the context mounts' kind of refusal, so callers show it the same way, but
+// the folder is never called a context path.
 func toolMountReplaced(mt Mount) error {
+	if mt.ReplacedMsg != "" {
+		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+	}
 	return &ctxMountError{ctxPathError{mt.Host + ": this " + ToolFolderKind +
 		" was replaced since the box started; end the sessions in this box, then start again"}}
 }

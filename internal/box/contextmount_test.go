@@ -395,7 +395,7 @@ func TestIdentityFailedOfContextMountsAloneIsTheContextRefusal(t *testing.T) {
 	ms := []Mount{{Host: "/srv/a", Box: "/srv/a"}, {Host: "/srv/b", Box: "/srv/b"}}
 	cause := errors.New("path 1: a component is a symlink")
 	got := identityFailed(ms, cause)
-	want := ctxIdentityFailed([]string{"/srv/a", "/srv/b"}, cause)
+	want := ctxIdentityFailed("context_paths /srv/a, /srv/b", cause)
 	if got.Error() != want.Error() {
 		t.Fatalf("text:\n got  %q\n want %q", got, want)
 	}
@@ -411,6 +411,41 @@ func TestIdentityFailedOfContextMountsAloneIsTheContextRefusal(t *testing.T) {
 		if errors.Is(got, class) {
 			t.Errorf("err = %v, a context-only batch must not be %v", got, class)
 		}
+	}
+}
+
+// A tool mount the VM could not confirm is named as what it is, never as a
+// context path: by the kind's name, or, when it carries its own words
+// (ReplacedMsg: not a folder of that kind), as a plain folder.
+func TestIdentityFailedNamesAToolMountAsItsOwnKind(t *testing.T) {
+	ws := Mount{Host: "/w/p", Box: "/w/p", kind: mountWorkspace}
+	ctx := Mount{Host: "/srv/a", Box: "/srv/a"}
+	tool := ToolMount("/srv/t", "/srv/t", nil)
+	own := ToolMount("/data/x", "/opt/x", nil)
+	own.ReplacedMsg = "its own words"
+	kind := ToolFolderKind + " /srv/t"
+	for _, c := range []struct {
+		name string
+		ms   []Mount
+		want string
+		ws   bool
+	}{
+		{"alone", []Mount{tool}, kind + ": the box VM could not confirm the path (why); refusing", false},
+		{"alone with its own words", []Mount{own}, "folder /data/x: the box VM could not confirm the path (why); refusing", false},
+		{"with a context path", []Mount{tool, ctx}, "context_paths /srv/a and " + kind + ": the box VM could not confirm the path (why); refusing", false},
+		{"with the workspace", []Mount{ws, tool}, "the box VM could not confirm workspace /w/p and " + kind + " (why); refusing", true},
+		{"with everything", []Mount{ws, own, tool, ctx},
+			"the box VM could not confirm workspace /w/p and context_paths /srv/a and folder /data/x and " + kind + " (why); refusing", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identityFailed(c.ms, errors.New("why"))
+			if got.Error() != c.want {
+				t.Errorf("text:\n got  %q\n want %q", got, c.want)
+			}
+			if !errors.Is(got, ErrContextMountChanged) || !errors.Is(got, ErrUnboxableWorkspace) || errors.Is(got, ErrWorkspaceMountChanged) != c.ws {
+				t.Errorf("err = %v: wrong kinds of refusal", got)
+			}
+		})
 	}
 }
 
