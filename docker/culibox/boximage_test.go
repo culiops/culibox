@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2382,6 +2383,76 @@ func TestShippedGcloudPythonFitsTheImage(t *testing.T) {
 	}
 	if got := minor(python); got < minor(low) || got > minor(high) {
 		t.Errorf("the image has Python %s; the shipped gcloud takes %s to %s", python, low, high)
+	}
+}
+
+// The tools CuliBox can install are not in the image, so the list a reader has of
+// them is not the generated BOX-IMAGE.md: it is the table under Tools in
+// FEATURES.md. It names every shipped tool, its version, the hosts its files come
+// from and where each fingerprint comes from. The licence is not in code.
+func TestFeaturesListsShippedTools(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "FEATURES.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(doc), "| Tool | Version | Licence | Download from | Where the fingerprint comes from |\n")
+	if !ok {
+		t.Fatal("docs/FEATURES.md has no table of the shipped tools")
+	}
+	rows := map[string][]string{} // by tool name: the cells after the first
+	for i, line := range strings.Split(table, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		if i == 0 {
+			continue // the rule under the head
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		for j := range cells {
+			cells[j] = strings.TrimSpace(cells[j])
+		}
+		m := regexp.MustCompile("^`([a-z0-9_-]+)`").FindStringSubmatch(cells[0])
+		if len(cells) != 5 || m == nil {
+			t.Fatalf("not a row of the table: %q", line)
+		}
+		if rows[m[1]] != nil {
+			t.Errorf("%s has two rows", m[1])
+		}
+		rows[m[1]] = cells
+	}
+	shipped := library.ShippedTools()
+	if len(rows) != len(shipped) {
+		t.Errorf("the table has %d tools, CuliBox ships %d", len(rows), len(shipped))
+	}
+	// What the pins were read from, by host (internal/library/shipped_tools.go).
+	sources := map[string]string{"github.com": "GitHub release API", "dl.google.com": "the downloaded file"}
+	for _, e := range shipped {
+		cells := rows[e.Name]
+		if cells == nil {
+			t.Errorf("%s: no row", e.Name)
+			continue
+		}
+		for _, p := range e.Tool.Programs {
+			if !strings.Contains(cells[0], "`"+p.Name+"`") {
+				t.Errorf("%s: the row does not name the program %s", e.Name, p.Name)
+			}
+		}
+		if cells[1] != e.Tool.Version {
+			t.Errorf("%s: the table says version %q, CuliBox ships %q", e.Name, cells[1], e.Tool.Version)
+		}
+		if cells[2] == "" {
+			t.Errorf("%s: no licence", e.Name)
+		}
+		for _, f := range e.Tool.Files {
+			u, err := url.Parse(f.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cells[3] != u.Host || cells[4] != sources[u.Host] {
+				t.Errorf("%s: the table says %q and %q for a file from %s", e.Name, cells[3], cells[4], u.Host)
+			}
+		}
 	}
 }
 
