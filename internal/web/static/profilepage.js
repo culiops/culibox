@@ -1100,6 +1100,7 @@ const PFV_NEW_BOX_LIVE_NET = "Running sessions follow this setting from their ne
 const PFV_NEW_BOX_LIVE_DOMAINS = "Running sessions get a website change at their next connection; a folder change reaches only new sessions. Saving gives the next session a new box.";
 const PFV_NUDGE = "Save or discard these changes first";
 const PFV_NO_COMMAND = "A command is required.";
+const PFV_FIX_ID = "Fix the Model id first, or pick another Model.";
 // What a refused field is, for the note on the block that was being saved ("Not saved: a folder in Access ...").
 const PFV_THING = new Map([
   ["context_paths", "a folder"], ["egress_allow", "a website"], ["aws_connections", "an AWS connection"], ["aws", "the old-style AWS setting"],
@@ -2436,31 +2437,45 @@ function pfvAgentBoolRows(rec, c, d) {
 }
 
 // pfvCustomEnumField: an enum that takes a typed value (Model; the def says allow_custom): the select ends in Other..., and under it the
-// Model id field (spawnform.js optSelectWithCustom). A stored value that is not a choice opens on Other... with the field filled, an
-// invalid one marked; it is saved as it stands and the server's refusal says what is wrong. ui[key + "Other"] holds that Other... is
-// picked while the field is still empty, which the value alone cannot say (the form redraws on every pick). Typing keeps the focus
-// (the value is set and the footers repaint); leaving the field redraws, as the Command field's does.
+// Model id field with the line that says why it cannot be used, or the hint (spawnform.js optSelectWithCustom). A stored value that is
+// not a choice opens on Other... with the field filled. While Other... is picked and the field is empty or not an id, the draft keeps the
+// value it had (a stored model is never replaced by that state), Save is held (pfvPreCheck reads ui.customBlocks) and the reason is on
+// the line under the field. ui[key + "Other"] and ui[key + "Text"] keep what is on screen across the redraws other fields cause. A pick
+// does not redraw the form, so the field keeps the focus; leaving the field redraws, as the Command field's does, and typing only repaints.
 function pfvCustomEnumField(rec, d, claude) {
   const v = rec.values;
+  const ui = rec.ui;
   const key = "options." + d.key;
   const openKey = d.key + "Other";
-  const sel = optSelectWithCustom(d, v.options[d.key] || "", {
+  const textKey = d.key + "Text";
+  const open = ui[openKey] === true;
+  let box = null;
+  const sel = optSelectWithCustom(d, open ? String(ui[textKey] || "") : v.options[d.key] || "", {
     none: "not set: " + (claude ? "Claude Code's default" : "the agent's default"),
-    other: rec.ui[openKey] === true,
+    other: open,
     selectClass: "pfv-ctl pfv-select" + (d.key === "model" ? " pfv-ctl-mono" : ""),
     fieldClass: "pfv-ctl pfv-ctl-mono",
     badClass: "pfv-bad",
     fieldId: "pfv-f" + ++pfvUid,
     onChange: (text, how) => {
-      v.options[d.key] = text;
+      const other = sel.value === OPT_OTHER;
+      ui[openKey] = other;
+      ui[textKey] = other ? text : "";
+      const why = optCustomReason(sel);
+      ui.customBlocks[key] = why !== "";
+      if (why === "") v.options[d.key] = text;
       if (how === "type") { pfvPaint(); return; }
-      if (how === "pick") rec.ui[openKey] = sel.value === OPT_OTHER;
-      pfvChanged(rec, key);
+      if (how === "commit") { pfvChanged(rec, key); return; }
+      rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, key));
+      rec.nudge = false;
+      if (box) box.clear();
+      pfvPaint();
     },
   });
   sel.id = "pfv-f" + ++pfvUid;
   pfvReg(rec, key, sel);
-  const box = pfvFieldBox(rec, key, d.label || d.key, sel, []);
+  ui.customBlocks[key] = optCustomReason(sel) !== "";
+  box = pfvFieldBox(rec, key, d.label || d.key, sel, []);
   box.append(sel.customWrap);
   return box;
 }
@@ -2473,6 +2488,7 @@ function pfvAgentForm(rec, c) {
   if (ui.binOther === undefined) ui.binOther = !PFV_BINS.some(([b]) => b === v.bin);
   if (ui.otherText === undefined) ui.otherText = ui.binOther ? v.bin : "";
   const out = [];
+  ui.customBlocks = {}; // the typed-id fields drawn below (pfvCustomEnumField) say whether they hold Save
   const choices = PFV_BINS.map(([value, label]) => ({ value, label })).concat([{ value: PFV_OTHER, label: "Other command…" }]);
   const sel = pfvSelect(rec, "bin", choices, ui.binOther ? PFV_OTHER : v.bin, false, (val) => {
     if (val === PFV_OTHER) { ui.binOther = true; v.bin = ui.otherText; } else { ui.binOther = false; v.bin = val; }
@@ -2566,6 +2582,9 @@ function pfvPreCheck(rec, c) {
   const v = rec.values;
   if (!v) return null;
   if (rec.id === "more" && typeof v.bin === "string" && v.bin.trim() === "") return { field: "bin", text: PFV_NO_COMMAND };
+  // A typed model id that is empty or not an id: nothing is saved, and the stored one is not replaced by it.
+  const held = rec.id === "more" && rec.ui.customBlocks ? Object.keys(rec.ui.customBlocks).find((k) => rec.ui.customBlocks[k]) : "";
+  if (held) return { field: held, text: PFV_FIX_ID };
   const ed = PFV_EDITORS[rec.id];
   const own = ed && ed.check ? ed.check(rec, c) : null;
   if (own) return own;

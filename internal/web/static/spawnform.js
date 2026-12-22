@@ -149,6 +149,14 @@ function optCustomValue(select) {
   const t = optCustomText(select);
   return select.value === OPT_OTHER && !optCustomOK(t) ? "" : t;
 }
+// optCustomReason: why the control cannot be used as it stands, in a sentence, "" when it can: Other... is picked and its field is empty or
+// holds text that is not an id. A listed choice and (not set) are never held.
+function optCustomReason(select) {
+  if (select.value !== OPT_OTHER) return "";
+  const t = optCustomText(select);
+  if (t === "") return OPT_CUSTOM_EMPTY;
+  return optCustomOK(t) ? "" : OPT_CUSTOM_BAD;
+}
 // optCustomSet: puts a value on the control (a remembered choice, a duplicated session, a kept touch): a listed value on its entry,
 // any other in the field under Other...
 function optCustomSet(select, value) {
@@ -204,17 +212,22 @@ function optSelectWithCustom(opt, value, cfg) {
   const hint = document.createElement("div");
   hint.className = "opt-custom-hint";
   hint.textContent = OPT_CUSTOM_HINT;
+  if (c.fieldId) { hint.id = c.fieldId + "-hint"; field.setAttribute("aria-describedby", hint.id); }
   wrap.append(lab, field, hint);
   select.dataset.custom = "1";
   select.customField = field;
   select.customWrap = wrap;
   // Marked only for text that is there and does not fit; an empty field is not an error to look at, Start just waits (optCustomBlock).
+  // The line under the field is the reason while there is one, the hint otherwise: the reason is never left to a title or a server round trip.
   select.customPaint = () => {
     const t = String(field.value || "").trim();
     const bad = t !== "" && !optCustomOK(t);
     field.classList.toggle("is-bad", bad);
     if (c.badClass) field.classList.toggle(c.badClass, bad);
     if (bad) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
+    const why = optCustomReason(select);
+    hint.textContent = why || OPT_CUSTOM_HINT;
+    hint.classList.toggle("is-bad", why !== "");
   };
   select.customPaint();
   const say = (how) => { if (c.onChange) c.onChange(optCustomText(select), how); };
@@ -803,7 +816,7 @@ if (typeof module !== "undefined" && module.exports) {
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
-    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomValue, optCustomSet, optSelectWithCustom,
+    OPT_OTHER, OPT_CUSTOM_HINT, OPT_CUSTOM_EMPTY, OPT_CUSTOM_BAD, optAllowsCustom, optCustomOK, optCustomText, optCustomReason, optCustomValue, optCustomSet, optSelectWithCustom,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
     carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };

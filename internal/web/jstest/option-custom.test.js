@@ -189,16 +189,16 @@ test("an option without allowCustom is drawn as it was: a seg up to five choices
 
 // --- the older profile editor (renderPfOptions); its defs come from /api/options, where the field is allow_custom --------------
 
-function editorPage(defs) {
+function editorPage(defs, extra) {
   const doc = { createElement: (t) => new Node(t, doc) };
   const els = { "pf-bin": new Node("input", doc), "pf-options": new Node("div", doc) };
   els["pf-bin"].value = "claude";
-  const box = { document: doc, console, $: (id) => els[id] || null, optionDefs: defs };
+  const box = Object.assign({ document: doc, console, $: (id) => els[id] || null, optionDefs: defs }, extra || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
   for (const f of ["spawnform.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
-  new vm.Script(["buildSeg", "optApplies", "renderPfOptions"].map(appFn).join("\n"), { filename: "app.js" }).runInContext(ctx);
-  return { els, run: (code) => new vm.Script(code).runInContext(ctx), at: (sel) => els["pf-options"].querySelector(sel) };
+  new vm.Script(["buildSeg", "optApplies", "renderPfOptions", "optCustomBlock"].map(appFn).join("\n"), { filename: "app.js" }).runInContext(ctx);
+  return { box, els, run: (code) => new vm.Script(code).runInContext(ctx), at: (sel) => els["pf-options"].querySelector(sel), ctx };
 }
 const DEFS = [{ key: "model", label: "Model", type: "enum", choices: ["fable", "opus", "sonnet", "haiku"], allow_custom: true, bins: ["claude"] }];
 
@@ -274,4 +274,91 @@ test("syncSpawnGate blocks Start with optCustomBlock's reason, with no daemon re
   reason = "";
   assert.strictEqual(box.syncSpawnGate().blocked, false);
   assert.strictEqual(calls[calls.length - 1][0], false);
+});
+
+
+// --- Fix round 1: the reason is on the line under the field; an empty or invalid id holds Save in every place ---------------------
+
+const EMPTY_LINE = "Type a model id, or pick one from the list.";
+const BAD_LINE = "That is not a valid model id: use lowercase letters, digits, dots, dashes and square brackets.";
+
+test("the line under the field says why while it is empty or invalid, and is the hint when the id is valid (the shared control)", () => {
+  const t = formPage(prof(Object.assign({}, MODEL, { value: "opus" })), true);
+  t.run("renderOptions()");
+  const sel = t.at('[data-key="model"]');
+  const field = sel.parent.querySelector("input");
+  const line = () => sel.parent.querySelector(".opt-custom-hint");
+  assert.strictEqual(line().textContent, HINT, "a listed choice: the hint (hidden with the field)");
+  sel.value = "__other__";
+  sel.onchange();
+  assert.strictEqual(line().textContent, EMPTY_LINE, "Other... with an empty field");
+  assert.ok(line().classList.contains("is-bad"));
+  field.value = "Claude Opus";
+  field.oninput();
+  assert.strictEqual(line().textContent, BAD_LINE);
+  assert.ok(line().classList.contains("is-bad"));
+  field.value = "claude-opus-5-6";
+  field.oninput();
+  assert.strictEqual(line().textContent, HINT);
+  assert.ok(!line().classList.contains("is-bad"));
+  assert.strictEqual(field.getAttribute("aria-describedby"), line().id, "the field points at the line");
+  // A stored invalid id opens with the reason already on the line.
+  const b = formPage(prof(Object.assign({}, MODEL, { value: "Claude Opus 5.6" })), true);
+  b.run("renderOptions()");
+  assert.strictEqual(b.at('[data-key="model"]').parent.querySelector(".opt-custom-hint").textContent, BAD_LINE);
+});
+
+// saveProfile (app.js), cut out and run with stand-ins for what follows its first checks: the typed-id check comes before any other
+// and a held Save sends nothing. A valid id gets past it (the stand-in readForm has no name, so the next check answers).
+function savePage(defs, stored) {
+  const calls = { errors: [], sent: 0 };
+  const els = { "pf-runtime": new Node("div"), "pf-stale": new Node("div") };
+  const t = editorPage(defs, {
+    readForm: () => ({ name: "", bin: "claude", options: {} }), pfKeepAsk: () => null, segValue: () => "box",
+    setDialogError: (id, m) => { if (m) calls.errors.push(m); }, pfMovedNote() {}, pfSaveError: (m) => calls.errors.push(m),
+    pfMovedLine: () => "", pfBoxReasons: () => [], keepMerge: (p) => p, cdSendProfile: async () => { calls.sent++; return {}; },
+  });
+  Object.assign(t.els, els);
+  const at = APP.indexOf("async function saveProfile(");
+  assert.ok(at >= 0);
+  new vm.Script(APP.slice(at, APP.indexOf("\n}\n", at) + 2), { filename: "app.js:saveProfile" }).runInContext(t.ctx);
+  t.run("renderPfOptions(" + JSON.stringify(stored) + ")");
+  return Object.assign(t, { calls });
+}
+
+test("the profile editor holds Save while Other... is picked with an empty or invalid id: nothing is sent, the reason is the error line", async () => {
+  const t = savePage(DEFS, { model: "opus" });
+  const sel = t.at('[data-optkey="model"]');
+  assert.strictEqual(sel.value, "opus");
+  sel.value = "__other__";
+  sel.onchange();
+  const line = () => sel.parent.querySelector(".opt-custom-hint").textContent;
+  assert.strictEqual(line(), EMPTY_LINE, "the reason is under the field");
+  await t.run("saveProfile()");
+  assert.deepStrictEqual(t.calls.errors, [EMPTY_LINE]);
+  assert.strictEqual(t.calls.sent, 0);
+  const field = sel.parent.querySelector("input");
+  field.value = "Claude Opus";
+  field.oninput();
+  assert.strictEqual(line(), BAD_LINE);
+  await t.run("saveProfile()");
+  assert.strictEqual(t.calls.errors[t.calls.errors.length - 1], BAD_LINE);
+  assert.strictEqual(t.calls.sent, 0);
+  field.value = "claude-opus-5-6";
+  field.oninput();
+  assert.strictEqual(line(), HINT);
+  await t.run("saveProfile()");
+  assert.strictEqual(t.calls.errors[t.calls.errors.length - 1], "Name and Command are required.", "a valid id is past the check");
+  // (not set) chosen on purpose is not held.
+  sel.value = "";
+  sel.onchange();
+  await t.run("saveProfile()");
+  assert.strictEqual(t.calls.errors[t.calls.errors.length - 1], "Name and Command are required.");
+});
+
+test("the profile editor holds Save for a stored id that is not valid, with the reason under the field already", async () => {
+  const t = savePage(DEFS, { model: "Claude Opus 5.6" });
+  assert.strictEqual(t.at('[data-optkey="model"]').parent.querySelector(".opt-custom-hint").textContent, BAD_LINE);
+  await t.run("saveProfile()");
+  assert.deepStrictEqual(t.calls.errors, [BAD_LINE]);
 });

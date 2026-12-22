@@ -33,3 +33,13 @@ test("a seg-drawn enum option in the profile editor offers a not-set segment", (
 test("the seg is used for at most 3 choices, so with not set it stays one row", () => {
   assert.match(body(APP, "renderPfOptions"), /choices\.length > 0 && choices\.length <= 3\)/);
 });
+
+// Fix round 1: an empty or invalid typed model id holds Save. The check is the first thing saveProfile does after clearing its lines, so
+// nothing (the keep question, the confirm, the PUT) runs past it, and it reads the editor's own controls.
+test("saveProfile holds Save on a typed model id that is empty or invalid, before anything is sent", () => {
+  const fn = body(APP, "saveProfile");
+  const at = fn.indexOf('optCustomBlock($("pf-options"))');
+  assert.ok(at > 0, "saveProfile asks optCustomBlock about #pf-options");
+  assert.ok(at < fn.indexOf("cdSendProfile("), "before the PUT");
+  assert.ok(at < fn.indexOf("askConfirm("), "before the containment question");
+});

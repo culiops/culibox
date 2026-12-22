@@ -4775,16 +4775,15 @@ function optCtrlValue(ctrl) {
   if (ctrl.dataset.custom === "1") return optCustomValue(ctrl); // a typed id that does not fit is no value
   return ctrl.value;
 }
-// optCustomBlock: why Start waits on an option that takes a typed value ("" for no reason): Other... is picked and its field is empty
-// or holds text that is not an id. Read by syncSpawnGate; the field's own typing asks the gate again.
-function optCustomBlock() {
-  const root = $("spawn");
-  if (!root) return "";
-  for (const ctrl of Array.from(root.querySelectorAll('[data-custom="1"]'))) {
-    if (ctrl.value !== OPT_OTHER) continue;
-    const text = optCustomText(ctrl);
-    if (text === "") return OPT_CUSTOM_EMPTY;
-    if (!optCustomOK(text)) return OPT_CUSTOM_BAD;
+// optCustomBlock: why Start (or the editor's Save) waits on an option that takes a typed value ("" for no reason): Other... is picked
+// and its field is empty or holds text that is not an id. root: the form to read, the New session form by default. Read by
+// syncSpawnGate and saveProfile; the field's own typing asks the gate again.
+function optCustomBlock(root) {
+  const form = root || $("spawn");
+  if (!form) return "";
+  for (const ctrl of Array.from(form.querySelectorAll('[data-custom="1"]'))) {
+    const why = optCustomReason(ctrl);
+    if (why) return why;
   }
   return "";
 }
@@ -6389,6 +6388,10 @@ async function saveProfile(keep) {
   setDialogError("settings-modal", "");
   pfMovedNote("");
   $("pf-stale").hidden = true;
+  // A typed model id that is empty or not an id holds Save (the reason is also under the field): never saved as "not set", never sent
+  // for the server to refuse.
+  const idErr = optCustomBlock($("pf-options"));
+  if (idErr) { pfSaveError(idErr); return; }
   if (!p.name || !p.bin) { pfSaveError("Name and Command are required."); return; }
   const rowsErr = rowError(pfEnvRows);
   if (rowsErr) { pfSaveError(rowsErr); return; }

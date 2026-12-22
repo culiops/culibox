@@ -1358,7 +1358,7 @@ test("More settings draws Model with allow_custom as a select ending in Other...
   sel.onchange();
   assert.strictEqual(field(t, "options.model").value, "__other__", "a redraw keeps Other... picked while the field is empty");
   assert.strictEqual(customWrap(t).hidden, false);
-  assert.strictEqual(byCls(customWrap(t), "opt-custom-hint")[0].textContent, "An exact version needs a Claude Code new enough to know it.");
+  assert.strictEqual(byCls(customWrap(t), "opt-custom-hint")[0].textContent, "Type a model id, or pick one from the list.", "empty: the reason, not the hint");
   assert.strictEqual(customWrap(t).all((n) => n.tag === "label")[0].textContent, "Model id");
 });
 
@@ -1395,6 +1395,90 @@ test("a stored model id that is not valid opens on Other... with the field fille
   assert.ok(customInput(t).classList.contains("is-bad"));
   typeModel(t, "claude-opus-5-6");
   assert.ok(!customInput(t).classList.contains("is-bad"));
+});
+
+// Fix round 1: Other... picked with the field empty or not an id holds Save (a field refusal under the Model, nothing is sent), the stored
+// model is never replaced by that state, the reason is on the line under the field, and picking Other... puts the focus in the field.
+const customLine = (t) => byCls(customWrap(t), "opt-custom-hint")[0];
+const pickEffort = (t, v) => byText(field(t, "options.effort"), "button", v)[0].click();
+const EMPTY_LINE = "Type a model id, or pick one from the list.";
+const BAD_LINE = "That is not a valid model id: use lowercase letters, digits, dots, dashes and square brackets.";
+
+test("Other... with an empty field holds Save and says why; the stored model is not cleared; a valid id then saves", async () => {
+  const t = page({ optionDefs: CUSTOM_DEFS });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  field(t, "options.model").value = "__other__";
+  field(t, "options.model").onchange();
+  assert.strictEqual(Node.focused, customInput(t), "the field has the focus right after Other... is picked");
+  assert.strictEqual(customLine(t).textContent, EMPTY_LINE);
+  pickEffort(t, "low");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), false);
+  assert.strictEqual(t.box.puts.length, 0, "nothing is sent");
+  assert.strictEqual(t.run("pfvState").doc.options.model, "claude-opus-5-5", "the stored model is untouched");
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-ferr").length, 1, "a refusal is drawn under the Model field");
+  assert.strictEqual(field(t, "options.model").value, "__other__", "and the form still shows what the user picked");
+  assert.strictEqual(customLine(t).textContent, EMPTY_LINE);
+  typeModel(t, "claude-opus-5-6");
+  assert.strictEqual(customLine(t).textContent, "An exact version needs a Claude Code new enough to know it.");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), true);
+  assert.strictEqual(t.box.puts[0].options.model, "claude-opus-5-6");
+  assert.strictEqual(t.box.puts[0].options.effort, "low");
+});
+
+test("Other... with an invalid id holds Save too, and the draft keeps the model it had", async () => {
+  const t = page({ optionDefs: CUSTOM_DEFS });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  field(t, "options.model").value = "__other__";
+  field(t, "options.model").onchange();
+  const i = customInput(t);
+  i.value = "Claude Opus";
+  i.oninput();
+  assert.strictEqual(customLine(t).textContent, BAD_LINE);
+  pickEffort(t, "low");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), false);
+  assert.strictEqual(t.box.puts.length, 0);
+  assert.strictEqual(customInput(t).value, "Claude Opus", "what was typed stays in the field");
+  assert.strictEqual(customLine(t).textContent, BAD_LINE);
+  // Back to a listed choice: not held, and the saved model is that choice.
+  field(t, "options.model").value = "claude-sonnet-5";
+  field(t, "options.model").onchange();
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), true);
+  assert.strictEqual(t.box.puts[0].options.model, "claude-sonnet-5");
+});
+
+test("(not set) picked on purpose still clears the model, and a redraw while Other... is open keeps the typed text and the hold", async () => {
+  const t = page({ optionDefs: CUSTOM_DEFS });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  field(t, "options.model").value = "";
+  field(t, "options.model").onchange();
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), true);
+  assert.ok(!t.box.puts[0].options.model, "cleared on purpose");
+  const u = page({ optionDefs: CUSTOM_DEFS });
+  await u.box.pfvShow("aws-ops");
+  edit(u, "more");
+  field(u, "options.model").value = "__other__";
+  field(u, "options.model").onchange();
+  customInput(u).value = "Bad Id";
+  customInput(u).oninput();
+  pickEffort(u, "low"); // redraws the form
+  assert.strictEqual(customInput(u).value, "Bad Id");
+  assert.strictEqual(field(u, "options.model").value, "__other__");
+  assert.strictEqual(await clickBtn(blockOf(u, "more"), "Save"), false);
+  assert.strictEqual(u.box.puts.length, 0);
+});
+
+test("a stored id that is not valid holds Save from the start, with the reason under the field", async () => {
+  const t = page({ optionDefs: CUSTOM_DEFS });
+  t.box.docs["aws-ops"] = Object.assign({}, DOCS["aws-ops"], { options: { model: "Claude Opus 5.6", effort: "high" } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  assert.strictEqual(customLine(t).textContent, BAD_LINE);
+  pickEffort(t, "low");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), false);
+  assert.strictEqual(t.box.puts.length, 0);
 });
 
 test("no unsaved changes until something changes; then the header says so with Show, and the footer Discard", async () => {
