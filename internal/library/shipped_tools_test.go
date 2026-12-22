@@ -376,7 +376,7 @@ func TestShippedToolsAreInTheList(t *testing.T) {
 	}
 }
 
-// Ruling R4: the names are reserved for tools only.
+// The names are reserved for tools only.
 func TestShippedToolNamesReserved(t *testing.T) {
 	s := newTestStore(t)
 	for _, st := range shippedTools {

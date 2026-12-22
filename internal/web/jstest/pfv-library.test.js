@@ -1073,7 +1073,7 @@ test("folders: desktop.css lets a long path wrap under its tick", () => {
   assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
 });
 
-// --- tools (slice 3b, mocks T7) ------------------------------------------------------------------------------------------
+// --- tools ------------------------------------------------------------------------------------------
 
 // A tool as GET /api/library answers it (internal/web/library_api.go).
 const tool = (name, state, over, entry) => Object.assign({

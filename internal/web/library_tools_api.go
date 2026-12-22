@@ -31,7 +31,7 @@ type LibraryToolService interface {
 	ToolStates() map[string]library.ToolState
 }
 
-// libToolNoLogMsg is for a tool nobody installed yet. Draft words.
+// libToolNoLogMsg is for a tool nobody installed yet.
 const libToolNoLogMsg = "There is no log of this tool yet."
 
 // LibraryToolAudit adapts a credential-audit recorder to the tool store's
