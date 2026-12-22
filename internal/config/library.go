@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -30,12 +31,14 @@ const (
 	LibraryKindApp = "app"
 	// LibraryKindFolder names a folder of the user's own programs.
 	LibraryKindFolder = "folder"
+	// LibraryKindTool names a program CuliBox installs into its own store.
+	LibraryKindTool = "tool"
 )
 
 // LibraryPickKinds is the kinds a pick may name. internal/library keeps the
 // list of every Library kind; TestKindListsAgree there pins the two together:
 // each Library kind is one of these or is LibraryKindApp.
-var LibraryPickKinds = []string{LibraryKindMCP, LibraryKindSkill, LibraryKindPlugin, LibraryKindFolder}
+var LibraryPickKinds = []string{LibraryKindMCP, LibraryKindSkill, LibraryKindPlugin, LibraryKindFolder, LibraryKindTool}
 
 // MaxLibraryFolders caps how many folders of programs one profile may turn on:
 // each is one more bind mount and one more entry on the box's PATH.
@@ -130,7 +133,7 @@ func validateLibrary(a AgentConfig) error {
 		case p.Kind == LibraryKindApp:
 			return WithField(field, fmt.Errorf("library[%d] %s/%s: %s", i, p.Kind, p.Name, LibraryAppPickText))
 		case !slices.Contains(LibraryPickKinds, p.Kind):
-			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill|plugin|folder)", i, p.Kind))
+			return WithField(field, fmt.Errorf("library[%d] has kind %q (want %s)", i, p.Kind, strings.Join(LibraryPickKinds, "|")))
 		}
 		if !libraryNameRe.MatchString(p.Name) {
 			return WithField(field, fmt.Errorf("library[%d] name %q is not an entry name", i, p.Name))

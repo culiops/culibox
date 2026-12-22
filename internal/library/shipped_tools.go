@@ -52,7 +52,7 @@ var shippedTools = []shippedTool{
 			},
 			Programs:  []ToolProgram{{Name: "terragrunt", Path: "terragrunt"}},
 			Published: time.Date(2026, 12, 3, 13, 52, 58, 0, time.UTC),
-			Hosts:     []string{"registry.terraform.io", "releases.hashicorp.com"},
+			Hosts:     []string{"registry.terraform.io", "releases.hashicorp.com", "registry.opentofu.org"},
 		},
 		Released: "2026-12-03", Checked: "2026-12-22",
 	},

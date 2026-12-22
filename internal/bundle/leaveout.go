@@ -17,16 +17,17 @@ type ReachVerdict struct {
 
 // Codes of a Library drop (a Library entry a session could not get). They sit
 // beside the reach codes: a coded drop shows in New session. A Library drop
-// carries Kind "mcp", "skill" or "plugin". A plugin's server left out when the
-// picks are resolved is Kind "plugin", named "<plugin>/<server>"; one left out
-// when the session's servers are composed (image, reach, replaced) is Kind
-// "mcp", named as composed, with the plugin as its Entry.
+// carries Kind "mcp", "skill", "plugin" or "tool". A plugin's server left out
+// when the picks are resolved is Kind "plugin", named "<plugin>/<server>"; one
+// left out when the session's servers are composed (image, reach, replaced) is
+// Kind "mcp", named as composed, with the plugin as its Entry.
 const (
 	CodeCredential    = "credential"     // no token of the entry's provider is bound, or none may go to its host
 	CodeTokenChoice   = "token_choice"   // more than one is bound and the pick names none
 	CodeImage         = "image"          // the box image lacks the program, or the skill copy is gone
 	CodeHostSkill     = "host_skill"     // inert since Library slice 2 (no host skill reaches a box); the page still knows the word
 	CodeNotInLibrary  = "not_in_library" // the pick names an entry the Library does not hold
+	CodeToolMissing   = "tool_missing"   // the pick names a tool that is not installed
 	CodeStoreLocked   = "store_locked"   // the token's value is in the credential store, which is locked
 	CodeVMNotShared   = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
 	CodeTokenKind     = "token_kind"     // every bound token of the entry's provider is of a kind the entry does not work with (the drop's reason is the entry's own words)

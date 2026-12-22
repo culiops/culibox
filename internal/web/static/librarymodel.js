@@ -7,6 +7,11 @@
 // Classic script: names from accessmodel.js are read by bare name behind a typeof guard (they are globals in the browser, where
 // that file loads first); only under node, where the file is a module, are they required.
 
+// The kinds a project's pick may name: the server's config.LibraryPickKinds (internal/web/caps_test.go keeps the two equal). The phone's
+// editor (app.js renderLibPicker) and the project page (profileview.js pfvLibPicks) drop a pick of any other kind, so a kind the server
+// takes and this list lacks is turned off by the next save. Read by both, whether or not the page draws rows for the kind.
+const LIB_PICK_KINDS = ["mcp", "skill", "plugin", "folder", "tool"];
+
 // Every [Qn] word lives in one const so it can change in one place (rule R12).
 // #448: an entry's choice is a set of tokens, a tick each (the project page and the phone); the add dialog still picks one, so it keeps its
 // own word.
@@ -490,7 +495,7 @@ function libTokenStep(res) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
+    LIB_PICK_KINDS, libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, LIB_APP_TURN_ON, libRowVersion, libScriptChip, libPluginChip, libPluginManifest, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libKindLeftOut, libTokenGroup, libTokenNext,
   };

@@ -70,7 +70,8 @@ const libraryMaxDetail = 200
 // "<kind>/<name>", and "<source> @ <version>" as the detail. The source is the
 // repository (without "https://") and the skill's path, or the host of an MCP
 // server's address; the version the short commit (and the tag), or "live
-// service". The detail is cut to fit 200 bytes at the source, never the version.
+// service". A tool's is the host it is downloaded from and its exact version.
+// The detail is cut to fit 200 bytes at the source, never the version.
 // An update, a go back or a closed "What is new" (slice 1c) has
 // libraryUpdateDetail's detail instead.
 func LibraryAudit(rec CredRecorder) library.AuditFunc {
@@ -104,6 +105,11 @@ func libraryAuditSource(e library.Entry) string {
 		src = library.HostWhere + " " + e.Source.Path
 		if c := e.Version.Commit; c != "" {
 			ver = c[:min(len(c), 7)]
+		}
+	case library.SourceRelease:
+		// A tool: the site it is downloaded from and the version it pins.
+		if t := e.Tool; t != nil && len(t.Files) > 0 {
+			src, ver = libraryURLHost(t.Files[0].URL), t.Version
 		}
 	default:
 		src = libraryURLHost(e.Source.URL)
@@ -168,6 +174,43 @@ type libraryEntryView struct {
 	Update   *libraryUpdateView  `json:"update,omitempty"`
 	// Slice 2: a plugin entry's parts. Absent for every other kind.
 	Plugin *libraryPluginView `json:"plugin,omitempty"`
+	// What a tool entry pins. Absent for every other kind.
+	Tool *libraryToolView `json:"tool,omitempty"`
+}
+
+// libraryToolRecent is how young a release is flagged on its tool's row.
+const libraryToolRecent = 14 * 24 * time.Hour
+
+// libraryToolView is what a tool entry pins, and how it stands on this
+// computer. Installer is how it is installed (the source type) and Host the
+// site it is downloaded from.
+type libraryToolView struct {
+	Version   string   `json:"version"`
+	Installer string   `json:"installer"`
+	Host      string   `json:"host"`
+	Programs  []string `json:"programs"`
+	Hosts     []string `json:"hosts"`
+	Notice    string   `json:"notice,omitempty"`
+	Published string   `json:"published,omitempty"` // RFC 3339; absent: unknown
+	Recent    bool     `json:"recent"`              // published less than libraryToolRecent ago
+	// For this computer's processor: "not_installed", "installing", "ready",
+	// "failed" or "no_arch", and why it failed. The list cannot tell yet, so
+	// both are left out.
+	State      string `json:"state,omitempty"`
+	FailedCode string `json:"failed_code,omitempty"`
+}
+
+func libraryToolInfo(e library.Entry) *libraryToolView {
+	t := e.Tool
+	v := &libraryToolView{Version: t.Version, Installer: e.Source.Type, Programs: []string{}, Hosts: append([]string{}, t.Hosts...),
+		Notice: t.Notice, Published: libraryTime(t.Published), Recent: !t.Published.IsZero() && time.Since(t.Published) < libraryToolRecent}
+	if len(t.Files) > 0 {
+		v.Host = libraryURLHost(t.Files[0].URL)
+	}
+	for _, p := range t.Programs {
+		v.Programs = append(v.Programs, p.Name)
+	}
+	return v
 }
 
 // libraryPluginView is what a plugin entry holds, as the list shows it. The
@@ -281,6 +324,9 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 			slices.Sort(v.Extra)
 			v.Extra = slices.Compact(v.Extra)
 		}
+	}
+	if e.Tool != nil {
+		v.Tool = libraryToolInfo(e)
 	}
 	v.OnIn = append(v.OnIn, onIn...)
 	return v
