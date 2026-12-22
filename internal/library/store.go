@@ -120,6 +120,7 @@ type Store struct {
 	kept         []json.RawMessage    // rows left out of added, written back untouched
 	leftOut      []string
 	loadErr      error
+	listed       bool // library.json was read or written by this run
 }
 
 // Open opens (and creates, 0700) <dataDir>/library and loads library.json. A
@@ -147,6 +148,8 @@ func Open(dataDir string, audit AuditFunc, now func() time.Time) (*Store, error)
 	}
 	defer root.Close()
 	s.added, s.kept, s.leftOut, s.loadErr = s.load(root)
+	_, err = root.Lstat(FileName)
+	s.listed = err == nil && s.loadErr == nil
 	return s, nil
 }
 
@@ -1007,7 +1010,21 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if len(b) > maxFileBytes {
 		return ErrIndexTooLarge
 	}
-	return writeFile(root, FileName, b)
+	if err := writeFile(root, FileName, b); err != nil {
+		return err
+	}
+	s.listed = true
+	return nil
+}
+
+// hasList reports whether library.json is on the disk and this run knows what it
+// says. Without that, an entry that is not here may be in a file somebody moved
+// aside to repair it.
+func (s *Store) hasList() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := os.Lstat(filepath.Join(s.dir, FileName))
+	return err == nil && s.listed
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this

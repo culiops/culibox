@@ -247,6 +247,7 @@ type Service struct {
 	toolArchAt  time.Time
 	toolArchAsk chan struct{} // closed when the question that runs is answered
 	toolFault   string        // why state.json cannot be read, as last logged
+	toolOrphans []string      // what the last sweep of the tools logged
 	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
 }
 
