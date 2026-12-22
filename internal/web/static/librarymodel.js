@@ -161,8 +161,23 @@ function libPluginManifest(e) {
   return !!(e.plugin && typeof e.plugin === "object" && e.plugin.manifest === true);
 }
 
+// libraryfolders.js' words for a folder, a bare name behind typeof (see libHolds).
+function libFolderCell(n) {
+  if (typeof libfProgramsCell === "function") return libfProgramsCell(n);
+  return typeof module !== "undefined" && module.exports ? require("./libraryfolders.js").libfProgramsCell(n) : { text: "", gone: false };
+}
+function libFolderCount(n) {
+  if (typeof libfCountPart === "function") return libfCountPart(n);
+  return typeof module !== "undefined" && module.exports ? require("./libraryfolders.js").libfCountPart(n) : "";
+}
+function libFolderReach(names) {
+  if (typeof libfReachPart === "function") return libfReachPart(names);
+  return typeof module !== "undefined" && module.exports ? require("./libraryfolders.js").libfReachPart(names) : "";
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
-//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "app"
+//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "app". A folder's row is its path and its
+//   program count (`path`, `programs`, `programsGone`) in place of where it came from and its version; Remove is its one action.
 //   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]; an app's row also has `note`
 //   (LIB_APP_TURN_ON), the words of its action, and no action buttons
 function libRowsFor(entries, kind) {
@@ -174,6 +189,10 @@ function libRowsFor(entries, kind) {
     let onMuted = true;
     if (e.every_box === true) { on = LIB_EVERY_BOX; onMuted = false; }
     else if (onIn.length) { on = onIn.join(", "); onMuted = false; }
+    if (kind === "folder") {
+      const programs = libFolderCell(e.programs);
+      return { name: e.name, path: libStr(e.path), programs: programs.text, programsGone: programs.gone, on, onMuted, actions: ["remove"] };
+    }
     let actions = [];
     // View: a skill's SKILL.md, a plugin's plugin.json (an optional file: the list says whether it is there, plugin.manifest).
     if (!shipped) actions = kind === "skill" || (kind === "plugin" && libPluginManifest(e)) ? ["view", "remove"] : ["remove"];
@@ -191,8 +210,8 @@ function libRowsFor(entries, kind) {
 }
 
 // libCount: the New session summary part, "library: 1 MCP server, 2 skills, 1 plugin" (a zero kind left out); "" when all are zero.
-// Each argument is a count or the list of names it counts. plugins is optional (P28).
-function libCount(mcp, skills, plugins) {
+// Each argument is a count or the list of names it counts. plugins (P28) and folders are optional.
+function libCount(mcp, skills, plugins, folders) {
   const m = libN(mcp);
   const s = libN(skills);
   const g = libN(plugins);
@@ -200,12 +219,14 @@ function libCount(mcp, skills, plugins) {
   if (m > 0) parts.push(m + (m === 1 ? " MCP server" : " MCP servers"));
   if (s > 0) parts.push(s + (s === 1 ? " skill" : " skills"));
   if (g > 0) parts.push(g + (g === 1 ? " plugin" : " plugins"));
+  const f = libN(folders);
+  if (f > 0) parts.push(libFolderCount(f));
   return parts.length ? "library: " + parts.join(", ") : "";
 }
 
 // libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review · Plugins deploy-tools"; "" when nothing
 // is on (P29).
-function libReachValue(mcp, skills, plugins) {
+function libReachValue(mcp, skills, plugins, folders) {
   const m = libList(mcp);
   const s = libList(skills);
   const g = libList(plugins);
@@ -213,6 +234,8 @@ function libReachValue(mcp, skills, plugins) {
   if (m.length) parts.push("MCP " + m.join(", "));
   if (s.length) parts.push("Skills " + s.join(", "));
   if (g.length) parts.push("Plugins " + g.join(", "));
+  const f = libList(folders);
+  if (f.length) parts.push(libFolderReach(f));
   return parts.join(" · ");
 }
 
