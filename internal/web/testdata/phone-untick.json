@@ -1,0 +1,98 @@
+{
+  "options": [
+    {
+      "key": "model",
+      "label": "Model",
+      "type": "enum",
+      "choices": [
+        "fable",
+        "opus",
+        "sonnet",
+        "haiku"
+      ],
+      "flag": "--model",
+      "bins": [
+        "claude"
+      ],
+      "allow_custom": true,
+      "suggest": "models"
+    },
+    {
+      "key": "effort",
+      "label": "Effort",
+      "type": "enum",
+      "choices": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "flag": "--effort",
+      "bins": [
+        "claude"
+      ]
+    },
+    {
+      "key": "permission_mode",
+      "label": "Permission mode",
+      "type": "enum",
+      "choices": [
+        "manual",
+        "acceptEdits",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "flag": "--permission-mode",
+      "bins": [
+        "claude"
+      ]
+    },
+    {
+      "key": "skip_critical_rm_prompt",
+      "label": "Skip the critical-rm prompt",
+      "type": "bool",
+      "env": "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
+      "bins": [
+        "claude"
+      ],
+      "tier": "box"
+    }
+  ],
+  "stored": {
+    "name": "p",
+    "bin": "claude",
+    "runtime": "box",
+    "box": {},
+    "default_cwd": "/srv/p",
+    "library": [
+      {
+        "kind": "folder",
+        "name": "other"
+      },
+      {
+        "kind": "folder",
+        "name": "tools"
+      }
+    ]
+  },
+  "posted": {
+    "name": "p",
+    "bin": "claude",
+    "base": "inherit",
+    "library": [
+      {
+        "kind": "folder",
+        "name": "other"
+      }
+    ],
+    "options": {
+      "skip_critical_rm_prompt": false
+    },
+    "default_cwd": "/srv/p",
+    "runtime": "box",
+    "rev": "r1",
+    "schema": "s1"
+  }
+}

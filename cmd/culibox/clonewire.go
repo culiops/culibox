@@ -126,6 +126,11 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.Cl
 	if err := h.checkOf(c.Of); err != nil {
 		return box.CloneMounts{}, false, err
 	}
+	// The box start refuses a copy over a program folder only once the copy is
+	// made: refuse it before anything is written.
+	if why := box.SpelledOverlap(c.Dir, h.programFolders()); why != "" {
+		return box.CloneMounts{}, false, box.UnboxableError(c.Dir, why)
+	}
 	// Record BEFORE creating anything, so a crash between creation and record
 	// cannot leave a box-written clone that nothing remembers. A record that
 	// cannot be written fails the spawn.
@@ -133,6 +138,20 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.Cl
 		return box.CloneMounts{}, false, fmt.Errorf("%w: cannot record the clone dir in %s: %v", box.ErrBoxUnavailable, h.file, err)
 	}
 	return h.prepare(ctx, h.env, c, clone.Memory{Account: mem.Account, AcctDir: mem.Dir, Inherit: mem.Inherit})
+}
+
+// programFolders is the Library's program folders as directories no copy may lie
+// over.
+func (h *cloneHooks) programFolders() []box.ProtectedDir {
+	var out []box.ProtectedDir
+	for _, p := range h.toolFolders() {
+		// "/" is Paths' word for a list it cannot read in full; the box start
+		// refuses then, in words of its own.
+		if p != "/" {
+			out = append(out, box.ToolsDirProtected(p))
+		}
+	}
+	return out
 }
 
 // lockClone takes the clone's lock, waiting at most until ctx is done; ok is

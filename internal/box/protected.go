@@ -337,6 +337,25 @@ func protectedOverlapHint(workspace string, dirs []ProtectedDir, fold bool) (str
 	return protectedOverlapHintAt(resolveExisting(workspace), dirs, fold, ReadHostMounts)
 }
 
+// SpelledOverlap is ProtectedOverlap by the protected paths as written: they are
+// not resolved, though resolving the workspace reads a protected directory's disk
+// when the workspace is at or inside it. A protected directory reached through its
+// own link or a bind mount passes here and is refused at the box start. For a
+// refusal before something is written.
+func SpelledOverlap(workspace string, dirs []ProtectedDir) string {
+	ws := resolveExisting(workspace)
+	for _, d := range dirs {
+		abs, err := filepath.Abs(d.Path)
+		if d.Path == "" || err != nil {
+			continue
+		}
+		if why := spelledOverlap(ws, d, []string{abs}, runtime.GOOS == "darwin"); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 // protectedOverlapResolved is ProtectedOverlap for a workspace the caller has
 // already resolved (see resolveWorkspace): ws is compared as given and is not
 // resolved again, so the answer is about the very path the caller goes on to
