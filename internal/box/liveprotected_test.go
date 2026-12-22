@@ -62,6 +62,100 @@ func TestWrapRefusesWorkspaceOverToolsFolder(t *testing.T) {
 	}
 }
 
+// The refusal says what to do about it, not only what the folder is.
+func TestToolsFolderRefusalSaysTheStep(t *testing.T) {
+	tools := ctxTmp(t)
+	reason := ProtectedOverlap(tools, []ProtectedDir{ToolsDirProtected(tools)})
+	if want := "it is a " + ToolFolderKind + " in the library (" + tools + "), which holds programs your boxes run, " +
+		"so no box may write there; to work in it, remove it from the Library first"; reason != want {
+		t.Errorf("reason = %q, want %q", reason, want)
+	}
+}
+
+// A workspace that shows a program folder, or a part of it, at a second path (a
+// bind mount) is that folder to a box, whatever the two paths say.
+func TestWorkspaceShowsToolsFolderThroughBindMount(t *testing.T) {
+	base := ctxTmp(t)
+	tools, ws := filepath.Join(base, "over", "tools"), filepath.Join(base, "ws")
+	mkdirs(t, filepath.Join(tools, "lib"), filepath.Join(ws, "in"))
+	dirs := []ProtectedDir{ToolsDirProtected(tools)}
+	root := mountLine(1, 0, "8:1", "/", "/")
+	shown := map[string]string{ // a path in the workspace, where it is on the disk
+		ws: tools, filepath.Join(ws, "in"): filepath.Join(tools, "lib"), filepath.Join(ws, "tools"): tools}
+	same := func(a, b string) bool { return shown[a] == b || shown[b] == a }
+	for _, c := range []struct{ name, table, how string }{
+		{"no mount", root, ""},
+		{"the folder", root + mountLine(2, 1, "8:1", tools, ws), "it is, through a bind mount, "},
+		{"a part of it", root + mountLine(2, 1, "8:1", filepath.Join(tools, "lib"), ws), "it is inside, through a bind mount, "},
+		{"what holds it", root + mountLine(2, 1, "8:1", filepath.Join(base, "over"), ws), "it contains, through a bind mount, "},
+		{"the folder mounted in the workspace", root + mountLine(2, 1, "8:1", tools, filepath.Join(ws, "in")), "it contains, through a bind mount, "},
+		{"a part of it mounted in the workspace", root + mountLine(2, 1, "8:1", filepath.Join(tools, "lib"), filepath.Join(ws, "in")), "it contains, through a bind mount, "},
+		{"another disk", root + mountLine(2, 1, "8:2", tools, ws), ""},
+		{"another folder", root + mountLine(2, 1, "8:1", filepath.Join(base, "far"), ws), ""},
+		{"a mount beside the workspace", root + mountLine(2, 1, "8:1", tools, filepath.Join(base, "ws2")), ""},
+	} {
+		pairs := same
+		switch c.name {
+		case "a part of it":
+			pairs = func(a, b string) bool {
+				return a == ws && b == filepath.Join(tools, "lib") || b == ws && a == filepath.Join(tools, "lib")
+			}
+		case "the folder mounted in the workspace":
+			pairs = func(a, b string) bool {
+				return a == tools && b == filepath.Join(ws, "in") || b == tools && a == filepath.Join(ws, "in")
+			}
+		}
+		withMountInfo(t, c.table, nil, pairs)
+		for what, got := range map[string]string{
+			"ProtectedOverlap": ProtectedOverlap(ws, dirs),
+			"the spawn's rule": protectedOverlapResolved(ws, dirs),
+		} {
+			if c.how == "" && got != "" {
+				t.Errorf("%s: %s refuses: %s", c.name, what, got)
+			}
+			if c.how != "" && !strings.HasPrefix(got, c.how+"a "+ToolFolderKind+" in the library ("+tools+"), which ") {
+				t.Errorf("%s: %s = %q, want %q", c.name, what, got, c.how)
+			}
+		}
+		// Only a folder of the Library is compared so.
+		if got := ProtectedOverlap(ws, []ProtectedDir{DataDirProtected(tools)}); got != "" {
+			t.Errorf("%s: the data directory is compared through mounts: %s", c.name, got)
+		}
+	}
+}
+
+// A mount table that cannot be read says nothing of a second path: refused while
+// there is a program folder, and not looked at when there is none.
+func TestWorkspaceMountTableUnreadable(t *testing.T) {
+	base := ctxTmp(t)
+	tools, ws := filepath.Join(base, "tools"), filepath.Join(base, "ws")
+	mkdirs(t, tools, ws)
+	withMountInfo(t, "", errors.New("denied"), nil)
+	reads, read := 0, hostMountInfo
+	hostMountInfo = func() ([]byte, error) { reads++; return read() }
+	if got := ProtectedOverlap(ws, []ProtectedDir{DataDirProtected(tools)}); got != "" || reads != 0 {
+		t.Errorf("without a program folder: %q, %d reads", got, reads)
+	}
+	two := []ProtectedDir{ToolsDirProtected(tools), ToolsDirProtected(filepath.Join(base, "tools2"))}
+	if got := ProtectedOverlap(ws, two); !strings.Contains(got, "denied") || !strings.Contains(got, ToolFolderKind) {
+		t.Errorf("reason = %q, want one that names the %s and the cause", got, ToolFolderKind)
+	}
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
+	read = hostMountInfo
+	hostMountInfo = func() ([]byte, error) { reads++; return read() }
+	reads = 0
+	if got := ProtectedOverlap(ws, two); got != "" || reads != 1 {
+		t.Errorf("two folders: %q, %d reads of the table, want a pass and 1", got, reads)
+	}
+	// A folder whose path is a loop now leads nowhere: it stops no other workspace.
+	if err := os.Symlink("loop", filepath.Join(base, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProtectedOverlap(ws, []ProtectedDir{ToolsDirProtected(filepath.Join(base, "loop"))}); got != "" {
+		t.Errorf("a looped folder refuses another workspace: %s", got)
+	}
+}
+
 // A box that can only read the folder changes none of its programs, so a
 // project may still name it, or a part of it, as a readable folder.
 func TestToolsFolderAllowsReadableOverlap(t *testing.T) {
