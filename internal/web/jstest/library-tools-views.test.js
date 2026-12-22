@@ -50,6 +50,11 @@ test("the read view lists Tools after Program folders", () => {
   assert.deepStrictEqual(rows.map((r) => [r.kind, r.line, r.attn]), [["MCP", "grafana", ""], ["Program folders", "ops-scripts", ""], ["Tools", "terragrunt", "1 needs attention"]]);
 });
 
+test("a server whose tool left the Library has the server side's code, tool_gone", () => {
+  const server = { kind: "mcp", name: "lost-mcp", source: { type: "tool", tool: "gone-tool" } };
+  assert.deepStrictEqual(libProblems(server, {}, [], ENTRIES).map((p) => [p.code, p.text]), [["tool_gone", "Its tool gone-tool is no longer in the library."]]);
+});
+
 test("libProblems words a tool by its state, and the phone shows the same words with no action", () => {
   const of = (name) => libProblems(ENTRIES.find((e) => e.name === name), {}, []);
   assert.deepStrictEqual(of("kubectl"), []);

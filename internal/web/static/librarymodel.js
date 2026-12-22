@@ -425,7 +425,7 @@ function libServerToolProblem(entry, entries) {
   const list = Array.isArray(entries) ? entries : [];
   if (name === "" || !list.length) return null;
   const tool = list.find((e) => e && e.kind === "tool" && e.name === name);
-  if (!tool) return { code: "tool_missing", text: LIB_SERVER_TOOL_GONE(name) };
+  if (!tool) return { code: "tool_gone", text: LIB_SERVER_TOOL_GONE(name) };
   // The Mac line names what is left out: the server.
   const need = libToolNeed(Object.assign({}, tool, { name: entry.name }));
   if (!need) return null;
