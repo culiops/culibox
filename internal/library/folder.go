@@ -43,6 +43,9 @@ func (e Entry) validateFolder() error {
 	if s.Repo != "" || s.URL != "" || s.Command != "" || len(s.Args) > 0 || s.Follows != nil {
 		return errors.New("library: a folder source has a path only")
 	}
+	if e.Description != "" {
+		return errors.New("library: a folder has no description")
+	}
 	if err := config.CheckToolFolderShape(s.Path); err != nil {
 		return fmt.Errorf("library: %w", err)
 	}

@@ -42,6 +42,7 @@ func TestEntryValidateFolder(t *testing.T) {
 		{"update bookkeeping", func(e *Entry) { e.Update = &Update{} }, true},
 		{"needs", func(e *Entry) { e.Needs.Provider = "grafana" }, true},
 		{"every box", func(e *Entry) { e.EveryBox = true }, true},
+		{"a description", func(e *Entry) { e.Description = "my tools" }, true},
 		{"a bad box_has name", func(e *Entry) { e.Facts.BoxHas = []string{"jq", "Not A Name"} }, true},
 		{"a bad name", func(e *Entry) { e.Name = "ops.bin" }, true},
 	}
