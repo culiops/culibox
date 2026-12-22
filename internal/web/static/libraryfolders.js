@@ -90,7 +90,8 @@ function libfRow(r, entry) {
   act.appendChild(wrap);
   tr.appendChild(act);
   tb.appendChild(tr);
-  if (globalThis.vmFoldersOn === true) {
+  // A folder that is gone is not asked about: there is nothing to share.
+  if (globalThis.vmFoldersOn === true && !r.programsGone) {
     vmrpCheck(r.path).then((vm) => {
       if (vm && (vm.state === "not_shared" || vm.state === "pending")) folder.appendChild(libfShareLines(vm.state, r.path));
     });
