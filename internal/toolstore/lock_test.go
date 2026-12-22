@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/datacompat"
 )
 
 // within runs f and reports whether it came back in time. It never stops f.
@@ -58,6 +60,9 @@ func TestStoreReadsNeverWaitOnAWalk(t *testing.T) {
 			s, dir := openStore(t)
 			place(t, s, dir, "amd64", "tofu", "1.0")
 			place(t, s, dir, "amd64", "tofu", "2.0")
+			if err := s.SetCurrent("amd64", "tofu", "1.0"); err != nil {
+				t.Fatal(err)
+			}
 			staged := stage(t, s, dir, "next")
 
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -519,5 +524,167 @@ func TestStoreSetCurrentDuringSweep(t *testing.T) {
 	}
 	if got := current(t, s, "amd64", "tofu"); got != "2.0" {
 		t.Errorf("current = %q, want 2.0", got)
+	}
+}
+
+// The order a keep read from State before the Sweep goes wrong in: State is
+// read while a version is being placed, and the Sweep waits behind the Place.
+// What keep says about a current version does not count.
+func TestStoreSweepWithStaleKeep(t *testing.T) {
+	s, dir := openStore(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	syncTree := s.syncTree
+	s.syncTree = func(tree *os.Root) error {
+		close(entered)
+		<-release
+		return syncTree(tree)
+	}
+	staged := stage(t, s, dir, "job")
+	placed, swept := make(chan error, 1), make(chan error, 1)
+	go func() { placed <- s.Place("amd64", "tofu", "1.0", staged, Record{}) }()
+	<-entered
+	before, err := s.State() // does not name the version yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		swept <- s.Sweep(func(arch, entry, vid string) bool { return before.Current[entry][Arch(arch)] == vid })
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-placed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-swept; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Ready("amd64", "tofu", "1.0"); !ok {
+		t.Error("the sweep removed the version placed before it ran")
+	}
+	if got := current(t, s, "amd64", "tofu"); got != "1.0" {
+		t.Errorf("current = %q, want 1.0", got)
+	}
+}
+
+// The record names its version field by field: parts that only join to the
+// same path are another record.
+func TestStoreRecordFieldsMatch(t *testing.T) {
+	for _, rec := range []string{
+		`{"arch":"amd64/tofu","entry":".","vid":"1.0"}`,
+		`{"arch":"amd64","entry":"tofu/1.0","vid":"."}`,
+		`{"arch":"arm64","entry":"tofu","vid":"1.0"}`,
+		`{"arch":"amd64","entry":"other","vid":"1.0"}`,
+		`{"arch":"amd64","entry":"tofu","vid":"2.0"}`,
+	} {
+		s, dir := openStore(t)
+		place(t, s, dir, "amd64", "tofu", "1.0")
+		p := filepath.Join(dir, "store/amd64/tofu/1.0/install.json")
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, p, rec, 0o400)
+		if _, ok := s.Ready("amd64", "tofu", "1.0"); ok {
+			t.Errorf("ready with %s", rec)
+		}
+	}
+}
+
+func TestStoreRemoveTmp(t *testing.T) {
+	s, dir := openStore(t)
+	stage(t, s, dir, "failed")
+	stage(t, s, dir, "check-1")
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "keep"), "mine", 0o400)
+	before := snapshot(t, outside)
+	if err := os.Symlink(outside, filepath.Join(dir, "tmp/failed/tree/files/out")); err != nil {
+		t.Fatal(err)
+	}
+	// A folder a removal would stop at without its write bit.
+	if err := os.Chmod(filepath.Join(dir, "tmp/failed/tree/files/bin"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, job := range []string{"", ".", "..", "a/b", "../store", "check-1/tree", ".del-0"} {
+		if err := s.RemoveTmp(job); err == nil {
+			t.Errorf("RemoveTmp(%q) passed", job)
+		}
+	}
+	if err := s.RemoveTmp("failed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, filepath.Join(dir, "tmp")); !slices.Equal(got, []string{"check-1"}) {
+		t.Errorf("tmp/ holds %v", got)
+	}
+	if after := snapshot(t, outside); after != before {
+		t.Errorf("the folder outside changed:\n%s", after)
+	}
+	if err := s.RemoveTmp("failed"); err != nil {
+		t.Errorf("removing what is not there: %v", err)
+	}
+}
+
+func TestStoreClearCurrent(t *testing.T) {
+	s, dir := openStore(t)
+	place(t, s, dir, "amd64", "tofu", "1.0")
+	place(t, s, dir, "arm64", "tofu", "1.0")
+	place(t, s, dir, "amd64", "eksctl", "1.0")
+	release := s.Hold("amd64", "tofu", "1.0")
+	files := snapshot(t, filepath.Join(dir, "store"))
+
+	// It does not wait for a walk.
+	s.writers.Lock()
+	cleared, ok := within(5*time.Second, func() {
+		if err := s.ClearCurrent("amd64", "tofu"); err != nil {
+			t.Error(err)
+		}
+	})
+	s.writers.Unlock()
+	<-cleared
+	if !ok {
+		t.Error("ClearCurrent waited for the writers' lock")
+	}
+
+	st, err := s.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Current["tofu"][ArchAMD64]; ok || st.Current["tofu"][ArchARM64] != "1.0" || st.Current["eksctl"][ArchAMD64] != "1.0" {
+		t.Errorf("current = %v", st.Current)
+	}
+	if after := snapshot(t, filepath.Join(dir, "store")); after != files {
+		t.Errorf("store/ changed:\n%s", after)
+	}
+	if _, _, err := s.VersionDir("amd64", "tofu", "1.0"); err != nil {
+		t.Errorf("the held version: %v", err)
+	}
+	if err := s.Remove("amd64", "tofu", "1.0"); !errors.Is(err, ErrInUse) {
+		t.Errorf("Remove of the held version: %v", err)
+	}
+	// Not current any more, so a sweep takes it once nothing holds it.
+	release()
+	if err := s.Sweep(func(string, string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Ready("amd64", "tofu", "1.0"); ok {
+		t.Error("the sweep left a version nothing names")
+	}
+	if _, ok := s.Ready("arm64", "tofu", "1.0"); !ok {
+		t.Error("the sweep removed another processor's current version")
+	}
+
+	if err := s.ClearCurrent("amd64", "nothing"); err != nil {
+		t.Errorf("clearing what is not current: %v", err)
+	}
+	for _, c := range [][2]string{{"386", "tofu"}, {"amd64", ".."}, {"amd64", "a/b"}} {
+		if err := s.ClearCurrent(c[0], c[1]); err == nil {
+			t.Errorf("ClearCurrent%v passed", c)
+		}
+	}
+	mustWrite(t, filepath.Join(dir, "state.json.new"), `{"version":2}`, 0o600)
+	if err := os.Rename(filepath.Join(dir, "state.json.new"), filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearCurrent("arm64", "tofu"); !errors.Is(err, datacompat.ErrNewer) {
+		t.Errorf("a newer state.json: %v", err)
 	}
 }

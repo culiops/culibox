@@ -560,17 +560,24 @@ func TestStoreSweepKeeps(t *testing.T) {
 	mustWrite(t, filepath.Join(dir, "store/amd64/.DS_Store"), "x", 0o600)
 	mustWrite(t, filepath.Join(dir, "store/riscv64/tofu/1.0/x"), "x", 0o600)
 
+	// Current versions stay whatever keep says; these two are no longer current.
+	for _, c := range [][2]string{{"arm64", "tofu"}, {"amd64", "eksctl"}} {
+		if err := s.ClearCurrent(c[0], c[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	var asked []string
 	err := s.Sweep(func(arch, entry, vid string) bool {
 		asked = append(asked, arch+"/"+entry+"/"+vid)
 		_, ready := s.Ready(arch, entry, vid) // keep may ask the store
-		return ready && arch == "amd64" && entry == "tofu" && vid == "2.0"
+		return !ready
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(asked)
-	if want := []string{"amd64/eksctl/1.0", "amd64/tofu/1.0", "amd64/tofu/2.0", "arm64/tofu/1.0"}; !slices.Equal(asked, want) {
+	if want := []string{"amd64/eksctl/1.0", "amd64/tofu/1.0", "arm64/tofu/1.0"}; !slices.Equal(asked, want) {
 		t.Errorf("asked %v, want %v", asked, want)
 	}
 	for p, want := range map[string][]string{
