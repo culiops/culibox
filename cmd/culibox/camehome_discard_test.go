@@ -453,7 +453,10 @@ func TestCameHomeBringBackThatDidNotComeSaysWhy(t *testing.T) {
 	}
 	// It came: in the run's Home, or the host has the tip again.
 	for name, run := range map[string]func() session.ReturnSummary{
-		"in Home": func() session.ReturnSummary { return session.ReturnSummary{Home: []string{"box/w"}} },
+		"in Home": func() session.ReturnSummary {
+			d.git(t, "branch", "-f", "box/w", w.Tip)
+			return session.ReturnSummary{Home: []string{"box/w"}}
+		},
 		"the host has the tip": func() session.ReturnSummary {
 			d.git(t, "branch", "-f", "box/w", w.Tip)
 			return session.ReturnSummary{}
@@ -526,5 +529,50 @@ func TestCameHomeBringBackSendsASecondPressToTheOtherCopy(t *testing.T) {
 	defer d.c.mu.Unlock()
 	if d.c.last["cl"] != nil || d.c.last["two"] == nil || d.c.last["two"].Error != "box/w is not in two's copy any more. The work is not in any copy." {
 		t.Fatalf("second: cl %+v two %+v", d.c.last["cl"], d.c.last["two"])
+	}
+}
+
+// Only the listed commit counts. A copy that has the branch at an older commit
+// brings that one home, or has already: the page says so, and does not keep
+// silent over a row that stays.
+func TestCameHomeBringBackOfAnOlderCommitSaysSo(t *testing.T) {
+	d, w := bringFix(t)
+	older := d.git(t, "rev-parse", "main")
+	two := config.Clone{Of: d.repo, Dir: t.TempDir(), Profile: "two"}
+	short := w.Tip[:7]
+	last := func(v web.CameHomeView) string {
+		if v.Last == nil {
+			return ""
+		}
+		return v.Last.Error
+	}
+	came := func() session.ReturnSummary {
+		d.git(t, "branch", "-f", "box/w", older)
+		return session.ReturnSummary{Home: []string{"box/w"}}
+	}
+	already := func() session.ReturnSummary { return session.ReturnSummary{} }
+	for name, run := range map[string]func() session.ReturnSummary{"came": came, "already": already} {
+		if name == "already" {
+			d.git(t, "branch", "-f", "box/w", older)
+		}
+		v := d.bringBackRun(t, "cl", w, run)
+		if want := "box/w came home at an older commit. The deleted one (" + short + ") is not in any copy."; last(v) != want || v.Last.Back != "w" {
+			t.Fatalf("%s: %q", name, last(v))
+		}
+		if len(d.listed(t)) != 1 {
+			t.Fatalf("%s: the entry went", name)
+		}
+	}
+	// Another copy may still have it.
+	d.c.hooks.clones = func() []config.Clone { return []config.Clone{d.cl, two} }
+	v := d.bringBackRun(t, "cl", w, func() session.ReturnSummary {
+		e := d.listed(t)[0]
+		k, _ := clone.CopyKey(d.cl.Dir)
+		e.Gone = []string{k}
+		writeDeletedList(t, d.c.hooks.dataDir, d.repo, e)
+		return came()
+	})
+	if want := "box/w came home at an older commit. Press Bring it back again to try the other copy."; last(v) != want {
+		t.Fatalf("other copy: %q", last(v))
 	}
 }

@@ -591,12 +591,18 @@ func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
 	c.last[profile] = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Skipped: skipped, Error: errText}
 }
 
-// finishBack ends the run of a "Bring it back". The branch came when the run
-// lists it or the host has the tip, not when the run merely said nothing: a
-// branch the copy does not have ends a run in silence. Otherwise the page is
-// told why, and the entry, still there, keeps the row and its button.
+// finishBack ends the run of a "Bring it back". It worked when the host has the
+// listed commit: not when the run merely said nothing (a branch the copy does
+// not have ends a run in silence), nor when the branch came home at another
+// commit, since the entry and its row then stay. Only when the host cannot be
+// asked does the run's Home count. Otherwise the page is told why, and the
+// entry, still there, keeps the row and its button.
 func (c *cameHome) finishBack(cl config.Clone, b web.CameHomeDelete, sum session.ReturnSummary) {
-	came := slices.Contains(sum.Home, "box/"+b.Branch) || c.hostHas(cl.Of, b.Tip)
+	came, err := c.hostHas(cl.Of, b.Tip)
+	if err != nil {
+		log.Printf("came home: cannot tell whether %q has box/%s back: %v", cl.Of, b.Branch, err)
+		came = slices.Contains(sum.Home, "box/"+b.Branch)
+	}
 	var last *web.CameHomeLast
 	if !came {
 		last = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Back: b.Branch,
@@ -628,21 +634,34 @@ func (c *cameHome) forgetBackNotes(of, branch string) {
 	}
 }
 
-// hostHas reports whether a branch of the repo of reaches tip; false when that
-// cannot be told.
-func (c *cameHome) hostHas(of, tip string) bool {
+// hostHas reports whether a branch of the repo of reaches tip.
+func (c *cameHome) hostHas(of, tip string) (bool, error) {
 	g, err := c.git()
 	if err != nil {
-		return false
+		return false, err
 	}
 	sg, ok := g.(clone.StdinGit)
 	if !ok {
-		return false
+		return false, errors.New("the host git cannot take commands on stdin")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cameHomeHostReserve)
 	defer cancel()
 	in, err := clone.TipsInHost(ctx, sg, of, []string{tip})
-	return err == nil && in[tip]
+	return in[tip], err
+}
+
+// hostHasBranch reports whether the repo of has a box/<branch>; false when that
+// cannot be told.
+func (c *cameHome) hostHasBranch(of, branch string) bool {
+	g, err := c.git()
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cameHomeHostReserve)
+	defer cancel()
+	list, err := clone.ListBoxBranches(ctx, g, of, cameHomeListMax, cameHomeMergedMax, 0)
+	named := func(b clone.BoxBranch) bool { return b.Name == branch }
+	return err == nil && (slices.ContainsFunc(list.Ahead, named) || slices.ContainsFunc(list.Merged, named))
 }
 
 // whyNotBack is the sentence for a run that ran and did not bring b.
@@ -661,17 +680,24 @@ func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session
 		}
 		return clone.Sanitize(ref + " did not come home: " + why)
 	}
-	// The run did not list it: the copy does not have it. The return marked the
-	// copy (Gone), so the next press picks another, when one is left.
+	// The run did not list it: the copy does not have the deleted commit. It
+	// has the branch at another one, which came or was here already, or not at
+	// all. The return marked the copy (Gone), so the next press picks another,
+	// when one is left.
+	what := ref + " is not in " + cl.Profile + "'s copy any more."
+	none := " The work is not in any copy."
+	if slices.Contains(sum.Home, ref) || c.hostHasBranch(cl.Of, b.Branch) {
+		what = ref + " came home at an older commit."
+		none = " The deleted one (" + b.Tip[:min(len(b.Tip), 7)] + ") is not in any copy."
+	}
 	gone, others := c.copiesAfter(cl, b)
-	gonePart := ref + " is not in " + cl.Profile + "'s copy any more."
 	switch {
 	case !others:
-		return gonePart + " The work is not in any copy."
+		return what + none
 	case gone:
-		return gonePart + " Press Bring it back again to try the other copy."
+		return what + " Press Bring it back again to try the other copy."
 	}
-	return gonePart
+	return what
 }
 
 // notBackWhy words a not-home reason that came without a detail.
