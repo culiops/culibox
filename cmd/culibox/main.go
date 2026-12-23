@@ -1290,6 +1290,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Version: version,
 		Commit:  buildCommit(),
 	}
+	// The list of past conversations: what a box folder nobody recorded may belong
+	// to, and which folders a Host transcript may suggest.
+	mgr.SetPastKnown(pastKnown(pm.All, func() []string { return append(wsRoots.Paths(), defaultCwd) }, boxedReg.List, accts.List))
+	mgr.SetPastFolder(srv.SessionFolder)
 	// The apps API (slice F1): its routes always exist; an engine whose store
 	// did not open answers every apps endpoint with "apps unavailable".
 	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)

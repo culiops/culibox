@@ -1094,3 +1094,24 @@ func TestSeenInALongFolder(t *testing.T) {
 		t.Fatalf("recorded %+v", e)
 	}
 }
+
+// Whether replies are on is part of how a conversation runs, so the record has
+// what the person chose last: a form filled from it never turns them back on.
+func TestRecordKeepsReplies(t *testing.T) {
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		t.Run(runtime, func(t *testing.T) {
+			r := newPastRig(t, runtime)
+			r.mustRig.l.replyDefault = true
+			s := r.begin(t, "auto", givenID)
+			if e := r.entry(t, s, s.givenID); e.Replyable == nil || !*e.Replyable {
+				t.Fatalf("recorded replies %v", e.Replyable)
+			}
+			if err := r.m.SetReplyable(s.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if e := r.entry(t, s, s.givenID); e.Replyable == nil || *e.Replyable {
+				t.Fatalf("recorded replies %v after they were turned off", e.Replyable)
+			}
+		})
+	}
+}

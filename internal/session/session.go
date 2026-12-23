@@ -2058,6 +2058,7 @@ func (m *Manager) SetReplyable(id string, v bool) error {
 	if sc != nil {
 		sc.setReplyable(id, v)
 	}
+	m.replyPast(s, v)
 	return nil
 }
 
@@ -2120,6 +2121,9 @@ type Manager struct {
 	pastStore *pastsessions.Store
 	// pastNoFacts: the projects logNoFacts said it of. Guarded by pastMu.
 	pastNoFacts map[string]bool
+	// past is what the list of past conversations keeps (pastlist.go). Its lock is
+	// a leaf: nothing else is taken under it.
+	past pastLooks
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration

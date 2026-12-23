@@ -6,11 +6,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/pastsessions"
 )
@@ -56,5 +58,20 @@ func TestUnreadablePastSessionsIsLoggedOnce(t *testing.T) {
 	openPastSessions(dir)
 	if out := buf.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, pastsessions.ErrNewerVersion.Error()) {
 		t.Fatalf("log %q", out)
+	}
+}
+
+func TestPastKnownAsksEachTime(t *testing.T) {
+	roots := []string{"/r"}
+	known := pastKnown(func() []config.AgentConfig { return []config.AgentConfig{{Name: "p"}} },
+		func() []string { return slices.Clone(roots) }, func() []string { return []string{"/boxed"} },
+		func() []account.Resolved {
+			return []account.Resolved{account.DefaultResolved(""), {Account: account.Account{Name: "work"}}}
+		})
+	known()
+	roots = append(roots, "/r2")
+	projects, folders, accounts := known()
+	if len(projects) != 1 || !slices.Equal(folders, []string{"/r", "/r2", "/boxed"}) || !slices.Equal(accounts, []string{account.Default, "work"}) {
+		t.Fatalf("%v %v %v", projects, folders, accounts)
 	}
 }

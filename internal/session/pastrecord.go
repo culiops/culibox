@@ -132,7 +132,8 @@ func (m *Manager) pastEntry(s *Session, sid string) (e pastsessions.Entry, ok bo
 		Started: s.KnownStart(), LastActivity: s.lastActivityAt, Reported: !s.vouched(sid),
 	}
 	if !e.Reported {
-		e.Options, e.HostOwnLogin, e.HostOwnActor, e.Launch = s.options, s.HostOwnLogin, s.hostOwnActor, launchJSON(s.launch)
+		on := s.replyable
+		e.Options, e.Replyable, e.HostOwnLogin, e.HostOwnActor, e.Launch = s.options, &on, s.HostOwnLogin, s.hostOwnActor, launchJSON(s.launch)
 	}
 	if s.nameGiven {
 		e.Name = s.name
@@ -263,6 +264,11 @@ func (m *Manager) touchPast(s *Session) {
 // namePast gives s's conversation the name a person just gave s.
 func (m *Manager) namePast(s *Session, name string) {
 	m.changePast(s, func(st *pastsessions.Store, p pastsessions.Place, sid string) { st.SetName(p, sid, name) })
+}
+
+// replyPast records whether s's conversation takes replies from now on.
+func (m *Manager) replyPast(s *Session, on bool) {
+	m.changePast(s, func(st *pastsessions.Store, p pastsessions.Place, sid string) { st.SetReplyable(p, sid, on) })
 }
 
 // seenPast records that the transcript of s's conversation is on disk.

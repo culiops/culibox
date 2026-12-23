@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/pastsessions"
 )
 
@@ -37,5 +39,19 @@ func runPastSessions(st *pastsessions.Store) (stop func()) {
 		case <-done:
 		case <-time.After(retentionStopWait):
 		}
+	}
+}
+
+// pastKnown is what the list of past conversations may match a box folder with
+// (session.Manager.SetPastKnown), asked at each look, so a project or a folder
+// added since counts. A private copy is its project's own folder, and the folders
+// of the record are the list's to add.
+func pastKnown(projects func() []config.AgentConfig, roots, boxed func() []string, accounts func() []account.Resolved) func() ([]config.AgentConfig, []string, []string) {
+	return func() ([]config.AgentConfig, []string, []string) {
+		var names []string
+		for _, a := range accounts() {
+			names = append(names, a.Name)
+		}
+		return projects(), append(roots(), boxed()...), names
 	}
 }
