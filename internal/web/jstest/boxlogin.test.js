@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { boxLoginState, boxLoginNextAccount, boxLoginShaped, boxLoginRemember, boxLoginTarget, boxLoginUsesDefaultToken, BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT } = require("../static/boxlogin.js");
+const { boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginTarget, boxLoginUsesDefaultToken, BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT } = require("../static/boxlogin.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 
@@ -70,7 +70,10 @@ test("boxLoginTarget: where a pasted token goes", () => {
   assert.strictEqual(boxLoginTarget("work", undefined, [def, work, made]), "work");
   assert.strictEqual(boxLoginTarget("default", undefined, [def, made]), "default");
   assert.strictEqual(boxLoginTarget(undefined, "default", [def, made]), "claude-box");
-  assert.strictEqual(boxLoginTarget(undefined, "work", [def, work]), "", "the claude-box make-or-reuse flow, as before");
+  assert.strictEqual(boxLoginTarget(undefined, "work", [def, work]), "work");
+  assert.strictEqual(boxLoginTarget(undefined, "work", [def, work, made]), "work", "a project's own account comes before claude-box");
+  assert.strictEqual(boxLoginTarget(undefined, "claude-box", [def, made]), "claude-box");
+  assert.strictEqual(boxLoginTarget(undefined, "cx", [def, { name: "cx", provider: "codex" }]), "default", "not a claude account");
   assert.strictEqual(boxLoginTarget(undefined, "claude-box", [def]), "default", "combined: not listed");
   assert.strictEqual(boxLoginTarget(undefined, "gone", [def]), "default");
 });
@@ -105,18 +108,11 @@ test("boxLoginNextAccount: own property only, bad stores", () => {
   assert.strictEqual(boxLoginNextAccount(P, remembered("claude-box"), null), "default", "an account list that did not load keeps no remembered name");
 });
 
-test("boxLoginRemember keeps the profile's other choices; boxLoginShaped is init's shape", () => {
+test("boxLoginRemember keeps the profile's other choices", () => {
   const s0 = { v: 1, profiles: { claude: { t: 5, options: { model: "opus" }, account: "" } } };
   assert.deepStrictEqual(boxLoginRemember(s0, "claude", "claude-box", 99).profiles.claude, { t: 99, options: { model: "opus" }, account: "claude-box" });
   assert.strictEqual(s0.profiles.claude.account, "");
   assert.deepStrictEqual(boxLoginRemember(none, "claude", "claude-box", 7).profiles.claude, { t: 7, options: {}, account: "claude-box" });
-  const cb = { name: "claude-box", provider: "claude" };
-  assert.ok(boxLoginShaped({ ...cb, token_secret: "ACCT_CLAUDE_BOX_TOKEN" }));
-  assert.ok(boxLoginShaped(cb), "no token yet: linking makes it init's shape");
-  assert.ok(!boxLoginShaped({ ...cb, inherit_personal: true }));
-  assert.ok(!boxLoginShaped({ ...cb, token_secret: "MY_TOKEN" }));
-  assert.ok(!boxLoginShaped({ ...cb, provider: "codex" }));
-  assert.ok(!boxLoginShaped(null));
 });
 
 test("boxlogin.js loads after accounts.js and spawnform.js", () => {

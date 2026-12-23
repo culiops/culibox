@@ -127,7 +127,7 @@ test("the default row says boxes cannot use its login; only the desktop page off
   btn.click();
   assert.equal(desk.mounts.length, 1);
   assert.ok(li.contains(desk.mounts[0].host), "the slot is inside the row");
-  assert.equal(desk.mounts[0].opts.account, undefined, "no account: the claude-box flow");
+  assert.equal(desk.mounts[0].opts.account, undefined, "no account: boxLoginTarget decides");
   assert.equal(desk.mounts[0].opts.rememberFor, "claude");
   assert.equal(typeof desk.mounts[0].opts.onSaved, "function");
   desk.mounts[0].host.replaceChildren();
