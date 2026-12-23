@@ -5,8 +5,11 @@
 // A prompt goes to an agent's prompt, a command to a shell's (savedmodel.js's gates say which session is which, and whether it waits for
 // text now). svPasteNow is the only place that types. In one tick, with nothing awaited in between, it reads the session and its
 // terminal again, asks the gate, asks insertDecision (the terminal is on screen) and checks the text. Then it hands the text to xterm's
-// paste, which wraps it as one bracketed block. No line break goes out outside that block, so nothing runs before the person's Enter.
+// paste, which wraps it as one bracketed block. This file sends no Enter and no line break outside that block.
 // Every doubt refuses with a sentence; a command is then offered as Copy.
+// What it cannot know: a program that turned bracketed paste on and does not read the markers all the same. bash in vi command mode
+// (set -o vi, then Esc) takes the characters of the text as editing keys, and they can run a line that was half typed. Any paste in a
+// terminal does that, and the page cannot see that mode (docs/SECURITY.md, Known limits).
 //
 // Measured with Claude Code 2.1.357 (2026-12-23): no pasted block answered a permission question or a question with choices, whatever
 // it starts with ("1", "y", "1. Read the plan"); it went into a text field. A typed "1" does answer. Bracketed paste stays on while a
@@ -23,6 +26,7 @@ const SV_ASK_WATCH_MS = 5000;   // after a prompt was typed
 
 const SV_NOT_READY = "The new shell did not get ready. Copy the command and paste it.";
 const SV_AWAY = "You went on working while the shell started, so nothing was typed. Copy the command and paste it.";
+const SV_NARROW = "The window is too narrow now, so nothing was typed. Copy the command and paste it.";
 const SV_WRONG_KIND = "This item cannot be typed there";
 const SV_STARTING = "A shell is starting";
 
@@ -58,22 +62,25 @@ function svTextWhy(item) {
 let svHoldEnd = null; // ends the hold that is on, or null
 
 // svHoldEnter: a pick with the keyboard moves the focus to the terminal while Enter is still down, and the browser repeats the key
-// there, which would send the text. So the rest of this press is dropped: its repeats and its keypress. It is over when Enter is
-// released, when a new press arrives (the release was missed, or the pick was a click), when the window loses the focus, and
-// SV_HOLD_MS after the last repeat.
+// there, which would send the text. So the rest of this press is dropped: its repeats and its keypress. An Enter pressed before this
+// moment is dropped too: the page was busy, so it arrives only now, and the person had not seen what it would answer.
+// The hold is over when Enter is released, when a new press arrives (the release was missed, or the pick was a click), when the window
+// loses the focus, and SV_HOLD_MS after the last repeat.
 function svHoldEnter() {
   if (svHoldEnd) svHoldEnd();
+  const from = performance.now(); // the clock of an event's timeStamp
   let timer = null;
+  const late = (e) => e.timeStamp < from;
   const on = {
     keydown: (e) => {
       if (e.key !== "Enter") return;
-      if (!e.repeat) { end(); return; }
+      if (!e.repeat && !late(e)) { end(); return; }
       drop(e);
       wait();
     },
     keypress: (e) => { if (e.key === "Enter") drop(e); },
-    keyup: (e) => { if (e.key === "Enter") end(); },
-    blur: () => end(),
+    keyup: (e) => { if (e.key === "Enter" && !late(e)) end(); }, // the release of an earlier press may have a second one behind it
+    blur: (e) => { if (e.target === window) end(); }, // every element's blur comes by here, also the one of moving the focus
   };
   const drop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
   const wait = () => { clearTimeout(timer); timer = setTimeout(end, SV_HOLD_MS); };
@@ -128,23 +135,20 @@ function svPasteNow(sid, item, gate) {
   if (dialogsOpen() > 0) return svRefuse(item, "A dialog is open; close it first"); // it has the keyboard: Enter would answer it
   const seen = insertDecision(term);
   if (!seen.ok) return svRefuse(item, seen.why);
-  svHoldEnter(); // an Enter that is down now was pressed before the text was there
   term.term.paste(item.text);
   const at = insertPlace(term);
   if (at) setFocusedCell(at.cell);
   term.grabFocus();
+  svHoldEnter(); // no event comes in between: an Enter that is down now, or on its way, was pressed before the text was there
   const name = row.name || row.id;
   const toast = showToast("\"" + item.name + "\" is at " + name + "'s prompt. Press Enter to " + (item.kind === "command" ? "run" : "send") + " it.");
   if (item.kind === "prompt") svWatchAsk(sid, name, toast);
   return true;
 }
 
-let svAskTimer = null;
-
 // svWatchAsk: a question that shows up right after the paste. The first Enter then sends the text and a second one would answer the
-// question, so the toast says to read it.
+// question, so the toast says to read it. One watch per toast: each says to press Enter until it is told otherwise.
 function svWatchAsk(sid, name, toast) {
-  clearTimeout(svAskTimer);
   const until = Date.now() + SV_ASK_WATCH_MS;
   const look = () => {
     const row = svRow(sid, "prompt");
@@ -153,9 +157,9 @@ function svWatchAsk(sid, name, toast) {
       resolveToast(toast, name + " is asking something. Read it before you press Enter.", { warn: true });
       return;
     }
-    if (Date.now() < until) svAskTimer = setTimeout(look, 250);
+    if (Date.now() < until) setTimeout(look, 250);
   };
-  svAskTimer = setTimeout(look, 250);
+  setTimeout(look, 250);
 }
 
 // --- a prompt ----------------------------------------------------------------
@@ -242,6 +246,7 @@ async function svTypeWhenReady(id, it, person, isNew) {
     const row = svRow(id, "command");
     const term = terminalTabFor(id);
     person.shell = term;
+    if (!drawerDesktop()) return svRefuse(it, SV_NARROW);
     if (person.acted || (term && focusedTerminal() !== term)) return svRefuse(it, SV_AWAY);
     const g = svShellGate(row, term);
     if (g.ok && insertDecision(term).ok) return svPasteNow(id, it, svShellGate);

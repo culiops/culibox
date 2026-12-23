@@ -110,7 +110,7 @@ function spawnPage(o) {
     localStorage: storage(store), sessionStorage: storage(session),
     matchMedia: () => ({ matches: false, addEventListener: (_, fn) => media.push(fn), addListener() {} }), getComputedStyle: () => ({ getPropertyValue: () => "" }),
     requestAnimationFrame: (fn) => { setImmediate(fn); return 1; }, cancelAnimationFrame() {}, addEventListener() {}, removeEventListener() {},
-    setTimeout: (fn, ms) => { if (!ms || ms <= 300) setImmediate(fn); return 1; }, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    performance: { now: () => performance.now() }, setTimeout: (fn, ms) => { if (!ms || ms <= 300) setImmediate(fn); return 1; }, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} }, CSS: { escape: (s) => s },
     HOME_DIR: "/home/user",
     offered: opt.profiles || [], accounts: opt.accounts || [], check: opt.check || {}, meta: Object.assign({ box_runtime: "runc" }, opt.meta),
@@ -146,7 +146,7 @@ function spawnPage(o) {
     open: async (agent, prefill) => { box.arg = [agent, prefill]; const r = await run("openSpawnDialog(arg[0], arg[1])"); await settle(); return r; },
     go: () => el("spawn").querySelector('button[type="submit"]'),
     submit: async () => { t.go().focus(); if (!t.go().disabled) el("spawn").dispatchEvent(ev("submit")); await settle(); },
-    key: (n, key, more) => { const e = ev("keydown", Object.assign({ key }, more)); n.dispatchEvent(e); return e; },
+    key: (n, key, more) => { const e = ev("keydown", Object.assign({ key, timeStamp: performance.now() }, more)); n.dispatchEvent(e); return e; },
     // The person changes a control; pick() is a select's.
     type: (n, text) => { n.value = text; n.dispatchEvent(ev("input")); },
     pick: async (n, value) => { n.value = value; n.dispatchEvent(ev("input")); n.dispatchEvent(ev("change")); await settle(); },

@@ -61,6 +61,25 @@ func resumeFor(bin, sid string) string {
 	return sid
 }
 
+// restartResume is the conversation Restart asks for: resumeFor, and only when
+// the program it will start can continue one too. A restart runs what the
+// project runs now, which an edit since may have changed; the launcher refuses
+// a conversation for a program that has none. A project that is unknown (deleted,
+// or not registered yet) leaves the answer to the program the session had. m.mu
+// is held, as for ResolveBins.
+func (m *Manager) restartResume(agent, bin, sid string) string {
+	sid = resumeFor(bin, sid)
+	if sid == "" {
+		return ""
+	}
+	if br, ok := m.launcher.(BinResolver); ok {
+		if now, err := br.BinFor(launcher.SpawnSpec{Agent: agent}); err == nil {
+			return resumeFor(now, sid)
+		}
+	}
+	return sid
+}
+
 // resumePlan is what a start demands of the conversation in spec.Resume. The
 // zero value demands nothing: every caller of Spawn has it, so no request can
 // ask for or switch off a demand.
@@ -93,7 +112,7 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 
 // Restart replaces an exited session (still in retention) with a new one
 // spawned from the same profile, cwd, runtime, options and name — resuming the
-// same conversation where resumeFor allows — then drops the old one from the
+// same conversation where restartResume allows — then drops the old one from the
 // list. Replies start at the profile default, never inherited: an opt-in was
 // given to that run.
 //
@@ -127,10 +146,10 @@ type carried struct{ reopened, failed int }
 func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
-	var bin, acct string
+	var resume, acct string
 	var blocked, unlink bool
 	if s != nil {
-		bin = s.Bin // guarded by m.mu: ResolveBins backfills it post-reconcile
+		resume = m.restartResume(s.Agent, s.Bin, s.claudeSID()) // Bin is guarded by m.mu: ResolveBins backfills it post-reconcile
 		acct = s.Account
 		blocked = parentOverride == "" && m.restartBlockedLocked(s) != ""
 		unlink = parentOverride == "" && !blocked && m.parentNotLiveLocked(s)
@@ -155,7 +174,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
-	name, sid := s.name, s.claudeSessionID
+	name := s.name
 	wasStopped, parent := s.stopped, s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
@@ -201,7 +220,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 	}
 	ns, err := m.Spawn(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resumeFor(bin, sid), ParentID: parent, Clone: clone,
+		Resume: resume, ParentID: parent, Clone: clone,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the

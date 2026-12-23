@@ -129,6 +129,14 @@ test("svShellGate refuses a shell that is running something: a question, vim, an
   assert.deepStrictEqual(svShellGate(shell(), term("s1", { screen: "alternate", bracketed: false })), busy);
 });
 
+test("svShellGate: a shell that never turned bracketed paste on since it started does not accept it; it is not called busy", () => {
+  const dash = (o) => Object.assign(term("s1", { bracketed: false }), { pasteSeen: false }, o);
+  assert.deepStrictEqual(svShellGate(shell(), dash()), { ok: false, why: "shell 1 does not accept pasted text here" });
+  assert.strictEqual(svShellGate(shell(), dash({ pasteSeen: true })).why, "shell 1 is running something; wait for its prompt");
+  const vim = Object.assign(term("s1", { bracketed: false, screen: "alternate" }), { pasteSeen: false });
+  assert.strictEqual(svShellGate(shell(), vim).why, "shell 1 is running something; wait for its prompt");
+});
+
 test("svShellGate refuses a terminal that does not say its screen or its paste mode", () => {
   const no = { ok: false, why: "shell 1 does not accept pasted text here" };
   for (const bracketed of [undefined, null, 1]) assert.deepStrictEqual(svShellGate(shell(), term("s1", { bracketed })), no);

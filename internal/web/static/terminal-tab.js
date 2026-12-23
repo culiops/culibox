@@ -545,6 +545,7 @@ class TerminalTab {
       // true = consumed: xterm has no OSC 52 handler of its own to fall back to.
       this.term.parser.registerOscHandler(52, (data) => { this.onOsc52(data); return true; });
     }
+    this.watchPasteMode(this.term);
     this.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       this.armOsc52Key(e);
@@ -890,6 +891,17 @@ class TerminalTab {
     rp.old++;
     this.gestureAt = 0;
     return "old";
+  }
+
+  // watchPasteMode: did the program in this terminal ever turn bracketed paste on? A shell that never does (dash, bash 3.2) cannot take
+  // a pasted block at all; one that has it off now is running something. pasteSeen outlives a reconnect: it is the same program.
+  watchPasteMode(term) {
+    if (!term.parser || !term.parser.registerCsiHandler) return;
+    this.pasteSeen = false;
+    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
+      if (params.includes(2004)) this.pasteSeen = true;
+      return false; // xterm sets the mode itself
+    });
   }
 
   // onOsc52 handles the program asking to write the clipboard (OSC 52): how
