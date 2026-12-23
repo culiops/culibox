@@ -127,11 +127,11 @@ function page(over) {
     spawnWhere: () => ({ runtime: "box", clone: false }),
     optCustomBlock: () => box.blockWhy,
     spawnSubmitLabel: (d) => (d ? "Start session" : "Spawn ⏎"),
-    shortcutHint: () => "Ctrl+↵", IS_MAC: false,
+    shortcutHint: () => "Ctrl+↵", IS_MAC: false, setTimeout, isSubmitHotkey: (e) => e.key === "Enter" && e.ctrlKey,
   }, over);
   const ctx = vm.createContext(box);
   new vm.Script(read("spawnform.js"), { filename: "spawnform.js" }).runInContext(ctx);
-  if (over && over.spawnSubmitLabel) ctx.spawnSubmitLabel = over.spawnSubmitLabel;
+  ctx.isSubmitHotkey = (e) => e.key === "Enter" && e.ctrlKey; // the registry's chord is shortcuts.js's (shortcuts.test.js)
   new vm.Script(read("spawnopts.js"), { filename: "spawnopts.js" }).runInContext(ctx);
   els["spawn-replies-row"].hidden = true;
   return { box, ctx, els, form, go, doc };
@@ -209,6 +209,55 @@ test("the line shows the project Start runs, not the one picked", () => {
   const t = page({ profiles: [other], spawnValuesOf: "q", values: { model: "opus", skip_critical_rm_prompt: true } });
   t.ctx.paintSpawnOpts();
   assert.strictEqual(t.els["spawn-opts-line"].textContent, "opus · Skip the critical-rm prompt on");
+});
+
+test("replies are compared with the project Start runs too: the picked one's default is not the answer", () => {
+  const other = prof({ name: "q", replyable: false });
+  const t = page({ profile: prof({ replyable: true }), profiles: [other], spawnValuesOf: "q" });
+  t.els["spawn-replies-row"].hidden = false;
+  t.els["spawn-replyable"].checked = true;
+  t.ctx.paintSpawnOpts();
+  assert.match(t.els["spawn-opts-line"].textContent, /replies on$/);
+});
+
+test("Ctrl+Enter starts from every field and from Start itself, where the dialog can open; another button keeps its own key", () => {
+  const t = page();
+  let sent = 0;
+  t.form.requestSubmit = () => { sent++; };
+  const press = (target) => { let stopped = false; t.ctx.spawnSubmitKey({ target, key: "Enter", ctrlKey: true, metaKey: false, preventDefault() { stopped = true; } }); return stopped; };
+  t.go.type = "submit"; t.go.tagName = "BUTTON";
+  assert.ok(press(t.go), "the browser's own click is stopped: one start, not two");
+  assert.strictEqual(sent, 1);
+  assert.ok(press(t.els["spawn-prompt"]));
+  assert.strictEqual(sent, 2);
+  assert.ok(!press({ tagName: "BUTTON", type: "button" }));
+  assert.strictEqual(sent, 2);
+  assert.ok(!press({ tagName: "INPUT", closest: (s) => (s === "#spawn-unlock" ? {} : null) }), "the unlock form's own field");
+});
+
+test("a window that crosses the phone edge with the dialog open repaints what the layouts say differently", () => {
+  let cross;
+  const seen = [];
+  const t = page({ mobileMediaQuery: () => "(max-width: 700px)", window: { matchMedia: () => ({ addEventListener: (_t, f) => { cross = f; } }) },
+    paintSpawnChrome: () => seen.push("chrome"), updateRuntimeWarning: () => seen.push("folder") });
+  t.els["spawn-modal"] = { open: false };
+  t.ctx.initSpawnOpts();
+  cross();
+  assert.deepStrictEqual(seen, ["chrome"], "closed: the next open paints the rest");
+  t.els["spawn-modal"].open = true;
+  cross();
+  assert.deepStrictEqual(seen, ["chrome", "chrome", "folder"]);
+});
+
+test("pressing a Start that is off says the reason again to a screen reader", async () => {
+  const t = page();
+  const g = { blocked: true, cause: "folder", short: "Pick a project folder to start", text: "long" };
+  t.ctx.paintSpawnWhy(g);
+  t.ctx.spawnWhyReveal(g);
+  assert.strictEqual(t.els["spawn-foot-hint"].textContent, "", "emptied, so the same words count as new");
+  await new Promise((r) => setTimeout(r, 90));
+  assert.strictEqual(t.els["spawn-foot-hint"].textContent, "Pick a project folder to start");
+  assert.match(HTML, /<span id="spawn-foot-hint" role="status"><\/span>/);
 });
 
 test("on the phone nothing is drawn: no line, no notes, no fold", () => {

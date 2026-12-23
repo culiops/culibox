@@ -266,6 +266,17 @@ test("spawnPhoneGate: blocked only for no layer; never draws the block; text onl
   assert.deepStrictEqual([spawnPhoneGate(undefined).blocked, spawnPhoneGate(undefined).show], [false, false]);
 });
 
+test("syncSpawnGate: an empty Other… opens Change on the desktop, also when something else blocks first; not on the phone", () => {
+  for (const [desktop, boxRuntime, want] of [[true, "docker", [true]], [true, "", [true]], [false, "docker", []]]) {
+    const opened = [];
+    const { ctx, go } = dialog({ desktop, boxRuntime, optCustomBlock: () => "Type a model id, or pick one from the list.", spawnOptsOpen: (on) => opened.push(on) });
+    const g = ctx.syncSpawnGate();
+    assert.strictEqual(g.blocked, true);
+    assert.deepStrictEqual(opened, want);
+    assert.ok(go, "Start is there");
+  }
+});
+
 test("syncSpawnGate, phone: another note on the error line is not overwritten, and an in-flight Spawn is not re-enabled", () => {
   const { ctx, err } = dialog({ desktop: false });
   err.textContent = "Could not refresh profiles: x";

@@ -528,6 +528,20 @@ test("F5: while the copy is measured, Start shows its busy state; a second press
   assert.deepStrictEqual(busyState(pg.go), { disabled: false, busy: null, cls: false, text: "Start session" }, "cleared once the start resolved");
 });
 
+test("a press on a Start that is off posts nothing; the desktop writes no second copy of the reason, the phone keeps its line", async () => {
+  for (const desktop of [true, false]) {
+    const pg = startPage({ profiles: [ASSETS], desktop, card: "host" });
+    const seen = [];
+    pg.box.syncSpawnGate = () => ({ blocked: true, noLayer: true, cause: "folder", text: "This folder cannot go in a box: x." });
+    pg.box.spawnWhyReveal = (g) => seen.push(g.cause);
+    pg.paint();
+    await pg.submit();
+    assert.strictEqual(pg.log.filter((x) => x[0] === "api" && x[1] !== "GET").length, 0, "nothing sent, nothing made");
+    assert.deepStrictEqual(seen, desktop ? ["folder"] : []);
+    assert.deepStrictEqual(pg.log.filter((x) => x[0] === "error"), desktop ? [] : [["error", "This folder cannot go in a box: x."]]);
+  }
+});
+
 test("F5: a start that fails after the measure clears the busy state too, and so does backing out of the dialog", async () => {
   const refusal = () => Object.assign(new Error("Boxes are not available"), { status: 400, code: "box_unavailable", body: { error: "Boxes are not available", code: "box_unavailable" } });
   const pg = startPage({ profiles: [TPL], cwd: "/home/u/code/newproj1", repo: "/home/u/code/newproj1", startFails: refusal });

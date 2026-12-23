@@ -8548,7 +8548,7 @@ function paintSpawnChrome() {
   const desktop = drawerDesktop();
   spawnOptsPlace(desktop);
   const go = $("spawn").querySelector('button[type="submit"]');
-  if (go && !go.disabled) spawnSubmitPaint(go, desktop);
+  if (go && go.getAttribute("aria-busy") !== "true") spawnSubmitPaint(go, desktop); // a busy one says "Starting…"
   const foot = $("spawn-foot-hint");
   if (foot && !desktop) {
     foot.textContent = shortcutHint("spawn.submit", IS_MAC) + " to spawn";
@@ -8586,14 +8586,9 @@ function initSpawnControl() {
   initSpawnOpts();
   paintSpawnChrome();
   // From any field of the form (it bubbles up from the first message, the name,
-  // the selects). A button keeps its own Enter. The submit handler spawns only
+  // the selects), and from Start (spawnopts.js). The submit handler spawns only
   // when the workspace field shows the directory in use.
-  $("spawn").addEventListener("keydown", (e) => {
-    if (!isSubmitHotkey(e, IS_MAC)) return;
-    if (e.target && (e.target.tagName === "BUTTON" || (e.target.closest && e.target.closest("#spawn-unlock")))) return;
-    e.preventDefault();
-    $("spawn").requestSubmit();
-  });
+  $("spawn").addEventListener("keydown", spawnSubmitKey);
 }
 
 // spawnBusy: a spawn POST is in flight. The dialog now stays open until the

@@ -99,7 +99,7 @@ function paintSpawnOpts() {
   const open = spawnOptsIsOpen(), values = dialogOptions(), where = spawnWhere();
   btn.textContent = open ? "Hide options" : "Change";
   btn.setAttribute("aria-expanded", open ? "true" : "false");
-  const replies = $("spawn-replies-row").hidden ? null : { on: $("spawn-replyable").checked === true, dflt: !!(currentProfile() || {}).replyable };
+  const replies = $("spawn-replies-row").hidden ? null : { on: $("spawn-replyable").checked === true, dflt: !!p.replyable };
   const parts = open ? [] : spawnOptsParts({ profile: p, values, boxed: where.runtime === "box", name: $("sess-name").value, replies });
   const kids = [];
   parts.forEach((x, i) => {
@@ -162,7 +162,22 @@ function initSpawnOpts() {
   $("spawn-opts-btn").onclick = spawnOptsToggle;
   for (const type of ["input", "change", "click"]) $("spawn").addEventListener(type, paintSpawnOpts);
   // A window that crosses the phone edge with the dialog open: each layout has its own order, button and footer.
-  if (typeof mobileMediaQuery === "function" && window.matchMedia) window.matchMedia(mobileMediaQuery()).addEventListener("change", paintSpawnChrome);
+  if (typeof mobileMediaQuery === "function" && window.matchMedia) {
+    window.matchMedia(mobileMediaQuery()).addEventListener("change", () => {
+      paintSpawnChrome();
+      if ($("spawn-modal").open) updateRuntimeWarning(); // the folder's refusal has its own place on each
+    });
+  }
+}
+
+// spawnSubmitKey: the form's Ctrl/Cmd+Enter, from any field. A button keeps its own Enter, Start excepted: it carries this shortcut and
+// the dialog may open on it. The unlock form has its own submit.
+function spawnSubmitKey(e) {
+  if (!isSubmitHotkey(e, IS_MAC)) return;
+  const t = e.target;
+  if (t && ((t.tagName === "BUTTON" && t.type !== "submit") || (t.closest && t.closest("#spawn-unlock")))) return;
+  e.preventDefault();
+  $("spawn").requestSubmit();
 }
 
 // spawnOptsPlace: the form's rows in the order the layout draws them. The phone stacks them in DOM order, so it gets index.html's back.
@@ -209,6 +224,10 @@ function paintSpawnWhy(g) {
 // spawnWhyReveal: a press on a Start that is off. The reason is beside the button; this brings the place that says it in full, or the
 // field to fill in, on screen.
 function spawnWhyReveal(g) {
+  // The words have not changed, so a status region would stay silent: empty it, then say them again.
+  const foot = $("spawn-foot-hint"), why = foot.textContent;
+  foot.textContent = "";
+  setTimeout(() => { if (foot.textContent === "" && foot.title) foot.textContent = why; }, 60);
   if (g.cause === "option") {
     spawnOptsFocusCustom();
     return;
