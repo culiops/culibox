@@ -904,8 +904,7 @@ type Info struct {
 	// a typed line" (launcher.AcceptsCommand): a saved command goes only there.
 	// Never set together with AgentPrompt, and not its opposite: another program
 	// has neither. From the session's own Bin, not its project's settings, which
-	// can be edited while it runs (but a session found again after CuliBox
-	// restarted gets its Bin from the project as it is then: binForMeta).
+	// can be edited while it runs (after a restart of CuliBox too: binForMeta).
 	// Filled by List only, like Claude.
 	ShellPrompt bool `json:"shell_prompt,omitempty"`
 	// CostUSD is the summed analytics cost of every conversation this session
@@ -4073,7 +4072,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	releaseDesk()  // published: a spawn of the other Desk tier sees this session as live
 
 	if sc != nil {
-		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
+		sc.put(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
@@ -5337,10 +5336,15 @@ func metaName(md sessionMeta, id string) string {
 	return md.Name
 }
 
-// binForMeta re-resolves a record's agent bin from its name (the sidecar does
-// not store it); "" while the profile is not registered yet, which ResolveBins
-// fills in later. Call it before m.mu is taken, as the launcher may be slow.
+// binForMeta is the program a recorded session was started with: a project
+// edited since does not change what a running session is. A record from before
+// the program was stored has it looked up from the project as it is now; "" while
+// the profile is not registered yet, which ResolveBins fills in later. Call it
+// before m.mu is taken, as the launcher may be slow.
 func (m *Manager) binForMeta(md sessionMeta) string {
+	if md.Bin != "" {
+		return md.Bin
+	}
 	if br, ok := m.launcher.(BinResolver); ok {
 		if b, err := br.BinFor(launcher.SpawnSpec{Agent: md.Agent}); err == nil {
 			return b
@@ -5467,10 +5471,9 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	}
 	runtime := metaRuntime(md)
 	created, _ := metaCreated(md)
-	// Re-resolve the agent bin from its name: the sidecar does not store it, and
-	// without this a session that survived a daemon restart would have an empty
-	// Bin — disabling claude-only features (usage) for every reconciled session,
-	// i.e. almost all of them under abduco persistence.
+	// Without its program a session that survived a daemon restart would have an
+	// empty Bin, which disables claude-only features (usage) for every reconciled
+	// session, i.e. almost all of them under abduco persistence.
 	bin := m.binForMeta(md)
 	// A restored bound session's box gets its broker socket back, BEFORE the
 	// session is published: the socket returns in the directory the running box

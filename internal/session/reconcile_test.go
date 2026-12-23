@@ -78,8 +78,8 @@ func TestResolveBinsAfterProfilesRegistered(t *testing.T) {
 	}
 }
 
-// TestReconcileResolvesBin: a reconciled session re-resolves its agent bin from
-// the name (the sidecar doesn't store it), so claude-only features like usage keep
+// TestReconcileResolvesBin: a session whose record is from before the program was
+// stored gets it from its project, so claude-only features like usage keep
 // working after a daemon restart. tieredLauncher.BinFor returns "claude".
 func TestReconcileResolvesBin(t *testing.T) {
 	fb := newFakeBackend()
@@ -101,6 +101,63 @@ func TestReconcileResolvesBin(t *testing.T) {
 	}
 	if s.Bin != "claude" {
 		t.Fatalf("Bin=%q, want claude (reconcile must re-resolve it)", s.Bin)
+	}
+}
+
+// TestRestartKeepsTheProgramOfTheStart: the record says which program a session
+// was started with. A project edited while its session runs must not change what
+// that session is after a CuliBox restart: a shell that then said it has an
+// agent prompt would take a pasted prompt and run it as commands.
+func TestRestartKeepsTheProgramOfTheStart(t *testing.T) {
+	const (
+		shell  = "bash"
+		claude = "/usr/local/bin/claude"
+	)
+	for _, tc := range []struct {
+		name, started, now string
+		alive              bool
+	}{
+		{"a shell whose project is now an agent", shell, claude, true},
+		{"an agent whose project is now a shell", claude, shell, true},
+		{"a stopped shell whose project is now an agent", shell, claude, false},
+		{"a stopped agent whose project is now a shell", claude, shell, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &ctlLauncher{argv: []string{"x"}, bin: tc.started}
+			fb := newFakeBackend()
+			path := filepath.Join(t.TempDir(), "sessions.json")
+			open := func() *Manager {
+				m := NewManager(l, fb, 1<<16, time.Minute)
+				if err := m.SetSidecarPath(path); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			s, err := open().Spawn(launcher.SpawnSpec{Agent: "api", Cwd: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.alive {
+				fb.seedLive(s.ID)
+			}
+			l.bin = tc.now // the project is edited, then CuliBox restarts
+			m := open()
+			t.Cleanup(func() { _ = m.Kill(s.ID) })
+			if err := m.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			m.ResolveBins()
+			for _, in := range m.List() {
+				if in.ID != s.ID {
+					continue
+				}
+				if wantShell := tc.started == shell; in.ShellPrompt != wantShell || in.AgentPrompt != !wantShell || in.Claude != !wantShell {
+					t.Fatalf("started with %s: ShellPrompt=%v AgentPrompt=%v Claude=%v", tc.started, in.ShellPrompt, in.AgentPrompt, in.Claude)
+				}
+				return
+			}
+			t.Fatal("the session is not listed after the restart")
+		})
 	}
 }
 
