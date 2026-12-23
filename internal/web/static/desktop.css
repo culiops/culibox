@@ -492,13 +492,14 @@
      so the pointer entering never moves the header (F18: the meta's room is the same in or out).
      No pointer-events while they are invisible, so a click cannot land on an icon nobody sees;
      keyboard focus reveals them like the pointer. ⛶ stays while its pane is maximized, so the way
-     back is never hidden. */
+     back is never hidden (⋯ too, when Restore pane is in its menu), and beside a visible dock, whose
+     own bar draws its Maximize always: the two title bars carry the same button. */
   .ph-ic {
     flex: none; width: 24px; height: 24px; padding: 0; overflow: hidden; opacity: 0; pointer-events: none;
     font: var(--t-md) var(--font-ui); line-height: 1; color: var(--muted); cursor: pointer;
     background: transparent; border: 0; border-radius: var(--r-ctl);
   }
-  .cell-bar:hover .ph-ic, .cell-bar:focus-within .ph-ic, .ph-ic.pin { opacity: 1; pointer-events: auto; }
+  .cell-bar:hover .ph-ic, .cell-bar:focus-within .ph-ic, .ph-ic.pin, .ph-ic.stay { opacity: 1; pointer-events: auto; }
   .ph-ic:hover { color: var(--fg); background: var(--raise); }
   .ph-ic .ui-icon { display: block; margin: auto; }
   /* A narrow header's one control is always visible, never an overlay. */
@@ -757,6 +758,19 @@
   #drawer[data-kind="files"] .dr-body { flex-direction: row; }
   #drawer:not([data-kind="files"]) .dr-tree, #drawer:not([data-kind="files"]) .dr-viewer,
   #drawer:not([data-kind="files"]) .dr-split, #drawer:not([data-kind="files"]) .dr-strip { display: none; }
+  /* No file open (data-only, app.js paintDrawerLayout): the dock is only the tree, as wide as the dock. The first file brings the
+     editor column. Folded, the 36px header has room for Close alone. Follow agent, which sits with a file's own actions, is in
+     the tree's top row meanwhile (its word clipped, as in a narrow bar). */
+  #drawer[data-only="1"] .dr-viewer, #drawer[data-only="1"] .dr-split, #drawer:not([data-only="1"]) .dr-follow { display: none; }
+  #drawer[data-only="1"] .dr-tree { flex: 1 1 0; border-left: 0; }
+  #drawer[data-only="1"] .dr-strip { flex: 1 1 0; min-width: 0; border-left: 0; } /* the dock's own border is in the 36px */
+  #drawer[data-only="1"][data-folded="1"] .dr-head { padding: 0; justify-content: center; }
+  #drawer[data-only="1"][data-folded="1"] .dr-head > :not(#drawer-x) { display: none; }
+  #drawer[data-only="1"] #drawer-hint { display: none; } /* 248px: the session's name keeps its room, and the pin beside it is the control */
+  .dr-follow { flex: none; display: flex; }
+  .dr-follow .dk-follow { position: relative; width: 24px; padding: 0; justify-content: center; }
+  .dr-follow .dk-follow:not([aria-pressed="true"]):not(:hover) { background: transparent; color: var(--muted); } /* quiet, like the row's other icons: filled read as on */
+  .dr-follow .dk-follow-t { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   /* --dr-tree is the explorer's width in px (app.js: dockLayout's treeW, which holds its minimum and the editor's floor). */
   .dr-tree {
     flex: 0 0 var(--dr-tree, 35%); min-width: 0; min-height: 0;
@@ -996,11 +1010,9 @@
   .dr-tnote { display: none; margin: 0; padding: 14px 12px; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
   #drawer[data-noroot="1"] .dr-tnote { display: block; }
   #drawer[data-noroot="1"] .dr-tree #files-pane { display: none; }
-  #drawer[data-noroot="1"] .dr-vempty { visibility: hidden; } /* "pick a file in the tree": there is none */
   .dr-viewer { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
   .dr-vhost { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .dr-vhost[hidden], .dr-vempty[hidden] { display: none; }
-  .dr-vempty { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); padding: 18px 14px; color: var(--muted); font-size: var(--t-sm); }
+  .dr-vhost[hidden] { display: none; }
   /* --- the dock's editor tabs and breadcrumbs (spec 5.4) -------- */
   /* One strip per session, over the crumbs and the viewer. The tabs scroll sideways when there are more than fit
      (dockstrip.js turns a plain wheel into that); the actions area beside them (#dock-acts, the Full toggle) never
@@ -1556,6 +1568,7 @@
   }
   .cell-body.dock-below > .pane-view { bottom: calc(var(--dock-ratio, 0.4) * 100%); }
   .cell-body.dock-right > .pane-view { right: calc(var(--dock-ratio, 0.4) * 100%); }
+  .cell-body:has(> .halfstrip) > .pane-view { bottom: 32px; }
   .pane-view:focus { outline: none; }
   /* A view whose content is not built yet: its name and the session. */
   .pv-ph { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; }
@@ -1580,11 +1593,30 @@
   .dock-below .dock-split { left: 0; right: 0; top: -4px; height: 7px; cursor: row-resize; }
   .dock-right .dock-split { top: 0; bottom: 0; left: -4px; width: 7px; cursor: col-resize; }
   .dock-split:hover, .dock-split.dragging { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+  /* One half maximized (tabs.js halfOf): the shell's dock takes the body whole and has no edge to drag, and one 32px strip
+     stands in for the hidden half, where that half was: on top for the agent, at the bottom for the shell. Amber only when the
+     hidden agent is blocked on you. */
+  .cell-body:not(.dock-below):not(.dock-right) > .dock { flex: 1 1 0; }
+  .cell-body:not(.dock-below):not(.dock-right) > .dock > .dock-split { display: none; }
+  .cell-bar[hidden], .needstrip[hidden] { display: none; }
+  .halfstrip {
+    flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 12px; min-width: 0;
+    font: 500 var(--t-sm) var(--font-ui); color: var(--muted); text-align: left; cursor: pointer;
+    background: var(--panel); border: 0; border-top: 1px solid var(--line); border-radius: 0;
+  }
+  .halfstrip.top { border-top: 0; border-bottom: 1px solid var(--line); }
+  .halfstrip.need { color: var(--amber); background: var(--amber-tint); }
+  .halfstrip > [hidden] { display: none; }
+  .hs-i { flex: none; display: flex; }
+  .hs-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hs-a { flex: none; margin-left: auto; color: var(--fg); }
+  .halfstrip:hover .hs-a { text-decoration: underline; }
+  .halfstrip:focus-visible { outline: var(--focus); outline-offset: -2px; }
   .dock-bar {
     flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; height: 28px;
     padding: 0 6px 0 12px; background: var(--panel); border-bottom: 1px solid var(--line);
   }
-  /* The icon group (Below / Right / Own pane / Hide) never shrinks and never
+  /* The icon group (Below / Right / Own pane / Maximize / Hide) never shrinks and never
      leaves the bar: the strip, the chip and the cwd give way first, the cwd
      before the others, down to nothing in a very narrow dock. */
   .dock-tabs { flex: 0 1 auto; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }

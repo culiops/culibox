@@ -166,6 +166,7 @@ function pageClosed(dlg) {
   requestAnimationFrame(() => {
     if (typeof fitAll === "function") fitAll();
     if (typeof positionDrawer === "function") positionDrawer();
+    if (typeof drawerBackLate === "function") drawerBackLate(); // Files that a maximize had hidden and Restore could not place
   });
 }
 

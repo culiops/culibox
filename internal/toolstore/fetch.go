@@ -99,7 +99,7 @@ func Fetch(ctx context.Context, d egress.PinnedDialer, rawURL, wantSHA string, l
 	}()
 	h := sha256.New()
 	p := &fetchProgress{tell: progress, total: max(resp.ContentLength, 0)}
-	n, err := fetchCopy(io.MultiWriter(f, h, p), resp, limit)
+	n, err := fetchCopy(ctx, io.MultiWriter(f, h, p), resp, limit)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -168,7 +168,7 @@ func FingerprintFrom(ctx context.Context, d egress.PinnedDialer, checksumsURL, a
 		return "", err
 	}
 	var buf bytes.Buffer
-	if _, err := fetchCopy(&buf, resp, fetchSmallBytes); err != nil {
+	if _, err := fetchCopy(ctx, &buf, resp, fetchSmallBytes); err != nil {
 		return "", err
 	}
 	found, count := "", 0
@@ -315,9 +315,9 @@ func fetchDeclared(resp *http.Response, limit int64) error {
 	return nil
 }
 
-// fetchCopy copies the body to w. More than limit bytes, or fewer than the answer
-// declared, is a refusal.
-func fetchCopy(w io.Writer, resp *http.Response, limit int64) (int64, error) {
+// fetchCopy copies the body to w. More than limit bytes, fewer than the answer
+// declared, or a ctx that ended is a refusal.
+func fetchCopy(ctx context.Context, w io.Writer, resp *http.Response, limit int64) (int64, error) {
 	sw := &fetchWriter{w: w}
 	n, err := io.Copy(sw, io.LimitReader(resp.Body, limit+1))
 	switch {
@@ -329,6 +329,8 @@ func fetchCopy(w io.Writer, resp *http.Response, limit int64) (int64, error) {
 		return 0, &Refusal{Code: CodeDownload, Detail: "cut short: " + fetchCause(err)}
 	case resp.ContentLength >= 0 && n != resp.ContentLength:
 		return 0, &Refusal{Code: CodeDownload, Detail: "cut short"}
+	case ctx.Err() != nil: // the end that was read may be the stop's own
+		return 0, &Refusal{Code: CodeDownload, Detail: "cut short: " + fetchCause(ctx.Err())}
 	}
 	return n, nil
 }

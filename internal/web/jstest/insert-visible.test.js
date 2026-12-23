@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const { insertVisible } = require("../static/insertvisible.js");
 
 // The state of a terminal that is a tab of a pane and is plainly on screen. Each row below changes what it says.
-const TAB = { name: "alpha", hidden: false, page: "", placed: "tab", full: false, paneShown: true, view: "terminal", front: "self", laidOut: true };
+const TAB = { name: "alpha", hidden: false, page: "", placed: "tab", full: false, paneShown: true, halfShown: true, view: "terminal", front: "self", laidOut: true };
 // A shell docked in a pane, showing.
 const DOCK = Object.assign({}, TAB, { placed: "dock", view: "terminal" });
 const with_ = (base, over) => Object.assign({}, base, over);
@@ -25,6 +25,8 @@ const REFUSED = [
   ["the pane shows Activity", with_(TAB, { view: "activity" }), "alpha's pane is showing Activity, not the terminal; show the terminal first"],
   ["the pane shows Access", with_(TAB, { view: "access" }), "alpha's pane is showing Access, not the terminal; show the terminal first"],
   ["another pane is maximized (this pane is detached)", with_(TAB, { paneShown: false }), "alpha's pane is hidden while another pane is maximized; show it first"],
+  ["its shell fills the pane", with_(TAB, { halfShown: false }), "alpha is hidden while its shell fills the pane; press Show both first"],
+  ["its agent fills the pane, for a docked shell", with_(DOCK, { halfShown: false }), "alpha is hidden while its agent fills the pane; press Show both first"],
   ["another pane is maximized, for a docked shell", with_(DOCK, { paneShown: false }), "alpha's pane is hidden while another pane is maximized; show it first"],
   ["an inactive stacked tab (another terminal is in front)", with_(TAB, { front: "tab" }), "alpha is a background tab in its pane; show it first"],
   ["a terminal behind a file viewer tab", with_(TAB, { front: "viewer" }), "alpha's terminal is behind a file tab in its pane; show it first"],
@@ -62,12 +64,12 @@ test("with several states at once the refusal still names one of them, never ok"
 });
 
 test("fail closed: a field the glue forgot to report refuses", () => {
-  for (const field of ["placed", "hidden", "page", "full", "paneShown", "front", "view", "laidOut"]) {
+  for (const field of ["placed", "hidden", "page", "full", "paneShown", "halfShown", "front", "view", "laidOut"]) {
     const s = Object.assign({}, TAB);
     delete s[field];
     assert.strictEqual(insertVisible(s).ok, false, "without " + field);
   }
-  for (const field of ["hidden", "page", "full", "paneShown", "front", "laidOut"]) {
+  for (const field of ["hidden", "page", "full", "paneShown", "halfShown", "front", "laidOut"]) {
     const s = Object.assign({}, DOCK);
     delete s[field];
     assert.strictEqual(insertVisible(s).ok, false, "a docked shell without " + field);

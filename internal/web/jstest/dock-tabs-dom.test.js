@@ -21,7 +21,7 @@ function page(over) {
   doc.createElement = (t) => new Node(t, doc);
   const nodes = {};
   const node = (id) => (nodes[id] = nodes[id] || Object.assign(new Node("div", doc), { id }));
-  for (const id of ["drawer", "drawer-vhost", "drawer-vempty", "dock-bar"]) node(id);
+  for (const id of ["drawer", "drawer-vhost", "dock-bar"]) node(id);
   doc.getElementById = (id) => nodes[id] || null;
   const st = { strip: [], crumbs: [], asks: [], toasts: [], timers: [], store: new Map(), revealed: [], follow: 0, made: [], answer: true, opened: [], full: false };
   const store = { getItem: (k) => (st.store.has(k) ? st.store.get(k) : null), setItem: (k, v) => { st.store.set(k, v); } };
@@ -296,7 +296,62 @@ test("closing the last tab empties the column", async () => {
   await p.ctx.dockCloseTab(p.state().active);
   assert.deepEqual(p.state().tabs, []);
   assert.equal(p.nodes["drawer-vhost"].hidden, true);
-  assert.equal(p.nodes["drawer-vempty"].hidden, false);
+});
+
+test("the dock is only the tree while its session has no file open, and is laid out again when that changes", () => {
+  const p = page();
+  const laid = [];
+  // app.js's positionDrawer, as far as this file sees it: it writes data-only from dockTreeOnly.
+  p.ctx.positionDrawer = () => { const on = p.ctx.dockTreeOnly("a"); laid.push(on); if (on) p.nodes.drawer.dataset.only = "1"; else delete p.nodes.drawer.dataset.only; };
+  p.ctx.dockRefit = () => {};
+  p.ctx.drawerPaint();
+  assert.deepEqual(laid, [true]);
+  p.ctx.drawerPaint();
+  assert.deepEqual(laid, [true], "a repaint that changes nothing lays nothing out");
+  p.show(files(2)[0]);
+  assert.deepEqual(laid, [true, false]);
+  p.show(files(2)[1]);
+  assert.deepEqual(laid, [true, false]);
+  assert.equal(p.ctx.dockTreeOnly("b"), true, "another session has none open");
+});
+
+test("the dock put aside keeps every viewer whole, edits included, and shows them again; a plain close lets clean ones go", () => {
+  const p = page();
+  const [a, b] = files(2);
+  p.show(a, { preview: false });
+  p.show(b, { preview: false });
+  const [va, vb] = p.st.made;
+  va.type();
+  const open = { open: "files", sessionId: "a" }, shut = { open: null, sessionId: "a" };
+  p.run("drawerState = { open: null, sessionId: 'a', pinned: false }");
+  p.ctx.drawerFilesApply(open, shut, true);
+  assert.equal(va.disposed || vb.disposed, false);
+  assert.equal(va.dirty(), true);
+  assert.equal(p.ctx.drawerHasUnsaved(), true, "leaving the page still asks");
+  p.run("drawerState = { open: 'files', sessionId: 'a', pinned: false }");
+  p.ctx.drawerFilesApply(shut, open);
+  assert.equal(p.st.made.length, 2, "nothing was built again");
+  assert.equal(p.nodes["drawer-vhost"].children[0], vb.el);
+  p.run("drawerState = { open: null, sessionId: 'a', pinned: false }");
+  va.discardEdits();
+  p.ctx.drawerFilesApply(open, shut);
+  assert.equal(va.disposed && vb.disposed, true);
+});
+
+test("a reload while a pane is maximized does not bring Files back: it is kept for Restore", () => {
+  const p = page();
+  const held = [];
+  p.st.store.set(KEY, JSON.stringify({ v: 1, open: true, sessions: {} }));
+  p.run("drawerState = { open: null, sessionId: null, pinned: false }; dockOpenKept = true");
+  p.ctx.cellTerminal = () => ({ id: "a" });
+  p.ctx.openDrawer = (k, sid) => held.push(["open", sid]);
+  p.ctx.maxHoldFiles = () => { held.push("hold"); };
+  p.ctx.currentMaximized = () => ({});
+  p.ctx.dockReopen();
+  assert.deepEqual(held, ["hold"]);
+  p.ctx.currentMaximized = () => null;
+  p.ctx.dockReopen();
+  assert.deepEqual(held, ["hold", ["open", "a"]]);
 });
 
 test("a tab pinned by a double-click that is not a preview changes nothing and writes nothing", () => {

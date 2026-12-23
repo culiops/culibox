@@ -178,7 +178,6 @@
             <button id="dock-blame" class="dk-blame" type="button" hidden><svg class="dk-blame-i" data-uicon="git-commit-horizontal" width="12" height="12" aria-hidden="true"></svg><span class="dk-blame-who"></span><span class="dk-blame-sep" aria-hidden="true">·</span><span class="dk-blame-when"></span><span class="dk-blame-short"></span></button>
           </div>
           <div id="drawer-vhost" class="dr-vhost" hidden></div>
-          <div id="drawer-vempty" class="dr-vempty">Open a file from the tree, or click a path in the terminal</div>
         </div>
         <div id="drawer-split" class="dr-split" role="separator" aria-orientation="vertical" aria-label="Resize the file tree" aria-controls="drawer-tree" tabindex="0" title="Drag to resize the tree, double-click to reset"></div>
         <div id="drawer-tree" class="dr-tree">
@@ -189,6 +188,7 @@
             </div>
             <button id="dock-newfile" type="button" class="btn btn-ghost btn-icon btn-sm" title="New file" aria-label="New file"><svg data-uicon="file-plus" width="14" height="14" aria-hidden="true"></svg></button>
             <button id="dock-more" type="button" class="btn btn-ghost btn-icon btn-sm" title="Explorer actions" aria-label="Explorer actions" aria-haspopup="menu" aria-expanded="false" data-menu-from="1"><svg data-uicon="ellipsis" width="14" height="14" aria-hidden="true"></svg></button>
+            <span id="dock-follow-host" class="dr-follow"></span>
             <button id="drawer-tree-fold" type="button" class="btn btn-ghost btn-icon btn-sm" title="Fold the explorer (Esc)" aria-label="Fold the explorer"><svg data-uicon="panel-right-close" width="14" height="14" aria-hidden="true"></svg></button>
             <div id="drawer-goto-list" role="listbox" aria-label="Matching files" hidden></div>
           </div>
@@ -1049,6 +1049,7 @@
   <script src="/analytics.js"></script>
   <script src="/shelldock.js"></script>
   <script src="/paneview.js"></script>
+  <script src="/halfmax.js"></script>
   <script src="/layout.js"></script>
   <script src="/treestate.js"></script>
   <script src="/panes.js"></script>

@@ -270,7 +270,9 @@ function applyDrawer(next, opts) {
   // A dirty buffer in the Files drawer's viewer asks before anything takes it
   // away (closing, another session); Cancel leaves the drawer as it is.
   // The ask is async, so this call ends here and a confirmed one comes back in.
-  if (!(opts && opts.discardOk) && typeof drawerWouldDiscard === "function" && drawerWouldDiscard(drawerState, next)) {
+  // The dock put aside (drawerAside) discards nothing: its viewers stay whole, so nothing is asked.
+  const aside = !!(opts && opts.aside);
+  if (!aside && !(opts && opts.discardOk) && typeof drawerWouldDiscard === "function" && drawerWouldDiscard(drawerState, next)) {
     drawerConfirmLeave().then((ok) => {
       if (!ok) return;
       drawerDiscard();
@@ -284,6 +286,9 @@ function applyDrawer(next, opts) {
   const keepPin = !!(next.open && prev.open && prev.pinned && next.sessionId === prev.sessionId);
   next = { open: next.open, sessionId: next.sessionId, pinned: next.pinned === undefined ? keepPin : !!next.pinned && !!next.open };
   drawerState = next;
+  if (next.open) drawerHeld = null;
+  // Opened, by hand or by Restore: whatever a maximize still meant to bring back is on screen now (tabs.js).
+  if (next.open && typeof maxFilesTaken === "function") maxFilesTaken();
   // The explorer is the right column of the Files body; the viewer column beside it
   // is filesdrawer.js's.
   if (next.open === "files") moveIntoDrawer($("files-pane"), $("drawer-tree") || body);
@@ -296,13 +301,52 @@ function applyDrawer(next, opts) {
   paintDrawerHead();
   positionDrawer();
   if (next.open === "files") drawerRootTree(next.sessionId, !!(opts && opts.explicitRoot));
-  if (typeof drawerFilesApply === "function") drawerFilesApply(prev, next);
+  if (typeof drawerFilesApply === "function") drawerFilesApply(prev, next, aside);
   for (const c of cells) paintDrawerTabs(c);
   dockRefit(); // the grid gained or lost the dock's width
   // What the caller wanted done once the dock is there (filesdrawer.js dockOpenFile: show a file). It rides in opts through
   // every held path above (a discard ask, a page that had to close), so it runs when the open really happened, and never
   // when the user said Cancel.
   if (opts && typeof opts.after === "function") opts.after();
+}
+
+// drawerAside: a pane, or half of one, is being maximized (tabs.js): Files goes out of the way, hidden and not closed. Every
+// viewer stays alive with its edits, and nothing is asked. Returns what was open, for drawerBack: {sid, pinned}, or null.
+function drawerAside() {
+  if (!drawerDesktop()) return null;
+  if (!drawerState.open) { // or still waiting to come back (drawerBack): this maximize takes it over
+    const held = drawerHeld;
+    drawerHeld = null;
+    return held;
+  }
+  const was = { sid: drawerState.sessionId, pinned: !!drawerState.pinned };
+  applyDrawer({ open: null, sessionId: was.sid }, { aside: true });
+  return was;
+}
+
+// drawerBack: Restore brings Files back as drawerAside left it; `files` is what that returned, or true after a reload, when
+// only "it was open" is known. It opens on the focused pane's session, as an unpinned dock follows focus anyway, except where
+// it was pinned to a live session or holds unsaved edits: then on its own, and the usual follow (syncFocusedTree) asks about the edits
+// when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
+// While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate.
+let drawerHeld = null;
+function drawerBack(files) {
+  if (!files || drawerState.open) return;
+  if (!drawerDesktop() || !dockMeasure()) { drawerHeld = files; dockKeepOpen(); return; }
+  const was = files === true ? { sid: null, pinned: false } : files;
+  const here = (cellTerminal(focusedCell) || {}).id || null;
+  const pinned = !!(was.pinned && drawerLiveSids().includes(was.sid));
+  const edits = was.sid !== null && drawerHasUnsaved();
+  const sid = pinned || edits || !here ? was.sid : here;
+  if (dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
+  applyDrawer({ open: "files", sessionId: sid, pinned });
+  if (sid !== here) syncFocusedTree();
+}
+
+// drawerBackLate: the page closed or the window changed size: a held dock comes back, unless something is maximized again
+// (which then holds it: drawerAside).
+function drawerBackLate() {
+  if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld);
 }
 
 // drawerRootTree roots the tree at the drawer's session. A header tab press
@@ -500,7 +544,9 @@ function dockMeasure() {
 // folded strip, and whether the panes can keep their floors at all. When they cannot, the dock opens in Full mode over
 // them (data-forced: the same overlay as Full, so no terminal is resized to nothing) and dockFullLayout divides the pane
 // area. Forced Full mode lasts only while it is needed: the pushed dock comes back when there is room, and a Full
-// pressed before that does not survive it. `over` = {dockShare?, treeShare?} is a drag in progress, not yet stored.
+// pressed before that does not survive it. `over` = {dockShare?, treeShare?, treePx?} is a drag in progress, not yet stored.
+// With no file open (dockTreeOnly) the dock is only the tree: data-only drops the editor column, dockTreeLayout sizes it, and
+// it is never in Full mode.
 function paintDrawerLayout(avail, over) {
   const dr = $("drawer");
   const body = $("drawer-body");
@@ -508,7 +554,12 @@ function paintDrawerLayout(avail, over) {
   const o = over || {};
   const dockShare = o.dockShare !== undefined ? o.dockShare : drawerSize.width;
   const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
-  const plan = (treeOpen) => dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treeOpen });
+  const treePx = o.treePx !== undefined ? o.treePx : drawerSize.only;
+  const only = dockTreeOnly(drawerState.sessionId);
+  if (only) dr.dataset.only = "1";
+  else delete dr.dataset.only;
+  const plan = (treeOpen) => only ? dockTreeLayout({ avail, cols: dockCols(), treePx, treeOpen })
+    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treePx, treeOpen });
   const base = plan(false);
   // What the strip is at, apart from any ask: a resize that changes it spends an explorer opened from the strip.
   const fold = base.full ? "full" : base.treeFolded ? "folded" : "open";
@@ -520,7 +571,7 @@ function paintDrawerLayout(avail, over) {
   const lay = open ? plan(true) : base;
   if (lay.full) {
     if (dr.dataset.forced !== "1") paintDrawerMax(true, true);
-  } else if (dr.dataset.forced === "1") {
+  } else if (dr.dataset.forced === "1" || (only && dr.dataset.max === "1")) {
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
@@ -541,13 +592,14 @@ function paintDrawerLayout(avail, over) {
   if (typeof dockRevealSync === "function") dockRevealSync();
 }
 
-// dockForcesFull: would the dock, opened now, land in forced Full mode (dockLayout full)? What the first paint of an open
+// dockForcesFull: would the dock, opened now for session `sid`, land in forced Full mode (dockLayout full)? What the first paint of an open
 // dock would decide, asked before opening: the pane area is measured with the dock closed, which is the same width the open
 // dock divides. A grid that cannot be measured (a page hides it) is a yes: not knowing is not a reason to cover the terminals.
-function dockForcesFull() {
+function dockForcesFull(sid) {
   const m = dockMeasure();
   if (!m) return true;
-  return dockLayout({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treeShare: dockTreeShare(), treeOpen: false }).full;
+  if (dockTreeOnly(sid)) return false; // only the tree: it folds, it never covers the panes
+  return dockLayout({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treeShare: dockTreeShare(), treePx: drawerSize.only, treeOpen: false }).full;
 }
 
 // positionDrawer: sizes the dock. It is a column beside the pane grid (desktop.css), so nothing is hung under a pane's
@@ -703,12 +755,25 @@ function setSplitAria(el, r, kind) {
   el.setAttribute("aria-valuenow", String(a.now));
   el.setAttribute("aria-valuemin", String(a.min));
   el.setAttribute("aria-valuemax", String(a.max));
+  el.setAttribute("aria-valuetext", a.now + "%");
 }
 
 // paintDrawerSize: the separators' aria values, from what positionDrawer drew.
 function paintDrawerSize() {
   setSplitAria($("drawer-split"), drawnShare("tree"), "tree");
-  setSplitAria($("drawer-edge"), drawnShare("width"), "width");
+  const edge = $("drawer-edge");
+  if (!edge || !dockOnlyTree()) { setSplitAria(edge, drawnShare("width"), "width"); return; }
+  const px = dockDrawn.dockW;
+  edge.setAttribute("aria-valuenow", String(Math.max(TREE_ONLY_MIN, px)));
+  edge.setAttribute("aria-valuemin", String(TREE_ONLY_MIN));
+  edge.setAttribute("aria-valuemax", String(TREE_ONLY_MAX));
+  edge.setAttribute("aria-valuetext", px + " pixels");
+}
+
+// dockOnlyTree: is the dock drawn as only the tree now (paintDrawerLayout)? Its edge then sets the tree-only width, in px.
+function dockOnlyTree() {
+  const dr = $("drawer");
+  return !!dr && dr.dataset.only === "1";
 }
 
 function setDrawerSize(next) {
@@ -734,10 +799,9 @@ function dockTreeFromPointer(body, x) {
 function wireDrawerSplit(el, kind) {
   if (!el) return;
   const width = kind === "width";
-  const paintLive = (avail, r) => {
-    paintDrawerLayout(avail, width ? { dockShare: r } : { treeShare: r });
-    paintDrawerSize();
-  };
+  // What the separator sets: the dock's edge is the dock's share, or the tree's own px while there is only the tree.
+  const only = () => width && dockOnlyTree();
+  const stored = (v, px) => Object.assign({}, drawerSize, px ? { only: v } : { [kind]: v });
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || el.classList.contains("dragging")) return; // one drag at a time
     const m = dockMeasure();
@@ -748,13 +812,15 @@ function wireDrawerSplit(el, kind) {
     el.classList.add("dragging");
     // The dock's width is a share of the pane area, which the pointer is measured against from the area's right edge.
     const rect = width ? { left: m.left, width: m.avail } : $("drawer-body").getBoundingClientRect();
+    const px = only();
     let r = null;
     const move = (ev) => {
       if (ev.pointerId !== pid) return;
-      const v = width ? drawerWidthFromPointer(rect, ev.clientX) : dockTreeFromPointer(rect, ev.clientX);
+      const v = px ? treeOnlyFromPointer(rect, ev.clientX) : width ? drawerWidthFromPointer(rect, ev.clientX) : dockTreeFromPointer(rect, ev.clientX);
       if (v === null) return;
       r = v;
-      paintLive(m.avail, r);
+      paintDrawerLayout(m.avail, px ? { treePx: r } : width ? { dockShare: r } : { treeShare: r });
+      paintDrawerSize();
     };
     const up = (ev) => {
       if (ev.pointerId !== pid) return;
@@ -764,7 +830,7 @@ function wireDrawerSplit(el, kind) {
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("lostpointercapture", up);
-      if (r !== null) setDrawerSize(Object.assign({}, drawerSize, { [kind]: r }));
+      if (r !== null) setDrawerSize(stored(r, px));
       else dockRefit();
     };
     el.addEventListener("pointermove", move);
@@ -775,17 +841,17 @@ function wireDrawerSplit(el, kind) {
     el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("dblclick", () => {
-    setDrawerSize(Object.assign({}, drawerSize, width ? { width: null } : { tree: TREE_DEFAULT }));
+    setDrawerSize(stored(only() || width ? null : TREE_DEFAULT, only()));
   });
   el.addEventListener("keydown", (e) => {
     // The explorer is on the splitter's right, so its arrows are the mirror of drawersize.js's (written for a left-hand
     // tree): ArrowLeft grows it. The dock's edge already means what stepSplit says (ArrowLeft grows).
     const key = width ? e.key : e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
     // From what is drawn: a stored share the floors held back would otherwise take presses that move nothing.
-    const v = stepSplit(null, key, kind, drawnShare(kind));
+    const v = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
     if (v === null) return;
     e.preventDefault();
-    setDrawerSize(Object.assign({}, drawerSize, { [kind]: v }));
+    setDrawerSize(stored(v, only()));
   });
 }
 
@@ -834,6 +900,7 @@ function dockShowTerminal(then) {
     const cell = term ? cells.find((c) => c.tabs.includes(term)) : null;
     if (cell) {
       setFocusedCell(cell);
+      if (halfOf(cell) === "shell") maxEnd(); // the terminal asked for is the hidden half
       if (cellTerminal(cell) === term) term.grabFocus();
     }
     if (typeof then === "function") then();
@@ -1739,7 +1806,7 @@ function showShortcuts() {
   // Next that needs you works where the sidebar groups are, so the phone's dialog does not list it.
   // The F6 region cycle has no regions to walk on a phone either.
   // The dock's Full mode is the desktop's too.
-  const desktopOnly = ["session.nextNeeds", "ui.regionNext", "ui.regionPrev", "dock.showTerminal"].map((id) => scEntry(id).label);
+  const desktopOnly = ["session.nextNeeds", "pane.maximize", "ui.regionNext", "ui.regionPrev", "dock.showTerminal"].map((id) => scEntry(id).label);
   const rows = helpRows(IS_MAC).filter((r) => !desktopOnly.includes(r.label));
   return askDialog({
     title: "Keyboard shortcuts",
@@ -9859,6 +9926,7 @@ function initSettings() {
 // runs first. Without it fitAll measures at the old dock width and the grid's ResizeObserver refits a frame later at
 // the new one, which sends the PTY two sizes for one drag step. The phone has no dock and does not run it.
 window.addEventListener("resize", () => { if (drawerState.open && drawerDesktop()) positionDrawer(); });
+window.addEventListener("resize", drawerBackLate);
 window.addEventListener("resize", fitAll);
 // The desktop's empty grid says "Start"; index.html keeps the phone's "Spawn" (founder call 1, Plan 7).
 {
@@ -10213,7 +10281,9 @@ function regionEls() {
   const page = typeof pageNow !== "undefined" && pageNow ? pageNow.dlg : null;
   if (page && regionShown(page)) out.page = page;
   else if (cellVisible(cell)) {
-    if (regionShown(cell.bar)) out.header = cell.bar;
+    // With the shell maximized the pane has no header; its write banner, when there is one, still has something to press.
+    const head = [cell.bar, cell._elev].find(regionShown);
+    if (head) out.header = head;
     if (cellTerminal(cell)) out.terminal = cell.body;
   }
   if (regionShown($("drawer"))) out.drawer = $("drawer");
@@ -10249,7 +10319,7 @@ function regionFocus(name, els) {
     target = (strip && strip.querySelector(REGION_FOCUSABLE)) || els.header.querySelector(REGION_FOCUSABLE);
     if (target && strip && strip.contains(target)) ring = strip;
   } else if (name === "terminal") {
-    const tab = cell.view !== "terminal" ? null : focusedTerminal() || cellTerminal(cell);
+    const tab = cell.view !== "terminal" && halfOf(cell) !== "shell" ? null : focusedTerminal() || cellTerminal(cell);
     if (tab && tab.term) { tab.term.focus(); target = document.activeElement; }
     else if (cell._viewHost) { cell._viewHost.focus({ preventScroll: true }); target = document.activeElement; }
   } else if (name === "drawer") {
@@ -10301,6 +10371,17 @@ bindShortcut("shell.below", (e) => {
   if (!cellVisible(focusedCell)) return false; // before the repeat check: a hidden cell answers the same held or not
   if (e.repeat) return true;
   spawnShellIn(focusedCell, "dock");
+  return true;
+});
+
+// Mod+Shift+Enter -> the half of the focused pane that has the keyboard fills it, or both halves again (tabs.js toggleHalf).
+// With no dock there are no halves: the pane is maximized as a whole. Not on a phone, nor with no pane on screen.
+bindShortcut("pane.maximize", (e, ctx) => {
+  if (ctx.mobile || !cellVisible(focusedCell)) return false;
+  if (e.repeat) return true;
+  const c = focusedCell;
+  if (c._dockShell()) toggleHalf(c, c.focusedShell() ? "shell" : "agent");
+  else toggleMax(c);
   return true;
 });
 

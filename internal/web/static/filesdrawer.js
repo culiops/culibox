@@ -73,6 +73,20 @@ function dockSetState(sid, st) {
   dockSaveSoon();
 }
 
+// dockTreeOnly: does the session's dock hold no file? Then there is no editor column: the dock is only the tree
+// (app.js paintDrawerLayout).
+function dockTreeOnly(sid) { return !dockStateOf(sid).active; }
+
+// dockLayoutSync lays the open dock out again when the shown session's first file opened or its last one closed. Before a
+// viewer is mounted, so an editor is never measured in a column that is not drawn.
+function dockLayoutSync() {
+  const dr = drawerEl("drawer");
+  if (!dr || dr.hidden || drawerState.open !== "files" || typeof positionDrawer !== "function") return;
+  if ((dr.dataset.only === "1") === dockTreeOnly(drawerState.sessionId)) return;
+  positionDrawer();
+  dockRefit(); // the panes gained or lost the difference
+}
+
 function dockViewerList() { return [...dockViewers.values()]; }
 
 // dockHolder: the dock's viewer that is `v` or holds it (an EditorTab mounts a DockFileView for an image, a video, a PDF or a binary file,
@@ -358,6 +372,7 @@ function dockShow(o) {
   const host = drawerEl("drawer-vhost");
   if (!host || drawerState.open !== "files") { drawerPaint(); return; }
   const sid = drawerState.sessionId;
+  dockLayoutSync();
   if (dockViewers.size && dockViewersSid !== sid) dockParkAll(); // callers have passed the dirty gate (null is a session too: a pane of files)
   const st = dockStateOf(sid);
   const tab = dockTabsOf(st).find((t) => t.key === st.active) || null;
@@ -379,11 +394,12 @@ function dockShow(o) {
 
 // dockParkAll lets go of the viewers of the shown session, remembering each one's
 // scroll for when it comes back. `keepDirty` (the crossing into mobile) keeps a
-// viewer that holds an edit, detached and whole, instead.
-function dockParkAll(keepDirty) {
+// viewer that holds an edit, detached and whole, instead; `keepAll` (the dock put
+// aside while a pane is maximized, app.js drawerAside) keeps every one.
+function dockParkAll(keepDirty, keepAll) {
   dockSyncScroll(dockViewersSid);
   for (const [key, v] of [...dockViewers]) {
-    if (keepDirty && dockDirtyKey(key)) {
+    if (keepAll || (keepDirty && dockDirtyKey(key))) {
       v.onHide(); // its view is saved and its ⋯ leaves the bar: the buffer stays, detached
       v.el.remove();
       continue;
@@ -608,19 +624,30 @@ function dockAdopt(map) {
   if (drawerState.open === "files") dockShow();
 }
 
+// dockKeepOpen: the layout says Files was open, hidden by a maximize that this load does not restore (tabs.js restoreLayout,
+// before dockReopen): it comes back as a dock that was open.
+function dockKeepOpen() {
+  if (drawerState.open === "files") return;
+  dockOpenKept = true;
+  dockSaveSoon();
+}
+
 // dockReopen: the dock was open when the page went away (the flag dockRestore kept), so it comes back open, on the
 // focused pane's session, through the normal open path (openDrawer: the dirty gate, the tree root, positionDrawer).
 // restoreBoot calls it after the layout is restored, because the focused pane is not known before. It holds back,
 // leaving the stored flag as it is (dockOpenKept), when there is nothing to show it for (no focused session), on the
 // phone (it has no dock), when a page view is open, and when the dock would not fit beside the panes (dockForcesFull): a
-// reload must not bring the terminals back covered by a Full-mode dock.
+// reload must not bring the terminals back covered by a Full-mode dock. While a pane, or half of one, is maximized Files
+// stays away too, and Restore brings it back (tabs.js maxHoldFiles).
 function dockReopen() {
   if (!dockOpenKept || !drawerDesktop()) return;
   // A page the user opened while the boot was still running (Settings, Audit) is theirs: openDrawer would close it, so the
   // dock stays closed on this load and the stored flag stays true (dockOpenKept), for the next one.
   if (typeof currentPage === "function" && currentPage()) return;
   const term = typeof cellTerminal === "function" ? cellTerminal(focusedCell) : null;
-  if (!term || !term.id || dockForcesFull()) return;
+  if (!term || !term.id) return;
+  if (typeof currentMaximized === "function" && currentMaximized()) { maxHoldFiles(); return; }
+  if (dockForcesFull(term.id)) return;
   openDrawer("files", term.id);
 }
 
@@ -640,13 +667,13 @@ if (typeof window !== "undefined" && window.addEventListener) {
 
 // drawerFilesApply: the drawer state changed from `prev` to `next` (app.js's
 // applyDrawer and drawerFollowFocus, after the dirty gate). Leaving the
-// session's Files view parks its viewers; arriving shows the new session's tabs.
-function drawerFilesApply(prev, next) {
+// session's Files view parks its viewers (`aside`: hides them, kept whole); arriving shows the new session's tabs.
+function drawerFilesApply(prev, next, aside) {
   const was = !!prev && prev.open === "files";
   const now = !!next && next.open === "files";
   const moved = !prev || !next || prev.sessionId !== next.sessionId;
   if (was && (!now || moved)) {
-    dockParkAll(); drawerGoReset();
+    dockParkAll(false, aside); drawerGoReset();
     if (prev.sessionId) drawerChangedFiles.delete(prev.sessionId);
   }
   if (now && (!was || moved)) { drawerPaintChanged(); drawerLoadChanged(next.sessionId); }
@@ -1050,9 +1077,8 @@ function drawerPaint(fromViewer) {
   const v = drawerState.open === "files" && dockViewersSid === drawerState.sessionId && active ? dockViewers.get(active) || null : null;
   if (v && fromViewer !== true) v.toolbarApi.paint();
   const host = drawerEl("drawer-vhost");
-  const empty = drawerEl("drawer-vempty");
   if (host) host.hidden = !v;
-  if (empty) empty.hidden = !!v;
+  dockLayoutSync();
   dockRender();
   // The Changes section follows the session and the box flag set above, and asks for what a dock that has just opened lacks.
   if (typeof dockChangesRefresh === "function") dockChangesRefresh();

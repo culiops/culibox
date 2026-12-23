@@ -31,8 +31,8 @@ test("the viewer column is the strip, then the crumbs, then the viewer, then the
   const html = read("index.html");
   const col = html.slice(html.indexOf('id="drawer-viewer"'), html.indexOf('id="drawer-split"'));
   const at = (id) => col.indexOf('id="' + id + '"');
-  for (const id of ["dock-bar", "dock-tabs", "dock-acts", "dock-crumbs", "dock-trail", "dock-edited", "drawer-vhost", "drawer-vempty"]) assert.ok(at(id) > 0, "#" + id + " is in the viewer column");
-  assert.ok(at("dock-bar") < at("dock-crumbs") && at("dock-crumbs") < at("drawer-vhost") && at("drawer-vhost") < at("drawer-vempty"));
+  for (const id of ["dock-bar", "dock-tabs", "dock-acts", "dock-crumbs", "dock-trail", "dock-edited", "drawer-vhost"]) assert.ok(at(id) > 0, "#" + id + " is in the viewer column");
+  assert.ok(at("dock-bar") < at("dock-crumbs") && at("dock-crumbs") < at("drawer-vhost"));
   assert.ok(at("dock-tabs") < at("dock-acts") && at("dock-acts") < at("dock-crumbs"), "the actions area is beside the tabs, in the bar");
   assert.ok(at("dock-bar") < at("dock-conflict") && at("dock-conflict") < at("dock-crumbs"), "the conflict bar's slot is between the strip and the crumbs (mockup B4)");
   assert.match(col, /id="dock-tabs"[^>]*role="tablist"/);

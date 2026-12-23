@@ -30,6 +30,7 @@ function visIds(over) {
     cellTerminal: (c) => c.term || null,
     currentMaximized: () => box.maximized,
     currentPage: () => box.page,
+    halfOf: (c) => c.half || null,
   }, over || {});
   const ctx = vm.createContext(box);
   vm.runInContext(cutFunction(read("tabs.js"), "visibleSessionIds"), ctx);
@@ -43,6 +44,13 @@ test("visibleSessionIds: the terminal of every shown pane", () => {
 
 test("visibleSessionIds: a maximized pane hides the others", () => {
   const max = cell("b");
+  assert.deepStrictEqual(visIds({ cells: [cell("a"), max], maximized: max })(), ["b"]);
+});
+
+test("visibleSessionIds: an agent behind its strip while its shell fills the pane is not on screen, so its need still counts", () => {
+  const max = Object.assign(cell("b"), { half: "shell" });
+  assert.deepStrictEqual(visIds({ cells: [cell("a"), max], maximized: max })(), []);
+  max.half = "agent";
   assert.deepStrictEqual(visIds({ cells: [cell("a"), max], maximized: max })(), ["b"]);
 });
 
