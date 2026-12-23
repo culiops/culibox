@@ -890,3 +890,27 @@ func TestConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Two entries of one conversation that say different things of its start: which
+// one is right is not known, so neither is.
+func TestRekeyConflictKeepsNoOtherFacts(t *testing.T) {
+	s := Open(path(t))
+	from, to := HostPlace("claude-box"), HostPlace("default")
+	put := func(p Place, id, launch string) {
+		e := entry(p, id, 0)
+		e.Launch = json.RawMessage(launch)
+		s.Put(e)
+	}
+	put(from, "same", `{"a":1}`)
+	put(to, "same", `{"a":1}`)
+	put(from, "differs", `{"a":1}`)
+	put(to, "differs", `{"a":2}`)
+	put(from, "unknown", `null`)
+	put(to, "unknown", `{"a":2}`)
+	s.Rekey(from, to)
+	for id, want := range map[string]string{"same": `{"a":1}`, "differs": "", "unknown": ""} {
+		if e, _ := s.Get(to, id); string(e.Launch) != want {
+			t.Errorf("%s: launch %s, want %q", id, e.Launch, want)
+		}
+	}
+}

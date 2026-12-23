@@ -500,7 +500,7 @@ func (s *Store) Remove(p Place, id string) {
 }
 
 // Rekey moves the entries of one place to another of the same kind; an entry
-// already at to wins. A Host entry takes the account of to. A box key does not
+// already at to wins, and loses its launch facts when the two differ in them. A Host entry takes the account of to. A box key does not
 // name its account, so for box places Account stays and the caller maps it.
 func (s *Store) Rekey(from, to Place) {
 	if from == to || to.runtime() == "" || from.runtime() != to.runtime() {
@@ -509,7 +509,11 @@ func (s *Store) Rekey(from, to Place) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, r := range s.places[from] {
-		if s.places[to][id] == nil {
+		if won := s.places[to][id]; won != nil {
+			if !bytes.Equal(won.Launch, r.Launch) {
+				won.Launch = nil
+			}
+		} else {
 			e := r.Entry
 			e.Place = to
 			if name, ok := strings.CutPrefix(string(to), hostPrefix); ok {
