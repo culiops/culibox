@@ -415,16 +415,15 @@ function pastResume(row, trigger) {
   });
 }
 
-// psForm: New session, filled in and partly locked, with why it asks: openSpawnDialog's resume prefill. spawnResumePayload says that the
-// form knows it; without it nothing opens, since a plain New session would start something else.
+// psForm: New session, filled in and partly locked, with why it asks (spawnresume.js).
 async function psForm(row, reason) {
-  if (typeof globalThis.spawnResumePayload !== "function") { psRefused(row, reason); return null; }
   let d = null;
   try { d = await api(psItemPath(row), { timeoutMs: PS_READ_TIMEOUT_MS }); } catch (e) { psRefused(row, psRefusal(e).text); return null; }
   const form = d && d.form;
   // It changed since the list was read: what the server says of it now.
   if (!form) { psRefused(row, psText(d && d.reason) || reason); return null; }
-  await openSpawnDialog(psText(form.agent), { resume: { place: row.place, id: row.id, title: psTitle(row), reason: reason || psText(form.reason), form } });
+  const opened = await openSpawnDialog(psText(form.agent), { resume: { place: row.place, id: row.id, title: psTitle(row), reason: reason || psText(form.reason), form } });
+  if (opened === false && !chPhone()) psRefused(row, "Another session is starting. Try again when it is open.");
   return null;
 }
 

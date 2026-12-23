@@ -388,21 +388,21 @@ test("New session here opens New session on the folder, with the project only wh
   assert.deepStrictEqual(t.box.posts, []);
 });
 
-test("a row that needs the form: without Task 11's form nothing opens and nothing starts, and the reason is on the row", async () => {
-  const t = make({ rows: [R(1, { state: "form", reason: "From before CuliBox kept this list" }), R(2)], post: () => { throw err(423, "store_locked", "the credential store is locked"); } });
+test("New session that does not open (another start is under way): the row says so, and nothing starts", async () => {
+  const form = { agent: "culipulse", agent_locked: true, cwd: "/home/user/culipulse", runtime: "box", clone: false, account: "", options: {}, name: "", reason: "" };
+  const t = make({ rows: [R(1, { state: "form", reason: "From before CuliBox kept this list" })], item: () => ({ form }) });
+  t.box.openSpawnDialog = async () => false;
   await t.open();
   t.act("T1").click();
-  t.act("T2").click();
   await settle();
-  assert.deepStrictEqual(t.text("ps-why"), ["From before CuliBox kept this list", "The credential store is locked"]);
-  assert.deepStrictEqual([t.box.dialogs, t.box.posts.length], [[], 1]);
+  assert.deepStrictEqual(t.text("ps-why"), ["Another session is starting. Try again when it is open."]);
+  assert.deepStrictEqual(t.box.posts, []);
 });
 
 test("with the form: New session gets the server's form, and the sentence that asked for it", async () => {
   const form = { agent: "culipulse", agent_locked: true, cwd: "/home/user/culipulse", runtime: "box", clone: false, account: "default", options: {}, name: "", reason: "old words" };
   let item = { form };
   const t = make({ rows: [R(1, { state: "form", reason: "Permission mode is now Bypass" }), R(2)], item: () => item, post: () => { throw err(409, "needs_form", "this Host run would now drop GitHub"); } });
-  t.box.spawnResumePayload = () => {};
   await t.open();
   t.act("T1").click();
   await settle();

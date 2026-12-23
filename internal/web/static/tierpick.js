@@ -308,6 +308,7 @@ function tierGitHere() {
 // tierConvertNow: Start would send a clone from a profile with no copy yet, so the private-copy dialog comes first (desktop cards).
 // The submit's card path reads it: the phone's Start keeps its own way in (a needs_copy refusal), tierPhoneConvertNow.
 function tierConvertNow() {
+  if (globalThis.spawnResume) return false; // a past conversation runs where it ran
   const el = $("tierpick");
   return !!el && drawerDesktop() && boxRuntime !== "" &&
     tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: el.dataset.value });
@@ -453,15 +454,16 @@ function tierOwnRadios(groups) {
 
 // tierCard: one radio for one model card: the title and its one line. A div with role="radio", not a button, and nothing
 // interactive inside it: the picked Host card's lines, Change and its radios are drawn after the radiogroup (#tierpick-host), and
-// `joined` lets that block read as the card's lower half (R17). Click, Space or Enter picks an enabled card; a disabled one is out
+// `joined` lets that block read as the card's lower half (R17). `locked`: a past conversation's tier, shown and
+// not to be picked. Click, Space or Enter picks an enabled card; a disabled one is out
 // of the tab order and says why in its line and tooltip. It reads the card and never changes it.
-function tierCard(c, joined) {
+function tierCard(c, joined, locked) {
   // tp-host is the one card with a class of its own; tp-joined says its lines are drawn under it, which desktop.css joins to it.
-  const b = tierEl("div", "tp" + (c.key === "host" ? " tp-host" : "") + (c.on ? " on" : "") + (c.disabled ? " dis" : "") + (joined ? " tp-joined" : ""));
+  const b = tierEl("div", "tp" + (c.key === "host" ? " tp-host" : "") + (c.on ? " on" : "") + (c.disabled ? " dis" : "") + (joined ? " tp-joined" : "") + (locked ? " locked" : ""));
   b.setAttribute("role", "radio");
   b.setAttribute("aria-checked", c.on ? "true" : "false");
   b.dataset.tpFocus = "card-" + c.key;
-  if (c.disabled) {
+  if (c.disabled || locked) {
     b.setAttribute("aria-disabled", "true");
     if (c.why) b.title = c.why;
   } else {
@@ -520,11 +522,38 @@ function tierDocLink(show) {
   if (a) slot.replaceChildren(a); else slot.replaceChildren();
 }
 
+// tierResumePick: a past conversation's tier: its one card, with nothing to press. It is drawn as it was recorded, whatever the project
+// or this machine would offer now: the reason above the form and the gate say when it no longer runs. A Host card keeps its lines and
+// Change, which is about the logins of this run and not about where it runs.
+function tierResumePick(el, rs) {
+  const focus = tierFocusKey();
+  const key = rs.where.runtime === "host" ? "host" : rs.where.clone ? "clone" : "box";
+  const p = currentProfile() || {};
+  el.dataset.value = key;
+  const own = spawnOwnLoginPicked();
+  const m = tierModel({
+    // A copy's folder is the conversation's own, so its card is on.
+    profile: Object.assign({}, p, { clone_of: key === "clone" ? rs.cwd : "", host_block: "" }), cwd: rs.cwd, home: window.HOME_DIR || "",
+    picked: key, vmStopped: tierVmStopped, short: shortPath, git: null, conns: typeof awscEntries !== "undefined" ? awscEntries : [], ownLogin: own,
+  });
+  const card = m.cards.find((c) => c.key === key);
+  const lines = key === "host" ? tierHostLines(m.host, spawnOwnLoginView()) : null;
+  spawnOwnLoginShown("desktop", lines ? own : null);
+  el.replaceChildren(tierCard(Object.assign({}, card, { dflt: false }), !!lines, true));
+  tierHostBlock(lines);
+  tierNone = "";
+  tierRefocus(focus);
+  tierStartLine(); // nothing is made: the line goes
+  syncCritRmRow();
+  if (typeof syncSpawnGate === "function") syncSpawnGate();
+}
+
 // renderTierPick: redraw the three cards from the live dialog. Not drawn without a box layer.
 function renderTierPick() {
   const el = $("tierpick");
   if (!el) return;
   tierDocLink(!!boxRuntime && drawerDesktop());
+  if (globalThis.spawnResume) { tierResumePick(el, globalThis.spawnResume); return; }
   if (!boxRuntime) {
     // No box layer: nothing is drawn, and nothing of an earlier draw stays.
     el.replaceChildren();
@@ -651,6 +680,7 @@ function tierShownRuntime() {
 // tierPick: a click on a card. Box · in place on a clone profile whose workspace is the clone dir moves the workspace to the repo
 // the clone was made from (that is what "in place" edits), in the field and in the request.
 function tierPick(key) {
+  if (globalThis.spawnResume) return;
   // #375: the kinds put on this machine's login belong to one stay on Host: a runtime change forgets them.
   if (tierWhere(key).runtime !== tierShownRuntime()) spawnOwnLoginReset();
   tierPicked = key;
@@ -674,6 +704,7 @@ function tierPick(key) {
 
 // tierSegChanged: the phone's seg changed. Host is host; Box keeps a clone card.
 function tierSegChanged(v) {
+  if (globalThis.spawnResume) return;
   if (v !== tierShownRuntime()) spawnOwnLoginReset(); // #375, as tierPick
   // Box keeps a clone card: the one picked, or the one the cards show (a tap on the seg's selected Box fires this too).
   const el = $("tierpick");
@@ -702,6 +733,7 @@ function tierApplyRuntime(rt, clone) {
 // spawnWhere: the ONE reader of where the dialog's session runs. No box layer: {}, nothing about the tier is sent. The desktop reads
 // the cards ({runtime, clone}); the phone reads its seg, runtime only, so the profile still decides clone.
 function spawnWhere() {
+  if (globalThis.spawnResume) return globalThis.spawnResume.where;
   if (!boxRuntime) return {};
   if (drawerDesktop()) return tierWhere($("tierpick").dataset.value);
   const v = segValue($("runtime-seg"));
@@ -718,6 +750,7 @@ function tierHostFullAccess(profile, entries) {
 
 // spawnCwdFor: the folder the request names. A clone session starts in the profile's clone dir; every other card in the workspace.
 function spawnCwdFor(w) {
+  if (globalThis.spawnResume) return globalThis.spawnResume.cwd;
   if (w && w.clone) return (currentProfile() || {}).default_cwd || getCwd();
   return getCwd();
 }

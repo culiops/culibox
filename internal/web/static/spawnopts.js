@@ -14,7 +14,7 @@ function spawnOptsDep(name, file) {
 
 // SPAWN_DESK_ORDER: #spawn's rows as the desktop draws them (desktop.css `order`), by id (the last has only a class). spawnOptsPlace
 // puts the DOM in this order, so Tab goes from Change into what it opened. index.html's own order is the phone's.
-const SPAWN_DESK_ORDER = ["spawn-err", "spawn-agent-row", "spawn-nobox", "spawn-ws-row", "runtime-row", "spawn-prompt-row", "spawn-account-row",
+const SPAWN_DESK_ORDER = ["spawn-err", "spawn-resume", "spawn-agent-row", "spawn-nobox", "spawn-ws-row", "runtime-row", "spawn-prompt-row", "spawn-account-row",
   "spawn-share-hint", "spawn-acct-hint", "spawn-acct-paste", "spawn-opts", "spawn-name-row", "effort-row", "spawn-adv", "spawn-replies-row",
   "spawn-opt-notes", "spawn-warn-row", "spawn-carry-note", "spawn-reach", "spawn-unlock", "spawn-actions"];
 
@@ -68,13 +68,14 @@ function spawnOptsNotes(o) {
 }
 
 // spawnWhyShort: why Start is off, short enough to sit beside it. The full reason is where it belongs (the line under Folder, the
-// boxes-unavailable line, the cards) and is this one's tooltip.
+// boxes-unavailable line, the cards) and is this one's tooltip. o.locked: a past conversation's folder, which cannot be another one.
 function spawnWhyShort(o) {
   const x = o || {};
   if (x.cause === "box") return x.noLayer ? "This project needs a box" : "Boxes can't start right now";
   if (x.cause === "tier") return x.hostOk ? "Pick Host or another folder to start" : "Pick another folder to start";
   if (x.cause === "folder") {
     const l = x.line || {};
+    if (x.locked) return !l.share ? "This folder cannot go in a box" : l.listOnly ? "Apply the VM folders to resume" : "Share this folder to resume";
     if (l.share) return l.listOnly ? "Apply the VM folders to start" : "Share this folder or pick another to start";
     return /Pick a project folder\.$/.test(l.text || "") ? "Pick a project folder to start" : "Pick another folder to start";
   }
@@ -164,6 +165,11 @@ function initSpawnOpts() {
   // A window that crosses the phone edge with the dialog open: each layout has its own order, button and footer.
   if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     window.matchMedia(mobileMediaQuery()).addEventListener("change", () => {
+      // The phone has no form for a past conversation, as it has no page of them.
+      if (globalThis.spawnResume && !drawerDesktop()) {
+        closeDialog("spawn-modal");
+        spawnResumeEnd();
+      }
       paintSpawnChrome();
       if (!$("spawn-modal").open) return;
       renderTierPick(); // the cards are drawn from the seg the phone changed
@@ -200,6 +206,7 @@ function spawnOptsPlace(desktop) {
 function spawnSubmitPaint(btn, desktop) {
   if (!btn) return;
   btn.textContent = spawnSubmitLabel(desktop);
+  if (globalThis.spawnResume) btn.textContent = "Resume";
   if (!desktop) {
     btn.removeAttribute("aria-keyshortcuts");
     return;
@@ -234,13 +241,14 @@ function spawnWhyReveal(g) {
     spawnOptsFocusCustom();
     return;
   }
-  const el = $({ box: "spawn-nobox", tier: "tierpick", folder: "spawn-ws-row" }[g.cause] || "spawn-ws-row");
+  const el = $({ box: "spawn-nobox", tier: "tierpick", folder: "spawn-ws-row", resume: "spawn-resume" }[g.cause] || "spawn-ws-row");
   if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
 }
 
 // spawnFocusOpen: where the dialog's focus starts. The name is inside Change on the desktop, so it is the first message, and without
 // one (a shell) Start itself: Enter still starts it.
 function spawnFocusOpen() {
+  if (globalThis.spawnResume) { spawnResumeFocus(); return; }
   if (!drawerDesktop()) $("sess-name").focus();
   else if (!$("spawn-prompt-row").hidden) $("spawn-prompt").focus();
   else $("spawn").querySelector('button[type="submit"]').focus();

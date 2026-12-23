@@ -2180,6 +2180,19 @@
   #spawn > #spawn-unlock { order: 15; }
   #spawn > #spawn-err { order: -1; }
   #spawn > .spawn-actions { order: 16; }
+  /* A past conversation (spawnresume.js): what it continues and why it asks, above the fields. What cannot change keeps its value and
+     loses what says "press me": the pointer, the select's arrow, the field's own ground, the accent of a pick. */
+  #spawn > #spawn-resume { order: 0; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+  #spawn-resume b { font-weight: var(--w-semibold); }
+  #spawn-resume .resume-why { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #spawn #spawn-ws-input:read-only { background: transparent; cursor: default; }
+  #spawn #spawn-account:disabled { appearance: none; -webkit-appearance: none; background: transparent; }
+  #spawn .tierpick .tp.locked { cursor: default; border-color: var(--line); border-radius: var(--r-ctl); background: transparent; }
+  #spawn .tierpick .tp.locked.tp-joined { border-radius: var(--r-ctl) var(--r-ctl) 0 0; }
+  #spawn .tierpick .tp.locked .tp-rb { box-shadow: inset 0 0 0 4px var(--muted); }
+  #spawn #runtime-row > .tierpick:has(> .tp.locked) + .tierpick-host:not([hidden]) { border-color: var(--line); background: transparent; }
+  #spawn-plist .sp-item.locked { cursor: default; }
+  #spawn-reach:empty { display: none; }
   /* The options line (spawnopts.js; UI simplify, slice D): the values, then Change. While #spawn has no .opts-open the option rows
      are not drawn; they stay in the form, so what is sent does not depend on the fold. The warning about replies without
      permission checks is in the replies row and stays when its checkbox goes. */
