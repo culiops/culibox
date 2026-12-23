@@ -30,7 +30,6 @@ import (
 
 	"github.com/creack/pty"
 
-	"github.com/culiops/culibox/internal/procinfo"
 	"github.com/culiops/culibox/internal/ptyrun"
 )
 
@@ -51,6 +50,10 @@ type Adapter struct {
 	// instead of trusting MkdirAll; serve sets it where it prepared the dir at
 	// startup.
 	CheckDir bool
+	// procs is the only way this package looks for processes and signals them,
+	// so that a test hands in its own and none of its mistakes can reach a
+	// process it did not start. New sets the host's.
+	procs processes
 }
 
 // New creates the adapter and ensures its dirs exist (0700).
@@ -59,7 +62,7 @@ func New(bin, socketDir, pidDir string) (*Adapter, error) {
 		bin = "abduco"
 	}
 	host, _ := os.Hostname()
-	a := &Adapter{Bin: bin, SocketDir: socketDir, PidDir: pidDir, DetachKey: "^^", host: host, user: CurrentUser()}
+	a := &Adapter{Bin: bin, SocketDir: socketDir, PidDir: pidDir, DetachKey: "^^", host: host, user: CurrentUser(), procs: hostProcesses()}
 	if err := a.ensureDirs(); err != nil {
 		return nil, err
 	}
@@ -209,7 +212,7 @@ func (a *Adapter) CreateAttached(id, cwd string, argv, env []string, rows, cols 
 // innerEnded reports that the wrapper ran and the program is gone again.
 func (a *Adapter) innerEnded(id string) bool {
 	inner, _, err := readPidfile(a.pidfile(id))
-	return err == nil && inner > 1 && !procExists(inner)
+	return err == nil && inner > 1 && !a.procExists(inner)
 }
 
 // discard ends everything a CreateAttached that never got ready started, and
@@ -224,18 +227,18 @@ func (a *Adapter) discard(id string, cmd *exec.Cmd, f *os.File, out io.Reader) s
 	// it hides its child from one round, hence two empty ones.
 	for clean, i := 0, 0; clean < 2 && i < 50; i++ {
 		clean++
-		pids, _ := procinfo.PIDs()
+		pids, _ := a.procs.pids()
 		for _, pid := range pids {
-			if argv, err := procinfo.Args(pid); err != nil || creatorPidfile(argv) != a.pidfile(id) {
+			if argv, err := a.procs.args(pid); err != nil || creatorPidfile(argv) != a.pidfile(id) {
 				continue
 			}
 			clean = 0
 			for _, p := range pids {
-				if p > 1 && ppidOf(p) == pid {
-					_ = syscall.Kill(-p, syscall.SIGKILL) // the program leads its own group
+				if p > 1 && a.ppidOf(p) == pid {
+					_ = a.procs.kill(-p, syscall.SIGKILL) // the program leads its own group
 				}
 			}
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			_ = a.procs.kill(pid, syscall.SIGKILL)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -338,7 +341,7 @@ func (a *Adapter) List() ([]string, error) {
 // each listed id whose agent is still running (InnerAlive, the check Reconcile
 // trusts). It reads only; neither directory is created.
 func LiveSessions(socketDir, pidDir string) (int, error) {
-	a := &Adapter{SocketDir: socketDir, PidDir: pidDir}
+	a := &Adapter{SocketDir: socketDir, PidDir: pidDir, procs: hostProcesses()}
 	ids, err := a.List()
 	if err != nil {
 		return 0, err
@@ -372,7 +375,7 @@ func (a *Adapter) InnerAlive(id string) bool {
 	if err != nil {
 		return false
 	}
-	return inner > 1 && ppidOf(inner) == srv && a.srvIsOurs(srv, id)
+	return inner > 1 && a.ppidOf(inner) == srv && a.srvIsOurs(srv, id)
 }
 
 // InnerPid returns the agent's own pid from the session's pidfile (`inner=`).
@@ -423,17 +426,17 @@ func (a *Adapter) Kill(id string) error {
 		_ = os.Remove(pf)
 		return nil
 	}
-	if inner > 1 && ppidOf(inner) == srv {
-		_ = syscall.Kill(-inner, syscall.SIGTERM)
-		if !waitGone(inner, 3*time.Second) {
-			_ = syscall.Kill(-inner, syscall.SIGKILL)
-			waitGone(inner, time.Second)
+	if inner > 1 && a.ppidOf(inner) == srv {
+		_ = a.procs.kill(-inner, syscall.SIGTERM)
+		if !a.waitGone(inner, 3*time.Second) {
+			_ = a.procs.kill(-inner, syscall.SIGKILL)
+			a.waitGone(inner, time.Second)
 		}
 	}
-	_ = syscall.Kill(srv, syscall.SIGTERM)
-	if !waitGone(srv, 2*time.Second) {
-		_ = syscall.Kill(srv, syscall.SIGKILL)
-		waitGone(srv, time.Second)
+	_ = a.procs.kill(srv, syscall.SIGTERM)
+	if !a.waitGone(srv, 2*time.Second) {
+		_ = a.procs.kill(srv, syscall.SIGKILL)
+		a.waitGone(srv, time.Second)
 	}
 	_ = os.Remove(pf)
 	return nil
@@ -443,7 +446,7 @@ func (a *Adapter) Kill(id string) error {
 // match on id so "bash-1" doesn't match "bash-10").
 func (a *Adapter) srvIsOurs(pid int, id string) bool {
 	hasAbduco, hasID := false, false
-	for _, arg := range cmdlineArgs(pid) {
+	for _, arg := range a.cmdlineArgs(pid) {
 		if strings.Contains(arg, "abduco") {
 			hasAbduco = true
 		}
@@ -483,8 +486,8 @@ func readPidfile(path string) (inner, srv int, err error) {
 
 // ppidOf is the parent pid, or 0 when it cannot be read — callers compare it
 // against a known server pid, so 0 always reads as "not ours".
-func ppidOf(pid int) int {
-	p, err := procinfo.Ppid(pid)
+func (a *Adapter) ppidOf(pid int) int {
+	p, err := a.procs.ppid(pid)
 	if err != nil {
 		return 0
 	}
@@ -492,25 +495,25 @@ func ppidOf(pid int) int {
 }
 
 // cmdlineArgs is the process argv, or nil when it cannot be read.
-func cmdlineArgs(pid int) []string {
-	a, err := procinfo.Args(pid)
+func (a *Adapter) cmdlineArgs(pid int) []string {
+	args, err := a.procs.args(pid)
 	if err != nil {
 		return nil
 	}
-	return a
+	return args
 }
 
-func procExists(pid int) bool { return syscall.Kill(pid, 0) == nil }
+func (a *Adapter) procExists(pid int) bool { return a.procs.kill(pid, 0) == nil }
 
-func waitGone(pid int, d time.Duration) bool {
+func (a *Adapter) waitGone(pid int, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		if !procExists(pid) {
+		if !a.procExists(pid) {
 			return true
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return !procExists(pid)
+	return !a.procExists(pid)
 }
 
 // attachArgv reports whether argv is an abduco ATTACH client (`-a`/`-A`). A
@@ -549,7 +552,7 @@ func inSocketDir(env []string, socketDir string) bool {
 // ever runs; without it such an orphan spins at 100% CPU until the box is
 // rebooted or someone notices.
 func (a *Adapter) SweepOrphanAttachers() int {
-	pids, err := procinfo.PIDs()
+	pids, err := a.procs.pids()
 	if err != nil {
 		return 0
 	}
@@ -559,17 +562,17 @@ func (a *Adapter) SweepOrphanAttachers() int {
 		if pid <= 1 || pid == self {
 			continue
 		}
-		argv, err := procinfo.Args(pid)
+		argv, err := a.procs.args(pid)
 		if err != nil || !(attachArgv(argv) || a.isCreator(pid, argv)) {
 			continue // argv first: env is read only for abduco clients
 		}
-		env, err := procinfo.Env(pid)
+		env, err := a.procs.env(pid)
 		if err != nil || !inSocketDir(env, a.SocketDir) {
 			continue
 		}
 		// SIGKILL directly: a spinning client is in a tight userspace loop and
 		// has nothing to flush, and this runs before any session is wired up.
-		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+		if err := a.procs.kill(pid, syscall.SIGKILL); err == nil {
 			killed++
 		}
 	}

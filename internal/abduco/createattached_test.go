@@ -360,14 +360,14 @@ func TestCreateAttachedFailures(t *testing.T) {
 			fds := openFDs(t)
 			cmd, f, out, err := a.CreateAttached(id, c.cwd, c.argv, append(os.Environ(), c.env...), 24, 80)
 			t.Cleanup(func() { // a red run must not leave what it is red about
-				pids, _ := procinfo.PIDs()
+				pids, _ := a.procs.pids()
 				for _, pid := range procsOf(t, a, id) {
 					for _, p := range pids {
-						if p > 1 && ppidOf(p) == pid {
-							_ = syscall.Kill(-p, syscall.SIGKILL)
+						if p > 1 && a.ppidOf(p) == pid {
+							_ = a.procs.kill(-p, syscall.SIGKILL)
 						}
 					}
-					_ = syscall.Kill(pid, syscall.SIGKILL)
+					_ = a.procs.kill(pid, syscall.SIGKILL)
 				}
 			})
 			if err == nil {
@@ -442,8 +442,10 @@ func TestSweepOrphanAttachersTellsAClientFromItsServer(t *testing.T) {
 	a := testAdapter(t)
 	s := createAttached(t, a, "sh-1", "", []string{"cat"}, os.Environ(), 24, 80)
 	srv := a.SessionPids()["sh-1"]
+	inner, _ := a.InnerPid("sh-1")
+	a.procs = only(t, s.cmd.Process.Pid, srv, inner)
 
-	other := &Adapter{SocketDir: a.SocketDir + "x", PidDir: a.PidDir}
+	other := &Adapter{SocketDir: a.SocketDir + "x", PidDir: a.PidDir, procs: only(t, s.cmd.Process.Pid, srv, inner)}
 	if n := other.SweepOrphanAttachers(); n != 0 {
 		t.Fatalf("a daemon of another socket dir swept %d", n)
 	}

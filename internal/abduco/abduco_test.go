@@ -65,6 +65,7 @@ func testAdapter(t *testing.T) *Adapter {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.procs = under(t, dir)
 	return a
 }
 
