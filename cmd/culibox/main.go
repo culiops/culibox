@@ -523,6 +523,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("secrets: %v", err)
 	}
 	lnch.SetAccountTokenStore(acctTokenStore)
+	tokenPresence := func(a account.Account) (secretchain.Presence, error) {
+		return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
+	}
+	tokenSaved := func(a account.Account) (time.Time, bool) {
+		return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
+	}
 	ptCopies := storerefs.PlaintextCopies(cfg, tokenAccounts(accts.List()), vstore, os.LookupEnv)
 	logPlaintextCopies(ptCopies)
 
@@ -598,6 +604,14 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	mgr := session.NewManager(lnch, adapter, 128*1024, 15*time.Minute)
 	mgr.SetPaths(home, dataDir)               // where transcripts live: host ~/.claude, boxed <dataDir>/boxstate/<box>
 	mgr.SetRepliesEnabled(cfg.RepliesEnabled) // before Reconcile: restore reads it
+	// One personal account: what claude-box means to a session, and the worker
+	// that brings its chats and memory over. The hooks are set here, before any
+	// session is restored; the worker starts with the usage data, below, and
+	// until then a Restart that needs a chat moved is refused.
+	mergeHooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), storeAudit.RecordCred)
+	combine := newCombiner(accts, mgr, mergeHooks.Live, storeAudit.RecordCred)
+	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
+	mgr.SetPersonal(combine.personalHooks())
 	if err := mgr.SetSidecarPath(filepath.Join(dataDir, "sessions.json")); err != nil {
 		log.Printf("session sidecar unreadable (%v); starting without restart-recovery metadata", err)
 	}
@@ -964,7 +978,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// account's (#459). A migration: serve only, after the upgrade backup, and
 	// after Reconcile so the host sessions that survived the restart count as
 	// live. From here on, inherit-on and a host spawn merge too.
-	accts.SetMemoryMerge(memoryMergeHooks(mgr.List, storeAudit.RecordCred))
+	accts.SetMemoryMerge(mergeHooks)
 	for _, o := range accts.MergeSplitMemory() {
 		log.Print(o.LogLine())
 	}
@@ -1245,12 +1259,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		Accounts:  accts,
 		HostLogin: lnch.DefaultHostLogin,
-		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
-			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
-		},
-		AccountTokenSaved: func(a account.Account) (time.Time, bool) {
-			return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
-		},
+		Combiner:  combine,
+
+		AccountTokenPresence: tokenPresence,
+		AccountTokenSaved:    tokenSaved,
 		// The credentials screen's legacy-secret status: presence only, no value.
 		SecretCheck:         resolver.Check,
 		SecretStoredOutside: resolver.StoredOutsideSources,
@@ -1406,14 +1418,20 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			if boxes != nil {
 				convKey = boxes.ConversationsKeyFor
 			}
-			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, runtime.GOOS == "darwin"))
+			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, otherAccountName(accts.Canonical), runtime.GOOS == "darwin"))
 			analyticsSvc = svc
 			srv.Analytics = svc
 			srv.PricesState = catalogPrices.get
 			srv.AgentIndex = mgr
 			// Only a live service: a nil *Service must never reach the manager.
 			mgr.SetCostSource(svc)
+			// A chat moves, on the host and between two box folders, only while
+			// no pass runs. The first pass waits for a Combine an earlier run left
+			// unfinished: it would count a half moved chat under both names.
+			combine.paused = svc.Paused
+			svc.HoldUntil(combine.ready)
 			if boxes != nil {
+				boxes.SetPause(svc.Paused)
 				// #330: a box home's conversations moved into its profile's
 				// folder keep their read offsets, so they are not counted twice.
 				// Before the API serves: no spawn creates a box earlier.
@@ -1468,6 +1486,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// its context is cancelled on shutdown below.
 	analyticsCtx, analyticsCancel := context.WithCancel(context.Background())
 	defer analyticsCancel()
+	if boxes != nil {
+		combine.kept = combineKeptAside(layer.stateRoot, cfg.BoxInstance(), boxes.HasState)
+	}
+	stopCombine := combine.start(analyticsCtx)
 	if analyticsSvc != nil {
 		go analyticsSvc.Start(analyticsCtx)
 	}
@@ -1528,6 +1550,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		DetachAll:     mgr.DetachAll,
 		StopAnalytics: func() {
 			analyticsCancel()
+			stopCombine() // before the usage data closes: a move carries read offsets in it
 			if analyticsSvc != nil {
 				_ = analyticsSvc.Close()
 			}

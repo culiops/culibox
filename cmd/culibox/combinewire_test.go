@@ -1,0 +1,1028 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/analytics"
+	"github.com/culiops/culibox/internal/auth"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/secretchain"
+	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/store"
+	"github.com/culiops/culibox/internal/web"
+)
+
+const (
+	sidA = "aaaaaaaa-0000-4000-8000-000000000001"
+	sidB = "bbbbbbbb-0000-4000-8000-000000000002"
+	sidC = "cccccccc-0000-4000-8000-000000000003"
+	slug = "-work-repo"
+)
+
+// fakeCombineSessions is the session manager with nobody's session but what a
+// test says.
+type fakeCombineSessions struct {
+	mu    sync.Mutex
+	use   account.InUse
+	err   error
+	block chan struct{} // ChatsInUse waits for it
+	moved []string
+}
+
+func (f *fakeCombineSessions) ChatsInUse(string) (account.InUse, error) {
+	f.mu.Lock()
+	block := f.block
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.use, f.err
+}
+
+func (f *fakeCombineSessions) ChatMoved(sid string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moved = append(f.moved, sid)
+}
+
+func (f *fakeCombineSessions) set(ids []string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.use, f.err = account.InUse{IDs: map[string]bool{}}, err
+	for _, id := range ids {
+		f.use.IDs[id] = true
+	}
+}
+
+// combineData is one install on disk: claude-box as init made it with Host
+// chats, notes and usage of its own, the person's ~/.claude, and an unrelated
+// account.
+type combineData struct {
+	home, data string
+	old        string // claude-box's config folder
+
+	mu   sync.Mutex
+	rows []broker.CredEvent
+	deny error // what the audit database answers
+}
+
+func usageLine(sid string, in int) string {
+	return fmt.Sprintf(`{"sessionId":%q,"timestamp":"2026-08-05T10:00:05Z","message":{"role":"assistant","model":"m1","usage":{"input_tokens":%d,"output_tokens":7}}}`+"\n", sid, in)
+}
+
+func newCombineData(t *testing.T) *combineData {
+	t.Helper()
+	d := &combineData{home: t.TempDir(), data: t.TempDir()}
+	d.old = filepath.Join(d.data, "accounts", account.BoxAccount, "claude")
+	p := d.open(t)
+	for _, n := range []string{account.BoxAccount, "work"} {
+		if _, err := p.st.Create(account.Account{Name: n, Provider: account.ProviderClaude, TokenSecret: account.TokenID(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := filepath.Join(d.home, ".claude", "projects", slug)
+	theirs := filepath.Join(d.old, "projects", slug)
+	d.put(t, filepath.Join(theirs, sidA+".jsonl"), usageLine(sidA, 100))
+	d.put(t, filepath.Join(theirs, sidA, "subagents", "agent-1.jsonl"), usageLine(sidA, 10))
+	d.put(t, filepath.Join(d.old, "file-history", sidA, "f@v1"), "before")
+	d.put(t, filepath.Join(theirs, sidB+".jsonl"), usageLine(sidB, 200))
+	d.put(t, filepath.Join(theirs, "memory", "MEMORY.md"), "- [Build](build.md) how it builds\n")
+	d.put(t, filepath.Join(theirs, "memory", "build.md"), "make\n")
+	d.put(t, filepath.Join(mine, sidC+".jsonl"), usageLine(sidC, 1000))
+	d.put(t, filepath.Join(mine, "memory", "MEMORY.md"), "- [Style](style.md) how it reads\n")
+	d.put(t, filepath.Join(mine, "memory", "style.md"), "short\n")
+	d.put(t, filepath.Join(d.data, "accounts", "work", "claude", "projects", slug, sidA+".jsonl"), usageLine(sidA, 3))
+	if _, err := p.svc.Ingest(); err != nil {
+		t.Fatal(err)
+	}
+	p.close()
+	return d
+}
+
+func (d *combineData) put(t *testing.T, p, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (d *combineData) audit(e broker.CredEvent) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.deny != nil {
+		return d.deny
+	}
+	d.rows = append(d.rows, e)
+	return nil
+}
+
+func (d *combineData) auditRows(action string) (out []broker.CredEvent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, r := range d.rows {
+		if r.Action == action {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// combineProc is one daemon on the install.
+type combineProc struct {
+	d     *combineData
+	st    *account.Store
+	svc   *analytics.Service
+	sess  *fakeCombineSessions
+	c     *combiner
+	stop  func()
+	close func()
+
+	mu   sync.Mutex
+	live bool
+}
+
+func (p *combineProc) setLive(v bool) { p.mu.Lock(); p.live = v; p.mu.Unlock() }
+
+// open is a daemon wired as serve does it, its worker not started.
+func (d *combineData) open(t *testing.T) *combineProc {
+	t.Helper()
+	st, err := account.Open(filepath.Join(d.data, "accounts.json"), d.data, filepath.Join(d.home, ".claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := analytics.New(filepath.Join(d.data, "analytics.db"), analytics.DefaultRoots(d.home, d.data), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetHome(d.home)
+	svc.SetBoxState(filepath.Join(d.data, "boxstate"))
+	p := &combineProc{d: d, st: st, svc: svc, sess: &fakeCombineSessions{}}
+	live := func(string) bool { p.mu.Lock(); defer p.mu.Unlock(); return p.live }
+	st.SetMemoryMerge(account.MergeHooks{Live: live, Now: time.Now})
+	p.c = newCombiner(st, p.sess, live, d.audit)
+	p.c.token = func() string { return account.TokenID(account.BoxAccount) }
+	p.c.every = 10 * time.Millisecond
+	p.c.paused = svc.Paused
+	p.close = sync.OnceFunc(func() {
+		if p.stop != nil {
+			p.stop()
+		}
+		svc.Close()
+		st.Close()
+	})
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *combineProc) start() *combineProc {
+	p.svc.HoldUntil(p.c.ready)
+	p.stop = p.c.start(context.Background())
+	return p
+}
+
+func combineEventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited too long for: %s", what)
+		}
+	}
+}
+
+func (p *combineProc) waitDone(t *testing.T) {
+	t.Helper()
+	combineEventually(t, "the work to be done", func() bool { return p.st.Personal().Done && !p.c.Status().Running })
+}
+
+// files is every file below dir by its path in it, with its content; a link is
+// shown with its target.
+func files(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if e.Type()&fs.ModeSymlink != 0 {
+			out[rel] = "a link"
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		out[rel] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// usage is what the usage page shows after a pass: by day and model, and by
+// conversation.
+func (p *combineProc) usage(t *testing.T) string {
+	t.Helper()
+	if _, err := p.svc.Ingest(); err != nil {
+		t.Fatal(err)
+	}
+	days, err := p.svc.ByDayModel("2026-08-01", "2026-08-31", analytics.Where{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chats, err := p.svc.Sessions("2026-08-01", "2026-08-31", 100, analytics.Where{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(chats, func(a, b analytics.SessionRow) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return fmt.Sprintf("%+v\n%+v", days, chats)
+}
+
+// combineEnd is what an install is after Combine; At, a clock, is left out.
+type combineEnd struct {
+	Home, Accounts map[string]string
+	Usage          string
+	Result         account.CombineResult
+	Token          string
+}
+
+func (p *combineProc) end(t *testing.T) combineEnd {
+	t.Helper()
+	r := p.st.Personal()
+	r.Result.At = time.Time{}
+	accounts := files(t, filepath.Join(p.d.data, "accounts"))
+	for f, b := range accounts {
+		accounts[f] = strings.ReplaceAll(b, p.d.data, "DATA")
+	}
+	// The merge leaves a link to the default memory. An account that does not
+	// inherit loses it at the next start (provision): the notes are in default's.
+	delete(accounts, filepath.Join(account.BoxAccount, "claude", "projects", slug, "memory"))
+	return combineEnd{files(t, p.d.home), accounts, p.usage(t), r.Result, r.TokenSecret}
+}
+
+func TestCombineWholeFlow(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	before, rowsBefore := p.usage(t), files(t, d.data)["accounts.json"]
+	work := files(t, filepath.Join(d.data, "accounts", "work"))
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	got := p.end(t)
+	want := account.CombineResult{Chats: 2, InheritOff: true} // the two ticks differ in the fixture
+	if !reflect.DeepEqual(got.Result, want) || got.Token != account.TokenID(account.BoxAccount) {
+		t.Fatalf("result = %+v, token %s", got.Result, got.Token)
+	}
+	if got.Usage != before {
+		t.Fatalf("usage changed\n%s\n%s", before, got.Usage)
+	}
+	base := ".claude/projects/" + slug + "/"
+	for _, f := range []string{base + sidA + ".jsonl", base + sidA + "/subagents/agent-1.jsonl", base + sidB + ".jsonl", base + sidC + ".jsonl",
+		".claude/file-history/" + sidA + "/f@v1", base + "memory/build.md", base + "memory/style.md"} {
+		if got.Home[f] == "" {
+			t.Errorf("not in the home: %s", f)
+		}
+	}
+	if m := got.Home[base+"memory/MEMORY.md"]; !strings.Contains(m, "build.md") || !strings.Contains(m, "style.md") {
+		t.Errorf("memory index = %q", m)
+	}
+	for f := range got.Accounts {
+		if strings.HasPrefix(f, account.BoxAccount) && strings.HasSuffix(f, ".jsonl") {
+			t.Errorf("left in the old folder: %s", f)
+		}
+	}
+	if !reflect.DeepEqual(files(t, filepath.Join(d.data, "accounts", "work")), work) {
+		t.Error("the unrelated account's folder changed")
+	}
+	if after := files(t, d.data)["accounts.json"]; after != rowsBefore {
+		t.Errorf("accounts.json changed:\n%s", after)
+	}
+	p.sess.mu.Lock()
+	moved := slices.Sorted(slices.Values(p.sess.moved))
+	p.sess.mu.Unlock()
+	if !slices.Equal(moved, []string{sidA, sidB}) {
+		t.Errorf("told the sessions of %v", moved)
+	}
+	first, res := d.auditRows("account_combine"), d.auditRows("account_combine_result")
+	if len(first) != 1 || first[0] != (broker.CredEvent{Action: "account_combine", Kind: "account", Name: "claude-box", Actor: "web"}) {
+		t.Errorf("audit rows = %+v", first)
+	}
+	if len(res) != 1 || res[0].Detail != "chats=2 waiting=0 taken=0 kept_aside=0 done=true" || res[0].Actor != "culibox" {
+		t.Errorf("result rows = %+v", res)
+	}
+
+	// A second Combine, and a second start, change nothing.
+	file := files(t, d.data)[account.PersonalFile]
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.close()
+	p = d.open(t).start()
+	if again := p.end(t); !reflect.DeepEqual(again, got) {
+		t.Errorf("after a restart:\n%+v\n%+v", again, got)
+	}
+	if files(t, d.data)[account.PersonalFile] != file || len(d.auditRows("account_combine")) != 1 || len(d.auditRows("account_combine_result")) != 1 {
+		t.Error("a finished Combine was written again")
+	}
+}
+
+// Cut off between any two steps, the next start (and, before the record, the
+// next click) ends where an undisturbed run does.
+func TestCombineCutOffAnywhere(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	var steps []string
+	p.c.step = func(s string) { steps = append(steps, s) }
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	p.stop()
+	want := p.end(t)
+	if !slices.Equal(steps, []string{"audited", "recorded", "chat", "chat", "memory", "saved"}) {
+		t.Fatalf("steps = %v", steps)
+	}
+	for n, name := range steps {
+		t.Run(fmt.Sprintf("%d %s", n, name), func(t *testing.T) {
+			d := newCombineData(t)
+			p := d.open(t)
+			var mu sync.Mutex
+			seen, cut := 0, make(chan struct{})
+			p.c.step = func(string) {
+				mu.Lock()
+				seen++
+				stop := seen == n+1
+				mu.Unlock()
+				if stop {
+					close(cut)
+					runtime.Goexit() // the process is gone here: nothing after this line runs
+				}
+			}
+			p.start()
+			go func() { _ = p.c.Combine("web") }()
+			<-cut
+			p.close()
+
+			p = d.open(t).start()
+			if n == 0 {
+				if p.st.Personal().Combined {
+					t.Fatal("combined before the record")
+				}
+				if err := p.c.Combine("web"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.waitDone(t)
+			if got := p.end(t); !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestCombineRefusedByTheAuditChangesNothing(t *testing.T) {
+	d := newCombineData(t)
+	d.deny = errors.New("disk full")
+	p := d.open(t).start()
+	before := files(t, d.data)
+	if err := p.c.Combine("web"); err == nil {
+		t.Fatal("no error")
+	}
+	if err := p.c.KeepSeparate("web"); err == nil {
+		t.Fatal("no error")
+	}
+	if p.c.Status().Running || p.st.CombineOffer() != "offer" {
+		t.Fatalf("status %+v, offer %q", p.c.Status(), p.st.CombineOffer())
+	}
+	after := files(t, d.data)
+	for _, f := range []string{"accounts.json", account.PersonalFile, account.DefaultAccountFile} {
+		if after[f] != before[f] {
+			t.Errorf("%s changed", f)
+		}
+	}
+	if !reflect.DeepEqual(files(t, d.old), filesUnder(before, "accounts/claude-box/claude/")) {
+		t.Error("the account folder changed")
+	}
+}
+
+func filesUnder(all map[string]string, dir string) map[string]string {
+	out := map[string]string{}
+	for f, b := range all {
+		if rel, ok := strings.CutPrefix(f, dir); ok {
+			out[rel] = b
+		}
+	}
+	return out
+}
+
+func TestCombineKeepSeparate(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	for range 2 {
+		if err := p.c.KeepSeparate("web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows := d.auditRows("account_keep_separate"); len(rows) != 1 || p.st.CombineOffer() != "separate" {
+		t.Fatalf("rows %+v, offer %q", rows, p.st.CombineOffer())
+	}
+	if err := p.c.Combine("web"); err != nil { // the menu keeps it
+		t.Fatal(err)
+	}
+	if err := p.c.KeepSeparate("web"); !errors.Is(err, web.ErrNothingToCombine) {
+		t.Fatalf("keep separate once combined: %v", err)
+	}
+	if _, err := p.st.Delete("work"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCombineTwoClicksAtOnce(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if err := p.c.Combine("web"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	p.waitDone(t)
+	if n := len(d.auditRows("account_combine")); n != 1 || p.st.Personal().Result.Chats != 2 {
+		t.Fatalf("%d rows, %+v", n, p.st.Personal().Result)
+	}
+}
+
+// combinePage is the signed-in browser's client of the real routes over p.
+func combinePage(t *testing.T, p *combineProc) func(method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	sess := auth.NewSession([]byte("a cookie key for this test only!"), time.Hour)
+	tokens, err := auth.OpenTokenStore(filepath.Join(t.TempDir(), "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &web.Server{API: &web.API{}, Session: sess, Tokens: tokens, Accounts: p.st, Combiner: p.c, Home: p.d.home}
+	configureServer(s, config.Config{BindAddr: "127.0.0.1:8899"})
+	h := s.Handler()
+	issued := httptest.NewRecorder()
+	sess.Issue(issued, false)
+	return func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		r.Host = "127.0.0.1:8899"
+		r.Header.Set("Origin", "http://127.0.0.1:8899")
+		for _, c := range issued.Result().Cookies() {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+}
+
+// combineSeen is what the page reads: the state, the accounts listed, and the
+// other names of default.
+func combineSeen(t *testing.T, page func(method, path string) *httptest.ResponseRecorder) (state string, names []string, aka any) {
+	t.Helper()
+	var st struct{ State string }
+	var rows []map[string]any
+	for path, into := range map[string]any{"/api/accounts/combine": &st, "/api/accounts": &rows} {
+		w := page("GET", path)
+		if err := json.Unmarshal(w.Body.Bytes(), into); err != nil || w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	for _, r := range rows {
+		names = append(names, r["name"].(string))
+		if r["name"] == account.Default {
+			aka = r["aka"]
+		}
+	}
+	return st.State, names, aka
+}
+
+// From the moment Combine answers, the page reads running, and one account.
+func TestCombineShowsAtOnce(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	block := make(chan struct{})
+	p.sess.block = block
+	p.start()
+	page := combinePage(t, p)
+	if state, names, aka := combineSeen(t, page); state != "none" || len(names) != 3 || aka != nil {
+		t.Fatalf("before: %q %v %v", state, names, aka)
+	}
+	if w := page("POST", "/api/accounts/claude-box/combine"); w.Code != 202 {
+		t.Fatalf("combine: %d %s", w.Code, w.Body)
+	}
+	for range 50 {
+		state, names, aka := combineSeen(t, page)
+		if state != "running" || !slices.Equal(names, []string{"default", "work"}) || fmt.Sprint(aka) != "[claude-box]" {
+			t.Fatalf("state %q, accounts %v, aka %v", state, names, aka)
+		}
+	}
+	close(block)
+	p.waitDone(t)
+	if state, _, _ := combineSeen(t, page); state != "done" {
+		t.Fatalf("state %q", state)
+	}
+}
+
+// A chat in use waits, and moves once its session ends; the memory too.
+func TestCombineWaitsForALiveChat(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	usage := p.usage(t)
+	p.sess.set([]string{sidA}, nil)
+	p.setLive(true)
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	combineEventually(t, "the first run", func() bool { r := p.st.Personal().Result; return r.Chats == 1 && r.Waiting == 1 })
+	time.Sleep(5 * p.c.every)
+	if p.st.Personal().Done || files(t, d.old)["projects/"+slug+"/memory/build.md"] == "" || files(t, d.old)["projects/"+slug+"/"+sidA+".jsonl"] == "" {
+		t.Fatal("something of a live session moved")
+	}
+	if rows := d.auditRows("account_combine_result"); len(rows) != 1 || rows[0].Detail != "chats=1 waiting=1 taken=0 kept_aside=0 done=false" {
+		t.Fatalf("rows while it waits = %+v", rows)
+	}
+	// Its chat is free, but it still runs in the old folder and may start another.
+	p.sess.set(nil, nil)
+	combineEventually(t, "the second chat", func() bool { return p.st.Personal().Result.Chats == 2 })
+	time.Sleep(5 * p.c.every)
+	if p.st.Personal().Done || files(t, d.old)["projects/"+slug+"/memory/build.md"] == "" {
+		t.Fatal("finished under a live session")
+	}
+	p.setLive(false)
+	p.waitDone(t)
+	if got := files(t, d.home)[".claude/projects/"+slug+"/memory/build.md"]; got == "" {
+		t.Fatal("the notes are not in the default memory")
+	}
+	if p.usage(t) != usage {
+		t.Fatal("usage changed")
+	}
+}
+
+// At start: serve goes on at once, and no pass runs before the unfinished move
+// is over.
+func TestCombineAtStartHoldsThePassNotTheServer(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	usage := p.usage(t)
+	if _, err := p.st.RecordCombined(account.TokenID(account.BoxAccount)); err != nil {
+		t.Fatal(err)
+	}
+	p.close()
+
+	p = d.open(t)
+	block := make(chan struct{})
+	p.sess.block = block
+	began := time.Now()
+	p.start()
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("start took %s", took)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if _, err := p.svc.Ingest(); !errors.Is(err, analytics.ErrIngestBusy) {
+		t.Fatalf("a pass during the move: %v", err)
+	}
+	if !p.c.Status().Running {
+		t.Fatal("not running")
+	}
+	close(block)
+	p.waitDone(t)
+	combineEventually(t, "passes to run", func() bool { _, err := p.svc.Ingest(); return err == nil })
+	if p.usage(t) != usage {
+		t.Fatal("usage changed")
+	}
+}
+
+// A run at start that fails lets the passes go, and is said once per cause.
+func TestCombineFailureIsSaidOnce(t *testing.T) {
+	var out bytes.Buffer
+	var outMu sync.Mutex
+	log.SetOutput(writerFunc(func(b []byte) (int, error) { outMu.Lock(); defer outMu.Unlock(); return out.Write(b) }))
+	defer log.SetOutput(os.Stderr)
+	said := func(what string) int { outMu.Lock(); defer outMu.Unlock(); return strings.Count(out.String(), what) }
+
+	d := newCombineData(t)
+	p := d.open(t)
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	p.close()
+	p = d.open(t)
+	p.sess.set(nil, errors.New("first cause"))
+	p.start()
+	combineEventually(t, "the passes to be let go", func() bool { _, err := p.svc.Ingest(); return err == nil })
+	combineEventually(t, "the failure", func() bool { return p.c.Status().Failed })
+	time.Sleep(10 * p.c.every)
+	if n := said("first cause"); n != 1 {
+		t.Fatalf("the first cause was logged %d times", n)
+	}
+	p.sess.set(nil, errors.New("second cause"))
+	combineEventually(t, "the second cause", func() bool { return said("second cause") > 0 })
+	time.Sleep(10 * p.c.every)
+	if n := said("second cause"); n != 1 {
+		t.Fatalf("the second cause was logged %d times", n)
+	}
+	p.sess.set(nil, nil)
+	p.waitDone(t)
+	if p.c.Status().Failed || p.st.Personal().Result.Chats != 2 {
+		t.Fatalf("status %+v, %+v", p.c.Status(), p.st.Personal().Result)
+	}
+}
+
+// The worker ends with the daemon, also while something waits.
+func TestCombineStops(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	p.sess.set([]string{sidA}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := p.c.start(ctx)
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	combineEventually(t, "a chat to wait", func() bool { return p.st.Personal().Result.Waiting == 1 })
+	cancel()
+	stop()
+	at := p.st.Personal().Result.At
+	p.sess.set(nil, nil)
+	time.Sleep(5 * p.c.every)
+	if r := p.st.Personal().Result; r.Chats != 1 || r.At != at {
+		t.Fatalf("it still works: %+v", r)
+	}
+}
+
+// A Restart moves its chat itself: that counts too, and a name only that call
+// saw taken stays in the record.
+func TestCombineCountsARestartsMove(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	d.put(t, filepath.Join(d.home, ".claude", "projects", slug, sidA, "subagents", "agent-1.jsonl"), "someone else's\n")
+	if err := p.c.moveNow(context.Background(), sidA); err == nil {
+		t.Fatal("a chat moved before the worker was started")
+	}
+	p.sess.set([]string{sidB}, nil)
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	p.setLive(true)
+	p.c.every = time.Hour
+	p.sess.set([]string{sidA, sidB}, nil)
+	p.start()
+	combineEventually(t, "both chats to wait", func() bool { return p.st.Personal().Result.Waiting == 2 && !p.c.Status().Running })
+	p.sess.set([]string{sidB}, nil)
+	if err := p.c.moveNow(context.Background(), sidA); err != nil {
+		t.Fatal(err)
+	}
+	combineEventually(t, "the record", func() bool { r := p.st.Personal().Result; return r.Chats == 1 && r.Waiting == 1 })
+	if r := p.st.Personal().Result; !slices.Equal(r.Taken, []string{slug + "/" + sidA}) {
+		t.Fatalf("taken = %v", r.Taken)
+	}
+}
+
+func TestCombineMergesResults(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	if !p.st.Personal().Result.InheritOff {
+		t.Fatal("the fixture's ticks do not differ")
+	}
+	p.c.unsaved = 2
+	p.c.save(false, 3, []string{"z", "b"}, []string{"web"})
+	p.c.unsaved = 1
+	p.c.save(true, 0, []string{"a", "b"}, []string{"api"})
+	r := p.st.Personal().Result
+	r.At = time.Time{}
+	want := account.CombineResult{Chats: 3, Taken: []string{"a", "b", "z"}, KeptAside: []string{"api", "web"}, InheritOff: true}
+	if !reflect.DeepEqual(r, want) || !p.st.Personal().Done {
+		t.Fatalf("%+v", r)
+	}
+	var many []string
+	for i := range 2 * combineNamesMax {
+		many = append(many, fmt.Sprintf("n%03d", i))
+	}
+	p.c.save(true, 0, many, nil)
+	if n := len(p.st.Personal().Result.Taken); n != combineNamesMax {
+		t.Fatalf("%d names kept", n)
+	}
+	// A record that cannot be written keeps the count for the next one.
+	block := filepath.Join(d.data, account.PersonalFile+".tmp")
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.c.moved(sidA)
+	if p.st.Personal().Result.Chats != 3 {
+		t.Fatal("written")
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	p.c.moved(sidB)
+	if n := p.st.Personal().Result.Chats; n != 5 {
+		t.Fatalf("chats = %d, want 5", n)
+	}
+}
+
+// The real session manager: a session that started on claude-box keeps running
+// in the old folder after Combine and is shown on default. Its chats and the
+// memory it may write wait for it.
+type combineLauncher struct{ st *account.Store }
+
+func (combineLauncher) Build(launcher.SpawnSpec) ([]string, []string, error) {
+	return []string{"sh", "-c", "sleep 60"}, []string{"TERM=xterm"}, nil
+}
+func (combineLauncher) BinFor(launcher.SpawnSpec) (string, error)     { return "/usr/bin/claude", nil }
+func (combineLauncher) RuntimeFor(launcher.SpawnSpec) (string, error) { return config.RuntimeHost, nil }
+func (l combineLauncher) AccountFor(spec launcher.SpawnSpec) (account.Resolved, error) {
+	return l.st.Resolve(spec.Account)
+}
+
+func TestCombineNextToALiveSession(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	mgr := session.NewManager(combineLauncher{p.st}, nil, 1<<16, time.Minute)
+	mgr.SetPaths(d.home, d.data)
+	hooks := memoryMergeHooks(mgr.List, accountConfigDir(p.st), d.audit)
+	p.st.SetMemoryMerge(hooks)
+	p.c.live, p.c.sess = hooks.Live, mgr
+	mgr.SetPersonal(p.c.personalHooks())
+	p.start()
+	s, err := mgr.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: t.TempDir(), Account: account.BoxAccount, Runtime: config.RuntimeHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Kill(s.ID) })
+	if s.ConfigDir != d.old {
+		t.Fatalf("the session runs in %q", s.ConfigDir)
+	}
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	// Which chat it is on is not known here, so both wait.
+	combineEventually(t, "the first run", func() bool { return p.st.Personal().Result.Waiting == 2 && !p.c.Status().Running })
+	if l := mgr.List(); len(l) != 1 || l[0].Account == account.BoxAccount {
+		t.Fatalf("the list shows %+v", l)
+	}
+	for range 3 { // as the worker, a later start and a second worker would
+		p.st.MergeCombinedMemory()
+		p.st.MergeSplitMemory()
+	}
+	if files(t, d.old)["projects/"+slug+"/memory/build.md"] == "" || len(d.auditRows("memory_merge")) != 0 {
+		t.Fatal("the memory of a running session was merged")
+	}
+	if err := mgr.Kill(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	if r := p.st.Personal().Result; r.Chats != 2 || r.Waiting != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if len(d.auditRows("memory_merge")) != 1 || files(t, d.home)[".claude/projects/"+slug+"/memory/build.md"] == "" {
+		t.Fatal("the memory was not merged after it ended")
+	}
+}
+
+// The token saved last wins, read from the store's own times. The store is
+// locked: nothing is decrypted.
+func TestCombineToken(t *testing.T) {
+	data := t.TempDir()
+	keeper := secretstore.NewFakeKeeper(true)
+	st := secretstore.Open(data, keeper, nopStoreAudit{})
+	if err := st.Init([]byte("a passphrase for the test"), "test"); err != nil {
+		t.Fatal(err)
+	}
+	env, err := secretchain.New(nil, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := secretchain.New([]config.SecretSource{{Type: "store"}}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick := func() string {
+		return combineToken(
+			func(a account.Account) (secretchain.Presence, error) {
+				return secretchain.AccountTokenPresence(env, own, a)
+			},
+			func(a account.Account) (time.Time, bool) { return secretchain.AccountTokenSaved(env, own, a) })
+	}
+	defID, boxID := account.TokenID(account.Default), account.TokenID(account.BoxAccount)
+	if got := pick(); got != "" {
+		t.Fatalf("none saved: %q", got)
+	}
+	entry := func(id string, at time.Time) {
+		t.Helper()
+		m, err := filepath.Glob(filepath.Join(data, "store", "values", id+".*"))
+		if err != nil || len(m) != 1 {
+			t.Fatalf("entry of %s: %v %v", id, m, err)
+		}
+		if err := os.Chtimes(m[0], at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	lock := func() {
+		t.Helper()
+		if err := st.Lock("test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Get(boxID); err == nil {
+			t.Fatal("the store is not locked")
+		}
+	}
+	unlock := func() {
+		t.Helper()
+		if err := st.Unlock([]byte("a passphrase for the test"), time.Hour, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock()
+	if err := st.Set(defID, []byte("marker-1"), "test"); err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	if got := pick(); got != defID {
+		t.Fatalf("only default's: %q", got)
+	}
+	unlock()
+	if err := st.Set(boxID, []byte("marker-2"), "test"); err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	for _, c := range []struct {
+		def, box time.Time
+		want     string
+	}{{now.Add(-time.Hour), now, boxID}, {now, now.Add(-time.Hour), defID}, {now, now, boxID}} {
+		entry(defID, c.def)
+		entry(boxID, c.box)
+		if got := pick(); got != c.want {
+			t.Errorf("default's at %s, claude-box's at %s: %q", c.def, c.box, got)
+		}
+	}
+	unlock()
+	if err := st.Remove(defID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	if got := pick(); got != boxID {
+		t.Fatalf("only claude-box's: %q", got)
+	}
+}
+
+type nopStoreAudit struct{}
+
+func (nopStoreAudit) RecordStore(secretstore.Event) error { return nil }
+
+func TestCombineKeptAside(t *testing.T) {
+	root := t.TempDir()
+	keep := func(ws, acct, profile, path string) {
+		t.Helper()
+		dir := box.KeptStoreDir(root, box.ConversationsKey("TEST", ws, acct, profile))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		st := box.KeptState{Profile: profile, Workspace: ws, Account: acct}
+		if path != "" {
+			st.Kept = []box.KeptEntry{{Path: path, Status: "kept"}}
+		}
+		b, _ := json.Marshal(st)
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep("/w/a", "", "both", ".tool")
+	keep("/w/b", "default", "both", ".tool")         // the same project in another folder: said once
+	keep("/w/a", "", "nothing kept", "")             // no folder to speak of
+	keep("/w/a", "", "only default", ".tool")        // its boxes stay on default
+	keep("/w/a", account.BoxAccount, "old", ".tool") // not aside: still used
+	keep("/w/a", "work", "another account", ".tool")
+	asked := func(ws, acct, profile string) bool {
+		if acct != account.BoxAccount {
+			t.Errorf("asked for the state of %q", acct)
+		}
+		return profile != "only default"
+	}
+	got, err := combineKeptAside(root, "TEST", asked)()
+	if err != nil || !slices.Equal(got, []string{"both"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestOtherAccountName(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	other := otherAccountName(p.st.Canonical)
+	for _, n := range []string{"", "default", "claude-box", "work"} {
+		if got := other(n); got != "" {
+			t.Errorf("before: %q also means %q", n, got)
+		}
+	}
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[string]string{"": "claude-box", "default": "claude-box", "claude-box": "default", "work": ""} {
+		if got := other(n); got != want {
+			t.Errorf("combined: %q also means %q, want %q", n, got, want)
+		}
+	}
+}
+
+// The apps' needs hash is made with the account string a project is stored
+// with: an app a person said yes to must not ask again because of Combine, nor
+// because of a save from the form that now shows default.
+func TestCombineKeepsWhatTheNeedsHashReads(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	profiles, err := store.Open(filepath.Join(d.data, "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := web.NewProfileManager(nil, nil, config.RuntimeBox, nil, profiles, func([]config.AgentConfig) {})
+	pm.SetAccounts(p.st)
+	if err := pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Account: account.BoxAccount}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		t.Helper()
+		n, err := appsProject(pm, nil)("p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Account
+	}
+	before := read()
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != before {
+		t.Fatalf("after Combine: %q, was %q", got, before)
+	}
+	if err := pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Account: account.Default, Args: []string{"--verbose"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != before {
+		t.Fatalf("after a save: %q, was %q", got, before)
+	}
+}
+
+// serve cannot be run here. Its text says that the order the parts rely on
+// holds: the hooks before a session is restored, the hold and both pauses
+// before the worker, the worker before the passes and before the listener, and
+// its stop before the usage data closes.
+func TestMainWiresCombine(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, at := string(b), 0
+	for _, line := range []string{
+		"mgr.SetPersonal(combine.personalHooks())",
+		"mgr.Reconcile()",
+		"accts.SetMemoryMerge(mergeHooks)",
+		"combine.paused = svc.Paused",
+		"svc.HoldUntil(combine.ready)",
+		"boxes.SetPause(svc.Paused)",
+		"stopCombine := combine.start(analyticsCtx)",
+		"go analyticsSvc.Start(analyticsCtx)",
+		"stopCombine() //",
+		"analyticsSvc.Close()",
+		"httpSrv.Serve(ln)",
+	} {
+		i := strings.Index(src[at:], line)
+		if i < 0 {
+			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)
+		}
+		at += i
+	}
+}
