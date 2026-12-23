@@ -207,7 +207,7 @@ func TestHostCallsRunNoRepoConfigProgram(t *testing.T) {
 		t.Fatalf("ListBranchChanges: %v", err)
 	}
 	h.none("ListBranchChanges")
-	if _, err := ListBoxBranches(ctx, g, x.of, 10, 10, true); err != nil {
+	if _, err := ListBoxBranches(ctx, g, x.of, 10, 10, 10); err != nil {
 		t.Fatalf("ListBoxBranches: %v", err)
 	}
 	h.none("ListBoxBranches")

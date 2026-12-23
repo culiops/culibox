@@ -63,7 +63,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		hooks:   h,
 		flagged: f,
 		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
-			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, true)
+			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, cameHomeMax)
 		},
 		ret:         h.ReturnWork,
 		jobs:        newOnBaseJobs(),

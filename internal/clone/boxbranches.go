@@ -1,25 +1,34 @@
 package clone
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // BoxBranch is one box/<Name> branch of clone_of.
 type BoxBranch struct {
 	Name  string // after "box/"; always passes ValidBranch
 	Tip   string // the ref's commit id (shaRE-checked), as listed
-	Ahead int    // commits on box/<Name> not on refs/heads/<Base>; 0 when counts were not asked for, and for merged branches
+	Ahead int    // commits of Tip not on BaseSha; 0 when it was not counted (Counted), and for merged branches
+	// When is Tip's commit date in unix seconds, never later than the listing;
+	// 0 when it cannot be read. The box wrote it: it orders and labels rows,
+	// and decides nothing.
+	When    int64
+	Counted bool // Ahead was read
 }
 
 // BoxBranchList is clone_of's box/* branches against its base (BaseBranch: main, else master).
 type BoxBranchList struct {
 	Base      string      // "" when neither main nor master exists; the lists are then empty
 	BaseSha   string      // Base's commit id when it was listed
-	Ahead     []BoxBranch // not merged into Base, at most maxAhead, sorted by name
+	Ahead     []BoxBranch // not merged into Base, at most maxAhead, newest first (When), then by name
 	Merged    []BoxBranch // already merged into Base, at most maxMerged, sorted by name; Ahead is 0
 	Skipped   int         // box/* refs whose name fails ValidBranch or whose tip is not a commit id: counted, never listed or passed to git
 	CutAhead  bool        // more than maxAhead branches not merged: Ahead stops at maxAhead
@@ -33,10 +42,16 @@ const boxRefPrefix = "refs/heads/box/"
 // user's repo, so every call is CleanEnv + hardened, and a ref name reaches a
 // git argument only after ValidBranch passed it (and after --end-of-options).
 // The not-merged side lists at most maxAhead branches and the merged side at
-// most maxMerged (both must be positive). counts asks for the commit count of
-// each Ahead branch, one `rev-list` per branch; without it Ahead[i].Ahead is 0
-// and no rev-list runs.
-func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged int, counts bool) (BoxBranchList, error) {
+// most maxMerged (both must be positive); past a maximum the names that sort
+// first are kept, so the listing stays bounded. counts is how many of the newest
+// Ahead branches get a commit count, one `rev-list` per branch, by commit ids,
+// so the count is of the tip that is listed even when the ref moves meanwhile.
+//
+// The dates are read with %(committerdate:unix) and sorted here, never with
+// git's --sort: --sort=-committerdate fails the whole list (exit 128) when one
+// commit carries a date git cannot parse (measured, git 2.43), and a box writes
+// its commits' dates.
+func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged, counts int) (BoxBranchList, error) {
 	var res BoxBranchList
 	if maxAhead < 1 || maxMerged < 1 {
 		return res, fmt.Errorf("list box branches: max must be positive")
@@ -49,9 +64,10 @@ func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged 
 		return res, nil
 	}
 	res.Base, res.BaseSha = base, baseSha
+	now := time.Now().Unix()
 	side := func(flag string, max int) (list []BoxBranch, cut bool, err error) {
 		out, err := g.Run(ctx, of, CleanEnv(), hardened("for-each-ref", "--count="+strconv.Itoa(max+1),
-			flag+"=refs/heads/"+base, "--format=%(refname) %(objectname)", boxRefPrefix)...)
+			flag+"=refs/heads/"+base, "--format=%(refname) %(objectname) %(committerdate:unix)", boxRefPrefix)...)
 		if err != nil {
 			return nil, false, boxBranchErr("for-each-ref", err)
 		}
@@ -63,13 +79,14 @@ func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged 
 			lines, cut = lines[:max], true
 		}
 		for _, l := range lines {
-			ref, tip, ok := strings.Cut(l, " ")
+			ref, rest, ok := strings.Cut(l, " ")
+			tip, date, _ := strings.Cut(rest, " ")
 			name, isBox := strings.CutPrefix(ref, boxRefPrefix)
 			if !ok || !isBox || ValidBranch(name) != nil || !shaRE.MatchString(tip) {
 				res.Skipped++
 				continue
 			}
-			list = append(list, BoxBranch{Name: name, Tip: tip})
+			list = append(list, BoxBranch{Name: name, Tip: tip, When: boxDate(date, now)})
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 		return list, cut, nil
@@ -83,10 +100,11 @@ func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged 
 		return BoxBranchList{}, err
 	}
 	res.Merged, res.CutAhead, res.CutMerged = merged, cutA, cutM
-	for _, b := range ahead {
-		if counts {
+	slices.SortStableFunc(ahead, func(a, b BoxBranch) int { return cmp.Compare(b.When, a.When) }) // by name already
+	for i, b := range ahead {
+		if i < counts {
 			out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-list", "--count", "--end-of-options",
-				"refs/heads/"+base+"..refs/heads/box/"+b.Name)...)
+				baseSha+".."+b.Tip)...)
 			if err != nil {
 				return BoxBranchList{}, boxBranchErr("rev-list", err)
 			}
@@ -94,11 +112,28 @@ func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged 
 			if err != nil || n < 0 {
 				return BoxBranchList{}, fmt.Errorf("rev-list --count: unexpected output %q", sanitize(string(out)))
 			}
-			b.Ahead = n
+			b.Ahead, b.Counted = n, true
 		}
 		res.Ahead = append(res.Ahead, b)
 	}
 	return res, nil
+}
+
+// boxDate is a %(committerdate:unix) as BoxBranch.When. git prints nothing for a
+// date it cannot represent and 0 for one it cannot parse: both are 0, unknown.
+// A date past now is now: a future one, and one before 1970, which git prints
+// wrapped, as a number near 2^64.
+func boxDate(s string, now int64) int64 {
+	n, err := strconv.ParseUint(s, 10, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange):
+		return now
+	case err != nil:
+		return 0
+	case n > uint64(now):
+		return now
+	}
+	return int64(n)
 }
 
 // boxBranchError carries git's failure with its text cleaned and cut short, and

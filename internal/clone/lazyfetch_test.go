@@ -156,7 +156,7 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 		}
 	})
 	t.Run("ListBoxBranches", func(t *testing.T) {
-		_, _ = ListBoxBranches(ctx, g, of, 50, 50, true)
+		_, _ = ListBoxBranches(ctx, g, of, 50, 50, 50)
 		noMarker(t)
 	})
 	t.Run("HeadInHost", func(t *testing.T) {
@@ -265,7 +265,7 @@ func TestARepoProtocolOverrideRunsNoCommand(t *testing.T) {
 		noMarker(t)
 	})
 	t.Run("ListBoxBranches", func(t *testing.T) {
-		_, _ = ListBoxBranches(ctx, old, of, 50, 50, true)
+		_, _ = ListBoxBranches(ctx, old, of, 50, 50, 50)
 		noMarker(t)
 	})
 	t.Run("HeadInHost", func(t *testing.T) {

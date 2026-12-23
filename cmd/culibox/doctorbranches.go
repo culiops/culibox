@@ -125,7 +125,7 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			var list clone.BoxBranchList
 			err := gitErr
 			if err == nil {
-				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, false)
+				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, 0)
 			}
 			if err != nil {
 				out = append(out, doctor.Result{Status: doctor.Warn, Check: "clone-branches " + c.Profile,
