@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -891,26 +892,108 @@ func TestConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-// Two entries of one conversation that say different things of its start: which
-// one is right is not known, so neither is.
-func TestRekeyConflictKeepsNoOtherFacts(t *testing.T) {
+func reported(p Place, id string, n int) Entry {
+	e := entry(p, id, n)
+	e.Reported = true
+	return e
+}
+
+func TestReportedNeverChangesAnEntry(t *testing.T) {
 	s := Open(path(t))
-	from, to := HostPlace("claude-box"), HostPlace("default")
-	put := func(p Place, id, launch string) {
-		e := entry(p, id, 0)
-		e.Launch = json.RawMessage(launch)
-		s.Put(e)
+	p := BoxPlace(convA)
+	given := entry(p, "a", 5)
+	given.Launch, given.Options, given.Name = json.RawMessage(`{"a":1}`), map[string]any{"m": "plan"}, "mine"
+	s.Put(given)
+	want, _ := s.Get(p, "a")
+	r := reported(p, "a", 9)
+	r.Name, r.Seen, r.Launch = "other", true, json.RawMessage(`{"a":2}`)
+	if !s.Put(r) {
+		t.Error("Put said refused")
 	}
-	put(from, "same", `{"a":1}`)
-	put(to, "same", `{"a":1}`)
-	put(from, "differs", `{"a":1}`)
-	put(to, "differs", `{"a":2}`)
-	put(from, "unknown", `null`)
-	put(to, "unknown", `{"a":2}`)
-	s.Rekey(from, to)
-	for id, want := range map[string]string{"same": `{"a":1}`, "differs": "", "unknown": ""} {
-		if e, _ := s.Get(to, id); string(e.Launch) != want {
-			t.Errorf("%s: launch %s, want %q", id, e.Launch, want)
+	if got, _ := s.Get(p, "a"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// The host's own word replaces an agent's.
+	s.Put(reported(p, "b", 1))
+	given.AgentSessionID = "b"
+	s.Put(given)
+	if got, _ := s.Get(p, "b"); got.Reported || string(got.Launch) != `{"a":1}` || got.Options["m"] != "plan" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// What an agent reports never costs a conversation the host gave its id, in its
+// own place or another, however old, unseen or recent.
+func TestReportedGoFirst(t *testing.T) {
+	t.Run("a full place", func(t *testing.T) {
+		s := Open(path(t))
+		p := BoxPlace(convA)
+		fill(s, p, "given", maxPerPlace-10, 0) // never seen
+		for i := range 1000 {
+			id := fmt.Sprintf("minted-%d", i)
+			s.Put(reported(p, id, 5000+i))
+			s.MarkSeen(p, id)
 		}
+		if count(s, p) != maxPerPlace || !has(s, p, "given-0") || !has(s, p, "minted-999") || has(s, p, "minted-0") {
+			t.Fatalf("n=%d", count(s, p))
+		}
+		fill(s, p, "late", 10, 0)
+		if count(s, p) != maxPerPlace || !has(s, p, "given-0") || !has(s, p, "late-0") || has(s, p, "minted-999") {
+			t.Fatalf("n=%d", count(s, p))
+		}
+		s.Put(reported(p, "one-more", 9000))
+		if has(s, p, "one-more") || !has(s, p, "given-0") {
+			t.Fatal("a reported id took the place of a given one")
+		}
+	})
+	t.Run("a full record", func(t *testing.T) {
+		s := Open(path(t))
+		place := func(i int) Place { return BoxPlace(fmt.Sprintf("%012x", i)) }
+		for i := range maxEntries / 200 {
+			fill(s, place(i), "given", 200, 0)
+		}
+		for i := range 50 {
+			s.Put(reported(place(100+i), "r", 5000))
+		}
+		if n := len(s.List()); n != maxEntries {
+			t.Fatalf("n=%d", n)
+		}
+		for i := range maxEntries / 200 {
+			if count(s, place(i)) != 200 {
+				t.Fatalf("place %d has %d", i, count(s, place(i)))
+			}
+		}
+	})
+}
+
+func TestReportedAcrossRekeyAndLoad(t *testing.T) {
+	file := path(t)
+	s := Open(file)
+	a, b := BoxPlace(convA), BoxPlace("ffffffffffff")
+	given := func(p Place, id string) Entry {
+		e := entry(p, id, 1)
+		e.Launch = json.RawMessage(`{"a":1}`)
+		return e
+	}
+	s.Put(given(a, "x"))
+	s.Put(reported(b, "x", 2))
+	s.Put(reported(a, "y", 2))
+	s.Put(given(b, "y"))
+	s.Rekey(a, b)
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(file)
+	for _, id := range []string{"x", "y"} {
+		if e, ok := s.Get(b, id); !ok || e.Reported || e.Launch == nil {
+			t.Errorf("%s: %+v", id, e)
+		}
+	}
+	// Reported while the file could not be read, given in the file.
+	late := Open(path(t))
+	late.Put(reported(b, "z", 3))
+	late.merge([]Entry{given(b, "z")})
+	if e, _ := late.Get(b, "z"); e.Reported || e.Launch == nil {
+		t.Errorf("merged: %+v", e)
 	}
 }

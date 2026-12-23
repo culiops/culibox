@@ -3,7 +3,9 @@
 // no message text and no secret value.
 //
 // A box chooses the conversation id it reports, so an entry belongs to a place
-// (chosen by the host) plus the id: no id reaches an entry of another place.
+// (chosen by the host) plus the id: no id reaches an entry of another place. In
+// its own place a reported id never changes an entry that is there, and it is
+// the first to go: what boxes report costs no conversation the host gave its id.
 // Each place is bounded. Past the bound over all places the largest place
 // loses an entry, so a place never loses one to a place larger than itself.
 package pastsessions
@@ -88,13 +90,16 @@ type Entry struct {
 	Started        time.Time       `json:"started"`
 	LastActivity   time.Time       `json:"last_activity"`
 	Seen           bool            `json:"seen,omitempty"` // its transcript was found once
+	// Reported: a boxed agent named the id, the host did not give it. It says
+	// nothing about how the conversation was started.
+	Reported bool `json:"reported,omitempty"`
 }
 
 const (
 	maxPerPlace = 300
 	maxEntries  = 2000
 	// Never-seen entries a full place keeps before the oldest of them goes: an
-	// id is known before its file exists, and an agent can mint ids.
+	// id is known before its file exists, and a session nobody used has none.
 	maxNeverSeen = 20
 
 	maxPath    = 4096 // Cwd, Workspace
@@ -291,7 +296,8 @@ func copyEntry(e Entry) Entry {
 	return e
 }
 
-// put merges e into its place without applying a bound.
+// put merges e into its place without applying a bound. A reported entry changes
+// nothing that is there.
 func (s *Store) put(e Entry) {
 	m := s.places[e.Place]
 	if m == nil {
@@ -303,6 +309,9 @@ func (s *Store) put(e Entry) {
 		s.seq++
 		m[e.AgentSessionID] = &record{Entry: e, seq: s.seq}
 		s.total++
+		return
+	}
+	if e.Reported {
 		return
 	}
 	if e.Started.IsZero() || (!old.Started.IsZero() && old.Started.Before(e.Started)) {
@@ -329,29 +338,32 @@ func older(a, b *record) int {
 	return cmp.Or(at(a).Compare(at(b)), cmp.Compare(a.seq, b.seq))
 }
 
-// dropOne removes one entry of p, never the one named keep: the oldest
+// dropOne removes one entry of p, never the one named keep if another can go: the
+// oldest reported one, whatever else is known of it. With none, the oldest
 // never-seen one when there are more than maxNeverSeen of them, else the oldest
 // seen one.
 func (s *Store) dropOne(p Place, keep string) {
-	var seen, unseen *record
+	var reported, seen, unseen *record
 	n := 0
 	for id, r := range s.places[p] {
-		if !r.Seen {
+		worst := &seen
+		switch {
+		case r.Reported:
+			worst = &reported
+		case !r.Seen:
+			worst = &unseen
 			n++
 		}
-		if id == keep {
-			continue
-		}
-		worst := &unseen
-		if r.Seen {
-			worst = &seen
-		}
-		if *worst == nil || older(r, *worst) < 0 {
+		if id != keep && (*worst == nil || older(r, *worst) < 0) {
 			*worst = r
 		}
 	}
 	worst := seen
-	if unseen != nil && (n > maxNeverSeen || seen == nil) {
+	if kept := s.places[p][keep]; reported != nil {
+		worst = reported
+	} else if kept != nil && kept.Reported {
+		worst = kept
+	} else if unseen != nil && (n > maxNeverSeen || seen == nil) {
 		worst = unseen
 	}
 	if worst != nil {
@@ -365,18 +377,31 @@ func (s *Store) trim(p Place, keep string) {
 	}
 }
 
-// trimTotal takes from the largest place until the bound over all holds. put
-// and keep are the entry just recorded: on a tie its place pays.
+// trimTotal takes from the largest place until the bound over all holds: from the
+// one with the most reported entries while there are any. put and keep are the
+// entry just recorded: on a tie its place pays.
 func (s *Store) trimTotal(put Place, keep string) {
 	for s.total > maxEntries {
-		var largest Place
+		size, reported := map[Place]int{}, map[Place]int{}
 		for p, m := range s.places {
-			if n := len(s.places[largest]); len(m) > n || (len(m) == n && p < largest) {
+			size[p] = len(m)
+			for _, r := range m {
+				if r.Reported {
+					reported[p]++
+				}
+			}
+		}
+		if len(reported) > 0 {
+			size = reported
+		}
+		var largest Place
+		for p, n := range size {
+			if n > size[largest] || (n == size[largest] && p < largest) {
 				largest = p
 			}
 		}
 		id := ""
-		if len(s.places[put]) == len(s.places[largest]) {
+		if size[put] == size[largest] {
 			largest = put
 		}
 		if largest == put {
@@ -395,10 +420,11 @@ func (s *Store) remove(p Place, id string) {
 }
 
 // Put records e, merged with what its place already holds for the id: the
-// earliest Started, the given Name and Seen stay. Launch facts over 64 KiB are
-// dropped. false means nothing was recorded: the place, id or runtime is
-// malformed, or Cwd, Workspace, Name or Options is too large. That is a
-// caller's mistake to log, not a full record.
+// earliest Started, the given Name and Seen stay. A reported e leaves an entry
+// that is there as it is. Launch facts over 64 KiB are dropped. false means
+// nothing was recorded: the place, id or runtime is malformed, or Cwd, Workspace,
+// Name or Options is too large. That is a caller's mistake to log, not a full
+// record.
 func (s *Store) Put(e Entry) bool {
 	if !valid(e) {
 		return false
@@ -500,8 +526,9 @@ func (s *Store) Remove(p Place, id string) {
 }
 
 // Rekey moves the entries of one place to another of the same kind; an entry
-// already at to wins, and loses its launch facts when the two differ in them. A Host entry takes the account of to. A box key does not
-// name its account, so for box places Account stays and the caller maps it.
+// already at to wins, unless it is only reported and the other is not. A Host
+// entry takes the account of to. A box key does not name its account, so for box
+// places Account stays and the caller maps it.
 func (s *Store) Rekey(from, to Place) {
 	if from == to || to.runtime() == "" || from.runtime() != to.runtime() {
 		return
@@ -509,11 +536,7 @@ func (s *Store) Rekey(from, to Place) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, r := range s.places[from] {
-		if won := s.places[to][id]; won != nil {
-			if !bytes.Equal(won.Launch, r.Launch) {
-				won.Launch = nil
-			}
-		} else {
+		if won := s.places[to][id]; won == nil || won.Reported {
 			e := r.Entry
 			e.Place = to
 			if name, ok := strings.CutPrefix(string(to), hostPrefix); ok {
