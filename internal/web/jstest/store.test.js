@@ -568,6 +568,19 @@ test("T9 Lock now on the Credentials page: the row does not flash before the pag
   await p.box.storeRowQuiet(async () => { await p.box.refreshStore(); during = readRow(p.list, "store"); });
   assert.strictEqual(during, null);
   assert.ok(readRow(p.list, "store"), "a page that never got its field: the row says it");
+  // A reload that never answers holds the row only while the page is open, and never over a typed passphrase.
+  openForm(p).field.value = "half-typ";
+  p.box.storeRowQuiet(() => new Promise(() => {}));
+  p.box.paintStoreBanner();
+  assert.strictEqual(sidebarForm(p).field.value, "half-typ");
+  sidebarForm(p).field.value = "";
+  p.doc.activeElement = null;
+  p.box.paintStoreBanner();
+  assert.strictEqual(readRow(p.list, "store"), null);
+  p.els["settings-modal"].open = false;
+  p.box.paintStoreBanner();
+  assert.ok(readRow(p.list, "store"), "the page was left: the lock is said again");
+  p.els["settings-modal"].open = true;
   await assert.rejects(p.box.storeRowQuiet(async () => { throw new Error("x"); }));
   p.box.paintStoreBanner();
   assert.ok(readRow(p.list, "store"), "a failure leaves nothing held");

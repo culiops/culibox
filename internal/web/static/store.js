@@ -391,11 +391,16 @@ async function storeRowQuiet(fn) {
   }
 }
 
-// storeRowUnlocked: the Credentials page, when it is open, was drawn for a locked store.
-function storeRowUnlocked() {
+// storeCredsTab: the Credentials page's element while that page is open, else null.
+function storeCredsTab() {
   const dlg = document.getElementById("settings-modal");
   const tab = document.getElementById("creds");
-  if (dlg && dlg.open && tab && !tab.hidden && typeof loadCredentials === "function") loadCredentials();
+  return dlg && dlg.open && tab && !tab.hidden && !storeIsPhone() ? tab : null;
+}
+
+// storeRowUnlocked: the Credentials page, when it is open, was drawn for a locked store.
+function storeRowUnlocked() {
+  if (storeCredsTab() && typeof loadCredentials === "function") loadCredentials();
 }
 
 // storeCanUnlock: there is a locked store with a passphrase to type (never on macOS, where the Keychain holds the key).
@@ -412,21 +417,19 @@ function storeSideModel() {
 // storeCredsPageField: the passphrase field of the Credentials page while that page is open, else null. The page has none
 // while it loads, in an Add / Edit view, and when the store locked after the page was drawn.
 function storeCredsPageField() {
-  if (storeIsPhone()) return null;
-  const dlg = document.getElementById("settings-modal");
-  const tab = document.getElementById("creds");
-  return dlg && dlg.open && tab && !tab.hidden ? tab.querySelector(".storepass") : null;
+  const tab = storeCredsTab();
+  return tab ? tab.querySelector(".storepass") : null;
 }
 
 // paintSideStoreBanner: the desktop's "Store locked" row (sidenotices.js). One place to unlock: while the Credentials
-// page shows its own field the row is not drawn (a passphrase already in the row stays until it is sent or cleared). The form is built once per opening, so a repaint never replaces a field being
-// typed into; only the count line moves.
+// page shows its own field the row is not drawn (a passphrase already in the row stays until it is sent or cleared).
+// The form is built once per opening, so a repaint never replaces a field being typed into; only the count line moves.
 function paintSideStoreBanner() {
   if (typeof noticeSet !== "function") return;
   if (!storeCanUnlock(storeState)) storeForced = false;
   let m = storeSideModel();
   if (!m && storeForced && !storeIsPhone() && !storeLiveSignedOut()) m = { title: "Store locked", body: "" };
-  const onPage = !!m && (storeRowHeld || !!storeCredsPageField() && !storeRowBusy());
+  const onPage = !!m && !!storeCredsTab() && (storeRowHeld || !!storeCredsPageField()) && !storeRowBusy();
   if (!m || onPage) {
     storeRowOpen = false;
     if (onPage) storeForced = false;
