@@ -46,7 +46,11 @@ func ArgsBypass(args []string) bool {
 // asks first. No --permission-mode at all reads as false, since Claude Code
 // would then use whatever mode its settings inherit. Scanning stops at the first
 // "--": what follows is the prompt operand, never a flag.
-func ArgsAskFirst(args []string) bool {
+func ArgsAskFirst(args []string) bool { return ArgsMode(args) == ManualMode }
+
+// ArgsMode is the value of the last --permission-mode in args (two args or one),
+// "" for none. Scanning stops at the first "--".
+func ArgsMode(args []string) string {
 	last := ""
 	for i, a := range args {
 		if a == "--" {
@@ -59,7 +63,28 @@ func ArgsAskFirst(args []string) bool {
 			last = args[i+1]
 		}
 	}
-	return last == ManualMode
+	return last
+}
+
+// PermissionModeLabel is the word the page has for a permission mode
+// (PERM_MODE_LABELS in spawnform.js); a mode it has none for is said as it is,
+// and "" is the agent's own default.
+func PermissionModeLabel(mode string) string {
+	switch mode {
+	case "":
+		return "the agent's own default"
+	case ManualMode:
+		return "Manual"
+	case "acceptEdits":
+		return "Accept edits"
+	case "auto":
+		return "Auto"
+	case "plan":
+		return "Plan"
+	case BypassMode:
+		return "Bypass"
+	}
+	return mode
 }
 
 // IsLegacyBypassDef reports whether d is the older single-bool form of bypass:

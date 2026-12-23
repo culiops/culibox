@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/culiops/culibox/internal/config"
 )
@@ -24,6 +25,24 @@ func (l *AgentLauncher) BypassesPermissions(spec SpawnSpec) bool {
 		return false
 	}
 	return config.ProfileBypasses(cfg, l.optionDefs, l.mergeOptions(cfg, spec))
+}
+
+// PermissionModeFor is the permission mode a spawn's agent runs in, as Build
+// composes it: the profile's args, then the options in effect (its defaults with
+// the per-spawn overrides it accepts, and the asking mode when nothing picks
+// one). Any form of bypass is config.BypassMode, also next to another mode, as
+// BypassesPermissions reads it. "" when nothing in the command says a mode: the
+// agent's own default, or an agent that has none, or an unknown one.
+func (l *AgentLauncher) PermissionModeFor(spec SpawnSpec) string {
+	cfg, ok := l.agent(spec.Agent)
+	if !ok {
+		return ""
+	}
+	cmd := append(slices.Clone(cfg.Args), config.OptionFlags(l.optionDefs, l.optionsInEffect(cfg, spec))...)
+	if config.ArgsBypass(cmd) {
+		return config.BypassMode
+	}
+	return config.ArgsMode(cmd)
 }
 
 // BoxOnlyOptionFor names the box-only option the spawn's own overrides turn on
