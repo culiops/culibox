@@ -674,12 +674,12 @@
   /* The row's ⋯ menu (F12, M5.1) and the pane header's tab switcher are the kit menu, placed by script.
      Their look is the kit's `.menu:has(> .menu-item, > .menu-row)` (panel, hairline, card radius, popover
      shadow, 30px rows, a separator between groups only); the kit rule renders in flow, so this puts back
-     what a script-placed popover needs: fixed (placeSessionMenu sets left and top), above the panes,
-     closed until .open. 240px is the frame's width, wider only for a label that needs it (the narrow pane
+     what a script-placed popover needs: fixed (placeSessionMenu sets left and top), above the panes
+     and the toasts (60: one that lies under the pointer stays, over the menu's first rows), closed until .open. 240px is the frame's width, wider only for a label that needs it (the narrow pane
      header's "Close pane (the session keeps running)"). A row is one 30px line, so a long label is clipped
      rather than wrapped. */
   #session-menu:has(> .menu-item, > .menu-row) {
-    position: fixed; z-index: 40; display: none;
+    position: fixed; z-index: 61; display: none;
     width: max-content; min-width: 240px; max-width: calc(100vw - 16px);
   }
   #session-menu.open:has(> .menu-item, > .menu-row) { display: flex; }
@@ -4528,7 +4528,7 @@
   .sv-item[aria-disabled="true"] > .sv-line { color: var(--fg); }
   /* A pane's saved items (savedmenu.js): #session-menu with other children. The rows scroll, the foot stays. */
   .menu.sv-panel {
-    box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 8px;
+    z-index: 61; box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 8px;
     border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop);
   }
   .menu.sv-panel.open { display: flex; flex-direction: column; }
