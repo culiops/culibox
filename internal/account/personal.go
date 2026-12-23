@@ -1,0 +1,268 @@
+package account
+
+// One personal account: the default account can hold the token boxes sign in
+// with, and an install with the claude-box account that init made can combine
+// it into default. Both are kept in PersonalFile, not in default-account.json:
+// an older build rewrites that file whole when its tick changes.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+const (
+	// BoxAccount is the account init made for the box token. On a combined
+	// install it is another name for default.
+	BoxAccount = "claude-box"
+	// PersonalFile holds default's token pointer and the Combine record,
+	// 0600, in the data dir.
+	PersonalFile = "personal-account.json"
+
+	personalVersion = 1
+)
+
+// CombineResult is what Combine did: counts and names, never content.
+type CombineResult struct {
+	Chats   int      `json:"chats"`
+	Waiting int      `json:"waiting"`
+	Taken   []string `json:"taken,omitempty"`
+	// InheritOff: the two accounts differed on the inherit tick, so it is off.
+	InheritOff bool      `json:"inherit_off"`
+	KeptAside  []string  `json:"kept_aside,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+}
+
+// Personal is PersonalFile.
+type Personal struct {
+	Version int `json:"version"`
+	// TokenSecret is the store id of default's token: TokenID(Default), or
+	// TokenID(BoxAccount) once combined. "" is no token.
+	TokenSecret  string        `json:"token_secret,omitempty"`
+	Combined     bool          `json:"combined,omitempty"`
+	CombinedAt   time.Time     `json:"combined_at,omitzero"`
+	KeptSeparate bool          `json:"kept_separate,omitempty"`
+	Done         bool          `json:"done,omitempty"`
+	Result       CombineResult `json:"result"`
+}
+
+// Canonical is the account name stands for: default for "", and for BoxAccount
+// once combined.
+func (p Personal) Canonical(name string) string {
+	if name == "" || (p.Combined && name == BoxAccount) {
+		return Default
+	}
+	return name
+}
+
+func (p Personal) clone() Personal {
+	p.Result.Taken = slices.Clone(p.Result.Taken)
+	p.Result.KeptAside = slices.Clone(p.Result.KeptAside)
+	return p
+}
+
+// defaultTokenAllowed reports whether id is a store id default may point at.
+// No other store value can be named, so none can be injected as its token.
+func defaultTokenAllowed(id string, combined bool) bool {
+	return id == TokenID(Default) || (combined && id == TokenID(BoxAccount))
+}
+
+// ReadPersonal reads dataDir's PersonalFile for the CLI and doctor, without
+// opening the account store. A missing or unreadable file is the zero value.
+func ReadPersonal(dataDir string) Personal {
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return Personal{}
+	}
+	defer root.Close()
+	p, _ := readPersonal(root)
+	return p
+}
+
+// readPersonal is PersonalFile as root holds it, read as the tick file is. bad
+// means something is there that cannot be read as it: the zero value, and the
+// next write keeps it aside. A token id default may not name is dropped.
+func readPersonal(root *os.Root) (p Personal, bad bool) {
+	b, err := readSmallFile(root, PersonalFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Personal{}, false
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err == nil && p.Version != personalVersion {
+		err = fmt.Errorf("version %d, this build reads %d", p.Version, personalVersion)
+	}
+	if err != nil {
+		log.Printf("account: %s cannot be read (%v); the default account has no box token until one is saved again", PersonalFile, err)
+		return Personal{}, true
+	}
+	if p.TokenSecret != "" && !defaultTokenAllowed(p.TokenSecret, p.Combined) {
+		log.Printf("account: %s names a store value the default account cannot use; it is ignored", PersonalFile)
+		p.TokenSecret = ""
+	}
+	return p, false
+}
+
+// writePersonalLocked replaces PersonalFile with p and takes p as the state.
+func (s *Store) writePersonalLocked(p Personal) error {
+	p.Version = personalVersion
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	if s.personalBad {
+		if err := s.root.Rename(PersonalFile, PersonalFile+".bad"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("account: keeping aside %s: %w", PersonalFile, err)
+		}
+		s.personalBad = false
+	}
+	if err := writeFileAtomic(s.root, PersonalFile, b, 0o600); err != nil {
+		return fmt.Errorf("account: writing %s: %w", PersonalFile, err)
+	}
+	s.personal = p
+	return nil
+}
+
+// Personal is the pointer and the Combine record.
+func (s *Store) Personal() Personal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.personal.clone()
+}
+
+// Canonical is Personal.Canonical.
+func (s *Store) Canonical(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.personal.Canonical(name)
+}
+
+// DefaultTokenID is the store id a new token for default is saved under: the
+// one in use, else default's own.
+func (s *Store) DefaultTokenID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personal.TokenSecret != "" {
+		return s.personal.TokenSecret
+	}
+	return TokenID(Default)
+}
+
+// SetDefaultToken points default at the store value id, "" at none. Only the
+// pointer is written; the value is the caller's.
+func (s *Store) SetDefaultToken(id string) (Resolved, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id != "" && !defaultTokenAllowed(id, s.personal.Combined) {
+		return Resolved{}, fmt.Errorf("account: the default account cannot use the store value %q", id)
+	}
+	p := s.personal
+	p.TokenSecret = id
+	if err := s.writePersonalLocked(p); err != nil {
+		return Resolved{}, err
+	}
+	return s.defaultLocked(), nil
+}
+
+// initShapedLocked is the claude-box account as init made it: a Claude account
+// with its own token, whatever its inherit tick. No other account is combined.
+func (s *Store) initShapedLocked() (Account, bool) {
+	a, ok := s.byName[BoxAccount]
+	return a, ok && a.Provider == ProviderClaude && a.TokenSecret == TokenID(BoxAccount)
+}
+
+func (s *Store) combineOfferLocked() string {
+	if _, ok := s.initShapedLocked(); !ok || s.personal.Combined {
+		return ""
+	}
+	if s.personal.KeptSeparate {
+		return "separate"
+	}
+	return "offer"
+}
+
+// CombineOffer is "offer" (not answered), "separate" (kept separate) or ""
+// (no claude-box as init made it, or already combined).
+func (s *Store) CombineOffer() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.combineOfferLocked()
+}
+
+// KeepSeparate records that claude-box is not to be offered for Combine.
+func (s *Store) KeepSeparate() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.combineOfferLocked() == "" {
+		return errors.New("account: there is no claude-box account to keep separate")
+	}
+	p := s.personal
+	p.KeptSeparate = true
+	return s.writePersonalLocked(p)
+}
+
+// RecordCombined makes claude-box another name for default, with tokenID ("",
+// default's id or claude-box's) as its token. Its row in accounts.json stays.
+// When the two accounts differ on the inherit tick, default's is turned off and
+// inheritOff is true. The tick file is written first, so a call stopped between
+// the two writes is completed by the next one. Once combined it changes nothing.
+func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
+	if tokenID != "" && !defaultTokenAllowed(tokenID, true) {
+		return false, fmt.Errorf("account: the default account cannot use the store value %q", tokenID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personal.Combined {
+		return s.personal.Result.InheritOff, nil
+	}
+	box, ok := s.initShapedLocked()
+	if !ok {
+		return false, errors.New("account: there is no claude-box account to combine")
+	}
+	inheritOff = box.InheritPersonal != s.defaultInherit
+	if inheritOff {
+		if err := s.writeDefaultInheritLocked(false); err != nil {
+			return false, err
+		}
+	}
+	p := s.personal
+	p.Combined, p.CombinedAt, p.KeptSeparate = true, time.Now().UTC(), false
+	p.TokenSecret, p.Done, p.Result = tokenID, false, CombineResult{InheritOff: inheritOff}
+	if err := s.writePersonalLocked(p); err != nil {
+		return false, err
+	}
+	return inheritOff, nil
+}
+
+// SaveCombineResult records how far Combine is. InheritOff is RecordCombined's
+// and stays once set.
+func (s *Store) SaveCombineResult(done bool, r CombineResult) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.personal.Combined {
+		return errors.New("account: not combined")
+	}
+	p := s.personal
+	r.InheritOff = r.InheritOff || p.Result.InheritOff
+	p.Done, p.Result = done, r
+	p = p.clone()
+	return s.writePersonalLocked(p)
+}
+
+// CombinedDir is the config dir the combined claude-box ran in, "" when not
+// combined.
+func (s *Store) CombinedDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.personal.Combined {
+		return ""
+	}
+	return filepath.Join(s.Root(BoxAccount), "claude")
+}

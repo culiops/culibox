@@ -107,11 +107,48 @@ func TestClaudeBoxCredentialAccount(t *testing.T) {
 			}
 		})
 	}
+	// default is asked by name, "" included: it can hold a token too.
 	for _, name := range []string{"", account.Default} {
-		acct := &oracle{ans: map[string]Presence{"": Present, account.Default: Present}}
-		if p, _ := ClaudeBoxCredential(config.AgentConfig{Account: name}, none, acct.fn); p != Absent || len(acct.asked) != 0 {
-			t.Fatalf("account %q: = %v, asked %v; want Absent, never asked", name, p, acct.asked)
+		acct := &oracle{ans: map[string]Presence{account.Default: Present}}
+		p, _ := ClaudeBoxCredential(config.AgentConfig{Account: name}, none, acct.fn)
+		if p != Present || len(acct.asked) != 1 || acct.asked[0] != account.Default {
+			t.Fatalf("account %q: = %v, asked %v; want Present, [default]", name, p, acct.asked)
 		}
+	}
+}
+
+// A project's own secret comes before default's token, readable or not.
+func TestClaudeBoxCredentialSecretBeforeDefaultToken(t *testing.T) {
+	for _, want := range []Presence{Present, StoredLocked, StoredUnavailable} {
+		sec := &oracle{ans: map[string]Presence{"ANTHROPIC_API_KEY": want}}
+		acct := &oracle{ans: map[string]Presence{account.Default: Present}}
+		a := config.AgentConfig{Secrets: []string{"ANTHROPIC_API_KEY"}}
+		if p, _ := ClaudeBoxCredential(a, sec.fn, acct.fn); p != want || len(acct.asked) != 0 {
+			t.Fatalf("= %v, account asked %v; want %v, never asked", p, acct.asked, want)
+		}
+	}
+}
+
+func TestProfileBoxCredentialDefaultToken(t *testing.T) {
+	chain, err := New([]config.SecretSource{envSrc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := account.Account{Name: account.Default, Provider: "claude", TokenSecret: "ACCT_DEFAULT_TOKEN"}
+	resolve := func(name string) (account.Account, error) {
+		if name != account.Default {
+			return account.Account{}, errors.New("no such account")
+		}
+		return def, nil
+	}
+	fn := ProfileBoxCredential(chain, nil, resolve)
+	t.Setenv("ACCT_DEFAULT_TOKEN", "y")
+	if p := fn(config.AgentConfig{}); p != Present {
+		t.Fatalf("default with a token = %v; want Present", p)
+	}
+	def.TokenSecret = ""
+	if p := fn(config.AgentConfig{}); p != Absent {
+		t.Fatalf("default without a token = %v; want Absent", p)
 	}
 }
 

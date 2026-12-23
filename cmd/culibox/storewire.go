@@ -5,6 +5,7 @@ import (
 	"log"
 	"sync"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/secretstore"
 )
@@ -74,6 +75,18 @@ func (l *lazyAudit) Close() error {
 	err := l.a.Close()
 	l.a = nil
 	return err
+}
+
+// tokenAccounts is the accounts whose token_secret is in use: every named one,
+// and default only once it has a token.
+func tokenAccounts(list []account.Resolved) []account.Account {
+	var out []account.Account
+	for _, r := range list {
+		if !r.IsDefault || r.TokenSecret != "" {
+			out = append(out, r.Account)
+		}
+	}
+	return out
 }
 
 // logPlaintextCopies prints one start-up line per plaintext copy, names only.

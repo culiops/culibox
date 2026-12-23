@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
@@ -302,7 +303,7 @@ func boxSetupVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintln(w, "PASS docker context: yours is untouched")
 	}
 	r := doctor.ClaudeBoxToken(cfg, doctor.StoreFor(cfg, l.dataDir),
-		doctor.AccountStoreFor(cfg, l.dataDir), storerefs.ReadAccounts(l.dataDir))
+		doctor.AccountStoreFor(cfg, l.dataDir), storerefs.ReadAccounts(l.dataDir), account.ReadPersonal(l.dataDir))
 	fmt.Fprintf(w, "%s %s: %s\n", r.Status, r.Check, r.Detail)
 	return 0
 }

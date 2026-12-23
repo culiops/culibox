@@ -183,6 +183,22 @@ func TestDefaultAccountTickIsBackedUp(t *testing.T) {
 	}
 }
 
+// personal-account.json (default's token pointer and the Combine record) is in
+// the backup: a restore must not bring back a claude-box that was combined.
+func TestPersonalAccountFileIsBackedUp(t *testing.T) {
+	r := t.TempDir()
+	const body = `{"version": 1, "combined": true}`
+	writeMode(t, r, account.PersonalFile, body, 0o600)
+	writeFile(t, r, StampName, "v0 old\n")
+	res, err := Run(opts(r, "v1"))
+	if err != nil || !res.Taken {
+		t.Fatalf("no backup: %+v, %v", res, err)
+	}
+	if got := files(t, res.Dir)["personal-account.json"]; got != "-rw------- "+body {
+		t.Errorf("personal-account.json in the backup = %q", got)
+	}
+}
+
 func TestConfigOnlyWhenInRoot(t *testing.T) {
 	for _, include := range []bool{false, true} {
 		r := t.TempDir()

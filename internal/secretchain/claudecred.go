@@ -1,6 +1,7 @@
 package secretchain
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/culiops/culibox/internal/account"
@@ -25,9 +26,11 @@ type PresenceFunc func(name string) (Presence, error)
 // (StoredUnavailable, nil); a caller that formats the error must handle nil.
 // Doctor's adapters always supply the error.
 //
-// acctToken is asked only when no secret was present, locked or unavailable,
-// and only when a.Account is neither "" nor account.Default; its argument is the
-// account name. Finding the account and reading its token is the caller's.
+// acctToken is asked only when no secret was present, locked or unavailable, so
+// the profile's own secrets come first. Its argument is the account name,
+// account.Default for "": default can hold a token too. Finding the account and
+// reading its token is the caller's, and so is naming default for a combined
+// claude-box.
 func ClaudeBoxCredential(a config.AgentConfig, secret, acctToken PresenceFunc) (Presence, error) {
 	var locked, unavailable bool
 	var unavailErr error
@@ -47,8 +50,8 @@ func ClaudeBoxCredential(a config.AgentConfig, secret, acctToken PresenceFunc) (
 			}
 		}
 	}
-	if !locked && !unavailable && a.Account != "" && a.Account != account.Default {
-		p, err := acctToken(a.Account)
+	if !locked && !unavailable {
+		p, err := acctToken(cmp.Or(a.Account, account.Default))
 		switch p {
 		case Present, StoredLocked:
 			return p, nil

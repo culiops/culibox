@@ -113,9 +113,15 @@ func (s *Store) currentMerge() *MergeHooks {
 	return &h
 }
 
+// mergeableLocked reports whether a's memory should be the default's: a Claude
+// account that inherits, or the combined claude-box whatever its tick.
+func (s *Store) mergeableLocked(a Account) bool {
+	return a.Provider == ProviderClaude && (a.InheritPersonal || s.personal.Canonical(a.Name) == Default)
+}
+
 // MergeSplitMemory merges every split project of every inheriting Claude
-// account and returns what happened to each; nil when the hooks are not set.
-// The status file is rewritten to hold exactly the projects that stay split.
+// account (and of the combined claude-box) and returns what happened to each;
+// nil when the hooks are not set. The status file is rewritten to hold exactly the projects that stay split.
 func (s *Store) MergeSplitMemory() []MergeOutcome {
 	h := s.currentMerge()
 	if h == nil {
@@ -124,7 +130,7 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	s.mu.Lock()
 	var names []string
 	for n, a := range s.byName {
-		if a.InheritPersonal && a.Provider == ProviderClaude {
+		if s.mergeableLocked(a) {
 			names = append(names, n)
 		}
 	}
@@ -146,12 +152,21 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	return outs
 }
 
+// MergeCombinedMemory is MergeSplitMemory for the combined claude-box alone;
+// nil when not combined or the hooks are not set.
+func (s *Store) MergeCombinedMemory() []MergeOutcome {
+	if s.Canonical(BoxAccount) != Default {
+		return nil
+	}
+	return s.mergeAccount(BoxAccount)
+}
+
 // mergeAccount is MergeSplitMemory for one account (inherit turned on), with
 // each outcome logged.
-func (s *Store) mergeAccount(name string) {
+func (s *Store) mergeAccount(name string) []MergeOutcome {
 	h := s.currentMerge()
 	if h == nil {
-		return
+		return nil
 	}
 	live := h.live(name)
 	now := h.now()
@@ -163,6 +178,7 @@ func (s *Store) mergeAccount(name string) {
 		log.Print(o.LogLine())
 	}
 	auditMerged(h, outs)
+	return outs
 }
 
 func auditMerged(h *MergeHooks, outs []MergeOutcome) {
@@ -180,11 +196,11 @@ func auditMerged(h *MergeHooks, outs []MergeOutcome) {
 }
 
 // mergeAccountLocked merges each split project of name, or reports each as
-// skipped when live. An account that does not inherit, is not Claude, or has
-// no plain config folder has nothing to merge.
+// skipped when live. An account that is not mergeable or has no plain config
+// folder has nothing to merge.
 func (s *Store) mergeAccountLocked(name string, live bool, now time.Time) []MergeOutcome {
 	a, ok := s.byName[name]
-	if !ok || !a.InheritPersonal || a.Provider != ProviderClaude {
+	if !ok || !s.mergeableLocked(a) {
 		return nil
 	}
 	cr, err := s.openAccountClaude(name)

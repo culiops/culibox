@@ -523,13 +523,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("secrets: %v", err)
 	}
 	lnch.SetAccountTokenStore(acctTokenStore)
-	var acctList []account.Account
-	for _, r := range accts.List() {
-		if !r.IsDefault {
-			acctList = append(acctList, r.Account)
-		}
-	}
-	ptCopies := storerefs.PlaintextCopies(cfg, acctList, vstore, os.LookupEnv)
+	ptCopies := storerefs.PlaintextCopies(cfg, tokenAccounts(accts.List()), vstore, os.LookupEnv)
 	logPlaintextCopies(ptCopies)
 
 	// Default working dir: config value if set, else $HOME.

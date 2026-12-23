@@ -1,0 +1,547 @@
+package account
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+var (
+	ownID = TokenID(Default)
+	boxID = TokenID(BoxAccount)
+)
+
+// initShaped creates the claude-box account init makes: its own token, with
+// inherit as given.
+func initShaped(t *testing.T, s *Store, inherit bool) Resolved {
+	t.Helper()
+	r, err := s.Create(Account{Name: BoxAccount, Provider: ProviderClaude, TokenSecret: boxID, InheritPersonal: inherit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func reopen(t *testing.T, s *Store, data string) *Store {
+	t.Helper()
+	s2, err := Open(filepath.Join(data, "accounts.json"), data, s.defaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s2.Close() })
+	return s2
+}
+
+func names(l []Resolved) string {
+	var out []string
+	for _, r := range l {
+		out = append(out, r.Name)
+	}
+	return strings.Join(out, ",")
+}
+
+// fileBytes is the file's content, or nil when there is none.
+func fileBytes(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestDefaultTokenPointer(t *testing.T) {
+	s, data := newStore(t)
+	p := filepath.Join(data, PersonalFile)
+	if got := s.DefaultTokenID(); got != "ACCT_DEFAULT_TOKEN" {
+		t.Fatalf("DefaultTokenID = %q", got)
+	}
+	if r, _ := s.Resolve(Default); r.TokenSecret != "" || r.OwnsStoreToken() {
+		t.Fatalf("no pointer yet: %+v", r)
+	}
+	r, err := s.SetDefaultToken(ownID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Name != Default || !r.IsDefault || r.TokenSecret != ownID || r.ConfigDir != s.defaultDir || !r.OwnsStoreToken() {
+		t.Fatalf("after save: %+v", r)
+	}
+	fi, err := os.Stat(p)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%s: %v %v", PersonalFile, fi, err)
+	}
+	s2 := reopen(t, s, data)
+	if got, _ := s2.Resolve(""); got.TokenSecret != ownID {
+		t.Fatalf("reopened: %+v", got)
+	}
+	if l := s2.List(); l[0].TokenSecret != ownID {
+		t.Fatalf("List: %+v", l[0])
+	}
+	if got := ReadPersonal(data); got.TokenSecret != ownID || got.Combined || got.Version != 1 {
+		t.Fatalf("ReadPersonal = %+v", got)
+	}
+	if r, err = s.SetDefaultToken(""); err != nil || r.TokenSecret != "" {
+		t.Fatalf("clear: %+v, %v", r, err)
+	}
+	if got := ReadPersonal(data); got.TokenSecret != "" {
+		t.Fatalf("after clear: %+v", got)
+	}
+}
+
+func TestDefaultTokenRefusesOtherIDs(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	for _, id := range []string{"ACCT_WORK_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "acct_default_token", boxID} {
+		if _, err := s.SetDefaultToken(id); err == nil {
+			t.Errorf("SetDefaultToken(%q) on an install that has not combined: no error", id)
+		}
+	}
+	if b := fileBytes(t, filepath.Join(data, PersonalFile)); b != nil {
+		t.Errorf("a refused id wrote %s", b)
+	}
+	if r, _ := s.Resolve(Default); r.TokenSecret != "" {
+		t.Errorf("default = %+v", r)
+	}
+}
+
+func TestPersonalFileNamingAnotherIDGivesNoToken(t *testing.T) {
+	for name, body := range map[string]string{
+		"another account's id":       `{"version":1,"token_secret":"ACCT_WORK_TOKEN"}`,
+		"claude-box without combine": `{"version":1,"token_secret":"ACCT_CLAUDE_BOX_TOKEN"}`,
+		"another, combined":          `{"version":1,"token_secret":"ACCT_WORK_TOKEN","combined":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, data := newStore(t)
+			writeNote(t, filepath.Join(data, PersonalFile), body)
+			if got := ReadPersonal(data); got.TokenSecret != "" {
+				t.Errorf("ReadPersonal = %+v", got)
+			}
+			s2 := reopen(t, s, data)
+			if r, _ := s2.Resolve(Default); r.TokenSecret != "" {
+				t.Errorf("default = %+v", r)
+			}
+		})
+	}
+}
+
+// A file that is not a small regular file of this version is the zero value,
+// and is kept aside only when something is written over it.
+func TestPersonalFileUnreadable(t *testing.T) {
+	good := `{"version":1,"token_secret":"ACCT_DEFAULT_TOKEN"}`
+	cases := map[string]func(t *testing.T, p string){
+		"symlink": func(t *testing.T, p string) {
+			target := filepath.Join(filepath.Dir(p), "other.json")
+			writeNote(t, target, good)
+			if err := os.Symlink("other.json", p); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"named pipe": func(t *testing.T, p string) {
+			if err := syscall.Mkfifo(p, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"oversize":      func(t *testing.T, p string) { writeNote(t, p, good+strings.Repeat(" ", 64<<10)) },
+		"not JSON":      func(t *testing.T, p string) { writeNote(t, p, "{") },
+		"newer version": func(t *testing.T, p string) { writeNote(t, p, `{"version":2,"token_secret":"ACCT_DEFAULT_TOKEN"}`) },
+	}
+	for name, plant := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, data := newStore(t)
+			p := filepath.Join(data, PersonalFile)
+			plant(t, p)
+			done := make(chan *Store, 1)
+			go func() {
+				if got := ReadPersonal(data); !reflect.DeepEqual(got, Personal{}) {
+					t.Errorf("ReadPersonal = %+v, want the zero value", got)
+				}
+				s2, err := Open(filepath.Join(data, "accounts.json"), data, s.defaultDir)
+				if err != nil {
+					t.Error(err)
+				}
+				done <- s2
+			}()
+			var s2 *Store
+			select {
+			case s2 = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("reading the file blocked")
+			}
+			defer s2.Close()
+			if r, _ := s2.Resolve(Default); r.TokenSecret != "" {
+				t.Errorf("default = %+v", r)
+			}
+			if _, err := os.Lstat(p + ".bad"); !os.IsNotExist(err) {
+				t.Errorf("renamed before a write: %v", err)
+			}
+			if _, err := s2.SetDefaultToken(ownID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(p + ".bad"); err != nil {
+				t.Errorf("not kept aside: %v", err)
+			}
+			if got := ReadPersonal(data); got.TokenSecret != ownID {
+				t.Errorf("after the write: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDefaultTokenSaveLeavesOlderFiles(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	if _, err := s.SetDefaultInherit(true); err != nil {
+		t.Fatal(err)
+	}
+	acc, tick := filepath.Join(data, "accounts.json"), filepath.Join(data, DefaultAccountFile)
+	accB, tickB := fileBytes(t, acc), fileBytes(t, tick)
+	if _, err := s.SetDefaultToken(ownID); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(accB, fileBytes(t, acc)) || !bytes.Equal(tickB, fileBytes(t, tick)) {
+		t.Error("a token save rewrote accounts.json or default-account.json")
+	}
+}
+
+func TestCombineOffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		acct *Account
+		want string
+	}{
+		{"no claude-box", nil, ""},
+		{"init-shaped", &Account{Name: BoxAccount, Provider: ProviderClaude, TokenSecret: boxID}, "offer"},
+		{"init-shaped, inherit on", &Account{Name: BoxAccount, Provider: ProviderClaude, TokenSecret: boxID, InheritPersonal: true}, "offer"},
+		{"its own login", &Account{Name: BoxAccount, Provider: ProviderClaude}, ""},
+		{"a token named by hand", &Account{Name: BoxAccount, Provider: ProviderClaude, TokenSecret: "WORK_TOKEN"}, ""},
+		{"codex", &Account{Name: BoxAccount, Provider: ProviderCodex, TokenSecret: boxID}, ""},
+		{"another name", &Account{Name: "work", Provider: ProviderClaude, TokenSecret: TokenID("work")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, data := newStore(t)
+			if tc.acct != nil {
+				if _, err := s.Create(*tc.acct); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := s.CombineOffer(); got != tc.want {
+				t.Fatalf("CombineOffer = %q, want %q", got, tc.want)
+			}
+			if tc.want != "" {
+				return
+			}
+			// Without an offer, neither answer is taken.
+			if err := s.KeepSeparate(); err == nil {
+				t.Error("KeepSeparate without an offer: no error")
+			}
+			if _, err := s.RecordCombined(boxID); err == nil {
+				t.Error("RecordCombined without an offer: no error")
+			}
+			if b := fileBytes(t, filepath.Join(data, PersonalFile)); b != nil {
+				t.Errorf("wrote %s", b)
+			}
+		})
+	}
+}
+
+func TestKeepSeparate(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	if err := s.KeepSeparate(); err != nil {
+		t.Fatal(err)
+	}
+	s2 := reopen(t, s, data)
+	if got := s2.CombineOffer(); got != "separate" {
+		t.Fatalf("CombineOffer = %q", got)
+	}
+	if !s2.Personal().KeptSeparate || s2.Canonical(BoxAccount) != BoxAccount {
+		t.Fatalf("personal = %+v", s2.Personal())
+	}
+	// The row's menu still combines.
+	if _, err := s2.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	if got := s2.CombineOffer(); got != "" || s2.Personal().KeptSeparate {
+		t.Fatalf("after combine: offer %q, %+v", got, s2.Personal())
+	}
+}
+
+func TestCombinedNameIsDefault(t *testing.T) {
+	s, data := newStore(t)
+	box := initShaped(t, s, true)
+	if s.CombinedDir() != "" || s.Canonical(BoxAccount) != BoxAccount {
+		t.Fatalf("before: dir %q canonical %q", s.CombinedDir(), s.Canonical(BoxAccount))
+	}
+	acc := filepath.Join(data, "accounts.json")
+	accB := fileBytes(t, acc)
+	if _, err := s.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []*Store{s, reopen(t, s, data)} {
+		r, err := st.Resolve(BoxAccount)
+		if err != nil || r.Name != Default || !r.IsDefault || r.ConfigDir != st.defaultDir || r.TokenSecret != boxID || !r.OwnsStoreToken() {
+			t.Fatalf("Resolve = %+v, %v", r, err)
+		}
+		if got := names(st.List()); got != Default {
+			t.Fatalf("List = %s", got)
+		}
+		if _, err := st.Create(Account{Name: BoxAccount, Provider: ProviderClaude}); !errors.Is(err, ErrExists) {
+			t.Fatalf("Create = %v", err)
+		}
+		if _, err := st.Update(BoxAccount, "", false); !errors.Is(err, ErrUnknown) {
+			t.Fatalf("Update = %v", err)
+		}
+		if _, err := st.Delete(BoxAccount); !errors.Is(err, ErrUnknown) {
+			t.Fatalf("Delete = %v", err)
+		}
+		if st.Canonical(BoxAccount) != Default || st.Canonical("") != Default || st.Canonical("work") != "work" {
+			t.Fatalf("Canonical: %q %q %q", st.Canonical(BoxAccount), st.Canonical(""), st.Canonical("work"))
+		}
+		if st.CombinedDir() != box.ConfigDir {
+			t.Fatalf("CombinedDir = %q, want %q", st.CombinedDir(), box.ConfigDir)
+		}
+		if st.DefaultTokenID() != boxID {
+			t.Fatalf("DefaultTokenID = %q", st.DefaultTokenID())
+		}
+	}
+	p := ReadPersonal(data)
+	if !p.Combined || p.CombinedAt.IsZero() || p.Canonical(BoxAccount) != Default || p.Canonical("") != Default {
+		t.Fatalf("ReadPersonal = %+v", p)
+	}
+	if !bytes.Equal(accB, fileBytes(t, acc)) {
+		t.Error("Combine rewrote accounts.json")
+	}
+	// A new token may move to default's own id and back.
+	for _, id := range []string{ownID, boxID, ""} {
+		if _, err := s.SetDefaultToken(id); err != nil {
+			t.Fatalf("SetDefaultToken(%q): %v", id, err)
+		}
+	}
+	if s.DefaultTokenID() != ownID || !s.Personal().Combined {
+		t.Fatalf("after removing the token: %q %+v", s.DefaultTokenID(), s.Personal())
+	}
+}
+
+// A combined install whose accounts.json lost the row still keeps the name.
+func TestCombinedNameStaysTakenWithoutItsRow(t *testing.T) {
+	s, data := newStore(t)
+	writeNote(t, filepath.Join(data, PersonalFile), `{"version":1,"combined":true}`)
+	s2 := reopen(t, s, data)
+	if _, err := s2.Create(Account{Name: BoxAccount, Provider: ProviderClaude}); !errors.Is(err, ErrExists) {
+		t.Fatalf("Create = %v", err)
+	}
+}
+
+func TestRecordCombinedTick(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		def, box           bool
+		wantOff, wantAfter bool
+	}{
+		{"default on, box off", true, false, true, false},
+		{"default off, box on", false, true, true, false},
+		{"both on", true, true, false, true},
+		{"both off", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, data := newStore(t)
+			if _, err := s.SetDefaultInherit(tc.def); err != nil {
+				t.Fatal(err)
+			}
+			initShaped(t, s, tc.box)
+			off, err := s.RecordCombined(boxID)
+			if err != nil || off != tc.wantOff {
+				t.Fatalf("RecordCombined = %v, %v; want %v", off, err, tc.wantOff)
+			}
+			s2 := reopen(t, s, data)
+			if r, _ := s2.Resolve(Default); r.InheritPersonal != tc.wantAfter {
+				t.Errorf("default tick = %v, want %v", r.InheritPersonal, tc.wantAfter)
+			}
+			if got := s2.Personal().Result.InheritOff; got != tc.wantOff {
+				t.Errorf("recorded InheritOff = %v", got)
+			}
+		})
+	}
+}
+
+// Stopped after the tick file was written and before the record: the next call
+// completes it.
+func TestRecordCombinedAfterAnInterruption(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, true)
+	if _, err := s.SetDefaultInherit(false); err != nil {
+		t.Fatal(err)
+	}
+	s2 := reopen(t, s, data)
+	off, err := s2.RecordCombined(boxID)
+	if err != nil || !off || !s2.Personal().Combined {
+		t.Fatalf("RecordCombined = %v, %v, %+v", off, err, s2.Personal())
+	}
+}
+
+func TestRecordCombinedTwiceChangesNothing(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	if off, err := s.RecordCombined(boxID); err != nil || !off {
+		t.Fatalf("first = %v, %v", off, err)
+	}
+	p, tick := filepath.Join(data, PersonalFile), filepath.Join(data, DefaultAccountFile)
+	if _, err := s.SetDefaultInherit(true); err != nil { // ticked again by the person
+		t.Fatal(err)
+	}
+	pB, tickB := fileBytes(t, p), fileBytes(t, tick)
+	s2 := reopen(t, s, data)
+	off, err := s2.RecordCombined(ownID)
+	if err != nil || !off {
+		t.Fatalf("second = %v, %v; want the recorded true", off, err)
+	}
+	if !bytes.Equal(pB, fileBytes(t, p)) || !bytes.Equal(tickB, fileBytes(t, tick)) {
+		t.Error("the second call wrote")
+	}
+}
+
+func TestRecordCombinedTokenIDs(t *testing.T) {
+	for _, id := range []string{"", ownID, boxID} {
+		s, data := newStore(t)
+		initShaped(t, s, true)
+		if _, err := s.RecordCombined(id); err != nil {
+			t.Fatalf("%q: %v", id, err)
+		}
+		if got := ReadPersonal(data); got.TokenSecret != id || !got.Combined {
+			t.Fatalf("%q: %+v", id, got)
+		}
+	}
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	if _, err := s.RecordCombined("ACCT_WORK_TOKEN"); err == nil {
+		t.Fatal("another id: no error")
+	}
+	if fileBytes(t, filepath.Join(data, PersonalFile)) != nil || fileBytes(t, filepath.Join(data, DefaultAccountFile)) != nil {
+		t.Error("a refused id wrote a file")
+	}
+}
+
+func TestSaveCombineResult(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	res := CombineResult{Chats: 3, Waiting: 1, Taken: []string{"a"}, KeptAside: []string{"b"}, At: mergeDay}
+	if err := s.SaveCombineResult(false, res); err == nil {
+		t.Fatal("before Combine: no error")
+	}
+	if _, err := s.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCombineResult(true, res); err != nil {
+		t.Fatal(err)
+	}
+	s2 := reopen(t, s, data)
+	got := s2.Personal()
+	want := res
+	want.InheritOff = true // recorded by RecordCombined, not the mover's to drop
+	if !got.Done || !reflect.DeepEqual(got.Result, want) {
+		t.Fatalf("result = %+v done=%v, want %+v", got.Result, got.Done, want)
+	}
+	// The caller's copy is its own.
+	got.Result.Taken[0] = "changed"
+	if s2.Personal().Result.Taken[0] != "a" {
+		t.Error("Personal shares its slices with the store")
+	}
+	body := string(fileBytes(t, filepath.Join(data, PersonalFile)))
+	for _, key := range []string{`"token_secret"`, `"combined"`, `"combined_at"`, `"done"`, `"result"`, `"chats"`, `"waiting"`, `"taken"`, `"inherit_off"`, `"kept_aside"`, `"at"`} {
+		if !strings.Contains(body, key) {
+			t.Errorf("%s is missing from %s", key, body)
+		}
+	}
+}
+
+func TestOwnsStoreTokenDefault(t *testing.T) {
+	for id, want := range map[string]bool{ownID: true, boxID: true, "ACCT_WORK_TOKEN": false, "": false} {
+		if got := (Account{Name: Default, TokenSecret: id}).OwnsStoreToken(); got != want {
+			t.Errorf("default with %q = %v", id, got)
+		}
+	}
+	if (Account{Name: "work", TokenSecret: ownID}).OwnsStoreToken() {
+		t.Error("a named account owns default's id")
+	}
+}
+
+// The memory merge takes a combined claude-box whatever its tick, and not
+// before it is combined.
+func TestMergeCombinedClaudeBox(t *testing.T) {
+	for name, run := range map[string]func(*Store) []MergeOutcome{
+		"MergeSplitMemory":    (*Store).MergeSplitMemory,
+		"MergeCombinedMemory": (*Store).MergeCombinedMemory,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, data := newStore(t)
+			box := initShaped(t, s, false)
+			am := acctMem(box, "s")
+			writeNote(t, filepath.Join(am, "a.md"), "A")
+			var asked []string
+			var a auditRec
+			s.SetMemoryMerge(hooks(&a, func(n string) bool { asked = append(asked, n); return false }))
+			if outs := run(s); len(outs) != 0 || len(asked) > 0 && name == "MergeCombinedMemory" {
+				t.Fatalf("before Combine: %+v, asked %v", outs, asked)
+			}
+			if _, err := s.RecordCombined(boxID); err != nil {
+				t.Fatal(err)
+			}
+			asked = nil
+			outs := run(s)
+			if len(outs) != 1 || !outs[0].Merged || outs[0].Account != BoxAccount || outs[0].Reason != "" {
+				t.Fatalf("outcomes = %+v", outs)
+			}
+			if strings.Join(asked, ",") != BoxAccount {
+				t.Errorf("Live asked %v", asked)
+			}
+			if got := readStr(t, filepath.Join(defMem(s, "s"), "a.md")); got != "A" {
+				t.Errorf("a.md = %q", got)
+			}
+			if rows := a.list(); len(rows) != 1 || rows[0] != "claude-box|s: 1 note" {
+				t.Errorf("audit = %v", rows)
+			}
+			if st := readStatus(t, data); len(st) != 0 {
+				t.Errorf("status = %v", st)
+			}
+		})
+	}
+}
+
+// MergeCombinedMemory is claude-box alone, and records why it stays split.
+func TestMergeCombinedMemoryLiveAndAlone(t *testing.T) {
+	s, data := newStore(t)
+	work, err := s.Create(Account{Name: "work", Provider: ProviderClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeNote(t, filepath.Join(acctMem(work, "w"), "w.md"), "W")
+	if _, err := s.Update("work", "", true); err != nil {
+		t.Fatal(err)
+	}
+	box := initShaped(t, s, false)
+	writeNote(t, filepath.Join(acctMem(box, "s"), "a.md"), "A")
+	if _, err := s.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	if outs := s.MergeCombinedMemory(); outs != nil {
+		t.Fatalf("without hooks: %+v", outs)
+	}
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, func(string) bool { return true }))
+	outs := s.MergeCombinedMemory()
+	if len(outs) != 1 || outs[0].Account != BoxAccount || outs[0].Reason != reasonLive {
+		t.Fatalf("outcomes = %+v", outs)
+	}
+	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != reasonLive {
+		t.Errorf("status = %v", st)
+	}
+}

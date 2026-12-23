@@ -33,13 +33,14 @@ import (
 // st is the encrypted store when a secret source names it (see StoreFor); nil
 // otherwise. A locked store counts as "does not resolve", never a pass.
 //
-// An agent that names an account (not "default") also counts that account's own
-// pasted token (account.OwnsStoreToken), read straight from acctStore, the
+// An agent also counts its account's own pasted token (account.OwnsStoreToken;
+// default's included), read straight from acctStore, the
 // encrypted store opened directly (see AccountStoreFor; nil when there is none),
 // the way the launcher does when secret_sources has no store entry. accts is
-// accounts.json (storerefs.ReadAccounts).
-func ClaudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account) Result {
-	r, _ := claudeBoxToken(c, st, acctStore, accts)
+// accounts.json with default's token (storerefs.ReadAccounts), and personal is
+// account.ReadPersonal: an agent that names a combined claude-box is on default.
+func ClaudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account, personal account.Personal) Result {
+	r, _ := claudeBoxToken(c, st, acctStore, accts, personal)
 	return r
 }
 
@@ -47,7 +48,7 @@ func ClaudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 // only because the store is locked: an agent's own token, or an offered
 // account's token, sits in a locked store, and no agent hit a Keychain failure.
 // An agent can still lack a token of its own then (the offered-locked case).
-func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account) (r Result, lockedOnly bool) {
+func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account, personal account.Personal) (r Result, lockedOnly bool) {
 	const check = "boxed claude token"
 	res, rerr := secretchain.New(c.SecretSources, st)
 	var missing []string
@@ -72,6 +73,7 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 			continue
 		}
 		boxed++
+		a.Account = personal.Canonical(a.Account) // a copy: c is not changed
 		presence, unavail := secretchain.ClaudeBoxCredential(a, secretAdapter, func(name string) (secretchain.Presence, error) {
 			i := slices.IndexFunc(accts, func(x account.Account) bool { return x.Name == name })
 			if acctStore == nil || i < 0 || !accts[i].OwnsStoreToken() {

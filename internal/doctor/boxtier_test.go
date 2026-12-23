@@ -325,21 +325,21 @@ func TestGatherBoxFactsProbesTheDaemonOnLinux(t *testing.T) {
 func TestClaudeBoxToken(t *testing.T) {
 	boxedClaude := config.AgentConfig{Name: "claude", Bin: "claude"}
 	c := config.Config{Agents: []config.AgentConfig{boxedClaude}}
-	if r := ClaudeBoxToken(c, nil, nil, nil); r.Status != Warn || !strings.Contains(r.Detail, "culibox init") {
+	if r := ClaudeBoxToken(c, nil, nil, nil, account.Personal{}); r.Status != Warn || !strings.Contains(r.Detail, "culibox init") {
 		t.Fatalf("no secret configured: %+v", r)
 	}
 	boxedClaude.Secrets = []string{"CLAUDE_CODE_OAUTH_TOKEN"}
 	c = config.Config{Agents: []config.AgentConfig{boxedClaude}, SecretSources: []config.SecretSource{{Type: "env"}}}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-test-not-real")
-	if r := ClaudeBoxToken(c, nil, nil, nil); r.Status != Pass || strings.Contains(r.Detail, "sk-test") {
+	if r := ClaudeBoxToken(c, nil, nil, nil, account.Personal{}); r.Status != Pass || strings.Contains(r.Detail, "sk-test") {
 		t.Fatalf("configured token must pass and never print: %+v", r)
 	}
 	os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN") // t.Setenv above restores it
-	if r := ClaudeBoxToken(c, nil, nil, nil); r.Status != Warn {
+	if r := ClaudeBoxToken(c, nil, nil, nil, account.Personal{}); r.Status != Warn {
 		t.Fatalf("a secret that does not resolve is not a credential: %+v", r)
 	}
 	host := config.AgentConfig{Name: "claude", Bin: "claude", Runtime: config.RuntimeHost}
-	if r := ClaudeBoxToken(config.Config{Agents: []config.AgentConfig{host}}, nil, nil, nil); r.Status != Pass {
+	if r := ClaudeBoxToken(config.Config{Agents: []config.AgentConfig{host}}, nil, nil, nil, account.Personal{}); r.Status != Pass {
 		t.Fatalf("no boxed claude agent: nothing to check: %+v", r)
 	}
 }
@@ -368,19 +368,19 @@ func TestClaudeBoxTokenStoreSource(t *testing.T) {
 	c := config.Config{Agents: []config.AgentConfig{boxed}, SecretSources: []config.SecretSource{{Type: "store"}, {Type: "env"}}}
 	os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN")
 	ok := stubStore{vals: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-store-not-real"}}
-	if r := ClaudeBoxToken(c, ok, nil, nil); r.Status != Pass || strings.Contains(r.Detail, "sk-store") {
+	if r := ClaudeBoxToken(c, ok, nil, nil, account.Personal{}); r.Status != Pass || strings.Contains(r.Detail, "sk-store") {
 		t.Fatalf("store holds the token: %+v", r)
 	}
-	if r := ClaudeBoxToken(c, stubStore{err: secretstore.ErrLocked}, nil, nil); r.Status != Warn ||
+	if r := ClaudeBoxToken(c, stubStore{err: secretstore.ErrLocked}, nil, nil, account.Personal{}); r.Status != Warn ||
 		!strings.Contains(r.Detail, "is in the store, which is locked") || strings.Contains(r.Detail, "/login") {
 		t.Fatalf("a locked store does not resolve and must say so: %+v", r)
 	}
-	if r := ClaudeBoxToken(c, nil, nil, nil); r.Status != Warn {
+	if r := ClaudeBoxToken(c, nil, nil, nil, account.Personal{}); r.Status != Warn {
 		t.Fatalf("a store source with no store: %+v", r)
 	}
 	// A Keychain failure is a FAIL with the fix: neither "locked" nor "/login".
 	ue := &secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "denied"}
-	if r := ClaudeBoxToken(c, stubStore{err: ue}, nil, nil); r.Status != Fail || !strings.Contains(r.Detail, ue.Fix()) ||
+	if r := ClaudeBoxToken(c, stubStore{err: ue}, nil, nil, account.Personal{}); r.Status != Fail || !strings.Contains(r.Detail, ue.Fix()) ||
 		strings.Contains(r.Detail, "locked") || strings.Contains(r.Detail, "/login") {
 		t.Fatalf("an unavailable Keychain must FAIL with the fix: %+v", r)
 	}
@@ -710,7 +710,7 @@ func TestClaudeBoxTokenAccountOwnedTokenPasses(t *testing.T) {
 	c := config.Config{Agents: []config.AgentConfig{boxed}}
 	accts := []account.Account{{Name: "claude-box", Provider: "claude", TokenSecret: account.TokenID("claude-box")}}
 	st := stubStore{vals: map[string]string{account.TokenID("claude-box"): "sk-acct-not-real"}}
-	if r := ClaudeBoxToken(c, nil, st, accts); r.Status != Pass || strings.Contains(r.Detail, "sk-acct") {
+	if r := ClaudeBoxToken(c, nil, st, accts, account.Personal{}); r.Status != Pass || strings.Contains(r.Detail, "sk-acct") {
 		t.Fatalf("an account's own store token must pass and never print: %+v", r)
 	}
 }
@@ -719,7 +719,7 @@ func TestClaudeBoxTokenAccountLockedWarns(t *testing.T) {
 	boxed := config.AgentConfig{Name: "claude", Bin: "claude", Account: "claude-box"}
 	c := config.Config{Agents: []config.AgentConfig{boxed}}
 	accts := []account.Account{{Name: "claude-box", Provider: "claude", TokenSecret: account.TokenID("claude-box")}}
-	r := ClaudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, accts)
+	r := ClaudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, accts, account.Personal{})
 	if r.Status != Warn || !strings.Contains(r.Detail, "store unlock") || !strings.Contains(r.Detail, "claude") {
 		t.Fatalf("a locked store must WARN with the unlock fix: %+v", r)
 	}
@@ -730,7 +730,7 @@ func TestClaudeBoxTokenAccountUnavailableFails(t *testing.T) {
 	c := config.Config{Agents: []config.AgentConfig{boxed}}
 	accts := []account.Account{{Name: "claude-box", Provider: "claude", TokenSecret: account.TokenID("claude-box")}}
 	ue := &secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "denied"}
-	if r := ClaudeBoxToken(c, nil, stubStore{err: ue}, accts); r.Status != Fail || !strings.Contains(r.Detail, ue.Fix()) {
+	if r := ClaudeBoxToken(c, nil, stubStore{err: ue}, accts, account.Personal{}); r.Status != Fail || !strings.Contains(r.Detail, ue.Fix()) {
 		t.Fatalf("an unavailable Keychain must FAIL with the fix: %+v", r)
 	}
 }
@@ -739,17 +739,17 @@ func TestClaudeBoxTokenAccountMissingWarns(t *testing.T) {
 	boxed := config.AgentConfig{Name: "claude-ops", Bin: "claude", Account: "claude-box"}
 	c := config.Config{Agents: []config.AgentConfig{boxed}}
 	st := stubStore{vals: map[string]string{account.TokenID("claude-box"): "sk-acct-not-real"}}
-	r := ClaudeBoxToken(c, nil, st, nil) // account not in accounts.json
+	r := ClaudeBoxToken(c, nil, st, nil, account.Personal{}) // account not in accounts.json
 	if r.Status != Warn || !strings.Contains(r.Detail, "claude-ops") || !strings.Contains(r.Detail, `"culibox init"`) {
 		t.Fatalf("an unknown account is no credential: %+v", r)
 	}
 	// Known account but no value in the store.
 	accts := []account.Account{{Name: "claude-box", Provider: "claude", TokenSecret: account.TokenID("claude-box")}}
-	if r := ClaudeBoxToken(c, nil, stubStore{}, accts); r.Status != Warn || !strings.Contains(r.Detail, "claude-ops") {
+	if r := ClaudeBoxToken(c, nil, stubStore{}, accts, account.Personal{}); r.Status != Warn || !strings.Contains(r.Detail, "claude-ops") {
 		t.Fatalf("an account with no stored token is no credential: %+v", r)
 	}
 	// No store at all.
-	if r := ClaudeBoxToken(c, nil, nil, accts); r.Status != Warn {
+	if r := ClaudeBoxToken(c, nil, nil, accts, account.Personal{}); r.Status != Warn {
 		t.Fatalf("no store: %+v", r)
 	}
 }
@@ -762,7 +762,7 @@ func TestClaudeBoxTokenAccountNotOwnedWarns(t *testing.T) {
 		{Name: "personal", Provider: "claude", InheritPersonal: true},
 		{Name: "personal", Provider: "claude", TokenSecret: "OTHER"}, // another store value, never injected
 	} {
-		if r := ClaudeBoxToken(c, nil, st, []account.Account{a}); r.Status != Warn {
+		if r := ClaudeBoxToken(c, nil, st, []account.Account{a}, account.Personal{}); r.Status != Warn {
 			t.Fatalf("%+v: a box cannot use a personal login or another store value: %+v", a, r)
 		}
 	}
@@ -789,20 +789,20 @@ func TestClaudeBoxTokenLockedOnly(t *testing.T) {
 	box := func(as ...config.AgentConfig) config.Config {
 		return config.Config{DefaultRuntime: config.RuntimeBox, Agents: as}
 	}
-	if r, only := claudeBoxToken(box(linked), nil, stubStore{err: credref.ErrLocked}, accts); r.Status != Warn || !only {
+	if r, only := claudeBoxToken(box(linked), nil, stubStore{err: credref.ErrLocked}, accts, account.Personal{}); r.Status != Warn || !only {
 		t.Fatalf("locked alone: %+v %v", r, only)
 	}
-	if r := ClaudeBoxToken(box(linked), nil, stubStore{err: credref.ErrLocked}, accts); r.Status != Warn {
+	if r := ClaudeBoxToken(box(linked), nil, stubStore{err: credref.ErrLocked}, accts, account.Personal{}); r.Status != Warn {
 		t.Fatalf("ClaudeBoxToken must be the same row: %+v", r)
 	}
 	orphan := config.AgentConfig{Name: "claude-ops", Bin: "claude"}
-	if r, only := claudeBoxToken(box(linked, orphan), nil, stubStore{err: credref.ErrLocked}, accts); r.Status != Warn || only {
+	if r, only := claudeBoxToken(box(linked, orphan), nil, stubStore{err: credref.ErrLocked}, accts, account.Personal{}); r.Status != Warn || only {
 		t.Fatalf("locked plus missing is not locked-only: %+v %v", r, only)
 	}
-	if r, only := claudeBoxToken(box(orphan), nil, nil, accts); r.Status != Warn || only {
+	if r, only := claudeBoxToken(box(orphan), nil, nil, accts, account.Personal{}); r.Status != Warn || only {
 		t.Fatalf("missing: %+v %v", r, only)
 	}
-	if _, only := claudeBoxToken(box(linked), nil, stubStore{vals: map[string]string{account.TokenID("claude-box"): "x"}}, accts); only {
+	if _, only := claudeBoxToken(box(linked), nil, stubStore{vals: map[string]string{account.TokenID("claude-box"): "x"}}, accts, account.Personal{}); only {
 		t.Fatal("a pass is not locked-only")
 	}
 }
@@ -908,11 +908,11 @@ func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
 	}
 	full := stubStore{vals: map[string]string{account.TokenID("web-tok"): "x", account.TokenID("b"): "y", "OTHER": "z"}}
 
-	r := ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok")})
+	r := ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok")}, account.Personal{})
 	if r.Status != Pass || !strings.Contains(r.Detail, "web-tok") || !strings.Contains(r.Detail, "New session") {
 		t.Fatalf("a web-made token account passes and is named: %+v", r)
 	}
-	r = ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok"), own("b")})
+	r = ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok"), own("b")}, account.Personal{})
 	if r.Status != Pass || !strings.Contains(r.Detail, "b, web-tok") {
 		t.Fatalf("sorted names: %+v", r)
 	}
@@ -928,13 +928,13 @@ func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
 		"no store":         {nil, []account.Account{own("web-tok")}},
 		"no accounts":      {full, nil},
 	} {
-		if r := ClaudeBoxToken(c, nil, tc.st, tc.accts); r.Status != Warn {
+		if r := ClaudeBoxToken(c, nil, tc.st, tc.accts, account.Personal{}); r.Status != Warn {
 			t.Errorf("%s: must not pass: %+v", name, r)
 		}
 	}
 
 	// R4 + DP3: a locked store never passes, and the fix is the unlock, not a new token.
-	r, lockedOnly := claudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")})
+	r, lockedOnly := claudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")}, account.Personal{})
 	if r.Status != Warn || !lockedOnly || !strings.Contains(r.Detail, "store unlock") || strings.Contains(r.Detail, "culibox init") {
 		t.Fatalf("locked store: want the unlock fix and no init advice: %+v lockedOnly=%v", r, lockedOnly)
 	}
@@ -965,14 +965,14 @@ func TestClaudeBoxTokenOneReadableOneLockedOfferedAccountPasses(t *testing.T) {
 		stubStore: stubStore{vals: map[string]string{account.TokenID("ok-acct"): "x"}},
 		locked:    map[string]bool{account.TokenID("locked-acct"): true},
 	}
-	r, lockedOnly := claudeBoxToken(c, nil, st, []account.Account{own("ok-acct"), own("locked-acct")})
+	r, lockedOnly := claudeBoxToken(c, nil, st, []account.Account{own("ok-acct"), own("locked-acct")}, account.Personal{})
 	if r.Status != Pass || lockedOnly || !strings.Contains(r.Detail, "ok-acct") || strings.Contains(r.Detail, "locked-acct") {
 		t.Fatalf("one readable offered account is enough, and the locked one is not named: %+v lockedOnly=%v", r, lockedOnly)
 	}
 }
 
 func TestClaudeBoxTokenWordsFollowDC4a(t *testing.T) {
-	r := ClaudeBoxToken(config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}, nil, nil, nil)
+	r := ClaudeBoxToken(config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}, nil, nil, nil, account.Personal{})
 	for _, w := range []string{"no Claude token for boxes; a box asks you to log in, and that login stays in that box", `"culibox init"`, "Paste a setup-token (for boxes)"} {
 		if !strings.Contains(r.Detail, w) {
 			t.Errorf("missing %q: %s", w, r.Detail)
@@ -1029,5 +1029,42 @@ func TestBoxTierCacheFolderDoesNotAdviseShareApply(t *testing.T) {
 		if r.Check == "box VM folders" && strings.Contains(r.Detail, "share apply") {
 			t.Fatalf("advises share apply: %+v", r)
 		}
+	}
+}
+
+// A token on default is a boxed claude's credential, and on a combined install
+// an agent that still names claude-box is judged by it.
+func TestClaudeBoxTokenDefaultAccount(t *testing.T) {
+	id := account.TokenID(account.Default)
+	accts := []account.Account{{Name: account.Default, Provider: "claude", TokenSecret: id}}
+	st := stubStore{vals: map[string]string{id: "sk-def-not-real"}}
+	for _, name := range []string{"", account.Default} {
+		c := config.Config{Agents: []config.AgentConfig{{Name: "claude", Bin: "claude", Account: name}}}
+		r := ClaudeBoxToken(c, nil, st, accts, account.Personal{})
+		if r.Status != Pass || !strings.Contains(r.Detail, "have a credential") || strings.Contains(r.Detail, "sk-def") {
+			t.Fatalf("account %q: %+v", name, r)
+		}
+		if r := ClaudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, accts, account.Personal{}); r.Status != Warn ||
+			!strings.Contains(r.Detail, "store unlock") {
+			t.Fatalf("account %q, locked: %+v", name, r)
+		}
+	}
+}
+
+func TestClaudeBoxTokenCombinedClaudeBox(t *testing.T) {
+	id := account.TokenID(account.BoxAccount)
+	accts := []account.Account{{Name: account.Default, Provider: "claude", TokenSecret: id}}
+	st := stubStore{vals: map[string]string{id: "sk-box-not-real"}}
+	c := config.Config{Agents: []config.AgentConfig{{Name: "claude", Bin: "claude", Account: account.BoxAccount}}}
+	combined := account.Personal{Combined: true, TokenSecret: id}
+	if r := ClaudeBoxToken(c, nil, st, accts, combined); r.Status != Pass || !strings.Contains(r.Detail, "have a credential") {
+		t.Fatalf("combined: %+v", r)
+	}
+	// Not combined, claude-box is its own account and there is none here.
+	if r := ClaudeBoxToken(c, nil, st, accts, account.Personal{}); strings.Contains(r.Detail, "have a credential") {
+		t.Fatalf("not combined: %+v", r)
+	}
+	if c.Agents[0].Account != account.BoxAccount {
+		t.Fatalf("the config was changed: %q", c.Agents[0].Account)
 	}
 }
