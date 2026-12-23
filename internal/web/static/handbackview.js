@@ -32,15 +32,23 @@ async function handbackFetch() {
   return got && Array.isArray(got.records) ? got.records : [];
 }
 
-// handbackPaintSide: the sidebar entry (R18): shown only while something is pending, and only on the
+// handbackPaintSide: the sidebar's row (R18, sidenotices.js): shown only while something is pending, and only on the
 // desktop, which is where the toast that would otherwise be the only way in is shown.
 function handbackPaintSide(records) {
-  const btn = document.getElementById("side-flagged");
   const text = handbackSidebarText(records);
   handbackPendingText = text;
-  if (!btn) return;
-  btn.textContent = text;
-  btn.hidden = text === "" || !hbDesktop();
+  handbackRepaint();
+}
+
+// handbackRepaint: the row from the last text, also asked when the window crosses the phone edge.
+function handbackRepaint() {
+  if (typeof noticeSet !== "function") return;
+  const text = handbackPendingText;
+  noticeSet("flagged", !text || !hbDesktop() ? null : {
+    key: "flagged", tone: "amber", icon: "file-search", live: "status",
+    text: text === HANDBACK_CUT_SHORT ? "Not everything was checked" : text,
+    action: { label: "Review", run: () => openHandback() },
+  });
 }
 
 // handbackSetPending: a fresh pending list. Repaints the sidebar entry and, when the set of pending
@@ -547,8 +555,3 @@ async function openHandback(sel) {
   handbackSetPending(records);
 }
 
-function handbackInit() {
-  const btn = document.getElementById("side-flagged");
-  if (btn) btn.onclick = () => openHandback();
-}
-handbackInit();

@@ -529,6 +529,8 @@ function selectSettingsTab(name) {
   // to another tab and back must not silently reset that view. Losing an
   // in-progress edit because someone glanced at Appearance is the worse
   // surprise, and the way back to the list is one tap away either way.
+  // The sidebar's Store locked row is not drawn while the Credentials page shows its own field (store.js).
+  if (typeof paintStoreBanner === "function") paintStoreBanner();
   // The inline error belongs to the action that raised it, not to the dialog.
   setDialogError("settings-modal", "");
   // The Access-tokens tab loads its list lazily whenever it is shown.

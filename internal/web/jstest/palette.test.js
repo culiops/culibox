@@ -534,3 +534,66 @@ test("palette No matches: a 14 px muted search-x before the words on the desktop
   ctx.palPaintEmpty(empty, true, true);
   assert.strictEqual(empty.children.length, 0, "a window that became a phone drops the glyph");
 });
+
+// ---- the palette starts with who needs you (UI slice B) ----------------------------------------------------------
+const ORDER_ROWS = () => [
+  { id: "a-old", name: "a-old", activity: "idle", created: "2026-12-01T00:00:00Z" },
+  { id: "new", name: "new", activity: "idle", created: "2026-12-20T00:00:00Z" },
+  { id: "unread", name: "unread", attention: "done", state_since: "2026-12-02T00:00:00Z", created: "2026-12-01T00:00:00Z" },
+  { id: "blocked", name: "blocked", attention: "block", state_since: "2026-12-01T00:00:00Z", created: "2026-12-01T00:00:00Z" },
+  { id: "moved", name: "moved", activity: "working", state_since: "2026-12-22T00:00:00Z", created: "2026-12-01T00:00:00Z" },
+  { id: "tie1", name: "tie1", activity: "idle" },
+  { id: "tie2", name: "tie2", activity: "idle" },
+];
+const ORDER = ["blocked", "unread", "moved", "new", "a-old", "tie1", "tie2"];
+
+test("paletteOrder: blocked, unread, then the newest state change or start; ties stay in sidebar order", () => {
+  const { paletteOrder } = require("../static/palette.js");
+  assert.deepStrictEqual(paletteOrder(ORDER_ROWS(), new Set(["unread"])), ORDER);
+});
+
+test("the empty query lists that order, fixed at open; typing and > keep today's; hints stay the sidebar's", () => {
+  let unread = "unread";
+  const shown = [];
+  const inp = { value: "" };
+  const ctx = paletteVm({
+    lastSessions: ORDER_ROWS(), IS_MAC: false, clearTimeout() {}, setTimeout: () => 0,
+    seenUnread: (s) => s.id === unread,
+    document: { getElementById: () => inp, createElement: () => ({}) },
+    currentPage: () => null,
+  });
+  ctx.palRender = (items) => shown.push(items.filter((i) => i.kind === "session"));
+  ctx.paletteCommands = () => [];
+  const labels = () => shown.at(-1).map((i) => i.label);
+  ctx.palOrderFix();
+  ctx.palRefresh();
+  assert.deepStrictEqual(Array.from(labels()), ORDER);
+  const hints = Object.fromEntries(shown.at(-1).map((i) => [i.label, i.hint]));
+  const sidebar = Object.fromEntries(Array.from(ctx.paletteSessions(false), (i) => [i.label, i.hint]));
+  assert.deepStrictEqual(hints, sidebar, "a number still opens the row the sidebar numbers");
+  assert.notDeepStrictEqual(Array.from(shown.at(-1), (i) => i.hint), Array.from(ctx.paletteSessions(false), (i) => i.hint), "so they are out of sequence here");
+  assert.strictEqual(shown.at(-1)[0].blocked, true);
+  assert.strictEqual(shown.at(-1)[1].unread, true);
+  unread = "a-old"; // a poll lands while it is open
+  ctx.lastSessions = ORDER_ROWS().concat({ id: "late", name: "late", attention: "block" });
+  inp.value = "o"; ctx.palRefresh();
+  inp.value = ""; ctx.palRefresh();
+  assert.deepStrictEqual(Array.from(labels()), ORDER.concat("late"), "the same order; a session that arrived goes last");
+});
+
+test("the phone's palette order does not change", () => {
+  const ctx = paletteVm({ lastSessions: ORDER_ROWS(), window: { innerWidth: 390 }, seenUnread: () => true });
+  ctx.palOrderFix();
+  assert.deepStrictEqual(Array.from(ctx.paletteSessions(false), (i) => i.label), ORDER_ROWS().map((s) => s.name));
+  assert.ok(Array.from(ctx.paletteSessions(false)).every((i) => !i.unread && !i.blocked));
+});
+
+test("a session row that is blocked or unread says so, with the unread dot", () => {
+  const ctx = paletteVm();
+  const row = (it) => ctx.palBuildRow(Object.assign({ kind: "session", label: "a", agentKind: "", run() {} }, it), 0, false);
+  const parts = (li) => li.children.map((c) => c.className);
+  assert.ok(parts(row({ unread: true })).includes("pal-new"));
+  assert.strictEqual(row({ unread: true }).children.find((c) => c.className === "sr-only").textContent, ", finished, not looked at yet");
+  assert.strictEqual(row({ blocked: true }).children.find((c) => c.className === "sr-only").textContent, ", blocked on you");
+  assert.ok(!parts(row({})).includes("pal-new") && !parts(row({})).includes("sr-only"));
+});

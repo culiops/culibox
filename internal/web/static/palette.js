@@ -13,6 +13,7 @@ const PAL_FETCH_MS = 4000;
 
 let palItems = [];
 let palSel = 0;
+let palOrder = null; // the empty query's session order, fixed when the palette opens (palOrderFix); null on a phone
 let palSeq = 0;   // guards against an older file response overwriting a newer one
 let palTimer = null;
 let palAbort = null;
@@ -44,6 +45,7 @@ function openPalette() {
   inp.value = "";
   d.showModal();
   inp.focus();
+  palOrderFix();
   palRefresh();
 }
 
@@ -138,6 +140,40 @@ async function runItem(item) {
   }
 }
 
+function palAttention(s) {
+  return (typeof attentionClass === "function" ? attentionClass : require("./attention.js").attentionClass)(s);
+}
+
+// paletteOrder: the ids of `sessions` (in sidebar order) with who needs you first: blocked on you, then finished
+// and not looked at (`unread`), then the rest; inside each, the newest state change, else start. Ties keep the
+// sidebar's order.
+function paletteOrder(sessions, unread) {
+  const rank = (s) => (palAttention(s) === "block" ? 0 : unread.has(s.id) ? 1 : 2);
+  const at = (s) => Date.parse(s.state_since || s.created || "") || 0;
+  return sessions.map((s) => ({ id: s.id, r: rank(s), t: at(s) }))
+    .sort((a, b) => a.r - b.r || b.t - a.t)
+    .map((x) => x.id);
+}
+
+function palUnread(s) {
+  return typeof seenUnread === "function" && seenUnread(s);
+}
+
+// palOrderFix: taken once, at open, so a poll or a look cannot move a row under the pointer.
+function palOrderFix() {
+  if (palMobile()) { palOrder = null; return; }
+  const list = jumpOrder(lastSessions, false);
+  palOrder = paletteOrder(list, new Set(list.filter(palUnread).map((s) => s.id)));
+}
+
+// palInOrder: the session items as fixed at open; one that arrived since goes last.
+function palInOrder(items) {
+  if (!palOrder) return items;
+  const at = new Map(palOrder.map((id, i) => [id, i]));
+  const place = (it) => (at.has(it.sid) ? at.get(it.sid) : at.size);
+  return items.slice().sort((a, b) => place(a) - place(b));
+}
+
 // palSessionRun: what picking a session row does. A shell nested under its
 // parent (isNestedShell, the sidebar row's test) is revealed beside the parent
 // like a sidebar click; anything else is opened. Its runNewPane stays the
@@ -167,8 +203,11 @@ function paletteSessions(mac) {
     // on the phone), so a session row here and its sidebar row agree on
     // colour/label for the same state.
     const act = palSessionDot(s, mobile);
+    // Why a row is where it is in the empty query's order; the phone's order and rows are unchanged.
+    const unread = !mobile && palUnread(s);
+    const blocked = !mobile && palAttention(s) === "block";
     return {
-      kind: "session", label: name, agentKind: palAgentKind(s, profiles.find((p) => p.name === s.agent)), hint: hintN || (s.cwd ? shortPath(s.cwd) : ""),
+      sid: s.id, unread, blocked, kind: "session", label: name, agentKind: palAgentKind(s, profiles.find((p) => p.name === s.agent)), hint: hintN || (s.cwd ? shortPath(s.cwd) : ""),
       sub: palSessionSub(s, mobile), match: palSessionMatchText(s),
       dotCls: act.cls, dotTitle: act.title,
       run: palSessionRun(s, isNestedShell(s, lastSessions), { reveal: revealShell, open: openTerminal }),
@@ -361,7 +400,7 @@ function palRefresh() {
   }
   const q = raw.trim();
   if (!q) {
-    palRender(paletteSessions(mac).concat(paletteCommands(mac)), "");
+    palRender(palInOrder(paletteSessions(mac)).concat(paletteCommands(mac)), "");
     return;
   }
   const lq = q.toLowerCase();
@@ -508,6 +547,19 @@ function palBuildRow(it, idx, selected) {
   label.textContent = palRowLabel(it, mobile);
   label.title = it.title || label.textContent;
   li.append(label);
+  if (it.unread) {
+    const dot = document.createElement("span");
+    dot.className = "pal-new";
+    dot.title = "Finished since you last looked";
+    dot.setAttribute("aria-hidden", "true");
+    li.append(dot);
+  }
+  if (it.unread || it.blocked) {
+    const said = document.createElement("span"); // the dots are decoration to a screen reader
+    said.className = "sr-only";
+    said.textContent = it.unread ? ", finished, not looked at yet" : ", blocked on you";
+    li.append(said);
+  }
   if (it.sub) {
     // One-line summary beside the session's name (spec §2.6); clipped by CSS.
     const sub = document.createElement("span");
@@ -670,5 +722,5 @@ function initPalette() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { isInsertHotkey, palSection, palGroup, palPreferDir, palSessionMatchText, palSessionSub, palAgentKind, palSessionDot, palModHint, paletteShellCommands, paletteShellSpawn, palSessionRun, paletteProfileSpawns, palettePageCommands, paletteDeskCommand };
+  module.exports = { isInsertHotkey, palSection, palGroup, palPreferDir, paletteOrder, palSessionMatchText, palSessionSub, palAgentKind, palSessionDot, palModHint, paletteShellCommands, paletteShellSpawn, palSessionRun, paletteProfileSpawns, palettePageCommands, paletteDeskCommand };
 }

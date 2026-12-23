@@ -4589,3 +4589,32 @@ test("kinds edit: an edit with no new value shows no progress line", async () =>
   d.resolve({ names: ["atl"] });
   await run;
 });
+
+test("the sidebar's Store locked row is asked again when the page's unlock field comes or goes (the list, an Add / Edit view)", async () => {
+  const p = page({ tab: true });
+  let n = 0;
+  p.box.paintSideStoreBanner = () => { n++; };
+  const settled = async () => { await Promise.resolve(); await Promise.resolve(); const was = n; n = 0; return was; };
+  p.box.renderCredentials({ store: { initialized: true, locked: true, platform: "linux" }, aws: [], github_apps: [], tokens: [], values: [], legacy_secrets: [], invalid: [] });
+  assert.ok(await settled(), "the list was drawn");
+  p.box.awsShowFoot(true);
+  assert.ok(await settled(), "the AWS view");
+  p.box.credFormFoot(true);
+  assert.ok(await settled(), "a form view");
+});
+
+test("an unlock form in the sidebar does not hold the page's own paint; one on the page does", () => {
+  const p = page({ tab: true });
+  const body = p.byId["creds-body"];
+  const view = { store: { initialized: true, locked: false, platform: "linux" }, aws: [], github_apps: [], tokens: [], values: [], legacy_secrets: [], invalid: [] };
+  const side = Object.assign(p.doc.createElement("input"), { className: "storepass", isConnected: true });
+  Node.active = side;
+  p.box.renderCredentials(view);
+  assert.ok(body.children.length > 0, "the page is not left blank");
+  const kept = body.children.slice();
+  body.appendChild(side);
+  Node.active = side;
+  p.box.renderCredentials({ ...view });
+  assert.ok(body.children.includes(kept[0]), "held while the page's own field has the focus");
+  Node.active = null;
+});

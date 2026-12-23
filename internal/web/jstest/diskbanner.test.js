@@ -9,6 +9,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, readRow, openMenu, labels, titleOf, labelsOf, buttonOf, secondOf } = require("./noticepage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 const GiB = 2 ** 30;
@@ -25,12 +26,13 @@ function page() {
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const slot = doc.createElement("div"); slot.hidden = true;
+  const list = noticeDom(doc);
   const timers = new Map();
   let nextTimer = 1;
   const box = {
     ...iconStubs(() => doc.createElement("svg")),
     document: doc, window: { innerWidth: 1280 }, console, Date, Math, JSON, Promise,
-    els: { "disk-banner-slot": slot },
+    els: { "disk-banner-slot": slot, "side-notices": list },
     phone: false,
     mobileActive: () => box.phone,
     fetched: [], opened: [],
@@ -43,101 +45,102 @@ function page() {
   doc.getElementById = (id) => box.els[id] || null;
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  loadNotices(ctx);
   for (const f of ["healthmodel.js", "diskbanner.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const tick = () => { for (const t of [...timers.values()]) t.fn(); };
   const visible = (hidden) => { doc.hidden = hidden; for (const fn of doc.ev.visibilitychange || []) fn({}); };
-  return { box, doc, slot, timers, tick, visible };
+  return { box, doc, slot, list, timers, tick, visible };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 const buttons = (slot) => slot.querySelectorAll("button");
 
-test("low: an amber status banner with Open Health and Dismiss", async () => {
-  const { box, slot } = page();
+test("low: an amber row with the space left, Open (Health) and Dismiss in its menu", async () => {
+  const { box, list } = page();
   box.diskBannerStart();
   await flush();
-  assert.strictEqual(slot.hidden, false);
-  const b = slot.children[0];
-  assert.strictEqual(slot.children.length, 1);
-  assert.strictEqual(b.className, "banner is-needs");
-  assert.strictEqual(b.getAttribute("role"), "status");
-  const title = b.querySelector(".banner-title");
-  assert.strictEqual(title.textContent, "Low disk space");
-  assert.strictEqual(title.children[0].getAttribute("data-icon"), "hard-drive");
-  assert.strictEqual(b.querySelector("p").textContent,
+  assert.strictEqual(list.hidden, false);
+  const r = readRow(list, "disk");
+  assert.strictEqual(r.tone, "amber");
+  assert.strictEqual(r.role, "status");
+  assert.strictEqual(r.icon, "hard-drive");
+  assert.strictEqual(r.text, "Disk low: 8.4 GB left");
+  assert.strictEqual(r.tip,
     "Disk with CuliBox's data is almost full: 8.4 GB free of 96 GB. A full disk stops the store, the audit log and running sessions.");
-  assert.deepStrictEqual(buttons(slot).map((x) => [x.textContent, x.className]),
-    [["Open Health", "btn btn-sm"], ["Dismiss", "btn btn-ghost btn-sm"]]);
+  assert.strictEqual(r.action.textContent, "Open");
+  assert.strictEqual(r.action.getAttribute("aria-label"), "Open Health");
+  assert.deepStrictEqual(labelsOf(list), ["Open", "Dismiss"]);
 });
 
-test("Open Health opens Settings › Health", async () => {
-  const { box, slot } = page();
+test("Open opens Settings › Health", async () => {
+  const { box, list } = page();
   box.diskBannerStart();
   await flush();
-  buttons(slot)[0].click();
+  buttonOf(list, "Open").click();
   assert.deepStrictEqual(box.opened, ["health"]);
 });
 
-test("Dismiss hides a low banner until reload; a critical one still shows", async () => {
-  const { box, slot, tick } = page();
+test("Dismiss hides a low row until reload; a critical one still shows", async () => {
+  const { box, list, tick } = page();
   box.diskBannerStart();
   await flush();
-  buttons(slot)[1].click();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  buttonOf(list, "Dismiss").click();
+  assert.strictEqual(list.hidden, true);
+  assert.strictEqual(readRow(list, "disk"), null);
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, true, "the next poll keeps it dismissed");
+  assert.strictEqual(list.hidden, true, "the next poll keeps it dismissed");
   box.next = CRIT;
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, false);
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Disk almost out of space");
+  assert.strictEqual(list.hidden, false);
+  assert.strictEqual(readRow(list, "disk").text, "Disk almost full: 0.9 GB left");
 });
 
-test("critical: role alert, hl-crit, no Dismiss", async () => {
-  const { box, slot } = page();
+test("critical: a red alert row, no Dismiss", async () => {
+  const { box, list } = page();
   box.next = CRIT;
   box.diskBannerStart();
   await flush();
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
-  assert.strictEqual(b.getAttribute("role"), "alert");
-  assert.strictEqual(b.querySelector("p").textContent,
+  const r = readRow(list, "disk");
+  assert.strictEqual(r.tone, "red");
+  assert.strictEqual(r.role, "alert");
+  assert.strictEqual(r.tip,
     "Disk with CuliBox's data has 0.9 GB free of 96 GB. A full disk stops the store, the audit log and running sessions.");
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health"]);
+  assert.deepStrictEqual(labelsOf(list), ["Open"]);
 });
 
-test("ok: the slot is hidden and empty, and a banner goes away when the disk recovers", async () => {
-  const { box, slot, tick } = page();
+test("ok: no row, and a row goes away when the disk recovers", async () => {
+  const { box, list, slot, tick } = page();
   box.next = OK;
   box.diskBannerStart();
   await flush();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(list.hidden, true);
   box.next = LOW;
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, false);
+  assert.strictEqual(list.hidden, false);
+  assert.strictEqual(slot.hidden, true, "nothing in the phone's slot on the desktop");
+  assert.strictEqual(slot.children.length, 0);
   box.next = OK;
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(list.hidden, true);
+  assert.strictEqual(list.children.length, 0);
 });
 
-test("an unchanged banner is not rebuilt (a screen reader hears it once)", async () => {
-  const { box, slot, tick } = page();
+test("an unchanged row is not rebuilt (a screen reader hears it once)", async () => {
+  const { box, list, tick } = page();
   box.diskBannerStart();
   await flush();
-  const first = slot.children[0];
+  const first = list.querySelector(".nrow");
   tick();
   await flush();
-  assert.strictEqual(slot.children[0], first);
+  assert.strictEqual(list.querySelector(".nrow"), first);
 });
 
 test("paintDiskBanner: a null model empties and hides the slot", () => {
   const { box, slot } = page();
-  box.paintDiskBanner(slot, { level: "low", title: "Low disk space", body: "x", dismissable: true });
+  box.paintDiskBanner(slot, { level: "low", title: "Low disk space", body: "x", dismissable: true }, true);
   assert.strictEqual(slot.hidden, false);
   box.paintDiskBanner(slot, null);
   assert.strictEqual(slot.hidden, true);
@@ -165,7 +168,7 @@ test("the poll: once at start and every 60 s, none while hidden, one at once on 
 });
 
 test("a failed poll keeps what the banner said", async () => {
-  const { box, slot, tick } = page();
+  const { box, list: slot, tick } = page();
   box.diskBannerStart();
   await flush();
   box.api = () => Promise.reject(new Error("offline"));
@@ -239,22 +242,26 @@ test("design §3.7: a phone critical banner stays whole: alert, paragraph, no bu
   assert.strictEqual(slot.children[0].querySelector(".banner-more"), null);
 });
 
-test("crossing the phone edge repaints from the last report, with no new fetch", async () => {
-  const { box, slot } = page();
+test("crossing the phone edge repaints from the last report, with no new fetch: banner on the phone, row on the desktop", async () => {
+  const { box, list, slot } = page();
   box.phone = true;
   box.diskBannerStart();
   await flush();
   assert.ok(slot.querySelector(".banner-tog"), "the phone's one-row build");
+  assert.strictEqual(readRow(list, "disk"), null, "no row on the phone");
   box.phone = false;
   box.diskBannerSync();
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health", "Dismiss"]);
+  assert.strictEqual(slot.children.length, 0, "no banner in the slot on the desktop");
+  assert.strictEqual(slot.hidden, true);
+  assert.deepStrictEqual(labelsOf(list), ["Open", "Dismiss"]);
   box.phone = true;
   box.diskBannerSync();
   assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Low disk space", "Dismiss"]);
+  assert.strictEqual(readRow(list, "disk"), null);
   assert.strictEqual(box.fetched.length, 1, "a crossing repaints; it never fetches");
 });
 
-test("crossing the edge with the banner open: the desktop banner is the full one", async () => {
+test("crossing the edge with the banner open: back on the phone it is still open", async () => {
   const { box, slot } = page();
   box.phone = true;
   box.diskBannerStart();
@@ -262,13 +269,7 @@ test("crossing the edge with the banner open: the desktop banner is the full one
   slot.querySelector(".banner-tog").click();
   box.phone = false;
   box.diskBannerSync();
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs", "no open class on the desktop build");
-  assert.strictEqual(b.querySelector(".banner-tog"), null);
-  assert.strictEqual(b.querySelector(".banner-more"), null);
-  assert.strictEqual(b.querySelector(".banner-title").tag, "div");
-  assert.ok(b.querySelector("p"));
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health", "Dismiss"]);
+  assert.strictEqual(slot.children.length, 0);
   box.phone = true;
   box.diskBannerSync();
   const back = slot.children[0];

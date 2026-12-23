@@ -1815,7 +1815,7 @@ function credStrip(view) {
     b.id = "store-lock";
     // Reload only after a lock that worked: a repaint rebuilds #store-err
     // empty, which would hide why the store is still unlocked.
-    b.onclick = async () => { if (await lockStore()) loadCredentials(); };
+    b.onclick = () => storeRowQuiet(async () => { if (await lockStore()) await loadCredentials(); });
     strip.appendChild(b);
   }
   const wrap = credEl("div", page ? "stack cstrip-wrap" : "stack");
@@ -2017,12 +2017,13 @@ function renderCredentials(view) {
   // The Add / Edit view owns the body until it is left; it reads credView when it needs it. A view in
   // a host (the drawer) does not own the tab's body.
   if (credTabFlowOpen()) return;
-  if (typeof storeUnlockFocused === "function" && storeUnlockFocused()) {
+  if (typeof storeUnlockFocused === "function" && storeUnlockFocused(host)) { // the page's own form, not the sidebar's
     // Held, not dropped: repaint as soon as the field lets go.
     credRepaintHeld = true;
     return;
   }
   credRepaintHeld = false;
+  credStoreRow();
   credWireHeld(host);
   credWatchWidth(host);
   credPaint(host, view);
@@ -2032,6 +2033,12 @@ function renderCredentials(view) {
   if (credPaintedTables && credGrowNeed(host)) credPaint(host, view);
   credScrollPending();
   credAddMenuRefocus();
+}
+
+// credStoreRow: the page's unlock field comes or goes with what is about to be drawn, and the sidebar's Store locked row
+// shows only while there is none (store.js). Asked once the drawing is done.
+function credStoreRow() {
+  Promise.resolve().then(() => { if (typeof paintSideStoreBanner === "function") paintSideStoreBanner(); });
 }
 
 // credPaint: one paint of the whole body. The mode this paint draws in (credSection
@@ -2274,6 +2281,7 @@ function awsShowFoot(on) {
   if (add) add.hidden = !on;
   if (base) base.hidden = on;
   credAddMenuSync();
+  credStoreRow();
 }
 
 // awsOpenAdd(opts): the add view in the Credentials tab, or, given opts = { host, foot, onCreated(names,
@@ -4063,6 +4071,7 @@ function credFormFoot(on) {
   if (base) base.hidden = on;
   if (add) add.hidden = true;
   credAddMenuSync();
+  credStoreRow();
 }
 
 function credFormErr(msg) {

@@ -121,6 +121,8 @@ function rowSig(s, local) {
     // The last return: its flagged and host-run notes make the row's hand-back lines (#346, #405) and it is replaced whole at
     // each return, so its time says when they may have changed.
     v.return && v.return.at ? String(v.return.at) : "",
+    // The unread mark and the state's age (rowseen.js). The phone's row draws neither.
+    !!l.unread, l.phone ? "" : v.state_since || "",
   ]);
 }
 

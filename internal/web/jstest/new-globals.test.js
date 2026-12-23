@@ -90,6 +90,12 @@ const NEW_GLOBALS = {
   // Library 3b: librarypage.js, settingshead.js, librarymodel.js and profileview.js call these bare.
   "librarytools.js": { libtRow: "function", libtNeedsAttention: "function", libtRowNode: "function", libtAfterRender: "function", libtHeld: "function",
     libtHold: "function", libtShow: "function", libtHeadState: "function", libtFingerprintField: "function", LIBT_HEAD: "string", LIBT_KIND: "string" },
+  // Sidebar notices: every module that has a desktop row, sysbanner.js and safetyhome.js call these bare.
+  "sidenotices.js": { noticeLayout: "function", noticeSet: "function", noticeEl: "function", noticeReveal: "function" },
+  // app.js, tabs.js, pagehost.js and palette.js call these bare.
+  "rowseen.js": { SEEN_ARIA: "string", seenRun: "function", seenUnread: "function", seenCanMark: "function", seenMark: "function", seenRelease: "function", ageText: "function", rowSeenWrap: "function", rowSeenPaint: "function", paintRowsSeen: "function" },
+  // Called bare by sidenotices.js when the layout crosses the phone edge.
+  "handbackview.js": { handbackRepaint: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

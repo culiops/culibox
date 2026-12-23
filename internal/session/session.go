@@ -127,6 +127,9 @@ func recordActivity(now, mutedUntil time.Time) bool {
 // post-control-action grace window. Caller holds s.mu.
 func (s *Session) noteOutput(now time.Time) {
 	if recordActivity(now, s.activityMutedUntil) {
+		if now.Sub(s.lastActivityAt) >= idleThreshold {
+			s.workStart = now // output after a quiet spell: a stretch of work began
+		}
 		s.lastActivityAt = now
 	}
 }
@@ -820,6 +823,9 @@ type Info struct {
 	// (it exited on its own) is exited but not stopped.
 	Stopped   bool       `json:"stopped,omitempty"`
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+	// StateSince is when the session entered the state the row shows (stateWord),
+	// absent when not known. Filled only in List.
+	StateSince *time.Time `json:"state_since,omitempty"`
 	// RestartBlocked is ErrParentStopped's text for a stopped shell whose parent
 	// is stopped too: it comes back with the parent, so the page offers no
 	// restart of its own. Filled only in List.
@@ -1286,15 +1292,24 @@ type Session struct {
 	// (resize/forced-redraw on attach), not agent work, so it must not count as
 	// activity. Guarded by mu.
 	activityMutedUntil time.Time
-	inputBudgetStart   time.Time     // start of the current input-mute budget window (noteInput; mu)
-	inputMuteUsed      time.Duration // input mute granted in that window (noteInput; mu)
-	inputMuteUntil     time.Time     // end of the latest input mute (noteInput; mu)
-	exitCode           int           // agent exit code; meaningful only when exitCodeKnown
-	exitCodeKnown      bool          // true only for ephemeral sessions (cmd IS the agent)
-	removed            chan struct{}
-	removedOnce        sync.Once
-	detachedCh         chan struct{} // closed when the session goes detached (agent alive, pipe lost)
-	detachedOnce       sync.Once
+	// The state's age (statesince.go; guarded by mu). workStart is the latest
+	// output after a quiet spell. stateWord, stateSince and stateSeenAt are the
+	// last reading; hasDone and doneSince the finished turn it can return to.
+	// restored marks a session rebuilt from a record, settleUntil holds back
+	// times after a re-attach, and exitGuessed says exitAt is not a known time.
+	workStart, stateSince, doneSince time.Time
+	stateSeenAt, settleUntil         time.Time
+	stateWord                        string
+	hasDone, restored, exitGuessed   bool
+	inputBudgetStart                 time.Time     // start of the current input-mute budget window (noteInput; mu)
+	inputMuteUsed                    time.Duration // input mute granted in that window (noteInput; mu)
+	inputMuteUntil                   time.Time     // end of the latest input mute (noteInput; mu)
+	exitCode                         int           // agent exit code; meaningful only when exitCodeKnown
+	exitCodeKnown                    bool          // true only for ephemeral sessions (cmd IS the agent)
+	removed                          chan struct{}
+	removedOnce                      sync.Once
+	detachedCh                       chan struct{} // closed when the session goes detached (agent alive, pipe lost)
+	detachedOnce                     sync.Once
 
 	backend Backend       // nil for an ephemeral (daemon-owned-PTY) session
 	sub     *subscription // current subscriber (at most one)
@@ -2061,15 +2076,16 @@ type Manager struct {
 	// run. It nests outside m.mu and is never held across a restart.
 	reopenMu   sync.Mutex
 	reopen     ReopenStatus
-	egress     EgressHooks   // nil = egress control not running; bound profiles are refused
-	egressAll  bool          // every boxed spawn needs egress; see SetEgressAll
-	clone      CloneHooks    // nil = clone mode unavailable; clone profiles are refused
-	handback   HandbackHooks // nil = no scan of an in-place workspace at a session's exit
-	spawnAudit SpawnAudit    // nil = a host_own_login spawn is refused (#375)
-	home       string        // daemon user's home; where a host session's ~/.claude lives
-	stateDir   string        // data dir; a boxed session's ~/.claude lives under <stateDir>/boxstate/<box>
-	costSrc    CostSource    // prices a session's conversations (analytics); nil = off, no session reports a cost
-	repliesOn  bool          // config replies_enabled kill-switch; false = no reply, answer or opt-in
+	egress     EgressHooks               // nil = egress control not running; bound profiles are refused
+	egressAll  bool                      // every boxed spawn needs egress; see SetEgressAll
+	clone      CloneHooks                // nil = clone mode unavailable; clone profiles are refused
+	handback   HandbackHooks             // nil = no scan of an in-place workspace at a session's exit
+	spawnAudit SpawnAudit                // nil = a host_own_login spawn is refused (#375)
+	home       string                    // daemon user's home; where a host session's ~/.claude lives
+	stateDir   string                    // data dir; a boxed session's ~/.claude lives under <stateDir>/boxstate/<box>
+	costSrc    CostSource                // prices a session's conversations (analytics); nil = off, no session reports a cost
+	listedAt   atomic.Pointer[time.Time] // when the last List ended (WatchStates)
+	repliesOn  bool                      // config replies_enabled kill-switch; false = no reply, answer or opt-in
 
 	// machineLogins lists the kinds this machine has its own login for (D8,
 	// #414), for the default of a Host start that sent no host_own_login. Nil =
@@ -4538,6 +4554,7 @@ func (m *Manager) List() []Info {
 		defer m.mu.Unlock()
 		return m.costSrc
 	}()
+	sampled := time.Now() // no reading below is older than this (stampState)
 	// The critical section is a closure so the unlock is a defer again: it used
 	// to be an explicit Unlock (so PeekFor, which takes the same non-reentrant
 	// mutex, could run after it), which meant a panic inside s.Info() would
@@ -4558,7 +4575,8 @@ func (m *Manager) List() []Info {
 	}
 	quiet := map[string]ptyQuiet{} // per session, for regActivity
 	var repliesOn bool
-	boxOf := map[string]string{} // per live boxed session, for the guard check
+	sessOf := map[string]*Session{} // for stampState, after m.mu is released
+	boxOf := map[string]string{}    // per live boxed session, for the guard check
 	out := func() []Info {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -4581,6 +4599,7 @@ func (m *Manager) List() []Info {
 			}
 			q, silent := s.quietActivity()
 			quiet[i.ID] = ptyQuiet{q, silent}
+			sessOf[i.ID] = s
 			if s.Runtime == config.RuntimeBox && s.Box != "" && !i.Exited {
 				boxOf[i.ID] = s.Box
 			}
@@ -4665,7 +4684,13 @@ func (m *Manager) List() []Info {
 		// can never accompany an "sso" or "store_locked" need.
 		out[i].Background = backgroundTurn(reg, out[i].Need)
 		out[i].Attention = attentionOf(out[i])
+		since := sessOf[out[i].ID].stampState(stateWord(out[i]), voidsDone(out[i]), sampled, time.Now())
+		if !since.IsZero() {
+			out[i].StateSince = &since
+		}
 	}
+	listed := time.Now()
+	m.listedAt.Store(&listed)
 	return out
 }
 
@@ -5061,8 +5086,10 @@ func (m *Manager) restoreDead(id string, md sessionMeta, now time.Time) *Session
 		sess.exitAt, sess.restoredEnded = *md.EndedAt, true
 	case md.StoppedAt != nil:
 		sess.exitAt, sess.stopped, sess.stoppedAt = *md.StoppedAt, true, *md.StoppedAt
+		sess.exitGuessed = true // when a boot found it stopped, not when it stopped
 	default:
 		sess.exitAt, sess.stopped, sess.stoppedAt = now, true, now
+		sess.exitGuessed = true
 	}
 	sess.finalize()
 	sess.releaseOnce.Do(func() {})
@@ -5167,6 +5194,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	runtime := metaRuntime(md)
 	sess.Runtime = runtime
 	sess.createdGuessed = guessed
+	sess.restored = true
 	sess.cwdFormsCache = cwdForms
 	sess.workspace = md.Workspace
 	if sess.workspace == "" && runtime == config.RuntimeBox && md.Box != "" {
@@ -5332,6 +5360,7 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	// and its own Host dir.
 	sess.brokerBox = heldBox
 	sess.HostDir = hostDir
+	sess.settleUntil = time.Now().Add(stateSettle)
 	m.sessions[id] = sess
 	brk := m.broker
 	m.mu.Unlock()

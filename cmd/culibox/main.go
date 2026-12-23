@@ -74,6 +74,10 @@ var _ session.DeskClaimer = (*box.Manager)(nil)
 // new conversation (/clear), so history stays whole with no browser open.
 const conversationPollEvery = 5 * time.Second
 
+// stateWatchEvery is the longest the session list goes unread, so a state change
+// is timed within that with no browser open.
+const stateWatchEvery = 10 * time.Second
+
 // uidemoVMFolders is set only by the uidemo-tagged file; nil in every normal build.
 var uidemoVMFolders func(home string) web.VMFolders
 
@@ -1480,6 +1484,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Record /clear conversations for every live claude session even with no
 	// browser open; stops with the same context.
 	go mgr.PollConversations(analyticsCtx, conversationPollEvery)
+	// Time state changes with no browser open, so a row's age is right when one is.
+	go mgr.WatchStates(analyticsCtx, stateWatchEvery)
 
 	// Prune old egress audit rows (once at start, then daily) while the egress
 	// audit store is open; StopRetention waits for it before StopEgress closes it.

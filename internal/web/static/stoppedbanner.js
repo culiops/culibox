@@ -1,9 +1,9 @@
 "use strict";
 
-// The stopped-sessions banner (reboot session restore, spec §5.4): #stopped-banner-slot in the sidebar, under the
-// low-disk banner's. When sessions stopped because the machine restarted or the user logged out, it says how many and
+// The stopped-sessions notice (reboot session restore, spec §5.4): a row of the sidebar's list (sidenotices.js) on the
+// desktop, a banner in #stopped-banner-slot on the phone. When sessions stopped because the machine restarted or the user logged out, it says how many and
 // offers Reopen all (one server run, polled until it ends) and End all (one confirm, then the existing kill per id).
-// Unlike diskbanner.js it shows on the phone too: the slot is part of the Sessions screen, which is the phone's list.
+// The phone's slot is part of the Sessions screen, which is the phone's list.
 //
 // It is driven by the sessions poll: refreshSessions calls stoppedBannerSync() after every new list, and the banner is
 // rebuilt only when what it says changes. Every string is set as text; every button is wired with addEventListener.
@@ -106,12 +106,14 @@ function stoppedEndAllOpts(count, notHome) {
   return opts;
 }
 
-// paintStoppedBanner(slot, model, handlers, running, ending, phone): the banner for a model, or an empty hidden slot for null.
-// handlers: { onReopen, onEnd }. On the phone (screen-budget design §2.3) it is one row, the title as a disclosure button and
-// Reopen all; the paragraph and End all sit in .banner-more, shown while the banner has .open. The desktop DOM is unchanged.
+// paintStoppedBanner(slot, model, handlers, running, ending, phone): the phone's banner for a model; an empty hidden
+// slot for null and on the desktop, which has the row. handlers: { onReopen, onEnd }. One row (screen-budget design
+// §2.3): the title as a disclosure button and Reopen all; the paragraph and End all sit in .banner-more, shown while
+// the banner has .open.
 function paintStoppedBanner(slot, model, handlers, running, ending, phone) {
   if (!slot) return;
-  if (!model) { stoppedBannerOpen = false; slot.replaceChildren(); slot.hidden = true; return; }
+  if (!model) stoppedBannerOpen = false;
+  if (!model || !phone) { slot.replaceChildren(); slot.hidden = true; return; }
   const t = stoppedBannerText(model, running, ending);
   const h = handlers || {};
   const root = document.createElement("div");
@@ -132,41 +134,43 @@ function paintStoppedBanner(slot, model, handlers, running, ending, phone) {
   end.textContent = "End all";
   end.disabled = t.endDisabled;
   end.addEventListener("click", () => { if (h.onEnd) h.onEnd(); });
-  if (phone) {
-    const row = document.createElement("div");
-    row.className = "banner-row";
-    const tog = document.createElement("button");
-    tog.type = "button";
-    tog.className = "banner-title banner-tog";
-    tog.setAttribute("aria-controls", "stopped-banner-more");
-    tog.textContent = t.title;
-    const sync = () => {
-      root.classList.toggle("open", stoppedBannerOpen);
-      tog.setAttribute("aria-expanded", stoppedBannerOpen ? "true" : "false");
-    };
-    // A toggle flips the open state in place: no rebuild, so the banner is not announced again.
-    tog.addEventListener("click", () => { stoppedBannerOpen = !stoppedBannerOpen; sync(); });
-    sync();
-    row.append(tog, reopen);
-    const more = document.createElement("div");
-    more.className = "banner-more";
-    more.setAttribute("id", "stopped-banner-more");
-    const acts = document.createElement("div");
-    acts.className = "banner-acts";
-    acts.appendChild(end);
-    more.append(body, acts);
-    root.append(row, more);
-  } else {
-    const title = document.createElement("div");
-    title.className = "banner-title";
-    title.textContent = t.title;
-    const acts = document.createElement("div");
-    acts.className = "banner-acts";
-    acts.append(reopen, end);
-    root.append(title, body, acts);
-  }
+  const row = document.createElement("div");
+  row.className = "banner-row";
+  const tog = document.createElement("button");
+  tog.type = "button";
+  tog.className = "banner-title banner-tog";
+  tog.setAttribute("aria-controls", "stopped-banner-more");
+  tog.textContent = t.title;
+  const sync = () => {
+    root.classList.toggle("open", stoppedBannerOpen);
+    tog.setAttribute("aria-expanded", stoppedBannerOpen ? "true" : "false");
+  };
+  // A toggle flips the open state in place: no rebuild, so the banner is not announced again.
+  tog.addEventListener("click", () => { stoppedBannerOpen = !stoppedBannerOpen; sync(); });
+  sync();
+  row.append(tog, reopen);
+  const more = document.createElement("div");
+  more.className = "banner-more";
+  more.setAttribute("id", "stopped-banner-more");
+  const acts = document.createElement("div");
+  acts.className = "banner-acts";
+  acts.appendChild(end);
+  more.append(body, acts);
+  root.append(row, more);
   slot.replaceChildren(root);
   slot.hidden = false;
+}
+
+// stoppedNotice(model): the desktop row: how many, Reopen all, and End all in its menu. Why they stopped is the tooltip.
+function stoppedNotice(model) {
+  const t = stoppedBannerText(model, stoppedBusy, stoppedEndBusy);
+  return {
+    key: [model.count, t.reopenLabel, t.reopenDisabled, t.endDisabled].join("|"), tone: "amber", icon: "rotate-cw", live: "status",
+    running: t.reopenLabel !== "Reopen all",
+    text: model.count + (model.count === 1 ? " session stopped" : " sessions stopped"), tip: t.title + ". " + t.body,
+    action: { label: t.reopenLabel, disabled: t.reopenDisabled, run: stoppedReopenAll },
+    menu: [{ label: "End all", danger: true, disabled: t.endDisabled, run: stoppedEndAll }],
+  };
 }
 
 // stoppedBannerSync: repaint from the page's last session list, only when what the banner says has changed.
@@ -175,6 +179,7 @@ function stoppedBannerSync() {
   if (!slot) return;
   const model = stoppedBannerModel(typeof lastSessions !== "undefined" ? lastSessions : null);
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+  if (typeof noticeSet === "function") noticeSet("stopped", model && !phone ? stoppedNotice(model) : null);
   // The layout is part of the key: crossing the phone edge repaints (the one-row build differs from the desktop's).
   const key = model ? (phone ? "p|" : "d|") + model.count + "|" + model.reopening + "|" + stoppedBusy + "|" + stoppedEndBusy : null;
   if (key === stoppedKey) return;

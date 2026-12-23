@@ -67,6 +67,12 @@ for (const [file, name] of pageCloseHooks) {
   });
 }
 
+test("closing a page counts the panes behind it as looked at, once the page is gone", () => {
+  const src = read("pagehost.js");
+  const at = src.indexOf("seenLooked()");
+  assert.ok(at > src.indexOf("pageNow = null", src.indexOf("function closePage")), "after pageNow is cleared, or no pane is visible yet");
+});
+
 test("the palette's Activity and Access entries close an open page", () => {
   const src = read("palette.js");
   for (const [k, kind] of [["activityView", "activity"], ["accessView", "access"]]) {
