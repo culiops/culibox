@@ -12,14 +12,19 @@ function blDep(name, file) {
   return typeof globalThis[name] === "function" ? globalThis[name] : require(file)[name];
 }
 
+// A stored name of a combined account reads as default (accounts.js acctCanonical).
+function blCanon(name, accounts) {
+  return blDep("acctCanonical", "./accounts.js")(name, accounts);
+}
+
 // boxLoginState: "token" | "locked" | "none", or "" when the page cannot tell (draw nothing, never guess).
 function boxLoginState(profile, account, accounts) {
   const p = profile || {};
   const cred = p.box_claude_credential;
   if (typeof cred !== "string" || cred === "") return "";
-  const acct = account || "default";
+  const acct = blCanon(account || "default", accounts);
   if (acct === "default") {
-    if ((p.account || "default") === "default") return cred === "yes" ? "token" : cred === "locked" ? "locked" : "none";
+    if (blCanon(p.account || "default", accounts) === "default") return cred === "yes" ? "token" : cred === "locked" ? "locked" : "none";
     // Pinned elsewhere: "no" means no secret, so default's own token is all a box would have. Anything else may be the
     // pinned account's.
     return cred === "no" ? boxLoginDefaultToken(accounts) || "none" : "";
@@ -76,7 +81,7 @@ function boxLoginNextAccount(profile, choices, accounts) {
     const plan = blDep("spawnCarryPlan", "./spawnform.js")(profiles[p.name], p, accounts);
     if (plan && typeof plan.account === "string" && plan.account !== "") return plan.account;
   }
-  return p.account || "default";
+  return blCanon(p.account || "default", accounts);
 }
 
 // boxLoginRemember: a new choices store with this account remembered for the profile, its other choices kept.

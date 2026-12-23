@@ -33,7 +33,7 @@ function page(over) {
     storeState: { initialized: true }, credView: null, accountsCache: [DEFAULT],
     localStorage: { getItem: (k) => (k in ls ? ls[k] : null), setItem: (k, v) => { ls[k] = String(v); } },
     ls,
-    acctTokenId: accountsJs.acctTokenId, acctPutBody: accountsJs.acctPutBody,
+    acctTokenId: accountsJs.acctTokenId, acctPutBody: accountsJs.acctPutBody, acctCanonical: accountsJs.acctCanonical,
     spawnChoicesRead: spawnformJs.spawnChoicesRead, spawnChoicesRecord: spawnformJs.spawnChoicesRecord, spawnCarryPlan: spawnformJs.spawnCarryPlan,
     SPAWN_CHOICES_KEY: spawnformJs.SPAWN_CHOICES_KEY,
     api: async (p, o) => {

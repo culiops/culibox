@@ -36,7 +36,7 @@ function world(over) {
     sent, toasts, deleted, spawnResult: undefined,
     api: async (p, op) => { deleted.push([p, op && op.method]); return null; }, // cdRollback's DELETE
     refreshProfilesQuiet: () => { refreshed++; },
-    profiles: [], accountsCache: [],
+    profiles: [], accountsCache: [], acctCanonical: require("../static/accounts.js").acctCanonical,
     copyDialogRun: async () => ({ dir: "/home/u/box-clones/repo" }),
     spawnSession: async (req) => { sent.push(req); return over && "spawnResult" in over ? over.spawnResult : { id: "new" }; },
     showToast: (t, o) => { toasts.push([t, o]); },

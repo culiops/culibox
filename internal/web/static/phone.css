@@ -320,6 +320,10 @@
   #spawn > #spawn-share-hint:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--t-sm); color: var(--fg); overflow-wrap: anywhere; margin-top: 6px; }
   #spawn-share-hint code { font-family: var(--font-mono); font-size: var(--t-xs); }
   #spawn-share-hint .link { min-height: var(--tap); padding: 0 4px; }
+  /* New session's Combine line: the one account hint the phone has (app.css hides #spawn-acct-hint). Laid out as the shared-path line;
+     "Fix" is the tap floor both ways. */
+  #spawn > #spawn-acct-hint.is-combine:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--t-sm); color: var(--fg); margin-top: 6px; }
+  #spawn-acct-hint.is-combine .link { min-height: var(--tap); min-width: var(--tap); padding: 0 4px; }
   /* The pane viewer's ⋯ menu (app.css draws its items 36px tall and the A- / A+ buttons 32px by 36px). */
   .vt-mi, .vt-size .vt-mi { min-height: var(--tap); }
   .vt-size .vt-mi { min-width: var(--tap); }

@@ -59,6 +59,7 @@ function page() {
     openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, // the page's: no project page, so the editor opens
     editProfile: async (name) => { box.opened.push(name); return true; },
     ssoStarting: new Set(), ssoModel: () => ({}),
+    acctCanonical: require("../static/accounts.js").acctCanonical,
     // Fake timers: a test fires an interval by hand and can see which are still live.
     timers: new Map(),
     setInterval: (fn) => { box.timerSeq = (box.timerSeq || 0) + 1; box.timers.set(box.timerSeq, fn); return box.timerSeq; },

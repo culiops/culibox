@@ -254,7 +254,7 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   const withParts = [a.model || (a.claude ? "its default model" : ""), a.effort ? a.effort + " effort" : ""].filter(Boolean);
   const main = (a.claude ? "Claude Code" : a.bin || "agent") + (withParts.length ? " with " + withParts.join(", ") : "");
   if (!a.claude) return { id: "agent", label: "Agent", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
-  const login = pfvAgentLogin(pfvText(pfvField(view, doc, "account")), host, accounts, boxLogin, view);
+  const login = pfvAgentLogin(pfvDep("acctCanonical", "./accounts.js")(pfvText(pfvField(view, doc, "account")), accounts), host, accounts, boxLogin, view);
   const rows = pfvAgentModeRows(view, doc, defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
   const b = { id: "agent", label: "Agent", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
   if (login.tokenAction) b.tokenAction = true;
@@ -734,7 +734,7 @@ function pfvReadView(o) {
 
   // The account New session signs the project in with: its pin, else the one it would carry from the last start (boxLogin).
   const accounts = Array.isArray(x.accounts) ? x.accounts : [];
-  const pin = pfvText(pfvField(view, doc, "account"));
+  const pin = pfvDep("acctCanonical", "./accounts.js")(pfvText(pfvField(view, doc, "account")), accounts);
   const bl = x.boxLogin && typeof x.boxLogin === "object" ? x.boxLogin : {};
   const name = pin && pin !== "default" ? pin : pfvText(bl.account);
   const listed = accounts.find((e) => !!e && e.name === (name || "default"));
