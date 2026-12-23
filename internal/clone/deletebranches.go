@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,29 +123,112 @@ func refsFoldersLinked(dir string, list []BoxBranch) error {
 // tip a commit id before any git runs, names and ids travel on stdin and in
 // argv only after those checks. Host git, CleanEnv and hardenFlags (no grafts, replace refs or commit-graph).
 func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, before func(del []BoxBranch) error) (DeleteResult, error) {
-	res := DeleteResult{Deleted: []string{}, Kept: []KeptBranch{}}
+	return deleteBoxBranches(ctx, g, of, base, baseSha, want, true, before)
+}
+
+// DiscardBoxBranch deletes the one branch refs/heads/box/<b.Name> although its
+// commits may be on no other branch, and remembers it in the repo's deleted
+// list, so no return brings the work home again while the box still has it.
+// Every guard of DeleteMergedBoxBranches applies except "merged". kept is the
+// word of the guard that said no ("moved", "checked out", "not a plain branch"),
+// "" otherwise; nothing was audited, listed or deleted then.
+//
+// Order: the list's lock; the checks; the import record; before (the caller's
+// audit row, required); the entry; the delete; the lock's release. A failure on
+// the way deletes nothing.
+//
+//   - The lock is held until the ref is gone. A return of another copy of this
+//     repo drops the entries whose work the host has, under the same lock
+//     (tidyDeleted): in between it would find the ref still there, drop the
+//     entry just written, and bring the branch home after the delete.
+//   - The checks run with the lock held, not before it: waiting for it can take
+//     seconds, in which the branch can be checked out.
+//   - The import record is seeded here, while the branch is still there to seed
+//     it from. Fetch asks it which commits are the box's own; without the
+//     discarded ones a new commit on the branch would be refused as history a
+//     person deleted (rewrittenAway) instead of coming home.
+//   - A delete that did not happen takes its entry back. One that may have
+//     happened (ErrDeleteUnconfirmed) keeps it: an entry for a branch that is
+//     still there goes with the next return, a missing one undoes the delete.
+func DiscardBoxBranch(ctx context.Context, g StdinGit, dataDir, of, base, baseSha string, b BoxBranch, before func() error) (kept string, err error) {
+	want := []BoxBranch{b}
+	if _, err := checkDelete(base, baseSha, want); err != nil {
+		return "", err
+	}
+	if before == nil {
+		return "", errors.New("delete box branches: no audit hook, so nothing was deleted")
+	}
+	l, err := lockDeleted(ctx, dataDir, of)
+	if err != nil {
+		return "", fmt.Errorf("delete box branches: %w", err)
+	}
+	defer l.unlock()
+
+	var was []DeletedBranch
+	listed := false
+	res, err := deleteBoxBranches(ctx, g, of, base, baseSha, want, false, func([]BoxBranch) error {
+		var err error
+		if was, err = l.read(); err != nil {
+			return err
+		}
+		if err := seedImportRecord(ctx, g, dataDir, of); err != nil {
+			return fmt.Errorf("record the branch's commits: %s", sanitizeN(err.Error(), maxLongErr))
+		}
+		if err := before(); err != nil {
+			return err
+		}
+		if err := l.write(withDeleted(was, DeletedBranch{Branch: b.Name, Tip: b.Tip, At: time.Now().UTC()})); err != nil {
+			return fmt.Errorf("remember the deleted branch: %w", err)
+		}
+		listed = true
+		return nil
+	})
+	if err != nil && listed && !errors.Is(err, ErrDeleteUnconfirmed) {
+		if werr := l.write(was); werr != nil {
+			// The host still has the branch, so the next return drops the entry.
+			log.Printf("clone: box/%s in %s was not deleted, but its entry in the list of deleted branches could not be removed: %v", b.Name, of, werr)
+		}
+	}
+	if err == nil && len(res.Kept) > 0 {
+		kept = res.Kept[0].Why
+	}
+	return kept, err
+}
+
+// checkDelete is want without its duplicates, or an error when the base, its
+// commit id, a name or a tip is not one git may be given.
+func checkDelete(base, baseSha string, want []BoxBranch) ([]BoxBranch, error) {
 	if err := ValidBranch(base); err != nil {
-		return res, err
+		return nil, err
 	}
 	if !shaRE.MatchString(baseSha) {
-		return res, fmt.Errorf("delete box branches: the base is not a commit id")
+		return nil, fmt.Errorf("delete box branches: the base is not a commit id")
 	}
 	var list []BoxBranch
 	seen := map[string]bool{}
 	for _, b := range want {
 		if err := ValidBranch(b.Name); err != nil {
-			return res, err
+			return nil, err
 		}
 		if !shaRE.MatchString(b.Tip) {
-			return res, fmt.Errorf("delete box branches: box/%s: the tip is not a commit id", b.Name)
+			return nil, fmt.Errorf("delete box branches: box/%s: the tip is not a commit id", b.Name)
 		}
 		if !seen[b.Name] {
 			seen[b.Name] = true
 			list = append(list, b)
 		}
 	}
-	if len(list) == 0 {
-		return res, nil
+	return list, nil
+}
+
+// deleteBoxBranches is the one body of DeleteMergedBoxBranches (mergedOnly) and
+// DiscardBoxBranch, so both have every guard. Without mergedOnly a branch need
+// not be an ancestor of baseSha; nothing else differs.
+func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, mergedOnly bool, before func(del []BoxBranch) error) (DeleteResult, error) {
+	res := DeleteResult{Deleted: []string{}, Kept: []KeptBranch{}}
+	list, err := checkDelete(base, baseSha, want)
+	if err != nil || len(list) == 0 {
+		return res, err
 	}
 	fail := func(err error) error {
 		if ctx.Err() != nil {
@@ -167,9 +251,11 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 	if err != nil {
 		return res, fail(err)
 	}
-	merged, _, err := boxRefTips(ctx, g, of, baseSha)
-	if err != nil {
-		return res, fail(err)
+	var merged map[string]string
+	if mergedOnly {
+		if merged, _, err = boxRefTips(ctx, g, of, baseSha); err != nil {
+			return res, fail(err)
+		}
 	}
 	var del []BoxBranch
 	for _, b := range list {
@@ -181,7 +267,7 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "moved"})
 		case checkedOut[ref]:
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "checked out"})
-		case merged[ref] != b.Tip:
+		case mergedOnly && merged[ref] != b.Tip:
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "not merged into " + base})
 		default:
 			del = append(del, b)
