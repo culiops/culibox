@@ -82,6 +82,11 @@ const SHORTCUTS = [
   { id: "shell.below", label: "+ Shell below", group: "Sessions & panes", scope: "global", status: "bound",
     chords: [{ ctrl: true, shift: true, code: "Backquote" }],
     allow: scAllow(1, 0, 0, 0, 0) },
+  // The half of the pane that has the keyboard fills it, the agent or its docked shell, and the same chord shows both again; a
+  // pane with no dock is maximized as a whole. Allowed where files.toggle is: after Restore, focus may be on the page.
+  { id: "pane.maximize", label: "Maximize this half of the pane, or restore", group: "Sessions & panes", scope: "global", status: "bound",
+    chords: [{ mod: true, shift: true, keys: ["Enter"] }],
+    allow: scAllow(1, 0, 0, 0, 1) },
   { id: "files.goto", label: "Go to file", group: "Editor & files", scope: "global", status: "bound",
     chords: [{ mod: true, code: "KeyP" }],
     allow: scAllow(0, 1, 1, 0, 0) },

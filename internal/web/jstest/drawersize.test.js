@@ -173,3 +173,27 @@ test("widthKeyDir: ArrowRight widens the sidebar, ArrowLeft narrows it, nothing 
   assert.equal(d.widthKeyDir("ArrowLeft"), -1);
   for (const k of ["ArrowUp", "ArrowDown", "Home", "End", "Enter", "Tab", " ", "a"]) assert.equal(d.widthKeyDir(k), 0, k);
 });
+
+// --- the tree-only width ------------------------------------------------------------------------------------------
+
+test("the tree-only width is its own value in px: kept, clamped, and absent until the user sets it", () => {
+  assert.ok(!("only" in d.normalizeDrawerSize({ width: 0.5, tree: 0.3 })), "nothing set: the stored shape is unchanged");
+  assert.deepEqual(d.normalizeDrawerSize({ width: 0.5, tree: 0.3, only: 300.4 }), { width: 0.5, tree: 0.3, only: 300 });
+  assert.equal(d.normalizeDrawerSize({ only: 10 }).only, d.TREE_ONLY_MIN);
+  assert.equal(d.normalizeDrawerSize({ only: 9999 }).only, d.TREE_ONLY_MAX);
+  for (const only of ["300", NaN, null]) assert.ok(!("only" in d.normalizeDrawerSize({ only })), String(only));
+  const s = memStore();
+  d.saveDrawerSize(s, { width: null, tree: 0.4, only: 320 });
+  assert.deepEqual(d.loadDrawerSize(s), { width: null, tree: 0.4, only: 320 });
+});
+
+test("the tree-only edge: the pointer and the arrow keys give px, ArrowLeft grows it", () => {
+  assert.equal(d.treeOnlyFromPointer({ left: 100, width: 1000 }, 800), 300);
+  assert.equal(d.treeOnlyFromPointer({ left: 100, width: 1000 }, 1090), d.TREE_ONLY_MIN);
+  assert.equal(d.treeOnlyFromPointer(null, 5), null);
+  assert.equal(d.stepTreeOnly(248, "ArrowLeft"), 264);
+  assert.equal(d.stepTreeOnly(248, "ArrowRight"), 232);
+  assert.equal(d.stepTreeOnly(248, "Home"), d.TREE_ONLY_MIN);
+  assert.equal(d.stepTreeOnly(248, "End"), d.TREE_ONLY_MAX);
+  assert.equal(d.stepTreeOnly(248, "a"), null);
+});

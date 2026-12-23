@@ -104,8 +104,15 @@ test("the strip holds Explorer, Changes with a count, and Go to file", () => {
   }
 });
 
-test("the empty state tells the user how to open a file", () => {
-  assert.match(read("index.html"), /id="drawer-vempty"[^>]*>Open a file from the tree, or click a path in the terminal</);
+test("with no file open there is no empty editor: the tree fills the dock, and Follow agent moves to its top row", () => {
+  const html = read("index.html");
+  const css = read("desktop.css");
+  assert.ok(!/Open a file from the tree/.test(html), "the empty editor is gone");
+  assert.match(css, /#drawer\[data-only="1"\] \.dr-viewer, #drawer\[data-only="1"\] \.dr-split[^{]*\{ display: none; \}/);
+  assert.match(css, /#drawer\[data-only="1"\] \.dr-tree \{ flex: 1 1 0;/);
+  const top = html.slice(html.indexOf('class="dr-goto"'), html.indexOf('id="dock-changes"'));
+  assert.ok(top.includes('id="dock-follow-host"'));
+  assert.match(css, /#drawer:not\(\[data-only="1"\]\) \.dr-follow[^{]*\{ display: none; \}/, "a file's own actions hold the toggle when there is one");
 });
 
 test("every dock rule is inside the desktop block: the phone never sees a dock", () => {

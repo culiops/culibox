@@ -43,6 +43,7 @@ function insertViewState(term, name) {
     // #drawer[data-max="1"] is Full mode, chosen or forced; a closed dock has no data-max (applyDrawer clears it).
     full: !!(dr && !dr.hidden && dr.dataset.max === "1"),
     paneShown: false,
+    halfShown: false,
     view: "",
     front: "",
     laidOut: insertLaidOut(term),
@@ -51,6 +52,8 @@ function insertViewState(term, name) {
   const cell = at.cell;
   const max = currentMaximized(); // the phone has none (effectiveMaximized): there the cells it hides are display:none, which laidOut reads
   state.paneShown = !max || max === cell;
+  // One half of the pane fills it: the other is behind its strip (tabs.js halfOf).
+  state.halfShown = halfOf(cell) !== (at.placed === "tab" ? "shell" : "agent");
   state.view = cell.view;
   if (at.placed === "tab") {
     const front = cell.activeTab;

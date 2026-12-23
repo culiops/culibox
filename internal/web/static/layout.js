@@ -70,6 +70,11 @@ function dockApi() {
   return typeof normalizeDock === "function" ? { normalizeDock } : require("./shelldock.js");
 }
 
+// maxApi → the stored form of what is maximized, from halfmax.js; resolved like dockApi.
+function maxApi() {
+  return typeof normalizeMax === "function" ? { normalizeMax, storedMax } : require("./halfmax.js");
+}
+
 // isPickPath: a path that belongs to a list of files for a name (viewerpath.js vpPickPath), not to a file. Such a tab is never
 // stored and a stored one is dropped at restore: there is no list to come back to, and its path names nothing to read. The
 // prefix is repeated here, not read from viewerpath.js, so this file stays loadable on its own (viewerpath.test.js pins them equal).
@@ -95,7 +100,9 @@ function storedTab(t) {
 }
 
 // serializeLayout builds the snapshot from the live model. `model.cells` are the
-// grid cells, `model.focused` / `model.maximized` are cell references (or null).
+// grid cells, `model.focused` / `model.maximized` are cell references (or null);
+// `model.max` is what is remembered of the maximized one (halfmax.js: which half
+// fills it, what Restore brings back), stored as `max` only while one is maximized.
 // Returns null when nothing restorable is left — no session AND no open file:
 // the caller stores that as "no snapshot", so an emptied console reloads empty
 // instead of into a stale grid.
@@ -116,13 +123,15 @@ function serializeLayout(model) {
   // under its own key (shelldock.js), so this whole-grid snapshot, which every
   // page of the origin writes, can never undo one. reconcileLayout still reads
   // the `dock` a snapshot from before that holds; tabs.js moves it to the parents.
-  return {
+  const out = {
     v: LAYOUT_V,
     cap: clampCap(model.cap),
     focused: newIndex.has(model.focused) ? newIndex.get(model.focused) : 0,
     maximized: newIndex.has(model.maximized) ? newIndex.get(model.maximized) : null,
     cells,
   };
+  if (out.maximized !== null && model.max) out.max = maxApi().storedMax(model.max);
+  return out;
 }
 
 // runningIds → the ids a restore may reference: listed AND not exited. A session
@@ -200,13 +209,20 @@ function reconcileLayout(saved, sessions) {
     cell.dock = Object.assign(d, { ids, active: ids.includes(d.active) ? d.active : ids[0] });
   });
   const focused = kept.indexOf(saved.focused);
-  const maximized = kept.indexOf(saved.maximized);
-  return {
+  // What was maximized. No `max` (a snapshot from before it) is a pane maximized as a whole. A `max` this version does not
+  // know in full means "not maximized". Either way, a maximize that does not come back must not keep the Files dock it hid:
+  // filesBack tells the caller to open it as after any other reload.
+  const at = kept.indexOf(saved.maximized);
+  const max = saved.max === undefined ? undefined : maxApi().normalizeMax(saved.max);
+  const plan = {
     cap: clampCap(saved.cap),
     focused: focused < 0 ? 0 : focused,
-    maximized: maximized < 0 ? null : maximized,
+    maximized: at < 0 || max === null ? null : at,
     cells,
   };
+  if (plan.maximized !== null && max) plan.max = max;
+  if (plan.maximized === null && saved.max && (saved.max.files === true || saved.max.paneFiles === true)) plan.filesBack = true;
+  return plan;
 }
 
 // readLayout / writeLayout are the only storage touchpoints. Both swallow their

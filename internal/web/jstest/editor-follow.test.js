@@ -540,22 +540,20 @@ test("the Changes view's new side having the keyboard counts as typing too", asy
 
 // --- the toggle is reachable without a text tab ---------------------------------------------------------------------------------
 
-// A page whose document has the dock's two hosts: the bar's actions area and the empty dock's hint.
+// A page whose document has the dock's two hosts: the bar's actions area and the tree's top row.
 function withHosts(f) {
   const acts = new El("div", f.p.doc);
   const empty = new El("div", f.p.doc);
-  empty.append("Open a file from the tree, or click a path in the terminal");
-  f.p.doc.getElementById = (id) => ({ "dock-acts": acts, "drawer-vempty": empty }[id] || null);
+  f.p.doc.getElementById = (id) => ({ "dock-acts": acts, "dock-follow-host": empty }[id] || null);
   return { acts, empty };
 }
 
-test("an empty dock has a Follow toggle in its hint, for the session the dock shows, with the same state and storage as every other", async () => {
+test("a dock with no file has a Follow toggle in the tree's top row, for the session the dock shows, with the same state and storage as every other", async () => {
   const f = await setup();
   const { empty } = withHosts(f);
   f.p.get("editorFollowSync")(); // drawerPaint runs it: the toggle is made
   const b = empty.children.find((c) => c.id === "dock-follow-empty");
-  assert.ok(b, "in #drawer-vempty, after the hint");
-  assert.equal(empty.children[0].textContent, "Open a file from the tree, or click a path in the terminal", "the hint's own text is untouched");
+  assert.ok(b, "in the tree's top row");
   assert.equal(b.className, "btn btn-sm dk-follow");
   assert.equal(b.tag, "button");
   assert.equal(b.type, "button");

@@ -17,6 +17,11 @@ const TREE_DEFAULT = 0.4;
 const TREE_MIN = 0.15;
 const TREE_MAX = 0.75;
 const SPLIT_STEP = 0.02;
+// The dock with no file open is only the tree (dockfit.js dockTreeLayout). Its width is stored apart from the shares above, in
+// px: it is a list's width, which does not grow with the window.
+const TREE_ONLY_MIN = 200;
+const TREE_ONLY_MAX = 480;
+const TREE_ONLY_STEP = 16;
 
 function splitBounds(kind) {
   return kind === "width" ? [DRAWER_W_MIN, DRAWER_W_MAX] : [TREE_MIN, TREE_MAX];
@@ -31,14 +36,21 @@ function isShare(r) {
   return typeof r === "number" && Number.isFinite(r);
 }
 
-// normalizeDrawerSize: anything a stored value may hold → {width, tree}.
-// width null means "never resized": the drawer keeps its CSS default.
+function clampTreeOnly(px) {
+  return Math.min(TREE_ONLY_MAX, Math.max(TREE_ONLY_MIN, Math.round(px)));
+}
+
+// normalizeDrawerSize: anything a stored value may hold → {width, tree, only?}.
+// width null means "never resized": the dock takes its default (dockfit.js). `only` is there only once the user has set the
+// tree-only width.
 function normalizeDrawerSize(raw) {
   const o = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  return {
+  const out = {
     width: isShare(o.width) ? clampShare(o.width, "width") : null,
     tree: isShare(o.tree) ? clampShare(o.tree, "tree") : TREE_DEFAULT,
   };
+  if (isShare(o.only)) out.only = clampTreeOnly(o.only);
+  return out;
 }
 
 // Storage can be missing, full, or throw on access (private windows, blocked
@@ -89,6 +101,20 @@ function stepSplit(r, key, kind, drawn) {
   return clampShare(cur, kind);
 }
 
+// treeOnlyFromPointer: the tree-only dock's width in px, from the pointer to the pane area's right edge.
+function treeOnlyFromPointer(area, x) {
+  if (!area || !(area.width > 0)) return null;
+  return clampTreeOnly(area.left + area.width - x);
+}
+
+// stepTreeOnly: the dock edge's keyboard move while the dock is only the tree, in px, or null for a key it does not take.
+function stepTreeOnly(cur, key) {
+  if (key === "Home") return TREE_ONLY_MIN;
+  if (key === "End") return TREE_ONLY_MAX;
+  const dir = key === "ArrowLeft" ? 1 : key === "ArrowRight" ? -1 : 0;
+  return dir ? clampTreeOnly((isShare(cur) ? cur : TREE_ONLY_MIN) + dir * TREE_ONLY_STEP) : null;
+}
+
 // stepWidth: the sidebar width splitter's keyboard move, in pixels. dir is +1
 // (wider) or -1 (narrower); the result stays inside min..max, and a width that is
 // not a number steps from min.
@@ -137,7 +163,7 @@ function maxEscapeRestores(s) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX,
+    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly,
     normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
     drawerWidthFromPointer, treeRatioFromPointer, stepSplit, stepWidth, widthKeyDir, splitAria, maxEscapeRestores, ESC_OWNERS, escOwnedBy,
   };

@@ -34,7 +34,7 @@ const FOLLOW_GIT_WAIT_MS = 2000;    // how long a tab waits for git's base text 
 let efMap = null;     // sid -> true, read from storage once
 let efSub = null;     // {sid, off, seen}: the one subscription, for the session the dock shows while Follow is on for it
 let efSettle = null;  // {tab, waited, timer, synced, checking}: the reveal that is waiting for its tab
-let efEmpty = null;   // the toggle in the empty dock's hint (#drawer-vempty), once made
+let efEmpty = null;   // the toggle in the tree-only dock's top row (#dock-follow-host), once made
 
 function efStorage() {
   try { return window.localStorage; } catch (_) { return null; }
@@ -207,11 +207,11 @@ function editorFollowPaintTab(tab) {
 }
 
 // The empty dock's toggle: with no tab open the dock's bar is not drawn, and Follow has to be reachable from there (its main scenario
-// is turning it on, then waiting for the agent). One button in the hint under the empty viewer (#drawer-vempty, shown while the dock
-// has no tab), for the session the dock shows; hidden while it shows none.
+// is turning it on, then waiting for the agent). One button in the tree's top row (#dock-follow-host, shown while the dock is only
+// the tree), for the session the dock shows; hidden while it shows none.
 function efMountEmpty() {
   if (efEmpty) return;
-  const host = document.getElementById("drawer-vempty");
+  const host = document.getElementById("dock-follow-host");
   if (!host) return;
   efEmpty = efButton(efDockSid);
   efEmpty.id = "dock-follow-empty";

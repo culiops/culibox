@@ -89,6 +89,7 @@ const offsetPx = (v) => { const m = /^(-?\d+(?:\.\d+)?)(?:px)?$/.exec(v); return
 const INSET = "an inset 2px ring: ";
 const THIN_ALLOW = [
   [".cell-bar button:focus-visible", INSET + "the pane header scrolls (overflow-x: auto clips both axes) and its buttons sit at the bar's edge"],
+  [".halfstrip:focus-visible", INSET + "the strip is as wide as its pane, whose cell is overflow: hidden"],
   [".dock-tab:focus-visible", INSET + "the dock bar's tabs row is overflow: hidden"],
   [".dock-add:focus-visible", INSET + "the dock bar's tabs row is overflow: hidden"],
   [".dock-ic:focus-visible", INSET + "the dock bar's icon buttons sit at the bar's edge"],
