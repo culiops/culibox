@@ -118,8 +118,28 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
-// handleAuditSummary serves GET /api/audit/summary?from=&to=: the range's
-// counts plus the retention policy the page footer states.
+// auditCountFilters are the list filters the page puts a count on. "all" is
+// their sum: the four split the same tables with no overlap.
+var auditCountFilters = []string{"credentials", "elevations", "egress", "settings"}
+
+// auditCounts is each filter's list Total for the range and session, read
+// through the same Query the list uses, so a count is what its filter shows.
+func (s *Server) auditCounts(from, to int64, session string) (map[string]int, error) {
+	out := map[string]int{"all": 0}
+	for _, f := range auditCountFilters {
+		page, err := s.Audit.Query(auditlog.Query{Filter: f, Session: session, From: from, To: to, Limit: 1})
+		if err != nil {
+			return nil, err
+		}
+		out[f] = page.Total
+		out["all"] += page.Total
+	}
+	return out, nil
+}
+
+// handleAuditSummary serves GET /api/audit/summary?from=&to=&session=: the
+// range's counts plus the retention policy the page footer states. session
+// narrows the per-filter counts only; the other numbers are the whole range's.
 func (s *Server) handleAuditSummary(w http.ResponseWriter, r *http.Request) {
 	if !auditGate(w, r) {
 		return
@@ -137,10 +157,16 @@ func (s *Server) handleAuditSummary(w http.ResponseWriter, r *http.Request) {
 	if sum.Sessions == nil {
 		sum.Sessions = []string{}
 	}
+	counts, err := s.auditCounts(from, to, r.URL.Query().Get("session"))
+	if err != nil {
+		auditFail(w, "summary", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
 		auditlog.Summary
-		RetentionDays int `json:"retention_days"`
-	}{sum, s.AuditRetentionDays})
+		Counts        map[string]int `json:"counts"`
+		RetentionDays int            `json:"retention_days"`
+	}{sum, counts, s.AuditRetentionDays})
 }
 
 // csvCell neutralises a spreadsheet formula: a cell that starts with =, +, -,

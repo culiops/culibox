@@ -3201,7 +3201,7 @@
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
      wears those classes and this block holds only what the frame sets page-locally (M3's .m3-pagehead, .m3-tools,
      .m3-body, .m3-fixed, .m3-au) and the product's own cells. Colour roles: red is the granted or extended write
-     elevation (its tint and its Kind), the Outcome tones from auditRowView and the Write elevations KPI when above
+     elevation (its tint and its Kind), the Outcome tones from auditRowView and the write elevations number when above
      zero; green is status words only; amber is not used here. Prefixed #page-host > #audit-page.as-page so these
      outrank the dialog's own rules. */
   /* The frame's page text sits on the kit's 20px line (--lh-md), which every cell, the Session select and the buttons inherit; the
@@ -3209,7 +3209,7 @@
   #page-host > #audit-page.as-page,
   #page-host > #analytics-modal.as-page { line-height: var(--lh-md); }
 
-  /* The head and the toolbar stay put; everything from the KPI row down scrolls. The Analytics page wears the
+  /* The head and the toolbar stay put; everything under them scrolls. The Analytics page wears the
      same two rules (M3.1 and M3.2 draw the same head and toolbar as M3.3): one list each, so the pages cannot drift. The toolbar
      wraps, so a narrow window never scrolls sideways; Analytics' Custom range row is the second .toolbar of its page. */
   #page-host > #audit-page.as-page > .page-head,
@@ -3222,33 +3222,36 @@
      a side, which brings the widest seg to 329px, inside the 340px the page has at 701px. */
   #page-host > #audit-page.as-page > .toolbar.au-tools,
   #page-host > #analytics-modal.as-page > .toolbar.an-ptools { container-name: page-tools; container-type: inline-size; }
-  /* The kind filters' glyphs (#168) make the Kind seg 469px: under that the glyphs go and the words stay, so the seg is the 389px it
-     was and the 388px rule below still applies to it. */
-  @container page-tools (max-width: 468px) {
+  /* The kind filters carry a glyph (#168) and their own count (UI simplify E): under 600px the glyphs go and the words and
+     counts stay, and a toolbar narrower than that wraps the filters instead of running past the page. */
+  @container page-tools (max-width: 599px) {
     #page-host > #audit-page.as-page #au-filters .seg-item > .ui-icon { display: none; }
+  }
+  @container page-tools (max-width: 479px) {
+    #page-host > #audit-page.as-page #au-filters { flex-wrap: wrap; height: auto; }
   }
   @container page-tools (max-width: 388px) {
     #page-host > #audit-page.as-page > .toolbar .seg > .seg-item,
     #page-host > #analytics-modal.as-page > .toolbar .seg > .seg-item { padding: 0 var(--sp-1); }
   }
   #page-host > #audit-page.as-page #au-session { flex: none; width: 180px; }
+  #page-host > #audit-page.as-page .au-cnt { margin-left: var(--sp-1); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-cnt:empty { display: none; }
+  #page-host > #audit-page.as-page .au-facts { min-width: 0; font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-fact.au-bad { color: var(--red); font-weight: var(--w-medium); }
+  #page-host > #audit-page.as-page .au-none { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
 
-  /* The scroller is a container too, so its KPI row can answer the room it has (the wrap rule below). */
-  #page-host > #audit-page.as-page > .au-scroll { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-6); container-name: au-scroll; container-type: inline-size; }
+  #page-host > #audit-page.as-page > .au-scroll { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-6); }
   /* A column flex scroller shrinks its children before it scrolls: none of them give way. */
   #page-host > #audit-page.as-page > .au-scroll > * { flex: none; }
-  #page-host > #audit-page.as-page .kpi-label,
   #page-host > #analytics-modal.as-page .kpi-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* A KPI tile is never narrower than 120px: its value (22px, "$44.59" is 77px) and its 16px sides need about that. Five tiles want
      600px, so in a body narrower than that the row wraps onto more rows. The kit's hairline is a left line on every tile but the
      first, which would leave a row's first tile with a line at its edge and no line between rows: here every tile has a left and a
      top line, drawn one pixel outside its cell (the negative margin) so the row's own edge (overflow: hidden, which also keeps the
-     8px corners) hides the ones that sit on it. Both pages ask the container their KPI rows sit in: Analytics' body, and Audit's
-     scroller. */
+     8px corners) hides the ones that sit on it. Analytics' body is the container asked. */
   @container (max-width: 599px) {
-    #page-host > #audit-page.as-page .kpi-row,
     #page-host > #analytics-modal.as-page .kpi-row { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); overflow: hidden; }
-    #page-host > #audit-page.as-page .kpi-row > .kpi,
     #page-host > #analytics-modal.as-page .kpi-row > .kpi { margin: -1px 0 0 -1px; box-shadow: inset 1px 0 0 var(--line), inset 0 1px 0 var(--line); }
   }
 
@@ -3411,13 +3414,12 @@
      132, Branch 200, Model 112, Prompts 76, API value 96 = 804px of the 1086px the table gets at 1440. A branch ellipsizes (its full
      name is the cell's title). */
   #page-host > #analytics-modal.as-page .an-stbl { table-layout: fixed; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(1) { width: 88px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(2) { width: 100px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(4) { width: 132px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(5) { width: 200px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(6) { width: 112px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(7) { width: 76px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(8) { width: 96px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-day { width: 100px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-where { width: 132px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-model { width: 120px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-n { width: 76px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 180px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-val { width: 96px; }
   #page-host > #analytics-modal.as-page .an-table td.an-ell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   /* The Where tag is the kit's .chip; a box's is the blue --an-1 slot (the same hue as the box half of the workspace bars), a host's
      the chip's own faint ring. */
@@ -3432,7 +3434,8 @@
   @container an-body (max-width: 1019px) {
     #page-host > #analytics-modal.as-page .an-stbl { table-layout: auto; }
     #page-host > #analytics-modal.as-page .an-stbl th:nth-child(n) { width: auto; }
-    #page-host > #analytics-modal.as-page .an-stbl :is(th, td):nth-child(3) { min-width: 160px; }
+    #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 72px; }
+    #page-host > #analytics-modal.as-page .an-stbl :is(th.an-c-name, td.an-sname) { min-width: 160px; }
   }
   @container an-body (max-width: 671px) {
     #page-host > #analytics-modal.as-page .an-pgrid { grid-template-columns: minmax(0, 1fr); }
@@ -3506,6 +3509,8 @@
   /* A driver row is the cost card's four columns with a 210px name. An MCP tool row is indented 16px; the muted last row (outside / main
      agent) has no bar, only its value and %. */
   #page-host > #analytics-modal.as-page .an-hrow.an-drow { grid-template-columns: 210px minmax(0, 1fr) 64px 44px; }
+  #page-host > #analytics-modal.as-page .an-drow[hidden] { display: none; }
+  #page-host > #analytics-modal.as-page .an-hrows > .an-more { align-self: flex-start; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
   #page-host > #analytics-modal.as-page .an-drow.an-sub > :first-child { padding-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-mut > .meter { background: transparent; }
 
