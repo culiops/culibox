@@ -1591,7 +1591,8 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 	// queries (cursor position, device attributes, colours) in the first only: a
 	// viewer answered those when they were live, and answered again they reach
 	// the PTY as typed text, one more set per refresh (2026-12-02). A program
-	// still waiting on a query in the second gets its answer.
+	// still waiting on a query in the second gets its answer. The first starts with
+	// the modes a program set in output the ring no longer holds (lostModes).
 	s.mu.Lock()
 	if sub.stopped {
 		s.mu.Unlock()
@@ -1604,7 +1605,7 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 	if seen < cursor {
 		seen = cursor
 	}
-	old := s.rb.bytesRange(cursor, seen)
+	old := append(s.rb.lost.prelude(), s.rb.bytesRange(cursor, seen)...)
 	cursor = s.rb.end()
 	unseen := s.rb.bytesRange(seen, cursor)
 	s.mu.Unlock()
@@ -1629,7 +1630,8 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 		var chunk []byte
 		if cursor < s.rb.start {
 			cursor = s.rb.start
-			chunk = append([]byte("\x1bc"), s.rb.bytesFrom(cursor)...) // RIS reset + resync
+			chunk = append([]byte("\x1bc"), s.rb.lost.prelude()...) // RIS reset + resync
+			chunk = append(chunk, s.rb.bytesFrom(cursor)...)
 			cursor = s.rb.end()
 		} else if cursor < s.rb.end() {
 			chunk = s.rb.bytesFrom(cursor)

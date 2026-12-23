@@ -12,6 +12,8 @@ type ring struct {
 	// Bytes before it were on someone's screen, so any terminal query in them
 	// was answered then; a replay up to it is old output (see deliver).
 	seen int64
+	// lost is what the evicted bytes say of the terminal's modes at start.
+	lost lostModes
 }
 
 func newRing(capacity int) *ring {
@@ -28,6 +30,7 @@ func (r *ring) append(p []byte) {
 	r.buf = append(r.buf, p...)
 	if len(r.buf) > r.cap {
 		drop := len(r.buf) - r.cap
+		r.lost.feed(r.buf[:drop])
 		// Re-slice into a fresh backing array so the evicted prefix can be GC'd
 		// and the backing array can't grow without bound.
 		r.buf = append([]byte(nil), r.buf[drop:]...)
