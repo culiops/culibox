@@ -871,10 +871,12 @@ func publish(src, dst folder, tmp, name string, st unix.Stat_t, move func(from, 
 // target opens the folder name in d, made 0700 when missing, and removes what
 // an interrupted copy of ours left in it.
 func (m *chatMover) target(d folder, name string) (folder, error) {
-	switch err := unix.Mkdirat(d.fd(), name, 0o700); {
-	case err == nil:
-		_ = d.f.Sync() // before a copy in it becomes the only one
-	case !errors.Is(err, unix.EEXIST):
+	err := unix.Mkdirat(d.fd(), name, 0o700)
+	if err == nil {
+		_ = d.f.Sync()      // before a copy in it becomes the only one
+		return d.open(name) // new: nothing in it, and listed as name
+	}
+	if !errors.Is(err, unix.EEXIST) {
 		return folder{}, err
 	}
 	t, err := d.open(name)

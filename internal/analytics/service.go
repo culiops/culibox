@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -204,6 +205,54 @@ func isLink(p string) bool {
 	return err == nil && fi.Mode()&fs.ModeSymlink != 0
 }
 
+// expandRoots lists the roots as they are on disk now. Roots are glob patterns,
+// expanded on every pass so an agent account or box created after startup is
+// ingested without a restart. A literal path is a pattern that matches itself.
+func (s *Service) expandRoots() []string {
+	var roots []string
+	for _, pat := range s.roots {
+		matches, err := filepath.Glob(pat)
+		if err != nil { // malformed pattern: treat as a literal path
+			matches = []string{pat}
+		}
+		roots = append(roots, matches...)
+	}
+	return roots
+}
+
+// spellings is path, and every other path a pass over roots reads the same
+// file under: ~/.claude or its projects can be a link into a folder that
+// another root names. The store keys a file by the path it was read under.
+func (s *Service) spellings(path string, roots []string) []string {
+	out := []string{path}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path)) // path itself may not exist yet
+	if err != nil {
+		return out
+	}
+	read := map[string]os.FileInfo{}
+	for _, r := range roots {
+		if isLink(r) && !s.followOwn(r, roots) {
+			continue // no pass reads it
+		}
+		if fi, err := os.Stat(r); err == nil {
+			read[r] = fi
+		}
+	}
+	for above := dir; ; above = filepath.Dir(above) {
+		if fi, err := os.Stat(above); err == nil {
+			for r, rfi := range read {
+				p := filepath.Join(r, strings.TrimPrefix(dir, above), filepath.Base(path))
+				if os.SameFile(fi, rfi) && !slices.Contains(out, p) {
+					out = append(out, p)
+				}
+			}
+		}
+		if above == filepath.Dir(above) {
+			return out
+		}
+	}
+}
+
 // Ingest runs one full pass over all roots. It is serialized: a call made while
 // another pass is running, or Paused, returns ErrIngestBusy immediately rather than racing it
 // (which would double-count — see ErrIngestBusy). Concurrent READS are unaffected
@@ -232,17 +281,7 @@ func (s *Service) Ingest() (IngestStats, error) {
 	s.store.beginPass()
 	defer s.store.endPass()
 	var st IngestStats
-	// Roots are glob patterns, expanded on every pass so an agent account or box
-	// created after startup is ingested without a restart. A literal path is a
-	// pattern that matches itself.
-	var roots []string
-	for _, pat := range s.roots {
-		matches, err := filepath.Glob(pat)
-		if err != nil { // malformed pattern: treat as a literal path
-			matches = []string{pat}
-		}
-		roots = append(roots, matches...)
-	}
+	roots := s.expandRoots()
 	for _, root := range roots {
 		if s.inBoxState(root) {
 			ingestBoxRoot(s.store, s.boxState, root, s.classify, &st)
@@ -252,7 +291,9 @@ func (s *Service) Ingest() (IngestStats, error) {
 			// A trailing slash makes the walk start at the folder the link leads
 			// to (POSIX path resolution, Linux and macOS alike). The paths under
 			// it, which are the store keys, stay as root is spelled.
-			root += string(filepath.Separator)
+			// The folder may be anywhere, so one file is capped like a box's.
+			ingestRootMax(s.store, root+string(filepath.Separator), boxMaxReadPerPass, s.classify, &st)
+			continue
 		}
 		ingestRoot(s.store, root, s.classify, &st)
 	}
@@ -265,9 +306,10 @@ func (s *Service) Ingest() (IngestStats, error) {
 // ErrIngestBusy). It waits for a running pass, until ctx ends. fn gets move,
 // to call before a transcript, or a folder of them, is renamed from from to to:
 // it counts what no pass has read there yet, then carries the read offsets
-// (Store.MovePathPrefix). Counting first makes a move that stops while a
-// transcript has both names harmless: the next pass finds nothing new under
-// either. fn must not call Ingest or Paused.
+// (Store.MovePathPrefix) to each path under which a pass will read the file.
+// Counting first makes a move that stops while a transcript has both names
+// harmless: the next pass finds nothing new under either. fn must not call
+// Ingest or Paused.
 func (s *Service) Paused(ctx context.Context, fn func(move func(from, to string) error) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -278,9 +320,15 @@ func (s *Service) Paused(ctx context.Context, fn func(move func(from, to string)
 		return ctx.Err()
 	}
 	defer func() { <-s.pass }()
+	roots := s.expandRoots()
 	return fn(func(from, to string) error {
 		s.countBelow(from)
-		return s.store.MovePathPrefix(from, to)
+		for _, p := range s.spellings(to, roots) {
+			if err := s.store.MovePathPrefix(from, p); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

@@ -40,7 +40,7 @@ type mover struct {
 	usage    int64             // input tokens of every line written
 }
 
-func newMover(t *testing.T) *mover {
+func newMover(t *testing.T, extraRoots ...string) *mover {
 	t.Helper()
 	s, data := newStore(t)
 	initShaped(t, s, false)
@@ -48,7 +48,7 @@ func newMover(t *testing.T) *mover {
 		t.Fatal(err)
 	}
 	home := filepath.Dir(s.defaultDir)
-	svc, err := analytics.New(filepath.Join(t.TempDir(), "a.db"), analytics.DefaultRoots(home, data), time.Hour)
+	svc, err := analytics.New(filepath.Join(t.TempDir(), "a.db"), append(analytics.DefaultRoots(home, data), extraRoots...), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,4 +1026,63 @@ func TestMoveIntoLinkedProjectsKeepsCounting(t *testing.T) {
 	m.say("projects/-p/"+chatA+".jsonl", chatA, 1)
 	m.src = src
 	m.wantTotal()
+}
+
+// ~/.claude/projects is a link into a folder that a pass reads as another
+// root: the moved history stays counted once, and new writing counts once.
+func TestMoveIntoProjectsAnotherRootReads(t *testing.T) {
+	config := t.TempDir()
+	for name, target := range map[string]func(m *mover) string{
+		"another account": func(m *mover) string { return filepath.Join(m.data, "accounts", "work", "claude", "projects") },
+		"below a config root": func(*mover) string {
+			return filepath.Join(config, "deep", "projects")
+		},
+	} {
+		for _, disk := range []string{"one disk", "two disks"} {
+			t.Run(name+", "+disk, func(t *testing.T) {
+				m := newMover(t, config)
+				if disk == "two disks" {
+					otherDisk(t)
+				}
+				real := target(m)
+				mustDir(t, real)
+				t.Cleanup(func() { os.RemoveAll(real) })
+				if err := os.Symlink(real, filepath.Join(m.dst, "projects")); err != nil {
+					t.Fatal(err)
+				}
+				m.chat("-p", chatA)
+				m.pass()
+				wantCounts(t, m.run(), 1, 0)
+				m.wantTotal()
+				src := m.src
+				m.src = m.dst
+				m.say("projects/-p/"+chatA+".jsonl", chatA, 1)
+				m.src = src
+				m.wantTotal()
+			})
+		}
+	}
+}
+
+// Across disks each chat gets new folders at the target. Listing their parent
+// for every chat would take the square of the number of chats.
+func TestMoveListsTheTargetOnce(t *testing.T) {
+	m := newMover(t)
+	otherDisk(t)
+	const n = 30
+	for i := range n {
+		sid := fmt.Sprintf("%08d-0000-4000-8000-000000000001", i)
+		m.file("projects/-p/"+sid+".jsonl", "a chat\n")
+		m.file("projects/-p/"+sid+"/r.txt", "r")
+		m.file("file-history/"+sid+"/f@v1", "f")
+	}
+	list, lists := chatFS.list, map[string]int{}
+	chatFS.list = func(d folder) ([]string, error) { lists[d.path]++; return list(d) }
+	wantCounts(t, m.run(), n, 0)
+	for _, d := range []string{"projects", "projects/-p", "file-history"} {
+		if got := lists[filepath.Join(m.dst, d)]; got > 2 {
+			t.Errorf("%s was listed %d times for %d chats", d, got, n)
+		}
+	}
+	m.wantAllMoved()
 }
