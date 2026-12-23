@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,11 +31,17 @@ const (
 	notesIdxMax  = 1 << 20
 )
 
+// MemoryPlace calls write with the folder notes for source go to now, and with
+// a folder of an earlier account whose notes are still to be merged into it.
+type MemoryPlace func(source string, write func(dir, old string) error) error
+
 // NotesHome brings the notes a box saved in its own memory dir for cloneDir
 // into the host memory dir named by each spawn record of that clone, with
 // their index lines. It never overwrites a file the host wrote: a note whose
-// name is taken lands as <stem>.box.md (then <stem>.box-<key6>.md).
-func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
+// name is taken lands as <stem>.box.md (then <stem>.box-<key6>.md). place says
+// where the notes of a record go now, and the record says the same after it;
+// nil: where the record says.
+func NotesHome(dataDir, stateRoot, cloneDir string, place MemoryPlace) NotesResult {
 	var res NotesResult
 	if dataDir == "" || stateRoot == "" || cloneDir == "" {
 		return res
@@ -48,7 +55,18 @@ func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
 		if res.Copied >= notesPerRun {
 			break
 		}
-		if err := notesHomeRecord(dataDir, stateRoot, r.key, r.rec, &res); err != nil && res.Error == "" {
+		bring := func(dir, old string) error {
+			return notesHomeRecord(dataDir, stateRoot, r.key, r.rec, dir, old, &res)
+		}
+		var err error
+		switch {
+		case r.rec.Source == "": // memory off for this record: nothing comes home
+		case place == nil:
+			err = bring(r.rec.Source, "")
+		default:
+			err = place(r.rec.Source, bring)
+		}
+		if err != nil && res.Error == "" {
 			res.Error = Sanitize(err.Error())
 		}
 	}
@@ -175,10 +193,36 @@ func hostIndexLinks(dst *os.Root) map[string]bool {
 	return out
 }
 
-func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesResult) error {
-	if rec.Source == "" {
-		return nil // memory off for this record: nothing comes home
+// ourCopy is the name in old, a folder that is still to be merged, of the box
+// note the ledger entry e is about: under its own name, or the one a merge as acct
+// would have given it. "" when it is not there as we wrote it.
+func ourCopy(old *os.Root, e noteEntry, acct string) string {
+	names := []string{e.Host}
+	if stem, ok := strings.CutSuffix(e.Host, "."+acct+".md"); ok && acct != "" {
+		names = append(names, stem+".md")
 	}
+	for _, n := range names {
+		if b := readRoot(old, n, noteMax); b != nil && memhome.SHA(b) == e.SHA {
+			return n
+		}
+	}
+	return ""
+}
+
+// replaceOne puts data into the first of names that still holds what we wrote
+// (sha), and says which; "" when none does.
+func replaceOne(dst *os.Root, names []string, data []byte, sha string) (string, error) {
+	for _, n := range names {
+		if ok, err := memhome.ReplaceNote(dst, n, data, sha); err != nil || ok {
+			return n, err
+		}
+	}
+	return "", nil
+}
+
+// notesHomeRecord brings the notes of one record into dir. old is an earlier
+// account's folder of the same project that may still have to be merged into dir.
+func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, dir, old string, res *NotesResult) error {
 	if !slugOK(rec.Slug) {
 		return errors.New("memory record is incomplete")
 	}
@@ -219,29 +263,48 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			dst.Close()
 		}
 	}()
+	var oldDir *os.Root // old, while it is a folder of its own
+	defer func() {
+		if oldDir != nil {
+			oldDir.Close()
+		}
+	}()
+	moved := dir != rec.Source // the record, and the names in it, are about another folder
 	var hostLinks map[string]bool
 	openDst := func() error {
 		if dst != nil {
 			return nil
 		}
-		if st, err := os.Lstat(rec.Source); err == nil && !st.IsDir() {
-			return fmt.Errorf("host memory dir %s is not a plain directory", rec.Source)
+		if moved { // the person's own link there is followed, as at a spawn
+			d, _, err := resolveMemDir(dir)
+			if err != nil {
+				return err
+			}
+			dir = d
 		}
-		if err := os.MkdirAll(rec.Source, 0o700); err != nil {
+		if st, err := os.Lstat(dir); err == nil && !st.IsDir() {
+			return fmt.Errorf("host memory dir %s is not a plain directory", dir)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		st, err := os.Lstat(rec.Source)
+		st, err := os.Lstat(dir)
 		if err != nil {
 			return err
 		}
 		if !st.IsDir() { // a symlink, even to a directory
-			return fmt.Errorf("host memory dir %s is not a plain directory", rec.Source)
+			return fmt.Errorf("host memory dir %s is not a plain directory", dir)
 		}
-		r, err := os.OpenRoot(rec.Source)
+		r, err := os.OpenRoot(dir)
 		if err != nil {
 			return err
 		}
 		dst = r
+		if was, err := os.Lstat(old); err == nil && was.IsDir() && !os.SameFile(was, st) {
+			if o, err := os.OpenRoot(old); err == nil { // else the merge says why it cannot be read
+				oldDir = o
+			}
+		}
 		return nil
 	}
 
@@ -263,23 +326,49 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			fail(err)
 			break
 		}
+		names := memhome.ClashNames(name, "box", "box-"+key[:6])
+		unmerged := "" // our copy in the old folder: the merge will bring it too
 		if has && entry.Host != "" {
-			done, err := memhome.ReplaceNote(dst, entry.Host, data, entry.SHA)
+			// A merge of the account's folder keeps the name, or puts the account in it.
+			hosts := []string{entry.Host}
+			if rec.Account != "" {
+				hosts = slices.DeleteFunc(memhome.ClashNames(entry.Host, rec.Account), func(n string) bool { return !memhome.NoteNameOK(n) })
+			}
+			if oldDir != nil {
+				unmerged = ourCopy(oldDir, entry, rec.Account)
+			}
+			done, err := "", error(nil)
+			if !moved || unmerged == "" { // else a file here with the same bytes is not ours
+				done, err = replaceOne(dst, hosts, data, entry.SHA)
+			}
 			if err != nil {
 				fail(err)
 				continue
 			}
-			if done {
-				changes[name] = noteEntry{Host: entry.Host, SHA: sum}
+			if done != "" {
+				changes[name] = noteEntry{Host: done, SHA: sum}
 				res.Copied++
-				res.Names = append(res.Names, Sanitize(entry.Host))
+				res.Names = append(res.Names, Sanitize(done))
+				if unmerged != "" {
+					if _, err := memhome.ReplaceNote(oldDir, unmerged, data, entry.SHA); err != nil {
+						fail(err)
+					}
+				}
 				continue
 			}
+			if unmerged != "" {
+				names = append(hosts, names...) // the merge's own choice: it then finds the note there
+			}
 		}
-		written, same, err := memhome.CopyNote(dst, memhome.ClashNames(name, "box", "box-"+key[:6]), data)
+		written, same, err := memhome.CopyNote(dst, names, data)
 		if err != nil {
 			fail(err)
 			continue
+		}
+		if unmerged != "" { // the older text must not come home next to this one
+			if _, err := memhome.ReplaceNote(oldDir, unmerged, data, entry.SHA); err != nil {
+				fail(err)
+			}
 		}
 		if !same {
 			res.Copied++
@@ -305,6 +394,9 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			}
 			for k, v := range changes {
 				r.Notes[k] = v
+			}
+			if moved {
+				r.Source = dir
 			}
 			return nil
 		}); err != nil {

@@ -33,7 +33,7 @@ const homePathsShown = 5
 func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.HomeCopy {
 	var n clone.NotesResult
 	if h.env.DefaultDir != "" {
-		n = clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir)
+		n = clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir, h.placeNotes)
 	} else {
 		// bundle_source "off": a record left by a spawn with memory names no host dir from now on.
 		clone.MemoryOff(h.dataDir, h.env.StateRoot, c.Dir)
