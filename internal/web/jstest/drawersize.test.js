@@ -197,3 +197,9 @@ test("the tree-only edge: the pointer and the arrow keys give px, ArrowLeft grow
   assert.equal(d.stepTreeOnly(248, "End"), d.TREE_ONLY_MAX);
   assert.equal(d.stepTreeOnly(248, "a"), null);
 });
+
+test("explorer: what the user chose is kept, anything else is absent, so the layout decides (#483)", () => {
+  assert.equal(d.normalizeDrawerSize({ explorer: "open" }).explorer, "open");
+  assert.equal(d.normalizeDrawerSize({ explorer: "folded" }).explorer, "folded");
+  for (const junk of [undefined, null, "", "x", true, 1, {}]) assert.ok(!("explorer" in d.normalizeDrawerSize({ explorer: junk })), String(junk));
+});

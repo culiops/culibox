@@ -40,9 +40,9 @@ function clampTreeOnly(px) {
   return Math.min(TREE_ONLY_MAX, Math.max(TREE_ONLY_MIN, Math.round(px)));
 }
 
-// normalizeDrawerSize: anything a stored value may hold → {width, tree, only?}.
+// normalizeDrawerSize: anything a stored value may hold → {width, tree, only?, explorer?}.
 // width null means "never resized": the dock takes its default (dockfit.js). `only` is there only once the user has set the
-// tree-only width.
+// tree-only width, `explorer` ("open" or "folded") only once the user chose other than what the layout does by itself.
 function normalizeDrawerSize(raw) {
   const o = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const out = {
@@ -50,6 +50,7 @@ function normalizeDrawerSize(raw) {
     tree: isShare(o.tree) ? clampShare(o.tree, "tree") : TREE_DEFAULT,
   };
   if (isShare(o.only)) out.only = clampTreeOnly(o.only);
+  if (o.explorer === "open" || o.explorer === "folded") out.explorer = o.explorer;
   return out;
 }
 
@@ -164,7 +165,7 @@ function maxEscapeRestores(s) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly,
-    normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
+    clampShare, normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
     drawerWidthFromPointer, treeRatioFromPointer, stepSplit, stepWidth, widthKeyDir, splitAria, maxEscapeRestores, ESC_OWNERS, escOwnedBy,
   };
 }

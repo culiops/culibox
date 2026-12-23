@@ -815,10 +815,11 @@
   #drawer-goto-in:placeholder-shown { padding-right: 56px; }
   .dr-goto .btn { flex: none; }
   #dock-newfile[hidden] { display: none; }
-  /* The explorer column the folded strip opened is transient (Esc folds it): its top row carries a visible fold control,
-     drawn only then (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
-  #drawer-tree-fold { display: none; flex: none; }
-  #drawer[data-tree-open="1"] #drawer-tree-fold { display: inline-flex; }
+  /* The explorer beside an editor folds with a control in its top row (#483). With no file open (data-only) the explorer is
+     the whole dock, which the dock's own Close puts away, so there the control is drawn only for a column the folded strip
+     opened for the moment (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
+  #drawer-tree-fold { flex: none; }
+  #drawer[data-only="1"]:not([data-tree-open="1"]) #drawer-tree-fold { display: none; }
   #drawer-goto-in {
     flex: 1 1 auto; min-width: 0; width: 100%; box-sizing: border-box; padding: 4px 7px; font: var(--t-sm) var(--font-ui);
     color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl);
@@ -854,9 +855,9 @@
     background: var(--panel); border: 1px solid var(--line); box-shadow: 0 8px 20px #0009;
   }
   #drawer-goto-list[hidden] { display: none; }
-  /* No root, no field: only the fold control stays, and only while the column is the strip's transient open. */
+  /* No root, no field: only the fold control stays, where it is drawn at all. */
   #drawer[data-noroot="1"] .dr-goto > :not(#drawer-tree-fold) { display: none; }
-  #drawer[data-noroot="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
+  #drawer[data-noroot="1"][data-only="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
   #drawer[data-noroot="1"] #drawer-tree-fold { margin-left: auto; }
   /* --- the explorer's Changes section and root header (spec 5.4) -------------------------------------------- */
   /* The section sits between the top row and the tree and is as tall as its rows, up to 45% of the column, then its list

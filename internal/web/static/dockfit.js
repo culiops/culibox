@@ -7,7 +7,7 @@
 // under node they are required.
 //
 // The order things give in, as the spec writes it:
-//   1. the explorer folds to its icon strip,
+//   1. the explorer folds to its icon strip, already where the editor would have under 80 columns beside it (#483),
 //   2. the editor shrinks to its floor (the dock to editor floor + strip),
 //   3. only then the terminals go from their comfortable width down to their
 //      hard floor,
@@ -17,11 +17,15 @@
 // the window never makes it grow. dockLayout depends only on its arguments, so
 // a window dragged narrow and wide again lands on the layout it started from.
 //
+// explorer is what the user chose with the fold button or the strip: "open" stands beside the editor as long as the dock
+// holds both at their floors, "folded" stays a strip. Anything else is no choice: the layout decides by the 80 columns.
+//
 // treeOpen is the one transient input: the user clicked the folded explorer
 // strip to open the column. A folded layout then asks for room for the column
 // (tree minimum + splitter + editor floor) and takes it from the terminals
 // first, down to their hard floor, because the spec says it pushes and never
-// covers. It changes nothing when the explorer is not folded.
+// covers. A dock that already has that room opens it inside, and the terminals
+// stay. It changes nothing when the explorer is not folded.
 
 // The spec says "about 420" for the editor and "about 280" for a terminal and leaves the numbers to the build. Box ruling R12
 // sets 400 and 270: the founder's own window (1280 px, two panes, sidebar open) leaves 983 px for the panes and the dock, and
@@ -39,7 +43,13 @@ const DOCK_FLOORS = {
 // draws about 260 px, and the editor is what the room is for. A share the user dragged is theirs and is not capped.
 const DOCK_FULL_TREE_MAX = 300;
 
-const DOCK_EDITOR_DEFAULT = 440; // the editor's width with a file open and no dock width stored
+// With no dock width stored the editor follows the window (founder 2026-12-23, #483; it replaces a fixed 440 px, about 50
+// columns of code). The dock is at least DOCK_EDITOR_DEFAULT + the explorer, and takes what the terminals have above
+// DOCK_TERM_WANT each, until the editor is DOCK_EDITOR_MAX wide.
+const DOCK_EDITOR_DEFAULT = 440;
+const DOCK_EDITOR_WANT = 657; // 80 columns of code with the line numbers; under it the explorer folds by itself
+const DOCK_EDITOR_MAX = 960; // about 115 columns: wider lines are the terminals' room
+const DOCK_TERM_WANT = 580; // about 78 columns of a terminal
 const DOCK_TREE_ONLY = 248; // the dock with no file open: only the tree
 const DOCK_TREE_DEFAULT = 0.35; // the explorer's share of the dock
 const DOCK_EDITOR_OPENED = 260; // the editor's least width beside an explorer opened from the strip
@@ -52,11 +62,12 @@ function dockNum(v, dflt) {
 // dockLayout: whole-pixel widths for the dock and its columns.
 //   avail      the #layout width minus the sidebar (or rail) width; a fraction is floored
 //   cols       pane columns: 1, or 2 for cols-2|3|4 (junk counts as 1)
-//   dockShare  stored share of avail for the dock, or null for the default: DOCK_EDITOR_DEFAULT for the editor beside the
-//              explorer at its own width
-//   treeShare  stored share of the dock for the explorer, or null for the default
-//   treePx     the tree-only dock's stored width (dockTreeLayout), or null: with nothing stored for the dock with a file, the
-//              explorer stays as wide as it was before the file opened
+//   dockShare  stored share of avail for the dock, or null: the width that follows the window (above)
+//   treeShare  stored share of the dock for the explorer, or null: the explorer keeps its own px (treePx), so a wider dock is
+//              a wider editor
+//   treePx     the tree-only dock's stored width (dockTreeLayout), or null: the explorer stays as wide as it was
+//              before the file opened
+//   explorer   "open" | "folded" as the user chose, else null (see the header)
 //   treeOpen   true when the user opened the explorer from its strip (see the header)
 // -> {dockW, treeW, editorW, treeFolded, full}. When full is true nothing fits
 // and the widths are 0: Full mode sizes the dock from the pane area, not from here.
@@ -79,15 +90,17 @@ function dockLayout(o) {
   const want = Math.max(smallest, Math.round(asked));
   // Held back so the terminals keep their comfortable width, but never under
   // `smallest`: the terminals give in only after the dock has stopped shrinking.
-  const dockW = Math.max(smallest, Math.min(want, avail - cols * F.termComfy));
+  let dockW = Math.max(smallest, Math.min(want, avail - cols * F.termComfy));
   if (avail - dockW < cols * F.termFloor) return none;
+  if (auto) {
+    const most = DOCK_EDITOR_MAX + (a.explorer === "folded" ? F.strip : F.split + Math.round(ownTree));
+    dockW = Math.max(dockW, Math.min(most, avail - cols * DOCK_TERM_WANT));
+  }
 
   if (dockW >= unfoldAt) {
-    // Room for an open explorer: it keeps its share, but between its minimum
-    // and what leaves the editor its floor, so a stored share never folds it.
-    const share = auto && dockNum(a.treeShare, null) === null ? Math.round(ownTree) : Math.round(dockW * dockNum(a.treeShare, DOCK_TREE_DEFAULT));
-    const treeW = Math.min(Math.max(share, F.tree), dockW - F.split - F.editor);
-    return { dockW, treeW, editorW: dockW - treeW - F.split, treeFolded: false, full: false };
+    const share = dockNum(a.treeShare, null) === null ? ownTree : dockW * a.treeShare;
+    const split = dockSplit(dockW, Math.round(share), a);
+    return { dockW, treeW: split.treeW, editorW: split.editorW, treeFolded: split.treeFolded, full: false };
   }
   if (a.treeOpen === true) {
     // The column pushes: it takes from the terminals, down to their floor.
@@ -97,6 +110,18 @@ function dockLayout(o) {
     return { dockW: wide, treeW: F.tree, editorW, treeFolded: false, full: false };
   }
   return { dockW, treeW: F.strip, editorW: dockW - F.strip, treeFolded: true, full: false };
+}
+
+// dockSplit: how a width that holds the explorer's minimum and the editor's floor divides between them. `share` is the
+// explorer's wanted px. By itself the explorer gives down to its minimum, then folds, to leave the editor DOCK_EDITOR_WANT; an
+// explorer the user opened (explorer "open", or treeOpen from the strip) leaves it only its floor.
+function dockSplit(width, share, a) {
+  const F = DOCK_FLOORS;
+  const byHand = a.explorer === "open" || a.treeOpen === true;
+  const room = width - F.split - (byHand ? F.editor : DOCK_EDITOR_WANT);
+  if (!byHand && (a.explorer === "folded" || room < F.tree)) return { treeW: F.strip, editorW: width - F.strip, treeFolded: true };
+  const treeW = Math.min(Math.max(share, F.tree), room);
+  return { treeW, editorW: width - treeW - F.split, treeFolded: false };
 }
 
 // dockTreeLayout: the dock while no file is open: only the tree, no editor column.
@@ -121,10 +146,10 @@ function dockTreeLayout(o) {
 // nothing, so there is no dock width to decide, only how that width divides.
 //   width      the pane area's width; a fraction is floored
 //   treeShare  stored share of it for the explorer, or null for the default
+//   explorer   "open" | "folded" as the user chose, else null
 //   treeOpen   true when the user opened the explorer from its strip
-// -> {treeW, editorW, treeFolded}. The explorer keeps its share between its minimum and what leaves the editor its
-// floor, and a share that was never dragged (null) is at most DOCK_FULL_TREE_MAX. A width that holds neither folds it to
-// the strip; treeOpen then opens it at its minimum however short the editor is left, because in Full mode there is
+// -> {treeW, editorW, treeFolded}, divided as dockSplit says; a share that was never dragged (null) is at most
+// DOCK_FULL_TREE_MAX. A width that does not hold both at their floors folds the explorer to the strip; treeOpen then opens it at its minimum however short the editor is left, because in Full mode there is
 // nothing left to give.
 function dockFullLayout(o) {
   const a = o || {};
@@ -133,13 +158,12 @@ function dockFullLayout(o) {
   if (width >= F.tree + F.split + F.editor) {
     const dragged = typeof a.treeShare === "number" && Number.isFinite(a.treeShare);
     const share = dragged ? Math.round(width * a.treeShare) : Math.min(Math.round(width * DOCK_TREE_DEFAULT), DOCK_FULL_TREE_MAX);
-    const treeW = Math.min(Math.max(share, F.tree), width - F.split - F.editor);
-    return { treeW, editorW: width - treeW - F.split, treeFolded: false };
+    return dockSplit(width, share, a);
   }
   if (a.treeOpen === true) return { treeW: F.tree, editorW: Math.max(0, width - F.tree - F.split), treeFolded: false };
   return { treeW: F.strip, editorW: Math.max(0, width - F.strip), treeFolded: true };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { DOCK_FLOORS, DOCK_FULL_TREE_MAX, DOCK_EDITOR_DEFAULT, DOCK_TREE_ONLY, dockLayout, dockTreeLayout, dockFullLayout };
+  module.exports = { DOCK_FLOORS, DOCK_FULL_TREE_MAX, DOCK_EDITOR_DEFAULT, DOCK_EDITOR_WANT, DOCK_EDITOR_MAX, DOCK_TERM_WANT, DOCK_TREE_ONLY, dockLayout, dockTreeLayout, dockFullLayout };
 }

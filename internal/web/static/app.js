@@ -168,8 +168,8 @@ $("steer-toggle").onclick = toggleSteerRail;
 // painting a header, and a `let` read before its line throws.
 // pinned: the dock stays on sessionId while focus moves (dockFollow, docktabs.js).
 let drawerState = { open: null, sessionId: null, pinned: false };
-// The explorer opened from the folded strip (dockfit.js treeOpen): the fold it was
-// asked at ("folded" or "full"), else null. It is spent when the fold changes, when
+// The explorer opened for the moment (dockfit.js treeOpen; Go to file, Reveal in tree, or
+// the strip where the window cannot hold it): the fold it was asked at ("folded" or "full"), else null. It is spent when the fold changes, when
 // the strip is pressed again, on Esc, and when a file is opened from the column.
 let dockTreeAsk = null;
 // What the last positionDrawer drew: the fold the strip is at without an ask (the
@@ -553,7 +553,7 @@ function dockMeasure() {
 // folded strip, and whether the panes can keep their floors at all. When they cannot, the dock opens in Full mode over
 // them (data-forced: the same overlay as Full, so no terminal is resized to nothing) and dockFullLayout divides the pane
 // area. Forced Full mode lasts only while it is needed: the pushed dock comes back when there is room, and a Full
-// pressed before that does not survive it. `over` = {dockShare?, treeShare?, treePx?} is a drag in progress, not yet stored.
+// pressed before that does not survive it. `over` = {dockShare?, treeShare?, treePx?, explorer?} is a drag in progress, not yet stored.
 // With no file open (dockTreeOnly) the dock is only the tree: data-only drops the editor column, dockTreeLayout sizes it, and
 // it is never in Full mode.
 function paintDrawerLayout(avail, over) {
@@ -564,17 +564,21 @@ function paintDrawerLayout(avail, over) {
   const dockShare = o.dockShare !== undefined ? o.dockShare : drawerSize.width;
   const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
   const treePx = o.treePx !== undefined ? o.treePx : drawerSize.only;
+  const explorer = o.explorer !== undefined ? o.explorer : drawerSize.explorer;
   const only = dockTreeOnly(drawerState.sessionId);
   if (only) dr.dataset.only = "1";
   else delete dr.dataset.only;
   const plan = (treeOpen) => only ? dockTreeLayout({ avail, cols: dockCols(), treePx, treeOpen })
-    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treePx, treeOpen });
+    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treePx, explorer, treeOpen });
   const base = plan(false);
   // What the strip is at, apart from any ask: a resize that changes it spends an explorer opened from the strip.
   const fold = base.full ? "full" : base.treeFolded ? "folded" : "open";
   if (dockTreeAsk !== null && dockTreeAsk !== fold) dockTreeAsk = null;
   const open = dockTreeAsk !== null;
-  // The explorer column's fold control is drawn only while the column is the strip's transient open (desktop.css).
+  // With no file open the explorer is the whole dock, and its fold control is drawn only for the strip's transient open
+  // (desktop.css). Esc folds only that one, so only then the control names the key.
+  const foldBtn = $("drawer-tree-fold");
+  if (foldBtn) foldBtn.title = open ? "Fold the explorer (Esc)" : "Fold the explorer";
   if (open) dr.dataset.treeOpen = "1";
   else delete dr.dataset.treeOpen;
   const lay = open ? plan(true) : base;
@@ -584,7 +588,7 @@ function paintDrawerLayout(avail, over) {
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
-  const parts = full ? dockFullLayout({ width: avail, treeShare, treeOpen: open }) : lay;
+  const parts = full ? dockFullLayout({ width: avail, treeShare, explorer, treeOpen: open }) : lay;
   dr.style.setProperty("--grid-w", avail + "px");
   if (!lay.full) {
     dr.style.setProperty("--dock-w", lay.dockW + "px");
@@ -650,20 +654,47 @@ function dockTreeFold() {
   dockRefit();
 }
 
-// dockTreeFoldPress: the explorer column's own fold control (index.html #drawer-tree-fold, drawn only while the column is
-// the strip's transient open). The same fold as Esc, and focus goes to the strip's Explorer button, which takes the
-// column's place, instead of dropping to the page with the control that has just gone.
+// dockPartsAs: how the dock divides now under `o` = {explorer, treeShare?}, with no transient open: {treeW, treeFolded}. null
+// when nothing can be measured, or there is only the tree and so nothing to divide.
+function dockPartsAs(o) {
+  const m = dockMeasure();
+  if (!m || dockOnlyTree()) return null;
+  const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
+  const lay = dockLayout({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treeShare, treePx: drawerSize.only, explorer: o.explorer });
+  return lay.full || $("drawer").dataset.max === "1" ? dockFullLayout({ width: m.avail, treeShare, explorer: o.explorer }) : lay;
+}
+
+// dockExplorerChoose: the user opened (or folded) the explorer beside the editor, and it stays so for the next files and after
+// a reload (#483). What the layout does by itself needs no choice, so then none is kept and the explorer goes on following the
+// window. An open that this window cannot hold is not a choice either: dockStripOpen opens it as the transient column.
+function dockExplorerChoose(open) {
+  const auto = dockPartsAs({ explorer: null });
+  if (!auto) return;
+  let choice = null;
+  if (auto.treeFolded === open) {
+    choice = open ? "open" : "folded";
+    if (open && dockPartsAs({ explorer: choice }).treeFolded) return;
+  }
+  setDrawerSize(Object.assign({}, drawerSize, { explorer: choice }));
+}
+
+// dockTreeFoldPress: the explorer column's own fold control (index.html #drawer-tree-fold). A column opened only for the
+// moment folds as on Esc; one that stands there is folded for good (dockExplorerChoose). Focus goes to the strip's Explorer
+// button, which takes the column's place, instead of dropping to the page with the control that has just gone.
 function dockTreeFoldPress() {
   dockTreeFold();
+  if ($("drawer").dataset.folded !== "1") dockExplorerChoose(false);
   const to = $("drawer-strip-tree");
   if (to && to.getClientRects().length > 0) to.focus();
 }
 
-// dockStripOpen: a press on the strip's Explorer or Changes. The strip is not drawn while the column is open, so focus
+// dockStripOpen: a press on the strip's Explorer or Changes: the explorer opens and stays open (dockExplorerChoose), or, where
+// the window cannot hold it beside the editor, opens for the moment (dockTreeReveal). The strip is not drawn while the column is open, so focus
 // goes in with it rather than to a button that has just gone: a tree row, or when the tree has not loaded one yet its
 // Go to file field, or (a workspace the fs API refuses hides both) the dock's Close button.
 function dockStripOpen() {
-  dockTreeReveal();
+  dockExplorerChoose(true);
+  dockTreeReveal(); // nothing to do when the choice opened it
   const to = [$("drawer-tree").querySelector('.ft-node[tabindex="0"]'), $("drawer-goto-in"), $("drawer-x")].find((n) => n && n.getClientRects().length > 0);
   if (to) to.focus();
   // The open file is revealed now (it could not be while the column was folded), and becomes the Tab stop: focus follows it
@@ -800,6 +831,26 @@ function dockTreeFromPointer(body, x) {
   return clampShare((body.left + body.width - x) / body.width, "tree");
 }
 
+// dockSizeWith: drawerSize with a separator's new share. The dock's edge makes the editor wider or narrower, not the explorer,
+// so a stored explorer share is restated for the new width to keep the explorer at `tree` px (0: folded, nothing to keep). The
+// splitter's share is kept as drawn: an explorer that by itself would be narrower (the editor's 80 columns) or folded is one
+// the user opened.
+function dockSizeWith(kind, v, tree) {
+  const next = Object.assign({}, drawerSize, { [kind]: v });
+  if (kind === "width") {
+    const m = v !== null && tree > 0 && dockTreeShare() !== null ? dockMeasure() : null;
+    if (!m) return next;
+    const lay = dockLayout({ avail: m.avail, cols: dockCols(), dockShare: v, treePx: tree, explorer: drawerSize.explorer });
+    if (!lay.full) next.tree = clampShare(tree / lay.dockW, "tree");
+    return next;
+  }
+  const share = v === TREE_DEFAULT ? null : v;
+  const auto = dockPartsAs({ treeShare: share, explorer: null });
+  const byHand = dockPartsAs({ treeShare: share, explorer: "open" });
+  if (share !== null && auto && !byHand.treeFolded && byHand.treeW !== auto.treeW) next.explorer = "open";
+  return next;
+}
+
 // wireDrawerSplit: drag, arrow keys and double-click (reset) for one
 // separator. Like the dock splitter (tabs.js), a drag writes only the CSS
 // variables per move, against a box measured once at the press; the share is
@@ -810,7 +861,8 @@ function wireDrawerSplit(el, kind) {
   const width = kind === "width";
   // What the separator sets: the dock's edge is the dock's share, or the tree's own px while there is only the tree.
   const only = () => width && dockOnlyTree();
-  const stored = (v, px) => Object.assign({}, drawerSize, px ? { only: v } : { [kind]: v });
+  const stored = (v, px, tree) => (px ? Object.assign({}, drawerSize, { only: v }) : dockSizeWith(kind, v, tree));
+  const treeNow = () => ($("drawer").dataset.folded === "1" ? 0 : dockDrawn.treeW);
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || el.classList.contains("dragging")) return; // one drag at a time
     const m = dockMeasure();
@@ -822,13 +874,15 @@ function wireDrawerSplit(el, kind) {
     // The dock's width is a share of the pane area, which the pointer is measured against from the area's right edge.
     const rect = width ? { left: m.left, width: m.avail } : $("drawer-body").getBoundingClientRect();
     const px = only();
+    const tree0 = treeNow();
     let r = null;
     const move = (ev) => {
       if (ev.pointerId !== pid) return;
       const v = px ? treeOnlyFromPointer(rect, ev.clientX) : width ? drawerWidthFromPointer(rect, ev.clientX) : dockTreeFromPointer(rect, ev.clientX);
       if (v === null) return;
       r = v;
-      paintDrawerLayout(m.avail, px ? { treePx: r } : width ? { dockShare: r } : { treeShare: r });
+      paintDrawerLayout(m.avail, px ? { treePx: r } : !width ? { treeShare: r, explorer: "open" }
+        : tree0 > 0 ? { dockShare: r, treeShare: null, treePx: tree0 } : { dockShare: r });
       paintDrawerSize();
     };
     const up = (ev) => {
@@ -839,7 +893,7 @@ function wireDrawerSplit(el, kind) {
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("lostpointercapture", up);
-      if (r !== null) setDrawerSize(stored(r, px));
+      if (r !== null) setDrawerSize(stored(r, px, tree0));
       else dockRefit();
     };
     el.addEventListener("pointermove", move);
@@ -860,7 +914,7 @@ function wireDrawerSplit(el, kind) {
     const v = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
     if (v === null) return;
     e.preventDefault();
-    setDrawerSize(stored(v, only()));
+    setDrawerSize(stored(v, only(), treeNow()));
   });
 }
 
