@@ -9671,7 +9671,7 @@ async function confirmKill(id, name) {
   const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
   if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
   const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
-    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent })
+    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent, phone: mobile })
     : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
       { exited: !!(session && session.exited), notHome: nh, profile: session && session.agent }));
   // "End session only" leaves the shells running as top-level rows (the parent

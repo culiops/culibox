@@ -603,6 +603,15 @@ test("confirmKill (#424): the phone's End dialog gets the not-home note and the 
   }
 });
 
+test("confirmKill: a shell project's short question on the desktop names Came home, on a phone Branches", async () => {
+  for (const [width, want] of [[1280, "Open Came home"], [390, "Open Branches"]]) {
+    const t = confirmKillEnv(width, [{ id: "c", name: "copy", agent: "sh", clone_of: "/r", nh: "2 branches not home" }], "cancel", [{ name: "sh", bin: "bash" }]);
+    await t.run("c", "copy");
+    assert.strictEqual(t.asked[0].title, "End session", "the short question");
+    assert.strictEqual(t.asked[0].tail[0].textContent, want);
+  }
+});
+
 test("the End dialogs without safetyhome.js (no global, no require, as in a browser where it failed to load): the note stays, no link, no throw", () => {
   const vm = require("node:vm");
   const fs = require("node:fs");

@@ -71,7 +71,8 @@ function liveShellsOf(parentId, sessions) {
 // adds the second way out ("End session only" leaves the shells as top-level
 // rows, the parent being gone).
 //
-// `more` is optional: { notHome, profile } (#424). A clone session with work not home (`notHome` is its not-home line) adds the
+// `more` is optional: { notHome, profile, phone } (#424). phone: false when a desktop asks this short question (a shell has no agent to
+// name), so the link says where a desktop goes. A clone session with work not home (`notHome` is its not-home line) adds the
 // not-home note and a link to its home (notHomeAskLink); leaving `more` out, or an empty line, gives today's object word for word.
 function killDialogOpts(name, id, n, more) {
   const label = name || id;
@@ -92,7 +93,7 @@ function killDialogOpts(name, id, n, more) {
   const notHome = (more && more.notHome) || "";
   if (notHome) {
     opts.notes = [notHomeNote(notHome)];
-    const link = notHomeAskLink(more.profile, true);
+    const link = notHomeAskLink(more.profile, more.phone !== false);
     if (link) opts.tail = [link];
   }
   return opts;
