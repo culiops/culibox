@@ -88,7 +88,9 @@ async function openSafetyHome(state, ctx) {
         if (!shNeed(imageBannerSync)) return false;
         if (typeof imageBannerUndismiss === "function") imageBannerUndismiss();
         imageBannerSync();
-        shScroll(document.getElementById("image-banner-slot"), "nearest");
+        // The desktop's row may be under "N more"; the phone's banner is in its slot.
+        if (shPhone()) shScroll(document.getElementById("image-banner-slot"), "nearest");
+        else if (shNeed(noticeReveal)) noticeReveal("image");
         return true;
       default:
         return false;

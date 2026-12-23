@@ -176,8 +176,6 @@ function vmaFromMeta(job) {
 
 // ---- the sidebar banner ------------------------------------------------------------------------------------------------------
 
-let vmaBannerKey = null;
-
 function vmaIsPhone() {
   return typeof mobileActive === "function" && mobileActive(window.innerWidth);
 }
@@ -188,40 +186,21 @@ function vmApplySideModel() {
   return vmApplyBannerModel(vmaJob);
 }
 
-// paintVMApplyBanner: #vmapply-banner-slot below the store's. Rebuilt only when its title changes (running -> failed).
+// vmApplyNotice(model): the row. A restart that runs, and a failure, are never folded.
+function vmApplyNotice(m) {
+  const failed = m.actions.length > 0;
+  return {
+    key: m.title, tone: "plain", icon: failed ? "circle-alert" : "refresh-cw", live: failed ? "alert" : "status",
+    running: !failed, failed, text: m.title, second: m.body,
+    action: failed ? { label: "Open", aria: "Open VM folders", run: () => { if (typeof openSettings === "function") openSettings("vmfolders"); } } : null,
+  };
+}
+
+// paintVMApplyBanner: the sidebar's VM row (sidenotices.js), from the current job.
 function paintVMApplyBanner() {
-  const slot = document.getElementById("vmapply-banner-slot");
-  if (!slot) return;
+  if (typeof noticeSet !== "function") return;
   const m = vmApplySideModel();
-  const key = m ? m.title : null;
-  if (key === vmaBannerKey) return;
-  vmaBannerKey = key;
-  if (!m) { slot.replaceChildren(); slot.hidden = true; return; }
-  const root = document.createElement("div");
-  root.className = "banner";
-  root.setAttribute("role", m.actions.length ? "alert" : "status");
-  const title = document.createElement("p");
-  title.className = "banner-title";
-  title.textContent = m.title;
-  const body = document.createElement("p");
-  body.className = "t-sm muted";
-  body.textContent = m.body;
-  root.append(title, body);
-  if (m.actions.length) {
-    const acts = document.createElement("div");
-    acts.className = "banner-acts";
-    for (const a of m.actions) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn btn-ghost btn-sm vmapply-link";
-      b.textContent = a.label;
-      b.onclick = () => { if (typeof openSettings === "function") openSettings("vmfolders"); };
-      acts.appendChild(b);
-    }
-    root.appendChild(acts);
-  }
-  slot.replaceChildren(root);
-  slot.hidden = false;
+  noticeSet("vm", m ? vmApplyNotice(m) : null);
 }
 
 // vmApplyRailBanner: the banner's input to the collapsed rail's one marker (lowest priority), or null.
@@ -234,6 +213,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     vmaFmt, vmApplyConfirmCopy, vmApplyBannerModel, vmApplyProgressModel, startVMApplyPoll, stopVMApplyPoll, vmaFromMeta, vmApplyCurrent,
     vmaSeen, vmApplySideModel,
-    _reset() { stopVMApplyPoll(); vmaJob = null; vmaPollBusy = false; vmaBannerKey = null; },
+    _reset() { stopVMApplyPoll(); vmaJob = null; vmaPollBusy = false; },
   };
 }

@@ -68,8 +68,8 @@
           <button id="side-collapse" type="button" class="btn btn-ghost btn-icon btn-sm" title="Hide sidebar" aria-label="Hide sidebar"><svg data-uicon="panel-left-close" width="14" height="14" aria-hidden="true"></svg></button>
         </div>
       </div>
-      <!-- System banner; the store banner has its own slot below it. Both empty and hidden until painted. -->
-      <div id="sys-banner-slot" hidden></div>
+      <!-- The notices above the list (desktop, sidenotices.js). The slots below are the phone's. -->
+      <div id="side-notices" hidden></div>
       <!-- Low-disk banner (#256, diskbanner.js): empty and hidden until a disk is low. -->
       <div id="disk-banner-slot" hidden></div>
       <!-- Config banner (#389, configbanner.js): empty and hidden until config.json on disk differs from what the running serve loaded. -->
@@ -80,8 +80,6 @@
       <div id="image-banner-slot" hidden></div>
       <!-- Stopped-sessions banner (reboot session restore, stoppedbanner.js): empty and hidden until a restart left sessions stopped. Desktop and phone. -->
       <div id="stopped-banner-slot" hidden></div>
-      <div id="store-banner-slot" hidden></div>
-      <div id="vmapply-banner-slot" hidden></div>
       <div id="sessions-pane">
         <div class="phd" id="sessions-phd">
           <button class="cv" id="sessions-cv" type="button" aria-expanded="true" aria-controls="sessions" title="Collapse sessions">&#9662;</button>
@@ -124,7 +122,6 @@
       <div id="side-foot">
         <div id="limits-side"></div>
         <span id="side-elevated" hidden></span>
-        <button id="side-flagged" type="button" hidden></button>
         <div id="side-store" hidden></div>
         <div class="xlinks">
           <span id="side-cost" class="xcost" hidden></span>
@@ -1096,9 +1093,11 @@
   <script src="/libraryplugins.js"></script>
   <script src="/libraryhost.js"></script>
   <script src="/sessionrow.js"></script>
+  <script src="/rowseen.js"></script>
   <script src="/reconcile.js"></script>
   <script src="/attention.js"></script>
   <script src="/notifymodel.js"></script>
+  <script src="/sidenotices.js"></script>
   <script src="/sysbanner.js"></script>
   <script src="/regioncycle.js"></script>
   <script src="/elevation.js"></script>

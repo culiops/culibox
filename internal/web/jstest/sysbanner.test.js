@@ -9,22 +9,23 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, readRow, labelsOf, buttonOf } = require("./noticepage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 const T = 9000000;
 const nm = require("../static/notifymodel.js");
 
 function page(sysOver, over) {
-  const doc = { activeElement: null, hidden: false };
+  const doc = { activeElement: null, hidden: false, addEventListener() {} };
   doc.createElement = (t) => new Node(t, doc);
   doc.createTextNode = (t) => new Text(t);
-  const slot = doc.createElement("div"); slot.hidden = true;
+  const notices = noticeDom(doc);
   const list = doc.createElement("ul");
   const rail = doc.createElement("nav");
   const box = Object.assign({
     ...iconStubs(() => doc.createElement("svg")),
     document: doc, window: { innerWidth: 1280, location: { href: "", reload() { box.calls.reload++; } } }, console, Date, Math,
-    els: { "sys-banner-slot": slot, sessions: list, rail48: rail }, calls: { retry: 0, reload: 0, rail: 0, toggle: 0 }, phone: false,
+    els: { "side-notices": notices, sessions: list, rail48: rail }, calls: { retry: 0, reload: 0, rail: 0, toggle: 0 }, phone: false,
     now: T,
     sys: Object.assign({ lastOkAt: T - 1000, failSince: null, signedOut: false, hiddenSince: null, paused: false,
       bootVersion: "v0.24.2", version: "v0.24.2", dismissedVersion: "" }, sysOver || {}),
@@ -41,98 +42,90 @@ function page(sysOver, over) {
   box.run = (src) => vm.runInContext(src, ctx);
   // Date.now follows box.now so the clock is fake
   vm.runInContext("Date = { now: () => now, parse: globalThis.__parse };", Object.assign(ctx, { __parse: Date.parse }));
+  loadNotices(ctx);
   for (const f of ["notifymodel.js", "sysbanner.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
-  return { box, doc, slot, list, rail };
+  return { box, doc, notices, list, rail };
 }
 const texts = (n) => n.textContent;
 
-test("banner: nothing while polls are fine; the slot stays hidden and the list is not stale", () => {
-  const { box, slot, list } = page();
+test("banner: nothing while polls are fine; no row and the list is not stale", () => {
+  const { box, notices, list } = page();
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(notices.hidden, true);
+  assert.strictEqual(readRow(notices, "system"), null);
   assert.strictEqual(list.classList.contains("sess-stale"), false);
 });
 
-test("banner: can't reach paints .banner with a hollow dot, title, muted body with the age, Retry now; rows go stale", () => {
-  const { box, slot, list } = page({ lastOkAt: T - 14000, failSince: T - 11000 });
+test("banner: can't reach is a plain row with wifi-off, the age and Retry now; rows go stale", () => {
+  const { box, notices, list } = page({ lastOkAt: T - 14000, failSince: T - 11000 });
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, false);
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Can’t reach CuliBox");
-  assert.strictEqual(b.querySelector(".dot").className, "dot dot-detached");
-  assert.strictEqual(b.querySelector("p").className, "t-sm muted");
-  assert.strictEqual(b.querySelector("p").textContent, "Retrying every 3 s. Last update 14 s ago; the list below is from then.");
-  const btns = b.querySelectorAll(".btn");
-  assert.deepStrictEqual(btns.map((x) => x.textContent), ["Retry now"]);
-  assert.strictEqual(btns[0].className, "btn btn-sm");
+  assert.strictEqual(notices.hidden, false);
+  const r = readRow(notices, "system");
+  assert.strictEqual(r.tone, "plain");
+  assert.strictEqual(r.role, "status");
+  assert.strictEqual(r.text, "Can’t reach CuliBox");
+  assert.strictEqual(r.second, "Retrying every 3 s. Last update 14 s ago; the list below is from then.");
+  assert.strictEqual(r.el.querySelector(".nsecond").getAttribute("aria-live"), "off", "the age ticks without being read out again");
+  assert.deepStrictEqual(labelsOf(notices), ["Retry now"]);
   assert.strictEqual(list.classList.contains("sess-stale"), true);
-  btns[0].click();
+  r.action.click();
   assert.strictEqual(box.calls.retry, 1);
 });
 
 test("banner: the age moves in place (same element and key) as the clock runs", () => {
-  const { box, slot } = page({ lastOkAt: T - 14000, failSince: T - 11000 });
+  const { box, notices } = page({ lastOkAt: T - 14000, failSince: T - 11000 });
   box.sysBannerSync();
-  const el = slot.children[0];
+  const el = notices.querySelector(".nrow");
   box.now = T + 6000;
   box.sysBannerSync();
-  assert.strictEqual(slot.children[0], el, "not rebuilt");
-  assert.match(el.querySelector("p").textContent, /Last update 20 s ago/);
+  assert.strictEqual(notices.querySelector(".nrow"), el, "not rebuilt");
+  assert.match(readRow(notices, "system").second, /Last update 20 s ago/);
 });
 
-test("banner: signed out has one primary Sign in again that goes to /login?reason=expired", () => {
-  const { box, slot, list } = page({ signedOut: true });
+test("banner: signed out has Sign in again that goes to /login?reason=expired", () => {
+  const { box, notices, list } = page({ signedOut: true });
   box.sysBannerSync();
-  const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Signed out");
-  const btn = b.querySelector(".btn");
-  assert.strictEqual(btn.className, "btn btn-sm btn-primary");
-  assert.strictEqual(btn.textContent, "Sign in again");
-  btn.click();
+  const r = readRow(notices, "system");
+  assert.strictEqual(r.text, "Signed out");
+  assert.strictEqual(r.action.textContent, "Sign in again");
+  assert.strictEqual(r.more, null);
+  r.action.click();
   assert.strictEqual(box.window.location.href, "/login?reason=expired");
   assert.strictEqual(list.classList.contains("sess-stale"), true);
 });
 
-test("banner: updated has no dot, Reload (only on click) and a close that hides it until a different version", () => {
-  const { box, slot, list } = page({ version: "v0.25.0" });
+test("banner: updated has Reload (only on click) and a menu row that hides it until a different version", () => {
+  const { box, notices, list } = page({ version: "v0.25.0" });
   box.sysBannerSync();
-  const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "CuliBox was updated to v0.25.0");
-  assert.strictEqual(b.querySelector(".dot"), null);
+  const r = readRow(notices, "system");
+  assert.strictEqual(r.text, "CuliBox was updated to v0.25.0");
   assert.strictEqual(list.classList.contains("sess-stale"), false, "the update does not stale the rows");
   assert.strictEqual(box.calls.reload, 0, "never automatic");
-  const [reload, x] = b.querySelectorAll(".btn");
-  assert.strictEqual(reload.textContent, "Reload");
-  assert.strictEqual(x.className, "btn btn-ghost btn-icon btn-sm");
-  assert.strictEqual(x.attrs["aria-label"], "Hide until the next update");
-  assert.strictEqual(x.title, "Hide until the next update");
-  reload.click();
+  assert.deepStrictEqual(labelsOf(notices), ["Reload", "Hide until the next update"]);
+  buttonOf(notices, "Reload").click();
   assert.strictEqual(box.calls.reload, 1);
-  x.click();
-  assert.strictEqual(slot.hidden, true);
+  buttonOf(notices, "Hide until the next update").click();
+  assert.strictEqual(notices.hidden, true);
   assert.strictEqual(box.sys.dismissedVersion, "v0.25.0");
   box.sys.version = "v0.25.1";
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, false);
+  assert.strictEqual(notices.hidden, false);
 });
 
 test("banner: paused shows the one line and no buttons; the next OK poll clears it", () => {
-  const { box, slot } = page({ paused: true });
+  const { box, notices } = page({ paused: true });
   box.sysBannerSync();
-  const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Paused while this tab was hidden · updating…");
-  assert.strictEqual(b.querySelectorAll(".btn").length, 0);
+  assert.strictEqual(readRow(notices, "system").text, "Paused while this tab was hidden · updating…");
+  assert.deepStrictEqual(labelsOf(notices), []);
   box.sys.paused = false;
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, true);
+  assert.strictEqual(notices.hidden, true);
 });
 
 test("banner: a phone width builds nothing and clears the stale class", () => {
-  const { box, slot, list } = page({ signedOut: true }, { phone: true });
+  const { box, notices, list } = page({ signedOut: true }, { phone: true });
   box.sysBannerSync();
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(notices.children.length, 0);
   assert.strictEqual(list.classList.contains("sess-stale"), false);
 });
 
@@ -203,12 +196,12 @@ test("sysVisibilityStep: hidden records when; 29.9 s away does not pause, 30 s d
 
 test("paused clears on the next OK poll (sysPollOk) and the banner follows", () => {
   assert.match(app, /function sysPollOk\(\) \{[^}]*sys\.paused = false;/);
-  const { box, slot } = page({ paused: true });
+  const { box, notices } = page({ paused: true });
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, false);
+  assert.strictEqual(notices.hidden, false);
   box.sys.paused = false; // what sysPollOk does
   box.sysBannerSync();
-  assert.strictEqual(slot.hidden, true);
+  assert.strictEqual(notices.hidden, true);
 });
 
 // --- R27: refreshSessions' failure path (the real function, lifted) ---------------------------------------
@@ -255,15 +248,8 @@ test("R27: phone -> the Error line as today, even after a list loaded", async ()
   assert.strictEqual(p.list.classList.contains("sess-stale"), false);
 });
 
-// #168 S2: the banner glyphs. wifi-off and log-in sit after the dot in their titles (the buttons stay words), and
-// paused / updated have no drawn glyph (G4's left-out proposal was not drawn).
-const iconsIn = (n) => {
-  const out = [];
-  const walk = (x) => { if (x.attrs && x.attrs["data-icon"]) out.push(x); (x.children || []).forEach(walk); };
-  walk(n);
-  return out;
-};
-
+// #168 S2: the banner glyphs. wifi-off and log-in are the row's icon (the buttons stay words); paused and updated, which
+// have no glyph of their own, take the row's default.
 test("banner glyphs: ICON_SYS_BANNER is the status map's wifi-off and log-in, and nothing for paused or updated", () => {
   const { ICON_SYS_BANNER, ICON_STATUS } = require("../static/iconmap.js");
   assert.deepStrictEqual({ ...ICON_SYS_BANNER }, { unreachable: ICON_STATUS.unreachable, signedout: ICON_STATUS["signed-out"] });
@@ -272,38 +258,24 @@ test("banner glyphs: ICON_SYS_BANNER is the status map's wifi-off and log-in, an
   assert.ok(Object.isFrozen(ICON_SYS_BANNER));
 });
 
-test("banner glyphs: unreachable has wifi-off right after the dot in its title, 14 px", () => {
-  const { box, slot } = page({ lastOkAt: T - 14000, failSince: T - 11000 });
-  box.sysBannerSync();
-  const title = slot.children[0].querySelector(".banner-title");
-  assert.strictEqual(title.children[0].className, "dot dot-detached");
-  assert.strictEqual(title.children[1].attrs["data-icon"], "wifi-off");
-  assert.strictEqual(title.children[1].attrs.width, "14");
-  assert.strictEqual(title.textContent, "Can\u2019t reach CuliBox");
-  assert.strictEqual(iconsIn(slot).length, 1);
+test("banner glyphs: unreachable's row icon is wifi-off and signed out's is log-in; their buttons stay words", () => {
+  const un = page({ lastOkAt: T - 14000, failSince: T - 11000 });
+  un.box.sysBannerSync();
+  assert.strictEqual(readRow(un.notices, "system").icon, "wifi-off");
+  const so = page({ signedOut: true });
+  so.box.sysBannerSync();
+  const r = readRow(so.notices, "system");
+  assert.strictEqual(r.icon, "log-in");
+  assert.strictEqual(r.action.textContent, "Sign in again");
+  assert.strictEqual(r.action.dataset.act, "signin");
+  assert.strictEqual(r.action.querySelectorAll("svg").length, 0);
 });
 
-test("banner glyphs: signed out has log-in right after the dot in its title, 14 px, and its button stays words", () => {
-  const { box, slot } = page({ signedOut: true });
-  box.sysBannerSync();
-  const title = slot.children[0].querySelector(".banner-title");
-  assert.strictEqual(title.children[0].className, "dot dot-detached");
-  assert.strictEqual(title.children[1].attrs["data-icon"], "log-in");
-  assert.strictEqual(title.children[1].attrs.width, "14");
-  assert.strictEqual(title.textContent, "Signed out");
-  const btn = slot.children[0].querySelector(".btn");
-  assert.strictEqual(btn.children.length, 1, "only the text node");
-  assert.strictEqual(iconsIn(btn).length, 0);
-  assert.strictEqual(btn.textContent, "Sign in again");
-  assert.strictEqual(btn.dataset.act, "signin");
-  assert.strictEqual(iconsIn(slot).length, 1);
-});
-
-test("banner glyphs: paused and updated draw no glyph (updated's close keeps its text ✕)", () => {
+test("banner glyphs: paused and updated take the row's default icon", () => {
   const paused = page({ paused: true });
   paused.box.sysBannerSync();
-  assert.strictEqual(iconsIn(paused.slot).length, 0);
+  assert.strictEqual(readRow(paused.notices, "system").icon, "refresh-cw");
   const upd = page({ version: "v0.25.0" });
   upd.box.sysBannerSync();
-  assert.strictEqual(iconsIn(upd.slot).length, 0);
+  assert.strictEqual(readRow(upd.notices, "system").icon, "refresh-cw");
 });

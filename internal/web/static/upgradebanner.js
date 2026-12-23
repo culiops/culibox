@@ -1,6 +1,7 @@
 "use strict";
 
-// The upgrade banner: #upgrade-banner-slot above the box-image banner's, on every page, desktop and phone. GET /api/upgrade (at
+// The upgrade notice, on every page: a row of the sidebar's list (sidenotices.js) on the desktop, a banner in
+// #upgrade-banner-slot on the phone. GET /api/upgrade (at
 // load and every 30 min, never while the tab is hidden) says whether a newer release exists and whether this install can
 // install it itself. The banner then offers Upgrade… (after a confirm, POST /api/upgrade with the tag the user saw), What's new
 // and Dismiss (remembered per offered tag: a newer release brings it back); an install that cannot upgrade itself shows the
@@ -181,8 +182,12 @@ function upgradeBannerButton(label, onclick) {
   return b;
 }
 
+function upgradeBannerCopyText(text, what) {
+  copyText(text, (ok) => showToast(ok ? what + " copied" : "Could not copy. Select the text and copy it.", { error: !ok }));
+}
+
 function upgradeBannerCopyButton(text, what) {
-  return upgradeBannerButton("Copy", () => copyText(text, (ok) => showToast(ok ? what + " copied" : "Could not copy. Select the text and copy it.", { error: !ok })));
+  return upgradeBannerButton("Copy", () => upgradeBannerCopyText(text, what));
 }
 
 function upgradeBannerCode(text) {
@@ -254,6 +259,61 @@ function upgradeBannerParts(model, phone) {
   return { body, rest, main };
 }
 
+// upgradeBannerNotice(model): the desktop row of an upgradeBannerModel result. An offer's row says the version; the
+// installed one is the tooltip. A running or failed upgrade is never folded.
+function upgradeBannerNotice(model) {
+  const key = [model.kind, model.title, model.logPath, model.command, model.error, model.notesUrl, model.reason, model.setupLine, JSON.stringify(model.lines || null)].join("|");
+  const paras = (list) => () => list.filter(Boolean).map((t) => upgradeBannerPara(t[0], t[1]));
+  const code = (text) => {
+    const p = document.createElement("p");
+    p.appendChild(upgradeBannerCode(text));
+    return p;
+  };
+  const close = { label: "Close", run: upgradeBannerClose };
+  if (model.kind === "offer" || model.kind === "cannot") {
+    const menu = [{ label: "Dismiss", run: upgradeBannerDismiss }];
+    const row = {
+      key, tone: "plain", icon: "download", live: "status", text: "Update to " + model.latest,
+      tip: "CuliBox " + model.latest + " is out (you have " + model.current + ").", menu,
+    };
+    const error = model.error ? [model.error, "img-err"] : null;
+    if (model.kind === "offer") {
+      if (/^https:\/\//i.test(model.notesUrl)) menu.unshift({ label: "What's new", href: model.notesUrl });
+      return Object.assign(row, { second: error ? paras([error]) : "", action: { label: "Upgrade…", run: upgradeBannerUpgrade } });
+    }
+    return Object.assign(row, {
+      second: () => {
+        const out = [];
+        if (model.reason) out.push(upgradeBannerPara(model.reason));
+        if (model.setupLine) out.push(code(model.setupLine));
+        if (model.error) out.push(upgradeBannerPara(model.error, "img-err"));
+        return out;
+      },
+      action: model.setupLine ? { label: "Copy", aria: "Copy the setup line", run: () => upgradeBannerCopyText(model.setupLine, "Setup line") } : null,
+    });
+  }
+  if (model.kind === "running" || model.kind === "waiting" || model.kind === "restarting") {
+    return { key: model.kind, tone: "plain", icon: "refresh-cw", live: model.kind === "restarting" ? "status" : "off", running: true, wrap: true, text: model.title };
+  }
+  if (model.kind === "notback") {
+    return {
+      key, tone: "red", icon: "circle-alert", live: "alert", failed: true, wrap: true, text: model.title,
+      second: model.command ? () => [code(model.command)] : "",
+      action: model.command ? { label: "Copy", aria: "Copy the rollback command", run: () => upgradeBannerCopyText(model.command, "Command") } : null,
+    };
+  }
+  if (model.kind === "failed") {
+    return {
+      key, tone: "red", icon: "circle-alert", live: "alert", failed: true, wrap: true, text: model.title,
+      second: model.logPath ? "Log: " + model.logPath : "", action: close,
+    };
+  }
+  return {
+    key, tone: "amber", icon: "circle-alert", live: "status", wrap: true, text: model.title,
+    second: paras(model.lines.map((l) => [l.check + ": " + l.detail])), action: close,
+  };
+}
+
 function upgradeBannerRoot(model) {
   const root = document.createElement("div");
   const crit = model.kind === "failed" || model.kind === "notback";
@@ -274,14 +334,16 @@ function upgradeBannerTitleParts(model, phone) {
   return [uiIcon(icon, { size: 14 }), text];
 }
 
-// paintUpgradeBanner(slot, model, phone): the banner for an upgradeBannerModel result, or an empty hidden slot for none.
+// paintUpgradeBanner(slot, model, phone): the phone's banner for an upgradeBannerModel result; an empty hidden slot for
+// none and on the desktop, which has the row.
 function paintUpgradeBanner(slot, model, phone) {
   if (!slot) return;
   upgradeBannerLive = null;
-  if (!model || model.kind === "none") { upgradeBannerOpen = false; upgradeBannerOpenKind = null; slot.replaceChildren(); slot.hidden = true; return; }
+  if (!model || model.kind === "none") { upgradeBannerOpen = false; upgradeBannerOpenKind = null; }
+  if (!model || model.kind === "none" || !phone) { slot.replaceChildren(); slot.hidden = true; return; }
   const parts = upgradeBannerParts(model, phone);
   const root = upgradeBannerRoot(model);
-  if (phone && !parts.body.length && !parts.rest.length) {
+  if (!parts.body.length && !parts.rest.length) {
     // Nothing to expand: a plain title in the row (no disclosure button, no ▾ over an empty .banner-more), Close beside it if any.
     upgradeBannerOpen = false;
     upgradeBannerOpenKind = model.kind;
@@ -293,7 +355,7 @@ function paintUpgradeBanner(slot, model, phone) {
     row.appendChild(title);
     for (const b of parts.main) row.appendChild(b);
     root.appendChild(row);
-  } else if (phone) {
+  } else {
     if (upgradeBannerOpenKind !== model.kind) upgradeBannerOpen = false;
     upgradeBannerOpenKind = model.kind;
     const row = document.createElement("div");
@@ -322,20 +384,6 @@ function paintUpgradeBanner(slot, model, phone) {
       more.appendChild(acts);
     }
     root.append(row, more);
-  } else {
-    upgradeBannerOpenKind = null;
-    const title = document.createElement("div");
-    title.className = "banner-title";
-    title.append(...upgradeBannerTitleParts(model, phone));
-    root.appendChild(title);
-    for (const p of parts.body) root.appendChild(p);
-    const buttons = parts.rest.concat(parts.main);
-    if (buttons.length) {
-      const acts = document.createElement("div");
-      acts.className = "banner-acts";
-      for (const b of buttons) acts.appendChild(b);
-      root.appendChild(acts);
-    }
   }
   slot.replaceChildren(root);
   slot.hidden = false;
@@ -347,6 +395,7 @@ function upgradeBannerSync() {
   const slot = document.getElementById("upgrade-banner-slot");
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
   const model = upgradeBannerModel(upgradeBannerS, upgradeBannerDismissed, Date.now());
+  if (typeof noticeSet === "function") noticeSet("upgrade", model.kind !== "none" && !phone ? upgradeBannerNotice(model) : null);
   const side = phone ? "p|" : "d|";
   let key = null;
   if (model.kind !== "none") {

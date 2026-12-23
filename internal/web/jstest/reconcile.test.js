@@ -220,3 +220,11 @@ test("rowSig changes on stopped, reopening, reopen_error and restart_blocked, so
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, restart_blocked: "parent stopped" }), s0, "restart blocked");
   assert.strictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "", restart_blocked: "" }), s0, "empty equals absent");
 });
+
+test("rowSig: the unread mark and the state time move it; on a phone the time does not", () => {
+  const s = { id: "a", state_since: "2026-12-23T10:00:00Z" };
+  const later = { id: "a", state_since: "2026-12-23T11:00:00Z" };
+  assert.notEqual(rowSig(s, {}), rowSig(later, {}));
+  assert.notEqual(rowSig(s, {}), rowSig(s, { unread: true }));
+  assert.equal(rowSig(s, { phone: true }), rowSig(later, { phone: true }), "the phone draws no age");
+});

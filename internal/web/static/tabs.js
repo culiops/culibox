@@ -310,6 +310,7 @@ class Cell {
     if (this === focusedCell) { syncFocusedTree(); renderSteerRail(); } // tree and rail follow the focused tab
     if (typeof syncSelectedRow === "function") syncSelectedRow();
     if (typeof attnChipSync === "function") attnChipSync(true); // a pane now shows another session
+    if (typeof seenLooked === "function") seenLooked(); // and it counts as looked at (rowseen.js)
     scheduleSaveLayout();
   }
 
@@ -2118,6 +2119,24 @@ function visibleSessionIds() {
   return out;
 }
 
+// lookedAtIds: what the person is really looking at, for the unread mark (rowseen.js). Narrower than
+// visibleSessionIds, which the chime and the attention chip use: the window has the focus, and the session itself
+// is drawn, so not with a file viewer tab in front of its terminal (its Activity and Access views do count), nor with
+// Files over the panes.
+function lookedAtIds() {
+  const out = new Set();
+  if (document.hidden || !document.hasFocus()) return out;
+  const dock = document.getElementById("drawer");
+  if (dock && !dock.hidden && dock.dataset.max === "1") return out; // Files in Full mode covers every pane
+  const shown = visibleSessionIds();
+  const max = currentMaximized();
+  for (const c of max ? [max] : cells) {
+    const t = c.activeTab;
+    if (t && t.kind === "terminal" && shown.has(t.id)) out.add(t.id);
+  }
+  return out;
+}
+
 function renderGrid() {
   const grid = document.getElementById("grid");
   // The phone's edge was crossed: a half is drawn on one side of it and not on the other.
@@ -2138,6 +2157,7 @@ function renderGrid() {
   // The desktop drawer hangs below the focused pane's header, which just moved.
   if (typeof positionDrawer === "function") positionDrawer();
   if (typeof attnChipSync === "function") attnChipSync(true); // which sessions are on a pane changed
+  if (typeof seenLooked === "function") seenLooked();
 }
 
 function fitAll() {
@@ -2212,6 +2232,7 @@ function applyCap(n) {
 function openTerminal(id, name, opts) {
   // A page hides the panes: showing a session closes it first, or does nothing if the page is kept.
   if (closePageHolds(() => openTerminal(id, name, opts))) return;
+  if (typeof seenRelease === "function") seenRelease(id); // before a pane is activated below, which counts as looking
   opts = opts || {};
   // One terminal, one place: a docked shell is already attached, in its dock.
   // placeShell finds where (a dock or a tab: those never share an id).

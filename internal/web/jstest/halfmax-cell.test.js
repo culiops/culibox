@@ -408,3 +408,60 @@ test("the dock's bar has the shell's own Maximize, drawn as the way back while t
   w.toggle("shell");
   assert.strictEqual(model().full, true, "the model says so, or the bar would not be drawn again");
 });
+
+// ---- looked at (UI slice B) -------------------------------------------------------------------------------------
+test("lookedAtIds: only a session really shown in a focused, visible window; a file over the terminal hides it", () => {
+  const w = opened();
+  const doc = w.p.ctx.document;
+  doc.hasFocus = () => true;
+  const looked = () => [...w.run("lookedAtIds()")];
+  assert.deepStrictEqual(looked(), ["a"]);
+  doc.hasFocus = () => false;
+  assert.deepStrictEqual(looked(), [], "a window in the background looks at nothing");
+  doc.hasFocus = () => true;
+  doc.hidden = true;
+  assert.deepStrictEqual(looked(), []);
+  doc.hidden = false;
+  w.p.ctx.currentPage = () => "settings";
+  assert.deepStrictEqual(looked(), []);
+  delete w.p.ctx.currentPage;
+  w.toggle("shell");
+  assert.deepStrictEqual(looked(), [], "behind its strip");
+  w.toggle("shell");
+  w.toggle("agent");
+  assert.deepStrictEqual(looked(), ["a"]);
+  w.toggle("agent");
+  // A file viewer tab is in front: the chime and the chip still count the pane's agent, the unread mark does not.
+  w.run("focusedCell.activeTab = { kind: 'viewer', el: document.createElement('div') }; focusedCell._lastTerm = terminalTabFor('a');");
+  assert.deepStrictEqual(w.visible(), ["a"]);
+  assert.deepStrictEqual(looked(), []);
+});
+
+test("lookedAtIds: Files in Full mode covers the panes, so nothing behind it is looked at; leaving Full mode looks again", () => {
+  const w = opened();
+  const doc = w.p.ctx.document;
+  doc.hasFocus = () => true;
+  const looked = () => [...w.run("lookedAtIds()")];
+  const get = doc.getElementById;
+  const dr = { hidden: false, dataset: { max: "1" } };
+  doc.getElementById = (id) => (id === "drawer" ? dr : get.call(doc, id));
+  assert.deepStrictEqual(looked(), []);
+  delete dr.dataset.max;
+  assert.deepStrictEqual(looked(), ["a"], "beside the panes it hides nothing");
+  dr.dataset.max = "1"; dr.hidden = true;
+  assert.deepStrictEqual(looked(), ["a"], "closed");
+  doc.getElementById = get;
+
+  const app = src("app.js");
+  const from = app.indexOf("function paintDrawerMax(");
+  let n = 0;
+  const box = { $: (id) => (id === "drawer" ? dr : null), seenLooked: () => n++ };
+  require("node:vm").runInNewContext(app.slice(from, app.indexOf("\n}", from) + 2), box);
+  delete dr.dataset.max;
+  box.paintDrawerMax(false, false);
+  assert.strictEqual(n, 0, "it was not in Full mode");
+  box.paintDrawerMax(true, false);
+  assert.strictEqual(n, 0);
+  box.paintDrawerMax(false, false);
+  assert.strictEqual(n, 1);
+});

@@ -357,3 +357,19 @@ test("a click elsewhere still closes the open row menu, and a closed menu ignore
   shut.click({});
   assert.deepStrictEqual(shut.closed, []);
 });
+
+test("Mark as unread: offered on a finished row, desktop only, never on a nested shell", () => {
+  const ids = (o) => menuItems(live, o).map((m) => m.id);
+  assert.ok(!ids().includes("mark-unread"));
+  assert.ok(ids({ markUnread: true }).includes("mark-unread"));
+  assert.ok(!ids({ markUnread: true, nested: true }).includes("mark-unread"));
+  const run = (width, nested) => {
+    const t = setup(width, () => nested);
+    t.ctx.seenCanMark = () => true;
+    t.open(el("button"), live);
+    return t.menu.children.map(shape).join("").includes("Mark as unread");
+  };
+  assert.strictEqual(run(1280, false), true);
+  assert.strictEqual(run(390, false), false);
+  assert.strictEqual(run(1280, true), false);
+});

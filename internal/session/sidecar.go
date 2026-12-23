@@ -190,7 +190,8 @@ type sessionMeta struct {
 	// reboot kills boxed agents while the daemon drains, and those did not end.
 	EndedAt *time.Time `json:"ended_at,omitempty"`
 	// StoppedAt is when the session was found stopped (its agent gone with the
-	// machine, not ended by the user or by itself). Set by Reconcile.
+	// machine, not ended by the user or by itself). Set by Reconcile, so it says
+	// when that was noticed, never when the agent really stopped.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 	// AppOpen marks an app's Open session (appopen.go). Such a record is never
 	// restartable: Reconcile ends the session and drops the record.

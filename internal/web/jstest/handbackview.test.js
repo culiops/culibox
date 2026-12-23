@@ -14,8 +14,8 @@ const REC = (more) => Object.assign({ id: "a".repeat(32), kind: "in-place", work
 function page(over) {
   const doc = { activeElement: null };
   const byId = {};
-  for (const id of ["hb-body", "side-flagged"]) byId[id] = new Node(id === "hb-body" ? "div" : "button", doc);
-  byId["side-flagged"].hidden = true;
+  byId["hb-body"] = new Node("div", doc);
+  const rows = new Map(); // noticeSet, as sidenotices.js takes it
   doc.getElementById = (id) => byId[id] || null;
   doc.createElement = (t) => new Node(t, doc);
   doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
@@ -24,6 +24,7 @@ function page(over) {
   const ctx = vm.createContext({
     document: doc, window: { get innerWidth() { return state.width; } }, Date, Set, Promise, setTimeout, clearTimeout, encodeURIComponent,
     mobileActive: (w) => w <= 700,
+    noticeSet: (id, row) => { if (row) rows.set(id, row); else rows.delete(id); },
     deadlineSignal: (ms) => { log.deadlines.push(ms); return undefined; },
     openReviewFile: (q) => log.opened.push(q),
     api: async (p, o) => {
@@ -43,7 +44,7 @@ function page(over) {
   });
   Object.assign(ctx, over || {});
   for (const f of ["invisiblechars.js", "handbackmodel.js", "handbackview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
-  return { ctx, doc, byId, log, state };
+  return { ctx, doc, byId, log, state, rows };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 
@@ -120,7 +121,7 @@ test("Mark reviewed POSTs, drops the section, refreshes the list and the profile
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-rec").length, 0);
   assert.strictEqual(pg.byId["hb-body"].textContent, "Nothing flagged. This is not a malware scan.");
   assert.strictEqual(pg.log.profiles, 1);
-  assert.strictEqual(pg.byId["side-flagged"].hidden, true);
+  assert.strictEqual(pg.rows.has("flagged"), false);
 });
 
 test("Mark reviewed sends the revision of the record the user saw", async () => {
@@ -222,15 +223,20 @@ test("Mark reviewed that fails keeps the record and says so in the dialog", asyn
   assert.deepStrictEqual(pg.log.errors.at(-1), ["handback-modal", "Could not mark this reviewed: boom"]);
 });
 
-test("the sidebar entry shows only while something is pending, in the model's words", async () => {
+test("the sidebar row shows only while something is pending, in the model's words, with Review", async () => {
   const pg = page();
   pg.state.records = [REC({ flags: [flag("x", ["archive"]), flag("y", ["archive"])] })];
   await pg.ctx.handbackRefresh();
-  assert.strictEqual(pg.byId["side-flagged"].hidden, false);
-  assert.strictEqual(pg.byId["side-flagged"].textContent, "2 files flagged for your review");
+  const r = pg.rows.get("flagged");
+  assert.strictEqual(r.text, "2 files flagged for your review");
+  assert.strictEqual(r.tone, "amber");
+  assert.strictEqual(r.action.label, "Review");
+  r.action.run();
+  await tick(); await tick();
+  assert.ok(pg.byId["hb-body"].querySelector(".hb-rec"), "Review opens the panel");
   pg.state.records = [];
   await pg.ctx.handbackRefresh();
-  assert.strictEqual(pg.byId["side-flagged"].hidden, true);
+  assert.strictEqual(pg.rows.has("flagged"), false);
 });
 
 test("the phone reads the pending list like the desktop, and still never shows the sidebar entry (it has no sidebar)", async () => {
@@ -239,7 +245,7 @@ test("the phone reads the pending list like the desktop, and still never shows t
   pg.state.records = [REC({ flags: [flag("x", ["archive"])] })];
   await pg.ctx.handbackRefresh();
   assert.deepStrictEqual(pg.log.api, [["/api/handback", "GET"]]);
-  assert.strictEqual(pg.byId["side-flagged"].hidden, true);
+  assert.strictEqual(pg.rows.has("flagged"), false);
   assert.deepStrictEqual([...vm.runInContext("handbackPendingIds", pg.ctx)], ["a".repeat(32)], "the row line can tell a reviewed note from a pending one");
 });
 
@@ -320,8 +326,10 @@ test("index.html: the panel's dialog, the sidebar entry, and the scripts in thei
   const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
   assert.match(html, /<dialog id="handback-modal">/);
   assert.match(html, /<span class="grow">Flagged for your review<\/span>/);
-  assert.match(html, /<button id="side-flagged" type="button" hidden><\/button>/);
   const at = (f) => html.indexOf('<script src="/' + f + '"></script>');
+  assert.match(html, /<div id="side-notices" hidden><\/div>/);
+  assert.ok(!html.includes('id="side-flagged"'), "the flagged entry is a row of the notices list");
+  assert.ok(at("sidenotices.js") > 0 && at("sidenotices.js") < at("handbackview.js"), "the list loads before its users");
   assert.ok(at("handbackmodel.js") > 0 && at("handbackmodel.js") < at("workhome.js"), "the model loads before workhome.js");
   assert.ok(at("handbackview.js") > 0 && at("handbackview.js") < at("app.js"), "the view loads before app.js");
 });
