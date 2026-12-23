@@ -155,14 +155,18 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 // A Restart of a conversation an agent is on already says so, and where when
 // CuliBox knows.
 func TestRestartOfAnOpenConversation(t *testing.T) {
-	const open = "This conversation is open in another window or terminal. End it there, then try again."
+	const (
+		here  = "This conversation is open in another CuliBox session. End it there, then try again."
+		other = "This conversation is open in another window or terminal. End it there, then try again."
+		busy  = "This conversation is being started already. Wait a moment, then try again."
+	)
 	for _, c := range []struct {
 		err             error
 		text, code, sid string
 	}{
-		{&session.OpenError{SessionID: "claude-7"}, open, "conversation_open", "claude-7"},
-		{&session.OpenError{}, open, "conversation_open", ""},
-		{session.ErrConversationBusy, session.ErrConversationBusy.Error(), "conversation_busy", ""},
+		{&session.OpenError{SessionID: "claude-7"}, here, "conversation_open", "claude-7"},
+		{&session.OpenError{}, other, "conversation_open", ""},
+		{session.ErrConversationBusy, busy, "conversation_busy", ""},
 	} {
 		rec := httptest.NewRecorder()
 		writeSpawnErr(rec, cookieReq(), nil, "claude", "", c.err)
@@ -173,6 +177,11 @@ func TestRestartOfAnOpenConversation(t *testing.T) {
 		sid, _ := body["session_id"].(string)
 		if rec.Code != http.StatusConflict || body["error"] != c.text || body["code"] != c.code || sid != c.sid || body["next"] != nil {
 			t.Errorf("%v: %d %v", c.err, rec.Code, body)
+		}
+		// The row of a failed Reopen all says the same and names the session too.
+		row := withReopenText(session.Info{ReopenErr: fmt.Errorf("ctx: %w", c.err)})
+		if row.ReopenError != c.text || row.ReopenSessionID != c.sid {
+			t.Errorf("%v: row %q in %q", c.err, row.ReopenError, row.ReopenSessionID)
 		}
 	}
 }

@@ -400,7 +400,7 @@ function paintRow(s, over) {
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
     sessionNotHomeLine: () => "", profiles: [], shPhone: () => false, sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle, homeCopyLines: WH.homeCopyLines,
   };
-  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(read("safetyhome.js"), "shHomeTitle") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
+  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(read("safetyhome.js"), "shHomeTitle") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {}, phone);", Object.assign(ctx, { li, sname, grow, s, phone: !!(over && over.phone) }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
 }
 const ASKING = { id: "a", name: "a", activity: "waiting", need: "ask", ask: "Bash(terraform plan -out=tf.plan)" };
@@ -434,6 +434,25 @@ test("another tool's ask reads Asks to run Tool(args), the call mono; a plain su
   assert.equal(plain.className, "sub");
   assert.equal(plain.textContent, "fixing tests");
   assert.equal(plain.children.length, 0);
+});
+
+// Reopen all found the conversation open in another session: the row goes there, on the desktop (a phone's row stays as it was).
+test("a stopped row whose conversation is open in another session has an Open button to it", () => {
+  const s = { id: "a", name: "docs", exited: true, stopped: true, reopen_error: "This conversation is open in another CuliBox session.", reopen_session_id: "s2" };
+  const went = [];
+  const ctx = { psGoTo: (id, r) => went.push([id, r.title]) };
+  const opens = (r) => r.grow.children.filter((c) => c.tag === "button" && c.textContent === "Open");
+  const r = paintRow(s, { ctx });
+  assert.equal(opens(r).length, 1);
+  assert.equal(r.grow.children.indexOf(opens(r)[0]), 1, "right after the sub-line");
+  let stopped = 0;
+  opens(r)[0].onclick({ stopPropagation: () => { stopped++; } });
+  assert.deepEqual(went, [["s2", "docs"]]);
+  assert.equal(stopped, 1, "the row's own click does not run too");
+  assert.equal(opens(paintRow({ ...s, reopening: true }, { ctx })).length, 0, "being reopened");
+  assert.equal(opens(paintRow({ ...s, stopped: false }, { ctx })).length, 0, "reopened, or only ended");
+  assert.equal(opens(paintRow({ ...s, reopen_session_id: undefined }, { ctx })).length, 0, "open in a terminal");
+  assert.equal(opens(paintRow(s, { ctx: { ...ctx, handbackHostRunLine: () => null }, phone: true })).length, 0, "the phone");
 });
 
 // A clone session's not-home line is a line of its own under the sub-line (#424): a button that opens the home of that state, drawn

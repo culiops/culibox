@@ -299,10 +299,15 @@ func spawnReason(err error) string {
 }
 
 // withReopenText fills the row's reopen_error with the display-safe sentence for
-// the spawn error its failed reopen kept. The error itself is never encoded.
+// the spawn error its failed reopen kept, and names the session to go to when
+// that one has the conversation. The error itself is never encoded.
 func withReopenText(in session.Info) session.Info {
 	if in.ReopenErr != nil {
 		in.ReopenError = spawnErrText(in.ReopenErr)
+		var open *session.OpenError
+		if errors.As(in.ReopenErr, &open) {
+			in.ReopenSessionID = open.SessionID
+		}
 	}
 	return in
 }

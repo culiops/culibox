@@ -66,7 +66,8 @@ func resumeFor(bin, sid string) string {
 // ask for or switch off a demand.
 type resumePlan struct {
 	// Must: no transcript, no start (ErrResumeGone). Without it a box starts a
-	// new conversation instead (resumeSkippedNote), and Host does not look.
+	// new conversation instead (resumeSkippedNote), and Host starts all the same:
+	// its agent says itself that the conversation is gone.
 	Must bool
 }
 

@@ -848,6 +848,9 @@ type Info struct {
 	Reopening   bool   `json:"reopening,omitempty"`
 	ReopenErr   error  `json:"-"`
 	ReopenError string `json:"reopen_error,omitempty"`
+	// ReopenSessionID is the session that has the conversation, when that is why
+	// the reopen failed. Filled with ReopenError.
+	ReopenSessionID string `json:"reopen_session_id,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -1219,8 +1222,10 @@ type Session struct {
 	// before publication and never mutated, so read without a lock.
 	options map[string]any
 
-	// claudeSessionID is Claude Code's conversation id as last validated by
-	// locate (registry), so it follows /clear. Guarded by mu.
+	// claudeSessionID is Claude Code's conversation id: what the session was
+	// started to resume, set when it is published, and from then on what locate
+	// last validated (registry), so it follows /clear. "" for a new conversation
+	// until the first locate. Guarded by mu.
 	claudeSessionID string
 	// resumeAsked is the conversation this session was started to resume, "" for
 	// a new one. It counts as the current one while claudeSessionID is "" (see
