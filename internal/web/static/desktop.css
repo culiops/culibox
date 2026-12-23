@@ -4518,7 +4518,7 @@
   .sv-menu > .btn { align-self: flex-start; margin: 0 10px 8px; }
   .sv-menu > .sv-msg { margin: 0; padding: 8px 10px; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); }
   .menu-item.sv-item { flex: none; flex-direction: column; align-items: stretch; gap: 0; height: auto; padding: 7px 10px; }
-  .menu-item.sv-item:focus-visible { background: var(--raise); }
+  .menu-item.sv-item:focus-visible { background: var(--raise); outline: var(--focus); outline-offset: -2px; } /* inside: the scrolling list would cut it */
   .sv-item > .sv-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: var(--lh-md); }
   .sv-item .sv-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; unicode-bidi: isolate; }
   .sv-item .sv-tag { flex: none; font-size: var(--t-sm); color: var(--muted); }

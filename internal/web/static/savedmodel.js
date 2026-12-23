@@ -113,8 +113,9 @@ function svPromptGate(row, term) {
 
 // May a saved COMMAND be typed into this session now (D7)? {ok, why}. It must be a running shell that waits on nobody, connected, on
 // the normal screen (vim, less and an agent started by hand use the alternate one) and with bracketed paste on: bash and zsh turn it
-// on at their prompt and off while a program runs, so a y/n question refuses too. A shell that never had it on (pasteSeen,
-// terminal-tab.js) cannot take a pasted block. One that has just printed reads "working" and passes; the terminal, not the activity,
+// on at their prompt and off while a program runs, so a y/n question refuses too. A shell this page never saw turn it on
+// (pasteSeen, terminal-tab.js) either cannot (dash, macOS's bash 3.2) or was at its prompt before CuliBox restarted, which kept
+// none of its output: its next prompt tells. One that has just printed reads "working" and passes; the terminal, not the activity,
 // says whether it is at its prompt.
 // The sentences name the shell by row.name: pass a row whose name is the one on screen ("shell 1", shellLabel).
 function svShellGate(row, term) {
@@ -128,7 +129,7 @@ function svShellGate(row, term) {
   if (!svConnected(row, term)) return no(SV_OFF);
   const screen = term.term.buffer && term.term.buffer.active && term.term.buffer.active.type;
   const paste = term.term.modes && term.term.modes.bracketedPasteMode;
-  if (screen === "normal" && paste === false && term.pasteSeen === false) return noPaste; // dash, macOS's bash 3.2: never on
+  if (screen === "normal" && paste === false && term.pasteSeen === false) return no(svName(row) + " has not shown a prompt that takes pasted text; press Enter in it and pick again");
   if (screen === "alternate" || (screen === "normal" && paste === false)) return no(svName(row) + " is running something; wait for its prompt");
   if (screen !== "normal" || paste !== true) return noPaste;
   return { ok: true, why: "" };

@@ -94,6 +94,7 @@ const THIN_ALLOW = [
   [".dock-add:focus-visible", INSET + "the dock bar's tabs row is overflow: hidden"],
   [".dock-ic:focus-visible", INSET + "the dock bar's icon buttons sit at the bar's edge"],
   [".vt-mi:focus-visible", INSET + "a menu row: the menu is a popover with 4px padding"],
+  [".menu-item.sv-item:focus-visible", INSET + "a saved item's row fills a list that scrolls (overflow-y: auto clips both axes)"],
   [".dk-tab:focus-visible", INSET + "the dock's tab strip scrolls sideways (overflow-x: auto clips both axes)"],
   [".dk-md:focus-visible", INSET + "the markdown Preview fills the editor's body, which is overflow: hidden, so an outside ring would be clipped"],
   [".dk-imgd-tab:focus-visible", INSET + "an image's Changes view fills the tab and its body scrolls, which clips an outside ring"],

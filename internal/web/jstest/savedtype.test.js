@@ -480,11 +480,11 @@ test("of two shells, the one its agent's pane shows gets the command, not the on
   assert.strictEqual(r.tab("s2"), null);
 });
 
-test("a shell that never turned bracketed paste on (dash, macOS's bash 3.2) does not accept pasted text; it is not called busy", async () => {
+test("a shell that never turned bracketed paste on (dash, macOS's bash 3.2) or whose prompt this page has not seen: it says what to do and does not call it busy", async () => {
   const r = rig({ shells: [shell("s1", "a", { plain: true })] });
   assert.strictEqual(await r.command("a").p, false);
   assert.deepStrictEqual(r.sent(), {});
-  assert.deepStrictEqual(r.msgs(), ["shell 1 does not accept pasted text here."]);
+  assert.deepStrictEqual(r.msgs(), ["shell 1 has not shown a prompt that takes pasted text; press Enter in it and pick again."]);
   assert.strictEqual(r.toasts[0].opt.link.label, "Copy");
 });
 
