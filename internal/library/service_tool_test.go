@@ -1219,6 +1219,9 @@ func TestToolsSayWhyDockerCannotBeUsed(t *testing.T) {
 	// To ask can be what helps: an image of an older CuliBox gets its new name.
 	g.tools.Runner.Blocked = func(context.Context) string { g.set(func() { g.archErr = nil }); return "" }
 	g.set(func() { g.archErr = errors.New("no such image") })
+	// The list asked while docker was away and shows this machine's processor until it
+	// asks again. The image here is for amd64, so on arm64 that is another one.
+	g.advance(toolArchTime)
 	g.install("shiptool")
 
 	// A docker that does not answer is not asked the same again: the click has waited.
