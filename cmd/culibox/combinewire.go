@@ -50,7 +50,7 @@ type combiner struct {
 	// kept names the projects whose kept folders of default are left aside. nil
 	// without a box layer.
 	kept func() ([]string, error)
-	// paused is the usage data's pause; nil without it. Set before start.
+	// paused is the usage data's pause (openUsage). Set before start.
 	paused func(context.Context, func(move func(from, to string) error) error) error
 	every  time.Duration
 	step   func(string) // a test stops here
@@ -130,23 +130,22 @@ func restoreSessions(mgr sessionRestorer, accts *account.Store, clones *cloneHoo
 
 // usagePasses is the part of the usage data the worker starts with.
 type usagePasses interface {
-	Paused(context.Context, func(move func(from, to string) error) error) error
 	HoldUntil(<-chan struct{})
 	Start(context.Context)
 }
 
 // startWith starts the worker, then the usage passes (nil without usage data).
 // A chat moves, on the host and between two box folders (boxPause, nil without a
-// box layer), only while no pass runs, and the first pass waits for the worker's
+// box layer), only in paused: while no pass runs, with its read offsets, and the first pass waits for the worker's
 // first look: it would count a half moved chat under both names. stop ends the
 // worker: before the usage data closes, since a move carries read offsets in it.
-func (c *combiner) startWith(ctx context.Context, passes usagePasses, boxPause func(box.Pause)) (stop func()) {
+func (c *combiner) startWith(ctx context.Context, passes usagePasses, paused box.Pause, boxPause func(box.Pause)) (stop func()) {
+	c.paused = paused
 	if passes != nil {
-		c.paused = passes.Paused
 		passes.HoldUntil(c.ready)
-		if boxPause != nil {
-			boxPause(passes.Paused)
-		}
+	}
+	if boxPause != nil {
+		boxPause(paused)
 	}
 	stop = c.start(ctx)
 	if passes != nil {
@@ -301,7 +300,7 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 	live := c.live(account.BoxAccount)
 	res, err := c.st.MoveHostChats(ctx, nil, c.hooks())
 	if ctx.Err() != nil {
-		c.save(was.Done && res.Waiting == 0, res.Waiting, res.Taken, nil)
+		c.save(was.Done && res.Waiting == 0, res, nil)
 		return false
 	}
 	failed = c.told("moving the chats", err)
@@ -314,7 +313,7 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 		c.told("reading the kept folders", kerr) // what was read is named; it holds nothing up
 	}
 	again = failed || res.Waiting > 0 || live
-	if !c.save(!again && c.notesLeft == 0, res.Waiting, res.Taken, aside) {
+	if !c.save(!again && c.notesLeft == 0, res, aside) {
 		failed = true
 		return true
 	}
@@ -376,7 +375,7 @@ func (c *combiner) moved(sid string) {
 	c.resMu.Lock()
 	c.unsaved++
 	p := c.st.Personal()
-	c.saveLocked(p.Done, p.Result.Waiting, nil, nil)
+	c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked}, nil)
 	c.resMu.Unlock()
 	c.sess.ChatMoved(sid)
 	c.at("chat")
@@ -392,21 +391,24 @@ func (c *combiner) moveNow(ctx context.Context, sid string) error {
 		// Only this call names them: the worker does not see that chat again.
 		c.resMu.Lock()
 		p := c.st.Personal()
-		c.saveLocked(p.Done, p.Result.Waiting, res.Taken, nil)
+		c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked, Taken: res.Taken}, nil)
 		c.resMu.Unlock()
 	}
 	if res.Chats > 0 {
 		c.wake() // fewer chats wait now
+	}
+	if err == nil && res.Blocked == account.BlockedUsageData {
+		return account.ErrUsageData
 	}
 	return err
 }
 
 // save adds a run to the record and, when its counts changed, writes one audit
 // row with them. False when the record could not be written.
-func (c *combiner) save(done bool, waiting int, taken, aside []string) bool {
+func (c *combiner) save(done bool, run account.CombineResult, aside []string) bool {
 	c.resMu.Lock()
 	defer c.resMu.Unlock()
-	next := c.merged(waiting, taken, aside)
+	next := c.merged(run, aside)
 	if counts := combineCounts(done, next); counts != c.audited {
 		// The chats have moved: a row that cannot be written undoes nothing, and
 		// the next run writes it.
@@ -414,23 +416,23 @@ func (c *combiner) save(done bool, waiting int, taken, aside []string) bool {
 			c.audited = counts
 		}
 	}
-	return c.saveLocked(done, waiting, taken, aside)
+	return c.saveLocked(done, run, aside)
 }
 
-// merged is the record with one more run: chats add up, waiting is the last
-// run's, and a name once said stays.
-func (c *combiner) merged(waiting int, taken, aside []string) account.CombineResult {
+// merged is the record with one more run: chats add up (unsaved, not run's),
+// what waits and why is the last run's, and a name once said stays.
+func (c *combiner) merged(run account.CombineResult, aside []string) account.CombineResult {
 	r := c.st.Personal().Result
 	r.Chats += c.unsaved
-	r.Waiting, r.NotesLeft = waiting, c.notesLeft
-	r.Taken = addNames(r.Taken, taken)
+	r.Waiting, r.Blocked, r.NotesLeft = run.Waiting, run.Blocked, c.notesLeft
+	r.Taken = addNames(r.Taken, run.Taken)
 	r.KeptAside = addNames(r.KeptAside, aside)
 	return r
 }
 
-func (c *combiner) saveLocked(done bool, waiting int, taken, aside []string) bool {
-	p, r := c.st.Personal(), c.merged(waiting, taken, aside)
-	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting && p.Result.NotesLeft == r.NotesLeft &&
+func (c *combiner) saveLocked(done bool, run account.CombineResult, aside []string) bool {
+	p, r := c.st.Personal(), c.merged(run, aside)
+	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting && p.Result.Blocked == r.Blocked && p.Result.NotesLeft == r.NotesLeft &&
 		slices.Equal(p.Result.Taken, r.Taken) && slices.Equal(p.Result.KeptAside, r.KeptAside) {
 		return !c.told("saving the result", nil)
 	}

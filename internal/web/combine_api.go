@@ -117,16 +117,21 @@ func combineLine(r account.CombineResult, dir string, done, failed bool) string 
 		}
 		return more
 	}
+	blocked := r.Waiting > 0 && r.Blocked == account.BlockedUsageData
 	switch {
 	case r.Chats > 0:
 		say("%d %s moved to %s.", r.Chats, one(r.Chats, "chat", "chats"), dir)
-		if r.Waiting > 0 {
+		if r.Waiting > 0 && !blocked {
 			say("%d %s.", r.Waiting, one(r.Waiting, "moves when its session ends", "move when their sessions end"))
 		}
-	case r.Waiting > 0:
+	case r.Waiting > 0 && !blocked:
 		say("%d %s to %s when %s.", r.Waiting, one(r.Waiting, "chat moves", "chats move"), dir, one(r.Waiting, "its session ends", "their sessions end"))
 	case done && len(r.Taken) == 0:
 		say("There were no chats to move.")
+	}
+	if blocked {
+		say("%d %s in the old folder for now: the usage database cannot be opened, and a move without it would count %s usage twice. "+
+			"New sessions start as usual. The command culibox doctor says what to do.", r.Waiting, one(r.Waiting, "chat stays", "chats stay"), one(r.Waiting, "its", "their"))
 	}
 	if n := len(r.Taken); n > 0 {
 		say("%d %s: %s.", n, one(n, "item stays in the old folder, because its name is taken or it is a link",

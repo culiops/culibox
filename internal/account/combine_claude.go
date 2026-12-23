@@ -96,7 +96,9 @@ type InUse struct {
 // lock held.
 type MoveHooks struct {
 	// Paused runs its function while no usage pass runs, and hands it the
-	// carry of read offsets (analytics.Service.Paused). nil: no usage data.
+	// carry of read offsets (analytics.Service.Paused). nil: no usage data. When
+	// it cannot, because the usage data cannot be opened, it returns
+	// ErrUsageData without a call, and every chat waits.
 	Paused func(context.Context, func(move func(from, to string) error) error) error
 	// InUse is asked right before each move, inside Paused: it must not wait
 	// for a usage pass. Required; an error stops the run.
@@ -106,6 +108,10 @@ type MoveHooks struct {
 	Moved func(sid string)
 }
 
+// ErrUsageData: there is usage data, and it cannot be opened. A chat that moved
+// without its read offsets would be counted again once it can.
+var ErrUsageData = errors.New("the usage database cannot be opened")
+
 // MoveHostChats moves the chats of the combined claude-box account into the
 // default config folder: all of them, or with only set just those ids. It is
 // safe to run again after any interruption, and two calls take turns chat by
@@ -114,7 +120,8 @@ type MoveHooks struct {
 // The result covers this call. Chats counts a chat in the call that takes its
 // .jsonl out of the account folder, which happens once, also when an earlier
 // call was cut off before that; a call cut off right after it returns no
-// result, so that one chat is in no count. Waiting is the chats in use now.
+// result, so that one chat is in no count. Waiting is the chats in use now, or,
+// with Blocked, all that could not move.
 // Taken names what stays because the target name holds something else, or
 // because it is a link or another thing that does not move; such a chat stays
 // whole. With an error the result is what was done until then. One chat that
@@ -178,6 +185,7 @@ type chatMover struct {
 	tmp              string
 	src, dst         folder // projects
 	srcHist, dstHist folder // file-history; zero until needed or when missing
+	noUsage          error  // ErrUsageData, once met: the other chats wait too
 	res              CombineResult
 }
 
@@ -399,7 +407,9 @@ var (
 	errSlow = errors.New("needs the file by file move")
 )
 
-func waits(err error) bool { return errors.Is(err, errInUse) || errors.Is(err, errChanged) }
+func waits(err error) bool {
+	return errors.Is(err, errInUse) || errors.Is(err, errChanged) || errors.Is(err, ErrUsageData)
+}
 
 // side is one folder that belongs to a chat; label is its name in Taken.
 type side struct {
@@ -427,6 +437,9 @@ func (m *chatMover) history(id string) (side, bool, error) {
 // paused runs fn while no usage pass runs, unless a live session holds the
 // chat, asked here because waiting for the pass can take minutes.
 func (m *chatMover) paused(busy func(InUse) bool, fn func(move func(from, to string) error) error) error {
+	if m.noUsage != nil {
+		return m.noUsage
+	}
 	ran := false
 	var inner error
 	err := m.h.Paused(m.ctx, func(move func(from, to string) error) error {
@@ -452,6 +465,10 @@ func (m *chatMover) paused(busy func(InUse) bool, fn func(move func(from, to str
 		}()
 		return inner
 	})
+	if cause := cmp.Or(inner, err); errors.Is(cause, ErrUsageData) {
+		m.noUsage, m.res.Blocked = cause, BlockedUsageData
+		return cause
+	}
 	if !ran {
 		if err == nil {
 			err = errors.New("the move did not run")

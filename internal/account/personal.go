@@ -38,9 +38,15 @@ type CombineResult struct {
 	KeptAside  []string `json:"kept_aside,omitempty"`
 	// NotesLeft counts the projects whose memory notes are still in claude-box's
 	// folder. culibox doctor says why.
-	NotesLeft int       `json:"notes_left,omitempty"`
-	At        time.Time `json:"at,omitzero"`
+	NotesLeft int `json:"notes_left,omitempty"`
+	// Blocked is why the Waiting chats cannot move, "" when their sessions only
+	// have to end: BlockedUsageData.
+	Blocked string    `json:"blocked,omitempty"`
+	At      time.Time `json:"at,omitzero"`
 }
+
+// BlockedUsageData: ErrUsageData.
+const BlockedUsageData = "usage_data"
 
 // Personal is PersonalFile.
 type Personal struct {

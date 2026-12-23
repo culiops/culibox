@@ -324,6 +324,12 @@ func TestCombineLine(t *testing.T) {
 		{account.CombineResult{Chats: 1, Waiting: 1}, false, "Combined. 1 chat moved to ~/.claude. 1 moves when its session ends."},
 		{account.CombineResult{Waiting: 1}, false, "Combined. 1 chat moves to ~/.claude when its session ends."},
 		{account.CombineResult{Waiting: 2}, false, "Combined. 2 chats move to ~/.claude when their sessions end."},
+		{account.CombineResult{Waiting: 2, Blocked: account.BlockedUsageData}, false,
+			"Combined. 2 chats stay in the old folder for now: the usage database cannot be opened, and a move without it would count their usage twice. " +
+				"New sessions start as usual. The command culibox doctor says what to do."},
+		{account.CombineResult{Chats: 3, Waiting: 1, Blocked: account.BlockedUsageData}, false,
+			"Combined. 3 chats moved to ~/.claude. 1 chat stays in the old folder for now: the usage database cannot be opened, and a move without it would count its usage twice. " +
+				"New sessions start as usual. The command culibox doctor says what to do."},
 		{account.CombineResult{}, false, "Combined."},
 		{account.CombineResult{}, true, "Combined. There were no chats to move."},
 		{account.CombineResult{Taken: []string{"-p/a.jsonl"}}, true,

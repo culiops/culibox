@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"log"
@@ -34,6 +35,8 @@ type Service struct {
 	pass chan struct{}
 	hold <-chan struct{} // HoldUntil; nil: no hold
 
+	carryOnly bool // OpenCarrier: no usage is counted
+
 	// resolveEnv reads the live profiles and clone dirs; nil resolves from a zero env.
 	resolveEnv func() ResolveEnv
 
@@ -61,6 +64,29 @@ func New(dbPath string, roots []string, interval time.Duration) (*Service, error
 	// $0.00 for a whole interval while the first ingest is still scanning.
 	svc.refreshCosts()
 	return svc, nil
+}
+
+// OpenCarrier opens the analytics DB as New does, for Paused and CarryOffsets
+// alone while usage data is off: they carry read offsets and count nothing. No
+// pass may run on it. Close it after the moves.
+func OpenCarrier(dbPath string, roots []string) (*Service, error) {
+	st, err := Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{store: st, roots: roots, pass: make(chan struct{}, 1), carryOnly: true}, nil
+}
+
+// Check reports why the analytics DB at dbPath cannot be opened, nil when it can.
+// It changes nothing in it.
+func Check(dbPath string) error {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n int
+	return db.QueryRow(`SELECT COUNT(*) FROM sqlite_master`).Scan(&n)
 }
 
 // refreshCosts rebuilds the cost map from the store. On a query error it keeps
@@ -350,6 +376,9 @@ func (s *Service) Paused(ctx context.Context, fn func(move func(from, to string)
 // box's. A failure is logged: the offsets are carried as they are, and the
 // next pass reads the rest at the new name.
 func (s *Service) countBelow(path string) {
+	if s.carryOnly {
+		return
+	}
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(p, ".jsonl") {
 			return nil

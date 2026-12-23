@@ -222,6 +222,11 @@ func (m *Manager) moveChatFirst(sid string) error {
 				underHome(home, filepath.Join(def, "projects")), underHome(home, filepath.Join(dir, "projects")), slug)
 		}
 	}
+	if errors.Is(err, account.ErrUsageData) {
+		return box.WithNext(errors.New("this session's chat could not be moved to your own Claude folder yet, so it was not started: it would open empty. "+
+			"The chat is safe. The usage database cannot be opened, and a move without it would count the chat's usage twice. "+
+			"The command culibox doctor says what to do"), box.NextRetry)
+	}
 	return box.WithNext(errors.New("this session's chat could not be moved to your own Claude folder yet, so it was not started: it would open empty. "+
 		"The chat is safe. If another Host session from before the accounts were combined is still open, end it, then try again"), box.NextRetry)
 }

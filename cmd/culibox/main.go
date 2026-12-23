@@ -1370,52 +1370,27 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	var catalogPrices catalogState
 	// The models list the same way, for the picker's endpoint.
 	var catalogModelList catalogModels
-	if cfg.Analytics.On() {
-		dbPath := cfg.Analytics.DBPath
-		if dbPath == "" {
-			dbPath = filepath.Join(dataDir, "analytics.db")
+	svc, usage := openUsage(cfg, home, dataDir)
+	if boxes != nil {
+		// #330: a box home's conversations moved into its profile's folder keep
+		// their read offsets, so they are not counted twice, with usage data off
+		// too. Before the API serves: no spawn creates a box earlier.
+		boxes.SetAdoptHook(usage.CarryOffsets)
+	}
+	if svc != nil {
+		// Which repo a session belongs to is judged against the live config,
+		// read on every pass. The method value is bound only on a real manager.
+		var convKey func(workspace, account, profile string) string
+		if boxes != nil {
+			convKey = boxes.ConversationsKeyFor
 		}
-		roots := cfg.Analytics.Roots
-		if len(roots) == 0 {
-			// Glob patterns, expanded on every ingest (not at boot) so boxes,
-			// conversations folders and agent accounts created while the daemon
-			// runs are picked up.
-			roots = analytics.DefaultRoots(home, dataDir)
-		}
-		interval := 2 * time.Minute
-		if cfg.Analytics.IngestInterval != "" {
-			if d, perr := time.ParseDuration(cfg.Analytics.IngestInterval); perr == nil && d > 0 {
-				interval = d
-			}
-		}
-		if svc, aerr := analytics.New(dbPath, roots, interval); aerr != nil {
-			log.Printf("analytics disabled: %v", aerr)
-		} else {
-			// Everything under boxstate/ is written by a contained agent: its
-			// transcript roots are walked through os.Root, never followed out.
-			svc.SetBoxState(filepath.Join(dataDir, "boxstate"))
-			svc.SetHome(home)
-			// Which repo a session belongs to is judged against the live config,
-			// read on every pass. The method value is bound only on a real manager.
-			var convKey func(workspace, account, profile string) string
-			if boxes != nil {
-				convKey = boxes.ConversationsKeyFor
-			}
-			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, otherAccountName(accts.Canonical), runtime.GOOS == "darwin"))
-			analyticsSvc = svc
-			srv.Analytics = svc
-			srv.PricesState = catalogPrices.get
-			srv.AgentIndex = mgr
-			// Only a live service: a nil *Service must never reach the manager.
-			mgr.SetCostSource(svc)
-			if boxes != nil {
-				// #330: a box home's conversations moved into its profile's
-				// folder keep their read offsets, so they are not counted twice.
-				// Before the API serves: no spawn creates a box earlier.
-				boxes.SetAdoptHook(svc.CarryOffsets)
-			}
-			log.Printf("analytics: db %s, %d root(s), ingest every %s", dbPath, len(roots), interval)
-		}
+		svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, otherAccountName(accts.Canonical), runtime.GOOS == "darwin"))
+		analyticsSvc = svc
+		srv.Analytics = svc
+		srv.PricesState = catalogPrices.get
+		srv.AgentIndex = mgr
+		// Only a live service: a nil *Service must never reach the manager.
+		mgr.SetCostSource(svc)
 	}
 
 	// A default workspace that can never be contained must fail at boot, not once
@@ -1474,7 +1449,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if boxes != nil {
 		boxPause = boxes.SetPause
 	}
-	stopCombine := combine.startWith(analyticsCtx, passes, boxPause)
+	stopCombine := combine.startWith(analyticsCtx, passes, usage.Paused, boxPause)
 
 	// Record /clear conversations for every live claude session even with no
 	// browser open; stops with the same context.

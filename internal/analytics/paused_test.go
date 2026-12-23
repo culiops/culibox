@@ -195,3 +195,60 @@ func TestHeldServiceStops(t *testing.T) {
 	svc.Start(ctx)
 	wantUsage(t, svc, 0, 0)
 }
+
+// The carrier moves the offsets and counts nothing: what no pass has read yet
+// counts once at the new name when a pass runs again.
+func TestCarrierCarriesAndCountsNothing(t *testing.T) {
+	svc, from, to := pausedFixture(t)
+	db, roots := "", svc.roots
+	if err := svc.store.db.QueryRow(`SELECT file FROM pragma_database_list`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(db); err != nil { // serve can have it open
+		t.Fatalf("Check next to an open one: %v", err)
+	}
+	home := svc.home
+	svc.Close()
+	if err := Check(db); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	c, err := OpenCarrier(db, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetHome(home)
+	err = c.Paused(context.Background(), func(move func(from, to string) error) error {
+		if err := move(from, to); err != nil {
+			return err
+		}
+		return os.Rename(from, to)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUsage(t, c, 0, 0) // line2 is not counted here
+	c.Close()
+	svc, err = New(db, roots, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetHome(home)
+	if _, err := svc.Ingest(); err != nil {
+		t.Fatal(err)
+	}
+	wantUsage(t, svc, 100, 20)
+}
+
+func TestCheckSaysWhatIsNoDatabase(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.db")
+	if err := os.WriteFile(p, []byte("this is not a database, but it is long enough to be looked at as one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if Check(p) == nil || Check(p+"x") == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Lstat(p + "x"); err == nil {
+		t.Fatal("Check made a file")
+	}
+}

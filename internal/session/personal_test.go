@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -835,6 +836,7 @@ func TestHostRestartIsRefusedWhenItsChatCannotMove(t *testing.T) {
 	for name, move := range map[string]func(context.Context, string) error{
 		"the move fails":               func(context.Context, string) error { return errors.New("disk full at /secret/path") },
 		"it says done, the chat stays": func(context.Context, string) error { return nil },
+		"no usage database":            func(context.Context, string) error { return fmt.Errorf("%w: /secret/path", account.ErrUsageData) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newPersonalFx(t)
@@ -847,6 +849,9 @@ func TestHostRestartIsRefusedWhenItsChatCannotMove(t *testing.T) {
 				t.Fatal("restarted into an empty chat")
 			}
 			if !strings.Contains(err.Error(), "own Claude folder") || strings.Contains(err.Error(), "/secret/path") {
+				t.Errorf("reason = %q", err)
+			}
+			if strings.Contains(err.Error(), "The usage database cannot be opened") != (name == "no usage database") {
 				t.Errorf("reason = %q", err)
 			}
 			if kind, _, ok := box.NextOf(err); !ok || kind != box.NextRetry {

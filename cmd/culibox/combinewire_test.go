@@ -158,6 +158,7 @@ type combineProc struct {
 	d     *combineData
 	st    *account.Store
 	svc   *analytics.Service
+	moves usageMoves
 	sess  *fakeCombineSessions
 	c     *combiner
 	stop  func()
@@ -175,17 +176,23 @@ func (p *combineProc) setLive(v bool) { p.mu.Lock(); p.live = v; p.mu.Unlock() }
 // open is a daemon wired as serve does it, its worker not started.
 func (d *combineData) open(t *testing.T) *combineProc {
 	t.Helper()
+	p := d.openWith(t, config.AnalyticsConfig{})
+	if p.svc == nil {
+		t.Fatal("the usage data did not open")
+	}
+	return p
+}
+
+// openWith is open with this usage data; svc is nil when it is off or does not
+// open.
+func (d *combineData) openWith(t *testing.T, usage config.AnalyticsConfig) *combineProc {
+	t.Helper()
 	st, err := account.Open(filepath.Join(d.data, "accounts.json"), d.data, filepath.Join(d.home, ".claude"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := analytics.New(filepath.Join(d.data, "analytics.db"), analytics.DefaultRoots(d.home, d.data), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.SetHome(d.home)
-	svc.SetBoxState(filepath.Join(d.data, "boxstate"))
-	p := &combineProc{d: d, st: st, svc: svc, sess: &fakeCombineSessions{}}
+	svc, moves := openUsage(config.Config{Analytics: usage}, d.home, d.data)
+	p := &combineProc{d: d, st: st, svc: svc, moves: moves, sess: &fakeCombineSessions{}}
 	live := func(string) bool { p.mu.Lock(); defer p.mu.Unlock(); return p.live }
 	st.SetMemoryMerge(account.MergeHooks{Live: live, Now: func() time.Time {
 		p.mu.Lock()
@@ -196,12 +203,14 @@ func (d *combineData) open(t *testing.T) *combineProc {
 	p.c = newCombiner(st, p.sess, live, d.audit)
 	p.c.token = func() string { return account.TokenID(account.BoxAccount) }
 	p.c.every = 10 * time.Millisecond
-	p.c.paused = svc.Paused
+	p.c.paused = moves.Paused
 	p.close = sync.OnceFunc(func() {
 		if p.stop != nil {
 			p.stop()
 		}
-		svc.Close()
+		if svc != nil {
+			svc.Close()
+		}
 		st.Close()
 	})
 	t.Cleanup(p.close)
@@ -948,9 +957,12 @@ func TestCombineMergesResults(t *testing.T) {
 		t.Fatal("the fixture's ticks do not differ")
 	}
 	p.c.unsaved = 2
-	p.c.save(false, 3, []string{"z", "b"}, []string{"web"})
+	p.c.save(false, account.CombineResult{Waiting: 3, Blocked: account.BlockedUsageData, Taken: []string{"z", "b"}}, []string{"web"})
+	if r := p.st.Personal().Result; r.Waiting != 3 || r.Blocked != account.BlockedUsageData {
+		t.Fatalf("%+v", r)
+	}
 	p.c.unsaved = 1
-	p.c.save(true, 0, []string{"a", "b"}, []string{"api"})
+	p.c.save(true, account.CombineResult{Taken: []string{"a", "b"}}, []string{"api"})
 	r := p.st.Personal().Result
 	r.At = time.Time{}
 	want := account.CombineResult{Chats: 3, Taken: []string{"a", "b", "z"}, KeptAside: []string{"api", "web"}, InheritOff: true}
@@ -961,7 +973,7 @@ func TestCombineMergesResults(t *testing.T) {
 	for i := range 2 * combineNamesMax {
 		many = append(many, fmt.Sprintf("n%03d", i))
 	}
-	p.c.save(true, 0, many, nil)
+	p.c.save(true, account.CombineResult{Taken: many}, nil)
 	if n := len(p.st.Personal().Result.Taken); n != combineNamesMax {
 		t.Fatalf("%d names kept", n)
 	}
@@ -1332,7 +1344,7 @@ func TestCombineStartWithOrder(t *testing.T) {
 	passes := passOrder{p.svc, make(chan bool, 1), &held, p.c}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stop := p.c.startWith(ctx, passes, func(pause box.Pause) { boxPaused = pause != nil && held && !p.c.started.Load() })
+	stop := p.c.startWith(ctx, passes, p.svc.Paused, func(pause box.Pause) { boxPaused = pause != nil && held && !p.c.started.Load() })
 	if !<-passes.started || !boxPaused {
 		t.Fatalf("started before all is set (box pause %v)", boxPaused)
 	}
@@ -1351,26 +1363,21 @@ func TestCombineStartWithOrder(t *testing.T) {
 	combineEventually(t, "the first pass", seen)
 	cancel()
 	stop()
-
-	// Without usage data there is nothing to hold, and the worker runs.
-	p = newCombineData(t).open(t)
-	p.c.paused = nil
-	p.stop = p.c.startWith(context.Background(), nil, func(box.Pause) { t.Error("a pause without usage data") })
-	if err := p.c.Combine("web"); err != nil {
-		t.Fatal(err)
-	}
-	p.waitDone(t)
 }
 
 // What no test runs is serve itself: that it calls both halves, the first with
-// the box layer set, and stops the worker before the usage data closes.
+// the box layer set, hands every mover what openUsage gave, and stops the worker
+// before the usage data closes. What those parts do together is tested by
+// behaviour: TestCombineWithUsageOffCountsOnce and the ones after it.
 func TestServeCallsTheCombineWiring(t *testing.T) {
 	b, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src, at := string(b), 0
-	for _, line := range []string{"mgr.SetBoxes(boxes)", "combine := restoreSessions(", "stopCombine := combine.startWith(", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
+	for _, line := range []string{"mgr.SetBoxes(boxes)", "combine := restoreSessions(",
+		"svc, usage := openUsage(cfg, home, dataDir)", "boxes.SetAdoptHook(usage.CarryOffsets)", "boxPause = boxes.SetPause",
+		"stopCombine := combine.startWith(analyticsCtx, passes, usage.Paused, boxPause)", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {
 			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)
