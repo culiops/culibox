@@ -61,6 +61,10 @@ const NEW_GLOBALS = {
   // app.js calls psStart and psOnSessions bare; palette.js will call openPastSessions and pastResume, and draw its rows from the model.
   "pastmodel.js": { psRows: "function", psButton: "function", psTitle: "function", psSub: "function", psAgo: "function", psSearch: "function", psListPath: "function", psItemPath: "function" },
   "pastpage.js": { openPastSessions: "function", pastResume: "function", psStart: "function", psOnSessions: "function" },
+  // Saved prompts and commands: savedtype.js, savedmenu.js and savedlist.js call these bare; savedmodel.js calls agentPromptGate bare.
+  "savedmodel.js": { svProjectOf: "function", svFor: "function", svFirstLine: "function", svCount: "function", svOffers: "function",
+    svPromptGate: "function", svShellGate: "function", svShellFor: "function" },
+  "reviewmodel.js": { agentPromptGate: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
