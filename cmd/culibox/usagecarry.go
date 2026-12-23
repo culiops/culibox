@@ -192,6 +192,9 @@ func usageDBThere(path string) (bool, error) {
 // usageDoctorRows is one WARN row when the usage database is there and cannot
 // be opened, or when serve said so: chats then stay where they are. Else none.
 func usageDoctorRows(cfg config.Config, dataDir string) []doctor.Result {
+	if _, err := os.Stat(dataDir); errors.Is(err, fs.ErrNotExist) {
+		return nil // CuliBox has not run yet
+	}
 	path := usageDBPath(cfg, dataDir)
 	there, err := usageDBThere(path)
 	if there {

@@ -188,6 +188,12 @@ func TestCombineWithNoUsageDatabase(t *testing.T) {
 	}
 }
 
+func TestUsageDoctorRowsBeforeTheFirstStart(t *testing.T) {
+	if rows := usageDoctorRows(config.Config{}, filepath.Join(t.TempDir(), "none")); len(rows) != 0 {
+		t.Errorf("doctor says %+v", rows)
+	}
+}
+
 // The box side of it, with a real box manager: a fold between two box folders,
 // and the way a box home's chats are carried.
 func TestBoxMovesWithUsageOffCountOnce(t *testing.T) {

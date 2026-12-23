@@ -148,9 +148,10 @@ type usagePasses interface {
 
 // startWith starts the worker, then the usage passes (nil without usage data).
 // A chat moves, on the host and between two box folders (boxPause, nil without a
-// box layer), only in paused: while no pass runs, with its read offsets, and the first pass waits for the worker's
-// first look: it would count a half moved chat under both names. stop ends the
-// worker: before the usage data closes, since a move carries read offsets in it.
+// box layer), only in paused: while no pass runs, and with its read offsets. The
+// first pass waits for the worker's first look: it would count a half moved chat
+// under both names. stop ends the worker: before the usage data closes, since a
+// move carries read offsets in it.
 func (c *combiner) startWith(ctx context.Context, passes usagePasses, paused box.Pause, boxPause func(box.Pause)) (stop func()) {
 	c.paused = paused
 	if passes != nil {
