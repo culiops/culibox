@@ -54,6 +54,24 @@ func TestValidatePrompt(t *testing.T) {
 	}
 }
 
+// A saved prompt may be one word: it is pasted into a running session, never
+// put in argv. Everything else ValidatePrompt refuses, CheckPromptText refuses.
+func TestCheckPromptText(t *testing.T) {
+	for _, p := range []string{"continue", "doctor", "fix the build", "a\n\tb", exactLenPrompt(maxPromptBytes)} {
+		if err := CheckPromptText(p); err != nil {
+			t.Errorf("CheckPromptText(%.30q) = %v, want nil", p, err)
+		}
+	}
+	for _, p := range []string{"", " \n ", "esc \x1b[31m", "a\rb", "zero\u200bwidth", "bad \xff", exactLenPrompt(maxPromptBytes + 1)} {
+		if err := CheckPromptText(p); !errors.Is(err, ErrBadPrompt) {
+			t.Errorf("CheckPromptText(%.30q) = %v, want ErrBadPrompt", p, err)
+		}
+	}
+	if err := ValidatePrompt("continue"); !errors.Is(err, ErrBadPrompt) {
+		t.Errorf("ValidatePrompt(continue) = %v, want ErrBadPrompt", err)
+	}
+}
+
 // exactLenPrompt builds a multi-word, no-leading/trailing-whitespace prompt of
 // exactly n bytes, so the maxPromptBytes boundary can be pinned exactly
 // without the one-bare-word rule or TrimSpace shifting the count.

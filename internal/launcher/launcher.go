@@ -183,12 +183,23 @@ var resumeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
 // SpawnSpec.Resume, so a caller can refuse before it prepares anything.
 func ValidResumeID(s string) bool { return resumeIDRe.MatchString(s) }
 
-// ValidatePrompt accepts a first message: non-empty once trimmed, at most
-// maxPromptBytes, valid UTF-8, no control characters except newline and tab,
-// no Unicode format characters (bidi overrides, zero-width joiners, …,
-// consistent with the transcript display sanitising in commit 9900d74), and
+// ValidatePrompt accepts a first message: what CheckPromptText accepts, and
 // more than one bare word.
 func ValidatePrompt(p string) error {
+	if err := CheckPromptText(p); err != nil {
+		return err
+	}
+	if oneWordRe.MatchString(strings.TrimSpace(p)) {
+		return fmt.Errorf("%w: a single word can be read as a claude subcommand — add a few more words", ErrBadPrompt)
+	}
+	return nil
+}
+
+// CheckPromptText accepts prompt text: non-empty once trimmed, at most
+// maxPromptBytes, valid UTF-8, no control characters except newline and tab,
+// and no Unicode format characters (bidi overrides, zero-width joiners, …,
+// consistent with the transcript display sanitising in commit 9900d74).
+func CheckPromptText(p string) error {
 	t := strings.TrimSpace(p)
 	switch {
 	case t == "":
@@ -205,9 +216,6 @@ func ValidatePrompt(p string) error {
 		if unicode.Is(unicode.Cf, r) {
 			return fmt.Errorf("%w: it contains a Unicode format character", ErrBadPrompt)
 		}
-	}
-	if oneWordRe.MatchString(t) {
-		return fmt.Errorf("%w: a single word can be read as a claude subcommand — add a few more words", ErrBadPrompt)
 	}
 	return nil
 }
