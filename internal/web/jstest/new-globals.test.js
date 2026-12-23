@@ -14,6 +14,8 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
+  // The menus that offer saved items call these; the rest of savedtype.js is its own.
+  "savedtype.js": { svTypePrompt: "function", svTypeCommand: "function", svPasteNow: "function", svHoldEnter: "function", SV_SHELL_WAIT_MS: "number" },
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", reachLeftOut: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
     // The named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.

@@ -9962,9 +9962,11 @@ const shellSpawning = new WeakSet();
 // label: the text the trigger shows while pending. Icon-sized buttons (the dock
 // "+", the "+sh" chip) pass "…" so they do not grow into a sentence; if a re-render
 // detaches the trigger, the wait is a toast, which always reads "Starting shell…".
+//
+// It answers the new session once it is shown, or null when there is none (refused, already starting, or a question is on screen).
 async function spawnShellIn(cell, placement = "dock", trigger, label = "Starting shell…") {
-  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return;
-  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return;
+  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return null;
+  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return null;
   if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false), "Starting shell…");
   return spawnShellRun(cell, placement, true);
 }
@@ -9978,14 +9980,14 @@ async function spawnShellRun(cell, placement, toastWait) {
     // withholds it once a stored profile takes over the seed's name, and profiles
     // can be created after this page loaded.
     const profile = await currentShellProfile();
-    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return; }
+    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return null; }
     const neighbour = await resolveCellNeighbour(cell);
     const plan = shellSpawnPlan(neighbour);
     if (plan.mode === "form") {
       // Nothing to sit beside: there is no context to inherit, so let the user
       // choose one rather than guessing a directory that may not be containable.
       openSpawnDialog(profile);
-      return;
+      return null;
     }
     const done = toastWait ? pendingToast("Starting shell…") : () => {};
     let s;
@@ -10005,7 +10007,7 @@ async function spawnShellRun(cell, placement, toastWait) {
     if (route === "tab" || route === "own") {
       if (alive) setFocusedCell(cell);
       openTerminal(s.id, s.name, route === "own" ? { newPane: true } : undefined);
-      return;
+      return s;
     }
     // "dock" names no side: the session's dock keeps its own (#431). Only a
     // named side (+ Shell right) sets it.
@@ -10014,16 +10016,18 @@ async function spawnShellRun(cell, placement, toastWait) {
     // flattened to its parent). No pane holds it (e.g. "+ Shell" in a shell's
     // own pane whose agent is closed): open the parent and dock beside it, as a
     // sidebar click does, so a dock's host is always the shell's parent.
-    if (dockShellBesideParent(s, side)) return;
+    if (dockShellBesideParent(s, side)) return s;
     revealShell(s.id);
     const host = dockHolding(s.id);
     if (host && side) host.setDockPlacement(side);
     else if (!terminalTabFor(s.id)) openTerminal(s.id, s.name); // not in the list yet: never leave it unshown
+    return s;
   } catch (e) {
     // 403 / 404 / 409 carry the server's sentence ("no shell profile").
     const f = toastFailText("start a shell", e);
     showToast("Shell failed: " + e.message, { error: true, human: f.text, detail: f.detail });
     if (spawnRefusedLocked(e.status, e.code)) refreshStore();
+    return null;
   } finally {
     shellSpawning.delete(cell);
   }
