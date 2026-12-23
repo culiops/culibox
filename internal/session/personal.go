@@ -31,6 +31,10 @@ type PersonalHooks struct {
 	// Dir is the config folder Host sessions of the old name ran in, "" when
 	// not combined.
 	Dir func() string
+	// Default is the default config folder, where the mover brings the chats: not
+	// ~/.claude when serve runs with a CLAUDE_CONFIG_DIR of its own. nil or "" is
+	// ~/.claude.
+	Default func() string
 	// MoveNow moves the chat sid out of Dir into the default config folder.
 	MoveNow func(ctx context.Context, sid string) error
 }
@@ -57,6 +61,20 @@ func (m *Manager) personalDir() string {
 		return ""
 	}
 	return h.Dir()
+}
+
+// defaultClaudeDir is PersonalHooks.Default, else ~/.claude in home; "" when
+// neither is known.
+func (m *Manager) defaultClaudeDir(home string) string {
+	if h := m.personal.Load(); h != nil && h.Default != nil {
+		if d := h.Default(); d != "" {
+			return d
+		}
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
 }
 
 // canonicalAccount is the account name to show and record for name. A name that

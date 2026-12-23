@@ -34,9 +34,12 @@ type CombineResult struct {
 	Waiting int      `json:"waiting"`
 	Taken   []string `json:"taken,omitempty"`
 	// InheritOff: the two accounts differed on the inherit tick, so it is off.
-	InheritOff bool      `json:"inherit_off"`
-	KeptAside  []string  `json:"kept_aside,omitempty"`
-	At         time.Time `json:"at,omitzero"`
+	InheritOff bool     `json:"inherit_off"`
+	KeptAside  []string `json:"kept_aside,omitempty"`
+	// NotesLeft counts the projects whose memory notes are still in claude-box's
+	// folder. culibox doctor says why.
+	NotesLeft int       `json:"notes_left,omitempty"`
+	At        time.Time `json:"at,omitzero"`
 }
 
 // Personal is PersonalFile.
@@ -126,22 +129,25 @@ func (s *Store) writePersonalLocked(p Personal) error {
 	if err := writeFileAtomic(s.root, PersonalFile, b, 0o600); err != nil {
 		return fmt.Errorf("account: writing %s: %w", PersonalFile, err)
 	}
-	s.personal = p
+	s.personal.Store(&p)
 	return nil
 }
 
-// Personal is the pointer and the Combine record.
+// personalNow is what PersonalFile says, as the last write left it. It takes no
+// lock: the session list asks under a lock of its own, once a second, and s.mu is
+// held for a whole memory merge. What it returns shares its slices: clone them
+// before a change.
+func (s *Store) personalNow() Personal { return *s.personal.Load() }
+
+// Personal is the pointer and the Combine record. Like Canonical and
+// CombinedDir it never waits for the Store's lock.
 func (s *Store) Personal() Personal {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.personal.clone()
+	return s.personalNow().clone()
 }
 
 // Canonical is Personal.Canonical.
 func (s *Store) Canonical(name string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.personal.Canonical(name)
+	return s.personalNow().Canonical(name)
 }
 
 // DefaultTokenID is the store id a new token for default is saved under: the
@@ -149,8 +155,8 @@ func (s *Store) Canonical(name string) string {
 func (s *Store) DefaultTokenID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.personal.TokenSecret != "" {
-		return s.personal.TokenSecret
+	if s.personalNow().TokenSecret != "" {
+		return s.personalNow().TokenSecret
 	}
 	return TokenID(Default)
 }
@@ -160,10 +166,10 @@ func (s *Store) DefaultTokenID() string {
 func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id != "" && !defaultTokenAllowed(id, s.personal.Combined) {
+	if id != "" && !defaultTokenAllowed(id, s.personalNow().Combined) {
 		return Resolved{}, fmt.Errorf("account: the default account cannot use the store value %q", id)
 	}
-	p := s.personal
+	p := s.personalNow()
 	p.TokenSecret = id
 	if err := s.writePersonalLocked(p); err != nil {
 		return Resolved{}, err
@@ -179,17 +185,18 @@ func (s *Store) initShapedLocked() (Account, bool) {
 }
 
 func (s *Store) combineOfferLocked() string {
-	if _, ok := s.initShapedLocked(); !ok || s.personal.Combined {
+	if _, ok := s.initShapedLocked(); !ok || s.personalNow().Combined || s.defaultInAccounts() {
 		return ""
 	}
-	if s.personal.KeptSeparate {
+	if s.personalNow().KeptSeparate {
 		return "separate"
 	}
 	return "offer"
 }
 
 // CombineOffer is "offer" (not answered), "separate" (kept separate) or ""
-// (no claude-box as init made it, or already combined).
+// (no claude-box as init made it, already combined, or the default config
+// folder is one of an account).
 func (s *Store) CombineOffer() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,7 +210,7 @@ func (s *Store) KeepSeparate() error {
 	if s.combineOfferLocked() == "" {
 		return errors.New("account: there is no claude-box account to keep separate")
 	}
-	p := s.personal
+	p := s.personalNow()
 	p.KeptSeparate = true
 	return s.writePersonalLocked(p)
 }
@@ -213,27 +220,32 @@ func (s *Store) KeepSeparate() error {
 // When the two accounts differ on the inherit tick, default's is turned off and
 // inheritOff is true. That is saved before the tick file is written, and the
 // record that combines comes last: a call stopped between those writes is
-// completed by the next one, which still reports inheritOff. Once combined it
-// changes nothing.
+// completed by the next one, which still reports inheritOff, unless the tick was
+// turned on again since. Once combined it changes nothing.
 func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	if tokenID != "" && !defaultTokenAllowed(tokenID, true) {
 		return false, fmt.Errorf("account: the default account cannot use the store value %q", tokenID)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.personal.Combined {
-		return s.personal.Result.InheritOff, nil
+	if s.personalNow().Combined {
+		return s.personalNow().Result.InheritOff, nil
 	}
 	box, ok := s.initShapedLocked()
 	if !ok {
 		return false, errors.New("account: there is no claude-box account to combine")
 	}
+	if s.defaultInAccounts() {
+		return false, fmt.Errorf("account: the default config folder %s is inside the accounts folder", s.defaultDir)
+	}
+	was := s.defaultInherit
 	differ := box.InheritPersonal != s.defaultInherit
-	inheritOff = s.personal.Result.InheritOff || differ
+	// What a stopped call said counts only while the tick is still off.
+	inheritOff = differ || s.personalNow().Result.InheritOff && !s.defaultInherit
 	if differ {
 		// After the tick write the two can be equal, so say it first. Combined
 		// stays false: this alone changes nothing.
-		saved := s.personal
+		saved := s.personalNow()
 		saved.Result.InheritOff = true
 		if err := s.writePersonalLocked(saved); err != nil {
 			return false, err
@@ -242,10 +254,18 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 			return false, err
 		}
 	}
-	p := s.personal
+	p := s.personalNow()
 	p.Combined, p.CombinedAt, p.KeptSeparate = true, time.Now().UTC(), false
 	p.TokenSecret, p.Done, p.Result = tokenID, false, CombineResult{InheritOff: inheritOff}
+	if beforeCombinedRecord != nil {
+		beforeCombinedRecord()
+	}
 	if err := s.writePersonalLocked(p); err != nil {
+		if s.defaultInherit != was { // the caller says nothing was changed
+			if berr := s.writeDefaultInheritLocked(was); berr != nil {
+				log.Printf("account: default's inherit tick stays off after a Combine that failed: %v", berr)
+			}
+		}
 		return false, err
 	}
 	return inheritOff, nil
@@ -256,22 +276,55 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 func (s *Store) SaveCombineResult(done bool, r CombineResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.personal.Combined {
+	if !s.personalNow().Combined {
 		return errors.New("account: not combined")
 	}
-	p := s.personal
+	p := s.personalNow()
 	r.InheritOff = r.InheritOff || p.Result.InheritOff
 	p.Done, p.Result = done, r
 	p = p.clone()
 	return s.writePersonalLocked(p)
 }
 
+// DefaultDir is the default account's config folder. It takes no lock.
+func (s *Store) DefaultDir() string { return s.defaultDir }
+
+// defaultInAccounts reports whether the default config folder is, or is inside,
+// the accounts folder: serve was started with an account's CLAUDE_CONFIG_DIR. An
+// account's memory would then be merged into itself or into another account's.
+func (s *Store) defaultInAccounts() bool {
+	accounts, err := os.Stat(s.accountsRoot)
+	if err != nil || s.defaultDir == "" {
+		return false
+	}
+	p, err := filepath.Abs(s.defaultDir)
+	if err != nil {
+		return false
+	}
+	// Folder by folder up, by what each is: a link, or another letter case on a
+	// disk that ignores it, is the same folder. A part that is missing is skipped.
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		if fi, err := os.Stat(p); err == nil && os.SameFile(fi, accounts) {
+			return true
+		}
+		up := filepath.Dir(p)
+		if up == p {
+			return false
+		}
+		p = up
+	}
+}
+
+// beforeCombinedRecord lets a test act between the tick write and the record.
+var beforeCombinedRecord func()
+
 // CombinedDir is the config dir the combined claude-box ran in, "" when not
 // combined.
 func (s *Store) CombinedDir() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.personal.Combined {
+	if !s.personalNow().Combined {
 		return ""
 	}
 	return filepath.Join(s.Root(BoxAccount), "claude")

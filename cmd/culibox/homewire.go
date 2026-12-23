@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,7 +33,7 @@ const homePathsShown = 5
 func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.HomeCopy {
 	var n clone.NotesResult
 	if h.env.DefaultDir != "" {
-		n = clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir)
+		n = clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir, h.placeNotes)
 	} else {
 		// bundle_source "off": a record left by a spawn with memory names no host dir from now on.
 		clone.MemoryOff(h.dataDir, h.env.StateRoot, c.Dir)
@@ -185,14 +186,18 @@ func auditNames(list []string, total int) string {
 func memoryDefaultDir(cfg config.Config) string { return bundleSourceOf(cfg) }
 
 // memoryMergeHooks are the serve-only hooks of the split-memory merge (#459):
-// an account is live while any of its sessions on the host tier has not
-// exited (a running Claude Code would write into the folder being moved), and
-// each merged project is one memory_merge audit row naming only counts.
-func memoryMergeHooks(list func() []session.Info, rec func(broker.CredEvent) error) account.MergeHooks {
+// an account is live while a session on the host tier that runs in its config
+// folder (dirOf) has not exited: a running Claude Code would write into the
+// folder being moved. The folder is asked, not the session's account: once
+// claude-box is combined into default, a session still running in its folder is
+// shown on default. Each merged project is one memory_merge audit row naming
+// only counts.
+func memoryMergeHooks(list func() []session.Info, dirOf func(account string) string, rec func(broker.CredEvent) error) account.MergeHooks {
 	return account.MergeHooks{
 		Live: func(name string) bool {
+			dir := filepath.Clean(dirOf(name))
 			for _, i := range list() {
-				if i.Account == name && i.Runtime != config.RuntimeBox && !i.Exited {
+				if i.ConfigDir != "" && filepath.Clean(i.ConfigDir) == dir && i.Runtime != config.RuntimeBox && !i.Exited {
 					return true
 				}
 			}

@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// ErrIngestBusy is returned by Ingest when a pass is already running. Ingestion
-// MUST be serialized: the read offset is loaded outside the write transaction, so
+// ErrIngestBusy is returned by Ingest when a pass is already running, or none
+// may run yet (HoldUntil). Ingestion MUST be serialized: the read offset is loaded outside the write transaction, so
 // two overlapping passes would both start from the same offset and additively
 // upsert the same bytes twice — silent, irreversible double-counting.
 var ErrIngestBusy = errors.New("analytics: ingest already running")
@@ -32,6 +32,7 @@ type Service struct {
 	// A channel, so Paused can wait with a context and is next in line: passes
 	// run back to back cannot starve it.
 	pass chan struct{}
+	hold <-chan struct{} // HoldUntil; nil: no hold
 
 	// resolveEnv reads the live profiles and clone dirs; nil resolves from a zero env.
 	resolveEnv func() ResolveEnv
@@ -253,12 +254,24 @@ func (s *Service) spellings(path string, roots []string) []string {
 	}
 }
 
+// HoldUntil lets no pass run before over is closed: Ingest returns ErrIngestBusy
+// and Start waits. Paused does not: what holds the passes off may be moving
+// transcripts. Call it before Start.
+func (s *Service) HoldUntil(over <-chan struct{}) { s.hold = over }
+
 // Ingest runs one full pass over all roots. It is serialized: a call made while
 // another pass is running, or Paused, returns ErrIngestBusy immediately rather than racing it
 // (which would double-count — see ErrIngestBusy). Concurrent READS are unaffected
 // (SQLite WAL). Both the daily ticker and the POST /ingest handler funnel here, so
 // a "Re-scan" click during the multi-minute startup scan is refused, not raced.
 func (s *Service) Ingest() (IngestStats, error) {
+	if s.hold != nil {
+		select {
+		case <-s.hold:
+		default:
+			return IngestStats{}, ErrIngestBusy
+		}
+	}
 	select {
 	case s.pass <- struct{}{}:
 	default:
@@ -360,6 +373,15 @@ func (s *Service) countBelow(path string) {
 // Start runs an initial ingest, then re-ingests every interval until ctx is done.
 // It blocks; run it in its own goroutine.
 func (s *Service) Start(ctx context.Context) {
+	if s.hold != nil {
+		select {
+		case <-s.hold:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	stats, _ := s.Ingest()
 	log.Printf("analytics: initial ingest — %d files, %d scanned, %d bytes, %d errors",
 		stats.Files, stats.Scanned, stats.BytesRead, stats.Errors)

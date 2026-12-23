@@ -523,6 +523,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("secrets: %v", err)
 	}
 	lnch.SetAccountTokenStore(acctTokenStore)
+	tokenPresence := func(a account.Account) (secretchain.Presence, error) {
+		return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
+	}
+	tokenSaved := func(a account.Account) (time.Time, bool) {
+		return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
+	}
 	ptCopies := storerefs.PlaintextCopies(cfg, tokenAccounts(accts.List()), vstore, os.LookupEnv)
 	logPlaintextCopies(ptCopies)
 
@@ -957,17 +963,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the counters with them, so a lost session-ids.json cannot make a new
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
-	if err := mgr.Reconcile(); err != nil {
-		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
-	}
-	// Split project memory of inheriting accounts is merged into the default
-	// account's (#459). A migration: serve only, after the upgrade backup, and
-	// after Reconcile so the host sessions that survived the restart count as
-	// live. From here on, inherit-on and a host spawn merge too.
-	accts.SetMemoryMerge(memoryMergeHooks(mgr.List, storeAudit.RecordCred))
-	for _, o := range accts.MergeSplitMemory() {
-		log.Print(o.LogLine())
-	}
+	combine := restoreSessions(mgr, accts, h, storeAudit.RecordCred) // its Reconcile looks at the box layer set above
+	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own
 	// Reconcile, which stops the boxes with no live session, runs later
@@ -1245,12 +1242,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		Accounts:  accts,
 		HostLogin: lnch.DefaultHostLogin,
-		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
-			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
-		},
-		AccountTokenSaved: func(a account.Account) (time.Time, bool) {
-			return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
-		},
+		Combiner:  combine,
+
+		AccountTokenPresence: tokenPresence,
+		AccountTokenSaved:    tokenSaved,
 		// The credentials screen's legacy-secret status: presence only, no value.
 		SecretCheck:         resolver.Check,
 		SecretStoredOutside: resolver.StoredOutsideSources,
@@ -1406,7 +1401,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			if boxes != nil {
 				convKey = boxes.ConversationsKeyFor
 			}
-			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, runtime.GOOS == "darwin"))
+			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, otherAccountName(accts.Canonical), runtime.GOOS == "darwin"))
 			analyticsSvc = svc
 			srv.Analytics = svc
 			srv.PricesState = catalogPrices.get
@@ -1468,9 +1463,18 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// its context is cancelled on shutdown below.
 	analyticsCtx, analyticsCancel := context.WithCancel(context.Background())
 	defer analyticsCancel()
-	if analyticsSvc != nil {
-		go analyticsSvc.Start(analyticsCtx)
+	if boxes != nil {
+		combine.kept = combineKeptAside(layer.stateRoot, cfg.BoxInstance(), boxes.HasState)
 	}
+	var passes usagePasses // never a nil *analytics.Service
+	if analyticsSvc != nil {
+		passes = analyticsSvc
+	}
+	var boxPause func(box.Pause)
+	if boxes != nil {
+		boxPause = boxes.SetPause
+	}
+	stopCombine := combine.startWith(analyticsCtx, passes, boxPause)
 
 	// Record /clear conversations for every live claude session even with no
 	// browser open; stops with the same context.
@@ -1528,6 +1532,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		DetachAll:     mgr.DetachAll,
 		StopAnalytics: func() {
 			analyticsCancel()
+			stopCombine() // before the usage data closes: a move carries read offsets in it
 			if analyticsSvc != nil {
 				_ = analyticsSvc.Close()
 			}

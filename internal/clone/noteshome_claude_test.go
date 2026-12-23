@@ -60,7 +60,7 @@ func (f notesFx) hostNote(t *testing.T, name, body string) {
 	}
 }
 
-func (f notesFx) run() NotesResult { return NotesHome(f.data, f.state, f.dir) }
+func (f notesFx) run() NotesResult { return NotesHome(f.data, f.state, f.dir, nil) }
 
 func (f notesFx) ledger(t *testing.T) map[string]noteEntry {
 	t.Helper()
@@ -530,7 +530,7 @@ func TestNotesHomeOnceAfterTheAccountIsCombined(t *testing.T) {
 	}
 	boxMem := f.convMemory("claude-box")
 	mustWrite(t, filepath.Join(boxMem, "n.md"), "a note\n")
-	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 1 || r.Error != "" {
+	if r := NotesHome(e.DataDir, f.state, f.dir, nil); r.Copied != 1 || r.Error != "" {
 		t.Fatalf("first run: %+v", r)
 	}
 	// The merge brings the account's memory into the default one.
@@ -543,11 +543,164 @@ func TestNotesHomeOnceAfterTheAccountIsCombined(t *testing.T) {
 	if rec, err := readMemRecord(e.DataDir, f.key("claude-box")); err != nil || rec.Source != def || rec.Notes["n.md"].Host != "n.md" {
 		t.Fatalf("record = %+v %v", rec, err)
 	}
-	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 0 || r.Error != "" {
+	if r := NotesHome(e.DataDir, f.state, f.dir, nil); r.Copied != 0 || r.Error != "" {
 		t.Fatalf("the note came home again: %+v", r)
 	}
 	mustWrite(t, filepath.Join(boxMem, "new.md"), "another\n")
-	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 1 || mustRead(t, filepath.Join(def, "new.md")) != "another\n" {
+	if r := NotesHome(e.DataDir, f.state, f.dir, nil); r.Copied != 1 || mustRead(t, filepath.Join(def, "new.md")) != "another\n" {
 		t.Fatalf("a new note: %+v", r)
+	}
+}
+
+// movedFx is a box whose record names a folder of an account that was combined:
+// its notes go to def now, and old may still hold notes that are not merged.
+func movedFx(t *testing.T) (f notesFx, def string, run func() NotesResult) {
+	t.Helper()
+	f = newNotesFx(t)
+	def = filepath.Join(t.TempDir(), "projects", f.slug, "memory")
+	old := f.source
+	return f, def, func() NotesResult {
+		return NotesHome(f.data, f.state, f.dir, func(source string, write func(dir, old string) error) error {
+			if source != old && source != def {
+				t.Errorf("asked for %s", source)
+			}
+			return write(def, old)
+		})
+	}
+}
+
+func (f notesFx) account(t *testing.T, name string) {
+	t.Helper()
+	if err := updateMemRecord(f.data, f.key, func(r *memRecord) error { r.Account = name; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func noteNames(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		if e.Name() != "MEMORY.md" {
+			out = append(out, e.Name())
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// The place is where the note goes, and what the record says from then on; the
+// old folder being a link, as a merge leaves it, is nothing to refuse.
+func TestNotesHomeGoesWhereTheMemoryIsNow(t *testing.T) {
+	f, def, run := movedFx(t)
+	if err := os.MkdirAll(filepath.Dir(f.source), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(def, f.source); err != nil {
+		t.Fatal(err)
+	}
+	f.boxNote(t, "fact.md", "a fact\n")
+	for i, want := range []int{1, 0} {
+		if r := run(); r.Copied != want || r.Error != "" {
+			t.Fatalf("run %d: %+v", i, r)
+		}
+	}
+	if got := mustRead(t, filepath.Join(def, "fact.md")); got != "a fact\n" {
+		t.Fatalf("fact.md = %q", got)
+	}
+	if r, err := readMemRecord(f.data, f.key); err != nil || r.Source != def {
+		t.Fatalf("record = %+v, %v", r, err)
+	}
+}
+
+// The person's own link at the new place is followed, as a spawn follows it.
+func TestNotesHomeFollowsALinkAtTheNewPlace(t *testing.T) {
+	f, def, run := movedFx(t)
+	real := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(def), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, def); err != nil {
+		t.Fatal(err)
+	}
+	f.boxNote(t, "fact.md", "a fact\n")
+	if r := run(); r.Copied != 1 || r.Error != "" {
+		t.Fatalf("%+v", r)
+	}
+	if got := mustRead(t, filepath.Join(real, "fact.md")); got != "a fact\n" {
+		t.Fatalf("fact.md = %q", got)
+	}
+}
+
+// A note that is home in the old folder and changes in the box before that
+// folder is merged: both places get the new text under the name the merge gives
+// it, so the merge finds nothing to add.
+func TestNotesHomeChangedNoteBeforeTheMerge(t *testing.T) {
+	for name, tc := range map[string]struct{ there, want string }{
+		"the name is free":  {"", "fact.md"},
+		"the name is taken": {"the host's own\n", "fact.claude-box.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, def, run := movedFx(t)
+			f.boxNote(t, "fact.md", "one\n")
+			if r := f.run(); r.Copied != 1 { // before Combine
+				t.Fatalf("%+v", r)
+			}
+			f.account(t, "claude-box")
+			all := tc.want
+			if tc.there != "" {
+				mustWrite(t, filepath.Join(def, "fact.md"), tc.there)
+				all = "fact.claude-box.md fact.md"
+			}
+			f.boxNote(t, "fact.md", "two\n")
+			if r := run(); r.Copied != 1 || r.Error != "" {
+				t.Fatalf("%+v", r)
+			}
+			if got := mustRead(t, filepath.Join(def, tc.want)); got != "two\n" {
+				t.Fatalf("%s = %q", tc.want, got)
+			}
+			if got := f.hostRead(t, "fact.md"); got != "two\n" {
+				t.Fatalf("the old folder's = %q", got)
+			}
+			if got := noteNames(t, def); got != all {
+				t.Fatalf("notes = %s", got)
+			}
+			f.boxNote(t, "fact.md", "three\n")
+			if r := run(); r.Copied != 1 || noteNames(t, def) != all || mustRead(t, filepath.Join(def, tc.want)) != "three\n" ||
+				f.hostRead(t, "fact.md") != "three\n" {
+				t.Fatalf("changed again: %+v, %s", r, noteNames(t, def))
+			}
+		})
+	}
+}
+
+// The merge gave the note another name, since its own was taken: a later change
+// goes into that file, not into a second one.
+func TestNotesHomeChangedNoteTheMergeRenamed(t *testing.T) {
+	f, def, run := movedFx(t)
+	f.boxNote(t, "fact.md", "one\n")
+	if r := f.run(); r.Copied != 1 {
+		t.Fatalf("%+v", r)
+	}
+	f.account(t, "claude-box")
+	mustWrite(t, filepath.Join(def, "fact.md"), "the host's own\n")
+	mustWrite(t, filepath.Join(def, "fact.claude-box.md"), "one\n")
+	if err := os.RemoveAll(f.source); err != nil {
+		t.Fatal(err)
+	}
+	f.boxNote(t, "fact.md", "two\n")
+	if r := run(); r.Copied != 1 || r.Error != "" {
+		t.Fatalf("%+v", r)
+	}
+	if got := noteNames(t, def); got != "fact.claude-box.md fact.md" {
+		t.Fatalf("notes = %s", got)
+	}
+	if a, b := mustRead(t, filepath.Join(def, "fact.md")), mustRead(t, filepath.Join(def, "fact.claude-box.md")); a != "the host's own\n" || b != "two\n" {
+		t.Fatalf("fact.md %q, fact.claude-box.md %q", a, b)
+	}
+	if got := f.ledger(t)["fact.md"].Host; got != "fact.claude-box.md" {
+		t.Fatalf("the ledger names %q", got)
 	}
 }

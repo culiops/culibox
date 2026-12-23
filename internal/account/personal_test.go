@@ -431,6 +431,32 @@ func TestRecordCombinedKeepsInheritOff(t *testing.T) {
 	}
 }
 
+// A stopped call said the tick was turned off, then the person turned it on
+// again on both accounts: nothing is off, so the result must not say it.
+func TestRecordCombinedForgetsAnOldInheritOff(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	block := filepath.Join(data, DefaultAccountFile+".tmp")
+	mustDir(t, block)
+	if _, err := s.RecordCombined(boxID); err == nil || !s.Personal().Result.InheritOff {
+		t.Fatalf("the blocked write: %v, %+v", err, s.Personal().Result)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	s = reopen(t, s, data)
+	if _, err := s.Update(BoxAccount, boxID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetDefaultInherit(true); err != nil {
+		t.Fatal(err)
+	}
+	off, err := s.RecordCombined(boxID)
+	if r, _ := s.Resolve(Default); err != nil || off || s.Personal().Result.InheritOff || !r.InheritPersonal {
+		t.Fatalf("RecordCombined = %v, %v; result %+v, tick %v", off, err, s.Personal().Result, r.InheritPersonal)
+	}
+}
+
 // What is saved before the tick write combines nothing.
 func TestSavedInheritOffAloneHasNoEffect(t *testing.T) {
 	s, data := newStore(t)
@@ -545,10 +571,20 @@ func TestOwnsStoreTokenDefault(t *testing.T) {
 
 // The memory merge takes a combined claude-box whatever its tick, and not
 // before it is combined.
+func mergeCombined(t *testing.T) func(*Store) []MergeOutcome {
+	return func(s *Store) []MergeOutcome {
+		t.Helper()
+		outs, err := s.MergeCombinedMemory()
+		if err != nil {
+			t.Error(err)
+		}
+		return outs
+	}
+}
+
 func TestMergeCombinedClaudeBox(t *testing.T) {
 	for name, run := range map[string]func(*Store) []MergeOutcome{
-		"MergeSplitMemory":    (*Store).MergeSplitMemory,
-		"MergeCombinedMemory": (*Store).MergeCombinedMemory,
+		"MergeCombinedMemory": mergeCombined(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, data := newStore(t)
@@ -601,16 +637,71 @@ func TestMergeCombinedMemoryLiveAndAlone(t *testing.T) {
 	if _, err := s.RecordCombined(boxID); err != nil {
 		t.Fatal(err)
 	}
-	if outs := s.MergeCombinedMemory(); outs != nil {
+	if outs, err := s.MergeCombinedMemory(); outs != nil || err != nil {
 		t.Fatalf("without hooks: %+v", outs)
 	}
 	var a auditRec
 	s.SetMemoryMerge(hooks(&a, func(string) bool { return true }))
-	outs := s.MergeCombinedMemory()
-	if len(outs) != 1 || outs[0].Account != BoxAccount || outs[0].Reason != reasonLive {
+	outs := mergeCombined(t)(s)
+	if len(outs) != 1 || outs[0].Account != BoxAccount || outs[0].Reason != ReasonLive {
 		t.Fatalf("outcomes = %+v", outs)
 	}
-	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != reasonLive {
+	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != ReasonLive {
 		t.Errorf("status = %v", st)
 	}
+	if outs := s.MergeSplitMemory(); len(outs) != 1 || outs[0].Account != "work" {
+		t.Errorf("MergeSplitMemory: %+v", outs)
+	}
+	if st := readStatus(t, data); len(st) != 2 || st["claude-box/s"].Reason != ReasonLive {
+		t.Errorf("status after it = %v", st)
+	}
+}
+
+// The session list asks these every second under the session manager's lock,
+// and a memory merge holds the Store's lock from start to end: they must not
+// wait for it, and still say what the last write said.
+func TestPersonalAnswersWhileTheStoreIsLocked(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	ask := func(when, canonical, dir string, chats int) {
+		t.Helper()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if got := s.Canonical(BoxAccount); got != canonical {
+				t.Errorf("%s: Canonical = %q, want %q", when, got, canonical)
+			}
+			if got := s.CombinedDir(); got != dir {
+				t.Errorf("%s: CombinedDir = %q, want %q", when, got, dir)
+			}
+			if got := s.Personal(); got.Combined != (dir != "") || got.Result.Chats != chats {
+				t.Errorf("%s: Personal = %+v", when, got)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: waited for the Store's lock", when)
+		}
+	}
+	old := filepath.Join(s.Root(BoxAccount), "claude")
+	ask("before", BoxAccount, "", 0)
+	if _, err := s.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	ask("combined", Default, old, 0)
+	if err := s.SaveCombineResult(true, CombineResult{Chats: 3}); err != nil {
+		t.Fatal(err)
+	}
+	ask("result saved", Default, old, 3)
+	// A write that fails changes nothing.
+	mustDir(t, filepath.Join(data, PersonalFile+".tmp"))
+	if err := s.SaveCombineResult(true, CombineResult{Chats: 4}); err == nil {
+		t.Fatal("the blocked write: no error")
+	}
+	ask("write failed", Default, old, 3)
+	s = reopen(t, s, data)
+	ask("opened again", Default, old, 3)
 }

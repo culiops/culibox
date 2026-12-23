@@ -471,7 +471,7 @@ func TestMergeBadStatusFileKeptAside(t *testing.T) {
 	if got := readStr(t, filepath.Join(data, mergeStatusFile+".bad")); got != "not json" {
 		t.Fatalf(".bad = %q", got)
 	}
-	if st := readStatus(t, data); st["work/s"].Reason != reasonLive {
+	if st := readStatus(t, data); st["work/s"].Reason != ReasonLive {
 		t.Fatalf("status = %v", st)
 	}
 }

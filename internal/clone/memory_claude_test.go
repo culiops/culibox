@@ -422,7 +422,7 @@ func TestPrepareMemoryTurnedOffClearsBlockAndRecord(t *testing.T) {
 		t.Fatalf("record = %+v %v, want no source", rec, err)
 	}
 	mustWrite(t, filepath.Join(f.convMemory(""), "fact.md"), "box fact\n")
-	if res := NotesHome(e.DataDir, e.StateRoot, f.dir); res.Copied != 0 || res.Error != "" {
+	if res := NotesHome(e.DataDir, e.StateRoot, f.dir, nil); res.Copied != 0 || res.Error != "" {
 		t.Errorf("NotesHome = %+v, want nothing and no error", res)
 	}
 }

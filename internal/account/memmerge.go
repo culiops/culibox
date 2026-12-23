@@ -29,8 +29,8 @@ const (
 	// mergeBackupPrefix names <data>/backups/memory-merge-<YYYY-MM-DD>. It must
 	// never end in upgradebackup's "-<UTC stamp>", or its retention removes it.
 	mergeBackupPrefix = "memory-merge-"
-	// reasonLive is why an account with a running host session is skipped.
-	reasonLive = "a host session of this account is running"
+	// ReasonLive is why an account with a running host session is skipped.
+	ReasonLive = "a host session of this account is running"
 	// statusReadMax caps the status file a reader loads.
 	statusReadMax = 1 << 20
 )
@@ -116,12 +116,13 @@ func (s *Store) currentMerge() *MergeHooks {
 // mergeableLocked reports whether a's memory should be the default's: a Claude
 // account that inherits, or the combined claude-box whatever its tick.
 func (s *Store) mergeableLocked(a Account) bool {
-	return a.Provider == ProviderClaude && (a.InheritPersonal || s.personal.Canonical(a.Name) == Default)
+	return a.Provider == ProviderClaude && (a.InheritPersonal || s.personalNow().Canonical(a.Name) == Default)
 }
 
 // MergeSplitMemory merges every split project of every inheriting Claude
-// account (and of the combined claude-box) and returns what happened to each;
-// nil when the hooks are not set. The status file is rewritten to hold exactly the projects that stay split.
+// account and returns what happened to each; nil when the hooks are not set. The
+// status file is rewritten to hold exactly the projects that stay split. The
+// combined claude-box is left to MergeCombinedMemory, its entries too.
 func (s *Store) MergeSplitMemory() []MergeOutcome {
 	h := s.currentMerge()
 	if h == nil {
@@ -130,13 +131,14 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	s.mu.Lock()
 	var names []string
 	for n, a := range s.byName {
-		if s.mergeableLocked(a) {
+		if s.mergeableLocked(a) && s.personalNow().Canonical(n) == n {
 			names = append(names, n)
 		}
 	}
 	s.mu.Unlock()
 	sort.Strings(names)
 	live := make(map[string]bool, len(names))
+	unread := map[string]bool{}
 	for _, n := range names {
 		live[n] = h.live(n) // never under s.mu: Live may ask the Store
 	}
@@ -144,41 +146,89 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	s.mu.Lock()
 	var outs []MergeOutcome
 	for _, n := range names {
-		outs = append(outs, s.mergeAccountLocked(n, live[n], now)...)
+		o, err := s.mergeAccountLocked(n, live[n], now)
+		if err != nil {
+			unread[n] = true
+			log.Printf("memory merge: account %q: %v", n, err)
+		}
+		outs = append(outs, o...)
 	}
-	s.recordStatusLocked(outs, func(string) bool { return true }, now)
+	s.recordStatusLocked(outs, func(k string) bool {
+		acct, _, _ := strings.Cut(k, "/")
+		return !unread[acct] && s.personalNow().Canonical(acct) == acct
+	}, now)
 	s.mu.Unlock()
 	auditMerged(h, outs)
 	return outs
 }
 
 // MergeCombinedMemory is MergeSplitMemory for the combined claude-box alone;
-// nil when not combined or the hooks are not set.
-func (s *Store) MergeCombinedMemory() []MergeOutcome {
+// nil when not combined or the hooks are not set. With an error its projects
+// could not be looked at.
+func (s *Store) MergeCombinedMemory() ([]MergeOutcome, error) {
 	if s.Canonical(BoxAccount) != Default {
-		return nil
+		return nil, nil
 	}
 	return s.mergeAccount(BoxAccount)
 }
 
+// WithMemory calls write with the folder notes meant for the memory folder
+// source go to: source itself, but the default account's folder of the same
+// project for one of the combined claude-box. No memory folder is merged until
+// write returns: a note written into a folder that is being moved away would be
+// in the backup only. old is claude-box's own folder of that project ("" when it
+// can have none): what is in it still has to be merged, or it is gone or a link.
+// write must not call the Store.
+func (s *Store) WithMemory(source string, write func(dir, old string) error) error {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	if from := s.CombinedDir(); from != "" { // asked with memMu held: until write returns nothing is merged
+		from, def := filepath.Join(from, projectsDir), filepath.Join(s.defaultDir, projectsDir)
+		if rel, ok := below(source, from); ok {
+			return write(filepath.Join(def, rel), source)
+		}
+		if rel, ok := below(source, def); ok {
+			return write(source, filepath.Join(from, rel))
+		}
+	}
+	return write(source, "")
+}
+
+// below is p's path under base, by base's name or by what it resolves to.
+func below(p, base string) (rel string, ok bool) {
+	bases := []string{base}
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		bases = append(bases, real)
+	}
+	for _, b := range bases {
+		if rel, err := filepath.Rel(b, p); err == nil && rel != "." && filepath.IsLocal(rel) {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
 // mergeAccount is MergeSplitMemory for one account (inherit turned on), with
 // each outcome logged.
-func (s *Store) mergeAccount(name string) []MergeOutcome {
+func (s *Store) mergeAccount(name string) ([]MergeOutcome, error) {
 	h := s.currentMerge()
 	if h == nil {
-		return nil
+		return nil, nil
 	}
 	live := h.live(name)
 	now := h.now()
 	s.mu.Lock()
-	outs := s.mergeAccountLocked(name, live, now)
-	s.recordStatusLocked(outs, func(k string) bool { return strings.HasPrefix(k, name+"/") }, now)
+	outs, err := s.mergeAccountLocked(name, live, now)
+	s.recordStatusLocked(outs, func(k string) bool { return err == nil && strings.HasPrefix(k, name+"/") }, now)
 	s.mu.Unlock()
+	if err != nil {
+		log.Printf("memory merge: account %q: %v", name, err)
+	}
 	for _, o := range outs {
 		log.Print(o.LogLine())
 	}
 	auditMerged(h, outs)
-	return outs
+	return outs, err
 }
 
 func auditMerged(h *MergeHooks, outs []MergeOutcome) {
@@ -197,30 +247,43 @@ func auditMerged(h *MergeHooks, outs []MergeOutcome) {
 
 // mergeAccountLocked merges each split project of name, or reports each as
 // skipped when live. An account that is not mergeable or has no plain config
-// folder has nothing to merge.
-func (s *Store) mergeAccountLocked(name string, live bool, now time.Time) []MergeOutcome {
+// folder has nothing to merge. An error means its projects could not be listed.
+func (s *Store) mergeAccountLocked(name string, live bool, now time.Time) ([]MergeOutcome, error) {
 	a, ok := s.byName[name]
 	if !ok || !s.mergeableLocked(a) {
-		return nil
+		return nil, nil
 	}
 	cr, err := s.openAccountClaude(name)
-	if err != nil {
-		log.Printf("memory merge: account %q: %v", name, err)
-		return nil
-	}
-	if cr == nil {
-		return nil
+	if err != nil || cr == nil {
+		return nil, err
 	}
 	defer cr.Close()
-	var outs []MergeOutcome
-	for _, slug := range splitSlugs(cr) {
-		if live {
-			outs = append(outs, MergeOutcome{Account: name, Slug: slug, Reason: reasonLive})
-			continue
-		}
-		outs = append(outs, s.mergeProjectLocked(cr, name, slug, now))
+	slugs, err := splitSlugs(cr)
+	if err != nil {
+		return nil, err
 	}
-	return outs
+	var outs []MergeOutcome
+	for _, slug := range slugs {
+		switch {
+		case s.sharedMemory(cr, slug): // the default's folder leads here: nothing to merge
+		case live:
+			outs = append(outs, MergeOutcome{Account: name, Slug: slug, Reason: ReasonLive})
+		default:
+			outs = append(outs, s.mergeProjectLocked(cr, name, slug, now))
+		}
+	}
+	return outs, nil
+}
+
+// sharedMemory reports whether the account's memory folder of slug and the
+// default's are one folder.
+func (s *Store) sharedMemory(cr *os.Root, slug string) bool {
+	own, err := cr.Lstat(memRel(slug))
+	if err != nil {
+		return false
+	}
+	def, err := os.Stat(s.defaultMemory(slug))
+	return err == nil && os.SameFile(own, def)
 }
 
 // openAccountClaude opens <data>/accounts/<name>/claude when every part of it

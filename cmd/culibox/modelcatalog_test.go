@@ -328,7 +328,7 @@ func TestCatalogLoadsBeforeIngest(t *testing.T) {
 		}
 	}
 	src := strings.Join(code, "\n")
-	const start = "go analyticsSvc.Start(analyticsCtx)"
+	const start = "combine.startWith(analyticsCtx, passes," // which starts it
 	si := strings.Index(src, start)
 	if si < 0 {
 		t.Fatalf("main.go no longer starts the ingester with %q", start)
