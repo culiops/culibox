@@ -131,7 +131,7 @@ function lineWorld(state) {
     renderTierPick: () => {}, paintRuntimeWarn: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
-    spawnLocalRefusal: () => null, getCwd: () => "/srv/x", window: { HOME_DIR: "/home/u" },
+    spawnLocalRefusal: () => null, tierStartLineShown: () => "", getCwd: () => "/srv/x", window: { HOME_DIR: "/home/u" },
     syncSpawnGate: () => calls.push("gate"),
     spawnShareDraftSave: () => calls.push("draft"), // the form is kept before the dialog closes (#387)
     closeDialog: (id) => calls.push(["close", id]),
@@ -202,6 +202,27 @@ test("a folder a box cannot take is one red line under Folder, and Start waits w
   own.box.setSpawnWsCheck(null);
   assert.deepStrictEqual([own.el.className, text(own.el)], ["spawn-ws-check ck-error", says]);
   assert.strictEqual(own.box.spawnWsCheckBlock(), "", "what blocks Start did not change");
+});
+
+// DEV verify 2026-12-23: the start line said "Starting uses the project x (its private copy)" under a red "This folder cannot go in a box".
+// The box gets the copy, never the folder in the field, so the folder's own refusal is not about this start.
+test("a start that runs a private copy is not refused for the folder it is copied from", () => {
+  const local = () => ({ reason: "it is CuliBox's config directory (/srv/x)" });
+  const git = chk({ git_repo: true, box: { ok: false, reason: "it is CuliBox's config directory (/srv/x)", code: "unboxable" } });
+  const clone = { spawnWhere: () => ({ runtime: "box", clone: true }), spawnLocalRefusal: local };
+  const t = lineWorld(Object.assign({ tierStartLineShown: () => "Starting uses the project x (its private copy)." }, clone));
+  t.box.setSpawnWsCheck(git);
+  assert.strictEqual(t.el.hidden, true, "nothing red under Folder: " + text(t.el));
+  // No plan on screen: the refusal stays. So it does for the home folder, and for a folder the box VM cannot see.
+  const none = lineWorld(clone);
+  none.box.setSpawnWsCheck(git);
+  assert.strictEqual(none.el.className, "spawn-ws-check ck-error");
+  const home = lineWorld(Object.assign({ tierStartLineShown: () => "Starting makes the project x." }, clone, { getCwd: () => "/home/u" }));
+  home.box.setSpawnWsCheck(chk({ path: "/home/u", git_repo: true, box: { ok: false, reason: "r", code: "unboxable" } }));
+  assert.strictEqual(home.el.className, "spawn-ws-check ck-error");
+  const unseen = lineWorld(Object.assign({ tierStartLineShown: () => "Starting makes the project x." }, clone));
+  unseen.box.setSpawnWsCheck(chk({ vm_shared: false, git_repo: true, box: { ok: false, reason: "not shared", code: "not_shared" } }));
+  assert.strictEqual(unseen.el.className, "spawn-ws-check ck-warn");
 });
 
 // #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens

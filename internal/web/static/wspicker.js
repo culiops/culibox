@@ -127,6 +127,7 @@ function wsCheckBlock(check, tier) {
 //   o.check  the /api/workspace/check answer (null: none yet, or it failed); o.on: whether its line applies (not on the clone card)
 //   o.local  the page's own reason for the folder in the field ("" for none), known before and without the server's answer
 //   o.tier, o.home, o.cwd: the tier on screen, the home folder, the folder in the field
+//   o.copy  the start line on screen names a private copy: the box gets that copy, so why this folder cannot be mounted says nothing
 // A folder the box VM does not share is not that error: its step is the Share button, so it stays amber with it.
 function wsFolderLine(o) {
   const c = o.check && typeof o.check === "object" ? o.check : null;
@@ -143,6 +144,7 @@ function wsFolderLine(o) {
   if (!(o.on && boxBad) && local === "") return line;
   const bare = (p) => String(p || "").replace(/\/+$/, "");
   const at = o.on && boxBad ? c.path : o.cwd;
+  if (o.copy && !o.on && !(o.home && bare(at) === bare(o.home))) return line;
   if (o.home && bare(at) === bare(o.home)) {
     return { kind: "error", text: "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets. Pick a project folder.", share: false };
   }
