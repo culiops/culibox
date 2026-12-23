@@ -42,9 +42,10 @@ const IDS = ["drawer", "drawer-body", "drawer-max", "drawer-max-label", "drawer-
 function page(over) {
   const els = Object.fromEntries(IDS.map((id) => [id, fake(id)]));
   els.drawer.hidden = false;
-  const st = { cells: 1, maximized: false, focusSid: "a", calls: [], roots: [] };
+  const st = { cells: 1, maximized: false, focusSid: "a", calls: [], roots: [], timers: [] };
   const ctx = vm.createContext(Object.assign({
     console, Array, Object, Set, Math, Number, JSON,
+    setTimeout: (f, ms) => { st.timers.push([f, ms]); return st.timers.length; }, clearTimeout: (n) => { if (st.timers[n - 1]) st.timers[n - 1][0] = () => {}; },
     $: (id) => els[id] || null,
     gridCols: () => Math.min(Math.max(st.cells, 1), 4),
     currentMaximized: () => (st.maximized ? {} : null),
@@ -66,7 +67,7 @@ function page(over) {
   load(src("docktabs.js"), "docktabs.js");
   load('const TREE_DEFAULT = 0.4; let drawerSize = { width: null, tree: 0.4 };' +
     'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null;' +
-    'let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
+    'let dockLingerTimer = 0; const DOCK_LINGER_MS = 500; let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
   for (const [file, name] of [
     ["app.js", "dockCols"], ["app.js", "dockTreeShare"], ["app.js", "drawerLiveSids"], ["app.js", "paintDrawerMax"], ["app.js", "paintDrawerLayout"],
     ["app.js", "dockTreeReveal"], ["app.js", "dockTreeFold"], ["app.js", "drawerFollowFocus"], ["app.js", "toggleDrawerPin"],
@@ -74,7 +75,7 @@ function page(over) {
     ["app.js", "dockMeasure"], ["app.js", "dockForcesFull"], ["app.js", "applyDrawer"], ["app.js", "drawerPinCheck"], ["filesdrawer.js", "drawerKeepsTree"],
     ["app.js", "setDrawerMax"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
     ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
-    ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
+    ["app.js", "dockOpenFromTree"], ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
     ["tabs.js", "syncFocusedTree"],
   ]) load(fnSource(file, name), file + ":" + name);
   // Stand-ins for what these call into and the tests do not look at. The real positionDrawer is replaced by a spy: the
@@ -276,6 +277,7 @@ function live(avail) {
   p.els["drawer-tree-fold"] = fake("drawer-tree-fold");
   p.run("positionDrawer()");
   p.width = (w) => p.run("__avail = " + w + "; positionDrawer()");
+  p.ctx.__st = p.st;
   p.folded = () => p.els.drawer.dataset.folded === "1";
   p.choice = () => p.run("drawerSize.explorer");
   return p;
@@ -320,6 +322,30 @@ test("a window that cannot hold the explorer opens it for the moment and keeps n
   q.run("dockTreeFold()"); // Esc, or the file opened
   assert.equal(q.folded(), true);
   assert.equal(q.els["drawer-tree-fold"].title, "Fold the explorer");
+});
+
+test("the first file opened from the tree leaves the explorer in place for a double-click, then folds it; the terminals do not move", () => {
+  const open = (avail) => {
+    const p = live(avail);
+    p.st.treeOnly = true;
+    p.run("positionDrawer()");
+    p.els["drawer-tree"] = { contains: () => true };
+    p.ctx.document = { activeElement: {} };
+    p.run("dockOpenFromTree(() => { __st.treeOnly = false; positionDrawer(); dockTreeFold(); })");
+    return p;
+  };
+  const p = open(1143);
+  assert.deepEqual([p.folded(), p.run("dockDrawn.dockW"), p.run("dockDrawn.treeW")], [false, 693, 248]);
+  assert.equal(p.st.timers.at(-1)[1], 500);
+  p.st.timers.at(-1)[0]();
+  assert.deepEqual([p.folded(), p.run("dockDrawn.dockW"), p.choice()], [true, 693, undefined]);
+  assert.equal(p.st.calls.filter((c) => c[0] === "focus-strip").length, 1, "the row's keyboard focus goes to the strip");
+  const q = open(1143);
+  q.run("dockTreeFold(); dockTreeReveal()"); // folded, then Go to file, all within the half second
+  q.st.timers.at(-1)[0]();
+  assert.equal(q.folded(), false, "what the user asked for is not taken away");
+  assert.equal(open(960).folded(), true, "no room for both: at once");
+  assert.equal(open(1623).st.timers.length, 0, "it does not fold here");
 });
 
 test("in Full mode one press of the fold control folds a column that Go to file opened before Full, and it stays folded", () => {

@@ -606,7 +606,7 @@ async function ftRenderDir(path, container, prefix, st) {
       // a preview tab, which the next single click replaces, and a double-click
       // keeps the tab. Mobile: openFile, and a double-click does nothing more.
       row.onclick = () => {
-        if (ftDocked()) { ftSelect(row); drawerShowFile(full); }
+        if (ftDocked()) { ftSelect(row); dockOpenFromTree(() => drawerShowFile(full)); }
         else openFile(full);
       };
       // The two clicks of a double-click already selected the row: selecting again changes nothing.

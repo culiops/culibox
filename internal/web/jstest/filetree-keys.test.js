@@ -676,7 +676,7 @@ test("outside the dock a mouse right-click keeps the browser's menu: only the ro
 // Each opened file is recorded, "(kept)" for the double-click's pinned tab.
 function docked(w) {
   // dockOn: the dock can stop showing Files (closed, another kind, the viewport crossing to the phone) while the page lives.
-  w.run("var dockOn = true; var dockShown = []; function drawerOwnsFileClicks() { return dockOn; } function drawerShowFile(p, o) { dockShown.push(p + (o && o.preview === false ? ' (kept)' : '')); }");
+  w.run("function dockOpenFromTree(open) { open(); } var dockOn = true; var dockShown = []; function drawerOwnsFileClicks() { return dockOn; } function drawerShowFile(p, o) { dockShown.push(p + (o && o.preview === false ? ' (kept)' : '')); }");
   return () => Array.from(w.run("dockShown"));
 }
 const selected = (c) => rowsOf(c).filter(hasCls("ft-sel")).map(nameOf);

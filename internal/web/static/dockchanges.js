@@ -363,8 +363,8 @@ function dkcOpenRow(r) {
     return;
   }
   if (typeof drawerShowFile !== "function") return;
-  if (r.provisional === true || r.code === "U" || r.code === "A") drawerShowFile(r.path);
-  else drawerShowFile(r.path, { view: "changes" });
+  if (r.provisional === true || r.code === "U" || r.code === "A") dockOpenFromTree(() => drawerShowFile(r.path));
+  else dockOpenFromTree(() => drawerShowFile(r.path, { view: "changes" }));
 }
 
 // dkcFirstFile: whether there is a row Review can open: the first changed file git has answered for (a provisional row has no diff

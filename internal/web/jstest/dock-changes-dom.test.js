@@ -80,6 +80,7 @@ function page(over) {
     IS_MAC: false,
     drawerOwnsFileClicks: () => st.owns,
     drawerSessionName: (id) => ({ s1: "fix-fs-cap" }[id] || ""),
+    dockOpenFromTree: (open) => open(),
     drawerShowFile: (p, o) => { st.shown.push([p, o]); return true; },
     // The All changes tab (reviewall.js): the tab opens through reviewAllOpen; while it is on screen (st.reviewOn) a row's click is its scrollTo.
     reviewAllOpen: (sid, path) => { st.reviewOpened.push([sid, path]); return true; },

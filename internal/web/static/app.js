@@ -172,6 +172,7 @@ let drawerState = { open: null, sessionId: null, pinned: false };
 // the strip where the window cannot hold it): the fold it was asked at ("folded" or "full"), else null. It is spent when the fold changes, when
 // the strip is pressed again, on Esc, and when a file is opened from the column.
 let dockTreeAsk = null;
+let dockLingerTimer = 0; // the fold due after a file opened from the tree (dockOpenFromTree)
 // What the last positionDrawer drew: the fold the strip is at without an ask (the
 // key dockTreeAsk is compared with), the pane area's width and the dock's and
 // explorer's, so a key press steps from what is on screen.
@@ -640,6 +641,7 @@ function positionDrawer() {
 // dockTreeReveal: something needs the explorer on screen (its strip, Go to file, Reveal in tree). A folded explorer opens as
 // its column, which pushes the terminals (dockfit.js treeOpen); one already open, or no dock, changes nothing.
 function dockTreeReveal() {
+  clearTimeout(dockLingerTimer); // asked for by hand: it stays until it is closed
   const dr = $("drawer");
   if (!dr || dr.hidden || dr.dataset.folded !== "1" || dockTreeAsk !== null) return;
   dockTreeAsk = dockDrawn.fold;
@@ -654,6 +656,32 @@ function dockTreeFold() {
   dockTreeAsk = null;
   positionDrawer();
   dockRefit();
+}
+
+// dockOpenFromTree: a file is opened from the explorer's own rows (`open` does it). The first one brings the editor in, and
+// in many windows that folds the explorer; it stands for one double-click longer, where it was, so the second click still
+// lands on the row (it keeps the tab), and then folds. The terminals do not move: the dock already has its width. Where it
+// has no room for both, the explorer folds at once. A row that held the keyboard hands it to the strip's Explorer button.
+const DOCK_LINGER_MS = 500;
+function dockOpenFromTree(open) {
+  const only = dockOnlyTree();
+  const inTree = () => $("drawer-tree").contains(document.activeElement);
+  const had = only && inTree();
+  open();
+  const folded = () => $("drawer").dataset.folded === "1";
+  const toStrip = () => { if (folded()) $("drawer-strip-tree").focus({ preventScroll: true }); };
+  if (!only || dockOnlyTree() || !folded() || dockTreeAsk !== null) return;
+  if (dockDrawn.dockW < DOCK_FLOORS.tree + DOCK_FLOORS.split + DOCK_FLOORS.editor) {
+    if (had) toStrip();
+    return;
+  }
+  dockTreeReveal();
+  dockLingerTimer = setTimeout(() => {
+    if (dockTreeAsk === null) return;
+    const still = inTree();
+    dockTreeFold();
+    if (still) toStrip();
+  }, DOCK_LINGER_MS);
 }
 
 // dockPartsAs: how the dock divides now under `o` = {explorer, treeShare?}, with no transient open: {treeW, treeFolded}. null
