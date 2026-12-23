@@ -347,6 +347,12 @@
           <span class="spawn-adv-label">Advanced</span>
           <div id="options"></div>
         </div>
+        <!-- Desktop (spawnopts.js): the options in one line with Change, and what never hides inside it. -->
+        <div class="span2" id="spawn-opts" role="group" aria-label="Options for this session">
+          <span id="spawn-opts-line"></span>
+          <button type="button" class="btn btn-sm" id="spawn-opts-btn" aria-expanded="false" aria-describedby="spawn-opts-line">Change</button>
+        </div>
+        <div class="span2" id="spawn-opt-notes" role="status"></div>
         <div class="span2 form-hint" id="spawn-carry-note" tabindex="-1" role="status" hidden></div>
         <div class="span2" id="spawn-reach" role="group" aria-label="What it gets"></div>
         <div class="span2 spawn-unlock" id="spawn-unlock" role="region" aria-label="Unlock the secret store" hidden></div>
@@ -1179,6 +1185,7 @@
   <script src="/dockrootchip.js"></script>
   <script src="/dockwatch.js"></script>
   <script src="/spawnpreview.js"></script>
+  <script src="/spawnopts.js"></script>
   <script src="/handbackmodel.js"></script>
   <script src="/workhome.js"></script>
   <script src="/profileview.js"></script>

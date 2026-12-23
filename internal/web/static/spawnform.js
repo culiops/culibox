@@ -759,16 +759,6 @@ function spawnSubmitLabel(desktop) {
   return desktop ? "Start session" : "Spawn ⏎";
 }
 
-// spawnFootHint: the desktop footer's hint, the spawn.submit chord as one key per chip and then the words
-// ({ keys: ["Ctrl", "↵"], text: "to start" }; on the Mac ["⌘", "↵"]). The keys come from the shortcut registry,
-// so the hint cannot drift from the binding isSubmitHotkey tests.
-function spawnFootHint(mac) {
-  const sc = typeof chordKeys === "function" ? { chordKeys, activeChords, SHORTCUTS } : require("./shortcuts.js");
-  const entry = sc.SHORTCUTS.find((s) => s.id === "spawn.submit");
-  const chord = entry && sc.activeChords(entry, mac)[0];
-  return { keys: chord ? sc.chordKeys(chord, mac) : [], text: "to start" };
-}
-
 // PLIST_SEARCH_MIN: the New session profile list gets a search box from this many
 // rendered rows up (desktop only; the list does not exist on mobile).
 const PLIST_SEARCH_MIN = 8;
@@ -1023,7 +1013,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, spawnVMWords, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
-    runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
+    runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, PERM_MODE_UNSET_AGENT, PERM_MODE_ARGS_LINE, CRIT_RM_COPY, permModeLabel, permModeLine, permModeLineFor, permModeUnsetAsks, argsPermSrc, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,

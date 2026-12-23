@@ -49,17 +49,20 @@ let spawnGateErr = "";
 // dialog's error line instead. Returns the gate, for the submit handler.
 function syncSpawnGate() {
   let g = spawnPanelOn() ? spawnBoxGate(spawnGateInput()) : spawnPhoneGate(spawnBoxGate(spawnGateInput()));
+  if (g.blocked) g = Object.assign({}, g, { cause: "box" }); // which place says it in full (spawnopts.js spawnWhyReveal)
   // The workspace line's own block (app.js): the box tier is picked and the box would refuse the folder (a Mac's VM cannot see it).
   // Not a boxes-unavailable case, so the submit handler need not re-read the daemon: noLayer says so.
   const wsWhy = typeof spawnWsCheckBlock === "function" ? spawnWsCheckBlock() : "";
   // No tier card can be picked (a git folder whose private copy is not available, #371): Start waits, Host is never chosen for
   // the user. Also not a boxes-unavailable case (noLayer).
   const tierWhy = typeof tierBlock === "function" ? tierBlock() : "";
-  if (!g.blocked && tierWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: tierWhy });
-  if (!g.blocked && wsWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: wsWhy });
+  if (!g.blocked && tierWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: tierWhy, cause: "tier" });
+  if (!g.blocked && wsWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: wsWhy, cause: "folder" });
   // An option that takes a typed value (the Model's "Other...") with an empty or invalid field (app.js optCustomBlock): Start waits for it.
   const optWhy = typeof optCustomBlock === "function" ? optCustomBlock() : "";
-  if (!g.blocked && optWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: optWhy });
+  if (!g.blocked && optWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: optWhy, cause: "option" });
+  // The field that holds Start is inside Change (desktop): it opens, whatever else blocks.
+  if (optWhy && spawnPanelOn() && typeof spawnOptsOpen === "function") spawnOptsOpen(true);
   const el = $("spawn-nobox");
   if (el) {
     el.hidden = !g.show;
@@ -82,6 +85,14 @@ function syncSpawnGate() {
   const go = $("spawn").querySelector('button[type="submit"]');
   // The phone gets a real `disabled` (it looks off, no press is taken); the desktop keeps aria-disabled so the reason stays hoverable.
   if (go && !spawnBusy) setDisabledReason(go, g.blocked, g.text, spawnPanelOn());
+  if (spawnPanelOn() && typeof paintSpawnWhy === "function") {
+    g.short = spawnWhyShort({
+      cause: g.cause, noLayer: g.noLayer, text: g.text,
+      hostOk: g.cause === "tier" && tierHostState(currentProfile()).ok, line: g.cause === "folder" ? spawnFolderLine() : null,
+    });
+    paintSpawnWhy(g);
+  }
+  if (typeof paintSpawnOpts === "function") paintSpawnOpts(); // every programmatic change of an option ends here
   if (spawnGateErr && g.text !== spawnGateErr) {
     const err = $("spawn-err");
     if (err && err.textContent === spawnGateErr) setDialogError("spawn-modal", "");

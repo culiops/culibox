@@ -1513,6 +1513,8 @@
     /* The tier cards and the picked Host card's lines (Change has no phone form: the phone takes the server default), the account
        hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
     #tierpick, #tierpick-host, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
+    /* The options line and its notes (spawnopts.js): the desktop's. The phone shows the options themselves. */
+    #spawn-opts, #spawn-opt-notes { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
        page above 700px): the nav's group labels, the profile form's Can touch
        box, section heads and Advanced fold, Discard, About's runtime line, the nav's

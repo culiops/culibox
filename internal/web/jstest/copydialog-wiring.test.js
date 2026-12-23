@@ -751,7 +751,7 @@ function submitPage(o) {
     },
     spawnPayload: (f) => ({ agent: f.agent, cwd: f.cwd, runtime: f.runtime, clone: f.clone }),
     spawnCwdFor: () => "/home/u/code/newproj1", getOptions: () => ({}), spawnOwnLoginToSend: () => null, spawnAddsRoot: () => false,
-    closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnProgressText: () => "", spawnSubmitLabel: () => "Start session",
+    closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnProgressText: () => "", spawnSubmitPaint: (b) => { b.textContent = "Start session"; },
     spawnSession: async (req, opts) => {
       log.push(["start", req.agent]);
       const f = (o.fails || []).shift();

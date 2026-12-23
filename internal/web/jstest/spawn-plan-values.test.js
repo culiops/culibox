@@ -107,7 +107,7 @@ function startPage(o) {
     spawnHotkeyAction: () => "", spawnWsPicker: { isOpen: () => false, highlighted: () => null, settle() {}, close() {} },
     syncSpawnGate: () => ({ blocked: false }), refreshBoxMeta: async () => {}, setDialogError: (id, msg) => { if (msg) log.push(["error", msg]); },
     spawnCopyRefusal: async () => box.cdRefusalFromCheck(box.spawnWsCheck),
-    spawnAddsRoot: () => false, closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnProgressText: () => "",
+    spawnAddsRoot: () => false, closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnSubmitPaint: (b) => { b.textContent = "Start session"; }, spawnProgressText: () => "",
     // #425: the refusal's next-step control is drawn by app.js's own helpers (spawnshowrefusal.test.js runs them); here they only record the line
     spawnShowRefusal: (line) => { if (line) log.push(["error", line]); }, spawnNextClear() {}, spawnNextEnable() {},
     dkSpawnErrKind: () => "", spawnBoxRefusalLine: (x) => x.message, toastFailText: () => ({ text: "", detail: "" }), showToast: (m) => log.push(["toast", m]),

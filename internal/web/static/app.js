@@ -8245,6 +8245,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   onSpawnCwdChanged();
   if (spawnWsPicker) spawnWsPicker.showIdleNote();
   hideSpawnUnlock();
+  spawnOptsReset(); // Change starts closed; the gate below opens it for a field that needs filling in
   spawnPlistResetSearch(); // a fresh open starts with an empty profile filter
   spawnMCPReset(); // and no left-out MCP answer or open confirm from the last open (#409)
   spawnPanelOpen();
@@ -8254,7 +8255,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   // The reopen after Apply comes unasked, maybe while the user types elsewhere: focus the note, never a field a stray Enter submits.
   if (prefill && prefill.shared === true) $("spawn-carry-note").focus();
-  else $("sess-name").focus();
+  else spawnFocusOpen();
   spawnGateReveal(); // after the focus above, which may scroll the form back to its top
 }
 
@@ -8538,24 +8539,21 @@ function refreshEmptyState() {
   if (key !== emptyShownKey) renderGrid();
 }
 
-// paintSpawnChrome: the parts of the New session dialog whose words depend on the layout. On the desktop (frame
-// M4.1) the submit says "Start session", the footer hint is the chord as key chips and "to start", and the Name label's
+// paintSpawnChrome: the parts of the New session dialog whose words, or order, depend on the layout. On the desktop the
+// submit says "Start session" with its shortcut, the footer says why it is off (paintSpawnWhy), and the Name label's
 // "(optional)" is muted; the phone keeps "Spawn ⏎", its text hint (app.css hides it) and its one text node. The
 // desktop's label is built here, not in index.html, so the phone's markup stays what it was. Called when the dialog
-// opens (the window may have changed size since boot) and at boot.
+// opens (the window may have changed size since boot), at boot, and when the window crosses the phone edge.
 function paintSpawnChrome() {
   const desktop = drawerDesktop();
+  spawnOptsPlace(desktop);
   const go = $("spawn").querySelector('button[type="submit"]');
-  if (go && !go.disabled) go.textContent = spawnSubmitLabel(desktop);
+  if (go && !go.disabled) spawnSubmitPaint(go, desktop);
   const foot = $("spawn-foot-hint");
-  if (foot) {
-    if (desktop) {
-      const hint = spawnFootHint(IS_MAC);
-      const keys = hint.keys.map((k) => { const c = document.createElement("kbd"); c.className = "kbd"; c.textContent = k; return c; });
-      foot.replaceChildren(...keys, document.createTextNode(hint.text));
-    } else {
-      foot.textContent = shortcutHint("spawn.submit", IS_MAC) + " to spawn";
-    }
+  if (foot && !desktop) {
+    foot.textContent = shortcutHint("spawn.submit", IS_MAC) + " to spawn";
+    foot.title = "";
+    if (go) go.removeAttribute("aria-describedby");
   }
   const name = document.querySelector('#spawn-name-row > label[for="sess-name"]');
   if (name) {
@@ -8568,6 +8566,7 @@ function paintSpawnChrome() {
       name.textContent = "Name (optional)";
     }
   }
+  syncSpawnGate(); // the footer's reason and the options line are the layout's too
 }
 
 function initSpawnControl() {
@@ -8584,6 +8583,7 @@ function initSpawnControl() {
   $("spawn-replyable").onchange = () => syncSpawnExtras(false);
   $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
+  initSpawnOpts();
   paintSpawnChrome();
   // From any field of the form (it bubbles up from the first message, the name,
   // the selects). A button keeps its own Enter. The submit handler spawns only
@@ -8776,6 +8776,10 @@ $("spawn").addEventListener("submit", async (ev) => {
     gate = syncSpawnGate();
   }
   if (gate.blocked) {
+    if (drawerDesktop()) {
+      spawnWhyReveal(gate); // the reason is beside the button already: no second copy on the error line
+      return;
+    }
     spawnGateErr = gate.text;
     setDialogError("spawn-modal", gate.text);
     return;
@@ -8797,7 +8801,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // "Preparing…" while Start makes, uses or converts the project (the copy is measured first, up to 15 s), "Starting…" for the POST.
   const goBtn = $("spawn").querySelector('button[type="submit"]');
   const btnBusy = (label) => { if (goBtn) { goBtn.disabled = true; goBtn.classList.add("busy"); goBtn.setAttribute("aria-busy", "true"); goBtn.textContent = label; } };
-  const btnIdle = () => { if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); goBtn.textContent = spawnSubmitLabel(drawerDesktop()); } };
+  const btnIdle = () => { if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); spawnSubmitPaint(goBtn, drawerDesktop()); } };
   if (tierConvertNow()) {
     spawnBusy = true;
     btnBusy("Preparing…");
