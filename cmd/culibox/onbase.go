@@ -160,6 +160,20 @@ func (j *onBaseJobs) Verdicts(ctx context.Context, of, baseSha string, tips map[
 	return done, pending
 }
 
+// Cached returns the verdicts already decided among tips (branch name to tip
+// sha), starting no check.
+func (j *onBaseJobs) Cached(of, baseSha string, tips map[string]string) map[string]clone.OnBase {
+	done := make(map[string]clone.OnBase, len(tips))
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for name, tip := range tips {
+		if v, ok := j.cache[onBaseKey{of, baseSha, tip}]; ok {
+			done[name] = v
+		}
+	}
+	return done
+}
+
 // enqueue adds keys the repo's job has not queued yet, starting the job when
 // none runs, and returns the job. j.mu is held.
 func (j *onBaseJobs) enqueue(of string, keys []onBaseKey) *onBaseJob {

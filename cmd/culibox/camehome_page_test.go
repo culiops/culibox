@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/handback"
+	"github.com/culiops/culibox/internal/web"
+)
+
+// writeDeletedList writes of's deleted list as the clone package keeps it, so a
+// test can set what only a return would (Gone).
+func writeDeletedList(t *testing.T, dataDir, of string, list ...clone.DeletedBranch) {
+	t.Helper()
+	key, err := clone.CopyKey(of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(dataDir, "clone-deleted")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"v": 1, "deleted": list})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, key+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func aheadList(n int) clone.BoxBranchList {
+	l := clone.BoxBranchList{Base: "main", BaseSha: tipM}
+	for i := range n {
+		l.Ahead = append(l.Ahead, clone.BoxBranch{Name: fmt.Sprintf("b%03d", i), Tip: fmt.Sprintf("%040x", i+1), Ahead: 3, When: int64(1000 - i)})
+	}
+	return l
+}
+
+func TestCameHomeDetailsAndChecksOnlyForTheNewest50(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	l := aheadList(60)
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) { return l, nil }
+	var mu sync.Mutex
+	checked := map[string]bool{}
+	f.c.jobs.check = func(_ context.Context, _, _, tip string) (clone.OnBase, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		checked[tip] = true
+		return clone.OnBaseWaiting, fmt.Errorf("not decided")
+	}
+	// A verdict an earlier page load cached counts for any row.
+	f.c.jobs.mu.Lock()
+	f.c.jobs.store(onBaseKey{f.of, tipM, l.Ahead[55].Tip}, clone.OnBaseSame)
+	f.c.jobs.mu.Unlock()
+
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(checked) != 50 {
+		t.Errorf("checks started for %d tips, want the 50 newest only", len(checked))
+	}
+	if v.Unchecked != 50 {
+		t.Errorf("unchecked = %d, want 50", v.Unchecked)
+	}
+	if len(v.Branches) != 59 || len(v.OnBase) != 1 || v.OnBase[0].Branch != "b055" {
+		t.Fatalf("%d rows, on base %+v", len(v.Branches), v.OnBase)
+	}
+	for i, b := range v.Branches {
+		if b.Branch != l.Ahead[i].Name && i < 50 {
+			t.Fatalf("row %d is %q: the order of the listing is kept", i, b.Branch)
+		}
+		detail := i < 50
+		if b.Details != detail || (b.Ahead != 0) != detail || (b.HostFiles != nil) != detail || b.Review == "" || b.Tip == "" || b.When == 0 {
+			t.Fatalf("row %d = %+v, want details %v", i, b, detail)
+		}
+	}
+}
+
+func TestCameHomeListReads500AndCounts50WithRealGit(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.list = newCameHome(d.c.hooks, d.c.flagged).list
+	main := d.git(t, "rev-parse", "main")
+	work := d.tip(t, "w")
+	for i := range 52 {
+		d.git(t, "branch", fmt.Sprintf("box/n%02d", i), work)
+	}
+	d.git(t, "checkout", "-q", "box/n00")
+	v, err := d.c.Branches(context.Background(), "cl")
+	d.git(t, "checkout", "-q", main)
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	details := 0
+	for _, b := range v.Branches {
+		if b.Details {
+			details++
+		}
+		if b.CheckedOut != (b.Branch == "n00") || b.Tip != work || b.When == 0 {
+			t.Fatalf("row %+v", b)
+		}
+	}
+	if len(v.Branches) != 53 || details != 50 || v.Cut {
+		t.Fatalf("%d rows, %d with details, cut %v", len(v.Branches), details, v.Cut)
+	}
+}
+
+func TestCameHomeListShowsDeletedBranchesTheHostLacks(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.hooks.dataDir = t.TempDir()
+	at := time.Date(2026, 12, 23, 1, 2, 3, 0, time.UTC)
+	writeDeletedList(t, d.c.hooks.dataDir, d.repo,
+		clone.DeletedBranch{Branch: "gone", Tip: tipA, At: at},
+		clone.DeletedBranch{Branch: "back", Tip: d.tip(t, "w"), At: at}, // the host has this tip
+		clone.DeletedBranch{Branch: "later", Tip: tipB, At: at.Add(time.Hour)})
+	v, err := d.c.Branches(context.Background(), "cl")
+	if err != nil || v.DeletedError != "" {
+		t.Fatalf("%v %q", err, v.DeletedError)
+	}
+	want := []web.CameHomeDeletedBranch{
+		{Branch: "later", Tip: tipB, At: "2026-12-23T02:02:03Z"},
+		{Branch: "gone", Tip: tipA, At: "2026-12-23T01:02:03Z"},
+	}
+	if !slices.Equal(v.Deleted, want) {
+		t.Fatalf("deleted = %+v, want %+v", v.Deleted, want)
+	}
+
+	// The host check cannot run (no stdin git): every entry is shown.
+	d.c.hooks.env.Git = nopGit{}
+	d.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main"}, nil
+	}
+	if v, _ = d.c.Branches(context.Background(), "cl"); len(v.Deleted) != 3 {
+		t.Fatalf("with the host check failing: %+v", v.Deleted)
+	}
+}
+
+func TestCameHomeUnreadableDeletedListIsItsOwnError(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.hooks.dataDir = t.TempDir()
+	key, _ := clone.CopyKey(d.repo)
+	dir := filepath.Join(d.c.hooks.dataDir, "clone-deleted")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, key+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if v.DeletedError == "" || v.Deleted == nil || len(v.Deleted) != 0 {
+		t.Fatalf("deleted %+v error %q", v.Deleted, v.DeletedError)
+	}
+}
+
+// A record that spells the repo through a symlink still flags the row, as the
+// delete of it will refuse.
+func TestCameHomeFlagsMatchTheRepoByResolvedPath(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.list = newCameHome(d.c.hooks, d.c.flagged).list
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(d.repo, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.c.flagged.store.Merge(handback.CloneKey(link, "w"),
+		handback.Record{Kind: handback.KindClone, CloneOf: link, Branch: "box/w"}, time.Unix(1, 0),
+		handback.Report{Flags: []handback.Flag{{Path: "a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.c.Branches(context.Background(), "cl")
+	if err != nil || len(v.Branches) != 1 || v.Branches[0].Flagged != 1 {
+		t.Fatalf("%v %+v", err, v.Branches)
+	}
+}

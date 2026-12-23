@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -18,9 +20,14 @@ import (
 	"github.com/culiops/culibox/internal/web"
 )
 
-// cameHomeMax bounds the not-merged side of the list one page load reads from
-// the user's repo.
-const cameHomeMax = 50
+// cameHomeListMax bounds the not-merged side of the list one page load reads
+// from the user's repo. Names, tips and dates are cheap, so it is large.
+const cameHomeListMax = 500
+
+// cameHomeDetailMax is how many of the newest waiting branches get the reads
+// that cost a git call each: the commit count, the host-run files, the edited
+// scripts and the same-changes check.
+const cameHomeDetailMax = 50
 
 // cameHomeHostReserve is the time of a list request kept for the host-run
 // files and the edited-script count of the waiting rows: the verdict wait never
@@ -63,7 +70,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		hooks:   h,
 		flagged: f,
 		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
-			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, cameHomeMax)
+			return clone.ListBoxBranches(ctx, g, of, cameHomeListMax, cameHomeMergedMax, cameHomeDetailMax)
 		},
 		ret:         h.ReturnWork,
 		jobs:        newOnBaseJobs(),
@@ -97,18 +104,14 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	if err != nil {
 		return web.CameHomeView{}, err
 	}
-	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, OnBase: []web.CameHomeOnBase{}}
+	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, OnBase: []web.CameHomeOnBase{}, Deleted: []web.CameHomeDeletedBranch{}}
 	if err := c.hooks.checkOf(cl.Of); err != nil {
 		v.Error = clone.Sanitize(err.Error())
 		return v, nil
 	}
-	var g clone.Git = c.hooks.env.Git
-	if g == nil {
-		eg, err := clone.NewExecGit()
-		if err != nil {
-			return web.CameHomeView{}, &web.CameHomeUnavailable{Reason: err.Error()}
-		}
-		g = eg
+	g, err := c.git()
+	if err != nil {
+		return web.CameHomeView{}, &web.CameHomeUnavailable{Reason: err.Error()}
 	}
 	res, err := c.list(ctx, g, cl.Of)
 	if err != nil {
@@ -129,12 +132,15 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		if err != nil {
 			log.Printf("came home: some hand-back records could not be read: %v", err)
 		}
+		same := sameRepo(cl.Of)
 		for _, r := range recs {
-			if r.Kind == handback.KindClone && r.CloneOf == cl.Of {
+			if r.Kind == handback.KindClone && same(r.CloneOf) {
 				flags[r.Branch] = r
 			}
 		}
 	}
+	// Read before the verdict wait, like the worktrees: it needs git too.
+	v.Deleted, v.DeletedError = c.deletedRows(ctx, g, cl.Of)
 	// A branch a worktree has checked out is never offered for delete; with the
 	// worktree list unreadable every entry counts as checked out. It is read
 	// before the verdict wait, which may use up the request's time.
@@ -151,8 +157,11 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	// other commits: the exact-patch check runs in the background, and this
 	// request waits for it no longer than verdictWait, and never into the last
 	// cameHomeHostReserve of its own ctx, which the host-run list needs.
-	tips := make(map[string]string, len(res.Ahead))
-	for _, b := range res.Ahead {
+	// Checks are started for the newest branches only; an answer cached for an
+	// older one still counts.
+	detailed := res.Ahead[:min(len(res.Ahead), cameHomeDetailMax)]
+	tips := make(map[string]string, len(detailed))
+	for _, b := range detailed {
 		tips[b.Name] = b.Tip
 	}
 	wait := c.verdictWait
@@ -161,19 +170,28 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	wait = max(wait, 0)
 	verdicts, _ := c.jobs.Verdicts(ctx, cl.Of, res.BaseSha, tips, wait)
+	older := make(map[string]string, len(res.Ahead)-len(detailed))
+	for _, b := range res.Ahead[len(detailed):] {
+		older[b.Name] = b.Tip
+	}
+	maps.Copy(verdicts, c.jobs.Cached(cl.Of, res.BaseSha, older))
 
 	var waiting []clone.BoxBranch
-	for _, b := range res.Ahead {
+	details := map[string]bool{}
+	for i, b := range res.Ahead {
 		switch verdict, decided := verdicts[b.Name]; {
 		case decided && verdict == clone.OnBaseSame:
 			v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: b.Name, Tip: b.Tip, How: "same-changes"})
 			continue
 		case !decided:
-			v.Unchecked++
+			if i < cameHomeDetailMax {
+				v.Unchecked++
+			}
 		case verdict == clone.OnBaseTooLarge:
 			v.TooLarge++
 		}
 		waiting = append(waiting, b)
+		details[b.Name] = i < cameHomeDetailMax
 	}
 	for _, m := range res.Merged {
 		v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: m.Name, Tip: m.Tip, How: "merged"})
@@ -181,29 +199,38 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
 
 	v.WorktreesUnknown = worktreesErr != nil
+	out := func(name string) bool { return worktreesErr != nil || checkedOut["refs/heads/box/"+name] }
 	for i, e := range v.OnBase {
-		v.OnBase[i].CheckedOut = worktreesErr != nil || checkedOut["refs/heads/box/"+e.Branch]
+		v.OnBase[i].CheckedOut = out(e.Branch)
 		if r, ok := flags["box/"+e.Branch]; ok {
 			v.OnBase[i].Flagged = len(r.Flags)
 		}
 	}
 
-	// The host-run files are listed for the waiting rows only.
+	// The host-run files are listed for the newest waiting rows only.
 	// Both read the base and tips this list was made at, the same commits the
 	// row's ahead count and verdict describe.
 	waitingTips := make(map[string]string, len(waiting))
 	for _, b := range waiting {
-		waitingTips[b.Name] = b.Tip
+		if details[b.Name] {
+			waitingTips[b.Name] = b.Tip
+		}
 	}
 	hostFiles := c.review.forBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
 	edited := c.review.editedForBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
 	for _, b := range waiting {
 		row := web.CameHomeBranch{
-			HostFiles: hostFiles[b.Name],
-			Edited:    edited[b.Name],
-			Branch:    b.Name,
-			Ahead:     b.Ahead,
-			Review:    reviewCommand(cl.Of, res.Base, "box/"+b.Name),
+			HostFiles:  hostFiles[b.Name],
+			Edited:     edited[b.Name],
+			Branch:     b.Name,
+			Tip:        b.Tip,
+			When:       b.When,
+			CheckedOut: out(b.Name),
+			Details:    details[b.Name],
+			Review:     reviewCommand(cl.Of, res.Base, "box/"+b.Name),
+		}
+		if row.Details {
+			row.Ahead = b.Ahead
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
 			row.Flagged, row.Record = len(r.Flags), r.ID
@@ -215,6 +242,57 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	v.Last = c.last[profile]
 	c.mu.Unlock()
 	return v, nil
+}
+
+// git is the host git the page's reads run.
+func (c *cameHome) git() (clone.Git, error) {
+	if g := c.hooks.env.Git; g != nil {
+		return g, nil
+	}
+	eg, err := clone.NewExecGit()
+	if err != nil {
+		return nil, err
+	}
+	return eg, nil
+}
+
+// sameRepo matches a hand-back record's repo to of: as spelled, or by the path
+// both resolve to. Two projects of one repo may spell it differently, and a
+// flagged file must hold for both.
+func sameRepo(of string) func(string) bool {
+	real := cloneKey(of)
+	return func(other string) bool { return other == of || cloneKey(other) == real }
+}
+
+// deletedRows is the repo's deleted list as the page shows it, newest first.
+// An entry whose commit the host has again is left out, since no return needs
+// to leave it anymore; with that check unable to run all are shown.
+func (c *cameHome) deletedRows(ctx context.Context, g clone.Git, of string) ([]web.CameHomeDeletedBranch, string) {
+	rows := []web.CameHomeDeletedBranch{}
+	if c.hooks.dataDir == "" {
+		return rows, ""
+	}
+	list, err := clone.ReadDeleted(c.hooks.dataDir, of)
+	if err != nil {
+		log.Printf("came home: the list of deleted branches of %q could not be read: %v", of, err)
+		return rows, "could not read the list of deleted branches: " + clone.Sanitize(err.Error())
+	}
+	var inHost map[string]bool
+	if sg, ok := g.(clone.StdinGit); ok && len(list) > 0 {
+		tips := make([]string, len(list))
+		for i, e := range list {
+			tips[i] = e.Tip
+		}
+		if inHost, err = clone.TipsInHost(ctx, sg, of, tips); err != nil {
+			log.Printf("came home: cannot tell which deleted branches %q has again: %v", of, err)
+		}
+	}
+	for _, e := range slices.Backward(list) { // the list is oldest first
+		if !inHost[e.Tip] {
+			rows = append(rows, web.CameHomeDeletedBranch{Branch: e.Branch, Tip: e.Tip, At: e.At.UTC().Format(time.RFC3339)})
+		}
+	}
+	return rows, ""
 }
 
 // BringHome starts a return like the session menu's "Bring work home now" but

@@ -117,6 +117,19 @@ type CameHomeView struct {
 	// Error is a state to show (no base, a box-owned clone_of, git failed),
 	// already sanitized.
 	Error string `json:"error,omitempty"`
+	// Deleted is the repo's branches a person deleted although their work is
+	// nowhere else, newest first, without those whose commit the host has again;
+	// [] on the wire, never null. DeletedError says the list could not be read
+	// (Deleted is then empty and means nothing).
+	Deleted      []CameHomeDeletedBranch `json:"deleted"`
+	DeletedError string                  `json:"deleted_error,omitempty"`
+}
+
+// CameHomeDeletedBranch is one entry of the deleted list.
+type CameHomeDeletedBranch struct {
+	Branch string `json:"branch"`
+	Tip    string `json:"tip"`
+	At     string `json:"at"` // RFC 3339, UTC
 }
 
 // CameHomeLast is a return that was skipped or failed, so the page can say why
@@ -143,8 +156,16 @@ type CameHomeOnBase struct {
 
 // CameHomeBranch is one box/* branch with work its base lacks.
 type CameHomeBranch struct {
-	Branch  string `json:"branch"`
-	Ahead   int    `json:"ahead"`
+	Branch string `json:"branch"`
+	Tip    string `json:"tip"`
+	// When is the commit's date in unix seconds, absent when it cannot be read.
+	// The box wrote it: it labels and orders rows and decides nothing.
+	When       int64 `json:"when,omitempty"`
+	CheckedOut bool  `json:"checked_out,omitempty"`
+	// Details says the costly reads were made for this row (the newest ones):
+	// only then are Ahead, HostFiles and Edited set.
+	Details bool   `json:"details"`
+	Ahead   int    `json:"ahead,omitempty"`
 	Review  string `json:"review"`
 	Flagged int    `json:"flagged,omitempty"`
 	Record  string `json:"record,omitempty"` // pending hand-back record id, for Review
@@ -262,6 +283,9 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 		}
 		if v.OnBase == nil {
 			v.OnBase = []CameHomeOnBase{}
+		}
+		if v.Deleted == nil {
+			v.Deleted = []CameHomeDeletedBranch{}
 		}
 		writeJSON(w, http.StatusOK, v)
 		return
