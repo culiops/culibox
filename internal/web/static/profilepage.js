@@ -161,6 +161,8 @@ function pfvInputs() {
     library: typeof pflInput === "function" ? pflInput() : undefined,
     // The Apps block's input (pfv-apps.js): whether the project has one to show. The cards themselves are painted in place by pfv-apps.js.
     apps: typeof pfappInput === "function" ? pfappInput() : undefined,
+    // The Saved row (savedlist.js), which is painted in place there.
+    saved: typeof svRowBlock === "function",
   };
 }
 
@@ -724,6 +726,7 @@ function pfvDrawLabel(b) {
 function pfvDrawBlock(b, known) {
   const rec = pfvState.edits[b.id];
   if (rec) return pfvDrawEditBlock(b, rec, known);
+  if (b.id === "saved") return svRowBlock(b);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
   const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : pfvDrawBody(b, known);
@@ -914,6 +917,7 @@ async function pfvShow(name) {
   else keptReload(pick);
   // The project's app cards (pfv-apps.js): read on every show, so a run that ended elsewhere is seen.
   if (typeof pfappReload === "function") pfappReload(pick);
+  if (typeof svLoad === "function") svLoad(); // its Saved row
 }
 
 // pfvNextAfter: the profile to show once `name` is gone: the one after it in list order,
@@ -952,12 +956,17 @@ async function pfvDelete() {
   const name = pfvState.name;
   if (!name) return;
   const order = profiles.map((p) => p.name);
-  const ok = await deleteProfileAsk(name);
+  const goes = typeof svGoesWith === "function" ? await svGoesWith(pfvState.view) : 0;
+  if (pfvState.name !== name) return; // the user moved on while the list was read
+  const ok = await deleteProfileAsk(name, goes);
   if (!ok) return;
   pfvState.errors = [];
+  let left;
   // The delete names the revision the page opened the profile at: a profile edited elsewhere since is not deleted.
-  try { await api(deletePath(name, pfvState.doc), { method: "DELETE" }); }
+  try { left = await api(deletePath(name, pfvState.doc), { method: "DELETE" }); }
   catch (e) { pfvState.errors = ["Delete failed: " + e.message]; pfvRender(); return; }
+  // The project is gone and something of it is not: said as an error, which stays until it is closed (another project's page is up).
+  if (left && left.warning) showToast(left.warning, { error: true });
   await pfvMoveOn(name, order);
 }
 

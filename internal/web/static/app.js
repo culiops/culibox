@@ -6945,11 +6945,13 @@ async function deleteProfile(name) {
   }
   // The sibling destructive action (kill session) has always confirmed; this one
   // used to delete on the first click.
-  const ok = await deleteProfileAsk(name);
+  const ok = await deleteProfileAsk(name, await svGoesWith(view));
   if (!ok) return;
   setDialogError("settings-modal", "");
-  try { await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
+  let left;
+  try { left = await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
   catch (e) { setDialogError("settings-modal", "Delete failed: " + e.message); return; }
+  if (left && left.warning) setDialogError("settings-modal", left.warning); // the project is gone, something of it is not
   await loadProfiles();
 }
 // The list shows every profile, built-ins included: a built-in is a thing you

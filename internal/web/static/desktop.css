@@ -4461,6 +4461,40 @@
   #page-host > #past-page.as-page .ps-next { margin: 12px 0 0; }
   #page-host > #past-page.as-page .ps-again { margin-left: 8px; }
 
+  /* --- Saved prompts and commands (savedlist.js) ----- */
+  /* The project page's row: the names on one line, the rest in its title. */
+  #page-host > #settings-modal.as-page #pfv .pfv-sub.svl-one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #page-host > #settings-modal.as-page #pfv .pfv-block[data-block="saved"] .pfv-sub { overflow-wrap: anywhere; }
+  /* The dialog: the head and the foot stay, the list and the form scroll. 100 items are 100 rows. */
+  #saved-modal { width: 640px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px); }
+  #saved-modal[open] { display: flex; flex-direction: column; }
+  #saved-modal .svl-head { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0 0 4px; }
+  #saved-modal .svl-row + .svl-head, #saved-modal .svl-head + .svl-head, #saved-modal .svl-msg + .svl-head { margin-top: 16px; }
+  #saved-modal .svl-h { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #saved-modal .svl-none { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #saved-modal .svl-row { display: flex; align-items: center; gap: 4px; padding: 8px 0; border-top: 1px solid var(--line); }
+  #saved-modal .svl-text { flex: 1 1 auto; min-width: 0; margin-right: 8px; }
+  #saved-modal .svl-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  #saved-modal .svl-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; unicode-bidi: isolate; }
+  #saved-modal .svl-tag { min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; unicode-bidi: isolate; }
+  #saved-modal .svl-top > .svl-tag { flex: 0 0 auto; max-width: 50%; }
+  #saved-modal .svl-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); unicode-bidi: isolate; }
+  #saved-modal .svl-note { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); overflow-wrap: anywhere; }
+  #saved-modal .svl-row > .btn-ghost, #saved-modal .svl-head > .btn-ghost { flex: none; height: var(--h-sm); padding: 0 8px; background: transparent; color: var(--muted); }
+  #saved-modal .svl-row > .btn-ghost:hover, #saved-modal .svl-head > .btn-ghost:hover { background: var(--hover); color: var(--fg); }
+  #saved-modal .svl-msg { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); }
+  #saved-modal .svl-why { display: block; margin-top: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #saved-modal .svl-again { margin-left: 8px; }
+  /* The form: Name, Text, For, 16px apart, each with what is wrong with it under it. */
+  #saved-modal #saved-form > .field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
+  #saved-modal #saved-form .input { width: 100%; box-sizing: border-box; }
+  #saved-modal #saved-form textarea.input { height: auto; min-height: 96px; max-height: 45vh; padding: 8px 10px; resize: vertical; line-height: var(--lh-md); }
+  #saved-modal #saved-form :is(.field-help, .field-error) { margin: 0; overflow-wrap: anywhere; }
+  #saved-modal #saved-form :is(.field-help[hidden], .field-error:empty) { display: none; }
+  #saved-modal #saved-form .field-error.svl-warn { color: var(--warn-fg); }
+  #saved-modal .svl-for { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); cursor: pointer; }
+  #saved-modal .svl-for > input { flex: none; width: 14px; height: 14px; margin: 0; }
+
   /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
      Audit and Analytics heads'), the body keeps app.css's. */
   #page-host > #app-runs-page.as-page > .page-head { padding: var(--sp-6) var(--sp-8) var(--sp-3); }
