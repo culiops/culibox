@@ -80,6 +80,11 @@ type fakeBoxes struct {
 	// those in-box paths only.
 	liveWithout      bool
 	liveWithoutPaths []string
+	// endFn is EndSession's answer, nil = the agent has ended; ends records
+	// "box/session" of each. killErr is KillSession's.
+	endFn   func(context.Context) (bool, error)
+	ends    []string
+	killErr error
 }
 
 // LiveWithout is the box layer's LiveMountChecker.
@@ -221,7 +226,18 @@ func (f *fakeBoxes) KillSession(_ context.Context, _, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.kills++
-	return nil
+	return f.killErr
+}
+
+func (f *fakeBoxes) EndSession(ctx context.Context, name, id string) (bool, error) {
+	f.mu.Lock()
+	f.ends = append(f.ends, name+"/"+id)
+	fn := f.endFn
+	f.mu.Unlock()
+	if fn == nil {
+		return true, nil
+	}
+	return fn(ctx)
 }
 
 func (f *fakeBoxes) Runtime() string { return "runc" }

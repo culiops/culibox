@@ -223,7 +223,12 @@ type Boxes interface {
 	Wrap(ctx context.Context, cwd, sessionID string, key box.BoxKey, argv, env []string, extraRO []box.Mount) (argvOut, envOut []string, boxName string, err error)
 	AdoptBox(boxName string)
 	ReleaseBox(boxName string)
+	// KillSession ends the session's agent in its box; an error means that it may
+	// still run. EndSession is that for a session whose docker client is gone: it
+	// signals only a process proven to be the agent, and ended is false when it
+	// runs on or that cannot be known.
 	KillSession(ctx context.Context, boxName, sessionID string) error
+	EndSession(ctx context.Context, boxName, sessionID string) (ended bool, err error)
 	Runtime() string
 }
 
@@ -1261,6 +1266,11 @@ type Session struct {
 	// yet done, and why the last reopen of this row failed (guarded by mu).
 	reopening bool
 	reopenErr error
+	// agentGone: the agent of this boxed session is known not to run in its box any
+	// more, which the end of the session does not say (leftagent.go). endAsked: the
+	// user ended the session. Both guarded by mu; endMu orders the tries.
+	agentGone, endAsked bool
+	endMu               sync.Mutex
 
 	// brokerBox is the box whose broker socket this session holds a reference on
 	// ("" = none: an unbound session, or a restored one whose adopt failed, which
@@ -2102,6 +2112,9 @@ type Manager struct {
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
+	// left is every session that is gone from sessions while its agent may still
+	// run in its box (leftagent.go). Guarded by mu.
+	left []*Session
 	// egressMu serialises live egress refreshes (#95), so two never interleave
 	// a box's meet; taken before mu, never under it. egressLiveOn (guarded by
 	// mu) is set by the first RefreshEgress: per-box refreshes wait for it.
@@ -3761,8 +3774,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 				argv = append(out, tail...)
 				resumeSkipped = resumeSkippedNote
 				log.Printf("session %s: resume %s skipped: transcript not in box %s", id, spec.Resume, boxName)
-			} else if err := held.extend(mountPlace(boxName, transcriptKey)); err != nil {
-				// Another project's session has it, in the box this one joined.
+			} else if err := held.extendInBox(mountPlace(boxName, transcriptKey)); err != nil {
+				// Another project's session has it, in the box this one joined, or
+				// the agent of an ended session may.
 				m.releaseBoxNamed(boxName)
 				return nil, err
 			}
@@ -4587,6 +4601,7 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 			// it held back applies now, not after the retention.
 			go m.refreshEgressBox(sess)
 			go m.returnWork(sess, ReturnOnExit)
+			go m.endAgentAtExit(sess)
 			go func() {
 				defer sess.takeHandbackEnd()()
 				m.handbackWork(sess)
@@ -5004,14 +5019,7 @@ func (m *Manager) KillAs(id, actor string) error {
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
 	if s.Runtime == config.RuntimeBox {
-		m.mu.Lock()
-		boxes := m.boxes
-		m.mu.Unlock()
-		if boxes != nil {
-			if err := boxes.KillSession(context.Background(), s.Box, id); err != nil {
-				log.Printf("session %s: killing agent inside its box: %v", id, err)
-			}
-		}
+		m.endAgent(s, true)
 	}
 	// A restored session takes this path too: a record comes back stopped
 	// whenever abduco has no live session (abduco killed without a reboot, an
@@ -5043,6 +5051,7 @@ func (m *Manager) removeSession(id string, s *Session) {
 	}
 	m.mu.Lock()
 	delete(m.sessions, id)
+	m.keepLeftLocked(s)
 	sc := m.sidecar
 	m.mu.Unlock()
 	m.peekForget(id) // the cached transcript parse dies with the session

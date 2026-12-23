@@ -156,9 +156,11 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 // CuliBox knows.
 func TestRestartOfAnOpenConversation(t *testing.T) {
 	const (
-		here  = "This conversation is open in another CuliBox session. End it there, then try again."
-		other = "This conversation is open in another window or terminal. End it there, then try again."
-		busy  = "This conversation is being started already. Wait a moment, then try again."
+		here     = "This conversation is open in another CuliBox session. End it there, then try again."
+		other    = "This conversation is open in another window or terminal. End it there, then try again."
+		busy     = "This conversation is being started already. Wait a moment, then try again."
+		left     = "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then try again."
+		leftGone = "CuliBox cannot tell whether the last agent of this conversation still runs in its box. Try again in a moment. If this stays, end the other sessions in that box: it stops when it is not used."
 	)
 	for _, c := range []struct {
 		err             error
@@ -166,6 +168,8 @@ func TestRestartOfAnOpenConversation(t *testing.T) {
 	}{
 		{&session.OpenError{SessionID: "claude-7"}, here, "conversation_open", "claude-7"},
 		{&session.OpenError{}, other, "conversation_open", ""},
+		{&session.OpenError{SessionID: "claude-7", Left: true}, left, "conversation_open", "claude-7"},
+		{&session.OpenError{Left: true}, leftGone, "conversation_open", ""},
 		{session.ErrConversationBusy, busy, "conversation_busy", ""},
 	} {
 		rec := httptest.NewRecorder()
