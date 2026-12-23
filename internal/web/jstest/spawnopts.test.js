@@ -239,14 +239,15 @@ test("a window that crosses the phone edge with the dialog open repaints what th
   let cross;
   const seen = [];
   const t = page({ mobileMediaQuery: () => "(max-width: 700px)", window: { matchMedia: () => ({ addEventListener: (_t, f) => { cross = f; } }) },
-    paintSpawnChrome: () => seen.push("chrome"), updateRuntimeWarning: () => seen.push("folder") });
+    paintSpawnChrome: () => seen.push("chrome"), updateRuntimeWarning: () => seen.push("folder"),
+    renderTierPick: () => seen.push("cards") });
   t.els["spawn-modal"] = { open: false };
   t.ctx.initSpawnOpts();
   cross();
   assert.deepStrictEqual(seen, ["chrome"], "closed: the next open paints the rest");
   t.els["spawn-modal"].open = true;
   cross();
-  assert.deepStrictEqual(seen, ["chrome", "chrome", "folder"]);
+  assert.deepStrictEqual(seen, ["chrome", "chrome", "cards", "folder"]);
 });
 
 test("a repaint of the dialog's words leaves a busy Start alone and relabels one that is only off", () => {
