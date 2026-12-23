@@ -221,6 +221,18 @@ test("palettePageCommands: desktop lists Audit, Analytics and the six Settings s
     "settings:manage", "settings:accounts", "settings:creds", "settings:tokens", "settings:settings", "settings:about"]);
 });
 
+test("palettePageCommands: Came home where some project has a private copy, never on a phone", () => {
+  const { palettePageCommands } = require("../static/palette.js");
+  let ran = 0;
+  const flags = { analytics: true, audit: true, camehome: true };
+  const c = palettePageCommands(true, flags, { camehome: () => ran++ }).find((x) => x.label === "Came home");
+  assert.strictEqual(c.kind, "view");
+  c.run();
+  assert.strictEqual(ran, 1);
+  assert.ok(!palettePageCommands(false, flags, {}).some((x) => x.label === "Came home"));
+  assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "palette.js"), "utf8"), /camehome: profiles\.some\(\(p\) => p && !!p\.clone_of\)/);
+});
+
 test("palettePageCommands: desktop without analytics drops only Analytics (7 entries)", () => {
   const { palettePageCommands } = require("../static/palette.js");
   const labels = palettePageCommands(true, { analytics: false, audit: true }, {}).map((c) => c.label);

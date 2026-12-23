@@ -274,11 +274,13 @@ function paletteDeskCommand(m, run) {
 // and each Settings section as a page; Audit and Analytics only when the
 // server has them (`flags` mirrors /api/meta's audit/analytics, as their
 // sidebar links do). Mobile keeps exactly the two v0.4.0 Settings entries.
-// h = { audit(), analytics(), settings(tab) }; the tab ids are the panel ids.
+// flags.camehome: some project has a private copy.
+// h = { audit(), analytics(), camehome(), settings(tab) }; the tab ids are the panel ids.
 function palettePageCommands(desktop, flags, h) {
   const settings = (label, tab) => ({ kind: "settings", label: "Settings · " + label, hint: "", run: () => h.settings(tab) });
   if (!desktop) return [settings("Projects", "manage"), settings("Font sizes", "settings")];
   const out = [];
+  if (flags && flags.camehome) out.push({ kind: "view", label: "Came home", hint: "", run: () => h.camehome() });
   if (flags && flags.audit) out.push({ kind: "view", label: "Audit", hint: "", run: () => h.audit() });
   if (flags && flags.analytics) out.push({ kind: "view", label: "Analytics", hint: "", run: () => h.analytics() });
   out.push(settings("Projects", "manage"), settings("Agent accounts", "accounts"), settings("Credentials", "creds"));
@@ -329,8 +331,9 @@ function paletteCommands(mac) {
   {
     const deskPages = !(typeof mobileActive === "function" && mobileActive(window.innerWidth));
     const linkShown = (id) => { const b = document.getElementById(id); return !!b && !b.hidden; };
-    cmds.push(...palettePageCommands(deskPages, { audit: linkShown("side-audit"), analytics: linkShown("side-analytics"), vm_folders: globalThis.vmFoldersOn === true },
-      { audit: () => openAudit(), analytics: openAnalytics, settings: (tab) => openSettings(tab) }));
+    cmds.push(...palettePageCommands(deskPages, { audit: linkShown("side-audit"), analytics: linkShown("side-analytics"), vm_folders: globalThis.vmFoldersOn === true,
+        camehome: profiles.some((p) => p && !!p.clone_of) },
+      { audit: () => openAudit(), camehome: () => openCameHome(), analytics: openAnalytics, settings: (tab) => openSettings(tab) }));
   }
   // toggleSidebar is a no-op on mobile, so don't offer it there.
   if (!(typeof mobileActive === "function" && mobileActive(window.innerWidth))) {
