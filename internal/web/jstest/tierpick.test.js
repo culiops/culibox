@@ -821,8 +821,9 @@ test("the move to the repo ends, and the redraw it triggers shows the card of th
 });
 
 test("in place on a project with its own copy never sends the folder back and forth between the repo and the copy", () => {
-  // The page as it runs: every move of the folder asks the server, whose answer names a repo for the repo and none for the copy.
-  const page = (over) => {
+  // The page as it runs: every move of the folder clears the answer, redraws and asks the server, which names a repo for the repo, and
+  // for the copy only once it is made (`made`).
+  const page = (over, made) => {
     const pg = tpPage(Object.assign({ spawnWsCheck: null }, over));
     const asks = [];
     pg.ctx.onSpawnCwdChanged = () => pg.run("renderTierPick()");
@@ -832,7 +833,7 @@ test("in place on a project with its own copy never sends the folder back and fo
       for (; asks.length && n < 10; n++) {
         const p = asks.pop();
         asks.length = 0;
-        pg.ctx.spawnWsCheck = { path: p, git_repo: p === "/home/u/repo" ? "/home/u/repo" : "" };
+        pg.ctx.spawnWsCheck = { path: p, git_repo: p === "/home/u/repo" || made ? p : "" };
         pg.run("renderTierPick()");
       }
       return n;
@@ -859,6 +860,13 @@ test("in place on a project with its own copy never sends the folder back and fo
   assert.strictEqual(pg.answer(), 1);
   assert.strictEqual(pg.pick.dataset.value, "clone");
   assert.strictEqual(pg.ctx.cwd, "/home/u/clones/repo");
+  // The copy is made: in place is off by its own check, and a Duplicate that lands on the repo first settles on the copy.
+  const made = page({}, true);
+  made.ctx.setSpawnCwd("/home/u/repo");
+  made.run('tierApplyRuntime("box", false)');
+  assert.ok(made.answer() <= 2);
+  assert.strictEqual(made.pick.dataset.value, "clone");
+  assert.strictEqual(made.ctx.cwd, "/home/u/clones/repo");
   // Private copies off on this instance: one move to the repo, then no card, and Start waits.
   const off = page({ cloneUnavailable: "clone mode needs git 2.40" });
   off.run("renderTierPick()");

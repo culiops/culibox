@@ -294,9 +294,9 @@ function tierGitNow() {
   return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;
 }
 
-// tierGitHere: tierGitNow, and the repo a project's own private copy is of while the folder is that copy: the check of the copy names no
-// repo. In place there means the repo itself, where it is off for git, so its card is off from the start. Without this a click on it
-// moved the folder to the repo, whose check turned the card off, which moved the folder back, without end. With private copies off on
+// tierGitHere: tierGitNow, and the repo a project's own private copy is of while the folder is that copy: the check of a copy that
+// is not made yet names no repo. In place there means the repo itself, where it is off for git, so its card is off from the start.
+// Without this a click on it moved the folder to the repo, whose check turned the card off, which moved the folder back, without end. With private copies off on
 // this instance the copy is no way out, so nothing is added.
 function tierGitHere() {
   const git = tierGitNow(), p = currentProfile() || {}, home = window.HOME_DIR || "";
