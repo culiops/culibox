@@ -428,14 +428,18 @@ test("renderTierPick draws the card text: title, the default tag, one line (with
     assert.strictEqual(svg.attrs.viewBox, "0 0 24 24");
     assert.strictEqual(svg.attrs["stroke-width"], "2");
   }
-  assert.strictEqual(box.querySelector(".tp-l").textContent, "Edits your folder live; the rest of the machine is hidden.");
+  assert.strictEqual(box.querySelector(".tp-l").textContent, "A git repo boxes as a private copy.", "in place means the repo the copy is of, which is git");
   assert.strictEqual(cl.querySelector(".tp-l").textContent, "Works on its own copy; your folder is not touched. Work comes home as box/<branch>.");
   assert.strictEqual(cl.querySelector(".tp-l code").textContent, "box/<branch>");
   assert.strictEqual(host.querySelector(".tp-l").textContent, "Edits your folder live, as you, with your whole account.");
   assert.strictEqual(host.attrs["aria-disabled"], undefined);
   assert.strictEqual(host.tabIndex, 0);
-  assert.strictEqual(typeof box.onclick, "function", "a card's pick is its onclick");
-  assert.strictEqual(typeof box.onkeydown, "function", "and Space or Enter on it");
+  assert.strictEqual(typeof cl.onclick, "function", "a card's pick is its onclick");
+  assert.strictEqual(typeof cl.onkeydown, "function", "and Space or Enter on it");
+  assert.ok(!box.onclick && !box.onkeydown, "a card that is off picks nothing");
+  const inPlace = tpPage({ profile: plain, cwd: "/home/u/notes" });
+  inPlace.run("renderTierPick()");
+  assert.strictEqual(cardsOf(inPlace)[0].querySelector(".tp-l").textContent, "Edits your folder live; the rest of the machine is hidden.");
 });
 
 // R17: the Host lines are the Host card's lower half, drawn in #tierpick-host right after the radiogroup (the Host card is its last
@@ -645,9 +649,12 @@ test("tierSegChanged: Host to Host, Box keeps a clone card", () => {
 });
 
 test("a duplicate keeps its card", () => {
-  const pg = tpPage();
+  const pg = tpPage({ cwd: "/home/u/notes" });
   pg.run('tierApplyRuntime("box", false)');
-  assert.strictEqual(pg.pick.dataset.value, "box", "even with the cwd at the clone dir");
+  assert.strictEqual(pg.pick.dataset.value, "box");
+  pg.ctx.cwd = "/home/u/clones/repo";
+  pg.run('tierApplyRuntime("box", false)');
+  assert.strictEqual(pg.pick.dataset.value, "clone", "in place is off at the clone dir");
   pg.run('tierApplyRuntime("box", true)');
   assert.strictEqual(pg.pick.dataset.value, "clone");
   pg.run('tierApplyRuntime("host", false)');
@@ -811,6 +818,53 @@ test("the move to the repo ends, and the redraw it triggers shows the card of th
   same.ctx.setSpawnCwd = (p) => { same.calls.push(["setSpawnCwd", p]); };
   same.run("renderTierPick()");
   assert.strictEqual(same.calls.filter((c) => c[0] === "setSpawnCwd").length, 0, "a clone dir that is the repo has nothing to move, and does not loop");
+});
+
+test("in place on a project with its own copy never sends the folder back and forth between the repo and the copy", () => {
+  // The page as it runs: every move of the folder asks the server, whose answer names a repo for the repo and none for the copy.
+  const page = (over) => {
+    const pg = tpPage(Object.assign({ spawnWsCheck: null }, over));
+    const asks = [];
+    pg.ctx.onSpawnCwdChanged = () => pg.run("renderTierPick()");
+    pg.ctx.setSpawnCwd = (p) => { pg.ctx.cwd = p; pg.ctx.spawnWsCheck = null; asks.push(p); };
+    const answer = () => {
+      let n = 0;
+      for (; asks.length && n < 10; n++) {
+        const p = asks.pop();
+        asks.length = 0;
+        pg.ctx.spawnWsCheck = { path: p, git_repo: p === "/home/u/repo" ? "/home/u/repo" : "" };
+        pg.run("renderTierPick()");
+      }
+      return n;
+    };
+    return Object.assign(pg, { asks, answer });
+  };
+  const pg = page();
+  pg.run("renderTierPick()");
+  const box = cardsOf(pg)[0];
+  assert.strictEqual(box.attrs["aria-disabled"], "true", "off before a click, not after a trip to the repo");
+  assert.ok(!box.onclick);
+  // A pick that comes without a click on the card (a Duplicate, the phone's seg before the window widened).
+  pg.run('tierApplyRuntime("box", false)');
+  assert.strictEqual(pg.answer(), 0, "the folder does not move");
+  assert.strictEqual(pg.pick.dataset.value, "clone");
+  assert.strictEqual(pg.ctx.cwd, "/home/u/clones/repo");
+  // Host still moves to the repo, once, and stays there.
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.answer(), 1);
+  assert.strictEqual(pg.pick.dataset.value, "host");
+  assert.strictEqual(pg.ctx.cwd, "/home/u/repo");
+  // Back to the copy: one move.
+  pg.run('tierPick("clone")');
+  assert.strictEqual(pg.answer(), 1);
+  assert.strictEqual(pg.pick.dataset.value, "clone");
+  assert.strictEqual(pg.ctx.cwd, "/home/u/clones/repo");
+  // Private copies off on this instance: one move to the repo, then no card, and Start waits.
+  const off = page({ cloneUnavailable: "clone mode needs git 2.40" });
+  off.run("renderTierPick()");
+  assert.strictEqual(off.answer(), 1);
+  assert.strictEqual(off.pick.dataset.value, "");
+  assert.notStrictEqual(off.run("tierBlock()"), "");
 });
 
 test("a seg tap on Box keeps the clone card the cards showed", () => {
