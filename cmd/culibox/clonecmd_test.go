@@ -838,3 +838,50 @@ func TestCloneFetchOverrideWithoutAMarkRefuses(t *testing.T) {
 		t.Fatalf("hookErr=%v rc=%d; want the override refused for want of a mark", hookErr, rc)
 	}
 }
+
+// Fetching a deleted branch by name asks for it back: its entries go once the
+// ref moved, so a later return keeps it. A fetch that moved nothing forgets
+// nothing.
+func TestRunCloneFetchForgetsTheDeletedBranch(t *testing.T) {
+	of := t.TempDir()
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", of, t.TempDir())})
+	seed := func() {
+		writeDeletedList(t, e.data, of,
+			clone.DeletedBranch{Branch: "b", Tip: tipA, At: time.Now()},
+			clone.DeletedBranch{Branch: "b", Tip: tipB, At: time.Now()},
+			clone.DeletedBranch{Branch: "other", Tip: tipC, At: time.Now()})
+	}
+	left := func() (names []string) {
+		l, err := clone.ReadDeleted(e.data, of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range l {
+			names = append(names, d.Branch)
+		}
+		return names
+	}
+	seed()
+	e.err = errors.New("nothing to fetch")
+	if rc, _ := runCloneArgs(e, "p", "b", "main"); rc != 1 || len(left()) != 3 {
+		t.Fatalf("a failed fetch: rc %d, list %v", rc, left())
+	}
+	e.res = clone.FetchResult{Ref: "refs/heads/box/b", Tip: tipA}
+	runCloneArgs(e, "p", "b", "main") // the ref moved, a later step failed
+	if got := left(); !slices.Equal(got, []string{"other"}) {
+		t.Fatalf("list %v", got)
+	}
+	seed()
+	e.err = nil
+	if rc, out := runCloneArgs(e, "p", "b", "main"); rc != 0 || strings.Contains(out, "deleted branches") || len(left()) != 1 {
+		t.Fatalf("rc %d, list %v, out %s", rc, left(), out)
+	}
+	// A list that cannot be read is a warning, not a failed fetch.
+	key, _ := clone.CopyKey(of)
+	if err := os.WriteFile(filepath.Join(e.data, "clone-deleted", key+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc, out := runCloneArgs(e, "p", "b", "main"); rc != 0 || !strings.Contains(out, "WARN: could not take b off the list of deleted branches") {
+		t.Fatalf("rc %d out %s", rc, out)
+	}
+}

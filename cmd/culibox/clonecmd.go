@@ -190,6 +190,17 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 			auditWarn = fmt.Sprintf("WARN: could not record the fetch in the audit log: %s\n", clone.Sanitize(rerr.Error()))
 		}
 	}
+	// Fetching a branch by name asks for it back, also one that was deleted
+	// here: without this a later return would treat it as deleted work still.
+	// Its own context: a Ctrl-C after the ref moved must not keep the entry.
+	if res.Ref != "" {
+		fctx, cancel := context.WithTimeout(context.Background(), cameHomeLockWait)
+		_, ferr := clone.ForgetDeleted(fctx, dataDir, c.Of, a.Branch, "")
+		cancel()
+		if ferr != nil {
+			auditWarn += fmt.Sprintf("WARN: could not take %s off the list of deleted branches: %s\n", a.Branch, clone.Sanitize(ferr.Error()))
+		}
+	}
 	hb := newHandbackHooks(dataDir, nil)
 	if err != nil {
 		if res.Ref != "" {

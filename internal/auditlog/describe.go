@@ -212,7 +212,8 @@ func settingsParts(r rawRow) []Part {
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
 	}
-	if r.b == cloneKind && (r.a == cloneDeleteAction || r.a == cloneDeleteFailedAction) {
+	if r.b == cloneKind && (r.a == cloneDeleteAction || r.a == cloneDeleteFailedAction ||
+		r.a == cloneDiscardAction || r.a == cloneDiscardFailedAction) {
 		if p := cloneDeleteParts(r); p != nil {
 			return p
 		}
@@ -264,6 +265,11 @@ const (
 	cloneKind               = "clone"
 	cloneDeleteAction       = "clone_delete_box_branch"
 	cloneDeleteFailedAction = "clone_delete_box_branch_failed"
+	// The delete of one branch whose work is nowhere else (cameHome
+	// .DiscardBranch) and its failed row: their own actions, so a reader does
+	// not take them for a merged delete.
+	cloneDiscardAction       = "clone_discard_box_branch"
+	cloneDiscardFailedAction = "clone_discard_box_branch_failed"
 	// cloneOverrideAction is a bring-home from the page or the session menu
 	// past a refusal (#426: an overwrite of a box/<b> the host moved on, or a
 	// refused history), written before the ref moves (cmd/culibox overrideAudit).
@@ -351,16 +357,21 @@ func cloneBoxName(s string) bool {
 // it, so it is not read); "Deleting box/* branches of <profile> failed: nothing
 // deleted" for the failed row, or "failed: check the repo" when its detail
 // says "not confirmed" (the delete may have run in part). nil when the row is not in that shape, so the
-// caller falls back to the plain line.
+// caller falls back to the plain line. The discard rows have the same details
+// and say that the work was not on main.
 func cloneDeleteParts(r rawRow) []Part {
 	if r.c == "" {
 		return nil
 	}
-	if r.a == cloneDeleteFailedAction {
-		if strings.HasPrefix(r.e, "not confirmed") { // the delete may have run in part
-			return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: check the repo")}
+	if r.a == cloneDeleteFailedAction || r.a == cloneDiscardFailedAction {
+		what := "Deleting box/* branches of "
+		if r.a == cloneDiscardFailedAction {
+			what = "Deleting a box/* branch of "
 		}
-		return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: nothing deleted")}
+		if strings.HasPrefix(r.e, "not confirmed") { // the delete may have run in part
+			return []Part{txt(what), ident(r.c), txt(" failed: check the repo")}
+		}
+		return []Part{txt(what), ident(r.c), txt(" failed: nothing deleted")}
 	}
 	tip, rest, ok := strings.Cut(r.e, " ")
 	name, repo, ok2 := strings.Cut(rest, " ")
@@ -372,7 +383,11 @@ func cloneDeleteParts(r rawRow) []Part {
 			return nil
 		}
 	}
-	return []Part{ident(name), txt(" deleted from "), ident(r.c), txt(" · tip "), ident(tip[:12])}
+	from := " · tip "
+	if r.a == cloneDiscardAction {
+		from = " with work not on main · tip "
+	}
+	return []Part{ident(name), txt(" deleted from "), ident(r.c), txt(from), ident(tip[:12])}
 }
 
 // spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with
