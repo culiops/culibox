@@ -23,6 +23,7 @@ import (
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/service"
+	"github.com/culiops/culibox/internal/storerefs"
 	"github.com/culiops/culibox/internal/vmshares"
 	"github.com/culiops/culibox/internal/web"
 )
@@ -775,7 +776,7 @@ func initBoxReady(cfg config.Config, cfgFiles []string, dataDir, home, goos stri
 // boxed claude token row PASS too (doctor's rows carry it on both OSes unless the
 // tier ended early; Linux adds it, see below). The one
 // exception is a token row that is a WARN only because the store is locked
-// while the claude-box token is in it (tokenStored, which never decrypts): a
+// while a box token is in it (tokenStored, which never decrypts): a
 // Linux store's unlock expires, and a locked store is no reason to rebuild. The
 // image must be current: macOS reads doctor's "box image" row (present only
 // while the VM runs), Linux asks the host's docker (imageCurrent).
@@ -802,11 +803,20 @@ func initBoxReadyFrom(goos string, rep doctor.BoxTierReport, tokenStored, imageC
 	return imageCurrent()
 }
 
-// initTokenStored says whether the store holds the claude-box token, by the
-// same list step 6 reads (no passphrase, no decryption).
+// initTokenStored says whether the store holds a token boxes can use: the one
+// default points at, or claude-box's while that account is as init made it and
+// not combined. Only the store's list is read (no passphrase, no decryption).
 func initTokenStored(dataDir string, k secretstore.Keeper) bool {
-	ok, err := storeHasID(secretstore.Open(dataDir, k, nil), account.TokenID(initAccountName))
-	return err == nil && ok
+	st := secretstore.Open(dataDir, k, nil)
+	for _, a := range storerefs.ReadAccounts(dataDir) {
+		if (a.Name != account.Default && a.Name != initAccountName) || !a.OwnsStoreToken() {
+			continue
+		}
+		if ok, err := storeHasID(st, a.TokenSecret); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // initImageCurrent says whether the box image is present, built for the

@@ -891,17 +891,21 @@ func TestInitRunsTheTokenStepAfterTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	linked := false
+	// A fresh install: the token is default's, so no account and no link.
 	for _, a := range c.Agents {
-		if a.Name == "claude" && a.Account == initAccountName {
-			linked = true
+		if a.Account != "" {
+			t.Fatalf("a fresh init pinned an agent: %+v\n%s", a, s)
 		}
 	}
-	if !linked || !strings.Contains(s, initLinkedLine(initAccountName, []string{"claude"})) {
-		t.Fatalf("claude must be linked once the token is stored: %+v\n%s", c.Agents, s)
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	if _, err := os.Stat(filepath.Join(dataDir, "accounts.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("accounts.json exists: %v\n%s", err, s)
 	}
-	if strings.Contains(s, "Link the claude profile") {
-		t.Fatalf("a token stored in this run links without a question:\n%s", s)
+	if got := account.ReadPersonal(dataDir).TokenSecret; got != tokDefID {
+		t.Fatalf("default points at %q\n%s", got, s)
+	}
+	if strings.Contains(s, "Link the claude profile") || strings.Contains(s, "now signs in") {
+		t.Fatalf("no link step:\n%s", s)
 	}
 }
 

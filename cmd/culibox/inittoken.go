@@ -15,19 +15,22 @@ import (
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
-// initAccountName is the account init links the box Claude token to.
-const initAccountName = "claude-box"
+// initAccountName is the account an earlier init made for the box Claude token.
+// A new install has none: the token is the default account's.
+const initAccountName = account.BoxAccount
 
 // The words of the token step: why a secret is asked for, what is skipped on a
-// no, and what `claude setup-token` does.
+// no, and what `claude setup-token` does. initTokenWhyHost is for an install
+// with claude-box, initTokenWhyDefault for every other.
 const (
-	initTokenWhy       = "Boxes never get your personal Claude login. They need their own token, from `claude setup-token`."
-	initTokenWhyHost   = "After init, `claude` sessions on Host use this token too, not your personal login."
-	initTokenAsk       = "Set up a Claude token for boxes now?"
-	initTokenSkipped   = "no token. A boxed claude asks you to log in inside each box. Add one later: run culibox init again, or Settings → Agent accounts → Paste a setup-token (for boxes)."
-	initStoreKeychain  = "The store's key is kept in your macOS Keychain: no passphrase."
-	initSetupTokenWhat = "`claude setup-token` opens a browser to sign in to your Claude account, then prints a token. No browser here (for example over SSH)? Answer n, run it on a machine with a browser, and paste the token."
-	initSetupTokenAsk  = "Run `claude setup-token` now?"
+	initTokenWhy        = "Boxes never get your personal Claude login. They need their own token, from `claude setup-token`."
+	initTokenWhyHost    = "After init, `claude` sessions on Host use this token too, not your personal login."
+	initTokenWhyDefault = "Sign in with the Claude account you use in your terminal. Sessions on Host keep your own login; they use this token only when that login has ended."
+	initTokenAsk        = "Set up a Claude token for boxes now?"
+	initTokenSkipped    = "no token. A boxed claude asks you to log in inside each box. Add one later: run culibox init again, or Settings → Agent accounts → Paste a setup-token (for boxes)."
+	initStoreKeychain   = "The store's key is kept in your macOS Keychain: no passphrase."
+	initSetupTokenWhat  = "`claude setup-token` opens a browser to sign in to your Claude account, then prints a token. No browser here (for example over SSH)? Answer n, run it on a machine with a browser, and paste the token."
+	initSetupTokenAsk   = "Run `claude setup-token` now?"
 )
 
 // initPassphraseWhy are the Linux lines said before the passphrase is asked.
@@ -57,11 +60,16 @@ func initTTLText(d time.Duration) string {
 	return d.String()
 }
 
-// initTokenWanted says why the step asks for a secret, then asks first. A no
-// is a skip: nothing is created, read or run.
-func initTokenWanted(u *initUI) bool {
+// initTokenWanted says why the step asks for a secret, then asks first. box
+// says the token is claude-box's, which changes what Host sessions do with it.
+// A no is a skip: nothing is created, read or run.
+func initTokenWanted(u *initUI, box bool) bool {
 	u.say("%s", initTokenWhy)
-	u.say("%s", initTokenWhyHost)
+	if box {
+		u.say("%s", initTokenWhyHost)
+	} else {
+		u.say("%s", initTokenWhyDefault)
+	}
 	if u.ask(initTokenAsk, true) {
 		return true
 	}
@@ -77,12 +85,13 @@ const (
 )
 
 // initTokenStep is step 6: the box's Claude token, kept in the encrypted store
-// as account.TokenID("claude-box") with an account of that name pointing at it.
-// It returns the account name when the account is ready to link ("claude-box"),
-// "" when the step was skipped (ok stays true), and ok=false when it stopped.
-// storedNow is true only when this run stored the token; a token kept from an
-// earlier run ("Replace the token?" answered no) is false, so the link after
-// this step asks first.
+// and used by the default account. An install that still has the claude-box
+// account an earlier init made keeps the token there, so there are never two.
+// It returns that account's name when it is ready to link ("claude-box"), ""
+// when there is nothing to link (saved on default, or skipped), and ok=false
+// when it stopped. storedNow is true only when this run stored the token; a
+// token kept from an earlier run ("Replace the token?" answered no) is false,
+// so the link after this step asks first.
 //
 // The token is read with no echo, never printed, logged, put in a message or
 // written to config.json, and its bytes are wiped once the store has it. Every
@@ -90,21 +99,23 @@ const (
 // carry no value).
 func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (acct string, storedNow, ok bool) {
 	u.begin("Claude token")
-	tokenID := account.TokenID(initAccountName)
 
-	// accounts.json is read now to decide, and read again right before it is
-	// written: the login and the paste in between take minutes, and Create
-	// rewrites the whole file from what it loaded.
-	accts, haveAccount, foreign, err := initOpenAccount(dataDir, tokenID)
+	// The accounts are read now to decide, and read again right before the
+	// writes: the login and the paste in between take minutes, and Settings may
+	// have combined claude-box into default meanwhile.
+	accts, err := initOpenAccounts(dataDir)
 	if err != nil {
 		u.stopped(fmt.Sprintf("the accounts file cannot be read (%v); fix that, then run culibox init again", err))
 		return "", false, false
 	}
-	accts.Close()
-	if foreign {
-		u.skipped(initForeignAccountWhy)
-		return "", false, true
+	box := accts.CombineOffer() != ""
+	tokenID := accts.DefaultTokenID()
+	// claude-box is there, or default already points at a token.
+	inUse := box || accts.Personal().TokenSecret != ""
+	if box {
+		tokenID = account.TokenID(initAccountName)
 	}
+	accts.Close()
 
 	audit := &lazyAudit{path: filepath.Join(dataDir, "audit.db")}
 	defer audit.Close()
@@ -122,18 +133,22 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 			u.stopped(storeErrText(err) + "; fix that, then run culibox init again")
 			return "", false, false
 		}
-		if haveAccount && stored {
+		if inUse && stored {
 			// A yes here is the consent: no second question.
 			if !u.ask("Replace the token?", false) {
-				u.already(fmt.Sprintf("account %s with its token in the store", initAccountName))
-				return initAccountName, false, true
+				if box {
+					u.already(fmt.Sprintf("account %s with its token in the store", initAccountName))
+					return initAccountName, false, true
+				}
+				u.already("the default account with its token in the store")
+				return "", false, true
 			}
-		} else if !initTokenWanted(u) {
+		} else if !initTokenWanted(u, box) {
 			return "", false, true
 		}
 	} else {
 		// A no leaves no store, no account, nothing on disk.
-		if !initTokenWanted(u) {
+		if !initTokenWanted(u, box) {
 			return "", false, true
 		}
 		if status.Unavailable != nil {
@@ -150,37 +165,54 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 		u.skipped(initTokenSkipped)
 		return "", false, true
 	}
+	accts, err = initOpenAccounts(dataDir)
+	if err != nil {
+		wipe(token)
+		u.stopped(fmt.Sprintf("the accounts file cannot be read (%v); fix that, then run culibox init again", err))
+		return "", false, false
+	}
+	defer accts.Close()
+	// claude-box takes the token only when it did at the start too: one that
+	// appeared meanwhile would contradict what was said about Host sessions.
+	box = box && accts.CombineOffer() != ""
+	if !box {
+		tokenID = accts.DefaultTokenID()
+	}
 	err = st.Set(tokenID, token, storeActor)
 	wipe(token)
 	if err != nil {
 		initStoreFailed(u, err)
 		return "", false, false
 	}
-	// The token is in the store first, so the account never points at nothing.
-	accts, haveAccount, foreign, err = initOpenAccount(dataDir, tokenID)
-	if err != nil {
-		u.stopped(fmt.Sprintf("the token is stored as %s but the accounts file cannot be read (%v); run culibox init again", tokenID, err))
+	if box {
+		u.say("the token is in the encrypted store as %s; account %s uses it", tokenID, initAccountName)
+		u.done()
+		return initAccountName, true, true
+	}
+	// The token is in the store first, so default never points at nothing.
+	changed := accts.Personal().TokenSecret != tokenID
+	if _, err := accts.SetDefaultToken(tokenID); err != nil {
+		u.stopped(fmt.Sprintf("the token is stored as %s but the default account could not be set to use it (%v); run culibox init again", tokenID, err))
 		return "", false, false
 	}
-	defer accts.Close()
-	if foreign {
-		u.skipped(fmt.Sprintf("the token is stored as %s, but an account named %s appeared meanwhile that is not the one init makes; %s", tokenID, initAccountName, initForeignAccountWhy))
-		return "", false, true
-	}
-	created := false
-	if !haveAccount {
-		if _, err := accts.Create(account.Account{Name: initAccountName, Provider: account.ProviderClaude, TokenSecret: tokenID}); err != nil {
-			u.stopped(fmt.Sprintf("the token is stored as %s but account %s could not be created (%v); run culibox init again", tokenID, initAccountName, err))
-			return "", false, false
-		}
-		created = true
-	}
-	u.say("the token is in the encrypted store as %s; account %s uses it", tokenID, initAccountName)
-	if created {
-		u.say("if culibox serve is already running, restart it so it picks up the %s account", initAccountName)
+	u.say("the token is in the encrypted store as %s; the default account uses it", tokenID)
+	initSayNamedAccounts(u, cfg, accts.Personal())
+	if changed {
+		// A running serve read the pointer when it started.
+		u.say("if culibox serve is already running, restart it so it picks up the token")
 	}
 	u.done()
-	return initAccountName, true, true
+	return "", true, true
+}
+
+// initSayNamedAccounts names each claude agent in config.json that signs in with
+// an account other than default, so the token just saved is not the one it uses.
+func initSayNamedAccounts(u *initUI, cfg config.Config, p account.Personal) {
+	for _, a := range cfg.Agents {
+		if (a.Name == "claude" || filepath.Base(a.Bin) == "claude") && p.Canonical(a.Account) != account.Default {
+			u.say("agent %s signs in with account %s, not with the token just saved", a.Name, a.Account)
+		}
+	}
 }
 
 // storeHasID says whether the store lists id. List never decrypts, so a
@@ -198,26 +230,9 @@ func storeHasID(st *secretstore.Store, id string) (bool, error) {
 	return false, nil
 }
 
-const initForeignAccountWhy = "it inherits your personal login, or uses another token; in Settings, Agent accounts, give it its own token, or rename it"
-
-// initOpenAccount loads accounts.json fresh and says whether claude-box exists
-// and whether it is NOT the account init makes (a claude account with its own
-// store token and no inherited login). The caller closes the store.
-func initOpenAccount(dataDir, tokenID string) (accts *account.Store, have, foreign bool, err error) {
-	accts, err = account.Open(filepath.Join(dataDir, "accounts.json"), dataDir, bundle.DefaultSource())
-	if err != nil {
-		return nil, false, false, err
-	}
-	r, err := accts.Resolve(initAccountName)
-	if errors.Is(err, account.ErrUnknown) {
-		return accts, false, false, nil
-	}
-	if err != nil {
-		accts.Close()
-		return nil, false, false, err
-	}
-	shaped := r.Provider == account.ProviderClaude && !r.InheritPersonal && r.TokenSecret == tokenID
-	return accts, true, !shaped, nil
+// initOpenAccounts loads the account store fresh. The caller closes it.
+func initOpenAccounts(dataDir string) (*account.Store, error) {
+	return account.Open(filepath.Join(dataDir, "accounts.json"), dataDir, bundle.DefaultSource())
 }
 
 // initStoreFailed ends the step on a store error: a Keychain problem says its
