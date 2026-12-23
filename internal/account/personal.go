@@ -182,7 +182,7 @@ func (s *Store) initShapedLocked() (Account, bool) {
 }
 
 func (s *Store) combineOfferLocked() string {
-	if _, ok := s.initShapedLocked(); !ok || s.personalNow().Combined {
+	if _, ok := s.initShapedLocked(); !ok || s.personalNow().Combined || s.defaultInAccounts() {
 		return ""
 	}
 	if s.personalNow().KeptSeparate {
@@ -192,7 +192,8 @@ func (s *Store) combineOfferLocked() string {
 }
 
 // CombineOffer is "offer" (not answered), "separate" (kept separate) or ""
-// (no claude-box as init made it, or already combined).
+// (no claude-box as init made it, already combined, or the default config
+// folder is one of an account).
 func (s *Store) CombineOffer() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -231,6 +232,10 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	if !ok {
 		return false, errors.New("account: there is no claude-box account to combine")
 	}
+	if s.defaultInAccounts() {
+		return false, fmt.Errorf("account: the default config folder %s is inside the accounts folder", s.defaultDir)
+	}
+	was := s.defaultInherit
 	differ := box.InheritPersonal != s.defaultInherit
 	// What a stopped call said counts only while the tick is still off.
 	inheritOff = differ || s.personalNow().Result.InheritOff && !s.defaultInherit
@@ -249,7 +254,15 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	p := s.personalNow()
 	p.Combined, p.CombinedAt, p.KeptSeparate = true, time.Now().UTC(), false
 	p.TokenSecret, p.Done, p.Result = tokenID, false, CombineResult{InheritOff: inheritOff}
+	if beforeCombinedRecord != nil {
+		beforeCombinedRecord()
+	}
 	if err := s.writePersonalLocked(p); err != nil {
+		if s.defaultInherit != was { // the caller says nothing was changed
+			if berr := s.writeDefaultInheritLocked(was); berr != nil {
+				log.Printf("account: default's inherit tick stays off after a Combine that failed: %v", berr)
+			}
+		}
 		return false, err
 	}
 	return inheritOff, nil
@@ -269,6 +282,41 @@ func (s *Store) SaveCombineResult(done bool, r CombineResult) error {
 	p = p.clone()
 	return s.writePersonalLocked(p)
 }
+
+// DefaultDir is the default account's config folder. It takes no lock.
+func (s *Store) DefaultDir() string { return s.defaultDir }
+
+// defaultInAccounts reports whether the default config folder is, or is inside,
+// the accounts folder: serve was started with an account's CLAUDE_CONFIG_DIR. An
+// account's memory would then be merged into itself or into another account's.
+func (s *Store) defaultInAccounts() bool {
+	accounts, err := os.Stat(s.accountsRoot)
+	if err != nil || s.defaultDir == "" {
+		return false
+	}
+	p, err := filepath.Abs(s.defaultDir)
+	if err != nil {
+		return false
+	}
+	// Folder by folder up, by what each is: a link, or another letter case on a
+	// disk that ignores it, is the same folder. A part that is missing is skipped.
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		if fi, err := os.Stat(p); err == nil && os.SameFile(fi, accounts) {
+			return true
+		}
+		up := filepath.Dir(p)
+		if up == p {
+			return false
+		}
+		p = up
+	}
+}
+
+// beforeCombinedRecord lets a test act between the tick write and the record.
+var beforeCombinedRecord func()
 
 // CombinedDir is the config dir the combined claude-box ran in, "" when not
 // combined.

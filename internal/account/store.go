@@ -39,6 +39,9 @@ type Store struct {
 	// merge, set by serve only, lets the Store merge split project memory
 	// (memmerge.go). nil: never merged.
 	merge *MergeHooks
+	// memMu is held while a memory folder is merged and while notes are written
+	// into one (WithMemory). Taken after mu; nobody takes mu with it held.
+	memMu sync.Mutex
 	// chatMove, one slot, is held for each chat MoveHostChats moves
 	// (combine_claude.go), so two calls take turns. Never with mu: a spawn
 	// asks the Store while a move waits.

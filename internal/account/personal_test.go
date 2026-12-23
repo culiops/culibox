@@ -571,10 +571,21 @@ func TestOwnsStoreTokenDefault(t *testing.T) {
 
 // The memory merge takes a combined claude-box whatever its tick, and not
 // before it is combined.
+func mergeCombined(t *testing.T) func(*Store) []MergeOutcome {
+	return func(s *Store) []MergeOutcome {
+		t.Helper()
+		outs, err := s.MergeCombinedMemory()
+		if err != nil {
+			t.Error(err)
+		}
+		return outs
+	}
+}
+
 func TestMergeCombinedClaudeBox(t *testing.T) {
 	for name, run := range map[string]func(*Store) []MergeOutcome{
 		"MergeSplitMemory":    (*Store).MergeSplitMemory,
-		"MergeCombinedMemory": (*Store).MergeCombinedMemory,
+		"MergeCombinedMemory": mergeCombined(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, data := newStore(t)
@@ -627,16 +638,16 @@ func TestMergeCombinedMemoryLiveAndAlone(t *testing.T) {
 	if _, err := s.RecordCombined(boxID); err != nil {
 		t.Fatal(err)
 	}
-	if outs := s.MergeCombinedMemory(); outs != nil {
+	if outs, err := s.MergeCombinedMemory(); outs != nil || err != nil {
 		t.Fatalf("without hooks: %+v", outs)
 	}
 	var a auditRec
 	s.SetMemoryMerge(hooks(&a, func(string) bool { return true }))
-	outs := s.MergeCombinedMemory()
-	if len(outs) != 1 || outs[0].Account != BoxAccount || outs[0].Reason != reasonLive {
+	outs := mergeCombined(t)(s)
+	if len(outs) != 1 || outs[0].Account != BoxAccount || outs[0].Reason != ReasonLive {
 		t.Fatalf("outcomes = %+v", outs)
 	}
-	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != reasonLive {
+	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != ReasonLive {
 		t.Errorf("status = %v", st)
 	}
 }
