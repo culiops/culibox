@@ -33,7 +33,7 @@
 // page: "new" or "dup" while the New profile page is on screen instead of a profile (pfv-new.js; then there is no name, doc
 // or view, and the page is the record edits.draft); src what a copy is made from, back the profile Cancel returns to,
 // created the profile whose "Profile created" line the overview shows (createdBy "new": with its next steps, "dup": the line only).
-// moreOpen: More settings is shown (its rows), not closed to its one line; closed again when another project is shown.
+// moreOpen: More settings is shown (its rows), not closed to its two lines; closed again when another project is shown.
 const pfvState = {
   name: "", doc: null, view: null, openBlock: "", pending: false, errors: [], edits: {}, saved: [], warnings: [], saving: false, drawer: false,
   page: "", src: null, back: "", created: "", createdBy: "", moreOpen: false,
@@ -644,13 +644,13 @@ function pfvDrawAccess(b, known) {
   return body;
 }
 
-// pfvDrawMore: More settings (spec §8): closed, the one muted line of what is inside; shown, what each setting is (a row
+// pfvDrawMore: More settings (spec §8): closed, the values in use and the one muted line of what else is inside; shown, what each setting is (a row
 // per setting). Show and Hide are in the action column (pfvDrawAct); Edit only while it is shown.
 function pfvDrawMore(b, known) {
   const body = pfvMk("div", "pfv-body");
   body.id = "pfvmore-body";
   if (!pfvState.moreOpen) {
-    body.append(pfvMk("p", "pfv-more-sum", b.lines[0] || ""));
+    body.append(pfvMk("p", "pfv-main", b.lines[0]), pfvMk("p", "pfv-more-sum", b.lines[1]));
     return body;
   }
   const dl = pfvMk("dl", "pfv-arows");

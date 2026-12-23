@@ -449,7 +449,8 @@ test("pfvShow fetches the stored profile and draws the head and the four blocks 
   ]);
   assert.deepStrictEqual(texts(acc, "pfv-tag"), ["PROD", "production"]);
   assert.deepStrictEqual(texts(blockOf(t, "login"), "pfv-main"), ["default · your login on Host"]);
-  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-more-sum"), ["Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host"]);
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-main"), ["opus-5-5 · effort high · permissions default"]);
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-more-sum"), ["Also: CLAUDE.md imports, environment and args, never run on Host"]);
 });
 
 test("the page reads the meta lists only once /api/meta has answered", async () => {
@@ -741,7 +742,7 @@ test("Edit is a ghost small button in column 3 with the block's aria-label; More
 // Frame M2.1 (design digest §B2): Advanced is the last block of the one card, a normal block with an Edit button and no collapse:
 // its label with "none set" / "N set" under it, the helper as its value, Edit in column 3.
 
-test("More settings is the last block of the one card: closed to one muted line, Show opens what each setting is, Hide closes it", async () => {
+test("More settings is the last block of the one card: closed to what is in use and one muted line, Show opens what each setting is, Hide closes it", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
   const sheets = byCls(t.els["pfv-in"], "pfv-sheet");
@@ -751,13 +752,16 @@ test("More settings is the last block of the one card: closed to one muted line,
   assert.deepStrictEqual(sheets[0].children.map((b) => b.dataset.block), ["folder", "access", "login", "more"]);
   assert.strictEqual(labelName(byCls(more, "pfv-label")[0]), "More settings");
   const sum = byCls(more, "pfv-more-sum");
-  assert.deepStrictEqual(sum.map((n) => [n.tag, n.textContent]), [["p", "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host"]]);
+  assert.deepStrictEqual(sum.map((n) => [n.tag, n.textContent]), [["p", "Also: CLAUDE.md imports, environment and args, never run on Host"]]);
+  // UI simplify U11: closed, it says the values in use, not their names.
+  assert.deepStrictEqual(texts(more, "pfv-main"), ["opus-5-5 · effort high · permissions default"]);
   const show = byText(more, "button", "Show")[0];
   assert.strictEqual(show.getAttribute("aria-expanded"), "false");
   assert.strictEqual(show.getAttribute("aria-controls"), byCls(more, "pfv-body")[0].id);
   show.click();
   const open = blockOf(t, "more");
   assert.strictEqual(byCls(open, "pfv-more-sum").length, 0);
+  assert.strictEqual(byCls(open, "pfv-main").length, 0, "shown, the rows say it: nothing twice");
   assert.deepStrictEqual(byCls(open, "pfv-arow").map((r) => [texts(r, "pfv-ak")[0], texts(r, "pfv-aval")[0]]), [
     ["Model", "claude-opus-5-5"], ["Effort", "high"], ["Permissions", "default"], ["CLAUDE.md imports", "read-only copies"],
     ["Environment and args", "none set"], ["Never run on Host", "off"],
@@ -772,6 +776,18 @@ test("More settings is the last block of the one card: closed to one muted line,
   clickBtn(blockOf(t, "more"), "Show");
   await t.box.pfvShow("runbook-host");
   assert.strictEqual(byCls(blockOf(t, "more"), "pfv-more-sum").length, 1);
+});
+
+test("Never run on Host is on screen while it is on, with More settings closed and shown; off, it is only one of the names inside", async () => {
+  const t = page({ profiles: lockedInfra() });
+  t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { box_only: true });
+  await t.box.pfvShow("infra-terraform");
+  const more = blockOf(t, "more");
+  assert.deepStrictEqual(texts(more, "pfv-main"), ["model default · effort default · permissions default · Never run on Host"]);
+  assert.deepStrictEqual(texts(more, "pfv-more-sum"), ["Also: CLAUDE.md imports, environment and args"], "said once");
+  clickBtn(more, "Show");
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Never run on Host");
+  assert.deepStrictEqual(texts(row, "pfv-aval"), ["on"]);
 });
 
 test("More settings shown lists the starting environment, arguments and variables by name, never a value", async () => {
@@ -1206,7 +1222,7 @@ test("More settings of a private copy: the copy location and the shared files ar
   const real = t.box.api;
   t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box", clone_of: "/home/you/work/k8s-gitops", default_cwd: "/home/you/box-clones/k8s-gitops", clone_share: ["CLAUDE.md"] } : real(p, o));
   await t.box.pfvShow("gitops-clone");
-  assert.strictEqual(texts(blockOf(t, "more"), "pfv-more-sum")[0], "Model, effort, permissions · copy location · shared files, bring work home · CLAUDE.md imports · environment and args · Never run on Host");
+  assert.strictEqual(texts(blockOf(t, "more"), "pfv-more-sum")[0], "Also: copy location, shared files, bring work home, CLAUDE.md imports, environment and args, never run on Host");
   clickBtn(blockOf(t, "more"), "Show");
   const rows = byCls(blockOf(t, "more"), "pfv-arow");
   const row = (k) => rows.find((r) => texts(r, "pfv-ak")[0] === k);

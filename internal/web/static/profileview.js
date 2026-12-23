@@ -407,15 +407,35 @@ function pfvLoginLine(view, acct) {
   return p.text + (p.paste ? " · Paste a token" : "");
 }
 
-// pfvMoreSummary: the one muted line of the closed More settings block (spec §8): what is inside, in the order the open block lists it.
-// o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command).
+// pfvMoreNow: the first line of the closed More settings block: the model, effort and permissions in use, in the words of New session's
+// options line (spawnopts.js), or the command where the agent has none of them; then the lock to Box while it is on, so a closed block
+// never hides it. rows: pfvMoreRows. A stored mode is said before the option list has answered; an unset one is left out then.
+function pfvMoreNow(view, doc, a, x, rows) {
+  const parts = [];
+  if (pfvDep("profHasAgentOptions", "./spawnpreview.js")(a)) {
+    parts.push(a.model ? a.model.replace(/^claude-/, "") : "model default", "effort " + (a.effort || "default"));
+    let mode = rows.find((r) => r.kind === "Permissions").name;
+    if (!(Array.isArray(x.defs) && x.defs.length) && view.bypass_args !== true && view.mode_args !== true) {
+      const sf = pfvPerm(), stored = pfvText(pfvOptions(view, doc)[sf.PERM_MODE_KEY]);
+      mode = stored ? sf.permModeLabel(stored) : "";
+    }
+    if (mode) parts.push("permissions " + mode);
+  } else parts.push("Command " + rows.find((r) => r.kind === "Command").name);
+  if (doc.box_only === true) parts.push("Never run on Host");
+  return parts.join(" · ");
+}
+
+// pfvMoreSummary: the muted line under it (spec §8): the names of what else is inside, in the order the open block lists it.
+// o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command); o.boxOnly: the lock
+// to Box is on, which pfvMoreNow says.
 function pfvMoreSummary(view, o) {
   const v = view && typeof view === "object" ? view : {};
-  const parts = [pfvDep("profHasAgentOptions", "./spawnpreview.js")(v) ? "Model, effort, permissions" : "Command"];
-  if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files, bring work home");
-  parts.push("CLAUDE.md imports", "environment and args", "Never run on Host");
+  const parts = [];
+  if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files", "bring work home");
+  parts.push("CLAUDE.md imports", "environment and args");
+  if (!(o && o.boxOnly === true)) parts.push("never run on Host");
   if (o && o.replies === true) parts.push("replies");
-  return parts.join(" · ");
+  return "Also: " + parts.join(", ");
 }
 
 // The Advanced rows the More block lists under "Environment and args".
@@ -686,7 +706,7 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
 //             reachable (reachModel's), which the editor draws
 //     login   lines: [the one line]; tokenAction: the line ends with the token paste
-//     more    lines: [the summary]; rows: what it holds, for when it is shown
+//     more    lines: [the values in use, the names of the rest]; rows: what it holds, for when it is shown
 // A read-only profile (config.json or built in) has edit false and no add action anywhere. Never an ARN, a token value or a
 // reference: only names.
 function pfvReadView(o) {
@@ -752,7 +772,7 @@ function pfvReadView(o) {
 
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
-    lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
+    lines: [pfvMoreNow(view, doc, a, x, moreRows), pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true, boxOnly: doc.box_only === true })],
   };
 
   return {

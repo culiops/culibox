@@ -4147,7 +4147,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-aval { font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-aval .pfv-tag { margin-left: 2px; vertical-align: 1px; }
   #page-host > #settings-modal.as-page #pfv .pfv-asub { display: block; font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
-  /* More settings closed: the one muted line of what is inside. */
+  /* More settings closed: the one muted line of what else is inside, under the values in use (which hold a model id of any length). */
+  #page-host > #settings-modal.as-page #pfv #pfvmore-body > .pfv-main { overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-main + .pfv-more-sum { margin-top: 2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-more-sum { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-act > .pfv-more-btn { margin-top: -2px; }
   /* More settings in edit: its parts (Agent, Private copy, Advanced, Never run on Host), each under a small heading, 24px apart. */
