@@ -74,13 +74,24 @@ type mustRig struct {
 	cwd      string
 }
 
+// shScript is a program that runs script, for an argv that flags follow. No
+// "sh -c": its -c reads as Claude Code's --continue.
+func shScript(t *testing.T, script string) []string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(f, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"sh", f}
+}
+
 func newMustRig(t *testing.T, runtime string) *mustRig {
 	t.Helper()
 	r := &mustRig{boxes: &fakeBoxes{}, brk: &fakeBrokerHooks{}, clone: &fakeCloneHooks{}, audit: &fakeSpawnAudit{},
 		home: t.TempDir(), data: t.TempDir(), cwd: t.TempDir(), argvFile: filepath.Join(t.TempDir(), "argv.txt")}
 	script := `printf '%s\n' "$@" > "` + r.argvFile + `.new" && mv "` + r.argvFile + `.new" "` + r.argvFile + `"
 case " $* " in *" --resume "*) sleep 30;; esac`
-	ctl := &ctlLauncher{argv: []string{"sh", "-c", script, "sh"}, bin: "/usr/bin/claude", runtime: runtime}
+	ctl := &ctlLauncher{argv: shScript(t, script), bin: "/usr/bin/claude", runtime: runtime}
 	r.l = &mustLauncher{ctlLauncher: ctl, acct: account.DefaultResolved(""), env: []string{"HOME=" + r.home}, early: filepath.Join(r.home, ".claude")}
 	r.m, r.sidecar = newCtlManager(t, ctl)
 	r.m.launcher = r.l
@@ -365,7 +376,7 @@ func (r *mustRig) ended(t *testing.T) *Session {
 }
 
 // Restart asks for the conversation but never demands it: Host passes the id
-// without looking, a box starts a new one and says so.
+// without looking, a box starts a new one, with an id of its own, and says so.
 func TestRestartKeepsFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name, runtime string
@@ -374,8 +385,8 @@ func TestRestartKeepsFallback(t *testing.T) {
 		skipped       string
 	}{
 		{"host", config.RuntimeHost, nil, []string{"--resume", mustSID}, ""},
-		{"box", config.RuntimeBox, nil, []string{""}, resumeSkippedNote},
-		{"box that can open a write window", config.RuntimeBox, elevTestBinding(), []string{""}, resumeSkippedNote},
+		{"box", config.RuntimeBox, nil, nil, resumeSkippedNote},
+		{"box that can open a write window", config.RuntimeBox, elevTestBinding(), nil, resumeSkippedNote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMustRig(t, tc.runtime)
@@ -387,6 +398,9 @@ func TestRestartKeepsFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+			if tc.argv == nil {
+				tc.argv = []string{"--session-id", ns.givenID}
+			}
 			if argv := r.argv(t); !slices.Equal(argv, tc.argv) || ns.Info().ResumeSkipped != tc.skipped {
 				t.Fatalf("argv %q, skipped %q", argv, ns.Info().ResumeSkipped)
 			}

@@ -71,29 +71,28 @@ type resumePlan struct {
 	// Expect is what the person saw the conversation could reach: a start that
 	// reaches anything else is refused (errResumeChanged). nil: nobody compared.
 	Expect *LaunchFacts
-	// Row is the ended session a Restart replaces, nil when the person picked the
-	// conversation itself. Its agent named the conversation, so the record takes
-	// that name no further than it can be checked (recordResumed).
-	Row *Session
+	// Reported: a boxed agent named the conversation, and no person picked it. The
+	// start goes on with it, but the host does not vouch for it (Session.givenID).
+	Reported bool
 }
 
 // demands reports whether a person picked the conversation to resume: such a
 // start keeps to what they were shown, or does not happen.
 func (p resumePlan) demands() bool { return p.Must || p.Expect != nil }
 
-// dropResume is argv without the first adjacent `--resume <sid>` pair that comes
-// before any "--" token (what follows "--" is the prompt, never a flag). The
+// dropResume is argv with instead's flags in place of the first adjacent
+// `--resume <sid>` pair that comes before any "--" token (what follows "--" is the
+// prompt, never a flag). instead is asked with the arguments that are left. The
 // result is always a fresh slice; the input is not touched. ok is false, and the
 // result an unchanged copy, when there was no such pair.
-func dropResume(argv []string, sid string) ([]string, bool) {
+func dropResume(argv []string, sid string, instead func(args []string) []string) ([]string, bool) {
 	for i := 0; i+1 < len(argv); i++ {
 		if argv[i] == "--" {
 			break
 		}
 		if argv[i] == "--resume" && argv[i+1] == sid {
-			out := make([]string, 0, len(argv)-2)
-			out = append(out, argv[:i]...)
-			return append(out, argv[i+2:]...), true
+			rest := slices.Concat(argv[:i], argv[i+2:])
+			return slices.Insert(rest, i, instead(rest[1:])...), true
 		}
 	}
 	return slices.Clone(argv), false
@@ -210,9 +209,13 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 			ownActor = s.hostOwnActor
 		}
 	}
+	resume := resumeFor(bin, sid)
+	if m.neverUsed(s, resume) {
+		resume = ""
+	}
 	ns, err := m.spawnResume(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resumeFor(bin, sid), ParentID: parent, Clone: clone,
+		Resume: resume, ParentID: parent, Clone: clone,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
@@ -229,7 +232,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
-	}, resumePlan{Row: s})
+	}, resumePlan{Reported: resume != "" && !s.vouched(resume)})
 	if err != nil {
 		s.mu.Lock()
 		s.restarting = false

@@ -8,9 +8,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,11 +26,26 @@ import (
 type pastLauncher struct {
 	*mustLauncher
 	mode string
-	err  error // of ReachFor
+	args []string // of the project
+	err  error    // of ReachFor
 }
 
-func (l *pastLauncher) ReachFor(launcher.SpawnSpec) (launcher.ReachFacts, error) {
+// ReachFor is asked with the start as the person gave it: a flag the session
+// layer adds later is no change of the project.
+func (l *pastLauncher) ReachFor(spec launcher.SpawnSpec) (launcher.ReachFacts, error) {
+	if len(spec.ExtraArgs) > 0 || spec.ConversationID != "" {
+		return launcher.ReachFacts{}, errors.New("asked with what the start added")
+	}
 	return launcher.ReachFacts{Bin: "claude"}, l.err
+}
+
+// BuildNamed gives a new conversation its id, as the real launcher does.
+func (l *pastLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	argv, env, names, err := l.mustLauncher.BuildNamed(spec)
+	if spec.Resume == "" {
+		argv = append(argv, launcher.ConversationIDFlags("claude", l.args, spec.ConversationID)...)
+	}
+	return argv, env, names, err
 }
 
 func (l *pastLauncher) PermissionModeFor(spec launcher.SpawnSpec) string {
@@ -51,7 +66,7 @@ type pastRig struct {
 func newPastRig(t *testing.T, runtime string) *pastRig {
 	t.Helper()
 	r := &pastRig{mustRig: newMustRig(t, runtime), file: filepath.Join(t.TempDir(), "past-sessions.json")}
-	r.mustRig.l.argv = []string{"sh", "-c", "sleep 30", "sh"}
+	r.mustRig.l.argv = shScript(t, "sleep 30")
 	r.l = &pastLauncher{mustLauncher: r.mustRig.l, mode: "default"}
 	r.m.launcher = r.l
 	r.st = pastsessions.Open(r.file)
@@ -62,8 +77,8 @@ func newPastRig(t *testing.T, runtime string) *pastRig {
 	return r
 }
 
-// begin starts a new conversation in permission mode mode, which the agent then
-// reports as sid ("" reports nothing).
+// begin starts a new conversation in permission mode mode. Its agent then reports
+// sid: "" nothing yet, givenID the id CuliBox gave it.
 func (r *pastRig) begin(t *testing.T, mode, sid string) *Session {
 	t.Helper()
 	spec := r.spec()
@@ -73,11 +88,16 @@ func (r *pastRig) begin(t *testing.T, mode, sid string) *Session {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
+	if sid == givenID {
+		sid = s.givenID
+	}
 	if sid != "" {
 		r.m.noteClaudeSessionID(s, s.ID, sid)
 	}
 	return s
 }
+
+const givenID = "given"
 
 // entry is the record of sid where s keeps its conversations.
 func (r *pastRig) entry(t *testing.T, s *Session, sid string) pastsessions.Entry {
@@ -118,22 +138,59 @@ func ends(t *testing.T, s *Session) {
 	waitStatus(t, s, statusExited, 5*time.Second)
 }
 
+// Recorded when it starts, not when the agent says so: until then nothing else
+// knows what the id was given to.
 func TestRecordHowItStarted(t *testing.T) {
 	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
 		t.Run(runtime, func(t *testing.T) {
 			r := newPastRig(t, runtime)
-			s := r.begin(t, "auto", "aaaa-1")
-			e := r.entry(t, s, "aaaa-1")
-			if e.Project != "claude" || e.Cwd != r.cwd || e.Runtime != runtime || e.Account != account.Default || e.CloneOf != "" ||
-				e.Options[config.PermissionModeKey] != "auto" || e.Name != "" || e.Seen || e.Workspace != s.workspace ||
-				!e.Started.Equal(s.Created.Round(0)) || e.LastActivity.IsZero() {
-				t.Fatalf("recorded %+v", e)
+			s := r.begin(t, "auto", "")
+			id := s.givenID
+			if !uuidRe.MatchString(id) {
+				t.Fatalf("given id %q", id)
 			}
-			r.wantMode(t, s, "aaaa-1", "auto")
-			if md := sidecarEntry(t, r.sidecar, s.ID); md.Launch == nil || md.Launch.Permission != "auto" {
-				t.Fatalf("sessions.json has facts %+v", md.Launch)
+			check := func() {
+				t.Helper()
+				e := r.entry(t, s, id)
+				if e.Project != "claude" || e.Cwd != r.cwd || e.Runtime != runtime || e.Account != account.Default || e.CloneOf != "" ||
+					e.Options[config.PermissionModeKey] != "auto" || e.Name != "" || e.Seen || e.Reported || e.Workspace != s.workspace ||
+					!e.Started.Equal(s.Created.Round(0)) || e.LastActivity.IsZero() || len(r.st.List()) != 1 {
+					t.Fatalf("recorded %+v", r.st.List())
+				}
+				r.wantMode(t, s, id, "auto")
+			}
+			check()
+			if err := r.m.inUse(s.place(), id); err == nil {
+				t.Fatal("a second agent could start on it before the first reports it")
+			}
+			r.m.noteClaudeSessionID(s, s.ID, id)
+			check()
+			if md := sidecarEntry(t, r.sidecar, s.ID); md.Launch == nil || md.Launch.Permission != "auto" || md.GivenSessionID != id {
+				t.Fatalf("sessions.json has facts %+v and id %q", md.Launch, md.GivenSessionID)
 			}
 		})
+	}
+}
+
+var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func (m *Manager) inUse(p pastsessions.Place, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.inUseLocked([]pastsessions.Place{p}, id, nil)
+}
+
+// A project whose own arguments pick the conversation gets no id: on a box
+// nothing then says how it was started.
+func TestProjectPicksItsConversation(t *testing.T) {
+	for runtime, want := range map[string]string{config.RuntimeHost: "auto", config.RuntimeBox: "none"} {
+		r := newPastRig(t, runtime)
+		r.l.args = []string{"--continue"}
+		s := r.begin(t, "auto", "aaaa-1")
+		if s.givenID != "" {
+			t.Fatalf("%s: given %q", runtime, s.givenID)
+		}
+		r.wantMode(t, s, "aaaa-1", want)
 	}
 }
 
@@ -151,7 +208,6 @@ func TestRecordHasNoTextNoSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
-	r.m.noteClaudeSessionID(s, s.ID, "aaaa-1")
 	if err := r.st.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +215,7 @@ func TestRecordHasNoTextNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "aaaa-1") || !strings.Contains(string(b), "API_KEY") {
+	if !uuidRe.MatchString(s.givenID) || !strings.Contains(string(b), s.givenID) || !strings.Contains(string(b), "API_KEY") {
 		t.Fatalf("the start is not in the record: %s", b)
 	}
 	if strings.Contains(string(b), "zz-") {
@@ -167,28 +223,65 @@ func TestRecordHasNoTextNoSecret(t *testing.T) {
 	}
 }
 
+// In a box anybody can say /clear, or that somebody did: listed, and no more. On
+// Host the agent runs as the person.
 func TestClearMakesSecondEntry(t *testing.T) {
-	r := newPastRig(t, config.RuntimeBox)
-	s := r.begin(t, "auto", "aaaa-1")
-	r.m.noteClaudeSessionID(s, s.ID, "aaaa-2")
-	r.wantMode(t, s, "aaaa-1", "auto")
-	r.wantMode(t, s, "aaaa-2", "auto")
-	if e := r.entry(t, s, "aaaa-2"); !e.Started.After(s.Created) {
-		t.Fatalf("the second conversation started %v, its session %v", e.Started, s.Created)
+	for runtime, want := range map[string]string{config.RuntimeHost: "auto", config.RuntimeBox: "none"} {
+		t.Run(runtime, func(t *testing.T) {
+			r := newPastRig(t, runtime)
+			s := r.begin(t, "auto", givenID)
+			r.m.noteClaudeSessionID(s, s.ID, "aaaa-2")
+			r.wantMode(t, s, s.givenID, "auto")
+			r.wantMode(t, s, "aaaa-2", want)
+			e := r.entry(t, s, "aaaa-2")
+			if !e.Started.After(s.Created) {
+				t.Fatalf("the second conversation started %v, its session %v", e.Started, s.Created)
+			}
+			if boxed := runtime == config.RuntimeBox; e.Reported != boxed || (len(e.Options) == 0) != boxed || e.Project != "claude" {
+				t.Fatalf("recorded %+v", e)
+			}
+		})
 	}
 }
 
 // A session that lives through a restart of CuliBox keeps what it was started
 // with, also when the project is another one now.
 func TestClearAfterRestartKeepsFacts(t *testing.T) {
+	for runtime, want := range map[string]string{config.RuntimeHost: "auto", config.RuntimeBox: "none"} {
+		t.Run(runtime, func(t *testing.T) {
+			r := newPastRig(t, runtime)
+			s := r.begin(t, "auto", givenID)
+			md := sidecarEntry(t, r.sidecar, s.ID)
+			r.l.mode = "plan"
+			m, s2 := r.restarted(t, s.ID, md)
+			r.wantMode(t, s2, s.givenID, "auto")
+			m.noteClaudeSessionID(s2, s2.ID, "aaaa-2")
+			r.wantMode(t, s2, "aaaa-2", want)
+		})
+	}
+}
+
+// CuliBox went away before the agent reported the id it was given, and before
+// the record was written.
+func TestGivenThenRestarted(t *testing.T) {
 	r := newPastRig(t, config.RuntimeBox)
-	s := r.begin(t, "auto", "aaaa-1")
+	s := r.begin(t, "auto", "")
 	md := sidecarEntry(t, r.sidecar, s.ID)
-	r.l.mode = "plan"
+	if md.ClaudeSessionID != "" || md.GivenSessionID != s.givenID {
+		t.Fatalf("sessions.json: %+v", md)
+	}
+	r.st = pastsessions.Open(filepath.Join(t.TempDir(), "past-sessions.json"))
 	m, s2 := r.restarted(t, s.ID, md)
-	r.wantMode(t, s2, "aaaa-1", "auto")
-	m.noteClaudeSessionID(s2, s2.ID, "aaaa-2")
-	r.wantMode(t, s2, "aaaa-2", "auto")
+	r.wantMode(t, s2, s.givenID, "auto")
+	m.noteClaudeSessionID(s2, s2.ID, s.givenID)
+	r.wantMode(t, s2, s.givenID, "auto")
+	if len(r.st.List()) != 1 {
+		t.Fatalf("the record has %+v", r.st.List())
+	}
+	md.GivenSessionID = "../x"
+	if _, s3 := r.restarted(t, s.ID, md); s3.givenID != "" {
+		t.Fatalf("given id %q", s3.givenID)
+	}
 }
 
 // restarted is a new CuliBox over r's record that finds session id alive with
@@ -213,44 +306,69 @@ func (r *pastRig) restarted(t *testing.T, id string, md sessionMeta) (*Manager, 
 	return m, s
 }
 
+// From before there was a record: listed with its project. Facts of another
+// format are none.
 func TestOldSessionNoFacts(t *testing.T) {
-	r := newPastRig(t, config.RuntimeHost)
-	old := sessionMeta{Agent: "claude", Name: "typed long ago", Cwd: r.cwd, Runtime: config.RuntimeHost, Created: time.Now().Add(-time.Hour),
-		ClaudeSessionID: "aaaa-1", ClaudeSessionIDs: []string{"aaaa-1"}}
-	m, s := r.restarted(t, "claude-1", old)
-	e := r.entry(t, s, "aaaa-1")
-	if e.Launch != nil || e.Project != "claude" || e.Cwd != r.cwd || e.Name != "" {
-		t.Fatalf("recorded %+v", e)
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		for name, launch := range map[string]*LaunchFacts{"none": nil, "another format": {}} {
+			t.Run(runtime+" "+name, func(t *testing.T) {
+				r := newPastRig(t, runtime)
+				old := sessionMeta{Agent: "claude", Name: "typed long ago", Cwd: r.cwd, Runtime: runtime, Created: time.Now().Add(-time.Hour),
+					ClaudeSessionID: "aaaa-1", ClaudeSessionIDs: []string{"aaaa-1"}, Launch: launch, Options: map[string]any{config.PermissionModeKey: "auto"}}
+				if runtime == config.RuntimeBox {
+					old.Box, old.TranscriptKey = "ab-1", r.boxes.conv
+				}
+				m, s := r.restarted(t, "claude-1", old)
+				e := r.entry(t, s, "aaaa-1")
+				if e.Launch != nil || e.Project != "claude" || e.Cwd != r.cwd || e.Name != "" || (len(e.Options) == 0) != (runtime == config.RuntimeBox) {
+					t.Fatalf("recorded %+v", e)
+				}
+				m.noteClaudeSessionID(s, s.ID, "aaaa-2")
+				r.wantMode(t, s, "aaaa-1", "none")
+				r.wantMode(t, s, "aaaa-2", "none")
+			})
+		}
 	}
-	m.noteClaudeSessionID(s, s.ID, "aaaa-1")
-	m.noteClaudeSessionID(s, s.ID, "aaaa-2")
-	r.wantMode(t, s, "aaaa-1", "none")
-	r.wantMode(t, s, "aaaa-2", "none")
 }
 
-// What an ended session left in sessions.json is recorded too. A conversation
-// the record lost opens the form, whatever the session says it had.
+// What sessions.json knows and the record does not is recorded at the start. Of
+// two sessions on one conversation the later start counts; what is recorded
+// already stays.
 func TestRestoredConversations(t *testing.T) {
-	r := newPastRig(t, config.RuntimeHost)
+	r := newPastRig(t, config.RuntimeBox)
 	at := time.Now().Add(-3 * time.Hour).Round(0)
-	md := sessionMeta{Agent: "claude", Cwd: r.cwd, Runtime: config.RuntimeHost, Created: at.Add(-time.Hour), EndedAt: &at,
-		ClaudeSessionID: "bbbb-1", ClaudeSessionIDs: []string{"bbbb-0", "bbbb-1"}, Launch: &LaunchFacts{V: launchFactsV, Permission: "auto"}}
-	m := NewManager(r.l, newFakeBackend(), 1<<16, time.Minute)
-	m.SetPastSessions(r.st)
-	if err := errors.Join(m.SetSidecarPath(writeSidecar(t, t.TempDir(), map[string]sessionMeta{"claude-1": md})), m.Reconcile()); err != nil {
-		t.Fatal(err)
+	ended := func(hours int, mode string) sessionMeta {
+		end := at.Add(time.Duration(hours) * time.Hour)
+		return sessionMeta{Agent: "claude", Cwd: r.cwd, Runtime: config.RuntimeBox, Box: "ab-1", TranscriptKey: r.boxes.conv, Created: end.Add(-time.Hour), EndedAt: &end,
+			ClaudeSessionID: "cleared", ClaudeSessionIDs: []string{"gggg", "cleared"}, GivenSessionID: "gggg", Launch: &LaunchFacts{V: launchFactsV, Permission: mode}}
 	}
-	m.ResolveBins()
-	s, _ := m.Get("claude-1")
-	if e := r.entry(t, s, "bbbb-1"); e.Launch != nil || !e.LastActivity.Equal(at) || e.Started.After(at) {
-		t.Fatalf("recorded %+v", e)
+	for range 10 { // the sessions are in a map
+		st := pastsessions.Open(filepath.Join(t.TempDir(), "past-sessions.json"))
+		for i := range 2 {
+			m := NewManager(r.l, newFakeBackend(), 1<<16, time.Minute)
+			m.SetPastSessions(st)
+			late := "auto"
+			if i > 0 {
+				late = config.BypassMode
+			}
+			if err := errors.Join(m.SetSidecarPath(writeSidecar(t, t.TempDir(), map[string]sessionMeta{"claude-1": ended(0, "plan"), "claude-2": ended(1, late)})), m.Reconcile()); err != nil {
+				t.Fatal(err)
+			}
+			m.ResolveBins()
+		}
+		p := pastsessions.BoxPlace(r.boxes.conv)
+		given, _ := st.Get(p, "gggg")
+		cleared, ok := st.Get(p, "cleared")
+		if recordedMode(t, given) != "auto" || !given.LastActivity.Equal(at.Add(time.Hour)) || !ok || !cleared.Reported || cleared.Launch != nil || cleared.Started.After(at.Add(time.Hour)) {
+			t.Fatalf("recorded %+v", st.List())
+		}
 	}
 }
 
 func TestEntryStaysAfterEndAndRetention(t *testing.T) {
 	r := newPastRig(t, config.RuntimeBox)
 	r.m.retention = 10 * time.Millisecond
-	ended, expired := r.begin(t, "auto", "aaaa-1"), r.begin(t, "auto", "aaaa-2")
+	ended, expired := r.begin(t, "auto", givenID), r.begin(t, "auto", givenID)
 	if err := r.m.Kill(ended.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +378,8 @@ func TestEntryStaysAfterEndAndRetention(t *testing.T) {
 			t.Fatal("the rows did not go")
 		}
 	}
-	r.wantMode(t, ended, "aaaa-1", "auto")
-	r.wantMode(t, expired, "aaaa-2", "auto")
+	r.wantMode(t, ended, ended.givenID, "auto")
+	r.wantMode(t, expired, expired.givenID, "auto")
 }
 
 func TestNameOnlyWhenGiven(t *testing.T) {
@@ -311,8 +429,13 @@ func TestNameOnlyWhenGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(named.ID) })
-	r.m.noteClaudeSessionID(named, named.ID, "bbbb-1")
-	if e := r.entry(t, named, "bbbb-1"); e.Name != "typed" {
+	if e := r.entry(t, named, named.givenID); e.Name != "typed" {
+		t.Fatalf("name %q", e.Name)
+	}
+	if err := r.m.Rename(named.ID, "typed at once"); err != nil { // before its agent reported anything
+		t.Fatal(err)
+	}
+	if e := r.entry(t, named, named.givenID); e.Name != "typed at once" {
 		t.Fatalf("name %q", e.Name)
 	}
 }
@@ -342,67 +465,142 @@ func TestNotRecorded(t *testing.T) {
 	}
 }
 
-// A box writes the ids CuliBox reads. One of a conversation that was started
-// otherwise never gets this session's facts, nor its options: the form opens.
+// A box writes the ids CuliBox reads. What its agent says of a conversation that
+// the host gave its id changes nothing about it: before it is recorded, after, or
+// while CuliBox was away, and whatever the person then does with that session.
 func TestReportedIdOfASibling(t *testing.T) {
-	r := newPastRig(t, config.RuntimeBox)
-	strict := r.begin(t, "plan", "yyyy-1")
-	loose := r.begin(t, config.BypassMode, "xxxx-1")
-	r.m.noteClaudeSessionID(loose, loose.ID, "yyyy-1")
-	r.wantMode(t, strict, "yyyy-1", "none")
-	if e := r.entry(t, strict, "yyyy-1"); e.Options[config.PermissionModeKey] != "plan" {
-		t.Fatalf("the form would start from %v", e.Options)
+	type rigs struct {
+		*pastRig
+		loose *Session
 	}
-	// Not a second time either, nor by coming back to it.
-	for _, sid := range []string{"xxxx-1", "yyyy-1"} {
-		r.m.noteClaudeSessionID(loose, loose.ID, sid)
-	}
-	r.wantMode(t, strict, "yyyy-1", "none")
-	r.wantMode(t, strict, "xxxx-1", config.BypassMode)
-
-	// The order does not matter.
-	r.m.noteClaudeSessionID(loose, loose.ID, "yyyy-2")
-	r.m.noteClaudeSessionID(strict, strict.ID, "yyyy-2")
-	r.wantMode(t, strict, "yyyy-2", "none")
-
-	// One that was started the same way keeps its facts.
-	same := r.begin(t, "plan", "")
-	r.m.noteClaudeSessionID(strict, strict.ID, "yyyy-3")
-	r.m.noteClaudeSessionID(same, same.ID, "yyyy-3")
-	r.wantMode(t, strict, "yyyy-3", "plan")
-}
-
-func TestReportedAtOnce(t *testing.T) {
-	r := newPastRig(t, config.RuntimeBox)
-	strict, loose := r.begin(t, "plan", ""), r.begin(t, config.BypassMode, "")
-	for i := range 50 {
-		sid := fmt.Sprintf("yyyy-%d", i)
-		var wg sync.WaitGroup
-		for _, s := range []*Session{strict, loose} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				r.m.noteClaudeSessionID(s, s.ID, sid)
-			}()
+	strictOn := func(t *testing.T, r *pastRig) *Session {
+		t.Helper()
+		r.chat(t)
+		spec := r.spec()
+		spec.Options = map[string]any{config.PermissionModeKey: "plan"}
+		s, err := r.start(t, spec) // on mustSID, which the sibling knows
+		if err != nil {
+			t.Fatal(err)
 		}
-		wg.Wait()
-		r.wantMode(t, strict, sid, "none")
+		return s
+	}
+	for name, run := range map[string]func(t *testing.T, r rigs) *Session{
+		"before": func(t *testing.T, r rigs) *Session {
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, mustSID)
+			r.wantMode(t, r.loose, mustSID, "none")
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, "elsewhere") // else it holds the conversation
+			return strictOn(t, r.pastRig)
+		},
+		"after": func(t *testing.T, r rigs) *Session {
+			s := strictOn(t, r.pastRig)
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, mustSID)
+			return s
+		},
+		"after its end": func(t *testing.T, r rigs) *Session {
+			s := strictOn(t, r.pastRig)
+			if err := r.m.Kill(s.ID); err != nil {
+				t.Fatal(err)
+			}
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, mustSID)
+			return s
+		},
+		"while CuliBox was away": func(t *testing.T, r rigs) *Session {
+			s := strictOn(t, r.pastRig)
+			m, loose := r.restarted(t, r.loose.ID, sidecarEntry(t, r.sidecar, r.loose.ID))
+			m.noteClaudeSessionID(loose, loose.ID, mustSID)
+			return s
+		},
+		"with 300 others": func(t *testing.T, r rigs) *Session {
+			s := strictOn(t, r.pastRig)
+			for i := range 400 {
+				r.m.recordReported(r.loose, fmt.Sprintf("minted-%d", i))
+			}
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, mustSID)
+			return s
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPastRig(t, config.RuntimeBox)
+			loose := r.begin(t, config.BypassMode, givenID)
+			strict := run(t, rigs{r, loose})
+			check := func(what string) {
+				t.Helper()
+				r.wantMode(t, strict, mustSID, "plan")
+				r.wantMode(t, loose, loose.givenID, config.BypassMode)
+				if e := r.entry(t, strict, mustSID); e.Reported || e.Options[config.PermissionModeKey] != "plan" || e.Name != "" {
+					t.Fatalf("%s: recorded %+v", what, e)
+				}
+			}
+			check("reported")
+			// The names and the clock of the loose session are its own.
+			r.m.noteClaudeSessionID(loose, loose.ID, mustSID)
+			was := r.entry(t, strict, mustSID).LastActivity
+			loose.mu.Lock()
+			loose.lastActivityAt = time.Now().Add(time.Hour)
+			loose.mu.Unlock()
+			r.m.touchPast(loose)
+			if err := r.m.Rename(loose.ID, "harmless"); err != nil {
+				t.Fatal(err)
+			}
+			if at := r.entry(t, strict, mustSID).LastActivity; !at.Equal(was) {
+				t.Fatalf("last activity moved from %v to %v", was, at)
+			}
+			check("renamed")
+			// What is recorded holds after a crash too.
+			if err := r.st.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if e, _ := pastsessions.Open(r.file).Get(strict.place(), mustSID); recordedMode(t, e) != "plan" {
+				t.Fatalf("on disk: %+v", e)
+			}
+			// Restart goes on with it, with the rights of the row; that is no start
+			// of the conversation by the person.
+			_ = r.m.Kill(strict.ID)
+			ends(t, loose)
+			again, err := r.m.Restart(loose.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.m.Kill(again.ID) })
+			if again.claudeSID() != mustSID || again.givenID != "" {
+				t.Fatalf("on %q, given %q", again.claudeSID(), again.givenID)
+			}
+			check("restarted")
+		})
 	}
 }
 
-// A resumed session has its conversation from the start: no report brings it to
-// the record. The person picked it, so it is theirs with what they started now.
+// A conversation from before the feature is nobody's but by the form.
+func TestReportedOldConversation(t *testing.T) {
+	r := newPastRig(t, config.RuntimeBox)
+	r.chat(t)
+	s := r.begin(t, config.BypassMode, givenID)
+	r.m.noteClaudeSessionID(s, s.ID, mustSID)
+	ends(t, s)
+	if e := r.entry(t, s, mustSID); !e.Reported || e.Launch != nil || len(e.Options) != 0 {
+		t.Fatalf("recorded %+v", e)
+	}
+	r.st.Remove(s.place(), mustSID) // it had to make room: the Restart records it anew
+	ns, err := r.m.Restart(s.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+	if e := r.entry(t, ns, mustSID); !e.Reported || e.Launch != nil || len(e.Options) != 0 {
+		t.Fatalf("recorded %+v", e)
+	}
+}
+
+// A resumed session has its conversation from the start. The person picked it, so
+// it is theirs with what they started now, whatever was recorded before.
 func TestResumeIsRecordedAtPublication(t *testing.T) {
-	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+	for runtime, cleared := range map[string]string{config.RuntimeHost: "auto", config.RuntimeBox: "none"} {
 		t.Run(runtime, func(t *testing.T) {
 			r := newPastRig(t, runtime)
 			r.chat(t)
-			// It opened the form, as nobody knew how it was started.
 			before := r.begin(t, "plan", mustSID)
-			r.m.noteClaudeSessionID(r.begin(t, "auto", ""), "", mustSID)
-			r.wantMode(t, before, mustSID, "none")
-			for _, in := range r.m.List() {
-				_ = r.m.Kill(in.ID)
+			if err := r.m.Kill(before.ID); err != nil {
+				t.Fatal(err)
 			}
 			spec := r.spec()
 			spec.Options = map[string]any{config.PermissionModeKey: "auto"}
@@ -411,72 +609,87 @@ func TestResumeIsRecordedAtPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.wantMode(t, s, mustSID, "auto")
-			if !r.entry(t, s, mustSID).Seen {
-				t.Fatal("its transcript was found and is not marked seen")
+			if e := r.entry(t, s, mustSID); !e.Seen || e.Reported || s.givenID != mustSID {
+				t.Fatalf("given %q, recorded %+v", s.givenID, e)
 			}
 			r.m.noteClaudeSessionID(s, s.ID, mustSID)
 			r.m.noteClaudeSessionID(s, s.ID, "after-clear")
 			r.wantMode(t, s, mustSID, "auto")
-			r.wantMode(t, s, "after-clear", "auto")
+			r.wantMode(t, s, "after-clear", cleared)
 		})
 	}
 }
 
-// A box that starts a new conversation instead is not on the one it was asked for.
-func TestSkippedResumeIsNotRecorded(t *testing.T) {
+// A box that starts a new conversation instead gives it an id of its own.
+func TestSkippedResumeGetsANewId(t *testing.T) {
 	r := newPastRig(t, config.RuntimeBox)
+	r.mustRig.l.argv = shScript(t, `printf '%s\n' "$@" > "`+r.argvFile+`"; sleep 30`)
 	s, err := r.m.Spawn(r.spec())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
-	if got := r.st.List(); len(got) != 0 {
-		t.Fatalf("recorded %+v", got)
+	r.wantMode(t, s, s.givenID, "default")
+	if !uuidRe.MatchString(s.givenID) || len(r.st.List()) != 1 {
+		t.Fatalf("given %q, recorded %+v", s.givenID, r.st.List())
+	}
+	if argv := r.argv(t); !slices.Equal(argv, []string{"--session-id", s.givenID}) {
+		t.Fatalf("argv %q", argv)
 	}
 }
 
-// Restart resumes the id the row's agent reported. The session's own keeps up
-// with the project; a sibling's stays without facts.
-func TestRestartVouchesOnlyForItsOwn(t *testing.T) {
-	restart := func(t *testing.T, r *pastRig, s *Session) *Session {
-		t.Helper()
-		ends(t, s)
-		ns, err := r.m.Restart(s.ID, "")
-		if err != nil {
-			t.Fatal(err)
+// Restart goes on with the session's own conversation, as the project is now. One
+// nobody wrote in has no transcript, and Claude Code refuses to resume it: that
+// is a new conversation.
+func TestRestartOfItsOwn(t *testing.T) {
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		for _, used := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s used %v", runtime, used), func(t *testing.T) {
+				r := newPastRig(t, runtime)
+				spec := r.spec()
+				spec.Resume = ""
+				s, err := r.m.Spawn(spec) // in the project's own mode
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.m.noteClaudeSessionID(s, s.ID, s.givenID)
+				if used {
+					if runtime == config.RuntimeBox {
+						writeConvTx(t, r.convDir(t), r.cwd, s.givenID, "x", time.Now())
+					} else {
+						writeTx(t, r.home, r.cwd, s.givenID, "x", time.Now())
+					}
+				}
+				ends(t, s)
+				r.l.mode = "auto"
+				ns, err := r.m.Restart(s.ID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+				if used != (ns.givenID == s.givenID) || ns.givenID == "" {
+					t.Fatalf("on %q, was %q", ns.givenID, s.givenID)
+				}
+				r.wantMode(t, ns, ns.givenID, "auto")
+			})
 		}
-		t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
-		if ns.claudeSID() != mustSID {
-			t.Fatalf("on %q", ns.claudeSID())
-		}
-		return ns
 	}
-	t.Run("own", func(t *testing.T) {
-		r := newPastRig(t, config.RuntimeBox)
-		r.chat(t)
-		spec := r.spec()
-		spec.Resume = ""
-		s, err := r.m.Spawn(spec) // in the project's own mode
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.m.noteClaudeSessionID(s, s.ID, mustSID)
-		r.l.mode = "auto"
-		ns := restart(t, r, s)
-		r.wantMode(t, ns, mustSID, "auto")
-	})
-	t.Run("a sibling's", func(t *testing.T) {
-		r := newPastRig(t, config.RuntimeBox)
-		r.chat(t)
-		strict := r.begin(t, "plan", mustSID)
-		ends(t, strict)
-		loose := r.begin(t, config.BypassMode, mustSID)
-		ns := restart(t, r, loose)
-		r.wantMode(t, ns, mustSID, "none")
-		if e := r.entry(t, ns, mustSID); e.Options[config.PermissionModeKey] != "plan" {
-			t.Fatalf("the form would start from %v", e.Options)
-		}
-	})
+}
+
+// What was found once and is not where it was expected is left to the agent.
+func TestRestartOnHostKeepsAConversationThatWasSeen(t *testing.T) {
+	r := newPastRig(t, config.RuntimeHost)
+	s := r.begin(t, "auto", givenID)
+	r.st.MarkSeen(s.place(), s.givenID)
+	ends(t, s)
+	ns, err := r.m.Restart(s.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+	if ns.resumeAsked != s.givenID {
+		t.Fatalf("asked for %q, was %q", ns.resumeAsked, s.givenID)
+	}
 }
 
 // The project is saved while its box starts.
@@ -524,8 +737,7 @@ func TestSaveDuringStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
-	r.m.noteClaudeSessionID(s, s.ID, "aaaa-1")
-	r.wantMode(t, s, "aaaa-1", "plan")
+	r.wantMode(t, s, s.givenID, "plan")
 
 	r.l.mode, r.boxes.onWrap = "plan", nil
 	if _, err := r.m.spawnResume(r.spec(), resumePlan{Must: true, Expect: &seen}); err != nil {
@@ -574,21 +786,28 @@ func TestBadRecordNeverBlocksStart(t *testing.T) {
 		},
 		"no record": func(t *testing.T, r *pastRig) { r.st = nil },
 		"facts that cannot be told": func(t *testing.T, r *pastRig) {
-			r.l.err = errors.New("no answer")
+			r.l.err = errors.New("zz-cause")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newPastRig(t, config.RuntimeBox)
 			spoil(t, r)
 			r.m.SetPastSessions(r.st)
-			s := r.begin(t, "auto", "aaaa-1")
+			logged := captureLog(t)
+			s := r.begin(t, "auto", givenID)
+			again := r.begin(t, "auto", givenID)
+			told := strings.Count(logged.String(), `past sessions: what project "claude" can reach is not known`)
 			if r.st != nil {
 				want := "auto"
 				if r.l.err != nil {
-					want = "none"
+					want, told = "none", told-1
 				}
-				r.wantMode(t, s, "aaaa-1", want)
+				r.wantMode(t, s, s.givenID, want)
+				r.wantMode(t, again, again.givenID, want)
 				_ = r.st.Flush()
+			}
+			if told != 0 || strings.Contains(logged.String(), "zz-cause") {
+				t.Fatalf("log: %s", logged.String())
 			}
 			if err := errors.Join(r.m.Rename(s.ID, "x"), r.m.Kill(s.ID)); err != nil {
 				t.Fatal(err)
@@ -629,6 +848,26 @@ func TestFoldRekeysEntries(t *testing.T) {
 			t.Fatalf("the record has %+v", st.List())
 		}
 	})
+	t.Run("box still used", func(t *testing.T) {
+		fx, st, combined := setup(t)
+		cwd := realDir(t)
+		s := fx.boxed(t, cwd, account.Default)
+		fx.m.noteClaudeSessionID(s, s.ID, "dddd-1")
+		s.mu.Lock()
+		s.status = statusLive // its agent writes in the old folder, so that one stays
+		s.mu.Unlock()
+		from := s.place()
+		fx.convTx(t, cwd, "", "dddd-1")
+		fx.convTx(t, cwd, account.BoxAccount, "bbbb-1")
+		fx.combined = true
+		combined.Store(true)
+		if fx.boxed(t, cwd, "").place() == from {
+			t.Fatal("the new session is in the old folder")
+		}
+		if _, ok := st.Get(from, "dddd-1"); !ok {
+			t.Fatalf("the record has %+v", st.List())
+		}
+	})
 	t.Run("host", func(t *testing.T) {
 		fx, st, combined := setup(t)
 		s := exitedSession(t, fx.m, launcher.SpawnSpec{Agent: "claude", Cwd: t.TempDir(), Runtime: config.RuntimeHost})
@@ -652,8 +891,8 @@ func TestDataFolderMoved(t *testing.T) {
 	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
 		r := newPastRig(t, runtime)
 		r.mustRig.l.acct = account.Resolved{Account: account.Account{Name: "work", Provider: account.ProviderClaude}, ConfigDir: filepath.Join(r.data, "accounts", "work", "claude")}
-		s := r.begin(t, "auto", "aaaa-1")
-		if e := r.entry(t, s, "aaaa-1"); e.Account != "work" {
+		s := r.begin(t, "auto", givenID)
+		if e := r.entry(t, s, s.givenID); e.Account != "work" {
 			t.Fatalf("account %q", e.Account)
 		}
 		if err := r.st.Flush(); err != nil {
@@ -672,7 +911,7 @@ func TestDataFolderMoved(t *testing.T) {
 // The clock of an entry is the host's: the poll moves it on, and so does the end.
 func TestTouch(t *testing.T) {
 	r := newPastRig(t, config.RuntimeBox)
-	s := r.begin(t, "auto", "aaaa-1")
+	s := r.begin(t, "auto", givenID)
 	active := func(d time.Duration) time.Time {
 		at := time.Now().Add(d).Round(0)
 		s.mu.Lock()
@@ -682,9 +921,9 @@ func TestTouch(t *testing.T) {
 	}
 	want := func(what string, at time.Time) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !r.entry(t, s, "aaaa-1").LastActivity.Equal(at); time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); !r.entry(t, s, s.givenID).LastActivity.Equal(at); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Fatalf("%s: last activity %v, want %v", what, r.entry(t, s, "aaaa-1").LastActivity, at)
+				t.Fatalf("%s: last activity %v, want %v", what, r.entry(t, s, s.givenID).LastActivity, at)
 			}
 		}
 	}
@@ -726,12 +965,12 @@ func TestSeenWhenLocated(t *testing.T) {
 func TestRefusedEntryIsLoggedOnce(t *testing.T) {
 	r := newPastRig(t, config.RuntimeBox)
 	s := r.begin(t, "auto", "")
-	s.options = map[string]any{"model": strings.Repeat("x", 20<<10)}
+	s.nameGiven, s.name = true, strings.Repeat("x", 2<<10)
 	logged := captureLog(t)
 	for _, sid := range []string{"aaaa-1", "aaaa-2", "aaaa-3"} {
 		r.m.noteClaudeSessionID(s, s.ID, sid)
 	}
-	if n := strings.Count(logged.String(), "past sessions"); n != 1 || len(r.st.List()) != 0 {
+	if n := strings.Count(logged.String(), "past sessions"); n != 1 || len(r.st.List()) != 1 {
 		t.Fatalf("%d lines, %d entries: %s", n, len(r.st.List()), logged.String())
 	}
 }

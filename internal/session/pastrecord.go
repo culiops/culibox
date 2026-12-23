@@ -5,20 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/pastsessions"
 )
 
 // The host's record of past conversations. An entry with launch facts starts
 // again with one click, so the facts must be those of the start that made the
-// conversation. The host knows them for a conversation that a person picked to
-// resume. For any other it has only the id that the agent's own registry names,
-// which a boxed agent writes: such an id never changes how a conversation that
-// is recorded already was started, and takes its facts away when they are not
-// the reporting session's. One without facts opens the form.
+// conversation. The host knows them for a conversation it started a session on
+// itself: one it gave its id, or one a person picked to resume (Session.givenID).
+// Any other id is what the agent's own registry says. On Host that is good
+// enough: such an agent runs as the person. A boxed agent can write any id
+// there, so what it names is recorded as reported, without how it was started,
+// and changes nothing that is recorded already. One without facts opens the form.
 //
 // Nothing here can stop a start, but for a resume that expects something.
 
@@ -74,6 +77,7 @@ func (m *Manager) startFacts(spec launcher.SpawnSpec, plan resumePlan) (*LaunchF
 	case err != nil && plan.demands():
 		return nil, err
 	case err != nil:
+		m.logNoFacts(spec.Agent)
 		return nil, nil // the start meets the same refusal, or goes on without facts
 	case plan.Expect != nil && !plan.Expect.same(f):
 		return nil, errResumeChanged
@@ -93,6 +97,24 @@ func (m *Manager) factsHold(spec launcher.SpawnSpec, plan resumePlan, was *Launc
 	return nil
 }
 
+// logNoFacts says once for each project that its conversations are recorded
+// without facts. The cause can carry a path or a name: it is not in the line.
+func (m *Manager) logNoFacts(project string) {
+	m.pastMu.Lock()
+	defer m.pastMu.Unlock()
+	if !m.pastNoFacts[project] {
+		if m.pastNoFacts == nil {
+			m.pastNoFacts = map[string]bool{}
+		}
+		m.pastNoFacts[project] = true
+		log.Printf("past sessions: what project %q can reach is not known, so its conversations ask before they go on", project)
+	}
+}
+
+// vouched reports whether the host knows that s was started on conversation sid,
+// or can believe its agent.
+func (s *Session) vouched(sid string) bool { return s.Runtime != config.RuntimeBox || sid == s.givenID }
+
 // pastEntry is conversation sid of s for the record. ok is false when it is none
 // that is listed: an app's, a login's, a companion shell's, a program's that
 // resumes nothing, or one in an old box home.
@@ -106,15 +128,14 @@ func (m *Manager) pastEntry(s *Session, sid string) (e pastsessions.Entry, ok bo
 	}
 	e = pastsessions.Entry{
 		Place: s.place(), AgentSessionID: sid, Project: s.Agent, Cwd: s.Cwd, Workspace: s.workspace, Runtime: metaRuntime(sessionMeta{Runtime: s.Runtime}),
-		CloneOf: s.CloneOf, Account: cmp.Or(m.canonicalAccount(s.Account), account.Default), Options: s.options,
-		HostOwnLogin: s.HostOwnLogin, HostOwnActor: s.hostOwnActor, Launch: launchJSON(s.launch),
-		Started: s.KnownStart(), LastActivity: s.lastActivityAt,
+		CloneOf: s.CloneOf, Account: cmp.Or(m.canonicalAccount(s.Account), account.Default),
+		Started: s.KnownStart(), LastActivity: s.lastActivityAt, Reported: !s.vouched(sid),
+	}
+	if !e.Reported {
+		e.Options, e.HostOwnLogin, e.HostOwnActor, e.Launch = s.options, s.HostOwnLogin, s.hostOwnActor, launchJSON(s.launch)
 	}
 	if s.nameGiven {
 		e.Name = s.name
-	}
-	if len(s.claudeSessionIDs) > 1 {
-		e.Started = time.Now() // not the session's first
 	}
 	if s.restoredEnded {
 		e.LastActivity = s.exitAt
@@ -133,13 +154,6 @@ func launchJSON(f *LaunchFacts) json.RawMessage {
 	return b
 }
 
-// sameLaunch reports whether two entries were started with the same facts; no
-// facts are the same as nothing.
-func sameLaunch(a, b json.RawMessage) bool {
-	var x, y LaunchFacts
-	return len(a) > 0 && len(b) > 0 && json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && x.same(y)
-}
-
 // putPast records e, which is s's. Under withPast.
 func putPast(st *pastsessions.Store, s *Session, e pastsessions.Entry) {
 	if !st.Put(e) && !s.pastRefused {
@@ -148,48 +162,43 @@ func putPast(st *pastsessions.Store, s *Session, e pastsessions.Entry) {
 	}
 }
 
-// recordReported records conversation sid, which the agent's registry names for
-// s. New to its place, it is the session's own (a first one, /clear).
-func (m *Manager) recordReported(s *Session, sid string) {
-	m.withPast(func(st *pastsessions.Store) {
-		e, ok := m.pastEntry(s, sid)
-		if !ok {
-			return
-		}
-		if old, known := st.Get(e.Place, sid); known {
-			if sameLaunch(old.Launch, e.Launch) {
-				return
-			}
-			old.Launch = nil
-			e = old
-		}
+// addPast is putPast for what is only known from an agent, or from sessions.json:
+// an entry that is there stays, unless it was reported and e was not.
+func addPast(st *pastsessions.Store, s *Session, e pastsessions.Entry) {
+	if old, known := st.Get(e.Place, e.AgentSessionID); !known || old.Reported {
 		putPast(st, s, e)
+	}
+}
+
+// recordStart records the conversation s was just started on. found says that its
+// transcript was seen.
+func (m *Manager) recordStart(s *Session, found bool) {
+	m.withPast(func(st *pastsessions.Store) {
+		if e, ok := m.pastEntry(s, s.givenID); ok {
+			e.Seen = found
+			putPast(st, s, e)
+		}
 	})
 }
 
-// recordResumed records conversation sid that s was started to resume, where its
-// transcript was seen. A person who picked it gave it s's facts. A Restart
-// resumes what the ended row's agent reported (resumePlan.Row): it passes new
-// facts on only from the facts of that row, so that restarting a session does not
-// make another one's conversation its own.
-func (m *Manager) recordResumed(s *Session, sid string, row *Session) {
+// recordReported records conversation sid, which the agent's registry names for s.
+func (m *Manager) recordReported(s *Session, sid string) {
+	s.mu.Lock()
+	first := s.givenID == "" && len(s.claudeSessionIDs) < 2
+	s.mu.Unlock()
 	m.withPast(func(st *pastsessions.Store) {
-		e, ok := m.pastEntry(s, sid)
-		if !ok {
-			return
+		if e, ok := m.pastEntry(s, sid); ok {
+			if sid != s.givenID && !first {
+				e.Started = time.Now() // the session was on another one before
+			}
+			addPast(st, s, e)
 		}
-		if old, known := st.Get(e.Place, sid); known && row != nil && !sameLaunch(old.Launch, launchJSON(row.launch)) {
-			old.Launch = nil
-			e = old
-		}
-		e.Seen = true
-		putPast(st, s, e)
 	})
 }
 
 // recordRestored records the conversations that sessions.json knows and the
-// record does not: from before there was a record, or lost with it. Whose they
-// are is only what an agent once reported, so they get no facts.
+// record does not: from before there was a record, or lost with it. Of two
+// sessions started on one the later start counts.
 func (m *Manager) recordRestored() {
 	var restored []*Session
 	m.mu.Lock()
@@ -199,30 +208,47 @@ func (m *Manager) recordRestored() {
 		}
 	}
 	m.mu.Unlock()
+	slices.SortFunc(restored, func(a, b *Session) int { return b.Created.Compare(a.Created) })
 	m.withPast(func(st *pastsessions.Store) {
 		for _, s := range restored {
-			e, ok := m.pastEntry(s, s.claudeSID())
-			if !ok {
-				continue
-			}
-			if _, known := st.Get(e.Place, e.AgentSessionID); !known {
-				e.Launch, e.Started = nil, s.KnownStart()
-				putPast(st, s, e)
+			for _, sid := range []string{s.givenID, s.claudeSID()} {
+				if e, ok := m.pastEntry(s, sid); ok {
+					addPast(st, s, e)
+				}
 			}
 		}
 	})
 }
 
-// changePast runs f on the entry s's current conversation has, if any.
+// changePast runs f on the entry of the conversation s is on, if it has one that
+// is s's to change: a boxed agent can name another session's.
 func (m *Manager) changePast(s *Session, f func(st *pastsessions.Store, p pastsessions.Place, sid string)) {
 	m.withPast(func(st *pastsessions.Store) {
 		s.mu.Lock()
-		p, sid := s.place(), s.claudeSessionID
+		p, sid := s.place(), cmp.Or(s.claudeSessionID, s.givenID)
 		s.mu.Unlock()
-		if p != "" && sid != "" {
+		if e, known := st.Get(p, sid); known && (e.Reported || s.vouched(sid)) {
 			f(st, p, sid)
 		}
 	})
+}
+
+// neverUsed reports whether nobody wrote anything in the conversation the ended
+// Host session s was given: no transcript was ever found, and there is none now.
+// Claude Code refuses to resume one. A box looks for itself (boxedTranscriptPresent).
+func (m *Manager) neverUsed(s *Session, sid string) bool {
+	if s.Runtime == config.RuntimeBox || sid == "" || sid != s.givenID {
+		return false
+	}
+	s.mu.Lock()
+	p := s.place()
+	s.mu.Unlock()
+	unseen := false
+	m.withPast(func(st *pastsessions.Store) {
+		e, known := st.Get(p, sid)
+		unseen = known && !e.Seen
+	})
+	return unseen && hostTranscriptGone(m.locate(s.ID).claudeDir, sid, s.cwdForms()) == chatMissing
 }
 
 // touchPast moves the last activity of s's conversation to the session's own.

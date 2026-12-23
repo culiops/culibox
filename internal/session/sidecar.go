@@ -193,9 +193,12 @@ type sessionMeta struct {
 	// machine, not ended by the user or by itself). Set by Reconcile, so it says
 	// when that was noticed, never when the agent really stopped.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
-	// Launch is Session.launch: a conversation that begins after a daemon restart
-	// (/clear) is recorded with it. Records from before lack it.
+	// Launch is Session.launch: what is recorded after a daemon restart, a lost
+	// entry or a Host /clear, is recorded with it. Records from before lack it.
 	Launch *LaunchFacts `json:"launch,omitempty"`
+	// GivenSessionID is the agent conversation the host itself started the session
+	// on (Session.givenID): the only one of a box that Launch speaks for.
+	GivenSessionID string `json:"given_session_id,omitempty"`
 	// NameGiven says a person typed Name. Records from before lack it and read false.
 	NameGiven bool `json:"name_given,omitempty"`
 	// AppOpen marks an app's Open session (appopen.go). Such a record is never

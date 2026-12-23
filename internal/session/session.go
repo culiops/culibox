@@ -1241,6 +1241,10 @@ type Session struct {
 	// nil for one from before they were kept, or whose program has no
 	// conversation to resume. Set before publication, immutable.
 	launch *LaunchFacts
+	// givenID is the conversation the host itself started this session on: the id
+	// it gave a new one, or the one a person resumed. "" when the agent chose. Set
+	// before publication, immutable.
+	givenID string
 	// nameGiven: a person typed the name, CuliBox did not make it up. Guarded by mu.
 	nameGiven bool
 	// pastRefused: the record would not take a conversation of this session, and
@@ -2109,6 +2113,8 @@ type Manager struct {
 	// held; both are taken under it. pastStore is nil when nothing is recorded.
 	pastMu    sync.Mutex
 	pastStore *pastsessions.Store
+	// pastNoFacts: the projects logNoFacts said it of. Guarded by pastMu.
+	pastNoFacts map[string]bool
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -3370,6 +3376,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
+	if spec.Resume == "" {
+		spec.ConversationID = launcher.NewConversationID()
+	}
 	argv, env, envNames, err := m.build(spec)
 	if err != nil {
 		return nil, err
@@ -3768,7 +3777,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 					m.releaseBoxNamed(boxName)
 					return nil, fmt.Errorf("session: box %s: wrapped argv does not end with the agent argv; not starting with a resume that cannot be dropped", boxName)
 				}
-				tail, ok := dropResume(argv[len(argv)-n:], spec.Resume)
+				spec.ConversationID = launcher.NewConversationID() // it is a new one instead
+				tail, ok := dropResume(argv[len(argv)-n:], spec.Resume, func(rest []string) []string {
+					return launcher.ConversationIDFlags(bin, rest, spec.ConversationID)
+				})
 				if !ok {
 					m.releaseBoxNamed(boxName)
 					return nil, fmt.Errorf("session: box %s: could not drop --resume from the agent argv; not starting", boxName)
@@ -3885,6 +3897,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		if err := m.openElsewhere(spec.Resume, dir); err != nil {
 			return nil, err
 		}
+	}
+	// givenID: what the host started the session on, "" when it left that to the
+	// agent. Read off the finished command: a launcher can leave the id out.
+	givenID := ""
+	if onChat && !plan.Reported {
+		givenID = spec.Resume
+	} else if id := spec.ConversationID; id != "" && slices.ContainsFunc(argv, func(a string) bool { return strings.Contains(a, id) }) {
+		givenID = id // inside a longer one when a login shell runs the agent
 	}
 	if err := m.factsHold(asGiven, plan, launch); err != nil {
 		m.releaseBoxNamed(boxName)
@@ -4076,7 +4096,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	sess.submitted = submitted
 	sess.options = opts
 	nameGiven := strings.TrimSpace(spec.Name) != "" && !spec.NameAuto
-	sess.launch, sess.nameGiven = launch, nameGiven
+	sess.launch, sess.givenID, sess.nameGiven = launch, givenID, nameGiven
 	sess.ParentID = spec.ParentID
 	sess.workspace = wsPath
 	sess.transcriptKey = transcriptKey
@@ -4097,10 +4117,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, NameGiven: nameGiven})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven})
 	}
-	if onChat {
-		m.recordResumed(sess, spec.Resume, plan.Row) // it has its id already: no report brings it to the record
+	m.recordStart(sess, onChat)
+	if onChat && givenID == "" {
+		m.recordReported(sess, spec.Resume) // it has its id already: no report brings it to the record
 	}
 	m.watchRetention(id, sess)
 	m.startAutoReturn(sess)
@@ -5447,6 +5468,9 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	sess.replyable = md.Replyable && m.repliesOn
 	sess.options = md.Options
 	sess.launch, sess.nameGiven = md.Launch, md.NameGiven
+	if sessionIDRe.MatchString(md.GivenSessionID) {
+		sess.givenID = md.GivenSessionID
+	}
 	sess.ParentID = md.ParentID
 	sess.costComplete = md.CostComplete
 	if sessionIDRe.MatchString(md.ClaudeSessionID) { // never trust a path-ish id, even our own file's

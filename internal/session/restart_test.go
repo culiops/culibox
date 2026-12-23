@@ -100,16 +100,20 @@ func TestDropResume(t *testing.T) {
 		want []string
 		ok   bool
 	}{
-		{"present", []string{"claude", "--resume", "abcd-1", "--model", "x"}, []string{"claude", "--model", "x"}, true},
+		{"present", []string{"claude", "--resume", "abcd-1", "--model", "x"}, []string{"claude", "--new", "--model", "x"}, true},
 		{"absent", []string{"claude", "--model", "x"}, []string{"claude", "--model", "x"}, false},
 		{"other id", []string{"claude", "--resume", "zzzz-9"}, []string{"claude", "--resume", "zzzz-9"}, false},
 		{"after the prompt marker", []string{"claude", "--", "--resume", "abcd-1"}, []string{"claude", "--", "--resume", "abcd-1"}, false},
-		{"both sides of the marker", []string{"claude", "--resume", "abcd-1", "--", "--resume", "abcd-1"}, []string{"claude", "--", "--resume", "abcd-1"}, true},
+		{"both sides of the marker", []string{"claude", "--resume", "abcd-1", "--", "--resume", "abcd-1"}, []string{"claude", "--new", "--", "--resume", "abcd-1"}, true},
 		{"dangling flag", []string{"claude", "--resume"}, []string{"claude", "--resume"}, false},
 	}
 	for _, c := range cases {
 		in := append([]string(nil), c.in...)
-		got, ok := dropResume(in, "abcd-1")
+		var left []string
+		got, ok := dropResume(in, "abcd-1", func(args []string) []string { left = slices.Clone(args); return []string{"--new"} })
+		if i := slices.Index(c.want, "--new"); ok && !slices.Equal(left, slices.Concat(c.want[1:i], c.want[i+1:])) {
+			t.Errorf("%s: asked with %v", c.name, left)
+		}
 		if ok != c.ok || !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %v,%v want %v,%v", c.name, got, ok, c.want, c.ok)
 		}

@@ -103,7 +103,7 @@ func mountPlace(name, key string) pastsessions.Place {
 // agent's registry named last, and until it names one what the session was
 // started on. s.mu is held.
 func (s *Session) conversationLocked() string {
-	return cmp.Or(s.claudeSessionID, s.resumeAsked)
+	return cmp.Or(s.claudeSessionID, s.resumeAsked, s.givenID)
 }
 
 // claimConversation reserves conversation id at places for one start. An
