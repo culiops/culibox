@@ -426,7 +426,7 @@ func TestMergeHomeRefusesToolFolderChanges(t *testing.T) {
 		{"mode only", "tools/bin/run", func(x *mergeFx) {
 			side(x, "main", func() { fixtureGit(t, x.of, "update-index", "--chmod=+x", "tools/bin/run"); commit(x) })
 		}},
-		{"another case", "Tools/BIN/new", func(x *mergeFx) { x.box("main", map[string]string{"Tools/BIN/new": "n"}) }},
+		{"another case", "Tools/BIN/new", func(x *mergeFx) { x.boxPlumb("main", map[string]string{"Tools/BIN/new": "n"}) }},
 		{"a link in place of the parent", "tools", func(x *mergeFx) {
 			side(x, "main~1", func() {
 				symlink(t, "evil", filepath.Join(x.of, "tools"))
