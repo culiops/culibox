@@ -2192,7 +2192,7 @@ test("Sessions on the page follow §3.4", () => {
   ]);
   const { tbl, head: ths, rows } = tableOf(card);
   assert.strictEqual(tbl.className, "an-table an-stbl");
-  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Where", "Model", "Prompts", "", "API value"]);
+  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Where", "Model", "Prompts", "Share of the costliest", "API value"]);
   assert.deepStrictEqual(ths.map((t) => t.className), ["an-c-name", "an-c-day", "an-c-where", "an-c-model", "num an-c-n", "an-c-bar", "num an-c-val"]);
   assert.strictEqual(rows.length, 4);
   const cell = (c) => [c.className, c.elements.map((s) => [s.tag, s.className, s.textContent]), c.textContent];
