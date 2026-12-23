@@ -3105,13 +3105,16 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 	}
 
-	// boxAcct is the name the box and the clone's memory are keyed with.
-	boxAcct := acctName
+	// boxAcct is the name the box and the clone's memory are keyed with, and
+	// boxProfile the profile whose folders the box is made with.
+	boxAcct, boxProfile := acctName, spec.Agent
 	if runtime == config.RuntimeBox && acct.IsDefault {
 		m.mu.Lock()
 		boxes, bundled := m.boxes, m.bundles != nil && acct.InheritPersonal
 		m.mu.Unlock()
-		boxAcct = m.stateAccountFor(boxes, spec, oldBoxKey(bs, cl, ctxPaths, importsOff && bundled), hasElevate(binding, awsConns))
+		key := oldBoxKey(bs, cl, ctxPaths, importsOff && bundled)
+		key.Tools = tools.key()
+		boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, hasElevate(binding, awsConns))
 	}
 
 	// The clone is made (or verified) on the host only after every cheap
@@ -3342,7 +3345,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		spawnBoxes = boxes
 		// Profile is not identity: it names the conversations folder a box this
 		// spawn creates mounts (#330), shared by the profile's boxes in this folder.
-		key := box.BoxKey{Account: boxAcct, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: spec.Agent, CopyDir: copyDir, Resolved: boxMount}
+		key := box.BoxKey{Account: boxAcct, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: boxProfile, CopyDir: copyDir, Resolved: boxMount}
 		// The bypass option the user chose for the profile or this spawn is the
 		// consent: the box home it creates pre-accepts the warning that nothing
 		// would answer in an unattended session. Not tied to the bundle or the
@@ -5088,6 +5091,7 @@ func (m *Manager) restoreDead(id string, md sessionMeta, now time.Time) *Session
 	if md.Cwd != "" {
 		cwdForms = cwdFormsOf(md.Cwd)
 	}
+	md.StateAccount = m.recordedStateAccount(id, md)
 	bin := m.binForMeta(md)
 	sess := &Session{
 		ID: id, Agent: md.Agent, Cwd: md.Cwd, Created: created,
@@ -5373,6 +5377,7 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	if md.Cwd != "" {
 		cwdForms = cwdFormsOf(md.Cwd)
 	}
+	md.StateAccount = m.recordedStateAccount(id, md)
 	m.mu.Lock()
 	sess := newSessionFrom(id, md.Agent, metaName(md, id), md.Cwd, created, cmd, ptmx, out, m.ringCap, m.backend)
 	m.applyMetaLocked(sess, id, md, bin, cwdForms)

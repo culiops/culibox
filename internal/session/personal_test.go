@@ -28,9 +28,10 @@ type stateKeyBoxes struct {
 	real *box.Manager
 	data string
 
-	mu    sync.Mutex
-	conv  map[string]string // by box name
-	folds int
+	mu       sync.Mutex
+	conv     map[string]string // by box name
+	folds    int
+	homeOnly string // the box from before #330: it mounts no conversations folder
 }
 
 func (b *stateKeyBoxes) BoxName(cwd string, key box.BoxKey) (string, error) {
@@ -56,6 +57,13 @@ func (b *stateKeyBoxes) FoldConversations(ctx context.Context, ws, from, to, pro
 	return b.real.FoldConversations(ctx, ws, from, to, profile)
 }
 
+func (b *stateKeyBoxes) FoldHome(ctx context.Context, name, ws, to, profile string) error {
+	b.mu.Lock()
+	b.folds++
+	b.mu.Unlock()
+	return b.real.FoldHome(ctx, name, ws, to, profile)
+}
+
 func (b *stateKeyBoxes) ConversationsKeyOf(name string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -71,9 +79,12 @@ func (b *stateKeyBoxes) Wrap(ctx context.Context, cwd, id string, key box.BoxKey
 	if err != nil {
 		return nil, nil, "", err
 	}
-	conv := b.real.ConversationsKeyFor(real, key.Account, key.Profile)
-	if _, err := box.EnsureConversationsDir(b.data, conv); err != nil {
-		return nil, nil, "", err
+	conv := ""
+	if name != b.homeOnly {
+		conv = b.real.ConversationsKeyFor(real, key.Account, key.Profile)
+		if _, err := box.EnsureConversationsDir(b.data, conv); err != nil {
+			return nil, nil, "", err
+		}
 	}
 	b.mu.Lock()
 	b.conv[name] = conv
@@ -412,6 +423,218 @@ func TestCombinedShellJoinsItsSessionsBox(t *testing.T) {
 	shell(m2)
 }
 
+// scopedLauncher gives the profile "scoped" a clone or a binding, so its box has
+// a name no other profile's has.
+type scopedLauncher struct {
+	combinedLauncher
+	clone   *config.Clone
+	binding *config.AWSBinding
+}
+
+func (l scopedLauncher) CloneFor(agent string) (*config.Clone, error) {
+	if agent != "scoped" || l.clone == nil {
+		return nil, nil
+	}
+	c := *l.clone
+	return &c, nil
+}
+
+func (l scopedLauncher) AWSFor(agent string) *config.AWSBinding {
+	if agent != "scoped" || l.binding == nil {
+		return nil
+	}
+	b := *l.binding
+	return &b
+}
+
+// "+ Shell" next to a session whose box the shell cannot join: the shell goes
+// where its own profile's state is, now and the next time.
+func TestCombinedShellThatCannotJoinKeepsItsOwnBox(t *testing.T) {
+	for name, scope := range map[string]func(l *scopedLauncher, dir string){
+		"a clone":   func(l *scopedLauncher, dir string) { l.clone = &config.Clone{Of: "/src", Dir: dir} },
+		"a binding": func(l *scopedLauncher, _ string) { l.binding = testBinding() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPersonalFx(t, "sh", "-c", "sleep 30")
+			cwd := realDir(t)
+			l := scopedLauncher{combinedLauncher: combinedLauncher{fx.l, fx}}
+			scope(&l, cwd)
+			fx.m.launcher = l
+			fx.m.SetClone(&fakeCloneHooks{})
+			fx.m.SetBroker(&fakeBrokerHooks{})
+			fx.m.SetEgress(&fakeEgressHooks{})
+			spawn := func(agent, acct, parent string) *Session {
+				t.Helper()
+				s, err := fx.m.Spawn(launcher.SpawnSpec{Agent: agent, Cwd: cwd, Runtime: config.RuntimeBox, Account: acct, ParentID: parent})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = fx.m.Kill(s.ID) })
+				return s
+			}
+			before := spawn("shell", account.Default, "")
+			spawn("scoped", "", "") // state under claude-box
+			fx.combined = true
+			parent := spawn("scoped", "", "")
+			if parent.stateAccount != account.BoxAccount || parent.Box == before.Box {
+				t.Fatalf("parent: state account %q, box %q", parent.stateAccount, parent.Box)
+			}
+			for _, p := range []string{parent.ID, ""} {
+				if sh := spawn("shell", "", p); sh.Box != before.Box || sh.stateAccount != "" {
+					t.Fatalf("shell of %q in box %q (state account %q), its own is %q", p, sh.Box, sh.stateAccount, before.Box)
+				}
+			}
+			if fx.boxes.HasState(cwd, account.BoxAccount, "shell") {
+				t.Error("the shell's profile has claude-box state now")
+			}
+		})
+	}
+}
+
+// A shell that does join its session's box leaves its profile's own box what it
+// was: the next one with no session goes there.
+func TestCombinedShellThatJoinsLeavesItsOwnBox(t *testing.T) {
+	fx := newPersonalFx(t, "sh", "-c", "sleep 30")
+	cwd := realDir(t)
+	spawn := func(agent, acct, parent string) *Session {
+		t.Helper()
+		s, err := fx.m.Spawn(launcher.SpawnSpec{Agent: agent, Cwd: cwd, Runtime: config.RuntimeBox, Account: acct, ParentID: parent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = fx.m.Kill(s.ID) })
+		return s
+	}
+	own := spawn("shell", account.Default, "")
+	spawn("claude", "", "")
+	fx.combined = true
+	parent := spawn("claude", "", "")
+	if sh := spawn("shell", "", parent.ID); parent.Box == own.Box || sh.Box != parent.Box {
+		t.Fatalf("shell in %q, its session in %q", sh.Box, parent.Box)
+	}
+	if sh := spawn("shell", "", ""); sh.Box != own.Box {
+		t.Fatalf("shell in %q, its own box is %q", sh.Box, own.Box)
+	}
+}
+
+// oldHome makes a default-account box from before the conversations folders,
+// with one ended session and its chat, next to claude-box state.
+func (fx *personalFx) oldHome(t *testing.T, cwd, sid string) (row *Session, chat string) {
+	t.Helper()
+	fx.boxes.homeOnly, _ = fx.boxes.real.BoxName(cwd, box.BoxKey{})
+	row = fx.boxed(t, cwd, account.Default)
+	if row.Box != fx.boxes.homeOnly || row.transcriptKey != "" {
+		t.Fatalf("box %q key %q", row.Box, row.transcriptKey)
+	}
+	setSID(row, sid)
+	projects := filepath.Join(boxHome(fx.data, row.Box), ".claude", "projects", projectSlug(cwd))
+	chat = filepath.Join(projects, sid+".jsonl")
+	fx.write(t, chat, `{"message":{"role":"assistant","model":"m","content":[{"type":"text","text":"from `+sid+`"}]}}`+"\n")
+	fx.write(t, filepath.Join(projects, "memory", "note.md"), "N")
+	fx.convTx(t, cwd, account.BoxAccount, "bbbb-1")
+	return row, chat
+}
+
+// The default account's box can be older than the conversations folders, and
+// after Combine nothing starts it again: its chats come over from its home.
+func TestCombinedFoldsAnOldDefaultHome(t *testing.T) {
+	fx := newPersonalFx(t)
+	cwd := realDir(t)
+	row, chat := fx.oldHome(t, cwd, "dddd-1")
+	if got := peekText(t, fx.m, row.ID); got != "from dddd-1" {
+		t.Fatalf("before: %q", got)
+	}
+	fx.combined = true
+	s := fx.boxed(t, cwd, "")
+	to := box.ConversationsDir(fx.data, s.transcriptKey)
+	if s.stateAccount != account.BoxAccount || there(chat) || !there(filepath.Join(to, projectSlug(cwd), "dddd-1.jsonl")) {
+		t.Fatalf("state account %q, chat still in the home %v", s.stateAccount, there(chat))
+	}
+	if !there(filepath.Join(filepath.Dir(chat), "memory", "note.md")) || there(filepath.Join(to, projectSlug(cwd), "memory")) {
+		t.Fatal("the memory folder moved")
+	}
+	if got := peekText(t, fx.m, row.ID); got != "from dddd-1" || sidecarEntry(t, fx.sidecar, row.ID).TranscriptKey != s.transcriptKey {
+		t.Fatalf("after: %q, record's key %q", got, sidecarEntry(t, fx.sidecar, row.ID).TranscriptKey)
+	}
+	re, err := fx.m.Restart(row.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re.Box != s.Box || re.resumeSkipped != "" {
+		t.Fatalf("restart in %q (%q), its chat is in %q", re.Box, re.resumeSkipped, s.Box)
+	}
+}
+
+// While a session still runs in that box its home stays as it is, and a restart
+// that needs a chat of it starts there.
+func TestCombinedOldDefaultHomeInUse(t *testing.T) {
+	fx := newPersonalFx(t)
+	cwd := realDir(t)
+	row, chat := fx.oldHome(t, cwd, "dddd-1")
+	fx.l.argv = []string{"sh", "-c", "sleep 30"}
+	live, err := fx.m.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: cwd, Runtime: config.RuntimeBox, Account: account.Default})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fx.m.Kill(live.ID) })
+	fx.combined = true
+	re, err := fx.m.Restart(row.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fx.m.Kill(re.ID) })
+	if !there(chat) || re.Box != live.Box || re.resumeSkipped != "" {
+		t.Fatalf("chat there %v, restart in %q (%q), want %q", there(chat), re.Box, re.resumeSkipped, live.Box)
+	}
+}
+
+// An older build that rewrites the records drops the state account. The folder
+// key, or else the box's name, still says it.
+func TestRestoredRecordFindsItsLostStateAccount(t *testing.T) {
+	for name, edit := range map[string]func(*sessionMeta){
+		"by its folder": func(md *sessionMeta) { md.Box = "ab-box-000000000000" },
+		"by its box":    func(md *sessionMeta) { md.TranscriptKey = "" },
+	} {
+		for _, live := range []bool{true, false} {
+			for _, acct := range []string{account.BoxAccount, ""} {
+				t.Run(name+", live "+strconv.FormatBool(live)+", state "+acct, func(t *testing.T) {
+					fx := newPersonalFx(t, "sh", "-c", "sleep 30")
+					fx.combined = true
+					cwd := realDir(t)
+					if acct != "" {
+						fx.convTx(t, cwd, acct, "aaaa-1")
+					}
+					fb := newFakeBackend()
+					fx.m = fx.manager(t, fb)
+					s, err := fx.m.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: cwd, Runtime: config.RuntimeBox})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = fx.m.Kill(s.ID) })
+					md := sidecarEntry(t, fx.sidecar, s.ID)
+					if md.StateAccount != acct {
+						t.Fatalf("spawned with state account %q", md.StateAccount)
+					}
+					md.StateAccount = ""
+					edit(&md)
+					fx.m.sidecar.put(s.ID, md)
+					if live {
+						fb.seedLive(s.ID)
+					}
+					m2 := fx.manager(t, fb)
+					if err := m2.Reconcile(); err != nil {
+						t.Fatal(err)
+					}
+					r, ok := m2.Get(s.ID)
+					if !ok || r.stateAccount != acct || r.transcriptKey != s.transcriptKey {
+						t.Fatalf("restored %v: state account %q key %q, want %q %q", ok, r.stateAccount, r.transcriptKey, acct, s.transcriptKey)
+					}
+				})
+			}
+		}
+	}
+}
+
 // A record with no transcript key gets the one of the state account.
 func TestRestoredRecordDerivesItsKeyFromTheStateAccount(t *testing.T) {
 	fx := newPersonalFx(t)
@@ -563,6 +786,84 @@ func TestHostRestartIsRefusedWhenItsChatCannotMove(t *testing.T) {
 				t.Fatalf("second try: %v", err)
 			}
 		})
+	}
+}
+
+// One projects folder under both names: the chat is where the restart looks.
+func TestHostRestartWithLinkedProjects(t *testing.T) {
+	for name, reverse := range map[string]bool{"~/.claude/projects is the link": false, "the account's projects is the link": true} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPersonalFx(t)
+			old, p := fx.host(t, realDir(t), "aaaa-1")
+			from, to := filepath.Join(fx.old, "projects"), filepath.Join(fx.home, ".claude", "projects")
+			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if reverse {
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+				from, to = to, from
+			}
+			if err := os.Symlink(from, to); err != nil {
+				t.Fatal(err)
+			}
+			fx.combined = true
+			fx.moveNow = func(context.Context, string) error { return nil } // the mover's answer: in place
+			ns, err := fx.m.Restart(old.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fx.l.last().Resume != "aaaa-1" || ns.ConfigDir != "" || !there(p) {
+				t.Fatalf("resume %q ConfigDir %q", fx.l.last().Resume, ns.ConfigDir)
+			}
+		})
+	}
+}
+
+// Another chat has the id in ~/.claude: no retry can help, so the reason says
+// what is there and where, and offers none.
+func TestHostRestartSaysWhenItsChatsNameIsTaken(t *testing.T) {
+	fx := newPersonalFx(t)
+	cwd := realDir(t)
+	old, p := fx.host(t, cwd, "aaaa-1")
+	fx.write(t, fx.newPath(p), strings.Repeat(`{"other":true}`+"\n", 50))
+	fx.combined = true
+	fx.moveNow = func(context.Context, string) error { return nil }
+	_, err := fx.m.Restart(old.ID, "")
+	if err == nil {
+		t.Fatal("restarted into another chat")
+	}
+	msg := err.Error()
+	if _, _, ok := box.NextOf(err); ok || strings.Contains(msg, "try again") {
+		t.Errorf("a retry is offered: %q", msg)
+	}
+	slug := projectSlug(cwd)
+	if n := len(msg) - len(slug) - len(fx.old); n > 200 { // the page shows 300
+		t.Errorf("%d bytes without the folder names: %q", n, msg)
+	}
+	for _, want := range []string{"Both are kept", "~/.claude/projects", "accounts/claude-box", slug} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("no %q in %q", want, msg)
+		}
+	}
+	if !there(p) || !there(fx.newPath(p)) {
+		t.Fatal("a chat is gone")
+	}
+}
+
+// Only a session of the old folder needs a move: the same id there does not
+// hold up one that already runs in ~/.claude.
+func TestHostRestartOfADefaultRowMovesNothing(t *testing.T) {
+	fx := newPersonalFx(t)
+	fx.combined = true
+	cwd := realDir(t)
+	s := exitedSession(t, fx.m, launcher.SpawnSpec{Agent: "claude", Cwd: cwd, Runtime: config.RuntimeHost})
+	setSID(s, "aaaa-1")
+	fx.write(t, filepath.Join(fx.old, "projects", projectSlug(cwd), "aaaa-1.jsonl"), "{}\n")
+	fx.moveNow = func(context.Context, string) error { t.Error("moved"); return nil }
+	if _, err := fx.m.Restart(s.ID, ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

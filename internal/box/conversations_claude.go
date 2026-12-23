@@ -380,22 +380,24 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 }
 
 // adoption is one pass that moves conversations into a conversations folder: out
-// of a box home (adoptConversations) or of another account's folder
-// (FoldConversations).
+// of a box home (adoptConversations), or of a home or another account's folder
+// (fold).
 type adoption struct {
 	ctx        context.Context
 	hook       AdoptHook
 	home, conv *os.Root
 	rel        string // where the workspace folders are under home
 	from, to   string // that folder and the one moved to, on the host
-	// take, when set, says which entries of a workspace folder move; the rest
-	// stay, uncounted.
+	// take, set by a fold, says which entries of a workspace folder move; the
+	// rest stay, uncounted.
 	take  func(name string, dir bool) bool
 	read  int // entries read, against maxAdoptEntries
 	moved int
 	kept  int
 	cut   bool  // the cap was reached
 	err   error // stops the pass
+	// failed is the last move that the system refused; the entry is in kept.
+	failed error
 }
 
 // run moves what every workspace folder holds. a.err is why it stopped early.
@@ -435,6 +437,7 @@ func (a *adoption) slug(slug string) {
 	}
 	defer src.Close()
 	if err := a.conv.Mkdir(slug, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		a.failed = err
 		a.kept++
 		return
 	}
@@ -489,6 +492,10 @@ func (a *adoption) slug(slug string) {
 		}
 		var st unix.Stat_t
 		if (!file && !dir) || unix.Fstatat(dfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != unix.ENOENT {
+			if a.take != nil && file && a.finish(sfd, dfd, n) {
+				a.moved++
+				continue
+			}
 			a.kept++
 			continue
 		}
@@ -500,6 +507,7 @@ func (a *adoption) slug(slug string) {
 		}
 		if file {
 			if err := unix.Linkat(sfd, n, dfd, n, 0); err != nil {
+				a.failed = err
 				a.kept++
 				continue
 			}
@@ -508,11 +516,24 @@ func (a *adoption) slug(slug string) {
 				log.Printf("box: conversation %s copied into %s but not removed from the home: %v", n, a.to, err)
 			}
 		} else if err := renamex.NoReplace(sfd, n, dfd, n); err != nil {
+			a.failed = err
 			a.kept++
 			continue
 		}
 		a.moved++
 	}
+}
+
+// finish ends a fold's move of file n that stopped between its link and its
+// unlink: both names are one file, and what is written next would count under
+// both. Its offsets were carried before the link. The link count says there are
+// two names, not one seen twice.
+func (a *adoption) finish(sfd, dfd int, n string) bool {
+	var from, to unix.Stat_t
+	if unix.Fstatat(sfd, n, &from, unix.AT_SYMLINK_NOFOLLOW) != nil || unix.Fstatat(dfd, n, &to, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	return from.Dev == to.Dev && from.Ino == to.Ino && from.Nlink > 1 && unix.Unlinkat(sfd, n, 0) == nil
 }
 
 // ConversationsStats is what ConversationsUsage found.
