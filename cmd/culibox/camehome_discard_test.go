@@ -271,7 +271,7 @@ func TestCameHomeBringBackOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := <-got
-	if o.Trigger != session.ReturnNowFastForward || !slices.Equal(o.BringBack, []string{"w"}) || o.Overwrite != nil || o.AllowOldHistory != nil || o.Actor != "web" {
+	if o.Trigger != session.ReturnNowFastForward || !slices.Equal(o.BringBack, []clone.Asked{{Branch: "w", Tip: w.Tip}}) || o.Overwrite != nil || o.AllowOldHistory != nil || o.Actor != "web" {
 		t.Fatalf("opts %+v", o)
 	}
 	want := []broker.CredEvent{{Action: "clone_bring_home", Kind: "clone", Name: "cl", Actor: "web", Detail: "back " + w.Tip[:12] + " box/w"}}
@@ -349,6 +349,8 @@ func TestCameHomeBringBackPicksACopyThatStillHoldsIt(t *testing.T) {
 	cls[1] = d.cl
 	d.c.hooks.clones = func() []config.Clone { return cls }
 	d.audits = nil
+	// That press failed in two, which alone would send the next one elsewhere.
+	clear(d.c.tried)
 
 	gone()
 	if err := d.c.BringBack("cl", "web", w); err != nil {
@@ -396,9 +398,9 @@ func TestCameHomeReturnRequestCarriesBringBackAndCopies(t *testing.T) {
 	other := config.Clone{Of: link, Dir: "/copies/two", Profile: "two"}
 	elsewhere := config.Clone{Of: t.TempDir(), Dir: "/copies/else", Profile: "e"}
 	f.c.hooks.clones = func() []config.Clone { return []config.Clone{f.cl, other, elsewhere} }
-	o := session.ReturnOpts{Trigger: session.ReturnNowFastForward, BringBack: []string{"w"}, Actor: "web"}
+	o := session.ReturnOpts{Trigger: session.ReturnNowFastForward, BringBack: []clone.Asked{{Branch: "w", Tip: tipA}}, Actor: "web"}
 	r := f.c.hooks.returnRequest(f.cl, returnModeFor(f.cl, o), overridesOf(o))
-	if !slices.Equal(r.BringBack, []string{"w"}) || !slices.Equal(r.Copies, []string{f.cl.Dir, "/copies/two"}) {
+	if !slices.Equal(r.BringBack, o.BringBack) || !slices.Equal(r.Copies, []string{f.cl.Dir, "/copies/two"}) {
 		t.Fatalf("BringBack %v Copies %v", r.BringBack, r.Copies)
 	}
 	if r.Mode != clone.ReturnAuto {
@@ -441,12 +443,17 @@ func TestCameHomeBringBackThatDidNotComeSaysWhy(t *testing.T) {
 		{"refused", "", "box/w did not come home: unverified history", session.ReturnSummary{NotHome: []session.NotHomeBranch{
 			{Branch: "other", Reason: clone.ReasonFailed}, {Branch: "w", Reason: clone.ReasonRefused, Detail: "unverified history"}}}},
 		{"no detail", "", "box/w did not come home: the run ran out of time", session.ReturnSummary{NotHome: []session.NotHomeBranch{{Branch: "w", Reason: clone.ReasonDeferred}}}},
-		{"empty run", "", "box/w is not in cl's copy any more. The work is not in any copy.", session.ReturnSummary{}},
-		{"only others home", "", "box/w is not in cl's copy any more.", session.ReturnSummary{Home: []string{"box/m1"}}},
+		// Not marked Gone: the copy may still have the work, so nothing says
+		// it is lost.
+		{"empty run", "", "box/w did not come home from cl's copy.", session.ReturnSummary{}},
+		{"only others home", "", "box/w did not come home from cl's copy.", session.ReturnSummary{Home: []string{"box/m1"}}},
 	} {
 		v := d.bringBackRun(t, "cl", w, func() session.ReturnSummary { return c.sum })
 		if len(d.listed(t)) != 1 || len(v.Deleted) != 1 {
 			t.Fatalf("%s: the entry went: %v", c.name, d.listed(t))
+		}
+		if strings.Contains(c.says, ".") && v.Last != nil && v.Last.Error != c.says {
+			t.Fatalf("%s: %q", c.name, v.Last.Error)
 		}
 		if v.Last == nil || v.Last.Back != "w" || v.Last.Skipped != c.skipped || !strings.HasPrefix(v.Last.Error, c.says) || (c.says == "") != (v.Last.Error == "") {
 			t.Fatalf("%s: last %+v", c.name, v.Last)
@@ -464,9 +471,16 @@ func TestCameHomeBringBackThatDidNotComeSaysWhy(t *testing.T) {
 		},
 	} {
 		d.c.last["cl"] = &web.CameHomeLast{Error: "old", Back: "w"}
+		entry := d.listed(t)
 		if v := d.bringBackRun(t, "cl", w, run); v.Last != nil {
 			t.Fatalf("%s: last %+v", name, v.Last)
 		}
+		// The return's tidy does not always run (a cut listing, a lock it
+		// could not get), so the press that saw the commit drops the entry.
+		if l := d.listed(t); len(l) != 0 {
+			t.Fatalf("%s: the entry stayed: %v", name, l)
+		}
+		writeDeletedList(t, d.c.hooks.dataDir, d.repo, entry...)
 	}
 }
 
@@ -493,7 +507,8 @@ func TestCameHomeBringBackOfACoveredBranchKeepsItsEntry(t *testing.T) {
 }
 
 // The return marks a copy that does not have the work, so a second press picks
-// the next one, and the first press's sentence goes.
+// the next one, and the first press's sentence goes. "Not in any copy" waits
+// until every copy is marked.
 func TestCameHomeBringBackSendsASecondPressToTheOtherCopy(t *testing.T) {
 	d, w := bringFix(t)
 	two := config.Clone{Of: d.repo, Dir: t.TempDir(), Profile: "two"}
@@ -514,15 +529,6 @@ func TestCameHomeBringBackSendsASecondPressToTheOtherCopy(t *testing.T) {
 	if v.Last == nil || v.Last.Error != want {
 		t.Fatalf("first: %+v", v.Last)
 	}
-	// Without the mark a second press would pick the same copy: it promises
-	// nothing.
-	d2, w2 := bringFix(t)
-	d2.c.hooks.clones = func() []config.Clone {
-		return []config.Clone{d2.cl, {Of: d2.repo, Dir: two.Dir, Profile: "two"}}
-	}
-	if v := d2.bringBackRun(t, "cl", w2, func() session.ReturnSummary { return session.ReturnSummary{} }); v.Last == nil || v.Last.Error != "box/w is not in cl's copy any more." {
-		t.Fatalf("unmarked: %+v", v.Last)
-	}
 
 	// The second press runs in two, which does not have it either.
 	v = d.bringBackRun(t, "cl", w, mark(two.Dir))
@@ -530,6 +536,43 @@ func TestCameHomeBringBackSendsASecondPressToTheOtherCopy(t *testing.T) {
 	defer d.c.mu.Unlock()
 	if d.c.last["cl"] != nil || d.c.last["two"] == nil || d.c.last["two"].Error != "box/w is not in two's copy any more. The work is not in any copy." {
 		t.Fatalf("second: cl %+v two %+v", d.c.last["cl"], d.c.last["two"])
+	}
+}
+
+// A copy that did not bring it and is not marked (it holds a smaller branch of
+// the work, or its listing was cut) still keeps the entry. The next presses go
+// to the copies not tried yet, then start over.
+func TestCameHomeBringBackTriesEveryCopyInTurn(t *testing.T) {
+	d, w := bringFix(t)
+	two := config.Clone{Of: d.repo, Dir: t.TempDir(), Profile: "two"}
+	three := config.Clone{Of: d.repo, Dir: t.TempDir(), Profile: "three"}
+	d.c.hooks.clones = func() []config.Clone { return []config.Clone{d.cl, two, three} }
+	var ran []string
+	d.c.ret = func(_ context.Context, cl config.Clone, _ session.ReturnOpts) session.ReturnSummary {
+		ran = append(ran, cl.Profile)
+		return session.ReturnSummary{}
+	}
+	says := []string{}
+	for range 4 {
+		pressAndWait(t, d, w.Tip)
+		d.c.mu.Lock()
+		last := d.c.last[ran[len(ran)-1]]
+		d.c.mu.Unlock()
+		says = append(says, last.Error)
+	}
+	// From cl's page: cl, then the others by name, then cl again.
+	if want := []string{"cl", "three", "two", "cl"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran in %v, want %v", ran, want)
+	}
+	again := " Press Bring it back again to try the other copy."
+	want := []string{
+		"box/w did not come home from cl's copy." + again,
+		"box/w did not come home from three's copy." + again,
+		"box/w did not come home from two's copy.",
+		"box/w did not come home from cl's copy." + again,
+	}
+	if !slices.Equal(says, want) {
+		t.Fatalf("said %q", says)
 	}
 }
 
@@ -557,22 +600,32 @@ func TestCameHomeBringBackOfAnOlderCommitSaysSo(t *testing.T) {
 			d.git(t, "branch", "-f", "box/w", older)
 		}
 		v := d.bringBackRun(t, "cl", w, run)
-		if want := "box/w came home at another commit. The deleted one (" + short + ") is not in any copy."; last(v) != want || v.Last.Back != "w" {
+		if want := "box/w came home at another commit."; last(v) != want || v.Last.Back != "w" {
 			t.Fatalf("%s: %q", name, last(v))
 		}
 		if len(d.listed(t)) != 1 {
 			t.Fatalf("%s: the entry went", name)
 		}
 	}
-	// Another copy may still have it.
-	d.c.hooks.clones = func() []config.Clone { return []config.Clone{d.cl, two} }
-	v := d.bringBackRun(t, "cl", w, func() session.ReturnSummary {
+	// The return marked the only copy: the deleted commit is nowhere.
+	mark := func() session.ReturnSummary {
 		e := d.listed(t)[0]
 		k, _ := clone.CopyKey(d.cl.Dir)
 		e.Gone = []string{k}
 		writeDeletedList(t, d.c.hooks.dataDir, d.repo, e)
 		return came()
-	})
+	}
+	marked := d.bringBackRun(t, "cl", w, mark)
+	if want := "box/w came home at another commit. The deleted one (" + short + ") is not in any copy."; last(marked) != want {
+		t.Fatalf("marked: %q", last(marked))
+	}
+	// Another copy may still have it.
+	e := d.listed(t)[0]
+	e.Gone = nil
+	writeDeletedList(t, d.c.hooks.dataDir, d.repo, e)
+	clear(d.c.tried)
+	d.c.hooks.clones = func() []config.Clone { return []config.Clone{d.cl, two} }
+	v := d.bringBackRun(t, "cl", w, mark)
 	if want := "box/w came home at another commit. Press Bring it back again to try the other copy."; last(v) != want {
 		t.Fatalf("other copy: %q", last(v))
 	}

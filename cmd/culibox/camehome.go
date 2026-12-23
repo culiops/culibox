@@ -70,8 +70,11 @@ type cameHome struct {
 	mu        sync.Mutex
 	returning map[string]bool              // profile -> a bring-home is running
 	last      map[string]*web.CameHomeLast // profile -> its latest bring-home that did not do its job
-	counting  *countFlight                 // the running count, nil when none
-	nextCount *countFlight                 // the one asked for while it ran
+	// tried is, per deleted work, the copies (by profile) a "Bring it back" ran in
+	// without bringing it.
+	tried     map[string]map[string]bool
+	counting  *countFlight // the running count, nil when none
+	nextCount *countFlight // the one asked for while it ran
 }
 
 func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
@@ -93,6 +96,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		lockWait:    cameHomeLockWait,
 		returning:   map[string]bool{},
 		last:        map[string]*web.CameHomeLast{},
+		tried:       map[string]map[string]bool{},
 	}
 	c.jobs.useGit(func() clone.Git { return h.env.Git })
 	c.review = newCloneReview(h, f, c.cloneOf)
@@ -435,7 +439,7 @@ func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride, back *w
 			return err
 		}
 		cl, profile = holder, holder.Profile
-		opts.BringBack = []string{back.Branch}
+		opts.BringBack = []clone.Asked{{Branch: back.Branch, Tip: back.Tip}}
 		detail = "back " + sha12(back.Tip) + " box/" + back.Branch
 	}
 	if c.hooks.audit == nil {
@@ -623,6 +627,16 @@ func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
 // entry, still there, keeps the row and its button.
 func (c *cameHome) finishBack(cl config.Clone, b web.CameHomeDelete, sum session.ReturnSummary) {
 	came, err := c.hostHas(cl.Of, b.Tip)
+	if err == nil && came {
+		// The return's tidy does not run after a cut listing or a failed
+		// check, and an entry left behind would keep the branch away if it
+		// later left the host another way.
+		ctx, cancel := context.WithTimeout(context.Background(), cameHomeLockWait)
+		defer cancel()
+		if _, err := clone.ForgetDeleted(ctx, c.hooks.dataDir, cl.Of, b.Branch, b.Tip); err != nil {
+			log.Printf("came home: could not take %q off the list of deleted branches of %q: %v", b.Branch, cl.Of, err)
+		}
+	}
 	if err != nil {
 		log.Printf("came home: cannot tell whether %q has box/%s back: %v", cl.Of, b.Branch, err)
 		came = slices.Contains(sum.Home, "box/"+b.Branch)
@@ -640,11 +654,27 @@ func (c *cameHome) finishBack(cl config.Clone, b web.CameHomeDelete, sum session
 	defer c.mu.Unlock()
 	delete(c.returning, cl.Profile)
 	if came {
+		delete(c.tried, triedKey(b))
 		delete(c.last, cl.Profile)
 		c.forgetBackNotes(cl.Of, b.Branch)
 		return
 	}
+	c.markTried(cl.Profile, b)
 	c.last[cl.Profile] = last
+}
+
+// triedKey is the deleted work a press is about; the commit makes it one repo's.
+func triedKey(b web.CameHomeDelete) string { return b.Branch + "@" + b.Tip }
+
+// markTried records that a press ran in profile's copy and did not bring b, so
+// the next one goes to another copy first (holderOf). c.mu is held. Unlike the
+// notes in c.last, a later press does not drop it.
+func (c *cameHome) markTried(profile string, b web.CameHomeDelete) {
+	k := triedKey(b)
+	if c.tried[k] == nil {
+		c.tried[k] = map[string]bool{}
+	}
+	c.tried[k][profile] = true
 }
 
 // forgetBackNotes drops what an earlier "Bring it back" of branch said in any
@@ -710,21 +740,24 @@ func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session
 		}
 		return clone.Sanitize(ref + " did not come home: " + why)
 	}
-	// The run did not list it: the copy does not have the deleted commit. It
-	// has the branch at another one, which came or was here already, or not at
-	// all. The return marked the copy (Gone), so the next press picks another,
-	// when one is left.
-	what := ref + " is not in " + cl.Profile + "'s copy any more."
+	// The run did not list it, and neither the name nor the commit was in what
+	// it brought. Say only what is known: that cl's copy does not have the work
+	// once its return marked it (Gone), and that no copy has it once all are.
+	// The branch may be home at another commit, from this run or an earlier one.
+	marked, nowhere, again := c.copiesAfter(cl, b)
+	what := ref + " did not come home from " + cl.Profile + "'s copy."
+	if marked {
+		what = ref + " is not in " + cl.Profile + "'s copy any more."
+	}
 	none := " The work is not in any copy."
 	if slices.Contains(sum.Home, ref) || c.hostHasBranch(cl.Of, b.Branch) {
 		what = ref + " came home at another commit."
 		none = " The deleted one (" + b.Tip[:min(len(b.Tip), 7)] + ") is not in any copy."
 	}
-	gone, others := c.copiesAfter(cl, b)
 	switch {
-	case !others:
+	case nowhere:
 		return what + none
-	case gone:
+	case again:
 		return what + " Press Bring it back again to try the other copy."
 	}
 	return what

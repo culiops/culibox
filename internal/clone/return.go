@@ -100,12 +100,13 @@ type ReturnRequest struct {
 	// an override (an Overwrite branch over another tip, an AllowOldHistory
 	// check) before the ref moves; an error leaves that branch where it was.
 	BeforeOverride func(Override) error
-	// BringBack names the branches (as in Overwrite) a person asked to have back:
-	// the deleted list never leaves them out, also when the entry of other deleted
-	// work covers them, and they go first. It is no override: they only
-	// fast-forward, and every history check applies. The caller drops their own
-	// entries (ForgetDeleted). Ignored by ReturnDry.
-	BringBack []string
+	// BringBack is the deleted work a person asked to have back: the deleted list
+	// never leaves out a branch of that name, or at that commit whatever it is
+	// now called, also when the entry of other deleted work covers it, and those
+	// go first. It is no override: they only fast-forward, and every history
+	// check applies. Their entries stay until the host has the commit. Ignored by
+	// ReturnDry.
+	BringBack []Asked
 	// Copies is the clone dirs of every private copy of Clone.Of, this one
 	// included. An entry of the deleted list goes once none of them needs it.
 	// Nil means they are not known, and no entry goes for that reason.
@@ -114,6 +115,10 @@ type ReturnRequest struct {
 	ToolDirs    []string
 	ToolDirsErr error
 }
+
+// Asked is one deleted branch a person asked to have back: its name and the
+// commit it was deleted at.
+type Asked struct{ Branch, Tip string }
 
 type ReturnResult struct {
 	At       time.Time
@@ -371,7 +376,8 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 	// AllowOldHistory with a hook to record it, a deleted branch asked back.
 	named := func(b string) bool {
 		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
-			r.Mode != ReturnDry && (r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b) || slices.Contains(r.BringBack, b))
+			r.Mode != ReturnDry && (r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b) ||
+				slices.ContainsFunc(r.BringBack, func(a Asked) bool { return a.Branch == b || a.Tip == tips[b] }))
 	}
 
 	// 2a. Which of them a person deleted here: they stay in the box. The list is

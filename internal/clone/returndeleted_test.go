@@ -321,11 +321,24 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 		}
 		return x, x.retReq(ReturnAuto)
 	}
+	// The entry works by commit, so asking does too: renamed in the box, it
+	// still comes home, under its new name.
+	t.Run("renamed in the box", func(t *testing.T) {
+		t.Parallel()
+		x, req := setup(t)
+		tip := gitIn(t, req.Clone.Dir, "", "rev-parse", "part")
+		x.inClone("branch", "-m", "part", "renamed")
+		req.BringBack, req.Copies = []Asked{{Branch: "part", Tip: tip}}, []string{req.Clone.Dir}
+		res := Return(context.Background(), x.rec, x.dock, req)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/renamed"}) || res.Skipped != 1 {
+			t.Fatalf("result %+v; want box/renamed home and feat still skipped", res)
+		}
+	})
 	for name, mode := range map[string]ReturnMode{"auto": ReturnAuto, "forced": ReturnForced} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			x, req := setup(t)
-			req.Mode, req.BringBack, req.Copies = mode, []string{"part"}, []string{req.Clone.Dir}
+			req.Mode, req.BringBack, req.Copies = mode, []Asked{{Branch: "part"}}, []string{req.Clone.Dir}
 			res := Return(context.Background(), x.rec, x.dock, req)
 			if res.Error != "" || !slices.Equal(res.Home, []string{"box/part"}) || res.Skipped != 1 || len(res.NotHome) != 0 {
 				t.Fatalf("%+v", res)
@@ -342,7 +355,7 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 		x := deletedFx(t)
 		x.discard("feat")
 		req := x.retReq(ReturnAuto)
-		req.BringBack, req.Copies = []string{"feat"}, []string{req.Clone.Dir, x.secondCopy().req.Clone.Dir}
+		req.BringBack, req.Copies = []Asked{{Branch: "feat"}}, []string{req.Clone.Dir, x.secondCopy().req.Clone.Dir}
 		res := Return(context.Background(), x.rec, x.dock, req)
 		if res.Error != "" || !slices.Equal(res.Home, []string{"box/feat"}) || len(x.list()) != 0 {
 			t.Fatalf("%+v, list %q", res, x.list())
@@ -351,7 +364,7 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 	t.Run("dry ignores it", func(t *testing.T) {
 		t.Parallel()
 		x, req := setup(t)
-		req.Mode, req.BringBack = ReturnDry, []string{"part"}
+		req.Mode, req.BringBack = ReturnDry, []Asked{{Branch: "part"}}
 		if res := Return(context.Background(), x.rec, x.dock, req); res.Skipped != 2 || len(res.NotHome) != 0 {
 			t.Fatalf("%+v", res)
 		}
@@ -362,7 +375,7 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 		x, req := setup(t)
 		racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 		fixtureGit(t, x.of, "update-ref", "refs/heads/box/part", racer)
-		req.Mode, req.BringBack = ReturnForced, []string{"part"}
+		req.Mode, req.BringBack = ReturnForced, []Asked{{Branch: "part"}}
 		res := Return(context.Background(), x.rec, x.dock, req)
 		if !slices.Equal(branchesOf(res.NotHome), []string{"part:not-ff"}) || x.hostTip("box/part") != racer {
 			t.Fatalf("%+v", res)
@@ -376,7 +389,7 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 			x.inClone("checkout", "-q", "-b", fmt.Sprintf("a%02d", i), "main")
 			x.inClone("commit", "-q", "--allow-empty", "-m", fmt.Sprint(i))
 		}
-		req.BringBack = []string{"part"}
+		req.BringBack = []Asked{{Branch: "part"}}
 		if res := Return(context.Background(), x.rec, x.dock, req); !slices.Contains(res.Home, "box/part") || len(res.NotHome) != 1 {
 			t.Fatalf("%+v", res)
 		}

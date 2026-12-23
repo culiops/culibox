@@ -475,9 +475,9 @@ func returnModeFor(c config.Clone, o session.ReturnOpts) clone.ReturnMode {
 // asked for.
 type returnOverrides struct {
 	overwrite, allowOldHistory []string
-	// bringBack is not an override: the deleted branches the person asked to
-	// have back.
-	bringBack []string
+	// bringBack is not an override: the deleted work the person asked to have
+	// back.
+	bringBack []clone.Asked
 	actor     string
 }
 

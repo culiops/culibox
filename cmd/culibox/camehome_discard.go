@@ -119,11 +119,13 @@ func (c *cameHome) BringBack(profile, actor string, b web.CameHomeDelete) error 
 }
 
 // holderOf is the copy whose return brings back b, with the busy mark moved to
-// it from cl (start put it there): cl, unless cl has no folder or its last
-// complete listing no longer had the work (the entry's Gone); then the first
-// other copy of the repo by profile name that has a folder, may still have the
-// work and is free. With none that may have it, cl: the run then finds nothing,
-// which finishBack says. Without cl's folder, any copy with one.
+// it from cl (start put it there). It is one that has a folder and may still
+// have the work (not in the entry's Gone, set when a complete listing did not
+// have it), cl first and then by profile name, taking those where no press has
+// failed for b before any where one has: a copy that has only part of the work,
+// or whose listing was cut, is never marked, and must not be picked for ever.
+// With none that may have it, cl: the run then finds nothing, which finishBack
+// says. Without cl's folder, any copy with one.
 func (c *cameHome) holderOf(cl config.Clone, b web.CameHomeDelete) (config.Clone, error) {
 	stale := &web.CameHomeStale{Branch: b.Branch, Override: web.CameHomeBringBack}
 	if c.hooks.dataDir == "" {
@@ -140,24 +142,31 @@ func (c *cameHome) holderOf(cl config.Clone, b web.CameHomeDelete) (config.Clone
 	}
 	gone := goneIn(list[i])
 	here := hasFolder(cl.Dir)
-	if here && !gone(cl.Dir) {
-		return cl, nil
-	}
 	others := c.otherCopies(cl)
-	may := slices.DeleteFunc(slices.Clone(others), func(o config.Clone) bool { return gone(o.Dir) })
-	switch {
-	case len(may) > 0:
-	case here:
-		return cl, nil
-	case len(others) > 0:
+	may := others
+	if here {
+		may = append([]config.Clone{cl}, others...)
+	}
+	may = slices.DeleteFunc(slices.Clone(may), func(o config.Clone) bool { return gone(o.Dir) })
+	if len(may) == 0 {
+		switch {
+		case here:
+			return cl, nil
+		case len(others) == 0:
+			return cl, web.ErrCameHomeNoCopy
+		}
 		may = others
-	default:
-		return cl, web.ErrCameHomeNoCopy
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, o := range may {
-		if !c.returning[o.Profile] {
+	tried := c.tried[triedKey(b)]
+	untried := slices.DeleteFunc(slices.Clone(may), func(o config.Clone) bool { return tried[o.Profile] })
+	if len(untried) == 0 {
+		delete(c.tried, triedKey(b)) // every one was tried: start over
+		untried = may
+	}
+	for _, o := range untried {
+		if o.Profile == cl.Profile || !c.returning[o.Profile] {
 			delete(c.returning, cl.Profile)
 			c.returning[o.Profile] = true
 			return o, nil
@@ -167,19 +176,32 @@ func (c *cameHome) holderOf(cl config.Clone, b web.CameHomeDelete) (config.Clone
 }
 
 // copiesAfter is what the deleted list says after a run of cl that did not
-// bring b: whether cl's copy is now marked as without it, and whether another
-// copy may still have it. An entry that is gone went because no copy needs it.
-func (c *cameHome) copiesAfter(cl config.Clone, b web.CameHomeDelete) (marked, others bool) {
+// bring b: whether cl's copy is marked as without it; whether no copy has it
+// (the entry went, or every copy with a folder is marked); and whether the next
+// press has another copy to try. With the list unreadable nothing is known. An
+// entry that is gone went because no copy needs it.
+func (c *cameHome) copiesAfter(cl config.Clone, b web.CameHomeDelete) (marked, nowhere, again bool) {
 	list, err := clone.ReadDeleted(c.hooks.dataDir, cl.Of)
 	if err != nil {
-		return false, len(c.otherCopies(cl)) > 0
+		return false, false, false
 	}
 	i := slices.IndexFunc(list, func(e clone.DeletedBranch) bool { return e.Branch == b.Branch && e.Tip == b.Tip })
 	if i < 0 {
-		return true, false
+		return true, true, false
 	}
 	gone := goneIn(list[i])
-	return gone(cl.Dir), slices.ContainsFunc(c.otherCopies(cl), func(o config.Clone) bool { return !gone(o.Dir) })
+	// Every profile of the repo counts for "no copy", also one a press would
+	// not run in.
+	same := sameRepo(cl.Of)
+	nowhere = !slices.ContainsFunc(c.hooks.clones(), func(o config.Clone) bool {
+		return same(o.Of) && hasFolder(o.Dir) && !gone(o.Dir)
+	})
+	others := c.otherCopies(cl)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tried := c.tried[triedKey(b)]
+	again = slices.ContainsFunc(others, func(o config.Clone) bool { return !gone(o.Dir) && !tried[o.Profile] })
+	return gone(cl.Dir), nowhere, again
 }
 
 // otherCopies is the other private copies of cl's repo that have a folder and
