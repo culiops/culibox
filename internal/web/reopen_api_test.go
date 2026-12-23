@@ -138,7 +138,7 @@ func TestSessionsListReopenErrorIsDisplaySafe(t *testing.T) {
 func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 	for _, err := range []error{
 		launcher.ErrStoreLocked, launcher.ErrUnknownAgent, launcher.ErrBinNotFound, launcher.ErrProfilesNewer,
-		launcher.ErrAccountNoToken, session.ErrSpawnAudit,
+		launcher.ErrAccountNoToken, session.ErrSpawnAudit, &session.OpenError{}, session.ErrConversationBusy,
 	} {
 		rec := httptest.NewRecorder()
 		writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("ctx: %w", err))
@@ -148,6 +148,31 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 		}
 		if got := spawnErrText(fmt.Errorf("ctx: %w", err)); got != body["error"] {
 			t.Errorf("%v: row text %q, HTTP message %q", err, got, body["error"])
+		}
+	}
+}
+
+// A Restart of a conversation an agent is on already says so, and where when
+// CuliBox knows.
+func TestRestartOfAnOpenConversation(t *testing.T) {
+	const open = "This conversation is open in another window or terminal. End it there, then try again."
+	for _, c := range []struct {
+		err             error
+		text, code, sid string
+	}{
+		{&session.OpenError{SessionID: "claude-7"}, open, "conversation_open", "claude-7"},
+		{&session.OpenError{}, open, "conversation_open", ""},
+		{session.ErrConversationBusy, session.ErrConversationBusy.Error(), "conversation_busy", ""},
+	} {
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, cookieReq(), nil, "claude", "", c.err)
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		sid, _ := body["session_id"].(string)
+		if rec.Code != http.StatusConflict || body["error"] != c.text || body["code"] != c.code || sid != c.sid || body["next"] != nil {
+			t.Errorf("%v: %d %v", c.err, rec.Code, body)
 		}
 	}
 }

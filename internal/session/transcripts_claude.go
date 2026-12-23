@@ -1,12 +1,19 @@
 package session
 
 import (
+	"errors"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
+	"unicode/utf16"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxread"
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 // Where a boxed session's Claude Code transcripts are on the host (#330). A box
@@ -23,6 +30,11 @@ type transcriptRoot struct{ dir, rel string }
 // projectRel is the path of a workspace's project dir under r's root.
 func (r transcriptRoot) projectRel(cwd string) string {
 	return filepath.Join(r.rel, projectSlug(filepath.Clean(cwd)))
+}
+
+// chatRel is the path under r's root of the transcript a start in cwd resumes.
+func (r transcriptRoot) chatRel(cwd, sid string) string {
+	return filepath.Join(r.rel, projectDirName(filepath.Clean(cwd)), sid+".jsonl")
 }
 
 // boxTranscriptRoots are the places to look for the transcripts of a session in
@@ -151,6 +163,163 @@ func boxedTranscriptPath(roots []transcriptRoot, e claudeRegEntry, cwds []string
 	return ""
 }
 
+// Why a look for a transcript did not find it, for the log.
+const (
+	chatMissing    = "missing"
+	chatUnreadable = "unreadable"
+	chatNotAFile   = "not a file"
+	chatNoFolder   = "the folder is not known"
+)
+
+// resumeGone logs where a conversation that spec must resume was looked for and
+// why it does not count, and is ErrResumeGone. Never anything of what a file holds.
+func resumeGone(spec launcher.SpawnSpec, dir, cause string) error {
+	log.Printf("session: %s must resume %.60q and was not started: %s (looked in %q)", spec.Agent, spec.Resume, cause, dir)
+	return ErrResumeGone
+}
+
+// lookCause is why what Lstat said of a transcript that could not be opened
+// does not count.
+func lookCause(fi os.FileInfo, err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return chatMissing
+	case err == nil && !fi.Mode().IsRegular():
+		return chatNotAFile
+	}
+	return chatUnreadable
+}
+
+// maxProjectDirName is where Claude Code cuts the name of a project dir.
+const maxProjectDirName = 200
+
+// projectDirName is the project dir Claude Code keeps the chats of cwd in:
+// projectSlug, and for a longer one its first 200 characters, "-" and a hash of
+// cwd (h*31+c over UTF-16 units in 32 bits, its absolute value in base 36).
+// Measured with 2.1.357.
+func projectDirName(cwd string) string {
+	units := utf16.Encode([]rune(cwd))
+	name := make([]byte, len(units))
+	var h int32
+	for i, u := range units {
+		h = h*31 + int32(u)
+		name[i] = '-'
+		if u < 128 && !slugNonAlnum.Match([]byte{byte(u)}) {
+			name[i] = byte(u)
+		}
+	}
+	if len(name) <= maxProjectDirName {
+		return string(name)
+	}
+	return string(name[:maxProjectDirName]) + "-" + strconv.FormatInt(max(int64(h), -int64(h)), 36)
+}
+
+// agentConfigDir is the config folder an agent started in cwd with env reads:
+// CLAUDE_CONFIG_DIR, else .claude in HOME. "" when env names neither.
+func agentConfigDir(env []string, cwd string) string {
+	dir := envValue(env, "CLAUDE_CONFIG_DIR")
+	if home := envValue(env, "HOME"); dir == "" && home != "" {
+		dir = filepath.Join(home, ".claude")
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
+		dir = filepath.Join(cwd, dir)
+	}
+	return dir
+}
+
+// hostTranscriptGone is why sid's transcript is not a file the agent can read in
+// the config folder configDir, in the project dir of one of the spawn cwd forms;
+// "" when it is. A link in its place is not a file.
+func hostTranscriptGone(configDir, sid string, cwds []string) string {
+	if configDir == "" {
+		return chatNoFolder
+	}
+	cause := chatMissing
+	for _, c := range cwds {
+		p := filepath.Join(configDir, "projects", projectDirName(filepath.Clean(c)), sid+".jsonl")
+		fi, err := os.Lstat(p)
+		if err == nil && fi.Mode().IsRegular() {
+			// Never waits, should the file become a pipe in between.
+			if f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+				return ""
+			}
+		}
+		if why := lookCause(fi, err); why != chatMissing {
+			cause = why
+		}
+	}
+	return cause
+}
+
+// boxedTranscriptGone is why boxedTranscriptPresent says no, "" when it says yes.
+func boxedTranscriptGone(tr transcriptRoot, sid string, cwds []string) string {
+	if boxedTranscriptPresent(tr, sid, cwds) {
+		return ""
+	}
+	if tr.dir == "" {
+		return chatNoFolder
+	}
+	root, err := os.OpenRoot(tr.dir)
+	if err != nil {
+		return lookCause(nil, err)
+	}
+	defer root.Close()
+	for _, c := range cwds {
+		if why := lookCause(root.Lstat(tr.chatRel(c, sid))); why != chatMissing {
+			return why
+		}
+	}
+	return chatMissing
+}
+
+// chatGoneEarly is why no box started for (cwd, key) can have sid's transcript,
+// and the folder that was looked in; "" when one has it or may have it, which the
+// look after Wrap settles. A new box mounts the conversations folder of (cwd,
+// key.Account, profile). Two boxes can have the chat when that folder does not: one
+// from before such folders, whose home Wrap empties into it, and a live one that
+// another project started and that mounts that one's folder. ownBox is a box of
+// the session's own, which is neither. mayGrant says key lacks the grants of the
+// Library entries, so it does not name the box yet.
+func (m *Manager) chatGoneEarly(boxes Boxes, cwd, sid, profile string, key box.BoxKey, ownBox, mayGrant bool) (dir, cause string) {
+	ck := derivedTranscriptKey(boxes, boxMountOf(cwd), key.Account, profile)
+	if ck == "" {
+		return "", ""
+	}
+	m.mu.Lock()
+	stateDir := m.stateDir
+	m.mu.Unlock()
+	if stateDir == "" {
+		return "", chatNoFolder
+	}
+	cwds := cwdFormsOf(cwd)
+	dir = box.ConversationsDir(stateDir, ck)
+	cause = boxedTranscriptGone(transcriptRoot{dir, "."}, sid, cwds)
+	if cause == "" || ownBox {
+		return dir, cause
+	}
+	name, err := boxes.BoxName(cwd, key)
+	if err != nil || mayGrant || m.boxInUse(name) || boxedTranscriptPresent(boxTranscriptRoots(stateDir, name, "")[0], sid, cwds) {
+		return "", ""
+	}
+	return dir, cause
+}
+
+// boxInUse reports whether a session that has not ended runs in box name.
+func (m *Manager) boxInUse(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		s.mu.Lock()
+		live := s.Box == name && s.status != statusExited
+		s.mu.Unlock()
+		if live {
+			return true
+		}
+	}
+	return false
+}
+
 // boxedTranscriptPresent reports whether sid's transcript is in tr for one of
 // the spawn cwd forms (C1: that project dir only). The only read is
 // boxread.Open, which refuses a symlink, a non-regular file and any path out of
@@ -160,8 +329,7 @@ func boxedTranscriptPresent(tr transcriptRoot, sid string, cwds []string) bool {
 		return false
 	}
 	for _, c := range cwds {
-		rel := filepath.Join(tr.projectRel(c), sid+".jsonl")
-		if f, _, ok := boxread.Open(tr.dir, rel); ok {
+		if f, _, ok := boxread.Open(tr.dir, tr.chatRel(c, sid)); ok {
 			f.Close()
 			return true
 		}

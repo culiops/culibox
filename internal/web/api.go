@@ -235,6 +235,12 @@ func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, a
 				body["main_repo"] = m // the page offers it as the folder (#425)
 			}
 		}
+	case "conversation_open":
+		body = map[string]any{"error": msg, "code": code}
+		var open *session.OpenError
+		if errors.As(err, &open) && open.SessionID != "" {
+			body["session_id"] = open.SessionID // the session to go to
+		}
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
 		// above. Scrubbed, on one line, bounded; the page shows it as text and offers a bug report.
@@ -313,7 +319,13 @@ func spawnErrText(err error) string {
 // that is safe to show and the machine-readable code ("" for none). The order
 // of the cases matters: several sentinels wrap others.
 func classifySpawnErr(err error) (status int, msg, code string) {
+	var open *session.OpenError
 	switch {
+	case errors.As(err, &open):
+		// An agent is on the conversation this start would continue.
+		return http.StatusConflict, open.Error(), "conversation_open"
+	case errors.Is(err, session.ErrConversationBusy):
+		return http.StatusConflict, session.ErrConversationBusy.Error(), "conversation_busy"
 	case errors.Is(err, launcher.ErrStoreLocked):
 		// The fixed text only: the wrapped error names the secret, which stays in the log.
 		return http.StatusLocked, launcher.ErrStoreLocked.Error(), "store_locked"
