@@ -1018,3 +1018,54 @@ func TestTotalBoundEnds(t *testing.T) {
 		t.Errorf("n=%d", n)
 	}
 }
+
+// Whoever shows the record asks for Generation to know that it is as they read it.
+func TestGenerationCountsChanges(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "past-sessions.json"))
+	now := time.Now()
+	e := Entry{Place: HostPlace(""), AgentSessionID: "aaaa-1", Runtime: "host", Started: now, LastActivity: now}
+	last := s.Generation()
+	step := func(what string, changes bool, f func()) {
+		t.Helper()
+		f()
+		if got := s.Generation(); (got != last) != changes {
+			t.Errorf("%s: generation %d, was %d", what, got, last)
+		}
+		last = s.Generation()
+	}
+	on := true
+	step("put", true, func() { s.Put(e) })
+	step("refused", false, func() { s.Put(Entry{}) })
+	step("touch", true, func() { s.Touch(e.Place, "aaaa-1", now.Add(time.Hour)) })
+	step("touch again", false, func() { s.Touch(e.Place, "aaaa-1", now.Add(time.Hour)) })
+	step("name", true, func() { s.SetName(e.Place, "aaaa-1", "n") })
+	step("same name", false, func() { s.SetName(e.Place, "aaaa-1", "n") })
+	step("replies", true, func() { s.SetReplyable(e.Place, "aaaa-1", on) })
+	step("same replies", false, func() { s.SetReplyable(e.Place, "aaaa-1", on) })
+	step("seen", true, func() { s.MarkSeen(e.Place, "aaaa-1") })
+	step("read", false, func() { s.List(); s.Get(e.Place, "aaaa-1"); _ = s.Flush() })
+	step("nothing to rekey", false, func() { s.Rekey(HostPlace("work"), HostPlace("")) })
+	step("rekey", true, func() { s.Rekey(HostPlace(""), HostPlace("work")) })
+	step("remove", true, func() { s.Remove(HostPlace("work"), "aaaa-1") })
+	step("nothing to remove", false, func() { s.Remove(HostPlace("work"), "aaaa-1") })
+}
+
+// The replies choice is one of the start: nothing is known of it for a reported id.
+func TestSetReplyable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "past-sessions.json")
+	s := Open(path)
+	for _, id := range []string{"aaaa-1", "aaaa-2"} {
+		s.Put(Entry{Place: BoxPlace("0123456789ab"), AgentSessionID: id, Runtime: "box", Reported: id == "aaaa-2"})
+		s.SetReplyable(BoxPlace("0123456789ab"), id, true)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(path)
+	if e, _ := s.Get(BoxPlace("0123456789ab"), "aaaa-1"); e.Replyable == nil || !*e.Replyable {
+		t.Errorf("replies are %v", e.Replyable)
+	}
+	if e, _ := s.Get(BoxPlace("0123456789ab"), "aaaa-2"); e.Replyable != nil {
+		t.Error("a reported conversation has a replies choice")
+	}
+}

@@ -83,7 +83,8 @@ type Entry struct {
 	CloneOf        string          `json:"clone_of,omitempty"`
 	Account        string          `json:"account"` // canonical name
 	Options        map[string]any  `json:"options,omitempty"`
-	Name           string          `json:"name,omitempty"` // only one the person gave
+	Replyable      *bool           `json:"replyable,omitempty"` // nil: not known
+	Name           string          `json:"name,omitempty"`      // only one the person gave
 	HostOwnLogin   []string        `json:"host_own_login,omitempty"`
 	HostOwnActor   string          `json:"host_own_actor,omitempty"`
 	Launch         json.RawMessage `json:"-"` // stored once per content, under "launches"
@@ -141,6 +142,7 @@ type Store struct {
 	total   int
 	seq     uint64
 	dirty   bool
+	gen     uint64 // counts the changes
 	readErr error
 	newer   bool // a newer CuliBox wrote the file: never write over it
 	aside   bool // the file on disk is corrupt: keep it as .bad first
@@ -184,6 +186,7 @@ func (s *Store) load() error {
 	s.newer = errors.Is(err, ErrNewerVersion)
 	s.aside = err != nil && !s.unread && !s.newer
 	s.merge(entries)
+	s.gen++
 	if s.unread {
 		return err
 	}
@@ -291,6 +294,10 @@ func cloneMap(m map[string]any) map[string]any {
 // copyEntry shares nothing a caller could change.
 func copyEntry(e Entry) Entry {
 	e.Options = cloneMap(e.Options)
+	if e.Replyable != nil {
+		on := *e.Replyable
+		e.Replyable = &on
+	}
 	e.HostOwnLogin = slices.Clone(e.HostOwnLogin)
 	e.Launch = slices.Clone(e.Launch)
 	return e
@@ -445,7 +452,7 @@ func (s *Store) Put(e Entry) bool {
 		s.trim(e.Place, e.AgentSessionID)
 		s.trimTotal(e.Place, e.AgentSessionID)
 	}
-	s.dirty = true
+	s.changedLocked()
 	return true
 }
 
@@ -482,7 +489,7 @@ func (s *Store) change(p Place, id string, f func(*record) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.places[p][id]; r != nil && f(r) {
-		s.dirty = true
+		s.changedLocked()
 	}
 }
 
@@ -519,13 +526,38 @@ func (s *Store) MarkSeen(p Place, id string) {
 	})
 }
 
+// SetReplyable records whether replies are on now. Of a reported entry nothing is
+// known of its start, this included.
+func (s *Store) SetReplyable(p Place, id string, on bool) {
+	s.change(p, id, func(r *record) bool {
+		if r.Reported || r.Replyable != nil && *r.Replyable == on {
+			return false
+		}
+		r.Replyable = &on
+		return true
+	})
+}
+
+// Generation is another number after each change of the record.
+func (s *Store) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
+}
+
+// changedLocked notes a change: there is something to write. mu is held.
+func (s *Store) changedLocked() {
+	s.dirty = true
+	s.gen++
+}
+
 // Remove drops the entry of id at p.
 func (s *Store) Remove(p Place, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.places[p][id] != nil {
 		s.remove(p, id)
-		s.dirty = true
+		s.changedLocked()
 	}
 }
 
@@ -549,7 +581,7 @@ func (s *Store) Rekey(from, to Place) {
 			s.put(e)
 		}
 		s.remove(from, id)
-		s.dirty = true
+		s.changedLocked()
 	}
 	s.trim(to, "")
 }
