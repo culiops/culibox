@@ -34,6 +34,11 @@ type accountView struct {
 	// works. Only on GET, and only for the default account with a token, which
 	// stands in on Host when that sign-in has ended.
 	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
+	// Combine is offer | separate on the claude-box account that can be combined
+	// into default (account.Store.CombineOffer). AKA are the other names that
+	// mean this account: claude-box on a combined default.
+	Combine string   `json:"combine,omitempty"`
+	AKA     []string `json:"aka,omitempty"`
 }
 
 // hostLoginWait is how long the accounts list waits for the sign-in check. The
@@ -53,6 +58,12 @@ func (s *Server) accountView(r account.Resolved) accountView {
 		}
 	case fileExistsWeb(filepath.Join(r.ConfigDir, ".credentials.json")):
 		v.LoginState = "logged_in"
+	}
+	switch {
+	case r.IsDefault && s.Accounts.Canonical(account.BoxAccount) == account.Default:
+		v.AKA = []string{account.BoxAccount}
+	case r.Name == account.BoxAccount && s.Combiner != nil:
+		v.Combine = s.Accounts.CombineOffer()
 	}
 	return v
 }
@@ -119,8 +130,18 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/accounts/")
-	if name == account.Default+"/token" {
+	switch {
+	case name == account.Default+"/token":
 		s.handleDefaultToken(w, r)
+		return
+	case name == account.BoxAccount+"/combine":
+		s.handleCombineAnswer(w, r, true)
+		return
+	case name == account.BoxAccount+"/keep-separate":
+		s.handleCombineAnswer(w, r, false)
+		return
+	case name == "combine" && r.Method == http.MethodGet: // PUT and DELETE are an account of that name
+		s.handleCombineStatus(w)
 		return
 	}
 	switch r.Method {

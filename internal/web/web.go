@@ -273,6 +273,9 @@ type Server struct {
 	// account's row once it has a token. It returns when ctx ends; nil → the row
 	// says nothing about it.
 	HostLogin func(ctx context.Context) launcher.HostLogin
+	// Combiner combines the claude-box account into default; nil → it is never
+	// offered. Never a typed nil.
+	Combiner Combiner
 	// defaultTokenMu keeps one save or removal of default's token at a time: each
 	// is a store value and a pointer to it.
 	defaultTokenMu sync.Mutex
