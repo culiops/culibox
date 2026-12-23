@@ -425,12 +425,56 @@ func TestBuildDefaultCredentialInEnvWins(t *testing.T) {
 	}
 }
 
-// The config-dir pointers are not credentials, and an empty value is none.
+// A config folder the project names is another login's: when that one has ended,
+// the session shows that folder's login screen and never runs on default's token.
+func TestBuildHostOwnConfigDirGetsNoToken(t *testing.T) {
+	const dir = "CLAUDE_CONFIG_DIR"
+	for name, tc := range map[string]struct {
+		cfg    func(*config.AgentConfig)
+		daemon string // the daemon's own value, inherited
+		chain  map[string]string
+		opts   map[string]config.OptionDef
+		token  bool
+	}{
+		"env":              {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }},
+		"env, empty":       {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: ""} }},
+		"env over daemon":  {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }, daemon: "/srv/mine"},
+		"env as daemon":    {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/mine"} }, daemon: "/srv/mine"},
+		"secret":           {cfg: func(c *config.AgentConfig) { c.Secrets = []string{dir} }, chain: map[string]string{dir: "/srv/cfg"}},
+		"option":           {cfg: func(c *config.AgentConfig) { c.Options = map[string]any{"home": "/srv/cfg"} }, opts: map[string]config.OptionDef{"home": {Type: config.OptEnum, Env: dir, Choices: []string{"/srv/cfg"}}}},
+		"the daemon's own": {cfg: func(*config.AgentConfig) {}, daemon: "/srv/mine", token: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostEnv(t)
+			f := newFake(t, "claude", sayEnded)
+			cfg := claudeCfg(f.bin)
+			if tc.daemon != "" {
+				t.Setenv(dir, tc.daemon)
+				cfg.Base = config.BaseInherit
+			}
+			tc.cfg(&cfg)
+			store := savedToken()
+			l := personalLauncher(cfg, tc.chain, store)
+			if tc.opts != nil {
+				l.optionDefs = tc.opts
+			}
+			env, names := buildEnv(t, l, config.RuntimeHost)
+			if got := env[account.TokenEnv] == boxTok; got != tc.token || names.AccountToken != tc.token {
+				t.Fatalf("token in env = %v, named %v; want %v", got, names.AccountToken, tc.token)
+			}
+			if !tc.token && (f.runs() != 0 || store.count() != 0) {
+				t.Fatalf("check ran %d times, store read %d times; want neither", f.runs(), store.count())
+			}
+		})
+	}
+}
+
+// Another tool's config folder is not a credential, and an empty value is none.
 func TestBuildHostDefaultPointersAreNoCredential(t *testing.T) {
 	hostEnv(t)
 	f := newFake(t, "claude", sayEnded)
 	cfg := claudeCfg(f.bin)
-	cfg.Env = map[string]string{"CLAUDE_CONFIG_DIR": "/srv/cfg", "CODEX_HOME": "/srv/codex", "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "m"}
+	cfg.Env = map[string]string{"CODEX_HOME": "/srv/codex", "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "m"}
 	env, _ := buildEnv(t, personalLauncher(cfg, nil, savedToken()), config.RuntimeHost)
 	if env[account.TokenEnv] != boxTok {
 		t.Fatal("no token although nothing in the env signs in")
@@ -441,7 +485,7 @@ func TestBuildHostDefaultPointersAreNoCredential(t *testing.T) {
 // they leave the token in. Every other one keeps it out.
 func TestBuildHostDefaultWhichNamesStopTheToken(t *testing.T) {
 	for name, want := range map[string]bool{ // the token goes in
-		"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true, "OPENAI_API_KEY": true,
+		"CLAUDE_CONFIG_DIR": false, "CODEX_HOME": true, "OPENAI_API_KEY": true,
 		"CLOUDSDK_AUTH_ACCESS_TOKEN": true, "CLAUDE_CODE_ACCOUNT_UUID": true,
 		"CLAUDE_CODE_ORGANIZATION_UUID": true, "CLAUDE_CODE_USER_EMAIL": true,
 		"CLAUDE_CODE_ACCOUNT_TAGGED_ID": true, "CLAUDE_CODE_SUBSCRIPTION_TYPE": true,

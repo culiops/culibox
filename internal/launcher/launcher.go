@@ -1080,6 +1080,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		basePolicy = config.BaseClean
 	}
 	env := l.sessionBaseEnv(basePolicy)
+	baseConfigDir, hadConfigDir := env[claudeConfigDir]
 	for k, v := range cfg.Env { // static per-agent overrides
 		env[k] = v
 		names.Env = append(names.Env, k)
@@ -1195,8 +1196,9 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		return nil, nil, err
 	}
 	// The default account's token goes in last: it is a fallback, decided on the
-	// finished env, once nothing else can refuse the spawn.
-	if acct.IsDefault && HasLoginStatus(cfg.Bin) {
+	// finished env, once nothing else can refuse the spawn. A Host session in a
+	// config folder of its own never gets it; a box has no such folder.
+	if acct.IsDefault && HasLoginStatus(cfg.Bin) && (boxed || !ownConfigDir(cfg, baseConfigDir, hadConfigDir, env)) {
 		if err := l.addDefaultToken(cfg, acct, boxed, env, names); err != nil {
 			return nil, nil, err
 		}

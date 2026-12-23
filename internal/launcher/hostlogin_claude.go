@@ -91,11 +91,27 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 	return nil
 }
 
+// claudeConfigDir names the folder Claude Code keeps its sign-in in.
+const claudeConfigDir = "CLAUDE_CONFIG_DIR"
+
+// ownConfigDir reports whether the project, not the session's base env, says
+// which folder that is: by its env (whatever the value), an option or a secret.
+// The sign-in there is another one than the default account's, whose folder the
+// base names, also when the daemon itself was started with the variable.
+func ownConfigDir(cfg config.AgentConfig, base string, hadBase bool, env map[string]string) bool {
+	if _, named := cfg.Env[claudeConfigDir]; named {
+		return true
+	}
+	dir, has := env[claudeConfigDir]
+	return has != hadBase || dir != base
+}
+
 // notClaudeCredential are the names account.IsAuthEnv covers that can neither
-// sign Claude in nor route it elsewhere: config folder pointers, other tools'
-// keys and identity hints. Any other name it covers, a later one too, counts.
+// sign Claude in nor route it elsewhere: config folder pointers (ownConfigDir
+// looks at Claude's), other tools' keys and identity hints. Any other name it
+// covers, a later one too, counts.
 var notClaudeCredential = map[string]bool{
-	"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
+	claudeConfigDir: true, "CODEX_HOME": true,
 	"OPENAI_API_KEY": true, "CLOUDSDK_AUTH_ACCESS_TOKEN": true,
 	"CLAUDE_CODE_ACCOUNT_UUID": true, "CLAUDE_CODE_ORGANIZATION_UUID": true,
 	"CLAUDE_CODE_USER_EMAIL": true, "CLAUDE_CODE_ACCOUNT_TAGGED_ID": true,
