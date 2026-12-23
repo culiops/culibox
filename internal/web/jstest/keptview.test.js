@@ -1,5 +1,5 @@
 "use strict";
-// keptview.js: the profile page's "Kept from boxes" section as data (keptSectionModel), the
+// keptview.js: the "Kept from boxes" section (the project page's, or the Came home page's for a private copy) as data (keptSectionModel), the
 // spawn toast's part (keptToastPart), and the drawing, which must put every box-chosen string
 // on the page as text. No jsdom in this repo: a small fake DOM stands in for the drawing test.
 const test = require("node:test");
@@ -139,11 +139,11 @@ test("the forget confirm says what goes", () => {
 
 // load runs keptview.js as the browser does: plain script, globals for what the page provides.
 function load(over) {
-  const g = Object.assign({ document: { createElement: (t) => new El(t), getElementById: () => null }, keptBoxId: F.keptBoxId, dockOpenFile() {} }, over);
+  const g = Object.assign({ document: { createElement: (t) => new El(t), getElementById: () => null, querySelectorAll: () => [] }, keptBoxId: F.keptBoxId, dockOpenFile() {} }, over);
   const vm = require("node:vm");
   const src = require("node:fs").readFileSync(require.resolve("../static/keptview.js"), "utf8");
   const ctx = vm.createContext(g);
-  vm.runInContext(src + "\n;this.__k = { keptReload, keptForget, keptToggleTree, keptBtn, keptState };", ctx);
+  vm.runInContext(src + "\n;this.__k = { keptReload, keptForget, keptToggleTree, keptBtn, keptRead };", ctx);
   return ctx.__k;
 }
 const defer = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); return { p, res, rej }; };
@@ -152,6 +152,18 @@ const apiStores = (name) => ({ stores: [store({ profile: name, kept: [entry(".a"
 
 test("keptReload: an older reply landing after a newer one does not win", async () => {
   const a = defer(), b = defer();
+  const replies = [a, b];
+  const k = load({ api: () => replies.shift().p });
+  const pa = k.keptReload("p"), pb = k.keptReload("p");
+  b.res({ stores: [store({ key: "bbbbbbbbbbbb" })] });
+  await pb;
+  a.res({ stores: [store({ key: "aaaaaaaaaaaa" })] });
+  await pa;
+  assert.strictEqual(k.keptRead("p").stores[0].key, "bbbbbbbbbbbb");
+});
+
+test("two copies of one repo are read side by side: each keeps its own answer", async () => {
+  const a = defer(), b = defer();
   const replies = { A: a, B: b };
   const k = load({ api: (url) => replies[url.split("/")[3]].p });
   const pa = k.keptReload("A"), pb = k.keptReload("B");
@@ -159,8 +171,7 @@ test("keptReload: an older reply landing after a newer one does not win", async 
   await pb;
   a.res({ stores: [store({ key: "aaaaaaaaaaaa" })] });
   await pa;
-  assert.strictEqual(k.keptState.name, "B");
-  assert.strictEqual(k.keptState.stores[0].key, "bbbbbbbbbbbb");
+  assert.deepStrictEqual(["A", "B"].map((n) => k.keptRead(n).stores[0].key), ["aaaaaaaaaaaa", "bbbbbbbbbbbb"]);
 });
 
 test("forget: confirm, POST {key, path}, then reload; the button shows Forgetting... meanwhile", async () => {
@@ -179,7 +190,7 @@ test("forget: confirm, POST {key, path}, then reload; the button shows Forgettin
   await done;
   assert.deepStrictEqual(calls[0], ["/api/profiles/p/kept/forget", "POST", JSON.stringify({ key: "aaaaaaaaaaaa", path: ".a" })]);
   assert.strictEqual(calls[1][0], "/api/profiles/p/kept");
-  assert.strictEqual(k.keptState.name, "p");
+  assert.strictEqual(k.keptRead("p").stores.length, 1);
 });
 
 test("forget: a refusal shows the server's text as it is and brings the button back", async () => {

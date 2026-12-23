@@ -177,7 +177,7 @@ test("a page view (Settings, Analytics, Audit) covers the panes and the dock", (
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
   const sh = p.ca.dockShell("sh", "shell 1", "a");
-  for (const [id, label] of [["settings-modal", "Settings"], ["analytics-modal", "Analytics"], ["audit-page", "Audit"], ["app-runs-page", "App runs"]]) {
+  for (const [id, label] of [["settings-modal", "Settings"], ["analytics-modal", "Analytics"], ["audit-page", "Audit"], ["app-runs-page", "App runs"], ["camehome-page", "Came home"]]) {
     p.openPage(id);
     assert.strictEqual(p.ctx.currentPage(), id, "pagehost.js's own answer");
     const why = label + " is open over the panes; close it first";

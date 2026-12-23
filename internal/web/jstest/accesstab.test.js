@@ -56,8 +56,7 @@ function page() {
     showToast: (m, o) => box.toasts.push([m, !!(o && o.error)]),
     refreshSessions() {},
     opened: [],
-    openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, // the page's: no project page, so the editor opens
-    editProfile: async (name) => { box.opened.push(name); return true; },
+    openCameHome: async (name, o) => { box.opened.push([name, o.at]); return true; },
     ssoStarting: new Set(), ssoModel: () => ({}),
     // Fake timers: a test fires an interval by hand and can see which are still live.
     timers: new Map(),
@@ -153,7 +152,7 @@ const homeBtn = (host) => btn(host, "Bring work home now");
 const homeApi = (calls, answer) => async (path, opts) => { calls.push([path, opts && opts.method]); if (answer) return answer(path); return { started: true }; };
 const refuse = (status, message) => () => { const e = new Error(message); e.status = status; throw e; };
 
-test("the clone block (#424): the not-home line is a link to the project's Branches, and the card has no Bring work home now for it", async () => {
+test("the clone block (#424): the not-home line is a link to the Came home page, and the card has no Bring work home now for it", async () => {
   const s = cloneBox({ agent: "my agent/x" });
   const calls = [];
   const p = await mount(s, null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls) });
@@ -165,7 +164,7 @@ test("the clone block (#424): the not-home line is a link to the project's Branc
   assert.strictEqual(homeBtn(p.host), undefined, "the action lives at the home now");
   link.onclick({ stopPropagation() {} });
   await tick();
-  assert.deepStrictEqual(p.box.opened, ["my agent/x"], "opens the session's own project");
+  assert.deepStrictEqual(p.box.opened, [["my agent/x", "nothome"]], "opens the session's own project");
   assert.deepStrictEqual(calls, [], "the link starts no return");
 });
 

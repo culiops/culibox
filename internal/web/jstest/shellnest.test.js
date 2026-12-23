@@ -526,7 +526,7 @@ test("confirmKill on the phone (U10): an exited session still asks today's quest
   assert.deepStrictEqual(t.killed, []);
 });
 
-// --- #424: an End dialog for a clone with work not home carries one link to the project's Branches -------------------------------
+// --- #424: an End dialog for a clone with work not home carries one link to its home (Came home; a phone: the project's Branches) -------------------------------
 // The link is safetyhome.js's own button; in node it reads the page's `document`, so these tests give it the fake DOM.
 const { Node: FakeNode } = require("./fakedom.js");
 function withDoc(run) {
@@ -562,10 +562,11 @@ test("killDialogOpts (#424): with shells the same note and link; without `more`,
   });
 });
 
-test("killDialogDeskOpts (#424): the not-home note gets the same link; none without work not home", () => {
+test("killDialogDeskOpts (#424): the not-home note gets the link to Came home; none without work not home", () => {
   withDoc(() => {
     const o = n.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", { exited: false, notHome: "2 branches not home", profile: "proj" });
-    assert.strictEqual(linkOf(o).textContent, "Open Branches");
+    assert.strictEqual(linkOf(o).textContent, "Open Came home");
+    assert.strictEqual(linkOf(o).title, "Close this question and open the Came home page");
     assert.strictEqual(o.tail.length, 1);
     assert.ok(!("extra" in o));
     const none = n.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "", profile: "proj" });
@@ -580,14 +581,14 @@ test("the End dialogs' link opens the project, and closes the ask with cancel fi
   doc.getElementById = (id) => (id === "ask-modal" ? { open: true, addEventListener(t, fn) { this.fn = fn; }, close(v) { closed.push(v); setImmediate(() => this.fn()); } } : null);
   global.document = doc;
   const opened = [];
-  Object.assign(global, { openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, editProfile: async (p) => { opened.push(p); return true; } });
+  Object.assign(global, { openCameHome: async (p) => { opened.push(p); return true; } });
   try {
     const l = linkOf(n.killDialogOpts("s", "id", 0, { notHome: "1 branch not home", profile: "p<q>" }));
     l.onclick({ stopPropagation() {} });
     await new Promise((r) => setImmediate(r));
     assert.deepStrictEqual(closed, ["cancel"]);
     assert.deepStrictEqual(opened, ["p<q>"]);
-  } finally { for (const k of ["document", "openSettings", "pfvOnPage", "pfvSwitch", "pfvSetTab", "editProfile"]) delete global[k]; }
+  } finally { for (const k of ["document", "openCameHome"]) delete global[k]; }
 });
 
 test("confirmKill (#424): the phone's End dialog gets the not-home note and the link, the desktop's too", async () => {
@@ -598,7 +599,7 @@ test("confirmKill (#424): the phone's End dialog gets the not-home note and the 
     const o = t.asked[0];
     assert.match(JSON.stringify(o.notes), /Not home yet: 2 branches not home/, String(width));
     assert.strictEqual(o.tail.length, 1);
-    assert.strictEqual(o.tail[0].textContent, "Open Branches");
+    assert.strictEqual(o.tail[0].textContent, width === 390 ? "Open Branches" : "Open Came home");
   }
 });
 
@@ -607,7 +608,7 @@ test("the End dialogs without safetyhome.js (no global, no require, as in a brow
   const fs = require("node:fs");
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(require("node:path").join(__dirname, "..", "static", "shellnest.js"), "utf8"), { filename: "shellnest.js" }).runInContext(ctx);
-  assert.strictEqual(ctx.notHomeAskLink("Open Branches", "p"), null);
+  assert.strictEqual(ctx.notHomeAskLink("p", false), null);
   for (const shells of [[], ["shell 1"]]) {
     const o = ctx.killDialogDeskOpts("agent-box", "p", shells, "~/x", { exited: false, notHome: "2 branches not home", profile: "p" });
     assert.match(JSON.stringify(o.notes), /Not home yet: 2 branches not home/);
@@ -625,7 +626,7 @@ test("a page with the editor's AMD require (Monaco loaded) and no module: the li
   let required = 0;
   const ctx = vm.createContext({ tierLeaves: () => "x", require: () => { required++; throw new Error("AMD require called"); } });
   for (const f of ["shellnest.js", "stoppedbanner.js", "boximage.js", "copydialog.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
-  assert.strictEqual(ctx.notHomeAskLink("Open Branches", "p"), null);
+  assert.strictEqual(ctx.notHomeAskLink("p", false), null);
   const o = ctx.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "1 branch not home", profile: "p" });
   assert.ok(!("tail" in o));
   const e = ctx.stoppedEndAllOpts(1, [{ name: "api", line: "1 branch not home", profile: "p1" }]);

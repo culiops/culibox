@@ -12,7 +12,7 @@
 // a passphrase field): the order is fixed, so a new row is only inserted between the ones there.
 // Every string goes in as text.
 
-const NOTICE_ORDER = ["system", "flagged", "store", "disk", "config", "vm", "stopped", "upgrade", "image"];
+const NOTICE_ORDER = ["system", "flagged", "store", "disk", "config", "vm", "stopped", "upgrade", "image", "camehome"];
 const NOTICE_FOLD_AFTER = 4;
 
 const noticeRows = new Map(); // id -> the latest row

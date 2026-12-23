@@ -72,7 +72,7 @@ function liveShellsOf(parentId, sessions) {
 // rows, the parent being gone).
 //
 // `more` is optional: { notHome, profile } (#424). A clone session with work not home (`notHome` is its not-home line) adds the
-// not-home note and a link to the project's Branches; leaving `more` out, or an empty line, gives today's object word for word.
+// not-home note and a link to its home (notHomeAskLink); leaving `more` out, or an empty line, gives today's object word for word.
 function killDialogOpts(name, id, n, more) {
   const label = name || id;
   const opts = !(n > 0)
@@ -92,7 +92,7 @@ function killDialogOpts(name, id, n, more) {
   const notHome = (more && more.notHome) || "";
   if (notHome) {
     opts.notes = [notHomeNote(notHome)];
-    const link = notHomeAskLink("Open Branches", more.profile);
+    const link = notHomeAskLink(more.profile, true);
     if (link) opts.tail = [link];
   }
   return opts;
@@ -123,14 +123,16 @@ function notHomeNote(line) {
   return "Not home yet: " + line + ". It stays in the private copy until it comes home.";
 }
 
-// notHomeAskLink: the link an ask dialog carries to a project's Branches (#424): safetyhome.js's button, which closes the ask with
+// notHomeAskLink: the link an ask dialog carries to the home of work not home (#424): the Came home page, or on a phone the project's
+// Branches. who: the session's name, when the dialog has more than one link. It is safetyhome.js's button, which closes the ask with
 // "cancel" (it ends nothing) and then opens the home. In the page safetyHomeLink is a global; node tests get it from the module.
 // Also the stopped banner's End all (stoppedbanner.js). null when safetyhome.js did not load (no global, and no `require` in a browser):
 // the dialog then has its note and no link, never a throw.
-function notHomeAskLink(label, profile, title) {
+function notHomeAskLink(profile, phone, who) {
   const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
   if (!mk) return null;
-  return mk(label, "nothome", { profile }, { inAsk: true, title: title || "Close this question and open the project's Branches" });
+  const label = phone ? "Open " + (who ? who + " " : "") + "Branches" : "Open Came home" + (who ? " for " + who : "");
+  return mk(label, "nothome", { profile }, { inAsk: true, title: "Close this question and open " + (phone ? "the project's Branches" : "the Came home page") });
 }
 
 // killDialogDeskOpts: the desktop End session dialog (frame M5.2): what ends, what
@@ -162,7 +164,7 @@ function killDialogDeskOpts(name, id, shellNames, cwd, more) {
     cls: "end",
   };
   const homeNote = notHome ? [notHomeNote(notHome)] : null;
-  const homeLink = homeNote ? notHomeAskLink("Open Branches", more.profile) : null;
+  const homeLink = homeNote ? notHomeAskLink(more.profile, false) : null;
   if (homeLink) opts.tail = [homeLink];
   if (!(n > 0)) {
     if (homeNote) notes.push(homeNote);

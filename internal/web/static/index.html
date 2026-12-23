@@ -974,6 +974,19 @@
     </div>
   </dialog>
 
+  <!-- Desktop only (pagehost.js; camehomepage.js fills it): the box/* branches that came home and are not on main yet. -->
+  <dialog id="camehome-page" aria-labelledby="camehome-title">
+    <div class="page-head">
+      <div class="page-head-text"><h1 class="page-title" id="camehome-title">Came home</h1>
+        <p class="page-desc" id="camehome-desc"></p></div>
+      <div class="page-actions"><select class="input" id="camehome-repo" aria-label="Project" hidden></select>
+        <input class="input" id="camehome-q" type="search" placeholder="Find a branch" aria-label="Find a branch" autocomplete="off" spellcheck="false">
+        <button class="btn" id="camehome-bring" type="button" hidden>Bring work home now</button>
+        <button class="btn btn-ghost page-esc" type="button" data-close="camehome-page" aria-label="Close (Esc)" title="Close (Esc)"><span class="kbd-hint">Esc</span><svg data-uicon="x" width="12" height="12" aria-hidden="true"></svg></button></div>
+    </div>
+    <div id="camehome-body"></div>
+  </dialog>
+
   <!-- An app's runs (apps phase 1, F4; apprun.js fills it): its history, and one run with its step map, what it really did next to what
        the app declares, and its report. A page of pagehost.js on the desktop; on the phone a modal over the project editor. Esc ✕ is a
        [data-close] button, which initDialogs wires; Back to the app goes to the app's card. -->
@@ -1171,6 +1184,7 @@
   <script src="/profileview.js"></script>
   <script src="/camehome.js"></script>
   <script src="/keptview.js"></script>
+  <script src="/camehomepage.js"></script>
   <script src="/profileedit.js"></script>
   <script src="/profilepage.js"></script>
   <script src="/pfv-workspace.js"></script>

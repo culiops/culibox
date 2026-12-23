@@ -129,17 +129,18 @@ test("the Access tab's not-home link wraps in the value column like the text lin
   assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
 });
 
-// #424: the host-run link on a Came home row, the Settings Merge row's Review and the editor's Review are kit ghost buttons placed
+// #424: the host-run link on a Came home row, the project page's Merge row's Review and the editor's Review are kit ghost buttons placed
 // where a text line was; the kit's centred, 24px, no-wrap button has to be undone for the first, and the others sit on their own line.
 test("Came home's host-run link reads as the text line it replaced: as tall as the text, left-aligned, wrapping", () => {
-  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home";
+  const sel = "#page-host > #camehome-page.as-page .ch-meta .safety-home.ch-hostrun";
   assert.strictEqual(declared(desk, sel, "min-height"), "0");
   assert.strictEqual(declared(desk, sel, "height"), "auto");
   assert.strictEqual(declared(desk, sel, "padding"), "0");
   assert.strictEqual(declared(desk, sel, "border"), "0");
-  assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(desk, sel, "display"), "inline", "it runs on in the row's second line");
   assert.strictEqual(declared(desk, sel, "text-align"), "left");
   assert.strictEqual(declared(desk, sel, "white-space"), "normal");
+  assert.strictEqual(declared(desk, sel, "color"), "var(--muted)", "grey: amber on nearly every row trained people to skip amber");
   assert.match(fs.readFileSync(path.join(STATIC, "camehome.js"), "utf8"), /safetyHomeLink\(r\.host\.text, "hostrun"/);
 });
 
@@ -218,10 +219,11 @@ test("every rule that restyles a kit button as an inline link is heavier than th
   const places = [
     [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .v .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
-    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
+    [desk, "#page-host > #camehome-page.as-page .ch-meta .safety-home.ch-hostrun"],
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-nh"], // the project page's "2 branches not home"
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
     [app, "#pf-nothome .pf-nh-own"], // #426: the phone editor's Overwrite / Bring home anyway button wraps a long branch name
-    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"], // and the desktop page's
+    [desk, "#page-host > #camehome-page.as-page .ch-own"], // and the Came home page's
     [app, "#spawn-err .spawn-next .btn"], // #425: the refused start's next-step control
     [kit, "#sessions .drow .hl-cap .btn.hl-end-box"], // #425: the dropped guard's End this box's sessions… button (kit.css loads after app.css)
     [desk, "#vmfolders .vmf-tbl .btn.vmf-use"], // #428: "Use in a project…" in the VM folders table
@@ -278,20 +280,21 @@ test("the project editor's flagged button wears the phone's 44px floor; its othe
   assert.match(read("kit.css"), /\.btn-sm \{ min-height: var\(--h-sm\)/);
   assert.match(phone, /--h-sm: var\(--tap\)/);
   assert.match(js, /own\.className = "btn btn-sm pf-nh-own"/);
-  assert.match(read("profilepage.js"), /pfvMk\("button", "btn btn-sm pfv-nh-own"/);
-  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own", "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"]) {
+  assert.match(read("camehome.js"), /"btn btn-sm ch-own"/);
+  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own"]) {
     for (const css of [app, desk, phone]) {
       for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(css, sel, prop), null, sel + " " + prop);
     }
   }
+  // The Came home page's own button may grow with a wrapped name; the kit's floor stays.
+  assert.strictEqual(declared(desk, "#page-host > #camehome-page.as-page .ch-own", "min-height"), null);
 });
 
-test("the desktop Branches and Flagged rows get the grid's 10px above them when they are the first row under a block's lines", () => {
+test("the desktop Merge and Flagged rows get the grid's 10px above them when they are the first row under a block's lines", () => {
   const sel = "#page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child";
   assert.strictEqual(declared(desk, sel, "margin-top"), "10px");
   assert.strictEqual(declared(desk, "#page-host > #settings-modal.as-page #pfv .pfv-rows", "gap"), "10px", "the same 10px the rows already keep between each other");
   const js = read("profilepage.js");
-  assert.match(js, /function pfvDrawBranches[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
   assert.match(js, /function pfvDrawFlagged[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
   // The Merge row (clone_merge_home on) is the first row there too and sat flush under the red copy-location text.
   assert.match(js, /function pfvDrawRow[\s\S]*?r\.kind === "Merge" \? " pfv-home-row" : ""/);

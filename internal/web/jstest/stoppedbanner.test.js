@@ -623,15 +623,17 @@ test("killSession: a batch that asks to skip gone ids takes a 404 as done, not a
 });
 
 // --- #424: End all names a link per clone with work not home ------------------------------------------------------
-test("End all confirm (#424): one clone not home gets one Open Branches link; several get one named link each", () => {
+test("End all confirm (#424): one clone not home gets one link to Came home (a phone: Branches); several get one named link each", () => {
   const doc = {};
   doc.createElement = (t) => new EvNode(t, doc);
   global.document = doc;
   try {
     const one = B.stoppedEndAllOpts(2, [{ name: "api", line: "1 branch not home", profile: "p1" }]);
-    assert.deepStrictEqual(one.tail.map((l) => l.textContent), ["Open Branches"]);
+    assert.deepStrictEqual(one.tail.map((l) => l.textContent), ["Open Came home"]);
+    assert.deepStrictEqual(B.stoppedEndAllOpts(2, [{ name: "api", line: "x", profile: "p1" }], true).tail.map((l) => l.textContent), ["Open Branches"], "a phone");
     const two = B.stoppedEndAllOpts(3, [{ name: "api", line: "1 branch not home", profile: "p1" }, { name: "we<b>b", line: "2 files not committed", profile: "p2" }]);
-    assert.deepStrictEqual(two.tail.map((l) => l.textContent), ["Open api Branches", "Open we<b>b Branches"]);
+    assert.deepStrictEqual(two.tail.map((l) => l.textContent), ["Open Came home for api", "Open Came home for we<b>b"]);
+    assert.deepStrictEqual(B.stoppedEndAllOpts(3, [{ name: "api", line: "x", profile: "p1" }, { name: "web", line: "y", profile: "p2" }], true).tail.map((l) => l.textContent), ["Open api Branches", "Open web Branches"], "a phone");
     assert.ok(two.tail.every((l) => l.children.length === 0), "a name is text, never an element");
     assert.ok(!("tail" in B.stoppedEndAllOpts(2, [])), "no clone not home: no link");
   } finally { delete global.document; }
@@ -644,14 +646,14 @@ test("End all confirm (#424): each link opens its own clone's project and closes
   doc.getElementById = (id) => (id === "ask-modal" ? { open: true, addEventListener(t, fn) { this.fn = fn; }, close(v) { closed.push(v); setImmediate(() => this.fn()); } } : null);
   global.document = doc;
   const opened = [];
-  Object.assign(global, { openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, editProfile: async (p) => { opened.push(p); return true; } });
+  Object.assign(global, { openCameHome: async (p) => { opened.push(p); return true; } });
   try {
     const o = B.stoppedEndAllOpts(3, [{ name: "a", line: "x", profile: "p1" }, { name: "b", line: "y", profile: "p2" }]);
     o.tail[1].onclick({ stopPropagation() {} });
     await new Promise((r) => setImmediate(r));
     assert.deepStrictEqual(closed, ["cancel"]);
     assert.deepStrictEqual(opened, ["p2"]);
-  } finally { for (const k of ["document", "openSettings", "pfvOnPage", "pfvSwitch", "pfvSetTab", "editProfile"]) delete global[k]; }
+  } finally { for (const k of ["document", "openCameHome"]) delete global[k]; }
 });
 
 test("not-home items carry the clone's profile (#424)", () => {

@@ -1,7 +1,7 @@
 "use strict";
 
-// "Kept from boxes" on the profile page (desktop only: the page itself is): the folders a boxed
-// agent wrote outside the repo that CuliBox keeps for this profile. The model and the toast part
+// "Kept from boxes" (desktop only): the folders a boxed agent wrote outside the repo that CuliBox keeps for a project. On the
+// Came home page for a project with a private copy (camehomepage.js), under the project page's settings for any other. The model and the toast part
 // are pure; the drawing and the fetches follow. Every string that came from a box (a path, a
 // reason, a name) goes on the page as a text node, never as markup: this file has no innerHTML.
 // Top-level names are kept-prefixed: the page scripts share one scope. Classic script:
@@ -141,12 +141,12 @@ function keptBtn(label, aria, onclick) {
 }
 
 // keptDrawSection: the section for a model. hooks: onView(row, rowEl) and onForget(row, btn) for a
-// kept row, onViewClash(clash, rowEl) and onForgetClash(clash, btn) for a clash row. Pure drawing:
-// no fetch here.
+// kept row, onViewClash(clash, rowEl) and onForgetClash(clash, btn) for a clash row; hooks.who: the project's name, in the title when
+// the page shows more than one. Pure drawing: no fetch here.
 function keptDrawSection(model, hooks) {
   const h = hooks || {};
   const sec = keptMk("div", "pfv-kept-sec");
-  sec.append(keptMk("h2", "pfv-sheet-h", model.title), keptMk("p", "pfv-kept-note", model.note));
+  sec.append(keptMk("h2", "pfv-sheet-h", h.who ? model.title + ": " + h.who : model.title), keptMk("p", "pfv-kept-note", model.note));
   const card = keptMk("div", "pfv-sheet");
   for (const r of model.rows) {
     const row = keptMk("div", "pfv-kept-row");
@@ -198,50 +198,58 @@ function keptDrawSection(model, hooks) {
 
 // --- the page: fetch, view, forget ---------------------------------------------------------------
 
-const keptState = { name: "", stores: null };
+// What was read, per project: the Came home page can show two copies of one repo. name -> {seq, stores (null until read), key}.
+const keptReads = new Map();
+// What a host was last drawn from: a read that brings the same thing does not rebuild it, so an open folder stays open.
+const keptDrawn = new WeakMap();
 
-// keptHost: the section's container for the page being drawn. Filled from what was last fetched
-// for that profile, empty (hidden) until then.
-function keptHost(name) {
+function keptRead(name) {
+  let r = keptReads.get(name);
+  if (!r) keptReads.set(name, r = { seq: 0, stores: null, key: "" });
+  return r;
+}
+
+// keptHost: the section's container for a project. Filled from what was last fetched for it, empty until then. who: see keptDrawSection.
+function keptHost(name, who) {
   const host = keptMk("div", "pfv-kept");
-  host.id = "pfv-kept";
   host.dataset.profile = name;
+  host.dataset.who = who || "";
   keptPaint(host);
   return host;
 }
 
 function keptPaint(host) {
-  host.replaceChildren();
   const name = host.dataset.profile;
-  if (keptState.name !== name) return;
-  const model = keptSectionModel(keptState.stores);
-  if (!model) return;
-  host.append(keptDrawSection(model, {
-    onView: (r, rowEl) => keptToggleTree(name, r.key, [r.path], rowEl),
+  const r = keptRead(name);
+  if (keptDrawn.get(host) === r.key) return;
+  keptDrawn.set(host, r.key);
+  const model = keptSectionModel(r.stores);
+  if (!model) { host.replaceChildren(); return; }
+  host.replaceChildren(keptDrawSection(model, {
+    who: host.dataset.who,
+    onView: (k, rowEl) => keptToggleTree(name, k.key, [k.path], rowEl),
     onViewClash: (c, rowEl) => keptToggleTree(name, c.key, c.paths, rowEl),
-    onForget: (r, btn) => keptForget(name, r, btn),
+    onForget: (k, btn) => keptForget(name, k, btn),
     onForgetClash: (c, btn) => keptForget(name, { key: c.key, path: c.rel }, btn, true),
   }));
 }
 
-function keptRepaint() {
-  const host = document.getElementById("pfv-kept");
-  if (host) keptPaint(host);
+function keptRepaint(name) {
+  for (const host of document.querySelectorAll(".pfv-kept")) if (host.dataset.profile === name) keptPaint(host);
 }
 
 // keptReload: fetch the profile's kept stores and redraw the section. A failure leaves what was
 // there (the section is secondary; the page must not say "load failed" for it).
-let keptSeq = 0;
 async function keptReload(name) {
   if (!name) return;
-  const seq = ++keptSeq;
+  const r = keptRead(name);
+  const seq = ++r.seq;
   let d;
   try { d = await api("/api/profiles/" + encodeURIComponent(name) + "/kept"); } catch (_) { return; }
-  if (seq !== keptSeq) return; // a newer reload is the answer
-  const stores = d && Array.isArray(d.stores) ? d.stores : [];
-  keptState.name = name;
-  keptState.stores = stores;
-  keptRepaint();
+  if (seq !== r.seq) return; // a newer reload is the answer
+  r.stores = d && Array.isArray(d.stores) ? d.stores : [];
+  r.key = JSON.stringify(r.stores);
+  keptRepaint(name);
 }
 
 // keptForget: Forget for a kept row, or with clash for an older-copies row (r.path is then the kept

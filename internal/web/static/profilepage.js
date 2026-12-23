@@ -1,9 +1,9 @@
 "use strict";
 
 // The project page (#414 spec §8; spec 5.1-5.4 before it): Settings > Projects on the desktop page is one project: its header (the
-// name, the folder under it, Start session and ⋯), the Settings tab with four blocks (Folder, Access, Claude login, More settings)
-// and, for a project with a private copy, a Came home tab (camehome.js and keptview.js, unchanged). The projects and templates are
-// listed under Projects in the Settings nav. profileview.js decides what the page says (pfvReadView); this file only draws it, so it
+// name, the folder under it, Start session and ⋯) and its blocks (Folder, Access, Claude login, More settings, and for a project with
+// a private copy one line that leads to the Came home page, camehomepage.js). The projects and templates are listed under Projects in
+// the Settings nav. profileview.js decides what the page says (pfvReadView); this file only draws it, so it
 // has no wording of its own beyond the page's controls. Every string drawn is server or operator text and goes in through
 // textContent only.
 //
@@ -33,11 +33,10 @@
 // page: "new" or "dup" while the New profile page is on screen instead of a profile (pfv-new.js; then there is no name, doc
 // or view, and the page is the record edits.draft); src what a copy is made from, back the profile Cancel returns to,
 // created the profile whose "Profile created" line the overview shows (createdBy "new": with its next steps, "dup": the line only).
-// tab: the project's tab on screen, "settings" or "came" (Came home, only a project with a private copy has it). moreOpen: More
-// settings is shown (its rows), not closed to its one line. Both go back to their start when another project is shown.
+// moreOpen: More settings is shown (its rows), not closed to its one line; closed again when another project is shown.
 const pfvState = {
   name: "", doc: null, view: null, openBlock: "", pending: false, errors: [], edits: {}, saved: [], warnings: [], saving: false, drawer: false,
-  page: "", src: null, back: "", created: "", createdBy: "", tab: "settings", moreOpen: false,
+  page: "", src: null, back: "", created: "", createdBy: "", moreOpen: false,
   get picker() {
     return Object.keys(this.edits).find((i) => this.edits[i].ui && this.edits[i].ui.picker === true) || "";
   },
@@ -499,40 +498,23 @@ function pfvDrawRow(r, known, err, o) {
   return row;
 }
 
-// pfvDrawBranches: the branches that did not come home, today's chip and per-branch
-// rows (amber, as the old list and form paint them) inside the Folder block.
-function pfvDrawBranches(notHome, rows) {
-  const row = pfvMk("div", "pfv-row pfv-home-row");
-  row.append(pfvMk("span", "pfv-k", "Branches"));
-  const box = pfvMk("div", "pfv-nhome");
-  const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
-  if (notHome.title) chip.setAttribute("title", notHome.title);
-  box.append(chip);
-  // One button brings every branch a plain return can. It only fast-forwards: a branch the host moved on stays not home
-  // (not-ff) and has its own Overwrite button below.
-  if (notHome.bring) {
-    const go = pfvMk("button", "btn btn-sm pfv-nh-act", "Bring work home now");
-    go.type = "button";
-    go.onclick = () => cameHomeBringHome(notHome.name, go);
-    box.append(go);
+// pfvDrawCame: what of the project's work came home and what did not, one line each; the Came home page has the rest. The count is
+// painted in place when it is read again (pfvCameLinePaint): a form open in another block is not redrawn for it.
+function pfvDrawCame(b) {
+  const body = pfvMk("div", "pfv-body");
+  const line = pfvMk("p", "pfv-main", chProjectLine(b.name));
+  line.id = "pf-came-line";
+  body.append(line);
+  if (b.notHome) {
+    body.append(safetyHomeLink(b.notHome.label, "nothome", { profile: b.name },
+      { cls: "pfv-came-nh", title: (b.notHome.title ? b.notHome.title + "\n" : "") + "Open the Came home page" }));
   }
-  for (const r of rows) {
-    const nr = pfvMk("div", "pfv-nh-row");
-    nr.append(pfvMk("span", "pfv-nh-why", r.scope));
-    if (r.fix) nr.append(pfvMk("span", "pfv-nh-fix", r.fix));
-    // not-ff and an overridable refusal: the row's own button asks first (cameHomeOverride, camehome.js), then starts the
-    // return with this one override. The label names a box-written branch: text only.
-    if (r.over) {
-      const go = pfvMk("button", "btn btn-sm pfv-nh-own", r.over);
-      go.type = "button";
-      go.onclick = () => cameHomeOverride(notHome.name, r.nh, go);
-      nr.append(go);
-    }
-    if (r.sub) nr.append(pfvMk("span", "pfv-nh-detail", r.sub));
-    box.append(nr);
-  }
-  row.append(box);
-  return row;
+  return body;
+}
+
+function pfvCameLinePaint() {
+  const line = document.getElementById("pf-came-line");
+  if (line && pfvState.name) line.textContent = chProjectLine(pfvState.name);
 }
 
 // pfvDrawFlagged: "N files flagged for your review" (#346), a link that opens the review panel for this profile.
@@ -557,16 +539,13 @@ function pfvDrawBody(b, known, rec) {
     p.append(...pfvMonoNodes(line, known));
     body.append(p);
   });
-  if (b.rows.length || b.notHome || b.flagged) {
+  if (b.rows.length || b.flagged) {
     const rows = pfvMk("div", "pfv-rows");
-    const nh = b.rows.filter((r) => r.kind === "Not home");
     for (const r of b.rows) {
-      if (r.kind === "Not home") continue;
       const e = rec ? rec.ferrs.find((x) => pfvRowForField(b.rows, x.field) === r) : null;
       if (e) rec.consumed.add(e.field);
       rows.append(pfvDrawRow(r, known, e ? e.text : "", { block: b.id }));
     }
-    if (b.notHome) rows.append(pfvDrawBranches(b.notHome, nh));
     if (b.flagged) rows.append(pfvDrawFlagged(b.flagged));
     body.append(rows);
   }
@@ -710,6 +689,13 @@ function pfvDrawAct(b) {
     pfvRefs.edit[b.id] = link;
     act.append(link);
   }
+  if (b.id === "came") {
+    const open = pfvMk("button", "btn btn-ghost btn-sm", "Open");
+    open.type = "button";
+    open.setAttribute("aria-label", "Open Came home");
+    open.onclick = () => openCameHome(b.name);
+    act.append(open);
+  }
   if (more) {
     const t = pfvMk("button", "btn btn-ghost btn-sm pfv-more-btn", pfvState.moreOpen ? "Hide" : "Show");
     t.type = "button";
@@ -740,7 +726,7 @@ function pfvDrawBlock(b, known) {
   if (rec) return pfvDrawEditBlock(b, rec, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : pfvDrawBody(b, known);
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }
@@ -776,98 +762,20 @@ function pfvRender() {
   pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
   const o = pfvState.doc.options && typeof pfvState.doc.options === "object" ? pfvState.doc.options : {};
   const known = typeof o.model === "string" && o.model !== "" ? [o.model] : [];
-  // A project without a private copy has no Came home tab, so it is never on it.
-  if (!rv.came) pfvState.tab = "settings";
   // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Projects whichever project is shown.
   const kids = [...(typeof dkOneClickSlot === "function" ? [dkOneClickSlot()] : []), ...pfvDrawErrors(), pfvDrawHeader(rv, known)];
   if (rv.note) kids.push(pfvDrawNote(rv.note));
-  const tabs = pfvDrawTabs(rv);
-  if (tabs) kids.push(tabs);
-  const panel = pfvMk("div", "pfv-tabpanel");
-  panel.id = "pfv-tabpanel";
-  if (tabs) {
-    panel.setAttribute("role", "tabpanel");
-    panel.setAttribute("aria-labelledby", "pfvtab-" + pfvState.tab);
-  }
-  if (pfvState.tab === "came") {
-    // Came home (spec §8): today's two panels, unchanged. What came home from the private copy (camehome.js), then what boxes
-    // keep for the project (keptview.js), both drawn from what was last fetched and refreshed by pfvShow.
-    panel.append(cameHomeHost(pfvState.name), keptHost(pfvState.name));
-  } else {
-    for (const w of pfvState.warnings) panel.append(pfvMk("p", "pfv-warn", w));
-    // Right after Create: what the new profile may need next (pfv-new.js).
-    if (pfvState.created !== "" && pfvState.created === pfvState.name) panel.append(pfvNextSteps(rv));
-    panel.append(...pfvDrawSheets(rv, known));
-    // A project with no private copy has no Came home tab: what boxes keep for it (keptview.js) stays under its settings.
-    if (!rv.came) panel.append(keptHost(pfvState.name));
-  }
-  kids.push(panel);
+  for (const w of pfvState.warnings) kids.push(pfvMk("p", "pfv-warn", w));
+  // Right after Create: what the new profile may need next (pfv-new.js).
+  if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
+  kids.push(...pfvDrawSheets(rv, known));
+  // What boxes keep for a project with a private copy is on its Came home page; for any other it is here.
+  if (!rv.came) kids.push(keptHost(pfvState.name));
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
   // Whether the folder is a git repo (the Folder block's "· git repo" and New session's card): asked once per project and folder.
   pfvFolderCheck(pfvState.name, pfvFolderOf());
-}
-
-// pfvCameLabel: the second tab's words: "Came home (N)" once the branches have been read, N the box/* branches waiting (camehome.js).
-function pfvCameLabel(name) {
-  const n = typeof cameHomeCount === "function" ? cameHomeCount(name) : null;
-  return "Came home" + (typeof n === "number" ? " (" + n + ")" : "");
-}
-
-// pfvCameTabPaint: the branches were read again (camehome.js): the tab says the new count, in place.
-function pfvCameTabPaint() {
-  const b = document.getElementById("pfvtab-came");
-  if (b && pfvState.name) b.textContent = pfvCameLabel(pfvState.name);
-}
-
-// pfvDrawTabs: Settings · Came home (N) (spec §8), only for a project with a private copy: a kit-less tab strip (spec §19), two
-// buttons in a tablist. The lit one is the one Tab reaches (aria-selected, tabindex 0); the arrow keys, Home and End move between them
-// and show the one they land on.
-function pfvDrawTabs(rv) {
-  if (!rv.came) return null;
-  const bar = pfvMk("div", "pfv-tabs");
-  bar.setAttribute("role", "tablist");
-  bar.setAttribute("aria-label", rv.header.name);
-  const ids = ["settings", "came"];
-  const tabs = ids.map((id) => {
-    const on = pfvState.tab === id;
-    const b = pfvMk("button", "pfv-tab" + (on ? " on" : ""), id === "came" ? pfvCameLabel(pfvState.name) : "Settings");
-    b.type = "button";
-    b.id = "pfvtab-" + id;
-    b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", on ? "true" : "false");
-    b.setAttribute("aria-controls", "pfv-tabpanel");
-    b.setAttribute("tabindex", on ? "0" : "-1");
-    b.onclick = () => pfvSetTab(id);
-    return b;
-  });
-  bar.addEventListener("keydown", (ev) => {
-    const at = ids.indexOf(pfvState.tab);
-    const to = ev.key === "ArrowRight" ? (at + 1) % ids.length : ev.key === "ArrowLeft" ? (at + ids.length - 1) % ids.length : ev.key === "Home" ? 0 : ev.key === "End" ? ids.length - 1 : -1;
-    if (to < 0) return;
-    ev.preventDefault();
-    pfvSetTab(ids[to]);
-  });
-  bar.append(...tabs);
-  return bar;
-}
-
-// pfvSetTab: show the Settings or the Came home tab. Refused in place while a block holds changes (as an Edit elsewhere is): they are
-// not dropped by a tab. A block open with no change closes. Focus goes to the tab that is shown.
-function pfvSetTab(id) {
-  if (id !== "settings" && id !== "came") return false;
-  if (id === pfvState.tab) return true;
-  if (pfvAnyDirty()) {
-    pfvNudge();
-    return false;
-  }
-  pfvDropEdits();
-  pfvState.tab = id;
-  pfvRender();
-  const b = document.getElementById("pfvtab-" + id);
-  if (b && typeof b.focus === "function") b.focus();
-  return true;
 }
 
 // pfvDrawSheets: the blocks as cards. One card holds them all (frame M2.1); a block in edit is the card of its
@@ -959,7 +867,6 @@ async function pfvShow(name) {
     pfvDropEdits();
     pfvState.errors = [];
     pfvState.warnings = [];
-    pfvState.tab = "settings";
     pfvState.moreOpen = false;
     pfvClearSaved();
     // Leaving the New profile page, and the first steps of a profile that is not the one on screen.
@@ -1003,8 +910,8 @@ async function pfvShow(name) {
   pfvState.errors = [];
   if (same) pfvRefresh();
   else pfvRender();
-  keptReload(pick);
-  cameHomeReload(pick);
+  if (cameHomeIsClone(pick)) chCountRead();
+  else keptReload(pick);
   // The project's app cards (pfv-apps.js): read on every show, so a run that ended elsewhere is seen.
   if (typeof pfappReload === "function") pfappReload(pick);
 }
@@ -1493,8 +1400,6 @@ async function pfvOpenAccessFor(name, id) {
     pfvNudge();
     return "refused";
   }
-  // The Settings tab is where the block is.
-  if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
   if (!pfvOpenBlock(block)) return "refused";
   return pfvState.edits[block] || "refused";
 }

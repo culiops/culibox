@@ -64,7 +64,7 @@ const ICON_PANE_CTL = iconMapOf({ maximize: "maximize", restore: "minimize" });
 const ICON_MENU = iconMapOf({
   rename: "pencil-line", edit: "pencil", files: "folder-tree", attribution: "chart-pie", copy: "clipboard-copy",
   split: "columns-2", duplicate: "copy-plus", end: "power", delete: "trash-2", interrupt: "pause",
-  bringhome: "arrow-down-to-line", check: "check", download: "download", upload: "upload", refresh: "refresh-cw",
+  bringhome: "arrow-down-to-line", review: "file-search", check: "check", download: "download", upload: "upload", refresh: "refresh-cw",
   collapse: "chevrons-down-up", insert: "arrow-right-to-line", "folder-plus": "folder-plus",
   restart: "rotate-cw", "replies-on": "message-square-reply", "replies-off": "message-square-off",
   // The phone sheet's jump to the terminal: the shell's glyph.
