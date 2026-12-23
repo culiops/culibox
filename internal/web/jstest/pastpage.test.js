@@ -38,7 +38,7 @@ test("the head, the groups, each state's button and reason, and the foot", async
   ], more: { unmatched: 12 } });
   assert.strictEqual(await t.open(), true);
   assert.strictEqual(t.run("currentPage()"), "past-page");
-  same(t.doc.activeElement, t.el("past-title"));
+  same(t.doc.activeElement, t.el("past-q"), "what is typed right after opening searches");
   assert.deepStrictEqual(t.text("ps-group"), ["Today", "Yesterday", "Last 7 days", "Older"]);
   const acts = ["T1", "T2", "T3", "T4", "T5"].map((x) => (t.act(x) ? t.act(x).textContent : null));
   assert.deepStrictEqual(acts, ["Resume", "Open", "Resume…", "New session here", null]);

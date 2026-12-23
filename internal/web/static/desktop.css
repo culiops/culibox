@@ -2184,6 +2184,8 @@
      loses what says "press me": the pointer, the select's arrow, the field's own ground, the accent of a pick. */
   #spawn > #spawn-resume { order: 0; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
   #spawn-resume b { font-weight: var(--w-semibold); }
+  /* A resumed conversation's folder is shown, not asked: no field border that invites typing (its account beside it is disabled). */
+  #spawn input[type=text][readonly]:not(:focus-visible) { border-color: var(--border); color: var(--muted); }
   #spawn-resume .resume-why { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #spawn #spawn-ws-input:read-only { background: transparent; cursor: default; }
   #spawn #spawn-account:disabled { appearance: none; -webkit-appearance: none; background: transparent; }

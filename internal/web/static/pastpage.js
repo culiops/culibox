@@ -84,6 +84,7 @@ async function openPastSessions(opts) {
       psReset();
       psWire();
       if (!openPage(PS_ID)) return false;
+      if (psUp()) psEl("past-q").focus(); // not the title, as on other pages: finding one is what this page is for, so typing searches
     }
   }
   if (typeof o.q === "string" || typeof o.project === "string") {
