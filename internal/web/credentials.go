@@ -211,7 +211,9 @@ func (c *CredentialManager) SetFileBad(bad bool) {
 	c.bad = bad
 }
 
-// AccountsOf lists the non-default agent accounts of s, for NewCredentialManager.
+// AccountsOf lists the agent accounts of s whose token_secret is in use, for
+// NewCredentialManager: every named one, and default only once it has a token,
+// so that token's store id is claimed like any account's.
 func AccountsOf(s *account.Store) func() []account.Account {
 	return func() []account.Account {
 		if s == nil {
@@ -219,7 +221,7 @@ func AccountsOf(s *account.Store) func() []account.Account {
 		}
 		var out []account.Account
 		for _, r := range s.List() {
-			if !r.IsDefault {
+			if !r.IsDefault || r.TokenSecret != "" {
 				out = append(out, r.Account)
 			}
 		}

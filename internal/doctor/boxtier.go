@@ -112,8 +112,13 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 		switch {
 		case len(offered) > 0:
 			// New session offers these accounts to a box, so a box has a token to use.
+			// It has no "Use:" button for default: its account list does.
+			how := `pick it in New session (the "Use:" button)`
+			if slices.Contains(offered, account.Default) {
+				how = `pick it under "Agent account" in New session`
+			}
 			return Result{Pass, check, agents + " have no Claude token of their own; account(s) " +
-				strings.Join(offered, ", ") + ` have one for boxes: pick it in New session (the "Use:" button) if it is not chosen yet`}, false
+				strings.Join(offered, ", ") + " have one for boxes: " + how + " if it is not chosen yet"}, false
 		case len(offeredLocked) > 0:
 			return Result{Warn, check, agents + " have no Claude token of their own; account(s) " +
 				strings.Join(offeredLocked, ", ") + ` have one in the store, which is locked: unlock it ("culibox store unlock")`}, true

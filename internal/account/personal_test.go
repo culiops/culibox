@@ -388,6 +388,75 @@ func TestRecordCombinedAfterAnInterruption(t *testing.T) {
 	}
 }
 
+// Default ticked, claude-box not: once the tick is written the two are equal,
+// so the call that completes a stopped one must still say it was turned off. A
+// folder where a write puts its temporary file makes that write fail.
+func TestRecordCombinedKeepsInheritOff(t *testing.T) {
+	for name, tc := range map[string]struct {
+		blocked string // the file whose write fails in the first call
+		then    func(t *testing.T, s *Store)
+	}{
+		"stopped before the tick write": {DefaultAccountFile, func(*testing.T, *Store) {}},
+		// The tick write of the stopped call, made here: the record never was.
+		"stopped after the tick write": {DefaultAccountFile, func(t *testing.T, s *Store) {
+			if _, err := s.SetDefaultInherit(false); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, data := newStore(t)
+			initShaped(t, s, false)
+			block := filepath.Join(data, tc.blocked+".tmp")
+			mustDir(t, block)
+			if _, err := s.RecordCombined(boxID); err == nil {
+				t.Fatal("the blocked write: no error")
+			}
+			if err := os.Remove(block); err != nil {
+				t.Fatal(err)
+			}
+			tc.then(t, s)
+			s2 := reopen(t, s, data)
+			off, err := s2.RecordCombined(boxID)
+			if err != nil || !off {
+				t.Fatalf("second call = %v, %v; want true", off, err)
+			}
+			if p := s2.Personal(); !p.Combined || !p.Result.InheritOff {
+				t.Fatalf("personal = %+v", p)
+			}
+			if r, _ := reopen(t, s2, data).Resolve(Default); r.InheritPersonal {
+				t.Error("default is still ticked")
+			}
+		})
+	}
+}
+
+// What is saved before the tick write combines nothing.
+func TestSavedInheritOffAloneHasNoEffect(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	mustDir(t, filepath.Join(data, DefaultAccountFile+".tmp"))
+	if _, err := s.RecordCombined(boxID); err == nil {
+		t.Fatal("the blocked write: no error")
+	}
+	for _, st := range []*Store{s, reopen(t, s, data)} {
+		p := st.Personal()
+		if !p.Result.InheritOff || p.Combined || p.TokenSecret != "" || p.KeptSeparate || p.Done {
+			t.Fatalf("personal = %+v", p)
+		}
+		if st.Canonical(BoxAccount) != BoxAccount || st.CombineOffer() != "offer" || st.CombinedDir() != "" ||
+			names(st.List()) != "default,claude-box" || st.DefaultTokenID() != ownID {
+			t.Fatalf("canonical %q offer %q dir %q list %s", st.Canonical(BoxAccount), st.CombineOffer(), st.CombinedDir(), names(st.List()))
+		}
+		if r, _ := st.Resolve(Default); !r.InheritPersonal {
+			t.Error("default's tick was changed")
+		}
+		if err := st.SaveCombineResult(true, CombineResult{}); err == nil {
+			t.Error("SaveCombineResult: no error")
+		}
+	}
+}
+
 func TestRecordCombinedTwiceChangesNothing(t *testing.T) {
 	s, data := newStore(t)
 	initShaped(t, s, false)

@@ -211,8 +211,10 @@ func (s *Store) KeepSeparate() error {
 // RecordCombined makes claude-box another name for default, with tokenID ("",
 // default's id or claude-box's) as its token. Its row in accounts.json stays.
 // When the two accounts differ on the inherit tick, default's is turned off and
-// inheritOff is true. The tick file is written first, so a call stopped between
-// the two writes is completed by the next one. Once combined it changes nothing.
+// inheritOff is true. That is saved before the tick file is written, and the
+// record that combines comes last: a call stopped between those writes is
+// completed by the next one, which still reports inheritOff. Once combined it
+// changes nothing.
 func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	if tokenID != "" && !defaultTokenAllowed(tokenID, true) {
 		return false, fmt.Errorf("account: the default account cannot use the store value %q", tokenID)
@@ -226,8 +228,16 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	if !ok {
 		return false, errors.New("account: there is no claude-box account to combine")
 	}
-	inheritOff = box.InheritPersonal != s.defaultInherit
-	if inheritOff {
+	differ := box.InheritPersonal != s.defaultInherit
+	inheritOff = s.personal.Result.InheritOff || differ
+	if differ {
+		// After the tick write the two can be equal, so say it first. Combined
+		// stays false: this alone changes nothing.
+		saved := s.personal
+		saved.Result.InheritOff = true
+		if err := s.writePersonalLocked(saved); err != nil {
+			return false, err
+		}
 		if err := s.writeDefaultInheritLocked(false); err != nil {
 			return false, err
 		}

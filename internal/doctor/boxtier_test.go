@@ -922,7 +922,6 @@ func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
 	}{
 		"inherit login":    {full, []account.Account{{Name: "p", Provider: account.ProviderClaude, InheritPersonal: true}}},
 		"another token id": {full, []account.Account{{Name: "p", Provider: account.ProviderClaude, TokenSecret: "OTHER"}}},
-		"default account":  {full, []account.Account{{Name: account.Default, Provider: account.ProviderClaude, TokenSecret: account.TokenID(account.Default)}}},
 		"codex provider":   {full, []account.Account{{Name: "web-tok", Provider: account.ProviderCodex, TokenSecret: account.TokenID("web-tok")}}},
 		"value missing":    {stubStore{}, []account.Account{own("web-tok")}},
 		"no store":         {nil, []account.Account{own("web-tok")}},
@@ -940,6 +939,38 @@ func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
 	}
 	if got, locked := scanOfferedTokens(stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")}); len(got) != 0 || len(locked) != 1 {
 		t.Fatalf("a locked store offers nothing readable: %v %v", got, locked)
+	}
+}
+
+// default with a token is offered to an agent on an account without one. New
+// session has no "Use:" button for default, so the row names its account list.
+func TestClaudeBoxTokenOffersDefault(t *testing.T) {
+	c := config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude-ops", Bin: "claude", Account: "work"}}}
+	own := func(n string) account.Account {
+		return account.Account{Name: n, Provider: account.ProviderClaude, TokenSecret: account.TokenID(n)}
+	}
+	work := account.Account{Name: "work", Provider: account.ProviderClaude}
+	st := stubStore{vals: map[string]string{account.TokenID(account.Default): "x", account.TokenID("b"): "y"}}
+	for name, tc := range map[string]struct {
+		accts []account.Account
+		names string
+	}{
+		"default alone":    {[]account.Account{work, own(account.Default)}, "account(s) default have one for boxes"},
+		"with a named one": {[]account.Account{work, own("b"), own(account.Default)}, "account(s) b, default have one for boxes"},
+	} {
+		r := ClaudeBoxToken(c, nil, st, tc.accts, account.Personal{})
+		if r.Status != Pass || !strings.Contains(r.Detail, "claude-ops") || !strings.Contains(r.Detail, tc.names) ||
+			!strings.Contains(r.Detail, `pick it under "Agent account" in New session`) || strings.Contains(r.Detail, "Use:") {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	// A named account alone keeps its button.
+	if r := ClaudeBoxToken(c, nil, st, []account.Account{work, own("b")}, account.Personal{}); !strings.Contains(r.Detail, `(the "Use:" button)`) {
+		t.Errorf("named: %+v", r)
+	}
+	r := ClaudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, []account.Account{work, own(account.Default)}, account.Personal{})
+	if r.Status != Warn || !strings.Contains(r.Detail, "account(s) default") || !strings.Contains(r.Detail, "store unlock") {
+		t.Errorf("locked: %+v", r)
 	}
 }
 
