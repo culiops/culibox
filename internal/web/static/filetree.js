@@ -974,8 +974,9 @@ async function promptNewFile(dir) {
   const path = res.data && typeof res.data.path === "string" ? res.data.path : "";
   if (!path) return;
   // On the phone there is no dock: the file opens where a tree row's click would.
-  if (typeof drawerShowFile === "function" && ftDocked()) drawerShowFile(path, { preview: false });
-  else if (typeof openFile === "function") openFile(path);
+  if (typeof drawerShowFile === "function" && ftDocked()) {
+    if (drawerShowFile(path, { preview: false })) dockFocusShown(); // else what is typed next goes to the agent's prompt
+  } else if (typeof openFile === "function") openFile(path);
 }
 
 // ftFsTry runs one fs request of a mutation. fsPost rejects when the request never completes, which reads as a refused request

@@ -193,7 +193,7 @@ test("ftApplyReadOnly hides every New file button with the other write buttons: 
 // ftLoadRoot returns at once here (no tree is built under node). The order prompt, create, refresh, open is
 // dock-changes-wire.test.js's source pin.
 async function newFile(o) {
-  const log = { prompts: [], creates: [], toasts: [], shown: [], opened: [], renames: [], deletes: [], confirms: [], closed: [] };
+  const log = { prompts: [], creates: [], toasts: [], shown: [], opened: [], renames: [], deletes: [], confirms: [], closed: [], focused: 0 };
   const was = {};
   const set = (k, v) => { was[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined; globalThis[k] = v; };
   set("askPrompt", async (opts) => { log.prompts.push(opts); return Array.isArray(o.name) ? o.name[Math.min(log.prompts.length, o.name.length) - 1] : o.name; });
@@ -218,7 +218,8 @@ async function newFile(o) {
   set("drawerOwnsFileClicks", () => o.docked !== false);
   set("drawerShowFile", (p, opts) => { log.shown.push([p, opts]); return true; });
   set("openFile", (p) => { log.opened.push(p); });
-  try { await FT[o.fn || "promptNewFile"](...(o.args || [o.dir === undefined ? "/w" : o.dir])); } finally {
+  set("dockFocusShown", () => { setTimeout(() => { log.focused++; }, 0); });
+  try { await FT[o.fn || "promptNewFile"](...(o.args || [o.dir === undefined ? "/w" : o.dir])); log.focusedAtOnce = log.focused; await new Promise((r) => setTimeout(r, 5)); } finally {
     for (const k of Object.keys(was)) { if (was[k] === undefined) delete globalThis[k]; else globalThis[k] = was[k]; }
   }
   return log;
@@ -232,6 +233,14 @@ test("promptNewFile: a name creates the file in the folder and opens it as a pin
   assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false }]]);
   assert.deepStrictEqual(log.opened, []);
   assert.deepStrictEqual(log.toasts, [["Created notes.md", false]]);
+});
+
+test("promptNewFile: the new file takes the keyboard, after the closing dialog has given it to the terminal", async () => {
+  const ok = { ok: true, status: 200, data: { path: "/w/notes.md" } };
+  const log = await newFile({ name: "notes.md", reply: ok });
+  assert.deepStrictEqual([log.focusedAtOnce, log.focused], [0, 1], "a macrotask later, once");
+  assert.strictEqual((await newFile({ name: "notes.md", reply: ok, docked: false })).focused, 0, "the phone has no dock");
+  assert.strictEqual((await newFile({ name: "notes.md", reply: { ok: false, status: 409, data: {} } })).focused, 0, "nothing was made");
 });
 
 test("promptNewFile: a name that exists is the 'name already exists' toast and nothing opens", async () => {

@@ -299,14 +299,19 @@ function dockOpenFile(sid, path, opts) {
   if (!path) return false;
   openDrawer("files", sid, {
     after: () => {
-      if (!drawerShowFile(path, opts)) return;
-      setTimeout(() => {
-        const v = dockAttached();
-        if (v) v.focusReader();
-      }, 0);
+      if (drawerShowFile(path, opts)) dockFocusShown();
     },
   });
   return true;
+}
+
+// dockFocusShown gives the keyboard to the file the dock shows, a macrotask later (dockOpenFile says why). The viewer
+// remembers it when its file is still loading.
+function dockFocusShown() {
+  setTimeout(() => {
+    const v = dockAttached();
+    if (v) v.focusReader();
+  }, 0);
 }
 
 // dockCommit: the session's tab state is now `next`. Viewers of the tabs that are
