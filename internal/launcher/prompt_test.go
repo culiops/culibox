@@ -420,3 +420,38 @@ func TestValidResumeID(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptsCommand(t *testing.T) {
+	for _, bin := range []string{"/opt/homebrew/bin/zsh", "/bin/bash", "bash", "zsh", "fish", "sh"} {
+		if !AcceptsCommand(bin) {
+			t.Errorf("AcceptsCommand(%q) = false, want true", bin)
+		}
+	}
+	// "Not an agent" is not "a shell", and only the exact name counts.
+	for _, bin := range []string{"", ".", "/", "claude", "/usr/local/bin/claude", "codex", "python3", "bash-agent", "/opt/bash/run", "BASH", " bash"} {
+		if AcceptsCommand(bin) {
+			t.Errorf("AcceptsCommand(%q) = true, want false", bin)
+		}
+	}
+}
+
+// A saved prompt goes only to an agent and a saved command only to a shell: a
+// program that is both would take either.
+func TestNeverBothPrompts(t *testing.T) {
+	names := []string{"", "claude", "codex", "opencode", "python3", "vim"}
+	for n := range boxShells {
+		names = append(names, n)
+	}
+	for _, n := range names {
+		for _, bin := range []string{n, "/usr/bin/" + n} {
+			if AcceptsPrompt(bin) && AcceptsCommand(bin) {
+				t.Errorf("%q takes both a message and a command", bin)
+			}
+		}
+	}
+	for n := range boxShells {
+		if !AcceptsCommand(n) {
+			t.Errorf("the known shell %q takes no command", n)
+		}
+	}
+}

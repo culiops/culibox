@@ -900,6 +900,14 @@ type Info struct {
 	// (#352). Not Replyable: that is the remote-reply opt-in. Filled by List
 	// only, like Claude.
 	AgentPrompt bool `json:"agent_prompt,omitempty"`
+	// ShellPrompt is the capability "this session is a shell, whose prompt runs
+	// a typed line" (launcher.AcceptsCommand): a saved command goes only there.
+	// Never set together with AgentPrompt, and not its opposite: another program
+	// has neither. From the session's own Bin, not its project's settings, which
+	// can be edited while it runs (but a session found again after CuliBox
+	// restarted gets its Bin from the project as it is then: binForMeta).
+	// Filled by List only, like Claude.
+	ShellPrompt bool `json:"shell_prompt,omitempty"`
 	// CostUSD is the summed analytics cost of every conversation this session
 	// has had since spawn. Present only for a claude session whose whole
 	// conversation history is known (costComplete) while a cost source is set:
@@ -4745,6 +4753,7 @@ func (m *Manager) List() []Info {
 			i.Claude = isClaudeBin(s.Bin)
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
+			i.ShellPrompt = launcher.AcceptsCommand(s.Bin)
 			i.Resumable = i.Exited && resumeFor(s.Bin, s.claudeSID()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false

@@ -231,6 +231,12 @@ func IsClaudeBin(bin string) bool { return bin != "" && filepath.Base(bin) == "c
 // an unmeasured CLI.
 func AcceptsPrompt(bin string) bool { return IsClaudeBin(bin) }
 
+// AcceptsCommand reports whether a session's binary is a shell, whose prompt
+// runs a typed line as a command: a saved command is gated on it (session
+// Info.ShellPrompt). It is a list of known shells (boxShells) and never "not an
+// agent": codex or python would take the command as something else.
+func AcceptsCommand(bin string) bool { return boxShells[filepath.Base(bin)] }
+
 // claudeSessionEnvBlocklist: Claude Code session-identity vars that make a
 // spawned `claude` behave as a nested child session. Stripped from every base.
 var claudeSessionEnvBlocklist = map[string]bool{
@@ -1514,7 +1520,9 @@ func (l *AgentLauncher) argv(cfg config.AgentConfig, cmd []string, pathv string,
 
 // boxShells are the interactive shells a boxed profile may name by a host path
 // the image lacks: the quick shell is the host's $SHELL, /opt/homebrew/bin/zsh
-// on a Mac. An agent binary is never in this set: a missing agent must fail.
+// on a Mac. They are also the shells a saved command may be typed into
+// (AcceptsCommand). An agent binary is never in this set: a missing agent must
+// fail, and a command must not reach an agent.
 var boxShells = map[string]bool{
 	"bash": true, "zsh": true, "fish": true, "sh": true, "dash": true,
 	"ksh": true, "mksh": true, "tcsh": true, "csh": true,
