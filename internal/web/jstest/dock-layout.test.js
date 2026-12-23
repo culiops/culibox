@@ -344,6 +344,9 @@ test("the first file opened from the tree leaves the explorer in place for a dou
   q.run("dockTreeFold(); dockTreeReveal()"); // folded, then Go to file, all within the half second
   q.st.timers.at(-1)[0]();
   assert.equal(q.folded(), false, "what the user asked for is not taken away");
+  const r = open(1143); // a second file within the half second: folded at once, and the keyboard is not lost
+  r.run("dockOpenFromTree(() => dockTreeFold())");
+  assert.deepEqual([r.folded(), r.st.calls.filter((c) => c[0] === "focus-strip").length], [true, 1]);
   assert.equal(open(960).folded(), true, "no room for both: at once");
   assert.equal(open(1623).st.timers.length, 0, "it does not fold here");
 });
@@ -372,6 +375,8 @@ test("a dragged splitter keeps the explorer as it was drawn: wider than the edit
   assert.deepEqual([p.run("dockDrawn.treeW"), p.choice()], [324, undefined], "both fit: no choice needed");
   p.run('setDrawerSize(dockSizeWith("tree", 540, 0))');
   assert.deepEqual([p.run("dockDrawn.treeW"), p.run("dockDrawn.dockW"), p.choice()], [540, 1080, "open"], "and the dock keeps its width");
+  p.run('setDrawerSize(dockSizeWith("tree", 2000, 0))'); // End, or a pointer far past the floor
+  assert.equal(p.run("drawerSize.explorerPx"), 675, "kept as drawn: 1080 - 5 - 400");
   p.run('setDrawerSize(dockSizeWith("tree", null, 0))');
   assert.equal(p.run("dockDrawn.treeW"), 248);
 });

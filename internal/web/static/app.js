@@ -670,21 +670,15 @@ const DOCK_LINGER_MS = 500;
 function dockOpenFromTree(open) {
   const only = dockOnlyTree();
   const inTree = () => $("drawer-tree").contains(document.activeElement);
-  const had = only && inTree();
   open();
-  const folded = () => $("drawer").dataset.folded === "1";
-  const toStrip = () => { if (folded()) $("drawer-strip-tree").focus({ preventScroll: true }); };
-  if (!only || dockOnlyTree() || !folded() || dockTreeAsk !== null) return;
-  if (dockDrawn.dockW < DOCK_FLOORS.tree + DOCK_FLOORS.split + DOCK_FLOORS.editor) {
-    if (had) toStrip();
-    return;
-  }
+  if ($("drawer").dataset.folded !== "1") return;
+  const toStrip = () => { if (inTree() && $("drawer").dataset.folded === "1") $("drawer-strip-tree").focus({ preventScroll: true }); };
+  if (!only || dockOnlyTree() || dockDrawn.dockW < DOCK_FLOORS.tree + DOCK_FLOORS.split + DOCK_FLOORS.editor) { toStrip(); return; }
   dockTreeReveal();
   dockLingerTimer = setTimeout(() => {
-    if (dockTreeAsk === null) return;
-    const still = inTree();
+    const held = inTree();
     dockTreeFold();
-    if (still) toStrip();
+    if (held) toStrip();
   }, DOCK_LINGER_MS);
 }
 
@@ -878,6 +872,7 @@ function dockSizeWith(kind, v, tree) {
   if (v === null) return next;
   const auto = dockPartsAs({ explorerPx: v, explorer: null });
   const byHand = dockPartsAs({ explorerPx: v, explorer: "open" });
+  if (byHand && !byHand.treeFolded) next.explorerPx = Math.min(v, byHand.treeW); // as wide as it is drawn, not as far as the pointer went
   if (auto && !byHand.treeFolded && byHand.treeW !== auto.treeW) next.explorer = "open";
   else if (next.explorer === "folded") next.explorer = null;
   return next;
@@ -940,13 +935,9 @@ function wireDrawerSplit(el, kind) {
     setDrawerSize(stored(null, only()));
   });
   el.addEventListener("keydown", (e) => {
-    // The explorer is on the splitter's right, so its arrows are the mirror of drawersize.js's (written for a left-hand
-    // tree): ArrowLeft grows it. The dock's edge already means what stepSplit says (ArrowLeft grows).
-    const key = width ? e.key : e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    // From what is drawn: a stored share the floors held back would otherwise take presses that move nothing.
-    const s = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
-    if (s === null) return;
-    const v = width ? s : Math.round(s * dockDrawn.dockW);
+    // From what is drawn: a stored size the floors held back would otherwise take presses that move nothing.
+    const v = only() ? stepTreeOnly(dockDrawn.dockW, e.key) : width ? stepSplit(null, e.key, kind, drawnShare(kind)) : stepExplorer(dockDrawn.treeW, e.key);
+    if (v === null) return;
     e.preventDefault();
     setDrawerSize(stored(v, only(), treeNow()));
   });

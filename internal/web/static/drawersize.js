@@ -124,6 +124,15 @@ function stepTreeOnly(cur, key) {
   return dir ? clampTreeOnly((isShare(cur) ? cur : TREE_ONLY_MIN) + dir * TREE_ONLY_STEP) : null;
 }
 
+// stepExplorer: the splitter's keyboard move, from the px the explorer is drawn at, or null for a key it does not take. The
+// explorer is on the splitter's right, so ArrowLeft grows it.
+function stepExplorer(cur, key) {
+  if (key === "Home") return TREE_ONLY_MIN;
+  if (key === "End") return EXPLORER_MAX;
+  const dir = key === "ArrowLeft" ? 1 : key === "ArrowRight" ? -1 : 0;
+  return dir ? clampExplorer(cur + dir * TREE_ONLY_STEP) : null;
+}
+
 // stepWidth: the sidebar width splitter's keyboard move, in pixels. dir is +1
 // (wider) or -1 (narrower); the result stays inside min..max, and a width that is
 // not a number steps from min.
@@ -172,7 +181,7 @@ function maxEscapeRestores(s) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly,
+    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly, stepExplorer,
     clampExplorer, normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
     drawerWidthFromPointer, treeRatioFromPointer, stepSplit, stepWidth, widthKeyDir, splitAria, maxEscapeRestores, ESC_OWNERS, escOwnedBy,
   };

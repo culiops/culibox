@@ -210,3 +210,8 @@ test("explorerPx: the dragged explorer's px, held to 200..2000, absent until the
   assert.equal(d.normalizeDrawerSize({ explorerPx: 1e9 }).explorerPx, 2000);
   for (const junk of [undefined, null, "300", NaN]) assert.ok(!("explorerPx" in d.normalizeDrawerSize({ explorerPx: junk })), String(junk));
 });
+
+test("stepExplorer: ArrowLeft widens, ArrowRight narrows from the drawn px, whatever part of the dock that is", () => {
+  assert.deepEqual([d.stepExplorer(300, "ArrowLeft"), d.stepExplorer(216, "ArrowRight"), d.stepExplorer(205, "ArrowRight")], [316, 200, 200]);
+  assert.deepEqual([d.stepExplorer(300, "Home"), d.stepExplorer(300, "End"), d.stepExplorer(300, "a")], [200, 2000, null]);
+});
