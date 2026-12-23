@@ -571,11 +571,12 @@
        class — T16 dropped .nf when it switched them to ASCII glyphs — so
        this is scoped by id instead of a class selector. Collapsed Files
        keeps only its caret, "Files" label, .grow, and .path. */
+    #files-phd.closed #ft-newfile,
     #files-phd.closed #ft-newdir,
     #files-phd.closed #ft-refresh,
     #files-phd.closed #ft-upload { display: none; }
     /* A read-only listing (the scratch folder) has nothing to create or upload
-       into: filetree.js sets `hidden` on these two. The attribute alone loses on
+       into: filetree.js sets `hidden` on these three. The attribute alone loses on
        the phone, because an id rule's own display beats the UA [hidden] rule:
        the phone's `html.mobile-screen-files #files-phd #ft-newdir { display:
        inline-flex }` below (the desktop dock hides this whole header, and its
@@ -584,7 +585,7 @@
        !important because that one out-ranks a plain one. It holds at every
        width, so it sits here, in no media query.
        #ft-refresh and #ft-palette are not listed: they still work. */
-    #files-phd #ft-newdir[hidden], #files-phd #ft-upload[hidden] { display: none !important; }
+    #files-phd #ft-newfile[hidden], #files-phd #ft-newdir[hidden], #files-phd #ft-upload[hidden] { display: none !important; }
     #ft-menu {
       position: fixed; z-index: 40; min-width: 168px; max-width: min(92vw, 320px);
       background: var(--panel); border: 1px solid var(--border);
@@ -982,14 +983,14 @@
     .ft-node.ft-sel .ft-git-d, .ft-node.ft-sel .ft-git-c { color: color-mix(in srgb, var(--danger) 50%, var(--fg)); }
     /* Same treatment as the header controls: these sit 40px below them, so a
        muted pair next to a lifted pair reads as "one of these is disabled". */
-    #ft-upload, #ft-refresh, #ft-newdir { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 7px; }
-    #ft-upload:hover, #ft-refresh:hover, #ft-newdir:hover { border-color: var(--accent); }
+    #ft-upload, #ft-refresh, #ft-newfile, #ft-newdir { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 7px; }
+    #ft-upload:hover, #ft-refresh:hover, #ft-newfile:hover, #ft-newdir:hover { border-color: var(--accent); }
     /* The Files-pane ⌘ trigger exists only for the mobile Files topbar (M6),
        where the global header (and its palette button) is hidden; desktop keeps
        the header's palette button and never shows this one. The 700px block
        reveals + styles it. */
     #ft-palette { display: none; }
-    #ft-refresh, #ft-newdir { margin-right: 4px; }
+    #ft-refresh, #ft-newfile, #ft-newdir { margin-right: 4px; }
     #ft-refresh[disabled] { opacity: .5; cursor: default; border-color: var(--border); color: var(--muted); }
     /* Drop affordance: it has to read as a target at a glance, or the whole
        gesture is guesswork. The terminal-cell variant lives with the .cell
@@ -2598,15 +2599,16 @@
       /* No collapse caret in the topbar; hiding it also drops its now
          stale aria-expanded from the a11y tree. The path readout is a
          collapsed-state summary the promoted bar has no room for beside its
-         four actions — the .rootchip pill below carries the root instead. */
+         five actions — the .rootchip pill below carries the root instead. */
       html.mobile-screen-files #files-phd .cv,
       html.mobile-screen-files #files-phd .path { display: none; }
-      /* The three icon actions (⌘ + ↻) at the 44px tap floor, flat like the
+      /* The four icon actions (⌘, New file, + and ↻) at the 44px tap floor, flat like the
          other icon buttons. #ft-palette is this screen's own palette entry,
          revealed here only (it is display:none on desktop). #ft-upload is not
          one of them: it is the labelled kit button, first in the bar (phone.css). */
       html.mobile-screen-files #files-phd #ft-palette { display: inline-flex; }
       html.mobile-screen-files #files-phd #ft-palette,
+      html.mobile-screen-files #files-phd #ft-newfile,
       html.mobile-screen-files #files-phd #ft-newdir,
       html.mobile-screen-files #files-phd #ft-refresh {
         min-width: var(--tap); min-height: var(--tap); margin: 0; padding: 0;
@@ -2614,6 +2616,7 @@
         background: transparent; border: 0; color: var(--muted); font-size: 17px;
       }
       html.mobile-screen-files #files-phd #ft-palette:hover,
+      html.mobile-screen-files #files-phd #ft-newfile:hover,
       html.mobile-screen-files #files-phd #ft-newdir:hover,
       html.mobile-screen-files #files-phd #ft-refresh:hover {
         border: 0; color: var(--fg);

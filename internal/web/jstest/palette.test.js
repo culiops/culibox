@@ -609,3 +609,57 @@ test("a session row that is blocked or unread says so, with the unread dot", () 
   assert.strictEqual(row({ blocked: true }).children.find((c) => c.className === "sr-only").textContent, ", blocked on you");
   assert.ok(!parts(row({})).includes("pal-new") && !parts(row({})).includes("sr-only"));
 });
+
+// ---- #482: a shell listed under its session is found by its sidebar name ----------------------------------------
+function shellPal(over) {
+  const shown = [];
+  const inp = { value: "" };
+  const done = [];
+  const nest = require("../static/shellnest.js");
+  const ctx = paletteVm(Object.assign({
+    lastSessions: [
+      { id: "api", name: "api", activity: "idle" }, { id: "web", name: "web", activity: "idle" },
+      { id: "s1", name: "sh:culibox", parent_id: "api", activity: "idle", created: "2026-12-01T00:00:01Z" },
+      { id: "s2", name: "sh:culibox", parent_id: "api", activity: "idle", created: "2026-12-01T00:00:02Z", exited: true },
+      { id: "w1", name: "sh:culibox", parent_id: "web", activity: "idle" },
+    ],
+    IS_MAC: false, clearTimeout() {}, setTimeout: () => 0,
+    isNestedShell: nest.isNestedShell, shellLabel: nest.shellLabel, shellRuns: require("../static/shelldock.js").shellRuns,
+    shellPlace: (id) => (id === "w1" ? "on screen" : "hidden"),
+    revealShell: (id) => done.push("reveal " + id), openTerminal: (id, n, o) => done.push("open " + id + (o && o.newPane ? " new pane" : "")),
+    document: { getElementById: () => inp, createElement: () => ({}) },
+  }, over));
+  ctx.palRender = (items) => shown.push(items);
+  ctx.paletteCommands = () => [{ kind: "kill", label: "End session \u00B7 sh:culibox", hint: "", run() {} }];
+  const type = (q) => { inp.value = q; ctx.palRefresh(); return Array.from(shown.at(-1)); };
+  const rows = (q) => type(q).filter((i) => i.kind === "session").map((i) => i.label + " | " + i.hint);
+  return { ctx, type, rows, done };
+}
+
+test("typing a shell's sidebar name lists it with its session's name and where it is; picking it reveals it", () => {
+  const p = shellPal();
+  assert.deepStrictEqual(p.rows("shell 1"), ["shell 1 | api \u00B7 hidden", "shell 1 | web \u00B7 on screen"]);
+  const it = p.type("shell 1")[0];
+  assert.strictEqual(it.agentKind, "shell");
+  it.run();
+  it.runNewPane();
+  assert.deepStrictEqual(p.done, ["reveal s1", "open s1 new pane"]);
+  assert.deepStrictEqual(p.rows("shell 2"), ["shell 2 | api \u00B7 ended"], "an ended one is in the sidebar, so it is here too");
+});
+
+test("a shell is found by its session's name, after the session, by both together, and by its own name", () => {
+  const p = shellPal();
+  const digit = p.type("api")[0].hint;
+  assert.deepStrictEqual(p.rows("api"), ["api | " + digit, "shell 1 | api \u00B7 hidden", "shell 2 | api \u00B7 ended"]);
+  assert.strictEqual(p.rows("api shell 1")[0], "shell 1 | api \u00B7 hidden");
+  assert.strictEqual(p.rows("shell 1 web")[0], "shell 1 | web \u00B7 on screen");
+  assert.strictEqual(p.rows("sh:culibox").length, 3, "not only End session");
+});
+
+test("nothing typed: the palette lists no shell and the number hints are as they were; > lists commands only; a phone none", () => {
+  const p = shellPal();
+  p.ctx.palOrderFix();
+  assert.deepStrictEqual(p.type("").filter((i) => i.kind === "session").map((i) => i.sid).sort(), ["api", "web"]);
+  assert.deepStrictEqual(p.rows(">sh:culibox"), []);
+  assert.deepStrictEqual(shellPal({ window: { innerWidth: 390 } }).rows("shell 1"), []);
+});

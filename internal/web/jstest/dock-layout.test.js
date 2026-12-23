@@ -8,7 +8,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { splitAria } = require("../static/drawersize.js");
+const { splitAria, clampExplorer, normalizeDrawerSize } = require("../static/drawersize.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const src = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -42,15 +42,16 @@ const IDS = ["drawer", "drawer-body", "drawer-max", "drawer-max-label", "drawer-
 function page(over) {
   const els = Object.fromEntries(IDS.map((id) => [id, fake(id)]));
   els.drawer.hidden = false;
-  const st = { cells: 1, maximized: false, focusSid: "a", calls: [], roots: [] };
+  const st = { cells: 1, maximized: false, focusSid: "a", calls: [], roots: [], timers: [] };
   const ctx = vm.createContext(Object.assign({
     console, Array, Object, Set, Math, Number, JSON,
+    setTimeout: (f, ms) => { st.timers.push([f, ms]); return st.timers.length; }, clearTimeout: (n) => { if (st.timers[n - 1]) st.timers[n - 1][0] = () => {}; },
     $: (id) => els[id] || null,
     gridCols: () => Math.min(Math.max(st.cells, 1), 4),
     currentMaximized: () => (st.maximized ? {} : null),
     halfOf: () => st.half || null, // tabs.js: which half of the pane is maximized
     maxEnd: () => { st.half = null; st.calls.push(["maxEnd"]); },
-    TREE_ONLY_MIN: 200, TREE_ONLY_MAX: 480, splitAria, // drawersize.js
+    TREE_ONLY_MIN: 200, TREE_ONLY_MAX: 480, splitAria, clampExplorer, normalizeDrawerSize, // drawersize.js
     cellTerminal: () => (st.focusSid ? { id: st.focusSid } : null),
     focusedCell: {},
     lastSessions: [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }],
@@ -66,7 +67,7 @@ function page(over) {
   load(src("docktabs.js"), "docktabs.js");
   load('const TREE_DEFAULT = 0.4; let drawerSize = { width: null, tree: 0.4 };' +
     'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null;' +
-    'let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
+    'let dockLingerTimer = 0; const DOCK_LINGER_MS = 500; let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
   for (const [file, name] of [
     ["app.js", "dockCols"], ["app.js", "dockTreeShare"], ["app.js", "drawerLiveSids"], ["app.js", "paintDrawerMax"], ["app.js", "paintDrawerLayout"],
     ["app.js", "dockTreeReveal"], ["app.js", "dockTreeFold"], ["app.js", "drawerFollowFocus"], ["app.js", "toggleDrawerPin"],
@@ -74,6 +75,7 @@ function page(over) {
     ["app.js", "dockMeasure"], ["app.js", "dockForcesFull"], ["app.js", "applyDrawer"], ["app.js", "drawerPinCheck"], ["filesdrawer.js", "drawerKeepsTree"],
     ["app.js", "setDrawerMax"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
     ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
+    ["app.js", "dockOpenFromTree"], ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
     ["tabs.js", "syncFocusedTree"],
   ]) load(fnSource(file, name), file + ":" + name);
   // Stand-ins for what these call into and the tests do not look at. The real positionDrawer is replaced by a spy: the
@@ -96,13 +98,13 @@ const dockProps = (p) => ({ dock: p.els.drawer.props["--dock-w"], tree: p.els["d
 
 test("a wide window: the dock gets dockLayout's width and the explorer its column, nothing is full or folded", () => {
   const p = page();
-  p.run("paintDrawerLayout(1190)");
-  assert.deepEqual(dockProps(p), { dock: "693px", tree: "248px" });
+  p.run("paintDrawerLayout(1623)");
+  assert.deepEqual(dockProps(p), { dock: "1043px", tree: "248px" });
   assert.equal(p.els.drawer.dataset.max, undefined);
   assert.equal(p.els.drawer.dataset.forced, undefined);
   assert.equal(p.els.drawer.dataset.folded, undefined);
-  assert.equal(p.els.drawer.props["--grid-w"], "1190px", "Full mode's width is the pane area's");
-  assert.deepEqual(p.run("dockDrawn"), { fold: "open", avail: 1190, dockW: 693, treeW: 248 });
+  assert.equal(p.els.drawer.props["--grid-w"], "1623px", "Full mode's width is the pane area's");
+  assert.deepEqual(p.run("dockDrawn"), { fold: "open", avail: 1623, dockW: 1043, treeW: 248 });
 });
 
 test("the pushed width is also set on #layout, so the grid beside the dock can reserve it in Full mode (a custom property only reaches descendants)", () => {
@@ -134,6 +136,16 @@ test("two panes at 1280 with the sidebar open: the explorer folds to its strip",
   assert.equal(p.els.drawer.dataset.forced, undefined);
 });
 
+test("a window made so narrow at once that the grid is 0 px wide is measured (the dock gives the room back); a grid a page hides is not", () => {
+  const p = page();
+  p.els.layout = Object.assign(fake("layout"), { getBoundingClientRect: () => ({ right: 1280 }) });
+  const grid = (width, drawn) => { p.els.grid = Object.assign(fake("grid"), { getBoundingClientRect: () => ({ left: drawn ? 297 : 0, width }), getClientRects: () => (drawn ? [1] : []) }); };
+  grid(0, true); // 2560 -> 1280 in one step: the dock is still 1103 px wide
+  assert.deepEqual(p.run("dockMeasure()"), { avail: 983, left: 297 });
+  grid(0, false); // display: none
+  assert.equal(p.run("dockMeasure()"), null);
+});
+
 test("a maximized pane is one column on screen, so two cells do not make the dock narrower", () => {
   const p = page();
   p.st.cells = 2;
@@ -153,7 +165,7 @@ test("1100 wide with 2 panes cannot keep the terminal floors: Full mode is force
   assert.equal(p.els.drawer.dataset.forced, "1");
   assert.equal(p.els["drawer-max-label"].textContent, "Show terminal", "forced Full mode has no pushed dock to go back to: the toggle closes the dock");
   assert.equal(p.els.drawer.props["--grid-w"], "800px");
-  assert.equal(p.els["drawer-body"].props["--dr-tree"], "280px", "Full mode divides the pane area: .35 of 800, dockFullLayout's explorer, not the dock's");
+  assert.equal(p.els["drawer-body"].props["--dr-tree"], "36px", "Full mode divides the pane area as dockFullLayout says: 800 leaves the editor under 80 columns, so the explorer folds");
   assert.equal(p.els.drawer.props["--dock-w"], undefined, "a zero dock width is never written");
 });
 
@@ -174,17 +186,17 @@ test("a Full pressed by the user is not forced: it stays through a layout pass a
   p.run("paintDrawerLayout(1190)");
   assert.equal(p.els.drawer.dataset.max, "1");
   assert.equal(p.els.drawer.dataset.forced, undefined);
-  assert.deepEqual(p.run("dockDrawn"), { fold: "open", avail: 1190, dockW: 1190, treeW: 300 }, "the explorer's default in Full mode is capped at 300 (35% would be 417)");
+  assert.deepEqual(p.run("dockDrawn"), { fold: "folded", avail: 1190, dockW: 1190, treeW: 300 }, "the explorer's default in Full mode is capped at 300 (35% would be 417)");
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "300px");
 });
 
 test("in Full mode an explorer share the user dragged is honoured, not capped (the splitter still widens it)", () => {
   const p = page();
   p.run("paintDrawerMax(true, false)");
-  p.run("drawerSize = { width: null, tree: 0.5 }");
+  p.run("drawerSize = { width: null, tree: 0.5, explorer: 'open' }");
   p.run("paintDrawerLayout(1190)");
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "595px");
-  p.run("paintDrawerLayout(1190, { treeShare: 0.6 })"); // a drag in progress
+  p.run("paintDrawerLayout(1190, { explorerPx: 714 })"); // a drag in progress
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "714px");
   p.run("drawerSize = { width: null, tree: TREE_DEFAULT }"); // a double-click on the splitter: back to the default
   p.run("paintDrawerLayout(1190)");
@@ -196,7 +208,7 @@ test("a dragged share is used for the pass but never stored, and an unset explor
   p.run("paintDrawerLayout(1190, { dockShare: 0.9 })");
   assert.equal(p.els.drawer.props["--dock-w"], "830px", "min(.9 of 1190, 1190 - 360)");
   assert.equal(p.run("drawerSize.width"), null);
-  assert.equal(p.run("dockTreeShare()"), null, "TREE_DEFAULT means never dragged: the dock's own .35 applies");
+  assert.equal(p.run("dockTreeShare()"), null, "TREE_DEFAULT means never dragged: the explorer's own px apply");
   p.run("drawerSize = { width: null, tree: 0.5 }");
   assert.equal(p.run("dockTreeShare()"), 0.5);
 });
@@ -215,7 +227,7 @@ test("the strip opens the explorer as a column that pushes the terminals, and a 
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "200px");
   assert.equal(p.els.drawer.props["--dock-w"], "490px", "the terminals gave, down to their 270 floor each: 1030 - 490 = 540");
   // The window gets wider until the explorer unfolds by itself: the transient ask is spent.
-  p.run("paintDrawerLayout(1500)");
+  p.run("paintDrawerLayout(2100)");
   assert.equal(p.run("dockTreeAsk"), null);
   // And narrower again: it must not reopen.
   p.run("paintDrawerLayout(1030)");
@@ -234,7 +246,7 @@ test("dockTreeFold folds it again; with nothing opened, or no dock, it and dockT
   assert.equal(p.els.drawer.dataset.folded, "1");
   p.run("dockTreeFold()"); // nothing to fold
   const open = page();
-  open.run("paintDrawerLayout(1190)");
+  open.run("paintDrawerLayout(1623)");
   open.run("dockTreeReveal()"); // not folded: nothing to open
   assert.equal(open.run("dockTreeAsk"), null);
   const shut = page();
@@ -252,6 +264,164 @@ test("when the column cannot push (the editor beside it would be under 260) the 
   p.run("dockTreeReveal()");
   assert.equal(p.els.drawer.dataset.forced, "1");
   assert.equal(p.run("dockTreeAsk"), "folded", "kept: Full mode's explorer is the column too");
+});
+
+// --- the user's choice for the explorer (#483) -------------------------------------------------------------------
+
+// live: a page whose measured width is `avail` and whose setDrawerSize stores and repaints, as the real one does.
+function live(avail) {
+  const p = page();
+  p.run("var __avail = " + avail + "; dockMeasure = () => ({ avail: __avail, left: 0 });" +
+    "function setDrawerSize(n) { drawerSize = normalizeDrawerSize(n); positionDrawer(); } positionDrawer = () => paintDrawerLayout(__avail);");
+  p.els["drawer-strip-tree"] = Object.assign(fake("drawer-strip-tree"), { getClientRects: () => [1], focus() { p.st.calls.push(["focus-strip"]); } });
+  p.els["drawer-tree-fold"] = fake("drawer-tree-fold");
+  p.run("positionDrawer()");
+  p.width = (w) => p.run("__avail = " + w + "; positionDrawer()");
+  p.ctx.__st = p.st;
+  p.folded = () => p.els.drawer.dataset.folded === "1";
+  p.choice = () => p.run("drawerSize.explorer");
+  return p;
+}
+
+test("the strip opens the explorer for good where the window holds it: opening a file leaves it, and the fold control ends it", () => {
+  const p = live(1143); // 1440 with the sidebar
+  assert.equal(p.folded(), true, "by itself it folds: the editor has 80 columns");
+  p.run("dockExplorerChoose(true); dockTreeReveal()"); // dockStripOpen
+  assert.deepEqual([p.folded(), p.choice(), p.run("dockTreeAsk")], [false, "open", null]);
+  assert.equal(p.els.drawer.dataset.treeOpen, undefined, "not the transient column");
+  p.run("dockTreeFold()"); // what opening a file does
+  assert.equal(p.folded(), false);
+  p.run("dockTreeFoldPress()");
+  assert.deepEqual([p.folded(), p.choice()], [true, undefined], "folding is what this window does by itself, so nothing is kept");
+  assert.deepEqual(p.st.calls.filter((c) => c[0] === "focus-strip").length, 1);
+  p.width(1623);
+  assert.equal(p.folded(), false, "and a wide window shows it again");
+});
+
+test("folded by hand in a wide window it stays folded, and the strip brings the window's own layout back", () => {
+  const p = live(1623);
+  assert.equal(p.folded(), false);
+  p.run("dockTreeFoldPress()");
+  assert.deepEqual([p.folded(), p.choice()], [true, "folded"]);
+  p.width(2263);
+  assert.equal(p.folded(), true);
+  p.run("dockExplorerChoose(true)");
+  assert.deepEqual([p.folded(), p.choice()], [false, undefined]);
+});
+
+test("a window that cannot hold the explorer opens it for the moment and keeps no choice; Go to file never keeps one", () => {
+  const p = live(960); // the dock is 600: under the explorer's minimum and the editor's floor
+  p.run("dockExplorerChoose(true); dockTreeReveal()");
+  assert.deepEqual([p.folded(), p.choice(), p.run("dockTreeAsk")], [false, undefined, "folded"]);
+  assert.equal(p.els["drawer-tree-fold"].title, "Fold the explorer (Esc)");
+  p.run("dockTreeFoldPress()");
+  assert.deepEqual([p.folded(), p.choice()], [true, undefined]);
+  const q = live(1143);
+  q.run("dockTreeReveal()"); // Go to file, Reveal in tree
+  assert.deepEqual([q.folded(), q.choice(), q.els.drawer.dataset.treeOpen], [false, undefined, "1"]);
+  q.run("dockTreeFold()"); // Esc, or the file opened
+  assert.equal(q.folded(), true);
+  assert.equal(q.els["drawer-tree-fold"].title, "Fold the explorer");
+});
+
+test("the first file opened from the tree leaves the explorer in place for a double-click, then folds it; the terminals do not move", () => {
+  const open = (avail) => {
+    const p = live(avail);
+    p.st.treeOnly = true;
+    p.run("positionDrawer()");
+    p.els["drawer-tree"] = { contains: () => true };
+    p.ctx.document = { activeElement: {} };
+    p.run("dockOpenFromTree(() => { __st.treeOnly = false; positionDrawer(); dockTreeFold(); })");
+    return p;
+  };
+  const p = open(1143);
+  assert.deepEqual([p.folded(), p.run("dockDrawn.dockW"), p.run("dockDrawn.treeW")], [false, 693, 248]);
+  assert.equal(p.st.timers.at(-1)[1], 500);
+  p.st.timers.at(-1)[0]();
+  assert.deepEqual([p.folded(), p.run("dockDrawn.dockW"), p.choice()], [true, 693, undefined]);
+  assert.equal(p.st.calls.filter((c) => c[0] === "focus-strip").length, 1, "the row's keyboard focus goes to the strip");
+  const q = open(1143);
+  q.run("dockTreeFold(); dockTreeReveal()"); // folded, then Go to file, all within the half second
+  q.st.timers.at(-1)[0]();
+  assert.equal(q.folded(), false, "what the user asked for is not taken away");
+  const r = open(1143); // a second file within the half second: folded at once, and the keyboard is not lost
+  r.run("dockOpenFromTree(() => dockTreeFold())");
+  assert.deepEqual([r.folded(), r.st.calls.filter((c) => c[0] === "focus-strip").length], [true, 1]);
+  assert.equal(open(960).folded(), true, "no room for both: at once");
+  assert.equal(open(1623).st.timers.length, 0, "it does not fold here");
+});
+
+test("in Full mode one press of the fold control folds a column that Go to file opened before Full, and it stays folded", () => {
+  const p = live(1143);
+  p.run("dockTreeReveal(); paintDrawerMax(true, false); positionDrawer()");
+  assert.equal(p.folded(), false);
+  p.run("dockTreeFoldPress()");
+  assert.deepEqual([p.folded(), p.choice()], [true, "folded"]);
+});
+
+test("with no file open the choice is neither made nor used: the explorer is the whole dock", () => {
+  const p = live(1190);
+  p.st.treeOnly = true;
+  p.run('drawerSize = { width: null, tree: 0.4, explorer: "folded" }; positionDrawer()');
+  assert.equal(p.folded(), false);
+  p.run("dockExplorerChoose(true)");
+  assert.equal(p.choice(), "folded");
+});
+
+test("a dragged splitter keeps the explorer as it was drawn: wider than the editor's 80 columns allow is a choice", () => {
+  const p = live(1660);
+  assert.equal(p.run("dockDrawn.dockW"), 1080);
+  p.run('setDrawerSize(dockSizeWith("tree", 324, 0))');
+  assert.deepEqual([p.run("dockDrawn.treeW"), p.choice()], [324, undefined], "both fit: no choice needed");
+  p.run('setDrawerSize(dockSizeWith("tree", 540, 0))');
+  assert.deepEqual([p.run("dockDrawn.treeW"), p.run("dockDrawn.dockW"), p.choice()], [540, 1080, "open"], "and the dock keeps its width");
+  p.run('setDrawerSize(dockSizeWith("tree", 2000, 0))'); // End, or a pointer far past the floor
+  assert.equal(p.run("drawerSize.explorerPx"), 675, "kept as drawn: 1080 - 5 - 400");
+  p.run('setDrawerSize(dockSizeWith("tree", null, 0))');
+  assert.equal(p.run("dockDrawn.treeW"), 248);
+});
+
+test("a folded explorer that Go to file opened for the moment stays when its splitter is dragged", () => {
+  const p = live(1623);
+  p.run("dockTreeFoldPress(); dockTreeReveal()");
+  assert.equal(p.choice(), "folded");
+  p.run('paintDrawerLayout(1623, { explorerPx: 300, explorer: "open" })'); // the drag
+  p.run('setDrawerSize(dockSizeWith("tree", 300, 0))');
+  assert.deepEqual([p.folded(), p.run("dockDrawn.treeW")], [false, 300]);
+  assert.notEqual(p.choice(), "folded");
+});
+
+test("a dragged dock edge makes the editor wider, never an explorer whose width the user had set, folded in between or not", () => {
+  const p = live(1660);
+  const edge = (px) => p.run('setDrawerSize(dockSizeWith("width", ' + px / 1660 + ', drawerSize.explorerPx ? 0 : dockDrawn.treeW))');
+  p.run('setDrawerSize(dockSizeWith("tree", 300, 0))');
+  edge(1245);
+  assert.equal(p.run("dockDrawn.treeW"), 300);
+  edge(700);
+  assert.equal(p.folded(), true);
+  edge(1100);
+  assert.equal(p.run("dockDrawn.treeW"), 300);
+  // Stored by an older version, as a share of the dock: kept at the px it was drawn at.
+  const q = live(1660);
+  q.run("setDrawerSize({ width: null, tree: 0.3 })");
+  assert.equal(q.run("dockDrawn.treeW"), 324);
+  q.run('setDrawerSize(dockSizeWith("width", 0.75, 324))');
+  assert.deepEqual([q.run("dockDrawn.dockW"), q.run("dockDrawn.treeW")], [1245, 324]);
+});
+
+test("while the edge or the splitter is dragged positionDrawer waits, so a pointer at rest does not bring the stored width back", () => {
+  const p = page();
+  new vm.Script(fnSource("app.js", "positionDrawer")).runInContext(p.ctx); // the real one, over page()'s spy
+  p.run("dockMeasure = () => ({ avail: 1660, left: 0 }); var paintDrawerSize = () => {}; paintDrawerLayout(1660, { dockShare: 0.75 })");
+  for (const id of ["drawer-edge", "drawer-split"]) {
+    let dragging = true;
+    p.els[id] = Object.assign(fake(id), { classList: { contains: () => dragging } });
+    p.run("paintDrawerLayout(1660, { dockShare: 0.75 }); positionDrawer()");
+    assert.equal(p.run("dockDrawn.dockW"), 1245, id);
+    dragging = false;
+    p.run("positionDrawer()");
+    assert.equal(p.run("dockDrawn.dockW"), 1080, id);
+  }
 });
 
 // --- the pin -----------------------------------------------------------------------------------------------------
@@ -373,7 +543,7 @@ test("the Explorer button on the strip puts focus inside the column: a tree row,
     const mk = (id, shown) => ({ id, getClientRects: () => (shown ? [1] : []), focus() { focused.push(id); } });
     const row = hasRow ? mk("row", true) : null;
     const els = { "drawer-tree": { querySelector: () => row }, "drawer-goto-in": mk("goto", gotoShown), "drawer-x": mk("x", true) };
-    const ctx = vm.createContext({ $: (id) => els[id], dockTreeReveal() {} });
+    const ctx = vm.createContext({ $: (id) => els[id], dockTreeReveal() {}, dockExplorerChoose() {} });
     new vm.Script(fnSource("app.js", "dockStripOpen")).runInContext(ctx);
     ctx.dockStripOpen();
     return focused;

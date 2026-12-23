@@ -189,3 +189,10 @@ test("goStep: arrows skip the heading row", () => {
   assert.equal(d.goStep([], -1, 1), -1);
   assert.equal(d.goStep(d.goRows([], [], "/w"), 0, 1), -1);
 });
+
+test("drawerTreeWaits: a session neither the list nor its tab can place yet has no tree to show (#480)", () => {
+  assert.strictEqual(d.drawerTreeWaits("s1", "", false), true, "not listed, no folder");
+  assert.strictEqual(d.drawerTreeWaits("s1", "", true), false, "listed with no folder: there is nothing to wait for");
+  assert.strictEqual(d.drawerTreeWaits("s1", "/w", false), false);
+  assert.strictEqual(d.drawerTreeWaits(null, "", false), false, "a dock of no session");
+});

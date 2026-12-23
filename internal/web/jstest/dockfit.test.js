@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { DOCK_FLOORS, DOCK_FULL_TREE_MAX, DOCK_EDITOR_DEFAULT, DOCK_TREE_ONLY, dockLayout, dockTreeLayout, dockFullLayout } = require("../static/dockfit.js");
+const { DOCK_FLOORS, DOCK_FULL_TREE_MAX, DOCK_EDITOR_DEFAULT, DOCK_EDITOR_WANT, DOCK_EDITOR_MAX, DOCK_TERM_WANT, DOCK_TREE_ONLY, dockLayout, dockTreeLayout, dockFullLayout } = require("../static/dockfit.js");
 
 const F = DOCK_FLOORS;
 const MIN_DOCK = F.editor + F.strip; // the smallest usable dock: editor floor + the folded explorer strip
@@ -14,42 +14,80 @@ test("DOCK_FLOORS are the spec's values as ruling R12 set them (editor 400, term
   assert.deepEqual(F, { termComfy: 360, termFloor: 270, editor: 400, tree: 200, strip: 36, split: 5 });
 });
 
-test("nothing stored: the editor opens at 440 beside the tree's own width, and the pane keeps the rest", () => {
-  assert.equal(DOCK_EDITOR_DEFAULT, 440);
-  assert.equal(DOCK_TREE_ONLY, 248);
-  assert.deepEqual(dockLayout({ avail: 1190, cols: 1, dockShare: null, treeShare: null }), {
-    dockW: 693, treeW: 248, editorW: 440, treeFolded: false, full: false,
-  });
-  assert.deepEqual(dockLayout({ avail: 2000, cols: 1 }), dockLayout({ avail: 1190, cols: 1 }), "a wider window gives its room to the pane");
+// --- nothing stored: the editor's width follows the window (#483, founder 2026-12-23; it replaces a fixed 440 px) -------
+
+test("the numbers: 80 columns of code, no more than about 115, and a terminal of about 78 columns before the editor takes more", () => {
+  assert.deepEqual([DOCK_EDITOR_DEFAULT, DOCK_EDITOR_WANT, DOCK_EDITOR_MAX, DOCK_TERM_WANT, DOCK_TREE_ONLY], [440, 657, 960, 580, 248]);
 });
 
-test("nothing stored: the tree beside the file is as wide as the user made it on its own", () => {
-  assert.deepEqual(dockLayout({ avail: 1190, cols: 1, treePx: 300 }), { dockW: 745, treeW: 300, editorW: 440, treeFolded: false, full: false });
+test("nothing stored, 1440 (1143 for the pane and the dock): the explorer folds, the editor has 80 columns, the terminal keeps its width", () => {
+  assert.deepEqual(dockLayout({ avail: 1143, cols: 1 }), { dockW: 693, treeW: F.strip, editorW: 657, treeFolded: true, full: false });
+});
+
+test("nothing stored, 1920: one pane has the explorer open beside a 790 px editor; two panes fold it and keep their own width", () => {
+  assert.deepEqual(dockLayout({ avail: 1623, cols: 1 }), { dockW: 1043, treeW: 248, editorW: 790, treeFolded: false, full: false });
+  assert.deepEqual(dockLayout({ avail: 1623, cols: 2 }), { dockW: 693, treeW: F.strip, editorW: 657, treeFolded: true, full: false });
+});
+
+test("nothing stored, 2560: the editor stops at its widest and the pane has the rest", () => {
+  assert.deepEqual(dockLayout({ avail: 2263, cols: 1 }), { dockW: 1213, treeW: 248, editorW: DOCK_EDITOR_MAX, treeFolded: false, full: false });
+  assert.equal(dockLayout({ avail: 3000, cols: 1 }).dockW, 1213);
+});
+
+test("nothing stored: the editor's extra room is only what the terminals have above their wanted width", () => {
+  for (const cols of [1, 2]) for (let avail = 900; avail <= 3200; avail += 11) {
+    const r = dockLayout({ avail, cols });
+    if (r.full || r.dockW <= DOCK_EDITOR_DEFAULT + F.split + DOCK_TREE_ONLY) continue;
+    assert.ok(avail - r.dockW >= cols * DOCK_TERM_WANT, JSON.stringify({ avail, cols, r }));
+  }
+});
+
+test("the explorer gives its width down to its minimum before it folds, and folds exactly under 862", () => {
+  const at = (dockW, o) => dockLayout(Object.assign({ avail: 2000, cols: 1, dockShare: dockW / 2000 }, o));
+  assert.deepEqual(at(910), { dockW: 910, treeW: 248, editorW: 657, treeFolded: false, full: false });
+  assert.deepEqual(at(880), { dockW: 880, treeW: 218, editorW: 657, treeFolded: false, full: false });
+  assert.deepEqual(at(862), { dockW: 862, treeW: F.tree, editorW: 657, treeFolded: false, full: false });
+  assert.deepEqual(at(861), { dockW: 861, treeW: F.strip, editorW: 825, treeFolded: true, full: false });
+});
+
+test("explorer: open by hand it stays open beside a narrower editor, down to the editor's floor; folded by hand it stays folded", () => {
+  assert.deepEqual(dockLayout({ avail: 1143, cols: 1, explorer: "open" }), { dockW: 693, treeW: 248, editorW: 440, treeFolded: false, full: false });
+  assert.equal(dockLayout({ avail: 1000, cols: 1, explorer: "open" }).editorW, F.editor);
+  assert.equal(dockLayout({ avail: 960, cols: 1, explorer: "open" }).treeFolded, true, "600 holds no explorer: it never pushes the terminals by itself");
+  assert.deepEqual(dockLayout({ avail: 1623, cols: 1, explorer: "folded" }), { dockW: 996, treeW: F.strip, editorW: DOCK_EDITOR_MAX, treeFolded: true, full: false });
+  for (const junk of [null, undefined, "", "x", true, 1]) assert.deepEqual(dockLayout({ avail: 1143, cols: 1, explorer: junk }), dockLayout({ avail: 1143, cols: 1 }));
+});
+
+test("a stored dock width: the explorer keeps its own width, so a wider dock is a wider editor", () => {
+  const at = (dockShare) => dockLayout({ avail: 2000, cols: 1, dockShare });
+  assert.deepEqual([at(0.5).treeW, at(0.6).treeW, at(0.6).editorW - at(0.5).editorW], [248, 248, 200]);
+  assert.equal(dockLayout({ avail: 2000, cols: 1, dockShare: 0.6, treePx: 300 }).treeW, 300);
+});
+
+test("the explorer's own px win over a share, and do not move the dock", () => {
+  assert.deepEqual(dockLayout({ avail: 1660, cols: 1, explorerPx: 300, treeShare: 0.5 }), { dockW: 1080, treeW: 300, editorW: 775, treeFolded: false, full: false });
+  assert.equal(dockLayout({ avail: 1660, cols: 1, dockShare: 0.8, explorerPx: 300 }).treeW, 300);
+  assert.equal(dockFullLayout({ width: 1440, explorerPx: 420 }).treeW, 420);
+});
+
+test("the tree beside the file is as wide as the user made it on its own", () => {
+  assert.deepEqual(dockLayout({ avail: 1143, cols: 1, treePx: 300, explorer: "open" }), { dockW: 745, treeW: 300, editorW: 440, treeFolded: false, full: false });
 });
 
 test("nothing stored: the editor gives down to its 400 floor before the pane drops below its comfortable width", () => {
-  const r = dockLayout({ avail: 1020, cols: 1 });
-  assert.deepEqual(r, { dockW: 660, treeW: 248, editorW: 407, treeFolded: false, full: false });
-  assert.equal(1020 - r.dockW, F.termComfy);
-  assert.deepEqual(dockLayout({ avail: 1000, cols: 1 }), { dockW: 640, treeW: 235, editorW: 400, treeFolded: false, full: false });
-});
-
-test("a width the user set still applies", () => {
-  assert.deepEqual(dockLayout({ avail: 1190, cols: 1, dockShare: 0.62, treeShare: null }), {
-    dockW: 738, treeW: 258, editorW: 475, treeFolded: false, full: false,
-  });
+  assert.deepEqual(dockLayout({ avail: 1020, cols: 1, explorer: "open" }), { dockW: 660, treeW: 248, editorW: 407, treeFolded: false, full: false });
 });
 
 test("the line between editor and tree follows the pointer with no dock width stored: the dock keeps its width", () => {
-  const at = (treeShare) => dockLayout({ avail: 1660, cols: 1, treeShare });
+  const at = (treeShare) => dockLayout({ avail: 1660, cols: 1, treeShare, explorer: "open" });
   const start = dockLayout({ avail: 1660, cols: 1 });
-  assert.equal(start.dockW, 693);
-  for (const px of [210, 260, 288]) {
+  assert.equal(start.dockW, 1080);
+  for (const px of [210, 260, 288, 500]) {
     const r = at(px / start.dockW); // the share the drag computes, against the dock as it was at the press
-    assert.equal(r.dockW, 693, "the terminals do not move");
+    assert.equal(r.dockW, 1080, "the terminals do not move");
     assert.equal(r.treeW, px);
   }
-  assert.deepEqual([at(0.6).dockW, at(0.6).editorW], [693, F.editor], "and it stops where the editor is at its floor");
+  assert.deepEqual([at(0.7).dockW, at(0.7).editorW], [1080, F.editor], "and it stops where the editor is at its floor");
 });
 
 // --- tree only ------------------------------------------------------------------------------------------------------
@@ -125,26 +163,26 @@ test("a stored share that would make the dock too small is raised to editor floo
 });
 
 test("a tree share too big for the editor floor is clamped, and the explorer stays open", () => {
-  const r = dockLayout({ avail: 1190, cols: 1, dockShare: 0.62, treeShare: 0.6 });
+  const r = dockLayout({ avail: 1190, cols: 1, dockShare: 0.62, treeShare: 0.6, explorer: "open" });
   assert.deepEqual(r, { dockW: 738, treeW: 333, editorW: F.editor, treeFolded: false, full: false });
 });
 
 test("a tree share under the explorer minimum is raised to it on a wide screen, not folded", () => {
-  const r = dockLayout({ avail: 1190, cols: 1, dockShare: 0.62, treeShare: 0.2 }); // 148 px wanted
+  const r = dockLayout({ avail: 1190, cols: 1, dockShare: 0.62, treeShare: 0.2, explorer: "open" }); // 148 px wanted
   assert.deepEqual(r, { dockW: 738, treeW: F.tree, editorW: 533, treeFolded: false, full: false });
 });
 
-test("the explorer folds only when the dock is under 605 (tree min + split + editor floor)", () => {
+test("an explorer opened by hand folds only when the dock is under 605 (tree min + split + editor floor)", () => {
   const unfoldAt = F.tree + F.split + F.editor;
   assert.equal(unfoldAt, 605);
   // cols 1: dockShare picks the dock width directly (the terminal stays comfortable at avail 1500).
-  const at = (dockW) => dockLayout({ avail: 1500, cols: 1, dockShare: dockW / 1500, treeShare: 0.05 });
+  const at = (dockW) => dockLayout({ avail: 1500, cols: 1, dockShare: dockW / 1500, treeShare: 0.05, explorer: "open" });
   assert.deepEqual(at(604), { dockW: 604, treeW: F.strip, editorW: 568, treeFolded: true, full: false });
   assert.deepEqual(at(605), { dockW: 605, treeW: F.tree, editorW: F.editor, treeFolded: false, full: false });
 });
 
 test("a wide window keeps the explorer open and gives the editor the rest", () => {
-  assert.deepEqual(dockLayout({ avail: 2000, cols: 1, dockShare: 0.62 }), { dockW: 1240, treeW: 434, editorW: 801, treeFolded: false, full: false });
+  assert.deepEqual(dockLayout({ avail: 2000, cols: 1, dockShare: 0.62 }), { dockW: 1240, treeW: 248, editorW: 987, treeFolded: false, full: false });
 });
 
 test("full mode reports no dock, so a caller cannot size a panel from it by mistake", () => {
@@ -192,8 +230,13 @@ test("treeOpen: an editor under 260 beside the open column is full mode", () => 
   });
 });
 
+test("treeOpen: an explorer that folded to give the editor its 80 columns opens inside the dock, and the terminals do not move", () => {
+  assert.deepEqual(dockLayout({ avail: 1143, cols: 1, treeOpen: true }), { dockW: 693, treeW: 248, editorW: 440, treeFolded: false, full: false });
+  assert.equal(dockLayout({ avail: 1623, cols: 1, explorer: "folded", treeOpen: true }).treeW, 248);
+});
+
 test("treeOpen changes nothing when the explorer is not folded, or when nothing fits", () => {
-  for (const args of [{ avail: 1190, cols: 1 }, { avail: 2000, cols: 1 }, { avail: 1500, cols: 1, dockShare: 0.9 }, { avail: 1400, cols: 2 }]) {
+  for (const args of [{ avail: 1623, cols: 1 }, { avail: 2000, cols: 1 }, { avail: 1500, cols: 1, dockShare: 0.9 }, { avail: 2400, cols: 2 }]) {
     const plain = dockLayout(args);
     assert.equal(plain.treeFolded, false, JSON.stringify(args));
     assert.deepEqual(dockLayout({ ...args, treeOpen: true }), plain, JSON.stringify(args));
@@ -251,8 +294,9 @@ test("invariants hold across widths, column counts and stored shares", () => {
     for (const cols of [1, 2]) {
       for (const dockShare of shares) {
         for (const treeShare of trees) {
-          const r = dockLayout({ avail, cols, dockShare, treeShare });
-          const ctx = JSON.stringify({ avail, cols, dockShare, treeShare, r });
+          for (const explorer of [null, "open", "folded"]) {
+          const r = dockLayout({ avail, cols, dockShare, treeShare, explorer });
+          const ctx = JSON.stringify({ avail, cols, dockShare, treeShare, explorer, r });
           // Full exactly when the smallest dock cannot be had with the terminals at their hard floor.
           assert.equal(r.full, avail - cols * F.termFloor < MIN_DOCK, ctx);
           if (r.full) continue;
@@ -263,12 +307,14 @@ test("invariants hold across widths, column counts and stored shares", () => {
           assert.ok(r.dockW >= MIN_DOCK, ctx);
           assert.ok(Number.isInteger(r.dockW) && Number.isInteger(r.treeW) && Number.isInteger(r.editorW), ctx);
           assert.equal(r.dockW, r.treeW + (r.treeFolded ? 0 : F.split) + r.editorW, "the parts add up to the dock: " + ctx);
-          // The explorer folds exactly when the dock is too narrow for tree min + split + editor floor.
-          assert.equal(r.treeFolded, r.dockW < unfoldAt, ctx);
+          // By itself the explorer is open exactly when the editor has its 80 columns beside it; by hand, when it fits at all.
+          assert.equal(r.treeFolded, explorer === "folded" || r.dockW < (explorer === "open" ? unfoldAt : F.tree + F.split + DOCK_EDITOR_WANT), ctx);
+          if (explorer === null && !r.treeFolded) assert.ok(r.editorW >= DOCK_EDITOR_WANT, ctx);
           if (r.treeFolded) assert.equal(r.treeW, F.strip, ctx);
           else assert.ok(r.treeW >= F.tree, "an open explorer keeps its minimum: " + ctx);
           // The terminals go below comfort only once the dock is at its smallest.
           if (term < F.termComfy) assert.equal(r.dockW, MIN_DOCK, "squeezed while the dock could still shrink: " + ctx);
+          }
         }
       }
     }
@@ -278,28 +324,30 @@ test("invariants hold across widths, column counts and stored shares", () => {
 
 // --- Full mode: the dock is the whole pane area ---------------------------------------------------------------
 
-test("full mode at 1100 wide: the explorer takes its default share up to the 300 px cap and the editor the rest", () => {
+test("full mode: the explorer takes its default share up to the 300 px cap while the editor keeps 80 columns, and the editor the rest", () => {
   // 35% of 1100 is 385; mockup B5 shows an explorer of about 260 in Full mode, so the default is capped at 300.
   assert.equal(DOCK_FULL_TREE_MAX, 300);
   assert.deepEqual(dockFullLayout({ width: 1100 }), { treeW: 300, editorW: 795, treeFolded: false });
-  assert.deepEqual(dockFullLayout({ width: 1100 }), dockFullLayout({ width: 1100, treeShare: null }));
   assert.equal(dockFullLayout({ width: 1440 }).treeW, 300, "1440 wide, a forced-Full pane area: still 300 (it was 486)");
   assert.equal(dockFullLayout({ width: 2400 }).treeW, 300);
+  assert.deepEqual(dockFullLayout({ width: 900 }), { treeW: 238, editorW: 657, treeFolded: false });
 });
 
-test("full mode: below the cap the default share is what it was, and the cap is not a floor", () => {
-  assert.equal(dockFullLayout({ width: 857 }).treeW, 300, "35% of 857 rounds to 300");
-  assert.equal(dockFullLayout({ width: 800 }).treeW, 280);
-  assert.equal(dockFullLayout({ width: 700 }).treeW, 245);
-  assert.equal(dockFullLayout({ width: 605 }).treeW, F.tree, "the explorer minimum still holds (212 wanted)");
-  assert.equal(dockFullLayout({ width: 560 }).treeFolded, true);
+test("full mode: under 862 it folds by itself, opened by hand it stays down to 605, and folded by hand it stays folded (#483)", () => {
+  assert.equal(dockFullLayout({ width: 862 }).treeW, F.tree);
+  assert.deepEqual(dockFullLayout({ width: 861 }), { treeW: F.strip, editorW: 825, treeFolded: true });
+  assert.equal(dockFullLayout({ width: 800, explorer: "open" }).treeW, 280);
+  assert.equal(dockFullLayout({ width: 605, explorer: "open" }).treeW, F.tree, "the explorer minimum still holds (212 wanted)");
+  assert.deepEqual(dockFullLayout({ width: 604, explorer: "open" }), { treeW: F.strip, editorW: 568, treeFolded: true });
+  assert.deepEqual(dockFullLayout({ width: 1440, explorer: "folded" }), { treeW: F.strip, editorW: 1404, treeFolded: true });
+  assert.equal(dockFullLayout({ width: 1440, explorer: "folded", treeOpen: true }).treeW, 300);
 });
 
 test("full mode: a share the user dragged is theirs, the cap is only the default's (the splitter can widen it)", () => {
-  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.5 }).treeW, 550);
-  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.4 }).treeW, 440);
-  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.15 }).treeW, 200, "the minimum, as ever");
-  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.25 }).treeW, 275, "and a share under the cap is honoured as it is");
+  const at = (treeShare) => dockFullLayout({ width: 1100, treeShare, explorer: "open" }).treeW;
+  assert.deepEqual([at(0.5), at(0.4), at(0.15), at(0.25), at(0.05)], [550, 440, 200, 275, F.tree]);
+  assert.equal(at(0.75), 1100 - F.split - F.editor, "what leaves the editor its floor");
+  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.5 }).treeW, 438, "a share stored before, and nothing chosen: the editor keeps its 80 columns");
 });
 
 test("full mode: omitted, null and junk shares are the default share", () => {
@@ -307,20 +355,6 @@ test("full mode: omitted, null and junk shares are the default share", () => {
   assert.deepEqual(dockFullLayout({ width: 1100 }), dflt);
   assert.deepEqual(dockFullLayout({ width: 1100, treeShare: "wide" }), dflt);
   assert.deepEqual(dockFullLayout({ width: 1100, treeShare: NaN }), dflt);
-});
-
-test("full mode: a stored share is held between the explorer minimum and what leaves the editor its floor", () => {
-  assert.equal(dockFullLayout({ width: 1100, treeShare: 0.05 }).treeW, F.tree);
-  const r = dockFullLayout({ width: 1100, treeShare: 0.75 });
-  assert.equal(r.treeW, 1100 - F.split - F.editor);
-  assert.equal(r.editorW, F.editor);
-});
-
-test("full mode folds the explorer exactly when tree + splitter + editor floor do not fit", () => {
-  const at = F.tree + F.split + F.editor;
-  assert.equal(dockFullLayout({ width: at }).treeFolded, false);
-  assert.equal(dockFullLayout({ width: at - 1 }).treeFolded, true);
-  assert.deepEqual(dockFullLayout({ width: at - 1 }), { treeW: F.strip, editorW: at - 1 - F.strip, treeFolded: true });
 });
 
 test("full mode: a click on the strip opens the explorer at its minimum, however short the editor is left", () => {

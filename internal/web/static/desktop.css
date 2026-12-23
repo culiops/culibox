@@ -466,6 +466,13 @@
   .ph-shell[hidden] { display: none; }
   /* The button holds its words and the plus glyph: wide shows the words, the compact rule below swaps them. */
   .ph-sh-i { display: none; }
+  /* Shells N (#482): the same button while running shells are not on screen, its count in a raised chip, and the arrow beside
+     it, which opens the menu. Neutral: hidden shells ask for nothing, and amber means "needs you". */
+  .ph-shn {
+    padding: 0 5px; font: var(--w-medium) var(--t-xs)/16px var(--font-ui); font-variant-numeric: tabular-nums;
+    background: var(--raise); border-radius: var(--r-chip);
+  }
+  .ph-sh-more { flex: none; margin-left: -2px; }
   /* ⋯ ⛶ × keep their 24px at all times and only fade in while the header is hovered or holds focus,
      so the pointer entering never moves the header (F18: the meta's room is the same in or out).
      No pointer-events while they are invisible, so a click cannot land on an icon nobody sees;
@@ -551,6 +558,32 @@
      columns at 701px. */
   @container (max-width: 210px) {
     .ph-shell { display: none; }
+  }
+  /* Shells N is wider than + Shell, so while it is drawn each step above comes that much earlier (.ph-shells: the button exists
+     only then, and a pane this narrow draws it with no arrow). The words with their count take about 18px more than "+ Shell",
+     the glyph with its count about 10px more than the plus, and a two-figure count 7px on top. */
+  @container (max-width: 554px) {
+    .cell-bar:has(.ph-shells) .ph-sep { display: none; }
+    .cell-bar:has(.ph-shells) .ph-tab, .cell-bar:has(.ph-shells) .ph-files { padding: 0 5px; }
+    .ph-shells { font-size: 0; padding: 0 5px; gap: 3px; }
+    .ph-shells .ph-sh-i { display: block; }
+    .ph-shells .ph-shn { padding: 0; background: transparent; }
+  }
+  @container (max-width: 464px) {
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 438px) {
+    .cell-bar:has(.ph-shells) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 330px) {
+    .cell-bar:has(.ph-shells) .ph-tabs, .cell-bar:has(.ph-shells) .ph-files { display: none; }
+  }
+  @container (max-width: 228px) {
+    .ph-shells { display: none; }
   }
   /* The tier chip's glyph costs the name 14px (11 + the 3px gap). In a pane under 262px (243px of content box) with the tab
      switcher, that is where "agent-box ▾ · 2" ellipsized where it did not before (measured 227-255px). The chip's word still names the tier;
@@ -754,9 +787,10 @@
     flex: 0 0 var(--dr-tree, 35%); min-width: 0; min-height: 0;
     display: flex; flex-direction: column; border-left: 1px solid var(--line);
   }
-  /* Zero net width (the negative margins): it straddles the explorer's border. */
+  /* Zero net width (the negative margins): it straddles the explorer's border. Above Monaco's diff overview (z-index 9, its
+     viewport 10), which in Changes would cover the half of it that lies over the editor. */
   .dr-split {
-    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 2;
+    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 11;
     cursor: col-resize; touch-action: none;
   }
   /* Narrow dock: the explorer is folded to a 36px icon strip (Explorer, Changes with a count, Go to file); the column
@@ -768,6 +802,8 @@
     background: var(--panel); border-left: 1px solid var(--line); color: var(--muted);
   }
   .dr-strip .btn { position: relative; flex: none; }
+  /* New file writes into the tree's root: none on a read-only one, and none while the session's folder is not the one shown. */
+  #drawer-strip-newfile[hidden], #drawer[data-noroot="1"] #drawer-strip-newfile { display: none; }
   .dr-count {
     position: absolute; right: 0; bottom: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
     background: var(--accent); color: var(--on-fill); font: var(--w-semibold) var(--t-xs)/14px var(--font-ui); text-align: center;
@@ -813,10 +849,11 @@
   #drawer-goto-in:placeholder-shown { padding-right: 56px; }
   .dr-goto .btn { flex: none; }
   #dock-newfile[hidden] { display: none; }
-  /* The explorer column the folded strip opened is transient (Esc folds it): its top row carries a visible fold control,
-     drawn only then (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
-  #drawer-tree-fold { display: none; flex: none; }
-  #drawer[data-tree-open="1"] #drawer-tree-fold { display: inline-flex; }
+  /* The explorer beside an editor folds with a control in its top row (#483). With no file open (data-only) the explorer is
+     the whole dock, which the dock's own Close puts away, so there the control is drawn only for a column the folded strip
+     opened for the moment (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
+  #drawer-tree-fold { flex: none; }
+  #drawer[data-only="1"]:not([data-tree-open="1"]) #drawer-tree-fold { display: none; }
   #drawer-goto-in {
     flex: 1 1 auto; min-width: 0; width: 100%; box-sizing: border-box; padding: 4px 7px; font: var(--t-sm) var(--font-ui);
     color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl);
@@ -852,9 +889,9 @@
     background: var(--panel); border: 1px solid var(--line); box-shadow: 0 8px 20px #0009;
   }
   #drawer-goto-list[hidden] { display: none; }
-  /* No root, no field: only the fold control stays, and only while the column is the strip's transient open. */
+  /* No root, no field: only the fold control stays, where it is drawn at all. */
   #drawer[data-noroot="1"] .dr-goto > :not(#drawer-tree-fold) { display: none; }
-  #drawer[data-noroot="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
+  #drawer[data-noroot="1"][data-only="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
   #drawer[data-noroot="1"] #drawer-tree-fold { margin-left: auto; }
   /* --- the explorer's Changes section and root header (spec 5.4) -------------------------------------------- */
   /* The section sits between the top row and the tree and is as tall as its rows, up to 45% of the column, then its list

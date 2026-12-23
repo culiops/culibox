@@ -174,3 +174,56 @@ test("file rows carry their family even when the tree is drawn with the dock clo
   const fams = p.run('ftTreeEl.querySelectorAll(".ft-node").map((r) => ftRowPaths.get(r) + "=" + (r.dataset.fam || ""))');
   assert.deepStrictEqual(fams, ["/w/tf=", "/w/tf/main.tf=tf", "/w/Dockerfile=build", "/w/notes.txt="]);
 });
+
+// #480: the tree on screen belongs to the root it names. Another root's rows go at once, however slow the new listing is; a
+// refresh of the same root keeps its rows until the new ones are here.
+test("a new root takes the old root's rows away before its listing answers; a refresh keeps them (#480)", async () => {
+  const p = tree();
+  p.run('setFtRoot("/a"); ftLoadRoot();');
+  await settle();
+  await p.answer("/a", [file("one.txt")]);
+  assert.deepStrictEqual(p.shown(), ["/a/one.txt"]);
+  p.run("ftLoadRoot({ fresh: true });");
+  await settle();
+  assert.deepStrictEqual(p.shown(), ["/a/one.txt"], "the same root, still listing: no flash");
+  await p.answer("/a", [file("one.txt"), file("two.txt")]);
+  assert.deepStrictEqual(p.shown(), ["/a/one.txt", "/a/two.txt"]);
+  p.run('setFtRoot("/b"); ftLoadRoot();');
+  await settle();
+  assert.deepStrictEqual(p.shown(), [], "/a's rows never stand under /b");
+  await p.answer("/b", [file("three.txt")]);
+  assert.deepStrictEqual(p.shown(), ["/b/three.txt"]);
+});
+
+test("back to the first root while the second still lists: the first's rows are listed again, not left empty (#480)", async () => {
+  const p = tree();
+  p.run('setFtRoot("/a"); ftLoadRoot();');
+  await settle();
+  await p.answer("/a", [file("one.txt")]);
+  p.run('setFtRoot("/b"); ftLoadRoot();');
+  await settle();
+  p.run('setFtRoot("/a"); ftLoadRoot();');
+  await settle();
+  await p.answer("/a", [file("one.txt")]);
+  await p.answer("/b", [file("three.txt")]);
+  assert.deepStrictEqual(p.shown(), ["/a/one.txt"]);
+});
+
+test("a changed list of workspace roots roots the tree again; the first list and an unchanged one do not (#480)", async () => {
+  const p = tree();
+  p.run("var synced = 0; function dockTreeResync() { synced++; } var window = { WORKSPACE_ROOTS: undefined, HOME_DIR: '/h' };");
+  const load = async (paths) => {
+    p.run("var done = loadWorkspaceRoots();");
+    await settle();
+    const l = p.st.lists.find((x) => !x.done);
+    l.done = true;
+    l.resolve({ roots: paths.map((x) => ({ path: x })) });
+    await settle();
+  };
+  await load(["/h"]);
+  assert.strictEqual(p.run("synced"), 0, "the page's first list: initFileTree roots the tree itself");
+  await load(["/h"]);
+  assert.strictEqual(p.run("synced"), 0, "nothing changed");
+  await load(["/h", "/srv/x"]);
+  assert.strictEqual(p.run("synced"), 1);
+});

@@ -197,3 +197,21 @@ test("the tree-only edge: the pointer and the arrow keys give px, ArrowLeft grow
   assert.equal(d.stepTreeOnly(248, "End"), d.TREE_ONLY_MAX);
   assert.equal(d.stepTreeOnly(248, "a"), null);
 });
+
+test("explorer: what the user chose is kept, anything else is absent, so the layout decides (#483)", () => {
+  assert.equal(d.normalizeDrawerSize({ explorer: "open" }).explorer, "open");
+  assert.equal(d.normalizeDrawerSize({ explorer: "folded" }).explorer, "folded");
+  for (const junk of [undefined, null, "", "x", true, 1, {}]) assert.ok(!("explorer" in d.normalizeDrawerSize({ explorer: junk })), String(junk));
+});
+
+test("explorerPx: the dragged explorer's px, held to 200..2000, absent until then", () => {
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 300.4 }).explorerPx, 300);
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 12 }).explorerPx, 200);
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 1e9 }).explorerPx, 2000);
+  for (const junk of [undefined, null, "300", NaN]) assert.ok(!("explorerPx" in d.normalizeDrawerSize({ explorerPx: junk })), String(junk));
+});
+
+test("stepExplorer: ArrowLeft widens, ArrowRight narrows from the drawn px, whatever part of the dock that is", () => {
+  assert.deepEqual([d.stepExplorer(300, "ArrowLeft"), d.stepExplorer(216, "ArrowRight"), d.stepExplorer(205, "ArrowRight")], [316, 200, 200]);
+  assert.deepEqual([d.stepExplorer(300, "Home"), d.stepExplorer(300, "End"), d.stepExplorer(300, "a")], [200, 2000, null]);
+});

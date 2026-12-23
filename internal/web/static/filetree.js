@@ -97,6 +97,7 @@ const ROW_MENU_LABELS = {
   copycontents: "Copy contents",
   download: "Download",
   downloaddir: "Download .tar.gz",
+  newfile: "New file here\u2026",
   newdir: "New folder here\u2026",
   rename: "Rename\u2026",
   delete: "Delete\u2026",
@@ -109,9 +110,9 @@ function rowMenuLabel(id, isDir) {
 // terminal next door is where these paths are going, and inserting at the prompt
 // is the shortest route there. Copy is second because composing a command by
 // hand means typing `cat ` BEFORE the path. Then Download and, on a folder, New
-// folder here, then past a second rule the destructive pair. A read-only listing
-// keeps only what reads: no New folder here, Rename or Delete, and not the rule
-// that fenced them off.
+// file here and New folder here, then past a second rule the destructive pair. A
+// read-only listing keeps only what reads: no New file, New folder, Rename or
+// Delete, and not the rule that fenced them off.
 //
 // `noInsert` (the phone: insertOffered) leaves out Insert path at prompt: the tree is on the Files screen there, which hides
 // every terminal, so insertDecision refuses it every time. Left out, it is one action fewer to try; omitted, the menu is
@@ -127,19 +128,19 @@ function rowMenuIds(o) {
   if (!o.isDir && !o.isImage) ids.push("copycontents");
   ids.push(null, "download");
   if (o.readOnly) return ids;
-  if (o.isDir) ids.push("newdir");
+  if (o.isDir) ids.push("newfile", "newdir");
   ids.push(null, "rename", "delete"); // destructive actions sit past a second rule
   return ids;
 }
 
 // The row menu on desktop is the kit menu (kitmenu.js), whose rows come in groups with a hairline between
-// two groups: the path actions (where the text is going next door), then Download and New folder here, then
+// two groups: the path actions (where the text is going next door), then Download, New file here and New folder here, then
 // Rename and Delete each alone: the destructive one is always last, after a rule. ftMenuGroups regroups
 // rowMenuIds' list (the phone keeps that list and its rules) into those, dropping what the listing leaves out,
 // and ids it does not know.
 const ROW_MENU_GROUPS = [
   ["insert", "copy", "copyrel", "copycontents"],
-  ["download", "newdir"],
+  ["download", "newfile", "newdir"],
   ["rename"],
   ["delete"],
 ];
@@ -149,7 +150,7 @@ function ftMenuGroups(ids) {
 // The icon of each row (kitmenu.js menuIconSvg kinds, ICON_MENU keys): a vendored glyph, never a font's.
 const ROW_MENU_ICONS = {
   insert: "insert", copy: "copy", copyrel: "copy", copycontents: "copy",
-  download: "download", newdir: "folder-plus", rename: "rename", delete: "delete",
+  download: "download", newfile: "file-plus", newdir: "folder-plus", rename: "rename", delete: "delete",
 };
 
 // ftKeyAction: what a key does on the tree row `at` (F68). `rows` is every visible row in order,
@@ -257,7 +258,7 @@ function ftRootIsReadOnly() { return ftRootReadOnly; }
 // display rules (desktop.css gives the dock's button its own); refresh and the
 // palette stay.
 function ftApplyReadOnly(ro) {
-  for (const id of ["ft-newdir", "ft-upload", "dock-newfile"]) {
+  for (const id of ["ft-newdir", "ft-newfile", "ft-upload", "dock-newfile", "drawer-strip-newfile"]) {
     const el = document.getElementById(id);
     if (el) el.hidden = !!ro;
   }
@@ -605,7 +606,7 @@ async function ftRenderDir(path, container, prefix, st) {
       // a preview tab, which the next single click replaces, and a double-click
       // keeps the tab. Mobile: openFile, and a double-click does nothing more.
       row.onclick = () => {
-        if (ftDocked()) { ftSelect(row); drawerShowFile(full); }
+        if (ftDocked()) { ftSelect(row); dockOpenFromTree(() => drawerShowFile(full)); }
         else openFile(full);
       };
       // The two clicks of a double-click already selected the row: selecting again changes nothing.
@@ -639,6 +640,8 @@ let ftLoading = Promise.resolve(); // settles when the newest ftLoadRoot has fin
 // refresh), so git status must be re-read rather than reused.
 // done() of the live tree's "Loading…" line for the root load now in flight (null when none).
 let ftLoadingLine = null;
+// The root whose rows are in the live tree, null when none are.
+let ftDrawnRoot = null;
 async function ftLoadRoot(opts) {
   if (!ftRootSel || !ftTreeEl) return;
   const gen = ++ftGen;
@@ -652,6 +655,13 @@ async function ftLoadRoot(opts) {
     // whatever it shows now.
     // One line at a time: a load that starts while an older one is still listing takes over its line.
     if (ftLoadingLine) ftLoadingLine();
+    // Another root's rows never stand under this one's name, however slow the listing is (#480). A refresh of the same root
+    // keeps its rows until the new ones are here, so it does not flash.
+    const root = ftRoot();
+    if (ftDrawnRoot !== null && ftDrawnRoot !== root) {
+      ftTreeEl.replaceChildren();
+      ftDrawnRoot = null;
+    }
     const done = pendingRegion(ftTreeEl, "Loading…");
     ftLoadingLine = done;
     const st = { rows: [], defer: [] };
@@ -667,6 +677,7 @@ async function ftLoadRoot(opts) {
     ftRootReadOnly = ro === true;
     ftApplyReadOnly(ftRootReadOnly);
     ftTreeEl.replaceChildren(...box.childNodes);
+    ftDrawnRoot = root;
     // A status that landed while the rows were drawn off the page painted the old ones: these get its marks now.
     if (typeof gitRepaintRows === "function") gitRepaintRows();
     // A refresh asks again what the agent has changed since (Files drawer only).
@@ -738,6 +749,7 @@ function openRowMenu(anchor, path, name, isDir, readOnly, at) {
     copyrel: () => copyPath(relativeTo(ftRoot(), path)),
     copycontents: () => copyContents(path, name),
     download: () => downloadPath(path, isDir),
+    newfile: () => promptNewFile(path),
     newdir: () => promptMkdir(path),
     rename: () => promptRename(path, name),
     delete: () => confirmDelete(path, name, isDir),
@@ -939,13 +951,15 @@ async function promptMkdir(dir) {
   ftLoadRoot({ fresh: true });
 }
 
-// promptNewFile makes an empty file in `dir` and opens it as a pinned tab of the dock, ready to be typed into (the dock's
-// New file; a quick fix, not IDE work). The server refuses a name that exists in any form, so a duplicate is told apart
+// promptNewFile makes an empty file in `dir` and opens it as a pinned tab of the dock, ready to be typed into (New file at the
+// top of the explorer, on its folded strip, in a folder's menu and on the phone's Files screen; a quick fix, not IDE work). The
+// dialog names the folder: those places do not all create in the same one. The server refuses a name that exists in any form, so a duplicate is told apart
 // from a bad name by its 409. The tree is read again first, so the new row is there when the tab opens.
 async function promptNewFile(dir) {
   if (!dir) return;
   const name = await askPrompt({
     title: "New file",
+    body: "In " + shortPath(dir),
     label: "File name",
     placeholder: "notes.md",
     confirmLabel: "Create",
@@ -1082,7 +1096,12 @@ async function loadWorkspaceRoots() {
     const v = await api("/api/workspace-roots");
     const rows = v && Array.isArray(v.roots) ? v.roots : [];
     const roots = rows.filter((r) => r && typeof r.path === "string" && r.path && r.available !== false).map((r) => r.path);
-    if (roots.length) window.WORKSPACE_ROOTS = roots;
+    if (!roots.length) return;
+    const had = Array.isArray(window.WORKSPACE_ROOTS) ? window.WORKSPACE_ROOTS.join("\n") : null;
+    window.WORKSPACE_ROOTS = roots;
+    // A session's folder may be browsable only now: its tree takes the place of the one it could not have (#480). Not for the
+    // page's first list: initFileTree roots the tree right after it.
+    if (had !== null && had !== roots.join("\n") && typeof dockTreeResync === "function") dockTreeResync();
   } catch (_) { /* keep the roots the page holds */ }
 }
 
@@ -1505,6 +1524,8 @@ async function initFileTree() {
   // New folder in the root currently shown: no row can reach the root itself.
   const newdir = document.getElementById("ft-newdir");
   if (newdir) newdir.onclick = () => promptMkdir(ftRoot());
+  const newfile = document.getElementById("ft-newfile"); // the phone's
+  if (newfile) newfile.onclick = () => promptNewFile(ftRoot());
 
   // One document-level closer for the row menu, like the spawn menu's.
   document.addEventListener("click", (e) => {

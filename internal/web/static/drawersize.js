@@ -22,6 +22,7 @@ const SPLIT_STEP = 0.02;
 const TREE_ONLY_MIN = 200;
 const TREE_ONLY_MAX = 480;
 const TREE_ONLY_STEP = 16;
+const EXPLORER_MAX = 2000; // beside an editor the layout holds it to what leaves the editor its floor; this only bounds what is stored
 
 function splitBounds(kind) {
   return kind === "width" ? [DRAWER_W_MIN, DRAWER_W_MAX] : [TREE_MIN, TREE_MAX];
@@ -40,9 +41,15 @@ function clampTreeOnly(px) {
   return Math.min(TREE_ONLY_MAX, Math.max(TREE_ONLY_MIN, Math.round(px)));
 }
 
-// normalizeDrawerSize: anything a stored value may hold → {width, tree, only?}.
+function clampExplorer(px) {
+  return Math.min(EXPLORER_MAX, Math.max(TREE_ONLY_MIN, Math.round(px)));
+}
+
+// normalizeDrawerSize: anything a stored value may hold → {width, tree, only?, explorer?, explorerPx?}.
 // width null means "never resized": the dock takes its default (dockfit.js). `only` is there only once the user has set the
-// tree-only width.
+// tree-only width, `explorer` ("open" or "folded") only once the user chose other than what the layout does by itself.
+// `explorerPx` is the explorer's width beside an editor once dragged, in px: a wider dock is then a wider editor. `tree`, a
+// share of the dock, is how it was stored before that, and is read while there is no explorerPx.
 function normalizeDrawerSize(raw) {
   const o = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const out = {
@@ -50,6 +57,8 @@ function normalizeDrawerSize(raw) {
     tree: isShare(o.tree) ? clampShare(o.tree, "tree") : TREE_DEFAULT,
   };
   if (isShare(o.only)) out.only = clampTreeOnly(o.only);
+  if (o.explorer === "open" || o.explorer === "folded") out.explorer = o.explorer;
+  if (isShare(o.explorerPx)) out.explorerPx = clampExplorer(o.explorerPx);
   return out;
 }
 
@@ -115,6 +124,15 @@ function stepTreeOnly(cur, key) {
   return dir ? clampTreeOnly((isShare(cur) ? cur : TREE_ONLY_MIN) + dir * TREE_ONLY_STEP) : null;
 }
 
+// stepExplorer: the splitter's keyboard move, from the px the explorer is drawn at, or null for a key it does not take. The
+// explorer is on the splitter's right, so ArrowLeft grows it.
+function stepExplorer(cur, key) {
+  if (key === "Home") return TREE_ONLY_MIN;
+  if (key === "End") return EXPLORER_MAX;
+  const dir = key === "ArrowLeft" ? 1 : key === "ArrowRight" ? -1 : 0;
+  return dir ? clampExplorer(cur + dir * TREE_ONLY_STEP) : null;
+}
+
 // stepWidth: the sidebar width splitter's keyboard move, in pixels. dir is +1
 // (wider) or -1 (narrower); the result stays inside min..max, and a width that is
 // not a number steps from min.
@@ -163,8 +181,8 @@ function maxEscapeRestores(s) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly,
-    normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
+    DRAWER_SIZE_KEY, DRAWER_W_MIN, DRAWER_W_MAX, TREE_DEFAULT, TREE_MIN, TREE_MAX, TREE_ONLY_MIN, TREE_ONLY_MAX, treeOnlyFromPointer, stepTreeOnly, stepExplorer,
+    clampExplorer, normalizeDrawerSize, loadDrawerSize, saveDrawerSize,
     drawerWidthFromPointer, treeRatioFromPointer, stepSplit, stepWidth, widthKeyDir, splitAria, maxEscapeRestores, ESC_OWNERS, escOwnedBy,
   };
 }

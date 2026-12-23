@@ -57,7 +57,7 @@ test("no key is spelled as a literal in any static script", () => {
 
 test("the shell-below titles in tabs.js come from the registry", () => {
   const tabs = read("tabs.js");
-  assert.equal((tabs.match(/shortcutHint\("shell\.below", IS_MAC\)/g) || []).length, 2);
+  assert.equal((tabs.match(/shortcutHint\("shell\.below", IS_MAC\)/g) || []).length, 3); // + Shell, the phone strip's +sh, the shells menu's New shell
 });
 
 test("no key is spelled as a literal in the app.js hint functions", () => {

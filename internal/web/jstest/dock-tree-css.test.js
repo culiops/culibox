@@ -208,12 +208,12 @@ test("T2: a family colour applies to a file's icon only; the phone's app.css kno
   assert.ok(!/\.dir\[data-fam|data-fam[^\]]*\]\s*>\s*\.ft-name/.test(css));
 });
 
-test("the explorer column has a fold control for the strip's transient open, shown only then", () => {
+test("the explorer column has a fold control beside an editor (#483); with only the tree, for the strip's transient open alone", () => {
   const html = read("index.html");
   const goto = html.slice(html.indexOf('class="dr-goto"'), html.indexOf('class="dr-tnote"'));
   assert.match(goto, /<button id="drawer-tree-fold" type="button" class="btn btn-ghost btn-icon btn-sm"[^>]*aria-label="Fold the explorer"/);
-  assert.match(rulesFor(css, "#drawer-tree-fold"), /display:\s*none/);
-  assert.match(rulesFor(css, '#drawer[data-tree-open="1"] #drawer-tree-fold'), /display:\s*inline-flex/);
+  assert.doesNotMatch(rulesFor(css, "#drawer-tree-fold"), /display/);
+  assert.match(rulesFor(css, '#drawer[data-only="1"]:not([data-tree-open="1"]) #drawer-tree-fold'), /display:\s*none/);
   const js = read("app.js");
   assert.match(js, /\$\("drawer-tree-fold"\)\.onclick = \(\) => dockTreeFoldPress\(\)/);
   const paint = js.slice(js.indexOf("function paintDrawerLayout"), js.indexOf("// dockForcesFull"));

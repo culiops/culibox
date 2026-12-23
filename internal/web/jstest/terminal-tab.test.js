@@ -1600,3 +1600,22 @@ test("a tab closed while detail was asked opens nothing", async () => {
     assert.deepStrictEqual(r.log, [["detail", "/w", "a.md"]]);
   } finally { r.done(); }
 });
+
+// #480: the folder a tab roots the tree at.
+test("a tab takes its folder from the last session list at once, and a lost request leaves it to the next list", async () => {
+  global.lastSessions = [{ id: "s1", cwd: "/w/a", cwd_resolved: "/private/w/a", runtime: "box" }];
+  const r = linkTab("one", []);
+  try {
+    assert.deepStrictEqual([r.tab.cwd, r.tab.cwdResolved, r.tab.runtime], ["/w/a", "/private/w/a", "box"]);
+  } finally { r.cleanup(); delete global.lastSessions; }
+  const q = linkTab("one", []); // no list yet, and the tab's own request names nothing
+  try {
+    await new Promise((ok) => setImmediate(ok));
+    assert.strictEqual(q.tab.cwd, "");
+    assert.strictEqual(q.tab.learnWhere({ id: "s1", runtime: "host" }), false, "a record with no folder teaches the tier only");
+    assert.strictEqual(q.tab.runtime, "host");
+    assert.strictEqual(q.tab.learnWhere({ id: "s1", cwd: "/w/b" }), true);
+    assert.strictEqual(q.tab.learnWhere({ id: "s1", cwd: "/w/b" }), false, "known already");
+    assert.deepStrictEqual([q.tab.cwd, q.tab.cwdResolved], ["/w/b", ""]);
+  } finally { q.cleanup(); }
+});
