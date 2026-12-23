@@ -724,6 +724,21 @@ func TestFetchCancelledKeepsNothing(t *testing.T) {
 	fetchWantEmpty(t, dir)
 }
 
+// A cancel can still read as a clean end: closing the connection tells the
+// server first, and what it sends last can arrive before the close.
+func TestFetchCopyStoppedReadsAsDownload(t *testing.T) {
+	for _, declared := range []int64{-1, 1} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader("x")), ContentLength: declared}
+		n, err := fetchCopy(ctx, io.Discard, resp, 1<<20)
+		fetchWantCode(t, err, CodeDownload)
+		if n != 0 || !strings.Contains(err.Error(), "stopped") {
+			t.Errorf("declared %d: %d, %v", declared, n, err)
+		}
+	}
+}
+
 func TestPublishedGitHubAndLastModified(t *testing.T) {
 	when := time.Date(2026, 11, 2, 3, 4, 5, 0, time.UTC)
 	stamp := when.Format(time.RFC3339)
