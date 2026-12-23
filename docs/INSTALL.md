@@ -209,8 +209,8 @@ Settings › Health shows which disk is short and what CuliBox stores on it. A d
 `culibox box setup`, with or without `-prune-local`, first pulls or builds the current image when it is missing or old (about 4 GB), and removes old images only after that succeeded. When the disk has no room for that, start with these, which need none:
 
 - `docker builder prune` (Linux) clears Docker's unused build cache. It is **not only CuliBox's**: every project on this machine loses its cache, and the next builds are slower. CuliBox never runs it.
-- `docker image rm` of an image that `culibox box setup` or Docker lists as unused. On a Mac, use the line `box setup` prints: it points at the box VM's Docker.
-- **Forget** on a kept box folder deletes that folder's kept files for good. It is in the project view; for a project with a private copy it is on the Came home page (desktop).
+- `docker image rm` of a box image you no longer need. CuliBox removes idle boxes, so the image it needs looks unused to Docker too: keep `culiops/culibox:base` and the image `box_image` names. The lines an earlier `culibox box setup` printed under `unused local box image(s)` leave both out (another CuliBox on this Docker may still pin one of those). On a Mac, use the printed line: it points at the box VM's Docker.
+- **Forget** on a kept box folder deletes that folder's kept files for good. It is on a desktop only: in the project view, or on the Came home page for a project with a private copy.
 - **Old upgrade backups** are in `<data root>/backups/` ([what they hold](UPGRADING.md#the-automatic-backup)). CuliBox prunes them itself; deleting one by hand means you cannot restore it.
 
 Then let box setup remove the old images:
