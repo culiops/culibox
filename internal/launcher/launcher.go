@@ -41,6 +41,10 @@ type SpawnSpec struct {
 	// Resume continues a claude conversation (`--resume <id>`). Set only by
 	// the session layer's Restart; must look like a session id.
 	Resume string
+	// ConversationID is the id the session layer gives a new conversation. Build
+	// passes it when the program takes one and nothing in its arguments picks a
+	// conversation (ConversationIDFlags); else it leaves it out, never refusing.
+	ConversationID string
 	// Account overrides the profile's agent account; "" = the profile's (default
 	// when that is unset too). Resolved by AccountFor, never trusted as a path.
 	Account string
@@ -1178,6 +1182,9 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		cmd = append(cmd, "--resume", spec.Resume)
 	}
 	cmd = append(cmd, spec.ExtraArgs...)
+	if spec.Resume == "" { // first, so nothing in the arguments ends the options before it
+		cmd = slices.Insert(cmd, 1, ConversationIDFlags(cfg.Bin, cmd[1:], spec.ConversationID)...)
+	}
 	// "--" then the prompt, LAST: options end here, so the prompt is one
 	// operand whatever it starts with (see ValidatePrompt for the one case
 	// "--" cannot cover).
