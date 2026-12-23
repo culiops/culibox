@@ -30,10 +30,10 @@ const ICON_ACTION = iconMapOf({
   filter: "list-filter", search: "search", close: "x", more: "ellipsis",
 });
 
-// GLYPHS.md "Navigation".
+// GLYPHS.md "Navigation", and the Past sessions page (the glyph of its approved mockup).
 const ICON_NAV = iconMapOf({
   audit: "scroll-text", analytics: "chart-no-axes-column", settings: "settings", palette: "search",
-  files: "folder-tree", activity: "activity", access: "shield",
+  files: "folder-tree", activity: "activity", access: "shield", past: "message-square",
 });
 
 // GLYPHS.md "Status". Warning is circle-alert, never triangle-alert (the host tier).

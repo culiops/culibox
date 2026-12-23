@@ -90,6 +90,8 @@
         </div>
         <div id="limits-mobile" hidden></div>
         <ul id="sessions"><li class="empty">Loading…</li></ul>
+        <!-- Desktop only (pastpage.js shows it): opens the Past sessions page. -->
+        <button id="side-past" type="button" hidden><svg data-uicon="message-square" width="14" height="14" aria-hidden="true"></svg>Past sessions</button>
         <div id="spawn-row-mobile">
           <button id="spawn-go-mobile" type="button" class="btn pri">+ New session</button>
           <button id="desk-go-mobile" type="button" class="btn" hidden>Desk</button>
@@ -995,6 +997,19 @@
     <div id="camehome-body"></div>
   </dialog>
 
+  <!-- Desktop only (pagehost.js; pastpage.js fills it): the conversations whose session is gone, each with its way back. -->
+  <dialog id="past-page" aria-labelledby="past-title">
+    <div class="page-head">
+      <div class="page-head-text"><h1 class="page-title" id="past-title">Past sessions</h1>
+        <p class="page-desc">Conversations you closed. Resume continues one where it was.</p>
+        <span class="sr-only" id="past-say" role="status"></span></div>
+      <div class="page-actions"><input class="input" id="past-q" type="search" placeholder="Find by title, message, folder" aria-label="Find by title, message, folder" autocomplete="off" spellcheck="false">
+        <select class="input" id="past-project" aria-label="Project"><option value="">All projects</option></select>
+        <button class="btn btn-ghost page-esc" type="button" data-close="past-page" aria-label="Close (Esc)" title="Close (Esc)"><span class="kbd-hint">Esc</span><svg data-uicon="x" width="12" height="12" aria-hidden="true"></svg></button></div>
+    </div>
+    <div id="past-body"></div>
+  </dialog>
+
   <!-- An app's runs (apps phase 1, F4; apprun.js fills it): its history, and one run with its step map, what it really did next to what
        the app declares, and its report. A page of pagehost.js on the desktop; on the phone a modal over the project editor. Esc ✕ is a
        [data-close] button, which initDialogs wires; Back to the app goes to the app's card. -->
@@ -1194,6 +1209,8 @@
   <script src="/camehome.js"></script>
   <script src="/keptview.js"></script>
   <script src="/camehomepage.js"></script>
+  <script src="/pastmodel.js"></script>
+  <script src="/pastpage.js"></script>
   <script src="/profileedit.js"></script>
   <script src="/profilepage.js"></script>
   <script src="/pfv-workspace.js"></script>
