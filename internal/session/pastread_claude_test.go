@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -137,14 +138,14 @@ func TestReadPastHostileText(t *testing.T) {
 }
 
 func TestReadPastCaps(t *testing.T) {
-	long := strings.Repeat("é", 100<<10)
+	long := strings.Repeat("é ", 100<<10)
 	pt := readPastOK(t, pastUser(long, nil)+pastTitle(long)+pastAsst(long, map[string]any{"gitBranch": long}), false)
 	for name, s := range map[string]string{"title": pt.Title, "first": pt.First, "branch": pt.Branch, "model": pt.Model} {
 		if n := utf8.RuneCountInString(s); n != pastLineMax || !utf8.ValidString(s) {
 			t.Errorf("%s: %d runes", name, n)
 		}
 	}
-	if len(pt.FirstFull) > pastFullMax || len(pt.FirstFull) < pastFullMax-4 || !utf8.ValidString(pt.FirstFull) {
+	if len(pt.FirstFull) > pastFullMax || len(pt.FirstFull) < pastFullMax-8 || !utf8.ValidString(pt.FirstFull) {
 		t.Errorf("FirstFull: %d bytes", len(pt.FirstFull))
 	}
 }
@@ -296,3 +297,237 @@ func TestReadPastReadError(t *testing.T) {
 type failReaderAt struct{}
 
 func (failReaderAt) ReadAt([]byte, int64) (int, error) { return 0, io.ErrClosedPipe }
+
+// fakeKey is shaped like an AWS key id; built here so no scanner sees one.
+func fakeKey() string { return "AKIA" + strings.Repeat("Q", 16) }
+
+// What is returned must not keep the line it was cut from alive.
+func TestReadPastKeepsNoLargeBuffers(t *testing.T) {
+	body := pastUser("hi\n"+strings.Repeat("word ", 13000), map[string]any{"cwd": "/work/proj"}) +
+		pastTitle("t"+strings.Repeat(" ", 8000)) +
+		pastAsst("m"+strings.Repeat(" ", 8000), map[string]any{"gitBranch": "b" + strings.Repeat(" ", 8000)})
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return int64(ms.HeapAlloc)
+	}
+	before := heap()
+	kept := make([]pastText, 400)
+	for i := range kept {
+		pt, err := readPastFrom(strings.NewReader(body), int64(len(body)), pastID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pt.FirstFull = ""
+		kept[i] = pt
+	}
+	if grew := heap() - before; grew > 4<<20 {
+		t.Errorf("400 small results keep %d bytes", grew)
+	}
+	runtime.KeepAlive(kept)
+}
+
+// A long raw text is cut before it is cleaned, back to a whole word, so no part
+// of a key is left at the cut.
+func TestReadPastCutNeverShowsHalfAKey(t *testing.T) {
+	key := fakeKey()
+	at := func(n int) string { return "x" + strings.Repeat(" ", n-1-10) + key + " after" }
+	full := "x " + strings.Repeat("\ufe0f", (pastFullMax+8<<10)/3-6) + " " + key + " after"
+	words := strings.Repeat("ab ", 63) + " " + key
+	fullWords := strings.Repeat("abc ", (pastFullMax-8)/4) + key
+	for name, body := range map[string]string{
+		"title at the raw cut":  pastTitle(at(8<<10)) + pastUser("hi", nil),
+		"full at the raw cut":   pastUser(full, nil),
+		"title at 200 runes":    pastTitle(words),
+		"first at 200 runes":    pastUser(words, nil),
+		"full at 64 KiB":        pastUser(fullWords, nil),
+		"one endless raw title": pastTitle(strings.Repeat("y", 8<<10-10)+key) + pastUser("hi", nil),
+	} {
+		pt := readPastOK(t, body, false)
+		for _, s := range []string{pt.Title, pt.First, pt.FirstFull} {
+			if strings.Contains(s, "AKIA") {
+				t.Errorf("%s: part of a key is shown: ...%q", name, s[max(0, len(s)-40):])
+			}
+		}
+	}
+	if pt := readPastOK(t, pastTitle(strings.Repeat("y", 9<<10))+pastUser("hi", nil), false); pt.Title != "" {
+		t.Errorf("an endless word is kept: %d bytes", len(pt.Title))
+	}
+}
+
+// Line ends, escape sequences and blank characters are dealt with before the
+// mask, so none of them hides a key from it.
+func TestReadPastNothingHidesAKey(t *testing.T) {
+	key := fakeKey()
+	secret := strings.Repeat("s", 40)
+	for name, in := range map[string]string{
+		"lone CR":        "foo\r" + key,
+		"CRLF":           "foo\r\n" + key,
+		"colour before":  "\x1b[31m" + key,
+		"colour inside":  "AKIA\x1b[0;1m" + key[4:],
+		"C1 CSI":         "\u009b31m" + key,
+		"OSC":            "\x1b]0;title\x07" + key,
+		"OSC with ST":    "\x1b]8;;http://x\x1b\\" + key,
+		"variation":      "AKIA\ufe0f" + key[4:],
+		"supplement":     "AKIA\U000e0101" + key[4:],
+		"joiner":         "AKIA\u034f" + key[4:],
+		"braille blank":  "AKIA\u2800" + key[4:],
+		"hangul filler":  "AKIA\u3164" + key[4:],
+		"control spaced": "aws_secret_access_key\x01=\x01" + secret,
+	} {
+		pt := readPastOK(t, pastUser(in, nil)+pastTitle(in), false)
+		for _, s := range []string{pt.Title, pt.First, pt.FirstFull} {
+			if strings.Contains(s, key[4:]) || strings.Contains(s, secret) {
+				t.Errorf("%s: %q", name, s)
+			}
+		}
+		// First is one line, so it may end before the key.
+		if !strings.Contains(pt.Title, "[masked:") || !strings.Contains(pt.FirstFull, "[masked:") {
+			t.Errorf("%s: %q %q", name, pt.Title, pt.FirstFull)
+		}
+	}
+}
+
+func TestReadPastLineSeparators(t *testing.T) {
+	pt := readPastOK(t, pastUser("one\u2028two\u2029three\r\nfour\rfive", nil)+pastTitle("a\u2028b\u2029c"), false)
+	if pt.Title != "a b c" || pt.First != "one two three" || pt.FirstFull != "one two three\nfour\nfive" {
+		t.Errorf("got %+v", pt)
+	}
+}
+
+func TestReadPastInvisibleIsEmpty(t *testing.T) {
+	blank := " \u2800\u3164\u034f\ufe0f\u200b\x1b[0m "
+	pt := readPastOK(t, pastUser(blank, nil)+pastUser("real", nil)+pastTitle(blank), false)
+	if pt.Title != "" || pt.First != "real" || pt.FirstFull != "real" {
+		t.Errorf("got %+v", pt)
+	}
+}
+
+func TestReadPastSkipsPlumbing(t *testing.T) {
+	var sb strings.Builder
+	for _, s := range []string{
+		"<bash-input>ls</bash-input>", "<bash-stdout>x</bash-stdout>", "<bash-stderr>x</bash-stderr>",
+		"<ide_opened_file>f</ide_opened_file>", "<ide_selection>s</ide_selection>",
+		"[Request interrupted by user]", "[Request interrupted by user for tool use]",
+		"<command-name>/clear</command-name>\n<command-args></command-args>",
+	} {
+		sb.WriteString(pastUser(s, nil))
+	}
+	sb.WriteString(pastUser([]any{map[string]any{"type": "image", "source": map[string]any{}}}, nil))
+	sb.WriteString(pastUser([]any{
+		map[string]any{"type": "text", "text": "<ide_opened_file>f</ide_opened_file>"},
+		map[string]any{"type": "text", "text": "the question"},
+	}, nil))
+	if pt := readPastOK(t, sb.String(), false); pt.First != "the question" || pt.FirstFull != "the question" {
+		t.Errorf("got %+v", pt)
+	}
+}
+
+func TestReadPastSlashCommandWords(t *testing.T) {
+	cmd := "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the login page</command-args>"
+	if pt := readPastOK(t, pastUser(cmd, nil)+pastUser("later", nil), false); pt.First != "the login page" {
+		t.Errorf("First = %q", pt.First)
+	}
+}
+
+func TestReadPastTitles(t *testing.T) {
+	custom := func(s string) string { return pastLine("custom-title", map[string]any{"customTitle": s}) }
+	other := pastLine("custom-title", map[string]any{"customTitle": "theirs", "sessionId": "bbbb"})
+	for name, tc := range map[string]struct{ body, want string }{
+		"renamed":             {custom("mine") + pastTitle("ai") + other, "mine"},
+		"last rename":         {custom("one") + custom("two"), "two"},
+		"blank does not wipe": {pastTitle("good") + pastTitle(" \u200b "), "good"},
+		"blank rename":        {custom("mine") + custom("  ") + pastTitle("ai"), "mine"},
+	} {
+		if got := readPastOK(t, tc.body, false).Title; got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	// Head and tail of a large file: the tail wins, a rename in the head still
+	// beats a later ai-title.
+	filler := strings.Repeat(pastLine("x", map[string]any{"pad": strings.Repeat("p", 1000)}), 1400)
+	if got := readPastOK(t, pastTitle("head")+filler+pastTitle("tail"), false).Title; got != "tail" {
+		t.Errorf("titles in both: %q", got)
+	}
+	if got := readPastOK(t, custom("mine")+filler+pastTitle("tail"), false).Title; got != "mine" {
+		t.Errorf("rename in the head: %q", got)
+	}
+}
+
+func TestReadPastRecordTypes(t *testing.T) {
+	msg := map[string]any{"role": "user", "model": "wrong", "content": "wrong"}
+	pt := readPastOK(t, pastLine("other", map[string]any{"message": msg, "aiTitle": "wrong", "customTitle": "wrong"})+
+		pastLine("ai-title", map[string]any{"customTitle": "wrong"})+
+		pastLine("custom-title", map[string]any{"aiTitle": "wrong"})+
+		pastLine("assistant", map[string]any{"message": msg})+
+		pastUser("right", map[string]any{"message": map[string]any{"role": "user", "model": "no", "content": "right"}}), false)
+	if pt.Title != "" || pt.First != "right" || pt.Model != "wrong" {
+		t.Errorf("got %+v", pt)
+	}
+}
+
+func TestReadPastLimits(t *testing.T) {
+	body := pastTitle("t") + strings.Repeat(pastLine("x", nil), 30000)
+	c := &countReaderAt{r: strings.NewReader(body)}
+	if _, err := readPastFrom(c, int64(len(body)), pastID, false); err != nil || len(body) <= 1310720 || c.n != 1310720 {
+		t.Errorf("read %d of %d bytes, %v", c.n, len(body), err)
+	}
+	// The last record is larger than the tail: nothing is known from it.
+	pt := readPastOK(t, pastUser("hi", nil)+filler1MiB()+pastAsst("m", map[string]any{"pad": strings.Repeat("p", 300<<10)}), false)
+	if pt.First != "hi" || !pt.Last.IsZero() || pt.Model != "" {
+		t.Errorf("got %+v", pt)
+	}
+}
+
+func filler1MiB() string {
+	return strings.Repeat(pastLine("x", map[string]any{"pad": strings.Repeat("p", 1000)}), 1100)
+}
+
+// The size was read before the file shrank.
+func TestReadPastShrunkFile(t *testing.T) {
+	body := pastUser("hi", nil) + pastTitle("t")
+	for _, size := range []int{len(body) + 100, 3 << 20} {
+		pt, err := readPastFrom(strings.NewReader(body), int64(size), pastID, false)
+		if err != nil || pt.First != "hi" || pt.Title != "t" {
+			t.Errorf("size %d: %+v, %v", size, pt, err)
+		}
+	}
+}
+
+func TestReadPastEmptyID(t *testing.T) {
+	body := `{"type":"ai-title","aiTitle":"t"}` + "\n"
+	if _, err := readPastFrom(strings.NewReader(body), int64(len(body)), "", false); !errors.Is(err, errNotThisConversation) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A folder that is a link is refused, whether or not its target is there.
+func TestReadPastLinkedFolderGoneIsNotMissing(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("nowhere", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readPast(openPastRoot(t, dir), "link/"+pastID+".jsonl", pastID, false)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// Removing an escape sequence must not take the first letter of the key behind
+// it: the rest would not be masked.
+func TestReadPastEscapeNeverEatsAKey(t *testing.T) {
+	gh := "gh" + "p_" + strings.Repeat("q", 36)
+	ant := "sk-" + "ant-" + strings.Repeat("q", 24)
+	for _, key := range []string{fakeKey(), "ASIA" + strings.Repeat("Q", 16), gh, ant} {
+		for _, esc := range []string{"\x1b", "\x1b[", "\x1b[1;", "\u009b", "\x1b(", "\x1b ", "\u009b "} {
+			pt := readPastOK(t, pastUser("a "+esc+key, nil)+pastTitle("a "+esc+key), false)
+			for _, s := range []string{pt.Title, pt.First, pt.FirstFull} {
+				if strings.Contains(s, key[1:]) {
+					t.Errorf("%q before %s: %q", esc, key[:4], s)
+				}
+			}
+		}
+	}
+}
