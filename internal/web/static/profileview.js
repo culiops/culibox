@@ -267,7 +267,12 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   const main = (a.claude ? "Claude Code" : a.bin || "agent") + (withParts.length ? " with " + withParts.join(", ") : "");
   if (!a.claude) return { id: "agent", label: "Agent", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
   const login = pfvAgentLogin(pfvDep("acctCanonical", "./accounts.js")(pfvText(pfvField(view, doc, "account")), accounts), host, accounts, boxLogin, view);
-  const rows = pfvAgentModeRows(view, doc, defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
+  const bin = pfvText(pfvField(view, doc, "bin")) || a.bin;
+  let rows = pfvAgentModeRows(view, doc, defs, bin);
+  if (pfvPerm().effectiveBypass(view, pfvOptions(view, doc))) { // never a milder mode than the one it runs in, as in More settings
+    const p = pfvPermRow(view, doc, defs, bin, rows.find((r) => r.kind === "Mode"));
+    rows = [pfvRow("Mode", p.name, { sub: p.sub })].concat(rows.filter((r) => r.kind !== "Mode"));
+  }
   const b = { id: "agent", label: "Agent", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
   if (login.tokenAction) b.tokenAction = true;
   return b;

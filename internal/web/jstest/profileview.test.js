@@ -887,6 +887,14 @@ test("More settings: an unset Permission mode reads as Manual, and as default wh
   assert.deepStrictEqual(permView({ mode_args: true }), ["set by its arguments", "This project's own arguments set the mode."]);
 });
 
+// The Duplicate dialog lists these rows as what the copy gets (profileedit.js pfvCopyList): they never say a milder mode than the one it runs in.
+test("Agent read rows: arguments that turn Bypass on are said over a stored mode, and with no mode at all", () => {
+  const rows = (options) => byId(pfvDetailView({ ...WORK_INPUTS, view: { ...WORK_INPUTS.view, bypass_args: true, mode_args: true }, defs: PM_READ_DEFS, doc: { ...WORK_INPUTS.doc, options } }), "agent").rows.map((r) => [r.kind, r.name, r.sub]);
+  const says = [["Mode", "Bypass", "Runs every action without asking. This project's own arguments also turn Bypass on."]];
+  assert.deepStrictEqual(rows({ permission_mode: "auto" }), says);
+  assert.deepStrictEqual(rows({}), says);
+});
+
 test("Agent read rows: the older bypass bool reads as Bypass only when true, with its (older form) line, and is never an Advanced row", () => {
   const on = pmRead({ skip_permissions_legacy: true });
   assert.deepStrictEqual(byId(on, "agent").rows.map((r) => [r.kind, r.name, r.sub]), [["Mode", "Bypass", "Runs every action without asking. Set by Skip permissions (older form)"]]);
