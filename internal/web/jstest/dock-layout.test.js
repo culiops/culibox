@@ -905,3 +905,22 @@ test("drawerBack held at phone width comes back however the window is widened: t
   p.run("drawerBackLate()");
   assert.equal(p.run("drawerState.open"), "files");
 });
+
+test("the grid's resize observer leaves the dock alone while its edge is dragged, and lays it out otherwise", () => {
+  const text = src("app.js");
+  const at = text.indexOf('if (typeof ResizeObserver === "function") {\n  let queued = false;');
+  assert.ok(at > 0);
+  const code = text.slice(at, text.indexOf('}).observe($("grid"));', at) + '}).observe($("grid"));'.length) + "\n}";
+  let fire = null, n = 0;
+  const edge = { dragging: true, classList: { contains: (c) => c === "dragging" && edge.dragging } };
+  const ctx = vm.createContext({
+    ResizeObserver: class { constructor(f) { fire = f; } observe() {} }, requestAnimationFrame: (f) => f(),
+    $: (id) => (id === "drawer-edge" ? edge : {}), positionDrawer: () => { n++; },
+  });
+  new vm.Script(code).runInContext(ctx);
+  fire();
+  assert.equal(n, 0, "a pointer at rest must not bring the stored width back");
+  edge.dragging = false;
+  fire();
+  assert.equal(n, 1);
+});

@@ -1029,7 +1029,9 @@ if (typeof ResizeObserver === "function") {
   new ResizeObserver(() => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; positionDrawer(); });
+    // Not during a drag of the dock's edge: that is what resizes the grid then, and the stored width would take its place
+    // whenever the pointer rests. The release stores the new one and lays out again.
+    requestAnimationFrame(() => { queued = false; if (!$("drawer-edge").classList.contains("dragging")) positionDrawer(); });
   }).observe($("grid"));
 }
 
