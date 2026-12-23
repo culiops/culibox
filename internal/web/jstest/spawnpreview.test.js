@@ -230,7 +230,8 @@ test("base CSS hides the desktop-only nodes, so a phone never draws them (the re
 
 test("Ctrl/Cmd+Enter is wired on the whole spawn form, not only the first message", () => {
   const app = read("app.js");
-  assert.match(app, /\$\("spawn"\)\.addEventListener\("keydown"[\s\S]{0,400}isSubmitHotkey/);
+  assert.match(app, /\$\("spawn"\)\.addEventListener\("keydown", spawnSubmitKey\);/);
+  assert.match(read("spawnopts.js"), /function spawnSubmitKey\(e\) \{\s*if \(!isSubmitHotkey\(e, IS_MAC\)\) return;/);
   assert.ok(!/\$\("spawn-prompt"\)\.addEventListener\("keydown"/.test(app));
 });
 
