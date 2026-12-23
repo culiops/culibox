@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +52,19 @@ func newDefTokenFixture(t *testing.T, base config.Config) *defTokenFixture {
 	s.Creds = NewCredentialManager(base, credfile.File{}, data, s.Profiles, f.st, f.rec, &fakeChecker{},
 		func(config.Config) {}, AccountsOf(s.Accounts))
 	return f
+}
+
+// claim rebuilds the credential manager over base, so definitions made there
+// read store values from now on.
+func (f *defTokenFixture) claim(base config.Config) {
+	f.s.Creds = NewCredentialManager(base, credfile.File{}, f.data, f.s.Profiles, f.st, f.rec, &fakeChecker{},
+		func(config.Config) {}, AccountsOf(f.s.Accounts))
+}
+
+// staticTokenOn is a config whose one static token reads the store value id.
+func staticTokenOn(id string) config.Config {
+	return config.Config{StaticTokens: []config.StaticToken{
+		{Name: "uses-it", Env: []string{"OTHER_TOKEN"}, Value: config.KeyRef{Type: "store", ID: id}}}}
 }
 
 // req is the request of the page's own signed-in browser.
@@ -162,11 +177,11 @@ func TestDefaultTokenNoStore(t *testing.T) {
 // A removal that is refused leaves default on its token.
 func TestDefaultTokenRemoveRefusedRestoresPointer(t *testing.T) {
 	id := account.TokenID(account.Default)
-	f := newDefTokenFixture(t, config.Config{StaticTokens: []config.StaticToken{
-		{Name: "uses-it", Env: []string{"OTHER_TOKEN"}, Value: config.KeyRef{Type: "store", ID: id}}}})
+	f := newDefTokenFixture(t, config.Config{})
 	if w := f.put(defTokenValue); w.Code != 204 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
+	f.claim(staticTokenOn(id))
 	w := f.req(http.MethodDelete, "")
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "in_use") {
 		t.Fatalf("remove: %d %s", w.Code, w.Body)
@@ -269,13 +284,15 @@ func TestDefaultTokenValueNotLoggedOrAudited(t *testing.T) {
 	log.SetOutput(logs)
 	t.Cleanup(func() { log.SetOutput(prev) })
 	id := account.TokenID(account.Default)
-	f := newDefTokenFixture(t, config.Config{StaticTokens: []config.StaticToken{
-		{Name: "uses-it", Env: []string{"OTHER_TOKEN"}, Value: config.KeyRef{Type: "store", ID: id}}}})
+	f := newDefTokenFixture(t, config.Config{})
 	var answers []string
 	keep := func(w *httptest.ResponseRecorder) { answers = append(answers, fmt.Sprint(w.Code, w.Body, w.Header())) }
 	keep(f.put(defTokenValue))
 	keep(f.put(defTokenValue))
+	f.claim(staticTokenOn(id))
 	keep(f.req(http.MethodDelete, "")) // refused: in use
+	keep(f.put(defTokenValue))         // refused: in use
+	f.claim(config.Config{})
 	keep(f.req(http.MethodPut, `{"value":"`+defTokenValue+`","extra":1}`))
 	if _, err := f.s.Accounts.SetDefaultToken(""); err != nil {
 		t.Fatal(err)
@@ -356,8 +373,8 @@ func TestAccountsViewHostLogin(t *testing.T) {
 			t.Fatalf("a named account has host_login: %v", list[1])
 		}
 	}
-	if wait <= 0 || wait > time.Second {
-		t.Fatalf("the check was given %v, want a short deadline", wait)
+	if hostLoginWait != 300*time.Millisecond || wait > hostLoginWait || wait < hostLoginWait-100*time.Millisecond {
+		t.Fatalf("hostLoginWait = %v, the check was given %v; want 300ms", hostLoginWait, wait)
 	}
 
 	// A check still running: the page gets its answer anyway.
@@ -376,5 +393,157 @@ func TestAccountsViewHostLogin(t *testing.T) {
 	s.HostLogin = nil
 	if _, ok := rows()[0]["host_login"]; ok {
 		t.Fatal("no check wired: host_login must be left out")
+	}
+}
+
+// Saving default's token over a value something else reads would hand the
+// Claude token to that entry's host, so every save asks who reads the id.
+func TestDefaultTokenPutRefusedWhileOthersReadTheID(t *testing.T) {
+	id := account.TokenID(account.Default)
+	for name, c := range map[string]struct {
+		claim func(t *testing.T, f *defTokenFixture)
+		by    string
+	}{
+		"static token": {func(_ *testing.T, f *defTokenFixture) { f.claim(staticTokenOn(id)) }, "static_tokens/uses-it"},
+		"other letter case": {func(_ *testing.T, f *defTokenFixture) {
+			f.claim(staticTokenOn(strings.ToLower(id)))
+		}, "static_tokens/uses-it"},
+		"github app": {func(_ *testing.T, f *defTokenFixture) {
+			f.claim(config.Config{GitHubApps: []config.GitHubApp{{Name: "gh", PrivateKey: config.KeyRef{Type: "store", ID: id}}}})
+		}, "github_apps/gh"},
+		"profile secret": {func(t *testing.T, f *defTokenFixture) {
+			if err := f.s.Profiles.Save(config.AgentConfig{Name: "p", Bin: "claude", Secrets: []string{id}}); err != nil {
+				t.Fatal(err)
+			}
+		}, "agents/p.secrets"},
+		"named account": {func(t *testing.T, f *defTokenFixture) {
+			if _, err := f.s.Accounts.Create(account.Account{Name: "work", Provider: account.ProviderClaude, TokenSecret: id}); err != nil {
+				t.Fatal(err)
+			}
+		}, "accounts/work.token_secret"},
+	} {
+		for _, when := range []string{"first save", "replace"} {
+			t.Run(name+"/"+when, func(t *testing.T) {
+				f := newDefTokenFixture(t, config.Config{})
+				pointer := ""
+				if err := f.st.Set(id, []byte("theirs-marker"), "web"); err != nil {
+					t.Fatal(err)
+				}
+				if when == "replace" {
+					pointer = id
+					if _, err := f.s.Accounts.SetDefaultToken(id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				c.claim(t, f)
+				w := f.put(defTokenValue)
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "in_use") || !strings.Contains(w.Body.String(), c.by) {
+					t.Fatalf("%d %s, want 409 naming %s", w.Code, w.Body, c.by)
+				}
+				if strings.Contains(w.Body.String(), "accounts/default") {
+					t.Fatalf("default's own claim is named: %s", w.Body)
+				}
+				if f.pointer(t) != pointer || f.value(id) != "theirs-marker" {
+					t.Fatalf("pointer %q, value unchanged: %v", f.pointer(t), f.value(id) == "theirs-marker")
+				}
+			})
+		}
+	}
+}
+
+// The check is on the id default's token really goes to: on a combined install
+// that is claude-box's, whose own hidden row is not somebody else.
+func TestDefaultTokenPutCombinedClaims(t *testing.T) {
+	f := newDefTokenFixture(t, config.Config{})
+	boxID := account.TokenID(account.BoxAccount)
+	if _, err := f.s.Accounts.Create(account.Account{Name: account.BoxAccount, Provider: account.ProviderClaude, TokenSecret: boxID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Accounts.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.put(defTokenValue); w.Code != 204 {
+		t.Fatalf("own claim only: %d %s", w.Code, w.Body)
+	}
+	f.claim(staticTokenOn(boxID))
+	if w := f.put("second-marker"); w.Code != 409 || f.value(boxID) != defTokenValue {
+		t.Fatalf("claimed by a static token: %d %s", w.Code, w.Body)
+	}
+	// Another id read by something else is none of this save's business.
+	f.claim(staticTokenOn("OTHER_ID"))
+	if w := f.put("second-marker"); w.Code != 204 || f.value(boxID) != "second-marker" {
+		t.Fatalf("replace beside an unrelated entry: %d %s", w.Code, w.Body)
+	}
+}
+
+// stuckValues cannot remove a value, and runs then first, so a test can break
+// the pointer file between the two writes of a removal.
+type stuckValues struct {
+	CredValues
+	then func()
+}
+
+func (v stuckValues) Remove(string, string) error {
+	v.then()
+	return errors.New("no removal today")
+}
+
+// The value stays and the pointer cannot come back: the answer says exactly
+// that, and the boxes' readings of a token default no longer uses are dropped.
+func TestDefaultTokenRemoveAndRestoreBothFail(t *testing.T) {
+	f := newDefTokenFixture(t, config.Config{})
+	id := account.TokenID(account.Default)
+	if w := f.put(defTokenValue); w.Code != 204 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	now := time.Now().Unix()
+	f.s.BoxFiles = boxFilesOf(session.BoxFile{Box: "box-a", Account: account.Default, AccountToken: true,
+		Data: boxRL(now-30, 70, 70, now+3600)})
+	f.s.Creds = NewCredentialManager(config.Config{}, credfile.File{}, f.data, f.s.Profiles,
+		stuckValues{CredValues: f.st, then: func() { f.blockPointerWrites(t) }}, f.rec, &fakeChecker{},
+		func(config.Config) {}, AccountsOf(f.s.Accounts))
+
+	w := f.req(http.MethodDelete, "")
+	if w.Code != 500 || !strings.Contains(w.Body.String(), "still in the store, but the default account no longer uses it") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if f.pointer(t) != "" || f.value(id) != defTokenValue {
+		t.Fatalf("pointer %q, value kept: %v: the answer is wrong", f.pointer(t), f.value(id) == defTokenValue)
+	}
+	if _, ok := f.s.rateLimitsByAccount()[account.Default]; ok {
+		t.Fatal("a reading of the unused token is still shown")
+	}
+}
+
+// Saves and removals at once leave a pointer and a value that agree.
+func TestDefaultTokenConcurrentPutDelete(t *testing.T) {
+	f := newDefTokenFixture(t, config.Config{})
+	id := account.TokenID(account.Default)
+	for round := range 20 {
+		if w := f.put(defTokenValue); w.Code != 204 {
+			t.Fatalf("round %d save: %d %s", round, w.Code, w.Body)
+		}
+		var wg sync.WaitGroup
+		for i := range 6 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				w, want := (*httptest.ResponseRecorder)(nil), []int{204}
+				if i%2 == 0 {
+					w = f.put(defTokenValue)
+				} else {
+					w, want = f.req(http.MethodDelete, ""), []int{204, 404}
+				}
+				if !slices.Contains(want, w.Code) {
+					t.Errorf("round %d: %d %s", round, w.Code, w.Body)
+				}
+			}()
+		}
+		wg.Wait()
+		switch p, v := f.pointer(t), f.value(id); {
+		case p == "" && v == "", p == id && v == defTokenValue:
+		default:
+			t.Fatalf("round %d: pointer %q, value present: %v", round, p, v != "")
+		}
 	}
 }

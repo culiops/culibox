@@ -511,7 +511,7 @@ func (c *CredentialManager) setAndPersistLocked(values map[string][]byte, owner 
 	if len(values) > 0 {
 		refs := c.storeClaimsLocked()
 		for _, id := range slices.Sorted(maps.Keys(values)) {
-			if others := claimedBy(refs, id, owner[id]); len(others) > 0 {
+			if others := storerefs.ClaimedBy(refs, id, owner[id]); len(others) > 0 {
 				return fmt.Errorf("store value %q: %w", id, ErrCredInUse{By: others})
 			}
 		}
@@ -564,26 +564,10 @@ func (c *CredentialManager) checkStoreRefLocked(what, self string, ref, own conf
 	if ref.Type != "store" || setting || (own.Type == "store" && own.ID == ref.ID) {
 		return nil
 	}
-	if by := claimedBy(c.storeClaimsLocked(), ref.ID, self); len(by) > 0 {
+	if by := storerefs.ClaimedBy(c.storeClaimsLocked(), ref.ID, self); len(by) > 0 {
 		return fmt.Errorf("%s: store value %q: %w", what, ref.ID, ErrCredInUse{By: by})
 	}
 	return fmt.Errorf("%s: store value %q: %w", what, ref.ID, ErrForeignStoreRef)
-}
-
-// claimedBy lists, sorted, the refs other than self that claim id or an id
-// equal to it ignoring case: the store keeps one file per id, and on a
-// case-insensitive filesystem (macOS APFS by default) "work_token" and
-// "WORK_TOKEN" are the same file.
-func claimedBy(claims map[string][]string, id, self string) []string {
-	var out []string
-	for k, refs := range claims {
-		if strings.EqualFold(k, id) {
-			out = append(out, refs...)
-		}
-	}
-	out = slices.DeleteFunc(out, func(r string) bool { return r == self })
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 // webTokenRules are the rules a web token entry has on top of
@@ -1180,6 +1164,24 @@ func (c *CredentialManager) Delete(kind, name string) error {
 func (c *CredentialManager) SetValue(id string, v []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.setValueLocked(id, v)
+}
+
+// SetOwnValue is SetValue for a value that must stay self's alone: refused with
+// ErrCredInUse, naming them, while any other definition reads id or will once a
+// store secret_source is added. Writing it would replace their value with this
+// one, which would then go where theirs goes. The check and the write are under
+// one lock, so no web save of a definition comes between them.
+func (c *CredentialManager) SetOwnValue(id, self string, v []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if others := storerefs.ClaimedBy(c.storeClaimsLocked(), id, self); len(others) > 0 {
+		return fmt.Errorf("store value %q: %w", id, ErrCredInUse{By: others})
+	}
+	return c.setValueLocked(id, v)
+}
+
+func (c *CredentialManager) setValueLocked(id string, v []byte) error {
 	if len(v) == 0 {
 		return errors.New("the value is empty")
 	}

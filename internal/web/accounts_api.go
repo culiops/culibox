@@ -271,7 +271,8 @@ func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
 	s.defaultTokenMu.Lock()
 	defer s.defaultTokenMu.Unlock()
 	id := s.Accounts.DefaultTokenID()
-	if err := s.Creds.SetValue(id, value); err != nil {
+	// Asked on every save: an entry made since the last one may read the id now.
+	if err := s.Creds.SetOwnValue(id, "accounts/"+account.Default+".token_secret", value); err != nil {
 		writeCredErr(w, err)
 		return
 	}

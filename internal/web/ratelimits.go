@@ -128,12 +128,15 @@ func rlAcctKey(name string) string { return "acct\x00" + name }
 // other default-account box. At most rateLimitsCacheMax entries, each holding at
 // most 2 windows x rateLimitsSeenMax readings.
 //
+// The cutoffs are in memory too: after a restart, a box file written on an
+// account's old token can count for the new one until that box renders again.
+//
 // Known limit: apart from that pool, the default account's remembered readings
 // cannot be tied to a credential. A host /login to another subscription is
 // invisible to the daemon, so the old subscription's readings stay until their
-// window resets (at most 7 days) or the daemon restarts. A non-default account's are forgotten when its
-// token changes through the daemon, or it is deleted (accountTokenChanged), with a
-// cutoff that ignores older readings. That cannot cover: a session still running
+// window resets (at most 7 days) or the daemon restarts. A non-default account's
+// are forgotten when its token changes through the daemon, or it is deleted
+// (accountTokenChanged), with a cutoff that ignores older readings. That cannot cover: a session still running
 // on the OLD token (host or boxed) that renders again, which writes old-token
 // readings stamped after the cutoff; buckets copied forward in a reused box; and a
 // token change the daemon never sees (agent-box store set, a /login, an external
@@ -143,7 +146,7 @@ var rlLastGood = struct {
 	mu   sync.Mutex
 	m    map[string]*rlEntry
 	tick uint64
-	// cut is, per non-default account, the unix time its token last changed: a
+	// cut is, per account, the unix time its token last changed: a
 	// reading stamped at or before it belongs to the old token and is ignored
 	// wherever it turns up (the old file still on disk, buckets copied from it, a
 	// retained box's file, a poll that was already in flight). Entries older than

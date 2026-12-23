@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -12,7 +14,11 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/store"
+	"github.com/culiops/culibox/internal/storerefs"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // initAccountName is the account an earlier init made for the box Claude token.
@@ -166,9 +172,14 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 			u.stopped(status.Unavailable.Fix())
 			return "", false, false
 		}
-		if !initStoreInit(u, st, cfg, box, d) {
-			return "", false, false
-		}
+	}
+	// A token is wanted: before anything is made or asked for, the value it
+	// goes to must be its own.
+	if !initTokenUnshared(u, cfg, dataDir, tokenID, box) {
+		return "", false, false
+	}
+	if !status.Initialized && !initStoreInit(u, st, cfg, box, d) {
+		return "", false, false
 	}
 
 	token := initReadToken(u, cfg, d)
@@ -188,6 +199,11 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 	box = box && accts.CombineOffer() != ""
 	if !box {
 		tokenID = accts.DefaultTokenID()
+	}
+	// Asked again: an entry may have been made while the token was fetched.
+	if !initTokenUnshared(u, cfg, dataDir, tokenID, box) {
+		wipe(token)
+		return "", false, false
 	}
 	err = st.Set(tokenID, token, storeActor)
 	wipe(token)
@@ -214,6 +230,65 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 	}
 	u.done()
 	return "", true, true
+}
+
+// initTokenUnshared checks that nothing else reads the store value id, where the
+// Claude token is about to go: saving it would replace that entry's value, and
+// the entry would then send the token where it sends its own. box says the id
+// is claude-box's, else default's; that account's own claim is expected. It
+// changes nothing; false means the step is stopped.
+func initTokenUnshared(u *initUI, cfg config.Config, dataDir, id string, box bool) bool {
+	owner := account.Default
+	if box {
+		owner = initAccountName
+	}
+	by, err := initStoreClaims(cfg, dataDir, id, "accounts/"+owner+".token_secret")
+	switch {
+	case err != nil:
+		u.stopped(fmt.Sprintf("the token was not stored: cannot tell what else reads the store value %s (%v)\nfix that, then run culibox init again", id, err))
+	case len(by) > 0:
+		u.stopped(fmt.Sprintf("the token was not stored: %s already reads the store value %s, so it would get your Claude token\ngive that entry another store id, or remove it, then run culibox init again", strings.Join(by, ", "), id))
+	default:
+		return true
+	}
+	return false
+}
+
+// initStoreClaims lists who but self reads the store value id, ignoring case,
+// from the definitions the web screen checks a save against: config.json,
+// credentials.json, profiles.json and the accounts. A file that cannot be read
+// is an error, since it may hold such a definition.
+func initStoreClaims(cfg config.Config, dataDir, id, self string) ([]string, error) {
+	creds, _, err := credfile.Load(dataDir)
+	if err == nil {
+		err = creds.CanSave()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("credentials.json: %w", err)
+	}
+	profilesPath := cfg.ResolvedProfilesPath(dataDir)
+	profiles, parseErr, err := store.OpenOrReadOnly(profilesPath)
+	if err == nil {
+		err = parseErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", profilesPath, err)
+	}
+	cfg.AWSConnections = nil // they read no store value, and the merge logs their acks
+	merged, src, _ := credfile.Merge(cfg, creds)
+	// An entry the merge left out still counts, as on the web screen.
+	for _, a := range creds.GitHubApps {
+		if src[credfile.KindGitHubApp+"/"+a.Name] != credfile.SourceWeb {
+			merged.GitHubApps = append(slices.Clip(merged.GitHubApps), a)
+		}
+	}
+	for _, t := range creds.StaticTokens {
+		if src[credfile.KindToken+"/"+t.Name] != credfile.SourceWeb {
+			merged.StaticTokens = append(slices.Clip(merged.StaticTokens), t)
+		}
+	}
+	merged.Agents = web.MergeProfiles(cfg.Agents, profiles.List(), cfg.Options)
+	return storerefs.ClaimedBy(storerefs.Claims(merged, storerefs.ReadAccounts(dataDir)), id, self), nil
 }
 
 // initSayNamedAccounts names each claude agent in config.json that signs in with
