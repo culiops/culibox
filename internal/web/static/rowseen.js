@@ -7,7 +7,8 @@ const SEEN_KEY = "agent-box:seen"; // {v:1, s:{<sid>: {t: <state_since or "">, u
 const SEEN_ARIA = ", finished, not looked at yet";
 
 let seenMem = null; // used once the storage has thrown: the marks then last for this page load
-let seenHeld = new Set(); // marked unread by hand while on screen: kept until the session has left the screen once
+// Marked unread by hand while on screen: kept until the session has left the screen once, is opened again, or has a new turn.
+let seenHeld = new Set();
 
 function seenAttention(s) {
   return (typeof attentionClass === "function" ? attentionClass : require("./attention.js").attentionClass)(s);
@@ -53,6 +54,7 @@ function seenTime(since) {
 // marked or dropped, because this page's list may be older than what another tab has stored.
 function seenStep(rec, sessions, looked, held) {
   const next = Object.create(null);
+  const newTurn = new Set();
   if (!sessions) {
     for (const id of Object.keys(rec)) next[id] = { t: rec[id].t, u: rec[id].u };
   } else {
@@ -62,13 +64,13 @@ function seenStep(rec, sessions, looked, held) {
       const old = rec[s.id];
       const r = old ? { t: old.t, u: old.u } : { t, u: false };
       // Only a LATER time is a new finish, so an older answer never brings a cleared mark back.
-      if (old && t && seenAttention(s) === "done" && (!r.t || Date.parse(t) > Date.parse(r.t))) { r.u = true; r.t = t; }
-      if (s.activity === "working") r.u = false;
+      if (old && t && seenAttention(s) === "done" && (!r.t || Date.parse(t) > Date.parse(r.t))) { r.u = true; r.t = t; newTurn.add(s.id); }
+      if (s.activity === "working") { r.u = false; newTurn.add(s.id); }
       next[s.id] = r;
     }
   }
   const stillHeld = new Set();
-  for (const id of held) if (looked.has(id)) stillHeld.add(id);
+  for (const id of held) if (looked.has(id) && !newTurn.has(id)) stillHeld.add(id);
   for (const id of looked) if (next[id] && !stillHeld.has(id)) next[id].u = false;
   const ids = Object.keys(next);
   const changed = ids.length !== Object.keys(rec).length ||
@@ -100,6 +102,11 @@ function seenMark(s, onScreen) {
   rec[s.id] = { t: seenTime(s.state_since) || (rec[s.id] ? rec[s.id].t : ""), u: true };
   seenSave(rec);
   if (onScreen) seenHeld.add(s.id);
+}
+
+// seenRelease: the person opened the session (a row, the palette, a notification), so a look counts again.
+function seenRelease(id) {
+  seenHeld.delete(id);
 }
 
 // ageText: how long the state has lasted. A time in the future (the two clocks differ) reads "now".
@@ -157,5 +164,5 @@ function paintRowsSeen(ul, sessions, nowMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SEEN_KEY, SEEN_ARIA, seenStep, seenRun, seenUnread, seenCanMark, seenMark, ageText, rowSeenWrap, rowSeenPaint, paintRowsSeen };
+  module.exports = { SEEN_KEY, SEEN_ARIA, seenStep, seenRun, seenUnread, seenCanMark, seenMark, seenRelease, ageText, rowSeenWrap, rowSeenPaint, paintRowsSeen };
 }

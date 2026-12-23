@@ -61,6 +61,30 @@ test("seenStep: looked at clears, also the finish that happens on screen; held s
   assert.equal(step(left.rec, [done("a", T1)], ["a"], left.held).rec.a.u, false);
 });
 
+test("seenStep: a mark set by hand on screen is let go by a new turn: working, or a later finish", () => {
+  const w = step({ a: { t: T1, u: true } }, [working("a", T2)], ["a"], ["a"]);
+  assert.deepEqual([...w.held], []);
+  const later = step({ a: { t: T1, u: true } }, [done("a", T2)], ["a"], ["a"]);
+  assert.deepEqual([...later.held], []);
+  assert.deepEqual(plain(later.rec.a), { t: T2, u: false }, "it finished in front of the person");
+});
+
+test("opening a session from anywhere lets go of the mark set by hand while it was on screen", () => {
+  const p = page();
+  const list = [done("a", T1)];
+  p.seenRun(list, new Set(["a"]));
+  p.seenMark(list[0], true);
+  p.seenRun(null, new Set(["a"]));
+  assert.equal(p.seenUnread(list[0]), true);
+  p.seenRelease("a");
+  p.seenRun(null, new Set(["a"]));
+  assert.equal(p.seenUnread(list[0]), false);
+  const src = fs.readFileSync(path.join(__dirname, "../static/tabs.js"), "utf8");
+  const body = src.slice(src.indexOf("function openTerminal("));
+  const rel = body.indexOf("seenRelease(id)"), loop = body.indexOf("for (const c of cells)");
+  assert.ok(rel > 0 && rel < loop, "before the pane is activated, which is what counts as looking");
+});
+
 test("seenStep: a sid off the list is dropped", () => {
   const r = step({ a: { t: T1, u: true }, gone: { t: T1, u: true } }, [done("a", T1)]);
   assert.deepEqual(Object.keys(r.rec), ["a"]);

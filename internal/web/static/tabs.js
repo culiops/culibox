@@ -2229,6 +2229,7 @@ function applyCap(n) {
 function openTerminal(id, name, opts) {
   // A page hides the panes: showing a session closes it first, or does nothing if the page is kept.
   if (closePageHolds(() => openTerminal(id, name, opts))) return;
+  if (typeof seenRelease === "function") seenRelease(id); // before a pane is activated below, which counts as looking
   opts = opts || {};
   // One terminal, one place: a docked shell is already attached, in its dock.
   // placeShell finds where (a dock or a tab: those never share an id).

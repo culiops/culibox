@@ -265,3 +265,11 @@ test("css: a quota window past 75 % is amber in the sidebar and on the rail; lim
   assert.doesNotMatch(css, /\.hot[^{]*\{[^}]*var\(--fg\)/);
   assert.match(css, /#limits-side \.mtr \.limit \{[^}]*color: var\(--fg\)/);
 });
+
+test("the list is hidden by app.css for the phone and shown again by desktop.css", () => {
+  const css = (f) => require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", f), "utf8");
+  assert.match(css("app.css"), /#side-notices \{ display: none; \}/);
+  const rule = css("desktop.css").match(/#side-notices \{([^}]*)\}/)[1];
+  assert.match(rule, /display: block/, "without it nothing of the list is ever on screen");
+  assert.match(css("desktop.css"), /#side-notices\[hidden\] \{ display: none; \}/);
+});

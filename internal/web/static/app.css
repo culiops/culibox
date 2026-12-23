@@ -1618,7 +1618,7 @@
       margin-left: auto; flex: none;
     }
     .pitem .pnothome + .pflagged { margin-left: 6px; }
-    /* The sidebar entry (#346) is a desktop surface: the phone never shows it. */
+    /* The sidebar's list of notices is a desktop surface (desktop.css shows it): the phone never draws it. */
     #side-notices { display: none; }
     #pf-nothome { margin: 0 0 10px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
     #pf-nothome .pf-nh-row { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-left: 2px solid var(--warn); background: var(--warn-bg); }

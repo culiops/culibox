@@ -249,7 +249,7 @@
   /* --- the notices above the list (sidenotices.js) ------------------------- */
   /* One row per notice: icon, one sentence, one action. A tall list scrolls and leaves the session list its room;
      nothing scrolls sideways, down to the 200px sidebar. The phone draws none (app.css). */
-  #side-notices { flex: none; max-height: 45%; overflow-y: auto; overflow-x: hidden; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 4px 8px; }
+  #side-notices { display: block; flex: none; max-height: 45%; overflow-y: auto; overflow-x: hidden; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 4px 8px; }
   #side-notices[hidden] { display: none; }
   #side-notices .notice { position: relative; min-width: 0; }
   #side-notices .notice[hidden] { display: none; }
