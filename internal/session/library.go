@@ -84,6 +84,22 @@ type libSession struct {
 // content reports whether the session gets a folder: a config, a skill or a plugin.
 func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 || len(l.plugins) > 0 }
 
+// takesLibraryPicks reports whether a boxed spawn of agent with bin can have a
+// Library part at all (libraryPlan).
+func (m *Manager) takesLibraryPicks(agent, bin string) bool {
+	m.mu.Lock()
+	h := m.library
+	m.mu.Unlock()
+	lr, ok := m.launcher.(LibraryResolver)
+	layout, _ := bundle.LayoutFor(bin)
+	return h != nil && ok && len(lr.LibraryFor(agent)) > 0 && takesLibrary(bin, layout)
+}
+
+// takesLibrary reports whether an agent takes any kind of Library entry.
+func takesLibrary(bin string, l bundle.Layout) bool {
+	return takesMCPConfig(bin) || l.TakesLibrarySkills() || l.LibraryPluginFlags != nil
+}
+
 // libraryPlan is the first half of a boxed spawn's Library part, after boxMCP
 // and before the argv is built. plain is boxMCP's plan, kept as it is: it is
 // what the fallback goes back to. grantDrops is what boxMCP was given. nil when
@@ -119,7 +135,7 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	picks := lr.LibraryFor(agent)
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
-	if len(picks) == 0 || (!takes && !layout.TakesLibrarySkills() && layout.LibraryPluginFlags == nil) {
+	if len(picks) == 0 || !takesLibrary(bin, layout) {
 		return nil
 	}
 	// The pending folder is named before Resolve: a plugin server's paths are
@@ -816,7 +832,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	var out LibraryPreview
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
-	if lib == nil || len(picks) == 0 || (!takes && !layout.TakesLibrarySkills() && layout.LibraryPluginFlags == nil) {
+	if lib == nil || len(picks) == 0 || !takesLibrary(bin, layout) {
 		return out, nil
 	}
 	includeUser := acct.InheritPersonal

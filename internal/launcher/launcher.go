@@ -465,6 +465,14 @@ func (l *AgentLauncher) AccountFor(spec SpawnSpec) (account.Resolved, error) {
 	return r.Resolve(name)
 }
 
+// AccountNameFor is the account name agent's profile stores, as it is written: ""
+// for none, or no such profile. AccountFor says what the name means now, which is
+// another account once the store has combined that one into the default.
+func (l *AgentLauncher) AccountNameFor(agent string) string {
+	cfg, _ := l.agent(agent)
+	return cfg.Account
+}
+
 // checkAccount refuses combinations that would mix credentials. boxed is the
 // spawn's effective tier: a boxed spawn never login-wraps (Build forces the
 // clean base), so base=login only matters on the host.

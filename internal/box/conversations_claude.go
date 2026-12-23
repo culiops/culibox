@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -362,10 +363,47 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 		return
 	}
 	defer conv.Close()
-	a := adoption{ctx: ctx, hook: hook, home: home, conv: conv,
+	a := adoption{ctx: ctx, hook: hook, home: home, rel: conversationsRel, conv: conv,
 		from: filepath.Join(homeDir, filepath.FromSlash(conversationsRel)), to: convDir}
+	a.run()
+	if a.err != nil {
+		log.Printf("box: %s: adopting conversations into %s stopped: %v", name, convDir, a.err)
+	}
+	if a.moved > 0 || a.kept > 0 || a.cut {
+		more := ""
+		if a.cut {
+			more = fmt.Sprintf(", and more past the %d-entry cap (moved on a later start)", maxAdoptEntries)
+		}
+		log.Printf("box: %s: moved %d conversation file(s) or folder(s) from its home into %s; %d left in %s (the name is taken in the folder, or not a plain file or folder)%s",
+			name, a.moved, convDir, a.kept, a.from, more)
+	}
+}
+
+// adoption is one pass that moves conversations into a conversations folder: out
+// of a box home (adoptConversations), or of a home or another account's folder
+// (fold).
+type adoption struct {
+	ctx        context.Context
+	hook       AdoptHook
+	home, conv *os.Root
+	rel        string // where the workspace folders are under home
+	from, to   string // that folder and the one moved to, on the host
+	// take, set by a fold, says which entries of a workspace folder move; the
+	// rest stay, uncounted.
+	take  func(name string, dir bool) bool
+	read  int // entries read, against maxAdoptEntries
+	moved int
+	kept  int
+	cut   bool  // the cap was reached
+	err   error // stops the pass
+	// failed is the last move that the system refused; the entry is in kept.
+	failed error
+}
+
+// run moves what every workspace folder holds. a.err is why it stopped early.
+func (a *adoption) run() {
 	var slugs []string
-	err = eachEntry(ctx, home, conversationsRel, func(e fs.DirEntry) bool {
+	err := eachEntry(a.ctx, a.home, a.rel, func(e fs.DirEntry) bool {
 		if a.read++; a.read > maxAdoptEntries {
 			a.cut = true
 			return false
@@ -386,43 +424,20 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 		}
 		a.slug(slug)
 	}
-	if a.err != nil {
-		log.Printf("box: %s: adopting conversations into %s stopped: %v", name, convDir, a.err)
-	}
-	if a.moved > 0 || a.kept > 0 || a.cut {
-		more := ""
-		if a.cut {
-			more = fmt.Sprintf(", and more past the %d-entry cap (moved on a later start)", maxAdoptEntries)
-		}
-		log.Printf("box: %s: moved %d conversation file(s) or folder(s) from its home into %s; %d left in %s (the name is taken in the folder, or not a plain file or folder)%s",
-			name, a.moved, convDir, a.kept, a.from, more)
-	}
 }
 
-// adoption is one adoptConversations pass.
-type adoption struct {
-	ctx        context.Context
-	hook       AdoptHook
-	home, conv *os.Root
-	from, to   string // the home's projects dir and the folder, on the host
-	read       int    // entries read, against maxAdoptEntries
-	moved      int
-	kept       int
-	cut        bool  // the cap was reached
-	err        error // stops the pass
-}
-
-// slug moves the entries of one workspace folder of the home.
+// slug moves the entries of one workspace folder.
 func (a *adoption) slug(slug string) {
 	// Both opens are openDirIn's: a name swapped for a FIFO after it was
 	// listed or Lstat'ed fails to open, it never blocks ensure under opMu.
-	src, err := openDirIn(a.home, conversationsRel+"/"+slug)
+	src, err := openDirIn(a.home, path.Join(a.rel, slug))
 	if err != nil {
 		a.kept++
 		return
 	}
 	defer src.Close()
 	if err := a.conv.Mkdir(slug, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		a.failed = err
 		a.kept++
 		return
 	}
@@ -464,40 +479,94 @@ func (a *adoption) slug(slug string) {
 			return
 		}
 	}
-	sfd, dfd := int(src.Fd()), int(dst.Fd())
+	// Chat by chat: a pass that stops between a chat's file and the folder beside
+	// it would leave that half for good, since the next session makes a new one of
+	// that name in conv.
+	done := map[string]bool{}
 	for _, e := range ents {
+		id := strings.TrimSuffix(e.Name(), chatSuffix)
+		if done[id] {
+			continue
+		}
+		done[id] = true
 		if err := a.ctx.Err(); err != nil {
 			a.err = err
 			return
 		}
-		n := e.Name()
-		file, dir := e.Type().IsRegular(), e.Type().IsDir()
+		if a.chat(slug, int(src.Fd()), int(dst.Fd()), id); a.err != nil {
+			return
+		}
+	}
+}
+
+// chat moves the entries id and id.jsonl of workspace folder slug, one or both. It
+// asks the folder, not the listing, which the cap may have cut between the two.
+func (a *adoption) chat(slug string, sfd, dfd int, id string) {
+	type entry struct {
+		name string
+		file bool
+	}
+	var move []entry
+	for _, n := range []string{id, id + chatSuffix} {
 		var st unix.Stat_t
+		if unix.Fstatat(sfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		kind := uint32(st.Mode) & unix.S_IFMT
+		file, dir := kind == unix.S_IFREG, kind == unix.S_IFDIR
+		if a.take != nil && !a.take(n, dir) {
+			continue
+		}
 		if (!file && !dir) || unix.Fstatat(dfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != unix.ENOENT {
+			if a.take != nil && file && a.finish(sfd, dfd, n) {
+				a.moved++
+				continue
+			}
 			a.kept++
 			continue
 		}
-		if a.hook != nil {
-			if err := a.hook(filepath.Join(a.from, slug, n), filepath.Join(a.to, slug, n)); err != nil {
-				a.err = err
-				return
-			}
+		move = append(move, entry{n, file})
+	}
+	// The hook first for both: one that fails stops the pass with neither moved.
+	for _, e := range move {
+		if a.hook == nil {
+			break
 		}
-		if file {
-			if err := unix.Linkat(sfd, n, dfd, n, 0); err != nil {
+		if err := a.hook(filepath.Join(a.from, slug, e.name), filepath.Join(a.to, slug, e.name)); err != nil {
+			a.err = err
+			return
+		}
+	}
+	for _, e := range move {
+		if e.file {
+			if err := unix.Linkat(sfd, e.name, dfd, e.name, 0); err != nil {
+				a.failed = err
 				a.kept++
 				continue
 			}
-			if err := unix.Unlinkat(sfd, n, 0); err != nil {
+			if err := unix.Unlinkat(sfd, e.name, 0); err != nil {
 				// Moved all the same: the folder's copy is the one the box sees.
-				log.Printf("box: conversation %s copied into %s but not removed from the home: %v", n, a.to, err)
+				log.Printf("box: conversation %s copied into %s but not removed from the home: %v", e.name, a.to, err)
 			}
-		} else if err := renamex.NoReplace(sfd, n, dfd, n); err != nil {
+		} else if err := renamex.NoReplace(sfd, e.name, dfd, e.name); err != nil {
+			a.failed = err
 			a.kept++
 			continue
 		}
 		a.moved++
 	}
+}
+
+// finish ends a fold's move of file n that stopped between its link and its
+// unlink: both names are one file, and what is written next would count under
+// both. Its offsets were carried before the link. The link count says there are
+// two names, not one seen twice.
+func (a *adoption) finish(sfd, dfd int, n string) bool {
+	var from, to unix.Stat_t
+	if unix.Fstatat(sfd, n, &from, unix.AT_SYMLINK_NOFOLLOW) != nil || unix.Fstatat(dfd, n, &to, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	return from.Dev == to.Dev && from.Ino == to.Ino && from.Nlink > 1 && unix.Unlinkat(sfd, n, 0) == nil
 }
 
 // ConversationsStats is what ConversationsUsage found.

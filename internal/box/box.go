@@ -543,6 +543,12 @@ type Manager struct {
 	// adopt, when set, is told before each move adoptConversations makes out of
 	// a home (SetAdoptHook). Guarded by mu.
 	adopt AdoptHook
+	// pause, when set, holds the usage data off while FoldConversations moves
+	// chats (SetPause). Guarded by mu.
+	pause Pause
+	// foldStuck is, per source and target of a fold, what the last look found
+	// that cannot move (foldStays). Guarded by mu.
+	foldStuck map[string]string
 	// started is when this Manager was made: write credentials minted before a
 	// restart cannot outlive it by more than bootHoldFor, so an orphan's hold
 	// (keepEndedHold with no owner) counts from here.
