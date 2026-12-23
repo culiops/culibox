@@ -123,11 +123,57 @@ test("after Keep separate the row keeps Combine with default, on the desktop pag
     const li = p.row("claude-box");
     assert.ok(!hasText(li, OFFER[0]) && !labels(li).includes("Keep separate"));
     assert.equal(li.querySelector(".acct-token-state").textContent, "Token saved 2026-12-03");
-    const actions = li.querySelector(".acct-actions");
-    assert.ok(labels(actions).includes("Combine with default"), "beside the row's other actions");
-    await button(actions, "Combine with default").onclick();
+    assert.ok(labels(li.querySelector(".acct-actions")).includes("Combine with default"), "beside the row's other actions");
+  }
+});
+
+// The row's last four children, when the question is open under the row.
+const question = (li) => li.children.slice(-4);
+
+test("Combine with default does not combine at one tap: it opens the question under the row and moves focus there", async () => {
+  for (const asPage of [true, false]) {
+    const p = page({ asPage, server: { accounts: [DEFAULT, { ...BOX, combine: "separate" }] } });
+    await p.box.loadAccounts();
+    const li = p.row("claude-box");
+    const opener = button(li, "Combine with default");
+    const closed = li.children.length;
+    opener.onclick();
+    assert.deepEqual(posts(p), [], "nothing is sent yet");
+    assert.equal(li.children.length, closed + 4);
+    const [one, two, three, answers] = question(li);
+    assert.deepEqual([one, two, three].map((c) => [c.tag, c.className, c.textContent]), OFFER.map((s) => ["p", "hint", s]), "the same words");
+    assert.equal(answers.className, "acct-token");
+    assert.deepEqual(labels(answers), ["Combine", "Keep separate"]);
+    assert.equal(p.box.document.activeElement, one, "focus on the start of the question, never on [Combine]");
+    assert.equal(one.getAttribute("tabindex"), "-1");
+
+    p.box.document.activeElement = null;
+    opener.onclick();
+    assert.equal(li.children.length, closed + 4, "one question, however often it is asked for");
+    assert.equal(p.box.document.activeElement, one);
+
+    const sent = p.calls.length;
+    await button(answers, "Keep separate").onclick();
+    assert.equal(p.calls.length, sent, "already separate: no request");
+    assert.equal(li.children.length, closed);
+    assert.ok(!hasText(li, OFFER[0]));
+    assert.equal(p.box.document.activeElement, opener, "focus back where it came from");
+  }
+});
+
+test("[Combine] in the reopened question runs it, once, with the row's progress", async () => {
+  for (const asPage of [true, false]) {
+    const p = page({ asPage, server: { accounts: [DEFAULT, { ...BOX, combine: "separate" }] } });
+    await p.box.loadAccounts();
+    button(p.row("claude-box"), "Combine with default").onclick();
+    await button(p.row("claude-box"), "Combine").onclick();
+    await settle();
     assert.deepEqual(posts(p), ["POST /api/accounts/claude-box/combine"]);
-    assert.equal(p.seen.confirms, 0, "no second dialog");
+    assert.equal(p.seen.confirms, 0, "no dialog on top of the question");
+    const li = p.row("claude-box");
+    assert.ok(hasText(li, COMBINING));
+    for (const c of controls(li)) assert.equal(c.disabled, true, "off: " + c.textContent);
+    assert.equal(p.timers.length, 1);
   }
 });
 

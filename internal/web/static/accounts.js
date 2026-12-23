@@ -521,12 +521,33 @@ async function acctCombineKeepSeparate() {
   await loadAccounts();
 }
 
-// acctOfferParts: the question on the claude-box row, then its two answers on a line of their own.
-function acctOfferParts() {
+// acctOfferParts: the question on the claude-box row, then its two answers on a line of their own. keep: what Keep
+// separate does.
+function acctOfferParts(keep) {
   const answers = document.createElement("div");
   answers.className = "acct-token";
-  answers.append(acctBtn("Combine", "btn", acctCombineStart), acctBtn("Keep separate", "btn", acctCombineKeepSeparate));
+  answers.append(acctBtn("Combine", "btn", acctCombineStart), acctBtn("Keep separate", "btn", keep));
   return ACCT_OFFER_LINES.map(acctLine).concat(answers);
+}
+
+// acctCombineAgain: the row's button after Keep separate. One tap does not combine: it opens the same question under the
+// row, so what changes is read before the click that runs it. Focus goes to the question's first line, not to a button.
+// The answer is "separate" already, so Keep separate there only closes it.
+function acctCombineAgain(li) {
+  let open = null;
+  const opener = acctBtn("Combine with default", "btn", () => {
+    if (!open) {
+      open = acctOfferParts(() => {
+        for (const el of open) el.remove();
+        open = null;
+        opener.focus();
+      });
+      open[0].setAttribute("tabindex", "-1");
+      li.append(...open);
+    }
+    open[0].focus();
+  });
+  return opener;
 }
 
 function acctLine(words) {
@@ -636,7 +657,7 @@ function acctRow(a, limits, now) {
   // today's line (acctTokenBox) after the actions.
   if (!a.default && page && acctCanToken(a)) li.appendChild(acctDeskSlot((slot) => acctDeskTokenFill(a, slot)));
   // The Combine question follows the token line it is about.
-  const offer = a.combine === "offer" ? acctOfferParts() : [];
+  const offer = a.combine === "offer" ? acctOfferParts(acctCombineKeepSeparate) : [];
   if (page) li.append(...offer);
   const result = a.default ? acctCombineResult() : "";
   if (result) {
@@ -662,7 +683,7 @@ function acctRow(a, limits, now) {
       login.onclick = () => acctLogin(a.name);
       row.appendChild(login);
     }
-    if (a.combine === "separate") row.appendChild(acctBtn("Combine with default", "btn", acctCombineStart));
+    if (a.combine === "separate") row.appendChild(acctCombineAgain(li));
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn dgr";
