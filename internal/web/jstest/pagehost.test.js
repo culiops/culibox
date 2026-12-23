@@ -27,8 +27,8 @@ function body(src, name) {
   throw new Error("unbalanced braces in " + name);
 }
 
-test("PAGE_IDS is the four page-capable dialogs", () => {
-  assert.deepEqual(PAGE_IDS, ["settings-modal", "analytics-modal", "audit-page", "app-runs-page"]);
+test("PAGE_IDS is the five page-capable dialogs", () => {
+  assert.deepEqual(PAGE_IDS, ["settings-modal", "analytics-modal", "audit-page", "app-runs-page", "camehome-page"]);
 });
 
 test("pageModeFor: every page id is a page on desktop, a modal at 700px and below", () => {

@@ -932,7 +932,7 @@ function askDialog(opts) {
   // Optional nodes under the body (the host switch lists what it removes), then opts.notes as muted paragraphs.
   // Reset on every ask, like the cancel label. The card widens for opts.extra (a list needs the room) unless
   // opts.wide says otherwise; notes are prose and keep the card's width. opts.tail: nodes drawn after the notes (the End
-  // dialogs' link to the project's Branches, right under the "Not home yet" note); it widens the card like extra does.
+  // dialogs' link to the home of work not home, right under the "Not home yet" note); it widens the card like extra does.
   const extra = document.getElementById("ask-extra");
   if (extra) {
     const nodes = Array.isArray(opts.extra) ? opts.extra : opts.extra ? [opts.extra] : [];

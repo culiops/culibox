@@ -44,9 +44,15 @@ const NEW_GLOBALS = {
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
   // profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
   "profileform.js": { pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
-  // profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
+  // profilepage.js, pfv-cloud.js and pfv-new.js call these bare.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
-  "camehome.js": { cameHomeCount: "function" },
+  // camehomepage.js draws with camehome.js's rows and keptview.js's section; app.js's phone editor calls the two that bring work home.
+  "camehome.js": { cameHomeModel: "function", cameHomeRow: "function", cameHomeMenuItems: "function", cameHomeNotHome: "function", cameHomeRead: "function",
+    cameHomeNewest: "function", cameHomeReload: "function", cameHomeIsClone: "function", cameHomeBringHome: "function", cameHomeOverride: "function" },
+  "keptview.js": { keptHost: "function", keptReload: "function" },
+  // app.js (chStart, chOnSessions, chProfiles), camehome.js (chShows, chPaint, chCountRead), profilepage.js (chProjectLine), safetyhome.js, palette.js.
+  "camehomepage.js": { openCameHome: "function", chShows: "function", chPaint: "function", chCountRead: "function", chStart: "function", chOnSessions: "function",
+    chProfiles: "function", chProjectLine: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
@@ -57,7 +63,7 @@ const NEW_GLOBALS = {
   // #448: pfv-library.js and app.js's phone editor draw the same tick group and read what a tick saves from these bare.
   "librarymodel.js": { libTokenGroup: "function", libTokenNext: "function", libTokenOff: "function", LIB_CHOOSE_TOKENS: "string", LIB_LAST_TOKEN_REASON: "string", LIB_TOKEN_CAP_REASON: "string", LIB_MAX_TOKENS: "number", LIB_TOKEN_LABEL: "string", LIB_TOKEN_CHOOSE_ONE: "function", LIB_BEARER_TOKEN_CHOICE: "function" },
   "accesstab.js": { accMCPLines: "function", accAllowOpen: "function", accOpenLibrary: "function" },
-  "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
+  "profilepage.js": { pfvFolderCheck: "function", pfvCameLinePaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
     pfvKindWord: "function",
     // #448: accesstab.js's Choose tokens opens the project at its Library block.
@@ -68,7 +74,7 @@ const NEW_GLOBALS = {
   // #424: the one opener; every "→ home" link (toasts, row lines, ask dialogs, banners) calls openSafetyHome / safetyHomeLink bare.
   // #424: steerrail.js's dropsRow reads accessmodel.js's mcpLineText bare; safetyhome.js's image home calls imagebanner.js's imageBannerUndismiss bare.
   "imagebanner.js": { imageBannerUndismiss: "function", imageBannerSync: "function", imageBannerModel: "function" },
-  "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
+  "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function", shHomeWord: "function", shHomeTitle: "function" },
   // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
   "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
     appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },

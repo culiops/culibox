@@ -480,7 +480,10 @@ func returnModeFor(c config.Clone, o session.ReturnOpts) clone.ReturnMode {
 // asked for.
 type returnOverrides struct {
 	overwrite, allowOldHistory []string
-	actor                      string
+	// bringBack is not an override: the deleted work the person asked to have
+	// back.
+	bringBack []clone.Asked
+	actor     string
 }
 
 // overridesOf is the overrides a press carries: the session menu's Overwrite
@@ -492,7 +495,7 @@ func overridesOf(o session.ReturnOpts) *returnOverrides {
 	case session.ReturnNow:
 		ov.overwrite = o.Overwrite
 	case session.ReturnNowFastForward:
-		ov.overwrite, ov.allowOldHistory = o.Overwrite, o.AllowOldHistory
+		ov.overwrite, ov.allowOldHistory, ov.bringBack = o.Overwrite, o.AllowOldHistory, o.BringBack
 	}
 	return ov
 }
@@ -533,7 +536,25 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
 		ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr(),
+		BringBack: ov.bringBack, Copies: h.copiesOf(c.Of),
 	}
+}
+
+// copiesOf is the clone dirs of every private copy of the repo of, in the
+// profiles' order: an entry of the deleted list goes once none of them needs
+// it. nil when the profiles are not known.
+func (h *cloneHooks) copiesOf(of string) []string {
+	if h.clones == nil {
+		return nil
+	}
+	same := sameRepo(of)
+	var dirs []string
+	for _, c := range h.clones() {
+		if same(c.Of) {
+			dirs = append(dirs, c.Dir)
+		}
+	}
+	return dirs
 }
 
 // toolFolders is what toolDirs answers now, nil without one.
@@ -622,7 +643,7 @@ func mergeNoteOf(m *clone.MergeResult) *session.MergeNote {
 func returnSummaryOf(trigger, of string, hb *handbackHooks, r clone.ReturnResult) session.ReturnSummary {
 	s := session.ReturnSummary{
 		Trigger: trigger, At: r.At, Base: r.Base, Home: r.Home, Warnings: r.Warnings, Error: r.Error,
-		UncommittedCut: r.UncommittedCut, Merge: mergeNoteOf(r.Merge),
+		UncommittedCut: r.UncommittedCut, Merge: mergeNoteOf(r.Merge), ByTip: r.ByTip,
 	}
 	if r.Uncommitted != nil {
 		n := *r.Uncommitted
@@ -786,7 +807,9 @@ func (h *cloneHooks) NotHome(c config.Clone) *session.NotHomeState {
 		return &session.NotHomeState{Error: "cannot read what is not home: " + clone.Sanitize(err.Error())}
 	}
 	uncommitted := st.Uncommitted != nil && *st.Uncommitted > 0
-	if !ok {
+	// A state with no time never had a return: only a bring-back in another copy
+	// wrote its mark there (clone.ReturnRequest.BringBack).
+	if !ok || st.At.IsZero() && len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil {
 		return nil
 	}
 	if len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil {

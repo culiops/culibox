@@ -204,7 +204,7 @@ test("menu kinds draw ICON_MENU glyphs", () => {
   for (const [kind, name] of [["rename", "pencil-line"], ["copy", "clipboard-copy"], ["duplicate", "copy-plus"], ["end", "power"],
     ["delete", "trash-2"], ["check", "check"], ["refresh", "refresh-cw"], ["collapse", "chevrons-down-up"], ["insert", "arrow-right-to-line"],
     ["interrupt", "pause"], ["bringhome", "arrow-down-to-line"], ["folder-plus", "folder-plus"], ["files", "folder-tree"],
-    ["attribution", "chart-pie"], ["split", "columns-2"], ["download", "download"], ["upload", "upload"], ["edit", "pencil"]]) {
+    ["attribution", "chart-pie"], ["split", "columns-2"], ["download", "download"], ["upload", "upload"], ["edit", "pencil"], ["review", "file-search"]]) {
     const svg = ctx.menuIconSvg(kind);
     assert.strictEqual(svg.getAttribute("data-icon"), name, kind);
     assert.strictEqual(svg.getAttribute("width"), "14", kind);
@@ -220,7 +220,7 @@ test("menu kinds draw ICON_MENU glyphs", () => {
 test("menu kinds each have their own glyph, and kitmenu.js carries no shapes of its own", () => {
   const { ctx } = world();
   const kinds = ["rename", "copy", "duplicate", "end", "delete", "check", "refresh", "collapse", "insert", "interrupt", "bringhome",
-    "folder-plus", "files", "attribution", "split", "download", "upload", "edit"];
+    "folder-plus", "files", "attribution", "split", "download", "upload", "edit", "review"];
   const names = kinds.map((k) => ctx.menuIconSvg(k).getAttribute("data-icon"));
   assert.strictEqual(new Set(names).size, kinds.length, "no two kinds share a glyph");
   const src = read("kitmenu.js");

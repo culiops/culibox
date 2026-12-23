@@ -19,20 +19,20 @@ function shPhone() {
   return typeof mobileActive === "function" && mobileActive(window.innerWidth);
 }
 
-// shNotHome: the project's Branches row (Settings tab on the desktop page, the editor on the phone).
+// shHomeWord: what a person calls the home of work that is not home: the Came home page, or on a phone the project's Branches.
+function shHomeWord() {
+  return shPhone() ? "Branches" : "Came home";
+}
+
+// shHomeTitle: the same as a link's tooltip.
+function shHomeTitle() {
+  return shPhone() ? "Open this project's Branches" : "Open the Came home page";
+}
+
+// shNotHome: the project's Not home card on the Came home page; on a phone, its Branches in the editor.
 async function shNotHome(profile) {
   if (typeof profile !== "string" || profile === "") return false;
-  if (!shPhone() && shNeed(openSettings, pfvOnPage, pfvSwitch, pfvSetTab)) {
-    openSettings("manage");
-    if (pfvOnPage()) {
-      // pfvSwitch runs the page's own unsaved-changes check; on "keep editing" the page stays on the other project.
-      await pfvSwitch(profile);
-      if (pfvState.name !== profile) return false;
-      if (!pfvSetTab("settings")) return false; // false: an open block keeps its edits (the page nudges), so no scroll
-      shScroll(document.querySelector(".pfv-nhome"), "center");
-      return true;
-    }
-  }
+  if (!shPhone()) return shNeed(openCameHome) ? openCameHome(profile, { at: "nothome" }) : false;
   if (!shNeed(editProfile)) return false;
   if ((await editProfile(profile)) === false) return false;
   shScroll(document.getElementById("pf-nothome"), "center");
@@ -128,5 +128,5 @@ function safetyHomeLink(label, state, ctx, opts) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SAFETY_STATES, openSafetyHome, safetyHomeLink };
+  module.exports = { SAFETY_STATES, openSafetyHome, safetyHomeLink, shHomeWord, shHomeTitle };
 }

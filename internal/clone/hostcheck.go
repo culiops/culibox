@@ -100,6 +100,51 @@ func StaleSHAs(ctx context.Context, g Git, of, base string, recorded []string) (
 	return res, nil
 }
 
+// TipsInHost is HeadInHost for many commits at once: which of tips are commits in
+// clone_of that some local branch reaches. Every tip is in the answer; a missing
+// object, or one that is not a commit, is false. It is two git calls however
+// many tips there are, and any doubt is an error, not a false.
+func TipsInHost(ctx context.Context, g StdinGit, of string, tips []string) (map[string]bool, error) {
+	in := make(map[string]bool, len(tips))
+	var uniq []string
+	for _, s := range tips {
+		if !shaRE.MatchString(s) {
+			return nil, fmt.Errorf("tip %q is not a commit SHA", sanitize(s))
+		}
+		if _, seen := in[s]; !seen {
+			in[s] = false
+			uniq = append(uniq, s)
+		}
+	}
+	types, err := objectTypes(ctx, g, of, uniq)
+	if err != nil {
+		return nil, err
+	}
+	var commits []string
+	for _, s := range uniq {
+		if types[s] == "commit" {
+			commits = append(commits, s)
+		}
+	}
+	if len(commits) == 0 {
+		return in, nil
+	}
+	// What the tips reach and no branch does: a tip that is not listed is on a branch.
+	out, err := g.RunStdin(ctx, of, CleanEnv(), strings.NewReader(strings.Join(commits, "\n")+"\n"),
+		hardened("rev-list", "--stdin", "--not", "--branches")...)
+	if err != nil {
+		return nil, err
+	}
+	off := map[string]bool{}
+	for _, l := range bytes.Fields(out) {
+		off[string(l)] = true
+	}
+	for _, s := range commits {
+		in[s] = !off[s]
+	}
+	return in, nil
+}
+
 // HeadInHost reports whether the commit sha is in clone_of and reachable from
 // some local branch. nil means unknown (git could not be run, the context
 // ended, or sha is malformed).

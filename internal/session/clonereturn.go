@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -67,6 +68,10 @@ type ReturnOpts struct {
 	// "Bring home anyway"); it still only fast-forwards. Ignored by the other
 	// triggers.
 	AllowOldHistory []string
+	// BringBack is, for a ReturnNowFastForward, the deleted work a person asked
+	// to have back (the page's "Bring it back"): the list of deleted branches
+	// does not leave it out. It is no override. Ignored by the other triggers.
+	BringBack []clone.Asked
 	// Actor is who asked for this return, as the web names them (spawnActor):
 	// every override it makes is audited in their name before the ref moves.
 	// "" for a return no one asked for, which may not override anything.
@@ -173,6 +178,9 @@ type ReturnSummary struct {
 	// (#346): one note per branch, with the count and the record to read them
 	// from. Absent when nothing was flagged.
 	Flagged []HandbackNote `json:"flagged,omitempty"`
+	// ByTip is clone.ReturnResult.ByTip, for the page's note on a "Bring it
+	// back" that just ran; nothing keeps or sends it.
+	ByTip map[string]string `json:"-"`
 	// HostRun lists, for the branches that came home WITHOUT a Flagged note, how
 	// many files host tools run by themselves they change (#405), so the phone
 	// can show one line to the list. Sorted by branch; absent when none.

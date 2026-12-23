@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
-const { notHomeReasonText, notHomeFix, notHomeLabel, notHomeTitle } = require("../static/workhome.js");
+const { notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
 // The BRIEF's aws-ops profile, as the list view (ProfileView) and the stored profile carry it.
 const awsOpsView = {
@@ -80,16 +80,17 @@ function withHome(fn) {
   try { return fn(); } finally { if (had) globalThis.window = was; else delete globalThis.window; }
 }
 
-test("four blocks, no Applies tags, no Can reach, no Host-instead disclosure", () => withHome(() => {
+test("four blocks and a private copy's Came home row, no Applies tags, no Can reach, no Host-instead disclosure", () => withHome(() => {
   const rv = pfvReadView(WORK_INPUTS);
-  assert.deepStrictEqual(rv.blocks.map((b) => b.id), ["folder", "access", "login", "more"]);
-  assert.deepStrictEqual(rv.blocks.map((b) => b.label), ["Folder", "Access", "Claude login", "More settings"]);
+  assert.deepStrictEqual(rv.blocks.map((b) => b.id), ["folder", "came", "access", "login", "more"]);
+  assert.deepStrictEqual(rv.blocks.map((b) => b.label), ["Folder", "Came home", "Access", "Claude login", "More settings"]);
   assert.ok(!JSON.stringify(rv).match(/Applies to|Can reach|If you start it on Host instead|This agent will be able to/));
   assert.ok(rv.blocks.every((b) => !("applies" in b) && !b.hostAlt && !b.switchToBox));
   assert.deepStrictEqual(rv.header, { name: "work", folder: "~/code/work", tier: "box", readOnly: false, source: "runtime" });
-  assert.strictEqual(rv.came, true, "a private copy: the page has a Came home tab");
+  assert.strictEqual(rv.came, true, "a private copy: the page has a Came home row");
   assert.strictEqual(pfvReadView(awsIn()).came, false);
-  assert.ok(rv.blocks.every((b) => b.edit === true));
+  assert.ok(!byId(pfvReadView(awsIn()), "came"));
+  assert.deepStrictEqual(rv.blocks.filter((b) => b.edit !== true).map((b) => b.id), ["came"], "it has nothing to edit");
   assert.strictEqual(rv.note, "");
 }));
 
@@ -483,35 +484,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   assert.strictEqual(noLayer.lines.length, 4);
 });
 
-test("U5: a plain return's branches carry no fix text, a not-ff beside them has its own Overwrite, and too-large names no action of the button's", () => {
-  const mk = (branches) => {
-    const nh = { base: "main", branches };
-    const view = { name: "gitops-clone", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true, default_cwd: "/home/you/box-clones/k", clone_of: "/home/you/work/k", auto_return: true, not_home: nh };
-    return byId(pfvDetailView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "workspace");
-  };
-  const rowsOf = (ws) => ws.rows.filter((r) => r.kind === "Not home");
-  const mixed = mk([{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }]);
-  assert.strictEqual(mixed.notHome.bring, true, "the button is drawn even with a not-ff row");
-  assert.deepStrictEqual(rowsOf(mixed).map((r) => [r.act, r.fix === ""]), [["bringhome", true], ["bringhome", true], ["overwrite", true]]);
-  assert.strictEqual(rowsOf(mixed)[2].over, "Overwrite box/c\u2026");
-  assert.deepStrictEqual(rowsOf(mixed)[2].nh, { branch: "c", reason: "not-ff" }, "the entry rides along for the confirm");
-  assert.ok(!("cmd" in rowsOf(mixed)[2]), "no typed command on the row");
-  const refused = rowsOf(mk([{ branch: "r", reason: "refused", overridable: true }, { branch: "q", reason: "refused" }]));
-  assert.deepStrictEqual(refused.map((r) => [r.act, r.over, r.fix]), [
-    ["oldhistory", "Bring home anyway\u2026", "Rebase it in the box onto origin/main, or bring it home anyway after checking it."],
-    ["", "", "Rebase it in the box onto origin/main."],
-  ]);
-  assert.strictEqual(mk([{ branch: "r", reason: "refused", overridable: true }]).notHome.bring, false, "an override is not the plain return's button");
-  const big = rowsOf(mk([{ branch: "t", reason: "too-large" }]))[0];
-  assert.strictEqual(big.act, "");
-  assert.strictEqual(big.fix, "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.");
-  assert.ok(!/culibox clone fetch/.test(big.fix), "a fetch fails at the cap too");
-  assert.strictEqual(notHomeFix("gitops-clone", "main", { branch: "t", reason: "too-large" }, false), big.fix, "the phone says the same");
-  assert.strictEqual(mk([{ branch: "c", reason: "not-ff" }]).notHome.bring, false, "nothing a button could bring");
-  for (const reason of ["too-large", "checked-out", "name"]) assert.strictEqual(mk([{ branch: "c", reason }]).notHome.bring, true, reason + ": its fix text points at Bring work home now");
-});
-
-test("private copy workspace lists not-home branches with today's reason text", () => {
+test("a private copy's workspace says how much is not home; the branches are the Came home page's", () => {
   const notHome = {
     at: "2026-11-05T10:00:00Z", base: "master",
     branches: [{ branch: "fix-drift", reason: "not-ff" }, { branch: "bump-ingress-chart", reason: "checked-out", detail: "checked out at /home/you/work/k8s-gitops" }],
@@ -525,33 +498,18 @@ test("private copy workspace lists not-home branches with today's reason text", 
   const v = pfvDetailView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs });
   const ws = byId(v, "workspace");
   const kinds = ws.rows.map((r) => r.kind);
-  assert.deepStrictEqual(kinds, ["Folder", "Copy", "Not home", "Not home"]);
+  assert.deepStrictEqual(kinds, ["Folder", "Copy"]);
   assert.deepStrictEqual(pickRow(ws.rows[0]), {
     kind: "Folder", name: "Private copy of /home/you/work/k8s-gitops", sub: "Its branches come home as box/<branch>, automatically", scope: "Untouched until work comes home",
   });
   assert.deepStrictEqual(pickRow(ws.rows[1]), {
     kind: "Copy", name: "/home/you/box-clones/k8s-gitops", sub: "Shares CLAUDE.md from the original, read only", scope: "Read and write",
   });
-  const [a, b] = ws.rows.slice(2);
-  assert.strictEqual(a.name, "fix-drift");
-  assert.strictEqual(a.scope, notHomeReasonText(notHome.branches[0]));
-  assert.strictEqual(a.scope, "box/fix-drift on the host has commits this branch lacks");
-  assert.strictEqual(a.fix, notHomeFix("gitops-clone", "master", notHome.branches[0]));
-  assert.strictEqual(a.fix, "", "the button is the action: no command");
-  assert.strictEqual(b.scope, "box/bump-ingress-chart is checked out in your repo, so it did not move");
-  assert.strictEqual(b.fix, "Switch your repo to another branch, then Bring work home now.", "this detail does not name a worktree path, so it falls back");
-  assert.strictEqual(b.sub, "checked out at /home/you/work/k8s-gitops", "the server's detail rides along as today's form shows it");
-  const withLead = pfvDetailView({ view: { ...view, not_home: { ...notHome, branches: [{ branch: "r", reason: "refused", detail: "clone fetch: refusing r: no shared history." }] } },
-    doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs });
-  assert.strictEqual(byId(withLead, "workspace").rows[2].sub, "refusing r: no shared history.", "the CLI's lead is not shown on the row (#426)");
-  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: true });
-  assert.deepStrictEqual([a.act, b.act], ["overwrite", ""], "not-ff has its own button; a branch checked out has no action");
-  assert.deepStrictEqual([a.over, b.over], ["Overwrite box/fix-drift\u2026", ""]);
+  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome) });
   assert.strictEqual(ws.notHome.label, "2 branches not home");
-  // The page's Folder block carries the Not home rows and the chip.
-  const folder = byId(pfvReadView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "folder");
-  assert.deepStrictEqual(folder.rows.map((r) => r.kind), ["Not home", "Not home"]);
-  assert.deepStrictEqual(folder.notHome, ws.notHome);
+  const rv = pfvReadView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs });
+  assert.deepStrictEqual(byId(rv, "folder").rows, []);
+  assert.deepStrictEqual([byId(rv, "came").name, byId(rv, "came").notHome], ["gitops-clone", ws.notHome]);
   // b-clone: kind Files, the path, "From the original, read only"; the imports row is the other Files row.
   const reach = byId(v, "reachable").rows;
   assert.deepStrictEqual(reach.filter((r) => r.original).map((r) => [r.kind, r.name, r.scope]), [["Files", "CLAUDE.md", "From the original, read only"]]);
@@ -564,10 +522,9 @@ test("private copy workspace lists not-home branches with today's reason text", 
   assert.deepStrictEqual(byId(off, "workspace").rows.map((r) => r.kind), ["Folder", "Copy"]);
   assert.strictEqual(byId(off, "workspace").notHome, null);
 
-  // A return that could not check the clone: no branches, one row that says why.
+  // A return that could not check the clone names no branch: the line still says so.
   const err = pfvDetailView({ view: { ...view, not_home: { at: "x", error: "could not open the clone" } }, doc: {}, meta, creds, boxRuntime: "runc" });
-  const nh = byId(err, "workspace").rows.filter((r) => r.kind === "Not home");
-  assert.deepStrictEqual(nh.map((r) => r.scope), ["work not checked: could not open the clone"]);
+  assert.strictEqual(byId(err, "workspace").notHome.label, "work not checked");
 });
 
 test("a copy with no shared files says nothing about sharing", () => {

@@ -460,7 +460,7 @@ test("merge toast parts: each refusal reason has its exact words", () => {
   assert.strictEqual(part("filter", { paths: ["big.bin"] }), "box/main not merged into main: it changes files that use a git filter (such as Git LFS): big.bin");
   assert.strictEqual(part("moved"), "box/main not merged into main: main moved while it was checked; it is tried again on the next return");
   assert.strictEqual(part("override", { detail: "it carries commit 0123456789ab that came home over a refusal on box/main" }),
-    "box/main not merged into main: it came home over a refusal; review box/main and merge it by hand");
+    "box/main not merged into main: you brought it home with a button that skips a check or undoes a delete; review box/main and merge it by hand");
   assert.strictEqual(part("failed", { attempted: true, detail: "untracked file in the way" }), "box/main not merged into main: git refused: untracked file in the way");
   assert.strictEqual(part("failed", { detail: "cannot check git attributes: x" }), "box/main not merged into main: could not merge: cannot check git attributes: x");
   assert.strictEqual(mergeReasonText(MG({ reason: "dirty" })), "main has uncommitted changes");

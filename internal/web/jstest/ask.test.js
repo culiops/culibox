@@ -560,7 +560,7 @@ test("askDialog draws opts.tail after the notes (under the last note), widens li
 
 // The End dialogs end on the link: a real askDialog drawing the opts shellnest.js and stoppedbanner.js build puts the link right
 // after the "Not home yet" note (desktop with and without shells, the phone's dialog, the stopped banner's End all).
-test("the End dialogs draw the Open Branches link after the Not home yet note", async () => {
+test("the End dialogs draw the link to work not home after the Not home yet note", async () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const vm = require("node:vm");
@@ -573,14 +573,14 @@ test("the End dialogs draw the Open Branches link after the Not home yet note", 
   const show = async (opts) => { const a = t.ctx.askChoice(opts); const o = order(); t.els["ask-modal"].close("cancel"); await a; return o; };
   const more = { notHome: "2 branches not home", profile: "p" };
   const noShells = await show(t.ctx.killDialogDeskOpts("agent-box", "p", [], "~/x", more));
-  assert.deepStrictEqual(noShells.slice(-2), ["Not home yet", "link:Open Branches"]);
+  assert.deepStrictEqual(noShells.slice(-2), ["Not home yet", "link:Open Came home"]);
   const shells = await show(t.ctx.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", more));
-  assert.strictEqual(shells[shells.length - 1], "link:Open Branches");
+  assert.strictEqual(shells[shells.length - 1], "link:Open Came home");
   assert.strictEqual(shells[shells.length - 2], "Not home yet");
   assert.strictEqual(shells.filter((x) => x.startsWith("link:")).length, 1);
   const phone = await show(t.ctx.killDialogOpts("s", "id", 0, more));
   assert.deepStrictEqual(phone.slice(-2), ["Not home yet", "link:Open Branches"]);
   const banner = await show(t.ctx.stoppedEndAllOpts(1, [{ name: "api", line: "1 branch not home", profile: "p1" }]));
-  assert.strictEqual(banner[banner.length - 1], "link:Open Branches");
+  assert.strictEqual(banner[banner.length - 1], "link:Open Came home");
   assert.ok(!banner[banner.length - 2].startsWith("link:"));
 });

@@ -1171,3 +1171,22 @@ func TestDescribeAccountCombine(t *testing.T) {
 		t.Errorf("another kind: %q", ev.What)
 	}
 }
+
+// Deleting a branch whose work is nowhere else is its own action, and its line
+// is not the merged delete's.
+func TestDescribeCloneDiscardBoxBranch(t *testing.T) {
+	tip := "0123456789abcdef0123456789abcdef01234567"
+	for _, c := range []struct {
+		name, action, detail, want string
+	}{
+		{"discarded", "clone_discard_box_branch", tip + " box/fix-1 /home/u/repo", "box/fix-1 deleted from proj with work not on main · tip 0123456789ab"},
+		{"failed", "clone_discard_box_branch_failed", "nothing deleted: box/fix-1: moved", "Deleting a box/* branch of proj failed: nothing deleted"},
+		{"not confirmed", "clone_discard_box_branch_failed", "not confirmed: box/fix-1: check the repo", "Deleting a box/* branch of proj failed: check the repo"},
+		{"malformed", "clone_discard_box_branch", "box/x /home/u/repo", "clone proj clone discard box branch"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: "clone", c: "proj", d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings || ev.Actor != "you" {
+			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
+		}
+	}
+}

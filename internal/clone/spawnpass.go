@@ -127,28 +127,29 @@ var errListCut = errors.New("the combined listing was cut")
 // the return's budget (> 0) starts when the container has exited, so its
 // fetches have all of it.
 func ReturnAndRefresh(ctx context.Context, returnBudget time.Duration, g Git, d Docker, rr ReturnRequest, fr RefreshRequest) (ReturnResult, RefreshResult) {
-	ret := func(list lister) ReturnResult {
+	ret := func(list lister, listedFrom time.Time) ReturnResult {
 		bctx, cancel := context.WithTimeout(ctx, returnBudget)
 		defer cancel()
 		if list == nil {
 			return Return(bctx, g, d, rr)
 		}
-		return returnWith(bctx, g, d, rr, list)
+		return returnWith(bctx, g, d, rr, list, listedFrom)
 	}
 	if rr.Clone.MergeHome || fr.Clone.MergeHome || fr.Skip != "" || returnPrecheck(rr) != "" {
-		r := ret(nil)
+		r := ret(nil, time.Time{})
 		return r, Refresh(ctx, g, d, fr)
 	}
 	var ref RefreshResult
 	base, stale, run := refreshPrepare(ctx, g, fr, &ref)
 	if !run {
-		r := ret(nil)
+		r := ret(nil, time.Time{})
 		refreshFinish(ctx, g, fr, &ref)
 		return r, ref
 	}
 
 	name := containerName("clonerefresh", fr.Instance)
 	out := &capBuffer{max: maxListHeader + maxListBytes + maxReportBytes}
+	listedFrom := time.Now()
 	err := runContainer(ctx, d, name, SpawnPassArgs(fr, base, stale, name), out)
 	po, ok := parseSpawnPass(out.buf.Bytes())
 	var listErr error
@@ -171,7 +172,7 @@ func ReturnAndRefresh(ctx context.Context, returnBudget time.Duration, g Git, d 
 
 	r := ret(func(context.Context) (string, bool, error) {
 		return po.list, po.over, listErr
-	})
+	}, listedFrom)
 	refreshFinish(ctx, g, fr, &ref)
 	return r, ref
 }

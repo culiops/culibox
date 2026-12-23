@@ -21,7 +21,6 @@ function page(over) {
   const state = { width: 1280, vmFoldersOn: true };
   const pfvState = { name: "p1" };
   const scrollable = (key) => { const n = new Node("div", doc); n.scrollIntoView = (o) => log.scrolls.push([key, o]); return n; };
-  byId[".pfv-nhome"] = scrollable(".pfv-nhome");
   byId["pf-nothome"] = scrollable("#pf-nothome");
   byId["image-banner-slot"] = scrollable("#image-banner-slot");
   const ctx = vm.createContext({
@@ -29,9 +28,7 @@ function page(over) {
     mobileActive: (w) => w <= 700,
     pfvState,
     openSettings: rec("openSettings"),
-    pfvOnPage: () => true,
-    pfvSwitch: rec("pfvSwitch", async (n) => { pfvState.name = n; return true; }),
-    pfvSetTab: rec("pfvSetTab", true),
+    openCameHome: rec("openCameHome", async () => true),
     editProfile: rec("editProfile", async () => true),
     openHandback: rec("openHandback"),
     openVMFoldersAdd: rec("openVMFoldersAdd"),
@@ -50,26 +47,30 @@ function page(over) {
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const names = (pg) => pg.log.calls.map((c) => c[0]);
 
-test("nothome desktop opens the project page Settings tab", async () => {
+test("nothome desktop opens the Came home page at the project's Not home card, and answers what it answers", async () => {
   const pg = page();
   assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), true);
-  assert.deepStrictEqual(pg.log.calls, [["openSettings", "manage"], ["pfvSwitch", "p1"], ["pfvSetTab", "settings"]]);
-  assert.deepStrictEqual(plain(pg.log.scrolls), [[".pfv-nhome", { block: "center" }]]);
+  assert.deepStrictEqual(plain(pg.log.calls), [["openCameHome", "p1", { at: "nothome" }]]);
+  assert.deepStrictEqual(pg.log.scrolls, [], "the page scrolls to its own card");
+  // An unsaved edit on the page underneath, or a project that is gone: the page did not open.
+  const kept = page({ openCameHome: async () => false });
+  assert.strictEqual(await kept.ctx.openSafetyHome("nothome", { profile: "p1" }), false);
 });
 
-test("nothome desktop keeps unsaved edits", async () => {
-  const pg = page({ pfvSwitch: async (n) => { pg.log.calls.push(["pfvSwitch", n]); return false; } });
-  pg.pfvState.name = "other";
-  assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), false);
-  assert.ok(!names(pg).includes("pfvSetTab"));
-  assert.deepStrictEqual(pg.log.scrolls, []);
+test("nothome with no project named opens nothing", async () => {
+  for (const width of [1280, 390]) for (const ctx of [{}, { profile: "" }, { profile: 3 }]) {
+    const pg = page();
+    pg.state.width = width;
+    assert.strictEqual(await pg.ctx.openSafetyHome("nothome", ctx), false);
+    assert.deepStrictEqual(pg.log.calls, []);
+  }
 });
 
-test("nothome desktop stops when the page keeps an open edit", async () => {
-  const pg = page({ pfvSetTab: (id) => { pg.log.calls.push(["pfvSetTab", id]); return false; } });
-  assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), false);
-  assert.deepStrictEqual(names(pg), ["openSettings", "pfvSwitch", "pfvSetTab"]);
-  assert.deepStrictEqual(pg.log.scrolls, []);
+test("the home of work not home is Came home on the desktop and Branches on a phone", () => {
+  const pg = page();
+  assert.deepStrictEqual([pg.ctx.shHomeWord(), pg.ctx.shHomeTitle()], ["Came home", "Open the Came home page"]);
+  pg.state.width = 700;
+  assert.deepStrictEqual([pg.ctx.shHomeWord(), pg.ctx.shHomeTitle()], ["Branches", "Open this project's Branches"]);
 });
 
 test("nothome phone opens the editor", async () => {
@@ -78,12 +79,6 @@ test("nothome phone opens the editor", async () => {
   assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), true);
   assert.deepStrictEqual(pg.log.calls, [["editProfile", "p1"]]);
   assert.deepStrictEqual(plain(pg.log.scrolls), [["#pf-nothome", { block: "center" }]]);
-});
-
-test("nothome with no project page open falls back to the editor", async () => {
-  const pg = page({ pfvOnPage: () => false });
-  assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), true);
-  assert.ok(names(pg).includes("editProfile") && !names(pg).includes("pfvSwitch"));
 });
 
 test("nothome: a project that did not load resolves false and scrolls nowhere", async () => {

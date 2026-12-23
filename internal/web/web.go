@@ -454,6 +454,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/clone-review/", s.handleCloneReview)
 	protected.HandleFunc("/api/profiles", s.handleProfiles)
 	protected.HandleFunc("/api/profiles/", s.handleProfile)
+	protected.HandleFunc("/api/came-home", s.handleCameHomeCounts)
 	protected.HandleFunc("/api/apps", s.handleAppsCatalog)
 	protected.HandleFunc("/api/projects/", s.handleProjectApps)
 	if s.Library != nil {

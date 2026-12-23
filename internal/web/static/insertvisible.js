@@ -13,7 +13,7 @@
 // The input, a plain object (all of it is required; see the fail-closed note on insertVisible):
 //   name     the session's label, for the sentence a refusal gives.
 //   hidden   document.hidden: this browser tab is in the background.
-//   page     the open page view ("settings-modal", "analytics-modal", "audit-page") or "".
+//   page     the open page view ("settings-modal", "analytics-modal", "audit-page", "camehome-page") or "".
 //   placed   where the terminal lives: "tab" (a tab of a pane), "dock" (a shell docked in a pane) or "" (nowhere).
 //   full     the Files dock is in Full mode, over the whole pane area (forced or chosen).
 //   paneShown the terminal's pane is in the grid: false while another pane is maximized, which detaches it.
@@ -35,7 +35,7 @@
 // inactive stacked tab are the same `front` as on a desktop. Only the Terminal screen's focused cell and its active
 // terminal pass.
 
-const INSERT_PAGE_NAMES = { "settings-modal": "Settings", "analytics-modal": "Analytics", "audit-page": "Audit", "app-runs-page": "App runs" };
+const INSERT_PAGE_NAMES = { "settings-modal": "Settings", "analytics-modal": "Analytics", "audit-page": "Audit", "app-runs-page": "App runs", "camehome-page": "Came home" };
 
 // insertVisible -> {ok, reason}. `reason` is the sentence a toast shows, empty when ok. It is fail-closed: it answers ok
 // only when every field above says so explicitly (hidden false, page "", full false, paneShown true, halfShown true, laidOut true,

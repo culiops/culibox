@@ -286,7 +286,7 @@ function mergeReasonText(m) {
     case "flagged": return "it has files flagged for review: " + mergePathsText(m);
     case "filter": return "it changes files that use a git filter (such as Git LFS): " + mergePathsText(m);
     case "moved": return x + " moved while it was checked; it is tried again on the next return";
-    case "override": return "it came home over a refusal; review box/" + x + " and merge it by hand";
+    case "override": return "you brought it home with a button that skips a check or undoes a delete; review box/" + x + " and merge it by hand";
     case "failed": return (m.attempted ? "git refused: " : "could not merge: ") + (m.detail || "");
     default: return "it was not merged";
   }

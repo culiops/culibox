@@ -92,9 +92,9 @@ function stoppedOnNamedAccount(sessions, ids) {
   return (Array.isArray(sessions) ? sessions : []).some((s) => s && want.has(s.id) && !!s.account && canon(s.account) !== "default");
 }
 
-// stoppedEndAllOpts(count, notHome, named): the End all confirm (askConfirm's options). The not-home notes are confirmKill's own
-// sentence (notHomeNote, shellnest.js); with several clones each is named. named: stoppedOnNamedAccount's answer.
-function stoppedEndAllOpts(count, notHome, named) {
+// stoppedEndAllOpts(count, notHome, phone, named): the End all confirm (askConfirm's options). The not-home notes are confirmKill's
+// own sentence (notHomeNote, shellnest.js); with several clones each is named. named: stoppedOnNamedAccount's answer.
+function stoppedEndAllOpts(count, notHome, phone, named) {
   const note = typeof notHomeNote === "function" ? notHomeNote : require("./shellnest.js").notHomeNote;
   const items = notHome || [];
   const one = count === 1;
@@ -107,10 +107,10 @@ function stoppedEndAllOpts(count, notHome, named) {
     confirmLabel: "End all",
     danger: true,
   };
-  // One link per clone with work not home (#424): each closes this question and opens that clone's project Branches.
+  // One link per clone with work not home (#424): each closes this question and opens the home of that work (Came home; a phone: the project's Branches).
   if (items.length) {
     const link = typeof notHomeAskLink === "function" ? notHomeAskLink : typeof module !== "undefined" && module.exports ? require("./shellnest.js").notHomeAskLink : () => null;
-    const links = items.map((it) => link(items.length > 1 ? "Open " + it.name + " Branches" : "Open Branches", it.profile)).filter(Boolean);
+    const links = items.map((it) => link(it.profile, phone === true, items.length > 1 ? it.name : "")).filter(Boolean);
     if (links.length) opts.tail = links;
   }
   return opts;
@@ -294,7 +294,8 @@ async function stoppedEndAll() {
   stoppedBannerSync(); // both buttons off until the loop ends: a Reopen all now would race the kills
   try {
     const items = stoppedNotHomeItems(lastSessions, model.ids, sessionNotHomeLine);
-    if (!(await askConfirm(stoppedEndAllOpts(model.count, items, stoppedOnNamedAccount(lastSessions, model.ids))))) return;
+    const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    if (!(await askConfirm(stoppedEndAllOpts(model.count, items, phone, stoppedOnNamedAccount(lastSessions, model.ids))))) return;
     const now = Date.now();
     if (typeof endedMark === "function" && typeof endedByMe !== "undefined") {
       for (const id of model.ids) if (typeof killing === "undefined" || !killing.has(id)) endedMark(endedByMe, id, now);
