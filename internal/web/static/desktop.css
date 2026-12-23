@@ -2925,14 +2925,14 @@
   /* UI simplify U12 (healthtab.js renderHealthDesk): what needs you on top, amber (a critical disk keeps its red title and meter), the
      rows with a narrower label column, and the closed Details fold, its chevron before the title. */
   #health .hl-problems { display: flex; flex-direction: column; gap: var(--sp-2); }
-  #health .hl-prob { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-card); background: var(--amber-tint); color: var(--fg); }
+  #health .hl-prob { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-card); background: var(--amber-tint); color: var(--fg); }
   #health .hl-prob > .ui-icon { flex: none; color: var(--amber); }
-  #health .hl-prob > .hl-v { flex: 1 1 auto; overflow-wrap: anywhere; }
+  #health .hl-prob > .hl-v { flex: 1 1 200px; overflow-wrap: anywhere; } /* the button goes under it in a narrow window */
   #health .hl-prob > .btn { flex: none; text-decoration: none; }
   #health .hl-prob > a.docs-link { display: inline-flex; }
   #health .hl-prob-title { font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
   #health .hl-prob.is-critical .hl-prob-title { color: var(--red); }
-  #health :is(.hl-list, .hl-details) .hl-row { grid-template-columns: minmax(80px, 150px) minmax(0, 1fr); }
+  #health :is(.hl-list, .hl-details) .hl-row { grid-template-columns: clamp(84px, 22%, 150px) minmax(0, 1fr); }
   #health .hl-list .hl-v { overflow-wrap: anywhere; }
   #health .hl-disk + .hl-disk { margin-top: var(--sp-3); }
   #health .hl-list .hl-grid { padding: var(--sp-1) 0; }
