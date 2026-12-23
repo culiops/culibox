@@ -23,6 +23,7 @@ const CAME_HOME_UNCHECKED = "files not checked, open Review";
 const CAME_HOME_NO_WORKTREES = "your repo's worktrees could not be read";
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
+const CAME_HOME_FILL_MAX = 5; // how often a list that is not finished is asked for again
 const CAME_HOME_WAIT_MS = 30000; // for a list or a delete: the server gives either up after 10 seconds
 
 // Why a return did not run, by the fixed word the return gave, with the next step where there is one. An unknown word
@@ -481,7 +482,7 @@ let cameHomeOrder = 0;
 
 function cameHomeRead(name) {
   let r = cameHomeReads.get(name);
-  if (!r) cameHomeReads.set(name, r = { seq: 0, timer: null, since: 0, order: 0, data: null, error: "", refused: "", busy: false, recheck: false });
+  if (!r) cameHomeReads.set(name, r = { seq: 0, timer: null, since: 0, fills: 0, order: 0, data: null, error: "", refused: "", busy: false, recheck: false });
   return r;
 }
 
@@ -585,6 +586,11 @@ async function cameHomeReload(name) {
   } else if (before || late) { // late: the first look after a start failed, so the return may have ended since
     if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
     cameHomeRecount();
+  }
+  // The server ran out of time on this list and goes on from there at the next read.
+  if (r.data && !r.data.returning && r.data.unfinished === true && cameHomeShown(name) && r.fills < CAME_HOME_FILL_MAX) {
+    r.fills++;
+    r.timer = setTimeout(() => { if (cameHomeShown(name)) cameHomeReload(name); }, CAME_HOME_POLL_MS);
   }
 }
 

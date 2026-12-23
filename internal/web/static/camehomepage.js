@@ -128,7 +128,10 @@ async function chReadAll() {
   if (!chOpen()) return;
   const names = chNames();
   const first = chState.profile;
-  for (const n of names) keptReload(n);
+  for (const n of names) {
+    keptReload(n);
+    if (n) cameHomeRead(n).fills = 0;
+  }
   for (const n of [first, ...names.filter((x) => x !== first)]) if (n) await cameHomeReload(n);
 }
 

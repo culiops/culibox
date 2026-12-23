@@ -254,6 +254,55 @@ func TestCameHomeSaysHowManyRowsWereNotChecked(t *testing.T) {
 	}
 }
 
+// A list the time ran out on says so, whichever rows it hit: the page then asks
+// again. Rows past the newest ones are never looked at, so they do not count.
+func TestCameHomeSaysTheListIsNotFinished(t *testing.T) {
+	counted := func(n int) clone.BoxBranchList {
+		l := aheadList(n)
+		l.BaseSha = strings.Repeat("9", 40)
+		for i := range l.Ahead {
+			l.Ahead[i].Counted = true
+		}
+		return l
+	}
+	same := func(context.Context, string, string, string) (clone.OnBase, error) { return clone.OnBaseWaiting, nil }
+	uncounted := counted(3)
+	uncounted.Ahead[1].Counted = false
+	for name, tc := range map[string]struct {
+		list clone.BoxBranchList
+		slow int // the host-files check that runs out of time, 0 none
+		want bool
+	}{
+		"complete":               {list: counted(3)},
+		"rows past the newest":   {list: counted(60)},
+		"a commit count is late": {list: uncounted, want: true},
+		"the last files check":   {list: counted(3), slow: 3, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCameHomeFix(t, "")
+			f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) { return tc.list, nil }
+			f.c.jobs.check = same
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			f.c.review.list = func(context.Context, clone.Git, string, string, string, string, clone.HostFileLimits) clone.HostFiles {
+				if calls++; calls == tc.slow {
+					cancel()
+					return clone.HostFiles{Error: "stopped"}
+				}
+				return clone.HostFiles{}
+			}
+			v, err := f.c.Branches(ctx, "cl")
+			if err != nil || v.Error != "" {
+				t.Fatalf("%v %q", err, v.Error)
+			}
+			if v.Unfinished != tc.want {
+				t.Errorf("unfinished %v, want %v (unchecked %d)", v.Unfinished, tc.want, v.Unchecked)
+			}
+		})
+	}
+}
+
 // A check of host files that runs out of time leaves its rows not checked, and
 // the list is served.
 func TestCameHomeSlowHostFilesLeaveRowsUnchecked(t *testing.T) {
