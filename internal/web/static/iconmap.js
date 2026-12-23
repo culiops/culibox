@@ -114,7 +114,7 @@ const ICON_ROW = iconMapOf({ nested: "corner-down-right" });
 // (ICON_LAYOUT[4]): one concept, one glyph.
 const ICON_PALETTE_KIND = iconMapOf({
   new: ICON_LOCKED.new, "session-action": "arrow-right", view: "arrow-right", kill: ICON_MENU.end, layout: ICON_LAYOUT[4],
-  settings: ICON_NAV.settings, file: "file",
+  settings: ICON_NAV.settings, file: "file", past: ICON_NAV.past,
 });
 
 // The four empty states (G4 90, 91, 78), by the kind the CALLER is rendering, never by the message text: none = no session
