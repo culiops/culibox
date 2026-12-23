@@ -24,7 +24,7 @@ const LIBT_UNINSTALL = "Uninstall…";
 const LIBT_MCP = "Use as an MCP server…";
 const LIBT_FROM_HOST = (host) => "Download from " + host;
 const LIBT_NEWER = (version) => "CuliBox has " + version; // the installed version is older than CuliBox's
-const LIBT_NO_SIGNIN = "CuliBox cannot sign gcloud in to Google Cloud yet. It runs, but it has no access.";
+const LIBT_NO_SIGNIN = "CuliBox cannot sign gcloud in to Google Cloud yet, and gives it no credential.";
 const LIBT_GOOGLE_HOSTS = "It reaches Google Cloud at hosts ending in googleapis.com. Add the ones a command needs to the project's Websites.";
 const LIBT_ONE_HOST = (host) => "It reaches " + host + ". Add it to the project's Websites when it needs it.";
 const LIBT_HOSTS = (hosts) => "It reaches " + hosts + ". Add them to the project's Websites when it needs them.";

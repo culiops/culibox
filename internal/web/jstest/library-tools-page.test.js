@@ -232,7 +232,7 @@ test("long lines run across their own row: gcloud's two, and the websites a tool
     tool("terragrunt", { hosts: ["registry.terraform.io", "releases.hashicorp.com"] }), tool("sops"),
   ]);
   assert.deepStrictEqual(longLines(row(p, "gcloud")), [
-    ["CuliBox cannot sign gcloud in to Google Cloud yet. It runs, but it has no access.", "amber"],
+    ["CuliBox cannot sign gcloud in to Google Cloud yet, and gives it no credential.", "amber"],
     ["It reaches Google Cloud at hosts ending in googleapis.com. Add the ones a command needs to the project's Websites.", ""],
   ]);
   assert.deepStrictEqual(longLines(row(p, "opentofu")), [["It reaches registry.opentofu.org. Add it to the project's Websites when it needs it.", ""]]);
