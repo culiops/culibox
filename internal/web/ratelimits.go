@@ -120,17 +120,18 @@ var rateLimitsClock = time.Now
 func rlAcctKey(name string) string { return "acct\x00" + name }
 
 // rlLastGood is the daemon's memory of the quota sources, in process only (a
-// restart clears it). Keys: a file path (the default account's file, and the file
-// of each non-default account); "acct\x00<name>" for a non-default account's
-// readings pooled over all its sources, so such an account uses two entries (its
-// file and its pool); "box\x00<box>\x00default" for a default-account box. At
-// most rateLimitsCacheMax entries, each holding at most 2 windows x
-// rateLimitsSeenMax readings.
+// restart clears it). Keys: a file path (the default account's files, and the
+// file of each non-default account); "acct\x00<name>" for a non-default
+// account's readings pooled over all its sources, so such an account uses two
+// entries (its file and its pool), and "acct\x00default" for the readings of
+// boxes on the default account's token; "box\x00<box>\x00default" for any
+// other default-account box. At most rateLimitsCacheMax entries, each holding at
+// most 2 windows x rateLimitsSeenMax readings.
 //
-// Known limit: the default account's remembered readings cannot be tied to a
-// credential. A host /login to another subscription is invisible to the daemon,
-// so the old subscription's readings stay until their window resets (at most 7
-// days) or the daemon restarts. A non-default account's are forgotten when its
+// Known limit: apart from that pool, the default account's remembered readings
+// cannot be tied to a credential. A host /login to another subscription is
+// invisible to the daemon, so the old subscription's readings stay until their
+// window resets (at most 7 days) or the daemon restarts. A non-default account's are forgotten when its
 // token changes through the daemon, or it is deleted (accountTokenChanged), with a
 // cutoff that ignores older readings. That cannot cover: a session still running
 // on the OLD token (host or boxed) that renders again, which writes old-token
@@ -203,9 +204,9 @@ func rlEntryFor(key string, box bool) *rlEntry {
 	return e
 }
 
-// forgetAccountQuota drops everything remembered for a non-default account: its
-// pooled readings and the last good snapshot of its file. Called when the
-// account's token changes or the account is deleted.
+// forgetAccountQuota drops everything remembered under an account's name: its
+// pooled readings and, for a non-default account, the last good snapshot of its
+// file. Called when the account's token changes or the account is deleted.
 func forgetAccountQuota(name string, now time.Time) {
 	rlLastGood.mu.Lock()
 	defer rlLastGood.mu.Unlock()
@@ -236,6 +237,13 @@ func (s *Server) accountTokenChanged(name, configDir string) {
 	}
 }
 
+// defaultTokenChanged is called when the default account's token was saved or
+// removed: what boxes reported on the old one goes. The host files and their
+// readings are the personal login's and stay, unlike for a named account.
+func (s *Server) defaultTokenChanged() {
+	forgetAccountQuota(account.Default, rateLimitsClock())
+}
+
 // storeValueChanged is called after a stored value is set, replaced or removed:
 // when its id is some account's token the account's token changed (the "Replace
 // token" flow only ever PUTs the value, never the account).
@@ -244,7 +252,11 @@ func (s *Server) storeValueChanged(id string) {
 		return
 	}
 	for _, a := range s.Accounts.List() {
-		if !a.IsDefault && a.TokenSecret == id {
+		switch {
+		case a.TokenSecret != id:
+		case a.IsDefault:
+			s.defaultTokenChanged()
+		default:
 			s.accountTokenChanged(a.Name, a.ConfigDir)
 		}
 	}
@@ -284,14 +296,7 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 		if w == nil || (cut > 0 && updated <= cut) {
 			return
 		}
-		if e.seen[i] == nil {
-			e.seen[i] = map[seenKey]SeenReading{}
-		}
-		k := seenKey{bucket, w.ResetsAt}
-		cur, have := e.seen[i][k]
-		if !have || updated > cur.UpdatedAt || (updated == cur.UpdatedAt && w.UsedPercentage > cur.UsedPercentage) {
-			e.seen[i][k] = SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated, Bucket: bucket}
-		}
+		e.keep(i, SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated, Bucket: bucket})
 	}
 	add(0, rl.FiveHour, rl.UpdatedAt, string(rl.ModelFamily))
 	add(1, rl.SevenDay, rl.UpdatedAt, string(rl.ModelFamily))
@@ -302,6 +307,47 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 	for i := range e.seen {
 		e.prune(i, now)
 	}
+}
+
+// keep records r in window i: per bucket and resets_at the newest reading, the
+// higher of two equally new ones.
+func (e *rlEntry) keep(i int, r SeenReading) {
+	if e.seen[i] == nil {
+		e.seen[i] = map[seenKey]SeenReading{}
+	}
+	k := seenKey{r.Bucket, r.ResetsAt}
+	cur, have := e.seen[i][k]
+	if !have || r.UpdatedAt > cur.UpdatedAt || (r.UpdatedAt == cur.UpdatedAt && r.UsedPercentage > cur.UsedPercentage) {
+		e.seen[i][k] = r
+	}
+}
+
+// mergeSeen is the remembered readings of two sources of one quota, under the
+// same rules as one source's (a reset seen by either drops the older reading).
+func mergeSeen(now time.Time, a, b *SeenLimits) *SeenLimits {
+	var e rlEntry
+	for _, l := range []*SeenLimits{a, b} {
+		if l == nil {
+			continue
+		}
+		for i, list := range [][]SeenReading{l.FiveHour, l.SevenDay} {
+			for _, r := range list {
+				e.keep(i, r)
+			}
+		}
+	}
+	return e.seenLimits(now)
+}
+
+// joinQuota is two snapshots of one quota: the newer one (a on a tie), with
+// what both remember.
+func joinQuota(a, b RateLimits, now time.Time) RateLimits {
+	seen := mergeSeen(now, a.Seen, b.Seen)
+	if min(b.UpdatedAt, now.Unix()) > min(a.UpdatedAt, now.Unix()) {
+		a = b
+	}
+	a.Seen = seen
+	return a
 }
 
 // prune drops the readings of window i that have reset, then those taken before a
@@ -496,15 +542,36 @@ func readSnapshot(path, acct string, remember bool, now time.Time) (RateLimits, 
 	return RateLimits{}, false
 }
 
+// hostDefaultQuota is the default account's Host reading: RateLimitsFile and,
+// on a combined install, the file in the folder claude-box sessions ran in.
+func (s *Server) hostDefaultQuota(now time.Time) (RateLimits, bool) {
+	rl, ok := readRateLimitsAt(s.RateLimitsFile, now)
+	if s.Accounts == nil {
+		return rl, ok
+	}
+	dir := s.Accounts.CombinedDir()
+	if dir == "" {
+		return rl, ok
+	}
+	old, oldOK := readRateLimitsAt(filepath.Join(dir, account.RateLimitsName), now)
+	switch {
+	case !oldOK:
+		return rl, ok
+	case !ok:
+		return old, true
+	}
+	return joinQuota(rl, old, now), true
+}
+
 // rateLimitsByAccount returns each account's 5h/weekly windows. default reads
-// RateLimitsFile (abtop or the opt-in script); every other account reads the
-// file its own provisioned statusLine writes. Accounts with no data are absent.
-// The account list is read on every call, so an account created while the daemon
+// its Host files (hostDefaultQuota: abtop or the opt-in script); every other
+// account reads the file its own provisioned statusLine writes. Accounts with no
+// data are absent. The account list is read on every call, so an account created while the daemon
 // runs shows its quota without a restart.
 func (s *Server) rateLimitsByAccount() map[string]RateLimits {
 	now := rateLimitsClock()
 	out := map[string]RateLimits{}
-	if rl, ok := readRateLimitsAt(s.RateLimitsFile, now); ok {
+	if rl, ok := s.hostDefaultQuota(now); ok {
 		out[account.Default] = rl
 	}
 	if s.Accounts != nil {
@@ -544,7 +611,12 @@ const (
 // With no box files out is untouched.
 //
 // The merge differs per account, because of which credential each source uses:
-//   - account.Default: the host default file is written by ANY host claude on the
+//   - account.Default with its own token, boxes on that token: their readings
+//     are the account's, pooled and forgotten when the token changes. The result
+//     is the newer of the host reading and the freshest such box, with what both
+//     remember. A box recorded on claude-box of a combined install is one.
+//   - account.Default otherwise (no token, or a box on a project's own
+//     secret): the host default file is written by ANY host claude on the
 //     machine (including the user's own interactive one), while boxes
 //     authenticate with the profile's CLAUDE_CODE_OAUTH_TOKEN, so the two can be
 //     different subscriptions. Freshest-wins would flip the default quota
@@ -588,11 +660,19 @@ func (s *Server) mergeBoxFiles(out map[string]RateLimits, now time.Time, pooled 
 		return
 	}
 	nowUnix := now.Unix()
-	_, hostDefault := out[account.Default]
+	host, hostDefault := out[account.Default]
+	hasToken := s.Accounts != nil && s.Accounts.Personal().TokenSecret != ""
 	var defCands []session.BoxFile // box files behind defRLs, same index
 	var defRLs []RateLimits        // valid default snapshots
+	var onToken RateLimits         // the freshest box on default's token
+	haveOnToken := false
 	for _, f := range s.BoxFiles(boxRateLimitsRel, boxRateLimitsMax) {
-		if f.Account == account.Default && hostDefault {
+		if s.Accounts != nil {
+			f.Account = s.Accounts.Canonical(f.Account)
+		}
+		tokenBox := f.Account == account.Default && f.AccountToken
+		pool := tokenBox && hasToken
+		if f.Account == account.Default && !pool && hostDefault {
 			continue
 		}
 		var rl RateLimits
@@ -603,11 +683,18 @@ func (s *Server) mergeBoxFiles(out map[string]RateLimits, now time.Time, pooled 
 		if !ok {
 			continue
 		}
-		if f.Account != account.Default {
+		if f.Account != account.Default || tokenBox {
 			// a retained box still holds the old token's snapshot after a change
 			if rl, ok = dropBefore(accountCutoff(f.Account), rl); !ok {
 				continue
 			}
+		}
+		if pool {
+			rememberAccountReadings(account.Default, rl, now)
+			if !haveOnToken || min(rl.UpdatedAt, nowUnix) > min(onToken.UpdatedAt, nowUnix) {
+				onToken, haveOnToken = rl, true
+			}
+			continue
 		}
 		if f.Account == account.Default { // no host default snapshot here
 			rl = rememberBoxReadings("box\x00"+f.Box+"\x00"+f.Account, rl, now)
@@ -620,7 +707,17 @@ func (s *Server) mergeBoxFiles(out map[string]RateLimits, now time.Time, pooled 
 			out[f.Account] = rl
 		}
 	}
-	if best := pickDefaultBox(defCands, defRLs, now); best >= 0 {
+	if hasToken && (haveOnToken || hostDefault) {
+		q := host
+		switch {
+		case !hostDefault:
+			q = onToken
+		case haveOnToken:
+			q = joinQuota(host, onToken, now)
+		}
+		q.Seen = mergeSeen(now, q.Seen, accountSeen(account.Default, now))
+		out[account.Default] = q
+	} else if best := pickDefaultBox(defCands, defRLs, now); best >= 0 {
 		out[account.Default] = defRLs[best]
 	}
 }
@@ -738,8 +835,7 @@ func sanitizeBuckets(in map[string]BucketLimits, now time.Time) map[string]Bucke
 func rememberBoxReadings(key string, rl RateLimits, now time.Time) RateLimits {
 	rlLastGood.mu.Lock()
 	defer rlLastGood.mu.Unlock()
-	e := rlEntryFor(key, true)
-	e.acct = account.Default
+	e := rlEntryFor(key, true) // no acct: not default's token, so its change leaves it
 	e.remember(rl, now)
 	return e.withSeen(rl, now)
 }

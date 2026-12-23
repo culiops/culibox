@@ -1120,6 +1120,9 @@ type Session struct {
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
 	Login bool
+	// accountToken: a boxed session whose env got its account's token
+	// (BoxFile.AccountToken). Set before publication and never mutated.
+	accountToken bool
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -3839,6 +3842,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	sess.Box = boxName
 	sess.Bin = bin
 	sess.Account = acctName
+	sess.accountToken = runtime == config.RuntimeBox && envNames.AccountToken
 	sess.ConfigDir = cfgDir
 	sess.AWS = binding
 	sess.AWSConns = awsConns
@@ -3895,7 +3899,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: acctName, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
 	}
@@ -5186,6 +5190,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	}
 	sess.Bin = bin
 	sess.Account = md.Account
+	sess.accountToken = md.AccountToken
 	sess.ConfigDir = md.ConfigDir
 	sess.AWS = md.AWS
 	sess.AWSConns = md.AWSConns

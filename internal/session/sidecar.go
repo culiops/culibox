@@ -79,6 +79,9 @@ type sessionMeta struct {
 	// Account is the agent account the session runs under; empty = default.
 	// Restart re-spawns under it, so its credentials and transcripts match.
 	Account string `json:"account,omitempty"`
+	// AccountToken says the box runs on that account's token, so the quota it
+	// reports is the token's. Records from before lack it and read false.
+	AccountToken bool `json:"account_token,omitempty"`
 	// ConfigDir is that account's config dir, recorded only for a host-tier
 	// session under a non-default account (usage and peek read transcripts
 	// from it). Stored rather than recomputed so it survives the account
