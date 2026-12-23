@@ -218,9 +218,13 @@ function pfvOnPage() {
 
 // --- the nav list -------------------------------------------------------------
 
-// pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first (name, a lock
-// for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then a "Templates" heading and
-// the templates, drawn the same way (pfGroups). The list is
+// pfvTplOpen: the Templates fold of the nav is open. Not stored: closed on a page load, opened by a press or by showing a template
+// (pfvShow), so the row of what is on screen is not hidden in it.
+let pfvTplOpen = false;
+
+// pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first, Desk last among them
+// (name, a lock for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then the "Templates (N)"
+// fold and, while it is open, the templates, drawn the same way (pfGroups). The list is
 // rebuilt only when what it shows changed (every loadProfiles hands back new objects);
 // otherwise only the current row's aria-current moves, so a refetch or a click never
 // replaces the button that has focus.
@@ -228,11 +232,12 @@ function pfvRenderNav() {
   const nav = document.getElementById("pf-navlist");
   if (!nav || !pfvOnPage()) return; // a phone's modal keeps its own list
   const list = typeof profiles === "object" && Array.isArray(profiles) ? profiles : [];
-  const groups = pfGroups(list, window.HOME_DIR || "");
-  const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])));
+  const groups = pfGroups(list, window.HOME_DIR || "", true);
+  const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])).concat(pfvTplOpen));
   if (key !== pfvNavKey || nav.children.length === 0) {
     const at = document.activeElement;
-    const had = at && nav.contains(at) ? at.dataset.pfvName : undefined; // a profile's name, "" for the add row
+    const inNav = !!at && nav.contains(at);
+    const had = inNav ? at.dataset.pfvName : undefined; // a profile's name, "" for the add row, undefined for the fold
     const row = (p) => {
       const b = pfvMk("button", "pfv-ni");
       b.type = "button";
@@ -258,16 +263,23 @@ function pfvRenderNav() {
     add.dataset.pfvName = "";
     add.onclick = () => pfvNew();
     const kids = [...groups.projects.map(row), add];
-    if (groups.templates.length) kids.push(pfvMk("div", "pfv-nh", PF_TEMPLATES), ...groups.templates.map(row));
+    if (groups.templates.length) {
+      const fold = pfvMk("button", "pfv-nh");
+      fold.type = "button";
+      fold.setAttribute("aria-expanded", pfvTplOpen ? "true" : "false");
+      fold.append(uiIcon(iconOf(ICON_LOCKED, pfvTplOpen ? "collapse" : "expand"), { size: 12 }), PF_TEMPLATES + " (" + groups.templates.length + ")");
+      fold.onclick = () => { pfvTplOpen = !pfvTplOpen; pfvRenderNav(); };
+      kids.push(fold, ...(pfvTplOpen ? groups.templates.map(row) : []));
+    }
     nav.replaceChildren(...kids);
     pfvNavKey = key;
-    if (had !== undefined) {
+    if (inNav) {
       const again = Array.from(nav.children).find((b) => b.dataset.pfvName === had);
       if (again) again.focus();
     }
   }
   for (const b of Array.from(nav.children)) {
-    if (b.dataset.pfvName === undefined) continue; // the Templates heading
+    if (b.dataset.pfvName === undefined) continue; // the Templates fold
     // The New project page (and a copy's, which is one) is "+ New project"; no profile is current while it is on screen.
     const on = b.dataset.pfvName === "" ? pfvState.page !== "" : b.dataset.pfvName === pfvState.name;
     if (on) b.setAttribute("aria-current", "true");
@@ -869,6 +881,8 @@ async function pfvShow(name) {
     pfvState.warnings = [];
     pfvState.moreOpen = false;
     pfvClearSaved();
+    const shown = profiles.find((p) => p.name === pick);
+    if (shown && pfGroups([shown], window.HOME_DIR || "", true).templates.length) pfvTplOpen = true;
     // Leaving the New profile page, and the first steps of a profile that is not the one on screen.
     pfvState.page = "";
     pfvState.src = null;

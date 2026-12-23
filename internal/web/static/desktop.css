@@ -4097,8 +4097,13 @@
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly)::after { content: ""; flex-basis: 100%; order: 1; height: 0; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-name { flex-basis: 0; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-boxonly { margin-top: 2px; }
-  /* The "Templates" heading under "+ New project": the small caps group label of the New session list (.sp-grp), 10px in to line up with a row's name. */
-  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { padding: var(--sp-2) 10px 4px; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); }
+  /* The "Templates (N)" fold under "+ New project": a nav row (30px, 13px) whose arrow comes before its title. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-chip); background: none; color: var(--fg); font: 400 var(--t-md)/var(--lh-md) var(--font-ui); text-align: left; cursor: pointer; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh:hover { background: var(--hover); }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh > .ui-icon { flex: none; color: var(--muted); }
+  /* What the fold opened starts where its title does. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh ~ .pfv-ni { padding-left: 28px; }
   /* "+ New project" is the kit .link-add (§C2, §B1.2 `.m2-addp`): accent 12/18, padding 6px 10px, underline on hover. */
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add { height: auto; padding: 6px 10px; justify-content: flex-start; color: var(--accent); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add:hover { background: transparent; text-decoration: underline; text-underline-offset: 2px; }

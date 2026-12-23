@@ -223,7 +223,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js", "oneclick.js", "desk.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -236,9 +236,15 @@ function page(over) {
 const LOCK = "this project is set to never run on Host";
 const lockedInfra = () => PROFILES.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { box_only: true, host_block: LOCK }) : p));
 
-test("pfvRenderNav draws the projects, + New project, a Templates heading, then the templates; the read-only marker and Never run on Host stay on their rows", () => {
+// openTemplates: the nav's Templates fold, opened as the user does.
+const foldOf = (t) => byCls(t.els["pf-navlist"], "pfv-nh")[0];
+const openTemplates = (t) => { if (foldOf(t) && foldOf(t).getAttribute("aria-expanded") === "false") foldOf(t).click(); };
+const navOrder = (t) => t.els["pf-navlist"].children.map((c) => (hasCls("pfv-ni-add")(c) ? c.textContent : hasCls("pfv-nh")(c) ? "# " + c.textContent : c.dataset.pfvName));
+
+test("pfvRenderNav draws the projects, + New project, the Templates fold, then the templates; the read-only marker and Never run on Host stay on their rows", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
+  openTemplates(t);
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["aws-ops", "runbook-host", "claude", "infra-terraform"]);
   // aws-ops holds an AWS binding and a token but no lock: Host is the user's choice, so no chip. Only the lock draws one.
@@ -248,15 +254,60 @@ test("pfvRenderNav draws the projects, + New project, a Templates heading, then 
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-lock").length), [0, 0, 1, 0]);
   assert.deepStrictEqual(items.map((n) => texts(n, "pfv-sr")), [[], [], ["read-only, "], []]);
   assert.strictEqual(items[2].getAttribute("title"), "Defined in config.json (read-only)");
-  // "+ New project" closes the Projects and is not a profile; the Templates heading follows it, then the templates.
-  const add = byCls(t.els["pf-navlist"], "pfv-ni-add");
-  assert.strictEqual(add.length, 1);
-  assert.strictEqual(add[0].textContent, "+ New project");
-  const order = t.els["pf-navlist"].children.map((c) => (c === add[0] ? "+ New project" : hasCls("pfv-nh")(c) ? "# " + c.textContent : c.dataset.pfvName));
-  assert.deepStrictEqual(order, ["aws-ops", "runbook-host", "+ New project", "# Templates", "claude", "infra-terraform"]);
+  // "+ New project" closes the Projects and is not a profile; the Templates fold follows it, then the templates.
+  assert.strictEqual(byCls(t.els["pf-navlist"], "pfv-ni-add").length, 1);
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)", "claude", "infra-terraform"]);
 });
 
-test("pfvRenderNav draws no Templates heading when there is no template, and the add row alone when there is no profile", () => {
+// UI simplify U11: Desk under Projects, the templates folded.
+const DESK_VIEW = view("desk", { desk: true, source: "builtin", default_cwd: "/home/you/culibox", locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
+
+test("the nav lists Desk last under Projects, before + New project", () => {
+  const t = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  t.box.pfvRenderNav();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "desk", "+ New project", "# Templates (2)"]);
+});
+
+test("Templates is a closed fold with its count: a button, its arrow before its title; a press opens it, focus stays on it", () => {
+  const t = page();
+  t.box.pfvRenderNav();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)"]);
+  const fold = foldOf(t);
+  assert.deepStrictEqual([fold.tag, fold.type, fold.getAttribute("aria-expanded")], ["button", "button", "false"]);
+  assert.strictEqual(fold.children[0].getAttribute("data-icon"), "chevron-right", "the arrow first");
+  fold.focus();
+  fold.click();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)", "claude", "infra-terraform"]);
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(foldOf(t).children[0].getAttribute("data-icon"), "chevron-down");
+  assert.strictEqual(Node.focused, foldOf(t));
+  // A refetch that changes the list keeps it open, and the focus where it was.
+  t.box.profiles = t.box.profiles.concat([view("new-one", { default_cwd: "/home/you/n" })]);
+  t.box.pfvRenderNav();
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(Node.focused, foldOf(t));
+  foldOf(t).click();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "new-one", "runbook-host", "+ New project", "# Templates (2)"]);
+});
+
+test("a template on screen is never hidden in the closed fold: showing one opens it, and a repaint does not reopen what the user closed", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "false");
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.deepStrictEqual(byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.dataset.pfvName), ["infra-terraform"]);
+  foldOf(t).click();
+  t.box.pfvRenderNav();
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "false");
+  // Desk is a Project here: showing it opens nothing.
+  const d = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  d.box.docs.desk = { name: "desk", bin: "claude", default_cwd: "/home/you/culibox" };
+  await d.box.pfvShow("desk");
+  assert.strictEqual(foldOf(d).getAttribute("aria-expanded"), "false");
+});
+
+test("pfvRenderNav draws no Templates fold when there is no template, and the add row alone when there is no profile", () => {
   const onlyProjects = page({ profiles: PROFILES.filter((p) => p.name === "aws-ops") });
   onlyProjects.box.pfvRenderNav();
   assert.deepStrictEqual(onlyProjects.els["pf-navlist"].children.map((c) => c.textContent), ["aws-ops", "+ New project"]);
@@ -270,6 +321,7 @@ test("pfvRenderNav draws no Templates heading when there is no template, and the
 test("a nav row is name, lock, then Never run on Host when the lock is set", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
+  openTemplates(t);
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   const order = (n) => n.children.filter((c) => c instanceof Node).map((c) => (c.tag === "svg" ? c.className.split(/\s+/).pop() + "(svg)" : c.className.split(/\s+/)[0]));
   assert.deepStrictEqual(order(items[2]), ["pfv-ni-name", "pfv-lock(svg)", "pfv-sr"], "claude: read-only");
@@ -284,6 +336,7 @@ test("a nav row is name, lock, then Never run on Host when the lock is set", () 
 test("the nav rebuilds when host_block changes, not when only runtime does", () => {
   const t = page();
   t.box.pfvRenderNav();
+  openTemplates(t);
   const at = (t.els["pf-navlist"].children.findIndex((c) => c.dataset.pfvName === "infra-terraform"));
   assert.ok(at > 0);
   const kept = t.els["pf-navlist"].children[at];
@@ -302,6 +355,7 @@ test("the nav rebuilds when host_block changes, not when only runtime does", () 
 test("read-only lock is the vendored lock", () => {
   const t = page();
   t.box.pfvRenderNav();
+  openTemplates(t);
   const lock = byCls(t.els["pf-navlist"], "pfv-lock")[0];
   assert.strictEqual(lock.tag, "svg");
   assert.strictEqual(lock.getAttribute("data-icon"), "lock");
@@ -1111,7 +1165,7 @@ test("when the list itself changes the nav is rebuilt and the focused row keeps 
   const old = t.els["pf-navlist"].children.slice();
   old[1].focus(); // runbook-host, the second Project
   const name = byCls(old[1], "pfv-ni-name")[0].textContent;
-  t.box.profiles = PROFILES.concat([view("zzz-new")]);
+  t.box.profiles = PROFILES.concat([view("zzz-new", { default_cwd: "/home/you/zzz" })]);
   t.box.pfvRenderNav();
   const now = t.els["pf-navlist"].children;
   assert.strictEqual(now.length, old.length + 1);
@@ -1940,7 +1994,6 @@ test("the copy location's box VM line for a read-only folder has no Share this f
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {
   const deskView = view("desk", { desk: true, source: "builtin", default_cwd: "/home/you/culibox", locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
   const t = page({ profiles: PROFILES.concat([deskView]) });
-  t.run(fs.readFileSync(path.join(STATIC, "desk.js"), "utf8"));
   t.box.docs.desk = { name: "desk", bin: "claude", runtime: "box", default_cwd: "/home/you/culibox", rev: "d1" };
   await t.box.pfvShow("desk");
   assert.deepStrictEqual(byText(t.els["pfv-in"], "button", "Edit").map((b) => b.getAttribute("aria-label")), ["Edit folder", "Edit access", "Edit Claude login"]);
@@ -5064,7 +5117,9 @@ const extraRows = (o) => {
   const kids = dl.children;
   return kids.filter((_, i) => i % 2 === 0).map((dt, i) => [dt.textContent, kids[i * 2 + 1].textContent]);
 };
-const nav = (t, name) => byCls(t.els["pf-navlist"], "pfv-ni").find((n) => n.dataset.pfvName === name);
+// A template's row is in the nav's Templates fold (UI simplify U11), which is opened first, as the user does.
+const nav = (t, name) => navRow(t, name) || (openTemplates(t), navRow(t, name));
+const navRow = (t, name) => byCls(t.els["pf-navlist"], "pfv-ni").find((n) => n.dataset.pfvName === name);
 const dirtyAgent = async (t, name) => {
   await t.box.pfvShow(name || "aws-ops");
   edit(t, "more");
