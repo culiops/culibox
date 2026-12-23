@@ -44,6 +44,19 @@ test("pfGroups: Projects A-Z; Templates in config order, then built-ins, then De
   assert.deepStrictEqual(g.templates.map((p) => p.name), ["claude", "helper", "bash", "desk", "mine-a", "mine-b"]);
 });
 
+// UI simplify U11: the desktop's two lists (Settings nav, New session) name Desk last under Projects; every other caller (the phone's list
+// and select, the VM folders' default, the New project page's source) keeps Desk a Template.
+test("pfGroups with desk among the projects: Desk is the last Project, the Templates keep their order; without it nothing changes", () => {
+  const list = [
+    { name: "claude", source: "config" }, { name: "desk", source: "builtin", desk: true, default_cwd: "/home/u/culibox" }, { name: "bash", source: "builtin" },
+    { name: "zeta", source: "runtime", default_cwd: "/home/u/zeta" }, { name: "alpha", source: "runtime", default_cwd: "/home/u/alpha" }, { name: "mine", source: "runtime" },
+  ];
+  const names = (g) => [g.projects.map((p) => p.name), g.templates.map((p) => p.name)];
+  assert.deepStrictEqual(names(pfGroups(list, home, true)), [["alpha", "zeta", "desk"], ["claude", "bash", "mine"]]);
+  assert.deepStrictEqual(names(pfGroups(list, home)), [["alpha", "zeta"], ["claude", "bash", "desk", "mine"]]);
+  assert.deepStrictEqual(names(pfGroups([{ name: "claude", source: "config" }], home, true)), [[], ["claude"]], "no Desk: nothing moves");
+});
+
 test("pfGroups: a config.json agent with a folder is a Project, sorted with the others; nothing is lost or doubled", () => {
   const list = [
     { name: "ops", source: "config", default_cwd: "/home/u/ops" }, { name: "b", source: "runtime", default_cwd: "/home/u/b" },

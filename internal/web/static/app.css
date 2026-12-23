@@ -3199,7 +3199,7 @@
     }
 
     /* --- Desk (#397) ------------------------------------------------------------------------------------------
-       "One-click starts" at the top of Settings › Profiles (the phone's list; the desktop page's is in desktop.css),
+       "One-click starts" at the top of the phone's Settings › Projects (the desktop's row is on Desk's page, in desktop.css),
        and the create / not-ours / repair notice. */
     .desk-oneclick-slot[hidden] { display: none; }
     #pf-oneclick { padding: 10px 14px; border-bottom: 1px solid var(--border); }

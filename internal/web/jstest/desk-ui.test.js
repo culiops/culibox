@@ -57,6 +57,14 @@ test("a one-click profile that no longer exists: its name, and the title says to
   assert.strictEqual(m.disabled, false, "the click still opens New session");
 });
 
+// UI simplify U11: the setting moved to Desk's page on the desktop; the button and the click's toast (oneclick.js) say the same words.
+test("a one-click profile that no longer exists, on the desktop: the title points to Desk's page, in the plan's own words", () => {
+  const { oneClickPlan } = require("../static/oneclick.js");
+  const m = model({ desk: deskState({ one_click_profile: "gone" }), desktop: true });
+  assert.strictEqual(m.title, "One-click start gone no longer exists; choose one on Desk's page in Settings › Projects");
+  assert.strictEqual(m.title, oneClickPlan({ profile: null, profileName: "gone", desktop: true }).reason);
+});
+
 test("no Claude agent: Desk is shown disabled with the server's reason", () => {
   const reason = "Desk needs Claude Code configured (culibox init)";
   const m = model({ desk: deskState({ profile: "", one_click_profile: "", reason }) });
@@ -277,7 +285,9 @@ test("the profile page: Desk is editable except its locked blocks, which are rea
   // The project page's four blocks (#414 spec §8) each hold something Desk lets the user change: the tier (Folder; its folder field is
   // read-only), folders and websites (Access; its cloud part is not drawn), the login, More settings.
   const by = Object.fromEntries(rv.blocks.map((b) => [b.id, b]));
-  assert.deepStrictEqual(rv.blocks.map((b) => [b.id, b.edit]), [["folder", true], ["access", true], ["login", true], ["more", true]]);
+  // And what the Desk button starts (UI simplify U11), which has a control of its own and no Edit.
+  assert.deepStrictEqual(rv.blocks.map((b) => [b.id, b.edit]), [["folder", true], ["deskbtn", false], ["access", true], ["login", true], ["more", true]]);
+  assert.strictEqual(by.deskbtn.label, "Desk button");
   assert.strictEqual(by.access.add, "+ Add access", "folders and websites stay the user's to add");
   // The sections the fixed fields are in are read-only, as they were.
   const { pfvDetailView } = require("../static/profileview.js");
@@ -288,6 +298,8 @@ test("the profile page: Desk is editable except its locked blocks, which are rea
   assert.strictEqual(parts.agent.edit, true);
   assert.strictEqual(parts.reachable.edit, true);
   assert.strictEqual(parts.advanced.edit, true);
+  // Every other project has no such row.
+  assert.ok(!pfvReadView({ view: notes(), doc: { name: "notes" }, boxRuntime: "runc" }).blocks.some((b) => b.id === "deskbtn"));
   // a built-in that is not Desk (the quick shell) stays read-only
   const sh = pfvReadView({ view: { name: "bash", editable: false, source: "builtin", runtime: "box" }, doc: { name: "bash", bin: "/bin/bash" }, boxRuntime: "runc" });
   assert.strictEqual(sh.header.readOnly, true);
@@ -332,6 +344,19 @@ test("the row shows a deleted one-click profile as a disabled option", () => {
   const opts = all(row).filter((n) => n.tag === "option");
   assert.deepStrictEqual(opts.map((o) => [o.value, o.disabled]), [["desk", false], ["gone", true]]);
   assert.strictEqual(all(row).find((n) => n.className === "desk-oneclick-gap").hidden, false);
+});
+
+test("on Desk's page the setting has no second label: the select is named, the choices are the same, a deleted project asks for another", () => {
+  const document = fakeDoc();
+  const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [notes(), deskProfile()], here: true });
+  assert.strictEqual(m.gap, "One-click start gone no longer exists; choose another");
+  const row = d.dkOneClickRow(document, m, () => Promise.resolve(), true);
+  assert.ok(!row.textContent.includes("One-click starts"), "the row's own label says Desk button");
+  const sel = all(row).find((n) => n.tag === "select");
+  assert.strictEqual(sel.getAttribute("aria-label"), "What the Desk button starts");
+  assert.deepStrictEqual(all(row).filter((n) => n.tag === "option").map((o) => [o.textContent, o.disabled]), [["desk (Desk)", false], ["notes", false], ["gone (deleted)", true]]);
+  const gap = all(row).find((n) => n.className === "desk-oneclick-gap");
+  assert.deepStrictEqual([gap.hidden, gap.textContent], [false, m.gap]);
 });
 
 test("Reset with nothing stored is information, any other refusal an error", () => {
@@ -400,6 +425,18 @@ test("deskClick spawns only on a spawn plan", async () => {
   const { ctx, log } = clickPage({ plan: (i) => ({ action: "create", prefill: prefillOf(i) }) });
   await ctx.deskClick();
   assert.strictEqual(log.spawns.length, 0, "create opens the notice, it does not spawn");
+});
+
+test("the page asks for the desktop's words on the desktop and the phone's on the phone: the button and the click", async () => {
+  for (const [desktop, where] of [[true, "on Desk's page in Settings › Projects"], [false, "in Settings › Projects"]]) {
+    const { ctx, log } = clickPage({ oneClick: "gone", plan: () => ({ action: "refuse", reason: "r" }) });
+    ctx.drawerDesktop = () => desktop;
+    await ctx.deskClick();
+    assert.strictEqual(ctx.dkModelNow().title, "One-click start gone no longer exists; choose one " + where);
+    assert.deepStrictEqual(log.plans.map((p) => [p.profileName, p.desktop]), [["gone", desktop]]);
+    // The recorded input, given to the real plan, is the toast.
+    assert.strictEqual(require("../static/oneclick.js").oneClickPlan(log.plans[0]).reason, ctx.dkModelNow().title);
+  }
 });
 
 test("after Create and start, the plan is Desk's even when one click names another profile", async () => {

@@ -241,7 +241,7 @@ function renderSpawnPlist() {
   const cur = $("agent").value;
   const rs = globalThis.spawnResume;
   const offered = !rs ? profiles : rs.locked ? profiles.filter((p) => p.name === rs.agent) : spawnResumeMayPick(profiles);
-  const groups = pfGroups(offered, window.HOME_DIR || "");
+  const groups = pfGroups(offered, window.HOME_DIR || "", true);
   const row = (p, group) => {
     const b = spawnPanelEl("button", "sp-item");
     b.type = "button";

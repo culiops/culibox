@@ -17,7 +17,9 @@ function ocDep(name, file) {
 
 const OC_STATES = ["absent", "ours", "foreign", "invalid"];
 const ocText = (v) => (typeof v === "string" ? v.trim() : "");
-const ocGone = (name) => "One-click start " + (ocText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Projects";
+// desktop: the setting is a row of Desk's page there; on the phone it is at the top of Settings › Projects.
+const ocGone = (name, desktop) => "One-click start " + (ocText(name) || "(unnamed)") + " no longer exists; choose one " +
+  (desktop === true ? "on Desk's page in Settings › Projects" : "in Settings › Projects");
 
 // ocReaches: the profile can reach more than its folder: a credential binding (AWS, inline or by connection; GitHub; static tokens), its
 // own secrets, or an open network (egress_open). /api/profiles names these as aws_inline, aws_connections, github_owners and
@@ -66,6 +68,7 @@ function ocDialogOptions(p) {
 //   input.storeLocked  the credential store is set up and locked (spawnStoreLocked)
 //   input.isRoot       false when the caller knows the folder is not a workspace root. The check's own `root` field ("" = not under
 //                      any root) decides too: either one saying "not a root" sends it to the dialog.
+//   input.desktop      the desktop layout is up: only where the missing-profile sentence sends the user
 // -> {action, reason?, prefill?}
 //   "spawn"   start now; prefill is the request {agent, cwd, runtime, clone: false, options: {}}
 //   "dialog"  open the New session dialog with prefill; reason says why it is not a direct start
@@ -78,7 +81,7 @@ function oneClickPlan(input) {
   const meta = x.meta && typeof x.meta === "object" ? x.meta : null;
   const dialog = (reason, prefill) => ({ action: "dialog", reason, prefill });
 
-  if (!p || !ocText(p.name)) return { action: "dialog", reason: ocGone(x.profileName || (desk && desk.one_click_profile)) };
+  if (!p || !ocText(p.name)) return { action: "dialog", reason: ocGone(x.profileName || (desk && desk.one_click_profile), x.desktop) };
 
   const isDesk = p.desk === true;
   const cwd = isDesk && desk ? ocText(desk.path) : ocText(p.default_cwd);

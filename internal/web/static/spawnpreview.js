@@ -148,8 +148,9 @@ function pfTemplateRank(p) {
 }
 
 // pfGroups: the profiles as {projects, templates}. Projects A-Z. Templates by pfTemplateRank; the first three ranks keep the
-// order the API gave (Array.sort is stable), the user's templates sort by name.
-function pfGroups(profiles, home) {
+// order the API gave (Array.sort is stable), the user's templates sort by name. deskIn: Desk is the last Project instead (the
+// desktop's New session list and Settings nav: a place to work, not one to copy); the phone and every other caller leave it out.
+function pfGroups(profiles, home, deskIn) {
   const list = Array.isArray(profiles) ? profiles : [];
   const byName = (a, b) => String(a.name).localeCompare(String(b.name));
   const projects = list.filter((p) => pfKind(p, home) === "project").sort(byName);
@@ -157,7 +158,9 @@ function pfGroups(profiles, home) {
     const ra = pfTemplateRank(a), rb = pfTemplateRank(b);
     return ra !== rb ? ra - rb : ra === 3 ? byName(a, b) : 0;
   });
-  return { projects, templates };
+  if (deskIn !== true) return { projects, templates };
+  const isDesk = (p) => p.desk === true;
+  return { projects: projects.concat(templates.filter(isDesk)), templates: templates.filter((p) => !isDesk(p)) };
 }
 
 // spawnNeedsBox: a session of this profile is refused without a box layer: the one rule of the profile page's Runs in block
