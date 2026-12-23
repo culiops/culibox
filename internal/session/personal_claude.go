@@ -1,10 +1,13 @@
 package session
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -165,94 +168,160 @@ func (m *Manager) ChatMoved(sid string) {
 // chatMoveWait bounds how long a Restart waits for its chat to move.
 const chatMoveWait = 20 * time.Second
 
-// moveChatFirst brings the chat a Host start resumes into the default config
-// folder, where that start looks for it, when it is still in the old one. An
-// error is the refusal the user reads: a start without the move would open an
-// empty chat. Not under m.mu.
+// moveChatFirst brings the chat a Host restart resumes into the default config
+// folder, where that start looks for it, when the restarted session ran in the
+// old one and its chat is still there. An error is the refusal the user reads: a
+// start without the move would open an empty chat. Not under m.mu.
 func (m *Manager) moveChatFirst(sid string) error {
 	dir := m.personalDir()
 	if dir == "" || sid == "" {
 		return nil
 	}
-	here, err := chatIn(dir, sid)
-	if err == nil && !here {
-		m.ChatMoved(sid) // a crash can lose the mover's own call
-		return nil
-	}
-	if err == nil {
-		err = m.moveChat(dir, sid)
-	}
-	if err != nil {
-		log.Printf("session: chat %s stays in the old account folder, so its restart is refused: %v", sid, err)
-		return box.WithNext(errors.New("this session's chat could not be moved to your own Claude folder yet, so it was not started: it would open empty. "+
-			"The chat is safe. If another Host session from before the accounts were combined is still open, end it, then try again"), box.NextRetry)
-	}
-	m.ChatMoved(sid)
-	return nil
-}
-
-func (m *Manager) moveChat(dir, sid string) error {
-	h := m.personal.Load()
-	if h == nil || h.MoveNow == nil {
-		return errors.New("nothing here can move it")
-	}
-	// The restart that waits for this move is what would keep the chat in use.
 	var waiting []*Session
 	m.mu.Lock()
+	home := m.home
 	for _, s := range m.sessions {
 		s.mu.Lock()
 		if s.restarting && s.claudeSessionID == sid && s.ConfigDir == dir {
-			s.chatMoving = true
 			waiting = append(waiting, s)
 		}
 		s.mu.Unlock()
 	}
 	m.mu.Unlock()
-	defer func() {
-		for _, s := range waiting {
-			s.mu.Lock()
-			s.chatMoving = false
-			s.mu.Unlock()
+	if len(waiting) == 0 {
+		return nil
+	}
+	left, err := chatsLeft(dir, home, sid)
+	if err == nil && len(left) > 0 {
+		err = m.moveChat(waiting, sid)
+		// The mover leaves a chat in use, or one whose name is taken, without an error.
+		var lookErr error
+		if left, lookErr = chatsLeft(dir, home, sid); lookErr == nil && len(left) == 0 {
+			err = nil
+		} else if err == nil {
+			err = cmp.Or(lookErr, errors.New("it is in use, or its name is taken"))
 		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), chatMoveWait)
-	defer cancel()
-	if err := h.MoveNow(ctx, sid); err != nil {
-		return err
 	}
-	// The mover leaves a chat in use, or one whose name is taken, without an error.
-	if here, err := chatIn(dir, sid); err != nil {
-		return err
-	} else if here {
-		return errors.New("it is in use, or its name is taken")
+	if err == nil {
+		m.ChatMoved(sid) // a crash can lose the mover's own call
+		return nil
 	}
-	return nil
+	log.Printf("session: chat %s stays in the old account folder, so its restart is refused: %v", sid, err)
+	for _, slug := range left {
+		name := filepath.Join(slug, sid+".jsonl")
+		if nameTaken(filepath.Join(dir, "projects", name), filepath.Join(home, ".claude", "projects", name)) {
+			// No retry helps. The folder's name comes last: it can be long, and a
+			// long reason is cut.
+			return fmt.Errorf("not started: another chat with this session's id is in ~/.claude/projects. Both are kept; "+
+				"this session's is in %s. To open one, move the other away. Both are in the folder %s",
+				underHome(home, filepath.Join(dir, "projects")), slug)
+		}
+	}
+	return box.WithNext(errors.New("this session's chat could not be moved to your own Claude folder yet, so it was not started: it would open empty. "+
+		"The chat is safe. If another Host session from before the accounts were combined is still open, end it, then try again"), box.NextRetry)
 }
 
-// chatIn reports whether a project folder of the config folder dir holds chat
-// sid. Every one is asked: a worktree's chat is not in the session's own.
-func chatIn(dir, sid string) (bool, error) {
+// moveChat asks the mover for chat sid. waiting are the restarts that wait for
+// it: they are what would keep the chat in use.
+func (m *Manager) moveChat(waiting []*Session, sid string) error {
+	h := m.personal.Load()
+	if h == nil || h.MoveNow == nil {
+		return errors.New("nothing here can move it")
+	}
+	mark := func(on bool) {
+		for _, s := range waiting {
+			s.mu.Lock()
+			s.chatMoving = on
+			s.mu.Unlock()
+		}
+	}
+	mark(true)
+	defer mark(false)
+	ctx, cancel := context.WithTimeout(context.Background(), chatMoveWait)
+	defer cancel()
+	return h.MoveNow(ctx, sid)
+}
+
+// chatsLeft is the project folders of the config folder dir that hold chat sid
+// where a start in home's ~/.claude does not find the same file. Every one is
+// asked: a worktree's chat is not in the session's own. One projects folder that
+// both config folders reach (a link) has nothing left to move.
+func chatsLeft(dir, home, sid string) ([]string, error) {
 	if !sessionIDRe.MatchString(sid) {
-		return false, errors.New("not a chat id")
+		return nil, errors.New("not a chat id")
 	}
 	projects := filepath.Join(dir, "projects")
 	ents, err := os.ReadDir(projects)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var left []string
 	for _, e := range ents {
-		_, err := os.Lstat(filepath.Join(projects, e.Name(), sid+".jsonl"))
-		if err == nil {
-			return true, nil
+		name := filepath.Join(e.Name(), sid+".jsonl")
+		_, err := os.Lstat(filepath.Join(projects, name))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
 		}
-		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return false, err
+		if err != nil {
+			return nil, err
+		}
+		from, fromErr := os.Stat(filepath.Join(projects, name))
+		to, toErr := os.Stat(filepath.Join(home, ".claude", "projects", name))
+		if fromErr != nil || toErr != nil || !os.SameFile(from, to) {
+			left = append(left, e.Name())
 		}
 	}
-	return false, nil
+	return left, nil
+}
+
+// nameTaken reports whether something is at to that is not a copy of the chat
+// from: the mover then keeps both (account.MoveHostChats). A copy may have grown.
+func nameTaken(from, to string) bool {
+	ti, err := os.Lstat(to)
+	if err != nil {
+		return false
+	}
+	fi, err := os.Lstat(from)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if !ti.Mode().IsRegular() || ti.Size() < fi.Size() {
+		return true
+	}
+	a, err := os.Open(from)
+	if err != nil {
+		return false
+	}
+	defer a.Close()
+	b, err := os.Open(to)
+	if err != nil {
+		return false
+	}
+	defer b.Close()
+	x, y := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, err := io.ReadFull(a, x)
+		if _, err := io.ReadFull(b, y[:n]); err != nil {
+			return false
+		}
+		if !bytes.Equal(x[:n], y[:n]) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// underHome is p as a person writes it, with ~ for the home folder.
+func underHome(home, p string) string {
+	if rel, err := filepath.Rel(home, p); err == nil && filepath.IsLocal(rel) {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return p
 }
 
 // movedChatPath is where the ended session's transcript is when it is no longer

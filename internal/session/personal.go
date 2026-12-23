@@ -3,7 +3,9 @@ package session
 import (
 	"context"
 	"log"
+	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
@@ -89,107 +91,155 @@ type stateBoxes interface {
 	HasState(workspace, account, profile string) bool
 	HomeHasConversations(name string) bool
 	FoldConversations(ctx context.Context, workspace, from, to, profile string) error
+	FoldHome(ctx context.Context, name, workspace, to, profile string) error
 }
 
+// An assertion that fails would only keep the default name, without a word.
+var _ stateBoxes = (*box.Manager)(nil)
+
+// foldBudget bounds what a spawn waits for the chats of the default name.
+const foldBudget = 10 * time.Second
+
 // stateAccountFor picks the state account of a boxed spawn on the default
-// account: the combined name when the project has state under it, else "". key
-// holds what named a box before the conversations folders existed; ownBox is a
-// box of the session's own, which no older one can be.
+// account, and the profile whose folders the box is made with, which is the
+// spawn's own but for one case (joinedBox). The account is the combined name when
+// the project has state under it, else "". key is what names the box as far as it
+// is known here: all but the grants of its Library entries. ownBox is a box of
+// the session's own, which no other session has or had.
 //
 // It is asked once per spawn, before the clone is prepared, and the answer goes
 // to both the clone's memory and the box: the notes ledger and the box's
-// conversations share one key. It may wait up to 10 s to bring the default
+// conversations share one key. It may wait up to foldBudget to bring the default
 // name's chats over. Not under m.mu.
-func (m *Manager) stateAccountFor(boxes Boxes, spec launcher.SpawnSpec, key box.BoxKey, ownBox bool) string {
+func (m *Manager) stateAccountFor(boxes Boxes, spec launcher.SpawnSpec, key box.BoxKey, bin string, ownBox bool) (acct, profile string) {
 	alias := m.personalAlias()
-	if alias == "" || spec.Cwd == "" {
-		return ""
-	}
-	if name, ok := m.parentStateAccount(spec.ParentID); ok {
-		if name == alias {
-			return alias
-		}
-		return ""
-	}
 	sb, ok := boxes.(stateBoxes)
-	if !ok {
-		return ""
+	if alias == "" || spec.Cwd == "" || !ok {
+		return "", spec.Agent
 	}
+	// Grants name the box too, and which load is only known later.
+	mayGrant := m.takesLibraryPicks(spec.Agent, bin)
 	ws := boxMountOf(spec.Cwd)
-	if !sb.HasState(ws, alias, spec.Agent) {
-		if ownBox {
-			return ""
+	if !ownBox && !mayGrant {
+		if acct, profile, ok := m.joinedBox(sb, ws, spec, key, alias); ok {
+			return acct, profile
 		}
-		key.Account = alias
-		name, err := sb.BoxName(spec.Cwd, key)
-		if err != nil || !sb.HomeHasConversations(name) {
+	}
+	// A box from before the conversations folders is from before tools, too.
+	old := key
+	old.Tools = ""
+	oldName := func(acct string) string {
+		old.Account = acct
+		name, err := sb.BoxName(spec.Cwd, old)
+		if err != nil || ownBox {
 			return "" // a folder that cannot be named has no box yet
 		}
+		return name
 	}
-	m.foldPersonal(sb, ws, alias, spec.Agent)
-	if spec.Resume != "" && m.chatOnlyUnder(sb, ws, spec, alias) {
+	if !sb.HasState(ws, alias, spec.Agent) && !sb.HomeHasConversations(oldName(alias)) {
+		return "", spec.Agent
+	}
+	home := oldName("")
+	m.foldPersonal(sb, ws, alias, spec.Agent, home)
+	if key.Tools != "" || mayGrant {
+		home = "" // the default name gives another box now, which has no such home
+	}
+	if spec.Resume != "" && m.chatOnlyUnder(sb, ws, spec, alias, home) {
 		// Its chat could not come over (a live session holds that folder):
 		// the box that has it is the one to start.
-		return ""
+		return "", spec.Agent
 	}
-	return alias
+	return alias, spec.Agent
 }
 
-// parentStateAccount is the state account of the boxed default-account session a
-// companion shell belongs to: a shell joins its session's box, whatever state
-// its own profile has.
-func (m *Manager) parentStateAccount(parentID string) (string, bool) {
-	if parentID == "" {
-		return "", false
+// joinedBox answers stateAccountFor for a companion shell that joins the box of
+// its session, whatever state its own profile has. It joins only when its whole
+// key names that box: next to a session with a clone, a binding or tools of its
+// own, the shell is in another box, which only its own profile's state can choose.
+//
+// Joining must not look like state of the shell's profile under the combined
+// name afterwards, or the profile's own box would be left behind: the profile is
+// then the session's. A clone keeps the shell's own, as its notes ledger does.
+func (m *Manager) joinedBox(sb stateBoxes, ws string, spec launcher.SpawnSpec, key box.BoxKey, alias string) (acct, profile string, ok bool) {
+	if spec.ParentID == "" {
+		return "", "", false
 	}
 	m.mu.Lock()
-	p := m.sessions[parentID]
+	p := m.sessions[spec.ParentID]
 	m.mu.Unlock()
 	if p == nil || p.Runtime != config.RuntimeBox || p.Box == "" || p.appOpen != nil || m.canonicalAccount(p.Account) != "" {
-		return "", false
+		return "", "", false
 	}
-	return stateAccountOf(p.stateAccount, p.Account), true
+	for _, acct := range []string{alias, ""} {
+		key.Account = acct
+		if name, err := sb.BoxName(spec.Cwd, key); err != nil || name != p.Box {
+			continue
+		}
+		if acct != "" && key.Clone == nil && !sb.HasState(ws, alias, spec.Agent) {
+			return acct, p.Agent, true
+		}
+		return acct, spec.Agent, true
+	}
+	return "", "", false
 }
 
 // foldPersonal brings the chats a project has under the default name into its
-// folder under alias, so /resume lists both, unless a live session writes in the
-// default one. A failure is logged and the next spawn tries again.
-func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile string) {
+// folder under alias, so /resume lists both: those of its default folder, and
+// those of the home of oldBox, the default account's box from before such folders
+// ("" for none). A place a live session writes in is left alone. A failure is
+// logged and the next spawn tries again.
+func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile, oldBox string) {
 	from, to := sb.ConversationsKeyFor(ws, "", profile), sb.ConversationsKeyFor(ws, alias, profile)
 	if from == "" || from == to {
 		return
 	}
+	folderLive, homeLive := false, false
 	m.mu.Lock()
 	for _, s := range m.sessions {
 		s.mu.Lock()
-		live := s.status != statusExited && s.transcriptKey == from
-		s.mu.Unlock()
-		if live {
-			m.mu.Unlock()
-			return
+		if s.status != statusExited {
+			folderLive = folderLive || s.transcriptKey == from
+			homeLive = homeLive || s.Box == oldBox
 		}
+		s.mu.Unlock()
 	}
 	stateDir := m.stateDir
 	m.mu.Unlock()
-	err := sb.FoldConversations(context.Background(), ws, account.Default, alias, profile)
-	if err != nil {
-		log.Printf("session: chats of profile %s in %s stay in the default account's folder for now: %v", profile, ws, err)
+	ctx, cancel := context.WithTimeout(context.Background(), foldBudget)
+	defer cancel()
+	done := false
+	if !folderLive {
+		err := sb.FoldConversations(ctx, ws, account.Default, alias, profile)
+		if done = err == nil; !done {
+			log.Printf("session: chats of profile %s in %s stay in the default account's folder for now: %v", profile, ws, err)
+		}
+	}
+	if oldBox != "" && !homeLive {
+		if err := sb.FoldHome(ctx, oldBox, ws, alias, profile); err != nil {
+			log.Printf("session: chats of profile %s in %s stay in the old box %s for now: %v", profile, ws, oldBox, err)
+		}
 	}
 	if stateDir != "" {
-		m.rekeyEnded(stateDir, from, to, err == nil)
+		m.rekeyEnded(stateDir, from, to, oldBox, done)
 	}
 }
 
-// rekeyEnded points the ended sessions whose chat went from conversations folder
-// from to folder to at the new one. done says the whole folder was handled; else
-// only a session whose chat is seen in to changes.
-func (m *Manager) rekeyEnded(stateDir, from, to string, done bool) {
+// rekeyEnded points the ended sessions whose chat went into conversations folder
+// to at it: those of folder from, and those of oldBox, which mounted none. done
+// says all of from was handled; else, and always for oldBox, only a session whose
+// chat is seen in to changes.
+func (m *Manager) rekeyEnded(stateDir, from, to, oldBox string, done bool) {
+	type row struct {
+		s    *Session
+		home bool
+	}
+	var ended []row
 	m.mu.Lock()
-	var ended []*Session
 	for _, s := range m.sessions {
 		s.mu.Lock()
-		if s.status == statusExited && s.transcriptKey == from {
-			ended = append(ended, s)
+		home := oldBox != "" && s.Box == oldBox && s.transcriptKey == ""
+		if s.status == statusExited && (home || s.transcriptKey == from) {
+			ended = append(ended, row{s, home})
 		}
 		s.mu.Unlock()
 	}
@@ -199,8 +249,9 @@ func (m *Manager) rekeyEnded(stateDir, from, to string, done bool) {
 		_, ok := transcriptPathIn([]transcriptRoot{{box.ConversationsDir(stateDir, key), "."}}, s.cwdForms(), s.claudeSID())
 		return ok
 	}
-	for _, s := range ended {
-		if done && in(from, s) || !done && !in(to, s) {
+	for _, r := range ended {
+		s, all := r.s, done && !r.home
+		if all && in(from, s) || !all && !in(to, s) {
 			continue // its chat stayed: the name is taken, or it did not move yet
 		}
 		m.mu.Lock()
@@ -211,13 +262,18 @@ func (m *Manager) rekeyEnded(stateDir, from, to string, done bool) {
 		if sc != nil {
 			sc.setTranscriptKey(s.ID, to)
 		}
-		m.transcriptMoved(s.ID, box.ConversationsDir(stateDir, from), box.ConversationsDir(stateDir, to))
+		dst := box.ConversationsDir(stateDir, to)
+		m.transcriptMoved(s.ID, box.ConversationsDir(stateDir, from), dst)
+		if oldBox != "" && s.Box == oldBox {
+			m.transcriptMoved(s.ID, filepath.Join(boxHome(stateDir, oldBox), ".claude", "projects"), dst)
+		}
 	}
 }
 
 // chatOnlyUnder reports whether the chat spec resumes is in the default name's
-// conversations folder and not in alias's.
-func (m *Manager) chatOnlyUnder(sb stateBoxes, ws string, spec launcher.SpawnSpec, alias string) bool {
+// conversations folder, or in the home of its box oldBox, and not in alias's
+// folder.
+func (m *Manager) chatOnlyUnder(sb stateBoxes, ws string, spec launcher.SpawnSpec, alias, oldBox string) bool {
 	m.mu.Lock()
 	stateDir := m.stateDir
 	m.mu.Unlock()
@@ -225,11 +281,58 @@ func (m *Manager) chatOnlyUnder(sb stateBoxes, ws string, spec launcher.SpawnSpe
 		return false
 	}
 	cwds := cwdFormsOf(spec.Cwd)
-	in := func(acct string) bool {
-		dir := box.ConversationsDir(stateDir, sb.ConversationsKeyFor(ws, acct, spec.Agent))
-		return boxedTranscriptPresent(transcriptRoot{dir, "."}, spec.Resume, cwds)
+	in := func(tr transcriptRoot) bool { return boxedTranscriptPresent(tr, spec.Resume, cwds) }
+	folder := func(acct string) transcriptRoot {
+		return transcriptRoot{box.ConversationsDir(stateDir, sb.ConversationsKeyFor(ws, acct, spec.Agent)), "."}
 	}
-	return !in(alias) && in("")
+	if in(folder(alias)) {
+		return false
+	}
+	return in(folder("")) || oldBox != "" && in(boxTranscriptRoots(stateDir, oldBox, "")[0])
+}
+
+// recordedStateAccount is the state account of a record. An older build that
+// rewrites the records drops the one it does not know, and the session would
+// show, and restart, as one of the default name's: what the record says of its
+// conversations folder or of its box still names it. Tools are not in a record,
+// so a box with those is told by its folder only. Not under m.mu.
+func (m *Manager) recordedStateAccount(id string, md sessionMeta) string {
+	alias := m.personalAlias()
+	if md.StateAccount != "" || md.Account != "" || alias == "" || md.Box == "" || metaRuntime(md) != config.RuntimeBox {
+		return md.StateAccount
+	}
+	m.mu.Lock()
+	sb, ok := m.boxes.(stateBoxes)
+	m.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	ws := md.Workspace
+	if ws == "" {
+		ws = boxMountOf(md.Cwd)
+	}
+	if md.TranscriptKey != "" && md.TranscriptKey == sb.ConversationsKeyFor(ws, alias, md.Agent) {
+		return alias
+	}
+	var cl *config.Clone
+	if r, ok := m.launcher.(CloneResolver); ok && md.CloneOf != "" {
+		if c, err := r.CloneFor(md.Agent); err == nil && c != nil && c.Of == md.CloneOf {
+			cl = c
+		}
+	}
+	bs := config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens, PATs: md.PATs,
+		EgressAllow: md.EgressAllow, EgressOpen: md.EgressOpen}
+	for _, noImports := range []bool{false, true} {
+		key := oldBoxKey(bs, cl, md.ContextPaths, noImports)
+		key.Account, key.Library = alias, libraryKey(md.Library)
+		if md.Exclusive {
+			key.Session = id
+		}
+		if name, err := sb.BoxName(md.Cwd, key); err == nil && name == md.Box {
+			return alias
+		}
+	}
+	return ""
 }
 
 // oldBoxKey is what named a box before the conversations folders existed: the
