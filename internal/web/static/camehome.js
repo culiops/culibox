@@ -34,6 +34,8 @@ const CAME_HOME_WHY = {
 // cameHomeLastText: the line for GET's `last`, "" when it names no reason.
 function cameHomeLastText(last) {
   if (!last || typeof last !== "object") return "";
+  // A "Bring it back" that did not work comes with its whole sentence.
+  if (typeof last.back === "string" && last.back !== "" && typeof last.error === "string" && last.error !== "") return last.error;
   let why = "";
   if (typeof last.skipped === "string" && last.skipped !== "") {
     why = Object.prototype.hasOwnProperty.call(CAME_HOME_WHY, last.skipped) ? CAME_HOME_WHY[last.skipped] : last.skipped + ".";

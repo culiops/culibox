@@ -110,6 +110,12 @@ test("cameHomeModel: the lines under the list, each on its own", () => {
   assert.deepStrictEqual(s({ worktrees_unknown: true }), [], "the merged line says it already");
 });
 
+test("a Bring it back that did not work says the server's sentence, with nothing around it", () => {
+  const last = { at: "2026-12-23T10:00:00Z", back: "fix/a", error: "box/fix/a is not in demo's copy any more. The work is not in any copy." };
+  const m = C.cameHomeModel({ base: "main", branches: [], last });
+  assert.strictEqual(m.last, last.error);
+});
+
 test("cameHomeModel: null, empty, error, cut, returning and the last return that did not run", () => {
   assert.strictEqual(C.cameHomeModel(null), null);
   assert.strictEqual(C.cameHomeModel(undefined), null);
