@@ -1221,6 +1221,40 @@ func TestSlowPlace(t *testing.T) {
 	}
 }
 
+// Six places that hang cost the time of one, and the one behind them has its turn
+// at the next look.
+func TestSlowPlacesDoNotAddUp(t *testing.T) {
+	r := newListRig(t, config.RuntimeHost)
+	hung := t.TempDir()
+	for i := range 6 {
+		name := fmt.Sprintf("a%d", i)
+		r.l.dirs[name] = filepath.Join(hung, name)
+		r.accounts = append(r.accounts, name)
+	}
+	last := t.TempDir()
+	r.l.dirs["z"], r.accounts = last, append(r.accounts, "z")
+	writeChat(t, filepath.Join(last, "projects"), projectDirName(r.cwd), "aaaa-1", r.cwd, "", time.Now())
+	hold := make(chan struct{})
+	defer close(hold)
+	r.m.past.wait = 400 * time.Millisecond
+	r.m.past.onRead = func(d string) {
+		if strings.HasPrefix(d, hung) {
+			<-hold
+		}
+	}
+	start := time.Now()
+	r.page(t)
+	if d := time.Since(start); d > 2*400*time.Millisecond {
+		t.Fatalf("six places that hang took %v", d)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for r.page(t).Total != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the place behind them never had its turn")
+		}
+	}
+}
+
 // What was read once is not read again until the file changes, and the whole first
 // message is never kept.
 func TestPastTextsKept(t *testing.T) {

@@ -184,9 +184,18 @@ func (l *pastLook) build() *pastBuilt {
 	places := l.places()
 	gone := map[string]bool{}
 	var reads []pastRead
-	for _, p := range places {
-		got, ok := pastWithin(&l.m.past, "place "+string(p.place), func() pastPlaceRead { return l.read(p) })
-		if !ok {
+	// One limit for all of them, so that several that hang do not add up. A place
+	// whose turn did not come has it at the next look: that one does not wait again
+	// for those that still hang.
+	until := l.m.past.until()
+	all, done := make([]pastPlaceRead, len(places)), make([]bool, len(places))
+	inParallel(len(places), func(i int) {
+		p := places[i]
+		all[i], done[i] = pastUntil(&l.m.past, "place "+string(p.place), until, func() pastPlaceRead { return l.read(p) })
+	})
+	for i, p := range places {
+		got := all[i]
+		if !done[i] {
 			log.Printf("past sessions: %s is slow to read, so its conversations are left out for now", p.place)
 			continue
 		}

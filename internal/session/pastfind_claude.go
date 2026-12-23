@@ -25,7 +25,7 @@ const (
 	pastNamesMax = 2000 // names read in one place without an entry's own path
 	pastExtraMax = 300  // conversations without an entry listed for one place
 	pastTextsMax = 2000 // texts kept between two looks
-	pastReaders  = 4
+	pastReaders  = 4    // places at a time, and files of each
 )
 
 // pastRoot is a folder of project folders. base is the one above it that is

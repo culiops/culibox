@@ -30,7 +30,7 @@ import (
 
 const (
 	pastKeep  = 5 * time.Second  // how long a list is shown without another look
-	pastWait  = 2 * time.Second  // how long one place, or the folders, may take
+	pastWait  = 2 * time.Second  // how long all places together, or the folders, may take
 	pastAgain = 10 * time.Second // between two looks that both miss a conversation
 )
 
@@ -236,14 +236,25 @@ func (m *Manager) pastSignature() string {
 // pastWithin runs f, which reads a disk, and waits for it a while. false when it
 // took longer: it goes on, once per key, and the list is made again after it.
 func pastWithin[T any](l *pastLooks, key string, f func() T) (T, bool) {
+	return pastUntil(l, key, l.until(), f)
+}
+
+// until is when a look that starts now stops waiting.
+func (l *pastLooks) until() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Now().Add(cmp.Or(l.wait, pastWait))
+}
+
+// pastUntil is pastWithin for one of several looks that share their time.
+func pastUntil[T any](l *pastLooks, key string, until time.Time, f func() T) (T, bool) {
 	var none T
 	l.mu.Lock()
-	if l.busy[key] {
-		l.mu.Unlock()
+	busy := l.busy[key]
+	l.mu.Unlock()
+	if busy || !time.Now().Before(until) {
 		return none, false
 	}
-	wait := cmp.Or(l.wait, pastWait)
-	l.mu.Unlock()
 	got, gone := make(chan T, 1), false
 	go func() {
 		v := f()
@@ -256,7 +267,7 @@ func pastWithin[T any](l *pastLooks, key string, f func() T) (T, bool) {
 		}
 		got <- v
 	}()
-	t := time.NewTimer(wait)
+	t := time.NewTimer(time.Until(until))
 	defer t.Stop()
 	select {
 	case v := <-got:
