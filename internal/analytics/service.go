@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log"
 	"path/filepath"
 	"strings"
@@ -22,10 +23,13 @@ type Service struct {
 	store    *Store
 	roots    []string
 	interval time.Duration
-	boxState string     // <dataDir>/boxstate; roots inside it are walked through os.Root
-	home     string     // the user's home; its .claude/projects is the host root
-	seeded   bool       // SeedLegacyDims has run in this process
-	mu       sync.Mutex // held for the duration of one Ingest pass
+	boxState string // <dataDir>/boxstate; roots inside it are walked through os.Root
+	home     string // the user's home; its .claude/projects is the host root
+	seeded   bool   // SeedLegacyDims has run in this process
+	// pass has one slot, held for the duration of one Ingest pass or one Paused.
+	// A channel, so Paused can wait with a context and is next in line: passes
+	// run back to back cannot starve it.
+	pass chan struct{}
 
 	// resolveEnv reads the live profiles and clone dirs; nil resolves from a zero env.
 	resolveEnv func() ResolveEnv
@@ -49,7 +53,7 @@ func New(dbPath string, roots []string, interval time.Duration) (*Service, error
 	if interval <= 0 {
 		interval = 2 * time.Minute
 	}
-	svc := &Service{store: st, roots: roots, interval: interval}
+	svc := &Service{store: st, roots: roots, interval: interval, pass: make(chan struct{}, 1)}
 	// Seed the map from what is already stored, so a restart does not show
 	// $0.00 for a whole interval while the first ingest is still scanning.
 	svc.refreshCosts()
@@ -161,15 +165,17 @@ func (s *Service) inBoxState(root string) bool {
 }
 
 // Ingest runs one full pass over all roots. It is serialized: a call made while
-// another pass is running returns ErrIngestBusy immediately rather than racing it
+// another pass is running, or Paused, returns ErrIngestBusy immediately rather than racing it
 // (which would double-count — see ErrIngestBusy). Concurrent READS are unaffected
 // (SQLite WAL). Both the daily ticker and the POST /ingest handler funnel here, so
 // a "Re-scan" click during the multi-minute startup scan is refused, not raced.
 func (s *Service) Ingest() (IngestStats, error) {
-	if !s.mu.TryLock() {
+	select {
+	case s.pass <- struct{}{}:
+	default:
 		return IngestStats{}, ErrIngestBusy
 	}
-	defer s.mu.Unlock()
+	defer func() { <-s.pass }()
 	if !s.seeded {
 		// Once per process, before the first pass: sessions counted by an older
 		// version get their runtime from the path alone. It only inserts where
@@ -205,6 +211,54 @@ func (s *Service) Ingest() (IngestStats, error) {
 	s.resolvePending()
 	s.refreshCosts()
 	return st, nil
+}
+
+// Paused runs fn while no ingest pass runs and none can start (Ingest returns
+// ErrIngestBusy). It waits for a running pass, until ctx ends. fn gets move,
+// to call before a transcript, or a folder of them, is renamed from from to to:
+// it counts what no pass has read there yet, then carries the read offsets
+// (Store.MovePathPrefix). Counting first makes a move that stops while a
+// transcript has both names harmless: the next pass finds nothing new under
+// either. fn must not call Ingest or Paused.
+func (s *Service) Paused(ctx context.Context, fn func(move func(from, to string) error) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.pass <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.pass }()
+	return fn(func(from, to string) error {
+		s.countBelow(from)
+		return s.store.MovePathPrefix(from, to)
+	})
+}
+
+// countBelow counts the unread bytes of the transcript at path, or of each one
+// in the folder path, as a pass would. Only for the host's own roots, never a
+// box's. A failure is logged: the offsets are carried as they are, and the
+// next pass reads the rest at the new name.
+func (s *Service) countBelow(path string) {
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(p, ".jsonl") {
+			return nil
+		}
+		info, rel, ok := s.classify(p)
+		if !ok || info.Runtime != "host" {
+			return nil
+		}
+		project := projectFromRel(rel)
+		if project == "" {
+			return nil
+		}
+		var st IngestStats
+		if err := ingestFile(s.store, p, project, info, &st); err != nil {
+			log.Printf("analytics: ingest %q before its move: %q", p, err.Error())
+		}
+		return nil
+	})
 }
 
 // Start runs an initial ingest, then re-ingests every interval until ctx is done.
