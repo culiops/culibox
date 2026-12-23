@@ -40,7 +40,7 @@ test('ICON_ACTION equals GLYPHS.md "Shared actions"', () => {
   assert.notEqual(ICON_ACTION["copy-text"], "copy");
 });
 
-test('ICON_NAV equals GLYPHS.md "Navigation"', () => {
+test('ICON_NAV equals GLYPHS.md "Navigation", and the Past sessions page', () => {
   assert.deepStrictEqual({ ...ICON_NAV }, {
     audit: "scroll-text",
     analytics: "chart-no-axes-column",
@@ -49,6 +49,7 @@ test('ICON_NAV equals GLYPHS.md "Navigation"', () => {
     files: "folder-tree",
     activity: "activity",
     access: "shield",
+    past: "message-square",
   });
 });
 

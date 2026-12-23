@@ -1,4 +1,4 @@
-// pagehost.js: on desktop (> 700px) Settings, Analytics, Audit and Came home open as pages
+// pagehost.js: on desktop (> 700px) Settings, Analytics, Audit, Came home and Past sessions open as pages
 // in the pane area instead of as modals (S4); so does an app's run page (apps phase 1, F4: apprun.js).
 //
 // A page is the SAME <dialog> element, re-parented: openPage moves it into
@@ -10,10 +10,10 @@
 //
 // The open page is deliberately not persisted: a reload shows the panes.
 
-const PAGE_IDS = ["settings-modal", "analytics-modal", "audit-page", "app-runs-page", "camehome-page"];
+const PAGE_IDS = ["settings-modal", "analytics-modal", "audit-page", "app-runs-page", "camehome-page", "past-page"];
 
-// The sidebar footer link that lights up while its page is open.
-const PAGE_LINKS = { "audit-page": "side-audit", "analytics-modal": "side-analytics", "settings-modal": "side-settings" };
+// The sidebar link that lights up while its page is open.
+const PAGE_LINKS = { "audit-page": "side-audit", "analytics-modal": "side-analytics", "settings-modal": "side-settings", "past-page": "side-past" };
 
 // What a page focuses when it opens: its selected tab, any tab, else a heading
 // (the first one that is on screen: openPage skips what a hidden head holds).

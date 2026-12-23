@@ -4173,6 +4173,8 @@ window.addEventListener("focus", () => seenLooked());
 if (typeof diskBannerStart === "function") diskBannerStart();
 // The Came home count (camehomepage.js): /api/came-home at load, when a return ends, and every 5 minutes.
 if (typeof chStart === "function") chStart();
+// The sidebar's Past sessions row (pastpage.js). The page itself asks the server for nothing until it is opened.
+if (typeof psStart === "function") psStart();
 // The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
 if (typeof configBannerStart === "function") configBannerStart();
 // The upgrade banner: a newer release exists; Upgrade… installs it and the page reconnects (upgradebanner.js, /api/upgrade at load and every 30 min).
@@ -4591,6 +4593,7 @@ async function refreshSessionsRun() {
   sessionsLoaded = true;
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
+  if (typeof psOnSessions === "function") psOnSessions(); // a session that ended is a past one
   if (tabsLearnWhere(lastSessions)) dockTreeResync();
   if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
@@ -7622,15 +7625,19 @@ function loadLastSpawn() {
 // and the undo toast are recorded in exactly one place. spawnShellIn
 // deliberately does NOT route through here: a quick shell must never become
 // what "+ New session" does.
+//
+// opts.resume: the start continues a past conversation: req is {place, id, form?} for /api/past-sessions/resume, and it leaves no "last
+// used" choice. opts.stay: the page that is open has nothing to ask and stays up until the session is there (a refused resume is said on
+// its row); openTerminal closes it then.
 async function spawnSession(req, opts) {
-  opts = opts || {};
+  opts = Object.assign({}, opts, opts && opts.resume === true ? { record: false } : {});
   // The new session's pane must be on screen, not behind a page. A page that asks about unsaved changes is answered
   // BEFORE anything starts: Keep editing spawns nothing (null; onCreated does not run, so the spawn dialog stays open
   // with its form) and the question is never asked a second time when openTerminal closes the page again. With nothing
   // to ask closePage answers true and the POST goes out in this same tick.
-  const left = closePage();
+  const left = opts.stay === true || closePage();
   if (left !== true && (left === false || !(await left))) return null;
-  const s = await api("/api/sessions", {
+  const s = await api(opts.resume === true ? "/api/past-sessions/resume" : "/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
@@ -7691,7 +7698,7 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    showToast((mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
+    showToast((opts.resume === true ? "Resumed" : mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
       { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }

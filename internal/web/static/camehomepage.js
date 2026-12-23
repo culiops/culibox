@@ -176,8 +176,8 @@ function chWhere(root, node) {
 }
 
 // chRefocus: focus was on a control the repaint took away (a deleted branch's row): it goes to the same control, else to the row that
-// is now in its place, else to the page's title. Focus that is anywhere else is the user's.
-function chRefocus(root, was) {
+// is now in its place, else to the page's title (titleId: pastpage.js has its own). Focus that is anywhere else is the user's.
+function chRefocus(root, was, titleId) {
   const now = document.activeElement;
   if (!was || (now && now !== document.body && now !== document.documentElement)) return;
   const usable = (row) => (row ? Array.from(row.querySelectorAll('button, [data-ctl="title"]')).filter((b) => !b.disabled) : []);
@@ -186,7 +186,7 @@ function chRefocus(root, was) {
   const rows = chRows(root);
   const same = rows.find((r) => r.dataset.chId === was.id);
   const to = usable(same).find((b) => (b.dataset.ctl || "") === was.ctl) || any(same) || any(rows[was.at]) || any(rows[was.at - 1])
-    || chEl("camehome-title");
+    || chEl(titleId || "camehome-title");
   to.focus({ preventScroll: true });
 }
 

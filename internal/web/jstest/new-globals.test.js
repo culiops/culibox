@@ -53,6 +53,9 @@ const NEW_GLOBALS = {
   // app.js (chStart, chOnSessions, chProfiles), camehome.js (chShows, chPaint, chCountRead), profilepage.js (chProjectLine), safetyhome.js, palette.js.
   "camehomepage.js": { openCameHome: "function", chShows: "function", chPaint: "function", chCountRead: "function", chStart: "function", chOnSessions: "function",
     chProfiles: "function", chProjectLine: "function" },
+  // app.js calls psStart and psOnSessions bare; palette.js will call openPastSessions and pastResume, and draw its rows from the model.
+  "pastmodel.js": { psRows: "function", psButton: "function", psTitle: "function", psSub: "function", psAgo: "function", psSearch: "function", psListPath: "function", psItemPath: "function" },
+  "pastpage.js": { openPastSessions: "function", pastResume: "function", psStart: "function", psOnSessions: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
