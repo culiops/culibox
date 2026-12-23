@@ -222,7 +222,9 @@ func (s *Server) Kill() {
 
 // KillSessions kills the abduco processes recorded under root/sessions/pids
 // (format "inner=N srv=M"). A pid is killed only when its command line names
-// abduco or root, so a reused pid is never hit. It returns the pids it killed.
+// root, as an abduco server's does (its pidfile's path), so a reused pid is never
+// hit, not even when it is an abduco of a CuliBox that runs on this machine. The
+// program ends with its server. It returns the pids it killed.
 func KillSessions(root string) []int {
 	files, _ := filepath.Glob(filepath.Join(root, "sessions", "pids", "*.pid"))
 	seen := map[int]bool{}
@@ -244,7 +246,7 @@ func KillSessions(root string) []int {
 				continue
 			}
 			cmdline := string(out)
-			if !strings.Contains(cmdline, "abduco") && !strings.Contains(cmdline, root) {
+			if !strings.Contains(cmdline, root) {
 				continue
 			}
 			if err := syscall.Kill(pid, syscall.SIGKILL); err == nil || errors.Is(err, syscall.ESRCH) {

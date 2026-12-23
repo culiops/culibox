@@ -114,6 +114,24 @@ func TestCleanupKillsOnlyRecordedPIDs(t *testing.T) {
 	}
 }
 
+// A pid that was reused by an abduco of another CuliBox on this machine (its live
+// sessions) is not one of this root's.
+func TestCleanupLeavesAnotherRootsAbduco(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.Command("/bin/sh")
+	cmd.Args = []string{"abduco", "-c", "while :; do sleep 0.2; done", "/elsewhere/pids/claude-1.pid"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	defer func() { _ = syscall.Kill(-pid, syscall.SIGKILL); _ = cmd.Wait() }()
+	writeFile(t, filepath.Join(root, "sessions/pids/a.pid"), fmt.Sprintf("inner=%d srv=%d\n", pid, pid), 0o600)
+	if killed := KillSessions(root); len(killed) != 0 {
+		t.Fatalf("killed %v, an abduco that has nothing to do with %s", killed, root)
+	}
+}
+
 func TestClientSendsOriginAndBearer(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
