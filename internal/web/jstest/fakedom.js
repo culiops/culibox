@@ -36,6 +36,10 @@ class Node {
   get textContent() { return this.own + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this.children.forEach((c) => { c.parent = null; }); this.children = []; this.own = String(v); }
   get firstChild() { return this.children[0] || null; }
+  // A table row's cells and a tbody's rows. A textarea's `rows` is a plain number the code sets.
+  get rows() { return this.ownRows !== undefined ? this.ownRows : this.children.filter((c) => c.tag === "tr"); }
+  set rows(v) { this.ownRows = v; }
+  get cells() { return this.children.filter((c) => c.tag === "td" || c.tag === "th"); }
   get parentNode() { return this.parent; }
   get parentElement() { return this.parent; }
   // class is a reflecting attribute (an SVG has no className setter, so uiIcon writes it through setAttribute): keep both in step.

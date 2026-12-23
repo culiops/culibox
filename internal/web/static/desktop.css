@@ -3111,6 +3111,21 @@
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b > .link { align-self: flex-start; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b .sv.head { font-size: var(--t-sm); letter-spacing: 0; text-transform: none; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b .hint { margin: 0; }
+  /* "From config.json" in its fold: the note over the two-column table, edge to edge like the card it was. */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] > .vfold-b { gap: 0; padding: 4px 0; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b > .ctab-note-top { padding: 8px 16px 10px; border-bottom: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] .ctab { table-layout: fixed; width: 100%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] .ctab col { width: 50%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-fold-bad { color: var(--red); }
+  /* "Not set up yet": one card, one line per empty kind: its name and help, Add at the right. */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset { display: flex; flex-direction: column; gap: 8px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset > h2 { margin: 4px 4px 0; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset > .hint { margin: 0 4px; color: var(--muted); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-list { background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-row + .cred-unset-row { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-t { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-t > b { font-weight: var(--w-medium); }
   /* The card's room is #creds-body (the window minus the sidebar, the nav and the
      padding), which is 178px at 701px; the drawer's body, #cred-drawer-body, is a
      container the same way. app.css stacks a card in one column only for a

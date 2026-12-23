@@ -16,6 +16,8 @@
 // the honest statement of what a stored token is.
 const CRED_D4 = "The agent will be able to change this AWS account: create, modify and delete resources.";
 const CRED_N3 = "The agent can read this token. It is long-lived and is not revoked when the session ends.";
+// The server's words for an entry whose store could not be listed (internal/web/credentials_view.go).
+const CRED_STORE_READ_ERROR = "could not read the store";
 // What Save says when the encrypted store does not exist yet, and what a framed host's store card opens with.
 const CRED_STORE_FIRST = "Create the encrypted store first. The value is stored in it.";
 
@@ -1418,12 +1420,14 @@ function credValueRow(v, kit) {
   if (typeof h.edit === "function") {
     const b = credEl("button", kit ? "btn btn-ghost btn-sm" : "btn", "Replace");
     b.type = "button";
+    if (kit) b.setAttribute("aria-label", "Replace " + v.id);
     b.onclick = () => h.edit(v, loadCredentials, b);
     acts.appendChild(b);
   }
   if (typeof h.delete === "function") {
     const b = credEl("button", kit ? "btn btn-danger btn-sm" : "btn dgr", "Delete");
     b.type = "button";
+    if (kit) b.setAttribute("aria-label", "Delete " + v.id);
     // A value something still reads cannot be deleted; the row says who reads it.
     if (v.referenced_by && v.referenced_by.length) {
       b.disabled = true;
@@ -1652,9 +1656,14 @@ function credTable(g) {
   return table;
 }
 
-// Stored values are folded on the page: write-only, so there is little to look at. The fold keeps its state through a
-// repaint (Replace and Delete reload).
-let credValuesOpen = false;
+// credSimple: the desktop page's own layout (empty kinds as lines, the two folds). At 700px and below the page is as before.
+function credSimple() {
+  return credPageMode() && (typeof drawerDesktop !== "function" || drawerDesktop());
+}
+
+// Stored values and config.json's secrets are folded on the page: there is little to look at. A fold keeps its state
+// through a repaint (Replace and Delete reload); it is not stored.
+const credFoldOpen = { values: false, legacy: false };
 
 // credChevron: the disclosure's chevron, the glyph the frame draws (§B4 `span[aria-hidden] ›`, U+203A): hidden from the
 // accessible name, 12px and muted. desktop.css gives it its own box (a transform does not apply to an inline one) and
@@ -1665,38 +1674,127 @@ function credChevron() {
   return c;
 }
 
-// credValuesFold: Stored values on the page (frame M2.3): a ghost button with aria-expanded (the chevron, the name), a
-// count chip and the muted line, drawn closed; its body is the "+ Set a value" link and the list.
-function credValuesFold(g) {
+// credFold: one folded section (frame M2.3): a ghost button with aria-expanded (the chevron, the name), a count chip
+// (none when the count is unknown) and the muted line, drawn closed. The head is what a closed fold says, so what is
+// wrong inside is named there (`bad`: in red).
+function credFold(g, title, count, note, bad, fill) {
   const sec = credEl("section", "sec ctab-fold");
   sec.dataset.group = g.key;
-  sec.setAttribute("aria-label", g.title);
+  sec.setAttribute("aria-label", title);
   const row = credEl("div", "vfold-h");
   const toggle = credEl("button", "btn btn-ghost btn-sm vfold-t");
   toggle.type = "button";
-  toggle.setAttribute("aria-expanded", credValuesOpen ? "true" : "false");
-  toggle.append(credChevron(), document.createTextNode(g.title));
-  row.append(toggle, credEl("span", "chip tnum", String(g.entries.length)), credEl("span", "t-sm muted", "Write-only: Replace or Delete"));
+  toggle.setAttribute("aria-expanded", credFoldOpen[g.key] ? "true" : "false");
+  toggle.append(credChevron(), document.createTextNode(title));
+  row.appendChild(toggle);
+  if (count !== null) row.appendChild(credEl("span", "chip tnum", String(count)));
+  const meta = credEl("span", "t-sm " + (bad ? "cred-fold-bad" : "muted"), note);
+  meta.id = "cred-" + g.key + "-note";
+  if (note) { row.appendChild(meta); toggle.setAttribute("aria-describedby", meta.id); }
   const body = credEl("div", "vfold-b");
-  body.id = "cred-values-body";
+  body.id = "cred-" + g.key + "-body";
   toggle.setAttribute("aria-controls", body.id);
-  body.hidden = !credValuesOpen;
+  body.hidden = !credFoldOpen[g.key];
   toggle.onclick = () => {
-    credValuesOpen = !credValuesOpen;
-    toggle.setAttribute("aria-expanded", credValuesOpen ? "true" : "false");
-    body.hidden = !credValuesOpen;
+    credFoldOpen[g.key] = !credFoldOpen[g.key];
+    toggle.setAttribute("aria-expanded", credFoldOpen[g.key] ? "true" : "false");
+    body.hidden = !credFoldOpen[g.key];
   };
-  const add = credActionHandlers.value && credActionHandlers.value.add;
-  if (typeof add === "function") {
-    // An add inside a block is the accent + link (F10), not a button.
-    const b = credEl("button", "link link-add", "Set a value");
-    b.type = "button";
-    b.onclick = () => add(g, loadCredentials);
-    body.appendChild(b);
-  }
-  body.appendChild(g.entries.length ? credValuesBody(g.entries, true) : credEl("p", "hint", CRED_EMPTY.values));
+  fill(body);
   sec.append(row, body);
   return sec;
+}
+
+// credValuesFold: Stored values. `unread`: the server could not list the store, so an empty list means nothing.
+function credValuesFold(g, unread) {
+  const title = "Stored values";
+  const note = unread ? "Could not read the store" : "Write-only: Replace or Delete";
+  return credFold(g, title, unread ? null : g.entries.length, note, unread, (body) => {
+    const add = credActionHandlers.value && credActionHandlers.value.add;
+    if (typeof add === "function") {
+      // An add inside a block is the accent + link (F10), not a button.
+      const b = credEl("button", "link link-add", "Set a value");
+      b.type = "button";
+      b.onclick = () => add(g, loadCredentials);
+      body.appendChild(b);
+    }
+    if (g.entries.length) body.appendChild(credValuesBody(g.entries, true));
+    else body.appendChild(credEl("p", "hint", unread ? "Could not read the store." : CRED_EMPTY.values));
+  });
+}
+
+// credLegacyProblems: what the closed "From config.json" fold must say: how many are missing or invalid, "" for none.
+function credLegacyProblems(entries) {
+  const count = (st) => entries.filter((e) => statusClass(e.status) === st).length;
+  return [["missing", count("missing")], ["invalid", count("invalid")]].filter((x) => x[1]).map((x) => x[1] + " " + x[0]).join(", ");
+}
+
+function credLegacyFold(g) {
+  const note = credLegacyProblems(g.entries);
+  const bad = g.entries.some((e) => statusClass(e.status) === "invalid");
+  return credFold(g, "From config.json", g.entries.length, note, bad, (body) => {
+    if (credTableMode()) body.append(...credLegacyTable(g.entries));
+    else body.appendChild(credLegacyBody(g.entries));
+  });
+}
+
+// The kinds that can be "not set up": its line's title, help, the kind its Add runs, and the Add's accessible name.
+const CRED_UNSET = {
+  aws: { title: "AWS", help: "The agent gets short-lived credentials for a role, never your profile.", kind: "aws", add: "Add AWS accounts" },
+  github: { title: "GitHub Apps", help: "Add an App or a token. An App mints 1-hour tokens for a project's repos.", kind: "github", add: "Add GitHub" },
+  tokens: { title: "Tokens", help: "Sentry, Grafana, Datadog, PagerDuty, GitHub or your own, as env variables.", kind: "token", add: "Add service token" },
+};
+const CRED_START = "Start with the account or token your agent needs. A project then picks it.";
+
+// credUnset: "Not set up yet", one line per empty kind. `first`: nothing is set up at all, so say what to do first.
+function credUnset(keys, first) {
+  const sec = credEl("section", "sec cred-unset");
+  sec.dataset.group = "unset";
+  sec.setAttribute("aria-label", "Not set up yet");
+  sec.appendChild(credEl("h2", "t-md w-600", "Not set up yet"));
+  if (first) sec.appendChild(credEl("p", "hint", CRED_START));
+  const list = credEl("div", "cred-unset-list");
+  for (const key of keys) {
+    const k = CRED_UNSET[key];
+    const row = credEl("div", "cred-unset-row");
+    row.dataset.group = key;
+    const text = credEl("div", "cred-unset-t");
+    text.append(credEl("b", null, k.title), credEl("span", "t-sm muted", k.help));
+    row.appendChild(text);
+    const h = credActionHandlers[k.kind];
+    if (h && typeof h.add === "function") {
+      const b = credEl("button", "btn btn-sm", "Add");
+      b.type = "button";
+      b.setAttribute("aria-label", k.add);
+      b.onclick = () => credAddRun(k.kind);
+      row.appendChild(b);
+    }
+    list.appendChild(row);
+  }
+  sec.appendChild(list);
+  return sec;
+}
+
+// credPageBody: the desktop page's sections: the kinds with something in them, the empty kinds as lines, then the folds.
+// A credentials file that cannot be read makes a kind look empty when it may not be: those keep their own sections.
+function credPageBody(view) {
+  const groups = credGroups(view);
+  const tokens = groups.filter((g) => g.key.startsWith("token:"));
+  const [aws, github] = groups;
+  const kinds = [aws, github, ...tokens].filter((g) => g.entries.length);
+  const out = kinds.map(credSection);
+  const empty = [aws.entries.length ? "" : "aws", github.entries.length ? "" : "github", tokens.length ? "" : "tokens"].filter(Boolean);
+  if (view.file_bad) {
+    out.push(...[aws, github].filter((g) => !g.entries.length).map(credSection));
+    if (!tokens.length) out.push(credTokensEmpty());
+  } else if (empty.length) {
+    out.push(credUnset(empty, empty.length === 3));
+  }
+  const unread = [view.aws, view.github_apps, view.tokens].some((l) => (l || []).some((e) => e.error === CRED_STORE_READ_ERROR));
+  out.push(credValuesFold(groups.find((g) => g.key === "values"), unread));
+  const legacy = groups.find((g) => g.key === "legacy");
+  if (legacy) out.push(credLegacyFold(legacy));
+  return out;
 }
 
 // credSecHead: a section's head on the page's tables (frame M2.3): the kit's .card-head with the title and the count as a
@@ -1709,7 +1807,6 @@ function credSecHead(title, count, glyph) {
 
 function credSection(g) {
   const tables = credTableMode();
-  if (tables && g.key === "values") return credValuesFold(g);
   // The page's card is `ctab-sec` alone: desktop.css gives it the kit's panel fill and radius. Not the kit's `.card` class: that name is
   // also the phone's amber session card (app.css), which would style these nodes if the window crossed to a phone and Settings were
   // reopened before the next fetch replaced them.
@@ -2048,16 +2145,40 @@ function credPaint(host, view) {
   credPaintedTables = credTableMode();
   credUseDrawn = false;
   const nodes = [credStrip(view), ...credBanners(view)];
-  const groups = credGroups(view);
+  const simple = credSimple();
+  const groups = simple ? [] : credGroups(view);
+  if (simple) nodes.push(...credPageBody(view));
   const hasTokens = groups.some((g) => g.key.startsWith("token:"));
   for (const g of groups) {
     // Token providers only appear once there is a token; the first one needs an Add button of its own.
     if (g.key === "values" && !hasTokens) nodes.push(credTokensEmpty());
     nodes.push(credSection(g));
   }
+  const held = simple ? credHeldFocus(host) : null;
   host.replaceChildren(...nodes);
+  if (held) credRestoreFocus(host, held);
   // A Use panel whose connection is no longer drawn (deleted, or the phone) is forgotten, not kept for a later paint.
   if (credUse && !credUseDrawn) credUse = null;
+}
+
+// credFocusKey: what names a control of the list across a repaint: its section and its accessible name.
+function credFocusKey(host, el) {
+  let group = "";
+  for (let n = el; n && n !== host && !group; n = n.parentElement) group = (n.dataset && n.dataset.group) || "";
+  return group + "|" + (el.getAttribute("aria-label") || el.textContent);
+}
+
+// credHeldFocus: the key of the focused button in the list, "" when focus is elsewhere.
+function credHeldFocus(host) {
+  const at = document.activeElement;
+  if (!at || at === host || typeof host.contains !== "function" || !host.contains(at)) return "";
+  return credFocusKey(host, at);
+}
+
+// credRestoreFocus: focus back on the button with that key, without moving the page.
+function credRestoreFocus(host, key) {
+  const to = Array.from(host.querySelectorAll("button")).find((b) => credFocusKey(host, b) === key);
+  if (to) to.focus({ preventScroll: true });
 }
 
 // credGrowNeed: after a table paint, measure the tables and, if any section sticks

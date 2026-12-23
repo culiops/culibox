@@ -2143,8 +2143,9 @@ const classesOf = (n) => n.className.split(/\s+/);
 test("table mode: section headers carry a count chip and no add button", () => {
   const { body } = paintPage();
   const heads = body.querySelectorAll("div.sec-h");
-  assert.deepStrictEqual(heads.map((h) => h.querySelector("h2").textContent), ["AWS", "GitHub Apps", "Sentry", "Legacy secrets"]);
-  assert.deepStrictEqual(heads.map((h) => h.querySelector("span.chip").textContent), ["1", "1", "1", "2"]);
+  // UI simplify slice E: config.json's secrets (and Stored values) are folds with their own head, not .sec-h sections.
+  assert.deepStrictEqual(heads.map((h) => h.querySelector("h2").textContent), ["AWS", "GitHub Apps", "Sentry"]);
+  assert.deepStrictEqual(heads.map((h) => h.querySelector("span.chip").textContent), ["1", "1", "1"]);
   for (const h of heads) {
     assert.ok(classesOf(h).includes("card-head"), "the kit's .card-head (frame: 12px gap, 12/16 padding, a hairline under it)");
     assert.ok(classesOf(h.querySelector("span.chip")).includes("tnum"), "the count is `chip tnum`");
@@ -2156,13 +2157,15 @@ test("table mode: section headers carry a count chip and no add button", () => {
   assert.ok(classesOf(sectionOf(body, "aws")).includes("ctab-sec"), "a section is the page's card (.ctab-sec: the kit's panel fill and radius are desktop.css's, not the phone's .card)");
 });
 
-test("table mode: the empty Tokens section keeps its line, a 0 chip and no add button", () => {
+// UI simplify slice E: an empty kind is one line with Add under "Not set up yet", not a section with a 0 chip.
+test("table mode: with no token, Tokens is a line under Not set up yet, with its help and Add", () => {
   const { body } = paintPage(m23View({ tokens: [] }));
-  const sec = sectionOf(body, "tokens");
-  assert.ok(sec, "the Tokens section is there so the empty state can say how to fill it");
-  assert.strictEqual(sec.querySelector("div.sec-h").querySelector("span.chip").textContent, "0");
-  assert.strictEqual(sec.querySelectorAll("button").length, 0);
-  assert.match(sec.textContent, /No tokens yet\./);
+  const row = body.querySelectorAll("div.cred-unset-row");
+  assert.strictEqual(row.length, 1);
+  assert.strictEqual(row[0].dataset.group, "tokens");
+  assert.match(row[0].textContent, /^TokensSentry, Grafana/);
+  assert.deepStrictEqual(row[0].querySelectorAll("button").map((b) => b.textContent), ["Add"]);
+  assert.doesNotMatch(body.textContent, /No tokens yet\./);
 });
 
 test("card mode: the phone keeps its add buttons and count spans; a narrow desktop page keeps the counts and Set a value only (final review I4)", () => {
@@ -2170,13 +2173,14 @@ test("card mode: the phone keeps its add buttons and count spans; a narrow deskt
     ["the phone's modal", { asPage: false, width: 900 }, [["Add AWS accounts"], ["Add GitHub"], ["Add service token"], ["Set a value"], []]],
     // The page's head menu offers all three adds (My call 6), so its cards draw none of their own, and no primary: only "Set a value"
     // (an add inside a block, F10) stays.
-    ["a narrow desktop page", { width: 500 }, [[], [], [], ["Set a value"], []]],
+    // UI simplify slice E: Stored values and config.json's secrets are folds there, so only the three kinds keep a card head.
+    ["a narrow desktop page", { width: 500 }, [[], [], []]],
   ]) {
     const { body } = paintPage(m23View(), opts);
     const heads = body.querySelectorAll("div.sec-h");
-    assert.deepStrictEqual(heads.map((h) => h.querySelector("span.grow").textContent), ["AWS 1", "GitHub Apps 1", "Sentry 1", "Stored values 2", "Legacy secrets 2"], name);
+    assert.deepStrictEqual(heads.map((h) => h.querySelector("span.grow").textContent), ["AWS 1", "GitHub Apps 1", "Sentry 1", "Stored values 2", "Legacy secrets 2"].slice(0, adds.length), name);
     assert.deepStrictEqual(heads.map((h) => h.querySelectorAll("button").map((b) => b.textContent)), adds, name);
-    assert.strictEqual(body.querySelectorAll("span.chip").length, 0, name + ": no chip");
+    assert.strictEqual(heads.reduce((n, h) => n + h.querySelectorAll("span.chip").length, 0), 0, name + ": no chip in a card head (the folds' counts are their own)");
     assert.strictEqual(body.querySelectorAll("h2").length, 0, name + ": the header is the span it always was");
     assert.strictEqual(body.querySelectorAll("div.leg").length, 2, name + ": legacy secrets are rows, not a table");
   }
@@ -2187,16 +2191,16 @@ test("a narrow desktop page has no primary on Credentials; the phone's card mode
   for (const [name, view] of [["with entries", m23View()], ["empty", m23View({ aws: [], github_apps: [], tokens: [], values: [], legacy_secrets: [] })]]) {
     const narrow = paintPage(view, { width: 500 }).body;
     assert.deepStrictEqual(primaries(narrow).map((b) => b.textContent), [], name + ": the page's card mode draws no primary beside the head's Add credential ▾");
+    // An empty kind's line has a quiet "Add" (UI simplify slice E); no section draws a second "Add <kind>" button.
     assert.deepStrictEqual(narrow.querySelectorAll("section").map((s) => s.querySelectorAll("button").map((b) => b.textContent).filter((t) => /^Add /.test(t))), narrow.querySelectorAll("section").map(() => []), name + ": and no section add button at all");
     const phone = paintPage(view, { asPage: false, width: 500 }).body;
     assert.deepStrictEqual(primaries(phone).map((b) => b.textContent), ["Add AWS accounts"], name + ": the phone's modal is unchanged: its AWS add is the primary");
     const adds = phone.querySelectorAll("button").map((b) => b.textContent).filter((t) => /^Add /.test(t));
     assert.deepStrictEqual(adds, ["Add AWS accounts", "Add GitHub", "Add service token"], name + ": and keeps all its adds");
   }
-  // The empty Tokens section on the page's cards: its line, no "Add service token".
+  // No token on the page's cards: the Not set up yet line, its Add not a primary.
   const empty = paintPage(m23View({ tokens: [] }), { width: 500 }).body;
-  assert.strictEqual(sectionOf(empty, "tokens").querySelectorAll("button").length, 0);
-  assert.match(sectionOf(empty, "tokens").textContent, /No tokens yet\./);
+  assert.deepStrictEqual(empty.querySelectorAll("div.cred-unset-row").map((r) => r.dataset.group), ["tokens"]);
 });
 
 // ---- the phone's flash after crossing 700px (final review M5): `.card` is the phone's amber session card (app.css) ----
@@ -2208,7 +2212,7 @@ test("nothing the page builds carries the phone's .card class: a reopened phone 
   }
   const { body } = paintPage(m23View({ tokens: [] }));
   assert.ok(classesOf(sectionOf(body, "aws")).includes("ctab-sec"), "a table section keeps its page-only class");
-  assert.ok(classesOf(sectionOf(body, "tokens")).includes("ctab-sec"), "the empty Tokens section too");
+  assert.strictEqual(body.querySelectorAll("div.cred-unset-row").length, 1, "the empty Tokens line is the page's own class too");
   const locked = paintPage(m23View({ store: { initialized: true, locked: true, platform: "linux" } })).body;
   assert.ok(classesOf(locked.querySelectorAll(".cstrip")[0]).includes("need"), "the amber strip is still told apart");
   assert.deepStrictEqual(locked.querySelectorAll(".card").length, 0);
@@ -2718,7 +2722,7 @@ test("legacy ENV names are mono, in a two-column table with no header row", () =
   for (const c of names) assert.ok(classesOf(c.querySelector("span")).includes("mono"), c.textContent + " is mono");
   const note = sec.querySelector("p.ctab-note-top");
   assert.strictEqual(note.textContent, "Defined in config.json. Edit the file to change them, or move the value into the store.");
-  assert.ok(sec.children.indexOf(note) < sec.children.indexOf(table), "the note sits above the table");
+  assert.ok(note.parent.children.indexOf(note) < note.parent.children.indexOf(table), "the note sits above the table");
   // The phone's rows are as they were: the name is a <b>.
   const phone = paintPage(m23View(), { asPage: false }).body;
   assert.deepStrictEqual(phone.querySelectorAll("div.leg").map((r) => r.querySelector("b").textContent), ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]);
