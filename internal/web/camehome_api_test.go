@@ -31,6 +31,15 @@ type fakeCameHome struct {
 	discarded, back []CameHomeDelete
 	oneActor        string
 	oneErr          error
+	counts          []CameHomeRepoCount
+	counted         int
+}
+
+func (f *fakeCameHome) Counts(context.Context) ([]CameHomeRepoCount, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counted++
+	return f.counts, f.err
 }
 
 func (f *fakeCameHome) DiscardBranch(_ context.Context, _, actor string, b CameHomeDelete) error {

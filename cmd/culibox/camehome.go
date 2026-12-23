@@ -52,6 +52,11 @@ type cameHome struct {
 	list    func(context.Context, clone.Git, string) (clone.BoxBranchList, error)         // clone.ListBoxBranches
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
 
+	// countList is the sidebar's listing, without commit counts; countBound the
+	// time of one count (cameHomeCountBound; tests shorten it).
+	countList  func(context.Context, clone.Git, string) (clone.BoxBranchList, error)
+	countBound time.Duration
+
 	// lockWait is the most a delete waits for the clone's lock (cameHomeLockWait;
 	// tests shorten it).
 	lockWait time.Duration
@@ -63,6 +68,7 @@ type cameHome struct {
 	mu        sync.Mutex
 	returning map[string]bool              // profile -> a bring-home is running
 	last      map[string]*web.CameHomeLast // profile -> its latest bring-home that did not do its job
+	counting  *countFlight                 // the running count, nil when none
 }
 
 func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
@@ -72,7 +78,12 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
 			return clone.ListBoxBranches(ctx, g, of, cameHomeListMax, cameHomeMergedMax, cameHomeDetailMax)
 		},
-		ret:         h.ReturnWork,
+		ret: h.ReturnWork,
+		countList: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
+			// The merged side is not counted: its bound is the least allowed.
+			return clone.ListBoxBranches(ctx, g, of, cameHomeListMax, 1, 0)
+		},
+		countBound:  cameHomeCountBound,
 		jobs:        newOnBaseJobs(),
 		verdictWait: cameHomeVerdictWait,
 		lockWait:    cameHomeLockWait,

@@ -43,6 +43,21 @@ type CameHomeService interface {
 	// BringBack takes b off the deleted list and starts a return, which brings
 	// it home again; *CameHomeStale when the list has no such entry.
 	BringBack(profile, actor string, b CameHomeDelete) error
+	// Counts is the sidebar's light read, one entry per repo of a private
+	// copy, [] when there is none. It runs host git; the error is ctx ending.
+	Counts(ctx context.Context) ([]CameHomeRepoCount, error)
+}
+
+// CameHomeRepoCount is what waits in one repo. A repo that cannot be read has
+// its Error set and counts nothing.
+type CameHomeRepoCount struct {
+	Repo     string   `json:"repo"`
+	Profiles []string `json:"profiles"` // the projects that are copies of it, sorted
+	Base     string   `json:"base"`
+	Waiting  int      `json:"waiting"`
+	Cut      bool     `json:"cut"`    // the listing stopped at its bound
+	Newest   int64    `json:"newest"` // unix seconds of the newest waiting commit, 0 unknown
+	Error    string   `json:"error"`
 }
 
 // CameHomeOverride is the one override a bring-home from a not-home row asks
@@ -470,6 +485,38 @@ func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, pr
 		res.Kept = []CameHomeKept{}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleCameHomeCounts serves GET /api/came-home, what waits per repo. It runs
+// host git on every call and a GET passes csrfGuard with the cookie attached,
+// so it is gated as GET .../branches is.
+func (s *Server) handleCameHomeCounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "this list needs this page's signed-in browser session")
+		return
+	}
+	if s.CameHome == nil {
+		writeErr(w, http.StatusNotFound, "not available")
+		return
+	}
+	// The count is bounded by itself; the margin lets its answer arrive.
+	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout+2*time.Second)
+	defer cancel()
+	repos, err := s.CameHome.Counts(ctx)
+	if err != nil {
+		log.Printf("came home: count: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not count the branches")
+		return
+	}
+	if repos == nil {
+		repos = []CameHomeRepoCount{}
+	}
+	writeJSON(w, http.StatusOK, map[string][]CameHomeRepoCount{"repos": repos})
 }
 
 // cameHomeOneBranch is the body of discard-branch and bring-back: exactly

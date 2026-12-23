@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,41 @@ func TestCameHomeViewDeletedNeverNull(t *testing.T) {
 	w := do(s.handleProfile, storeReq("GET", "/api/profiles/cl/branches", "", "", credCookie))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"deleted":[]`) || strings.Contains(w.Body.String(), "deleted_error") {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestCameHomeCountsRoute(t *testing.T) {
+	origin := "http://" + host
+	f := &fakeCameHome{}
+	s := cameHomeSrv(f)
+	get := func(method, origin string, cred credKind) *httptest.ResponseRecorder {
+		return do(s.handleCameHomeCounts, storeReq(method, "/api/came-home", "", origin, cred))
+	}
+	if w := get("POST", origin, credCookie); w.Code != 405 || w.Header().Get("Allow") != "GET" {
+		t.Fatalf("POST: %d", w.Code)
+	}
+	for _, w := range []*httptest.ResponseRecorder{get("GET", "https://evil.example", credCookie), get("GET", origin, credBearer)} {
+		if w.Code != 403 {
+			t.Fatalf("refused: %d %s", w.Code, w.Body)
+		}
+	}
+	if f.counted != 0 {
+		t.Fatal("a refused request counted")
+	}
+	if w := get("GET", "", credCookie); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"repos":[]}` {
+		t.Fatalf("empty: %d %s", w.Code, w.Body)
+	}
+	f.counts = []CameHomeRepoCount{{Repo: "/r", Profiles: []string{"a", "b"}, Base: "main", Waiting: 47, Newest: 1766450000}}
+	want := `{"repos":[{"repo":"/r","profiles":["a","b"],"base":"main","waiting":47,"cut":false,"newest":1766450000,"error":""}]}`
+	if w := get("GET", origin, credCookie); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	f.err = errors.New("secret")
+	if w := get("GET", origin, credCookie); w.Code != 500 || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("error: %d %s", w.Code, w.Body)
+	}
+	s = cameHomeSrv(nil)
+	if w := get("GET", origin, credCookie); w.Code != 404 {
+		t.Fatalf("nil service: %d", w.Code)
 	}
 }
