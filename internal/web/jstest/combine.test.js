@@ -24,6 +24,7 @@ const OFFER = [
   "Combine them: one account, and /resume on Host finds all your chats.",
   "Boxes will also read your Claude notes about the project they work on.",
 ];
+const QUESTION = OFFER.join(""); // one paragraph, a line break between the sentences
 const RESULT = "Combined. 46 chats moved to ~/.claude. 2 move when their sessions end.";
 const COMBINING = "Combining ...";
 const LOST = "Combining ... The progress could not be read; trying again.";
@@ -93,6 +94,12 @@ const controls = (n) => all(n, "button").concat(all(n, "input"));
 const hasText = (n, s) => all(n, "p").some((p) => p.textContent === s);
 const posts = (p) => p.calls.filter((c) => c.startsWith("POST "));
 
+// The question is one p.hint: its three sentences in the design's order, a <br> between them.
+function assertQuestion(p) {
+  assert.deepEqual([p.tag, p.className, p.textContent], ["p", "hint", QUESTION]);
+  assert.deepEqual(p.children.map((c) => (c.tag === "br" ? "br" : c.textContent)), [OFFER[0], "br", OFFER[1], "br", OFFER[2]]);
+}
+
 // --- the offer -------------------------------------------------------------------------------------------------------------
 
 test("the claude-box row carries the offer, its words and its two buttons, on the desktop page and the phone", async () => {
@@ -100,9 +107,10 @@ test("the claude-box row carries the offer, its words and its two buttons, on th
     const p = page({ asPage, server: { accounts: [DEFAULT, BOX, WORK] } });
     await p.box.loadAccounts();
     const li = p.row("claude-box");
-    const said = li.children.filter((c) => OFFER.includes(c.textContent));
-    assert.deepEqual(said.map((c) => [c.tag, c.className, c.textContent]), OFFER.map((s) => ["p", "hint", s]), "in the design's order");
-    const answers = li.children[li.children.indexOf(said[2]) + 1];
+    const said = li.children.filter((c) => c.textContent === QUESTION);
+    assert.equal(said.length, 1, "one block, not three paragraphs");
+    assertQuestion(said[0]);
+    const answers = li.children[li.children.indexOf(said[0]) + 1];
     assert.equal(answers.className, "acct-token");
     assert.deepEqual(labels(answers), ["Combine", "Keep separate"]);
     for (const b of all(answers, "button")) assert.equal(b.className, "btn", "the neighbours' size, no second primary");
@@ -111,7 +119,7 @@ test("the claude-box row carries the offer, its words and its two buttons, on th
     assert.equal(li.querySelector(".acct-token-state").textContent, "token for boxes, saved 3 Dec");
     assert.ok(!labels(li).includes("Combine with default"));
     for (const name of ["default", "work"]) {
-      assert.ok(!hasText(p.row(name), OFFER[0]) && !labels(p.row(name)).includes("Combine"), "no offer on " + name);
+      assert.ok(!hasText(p.row(name), QUESTION) && !labels(p.row(name)).includes("Combine"), "no offer on " + name);
       assert.ok(!labels(p.row(name)).includes("Combine with default"));
     }
   }
@@ -128,14 +136,15 @@ test("after Keep separate the row keeps Combine with default, on the desktop pag
     const p = page({ asPage, server: { accounts: [DEFAULT, { ...BOX, combine: "separate" }] } });
     await p.box.loadAccounts();
     const li = p.row("claude-box");
-    assert.ok(!hasText(li, OFFER[0]) && !labels(li).includes("Keep separate"));
+    assert.ok(!hasText(li, QUESTION) && !labels(li).includes("Keep separate"));
     assert.equal(li.querySelector(".acct-token-state").textContent, "Token saved 2026-12-03");
-    assert.ok(labels(li.querySelector(".acct-actions")).includes("Combine with default"), "beside the row's other actions");
+    const actions = li.children.find((c) => c.className === "acct-actions");
+    assert.ok(labels(actions).includes("Combine with default"), "beside the row's other actions");
   }
 });
 
-// The row's last four children, when the question is open under the row.
-const question = (li) => li.children.slice(-4);
+// The row's last two children, when the question is open under the row: its paragraph and its answers.
+const question = (li) => li.children.slice(-2);
 
 test("Combine with default does not combine at one tap: it opens the question under the row and moves focus there", async () => {
   for (const asPage of [true, false]) {
@@ -146,9 +155,9 @@ test("Combine with default does not combine at one tap: it opens the question un
     const closed = li.children.length;
     opener.onclick();
     assert.deepEqual(posts(p), [], "nothing is sent yet");
-    assert.equal(li.children.length, closed + 4);
-    const [one, two, three, answers] = question(li);
-    assert.deepEqual([one, two, three].map((c) => [c.tag, c.className, c.textContent]), OFFER.map((s) => ["p", "hint", s]), "the same words");
+    assert.equal(li.children.length, closed + 2);
+    const [one, answers] = question(li);
+    assertQuestion(one);
     assert.equal(answers.className, "acct-token");
     assert.deepEqual(labels(answers), ["Combine", "Keep separate"]);
     assert.equal(p.box.document.activeElement, one, "focus on the start of the question, never on [Combine]");
@@ -156,14 +165,14 @@ test("Combine with default does not combine at one tap: it opens the question un
 
     p.box.document.activeElement = null;
     opener.onclick();
-    assert.equal(li.children.length, closed + 4, "one question, however often it is asked for");
+    assert.equal(li.children.length, closed + 2, "one question, however often it is asked for");
     assert.equal(p.box.document.activeElement, one);
 
     const sent = p.calls.length;
     await button(answers, "Keep separate").onclick();
     assert.equal(p.calls.length, sent, "already separate: no request");
     assert.equal(li.children.length, closed);
-    assert.ok(!hasText(li, OFFER[0]));
+    assert.ok(!hasText(li, QUESTION));
     assert.equal(p.box.document.activeElement, opener, "focus back where it came from");
   }
 });
@@ -190,7 +199,7 @@ test("Keep separate posts, reads the list again, and a refusal is shown in the s
   p.srv.accounts = [DEFAULT, { ...BOX, combine: "separate" }];
   await button(p.row("claude-box"), "Keep separate").onclick();
   assert.deepEqual(posts(p), ["POST /api/accounts/claude-box/keep-separate"]);
-  assert.ok(!hasText(p.row("claude-box"), OFFER[0]));
+  assert.ok(!hasText(p.row("claude-box"), QUESTION));
   assert.equal(p.els["acct-err"].textContent, "");
 
   const bad = page({ server: { fail: { "POST /api/accounts/claude-box/keep-separate": "audit log is not writable" } } });

@@ -229,6 +229,25 @@ test("the default row's Replace says the token is saved and nothing about New se
   assert.deepEqual(box.notes, ['Token saved for "default".']);
 });
 
+test("the token line's two buttons are one group, so they wrap together (default and named rows, desktop page and phone)", () => {
+  const NAMED = { ...WORK, login_state: "token_locked", token_secret: "ACCT_WORK_TOKEN" };
+  for (const asPage of [true, false]) {
+    for (const [a, want] of [[{ ...TOKEN_DEFAULT, login_state: "token_locked" }, ["Replace", "Remove"]], [NAMED, ["Replace token", "Remove token"]]]) {
+      const li = page({ asPage, store: { initialized: true } }).acctRow(a, null, 0);
+      const line = li.children.find((c) => c.className === "acct-token");
+      const group = line.children[line.children.length - 1];
+      assert.deepEqual([group.tag, group.className], ["div", "acct-actions"], a.name);
+      assert.deepEqual(labels(group), want);
+      assert.equal(line.children.filter((c) => c.tag === "button").length, 0, "no button beside the group");
+    }
+  }
+});
+
+test("phone: the default row's token line has the same 8px above its tick", () => {
+  const phone = fs.readFileSync(path.join(__dirname, "..", "static", "phone.css"), "utf8");
+  assert.match(phone, /\.acct-row > \.acct-token \+ \.acct-actions \{ margin-top: 8px; \}/);
+});
+
 test("desktop page: the token line sits 8px above the actions line it precedes, inside the desktop block only (M3)", () => {
   const desk = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8");
   const m = /\.acct-row > \.acct-token \+ \.acct-actions\s*\{([^}]*)\}/.exec(desk);

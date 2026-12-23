@@ -533,18 +533,23 @@ async function acctCombineKeepSeparate(btn) {
   if (failed) setAcctErr(failed);
 }
 
-// acctOfferParts: the question on the claude-box row, then its two answers on a line of their own. keep: what Keep
-// separate does.
+// acctOfferParts: the question on the claude-box row, one paragraph with a line break between its sentences, then its two
+// answers on a line of their own. keep: what Keep separate does.
 function acctOfferParts(keep) {
   const answers = document.createElement("div");
   answers.className = "acct-token";
   const no = acctBtn("Keep separate", "btn", () => keep(no));
   answers.append(acctBtn("Combine", "btn", acctCombineStart), no);
-  return ACCT_OFFER_LINES.map(acctLine).concat(answers);
+  const question = acctLine("");
+  ACCT_OFFER_LINES.forEach((words, i) => {
+    if (i) question.append(document.createElement("br"));
+    question.append(document.createTextNode(words));
+  });
+  return [question, answers];
 }
 
 // acctCombineAgain: the row's button after Keep separate. One tap does not combine: it opens the same question under the
-// row, so what changes is read before the click that runs it. Focus goes to the question's first line, not to a button.
+// row, so what changes is read before the click that runs it. Focus goes to the question, not to a button.
 // The answer is "separate" already, so Keep separate there only closes it.
 function acctCombineAgain(li) {
   let open = null;
@@ -822,7 +827,7 @@ function acctDeskTokenFill(a, slot) {
     const t = document.createElement("span");
     t.className = "acct-token-state";
     t.textContent = acctRowTokenText(a);
-    slot.append(t, acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
+    slot.append(t, acctBtnGroup(acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a))));
     return;
   }
   slot.appendChild(acctBtn(ACCT_PASTE_LABEL, "btn", open));
@@ -838,14 +843,14 @@ function acctDefaultTokenFill(a, slot) {
     return t;
   };
   slot.append(text(acctDefaultHostText(a)), text(acctDefaultBoxesText(a)),
-    acctBtn("Replace", "btn", () => {
+    acctBtnGroup(acctBtn("Replace", "btn", () => {
       const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
       // A replaced token changes nothing about which account New session picks.
       delete o.rememberFor;
       o.onSaved = async (name) => { await loadAccounts(); setAcctNote('Token saved for "' + name + '".'); };
       boxLoginMount(slot, o);
     }),
-    acctBtn("Remove", "btn dgr", () => acctTokenRemove(a)));
+    acctBtn("Remove", "btn dgr", () => acctTokenRemove(a))));
 }
 
 function acctDefaultSlotFill(slot) {
@@ -889,6 +894,14 @@ function acctBtn(text, cls, onclick) {
   return b;
 }
 
+// acctBtnGroup: buttons that go to the next line together when the line is too narrow for its words and them.
+function acctBtnGroup(...buttons) {
+  const g = document.createElement("div");
+  g.className = "acct-actions";
+  g.append(...buttons);
+  return g;
+}
+
 // acctTokenBox: the row's token line. `editing` shows the paste field on an
 // account that already has a token (Replace). The field is write-only: it
 // is never filled from the server and is emptied after every attempt.
@@ -901,9 +914,9 @@ function acctTokenBox(a, editing) {
     const t = document.createElement("span");
     t.className = "acct-token-state";
     t.textContent = acctRowTokenText(a);
-    box.append(t,
+    box.append(t, acctBtnGroup(
       acctBtn("Replace token", "btn", () => box.replaceWith(acctTokenBox(a, true))),
-      acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
+      acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a))));
     return box;
   }
   if (mode === "store") {
