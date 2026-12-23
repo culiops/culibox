@@ -247,6 +247,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	edited := c.review.editedForBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
 	// A check that ran out of time was not made: its row says so like a row
 	// past cameHomeDetailMax, not with an error of its own.
+	v.Unfinished = v.Unchecked > 0 || ctx.Err() != nil
 	if ctx.Err() != nil {
 		for name, hf := range hostFiles {
 			if hf.Error != "" {
@@ -269,6 +270,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		}
 		if row.Details {
 			row.Ahead = b.Ahead
+			v.Unfinished = v.Unfinished || (!b.Counted && res.BaseSha != "")
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
 			row.Flagged, row.Record = r.count, r.record

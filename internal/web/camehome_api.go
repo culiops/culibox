@@ -152,6 +152,9 @@ type CameHomeView struct {
 	// files (only the newest are). Always sent: the box writes the dates that
 	// decide which, so a row must never look checked when it was not.
 	Undetailed int `json:"undetailed"`
+	// Unfinished says the time ran out on this list (a check against the base, a
+	// commit count, a row's files): the next read goes on from there.
+	Unfinished bool `json:"unfinished,omitempty"`
 	// WorktreesUnknown says the repo's worktree list could not be read: every
 	// OnBase entry then reads as checked out (none is offered for delete), but
 	// the page must not say a worktree has them.

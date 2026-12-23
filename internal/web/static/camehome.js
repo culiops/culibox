@@ -587,17 +587,11 @@ async function cameHomeReload(name) {
     if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
     cameHomeRecount();
   }
-  if (r.data && !r.data.returning && cameHomeUnfinished(r.data) && cameHomeShown(name) && r.fills < CAME_HOME_FILL_MAX) {
+  // The server ran out of time on this list and goes on from there at the next read.
+  if (r.data && !r.data.returning && r.data.unfinished === true && cameHomeShown(name) && r.fills < CAME_HOME_FILL_MAX) {
     r.fills++;
     r.timer = setTimeout(() => { if (cameHomeShown(name)) cameHomeReload(name); }, CAME_HOME_POLL_MS);
   }
-}
-
-// cameHomeUnfinished: the server ran out of time on this list, and goes on from there at the next read. The newest row is always
-// looked at, so one without details says the same; older rows may stay without.
-function cameHomeUnfinished(d) {
-  const first = Array.isArray(d.branches) ? d.branches[0] : null;
-  return cameHomeCount0(d.unchecked) > 0 || !!(first && first.details === false);
 }
 
 // cameHomeSchedule: ask again in 3 seconds, unless 5 minutes have gone by. Also with the page closed or on another repo: when the

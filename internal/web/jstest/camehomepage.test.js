@@ -955,7 +955,7 @@ test("the page's look: desktop only, on the kit's tokens, amber for flagged file
 // --- a read that ran out of time ---------------------------------------------------------------------------------
 
 test("a list that is not finished fills in by itself while the page is up", async () => {
-  const half = ANS([B(1, { details: false, host_files: null, ahead: 0 })], { unchecked: 1 });
+  const half = ANS([B(1, { details: false, host_files: null, ahead: 0 })], { unchecked: 1, unfinished: true });
   let ans = half;
   const t = make({ branches: { p: () => ans } });
   await t.open("p");
@@ -970,7 +970,7 @@ test("a list that is not finished fills in by itself while the page is up", asyn
 });
 
 test("an unfinished list is asked for five more times, and again when the page is opened again", async () => {
-  const t = make({ branches: { p: ANS(many(1), { unchecked: 1 }) } });
+  const t = make({ branches: { p: ANS(many(1), { unfinished: true }) } });
   await t.open("p");
   for (let i = 0; i < 5; i++) { t.timer().fn(); await settle(); }
   assert.strictEqual(t.timer(), null);
@@ -979,11 +979,11 @@ test("an unfinished list is asked for five more times, and again when the page i
   assert.ok(t.timer());
 });
 
-test("rows past the newest are never checked, so they alone do not ask again; a closed page does not ask", async () => {
-  const t = make({ branches: { p: ANS([B(1), B(2, { details: false, host_files: null })], { undetailed: 1 }) } });
+test("only the server's word asks again, and a closed page does not ask", async () => {
+  const t = make({ branches: { p: ANS([B(1, { details: false, host_files: null })], { undetailed: 1 }) } });
   await t.open("p");
   assert.strictEqual(t.timer(), null);
-  const u = make({ branches: { p: ANS(many(1), { unchecked: 1 }) } });
+  const u = make({ branches: { p: ANS(many(1), { unfinished: true }) } });
   await u.open("p");
   const next = u.timer();
   u.run("closePage()");
@@ -991,4 +991,15 @@ test("rows past the newest are never checked, so they alone do not ask again; a 
   next.fn();
   await settle();
   assert.strictEqual(u.reads("/branches"), was);
+});
+
+test("an unfinished list while a return runs: one timer, and the return's own reads do not use the five up", async () => {
+  let returning = true;
+  const t = make({ branches: { p: () => ANS(many(1), { unfinished: true, returning }) } });
+  await t.open("p");
+  for (let i = 0; i < 7; i++) { t.timer().fn(); assert.strictEqual(t.timer(), null, "one timer"); await settle(); }
+  returning = false;
+  t.timer().fn();
+  await settle();
+  assert.ok(t.timer(), "the return ended: now it fills in");
 });
