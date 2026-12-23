@@ -3434,7 +3434,7 @@
   #page-host > #analytics-modal.as-page .an-card .card-head > :is(h2, h3, .muted) { flex: none; white-space: nowrap; }
   #page-host > #analytics-modal.as-page .an-card-body { padding: var(--sp-3) var(--sp-4) var(--sp-4); }
   /* A table's card clips its row hover to the 8px corners (the frame's inline overflow: hidden). */
-  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { border-radius: var(--r-card); }
+  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { position: relative; border-radius: var(--r-card); } /* positioned: the bar column's .sr-only name scrolls with it */
   /* Two cards side by side (the share cards, one card per tool kind): equal columns, one when the body is narrow. */
   #page-host > #analytics-modal.as-page .an-pgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
 
