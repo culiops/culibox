@@ -51,9 +51,9 @@ Everything else is as in any boxed session: no host home, no Docker socket, egre
 
 ## Memory and docs come home
 
-A repo has one Claude Code memory on the host. A boxed session on any agent account sees it, keeps a writable memory of its own, and what the box learns or writes comes home by itself. There is nothing to copy and no list to review.
+A repo has one Claude Code memory on the host. A boxed session on `default`, or on an account that inherits its config, sees it (for other accounts see below). Every boxed session keeps a writable memory of its own, and what the box learns or writes comes home by itself. There is nothing to copy and no list to review.
 
-**Which memory a box sees.** It follows `bundle_source`: unset, the default Claude config folder; a custom path, that path; `"off"`, no memory crosses at all. A box on a linked account sees the same host memory for `clone_of` as one on the default account. An account that inherits the default account's config also shares its memory with host sessions (see [Upgrading](UPGRADING.md#one-memory-per-repo-for-inheriting-accounts)).
+**Which memory a box sees.** It follows `bundle_source`: unset, the default Claude config folder; a custom path, that path; `"off"`, no memory crosses at all. A box on `default` sees it whether or not the account's tick is on. A box on another account sees that account's own memory for `clone_of`; when it has none, it sees the default folder's only if the account inherits. An account that inherits the default account's config also shares its memory with host sessions (see [Upgrading](UPGRADING.md#one-memory-per-repo-for-inheriting-accounts)).
 
 **What the box gets.** The box's memory folder for the clone is writable and holds its own notes, which carry over between its sessions. The host's notes are a read-only copy at `memory/host/`, taken when the session starts and kept in step while the box runs. The top of the box's `MEMORY.md` carries a block between `culibox:host-memory` markers: the host index's lines, linked to `host/<file>`. CuliBox replaces that block at every session start. A very long host index is cut to about 150 lines and 16 KB, with a last line that points at `host/MEMORY.md`, so the box keeps room for its own index. Lines the box adds below the block stay as they are.
 

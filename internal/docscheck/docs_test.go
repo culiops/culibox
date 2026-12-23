@@ -407,9 +407,11 @@ func TestInstallInitTable(t *testing.T) {
 		"[CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy)",
 		"Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo.",
 		"Set up a Claude token for boxes now? [Y/n]",
-		"no store and no account",
+		"no store and no token",
 		"`culibox store unlock`",
-		"`claude` sessions on Host use this token too",
+		"saves on the `default` account",
+		"Sessions on Host keep your own login; they use this token only when that login has ended.",
+		"An install that still has a `claude-box` account",
 		"about 4 GB",
 		"ssh -L",
 	} {
@@ -418,7 +420,7 @@ func TestInstallInitTable(t *testing.T) {
 		}
 	}
 	if strings.Contains(md, "`culibox init` does all of this") {
-		t.Error("init only offers the token and account now (DC8); the sentence at the end of From source step 3 says so")
+		t.Error("init only offers the token now (DC8); the sentence at the end of From source step 3 says so")
 	}
 }
 
@@ -513,11 +515,12 @@ func TestMacosInitSteps(t *testing.T) {
 		"Give one project folder",
 		"Use this folder anyway? [y/N]",
 		"Set up a Claude token for boxes now? [Y/n]",
-		"no store and no account",
+		"no store and no token",
+		"`ACCT_DEFAULT_TOKEN`",
 		"no passphrase",
 		"ssh -L",
 		"<this host>",
-		"it sets no `account` yet (step 6 does, once a token is stored)",
+		"it sets no `account` (step 6 does, only on an install that still has a `claude-box` account)",
 		"Link the claude profile to account claude-box?",
 		"`needs attention`",
 	} {
@@ -540,6 +543,18 @@ func TestUpgradingAndStoreLines(t *testing.T) {
 	}
 	if !strings.Contains(rd(t, "docs/STORE.md"), "It can skip the token, and then no store is made.") {
 		t.Error("STORE lacks the skip sentence")
+	}
+	if !strings.Contains(rd(t, "docs/STORE.md"), "`ACCT_DEFAULT_TOKEN`") {
+		t.Error("STORE lacks the default account's store id")
+	}
+	one := section(t, rd(t, "docs/UPGRADING.md"), 2, "One account: `default` holds the box token")
+	for _, want := range []string{"**Combine**", "**Keep separate**", "Without having combined", "After combining", "Nothing is deleted", "`~/.claude/projects` is a link"} {
+		if !strings.Contains(one, want) {
+			t.Errorf("UPGRADING one-account section lacks %q", want)
+		}
+	}
+	if !strings.Contains(rd(t, "docs/UPGRADING.md"), "| `personal-account.json` |") {
+		t.Error("UPGRADING's data table lacks personal-account.json")
 	}
 }
 
@@ -598,6 +613,7 @@ func TestInitDocsMatchCode(t *testing.T) {
 		"Set up a Claude token for boxes now?",
 		"Use this folder anyway?",
 		"Do not start `culibox serve` yet",
+		"Sessions on Host keep your own login; they use this token only when that login has ended.",
 		"ssh -L",
 	} {
 		if !strings.Contains(sec, q) {
