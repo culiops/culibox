@@ -20,6 +20,9 @@ type ResolveEnv struct {
 	// workspace (box.Manager.ConversationsKeyFor). nil, or "" for a profile, means
 	// that profile cannot be matched.
 	ConvKey func(workspace, account, profile string) string
+	// OtherAccount is the second name of an account, "" when it has one only: a
+	// box's key holds the name it was made under. nil: no account has two.
+	OtherAccount func(account string) string
 	// RepoRoot is the host repository root of a host-runtime folder; "" when it is
 	// not in a repository. nil means identity. Never called for a box runtime.
 	RepoRoot func(cwd string) string
@@ -162,9 +165,18 @@ func inplaceProfile(workspace, rootKey string, env ResolveEnv) string {
 	if env.ConvKey == nil || !strings.HasPrefix(rootKey, convRootPrefix) {
 		return ""
 	}
+	is := func(p ProfileRef, account string) bool {
+		k := env.ConvKey(workspace, account, p.Name)
+		return k != "" && convRootPrefix+k == rootKey
+	}
 	for _, p := range env.Profiles {
-		if k := env.ConvKey(workspace, p.Account, p.Name); k != "" && convRootPrefix+k == rootKey {
+		if is(p, p.Account) {
 			return p.Name
+		}
+		if env.OtherAccount != nil {
+			if other := env.OtherAccount(p.Account); other != "" && is(p, other) {
+				return p.Name
+			}
 		}
 	}
 	return ""

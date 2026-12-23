@@ -213,8 +213,8 @@ func (s *Store) KeepSeparate() error {
 // When the two accounts differ on the inherit tick, default's is turned off and
 // inheritOff is true. That is saved before the tick file is written, and the
 // record that combines comes last: a call stopped between those writes is
-// completed by the next one, which still reports inheritOff. Once combined it
-// changes nothing.
+// completed by the next one, which still reports inheritOff, unless the tick was
+// turned on again since. Once combined it changes nothing.
 func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	if tokenID != "" && !defaultTokenAllowed(tokenID, true) {
 		return false, fmt.Errorf("account: the default account cannot use the store value %q", tokenID)
@@ -229,7 +229,8 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 		return false, errors.New("account: there is no claude-box account to combine")
 	}
 	differ := box.InheritPersonal != s.defaultInherit
-	inheritOff = s.personal.Result.InheritOff || differ
+	// What a stopped call said counts only while the tick is still off.
+	inheritOff = differ || s.personal.Result.InheritOff && !s.defaultInherit
 	if differ {
 		// After the tick write the two can be equal, so say it first. Combined
 		// stays false: this alone changes nothing.

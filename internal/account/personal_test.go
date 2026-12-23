@@ -431,6 +431,32 @@ func TestRecordCombinedKeepsInheritOff(t *testing.T) {
 	}
 }
 
+// A stopped call said the tick was turned off, then the person turned it on
+// again on both accounts: nothing is off, so the result must not say it.
+func TestRecordCombinedForgetsAnOldInheritOff(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	block := filepath.Join(data, DefaultAccountFile+".tmp")
+	mustDir(t, block)
+	if _, err := s.RecordCombined(boxID); err == nil || !s.Personal().Result.InheritOff {
+		t.Fatalf("the blocked write: %v, %+v", err, s.Personal().Result)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	s = reopen(t, s, data)
+	if _, err := s.Update(BoxAccount, boxID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetDefaultInherit(true); err != nil {
+		t.Fatal(err)
+	}
+	off, err := s.RecordCombined(boxID)
+	if r, _ := s.Resolve(Default); err != nil || off || s.Personal().Result.InheritOff || !r.InheritPersonal {
+		t.Fatalf("RecordCombined = %v, %v; result %+v, tick %v", off, err, s.Personal().Result, r.InheritPersonal)
+	}
+}
+
 // What is saved before the tick write combines nothing.
 func TestSavedInheritOffAloneHasNoEffect(t *testing.T) {
 	s, data := newStore(t)

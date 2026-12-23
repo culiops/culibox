@@ -141,3 +141,57 @@ func TestPausedIsNotStarved(t *testing.T) {
 	close(stop)
 	<-done
 }
+
+// Until the unfinished Combine of an earlier run is over, no pass may run: not
+// the first one, and not one the page asks for.
+func TestHeldServiceRunsNoPass(t *testing.T) {
+	svc, from, to := pausedFixture(t) // line 2 is not counted yet
+	free := make(chan struct{})
+	svc.HoldUntil(free)
+	if _, err := svc.Ingest(); !errors.Is(err, ErrIngestBusy) {
+		t.Fatalf("a pass while held: %v, want ErrIngestBusy", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	go func() { defer close(started); svc.Start(ctx) }()
+	// The move does not wait for what the passes wait for.
+	err := svc.Paused(ctx, func(move func(from, to string) error) error {
+		if err := move(from, to); err != nil {
+			return err
+		}
+		return os.Rename(from, to)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUsage(t, svc, 100, 20)
+	writeFile(t, to, line1+line2+line3)
+	close(free)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, _ := svc.ByDayModel("2026-08-01", "2026-08-31", Where{})
+		var in int64
+		for _, r := range rows {
+			in += int64(r.Input)
+		}
+		if in == 150 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Start did not run its first pass once the hold was over")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-started
+}
+
+// A service stopped while it is held ends without a pass.
+func TestHeldServiceStops(t *testing.T) {
+	svc, _, _ := pausedFixture(t)
+	svc.HoldUntil(make(chan struct{}))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.Start(ctx)
+	wantUsage(t, svc, 0, 0)
+}
