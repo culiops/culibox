@@ -46,17 +46,6 @@ func mergedNames(l BoxBranchList) []string {
 	return out
 }
 
-// sortedNames is the names of l, sorted: for a test whose branches were
-// committed one after the other and may or may not share a second.
-func sortedNames(l []BoxBranch) []string {
-	var out []string
-	for _, b := range l {
-		out = append(out, b.Name)
-	}
-	slices.Sort(out)
-	return out
-}
-
 // whenOf is the commit date of rev, in unix seconds.
 func whenOf(t *testing.T, of, rev string) int64 {
 	t.Helper()
@@ -182,22 +171,28 @@ func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		fixtureGit(t, of, "branch", fmt.Sprintf("box/m%d", i))
 	}
+	// The oldest sorts first by name: the not-merged side must drop that one.
 	for i := 1; i <= 3; i++ {
-		fixtureGit(t, of, "checkout", "-q", "-b", fmt.Sprintf("box/f%d", i), "main")
-		commitIn(t, of, fmt.Sprintf("f%d", i))
+		boxAt(t, of, fmt.Sprintf("f%d", i), fmt.Sprintf("%d +0000", 1_000_000_000+i))
 	}
-	fixtureGit(t, of, "checkout", "-q", "main")
 	got, err = ListBoxBranches(context.Background(), g, of, 2, 2, 50)
-	if err != nil || !slices.Equal(sortedNames(got.Ahead), []string{"f1", "f2"}) ||
+	if err != nil || len(got.Ahead) != 2 || got.Ahead[0].Name != "f3" || got.Ahead[1].Name != "f2" ||
 		!slices.Equal(mergedNames(got), []string{"m1", "m2"}) || !got.CutAhead || !got.CutMerged {
 		t.Fatalf("cut: got %+v, %v", got, err)
 	}
 	if rl := callsWith(g, "rev-list"); len(rl) != 2 {
 		t.Fatalf("rev-list ran %d times for 2 listed branches", len(rl))
 	}
+	// git knows names, not dates it can be trusted to sort by, so the not-merged
+	// side asks for more than it keeps: at --count=3 the newest could be missing.
+	// Both sides stay bounded.
 	for _, c := range callsWith(g, "for-each-ref") {
-		if !slices.Contains(c.args, "--count=3") {
-			t.Fatalf("for-each-ref is not bounded to max+1: %v", c.args)
+		want := "--count=3"
+		if slices.Contains(c.args, "--no-merged=refs/heads/main") {
+			want = fmt.Sprintf("--count=%d", maxNotMergedRead+1)
+		}
+		if !slices.Contains(c.args, want) {
+			t.Fatalf("for-each-ref without %s: %v", want, c.args)
 		}
 	}
 
@@ -259,7 +254,8 @@ func TestListBoxBranchesMergedCapIsSeparate(t *testing.T) {
 	if err != nil || len(got.Ahead) != 1 || len(got.Merged) != 2 || !got.CutAhead || got.CutMerged {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	// Each side is bounded to its own max+1: not-merged 1+1, merged 3+1.
+	// Each side has its own bound: not-merged the read bound (the newest are picked
+	// from it), merged 3+1.
 	counts := map[string]string{}
 	for _, c := range callsWith(g, "for-each-ref") {
 		for _, a := range c.args {
@@ -272,7 +268,7 @@ func TestListBoxBranchesMergedCapIsSeparate(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]string{"--no-merged=refs/heads/main": "--count=2", "--merged=refs/heads/main": "--count=4"}
+	want := map[string]string{"--no-merged=refs/heads/main": fmt.Sprintf("--count=%d", maxNotMergedRead+1), "--merged=refs/heads/main": "--count=4"}
 	if n := len(callsWith(g, "for-each-ref")); !reflect.DeepEqual(counts, want) || n != 2 {
 		t.Fatalf("for-each-ref counts = %v (calls %d), want %v", counts, n, want)
 	}
@@ -416,8 +412,9 @@ func TestListBoxBranchesPast500(t *testing.T) {
 		fmt.Fprintf(&in, "create refs/heads/box/b%03d %s\n", i, tip)
 	}
 	gitIn(t, of, in.String(), "update-ref", "--stdin")
+	boxAt(t, of, "z-newest", "1700000000 +0000") // last by name
 	got, err := ListBoxBranches(context.Background(), g, of, 500, 500, 0)
-	if err != nil || len(got.Ahead) != 500 || !got.CutAhead || got.CutMerged {
+	if err != nil || len(got.Ahead) != 500 || got.Ahead[0].Name != "z-newest" || !got.CutAhead || got.CutMerged {
 		t.Fatalf("%d ahead, cut=%v, err=%v; want 500 and cut", len(got.Ahead), got.CutAhead, err)
 	}
 }
