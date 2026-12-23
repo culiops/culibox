@@ -22,6 +22,15 @@ import (
 // combineEvery is how often the worker looks again while something is left.
 const combineEvery = 20 * time.Second
 
+// The chats that moved are counted in the record at most this often while a run
+// goes on, or when this many are not counted yet: each write is a file sync. A
+// crash in between loses that part of the count and nothing else: every start
+// looks at the chats on disk.
+const (
+	combineSaveEvery = time.Second
+	combineSaveChats = 50
+)
+
 // combineNamesMax caps the names of each kind the record keeps.
 const combineNamesMax = 50
 
@@ -53,7 +62,9 @@ type combiner struct {
 	// paused is the usage data's pause (openUsage). Set before start.
 	paused func(context.Context, func(move func(from, to string) error) error) error
 	every  time.Duration
-	step   func(string) // a test stops here
+	// saveEvery is combineSaveEvery.
+	saveEvery time.Duration
+	step      func(string) // a test stops here
 
 	click   sync.Mutex // one answer of the person at a time
 	started atomic.Bool
@@ -67,9 +78,10 @@ type combiner struct {
 	said   map[string]string // the last cause logged, by what failed
 
 	resMu     sync.Mutex
-	unsaved   int    // chats moved that the record does not count yet
-	notesLeft int    // projects whose notes are not merged, as last tried
-	audited   string // the counts of the last audit row
+	unsaved   int       // chats moved that the record does not count yet
+	savedAt   time.Time // when the record was last written
+	notesLeft int       // projects whose notes are not merged, as last tried
+	audited   string    // the counts of the last audit row
 
 	// The worker's own.
 	memory      memoryStep
@@ -87,7 +99,7 @@ const (
 )
 
 func newCombiner(st *account.Store, sess combineSessions, live func(string) bool, audit func(broker.CredEvent) error) *combiner {
-	c := &combiner{st: st, sess: sess, live: live, audit: audit, every: combineEvery,
+	c := &combiner{st: st, sess: sess, live: live, audit: audit, every: combineEvery, saveEvery: combineSaveEvery,
 		kick: make(chan struct{}, 1), ready: make(chan struct{}), said: map[string]string{}}
 	p := st.Personal()
 	c.audited, c.notesLeft = combineCounts(p.Done, p.Result), p.Result.NotesLeft
@@ -303,6 +315,11 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 		c.save(was.Done && res.Waiting == 0, res, nil)
 		return false
 	}
+	c.resMu.Lock()
+	if c.unsaved > 0 { // the merge below can take a while
+		c.countLocked(res.Taken)
+	}
+	c.resMu.Unlock()
 	failed = c.told("moving the chats", err)
 	live = c.mergeMemory(res.Chats > 0, failed, live)
 	c.at("memory")
@@ -369,13 +386,14 @@ func (c *combiner) hooks() account.MoveHooks {
 	}
 }
 
-// moved counts one chat in the record as soon as it moved, so a run that is cut
-// off keeps its count. The session layer is told after that.
+// moved counts one chat and, now and then, writes the count, so a run that is
+// cut off keeps nearly all of it. The end of the moves writes the rest.
 func (c *combiner) moved(sid string) {
 	c.resMu.Lock()
 	c.unsaved++
-	p := c.st.Personal()
-	c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked}, nil)
+	if c.unsaved >= combineSaveChats || time.Since(c.savedAt) >= c.saveEvery {
+		c.countLocked(nil)
+	}
 	c.resMu.Unlock()
 	c.sess.ChatMoved(sid)
 	c.at("chat")
@@ -387,11 +405,10 @@ func (c *combiner) moveNow(ctx context.Context, sid string) error {
 		return errors.New("CuliBox is still starting")
 	}
 	res, err := c.st.MoveHostChats(ctx, []string{sid}, c.hooks())
-	if len(res.Taken) > 0 {
+	if len(res.Taken) > 0 || res.Chats > 0 {
 		// Only this call names them: the worker does not see that chat again.
 		c.resMu.Lock()
-		p := c.st.Personal()
-		c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked, Taken: res.Taken}, nil)
+		c.countLocked(res.Taken)
 		c.resMu.Unlock()
 	}
 	if res.Chats > 0 {
@@ -430,6 +447,13 @@ func (c *combiner) merged(run account.CombineResult, aside []string) account.Com
 	return r
 }
 
+// countLocked writes the chats counted so far, and taken, next to what the last
+// run said.
+func (c *combiner) countLocked(taken []string) {
+	p := c.st.Personal()
+	c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked, Taken: taken}, nil)
+}
+
 func (c *combiner) saveLocked(done bool, run account.CombineResult, aside []string) bool {
 	p, r := c.st.Personal(), c.merged(run, aside)
 	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting && p.Result.Blocked == r.Blocked && p.Result.NotesLeft == r.NotesLeft &&
@@ -440,7 +464,7 @@ func (c *combiner) saveLocked(done bool, run account.CombineResult, aside []stri
 	if c.told("saving the result", c.st.SaveCombineResult(done, r)) {
 		return false
 	}
-	c.unsaved = 0
+	c.unsaved, c.savedAt = 0, time.Now()
 	return true
 }
 
@@ -479,7 +503,13 @@ func (c *combiner) told(what string, err error) bool {
 // saved last, by the store's own times, when both accounts have one, else the
 // one there is. Presence and times need no unlocked store and decrypt nothing.
 // A token that cannot be checked counts as there. "" when there is none.
-func combineToken(presence func(account.Account) (secretchain.Presence, error), saved func(account.Account) (time.Time, bool)) string {
+//
+// claimed says whether an entry other than self reads a store id. What is under
+// default's id is then that entry's secret, not a token, and is never used.
+// Claude-box's boxes sign in with what is under its id already, so a claim there
+// only makes default's own the better one.
+func combineToken(presence func(account.Account) (secretchain.Presence, error), saved func(account.Account) (time.Time, bool),
+	claimed func(id, self string) bool) string {
 	look := func(name string) (id string, there bool, at time.Time) {
 		a := account.Account{Name: name, Provider: account.ProviderClaude, TokenSecret: account.TokenID(name)}
 		if p, err := presence(a); err == nil && p == secretchain.Absent {
@@ -490,8 +520,10 @@ func combineToken(presence func(account.Account) (secretchain.Presence, error), 
 	}
 	defID, def, defAt := look(account.Default)
 	boxID, box, boxAt := look(account.BoxAccount)
+	others := func(id, name string) bool { return claimed(id, "accounts/"+name+".token_secret") }
+	def = def && !others(defID, account.Default)
 	switch {
-	case box && !(def && defAt.After(boxAt)):
+	case box && !(def && (defAt.After(boxAt) || others(boxID, account.BoxAccount))):
 		return boxID
 	case def:
 		return defID

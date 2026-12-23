@@ -964,7 +964,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
 	combine := restoreSessions(mgr, accts, h, storeAudit.RecordCred) // its Reconcile looks at the box layer set above
-	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own
 	// Reconcile, which stops the boxes with no live session, runs later
@@ -1179,6 +1178,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The credentials screen. baseCfg is config.json before mergeCredentials.
 	chk, credAWS := awsServiceFor(brokerSvc, storeAudit)
 	creds := web.NewCredentialManager(baseCfg, credFile, dataDir, pm, vstore, storeAudit, chk, live.Apply, web.AccountsOf(accts))
+	combine.token = func() string {
+		return combineToken(tokenPresence, tokenSaved, func(id, self string) bool { return len(creds.ClaimedBy(id, self)) > 0 })
+	}
 	creds.SetFileBad(credBad)
 
 	// The workspace folders the file API serves besides $HOME. Every add and

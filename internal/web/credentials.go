@@ -1181,6 +1181,14 @@ func (c *CredentialManager) SetOwnValue(id, self string, v []byte) error {
 	return c.setValueLocked(id, v)
 }
 
+// ClaimedBy names the definitions other than self that read the store value id,
+// or will once a store secret_source is added.
+func (c *CredentialManager) ClaimedBy(id, self string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return storerefs.ClaimedBy(c.storeClaimsLocked(), id, self)
+}
+
 func (c *CredentialManager) setValueLocked(id string, v []byte) error {
 	if len(v) == 0 {
 		return errors.New("the value is empty")

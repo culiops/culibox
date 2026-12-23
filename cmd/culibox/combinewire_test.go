@@ -393,6 +393,7 @@ func TestCombineCutOffAnywhere(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", n, name), func(t *testing.T) {
 			d := newCombineData(t)
 			p := d.open(t)
+			p.c.saveEvery = time.Hour
 			var mu sync.Mutex
 			seen, cut := 0, make(chan struct{})
 			p.c.step = func(string) {
@@ -420,10 +421,62 @@ func TestCombineCutOffAnywhere(t *testing.T) {
 				}
 			}
 			p.waitDone(t)
+			want := want
+			if n == 3 {
+				want.Result.Chats-- // moved, and not yet in the record: only the count is lost
+			}
 			if got := p.end(t); !reflect.DeepEqual(got, want) {
 				t.Errorf("got  %+v\nwant %+v", got, want)
 			}
 		})
+	}
+}
+
+// The record is written now and then, not for every chat, and a worker that is
+// told to stop leaves the whole count.
+func TestCombineSavesTheCountInBatches(t *testing.T) {
+	d := newCombineData(t)
+	const chats = 120
+	for i := range chats - 2 { // two are there
+		sid := fmt.Sprintf("eeeeeeee-0000-4000-8000-%012d", i)
+		d.put(t, d.oldChat(sid), usageLine(sid, 1))
+	}
+	p := d.open(t)
+	p.c.saveEvery = time.Hour
+	var saved []int
+	moved, stopAt := 0, chats-7
+	at, ending := make(chan struct{}), make(chan struct{})
+	p.c.step = func(s string) {
+		if s != "chat" {
+			return
+		}
+		moved++
+		if n := account.ReadPersonal(d.data).Result.Chats; len(saved) == 0 || saved[len(saved)-1] != n {
+			saved = append(saved, n)
+		}
+		if moved == stopAt {
+			close(at)
+			<-ending
+		}
+	}
+	p.start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	<-at
+	time.AfterFunc(50*time.Millisecond, func() { close(ending) }) // stop has cancelled the worker by then
+	p.stop()
+	if !slices.Equal(saved, []int{1, 51, 101}) {
+		t.Errorf("the record was written at %v", saved)
+	}
+	if n := account.ReadPersonal(d.data).Result.Chats; n != moved || n < stopAt {
+		t.Fatalf("the record says %d, %d moved", n, moved)
+	}
+	p.close()
+	p = d.open(t).start()
+	p.waitDone(t)
+	if n := p.st.Personal().Result.Chats; n != chats {
+		t.Fatalf("%d chats in the end", n)
 	}
 }
 
@@ -956,6 +1009,7 @@ func TestCombineMergesResults(t *testing.T) {
 	if !p.st.Personal().Result.InheritOff {
 		t.Fatal("the fixture's ticks do not differ")
 	}
+	p.c.saveEvery = 0
 	p.c.unsaved = 2
 	p.c.save(false, account.CombineResult{Waiting: 3, Blocked: account.BlockedUsageData, Taken: []string{"z", "b"}}, []string{"web"})
 	if r := p.st.Personal().Result; r.Waiting != 3 || r.Blocked != account.BlockedUsageData {
@@ -1071,12 +1125,14 @@ func TestCombineToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	claims := map[string]string{}
 	pick := func() string {
 		return combineToken(
 			func(a account.Account) (secretchain.Presence, error) {
 				return secretchain.AccountTokenPresence(env, own, a)
 			},
-			func(a account.Account) (time.Time, bool) { return secretchain.AccountTokenSaved(env, own, a) })
+			func(a account.Account) (time.Time, bool) { return secretchain.AccountTokenSaved(env, own, a) },
+			func(id, self string) bool { return claims[id] != "" && claims[id] != self })
 	}
 	defID, boxID := account.TokenID(account.Default), account.TokenID(account.BoxAccount)
 	if got := pick(); got != "" {
@@ -1131,6 +1187,28 @@ func TestCombineToken(t *testing.T) {
 			t.Errorf("default's at %s, claude-box's at %s: %q", c.def, c.box, got)
 		}
 	}
+	// Default's id is read by another entry, so its value may be that entry's:
+	// never the token. Claude-box's is what its boxes sign in with already.
+	entry(defID, now)
+	entry(boxID, now.Add(-time.Hour))
+	claims[defID], claims[boxID] = "accounts/default.token_secret", "accounts/claude-box.token_secret"
+	if got := pick(); got != defID {
+		t.Errorf("their own claims: %q", got)
+	}
+	claims[defID] = "static_tokens/other"
+	if got := pick(); got != boxID {
+		t.Errorf("default's id is another entry's: %q", got)
+	}
+	claims[boxID] = "accounts/work.token_secret"
+	if got := pick(); got != boxID {
+		t.Errorf("both are read by another entry: %q", got)
+	}
+	claims[defID] = ""
+	entry(boxID, now.Add(time.Hour))
+	if got := pick(); got != defID {
+		t.Errorf("claude-box's is read by another entry: %q", got)
+	}
+	claims[boxID] = ""
 	unlock()
 	if err := st.Remove(defID, "test"); err != nil {
 		t.Fatal(err)
@@ -1138,6 +1216,15 @@ func TestCombineToken(t *testing.T) {
 	lock()
 	if got := pick(); got != boxID {
 		t.Fatalf("only claude-box's: %q", got)
+	}
+	unlock()
+	if err := errors.Join(st.Remove(boxID, "test"), st.Set(defID, []byte("marker-3"), "test")); err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	claims[defID] = "static_tokens/other"
+	if got := pick(); got != "" {
+		t.Fatalf("only another entry's value: %q", got)
 	}
 }
 
