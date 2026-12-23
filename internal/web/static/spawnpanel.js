@@ -230,7 +230,7 @@ function renderSpawnPlist() {
   const host = $("spawn-plist");
   if (!host || !spawnPanelOn()) return;
   const cur = $("agent").value;
-  const groups = pfGroups(profiles, window.HOME_DIR || "");
+  const groups = pfGroups(profiles, window.HOME_DIR || "", true);
   const row = (p, group) => {
     const b = spawnPanelEl("button", "sp-item");
     b.type = "button";

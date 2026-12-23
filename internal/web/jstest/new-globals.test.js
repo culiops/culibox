@@ -197,7 +197,7 @@ test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm,
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
   assert.strictEqual(vm.runInContext("pfvWebsitesLine({ tokens: ['t'], egress_allow: ['a.io'] })", ctx), "the built-in list + 1 more: a.io");
   assert.strictEqual(vm.runInContext("pfvLoginLine({ box_claude_credential: 'no' }, null)", ctx), "default · your login on Host; a box has no login · Paste a token");
-  assert.strictEqual(vm.runInContext("pfvMoreSummary({ claude: true }, {})", ctx), "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host");
+  assert.strictEqual(vm.runInContext("pfvMoreSummary({ claude: true }, {})", ctx), "Also: CLAUDE.md imports, environment and args, never run on Host");
 });
 
 // A name declared twice in one classic script: the later declaration silently wins (on the page and under require), so an edit
