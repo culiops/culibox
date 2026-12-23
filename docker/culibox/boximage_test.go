@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2351,6 +2352,110 @@ func TestPublishedDigest(t *testing.T) {
 	}
 }
 
+// gcloud runs on the image's own python3, not on the one it bundles, so its pin
+// names the Python versions it takes. This fails when a new base image or a new
+// gcloud leaves that range.
+func TestShippedGcloudPythonFitsTheImage(t *testing.T) {
+	// Debian's python3, by the release the image is built on.
+	pythons := map[string]string{"bookworm": "3.11"}
+	var final string
+	for _, in := range dockerfileInstructions() {
+		if strings.HasPrefix(in, "FROM ") {
+			final = in
+		}
+	}
+	m := regexp.MustCompile(`^FROM node:[0-9]+-([a-z]+)-slim@sha256:`).FindStringSubmatch(final)
+	if m == nil {
+		t.Fatalf("the final stage is not a node Debian image: %q", final)
+	}
+	python, ok := pythons[m[1]]
+	if !ok {
+		t.Fatalf("Debian %s: add its Python here", m[1])
+	}
+	low, high := library.ShippedToolPython("gcloud")
+	minor := func(v string) int {
+		rest, ok := strings.CutPrefix(v, "3.")
+		n, err := strconv.Atoi(rest)
+		if !ok || err != nil {
+			t.Fatalf("not a Python 3 version: %q", v)
+		}
+		return n
+	}
+	if got := minor(python); got < minor(low) || got > minor(high) {
+		t.Errorf("the image has Python %s; the shipped gcloud takes %s to %s", python, low, high)
+	}
+}
+
+// The tools CuliBox can install are not in the image, so the list a reader has of
+// them is not the generated BOX-IMAGE.md: it is the table under Tools in
+// FEATURES.md. It names every shipped tool, its version, the hosts its files come
+// from and where each fingerprint comes from. The licence is not in code.
+func TestFeaturesListsShippedTools(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "FEATURES.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(doc), "| Tool | Version | Licence | Download from | Where the fingerprint comes from |\n")
+	if !ok {
+		t.Fatal("docs/FEATURES.md has no table of the shipped tools")
+	}
+	rows := map[string][]string{} // by tool name: the cells after the first
+	for i, line := range strings.Split(table, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		if i == 0 {
+			continue // the rule under the head
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		for j := range cells {
+			cells[j] = strings.TrimSpace(cells[j])
+		}
+		m := regexp.MustCompile("^`([a-z0-9_-]+)`").FindStringSubmatch(cells[0])
+		if len(cells) != 5 || m == nil {
+			t.Fatalf("not a row of the table: %q", line)
+		}
+		if rows[m[1]] != nil {
+			t.Errorf("%s has two rows", m[1])
+		}
+		rows[m[1]] = cells
+	}
+	shipped := library.ShippedTools()
+	if len(rows) != len(shipped) {
+		t.Errorf("the table has %d tools, CuliBox ships %d", len(rows), len(shipped))
+	}
+	// What the pins were read from, by host (internal/library/shipped_tools.go).
+	sources := map[string]string{"github.com": "GitHub release API", "dl.google.com": "the downloaded file"}
+	for _, e := range shipped {
+		cells := rows[e.Name]
+		if cells == nil {
+			t.Errorf("%s: no row", e.Name)
+			continue
+		}
+		for _, p := range e.Tool.Programs {
+			if !strings.Contains(cells[0], "`"+p.Name+"`") {
+				t.Errorf("%s: the row does not name the program %s", e.Name, p.Name)
+			}
+		}
+		if cells[1] != e.Tool.Version {
+			t.Errorf("%s: the table says version %q, CuliBox ships %q", e.Name, cells[1], e.Tool.Version)
+		}
+		if cells[2] == "" {
+			t.Errorf("%s: no licence", e.Name)
+		}
+		for _, f := range e.Tool.Files {
+			u, err := url.Parse(f.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cells[3] != u.Host || cells[4] != sources[u.Host] {
+				t.Errorf("%s: the table says %q and %q for a file from %s", e.Name, cells[3], cells[4], u.Host)
+			}
+		}
+	}
+}
+
 // TestLibraryShippedVersionsMatchTheImage pins the Library's compiled table of
 // shipped MCP servers to the Dockerfile: a version bump there fails this test
 // until internal/library/shipped.go follows.
@@ -2358,7 +2463,9 @@ func TestLibraryShippedVersionsMatchTheImage(t *testing.T) {
 	ins := dockerfileInstructions()
 	shipped := map[string]library.Entry{}
 	for _, e := range library.Shipped() {
-		shipped[e.Name] = e
+		if e.Source.Type == "image" { // a shipped tool is not in the image
+			shipped[e.Name] = e
+		}
 	}
 	args := library.ShippedVersionArgs()
 	if len(args) != len(shipped) {

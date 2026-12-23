@@ -1,5 +1,5 @@
 "use strict";
-// Library 1a Task 24: what a person reads in the Library screens is sentence case and in the product's words, and the Library scripts
+// Library 1a: what a person reads in the Library screens is sentence case and in the product's words, and the Library scripts
 // work as the browser runs them (classic scripts in one global scope, no require, no module).
 //   (a) every user-visible literal of librarymodel.js, librarypage.js, libraryupdates.js, pfv-library.js, the Library text of index.html and the Library
 //       strings added to accessmodel.js, spawnpreview.js and profileform.js is sentence case;
@@ -32,7 +32,7 @@ const shown = (s) => /[A-Za-z]/.test(s) && !/^\/api\//.test(s) && !/^https?:\/\/
 
 // Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name) and Code (Claude Code, slice 2: "Claude Code plugin"). "Library" is not one: the
 // design's words say "the library" in lowercase mid-sentence, and the block or tab name only ever opens a line.
-const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps"]);
+const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps", "Google", "Cloud", "Linux", "MB"]);
 
 // capitalised: the words of a literal that are capitalised where a sentence does not start. A segment starts at the literal's start and
 // after ". ", "? ", "! ", an em dash or the middle dot the row values use ("MCP grafana · Skills pre-flight").
@@ -51,7 +51,7 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "libraryfolders.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "libraryfolders.js", "librarytools.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
@@ -74,6 +74,10 @@ const FIXED_WORDS = new Set([
   "Not shared with the box VM, so a box can't read it.",
   "Added to the box VM folders but not applied yet, so a box can't read it.",
   "Open VM folders",
+  // The uninstall body quotes the row's line "Not installed yet.", which opens a quotation mid-sentence.
+  ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
+  // A server's gone tool, in the words of the server side's left-out line ("your Library").
+  " is no longer in your Library.",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
@@ -159,9 +163,9 @@ function pageOrder(files) {
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all nine are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all ten are page scripts");
   assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("libraryhost.js"), "libraryhost.js loads after libraryplugins.js");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
   assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");
@@ -239,8 +243,8 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(run('libRowVersion({ kind: "skill", origin: "added", source: { type: "git" }, version: { commit: "a1b2c3d4e5f6", tag: "v1.3.2" } }).version'), "v1.3.2");
 });
 
-// (e) libraryupdates.js (1c Task 14): every word the file shows is its row of the plan's Words table (docs/handover/box/2026-12-11-library-1c-plan.md,
-// W1-W36 that live in JS; W14, W37-W39 are Go constants the server sends). The expected texts below are typed from the plan, not read from the code.
+// (e) libraryupdates.js (1c): every word the file shows, typed here by hand and not read from the code. The update words that are not
+// below are Go constants the server sends.
 const U = require("../static/libraryupdates.js");
 const W = [
   // [row, constant, arguments, the text]
@@ -272,7 +276,7 @@ const W = [
   ["W21", "LIBU_NEW_SETTING", ["model"], "New setting: model"],
   ["W22", "LIBU_CHANGED_SETTING", ["model"], "Changed setting: model"],
   ["W23", "LIBU_REMOVED_SETTING", ["model"], "Removed setting: model"],
-  // Slice 2, Task 11 (a plugin's items; all draft, "T11"). W24 is 1c's own word, now used.
+  // Slice 2: a plugin's items. One word is 1c's own, now used.
   ["W24", "LIBU_NEW_MCP", ["grafana"], "Adds an MCP server: grafana"],
   ["T11", "LIBU_CHANGED_MCP", ["grafana"], "Changes an MCP server: grafana"],
   ["T11", "LIBU_REMOVED_MCP", ["grafana"], "Removes an MCP server: grafana"],

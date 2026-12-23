@@ -1,6 +1,6 @@
 "use strict";
 // phoneeditor.js: the phone's Settings › Projects editor (index.html #manage .ped and #foot-manage, app.js's fillForm / readForm /
-// saveProfile) run for real (#414 Task 14, R7). The editor's markup is read from index.html into the shared fake DOM (fakedom.js),
+// saveProfile) run for real (#414). The editor's markup is read from index.html into the shared fake DOM (fakedom.js),
 // the static scripts it reads are loaded as the page loads them (no require), and app.js's editor functions are cut out by name. What
 // the editor does not reach here (the account select, the env rows, the workspace picker, the imports row) is a stand-in. Used by
 // settings-page, profile-save-refill and workmode-wiring; not a test file itself.
@@ -98,12 +98,12 @@ function slice(start, end) {
 
 // The static scripts the editor reads, in page order. They run with no module system, as the page runs them.
 const SCRIPTS = ["fsops.js", "profileview.js", "accounts.js", "envrows.js", "workhome.js", "handbackmodel.js", "workmode.js", "importsmodel.js", "tier.js", "spawnpreview.js", "spawnform.js",
-  "profileform.js", "libraryfolders.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
+  "profileform.js", "libraryfolders.js", "librarytools.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
 // app.js's editor, cut out by name.
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
   "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
-  "pfKeepAsk", "optCustomBlock", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "pfPhoneOpenLibrary", "ghField", "renderLibPicker", "drawLibPicker", "drawLibRow", "pfLibBase", "drawLibTokens", "syncLibBlock"];
+  "pfKeepAsk", "optCustomBlock", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "pfPhoneOpenLibrary", "ghField", "renderLibPicker", "drawLibPicker", "libPhoneRefresh", "drawLibRow", "pfLibBase", "drawLibTokens", "syncLibBlock"];
 
 // editorPage: the editor over a fake page. o.profiles: the /api/profiles rows; o.stored: name -> the GET /api/profiles/<name> doc;
 // o.keep: the keep-hosts reply (or a function of the body it was asked with); o.awsc: /api/meta's aws_connections. Every request is

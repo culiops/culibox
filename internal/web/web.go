@@ -210,6 +210,10 @@ type Server struct {
 	// POST /api/library/host/check. Nil (no config bundle, so no host setup to
 	// read) → neither route. Never a typed nil.
 	LibraryFromHost LibraryHostService
+	// LibraryTools is the tool store's side of the Library: the state of a tool on
+	// its row, the check of a download and .../install, /uninstall, /cancel and
+	// /log. Nil → none of them. Never a typed nil.
+	LibraryTools LibraryToolService
 	// LibraryNotCarried counts, for an account named in the Library's record of
 	// what boxes no longer get from this machine (library.NotCarriedFile), the
 	// recorded skills, MCP servers and plugins still to add, and those that

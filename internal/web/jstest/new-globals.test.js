@@ -16,18 +16,18 @@ const STATIC = path.join(__dirname, "..", "static");
 const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", reachLeftOut: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
-    // Task 4 (rework): the named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
+    // The named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
     profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function",
     // #410: app.js's shared-path line (paintSpawnShareHint) and Stop sharing call them bare.
     spawnShareHint: "function", shareRemoveBody: "function" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
-    // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
+    // renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",
-    // Task 13 fix round 1: app.js's spawnNeedsCopy reads the line on screen (R26); spawnpanel.js's reach reads the planned project (R27).
+    // app.js's spawnNeedsCopy reads the line on screen (R26); spawnpanel.js's reach reads the planned project (R27).
     tierStartLineShown: "function", tierPlannedProfile: "function",
-    // Task 14 (R28): the phone's start line; spawnpanel.js's reach reads the planned project on the phone too.
+    // The phone's start line; spawnpanel.js's reach reads the planned project on the phone too.
     tierPhoneConvertNow: "function" },
-  // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
+  // app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
   "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function",
     // C3: tierpick.js and app.js's updateTierExplain record the list they drew; app.js's applyBoxMeta asks for the redraw.
     spawnOwnLoginShown: "function", spawnOwnLoginsChanged: "function",
@@ -35,16 +35,16 @@ const NEW_GLOBALS = {
     spawnOwnLoginForReach: "function", spawnOwnLoginOnScreen: "function",
     // #409: renderSpawnReach asks the preview; app.js's openSpawnDialog resets it.
     spawnMCPFetch: "function", spawnMCPReset: "function",
-    // Task 21 (Library): renderSpawnReach asks the library preview; spawnMCPReset forgets it by name behind typeof.
+    // Library: renderSpawnReach asks the library preview; spawnMCPReset forgets it by name behind typeof.
     spawnLibFetch: "function", spawnLibReset: "function" },
   // C4: app.js's spawnSyncValues runs the touched values through the widening rule.
   "spawnform.js": { spawnTouchedPlan: "function", spawnTouchedNote: "function", carryModeDefault: "function", acctWidens: "function" },
-  // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
+  // profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
   "keephosts.js": { pfBound: "function", keepTrigger: "function", keepFetch: "function", keepModel: "function", keepTicked: "function", keepMerge: "function", keepSaveLabel: "function", keepPanel: "function",
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
-  // Task 10: profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
+  // profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
   "profileform.js": { pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
-  // Task 11: profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
+  // profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   "camehome.js": { cameHomeCount: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
@@ -87,6 +87,9 @@ const NEW_GLOBALS = {
     appsDelView: "function", appsDelExported: "function", appsDelSkip: "function", appsDelConfirmBody: "function", appsDelRefused: "function",
     appsDelExportPath: "function", appsDelBytes: "function" },
   "pfv-appsdelete.js": { pfappdelOpen: "function" },
+  // Library 3b: librarypage.js, settingshead.js, librarymodel.js and profileview.js call these bare.
+  "librarytools.js": { libtRow: "function", libtNeedsAttention: "function", libtRowNode: "function", libtAfterRender: "function", libtHeld: "function",
+    libtHold: "function", libtShow: "function", libtHeadState: "function", libtFingerprintField: "function", LIBT_HEAD: "string", LIBT_KIND: "string" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).
@@ -132,7 +135,7 @@ test("spawnRuntimeDefault and tierOpensOn work as page globals once tier.js and 
   assert.strictEqual(vm.runInContext("tierOpensOnText('clone')", ctx), "Box · clone (automatic)");
 });
 
-// Task 3: the Host lines and the reach summary, called bare. tier.js is loaded because tierLeftOutLine joins with tierJoinWords;
+// The Host lines and the reach summary, called bare. tier.js is loaded because tierLeftOutLine joins with tierJoinWords;
 // spawnpreview.js reads sessionrow.js's AWS_FULL_ACCESS_TEXT only for the rows, never for the summary.
 test("the Host lines and reachSummary work as page globals (vm, no require)", () => {
   const ctx = vm.createContext({});
@@ -145,7 +148,7 @@ test("the Host lines and reachSummary work as page globals (vm, no require)", ()
     "AWS a|websites: any public website");
 });
 
-// Task 6: the own-login state as app.js and tierpick.js call it, bare. A page that has no /api/meta answer yet (no ownLogins global)
+// The own-login state as app.js and tierpick.js call it, bare. A page that has no /api/meta answer yet (no ownLogins global)
 // takes nothing from this machine's login, and sends that: [] on Host (R30).
 test("the own-login globals work called bare (vm, no require)", () => {
   const ctx = vm.createContext({ drawerDesktop: () => true, boxRuntime: "runc", currentProfile: () => ({ github_owners: ["acme"] }) });
@@ -162,7 +165,7 @@ test("the own-login globals work called bare (vm, no require)", () => {
   assert.strictEqual(vm.runInContext("TP_CHANGE + '/' + OWN_LOGIN_ONCE", ctx), "Change/For this start only.");
 });
 
-// Task 10: the moved line and the lock line join words with tier.js's tierJoinWords, a page global, not a require.
+// The moved line and the lock line join words with tier.js's tierJoinWords, a page global, not a require.
 test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profileform.js are loaded (vm, no require)", () => {
   const ctx = vm.createContext({});
   for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
@@ -173,7 +176,7 @@ test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profi
   assert.strictEqual(vm.runInContext("pfHostLock({ host_guardrail: ['AWS binding'] }).join()", ctx), "credentials");
 });
 
-// Task 11: the read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).
+// The read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).
 test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm, no require)", () => {
   const ctx = vm.createContext({});
   for (const f of ["spawnpreview.js", "tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
@@ -184,7 +187,7 @@ test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm,
 });
 
 // A name declared twice in one classic script: the later declaration silently wins (on the page and under require), so an edit
-// to the first copy changes nothing. Neither lint.sh's no-undef bundle check nor the globals above catch it (#414 task 11 review).
+// to the first copy changes nothing. Neither lint.sh's no-undef bundle check nor the globals above catch it (#414).
 test("no static script declares a top-level function or variable twice", () => {
   const dup = [];
   for (const f of fs.readdirSync(STATIC).filter((n) => n.endsWith(".js"))) {
@@ -197,8 +200,8 @@ test("no static script declares a top-level function or variable twice", () => {
   assert.deepStrictEqual(dup, []);
 });
 
-// Task 12: pfv-new.js registers its editor with profilepage.js's seam as it loads, so the two load together (the order index.html has);
-// New session (Task 13) calls pfNewSource and pfnNewDoc bare.
+// pfv-new.js registers its editor with profilepage.js's seam as it loads, so the two load together (the order index.html has);
+// New session calls pfNewSource and pfnNewDoc bare.
 test("pfv-new.js defines pfNewSource and pfnNewDoc as page globals, and they work called bare (vm, no require)", () => {
   const ctx = vm.createContext({});
   for (const f of ["spawnpreview.js", "profileform.js", "workmode.js", "profileedit.js", "profilepage.js", "pfv-new.js", "tierpick.js", "copydialog.js"]) {
@@ -213,7 +216,7 @@ test("pfv-new.js defines pfNewSource and pfnNewDoc as page globals, and they wor
     { bin: "claude", runtime: "box", name: "p", default_cwd: "/h/p" });
 });
 
-// Task 12: pfNewName is New project's and (Task 13) New session's name rule; it reads cdSlug and CD_NAME_MAX of its own file. copydialog.js
+// pfNewName is New project's and New session's name rule; it reads cdSlug and CD_NAME_MAX of its own file. copydialog.js
 // reads tierpick.js's tierLeaves as it loads (index.html loads tierpick.js first).
 test("copydialog.js defines pfNewName as a page global, and it works called bare (vm, no require)", () => {
   const ctx = vm.createContext({});
@@ -224,7 +227,7 @@ test("copydialog.js defines pfNewName as a page global, and it works called bare
   assert.strictEqual(vm.runInContext("typeof cdNewProfileName", ctx), "undefined", "the old rule is gone");
 });
 
-// Task 13: app.js's submit calls cdRollback and cdRollbackOK bare, tierpick.js calls cdStartPlan, and copyDialogRun its new helpers. They read
+// app.js's submit calls cdRollback and cdRollbackOK bare, tierpick.js calls cdStartPlan, and copyDialogRun its new helpers. They read
 // spawnpreview.js's pfKind, tierpick.js's tierUsesParts and upload.js's humanBytes at run time (index.html loads all three before
 // copydialog.js), never a require.
 test("copydialog.js defines the Start plan and the rollback as page globals, and they work called bare (vm, no require)", async () => {
@@ -245,7 +248,7 @@ test("copydialog.js defines the Start plan and the rollback as page globals, and
   assert.deepStrictEqual(sent, ["/api/profiles/p?rev=r DELETE"]);
 });
 
-// Task 14 (R6): the names app.js calls bare, with EVERY local script of index.html run in one context in page order, as the browser
+// The names app.js calls bare, with EVERY local script of index.html run in one context in page order, as the browser
 // runs them: a later script cannot shadow one, and a name the page never sees (only under module.exports) is caught. No module system.
 // A script that reaches the DOM or another browser API as it loads stops there, as it would on a page without one: its functions are
 // declared before it runs. Only a browser global may stop a script: a name of the page that is missing at load time is a load-order bug.

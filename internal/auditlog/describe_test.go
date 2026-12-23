@@ -816,6 +816,8 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Restarted the box VM to apply its folders; ended 2 sessions: a, b"},
 		{"vm start added a data folder", "vm_folders_applied", "vm", "box-vm", "start", "added library-sessions to the stopped box VM at its start; no sessions ended",
 			"CuliBox added its own folder library-sessions to the box VM at its start; no sessions ended"},
+		{"vm start added two data folders", "vm_folders_applied", "vm", "box-vm", "start", "added library-sessions, tools/store to the stopped box VM at its start; no sessions ended",
+			"CuliBox added its own folders library-sessions, tools/store to the box VM at its start; no sessions ended"},
 		{"vm start, malformed", "vm_folders_applied", "vm", "box-vm", "start", "added to the stopped box VM at its start; no sessions ended", "vm box-vm vm folders applied"},
 		{"vm apply, malformed", "vm_folders_applied", "vm", "box-vm", "web", "ended many", "vm box-vm vm folders applied"},
 
@@ -933,6 +935,10 @@ func TestDescribeLibraryRows(t *testing.T) {
 	// A row without a detail has no trailing dot.
 	if got := describe(rawRow{src: srcCred, a: "created", b: "library", c: "mcp/x", d: "web"}); got.What != "Added to the library: mcp/x" {
 		t.Errorf("no detail: %q", got.What)
+	}
+	// A kind is printed as it is stored.
+	if got := describe(rawRow{src: srcCred, a: "created", b: "library", c: "tool/opentofu", d: "web", e: "github.com @ 1.2.3"}); got.What != "Added to the library: tool/opentofu · github.com @ 1.2.3" {
+		t.Errorf("a tool: %q", got.What)
 	}
 }
 
@@ -1115,5 +1121,28 @@ func TestDescribeAppRows(t *testing.T) {
 	}
 	if got := describe(rawRow{src: srcCred, a: "app_not_known_yet", b: "app", c: "p/a", d: "web"}); !strings.Contains(got.What, "p/a") {
 		t.Errorf("unknown action: %q", got.What)
+	}
+}
+
+// The rows of the tool store. A check has no entry yet, so its row names none.
+func TestDescribeLibraryTools(t *testing.T) {
+	for _, c := range []struct{ action, name, detail, want string }{
+		{"uninstalled", "tool/tofu", "github.com @ 1.2.3", "Uninstalled: tool/tofu · github.com @ 1.2.3"},
+		{"install_started", "tool/tofu", "1.2.3 · amd64", "Install started: tool/tofu · 1.2.3 · amd64"},
+		{"installed", "tool/tofu", "1.2.3 · amd64", "Installed: tool/tofu · 1.2.3 · amd64"},
+		{"install_failed", "tool/tofu", "1.2.3 · amd64 · checksum", "Install failed: tool/tofu · 1.2.3 · amd64 · checksum"},
+		{"install_cancelled", "tool/tofu", "1.2.3 · amd64 · cancelled", "Install cancelled: tool/tofu · 1.2.3 · amd64 · cancelled"},
+		{"uninstall_failed", "tool/tofu", "github.com @ 1.2.3", "Could not finish the uninstall: tool/tofu · github.com @ 1.2.3"},
+		{"create_failed", "tool/tofu", "github.com @ 1.2.3", "Could not add to the library: tool/tofu · github.com @ 1.2.3"},
+		{"delete_failed", "tool/tofu", "github.com @ 1.2.3", "Could not remove from the library: tool/tofu · github.com @ 1.2.3"},
+		{"check_started", "tool", "amd64", "Check of a download started · amd64"},
+		{"checked", "tool", "amd64", "Check of a download finished · amd64"},
+		{"check_failed", "tool", "amd64 · checksum", "Check of a download failed · amd64 · checksum"},
+		{"check_cancelled", "tool", "amd64 · cancelled", "Check of a download cancelled · amd64 · cancelled"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: "library", c: c.name, d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings {
+			t.Errorf("%s: %q kind %q, want %q", c.action, ev.What, ev.Kind, c.want)
+		}
 	}
 }

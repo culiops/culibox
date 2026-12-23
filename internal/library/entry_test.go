@@ -80,7 +80,7 @@ func TestEntryValidate(t *testing.T) {
 			e.Version = Version{}
 		}, true},
 		{"bearer auth on a skill", func(e *Entry) { e.Needs.Auth = "bearer" }, true},
-		{"unknown kind tool", func(e *Entry) { e.Kind = "tool" }, true},
+		{"unknown kind widget", func(e *Entry) { e.Kind = "widget" }, true},
 		{"empty kind", func(e *Entry) { e.Kind = "" }, true},
 		{"bad name", func(e *Entry) { e.Name = "Bad Name" }, true},
 		{"unknown origin", func(e *Entry) { e.Origin = "other" }, true},
@@ -100,12 +100,12 @@ func TestEntryValidate(t *testing.T) {
 }
 
 func TestKindKnown(t *testing.T) {
-	for _, k := range []Kind{KindMCP, KindSkill, KindPlugin} {
+	for _, k := range []Kind{KindMCP, KindSkill, KindPlugin, KindTool} {
 		if !k.Known() {
 			t.Errorf("%q not known", k)
 		}
 	}
-	for _, k := range []Kind{"", "tool", "MCP", "Plugin"} {
+	for _, k := range []Kind{"", "widget", "MCP", "Plugin"} {
 		if k.Known() {
 			t.Errorf("%q known", k)
 		}

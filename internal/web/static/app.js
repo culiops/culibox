@@ -1663,7 +1663,7 @@ function onTerminalSwipe(dir) {
 }
 
 // Shortcut hint: the right-hand half of the permanent #hint status bar
-// (mockup D1 — no dismiss; a status bar you can't turn off, unlike the old
+// (no dismiss; a status bar you can't turn off, unlike the old
 // tips bar it replaced). The runtime tag ("runc"/"sysbox") depends on
 // boxRuntime, which is only known once /api/meta answers, so this must only
 // ever be called from updateStatusLine() (runs post-boot, and again whenever
@@ -3945,7 +3945,7 @@ const sys = { lastOkAt: null, failSince: null, signedOut: false, hiddenSince: nu
 function sysPollOk() {
   const wasSignedOut = sys.signedOut;
   sys.lastOkAt = Date.now(); sys.failSince = null; sys.signedOut = false; sys.paused = false;
-  // Panes parked by the signed-out state reconnect now (Plan 7 Task 8): the flag is the one thing that stopped them.
+  // Panes parked by the signed-out state reconnect now: the flag is the one thing that stopped them.
   if (wasSignedOut && typeof eachTerminal === "function") eachTerminal((t) => { if (t.resumeAfterSignIn) t.resumeAfterSignIn(); });
 }
 function sysPollFailed(e) {
@@ -5465,15 +5465,16 @@ function readStTicked() {
   return [...$("pf-st-list").querySelectorAll("input[data-token]")].filter((cb) => cb.checked).map((cb) => cb.dataset.token);
 }
 
-// --- the Library block of the profile editor (design 2026-12-10 section 5, mock P1) -----------------------------------
-// One tick per library entry, MCP servers, Skills, Plugins, then Program folders, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
+// --- the Library block of the profile editor (design 2026-12-10 section 5) -----------------------------------
+// One tick per library entry, MCP servers, Skills, Plugins, Program folders, then Tools, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
 // pfLibPicks is the project's library as the form holds it, [{kind, name, tokens?}]: readForm sends it, so a pick whose row is not drawn
 // (the list is still loading, the block is off, the library no longer lists the entry) and a saved token choice are kept; a tick adds a pick
 // with no tokens (a choice is made, never guessed), an untick takes the pick and its tokens away.
 // Under a ticked MCP entry with two or more candidate tokens (or a saved token that is no longer one) is a tick per token, 44px each, indented
 // (#448): the rows, which ticks are on and what a tick saves are librarymodel.js's (libTokenGroup, libTokenNext), the same the project page draws.
 // Under a ticked MCP entry or plugin the words libProblems gives for it (libPhoneProblemText, no links) follow the form: syncLibBlock re-reads them.
-// Under a ticked folder, the project page's own line (pfv-library.js pflFolderLine), no link.
+// Under a ticked folder, the project page's own line (pfv-library.js pflFolderLine), no link. Under a ticked tool, the line of its state
+// (libProblems), no action.
 let pfLibPicks = [];
 let pfLibHad = new Set(); // names of the MCP picks that had tokens saved when the editor was filled (libTokenNext's hadChoice)
 let pfLibRows = []; // [{entry | null, kind, name, cb, text, lines, toks, tokKey, tokRows}] of the rows drawn
@@ -5493,8 +5494,11 @@ function renderLibPicker(p) {
   pfLibPicks = picks;
   pfLibHad = new Set(picks.filter((q) => q.tokens).map((q) => q.name));
   const seq = ++pfLibSeq;
-  // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then.
-  const ask = typeof pflLoad === "function" ? pflLoad(false) : null;
+  // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then. A tool's
+  // state changes by itself (an install), so a project with one, or with a server that runs from one, asks again.
+  const waits = (q) => q.kind === "tool" || (q.kind === "mcp" && typeof pflEntries === "function" &&
+    pflEntries().some((e) => e && e.kind === "mcp" && e.name === q.name && e.source && e.source.type === "tool"));
+  const ask = typeof pflLoad === "function" ? pflLoad(picks.some(waits)) : null;
   pfLibLoading = !!ask;
   if (ask) ask.then(() => { if (seq === pfLibSeq) { pfLibLoading = false; drawLibPicker(); } }, () => {});
   drawLibPicker();
@@ -5515,7 +5519,7 @@ function drawLibPicker() {
     host.append(d);
     return;
   }
-  for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP], ["plugin", PFL_PLUGIN_GROUP], ["folder", LIBF_KIND]]) {
+  for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP], ["plugin", PFL_PLUGIN_GROUP], ["folder", LIBF_KIND], ["tool", LIBT_KIND]]) {
     // Every box's own entries (playwright) are always on: no tick.
     const list = entries.filter((e) => e.kind === kind && e.every_box !== true);
     const gone = pfLibPicks.filter((q) => q.kind === kind && !entries.some((e) => e.kind === kind && e.name === q.name));
@@ -5524,7 +5528,8 @@ function drawLibPicker() {
     head.className = "tiny mut pf-st-group";
     head.textContent = title;
     host.append(head);
-    const chips = new Map(libRowsFor(list, kind).map((r) => [r.name, r.chip]));
+    // A tool row's chip is the Library table's state chip, not words for a tick: its state is the line syncLibBlock draws.
+    const chips = new Map(libRowsFor(list, kind).map((r) => [r.name, typeof r.chip === "string" ? r.chip : ""]));
     for (const e of list) {
       const r = { entry: e, kind, name: e.name };
       host.append(drawLibRow(r, chips.get(e.name) || ""));
@@ -5533,6 +5538,13 @@ function drawLibPicker() {
     // A pick the library lacks is never dropped here (the list may be stale): drawn ticked, with PFL_NOT_IN_LIBRARY; the user unticks it.
     for (const q of gone) host.append(drawLibRow({ entry: null, kind, name: q.name }, "", PFL_NOT_IN_LIBRARY));
   }
+  syncLibBlock();
+  if (typeof pflWatch === "function") pflWatch(); // a tool that installs: its line goes when it is ready
+}
+// libPhoneRefresh: a newer list landed (pfv-library.js pflLanded). The rows and their ticks stay; their words follow.
+function libPhoneRefresh() {
+  if (!pfLibRows.length) return;
+  for (const r of pfLibRows) if (r.entry) r.entry = pflEntries().find((e) => e && e.kind === r.kind && e.name === r.name) || r.entry;
   syncLibBlock();
 }
 function drawLibRow(r, chip, fixed) {
@@ -5679,19 +5691,27 @@ function syncLibBlock() {
     r.cb.disabled = off;
     const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
     let want = [];
+    const muted = new Set(); // the lines that wait for something on their own (an install)
+    const words = (probs) => probs.map((q) => {
+      const text = libPhoneProblemText(q);
+      if (q.muted) muted.add(text);
+      return text;
+    }).filter((t) => t !== "");
     let group = null;
     if (pick && r.fixed) want = [r.fixed];
     else if (pick && r.entry && (r.entry.kind === "mcp" || r.entry.kind === "plugin")) {
       // A plugin has only the Websites line of each remote server's host (libProblems), in the same words, and no token ticks.
       const draft = Object.assign({ tokens_chosen: pick.tokens || [] }, base);
       // A stale token's line sits by its own tick; the rest are the entry's line.
-      const probs = libProblems(r.entry, draft, stEntries).filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token));
-      // An MCP entry has one such line at most; a plugin has one per host of its remote servers.
-      want = probs.map(libPhoneProblemText).filter((t) => t !== "");
+      const probs = libProblems(r.entry, draft, stEntries, pflEntries()).filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token));
+      // An MCP entry has one such line of its own at most, and one for its tool; a plugin has one per host of its remote servers.
+      want = words(probs);
       group = libTokenGroup(r.entry, draft, stEntries);
     } else if (pick && r.entry && r.entry.kind === "folder") {
       const line = pflFolderLine(r.entry, r.vm);
       want = line ? [line] : [];
+    } else if (pick && r.entry && r.entry.kind === "tool") {
+      want = words(libProblems(r.entry, {}, []));
     }
     drawLibTokens(r, group, off);
     // One span per line (.pf-st-line is a block): an entry has one at most, a plugin one per host of its remote servers. Updated in place.
@@ -5704,6 +5724,7 @@ function syncLibBlock() {
         r.text.append(line);
       }
       if (r.lines[i].textContent !== text) r.lines[i].textContent = text;
+      r.lines[i].classList.toggle("lib-busy", muted.has(text));
     });
   }
 }
@@ -8546,7 +8567,7 @@ function spawnOpenFolderPicker() {
 
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
 // the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
-// screen is the plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
+// screen is the start plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
 // for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
 // when it is not the one in the form), or null (the user backed out, chose Host: the card then shows Host and Start is theirs to
@@ -9124,7 +9145,7 @@ function openReplySheet(s) {
     // default session's Send stays disabled forever with no way to enable it.
     // Same POST /api/sessions/<id>/replyable the desktop cb makes; on success
     // s.replyable flips and refresh() re-evaluates the gate (Send/qk enable
-    // when the session is also waiting). The M4 mockup omitted this control,
+    // when the session is also waiting). The phone design left this control out,
     // but "UI fidelity never breaks function" — this restores a regressed
     // capability, kept compact and consistent with the sheet's style.
     if (repliesOn) {

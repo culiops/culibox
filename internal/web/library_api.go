@@ -78,7 +78,8 @@ const libraryMaxDetail = 200
 // "<kind>/<name>", and "<source> @ <version>" as the detail. The source is the
 // repository (without "https://") and the skill's path, or the host of an MCP
 // server's address; the version the short commit (and the tag), or "live
-// service". The detail is cut to fit 200 bytes at the source, never the version.
+// service". A tool's is the host it is downloaded from and its exact version.
+// The detail is cut to fit 200 bytes at the source, never the version.
 // The detail of a folder is its path alone, with what does not print written out
 // (library.ShownPath): it has no version.
 // An update, a go back or a closed "What is new" (slice 1c) has
@@ -117,6 +118,14 @@ func libraryAuditSource(e library.Entry) string {
 		if c := e.Version.Commit; c != "" {
 			ver = c[:min(len(c), 7)]
 		}
+	case library.SourceRelease:
+		// A tool: the site it is downloaded from and the version it pins.
+		if t := e.Tool; t != nil && len(t.Files) > 0 {
+			src, ver = libraryURLHost(t.Files[0].URL), t.Version
+		}
+	case library.SourceTool:
+		// An MCP server that runs from a tool has no version of its own.
+		return string(library.KindTool) + "/" + e.Source.Tool + " " + e.Source.Command
 	default:
 		src = libraryURLHost(e.Source.URL)
 		if e.FromHost {
@@ -180,10 +189,53 @@ type libraryEntryView struct {
 	Update   *libraryUpdateView  `json:"update,omitempty"`
 	// Slice 2: a plugin entry's parts. Absent for every other kind.
 	Plugin *libraryPluginView `json:"plugin,omitempty"`
+	// What a tool entry pins. Absent for every other kind.
+	Tool *libraryToolView `json:"tool,omitempty"`
 	// A folder entry's folder and how many programs are in it now. Absent for
 	// every other kind.
 	Path     string             `json:"path,omitempty"`
 	Programs *libraryFolderSize `json:"programs,omitempty"`
+}
+
+// libraryToolRecent is how young a release is flagged on its tool's row.
+const libraryToolRecent = library.ToolRecent
+
+// libraryToolView is what a tool entry pins, and how it stands on this
+// computer. Installer is how it is installed (the source type) and Host the
+// site it is downloaded from.
+type libraryToolView struct {
+	Version   string   `json:"version"`
+	Installer string   `json:"installer"`
+	Host      string   `json:"host"`
+	Programs  []string `json:"programs"`
+	Hosts     []string `json:"hosts"`
+	Notice    string   `json:"notice,omitempty"`
+	Published string   `json:"published,omitempty"` // RFC 3339; absent: unknown
+	Recent    bool     `json:"recent"`              // published less than libraryToolRecent ago
+	// For this computer's processor: "not_installed", "installing", "ready",
+	// "failed", "no_arch" or "unknown", why it failed or is not known, and the
+	// version that is installed, which can be older than Version. Absent without a
+	// tool store.
+	State      string `json:"state,omitempty"`
+	FailedCode string `json:"failed_code,omitempty"`
+	FailedText string `json:"failed_text,omitempty"`
+	Installed  string `json:"installed,omitempty"`
+	// NotShared: it is ready, and on this Mac no box gets it before the box VM has
+	// restarted.
+	NotShared bool `json:"not_shared,omitempty"`
+}
+
+func libraryToolInfo(e library.Entry) *libraryToolView {
+	t := e.Tool
+	v := &libraryToolView{Version: t.Version, Installer: e.Source.Type, Programs: []string{}, Hosts: append([]string{}, t.Hosts...),
+		Notice: t.Notice, Published: libraryTime(t.Published), Recent: !t.Published.IsZero() && time.Since(t.Published) < libraryToolRecent}
+	if len(t.Files) > 0 {
+		v.Host = libraryURLHost(t.Files[0].URL)
+	}
+	for _, p := range t.Programs {
+		v.Programs = append(v.Programs, p.Name)
+	}
+	return v
 }
 
 // libraryFolderSize is a folder's count of programs, -1 when the folder is gone.
@@ -263,6 +315,9 @@ type librarySourceView struct {
 	URL     string           `json:"url,omitempty"`
 	Host    string           `json:"host,omitempty"`
 	Follows *library.Follows `json:"follows,omitempty"`
+	// Tool and Command are only of an MCP server that runs from a tool.
+	Tool    string `json:"tool,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 // libraryVersionView always marshals as an object, "{}" for an entry with no
@@ -279,7 +334,7 @@ type libraryVersionView struct {
 
 func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
-		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
+		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows, Tool: e.Source.Tool},
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
 		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, LeaveOut: e.Needs.LeaveOut, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
@@ -289,6 +344,9 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	}
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)
+	}
+	if e.Source.Type == library.SourceTool {
+		v.Source.Command = e.Source.Command
 	}
 	if e.Source.Type == library.SourceHost {
 		// When this copy was made (the row's Version cell shows it): a copy is
@@ -304,6 +362,9 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 			slices.Sort(v.Extra)
 			v.Extra = slices.Compact(v.Extra)
 		}
+	}
+	if e.Tool != nil {
+		v.Tool = libraryToolInfo(e)
 	}
 	v.OnIn = append(v.OnIn, onIn...)
 	return v
@@ -356,6 +417,7 @@ func (s *Server) libraryListView() map[string]any {
 	if s.LibraryFromHost != nil {
 		out["from_host"] = true
 	}
+	s.libraryToolsInto(out, rows)
 	return out
 }
 
@@ -406,6 +468,7 @@ func (s *Server) handleLibrarySub(w http.ResponseWriter, r *http.Request) {
 		s.handleLibraryBack(w, r, library.Kind(seg[1]), seg[2])
 	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "declined" && libraryEntryRef(seg[1], seg[2]) && s.LibraryUpdates != nil:
 		s.handleLibraryDeclined(w, r, library.Kind(seg[1]), seg[2])
+	case s.handleLibraryTool(w, r, seg): // library_tools_api.go
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -427,13 +490,15 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 		Address string `json:"address"`
 		Plugin  string `json:"plugin"`
 		Skills  bool   `json:"skills"`
+		// Fingerprint is of a download: itself, or the address of the publisher's list.
+		Fingerprint string `json:"fingerprint"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills})
+	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills, Fingerprint: req.Fingerprint, Actor: storeActor})
 	if err != nil {
 		writeLibraryErr(w, "check", err, nil)
 		return
@@ -455,6 +520,9 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		Name   string   `json:"name"`
 		Token  string   `json:"token"`
 		Plugin string   `json:"plugin"`
+		// Of a download that becomes a tool: its version and the programs to add.
+		Version  string   `json:"version"`
+		Programs []string `json:"programs"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -466,7 +534,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 	// A token add asks the server once, so it has the same bound as a check.
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin}, storeActor)
+	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin, Version: req.Version, Programs: req.Programs}, storeActor)
 	if err != nil {
 		writeLibraryErr(w, "add", err, added)
 		return
@@ -521,32 +589,19 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 		writeErrCode(w, http.StatusForbidden, libShippedMsg, "shipped")
 		return
 	}
-	if s.Profiles != nil {
-		inConfig, err := s.Profiles.TurnOffLibrary(string(k), name)
-		if len(inConfig) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
-			return
-		}
-		var pe *LibraryProjectError
-		if errors.As(err, &pe) {
-			log.Printf("library: turn off %s/%s: %v", k, name, err)
-			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
-				"code": "project_not_saved", "projects": []string{pe.Project}})
-			return
-		}
-		var ch *LibraryProjectChanged
-		if errors.As(err, &ch) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libChangedFmt, "%s", ch.Project, 1),
-				"code": "project_changed", "projects": []string{ch.Project}})
-			return
-		}
-		if err != nil {
-			log.Printf("library: turn off %s/%s: %v", k, name, err)
-			writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
-			return
-		}
+	// A tool that cannot be removed now must stay on in the projects, so its service
+	// claims it first and calls turnOff then.
+	turnOff := func() error { return s.turnOffLibrary(w, k, name) }
+	var err error
+	if k == library.KindTool && s.LibraryTools != nil {
+		err = s.LibraryTools.RemoveTool(name, storeActor, turnOff)
+	} else if err = turnOff(); err == nil {
+		err = s.Library.Remove(k, name, storeActor)
 	}
-	if err := s.Library.Remove(k, name, storeActor); err != nil {
+	if errors.Is(err, errLibraryAnswered) {
+		return
+	}
+	if err != nil {
 		// The store writes the index first and deletes the files after: when the
 		// entry is gone (its row audited) only the files are left behind, which
 		// is not the user's to act on. Log it and answer as for a removal.
@@ -559,6 +614,41 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// errLibraryAnswered says that the reply is already written.
+var errLibraryAnswered = errors.New("answered")
+
+// turnOffLibrary takes an entry out of the projects that turn it on. When it cannot,
+// it answers the request and returns errLibraryAnswered.
+func (s *Server) turnOffLibrary(w http.ResponseWriter, k library.Kind, name string) error {
+	if s.Profiles == nil {
+		return nil
+	}
+	inConfig, err := s.Profiles.TurnOffLibrary(string(k), name)
+	if len(inConfig) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
+		return errLibraryAnswered
+	}
+	var pe *LibraryProjectError
+	if errors.As(err, &pe) {
+		log.Printf("library: turn off %s/%s: %v", k, name, err)
+		writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
+			"code": "project_not_saved", "projects": []string{pe.Project}})
+		return errLibraryAnswered
+	}
+	var ch *LibraryProjectChanged
+	if errors.As(err, &ch) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libChangedFmt, "%s", ch.Project, 1),
+			"code": "project_changed", "projects": []string{ch.Project}})
+		return errLibraryAnswered
+	}
+	if err != nil {
+		log.Printf("library: turn off %s/%s: %v", k, name, err)
+		writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
+		return errLibraryAnswered
+	}
+	return nil
 }
 
 func libraryHas(l LibraryService, k library.Kind, name string) bool {
@@ -632,7 +722,7 @@ func setLibraryTextHeaders(h http.Header) {
 
 // writeLibraryErr maps a service error to the coded reply the page acts on.
 // A refusal carries its own words; a name clash (name_taken, name_reserved,
-// bad_name) is a 409, busy a 429, store_locked a 423 and every other refusal
+// bad_name) and a tool that is installing are a 409, busy a 429, store_locked a 423 and every other refusal
 // (auth_form, token_refused, token_check_failed and token_choice among them)
 // a 422. Anything else (a store or disk error, a deadline) gets one fixed
 // line: the text can name a path, so it goes to the log only. added, from a
@@ -645,7 +735,7 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 	case errors.As(err, &ref):
 		status, code, msg = http.StatusUnprocessableEntity, ref.Code, ref.Text
 		switch ref.Code {
-		case "name_taken", "name_reserved", "bad_name":
+		case "name_taken", "name_reserved", "bad_name", "installing":
 			status = http.StatusConflict
 		case "busy":
 			status = http.StatusTooManyRequests
@@ -666,6 +756,8 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 		status, code, msg = http.StatusConflict, "library_newer", libNewerFileMsg
 	case errors.Is(err, library.ErrCorrupt):
 		status, code, msg = http.StatusConflict, "library_damaged", libDamagedFileMsg
+	case errors.Is(err, library.ErrListNotRead):
+		status, code, msg = http.StatusConflict, "library_not_read", library.ListNotReadText
 	default:
 		log.Printf("library: %s: %v", op, err)
 	}

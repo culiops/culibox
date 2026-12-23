@@ -228,14 +228,14 @@ const vmActorStart = "start"
 // vmDataMountsHook is the hook of that start: it records the apply row first, as
 // an apply does, and refuses (so nothing is written) when the row cannot be
 // recorded. A nil audit records nothing and allows it.
-func vmDataMountsHook(audit vmAuditFunc) func([]boxvm.Mount) error {
+func vmDataMountsHook(root string, audit vmAuditFunc) func([]boxvm.Mount) error {
 	return func(missing []boxvm.Mount) error {
 		if audit == nil {
 			return nil
 		}
 		names := make([]string, len(missing))
 		for i, m := range missing {
-			names[i] = filepath.Base(m.Location)
+			names[i] = boxvm.DataMountName(root, m)
 		}
 		return audit(vmActApplied, vmApplyName, "added "+strings.Join(names, ", ")+" to the stopped box VM at its start; no sessions ended", vmActorStart)
 	}

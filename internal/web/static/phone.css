@@ -20,7 +20,7 @@
   /* kit.css .check is a flex row whose height is its label's: the whole row is the tap target. */
   .check { min-height: var(--tap); }
   /* The D9 question (keephosts.js, kit.css .keep-panel): the two buttons stack, each the full width of the panel, so "Save with N
-     websites" is the first thing under the risk line and "Save without them" a tap below it (mock-P2b-d9). */
+     websites" is the first thing under the risk line and "Save without them" a tap below it. */
   .keep-btns .btn { flex: 1 0 100%; }
 
   /* --- the Sessions screen: the shared session rows (kit.css, "shared: session rows") at the phone's size --- */
@@ -35,7 +35,7 @@
   #sessions .wsh .wtog { min-height: var(--tap); }
   /* The session's name is the row's open button (a legacy class, no --h-* token): the 44px floor. */
   #sessions .drow .nm { min-height: var(--tap); }
-  /* Mockup 01 B: the account chip is text, not a tile (kit.css `.dchip` is a raised chip with a --raise fill). */
+  /* The account chip is text, not a tile (kit.css `.dchip` is a raised chip with a --raise fill). */
   #sessions .dchip.acct { border-color: transparent; color: var(--muted); }
   /* The bottom nav's waiting pip is amber (an agent needs you); app.css draws it in --warn-fg on --bg. */
   #mobile-nav .mn-pip { background: var(--amber); color: var(--on-fill); }
@@ -310,7 +310,7 @@
      kit .btn-sm buttons, which already take --h-sm = --tap, and nothing in app.css shortens them). */
   #pf-nothome .pf-flagged { min-height: var(--tap); }
 
-  /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
+  /* --- The remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
   #sess-name, #spawn-ws-input { min-height: var(--tap); }
   /* New session's shared-path line (#410): shown on the phone too (the no-token line next to it is the desktop's). The sentence and its action
@@ -331,13 +331,13 @@
   #pf-mode-diff summary { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
   .pf-check { min-height: var(--tap); }
 
-  /* --- #414 Task 14: the project editor (P1, spec §12) --- */
+  /* --- #414: the project editor (P1, spec §12) --- */
   /* The list's group headings (app.js renderProfileList, li.plist-grp): the Projects and Templates of New session's list, in the
      editor's own label look (app.css .flab), not a tap target. */
   .plist-grp { padding: 14px 15px 6px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
   /* The keep-websites question (kit.css .keep-panel) under AWS connections, when the first credential asks it. */
   #pf-keep { margin-top: 12px; }
-  /* The Library block (design 2026-12-10 section 5, mock P1) follows Websites, spaced like it. Its rows are .pf-check (44px); the chip sits inline
+  /* The Library block (design 2026-12-10 section 5) follows Websites, spaced like it. Its rows are .pf-check (44px); the chip sits inline
      after the name, the amber problem line under it at the row's full width. */
   #pf-lib-block { margin-top: 14px; }
   #pf-lib-block > .flab { display: block; margin-bottom: 6px; }
@@ -345,6 +345,7 @@
   /* The padding shows only on a row taller than the tap floor (a name with a line under it): it keeps off the rows next to it. */
   #pf-lib-block .pf-st-text { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: var(--sp-2) 0; }
   #pf-lib-block .lib-need { flex: 1 0 100%; color: var(--warn); }
+  #pf-lib-block .lib-need.lib-busy { color: var(--muted); }
   /* #448: the token ticks under a ticked entry (librarymodel.js libTokenGroup): indented under it, each a 44px .pf-check row. The reason a bearer
      entry's last tick stays is a line of words under that tick (a title does not show on a touch screen). */
   #pf-lib-block .pf-lib-toks { margin: 0 0 4px 28px; }

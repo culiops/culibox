@@ -94,8 +94,8 @@ func reconcileVM(t *testing.T, shares []vmshares.Share, guest map[string]string)
 		t.Fatal(err)
 	}
 	root := v.Config().Root
-	g.table = map[string]string{root + "/boxstate": "rw", root + "/bundle": "ro", root + "/broker": "ro", root + "/ca": "ro", root + "/library-sessions": "ro"}
-	g.order = []string{root + "/boxstate", root + "/bundle", root + "/broker", root + "/ca", root + "/library-sessions"}
+	g.table = map[string]string{root + "/boxstate": "rw", root + "/bundle": "ro", root + "/broker": "ro", root + "/ca": "ro", root + "/library-sessions": "ro", root + "/tools/store": "ro"}
+	g.order = []string{root + "/boxstate", root + "/bundle", root + "/broker", root + "/ca", root + "/library-sessions", root + "/tools/store"}
 	for _, s := range shares {
 		g.table[vmshares.Resolve(s.Path)] = string(s.Mode)
 		g.order = append(g.order, vmshares.Resolve(s.Path))

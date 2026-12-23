@@ -50,7 +50,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   // index.html's order for the files that matter here.
-  for (const f of ["libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, ctx, body: byId["library-body"], lex: (name) => vm.runInContext(name, ctx), run: (code) => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx)) };
 }
 
@@ -204,7 +204,7 @@ test("the head button is drawn only where the server says host copy is wired (GE
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The list model and the dialog (mock B1)
+// The list model and the dialog
 
 test("libhGroups: skills, MCP servers, plugins in that order, the server's order inside, a group with no row left out", () => {
   const p = page();
@@ -530,7 +530,7 @@ test("one Add flow at a time: Add from this machine does not start while Add fro
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Step 2 of a copy (mock B2)
+// Step 2 of a copy
 
 async function oneStep(kind, over) {
   const check = Object.assign({}, CHECKS[kind], over || {});

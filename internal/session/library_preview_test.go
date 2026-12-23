@@ -255,7 +255,7 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			if tc.bin == "bash" {
 				gotDrops = nil
 			}
-			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true)
+			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -306,7 +306,7 @@ func TestPreviewLibraryRowsCarryTheirFacts(t *testing.T) {
 	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("mcp", "sentry")}
 	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
 	r.spawn(t, "")
-	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true)
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestPreviewLibraryNeverProbes(t *testing.T) {
 	ids := r.probe.ids.Load()
 	before := r.boxFolderEntries(t)
 	for range 3 {
-		if _, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true); err != nil {
+		if _, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,7 +342,7 @@ func TestPreviewLibraryNeverProbes(t *testing.T) {
 	}
 	// Before any bundle was built, a preview builds none either.
 	fresh := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
-	if _, err := PreviewLibrary(fresh.prov, fresh.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true); err != nil {
+	if _, err := PreviewLibrary(fresh.prov, fresh.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := fresh.probe.ids.Load(); n != 0 {
@@ -359,7 +359,7 @@ func TestPreviewLibraryWithoutABundle(t *testing.T) {
 	picks := []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")}
 	r := libManager(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
 	s := r.spawn(t, "")
-	pv, err := PreviewLibrary(nil, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true)
+	pv, err := PreviewLibrary(nil, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 			if !slices.Equal(told, []bool{!tc.noBroker}) {
 				t.Fatalf("the spawn told Resolve broker %v", told)
 			}
-			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, !tc.noBroker)
+			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, !tc.noBroker, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -489,7 +489,7 @@ func TestPreviewLibraryBearerTwoTokensEqualsResolve(t *testing.T) {
 			r.lib.mu.Unlock()
 			s := r.spawn(t, "")
 			gotMCP, _, gotDrops := r.spawnSaw(t, s, picks)
-			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true)
+			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -667,7 +667,7 @@ func TestPreviewLibraryPluginEqualsSpawn(t *testing.T) {
 			if tc.bin == "bash" {
 				gotDrops = nil
 			}
-			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true)
+			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -706,7 +706,7 @@ func TestPreviewLibraryPluginResolvesUnderTheLayoutsFolder(t *testing.T) {
 	picks := []config.LibraryPick{pick("plugin", "acme")}
 	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
 	r.addPlugin(t, "acme", pluginRun())
-	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{}, picks, true)
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{}, picks, true, nil)
 	if err != nil || !slices.Equal(pv.Plugins, []string{"acme"}) {
 		t.Fatalf("%+v, %v", pv, err)
 	}
@@ -728,7 +728,7 @@ func TestPreviewLibraryMarksPluginServers(t *testing.T) {
 		r := newPreviewRig(t, "claude", acct, nil, picks)
 		r.addPlugin(t, "acme", pluginRun())
 		r.lib.entries = append(r.lib.entries, lookalike)
-		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, config.Bindings{}, picks, true)
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, config.Bindings{}, picks, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -752,7 +752,7 @@ func TestPreviewLibraryMarksPluginServers(t *testing.T) {
 		r := newPreviewRig(t, "claude", acct, []string{"acme-db"}, picks)
 		r.addPlugin(t, "acme", imageProg, pluginRun())
 		s := r.spawn(t, "") // the preview reads the programs the last bundle's probe found
-		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -776,7 +776,7 @@ func TestPreviewLibraryMarksPluginServers(t *testing.T) {
 		r.lib.entries = append(r.lib.entries, library.Entry{Name: "plugin_x_y", Kind: library.KindMCP, Origin: library.OriginAdded,
 			Source: library.Source{Type: "url", URL: "https://x-y.example.com/mcp"}})
 		s := r.spawn(t, "")
-		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

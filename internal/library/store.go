@@ -39,14 +39,15 @@ const (
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
 // (Needs.Recipe). Version 4 adds the plugin kind. Version 5 adds the "host"
 // source of a skill or plugin copied from this machine. Version 6 adds the
-// folder kind. The file is written as version 6 only while a row is a folder,
+// folder kind. Version 7 adds the tool kind. The file is written as version 7
+// only while a row is a tool, as version 6 only while a row is a folder,
 // as version 5 only while a row has a host source, as version 4 only while a row
 // is a plugin, as version 3 only while a row carries
 // a recipe, as version 2 only while a row carries an auth, and as version 1
 // otherwise, so a file with none of them stays readable by a build that knows
 // only version 1. An older build reads a newer version as "newer", never as
 // "damaged", and never rewrites the file without the plugin or the recipe.
-var FormatVersion = 6
+var FormatVersion = 7
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
@@ -55,7 +56,7 @@ func maxPerKind(k Kind) int {
 		return maxPlugins
 	case KindApp:
 		return 0 // an app is never added
-	case KindMCP, KindSkill, KindFolder:
+	case KindMCP, KindSkill, KindFolder, KindTool:
 		return MaxPerKind
 	}
 	return 0 // a kind this build does not know holds nothing
@@ -82,6 +83,9 @@ var (
 	// reads (maxFileBytes). Nothing is written, so the file on disk stays the
 	// one that loads; the change is refused instead of making the store damaged.
 	ErrIndexTooLarge = errors.New("library: the change would make library.json too large")
+	// ErrListNotRead: library.json is on the disk and this run has not read it: it
+	// was put back, or came, after the start. Writing would lose what it names.
+	ErrListNotRead = errors.New(ListNotReadText)
 )
 
 // newerError is the load error for a file from a newer CuliBox.
@@ -119,6 +123,7 @@ type Store struct {
 	kept         []json.RawMessage    // rows left out of added, written back untouched
 	leftOut      []string
 	loadErr      error
+	listed       bool // library.json was read or written by this run
 }
 
 // Open opens (and creates, 0700) <dataDir>/library and loads library.json. A
@@ -212,6 +217,8 @@ func (s *Store) LeftOut() []string {
 	return slices.Clone(s.leftOut)
 }
 
+// load reads library.json, and sets listed when it did: a second look at the disk
+// could find what load did not read.
 func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, leftOut []string, err error) {
 	file := filepath.Join(s.dir, FileName)
 	f, err := root.Open(FileName)
@@ -256,7 +263,8 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if e.Origin != OriginAdded {
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
 		}
-		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) ||
+			e.Kind == KindTool && shippedToolName(e.Name) {
 			// A later CuliBox started to use this name (for a plugin: the one
 			// a session's Library skills come in, #453). The row is not loaded
 			// and not dropped: it stays in the file for the user to sort out.
@@ -282,6 +290,7 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
+	s.listed = true
 	return entries, kept, leftOut, nil
 }
 
@@ -481,6 +490,52 @@ func (s *Store) get(k Kind, name string) (Entry, bool) {
 	return Entry{}, false
 }
 
+// keptRow reports whether library.json has a row of that kind and name that this
+// build did not load. The name is taken: what belongs to it may be on the disk.
+func (s *Store) keptRow(k Kind, name string) bool {
+	return slices.ContainsFunc(s.kept, func(raw json.RawMessage) bool {
+		var r struct {
+			Kind Kind   `json:"kind"`
+			Name string `json:"name"`
+		}
+		return json.Unmarshal(raw, &r) == nil && r.Kind == k && r.Name == name
+	})
+}
+
+// toolRowKept reports that library.json has a tool of that name which was not
+// loaded, because CuliBox ships the name: the store's files are that row's.
+func (s *Store) toolRowKept(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keptRow(KindTool, name)
+}
+
+// vacant is nil when an entry of that kind and name can be added. Without a list
+// that was read, or for a name in a row that was not, "there is none" means nothing.
+func (s *Store) vacant(k Kind, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writableLocked(); err != nil {
+		return err
+	}
+	if _, ok := s.get(k, name); ok || s.keptRow(k, name) {
+		return fmt.Errorf("%w: %s %s", ErrNameTaken, k, name)
+	}
+	return nil
+}
+
+// failedRow writes a second row, action, after the row of a change to a tool that
+// then did not happen, and returns err. For the other kinds the first row stands
+// alone, as before.
+func (s *Store) failedRow(action string, e Entry, actor string, err error) error {
+	if e.Kind == KindTool && s.audit != nil {
+		if aerr := s.audit(action, e, actor); aerr != nil {
+			return errors.Join(err, aerr)
+		}
+	}
+	return err
+}
+
 // Reserved is every name an added MCP entry may not take: the shipped names,
 // then the servers the box image declares.
 func (s *Store) Reserved() []string {
@@ -511,8 +566,8 @@ func (s *Store) reserved() []string {
 func (s *Store) Add(e Entry, filesDir, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.writableLocked(); err != nil {
+		return err
 	}
 	e.Origin = OriginAdded
 	if err := e.Validate(); err != nil {
@@ -540,8 +595,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an added plugin needs its staged files")
 		}
 	case KindMCP:
-		if e.Source.Type != "url" {
-			return errors.New("library: an added MCP server comes from a url source")
+		if e.Source.Type != "url" && e.Source.Type != SourceTool {
+			return errors.New("library: an added MCP server comes from a url source or runs from a tool")
 		}
 		if filesDir != "" {
 			return errors.New("library: an MCP entry holds no files")
@@ -549,6 +604,10 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	case KindFolder:
 		if filesDir != "" {
 			return errors.New("library: a folder entry holds no files: boxes read the folder itself")
+		}
+	case KindTool:
+		if filesDir != "" {
+			return errors.New("library: a tool entry holds no files: its programs are in the tool store")
 		}
 	case KindApp:
 		// Validate refuses an added app above; this arm keeps the switch
@@ -558,7 +617,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
 		return fmt.Errorf("%w: %s", ErrReserved, e.Name)
 	}
-	if _, ok := s.get(e.Kind, e.Name); ok {
+	if _, ok := s.get(e.Kind, e.Name); ok || s.keptRow(e.Kind, e.Name) {
 		return fmt.Errorf("%w: %s %s", ErrNameTaken, e.Kind, e.Name)
 	}
 	n := 0
@@ -607,7 +666,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		if undo != nil {
 			undo()
 		}
-		return err
+		return s.failedRow("create_failed", e, actor, err)
 	}
 	s.added = next
 	return nil
@@ -621,7 +680,7 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	for _, sh := range shipped {
+	for _, sh := range Shipped() {
 		if sh.Kind == k && sh.Name == name {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
@@ -643,12 +702,12 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
-		return err
+		return s.failedRow("delete_failed", e, actor, err)
 	}
 	defer root.Close()
 	next := slices.Delete(slices.Clone(s.added), idx, idx+1)
 	if err := s.writeIndex(root, next); err != nil {
-		return err
+		return s.failedRow("delete_failed", e, actor, err)
 	}
 	s.added = next
 	if err := removeVersions(root, k, name); err != nil {
@@ -954,6 +1013,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowIsFolder) {
 		version = 6
 	}
+	if slices.ContainsFunc(rows, rowIsTool) {
+		version = 7
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -964,7 +1026,45 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if len(b) > maxFileBytes {
 		return ErrIndexTooLarge
 	}
-	return writeFile(root, FileName, b)
+	// Asked again: it can have come since the change began.
+	if err := s.writableLocked(); err != nil {
+		return err
+	}
+	if err := writeFile(root, FileName, b); err != nil {
+		return err
+	}
+	s.listed = true
+	return nil
+}
+
+// hasList reports whether library.json is on the disk and this run knows what it
+// says. Without that, an entry that is not here may be in a file somebody moved
+// aside to repair it.
+func (s *Store) hasList() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasListLocked()
+}
+
+func (s *Store) hasListLocked() bool { return s.listed && s.fileThere() }
+
+// fileThere reports whether something is at library.json's place, a link too.
+func (s *Store) fileThere() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, FileName))
+	return err == nil
+}
+
+// writableLocked is why library.json must not be written now, or nil: it did not
+// load, or it is there and this run neither read nor wrote it. No file at all is a
+// new library, and the first write makes the file this run's own.
+func (s *Store) writableLocked() error {
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if !s.listed && s.fileThere() {
+		return ErrListNotRead
+	}
+	return nil
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this
@@ -1025,6 +1125,20 @@ func rowIsFolder(raw json.RawMessage) bool {
 		Kind Kind `json:"kind"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindFolder
+}
+
+// rowIsTool reports whether a row of the file is a tool or an MCP server that runs
+// from one: an entry this build marshalled, or a kept row it did not load. An older
+// build would not know the kind or the source, so the file is then written as 7,
+// which that reader refuses as newer.
+func rowIsTool(raw json.RawMessage) bool {
+	var r struct {
+		Kind   Kind `json:"kind"`
+		Source struct {
+			Type string `json:"type"`
+		} `json:"source"`
+	}
+	return json.Unmarshal(raw, &r) == nil && (r.Kind == KindTool || r.Source.Type == SourceTool)
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -1101,6 +1215,10 @@ func (e Entry) clone() Entry {
 		f.BoxHas = slices.Clone(f.BoxHas)
 		e.Facts = &f
 	}
+	if e.Tool != nil {
+		t := e.Tool.clone()
+		e.Tool = &t
+	}
 	return e
 }
 
@@ -1123,7 +1241,9 @@ func (v Version) clone() Version {
 // never followed). The folders of a row the file keeps but this build left
 // out are left alone. It is cleanup after a failed removal and is not audited. It
 // refuses to run when library.json was not loaded, since then nothing says
-// what is live. Kind folders this build does not know are left alone.
+// what is live. The same without a list (hasList), which is no error: it removes
+// nothing and logs one line when there is something it keeps. Kind folders this
+// build does not know are left alone.
 func (s *Store) SweepVersions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1166,6 +1286,14 @@ func (s *Store) SweepVersions() error {
 		if err := removeRel(root, rel); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if !s.hasListLocked() {
+		if s.logf != nil && slices.ContainsFunc(list("versions"), func(kd fs.DirEntry) bool {
+			return kd.IsDir() && Kind(kd.Name()).Known() && len(list(path.Join("versions", kd.Name()))) > 0
+		}) {
+			s.logf("library: keeping the version folders of skills and plugins the Library does not name: %s was not there to read", FileName)
+		}
+		return errors.Join(errs...)
 	}
 	for _, kd := range list("versions") {
 		k := Kind(kd.Name())

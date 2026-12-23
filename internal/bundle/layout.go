@@ -50,6 +50,10 @@ const BoxBundleDir = "/opt/agent-bundle"
 // folder per box, holding one folder per session (library.Sessions).
 const BoxLibraryDir = "/opt/agent-library"
 
+// BoxToolsDir is where a box mounts the Library's tools: each version read-only
+// in a folder of its own, <entry>/<vid>.
+const BoxToolsDir = "/opt/culibox-tools"
+
 // libraryPluginName is the claude layout's plugin of Library skills.
 const libraryPluginName = "culibox-library"
 

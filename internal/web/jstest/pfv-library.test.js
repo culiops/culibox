@@ -1,8 +1,7 @@
 "use strict";
-// pfv-library.js: the Library block of the project page (mocks D3a read, D3b edit). The real profilepage.js and its model scripts run
+// pfv-library.js: the Library block of the project page (read view and editor). The real profilepage.js and its model scripts run
 // in a vm context with NO require (the way the browser runs them) against the minimal fake DOM profilepage.test.js uses; the
-// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them. The fixture is the
-// mock's (docs/handover/box/2026-12-10-library-mockups/inject.js, PFV_MCP_ITEMS and PFV_SKILL_ITEMS).
+// Library's own scripts (accessmodel.js, librarymodel.js, librarypage.js, pfv-library.js) load beside them.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -56,10 +55,11 @@ class Node {
   addEventListener(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
   contains(n) { for (let x = n; x; x = x.parent) if (x === this) return true; return false; }
   // As a browser: only a control takes focus (a div, a fieldset or a paragraph does not), so a test cannot pass on a focus that never landed.
-  focus() {
+  focus(opts) {
     if (!["input", "select", "textarea", "button"].includes(this.tag) && !("tabindex" in this.attrs)) return;
     if (this.disabled) return;
     Node.focused = this;
+    this.focusOpts = opts;
     for (const f of (this.handlers.focus || []).slice()) f({ target: this });
   }
   click() { if (this.onclick) return this.onclick({ target: this }); }
@@ -82,7 +82,7 @@ const PENDING = require("../static/pending.js");
 const SCHEMA = () => { const p = require("../static/profileform.js").schemaPin(); p.pin("sch-1"); return p; };
 const tick = () => new Promise((r) => setImmediate(r));
 
-// The mock's library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
+// The fixture library: four MCP servers and three skills (one of them every box's, which gets no tick), as GET /api/library answers.
 const mcp = (name, description, over) => Object.assign({ name, kind: "mcp", origin: "shipped", description, source: { type: "image" }, version: {}, scripts: 0, extra: [], on_in: [] }, over);
 const ENTRIES = [
   mcp("grafana", "Dashboards, metrics and logs from your Grafana", { provider: "grafana", provider_label: "Grafana" }),
@@ -170,7 +170,7 @@ function page(over) {
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   // The page's disabled-with-reason helper (credentials.js), as source: the real function, not a copy.
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -198,7 +198,7 @@ test("D3a: the Library block follows Access with MCP and Skills rows and the amb
     ["MCP", "grafana, sentry, docs-kb", ["2 need attention"]],
     ["Skills", "pre-flight, terraform-review", []],
   ]);
-  // The count is a p.lib-attn inside the MCP row's value, the amber line of the mock.
+  // The count is a p.lib-attn inside the MCP row's value, the amber line.
   assert.strictEqual(byCls(sec, "lib-attn")[0].tag, "p");
   const edit = byCls(sec, "pfv-act")[0].children.find((n) => n.tag === "button");
   assert.strictEqual(edit.className, "btn btn-ghost btn-sm");
@@ -465,8 +465,8 @@ test("merge writes the picks, keeping each pick's tokens, and Save sends them", 
   ]);
 });
 
-test("an unchanged Save keeps a program folder pick", async () => {
-  const picks = [{ kind: "folder", name: "ops-bin" }, { kind: "mcp", name: "grafana" }];
+test("an unchanged Save keeps a program folder pick and a tool pick", async () => {
+  const picks = [{ kind: "folder", name: "ops-bin" }, { kind: "mcp", name: "grafana" }, { kind: "tool", name: "opentofu" }];
   const t = await openEdit({ docs: { "infra-prod": doc({ library: picks }) } });
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
   assert.deepStrictEqual(t.box.puts[0].library, picks);
@@ -823,7 +823,7 @@ test("the read view counts a pick with a stale token choice as needing attention
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry: sentry-gone", ["1 needs attention"]]]);
 });
 
-// --- 1b Task 11: an entry that needs a token (mocks B2's line, B3) ------------------------------------------------------------
+// --- 1b: an entry that needs a token ------------------------------------------------------------
 
 const BEARER = (name, host, token) => ({ name, kind: "mcp", origin: "added", auth: "bearer", token, source: { type: "url", url: "https://" + host + "/mcp", host }, version: {}, scripts: 0, extra: [], on_in: [] });
 const BEARER_ENTRIES = ENTRIES.concat([BEARER("tracker", "mcp.tracker.example.com", "tracker"), BEARER("docs-search", "docs.example.com", "docs-key")]);
@@ -964,7 +964,7 @@ test("a remote entry with tokens saved before keeps [default] when edited back t
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
 });
 
-// --- program folders (slice 3a, mocks F6a and F6b) -----------------------------------------------------------------------
+// --- program folders (slice 3a) -----------------------------------------------------------------------
 
 const folder = (name, p, programs) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: [] });
 const LONG = "/home/user/work/platform/release-engineering/tools/bin";
@@ -1071,6 +1071,468 @@ test("folders: desktop.css lets a long path wrap under its tick", () => {
   const css = read("desktop.css");
   assert.match(css, /#pfv \.lib-ent \.pfv-check-t \{[^}]*min-width: 0/);
   assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
+});
+
+// --- tools ------------------------------------------------------------------------------------------
+
+// A tool as GET /api/library answers it (internal/web/library_api.go).
+const tool = (name, state, over, entry) => Object.assign({
+  name, kind: "tool", origin: "shipped", description: "Does " + name + " things", source: { type: "release" }, version: {}, scripts: 0, extra: [], on_in: [],
+  tool: Object.assign({ version: "1.0.0", installer: "release", host: "github.com", programs: [name], hosts: [], recent: false, state }, over),
+}, entry);
+const TOOLS = [
+  tool("kubectl", "ready"),
+  tool("terragrunt", "not_installed"),
+  tool("gitleaks", "failed", { failed_code: "download", failed_text: "The download failed." }),
+  tool("eksctl", "installing"),
+  tool("gcloud", "no_arch"),
+  tool("sops", "failed", { failed_code: "cancelled" }),
+  tool("ops-cli", "not_installed", {}, { origin: "added", description: "" }),
+];
+const tpick = (name) => ({ kind: "tool", name });
+const TOOL_PICKS = ["kubectl", "terragrunt", "gitleaks", "eksctl", "gcloud", "sops"].map(tpick).concat({ kind: "mcp", name: "grafana" });
+const toolsIn = (states) => ENTRIES.concat(PLUGIN, FOLDERS, TOOLS.map((e) => (states && states[e.name] ? tool(e.name, states[e.name]) : e)));
+
+// The page's own timers, held so a test runs them itself.
+function fakeTimers() {
+  const timers = [];
+  let id = 0;
+  return {
+    timers,
+    setTimeout: (fn, ms) => { timers.push({ id: ++id, fn, ms }); return id; },
+    clearTimeout: (i) => { const at = timers.findIndex((x) => x.id === i); if (at >= 0) timers.splice(at, 1); },
+  };
+}
+const fire = async (clock) => { for (const x of clock.timers.splice(0)) x.fn(); await settle(); };
+
+// o.picks: what the project turns on; o.over: what else page() takes; o.api(method, path): an answer of its own, undefined for the harness'.
+async function toolsPage(o) {
+  const opts = o || {};
+  const picks = opts.picks || TOOL_PICKS;
+  const clock = fakeTimers();
+  const t = page(Object.assign({
+    libEntries: toolsIn(), docs: { "infra-prod": doc({ library: picks.map((p) => Object.assign({}, p)) }) }, profiles: [row({ library: picks })],
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+  }, opts.over));
+  t.clock = clock;
+  const before = t.box.api;
+  t.box.api = async (p, op) => {
+    const own = opts.api && opts.api((op && op.method) || "GET", p);
+    if (own === undefined) return before(p, op);
+    t.calls.push(((op && op.method) || "GET") + " " + p);
+    if (own instanceof Error) throw own;
+    return own;
+  };
+  if (opts.before) opts.before(t); // what the page holds before the project is first shown
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  if (opts.edit !== false) {
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+  }
+  return t;
+}
+const actsOf = (e) => e.all((n) => n.tag === "button").map((n) => n.textContent);
+const linkOf = (e, word) => e.all((n) => n.tag === "button" && n.textContent === word)[0];
+const click = async (b) => { await b.onclick(); await settle(); };
+const toolNames = (t) => {
+  const sec = block(t, "library");
+  const lists = byCls(sec, "lib-list");
+  return byCls(lists[lists.length - 1], "lib-ent").map((e) => texts(e, "pfv-nm")[0]);
+};
+
+test("tools: the editor's last group is Tools, a tick each with its words", async () => {
+  const t = await toolsPage();
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-grp"), ["MCP servers", "Skills", "Plugins", "Program folders", "Tools"]);
+  assert.deepStrictEqual(toolNames(t), TOOLS.map((e) => e.name));
+  assert.deepStrictEqual(texts(entOf(t, "kubectl"), "pfv-check-d"), ["Does kubectl things"]);
+  assert.deepStrictEqual(texts(entOf(t, "ops-cli"), "pfv-check-d"), ["Download from github.com"]);
+  assert.strictEqual(byCls(entOf(t, "kubectl"), "chip").length, 0);
+  assert.ok(!block(t, "library").textContent.includes("[object"));
+});
+
+test("tools: the line under a ticked tool says what is wrong, with the one action that fixes it", async () => {
+  const t = await toolsPage();
+  const rows = TOOLS.map((e) => [e.name, needs(t, e.name), actsOf(entOf(t, e.name))]);
+  assert.deepStrictEqual(rows, [
+    ["kubectl", [], []],
+    ["terragrunt", ["Not installed yet. Install"], ["Install"]],
+    ["gitleaks", ["Its install failed. Show what happened"], ["Show what happened"]],
+    ["eksctl", ["Installing…"], []],
+    ["gcloud", ["Not available for this computer's processor."], []],
+    ["sops", ["Not installed yet. Install"], ["Install"]],
+    ["ops-cli", [], []],
+  ]);
+  assert.ok(hasCls("lib-busy")(byCls(entOf(t, "eksctl"), "lib-need")[0]), "installing is muted, not amber");
+  assert.ok(!hasCls("lib-busy")(byCls(entOf(t, "terragrunt"), "lib-need")[0]));
+  assert.strictEqual(linkOf(entOf(t, "terragrunt"), "Install").getAttribute("aria-label"), "Install terragrunt");
+  assert.strictEqual(linkOf(entOf(t, "gitleaks"), "Show what happened").getAttribute("aria-label"), "Show what happened to gitleaks");
+});
+
+test("tools: shipped tools that are not installed and not turned on draw no line, no action and no count", async () => {
+  const shipped = ["a-tool", "b-tool", "c-tool", "d-tool", "e-tool", "f-tool"].map((n) => tool(n, "not_installed"));
+  const t = await toolsPage({ picks: [{ kind: "mcp", name: "playwright" }], edit: false, over: { libEntries: ENTRIES.concat(shipped) } });
+  assert.deepStrictEqual(arows(block(t, "library")).map((r) => [r[0], r[2]]), [["MCP", []]], "no Tools row");
+  t.box.pfvOpenBlock("library");
+  await settle();
+  const ents6 = shipped.map((e) => entOf(t, e.name));
+  assert.deepStrictEqual(ents6.map((e) => [byCls(e, "lib-need").length, actsOf(e).length]), shipped.map(() => [0, 0]));
+  assert.strictEqual(t.clock.timers.filter((x) => x.ms === 2000).length, 0, "nothing is asked again");
+});
+
+test("tools: Install works with unsaved ticks, the just-ticked tool included, and keeps them; the line goes when it is ready", async () => {
+  const states = {};
+  const t = await toolsPage({ picks: [{ kind: "mcp", name: "grafana" }] });
+  toggle(entOf(t, "terragrunt"), true);
+  toggle(entOf(t, "sentry"), true);
+  const install = linkOf(entOf(t, "terragrunt"), "Install");
+  assert.strictEqual(install.getAttribute("aria-disabled"), null, "it does not wait for Save");
+  assert.strictEqual(linkOf(entOf(t, "sentry"), "Add access").getAttribute("aria-disabled"), "true", "the block's other links still wait");
+  const picks = () => t.run("JSON.stringify(pfvState.edits.library.values.picks.map((p) => p.name).sort())");
+  const wanted = picks();
+  states.terragrunt = "installing";
+  t.box.libEntries = toolsIn(states);
+  t.calls.length = 0;
+  install.focus();
+  await click(install);
+  assert.strictEqual(t.box.document.activeElement, tickOf(entOf(t, "terragrunt")), "the link is gone: focus stays by the tool");
+  assert.deepStrictEqual(t.calls, ["POST /api/library/entries/tool/terragrunt/install"], "one step, where the user is");
+  assert.deepStrictEqual(needs(t, "terragrunt"), ["Installing…"]);
+  assert.strictEqual(picks(), wanted);
+  assert.strictEqual(tickOf(entOf(t, "terragrunt")).checked, true);
+  // eksctl installs already, so the list is asked for again until nothing does.
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+  states.terragrunt = "ready";
+  states.eksctl = "ready";
+  t.box.libEntries = toolsIn(states);
+  await fire(t.clock);
+  assert.deepStrictEqual(needs(t, "terragrunt"), []);
+  assert.strictEqual(picks(), wanted);
+  assert.deepStrictEqual(t.clock.timers, [], "and no more");
+  assert.deepStrictEqual(t.box.puts, [], "nothing was saved");
+});
+
+test("tools: an install the server refuses says why under the tool and keeps the ticks; the next try clears it", async () => {
+  let refuse = true;
+  const t = await toolsPage({ api: (m) => (m === "POST" ? (refuse ? new Error("The tool store cannot be written.") : null) : undefined) });
+  await click(linkOf(entOf(t, "terragrunt"), "Install"));
+  assert.deepStrictEqual(needs(t, "terragrunt"), ["Not installed yet. Install", "The tool store cannot be written."]);
+  assert.strictEqual(tickOf(entOf(t, "terragrunt")).checked, true);
+  refuse = false;
+  await click(linkOf(entOf(t, "terragrunt"), "Install"));
+  assert.deepStrictEqual(needs(t, "terragrunt"), ["Not installed yet. Install"]);
+});
+
+test("tools: a list read that was already on its way when Install was pressed does not stand as the answer", async () => {
+  const t = await toolsPage();
+  let release;
+  const before = t.box.api;
+  t.box.api = (p, o) => {
+    if (p === "/api/library" && !release) return new Promise((r) => { release = () => r({ entries: toolsIn() }); });
+    return before(p, o);
+  };
+  t.run("pflLoad(true)");
+  t.box.libEntries = toolsIn({ terragrunt: "installing" });
+  const done = linkOf(entOf(t, "terragrunt"), "Install").onclick();
+  await settle();
+  release();
+  await done;
+  await settle();
+  assert.deepStrictEqual(needs(t, "terragrunt"), ["Installing…"]);
+});
+
+test("tools: Show what happened opens the log with unsaved ticks, and keeps them", async () => {
+  const dialogs = [];
+  const fetched = [];
+  const over = {
+    askDialog: async (o) => { dialogs.push(o); return null; },
+    fetch: async (url) => { fetched.push(url); return { ok: true, status: 200, text: async () => "line one\n" }; },
+  };
+  const t = await toolsPage({ over });
+  toggle(entOf(t, "sentry"), true);
+  const log = linkOf(entOf(t, "gitleaks"), "Show what happened");
+  assert.strictEqual(log.getAttribute("aria-disabled"), null);
+  await click(log);
+  assert.deepStrictEqual(fetched, ["/api/library/entries/tool/gitleaks/log"]);
+  assert.strictEqual(dialogs.length, 1);
+  assert.strictEqual(dialogs[0].title, "gitleaks");
+  assert.strictEqual(tickOf(entOf(t, "sentry")).checked, true);
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
+});
+
+test("tools: closing the log gives the focus back to the link, or to what a redraw put in its place", async () => {
+  let during = async () => {};
+  const over = {
+    askDialog: async () => { Node.focused = null; await during(); return { outcome: "cancel" }; },
+    fetch: async () => ({ ok: true, status: 200, text: async () => "line one\n" }),
+  };
+  const t = await toolsPage({ over });
+  const link = () => linkOf(entOf(t, "gitleaks"), "Show what happened");
+  const first = link();
+  await click(first);
+  assert.strictEqual(t.box.document.activeElement, first);
+
+  during = async () => {
+    first.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(first);
+  assert.notStrictEqual(link(), first, "drawn again");
+  assert.strictEqual(t.box.document.activeElement, link());
+
+  const second = link();
+  during = async () => {
+    second.isConnected = false;
+    t.box.libEntries = toolsIn({ eksctl: "ready", gitleaks: "ready" });
+    await t.box.pflReask();
+    await settle();
+  };
+  await click(second);
+  assert.strictEqual(t.box.document.activeElement, tickOf(entOf(t, "gitleaks")), "no link left: the tool's tick");
+});
+
+test("tools: while the Library tab asks during an install, the project page does not ask as well", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false });
+  const asked = t.box.libGets.length;
+  t.run("libtTimer = 1"); // the tab's own poll is waiting
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked);
+  t.run("pflAdopt(pflEntries())"); // what the tab read is handed over
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+  t.run("libtTimer = null"); // the tab stopped asking: the page goes on
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+});
+
+test("tools: a read view that never asked for the list itself still sees an install end while the Library tab's poll waits", async () => {
+  // The Library tab read the list, with eksctl installing, before the project page was first shown.
+  const tab = (t) => { t.box.fresh = toolsIn(); t.run("libState.entries = fresh; libtTimer = 1"); };
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false, before: tab });
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", []]]);
+  assert.strictEqual(t.box.libGets.length, 0, "the list at hand is enough to draw it");
+  t.box.libEntries = toolsIn({ eksctl: "failed" });
+  await fire(t.clock);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", ["1 needs attention"]]]);
+});
+
+test("desktop.css keeps the group gap under a refusal, and app.css keeps a tool line's Open VM folders inline", () => {
+  assert.match(read("desktop.css"), /#pfv \.pfv-form > \.lib-list \+ \.lib-grp, #page-host > #settings-modal\.as-page #pfv \.pfv-form > \.pfv-ferr \+ \.lib-grp \{ margin-top: 18px; \}/);
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\.vm-inline \{ display: inline; height: auto; min-height: 0; margin: 0; vertical-align: baseline; \}$/m);
+});
+
+test("tools: a refused Install leaves the focus on the link, so it can be tried again", async () => {
+  const t = await toolsPage({ picks: [tpick("terragrunt")] });
+  const api = t.box.api;
+  t.box.api = async (url, o) => { if (/\/install$/.test(url)) throw new Error("no room"); return api(url, o); };
+  const install = linkOf(entOf(t, "terragrunt"), "Install");
+  install.focus();
+  // A browser takes the focus from a button that is switched off while its request runs.
+  let off = false;
+  Object.defineProperty(install, "disabled", { get: () => off, set: (v) => { off = v; if (v && Node.focused === install) Node.focused = null; } });
+  await click(install);
+  const again = linkOf(entOf(t, "terragrunt"), "Install");
+  assert.ok(needs(t, "terragrunt").some((n) => n.includes("no room")), "the reason is under the tool");
+  assert.strictEqual(t.box.document.activeElement, again);
+});
+
+test("tools: a redraw the list's poll brings keeps the focus without moving the page", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")] });
+  const before = tickOf(entOf(t, "kubectl"));
+  before.focus();
+  t.box.libEntries = toolsIn({ eksctl: "ready" });
+  await fire(t.clock);
+  const after = tickOf(entOf(t, "kubectl"));
+  assert.notStrictEqual(after, before, "drawn again");
+  assert.strictEqual(t.box.document.activeElement, after);
+  assert.strictEqual(after.focusOpts && after.focusOpts.preventScroll, true);
+  toggle(entOf(t, "kubectl"), true); // the user's own click draws it again too, and may scroll
+  assert.strictEqual(tickOf(entOf(t, "kubectl")).focusOpts, undefined);
+});
+
+test("tools: while the list cannot be read the block asks further apart, and a redraw waits for a change", async () => {
+  const t = await toolsPage();
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+  const tickEl = tickOf(entOf(t, "kubectl"));
+  await fire(t.clock);
+  assert.strictEqual(tickOf(entOf(t, "kubectl")), tickEl, "the same list: the form is not drawn again, so a click on it is not lost");
+  t.box.libFail = new Error("fetch failed");
+  await fire(t.clock);
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [4000]);
+  await fire(t.clock);
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [8000]);
+  t.box.libFail = null;
+  await fire(t.clock);
+  assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000]);
+});
+
+test("tools: the read view asks while a tool installs, and its count follows", async () => {
+  const t = await toolsPage({ picks: [tpick("eksctl")], edit: false });
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", []]]);
+  t.box.libEntries = toolsIn({ eksctl: "failed" });
+  await fire(t.clock);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "eksctl", ["1 needs attention"]]]);
+  assert.deepStrictEqual(t.clock.timers, []);
+});
+
+test("tools: a changed tool pick says the next session gets a new box", async () => {
+  const t = await toolsPage({ picks: [{ kind: "mcp", name: "grafana" }] });
+  toggle(entOf(t, "kubectl"), true);
+  assert.deepStrictEqual(foot(t), ["Saving gives the next session a new box. Running sessions keep theirs."]);
+  toggle(entOf(t, "kubectl"), false);
+  assert.deepStrictEqual(foot(t), ["A library change reaches new sessions only."]);
+});
+
+test("tools: a Save sends the tool picks", async () => {
+  const t = await toolsPage({ picks: [{ kind: "mcp", name: "grafana" }] });
+  toggle(entOf(t, "terragrunt"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library.filter((p) => p.kind === "tool"), [tpick("terragrunt")]);
+});
+
+const MAC_LINE = (name) => name + " \u2014 needs a box VM restart first: press Apply in Settings \u203a VM folders";
+const notShared = (on) => toolsIn().map((e) => (e.name === "kubectl" ? tool("kubectl", "ready", on ? { not_shared: true } : {}) : e));
+
+test("tools on a Mac: a tool that the list says the box VM lacks says so, with the way to Apply, and counts", async () => {
+  const over = { vmFoldersOn: true, libEntries: notShared(true) };
+  const t = await toolsPage({ picks: [tpick("kubectl"), tpick("opentofu")], over: Object.assign({}, over, { libEntries: notShared(true).concat(tool("opentofu", "ready")) }) });
+  assert.deepStrictEqual(needs(t, "kubectl"), [MAC_LINE("kubectl") + " Open VM folders"]);
+  assert.deepStrictEqual(actsOf(entOf(t, "kubectl")), ["Open VM folders"]);
+  assert.match(linkOf(entOf(t, "kubectl"), "Open VM folders").className, /\bvm-inline\b/, "a tool line's link follows its sentence");
+  assert.deepStrictEqual(needs(t, "opentofu"), [], "the field is each tool's own");
+  assert.strictEqual(t.calls.filter((c) => c.includes("/api/vm-folders")).length, 0, "the list says it: nothing else is asked");
+  const read = await toolsPage({ picks: [tpick("kubectl")], over, edit: false });
+  assert.deepStrictEqual(arows(block(read, "library")), [["Tools", "kubectl", ["1 needs attention"]]]);
+});
+
+test("tools on a Mac: the page shown again asks for the list, so a VM restart that was applied ends the line", async () => {
+  const t = await toolsPage({ picks: [tpick("kubectl")], over: { vmFoldersOn: true, libEntries: notShared(true) }, edit: false });
+  const asked = t.box.libGets.length;
+  t.box.libEntries = notShared(false);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+  assert.deepStrictEqual(arows(block(t, "library")), [["Tools", "kubectl", []]]);
+  await t.box.pfvShow("infra-prod");
+  await settle();
+  assert.strictEqual(t.box.libGets.length, asked + 1, "nothing waits for a restart: the list at hand is enough");
+});
+
+// --- an MCP server that runs a program from a tool ---------------------------------------------------------------------
+
+const server = (name, from) => ({ name, kind: "mcp", origin: "added", source: { type: "tool", tool: from, command: from }, version: {}, scripts: 0, extra: [], on_in: [] });
+const SERVERS = [server("kube-mcp", "kubectl"), server("tg-mcp", "terragrunt"), server("leaks-mcp", "gitleaks"), server("eks-mcp", "eksctl"), server("gc-mcp", "gcloud"), server("lost-mcp", "gone-tool")];
+const serverPage = (o) => toolsPage(Object.assign({ picks: SERVERS.map((s) => ({ kind: "mcp", name: s.name })) }, o, { over: Object.assign({ libEntries: toolsIn().concat(SERVERS) }, o && o.over) }));
+
+test("a server from a tool says under its tick why that tool would keep it out, with no action of the tool's", async () => {
+  const t = await serverPage();
+  assert.deepStrictEqual(SERVERS.map((s) => [s.name, needs(t, s.name), actsOf(entOf(t, s.name))]), [
+    ["kube-mcp", [], []],
+    ["tg-mcp", ["Its tool terragrunt is not installed."], []],
+    ["leaks-mcp", ["The install of its tool gitleaks failed."], []],
+    ["eks-mcp", ["Its tool eksctl is installing."], []],
+    ["gc-mcp", ["Its tool gcloud is not available for this computer's processor."], []],
+    ["lost-mcp", ["Its tool gone-tool is no longer in your Library."], []],
+  ]);
+  assert.ok(hasCls("lib-busy")(byCls(entOf(t, "eks-mcp"), "lib-need")[0]), "installing is muted");
+  assert.ok(!hasCls("lib-busy")(byCls(entOf(t, "tg-mcp"), "lib-need")[0]));
+  assert.deepStrictEqual(texts(entOf(t, "tg-mcp"), "pfv-check-d"), ["terragrunt"], "where it comes from");
+});
+
+test("a server whose tool keeps it out counts on the read view; one whose tool installs does not", async () => {
+  const t = await serverPage({ edit: false });
+  assert.deepStrictEqual(arows(block(t, "library"))[0][2], ["4 need attention"]);
+});
+
+test("a server whose ready tool has no program of its command says so, and counts", async () => {
+  const other = Object.assign(server("ctx-mcp", "kubectl"), { source: { type: "tool", tool: "kubectl", command: "kubectx" } });
+  const early = Object.assign(server("tg-mcp", "terragrunt"), { source: { type: "tool", tool: "terragrunt", command: "tg-server" } });
+  const o = { picks: [{ kind: "mcp", name: "ctx-mcp" }, { kind: "mcp", name: "tg-mcp" }], over: { libEntries: toolsIn().concat(other, early) } };
+  const t = await serverPage(o);
+  assert.deepStrictEqual(needs(t, "ctx-mcp"), ["Its tool kubectl has no program kubectx."]);
+  assert.deepStrictEqual(needs(t, "tg-mcp"), ["Its tool terragrunt is not installed."], "what stops the tool comes first");
+  const read = await serverPage(Object.assign({ edit: false }, o));
+  assert.deepStrictEqual(arows(block(read, "library"))[0][2], ["2 need attention"]);
+});
+
+test("a ticked or unticked server that runs from a tool says the next session gets a new box, as the tool's own tick does", async () => {
+  const NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
+  const OWN = "A library change reaches new sessions only.";
+  const t = await serverPage({ picks: [{ kind: "mcp", name: "kube-mcp" }] });
+  toggle(entOf(t, "tg-mcp"), true);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+  toggle(entOf(t, "tg-mcp"), false);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "kube-mcp"), false);
+  assert.deepStrictEqual(foot(t), [NEW_BOX], "unticking a stored one");
+  toggle(entOf(t, "kube-mcp"), true);
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual(foot(t), [OWN], "a server with an address mounts nothing");
+});
+
+test("a server from a tool the box VM lacks says so under the server's name, with the way to Apply", async () => {
+  const t = await serverPage({ over: { vmFoldersOn: true, libEntries: notShared(true).concat(SERVERS) } });
+  assert.deepStrictEqual(needs(t, "kube-mcp"), [MAC_LINE("kube-mcp") + " Open VM folders"]);
+});
+
+test("tools: a list the Library tab reads later reaches the project page, so a tool installed there is not still missing here", async () => {
+  for (const edit of [false, true]) {
+    const t = await toolsPage({ picks: [tpick("terragrunt")], edit });
+    const shown = () => (edit ? needs(t, "terragrunt") : arows(block(t, "library"))[0][2]);
+    assert.strictEqual(shown().length, 1);
+    t.box.fresh = toolsIn({ terragrunt: "ready" });
+    t.run("libState.entries = fresh; libtAfterRender({})");
+    await settle();
+    assert.deepStrictEqual(shown(), [], edit ? "the open form" : "the read view");
+  }
+});
+
+test("tools: after a sign-out the project page stops asking", async () => {
+  const t = await toolsPage();
+  t.box.libFail = Object.assign(new Error("unauthorized"), { status: 401 });
+  const asked = t.box.libGets.length;
+  await fire(t.clock);
+  assert.strictEqual(t.box.libGets.length, asked + 1);
+  assert.deepStrictEqual(t.clock.timers, []);
+});
+
+test("tools: an answer ends a long wait that was set while the list could not be read", async () => {
+  for (const [name, answer] of [
+    ["an ask of the page's own", "pflLoad(true)"],
+    ["the Library tab's list, unchanged", "pflAdopt(pflEntries().slice())"],
+  ]) {
+    const t = await toolsPage();
+    t.box.libFail = new Error("fetch failed");
+    await fire(t.clock);
+    await fire(t.clock);
+    assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [8000], name);
+    t.box.libFail = null;
+    t.run(answer);
+    await settle();
+    assert.deepStrictEqual(t.clock.timers.map((x) => x.ms), [2000], name);
+  }
+});
+
+test("tools: the Library tab's list starts no ask for a project page that was never opened", async () => {
+  const clock = fakeTimers();
+  const t = page({ setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout });
+  t.box.fresh = toolsIn(); // eksctl installs
+  t.run("libState.entries = fresh; libtAfterRender({})");
+  await settle();
+  assert.strictEqual(clock.timers.length, 1, "the tab's own look at the list, and no second one");
+  assert.deepStrictEqual(t.box.libGets, []);
+});
+
+test("tools: a long wait set before any answer of the page's own still ends with the tab's list", async () => {
+  const clock = fakeTimers();
+  const t = page({ setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, libFail: new Error("fetch failed") });
+  t.box.fresh = toolsIn();
+  t.run("libState.entries = fresh; pflWatch()");
+  await fire(clock);
+  assert.deepStrictEqual(clock.timers.map((x) => x.ms), [4000]);
+  t.run("pflAdopt(libState.entries)");
+  assert.deepStrictEqual(clock.timers.map((x) => x.ms), [2000]);
 });
 
 test("folders on a Mac: the line's link looks as in the Library tab: the accent, flush with the words", () => {

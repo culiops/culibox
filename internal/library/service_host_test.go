@@ -1053,3 +1053,32 @@ func TestHostCheckPlainFolderHasNoFolderLinkLine(t *testing.T) {
 		t.Fatalf("facts = %q", res.Secrets)
 	}
 }
+
+// Downloads that are being checked do not count and cannot make room. With more of
+// them than a check has places this looped for ever, with the service locked.
+func TestHostCheckBesideManyDownloads(t *testing.T) {
+	for _, n := range []int{maxChecks, maxChecks + 1} {
+		g := newHostSvc(t)
+		g.skill(t, "s", hostSkillBody("s"), nil)
+		for i := range n {
+			id := fmt.Sprintf("busy%d", i)
+			g.checks[id] = &check{id: id, kind: KindTool, at: fixedNow, tool: &toolCheck{}}
+		}
+		got := make(chan error, 1)
+		go func() {
+			res, err := g.CheckHost(context.Background(), KindSkill, "s")
+			if err == nil {
+				_, err = g.StagedFile(t.Context(), res.Check, "s/SKILL.md")
+			}
+			got <- err
+		}()
+		select {
+		case err := <-got:
+			if err != nil {
+				t.Errorf("%d working checks: the new one: %v", n, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%d working checks: no answer", n)
+		}
+	}
+}

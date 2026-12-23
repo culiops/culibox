@@ -26,7 +26,7 @@ import (
 const (
 	PrivateRepoText = "CuliBox could not read this repository. Private repositories are not supported yet."
 	NeedsSignInText = "This server needs a token or a sign-in. CuliBox cannot add those yet."
-	NotFoundText    = "No git repository or MCP server answered at this address."
+	NotFoundText    = "No git repository, MCP server or download answered at this address."
 	// AuthFormText is for a 401 that asks for a sign-in other than Bearer
 	// (code auth_form). Draft words.
 	AuthFormText = "This server asks for a kind of sign-in CuliBox cannot send. CuliBox sends a token as Bearer only."

@@ -157,6 +157,13 @@ var pathEscapes = map[string]int{
 	// The box docs walk (#316) skips a dir named .cache INSIDE the clone, read through
 	// an os.Root on the clone dir: a name compared with, never the user's ~/.cache.
 	"internal/clone/docshome.go literal .cache": 1,
+	// Where the work volume is mounted INSIDE an install container (/var/tmp of the
+	// box image), not a host path.
+	"internal/toolstore/container.go literal /tmp": 1,
+	// The text of the script gcloud is started through in a box: $HOME there is the
+	// box home. CuliBox itself never opens either folder.
+	"internal/toolstore/importtree.go literal .config": 1,
+	"internal/toolstore/importtree.go literal .cache":  1,
 }
 
 func TestOutOfRootLocationsAreAllowlisted(t *testing.T) {

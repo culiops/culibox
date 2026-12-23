@@ -296,7 +296,7 @@ function accContainment(c, s) {
   cells.appendChild(tier);
   cells.appendChild(accCell("Workspace", c.workspace ? [accEl("span", "mono t-sm", shortPath(c.workspace))] : "—", c.workspace));
   const n = c.network;
-  // "Websites" (spec §6 words table, F12): the box reaches only the listed ones, or any public website.
+  // "Websites" (spec §6, F12): the box reaches only the listed ones, or any public website.
   const net = !n.mode ? "no egress control"
     : n.mode === "open" ? "any public website · " + n.denied + " denied"
       : "listed only · " + n.allowed + " allowed · " + n.denied + " denied";
@@ -346,6 +346,7 @@ function accContainment(c, s) {
     if (c.dropped) nodes.push(accEl("div", "t-md mcp-rest", c.dropped.v));
     kv("Left out of the box", nodes, "", true);
   } else if (c.dropped) kv("Left out of the box", c.dropped.v);
+  if (c.shadowed) kv("Tools", c.shadowed.v); // tool_shadow: in the box, so not under "Left out"
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);
   if (c.hostOwnLogin) kv(c.hostOwnLogin.k, c.hostOwnLogin.v);
   if (c.locked) kv("Locked files", c.locked.v);

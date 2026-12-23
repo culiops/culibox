@@ -64,7 +64,7 @@ class Node {
   }
   contains(n) { for (let x = n; x; x = x.parent) if (x === this) return true; return false; }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-  focus() { this.doc.activeElement = this; }
+  focus(opts) { this.doc.activeElement = this; this.focusOpts = opts; }
   click() { if (this.onclick) this.onclick({ target: this }); }
   // A layout box: what a test sets in `rect` (a stage on screen), else the origin and the client size.
   getBoundingClientRect() {

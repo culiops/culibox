@@ -35,6 +35,9 @@ type sessionMeta struct {
 	// adoption time, not the start. In memory only, between reconcile and
 	// reattach.
 	createdGuessed bool
+	// ToolsUnknown marks the same orphan for good: its box may have any version of
+	// the tool store mounted, and no later record can say which (KeepsTool).
+	ToolsUnknown bool `json:"tools_unknown,omitempty"`
 	// Runtime is the tier the session was spawned under (box|host). It must
 	// survive a restart: without it, reconcile cannot tell which reattached
 	// sessions still own a box, and the orphan reaper would stop boxes out from
@@ -151,6 +154,11 @@ type sessionMeta struct {
 	// after a restart and once they are out of the Library (holdToolFolders).
 	// Records from before lack them and read as none.
 	ToolFolders []string `json:"tool_folders,omitempty"`
+	// Tools are the tool versions the session's box has mounted
+	// (library.ToolVersion.String), fixed at spawn: the tool store keeps them for
+	// as long as the session runs (KeepsTool). Records from before lack them and
+	// read as none.
+	Tools []string `json:"tools,omitempty"`
 	// WorkspaceRoot is Info.WorkspaceRoot as computed at spawn. Records from
 	// before it lack it and have it computed once at load.
 	WorkspaceRoot string `json:"workspace_root,omitempty"`

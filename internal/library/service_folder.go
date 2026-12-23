@@ -410,17 +410,14 @@ func (s *Service) addFolder(ctx context.Context, c *check, p AddPick, actor stri
 	return []Entry{added}, nil
 }
 
-// Remove is Store.Remove, and lets go of the folder of a folder entry. Both
+// removeFolder is Store.Remove of a folder entry, and lets go of its folder. Both
 // happen under s.mu, as an add's store write and Commit do: otherwise a folder
 // added again in between would lose its protection.
-func (s *Service) Remove(k Kind, name, actor string) error {
-	if k != KindFolder {
-		return s.st.Remove(k, name, actor)
-	}
+func (s *Service) removeFolder(name, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.st.Get(k, name)
-	err := s.st.Remove(k, name, actor)
+	e, ok := s.st.Get(KindFolder, name)
+	err := s.st.Remove(KindFolder, name, actor)
 	// The list decides, not err: the store can fail after the entry is gone, and
 	// a list edited by hand can hold the folder under a second name.
 	inUse := slices.ContainsFunc(s.st.List(), func(o Entry) bool { return o.Kind == KindFolder && o.Source.Path == e.Source.Path })

@@ -24,6 +24,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/toolstore"
 )
 
 // Texts of a refusal the service makes. Each is one constant so the founder
@@ -40,6 +41,8 @@ const (
 	// plural ("skills", "MCP servers"). It is true whether the library is
 	// full or this add would pass the limit.
 	TooManyFormat = "The library can keep at most %d added %s. Remove some and try again."
+	// ListNotReadText is ErrListNotRead's.
+	ListNotReadText = "CuliBox found a library list on disk that it has not read. Restart CuliBox, then try again."
 	// NothingPickedText is for an add that names no skill.
 	NothingPickedText = "Tick at least one skill to add."
 	// NotInCheckText is for a pick that is not in the check.
@@ -110,6 +113,8 @@ type CheckResult struct {
 	Source  string   `json:"source,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
+	// Tool is the check of a download (service_tool_check.go).
+	Tool *CheckTool `json:"tool,omitempty"`
 	// Folder is a folder check's view of its folder.
 	Folder *FolderCheck `json:"folder,omitempty"`
 }
@@ -174,6 +179,9 @@ type AddPick struct {
 	// Token is the name of the token entry to send, for a check that asks for
 	// a token (Auth "bearer"); empty otherwise.
 	Token string
+	// Version and Programs, by name, are of a download that becomes a tool.
+	Version  string
+	Programs []string
 }
 
 // stagedSkill is one skill of a staged check; its files are in
@@ -199,6 +207,8 @@ type check struct {
 	auth string
 	// from is set for a check made from this machine's setup (service_host.go).
 	from *hostFrom
+	// tool is set for the check of a download (service_tool_check.go).
+	tool *toolCheck
 	// folder is set for a folder check (service_folder.go). It is never changed.
 	folder *stagedFolder
 }
@@ -234,6 +244,19 @@ type Service struct {
 	host func() bundle.HostSetup
 	// testBeforeHostCopy, when set, runs just before a host check copies.
 	testBeforeHostCopy func()
+
+	// The tool store (SetTools; service_tool.go) and what is known of it, guarded
+	// by mu. fileProbe is probeFile, a field for the tests.
+	tools       *Tools
+	toolClaims  map[string]bool // the tools being changed
+	toolArch    toolstore.Arch  // the box image's processor, asked at toolArchAt
+	toolArchAt  time.Time
+	toolArchAsk chan struct{} // closed when the question that runs is answered
+	toolFault   string        // why state.json cannot be read, as last logged
+	toolHas     chan struct{} // holds one entry while the image is asked for programs (boxHas)
+	toolOrphans []string      // what the last sweep of the tools logged
+	fileProbe   func(ctx context.Context, a Address, c *http.Client) bool
+
 	// folders is what the checks of a folder need (SetFolderEnv), guarded by mu;
 	// nil until set.
 	folders *folderHooks
@@ -266,6 +289,7 @@ func NewService(st *Store, f Fetcher, client func(host string) *http.Client, dat
 		s.client = func(host string) *http.Client { return egress.PinnedClient(host, d, probeClientTimeout) }
 	}
 	s.probe = Probe
+	s.fileProbe = probeFile
 	s.skills = f.Skills
 	s.market = f.Marketplace
 	s.plugin = f.Plugin
@@ -338,6 +362,11 @@ func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 	}
 	if err != nil {
 		var ref *Refusal
+		if t := s.toolset(); t != nil && errors.As(err, &ref) && ref.Code == "not_found" {
+			if d, ok := s.asDownload(ctx, a); ok {
+				return s.checkDownload(ctx, t, a, d, r)
+			}
+		}
 		if !errors.As(err, &ref) || ref.Code != "needs_sign_in" {
 			return CheckResult{}, failure(ctx, err)
 		}
@@ -383,9 +412,7 @@ func (s *Service) stage(c *check) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checks[c.id] = c
-	for len(s.checks) > maxChecks {
-		s.dropOldestLocked()
-	}
+	s.dropExtraLocked()
 }
 
 // takeSlot reserves one of the maxChecksInFlight places, or reports none free.
@@ -407,11 +434,13 @@ func (s *Service) freeSlot() {
 
 func errBusy() *Refusal { return &Refusal{Code: "busy", Text: BusyText} }
 
-// dropOldestLocked removes the oldest check and its staged files.
+// dropOldestLocked removes the oldest check that is not busy, and its staged files.
+// With only busy ones it does nothing, so no caller may loop until it did: use
+// dropExtraLocked.
 func (s *Service) dropOldestLocked() {
 	var old *check
 	for _, c := range s.checks {
-		if old == nil || c.at.Before(old.at) {
+		if !c.busy() && (old == nil || c.at.Before(old.at)) {
 			old = c
 		}
 	}
@@ -422,6 +451,9 @@ func (s *Service) dropOldestLocked() {
 
 func (s *Service) dropLocked(c *check) {
 	delete(s.checks, c.id)
+	if c.tool != nil && s.tools != nil {
+		s.tools.dropTool(c.tool.job)
+	}
 	if c.kind == KindSkill || c.kind == KindPlugin {
 		s.removeRel(path.Join(stagingDir, c.id))
 	}
@@ -617,6 +649,8 @@ func refuseTooMany(k Kind) *Refusal {
 		word = "plugins"
 	case KindApp:
 		word = "apps"
+	case KindTool:
+		word = "tools"
 	case KindFolder:
 		word = "folders"
 	case KindSkill:
@@ -654,10 +688,14 @@ func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor stri
 		s.mu.Unlock()
 		return nil, ErrCheckExpired
 	}
-	if s.now().Sub(c.at) > checkTTL {
+	if s.expiredLocked(c) {
 		s.dropLocked(c)
 		s.mu.Unlock()
 		return nil, ErrCheckExpired
+	}
+	if c.tool != nil {
+		s.mu.Unlock()
+		return s.addTool(ctx, checkID, p, actor)
 	}
 	if c.kind == KindMCP && c.auth == AuthBearer {
 		// The server is asked without s.mu held; addBearer works on a copy and
@@ -677,8 +715,9 @@ func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor stri
 		return s.addMCP(c, p, actor)
 	case KindPlugin:
 		return s.addPlugin(c, p, actor)
-	case KindApp:
-		// A check is never staged for an app; refuse rather than add skills.
+	case KindApp, KindTool:
+		// No check is staged for an app, and a tool's has left above; refuse
+		// rather than add skills.
 		return nil, errNotFound()
 	}
 	return s.addSkills(c, p, actor)
@@ -790,7 +829,7 @@ func (s *Service) StagedFile(ctx context.Context, checkID, rel string) ([]byte, 
 	c, ok := s.checks[checkID]
 	var live bool
 	if ok {
-		if s.now().Sub(c.at) > checkTTL {
+		if s.expiredLocked(c) {
 			s.dropLocked(c)
 		} else {
 			live = true
@@ -953,7 +992,7 @@ func (s *Service) Sweep() {
 	defer s.mu.Unlock()
 	now := s.now()
 	for _, c := range s.checks {
-		if now.Sub(c.at) > checkTTL {
+		if s.expiredLocked(c) {
 			s.dropLocked(c)
 		}
 	}

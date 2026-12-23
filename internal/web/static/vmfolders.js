@@ -1,6 +1,6 @@
 "use strict";
 
-// Settings > VM folders (#70, UI plan: frames M9.1-M9.5, M9.9b of the locked M9 design). The folders on this Mac the box VM can
+// Settings > VM folders (#70; frames M9.1-M9.5, M9.9b of the locked M9 design). The folders on this Mac the box VM can
 // see: the list, the read & write / read only switch, the add card (a live dry run under the field) and Remove (one step, or
 // the in-row warning when a profile uses the folder). Add, remove and the switch save the list at once; only Apply touches the
 // VM (a later task). macOS only: the nav button is hidden unless /api/meta says vm_folders.
@@ -139,8 +139,8 @@ function vmfStrip(view, n) {
     if (view.removed > 0) parts.push(view.removed + " removed");
     if (view.switched > 0) parts.push(view.switched + " switched");
     // A folder of CuliBox's own that the VM lacks (set up by an older build) is an apply the user's list does not show.
-    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once so boxes get their Library skills and MCP servers." :
-      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also gives boxes their Library skills and MCP servers." : "");
+    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once so boxes get their Library skills, MCP servers and tools." :
+      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also gives boxes their Library skills, MCP servers and tools." : "");
     return { dot: false, status: "Changes not applied yet", detail, action: "Apply (restart box VM)" };
   }
   return null;
@@ -593,7 +593,7 @@ function vmfPaint() {
   vmfSyncHead();
 }
 
-// ---- the phone's layout (#70 Task 16): the current mobile style, a list of cards, the footer holds the actions ---------------
+// ---- the phone's layout (#70): the current mobile style, a list of cards, the footer holds the actions ---------------
 
 function vmfPaintPhone(main, kids, pm, prog) {
   const j = vmfJob();
@@ -882,7 +882,7 @@ function vmfBuildCard(path, mode, from) {
   const browse = vmfBtn("Browse…", "btn", () => { input.focus(); setTimeout(() => { if (vmfCard && vmfCard.picker) vmfCard.picker.open(); }, 0); });
   const row = vmfEl("div", "vmf-inrow");
   // The phone has no Browse… and no directory list: the list is a fixed overlay that would sit on the message under the field, and a
-  // phone types a path or pastes one. The dry run under the field still answers (stated in the Task 16 report).
+  // phone types a path or pastes one. The dry run under the field still answers (a known limit).
   if (phone) {
     for (const a of ["role", "aria-expanded", "aria-autocomplete", "aria-controls"]) input.removeAttribute(a); // no list to control
     row.append(input);

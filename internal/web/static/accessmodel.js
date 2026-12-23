@@ -99,6 +99,7 @@ function mcpLeftOutWord(n) {
 // R14: the Library's skill drops. Words for the line after "<name> \u2014 " and the summary word, each in one place [R12].
 const ACC_HOST_SKILL_LINE = "your own Claude setup has a skill with this name"; // R7: the host's copy wins
 const ACC_NOT_IN_LIBRARY_LINE = "is not in the library"; // R8: a config.json project names an entry the library lacks
+const ACC_TOOL_MISSING_LINE = "not installed yet"; // 3b: the project turns on a tool that is not installed
 const ACC_STORE_LOCKED_LINE = "credential store locked"; // 1b: a Library server's token is in the store and the store is locked
 const ACC_VM_NOT_SHARED_LINE = "needs a box VM restart first: press Apply in Settings \u203a VM folders"; // #438: a Mac VM set up before the Library folder was shared
 const ACC_SKILL_LEFT_OUT_ONE = "1 skill left out";
@@ -252,6 +253,13 @@ const ACC_FOLDER_WRITABLE_LINE = "a box can change its folder";
 const ACC_FOLDER_NOT_SHARED_LINE = "its folder is not shared with the box VM";
 const ACC_FOLDER_OVERLAP_LINE = "this project can already read its folder";
 
+// A tool of the Library (3b). A shadowed program's words name it, so the server sends them (the drop's reason). ACC_TOOL_SHADOW_LINE
+// stands in where there are none: the tool loads, so it must never read as left out.
+const ACC_TOOL_FAILED_LINE = "install failed";
+const ACC_TOOL_ARCH_LINE = "not available for this computer's processor";
+const ACC_TOOL_CAP_LINE = "a box can take at most 32 tool folders";
+const ACC_TOOL_SHADOW_LINE = "a program of the same name is used";
+
 // accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
 const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
 
@@ -280,6 +288,12 @@ function mcpLineText(it, listed) {
     case "pipe_cap": return name + " \u2014 " + ACC_PIPE_CAP_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
+    case "tool_missing": return name + " \u2014 " + ACC_TOOL_MISSING_LINE;
+    case "tool_failed": return name + " \u2014 " + ACC_TOOL_FAILED_LINE;
+    case "tool_arch": return name + " \u2014 " + ACC_TOOL_ARCH_LINE;
+    case "tool_cap": return name + " \u2014 " + ACC_TOOL_CAP_LINE;
+    case "tool_shadow": return name + " \u2014 " + (it.reason || ACC_TOOL_SHADOW_LINE);
+    case "plugin_server": // the fallback of a plugin's server: its own reason is not for this line
     case "image": return name + " \u2014 not available in this box";
     case "vm_not_shared": return name + " \u2014 " + ACC_VM_NOT_SHARED_LINE;
     case "folder_gone": return name + " \u2014 " + ACC_FOLDER_GONE_LINE;
@@ -287,7 +301,7 @@ function mcpLineText(it, listed) {
     case "folder_not_shared": return name + " \u2014 " + ACC_FOLDER_NOT_SHARED_LINE;
     case "folder_overlap": return name + " \u2014 " + ACC_FOLDER_OVERLAP_LINE;
     case "folder_unsafe": return name + " \u2014 " + (it.reason || "not available in this box");
-    default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
+    default: return name + " \u2014 " + (it.reason || "not available in this box"); // a code this page does not know (a newer server): its words
   }
 }
 
@@ -321,7 +335,7 @@ function mcpLeftOutLines(items, p, project) {
     const entry = typeof d.entry === "string" ? d.entry : "";
     const shown = accPluginServer(d);
     const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "",
-      reason: (d.code === "token_kind" || d.code === "folder_unsafe") && typeof d.reason === "string" ? d.reason : "" };
+      reason: typeof d.reason === "string" ? d.reason : "" }; // mcpLineText reads it for the codes whose words are the server's
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library
@@ -550,7 +564,7 @@ function accRow(c, o) {
     scope: live ? "write (elevated)" : b && b.full ? "full access" : "read",
     mode: c.mode === "sso_direct" ? "sso_direct" : "",
     sso: accSSO(c, aws),
-    // U3: what the connection's recorded sign-in says (Task 5's `signin`, the browser's reply only), as the New session
+    // U3: what the connection's recorded sign-in says (its `signin`, the browser's reply only), as the New session
     // reach box words it: null when there is nothing to say (a legacy binding, static keys, a reply for a token holder).
     ssoWhen: accDep("ssoSignInWhen", "./elevation.js")(signin, nowMs),
     last: stats ? (t ? hhmm(stats.last_mint) : "never") : "",
@@ -590,6 +604,7 @@ function accessModel(o) {
   // A box session's coded MCP drops are lines of their own (#409); dropsRow keeps the rest as its text.
   const mcp = tier === "box" ? mcpLeftOutLines(s.bundle_drops, meta.profile, s.agent) : null;
   const drops = accDep("dropsRow", "./steerrail.js")(s, { skipCoded: mcp !== null });
+  const shadowed = accDep("shadowRow", "./steerrail.js")(s);
   const locked = accDep("lockedRow", "./steerrail.js")(s);
   const guard = accDep("guardRow", "./steerrail.js")(s);
   const policy = accDep("policyRow", "./steerrail.js")(s);
@@ -613,6 +628,7 @@ function accessModel(o) {
     clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
     mcp,
     dropped: drops || null,
+    shadowed: shadowed || null,
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,
     locked: locked || null,

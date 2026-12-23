@@ -55,6 +55,7 @@ import (
 	"github.com/culiops/culibox/internal/storerefs"
 	"github.com/culiops/culibox/internal/terminal"
 	"github.com/culiops/culibox/internal/tokendetect"
+	"github.com/culiops/culibox/internal/toolstore"
 	"github.com/culiops/culibox/internal/web"
 	"github.com/culiops/culibox/internal/wsroots"
 )
@@ -736,7 +737,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// them (boxvm.DataMounts); a VM set up before that gets a box without the
 	// Library folder (its entries left out, with the reason) until it is applied.
 	libSessions.Shared = layer.dataShared()
-	var stopLibrarySweep, stopLibraryUpdates func()
+	var stopLibrarySweep, stopLibraryUpdates, stopLibraryTools func()
+	var libTools web.LibraryToolService
 	if libErr != nil {
 		// A store that cannot open leaves the Library off: no routes, and a
 		// spawn gets no Library content (only the start note's second sentence).
@@ -748,6 +750,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// The daily look at each skill's source: it keeps the update bookkeeping
 		// and stores candidates that waited; it never switches a version.
 		stopLibraryUpdates = startLibraryUpdates(cfg, libStore, libSvc.Fetcher(), log.Printf)
+		libTools, stopLibraryTools = wireLibraryTools(libSvc, mgr, layer, cfg.BoxImageOrDefault(), cfg.BoxInstance(), web.LibraryToolAudit(storeAudit), toolstore.DockerExec)
 	}
 
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
@@ -1094,7 +1097,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	vmShares := layer.sharesFunc() // the box VM's live folder list; nil without a VM
 	pm.SetShares(vmShares)
 	if layer != nil && layer.vm != nil {
-		layer.vm.SetDataMountsHook(vmDataMountsHook(vmAuditOf(storeAudit)))
+		layer.vm.SetDataMountsHook(vmDataMountsHook(layer.vm.Config().Root, vmAuditOf(storeAudit)))
 	}
 	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, mgr.List, vmAuditOf(storeAudit))
 	if vmFolders == nil && uidemoVMFolders != nil {
@@ -1301,7 +1304,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), brokerSvc != nil)
+		srv.LibraryTools = libTools
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), newPreviewTools(mgr.StoreTools()), brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {
@@ -1544,6 +1548,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StopBroker:       stopBroker,
 
 		StopLibraryUpdates: stopLibraryUpdates,
+		StopLibraryTools:   stopLibraryTools,
 		ShutdownHTTP: func(ctx context.Context) error {
 			// The reader closes after the drain, so no request reads a closed handle.
 			err := httpSrv.Shutdown(ctx)

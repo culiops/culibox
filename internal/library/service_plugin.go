@@ -28,6 +28,9 @@ const pluginDescriptionMax = 200
 type CheckRequest struct {
 	Address, Plugin string
 	Skills          bool
+	// Fingerprint is of a download: the fingerprint itself, or the address of the
+	// publisher's list of them. Actor is who asks, for the audit rows of its check.
+	Fingerprint, Actor string
 }
 
 // stagedPlugin is the plugin of a staged check; its files are in

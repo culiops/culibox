@@ -1,0 +1,50 @@
+# Weekly check: is a pin of a shipped tool (internal/library/shipped_tools.go)
+# behind the latest stable release that is at least 14 days old? gcloud's pin is
+# behind only when the newest version in Google's components manifest is some
+# major versions ahead (gcloud_majors in the script).
+#
+# It only REPORTS. While a pin is behind it keeps one issue open with the offered
+# version and GitHub's digests; once none is, it closes that issue. It never edits
+# a file, commits, pushes, builds or downloads a tool: a tool runs inside a box,
+# so a bump is a reviewed human change. The work is scripts/ci/shipped-tools.sh
+# (tested offline by scripts/ci/shipped-tools_test.sh).
+#
+# Supply chain (docker/culibox/workflow_test.go guards this):
+#   - every action is pinned by full commit SHA, the release in a comment
+#   - no pull-request trigger of any kind
+#   - GITHUB_TOKEN is read-only except the issues write grant in the one job
+#   - nothing from a release is expanded into a script here, and the script
+#     matches versions, dates and digests against strict patterns
+name: shipped-tools
+
+on:
+  schedule:
+    # Mondays 02:47 UTC (off the hour, when scheduled runs queue less).
+    - cron: "47 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shipped-tools
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the shipped pins with their releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/ci/shipped-tools.sh -i

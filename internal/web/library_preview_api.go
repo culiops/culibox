@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/account"
@@ -29,10 +30,13 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
-	// Reason is sent only for the two codes a line cannot word by themselves:
-	// bundle.CodeTokenKind (a shipped entry's fixed text, the CLI route) and
-	// bundle.CodeFolderUnsafe (what is wrong with the folder). Every other code
-	// is worded by the page.
+	// Reason is sent only for the six codes a line cannot word by themselves:
+	// bundle.CodeTokenKind (a shipped entry's fixed text, the CLI route),
+	// bundle.CodeFolderUnsafe (what is wrong with the folder),
+	// bundle.CodeToolShadow (which program another one hides),
+	// bundle.CodeToolUnknown (why nothing is known of the tool), and
+	// bundle.CodeToolGone and bundle.CodeServerTool (which tool the server runs
+	// from). Every other code is worded by the page.
 	Reason string `json:"reason,omitempty"`
 	// Plugin is true for a server a plugin brings that was left out when the
 	// session was composed (kind stays "mcp", entry is the plugin): it is that
@@ -64,6 +68,13 @@ type previewFolderView struct {
 	Programs []string `json:"programs"`
 }
 
+// previewToolView is a tool of the tool store that loads: its entry and the names
+// of its programs, never where it is on this machine.
+type previewToolView struct {
+	Name     string   `json:"name"`
+	Programs []string `json:"programs"`
+}
+
 // libraryPreviewView is the reply of GET /api/profiles/{name}/library. Remote
 // is sent only when an entry that needs a token loads, so a reply without one
 // reads as it always did.
@@ -73,7 +84,9 @@ type libraryPreviewView struct {
 	// Plugins are the plugins that load, sent only when one does.
 	Plugins []string `json:"plugins,omitempty"`
 	// Folders are the folders of programs that load, sent only when one does.
-	Folders []previewFolderView  `json:"folders,omitempty"`
+	Folders []previewFolderView `json:"folders,omitempty"`
+	// Tools are the tools that load, sent only when one does.
+	Tools   []previewToolView    `json:"tools,omitempty"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
 	// NotCarried is sent only for an account named in the Library's record
@@ -158,6 +171,9 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 	for _, f := range pv.Folders {
 		out.Folders = append(out.Folders, previewFolderView{Name: f.Name, Programs: append([]string{}, f.Programs...)})
 	}
+	for _, t := range pv.Tools {
+		out.Tools = append(out.Tools, previewToolView{Name: t.Name, Programs: append([]string{}, t.Programs...)})
+	}
 	for _, g := range pv.Remote {
 		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})
 	}
@@ -168,7 +184,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		v := libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
 			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)}
-		if d.Code == bundle.CodeTokenKind || d.Code == bundle.CodeFolderUnsafe {
+		if slices.Contains([]string{bundle.CodeTokenKind, bundle.CodeFolderUnsafe, bundle.CodeToolShadow, bundle.CodeToolUnknown, bundle.CodeToolGone, bundle.CodeServerTool}, d.Code) {
 			v.Reason = d.Reason
 		}
 		out.LeftOut = append(out.LeftOut, v)

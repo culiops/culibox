@@ -1,5 +1,5 @@
 "use strict";
-// accesstab.js: the Access view on the kit (UI plan 6, frames M6.3 and M6.4; #176), against the shared fake DOM (the
+// accesstab.js: the Access view on the kit (#176), against the shared fake DOM (the
 // repo has no jsdom). The page's real accessmodel.js, sessionrow.js, steerrail.js, elevation.js and elevbanner.js run
 // beside it, so the rows are the model's own; app.js and the pane (tabs.js) are stand-ins. Fixtures use made-up ids
 // (111122223333, culipulse-prod, agent-ops-read), never a real account.
@@ -2129,7 +2129,7 @@ test("MCP lines: the host is its own span for not_allowed, port and local, and n
   const hosts = p.host.querySelectorAll(".mcp-line").map((l) => l.querySelectorAll(".mcp-host").map((h) => h.textContent));
   assert.deepStrictEqual(hosts, [["mcp.example-kb.com"], ["h.example.com"], ["10.0.0.5"], [], [], []]);
   assert.strictEqual(p.host.querySelectorAll(".mcp-line")[0].textContent.startsWith("kb \u2014 mcp.example-kb.com is not allowed"), true);
-  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 not available in this box");
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 r", "a code this page does not know says the server's words");
 });
 
 test("MCP lines: a project saved as Host that holds a credential still gets Allow in the Access tab (#409)", async () => {
@@ -2137,7 +2137,7 @@ test("MCP lines: a project saved as Host that holds a credential still gets Allo
   assert.ok(mcpAllow(p.host, 0));
 });
 
-// ---- Task 23 (R14): the Library's drops under "Left out of the box" ------------------------------------------------------
+// ---- The Library's drops under "Left out of the box" ------------------------------------------------------
 
 test("Left out of the box: a credential drop shows its provider label, a not_allowed drop keeps Allow; a coded skill drop is text, not a line", async () => {
   const p = await mountMCP([
@@ -2200,4 +2200,18 @@ test("Choose tokens says why it could not open: the project's unsaved changes, o
   chooseBtn(phone.host).click();
   await tick();
   assert.deepStrictEqual(calls, ["phone work"]);
+});
+
+// ---- Library 3b: a shadowed program is not something left out ------------------------------------------------------------
+
+test("a tool_shadow is a Tools line of its own, never under Left out of the box", async () => {
+  const shadow = { kind: "tool", name: "terragrunt", code: "tool_shadow", reason: "the box's own kubectl is used" };
+  const only = await mountMCP([shadow]);
+  assert.strictEqual(kvOf(only.host, "Left out of the box"), null);
+  assert.strictEqual(kvOf(only.host, "Tools").textContent, "terragrunt — the box's own kubectl is used");
+  const both = await mountMCP([shadow, { kind: "tool", name: "sops", code: "tool_missing" }, MCPD("kb", "mcp.example-kb.com")]);
+  const out = kvOf(both.host, "Left out of the box").textContent;
+  assert.ok(out.includes("sops — not installed yet") && !out.includes("terragrunt"), out);
+  assert.strictEqual(kvOf(both.host, "Tools").textContent, "terragrunt — the box's own kubectl is used");
+  assert.strictEqual(kvOf((await mountMCP([LOCAL_STDIO])).host, "Tools"), null);
 });

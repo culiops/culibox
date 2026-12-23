@@ -354,11 +354,12 @@ type fakeLibHooks struct {
 	bs        config.Bindings
 	broker    bool
 	pluginsAt string
+	tools     map[string]library.MCPTool
 	set       library.SessionSet
 }
 
-func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool, pluginsAt string) library.SessionSet {
-	f.picks, f.bs, f.broker, f.pluginsAt = p, bs, broker, pluginsAt
+func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool, pluginsAt string, tools map[string]library.MCPTool) library.SessionSet {
+	f.picks, f.bs, f.broker, f.pluginsAt, f.tools = p, bs, broker, pluginsAt, tools
 	return f.set
 }
 func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
@@ -370,7 +371,7 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	var drafted config.AgentConfig
 	bs := config.Bindings{Tokens: []config.StaticToken{{Name: "tok"}}}
 	var src session.LibraryPreviewer // the bundle is off: a nil interface
-	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src, nil, true)
+	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src, nil, nil, true)
 	p := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: "skill", Name: "pre-flight"}}}
 	pv, err := f("p", account.Resolved{IsDefault: true}, p)
 	if err != nil {
@@ -382,7 +383,7 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" || !h.broker {
 		t.Errorf("preview = %+v, broker %v", pv, h.broker)
 	}
-	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return bs }, h, src, nil, false)("p", account.Resolved{IsDefault: true}, p); err != nil || h.broker {
+	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return bs }, h, src, nil, nil, false)("p", account.Resolved{IsDefault: true}, p); err != nil || h.broker {
 		t.Errorf("without a broker: %v, broker %v", err, h.broker)
 	}
 }
@@ -492,7 +493,9 @@ func TestLibraryWireStoreLocked(t *testing.T) {
 	var locked atomic.Bool
 	hooks := newLibraryHooks(st, sess, libraryTokenFunc(&holder), locked.Load)
 	picks := []config.LibraryPick{{Kind: "mcp", Name: "kb"}}
-	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true, "") }
+	resolve := func() library.SessionSet {
+		return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true, "", nil)
+	}
 	drop := func(s library.SessionSet) string {
 		if len(s.Drops) != 1 {
 			return ""

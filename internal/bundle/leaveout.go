@@ -17,10 +17,10 @@ type ReachVerdict struct {
 
 // Codes of a Library drop (a Library entry a session could not get). They sit
 // beside the reach codes: a coded drop shows in New session. A Library drop
-// carries Kind "mcp", "skill", "plugin" or "folder". A plugin's server left out when the
-// picks are resolved is Kind "plugin", named "<plugin>/<server>"; one left out
-// when the session's servers are composed (image, reach, replaced) is Kind
-// "mcp", named as composed, with the plugin as its Entry.
+// carries Kind "mcp", "skill", "plugin", "folder" or "tool". A plugin's server left out
+// when the picks are resolved is Kind "plugin", named "<plugin>/<server>"; one
+// left out when the session's servers are composed (image, reach, replaced) is
+// Kind "mcp", named as composed, with the plugin as its Entry.
 const (
 	CodeCredential    = "credential"     // no token of the entry's provider is bound, or none may go to its host
 	CodeTokenChoice   = "token_choice"   // more than one is bound and the pick names none
@@ -47,6 +47,23 @@ const (
 	CodeFolderNotShared = "folder_not_shared" // macOS: the box VM does not see it
 	CodeFolderUnsafe    = "folder_unsafe"     // every other rule; the drop's reason says which
 	CodeFolderOverlap   = "folder_overlap"    // it is, is in or holds a folder the project reads
+)
+
+// Codes of a tool of the tool store a session could not get (Kind "tool"); see
+// ToolDrop.
+const (
+	CodeToolMissing = "tool_missing" // it is not installed
+	CodeToolFailed  = "tool_failed"  // its last install failed
+	CodeToolArch    = "tool_arch"    // it has no download for the box image's processor
+	CodeToolUnknown = "tool_unknown" // CuliBox cannot say how it stands; the words say why
+	CodeToolGone    = "tool_gone"    // an MCP server runs from it, and it is not in the Library any more
+	CodeServerTool  = "server_tool"  // an MCP server runs from it, and it is not ready; the words name it and say why
+)
+
+// Codes that a tool and a folder of programs share.
+const (
+	CodeToolShadow = "tool_shadow" // it loads, but another program of the name runs; see ToolShadowDrop
+	CodeToolCap    = "tool_cap"    // the box's path has as many folders as it can; see ToolCapDrop
 )
 
 // ReasonFolderUnsafeFmt is the words for CodeFolderUnsafe, without the entry's
@@ -76,6 +93,43 @@ func FolderDrop(name, code, why string) Drop {
 		d.Reason = "this project can already read its folder"
 	}
 	return d
+}
+
+// ToolDrop is the drop for a tool left out, in the words of its code. Those of
+// CodeToolGone are for the server that runs from the tool.
+func ToolDrop(name, code string) Drop {
+	d := Drop{Kind: "tool", Name: name, Code: code, Entry: name}
+	switch code {
+	case CodeToolMissing:
+		d.Reason = "not installed yet"
+	case CodeToolFailed:
+		d.Reason = "install failed"
+	case CodeToolArch:
+		d.Reason = "not available for this computer's processor"
+	case CodeToolGone:
+		d.Reason = fmt.Sprintf("its tool %s is no longer in your Library; add it again, or remove this server", name)
+	}
+	return d
+}
+
+// ToolShadowDrop is the line for a program of a tool or a folder of programs
+// (kind) that never runs by its name, because one before it on the box's path has
+// the name. Nothing is left out: the entry's other programs run.
+func ToolShadowDrop(kind, name, program string) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolShadow, Entry: name, Reason: fmt.Sprintf("the box's own %s is used", program)}
+}
+
+// ToolOtherDrop is ToolShadowDrop when the program that runs is another entry's:
+// a tool or a folder that comes before it on the path. program and winner are
+// checked names, not text of a folder.
+func ToolOtherDrop(kind, name, program, winner string) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolShadow, Entry: name, Reason: fmt.Sprintf("%s from %s is used", program, winner)}
+}
+
+// ToolCapDrop is the drop for a tool or a folder of programs (kind) past the most
+// folders a box's path takes.
+func ToolCapDrop(kind, name string, most int) Drop {
+	return Drop{Kind: kind, Name: name, Code: CodeToolCap, Entry: name, Reason: fmt.Sprintf("a box can take at most %d tool folders", most)}
 }
 
 // Reach answers whether a box can connect to a remote MCP server's url.

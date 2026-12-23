@@ -69,11 +69,15 @@ func PipeArgs(entry string) []string {
 // PluginsAt is the in-box folder that holds the session's plugin copies, one
 // folder per plugin (PluginRoot): a plugin's server is composed with the path of
 // its own folder in place of ${CLAUDE_PLUGIN_ROOT}.
+//
+// MCPTools is SessionTools.MCP of the check that names the session's box: a server
+// that runs from a tool runs from the version that box mounts, and from no other.
 type ResolveEnv struct {
 	Tokens      func() []config.StaticToken
 	StoreLocked func() bool
 	Broker      bool
 	PluginsAt   string
+	MCPTools    map[string]MCPTool
 }
 
 // MaxServerName is the longest server name CuliBox derives from an entry and a
@@ -168,6 +172,11 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 		if kind == KindFolder {
 			// A folder adds no server, skill or plugin. The session's tool path
 			// part composes it, and says so when its entry is gone.
+			continue
+		}
+		if kind == KindTool {
+			// A tool adds no server, skill or plugin either: ResolveTools gives
+			// its mount or its line. It must never reach resolveMCP.
 			continue
 		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == kind && e.Name == p.Name })
@@ -308,6 +317,19 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 			Server: map[string]any{"type": "http", "url": e.Source.URL}})
 		return
 	}
+	if e.Source.Type == SourceTool {
+		command, drop := env.MCPTools[e.Source.Tool].command(e)
+		if drop.Code != "" {
+			s.Drops = append(s.Drops, drop)
+			return
+		}
+		if e.Needs.Provider == "" {
+			s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
+				Server: map[string]any{"type": "stdio", "command": command, "args": append([]string{}, e.Source.Args...)}})
+			return
+		}
+		e.Source.Command = command // the token's launcher runs it, as a shipped server's
+	}
 	if e.Source.Command == "" {
 		return // lives in the image and is declared there (playwright)
 	}
@@ -412,7 +434,11 @@ func (s *SessionSet) addStdio(e Entry, name, token string, byName map[string]con
 		s.Drops = append(s.Drops, NotInBox(KindMCP, name, e.Name))
 		return
 	}
-	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Probe: e.Source.Command,
+	probe := e.Source.Command
+	if e.Source.Type == SourceTool {
+		probe = "" // not a program of the image, and the store has checked it
+	}
+	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Probe: probe,
 		Token: token, Prod: byName[token].Prod,
 		Server: map[string]any{"type": "stdio", "command": launcher, "args": args}})
 }

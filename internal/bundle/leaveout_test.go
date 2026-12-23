@@ -114,3 +114,23 @@ func TestFolderDropWords(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDropWords(t *testing.T) {
+	for code, want := range map[string]string{
+		"tool_missing": "not installed yet", "tool_failed": "install failed", "tool_arch": "not available for this computer's processor",
+		"tool_gone": "its tool eksctl is no longer in your Library; add it again, or remove this server",
+	} {
+		if got := ToolDrop("eksctl", code); got != (Drop{Kind: "tool", Name: "eksctl", Entry: "eksctl", Code: code, Reason: want}) {
+			t.Errorf("%s: %+v", code, got)
+		}
+	}
+	if got := ToolShadowDrop("folder", "ops", "helm"); got != (Drop{Kind: "folder", Name: "ops", Entry: "ops", Code: "tool_shadow", Reason: "the box's own helm is used"}) {
+		t.Errorf("shadow: %+v", got)
+	}
+	if got := ToolOtherDrop("folder", "ops", "helm", "kctx"); got != (Drop{Kind: "folder", Name: "ops", Entry: "ops", Code: "tool_shadow", Reason: "helm from kctx is used"}) {
+		t.Errorf("another entry's: %+v", got)
+	}
+	if got := ToolCapDrop("tool", "z", 32); got != (Drop{Kind: "tool", Name: "z", Entry: "z", Code: "tool_cap", Reason: "a box can take at most 32 tool folders"}) {
+		t.Errorf("cap: %+v", got)
+	}
+}

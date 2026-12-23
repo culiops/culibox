@@ -49,7 +49,7 @@
   /* New session is the sidebar's own .pbtn, sized like the kit's .btn: 28px high (--h-ctl), the full width of
      the sidebar's 16px padding (m1-1). */
   #side-new { height: var(--h-ctl); padding: 0 12px; }
-  /* #340 S6 (mockups t1, t2): New session shares its row with the layout button (sidechrome.js), the palette
+  /* #340 S6: New session shares its row with the layout button (sidechrome.js), the palette
      and «. The layout menu is the kit's .menu, in flow under the button; the kit draws its surface. #sidebar
      clips (overflow: hidden), so the menu is placed against the whole row, right-aligned under « and never
      wider than the row (measured: against the 24px button it ran past the sidebar's left edge). app.css's
@@ -119,7 +119,7 @@
      shrink and ellipsize before the label does. */
   #limits-side .mtr .pc[hidden] { display: none; }
   #limits-side .mtr .limit { width: auto; flex: 0 1 auto; color: var(--fg); font-weight: var(--w-semibold); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* #340 S6 (mockups t1, t3): the cost sits on the links line, "≈ $454 today" with a dotted underline that
+  /* #340 S6: the cost sits on the links line, "≈ $454 today" with a dotted underline that
      says it has a tooltip. When both do not fit (a narrow sidebar, a long amount) the line wraps: the cost
      keeps its own line above the links and is never cut. With the cost hidden the links keep today's place. */
   #side-foot .xlinks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; row-gap: 2px; font-size: var(--t-sm); container-type: inline-size; }
@@ -246,8 +246,8 @@
   .ri.add:hover { background: var(--accent-hover); }
   /* Elevated: a red ring around the status dot (D23), whatever its colour. */
   .ri.is-elevated .dot { box-shadow: 0 0 0 2px var(--red); }
-  /* --- the system banner's slot, the stale list and the rail marker (Plan 7 Task 7, DD§A8, §B1; R17, R19) --- */
-  /* The slot sits under #side-top and above the list; empty it is [hidden]. The store banner gets its own slot below (Task 9). */
+  /* --- the system banner's slot, the stale list and the rail marker (DD§A8, §B1; R17, R19) --- */
+  /* The slot sits under #side-top and above the list; empty it is [hidden]. The store banner gets its own slot below. */
   #sys-banner-slot { flex: none; }
   #sys-banner-slot[hidden] { display: none; }
   #store-banner-slot { flex: none; }
@@ -324,7 +324,7 @@
      is gone from the desktop list; its rules stay (tests pin them): .grp-label is the kit's type (uppercase, muted;
      .is-needs amber), .grp only the spacing (12px above, 4px below, the label's text on the rows' dot edge). */
   .grp { list-style: none; padding: 12px 8px 4px; }
-  /* The process panel (#130, procpanel.js; mockups 256-130 12 and 13): non-modal, 520px, its left edge on the sidebar's
+  /* The process panel (#130, procpanel.js): non-modal, 520px, its left edge on the sidebar's
      right edge and its top level with the row, over the panes, on the kit's popover surface (.menu / #ft-menu: --panel,
      a --line border, --r-card, --e-pop). One line per process: Name (with the └ tree of a host session), PID, State,
      Mem, CPU, Age; the Name column takes what is left and ellipsizes. */
@@ -336,7 +336,7 @@
   #hl-pop td { padding: 1px 0 1px 8px; text-align: right; white-space: nowrap; vertical-align: top; }
   #hl-pop th:first-child, #hl-pop td:first-child { text-align: left; padding-left: 0; }
   #hl-pop td.hl-dn { font-family: var(--font-mono); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
-  #hl-pop td.hl-dn .hl-tr { color: var(--muted); } /* the mockup's --faint is for rules, never text (desktop-type.test.js) */
+  #hl-pop td.hl-dn .hl-tr { color: var(--muted); } /* --faint is for rules, never text (desktop-type.test.js) */
   #hl-pop td.hl-dpid, #hl-pop td.hl-dst, #hl-pop td.hl-dage { color: var(--muted); }
   #hl-pop td.hl-dst { text-align: left; }
   #hl-pop th.hl-dst { text-align: left; }
@@ -753,7 +753,7 @@
   #drawer #files-phd { display: none; }
 
   /* --- Files dock body: viewer | splitter | explorer (spec 5.4, #34) ------- */
-  /* The editor is the left column and the explorer the right one, as in the mockups. */
+  /* The editor is the left column and the explorer the right one. */
   #drawer[data-kind="files"] .dr-body { flex-direction: row; }
   #drawer:not([data-kind="files"]) .dr-tree, #drawer:not([data-kind="files"]) .dr-viewer,
   #drawer:not([data-kind="files"]) .dr-split, #drawer:not([data-kind="files"]) .dr-strip { display: none; }
@@ -786,7 +786,7 @@
   .dk-secsplit:hover, .dk-secsplit.dragging, .dk-secsplit:focus-visible {
     background: color-mix(in srgb, var(--accent) 40%, transparent);
   }
-  /* The grip (P3, mockup 5): a short accent pill on the column splitter and on the sections' divider, drawn only while the
+  /* The grip (P3): a short accent pill on the column splitter and on the sections' divider, drawn only while the
      pointer is over it, it has keyboard focus or it is being dragged (founder Q1, 2026-11-23); at rest the line is all. */
   .dr-split::after, .dk-secsplit::after {
     content: ""; position: absolute; left: 50%; top: 50%; border-radius: 2px; background: var(--accent); opacity: 0; pointer-events: none;
@@ -799,7 +799,7 @@
      auto a tree taller than the column took height from the Changes section below (rows cut, then none, the toggle painted over
      the root header). The section does not shrink either (#dock-changes). */
   #drawer .dr-tree #files-pane { flex: 1 1 0; min-width: 0; min-height: 0; }
-  /* No side padding on the body: the tree's rows run edge to edge, so a hover or the selected row spans the column (mockup B1);
+  /* No side padding on the body: the tree's rows run edge to edge, so a hover or the selected row spans the column;
      the root field above them (a host session's) keeps the 6px. */
   #drawer .dr-tree .files-body { padding: 6px 0 8px; }
   #drawer .dr-tree .ft-row { padding: 0 6px; }
@@ -864,7 +864,7 @@
   #drawer[data-noroot="1"] .dr-goto > :not(#drawer-tree-fold) { display: none; }
   #drawer[data-noroot="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
   #drawer[data-noroot="1"] #drawer-tree-fold { margin-left: auto; }
-  /* --- the explorer's Changes section and root header (spec 5.4, mockup B1) -------------------------------------------- */
+  /* --- the explorer's Changes section and root header (spec 5.4) -------------------------------------------- */
   /* The section sits between the top row and the tree and is as tall as its rows, up to 45% of the column, then its list
      scrolls (the header, toggle and branch row stay). It never shrinks for the tree: the tree is the one that gives way. Rows are the tree's size: they follow Settings' "File tree text size". */
   #dock-changes {
@@ -956,7 +956,7 @@
   /* Today's root field stays in the DOM (the picker is wired to it) and is shown only while the header is being edited. */
   #drawer .dr-tree:not([data-rootedit="1"]) .ft-row { display: none; }
   #drawer[data-noroot="1"] #dock-changes, #drawer[data-noroot="1"] .dk-roothead { display: none; }
-  /* --- the explorer's sections collapse, and a divider sets their split (P3, mockup 5) ----------------------------------- */
+  /* --- the explorer's sections collapse, and a divider sets their split (P3) ----------------------------------- */
   /* docksections.js paints the state on #drawer-tree: data-chg-shut, data-tree-shut, and --dk-chg-max (the section's cap
      the divider set; unset, today's 45%). Collapsing is these rules only: the section keeps drawing what git says, so its
      requests are the same either way. The chevron is the tree rows' own glyph, turned when open. */
@@ -977,7 +977,7 @@
   /* Collapsed Changes is its header row: the title, the count (or Updating…) and Review. */
   #drawer-tree[data-chg-shut="1"] #dock-changes > :not(.dk-chg-head) { display: none; }
   /* A collapsed tree gives its rows' room to Changes, which then runs as long as its rows, and its header sits at the
-     bottom of the column (mockup ③). With both collapsed, each header stays where it was (founder Q2, 2026-11-23). Only
+     bottom of the column. With both collapsed, each header stays where it was (founder Q2, 2026-11-23). Only
      while there is a Changes section: with none (not a repository) there is nothing to give the room to, so the tree is
      drawn and its chevron is not offered; the choice is kept for the next repository. */
   #drawer-tree[data-tree-shut="1"]:has(> #dock-changes:not([hidden])) #files-pane { display: none; }
@@ -1001,7 +1001,7 @@
   .dr-vhost { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .dr-vhost[hidden], .dr-vempty[hidden] { display: none; }
   .dr-vempty { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); padding: 18px 14px; color: var(--muted); font-size: var(--t-sm); }
-  /* --- the dock's editor tabs and breadcrumbs (spec 5.4, mockup B1) -------- */
+  /* --- the dock's editor tabs and breadcrumbs (spec 5.4) -------- */
   /* One strip per session, over the crumbs and the viewer. The tabs scroll sideways when there are more than fit
      (dockstrip.js turns a plain wheel into that); the actions area beside them (#dock-acts, the Full toggle) never
      shrinks, so nothing the bar offers is ever pushed out. With no tab the bar is not drawn, so Full mode is offered
@@ -1012,7 +1012,7 @@
   .dk-tabs { position: relative; flex: 1 1 auto; min-width: 140px; display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
   .dk-acts { flex: none; display: flex; align-items: center; gap: var(--sp-1); padding: 0 6px; }
   .dk-acts:empty { display: none; }
-  /* Full / Exit full: the kit's small button, its icon and word on one line. Exit full wears the accent border (mockup B5). Forced
+  /* Full / Exit full: the kit's small button, its icon and word on one line. Exit full wears the accent border. Forced
      Full mode has no tab-row toggle: its Show terminal is the agent strip's, shown whenever the dock is in Full mode, and two
      buttons for one action are one too many. The actions area goes with the button, so its padding is no empty gap. */
   #drawer-max { flex: none; }
@@ -1104,7 +1104,7 @@
   .dk-lock { display: none; flex: none; position: relative; width: 8px; height: 6px; margin: 5px 3px 0; border-radius: 1.5px; background: var(--muted); }
   .dk-lock::before { content: ""; position: absolute; left: 1.5px; bottom: 100%; width: 3px; height: 3px; border: 1.2px solid var(--muted); border-bottom: 0; border-radius: 3px 3px 0 0; }
   .dk-tab[data-locked="1"] .dk-lock { display: block; }
-  /* --- the editor (editortab.js, mockup B1) -------------------------------------------------------------------------- */
+  /* --- the editor (editortab.js) -------------------------------------------------------------------------- */
   /* A tab's body: a line saying why the file is read-only (only then), the editor, and the status bar. The Monaco element is the
      dock's one shared editor: it is moved into the shown tab's .dk-ed-body and fills it (Monaco lays itself out on resize). */
   .dk-ed { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
@@ -1112,20 +1112,20 @@
   .dk-ed-note[hidden], .dk-sb[hidden], .dk-vact[hidden] { display: none; }
   .dk-ed-body { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
   .dk-ed-mon { position: absolute; inset: 0; }
-  /* The conflict bar (editorsync.js, mockup B4): amber because the buffer needs the user. The sentence takes the room and wraps;
+  /* The conflict bar (editorsync.js): amber because the buffer needs the user. The sentence takes the room and wraps;
      the actions wrap under it when the dock is narrow, so none of them is ever pushed out. */
   .dk-conflict {
     flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px;
     background: var(--amber-tint); border-bottom: 1px solid color-mix(in srgb, var(--amber) 30%, transparent); font: var(--t-md)/var(--lh-md) var(--font-ui);
   }
   .dk-conflict[hidden], .dk-ed-cmp[hidden], .dk-ed-body[hidden] { display: none; }
-  /* Where the shown tab's bar stands (EditorTab.placeBar): between the tab strip and the crumbs, as in mockup B4. Empty, it has no height. */
+  /* Where the shown tab's bar stands (EditorTab.placeBar): between the tab strip and the crumbs. Empty, it has no height. */
   #dock-conflict { flex: none; }
   .dk-conflict-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
   .dk-conflict-msg { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; color: var(--fg); unicode-bidi: isolate; }
   .dk-conflict-msg b { font-weight: var(--w-semibold); }
   .dk-conflict-acts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-  /* The review bar (reviewbar.js, mockup B2): first in a dock editor while notes wait. --accent-tint, like the mockup; the sentence takes the
+  /* The review bar (reviewbar.js): first in a dock editor while notes wait. --accent-tint; the sentence takes the
      room and is cut with an ellipsis, the buttons wrap under it when the dock is narrow. The Paste button's label is "Paste to <session>",
      cut when the name is long (the title has it whole). */
   .dk-rbar {
@@ -1150,7 +1150,7 @@
   .dk-ed-cmp { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
   .dk-cmp-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 10px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); font: var(--t-xs)/var(--lh-xs) var(--font-ui); }
   .dk-cmp-body { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-  /* The Changes view's header row (editorreview.js, mockup B2): what is compared on the left (the name gives way first), and on the
+  /* The Changes view's header row (editorreview.js): what is compared on the left (the name gives way first), and on the
      right "Change N of M" with prev / next and the Mark reviewed toggle. In a narrow dock the right group drops under the left one. */
   .dk-dhead { flex: none; display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; row-gap: 2px; min-height: 30px; padding: 2px 12px; box-sizing: border-box; background: var(--bg); border-bottom: 1px solid var(--line); color: var(--muted); font: var(--t-sm)/var(--lh-sm) var(--font-ui); }
   .dk-dh-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: var(--w-medium); unicode-bidi: isolate; }
@@ -1163,7 +1163,7 @@
   .dk-dh-mark { height: 22px; padding: 0 10px; }
   .dk-dh-mark[aria-pressed="true"] { color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
   .dk-dh-mark[aria-pressed="true"]::before { content: ""; width: 8px; height: 4px; margin-right: 6px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg) translate(1px, -1px); }
-  /* The status bar (mockup B1 .esb): the branch and "Saved" on the left; Ln/Col, indentation, encoding, line ending and language on the
+  /* The status bar (.esb): the branch and "Saved" on the left; Ln/Col, indentation, encoding, line ending and language on the
      right. One 24px line that never wraps; what does not fit is cut at the left group, so the right group keeps its words. */
   .dk-sb {
     flex: none; display: flex; align-items: center; gap: 14px; height: 24px; padding: 0 12px; min-width: 0; overflow: hidden;
@@ -1237,7 +1237,7 @@
   .dk-fv-media { display: block; }
   video.dk-fv-media { flex: 1; min-height: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
   audio.dk-fv-media { width: calc(100% - 48px); max-width: 640px; margin: auto; }
-  /* The card (mockup 344-mock-fallback): the file kind's glyph (32px, no tile) beside the name and one meta line, the note under them, the buttons last. */
+  /* The card: the file kind's glyph (32px, no tile) beside the name and one meta line, the note under them, the buttons last. */
   .dk-fv-cardwrap { flex: 1; min-height: 0; overflow: auto; padding: 48px 16px 16px; }
   .dk-fv-card {
     box-sizing: border-box; width: 100%; max-width: 300px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: auto minmax(0, 1fr);
@@ -1253,7 +1253,7 @@
   .dk-fv-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
   /* The tab's own actions in the bar (the Code | Changes toggle, Follow and the ⋯): left of Full. */
   .dk-vact { flex: none; display: flex; align-items: center; gap: var(--sp-1); }
-  /* Follow (editorfollow.js): an eye and the word, a size down like the toggle beside it. On it wears the accent (mockup B1): a faint
+  /* Follow (editorfollow.js): an eye and the word, a size down like the toggle beside it. On it wears the accent: a faint
      accent fill and an accent ring over the kit's pressed look. */
   .dk-follow { flex: none; }
   .dk-follow svg { flex: none; }
@@ -1356,12 +1356,12 @@
   .dk-sec-in, .dk-sec-mon { width: 100%; height: 100%; min-width: 0; }
   .dk-ra-msg { padding: var(--sp-3) var(--sp-4); }
   /* The markdown Preview (editormd.js) fills the body the same way, and is the scroller. The document is the phone's .md-body (app.css),
-     given mockup B4's margins: 36px on the left and 28px on the right, 18px above. The pane takes the keyboard (Mod+S, the arrows),
+     with margins of its own: 36px on the left and 28px on the right, 18px above. The pane takes the keyboard (Mod+S, the arrows),
      so its ring sits inside it. */
   .dk-ed-body > .dk-md { position: absolute; inset: 0; overflow: auto; background: var(--bg); }
   .dk-md:focus-visible { outline: var(--focus); outline-offset: -2px; }
   .dk-md .md-body { padding: 18px 28px 24px 36px; }
-  /* M1 (P5, mockup 3): the preview is Inter, as the rest of the app, at the reader's size and line-height (app.css: var(--fs-md),
+  /* M1 (P5): the preview is Inter, as the rest of the app, at the reader's size and line-height (app.css: var(--fs-md),
      1.6), the same on every OS. Prose is held to a 72-character measure; tables and code blocks may use the whole width, so the
      document itself has no cap. The phone keeps app.css's look. */
   .md-body { font-family: var(--font-ui); max-width: none; }
@@ -1378,7 +1378,7 @@
   .dk-g-add { background: var(--ok); }
   .dk-g-mod { background: var(--accent); }
   .dk-g-del { margin-left: 3px; width: 7px !important; background: linear-gradient(135deg, var(--red) 50%, transparent 50%) top left / 7px 7px no-repeat; }
-  /* The selection bar (editorselbar.js, mockup B1): a Monaco content widget over the start of the selection, on --panel with the
+  /* The selection bar (editorselbar.js): a Monaco content widget over the start of the selection, on --panel with the
      kit's popover shadow. Its buttons are the kit's: Insert at prompt is the primary (.btn-primary), Copy and P3's are ghosts. The
      script stops the mousedown on it, so a press never takes the keyboard from the editor. */
   .dk-selbar {
@@ -1386,7 +1386,7 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-ctl); box-shadow: var(--e-pop);
   }
   .dk-selbar-b svg { flex: none; width: 14px; height: 14px; }
-  /* Line notes in the Changes view (editornotes.js, mockup B2). A note is a card (.dk-nz, an overlay widget) over a Monaco view zone that holds
+  /* Line notes in the Changes view (editornotes.js). A note is a card (.dk-nz, an overlay widget) over a Monaco view zone that holds
      its room; .dk-nz-in is what is measured for the room's height, and the card is .dk-note (--panel, 1px --line, 8px). The "+" is a glyph-margin
      decoration (.dk-note-add) that shows under the pointer. Note text is pre-wrapped and breaks anywhere, so a long token cannot widen
      the card past the dock. */
@@ -1430,7 +1430,7 @@
      branch name above) is isolated for bidirectional text: a file or folder name can hold Unicode bidi format characters, which
      would otherwise reorder the counts, the git letter or the separators drawn next to it. */
   .dk-name, .dk-crumb, .dk-nm, .dk-dir, .dk-root-name, .dk-root-path, .dk-cmp-base, #drawer .ft-name { unicode-bidi: isolate; }
-  /* The agent strip (Full mode only, mockup B5): the session stays in view while the terminal is covered. One 36px line at the
+  /* The agent strip (Full mode only): the session stays in view while the terminal is covered. One 36px line at the
      bottom of the dock: the dot, the name, the status words, the last thing the agent did (the one part that gives way: it is
      cut with an ellipsis, so the line never wraps and the strip never changes height) and Show terminal with its chord. */
   .dk-agent {
@@ -1470,8 +1470,8 @@
   }
 
   /* --- empty states (5.9) ---------------------------------------------------
-     #grid.empty already centres its one child (app.css). The width is the
-     mockup's 620px column. */
+     #grid.empty already centres its one child (app.css). The width is a
+     620px column. */
   .empst {
     display: grid; gap: 18px; width: 100%; max-width: 620px; padding: 30px; box-sizing: border-box;
     font-family: var(--font-ui); font-size: var(--t-md); line-height: 1.45; color: var(--fg);
@@ -2018,14 +2018,14 @@
   #spawn .seg button.dgr.on { background: var(--red-tint); color: var(--red); box-shadow: inset 0 0 0 1px rgba(240, 106, 106, .45); }
   /* Where it runs (#340 S3): three cards (tierpick.js) in place of the Containment seg. The seg stays in the page, hidden, because the
      phone's seg is the same control on a narrow screen (spawnWhere reads one or the other); the label reads "Where it runs" here and
-     "Containment" on the phone. The row takes both columns: a card is a sentence, not a button. Classes are tp-prefixed (the mockup's
-     rb/ti2/tn/xdft/td/k/v/why), so they cannot collide in the shared stylesheets. */
+     "Containment" on the phone. The row takes both columns: a card is a sentence, not a button. Classes are tp-prefixed
+     (rb/ti2/tn/xdft/td/k/v/why), so they cannot collide in the shared stylesheets. */
   #spawn #runtime-row > #runtime-seg { display: none; }
   #spawn #runtime-row .tp-lbl-ph { display: none; }
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
   #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
-  /* What Start does with the project (#414 spec 7, mock-D1): a muted line under the cards, the project's name in bold, then the LFS line. */
+  /* What Start does with the project (#414 spec 7): a muted line under the cards, the project's name in bold, then the LFS line. */
   #spawn #runtime-row > .tp-start-line { overflow-wrap: anywhere; }
   #spawn #runtime-row > .tp-start-line b { font-weight: var(--w-semibold); color: var(--fg); }
   /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
@@ -2049,7 +2049,7 @@
   #spawn .tierpick .tp .tp-vm { grid-column: 3; margin-top: 4px; font-size: var(--t-sm); color: var(--muted); }
   /* The picked Host card's own lines (.tp-host-l: credentials, Uses + Change, Left out) and Change's radios, in #tierpick-host: drawn
      after the radiogroup so Change and the radios are not inside a radio (R17), and joined to the Host card (the group's last card,
-     tp-joined) so the two read as one card (mock-D2, D3). Its text starts where the card's line does: 1px border + 12px padding + the
+     tp-joined) so the two read as one card. Its text starts where the card's line does: 1px border + 12px padding + the
      18px and 16px columns with their two 8px gaps = 63px, so 62px inside its own 1px border. The -6px takes back the row's gap. */
   #spawn .tierpick .tp.tp-joined { padding-bottom: 0; border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
   #spawn #runtime-row > .tierpick-host:not([hidden]) { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding: 4px 12px 9px 62px;
@@ -2060,7 +2060,7 @@
   #spawn .tierpick-host .tp-change { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
   #spawn .tierpick-host .tp-change:hover { text-decoration: underline; }
   #spawn .tierpick-host .tp-change:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); border-radius: var(--r-chip); }
-  /* Change open (mock-D3): a ruled block, one row per kind ("GitHub:" then its two radios), then the muted "For this start only." */
+  /* Change open: a ruled block, one row per kind ("GitHub:" then its two radios), then the muted "For this start only." */
   #spawn .tierpick-host .tp-own { display: flex; flex-direction: column; gap: 4px; margin: 2px 0; padding-left: 12px; border-left: 1px solid var(--line); }
   /* The options wrap under each other (never under "GitHub:") when a long binding name does not fit; 14px radios, as the cards'. */
   #spawn .tierpick-host .tp-own-g { display: flex; align-items: baseline; gap: 10px; }
@@ -2293,7 +2293,7 @@
   /* box.css's synthetic frame (#analytics-modal's box-="square") is modal chrome. */
   #page-host > dialog.as-page[box-]::before { display: none; }
 
-  /* --- Settings page (S4; the M2 frame, UI plan 4): grouped nav ----------------- */
+  /* --- Settings page (S4; the M2 frame): grouped nav ----------------- */
   /* Every rule starts at #page-host > #settings-modal.as-page: the modal's own
      #settings-modal rules in app.css carry an id, and this outranks them. A
      grid: the nav down the left (212px on every tab, digest-design §B1.2), the
@@ -2458,7 +2458,7 @@
   #page-host > #settings-modal.as-page > #tokens > #tok-reveal .btn:where(:not(.pri)):where(:not(.gh)):hover { background: var(--line); }
   #page-host > #settings-modal.as-page > #tokens > #tok-reveal .btn.gh:hover { background: var(--hover); color: var(--fg); }
 
-  /* VM folders (#70 Task 13; frames M9.1-M9.5, M9.9b): vmfolders.js draws a status strip (or the whole-home banner), one fill holding the
+  /* VM folders (#70; frames M9.1-M9.5, M9.9b): vmfolders.js draws a status strip (or the whole-home banner), one fill holding the
      table, the helper under it and, above all, the add card. Kit classes everywhere; the vmf-* rules are layout only. The fill is
      --panel from `.vmf-fill`, not the kit's `.card` (app.css's `.card` is the phone's amber session card). A nav button that is
      `hidden` stays hidden: the .t rule above says display:flex. */
@@ -2470,7 +2470,7 @@
   #vmfolders .vmf-stripwrap { display: flex; flex-direction: column; gap: 8px; }
   #vmfolders .vmf-stripwrap > .vmf-note { margin: 0; padding: 0 2px; }
   #vmfolders .vmf-strip { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px 6px 14px; background: var(--panel); border-radius: var(--r-card); font-size: var(--t-md); }
-  #vmfolders .vmf-status { font-weight: 500; }
+  #vmfolders .vmf-status { flex: none; white-space: nowrap; font-weight: 500; }
   #vmfolders .vmf-detail { flex: 1 1 auto; min-width: 0; }
   #vmfolders .vmf-apply { flex: none; margin-left: auto; }
   #vmfolders .vmf-banner { margin: 0; padding: 12px 16px; gap: 8px; background: var(--panel); box-shadow: none; }
@@ -2545,7 +2545,7 @@
   #vmfolders .vmf-add-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
   #vmfolders .vmf-hint { margin-right: auto; }
 
-  /* Workspace roots (#343 Task 8): wsroots.js draws one fill holding the table (Folder, note, Remove), above it the add card and, when
+  /* Workspace roots (#343): wsroots.js draws one fill holding the table (Folder, note, Remove), above it the add card and, when
      the list file is damaged, the kit banner. Kit classes everywhere; the wsr-* rules are layout only, the VM folders page's numbers. */
   #wsroots .wsr-fill { background: var(--panel); border-radius: var(--r-card); overflow: hidden; position: relative; }
   #wsroots .wsr-main > * + *, #wsroots .wsr-cardslot + .wsr-main > :first-child { margin-top: 12px; }
@@ -2576,7 +2576,7 @@
   #wsroots .wsr-wslist[hidden] { display: none; }
   #wsroots .wsr-add-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
 
-  /* Device tokens (UI plan 4 Task 7; digest-design §B5, frame M2.4): tokens.js draws one kit card (§C7 `.card`, clipped to its corners) holding
+  /* Device tokens (digest-design §B5, frame M2.4): tokens.js draws one kit card (§C7 `.card`, clipped to its corners) holding
      the kit's `.tbl` (Name · Created · Last used · Revoke…), and under it the approved footnote (the frame's `p.t-sm.muted.m2-under`; here `li.tok-under`, an
      item of #tok-list: 8px below the card, 2px in). The table has the Credentials tables' numbers (§B4): fixed columns, cells 7px above and below, the first 16px in and the
      last 12px, 24px buttons in 5px cells. Dates are `.tnum` (the kit's tabular figures), "Never used" is `.muted`. */
@@ -2645,7 +2645,7 @@
     #page-host > #settings-modal.as-page #tok-list .tok-tbl td.num { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: 4px; }
   }
 
-  /* Trusted hosts (#348; mockup 348-mock-4): linktrust.js draws the hint, one card holding the Device tokens look of table (fixed quarters: Host · Covers · Added ·
+  /* Trusted hosts (#348): linktrust.js draws the hint, one card holding the Device tokens look of table (fixed quarters: Host · Covers · Added ·
      Remove…; the same 7px cells, 16px and 12px ends, 24px buttons, in-row red confirm), and the note under it. The tokens rules are pinned to #tok-list and #tokens by
      their tests, so this block states the same values for its own ids rather than widening those selectors. The body's .btn rules (padding, border, radius, font,
      secondary fill) also name the other panels, so they are restated here, one id deep and after them. */
@@ -2703,7 +2703,7 @@
     #page-host > #settings-modal.as-page > #linktrust .lt-tbl td.num { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: 4px; }
   }
 
-  /* Appearance (UI plan 4 Task 8; frame M2.5, digest-design §B6): one card of six rows on one grid. The card is §C7's `.card` (--panel, --r-card)
+  /* Appearance (frame M2.5, digest-design §B6): one card of six rows on one grid. The card is §C7's `.card` (--panel, --r-card)
      with `.m2-acard`'s 4px 20px; it is a plain wrapper in index.html and not a `.card` because app.css gives that class the amber session-card
      look on a phone. A row is `.m2-arow`: a 120px label, a 132px stepper, then the sample, 24px apart, 12px above and below, the hairline between
      rows the kit's `.card-row + .card-row`. Shortcuts is the sixth row: its label is built by initSettings (app.js fsShortcutsLabel) and the
@@ -2855,7 +2855,7 @@
   #page-host > #settings-modal.as-page > #about > p:has(> #kbd-open-about) { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #page-host > #settings-modal.as-page > #about > .hint { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); background: var(--panel); }
 
-  /* Settings > Health (#256, healthtab.js; mockup 256-130 01/02): one kit card per section. The head is the kit's
+  /* Settings > Health (#256, healthtab.js): one kit card per section. The head is the kit's
      .card-head geometry (12px 16px, a hairline under it), the title 13/20 600 and the age right-aligned and muted. Rows
      are the .tbl cell look as a two-column grid; Storage is two columns of category | size. A low meter is amber, a
      critical one red, as their chips. */
@@ -2888,7 +2888,7 @@
   #health .hl-subhead { display: flex; align-items: baseline; gap: var(--sp-2); padding: 12px var(--sp-4) 0; border-top: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
   #health .hl-subhead .hl-sub { font-weight: 400; }
 
-  /* Credentials as tables (S4 Task 6, pg-2; UI plan 4 Task 5, frame M2.3, digest-design §B4): the store strip, then one
+  /* Credentials as tables (S4, pg-2; frame M2.3, digest-design §B4): the store strip, then one
      kit card per provider. Colour roles (D23): amber = needs you (a locked or unavailable store, a write probe not
      checked), red = write / prod / error, green = Ready. "Missing" is a state of the config, not a request: the kit's
      neutral chip (F27). Mono only for machine text (names, account ids, role names, client ids, env names, hosts). The
@@ -2948,7 +2948,7 @@
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) > .set-head .btn.btn-ghost:where(:not(.pri)) { background: transparent; color: var(--muted); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) > .set-head .btn.btn-ghost:where(:not(.pri)):hover { background: var(--hover); color: var(--fg); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .warnbox, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .amberbox, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .confirm { border-radius: var(--r-ctl); }
-  /* The credential forms (UI plan 4 Task 6; digest-design §C6 `.field-label` and `.input`, §B3's label gap, G19). The add flows draw
+  /* The credential forms (digest-design §C6 `.field-label` and `.input`, §B3's label gap, G19). The add flows draw
      label.flab + input.fld into #creds-body on the page and into #cred-drawer-body in the drawer; app.css still draws that label as
      10.5px UPPERCASE with .08em tracking, and only the drawer used to reset it. The label is the kit's field label: 12/18, 500,
      --fg, sentence case, 6px above its control. The field rests on the kit's --faint border (G12) at the kit's 32px, 0 10px, 6px
@@ -3091,7 +3091,7 @@
     #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ent-act .btn { flex: 1; }
   }
 
-  /* Settings > Library (mock D1, librarypage.js): the Credentials table skin above (its rules also name #library), plus what app.css
+  /* Settings > Library (librarypage.js): the Credentials table skin above (its rules also name #library), plus what app.css
      gives only #creds (the body's column, the card's flex column, the row's button group) and the Library's own columns: Name 30,
      From 15.5, Version 12.5, On in 22, Actions 20 (the sub-line under a name is a description, so it takes more room than a token's).
      From and Version never wrap; a repository sub-line breaks after a "/" (librarypage.js). */
@@ -3127,8 +3127,20 @@
   #ask-modal .libf-lines { display: grid; row-gap: 2px; min-width: 0; overflow-wrap: anywhere; }
   #ask-modal .libf-muted { color: var(--muted); }
   #ask-modal .libf-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
+  /* The Tools table (librarytools.js). Its version wraps, its actions stack, and a tool's long lines are a second row of the
+     same <tbody>, across every column, with no rule between the two. */
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(1) { width: 27.6%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(2) { width: 15.3%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(3) { width: 20.8%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(4) { width: 12.1%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab col:nth-child(5) { width: 24.2%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab td:nth-child(3) { white-space: normal; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ent-act { flex-direction: column; align-items: flex-end; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab tr.libt-long > td { padding-top: 0; }
+  #page-host > #settings-modal.as-page #library .ctab .chip.libt-installing::before { background: var(--accent); }
+  #page-host > #settings-modal.as-page .page-actions .dot.libt-dot { background: var(--accent); }
 
-  /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
+  /* --- Audit page (#175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
      wears those classes and this block holds only what the frame sets page-locally (M3's .m3-pagehead, .m3-tools,
      .m3-body, .m3-fixed, .m3-au) and the product's own cells. Colour roles: red is the granted or extended write
@@ -3140,7 +3152,7 @@
   #page-host > #audit-page.as-page,
   #page-host > #analytics-modal.as-page { line-height: var(--lh-md); }
 
-  /* The head and the toolbar stay put; everything from the KPI row down scrolls (the plan's call 9). The Analytics page wears the
+  /* The head and the toolbar stay put; everything from the KPI row down scrolls. The Analytics page wears the
      same two rules (M3.1 and M3.2 draw the same head and toolbar as M3.3): one list each, so the pages cannot drift. The toolbar
      wraps, so a narrow window never scrolls sideways; Analytics' Custom range row is the second .toolbar of its page. */
   #page-host > #audit-page.as-page > .page-head,
@@ -3258,7 +3270,7 @@
   /* The kit .btn sets a display, which beats the UA's [hidden] rule: Show more hides only through this one. */
   #page-host > #audit-page.as-page #au-more[hidden] { display: none; }
 
-  /* --- Analytics page (S4; UI plan 5, #175; frames M3.1 and M3.2, digest-design §A1, §B1-§B4, §F3) --------------- */
+  /* --- Analytics page (S4; #175; frames M3.1 and M3.2, digest-design §A1, §B1-§B4, §F3) --------------- */
   /* The dialog is re-parented into #page-host (pagehost.js) and is the base page rule's column: the page's head, its toolbar
      and its Custom range row (index.html; the kit's .page-head, .toolbar, .seg and .btn, sized by the shared rules in the
      Audit block above), then the body, which is the scroller. The phone's legend title and .dlg-head (tabs, caption,
@@ -3300,7 +3312,7 @@
   #page-host > #analytics-modal.as-page .an-ddown { color: var(--an-down); }
   #page-host > #analytics-modal.as-page .an-dflat { color: var(--muted); }
 
-  /* --- Analytics bodies: KPI row, cards, kit tables, Sessions (UI plan 5 Task 5; frame M3.2, digest-design §B5, §B8, §C8, §C9) --- */
+  /* --- Analytics bodies: KPI row, cards, kit tables, Sessions (frame M3.2, digest-design §B5, §B8, §C8, §C9) --- */
   /* The body is a container, so the Sessions table and the two Overview cards can answer the room they have (call 10): 1440 gives it 1086px (the sidebar's 290px
      and the page's two 32px sides are gone), 1280 gives 926. */
   #page-host > #analytics-modal.as-page #analytics-body { container-name: an-body; container-type: inline-size; }
@@ -3338,7 +3350,7 @@
   /* An id, a project or a model wraps instead of clipping (§B8 .m3-wrap): one line is still the 32px row, 6 + 20 + 6. */
   #page-host > #analytics-modal.as-page .an-table td.an-wrap { height: auto; padding-top: 6px; padding-bottom: 6px; line-height: var(--lh-md); white-space: normal; overflow-wrap: anywhere; }
 
-  /* Sessions (§3.4; the mockup's frame 4): one card, its table's columns fixed: Session 88, Last day 100, Workspace the rest, Where
+  /* Sessions (§3.4): one card, its table's columns fixed: Session 88, Last day 100, Workspace the rest, Where
      132, Branch 200, Model 112, Prompts 76, API value 96 = 804px of the 1086px the table gets at 1440. A branch ellipsizes (its full
      name is the cell's title). */
   #page-host > #analytics-modal.as-page .an-stbl { table-layout: fixed; }
@@ -3369,7 +3381,7 @@
     #page-host > #analytics-modal.as-page .an-pgrid { grid-template-columns: minmax(0, 1fr); }
   }
 
-  /* --- Analytics Overview (UI plan 5 Task 6; frame M3.1, digest-design §A2, §B6, §B7, §D1) --- */
+  /* --- Analytics Overview (frame M3.1, digest-design §A2, §B6, §B7, §D1) --- */
   /* Axis text is the kit's smallest step (11px); app.css's 9px is the phone's. The cost chart wears it, drawn with room for it
      (analytics.js anPageChart). */
   #page-host > #analytics-modal.as-page .an-axis text { font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
@@ -3400,7 +3412,7 @@
   /* What the two colours of the workspace bars are: the chart legend's items, under the rows. */
   #page-host > #analytics-modal.as-page .an-wkey { margin-top: var(--sp-3); }
 
-  /* --- Analytics Workspaces and Cost drivers (Analytics v3 Task 11; the mockup's frames 2 and 3, Plan 5 kit) --- */
+  /* --- Analytics Workspaces and Cost drivers (Analytics v3; the Analytics kit) --- */
   /* The Workspace cell: an expand button (or its blank twin, so the names line up), then the name in mono with its path muted under it.
      The cell is two lines tall, so it takes 8px above and below instead of the row's fixed 32px; a long name or path ellipsizes. */
   #page-host > #analytics-modal.as-page .an-wtbl td.an-wcell { height: auto; padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
@@ -3427,7 +3439,7 @@
   #page-host > #analytics-modal.as-page .an-mini { display: inline-flex; width: 70px; height: 4px; margin-right: var(--sp-2); border-radius: 2px; overflow: hidden; background: var(--line); vertical-align: middle; }
   #page-host > #analytics-modal.as-page .an-mini > i { display: block; flex: none; height: 100%; }
   /* Cost drivers: the coverage line sits 8px under the tiles (their 16px margin less 8px), 16px above the cards. The four cards are a 2x2
-     grid; under 1000px of body they stack, as Plan 5's split does (the grid's cards need about 500px each to keep a bar). */
+     grid; under 1000px of body they stack, as the Analytics split does (the grid's cards need about 500px each to keep a bar). */
   #page-host > #analytics-modal.as-page .an-cov { margin: calc(var(--sp-2) * -1) 0 var(--sp-4); }
   #page-host > #analytics-modal.as-page .an-dgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
   #page-host > #analytics-modal.as-page #analytics-body > .an-dgrid { margin-bottom: var(--sp-4); }
@@ -3656,7 +3668,7 @@
   #ask-modal .lib-kvs { padding: var(--sp-3) 0; border-top: 1px solid var(--line); row-gap: var(--sp-2); grid-template-columns: 110px minmax(0, 1fr); }
   #ask-modal .lib-kvs .lib-warn { color: var(--amber); }
   #ask-modal .lib-kvs .link { font: inherit; margin-left: 6px; }
-  /* The token step (1b, mocks B1, B1b, B2): the Token row's value is a stack, not one line: the lead, then the select with the line that says
+  /* The token step (1b): the Token row's value is a stack, not one line: the lead, then the select with the line that says
      where the token goes and the muted line, or the amber "Add a token" line with its link. The select is the project editor's own token
      select (#pfv .pfv-ctl and .pfv-select, below), its size (auto width, 180px at least, 28px) and skin cloned here because those rules are
      scoped to the project page. A refusal of the token is the stack's last line (.lib-help.err above). */
@@ -3664,16 +3676,38 @@
   #ask-modal .lib-tokcell .lib-muted { color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #ask-modal .lib-tokcell .lib-help { margin: 0; }
   #ask-modal .lib-tokcell .link { margin-left: 0; }
+  #ask-modal .libt-mcp .pfv-ctl,
   #ask-modal .lib-tokcell .pfv-ctl { box-sizing: border-box; justify-self: start; width: auto; min-width: 180px; max-width: 100%; height: 28px; padding: 0 10px; background: var(--bg); border: 1px solid var(--faint); border-radius: var(--r-ctl); color: var(--fg); font: 400 var(--t-md) var(--font-ui); }
+  #ask-modal .libt-mcp .pfv-ctl:hover,
   #ask-modal .lib-tokcell .pfv-ctl:hover { border-color: var(--muted); }
+  #ask-modal .libt-mcp .pfv-ctl:focus-visible,
   #ask-modal .lib-tokcell .pfv-ctl:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  #ask-modal .libt-mcp .pfv-select,
   #ask-modal .lib-tokcell .pfv-select { appearance: none; padding-right: 30px; cursor: pointer; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b939e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center; }
+  /* A download (librarytools.js): step 1's Fingerprint field and the MCP dialog's inputs are the prompt field's look; the
+     running check is its line, the kit's meter and a count; a tool's step 2 has a wider label column, a tick for each program and its
+     reasons under it. */
+  #ask-modal .libt-lbl { display: block; margin: var(--sp-3) 0 6px; font-size: var(--t-sm); color: var(--muted); text-transform: uppercase; letter-spacing: var(--track-caps); }
+  #ask-modal .libt-mcp .libt-lbl:first-child { margin-top: 0; }
+  /* The Library head's add button is as wide while it reads "Checking…" or "See the check result…" (librarytools.js libtHeadState): a
+     narrower one lets the head buttons jump up beside the title and the description wrap again, at both ends of every check. */
+  #set-act-library { min-width: 208px; }
+  #ask-modal .libt-fp, #ask-modal .libt-name, #ask-modal .libt-args { box-sizing: border-box; width: 100%; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--faint); border-radius: var(--r-ctl); font: 400 var(--t-md) var(--font-ui); }
+  #ask-modal .libt-fp:focus-visible, #ask-modal .libt-name:focus-visible, #ask-modal .libt-args:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  #ask-modal .libt-mcp { display: flex; flex-direction: column; min-width: 0; }
+  #ask-modal .libt-line { margin: 0 0 var(--sp-3); font-size: var(--t-md); line-height: var(--lh-md); }
+  #ask-modal .lib-help.libt-count { margin-bottom: var(--sp-3); }
+  #ask-modal .meter { flex: none; margin-top: 0; }
+  #ask-modal .lib-kvs.libt-kvs { grid-template-columns: 132px minmax(0, 1fr); }
+  #ask-modal .libt-tick { display: flex; align-items: center; gap: var(--sp-2); }
+  #ask-modal .libt-tick input { margin: 0; accent-color: var(--accent); }
+  #ask-modal .libt-why { padding-left: 22px; font-size: var(--t-sm); line-height: var(--lh-sm); }
   #ask-modal .lib-skill { padding-top: var(--sp-3); border-top: 1px solid var(--line); }
   #ask-modal .lib-skill .lib-kvs { padding: var(--sp-2) 0 0 22px; border-top: 0; }
   #ask-modal .lib-skill .pfv-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
   #ask-modal .lib-skill .pfv-check input { margin: 0; accent-color: var(--accent); }
   #ask-modal .lib-skill .pfv-check-d { flex: 1 0 100%; padding-left: 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
-  /* Plugins (slice 2, libraryplugins.js; mocks L2b, L2c, L2d). Which plugin? is a one-tick list drawn with the skill block above: a radio, the name,
+  /* Plugins (slice 2, libraryplugins.js). Which plugin? is a one-tick list drawn with the skill block above: a radio, the name,
      the muted line; a row that cannot be picked is dimmed and its reason is the line (an address in it is mono and selectable), with a small button
      under it that checks that address. Step 2: the P3 sentence is one amber paragraph above the rows (the .lib-warn colour is scoped to .lib-kvs,
      so the paragraph carries it itself), and a value of several lines (hooks, servers, programs) is one block per line. */
@@ -3685,7 +3719,7 @@
   #ask-modal .lib2-which .pfv-check-d .mono { font-family: var(--font-mono); overflow-wrap: anywhere; user-select: text; }
   #ask-modal .lib2-which .lib2-rowact { padding: 6px 0 0 22px; }
   #ask-modal .lib2-runs { margin: 0; padding: 0 0 var(--sp-3); color: var(--amber); font-size: var(--t-md); line-height: var(--lh-md); }
-  /* Add from this machine (slice 2 Part B, libraryhost.js; mocks B1, B2). The list is the Which plugin? list with a heading per kind: a small muted
+  /* Add from this machine (slice 2 Part B, libraryhost.js). The list is the Which plugin? list with a heading per kind: a small muted
      line, the first one flush with the top, and no rule between a heading and its first row. The "has hooks" chip follows the name; the empty
      state's sentence (Q5) is a plain paragraph. A copy's step 2 lists what looks like a secret in it as amber paragraphs above the rows. */
   #ask-modal .libh-grp { margin: 0; padding: var(--sp-4) 0 var(--sp-2); font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
@@ -3703,7 +3737,7 @@
   #ask-modal .lib-file-path { margin: var(--sp-3) 0 var(--sp-1); font-family: var(--font-mono); font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   #ask-modal .lib-file-path:first-child { margin-top: 0; }
   #ask-modal .lib-file-text { margin: 0; padding: var(--sp-3); background: var(--bg); border-radius: var(--r-ctl); font: var(--t-sm)/var(--lh-sm) var(--font-mono); white-space: pre; overflow-x: auto; }
-  /* library updates (1c, librarypage.js + libraryupdates.js; mocks C1, C1b, C2). Every update state of a skill row is a .c-sub line in the Name cell
+  /* library updates (1c, librarypage.js + libraryupdates.js). Every update state of a skill row is a .c-sub line in the Name cell
      under the description. The amber one is a class on the line, and its rule carries the .c-sub rule's own prefix (3 ids + 3 classes, above), or the
      muted colour wins. The go-back link keeps the line's size (the kit's .link is a button with the browser's font). The chip leads its line, so it has
      no left margin (the .c-sub .chip margin is for a chip after text). Update / Update... is the third button of the actions column, which holds
@@ -3877,14 +3911,14 @@
   /* --- Profile overview (spec 5.1-5.4) --------------------------------------- */
   /* Settings > Profiles on the page: the profiles nested under Profiles in the nav,
      and the read view of one profile (profilepage.js) in place of the list column,
-     the form and its footer. Look source: profile-mockups/option-b/index.html. The
+     the form and its footer. The
      old form stays in the DOM (the phone's modal uses it); it is
      only not drawn here. */
   #page-host > #settings-modal.as-page #manage > .plist, #page-host > #settings-modal.as-page #manage > .ped { display: none; }
   #page-host > #settings-modal.as-page > #foot-manage { display: none; }
   #page-host > #settings-modal.as-page #pfv { display: block; flex: 1; min-width: 0; overflow-y: auto; container-type: inline-size; background: var(--bg); color: var(--fg); font: 400 var(--t-md)/1.5 var(--font-ui); }
   /* The sidebar's width handle is a 7px band between it and the page. On Settings it takes no room (the
-     mockup has none, and the page starts at the sidebar's edge) but stays a draggable edge, with its grip
+     page starts at the sidebar's edge) but stays a draggable edge, with its grip
      showing on hover. Other pages keep the band. */
   body.page-settings-modal #split-v { width: 0; border: 0; background: none; z-index: 2; }
   body.page-settings-modal #split-v::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; }
@@ -3952,9 +3986,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
-  /* The project's folder under its name (spec §8, mock-D4): machine text, 12/18 mono, muted, cut short on one line like the name. */
+  /* The project's folder under its name (spec §8): machine text, 12/18 mono, muted, cut short on one line like the name. */
   #page-host > #settings-modal.as-page #pfv .pfv-folder { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--t-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
-  /* Settings · Came home (N) (spec §8, §19: no kit tab, mock-D4/D9): a row of text tabs on a 1px rule, the lit one in --fg with a 2px accent
+  /* Settings · Came home (N) (spec §8, §19: no kit tab): a row of text tabs on a 1px rule, the lit one in --fg with a 2px accent
      underline sitting on the rule. 18px under it before the sheet. */
   #page-host > #settings-modal.as-page #pfv .pfv-tabs { display: flex; gap: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-tab { position: relative; margin-bottom: -1px; padding: 0 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
@@ -3964,7 +3998,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-tabpanel { min-width: 0; }
   /* The Came home tab's panels: the first sits right under the tabs. */
   #page-host > #settings-modal.as-page #pfv .pfv-tabpanel > .pfv-came > .pfv-came-sec:first-child { margin-top: 0; }
-  /* The Access rows and the shown More settings (mock-D4, D5): one line per grant or setting, a 136px kind column ("Folders it can read" on one
+  /* The Access rows and the shown More settings: one line per grant or setting, a 136px kind column ("Folders it can read" on one
      line), the value beside it, 10px between rows; a long value wraps under itself. */
   #page-host > #settings-modal.as-page #pfv .pfv-arows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-arow { display: grid; grid-template-columns: 136px minmax(0, 1fr); column-gap: 16px; align-items: start; }
@@ -3973,7 +4007,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-aval { font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-aval .pfv-tag { margin-left: 2px; vertical-align: 1px; }
   #page-host > #settings-modal.as-page #pfv .pfv-asub { display: block; font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
-  /* More settings closed: the one muted line of what is inside (mock-D4). */
+  /* More settings closed: the one muted line of what is inside. */
   #page-host > #settings-modal.as-page #pfv .pfv-more-sum { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-act > .pfv-more-btn { margin-top: -2px; }
   /* More settings in edit: its parts (Agent, Private copy, Advanced, Never run on Host), each under a small heading, 24px apart. */
@@ -4103,7 +4137,7 @@
   /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
   #page-host > #settings-modal.as-page #pfv .pfv-nh-own { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
-  /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
+  /* More settings (§B2, Advanced): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */
   #page-host > #settings-modal.as-page #pfv .pfv-muted { color: var(--muted); font-weight: 400; }
   #page-host > #settings-modal.as-page #pfv .pfv-dl { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 16px; font-size: var(--t-md); }
@@ -4139,7 +4173,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-ctl-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-select { appearance: none; padding-right: 30px; cursor: pointer; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b939e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center; }
   #page-host > #settings-modal.as-page #pfv .pfv-bad, #page-host > #settings-modal.as-page #pfv .pfv-bad:hover { border-color: var(--red); }
-  /* The mockup's .in::placeholder (muted, not the browser's grey) and its invalid-and-focused field: the red border stays (.pfv-bad is later than
+  /* The placeholder is muted, not the browser's grey. An invalid field that has the focus: the red border stays (.pfv-bad is later than
      .pfv-ctl:focus-visible), so a refused field still reads as one, and its 2px of accent is a 2px shadow outside the red. */
   #page-host > #settings-modal.as-page #pfv .pfv-ctl::placeholder { color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-ctl.pfv-bad:focus-visible { border-color: var(--red); box-shadow: 0 0 0 2px var(--accent); }
@@ -4189,12 +4223,13 @@
   #page-host > #settings-modal.as-page #pfv .lib-grp { margin: 0; font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .lib-grp + .lib-list { margin-top: 6px; }
   #page-host > #settings-modal.as-page #pfv .lib-list { display: grid; gap: 10px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp { margin-top: 18px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp, #page-host > #settings-modal.as-page #pfv .pfv-form > .pfv-ferr + .lib-grp { margin-top: 18px; }
   #page-host > #settings-modal.as-page #pfv .lib-ent { display: grid; gap: 2px; }
   /* A program folder's whole path sits under its tick and has no spaces to wrap at. */
   #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-check-t { min-width: 0; }
   #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-mono { overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .lib-need { display: block; margin: 0 0 0 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
+  #page-host > #settings-modal.as-page #pfv .lib-need.lib-busy { color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link { font-size: var(--t-sm); padding: 0 2px; }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }
   #page-host > #settings-modal.as-page #pfv .lib-attn { margin: 2px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--amber); }
@@ -4238,8 +4273,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-wsnote[hidden] { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-area { height: auto; min-height: 72px; padding: 8px 10px; line-height: var(--lh-md); resize: vertical; }
   /* Advanced (editing): the variables and secrets are rows of the page's own grammar (the kind column, the content, Remove or Undo at the right;
-     the .pfv-row, .pfv-k, .pfv-rmbtn and .pfv-removed rules of the Cloud rows), the content being the mockup's .kv: a name, and a value or
-     where a secret is read from. The rows' inputs are 32px tall, and the kind word and Remove sit at their top (the mockup's .row aligns to start). Look source: option-b/index.html (.kv, tpl-env, tpl-secret). */
+     the .pfv-row, .pfv-k, .pfv-rmbtn and .pfv-removed rules of the Cloud rows), the content being a name, and a value or
+     where a secret is read from. The rows' inputs are 32px tall, and the kind word and Remove sit at their top. */
   #page-host > #settings-modal.as-page #pfv .pfv-env { display: grid; gap: 8px; }
   #page-host > #settings-modal.as-page #pfv .pfv-kv { grid-column: 2 / 4; display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 8px; align-items: center; min-width: 0; }
   #page-host > #settings-modal.as-page #pfv .pfv-adds { display: flex; gap: 14px; margin-top: 4px; }
@@ -4269,7 +4304,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-ghlist { display: grid; gap: 6px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; }
   #page-host > #settings-modal.as-page #pfv .pfv-warnw { margin-top: 8px; font-size: var(--t-sm); color: var(--red); }
-  /* The "+ Add" picker (the mockup's .pop.picker): a popover that hangs under its link and covers what follows. 420px at most and never wider
+  /* The "+ Add" picker: a popover that hangs under its link and covers what follows. 420px at most and never wider
      than the form it sits in, so a narrow window cannot push it out of the page; a name or a line under it breaks rather than widen it.
      It is the kit menu (no frame draws it): .pfv-pick.menu takes the kit's surface through this selector, since its options sit in
      .pfv-pick-list and the kit's `.menu:has(> .menu-item)` never matches; display: block puts back what app.css's legacy .menu hides
@@ -4285,7 +4320,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-adds .pfv-pick { top: auto; left: 0; margin-top: 6px; }
   #page-host > #settings-modal.as-page #pfv .pfv-pick { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; box-sizing: border-box; display: block; width: 420px; max-width: 100%; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop); }
   #page-host > #settings-modal.as-page #pfv .pfv-pick-find { display: block; margin: 2px 0 4px; max-width: none; }
-  /* Tall enough for the mockup's whole list (578px); a longer one scrolls here, under the filter, instead of running down the page. It keeps the
+  /* Tall enough for the whole list (578px); a longer one scrolls here, under the filter, instead of running down the page. It keeps the
      height it opened at (--pfv-pick-min, set by pfv-cloud.js) while the filter hides options, so the page does not scroll under the user as they type. */
   #page-host > #settings-modal.as-page #pfv .pfv-pick-list { min-height: min(var(--pfv-pick-min, 0px), calc(100vh - 180px)); max-height: min(580px, calc(100vh - 180px)); overflow-y: auto; overscroll-behavior: contain; }
   #page-host > #settings-modal.as-page #pfv .pfv-pick-grp[hidden] { display: none; }
@@ -4303,7 +4338,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-opt[hidden] { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled:hover { background: transparent; }
   #page-host > #settings-modal.as-page #pfv .pfv-opt:focus-visible { background: var(--raise); outline: 2px solid var(--accent); outline-offset: -2px; }
-  /* primitives.css strikes every disabled control through; an option that is Added is not struck (the mockup's).
+  /* primitives.css strikes every disabled control through; an option that is Added is not struck.
      Nor is it dimmed: an Added option is information, not an unavailable action (#192), so it keeps full opacity and the text colour
      (the one disabled look's opacity and not-allowed cursor are not restated for it) and says "Added" in a quiet chip (.pfv-opt-r). */
   #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled { text-decoration: none; opacity: 1; color: var(--fg); cursor: default; }
@@ -4332,7 +4367,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-keep { min-width: 0; max-width: 560px; }
   #page-host > #settings-modal.as-page #pfv .pfv-keep:empty { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-keep:not(:empty) { margin-top: 16px; }
-  /* "Save as host…": a way into losing the container, so red text on a clear button, never a red fill (the mockup's). It is the same Save (.btn
+  /* "Save as host…": a way into losing the container, so red text on a clear button, never a red fill. It is the same Save (.btn
      .btn-primary): this rule outranks the kit's fill, weight and hover, weighs 500 like a secondary, and rings the button's own 1px border (the
      kit's .btn-danger way) where the old page button, which had no border, drew an inset shadow. */
   #page-host > #settings-modal.as-page #pfv .pfv-btn-host { background: none; color: var(--red); font-weight: var(--w-medium); border-color: rgba(240, 106, 106, .6); }
@@ -4346,12 +4381,11 @@
   #page-host > #settings-modal.as-page #pfv .pfv-saved-ic { flex: none; color: var(--ok); }
   #page-host > #settings-modal.as-page #pfv .pfv-warn { margin-bottom: 16px; font-size: var(--t-sm); color: var(--muted); }
 
-  /* New profile, Duplicate and the first steps of a new profile (pfv-new.js). Look source: profile-mockups/option-b/index.html (.np-card,
-     .np-foot, .np-after, .dup-h, .dup-foot, .next) and the b-new, b-nobox-new, b-dup and b-created shots. The card holds the fields, the
+  /* New profile, Duplicate and the first steps of a new profile (pfv-new.js). The card holds the fields, the
      two tier cards and the hints of an open block (the .pfv-field, .pfv-choice, .pfv-card rules above); only its frame and footer are its own. */
   #page-host > #settings-modal.as-page #pfv .pfv-newcard { max-width: 488px; padding: 22px 24px; background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-newfoot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-  /* New project (mock-D8): "Name: <slug>" sits under the Folder field as part of it, not a field of its own (the card's 16px gap is taken back);
+  /* New project: "Name: <slug>" sits under the Folder field as part of it, not a field of its own (the card's 16px gap is taken back);
      the link is the line's own size, not the 500 13px of a block's links. Nothing there until there is a folder: no empty grid row. */
   #page-host > #settings-modal.as-page #pfv .pfn-namebox:empty { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfn-name { margin: -10px 0 0; }
@@ -4372,7 +4406,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-next-t { font-weight: 500; }
   #page-host > #settings-modal.as-page #pfv .pfv-next-d { font-size: var(--t-sm); color: var(--muted); }
 
-  /* Below 863px of page (a 1365px window, as the mockup draws it) the scope moves under the name, so a mono id never clips. */
+  /* Below 863px of page (a 1365px window) the scope moves under the name, so a mono id never clips. */
   @container (max-width: 863px) {
     #page-host > #settings-modal.as-page #pfv .pfv-row { grid-template-columns: 72px minmax(0, 1fr) auto; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-scope { grid-column: 2; margin-top: 2px; }
@@ -4381,8 +4415,8 @@
   }
 
   /* Narrow windows. The shell takes 502px (sidebar 290 + Settings nav 212), so a 900px window leaves the page 398px and a 701px one 199px,
-     and the block's 132px label column, a row's kind column and Remove would leave the content none. The mockup is drawn at 1280 and has
-     no narrow design: these steps only stack what it already draws, in its own grammar, and change nothing above them. The thresholds
+     and the block's 132px label column, a row's kind column and Remove would leave the content none. The design is for 1280 and has
+     no narrow form: these steps only stack what is there, in its own grammar, and change nothing above them. The thresholds
      are the page's width (#pfv), measured: at 624px (a 1126px window) the label column starts to cost the body more than it is worth;
      at 440px (942px) a row's content, with a kind word and Remove beside it, falls under what a name and a value need; at 300px (802px)
      it falls under what is worth keeping beside a kind word; at 240px the margins give way so that Discard and Save fit. The permissions have
@@ -4445,7 +4479,7 @@
     #page-host > #settings-modal.as-page #pfv .pfv-editing { padding-bottom: 0; }
     #page-host > #settings-modal.as-page #pfv .pfv-editing > .pfv-foot { margin: -8px -14px 0; padding: 12px 14px; }
   }
-  /* --- the Credentials drawer over the profile page (spec 5.7; the mockup's `drawer` and `drawer-tok` states) ----------- */
+  /* --- the Credentials drawer over the profile page (spec 5.7) ----------- */
   /* A scrim and a drawer, both fixed and so out of the page's grid; neither is a .dbd or a .dft (selectSettingsTab hides those). They
      show only while profilepage.js has opened them (the [hidden] they are born with); app.css hides them for good on a phone. The
      Credentials add flows draw their crumb and intro into the head, themselves into the body and their buttons into the foot; their own rules are the `#creds` ones (the
@@ -4460,9 +4494,9 @@
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-status { margin: 0; padding: 8px 22px; border-top: 1px solid var(--line); font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-foot > .grow { flex: 1; min-width: 0; margin: 0; font-size: var(--t-sm); line-height: 18px; }
-  /* The three parts, as the mockup's .drawer is made: a header band that stays put (the flow's crumb and intro), a body that scrolls, a
+  /* The drawer's three parts: a header band that stays put (the flow's crumb and intro), a body that scrolls, a
      foot. The Credentials flows draw into them (opts.head, opts.host, opts.foot) and their own rules are the Credentials tab's (the
-     `:is(#creds, #cred-drawer)` twins above); everything below is the drawer's skin over them: the mockup's header, section heads in
+     `:is(#creds, #cred-drawer)` twins above); everything below is the drawer's skin over them: its header, section heads in
      sentence case, the host's profiles as one panel, a connection as a raised card, 13px buttons and labels, the store step as a card
      of two columns. Scoped to #cred-drawer, so the Credentials tab is the same as it was. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-head { padding: 18px 22px 16px; border-bottom: 1px solid var(--line); }

@@ -418,7 +418,7 @@ const spawnMCP = { key: "", rows: null, asked: null, retried: [], seq: 0 };
 
 // spawnMCPReset: a fresh open of the dialog forgets the last answer and the open confirm.
 function spawnMCPReset() {
-  if (typeof spawnLibReset === "function") spawnLibReset(); // the library preview (Task 21) is forgotten with it
+  if (typeof spawnLibReset === "function") spawnLibReset(); // the library preview is forgotten with it
   spawnMCP.key = "";
   spawnMCP.rows = null;
   spawnMCP.asked = null;
@@ -459,9 +459,9 @@ function spawnMCPFetch(p, account) {
   return null;
 }
 
-// The Library preview of a Box start (Task 21): what the project's Library picks add to the session and what they leave out, as
+// The Library preview of a Box start: what the project's Library picks add to the session and what they leave out, as
 // GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
-// {mcp, skills, plugins, folders, left_out}, once the reply for `key` is in. A read still unanswered after PENDING_DELAY_MS (pending.js)
+// {mcp, skills, plugins, folders, tools, left_out}, once the reply for `key` is in. A read still unanswered after PENDING_DELAY_MS (pending.js)
 // marks its pair `slow`, and only then does the box say the library is being read: most reads answer sooner, and must show nothing. A failed or
 // malformed read is asked once more at once, and then `failed` says it could not be read; Start is never touched. `retried` holds the pairs
 // asked again, `seq` voids stale replies.
@@ -536,7 +536,7 @@ function spawnLibFetch(p, account) {
       renderSpawnReach();
       return;
     }
-    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
+    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], tools: Array.isArray(v.tools) ? v.tools : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
       // Library slice 2 Part B (Q6): the account's own items its boxes no longer get, {skills, mcp, plugins}; absent for an account the record does not name.
       not_carried: v.not_carried && typeof v.not_carried === "object" ? v.not_carried : null };
     renderSpawnReach();
@@ -586,7 +586,7 @@ function renderSpawnReach() {
   // #409: a Box start of a project that holds a credential (whatever runtime it is saved with) asks which remote MCP servers it would leave out; Host never does.
   // p is always a saved project: tierPlannedProfile answers only one in the list, so a Start that makes a project asks for the Template it copies.
   const mcpToday = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
-  // Task 21: a Box start also asks which Library entries the project adds and which it leaves out (any project, bound or not); the
+  // A Box start also asks which Library entries the project adds and which it leaves out (any project, bound or not); the
   // left-out ones join the MCP row's lines.
   const library = tier !== "host" ? spawnLibFetch(p, acct) : null;
   const mcpRows = reachLeftOut(mcpToday, library);

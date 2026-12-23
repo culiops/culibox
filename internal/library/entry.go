@@ -20,7 +20,7 @@ import (
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
-// Kind is what an entry is. A later slice adds "tool".
+// Kind is what an entry is.
 type Kind string
 
 const (
@@ -36,12 +36,15 @@ const (
 	// KindFolder is a folder of the user's own programs on this machine. Only
 	// its path is kept: a box reads the folder itself, read-only and live.
 	KindFolder Kind = "folder"
+	// KindTool is a program that is not in the box image: CuliBox installs the
+	// exact version the entry pins and a box reads it, read-only.
+	KindTool Kind = "tool"
 )
 
 // Kinds is every kind this build handles. internal/config keeps its own list of
 // the kinds a project may pick (config.LibraryPickKinds) and TestKindListsAgree
 // pins the two together: every kind here is one of those or is KindApp.
-func Kinds() []Kind { return []Kind{KindMCP, KindSkill, KindPlugin, KindApp, KindFolder} }
+func Kinds() []Kind { return []Kind{KindMCP, KindSkill, KindPlugin, KindApp, KindFolder, KindTool} }
 
 // Known reports whether k is a kind this build handles.
 func (k Kind) Known() bool { return slices.Contains(Kinds(), k) }
@@ -79,6 +82,8 @@ type Entry struct {
 	Update      *Update  `json:"update,omitempty"`
 	// Facts is only on a folder entry.
 	Facts *FolderFacts `json:"facts,omitempty"`
+	// Tool is only on a tool entry, and every tool entry has it.
+	Tool *ToolSpec `json:"tool,omitempty"`
 	// FromHost is set by the service on an entry made from this machine's
 	// setup, for the audit row of its Add only: the store clears it before it
 	// keeps the entry and it is never written (an MCP server copied from this
@@ -88,8 +93,11 @@ type Entry struct {
 
 // Source says where an entry's content comes from. Type is "image" (inside
 // the box image), "git", "url", "host", "builtin" (an app of the catalog
-// shipped inside CuliBox; no other kind has it) or "folder" (a folder of
-// programs on this machine, read live; no other kind has it).
+// shipped inside CuliBox; no other kind has it), "folder" (a folder of
+// programs on this machine, read live; no other kind has it), "release"
+// (the files a tool pins, downloaded from their publisher; no other kind has
+// it) or "tool" (an MCP server only: Command is a program of the tool entry
+// Tool, run with Args from the version the box mounts).
 // "host" is a skill or a plugin copied
 // from this machine's own setup (slice 2 Part B): Path is then display text
 // only, "~/..." under the user's home, and is never used to read again; the
@@ -99,6 +107,7 @@ type Source struct {
 	Type    string   `json:"type"`
 	Command string   `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`
+	Tool    string   `json:"tool,omitempty"`
 	Repo    string   `json:"repo,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	URL     string   `json:"url,omitempty"`
@@ -282,12 +291,16 @@ func (e Entry) Validate() error {
 			return fmt.Errorf("library: a plugin cannot have a %q source", e.Source.Type)
 		}
 	case KindMCP:
-		if e.Source.Type != "image" && e.Source.Type != "url" {
+		if e.Source.Type != "image" && e.Source.Type != "url" && e.Source.Type != SourceTool {
 			return fmt.Errorf("library: an mcp entry cannot have a %q source", e.Source.Type)
 		}
 	case KindFolder:
 		if e.Source.Type != SourceFolder {
 			return fmt.Errorf("library: a folder entry cannot have a %q source", e.Source.Type)
+		}
+	case KindTool:
+		if e.Source.Type != SourceRelease {
+			return fmt.Errorf("library: a tool cannot have a %q source", e.Source.Type)
 		}
 	case KindApp:
 		if e.Source.Type != SourceBuiltin {
@@ -322,6 +335,22 @@ func (e Entry) Validate() error {
 		if err := e.validateFolder(); err != nil {
 			return err
 		}
+	case SourceRelease:
+		// Only a tool gets here: every other kind refuses this type above.
+		if err := e.validateTool(); err != nil {
+			return err
+		}
+	}
+	if e.Source.Type == SourceTool {
+		// Only an MCP server gets here: every other kind refuses this type above.
+		if err := e.validateToolMCP(); err != nil {
+			return err
+		}
+	} else if e.Source.Tool != "" {
+		return fmt.Errorf("library: a %q source runs from no tool", e.Source.Type)
+	}
+	if e.Tool != nil && e.Kind != KindTool {
+		return fmt.Errorf("library: a %s has no tool spec", e.Kind)
 	}
 	if e.Facts != nil && e.Kind != KindFolder {
 		return fmt.Errorf("library: a %s has no folder facts", e.Kind)

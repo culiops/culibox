@@ -693,7 +693,7 @@ func (e tripEgress) Forget(string)      { e.w.note("egress.Forget") }
 // Library
 type tripLibrary struct{ w *tripwire }
 
-func (l tripLibrary) Resolve([]config.LibraryPick, config.Bindings, string, bool, string) library.SessionSet {
+func (l tripLibrary) Resolve([]config.LibraryPick, config.Bindings, string, bool, string, map[string]library.MCPTool) library.SessionSet {
 	l.w.note("library.Resolve")
 	return library.SessionSet{}
 }

@@ -1,5 +1,5 @@
 "use strict";
-// Library 1b Task 10: the token step of "Add from somewhere else" (mocks B1, B1b, B2). A check that asks for a token (auth "bearer") draws
+// Library 1b: the token step of "Add from somewhere else". A check that asks for a token (auth "bearer") draws
 // the Token row from the tokens the server lists for the host: one -> a select with it chosen and Add on; several -> a select with
 // nothing chosen and Add off; none -> an amber line with a link to Credentials and Add off. The add posts {check, name, token}.
 // Against the fake DOM, the page's scripts in one vm context with NO require (the way the browser runs them).
@@ -57,7 +57,7 @@ function page(over) {
   }, iconStubs(() => new Node("svg", doc)), over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, byId, modal, lex: (name) => vm.runInContext(name, ctx), ctx };
 }
 

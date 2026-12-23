@@ -1,7 +1,8 @@
 // Package progcheck says what one program file is, from its first bytes: a
 // program for Linux and which processor, a script and its interpreter, or a
-// program for another system. The file is never run and no table inside it is
-// followed, so a hostile file can only be misnamed.
+// program for another system. The file is never run. Read follows no table
+// inside it, so a hostile file can only be misnamed. Linked does follow tables,
+// to name what a program links to, and reads no more of them than its limits.
 package progcheck
 
 import (

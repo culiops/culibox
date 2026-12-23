@@ -2088,6 +2088,10 @@ type Manager struct {
 	// none. toolHolds is, per session, how to let go of the ones it has mounted.
 	toolFolders ToolFolders
 	toolHolds   map[string]func()
+	// storeTools is the Library's tool store (SetStoreTools), nil for none.
+	storeTools StoreTools
+	// reconciled is set once Reconcile knows which sessions run (KeepsTool).
+	reconciled bool
 	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
 	// may be in its guides folder. Nil: neither applies.
 	desk DeskPrep
@@ -2878,14 +2882,17 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			return nil, err
 		}
 	}
-	// The project's folders of programs (toolpath.go), whatever the agent: a shell
-	// that went without them would get another box. Checked like the context
-	// paths, but one that does not pass is left out, not a refusal.
+	// The project's tools and folders of programs (toolpath.go), whatever the
+	// agent: a shell that went without them would get another box. Checked like the
+	// context paths, but one that does not pass is left out, not a refusal.
 	var tools toolSpawn
 	if runtime == config.RuntimeBox {
 		if tools, err = m.toolsFor(spec.Agent, absCwd, ctxPaths); err != nil {
 			return nil, err
 		}
+		// Until this returns nobody removes a tool version of it. By then the
+		// session's record names them, or no box has them.
+		defer tools.letGo()
 	}
 
 	// After every cheap refusal and before the box VM starts. Desk's mounts
@@ -3178,7 +3185,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// The project's Library entries: plan stays as it is (the fallback for a
 		// box that cannot show the session's Library folder goes back to it).
-		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan, brk != nil)
+		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan, brk != nil, tools.mcp)
 		mcpPlan = plan
 		if mcpPlan.mount != nil {
 			mounts = append(slices.Clip(mounts), *mcpPlan.mount)
@@ -3203,12 +3210,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if s := credGuidance(bs); s != "" {
 				guide = append(guide, s)
 			}
-			if s := toolsGuidance(tools.folders); s != "" {
-				guide = append(guide, s)
-			}
-			// The Library's part closes the note for every boxed spawn. Which
-			// entries loaded is only known at the box step, so the note is set
-			// here with none named and completed there (setStartNote).
+			// The Library's part closes the note for every boxed spawn, after the
+			// programs of the user's folders. Which entries loaded and which
+			// programs run is only known at the box step, so the note is set here
+			// with none named and completed there (setStartNote).
 			noteParts = guide
 			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil, nil)), " ")
 			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", noteValue)
@@ -3359,8 +3364,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		libOwnsMCP := false        // the session's MCP config is the one in its Library folder
 		var libLines []bundle.Drop // the Library's drops, after the MCP ones
+		var got libAtBox
 		if libHooks != nil {
-			got, err := libraryAtBox(libHooks, lib, boxes, plannedBox, id, spec.Agent, argv, bundleDrops)
+			var err error
+			got, err = libraryAtBox(libHooks, lib, boxes, plannedBox, id, spec.Agent, argv, bundleDrops)
 			if got.written {
 				libFolder = plannedBox
 			}
@@ -3368,9 +3375,6 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, err
 			}
 			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
-			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0) {
-				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs)), " "))
-			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)
 			}
@@ -3530,9 +3534,19 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// After every other layer of env, which could carry the variable, and after
 		// the context mounts, which the box layer names by position.
-		toolMounts, toolEnv, err := m.toolsAtBox(id, tools, env)
+		toolMounts, toolEnv, seen, err := m.toolsAtBox(id, tools, env)
 		if err != nil {
 			return nil, err
+		}
+		// The note and the lines are of one look, so they cannot disagree.
+		noteTools, noteFolders, shadows := seen.runs()
+		bundleDrops = slices.Concat(bundleDrops, shadows)
+		if noteValue != "" {
+			if s := toolsGuidance(noteFolders); s != "" {
+				noteParts = append(noteParts, s)
+			}
+			noteParts = append(noteParts, libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs, noteTools))
+			argv = setStartNote(argv, noteValue, strings.Join(noteParts, " "))
 		}
 		mounts, env = append(slices.Clip(mounts), toolMounts...), toolEnv
 		if recordBoxed != nil {
@@ -3882,7 +3896,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
-			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
+			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
 	}
 	m.watchRetention(id, sess)
@@ -4289,6 +4303,12 @@ func (m *Manager) releaseSessionBox(s *Session) {
 		m.endLibrary(s.Box, s.ID)
 		m.releaseToolFolders(s.ID)
 	})
+	// Not once: a Kill calls this after it removed the session's record, and the
+	// call of the retention goroutine can come just before, when the record still
+	// keeps the tool versions (KeepsTool).
+	if h := m.StoreTools(); h != nil {
+		h.SessionEnded()
+	}
 }
 
 // releaseSessionHost gives back a HostBroker session's own broker socket and
@@ -4869,6 +4889,7 @@ func (m *Manager) removeSession(id string, s *Session) {
 func (m *Manager) Reconcile() error {
 	if m.backend == nil {
 		m.sweepHostDirs(nil)
+		m.toolsKnown()
 		return nil
 	}
 	live, err := m.backend.List()
@@ -4923,7 +4944,7 @@ func (m *Manager) Reconcile() error {
 			if !parsed {
 				agent = "unknown"
 			}
-			md = sessionMeta{Agent: agent, Created: time.Now(), createdGuessed: true}
+			md = sessionMeta{Agent: agent, Created: time.Now(), createdGuessed: true, ToolsUnknown: true}
 			if sc != nil {
 				sc.put(id, md)
 			}
@@ -4982,6 +5003,7 @@ func (m *Manager) Reconcile() error {
 		}
 	}
 	m.sweepHostDirs(keep)
+	m.toolsKnown()
 	return nil
 }
 

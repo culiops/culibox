@@ -557,11 +557,27 @@ const (
 	libraryAction = "library"
 )
 
+// The words of the tool store's rows.
+var (
+	libraryToolActions = map[string]string{
+		"uninstalled": "Uninstalled", "installed": "Installed", "install_started": "Install started",
+		"install_failed": "Install failed", "install_cancelled": "Install cancelled",
+		// A second row, after the one of a change that then did not happen or not whole.
+		"uninstall_failed": "Could not finish the uninstall", "create_failed": "Could not add to the library",
+		"delete_failed": "Could not remove from the library",
+	}
+	libraryCheckActions = map[string]string{
+		"check_started": "Check of a download started", "checked": "Check of a download finished",
+		"check_failed": "Check of a download failed", "check_cancelled": "Check of a download cancelled",
+	}
+)
+
 // libraryParts: "Added to the library: skill/pre-flight · github.com/o/r
 // skills/x @ a1b2c3d", "Removed from the library: ...", "Updated in the
 // library: ..." and "Went back in the library: ..." (detail "<source> @ <from>
 // to <to>", slice 1c), "Not updated in the library: ..." (the same detail, a
-// closed "What is new", #446), and "Library of <project> changed · on: mcp/grafana".
+// closed "What is new", #446), "Installed: tool/tofu · 1.2.3 · amd64" and the other
+// rows of the tool store, and "Library of <project> changed · on: mcp/grafana".
 // nil for any other row. The detail is a source and a version, or entry names:
 // no value and no secret (an address that holds one is refused before it is
 // stored).
@@ -579,6 +595,11 @@ func libraryParts(r rawRow) []Part {
 	case r.b == libraryKind && r.a == "declined":
 		// "What is new" closed without updating (#446); draft words.
 		p = []Part{txt("Not updated in the library: "), ident(r.c)}
+	case r.b == libraryKind && libraryToolActions[r.a] != "":
+		p = []Part{txt(libraryToolActions[r.a] + ": "), ident(r.c)}
+	case r.b == libraryKind && libraryCheckActions[r.a] != "":
+		// The check of a download, which has no name yet.
+		p = []Part{txt(libraryCheckActions[r.a])}
 	case r.b == profileKind && r.a == libraryAction:
 		p = []Part{txt("Library of "), ident(r.c), txt(" changed")}
 	default:
@@ -808,7 +829,8 @@ func vmAppliedParts(r rawRow) []Part {
 		if !ok || names == "" {
 			return nil
 		}
-		return []Part{txt("CuliBox added its own folder "), ident(names), txt(" to the box VM at its start; no sessions ended")}
+		folder := plural(int64(strings.Count(names, ", ")+1), "folder", "folders")
+		return []Part{txt("CuliBox added its own " + folder + " "), ident(names), txt(" to the box VM at its start; no sessions ended")}
 	}
 	head, names, hasNames := strings.Cut(r.e, ": ")
 	num, noun, ok := strings.Cut(strings.TrimPrefix(head, "ended "), " ")

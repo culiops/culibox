@@ -537,6 +537,8 @@ function selectSettingsTab(name) {
   if (name !== "tokens" && typeof tokLeave === "function") tokLeave();
   // Health polls only while it is shown (healthtab.js).
   if (name !== "health" && typeof healthLeave === "function") healthLeave();
+  // A refused click's reason in the Library's Tools table goes when the tab is left or picked again (librarytools.js).
+  if (typeof libtLeave === "function") libtLeave();
   if (name === "accounts" && typeof loadAccounts === "function") loadAccounts();
   if (name === "creds" && typeof loadCredentials === "function") loadCredentials();
   if (name === "library" && typeof loadLibrary === "function") loadLibrary();

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -24,7 +25,8 @@ type bindSource struct{ what, host string }
 
 // boxedBindSourcesUnder returns the host folders under root that a boxed spawn
 // binds into a box, each made by the code that makes it in a spawn: the Library
-// session folder (newLibrary, the wiring serve uses), the config bundle and its
+// session folder (newLibrary, the wiring serve uses), a version of a tool
+// (newLibraryTools, likewise), the config bundle and its
 // personal-MCP folder, the binding's broker folder and the box's broker socket
 // folder, and the box's own folders (home, playwright out, conversations, kept).
 // What the box package makes only inside a spawn (the CA bundle under ca/) has
@@ -44,6 +46,17 @@ func boxedBindSourcesUnder(t *testing.T, root string) []bindSource {
 		t.Fatal(err)
 	}
 	add("library session folder", mt.Host)
+
+	tools, err := newLibraryTools(&boxLayer{dockerBin: "docker", stateRoot: root}, "img:1", "DEV", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeTool(t, tools.Store, root, "amd64", "mine", "1")
+	ver, _, err := tools.Store.VersionDir("amd64", "mine", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("tool version", ver)
 
 	src := t.TempDir()
 	for rel, body := range map[string]string{"CLAUDE.md": "# rules", "skills/demo/SKILL.md": "# demo"} {
@@ -259,7 +272,7 @@ func TestAWritableLibraryFolderIsNotHiddenAsCuliBoxData(t *testing.T) {
 // an audit that cannot be written stops it.
 func TestVMDataMountsHookRecordsTheApplyRowFirst(t *testing.T) {
 	var rows []vmAuditRow
-	hook := vmDataMountsHook(func(action, name, detail, actor string) error {
+	hook := vmDataMountsHook("/r", func(action, name, detail, actor string) error {
 		rows = append(rows, vmAuditRow{action, name, detail, actor})
 		return nil
 	})
@@ -270,7 +283,7 @@ func TestVMDataMountsHookRecordsTheApplyRowFirst(t *testing.T) {
 		!strings.Contains(rows[0].detail, "library-sessions") || len(rows[0].detail) > vmDetailMax {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if err := vmDataMountsHook(func(string, string, string, string) error { return errors.New("no audit store") })(nil); err == nil {
+	if err := vmDataMountsHook("/r", func(string, string, string, string) error { return errors.New("no audit store") })(nil); err == nil {
 		t.Fatal("an audit that cannot be written must stop the change")
 	}
 }
@@ -305,5 +318,63 @@ func TestRecreateHintIsNotForAFolderListDrift(t *testing.T) {
 	}
 	if h := (&boxLayer{}).recreateHint(); h != "" {
 		t.Errorf("no VM, hint %q", h)
+	}
+}
+
+// The tool store is bound into a box from under <data>/tools/store: a VM that
+// does not share it yet must say so, so the tools are left out with the reason
+// and no box is refused over a missing bind source.
+func TestDataSharedForTheToolStoreOnAnOlderVMToolsMissing(t *testing.T) {
+	cur, root := vmLayerWithYAML(t, false)
+	ver := filepath.Join(root, "tools", "store", "amd64", "opentofu", "v1")
+	if err := cur.dataShared()(ver); err != nil {
+		t.Errorf("a VM whose colima.yaml holds the tool store reads as not sharing it: %v", err)
+	}
+	old, root := vmLayerWithoutToolStore(t)
+	ver = filepath.Join(root, "tools", "store", "amd64", "opentofu", "v1")
+	if err := old.dataShared()(ver); !errors.Is(err, library.ErrNotShared) {
+		t.Errorf("a VM from before the tool store was shared: %v, want ErrNotShared", err)
+	}
+}
+
+// vmLayerWithoutToolStore is a VM as a build from before the tool store left it.
+func vmLayerWithoutToolStore(t *testing.T) (*boxLayer, string) {
+	t.Helper()
+	l, root := vmLayerWithYAML(t, false)
+	cfg := l.vm.Config()
+	y, err := os.ReadFile(cfg.YAMLPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(string(y), "  - location: \""+filepath.Join(root, "tools", "store")+"\"\n    writable: false\n", "", 1)
+	if old == string(y) {
+		t.Fatal("the tool store mount is not in the written YAML")
+	}
+	if err := os.WriteFile(cfg.YAMLPath(), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(old))
+	if err := os.WriteFile(cfg.StampPath(), []byte(hex.EncodeToString(sum[:])+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return l, root
+}
+
+// The page, the terminal and the audit name a data folder by its path below the
+// data root: "store" alone would not say which folder is meant.
+func TestDataMountNameIsShownAsTheRelativePath(t *testing.T) {
+	old, _ := vmLayerWithoutToolStore(t)
+	got := newLayerVMControl(old, func() []session.Info { return nil }).DataPendingFolders()
+	if !reflect.DeepEqual(got, []string{"tools/store"}) {
+		t.Errorf("DataPendingFolders = %v", got)
+	}
+	var detail string
+	root := old.vm.Config().Root
+	hook := vmDataMountsHook(root, func(_, _, d, _ string) error { detail = d; return nil })
+	if err := hook([]boxvm.Mount{{Location: filepath.Join(root, "tools", "store")}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "added tools/store to the stopped box VM at its start; no sessions ended"; detail != want {
+		t.Errorf("audit detail = %q, want %q", detail, want)
 	}
 }

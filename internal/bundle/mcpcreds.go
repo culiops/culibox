@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,22 +42,13 @@ func credentialReason(srv mcpServer) (string, bool) {
 			return "command carries " + what + "; materializing it would write a secret into the bundle", true
 		}
 	}
-	args, _ := srv["args"].([]any)
-	for i, a := range args {
-		s := argString(a)
-		var next string
-		if i+1 < len(args) {
-			next = argString(args[i+1])
-		}
-		if what, ok := argCredential(s, next); ok {
-			return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-		}
-		// sh -c "npx pkg --token X" hides flags inside one arg.
-		if strings.ContainsAny(s, " \t") {
-			if what, ok := wordsCredential(s); ok {
-				return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
-			}
-		}
+	raw, _ := srv["args"].([]any)
+	args := make([]string, len(raw))
+	for i, a := range raw {
+		args[i] = argString(a)
+	}
+	if i, what, ok := argsCredential(args); ok {
+		return "arg " + strconv.Itoa(i) + " carries " + what + "; materializing it would write a secret into the bundle", true
 	}
 	// Keys this filter has no rule for (oauth.clientSecret, a misspelled
 	// Headers) are copied as-is, so walk everything else too.
@@ -73,6 +65,81 @@ func credentialReason(srv mcpServer) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// argsCredential finds the first of a server's arguments that carries a literal
+// credential: its place, and what it is in words that never repeat the value.
+func argsCredential(args []string) (i int, what string, ok bool) {
+	for i, s := range args {
+		var next string
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		if what, ok := argCredential(s, next); ok {
+			return i, what, true
+		}
+		// sh -c "npx pkg --token X" hides flags inside one arg.
+		if strings.ContainsAny(s, " \t") {
+			if what, ok := wordsCredential(s); ok {
+				return i, what, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// ToolArgsCredential is the rule for an MCP server that runs from a tool: what is
+// refused for a server of the host or of a plugin, and a header that was split at
+// its spaces, as the page splits what is typed. The others are not asked for the
+// split form: they are written as a list, where a name and a colon at the end of
+// an argument is most often prose.
+func ToolArgsCredential(args []string) (i int, what string, ok bool) {
+	if i, what, ok := argsCredential(args); ok {
+		return i, what, true
+	}
+	for i, s := range args {
+		if n, what, ok := splitHeader(args[i:min(i+3, len(args))]); ok {
+			return i + n, what, true
+		}
+		words := strings.Fields(s)
+		for j := range words {
+			if _, what, ok := splitHeader(words[j:]); ok {
+				return i, what, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// headerNameArg is a header's name with the start of its value, if that is there.
+var headerNameArg = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*(\S?)`)
+
+// splitHeader reports whether args begins with a header flag and a credential
+// header whose value is in the same or the next argument. n is the header's place.
+// A header pasted with its quotes keeps them when it is split at spaces.
+func splitHeader(args []string) (n int, what string, ok bool) {
+	header, inFlag := strings.CutPrefix(args[0], "--header=")
+	if !inFlag {
+		if len(args) < 2 || args[0] != "-H" && args[0] != "--header" {
+			return 0, "", false
+		}
+		n, header = 1, args[1]
+	}
+	h := headerNameArg.FindStringSubmatch(strings.Trim(header, `"'`))
+	if h == nil || !secretName(h[1]) && !strings.EqualFold(h[1], "x-key") {
+		return 0, "", false
+	}
+	if h[2] == "" && (n+1 >= len(args) || args[n+1] == "" || strings.HasPrefix(args[n+1], "-")) {
+		return 0, "", false // a header without a value
+	}
+	return n, "the " + echoName(h[1]) + " header", true
+}
+
+// ArgsVariable finds the first of a server's arguments that uses ${VAR}
+// substitution (unresolvedVar), which no server of a box may.
+func ArgsVariable(args []string) (i int, ok bool) {
+	i = slices.IndexFunc(args, unresolvedVar.MatchString)
+	return max(i, 0), i >= 0
 }
 
 func argString(a any) string {

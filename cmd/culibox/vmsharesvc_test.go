@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,12 +66,16 @@ type fakeVMControl struct {
 	hold      chan struct{} // Apply blocks on it when set
 	lockHeld  bool          // another process holds the apply lock
 	steps     chan string
-	applies   int  // ctl.Apply calls: the restarts that began
-	dataDrift bool // the VM lacks a data folder of CuliBox's own
+	applies   int      // ctl.Apply calls: the restarts that began
+	dataDrift bool     // the VM lacks a data folder of CuliBox's own
+	dataNames []string // which ones; nil is library-sessions alone
 }
 
 func (f *fakeVMControl) DataPendingFolders() []string {
 	if f.DataPending() {
+		if f.dataNames != nil {
+			return f.dataNames
+		}
 		return []string{"library-sessions"}
 	}
 	return nil
@@ -244,6 +249,42 @@ func TestShareListNamesTheNewDataFolder(t *testing.T) {
 	printShares(&out, s, v, false)
 	if strings.Contains(out.String(), "new folder") {
 		t.Fatalf("no data folder is owed, yet: %s", out.String())
+	}
+}
+
+// A VM set up before both folders lacks two, and the line says so.
+func TestShareListSaysFoldersForTwo(t *testing.T) {
+	f := newSvcFixture(t)
+	s := f.svc(t)
+	f.ctl.dataDrift, f.ctl.dataNames = true, []string{"library-sessions", "tools/store"}
+	v, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	printShares(&out, s, v, false)
+	if want := "CuliBox shares new folders (library-sessions, tools/store): run `culibox box share apply`\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("list = %s", out.String())
+	}
+	if _, _, err := s.Add(f.sub(t, "x"), "rw", false, "web"); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = s.View()
+	out.Reset()
+	printShares(&out, s, v, false)
+	if want := "changes not applied yet, and CuliBox shares new folders (library-sessions, tools/store): run `culibox box share apply`\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("list with a change = %s", out.String())
+	}
+}
+
+// The failed card must not say the VM did not stop: it was never asked to.
+func TestApplyErrorTextForALinkedToolsFolder(t *testing.T) {
+	err := fmt.Errorf("%w: %s", boxvm.ErrStoreNotFolder, "/r/tools")
+	if got := applyErrorText("stop", err); got != boxvm.ErrStoreNotFolder.Error() {
+		t.Errorf("applyErrorText = %q", got)
+	}
+	if cmd := applyErrorCommand(err); cmd != "" {
+		t.Errorf("command = %q, want the card's own apply", cmd)
 	}
 }
 

@@ -437,18 +437,32 @@ func TestSpawnToolFolderNoLibraryHooks(t *testing.T) {
 	}
 }
 
-// A box the variable cannot be composed for is refused before the VM starts.
+// Past the most folders a path takes, the last by name are left out with a line.
 func TestSpawnToolFolderTooMany(t *testing.T) {
 	var many []ToolFolder
 	for i := range config.MaxToolPathEntries + 1 {
 		many = append(many, ToolFolder{Name: "n", Path: "/srv/" + strings.Repeat("x", i+1)})
 	}
 	r := toolManager(t, toolLauncher{}, nil, many...)
+	s := r.spawn(t, "p", t.TempDir())
+	if want := []bundle.Drop{bundle.ToolCapDrop("folder", "n", config.MaxToolPathEntries)}; !reflect.DeepEqual(s.Info().BundleDrops, want) {
+		t.Errorf("drops = %+v", s.Info().BundleDrops)
+	}
+	if ms := toolMounts(r.boxes.lastRO, many[len(many)-1].Path); ms != nil || len(r.tools.holds()) != config.MaxToolPathEntries {
+		t.Errorf("the last is mounted: %+v; %d held", ms, len(r.tools.holds()))
+	}
+}
+
+// A box the variable cannot be composed for is refused before the VM starts.
+func TestSpawnToolFolderBadPath(t *testing.T) {
+	r := toolManager(t, toolLauncher{}, nil, ToolFolder{Name: "n", Path: "/srv/a:/tmp"})
+	st := &fakeStoreTools{}
+	r.m.SetStoreTools(st)
 	if _, err := r.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()}); !errors.Is(err, box.ErrBoxUnavailable) {
 		t.Errorf("err = %v", err)
 	}
-	if r.boxes.prepares != 0 {
-		t.Error("the box VM was started for it")
+	if asked, held, _ := st.counts(); r.boxes.prepares != 0 || asked != 1 || held != 0 {
+		t.Errorf("the box VM was started %d times; asked %d, still held %d", r.boxes.prepares, asked, held)
 	}
 }
 
@@ -559,20 +573,20 @@ func TestReconcileHoldsMountedToolFolders(t *testing.T) {
 func TestPreviewToolFolders(t *testing.T) {
 	f := &fakeToolFolders{folders: []ToolFolder{opsFolder(), {Name: "docs", Path: "/srv/docs/bin"}},
 		drops: []bundle.Drop{bundle.FolderDrop("aws", bundle.CodeFolderGone, "")}}
-	folders, drops := PreviewToolFolders(f, []config.LibraryPick{pick("skill", "x"), pick("folder", "ops")}, []string{"/srv/docs"})
-	if !reflect.DeepEqual(folders, []ToolFolder{opsFolder()}) {
-		t.Errorf("folders = %+v", folders)
+	pv := PreviewTools(f, nil, []config.LibraryPick{pick("skill", "x"), pick("folder", "ops")}, []string{"/srv/docs"})
+	if !reflect.DeepEqual(pv.Folders, []ToolFolder{opsFolder()}) {
+		t.Errorf("folders = %+v", pv.Folders)
 	}
-	if want := append(slices.Clone(f.drops), bundle.FolderDrop("docs", bundle.CodeFolderOverlap, "")); !reflect.DeepEqual(drops, want) {
-		t.Errorf("drops = %+v, want %+v", drops, want)
+	if want := append(slices.Clone(f.drops), bundle.FolderDrop("docs", bundle.CodeFolderOverlap, "")); !reflect.DeepEqual(pv.LeftOut, want) {
+		t.Errorf("drops = %+v, want %+v", pv.LeftOut, want)
 	}
 	if !reflect.DeepEqual(f.picks, [][]config.LibraryPick{{pick("folder", "ops")}}) || len(f.holds()) != 0 {
 		t.Errorf("asked %+v, held %v", f.picks, f.holds())
 	}
-	if folders, drops := PreviewToolFolders(nil, []config.LibraryPick{pick("folder", "ops")}, nil); folders != nil || drops != nil {
-		t.Errorf("with no hook: %+v, %+v", folders, drops)
+	if pv := PreviewTools(nil, nil, []config.LibraryPick{pick("folder", "ops")}, nil); !reflect.DeepEqual(pv, ToolPreview{}) {
+		t.Errorf("with no hook: %+v", pv)
 	}
-	if PreviewToolFolders(f, []config.LibraryPick{pick("skill", "x")}, nil); f.checks() != 1 {
+	if PreviewTools(f, nil, []config.LibraryPick{pick("skill", "x")}, nil); f.checks() != 1 {
 		t.Error("a project with no folder pick was checked")
 	}
 }
@@ -583,7 +597,7 @@ func TestToolFolderTwiceIsOnePart(t *testing.T) {
 	again := opsFolder()
 	again.Name = "ops-again"
 	h := &fakeToolFolders{folders: []ToolFolder{opsFolder(), again}}
-	s := composeTools(h, []config.LibraryPick{pick("folder", "ops"), pick("folder", "ops-again")}, "", nil)
+	s := composeTools(toolSources{folders: h}, []config.LibraryPick{pick("folder", "ops"), pick("folder", "ops-again")}, "", nil)
 	if len(s.parts) != 1 || len(s.folders) != 2 || len(s.drops) != 0 {
 		t.Fatalf("%d parts, %d folders, drops %+v; want 1, 2 and none", len(s.parts), len(s.folders), s.drops)
 	}
@@ -605,7 +619,8 @@ func TestToolsAtBoxPathFromTheLastCheck(t *testing.T) {
 	at := func(now ...toolPart) ([]box.Mount, []string, error) {
 		ts := toolSpawn{toolSet: toolSet{parts: []toolPart{part("/srv/a", "/srv/a"), part("/srv/b", "/srv/b")}},
 			check: func() toolSet { return toolSet{parts: now} }}
-		return NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+		mounts, env, _, err := NewManager(toolLauncher{}, nil, 1<<10, time.Minute).toolsAtBox("s-1", ts, []string{"X=1"})
+		return mounts, env, err
 	}
 	// Another part that only the last check has is not of this box: neither its
 	// mount nor its path. The order is the first check's.

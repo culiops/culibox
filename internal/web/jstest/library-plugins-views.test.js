@@ -1,7 +1,7 @@
 "use strict";
-// Library slice 2, Task 10: Claude Code plugins in the project block (read and edit views, desktop and phone), in New session (the summary
+// Library slice 2: Claude Code plugins in the project block (read and edit views, desktop and phone), in New session (the summary
 // part, the Library row, the left-out lines and their amber word) and in the model (libCount, libReachValue, libProblems, mcpLineText).
-// Mockups L3a, L3b, L4, PL1 and PL2 (docs/handover/box/2026-12-14-library-2-shots/). The fixtures follow the mockups' one cause: the host
+// The fixtures follow one cause: the host
 // status.acme.example of deploy-tools' server is not in infra-prod's websites. The DOM tests run the real scripts in a vm with no require,
 // as the page runs them (the harness is pfv-library.test.js's for the project page and phoneeditor.js's for the phone).
 const test = require("node:test");
@@ -148,7 +148,7 @@ function page(over) {
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   // The page's disabled-with-reason helper (credentials.js), as source: the real function, not a copy.
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "libraryupdates.js", "libraryplugins.js", "librarymodel.js", "libraryfolders.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "libraryupdates.js", "libraryplugins.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };

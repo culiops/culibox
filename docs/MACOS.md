@@ -233,9 +233,10 @@ context and never edits `~/.ssh/config`.
 
 Once the folder list is applied, the box VM does not share your home folder.
 It sees only the folders on its list, each read-write or read-only,
-plus five parts of CuliBox's own data folder: `boxstate` (read-write) and
-`bundle`, `broker`, `ca` and `library-sessions` (read-only; the last holds the
-Library skills and MCP settings each session's box reads). Nothing else in the data folder is
+plus six parts of CuliBox's own data folder: `boxstate` (read-write), and
+`bundle`, `broker`, `ca`, `library-sessions` and `tools/store` (read-only;
+`library-sessions` holds the Library skills and MCP settings each session's box
+reads, `tools/store` the installed tools). Nothing else in the data folder is
 visible to the VM, so the config file, credentials and the VM's own
 `colima.yaml` are out of reach.
 
@@ -247,7 +248,7 @@ run on a Mac yet. A plugin whose paths differ only in letter case
 is refused when you add it, because a Mac folder usually does not tell such
 paths apart.
 
-A box VM set up by an older CuliBox lacks `library-sessions`. If that VM is stopped when CuliBox next starts it, and your own folder list has no pending change and the VM has no other drift, CuliBox adds the folder to the VM's list at that start and writes a line to its log; otherwise Settings › VM folders offers the Apply.
+A box VM set up by an older CuliBox lacks `library-sessions`, `tools/store` or both. If that VM is stopped when CuliBox next starts it, and your own folder list has no pending change and the VM has no other drift, CuliBox adds what is missing to the VM's list at that start and writes a line to its log; otherwise Settings › VM folders offers the Apply.
 
 The list is kept in `vm-shares.json` in the data folder, written only by
 CuliBox (it is not a `config.json` key; see [Configuration](CONFIG.md#vm-folders)).
@@ -314,8 +315,9 @@ boxed sessions have already run in.
   folder list again. A missing or extra folder is never remounted, and a remount that
   fails or does not hold fails the apply.
 - What a VM escape can reach: only the folders on the list (read-write or
-  read-only as listed) and CuliBox's five data parts (`boxstate`
-  read-write; `bundle`, `broker`, `ca` and `library-sessions` read-only). Everything inside a
+  read-only as listed) and CuliBox's six data parts (`boxstate`
+  read-write; `bundle`, `broker`, `ca`, `library-sessions` and `tools/store`
+  read-only). Everything inside a
   listed folder is reachable, so keep secrets out of shared folders. CuliBox
   refuses to share its own config, profiles and data directories and the
   known credential folders above.
@@ -701,6 +703,20 @@ box, and the add step says so. A folder mounted inside a program folder is
 noticed on a Mac only when it is on another disk. Two spellings of one folder
 name, in upper or lower case or in the two Unicode forms of an accented letter,
 count as one folder when CuliBox checks that no box works in a program folder.
+
+### Tools
+
+[Tools](FEATURES.md#tools) work on a Mac as on Linux, with these differences.
+The download is the Linux file for the box VM's processor, it is unpacked in a
+container in the VM, and the store stays on the Mac, shared with the VM
+read-only. Until the VM has that folder, boxes start without their tools and say
+"needs a box VM restart first": press Apply in Settings › VM folders. Installing
+and running a tool is not yet verified on a Mac.
+
+On a Mac an install does not check or watch the box VM's own disk, as it does
+with Docker's disk on Linux. The unpacking still has its own size and time
+limits. If the VM's disk is nearly full, an install can fill it, and other boxes
+in the VM then fail to write: look at the Disks card in Settings › Health first.
 
 ### Workspace identity
 

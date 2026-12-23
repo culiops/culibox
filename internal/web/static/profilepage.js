@@ -67,7 +67,7 @@ const PFV_SAVED_MS = 2000;
 const PFV_EDIT_LABEL = { folder: "Edit folder", access: "Edit access", library: "Edit library", login: "Edit Claude login", more: "Edit more settings" };
 // The Advanced rows whose value is machine text (the rest are words).
 const PFV_MONO_KINDS = ["Arguments", "Environment", "Secrets", "Starting environment"];
-// The word a row's kind column shows when it is not the kind itself: a domain row is a "Website" (spec §6 words table, F12). The kind
+// The word a row's kind column shows when it is not the kind itself: a domain row is a "Website" (spec §6, F12). The kind
 // stays "Domain" in the read model, where the code tells the rows apart.
 const PFV_KIND_WORDS = new Map([["Domain", "Website"]]);
 const pfvKindWord = (kind) => PFV_KIND_WORDS.get(kind) || kind;
@@ -366,7 +366,7 @@ function pfvHeadTail(hasAction) {
   return [sep, ...esc];
 }
 
-// pfvDrawHeader: the page head (spec §8, mock-D4; frame M2.1, design digest §B1.4), the kit's page head the other five Settings pages
+// pfvDrawHeader: the page head (spec §8; frame M2.1, design digest §B1.4), the kit's page head the other five Settings pages
 // draw (settingshead.js): the name with the folder on the line under it (machine text; none for a template), then Start session, the ⋯
 // menu (or Duplicate… for a profile defined in config.json), a divider and Esc ✕. No box/host chip (#340: a project runs on both
 // tiers). The look is desktop.css's, under #pfv.
@@ -593,7 +593,7 @@ function pfvDrawBody(b, known, rec) {
 // pfvHasCls: the node wears class `cls` (a node of this page: its className is the one source).
 const pfvHasCls = (n, cls) => !!n && typeof n.className === "string" && n.className.split(/\s+/).includes(cls);
 
-// pfvDrawAccess: the Access block's body (spec §8, mock-D4): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
+// pfvDrawAccess: the Access block's body (spec §8): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
 // each grant one line: its name, its tag, then what it can do, or "Not found in Credentials" in red with Remove (the server refuses
 // every save until it goes), and the old-style AWS setting's "Move to a saved connection". Then "+ Add access".
 function pfvDrawAccess(b, known) {
@@ -645,7 +645,7 @@ function pfvDrawAccess(b, known) {
   return body;
 }
 
-// pfvDrawMore: More settings (spec §8, mock-D4/D5): closed, the one muted line of what is inside; shown, what each setting is (a row
+// pfvDrawMore: More settings (spec §8): closed, the one muted line of what is inside; shown, what each setting is (a row
 // per setting). Show and Hide are in the action column (pfvDrawAct); Edit only while it is shown.
 function pfvDrawMore(b, known) {
   const body = pfvMk("div", "pfv-body");
@@ -790,7 +790,7 @@ function pfvRender() {
     panel.setAttribute("aria-labelledby", "pfvtab-" + pfvState.tab);
   }
   if (pfvState.tab === "came") {
-    // Came home (spec §8, mock-D9): today's two panels, unchanged. What came home from the private copy (camehome.js), then what boxes
+    // Came home (spec §8): today's two panels, unchanged. What came home from the private copy (camehome.js), then what boxes
     // keep for the project (keptview.js), both drawn from what was last fetched and refreshed by pfvShow.
     panel.append(cameHomeHost(pfvState.name), keptHost(pfvState.name));
   } else {
@@ -939,6 +939,7 @@ async function pfvShow(name) {
   if (!pfvOnPage()) return;
   // The page shows a project: what the box VM can read may have changed since the lines under its readable paths were last asked (#428).
   if (typeof vmrpForget === "function") vmrpForget();
+  if (typeof pflShown === "function") pflShown();
   // The Profiles tab selected again (no profile named) leaves the New profile page as it is, with what was typed.
   if (!name && pfvState.page) return;
   const gen = pfvPageGen;
@@ -1516,7 +1517,7 @@ function pfvTabLeave(tab) {
 // pfvDrawer: {kind, id, rec, parts, opts, inert, watch} while it is open, else null.
 let pfvDrawer = null;
 
-// The mockup's primary labels: the drawer also adds what it creates to the open block.
+// The primary labels: the drawer also adds what it creates to the open block.
 const PFV_DRAWER_SAVE = { aws: "Save all and add", github: "Save and add", token: "Save and add" };
 const PFV_DRAWER_BUSY = "Wait for the save to finish, then close.";
 const PFV_DRAWER_CONTROLS = 'a[href], summary, button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -1819,7 +1820,8 @@ function pfvFillForm(rec) {
 }
 
 // pfvRedrawForm: draw it again after a change that alters what the form shows, keeping focus on the same control.
-function pfvRedrawForm(rec) {
+// still: the redraw is not the user's doing (a list read by a poll), so the focus it keeps must not scroll the page back.
+function pfvRedrawForm(rec, still) {
   if (!rec.nodes) return;
   const at = typeof document !== "undefined" ? document.activeElement : null;
   // The control itself, or a button of a segmented control (its container is the field).
@@ -1828,7 +1830,7 @@ function pfvRedrawForm(rec) {
   const el = key ? rec.fields[key] : null;
   if (!el) return;
   const target = pfvFocusTarget(el);
-  if (target && typeof target.focus === "function") target.focus();
+  if (target && typeof target.focus === "function") target.focus(still ? { preventScroll: true } : undefined);
 }
 
 // pfvChanged: a control changed a value. Its refusal is stale now, a nudge was about this very
@@ -2187,7 +2189,7 @@ const pfvToHostPending = (rec, c) => rec.values.tier === "host" && c.tier !== "h
 // --- the host confirm ---
 
 // What the confirm calls each kind it lists (profileedit.js pfvHostRemovals gives the plural kind words): the singular
-// when the profile has one, as the mockup's dialog does ("Readable folder"). Folders and domains are machine text.
+// when the profile has one, ("Readable folder"). Folders and domains are machine text.
 const PFV_REMOVAL_ONE = new Map([["AWS connections", "AWS connection"], ["Tokens", "Token"], ["Folders it can read", "Folder it can read"], ["Websites", "Website"]]);
 const PFV_REMOVAL_MONO = ["Folders it can read", "Websites"];
 // A setting that has no name to list.
@@ -2216,7 +2218,7 @@ function pfvHostConfirmNodes(name, removals, question) {
 
 // pfvConfirmHost: the C3 question before a profile is saved as host: today's title, body and "Save as host" button
 // (containmentConfirm), and under the body what the switch removes (pfvHostRemovals of `doc`, the profile as it
-// would be saved). The body's closing question is moved below the list, where the mockup has it. Resolves true only
+// would be saved). The body's closing question is moved below the list. Resolves true only
 // on the explicit "Save as host". Cancel is focused: Enter must not be the way into containment loss.
 async function pfvConfirmHost(doc) {
   const name = doc && typeof doc.name === "string" && doc.name !== "" ? doc.name : pfvState.name;
@@ -2522,7 +2524,7 @@ function pfvAgentForm(rec, c) {
       const ctl = pfvSelect(rec, key, [none].concat(choiceList.map((x) => ({ value: x, label: x }))), v.options[d.key] || "", d.key === "model", pickOpt);
       out.push(pfvFieldBox(rec, key, d.label || d.key, ctl, []));
     } else {
-      // Effort not set: say who decides (the mockup's line), so an unlit control is not read as an empty choice.
+      // Effort not set: say who decides, so an unlit control is not read as an empty choice.
       const hint = claude && d.key === "effort" && !v.options[d.key] ? [PFV_EFFORT_UNSET] : [];
       out.push(pfvFieldBox(rec, key, d.label || d.key, pfvSegCtl(rec, key, choiceList, v.options[d.key] || "", pickOpt), hint, "fieldset"));
     }

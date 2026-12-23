@@ -1,6 +1,6 @@
 "use strict";
 
-// The page head of every Settings page but Profiles (UI plan 4, #174; frame M2, design digest §B1.4 and §A6-A9):
+// The page head of every Settings page but Profiles (#174; frame M2, design digest §B1.4 and §A6-A9):
 // an H1, one line of description, the page's one action and "Esc ✕". Profiles' head is the profile page's own
 // (profilepage.js), which borrows settingsEscButton from here.
 //
@@ -35,7 +35,10 @@ function settingsHeadSpec(tab, info) {
       return {
         title: "Library",
         desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
-        action: { id: "set-act-library", label: "Add from somewhere else…" },
+        // While the page holds the check of a download, the button says how it stands (info.libraryCheck, librarytools.js).
+        action: info && info.libraryCheck
+          ? { id: "set-act-library", label: info.libraryCheck.label, busy: info.libraryCheck.busy, off: info.libraryCheck.off }
+          : { id: "set-act-library", label: "Add from somewhere else…" },
         // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
         // painted on the desktop page only.
         more: i.libraryFromHost === true ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
@@ -83,7 +86,7 @@ function settingsHeadSpec(tab, info) {
 
 // What each header action does: the handler its old footer button had (+ new account, + new device token, Reset to
 // defaults, Report a problem). Reset clicks the footer's own button, which is hidden on the page but still wired
-// (app.js initSettings), so there is one reset and not a copy of it. set-act-creds is not here: Task 5's menu
+// (app.js initSettings), so there is one reset and not a copy of it. set-act-creds is not here: its menu
 // code takes that button over (credAddMenuAttach).
 const SETTINGS_HEAD_RUN = {
   "set-act-accounts": () => acctNew(),
@@ -148,6 +151,13 @@ function settingsHeadAction(action) {
   b.className = "btn";
   // Add account carries the shared add glyph (#168 G2 12); the other actions stay words (their glyphs are not drawn).
   if (action.id === "set-act-accounts") b.appendChild(uiIcon(ICON_ACTION.add, { size: 14 }));
+  if (action.off) b.disabled = true;
+  if (action.busy) {
+    const dot = document.createElement("span");
+    dot.className = "dot libt-dot";
+    dot.setAttribute("aria-hidden", "true");
+    b.appendChild(dot);
+  }
   b.appendChild(document.createTextNode(action.label));
   if (action.menu) {
     const caret = document.createElement("span");
@@ -177,6 +187,7 @@ function paintSettingsHead(tab) {
   const info = {
     version: about ? about.textContent.trim() : "", accountsLead: "",
     libraryFromHost: typeof libpHostAvailable === "function" && libpHostAvailable(), // librarypage.js
+    libraryCheck: typeof libtHeadState === "function" ? libtHeadState() : null, // librarytools.js
   };
   let rest = "";
   if (tab === "accounts") {

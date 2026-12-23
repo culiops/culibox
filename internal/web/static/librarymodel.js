@@ -10,7 +10,7 @@
 // The kinds a project's pick may name: the server's config.LibraryPickKinds (internal/web/caps_test.go keeps the two equal). The phone's
 // editor (app.js renderLibPicker) and the project page (profileview.js pfvLibPicks) drop a pick of any other kind, so a kind the server
 // takes and this list lacks is turned off by the next save. Read by both, whether or not the page draws rows for the kind.
-const LIB_PICK_KINDS = ["mcp", "skill", "plugin", "folder"];
+const LIB_PICK_KINDS = ["mcp", "skill", "plugin", "folder", "tool"];
 
 // Every [Qn] word lives in one const so it can change in one place (rule R12).
 // #448: an entry's choice is a set of tokens, a tick each (the project page and the phone); the add dialog still picks one, so it keeps its
@@ -60,6 +60,16 @@ const LIB_NO_PROJECT = "no project";
 // turned on, as a link to the project's Apps block (librarypage.js). Its On cell is on_in, which the server fills from the app instances
 // (library_api.go), never from picks.
 const LIB_APP_TURN_ON = "Turn on from the project's Apps block";
+// An MCP server that runs from a tool, under its tick, when that tool would keep it out of a box.
+const LIB_SERVER_TOOL = {
+  tool_missing: (tool) => "Its tool " + tool + " is not installed.",
+  tool_installing: (tool) => "Its tool " + tool + " is installing.",
+  tool_failed: (tool) => "The install of its tool " + tool + " failed.",
+  tool_arch: (tool) => "Its tool " + tool + " is not available for this computer's processor.",
+  tool_unknown: (tool) => "Its tool " + tool + " is not available in this box.",
+};
+const LIB_SERVER_TOOL_GONE = (tool) => "Its tool " + tool + " is no longer in your Library."; // the server side's words for it
+const LIB_SERVER_TOOL_PROGRAM = (tool, command) => "Its tool " + tool + " has no program " + command + ".";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";
 
@@ -123,6 +133,7 @@ function libRowSub(e) {
   const repo = libStr(src.repo).replace(/^https:\/\//, "");
   const host = libStr(src.host) || libUrlHost(src.url);
   if (desc !== "") out = { sub: desc, subMono: false };
+  else if (src.type === "tool" && libStr(src.tool) !== "") out = { sub: src.tool, subMono: true }; // a server from a tool: the tool's name
   else if (repo !== "") out = { sub: repo, subMono: true };
   else if (host !== "") out = { sub: host, subMono: true };
   if (e.kind === "plugin") return { sub: libpKindWord() + (out.sub !== "" ? " · " + out.sub : ""), subMono: false };
@@ -180,8 +191,30 @@ function libFolderReach(names) {
   return typeof module !== "undefined" && module.exports ? require("./libraryfolders.js").libfReachPart(names) : "";
 }
 
+// librarytools.js' row of a tool, a bare name behind typeof (see libHolds).
+function libToolRow(e) {
+  if (typeof libtRow === "function") return libtRow(e);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtRow(e) : { sub: "", version: "", lines: [], actions: [] };
+}
+
+// librarytools.js' words for a project's tools, bare names behind typeof (see libHolds).
+function libToolNeed(e) {
+  const tool = e.tool && typeof e.tool === "object" ? e.tool : {};
+  if (typeof libtNeed === "function") return libtNeed(tool, e.name);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtNeed(tool, e.name) : null;
+}
+function libToolCount(n) {
+  if (typeof libtCountPart === "function") return libtCountPart(n);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtCountPart(n) : "";
+}
+function libToolReach(names) {
+  if (typeof libtReachPart === "function") return libtReachPart(names);
+  return typeof module !== "undefined" && module.exports ? require("./librarytools.js").libtReachPart(names) : "";
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
-//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "app". A folder's row is its path and its
+//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "folder" | "tool" | "app". A tool's row is libtRow's (its
+//   state chip, versions, long lines and actions) with its From and On in. A folder's row is its path and its
 //   program count (`path`, `programs`, `programsGone`) in place of where it came from and its version; Remove is its one action.
 //   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]; an app's row also has `note`
 //   (LIB_APP_TURN_ON), the words of its action, and no action buttons
@@ -198,6 +231,7 @@ function libRowsFor(entries, kind) {
       const programs = libFolderCell(e.programs);
       return { name: e.name, path: libStr(e.path), programs: programs.text, programsGone: programs.gone, on, onMuted, actions: ["remove"] };
     }
+    if (kind === "tool") return Object.assign({ name: e.name, from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED, on, onMuted }, libToolRow(e));
     let actions = [];
     // View: a skill's SKILL.md, a plugin's plugin.json (an optional file: the list says whether it is there, plugin.manifest).
     if (!shipped) actions = kind === "skill" || (kind === "plugin" && libPluginManifest(e)) ? ["view", "remove"] : ["remove"];
@@ -215,8 +249,8 @@ function libRowsFor(entries, kind) {
 }
 
 // libCount: the New session summary part, "library: 1 MCP server, 2 skills, 1 plugin" (a zero kind left out); "" when all are zero.
-// Each argument is a count or the list of names it counts. plugins (P28) and folders are optional.
-function libCount(mcp, skills, plugins, folders) {
+// Each argument is a count or the list of names it counts. plugins (P28), folders and tools are optional.
+function libCount(mcp, skills, plugins, folders, tools) {
   const m = libN(mcp);
   const s = libN(skills);
   const g = libN(plugins);
@@ -226,12 +260,14 @@ function libCount(mcp, skills, plugins, folders) {
   if (g > 0) parts.push(g + (g === 1 ? " plugin" : " plugins"));
   const f = libN(folders);
   if (f > 0) parts.push(libFolderCount(f));
+  const t = libN(tools);
+  if (t > 0) parts.push(libToolCount(t));
   return parts.length ? "library: " + parts.join(", ") : "";
 }
 
 // libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review · Plugins deploy-tools"; "" when nothing
 // is on (P29).
-function libReachValue(mcp, skills, plugins, folders) {
+function libReachValue(mcp, skills, plugins, folders, tools) {
   const m = libList(mcp);
   const s = libList(skills);
   const g = libList(plugins);
@@ -241,6 +277,8 @@ function libReachValue(mcp, skills, plugins, folders) {
   if (g.length) parts.push("Plugins " + g.join(", "));
   const f = libList(folders);
   if (f.length) parts.push(libFolderReach(f));
+  const t = libList(tools);
+  if (t.length) parts.push(libToolReach(t));
   return parts.join(" · ");
 }
 
@@ -353,10 +391,12 @@ function libKindLeftOut(entry, tokenMeta) {
 
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
 // an action has a button that fixes it; token_choice and token_stale have none (the tick group under the entry is the fix).
-//   entry        an /api/library entry (an MCP server; a plugin has only the Websites line of each remote server's host)
+//   entry        an /api/library entry (an MCP server; a plugin has only the Websites line of each remote server's host; a tool has
+//                the one line of its state, librarytools.js libtNeed, whatever the project)
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
+//   entries      the Library's list, for a server that runs from a tool (libServerToolProblem): that line comes first
 //   -> [] | [{code: "credential" | "token_choice" | "token_stale" | "token_kind" | "not_allowed", text, action?, host?, token?}]
 //   token_kind (#460): a token of the project's is of a kind the entry leaves out; text is the entry's own reason. With a token, it sits
 //   by that token's tick as a stale line does; without one, it is the entry's line, in place of "needs a token" (no candidate is left).
@@ -366,9 +406,39 @@ function libKindLeftOut(entry, tokenMeta) {
 //   With a choice, a saved name that is not a candidate is a token_stale line each; the others still load. All of them stale: with a
 //   candidate the entry also asks for the choice (a token_choice line first, as Go's drop); with none it needs a token. The choice is the
 //   candidates (libTokenCands).
-function libProblems(entry, draft, tokensMeta) {
+function libProblems(entry, draft, tokensMeta, entries) {
   if (entry && typeof entry === "object" && entry.kind === "plugin") return libPluginProblems(entry, draft, tokensMeta);
+  if (entry && typeof entry === "object" && entry.kind === "tool") {
+    const need = libToolNeed(entry);
+    return need ? [need] : [];
+  }
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
+  const tool = libServerToolProblem(entry, entries);
+  const own = libServerProblems(entry, draft, tokensMeta);
+  return tool ? [tool].concat(own) : own;
+}
+
+// libServerToolProblem: a server that runs from a tool (source.type "tool") is left out of a box with that tool, so the tool's state
+// is the server's problem. null without the list, or when a box gets the tool. No action: the tool's own line has it.
+function libServerToolProblem(entry, entries) {
+  const src = entry.source && typeof entry.source === "object" ? entry.source : {};
+  const name = src.type === "tool" ? libStr(src.tool) : "";
+  const list = Array.isArray(entries) ? entries : [];
+  if (name === "" || !list.length) return null;
+  const tool = list.find((e) => e && e.kind === "tool" && e.name === name);
+  if (!tool) return { code: "tool_gone", text: LIB_SERVER_TOOL_GONE(name) };
+  // The Mac line names what is left out: the server.
+  const need = libToolNeed(Object.assign({}, tool, { name: entry.name }));
+  if (need) return need.code === "vm_not_shared" ? need : { code: need.code, text: LIB_SERVER_TOOL[need.code](name), muted: need.muted === true };
+  // A tool a box gets, but not the server's program: the box leaves the server out too (library/compose_tool.go MCPTool.command).
+  const info = tool.tool && typeof tool.tool === "object" ? tool.tool : {};
+  const command = libStr(src.command);
+  if (info.state !== "ready" || command === "" || libList(info.programs).includes(command)) return null;
+  return { code: "tool_program", text: LIB_SERVER_TOOL_PROGRAM(name, command) };
+}
+
+// libServerProblems: libProblems' lines of an MCP server's own: its token and its website.
+function libServerProblems(entry, draft, tokensMeta) {
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
   const saved = libList(p.tokens_chosen);
