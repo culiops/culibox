@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,6 +110,7 @@ type personalFx struct {
 	old      string // the account folder of claude-box
 	sidecar  string
 	combined bool
+	def      string // the default config folder, "" for ~/.claude in home
 	moveNow  func(ctx context.Context, sid string) error
 	stored   map[string]string // the account a profile stores, when not the launcher's
 }
@@ -154,6 +156,7 @@ func (fx *personalFx) manager(t *testing.T, b Backend) *Manager {
 			}
 			return ""
 		},
+		Default: func() string { return fx.def },
 		MoveNow: func(ctx context.Context, sid string) error { return fx.moveNow(ctx, sid) },
 	})
 	return m
@@ -778,7 +781,7 @@ func (fx *personalFx) host(t *testing.T, cwd, sid string) (*Session, string) {
 }
 
 func (fx *personalFx) newPath(p string) string {
-	return filepath.Join(fx.home, ".claude", "projects", filepath.Base(filepath.Dir(p)), filepath.Base(p))
+	return filepath.Join(cmp.Or(fx.def, filepath.Join(fx.home, ".claude")), "projects", filepath.Base(filepath.Dir(p)), filepath.Base(p))
 }
 
 func (fx *personalFx) move(t *testing.T, p string) {
@@ -939,6 +942,46 @@ func TestHostRestartOfADefaultRowMovesNothing(t *testing.T) {
 	fx.moveNow = func(context.Context, string) error { t.Error("moved"); return nil }
 	if _, err := fx.m.Restart(s.ID, ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// serve with a CLAUDE_CONFIG_DIR of its own: the mover brings the chats there, so
+// that is where a restart and an ended row look.
+func TestHostChatMovesToTheStoresDefaultFolder(t *testing.T) {
+	fx := newPersonalFx(t)
+	fx.def = t.TempDir()
+	old, p := fx.host(t, realDir(t), "aaaa-1")
+	ended, q := fx.host(t, realDir(t), "bbbb-2")
+	taken, r := fx.host(t, realDir(t), "cccc-3")
+	fx.combined = true
+	fx.moveNow = func(_ context.Context, sid string) error { fx.move(t, p); fx.m.ChatMoved(sid); return nil }
+	if _, err := fx.m.Restart(old.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fx.m.TimelineFor(ended.ID, 0, 10); !ok { // caches the old path
+		t.Fatal("no timeline before the move")
+	}
+	fx.move(t, q)
+	fx.m.persistConversations(ended, ended.ID)
+	later := fx.manager(t, newFakeBackend()) // as after a crash: nobody told it
+	if err := later.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := peekText(t, later, ended.ID); got != "from bbbb-2" {
+		t.Errorf("not told: %q", got)
+	}
+	fx.m.ChatMoved("bbbb-2")
+	if got := peekText(t, fx.m, ended.ID); got != "from bbbb-2" {
+		t.Errorf("told: %q", got)
+	}
+	if md := sidecarEntry(t, fx.sidecar, ended.ID); md.ConfigDir != fx.def {
+		t.Errorf("the record says %q", md.ConfigDir)
+	}
+	// A taken name is named by its own folder.
+	fx.write(t, fx.newPath(r), strings.Repeat("{}\n", 200))
+	fx.moveNow = func(context.Context, string) error { return nil }
+	if _, err := fx.m.Restart(taken.ID, ""); err == nil || !strings.Contains(err.Error(), filepath.Join(fx.def, "projects")) {
+		t.Errorf("reason = %v", err)
 	}
 }
 

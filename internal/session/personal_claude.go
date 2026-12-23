@@ -146,12 +146,16 @@ func (m *Manager) ChatMoved(sid string) {
 		return
 	}
 	m.mu.Lock()
-	home, sc := m.home, m.sidecar
+	to, sc := m.defaultClaudeDir(m.home), m.sidecar
+	record := to
+	if m.home != "" && to == filepath.Join(m.home, ".claude") {
+		record = "" // as a default session records it
+	}
 	var ids []string
 	for id, s := range m.sessions {
 		s.mu.Lock()
 		if s.status == statusExited && s.claudeSessionID == sid && s.ConfigDir == dir {
-			s.ConfigDir = ""
+			s.ConfigDir = record
 			ids = append(ids, id)
 		}
 		s.mu.Unlock()
@@ -159,9 +163,9 @@ func (m *Manager) ChatMoved(sid string) {
 	m.mu.Unlock()
 	for _, id := range ids {
 		if sc != nil {
-			sc.setConfigDir(id, "")
+			sc.setConfigDir(id, record)
 		}
-		m.transcriptMoved(id, filepath.Join(dir, "projects"), filepath.Join(home, ".claude", "projects"))
+		m.transcriptMoved(id, filepath.Join(dir, "projects"), filepath.Join(to, "projects"))
 	}
 }
 
@@ -180,6 +184,7 @@ func (m *Manager) moveChatFirst(sid string) error {
 	var waiting []*Session
 	m.mu.Lock()
 	home := m.home
+	def := m.defaultClaudeDir(home)
 	for _, s := range m.sessions {
 		s.mu.Lock()
 		if s.restarting && s.claudeSessionID == sid && s.ConfigDir == dir {
@@ -191,12 +196,12 @@ func (m *Manager) moveChatFirst(sid string) error {
 	if len(waiting) == 0 {
 		return nil
 	}
-	left, err := chatsLeft(dir, home, sid)
+	left, err := chatsLeft(dir, def, sid)
 	if err == nil && len(left) > 0 {
 		err = m.moveChat(waiting, sid)
 		// The mover leaves a chat in use, or one whose name is taken, without an error.
 		var lookErr error
-		if left, lookErr = chatsLeft(dir, home, sid); lookErr == nil && len(left) == 0 {
+		if left, lookErr = chatsLeft(dir, def, sid); lookErr == nil && len(left) == 0 {
 			err = nil
 		} else if err == nil {
 			err = cmp.Or(lookErr, errors.New("it is in use, or its name is taken"))
@@ -209,12 +214,12 @@ func (m *Manager) moveChatFirst(sid string) error {
 	log.Printf("session: chat %s stays in the old account folder, so its restart is refused: %v", sid, err)
 	for _, slug := range left {
 		name := filepath.Join(slug, sid+".jsonl")
-		if nameTaken(filepath.Join(dir, "projects", name), filepath.Join(home, ".claude", "projects", name)) {
+		if nameTaken(filepath.Join(dir, "projects", name), filepath.Join(def, "projects", name)) {
 			// No retry helps. The folder's name comes last: it can be long, and a
 			// long reason is cut.
-			return fmt.Errorf("not started: another chat with this session's id is in ~/.claude/projects. Both are kept; "+
+			return fmt.Errorf("not started: another chat with this session's id is in %s. Both are kept; "+
 				"this session's is in %s. To open one, move the other away. Both are in the folder %s",
-				underHome(home, filepath.Join(dir, "projects")), slug)
+				underHome(home, filepath.Join(def, "projects")), underHome(home, filepath.Join(dir, "projects")), slug)
 		}
 	}
 	return box.WithNext(errors.New("this session's chat could not be moved to your own Claude folder yet, so it was not started: it would open empty. "+
@@ -243,10 +248,10 @@ func (m *Manager) moveChat(waiting []*Session, sid string) error {
 }
 
 // chatsLeft is the project folders of the config folder dir that hold chat sid
-// where a start in home's ~/.claude does not find the same file. Every one is
+// where a start in the config folder def does not find the same file. Every one is
 // asked: a worktree's chat is not in the session's own. One projects folder that
 // both config folders reach (a link) has nothing left to move.
-func chatsLeft(dir, home, sid string) ([]string, error) {
+func chatsLeft(dir, def, sid string) ([]string, error) {
 	if !sessionIDRe.MatchString(sid) {
 		return nil, errors.New("not a chat id")
 	}
@@ -269,7 +274,7 @@ func chatsLeft(dir, home, sid string) ([]string, error) {
 			return nil, err
 		}
 		from, fromErr := os.Stat(filepath.Join(projects, name))
-		to, toErr := os.Stat(filepath.Join(home, ".claude", "projects", name))
+		to, toErr := os.Stat(filepath.Join(def, "projects", name))
 		if fromErr != nil || toErr != nil || !os.SameFile(from, to) {
 			left = append(left, e.Name())
 		}
@@ -328,7 +333,8 @@ func underHome(home, p string) string {
 // at path under the old config folder claudeDir and nobody told the session: the
 // same place under the default folder. "" when that is not the case.
 func (m *Manager) movedChatPath(claudeDir, home, path string) string {
-	if home == "" || claudeDir == "" || claudeDir != m.personalDir() {
+	def := m.defaultClaudeDir(home)
+	if def == "" || claudeDir == "" || claudeDir != m.personalDir() {
 		return ""
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -338,7 +344,7 @@ func (m *Manager) movedChatPath(claudeDir, home, path string) string {
 	if err != nil {
 		return ""
 	}
-	p := filepath.Join(home, ".claude", rel)
+	p := filepath.Join(def, rel)
 	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
