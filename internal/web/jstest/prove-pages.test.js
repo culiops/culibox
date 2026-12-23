@@ -471,6 +471,7 @@ test("a filter reloads the list alone; range and session reload both; a failed o
   const { run, ctx, el } = auditEnv();
   let urls = [];
   ctx.fetch = (u) => { urls.push(u); return new Promise(() => {}); };
+  run("Date.now = () => 1800000000000;");
   const kinds = () => urls.map((u) => (u.startsWith("/api/audit/summary?") ? "summary" : "list"));
   const click = (id, attr, value) => {
     const b = el(id).elements.find((x) => x.dataset[attr] === value);
@@ -480,7 +481,7 @@ test("a filter reloads the list alone; range and session reload both; a failed o
   run("auReload();");
   const loaded = 'auSumCtl = null; auData.summary = ' + JSON.stringify(SUMMARY) + '; auData.sumKey = auSumKey(); auData.sumFailed = false;';
   run(loaded);
-  const nowS = run("auState.nowS = auState.nowS - 100; auState.nowS");
+  const nowS = run("auState.nowS = auState.nowS - 30; auState.nowS"); // the oldest window a filter still shares
 
   click("au-filters", "filter", "egress");
   assert.deepStrictEqual(kinds(), ["list"], "the summary in view still counts this range and session");
@@ -508,6 +509,31 @@ test("a filter reloads the list alone; range and session reload both; a failed o
   sel.value = "s1";
   sel.listeners.change.forEach((f) => f({}));
   assert.deepStrictEqual(kinds().sort(), ["list", "summary"]);
+});
+
+test("a filter on a window older than 30 s, and the pressed range again, read everything with a new now", () => {
+  const { run, ctx, el } = auditEnv();
+  let urls = [];
+  ctx.fetch = (u) => { urls.push(u); return new Promise(() => {}); };
+  run("Date.now = () => 1800000000000; auReload();");
+  run('auSumCtl = null; auData.summary = ' + JSON.stringify(SUMMARY) + '; auData.sumKey = auSumKey();');
+  const click = (id, attr, value) => {
+    const b = el(id).elements.find((x) => x.dataset[attr] === value);
+    urls = [];
+    el(id).listeners.click.forEach((f) => f({ target: b }));
+  };
+  const fresh = () => {
+    assert.deepStrictEqual(urls.map((u) => (u.startsWith("/api/audit/summary?") ? "summary" : "list")).sort(), ["list", "summary"]);
+    for (const u of urls) assert.match(u, /&to=1800000000(&|$)/);
+    assert.match(el("au-csv").attrs.href, /&to=1800000000$/, "the export is of the same window");
+  };
+  run("auState.nowS = 1800000000 - 31;");
+  click("au-filters", "filter", "elevations");
+  fresh();
+
+  run("auState.nowS = 1800000000 - 5;");
+  click("au-range", "range", "7d");
+  fresh();
 });
 
 test("each filter's name and count are two words to a screen reader", () => {

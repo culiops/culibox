@@ -290,7 +290,7 @@ async function auLoadList(append) {
   auPaintFoot();
 }
 
-// auReload: a new range or session: back to the top. The counts are read again with the same nowS as the list,
+// auReload: a new range or session (or a window grown old): back to the top. The counts are read again with the same nowS as the list,
 // so a filter's count and its rows are of one window.
 function auReload() {
   auMoreHeld = false;
@@ -301,9 +301,14 @@ function auReload() {
   auLoadList(false);
 }
 
+// The oldest window, in seconds, a filter click still reads its list in: past it, events since then would be missing.
+const AUD_WINDOW_S = 30;
+
 // auRefilter: a new filter. The summary counts every filter of the range and session, so only the list is read again, in
-// the same window; a summary that failed or never came is asked again (one still on its way is left alone).
+// the same window; a summary that failed or never came is asked again (one still on its way is left alone). A window older
+// than AUD_WINDOW_S is read again whole, up to now.
 function auRefilter() {
+  if (Math.floor(Date.now() / 1000) - auState.nowS > AUD_WINDOW_S) { auReload(); return; }
   auMoreHeld = false;
   auPaintControls();
   const have = auData.summary && auData.sumKey === auSumKey() && !auData.sumFailed;
@@ -342,8 +347,8 @@ function initAuditPage() {
   const range = auEl("au-range");
   if (range) range.addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-range]");
-    if (!b || b.dataset.range === auState.range) return;
-    auState.range = b.dataset.range;
+    if (!b) return;
+    auState.range = b.dataset.range; // the pressed one too: it reads up to now
     auReload();
   });
   const filters = auEl("au-filters");
