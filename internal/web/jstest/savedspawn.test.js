@@ -40,6 +40,20 @@ function page(o) {
   t.openMenu = async () => { t.el("spawn-saved-btn").click(); await settle(); };
   return t;
 }
+// enters(t): the window's listeners as a browser runs them, before the element with the keyboard. The answer is a held Enter's way: "in"
+// when a press arrives at that element with its default (a line break, a button's click) still to come, else "dropped".
+function enters(t) {
+  const lis = [];
+  t.box.addEventListener = (type, fn, capture) => { lis.push({ type, fn, capture }); };
+  t.box.removeEventListener = (type, fn) => { const i = lis.findIndex((l) => l.type === type && l.fn === fn); if (i >= 0) lis.splice(i, 1); };
+  return (type, more) => {
+    let stopped = false;
+    const e = Object.assign({ type, key: "Enter", repeat: false, timeStamp: performance.now(), target: t.doc.activeElement,
+      preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { stopped = true; } }, more);
+    for (const l of lis.slice()) if (l.type === type && l.capture === true && !stopped) l.fn(e);
+    return stopped && e.defaultPrevented ? "dropped" : "in";
+  };
+}
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
 // --- the Saved menu --------------------------------------------------------------------------------------------
@@ -137,6 +151,18 @@ test("the menu's keys: arrows step over an off row, Esc closes only the menu, a 
   await t.openMenu();
   await t.close();
   assert.strictEqual(t.menu(), null, "it goes with the dialog");
+});
+
+test("a pick with Enter: what is left of that press breaks no line in the field, the next press does", async () => {
+  const t = page();
+  await t.open("web");
+  await t.openMenu();
+  const enter = enters(t);
+  t.items()[0].click(); // the browser's click for the Enter that goes down
+  assert.ok(t.doc.activeElement === t.el("spawn-prompt"));
+  assert.deepStrictEqual([enter("keypress"), enter("keydown", { repeat: true }), enter("keydown", { repeat: true })], ["dropped", "dropped", "dropped"]);
+  enter("keyup");
+  assert.strictEqual(enter("keydown"), "in");
 });
 
 test("another project: the menu is painted again; one whose agent takes no message hides the links and the menu", async () => {
@@ -283,6 +309,17 @@ test("the one direct case: the project, folder and tier one click would start, w
   const [url, body] = plain(t.posts())[0];
   delete body.prompt;
   assert.deepStrictEqual(plain(d.posts()), [[url, body]]);
+});
+
+test("Start with Enter: what is left of that press presses nothing where the focus goes, from the first moment on; the next press does", async () => {
+  const t = page();
+  const enter = enters(t);
+  const started = t.start(REVIEW, "web");
+  assert.strictEqual(enter("keydown", { repeat: true }), "dropped", "while it is still reading");
+  assert.strictEqual(await started, true);
+  assert.deepStrictEqual([enter("keypress"), enter("keydown", { repeat: true })], ["dropped", "dropped"]);
+  enter("keyup");
+  assert.strictEqual(enter("keydown"), "in");
 });
 
 test("a server without Desk can still start one directly", async () => {

@@ -706,7 +706,7 @@ function builtTab() {
   };
 }
 
-test("a terminal knows whether its program ever turned bracketed paste on, also after it turned it off or connected again", () => {
+test("a terminal knows whether it saw its program turn bracketed paste on; a new connection forgets it until the replay shows it again", () => {
   const r = builtTab();
   try {
     const [id, set] = r.tab.term.csi;
@@ -716,7 +716,11 @@ test("a terminal knows whether its program ever turned bracketed paste on, also 
     assert.strictEqual(r.tab.pasteSeen, false);
     assert.strictEqual(set([1, 2004]), false);
     assert.strictEqual(r.tab.pasteSeen, true);
+    // CuliBox restarted and kept no output: the mode is off after xterm's reset, and a shell at its prompt says nothing more. "It ran
+    // something" (seen once, off now) would never come to an end.
     r.tab.connect();
+    assert.strictEqual(r.tab.pasteSeen, false);
+    set([2004]); // the replay still holds it
     assert.strictEqual(r.tab.pasteSeen, true);
   } finally { r.cleanup(); }
 });

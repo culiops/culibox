@@ -893,8 +893,9 @@ class TerminalTab {
     return "old";
   }
 
-  // watchPasteMode: did the program in this terminal ever turn bracketed paste on? A shell that never does (dash, bash 3.2) cannot take
-  // a pasted block at all; one that has it off now is running something. pasteSeen outlives a reconnect: it is the same program.
+  // watchPasteMode: did this connection see the program turn bracketed paste on? A shell that never does (dash, bash 3.2) cannot take a
+  // pasted block at all; one that did and has it off now is running something. connect() forgets it, as it resets the mode itself: the
+  // replay tells both again. After a CuliBox restart there is no old output, and a shell that waits at its prompt is not "running".
   watchPasteMode(term) {
     if (!term.parser || !term.parser.registerCsiHandler) return;
     this.pasteSeen = false;
@@ -955,6 +956,7 @@ class TerminalTab {
     // closes. The state belongs to this connection: a parse callback that
     // outlives it must not release the next one.
     this.gestureAt = 0;
+    this.pasteSeen = false;
     this.sentSize = null; // a new socket sends its size once: the server repaints on it
     this.clearRedraw(); // a wait the old socket started: the new one's first size gets the server's nudge
     const rp = { hold: 2, old: 1, ring: 2 };
