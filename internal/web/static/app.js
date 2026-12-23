@@ -8107,7 +8107,7 @@ function syncSpawnExtras(resetReplies) {
   const p = currentProfile();
   $("spawn-prompt-row").hidden = !promptFieldVisible(p) || !!globalThis.spawnResume;
   $("spawn-replies-row").hidden = !repliesFieldVisible(p);
-  if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
+  if (resetReplies) $("spawn-replyable").checked = spawnResumeReplies(p);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
   syncCritRmRow();
   if (typeof syncSpawnGate === "function") syncSpawnGate(); // a value put on the controls (carry, duplicate) may hold Start
@@ -8754,7 +8754,10 @@ function initSpawnControl() {
   // the sidebar top's button: the same flow as "+ new"
   $("side-new").onclick = () => withPending($("side-new"), "Opening…", () => openSpawnDialog());
   dkInit(); // the Desk buttons (#397): sidebar, phone, the notice; the rail, Welcome and the palette read it
-  $("spawn-replyable").onchange = () => syncSpawnExtras(false);
+  $("spawn-replyable").onchange = () => {
+    if (globalThis.spawnResume) globalThis.spawnResume.replies = $("spawn-replyable").checked;
+    syncSpawnExtras(false);
+  };
   $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
   initSpawnOpts();

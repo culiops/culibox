@@ -60,13 +60,30 @@ test("the request: the options and the name as the form shows them, and never th
   assert.deepStrictEqual(Object.keys(t.box.store), [], "no last used project, folder or choice");
 });
 
-test("replies go with a project that offers them", async () => {
-  const t = page({ meta: { replies_enabled: true } });
+test("replies: what was recorded is shown and sent, whatever the project's default is now; not known is the project's default", async () => {
+  for (const was of [true, false, undefined]) for (const def of [true, false]) {
+    const t = page({ meta: { replies_enabled: true }, profiles: [P("web", { replyable: def })] });
+    t.run("repliesEnabled = true");
+    await resume(t, FORM(was === undefined ? {} : { replyable: was }));
+    const want = was === undefined ? def : was;
+    assert.strictEqual(t.el("spawn-replyable").checked, want, `recorded ${was}, default ${def}`);
+    assert.strictEqual(t.shown(t.el("spawn-replies-row")), true);
+    await t.submit();
+    assert.strictEqual(sent(t)[0][1].form.replyable, want);
+  }
+});
+
+test("replies: what the person ticks here is kept by a refetch of the projects, and sent", async () => {
+  const t = page({ meta: { replies_enabled: true }, profiles: [P("web", { replyable: true })] });
   t.run("repliesEnabled = true");
-  await resume(t, FORM());
-  const on = t.el("spawn-replyable").checked === true;
+  await resume(t, FORM({ replyable: true }));
+  t.el("spawn-replyable").checked = false;
+  t.el("spawn-replyable").onchange();
+  await t.run("loadProfiles(false)");
+  t.run("syncSpawnExtras(true)");
+  assert.strictEqual(t.el("spawn-replyable").checked, false);
   await t.submit();
-  assert.strictEqual(sent(t)[0][1].form.replyable, on);
+  assert.strictEqual(sent(t)[0][1].form.replyable, false);
 });
 
 test("nothing moves the folder, the tier, the account or the project: clicks, keys, the project list, a change event", async () => {

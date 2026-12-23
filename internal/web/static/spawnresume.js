@@ -18,8 +18,9 @@ const SPAWN_RESUME_PICK = "Pick the project it ran in";
 // --- pure ------------------------------------------------------------------------------------------------------
 
 // spawnResumeState: the state from openSpawnDialog's {place, id, title, reason, form}. form is what GET /api/past-sessions/item gives:
-// {agent, agent_locked, cwd, runtime, clone, account, options, name, reason}. A project that is not locked is the person's to pick, so
-// it starts empty. edits: the options the person changed here, over the form's.
+// {agent, agent_locked, cwd, runtime, clone, account, options, replyable?, name, reason}. A project that is not locked is the person's to
+// pick, so it starts empty. edits: the options the person changed here, over the form's. replies: as recorded, then as the person ticks
+// it; null: not known, so the project's default.
 function spawnResumeState(r) {
   const text = (v) => (typeof v === "string" ? v : "");
   const f = (r && r.form) || {};
@@ -29,7 +30,7 @@ function spawnResumeState(r) {
     place: r.place, id: r.id, title: text(r.title), reason: text(r.reason) || text(f.reason),
     locked, agent: locked ? text(f.agent) : "",
     cwd: text(f.cwd), account: text(f.account), where: { runtime: host ? "host" : "box", clone: !host && !!f.clone },
-    name: text(f.name), options: Object.assign({}, f.options), edits: {},
+    name: text(f.name), options: Object.assign({}, f.options), edits: {}, replies: typeof f.replyable === "boolean" ? f.replyable : null,
   };
 }
 
@@ -180,11 +181,18 @@ function spawnResumePicked() {
   if (!rs.locked && spawnResumeMayPick(profiles).some((p) => p.name === name)) {
     rs.agent = name;
     rs.edits = {}; // they were made for the project before
+    rs.replies = null; // nothing is recorded of a conversation without a project
     return true;
   }
   spawnResumeHold();
   renderSpawnPlist();
   return false;
+}
+
+// spawnResumeReplies: whether "Allow replies from the sidebar" starts ticked for project p.
+function spawnResumeReplies(p) {
+  const rs = globalThis.spawnResume;
+  return rs && rs.replies !== null ? rs.replies : !!(p && p.replyable);
 }
 
 // spawnResumeOptions: the project renderOptions draws. What the person changed in the controls about to be replaced is kept.

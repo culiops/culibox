@@ -21,7 +21,7 @@ const NEW_GLOBALS = {
     // #410: app.js's shared-path line (paintSpawnShareHint) and Stop sharing call them bare.
     spawnShareHint: "function", shareRemoveBody: "function" },
   // app.js, spawnform.js, spawnpanel.js, tierpick.js, spawnopts.js and wspicker.js call them bare while globalThis.spawnResume is set.
-  "spawnresume.js": { SPAWN_RESUME_TIED: "string", SPAWN_RESUME_PICK: "string", spawnResumeState: "function", spawnResumePayload: "function", spawnResumeProfile: "function",
+  "spawnresume.js": { SPAWN_RESUME_TIED: "string", SPAWN_RESUME_PICK: "string", spawnResumeState: "function", spawnResumePayload: "function", spawnResumeProfile: "function", spawnResumeReplies: "function",
     spawnResumeMayPick: "function", spawnResumeBegin: "function", spawnResumeEnd: "function", spawnResumeHold: "function", spawnResumePicked: "function", spawnResumeOptions: "function",
     spawnResumeNote: "function", spawnResumeAccount: "function", spawnResumeBlock: "function", spawnResumeFocus: "function", spawnResumeStarted: "function", spawnResumeSays: "function",
     spawnResumeRefused: "function" },
