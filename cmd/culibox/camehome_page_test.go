@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -183,5 +184,72 @@ func TestCameHomeFlagsMatchTheRepoByResolvedPath(t *testing.T) {
 	v, err := d.c.Branches(context.Background(), "cl")
 	if err != nil || len(v.Branches) != 1 || v.Branches[0].Flagged != 1 {
 		t.Fatalf("%v %+v", err, v.Branches)
+	}
+}
+
+// Two spellings of one repo make two records of one branch. The row counts both
+// and opens the newest that has flags: a record with fewer or none never hides
+// one that has some.
+func TestCameHomeCombinesTheRecordsOfOneBranch(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.list = newCameHome(d.c.hooks, d.c.flagged).list
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(d.repo, link); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	add := func(name, of, branch string, at int64, rep handback.Report) {
+		t.Helper()
+		rec, err := d.c.flagged.store.Merge(handback.CloneKey(of, branch),
+			handback.Record{Kind: handback.KindClone, CloneOf: of, Branch: "box/" + branch}, time.Unix(at, 0), rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = rec.ID
+	}
+	two := handback.Report{Flags: []handback.Flag{{Path: "a"}, {Path: "b"}}}
+	one := handback.Report{Flags: []handback.Flag{{Path: "c"}}}
+	none := handback.Report{Truncated: "stopped early"} // listed, with no flags
+	for _, b := range []string{"w", "m1"} {
+		add(b+" two", d.repo, b, 100, two)
+		add(b+" one", link, b, 200, one)
+	}
+	third := filepath.Join(t.TempDir(), "third")
+	if err := os.Symlink(d.repo, third); err != nil {
+		t.Fatal(err)
+	}
+	add("w none", third, "w", 300, none)
+
+	v, err := d.c.Branches(context.Background(), "cl")
+	if err != nil || len(v.Branches) != 1 {
+		t.Fatalf("%v %+v", err, v.Branches)
+	}
+	if b := v.Branches[0]; b.Flagged != 3 || b.Record != ids["w one"] {
+		t.Errorf("row flagged %d record %q, want 3 and %q", b.Flagged, b.Record, ids["w one"])
+	}
+	i := slices.IndexFunc(v.OnBase, func(e web.CameHomeOnBase) bool { return e.Branch == "m1" })
+	if i < 0 || v.OnBase[i].Flagged != 3 {
+		t.Errorf("on base %+v", v.OnBase)
+	}
+}
+
+// A row outside the newest ones was not looked at, and says so: the commit date
+// that puts it there is the box's.
+func TestCameHomeSaysHowManyRowsWereNotChecked(t *testing.T) {
+	for n, want := range map[int]int{3: 0, 60: 10} {
+		f := newCameHomeFix(t, "")
+		l := aheadList(n)
+		f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) { return l, nil }
+		v, err := f.c.Branches(context.Background(), "cl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(v)
+		if v.Undetailed != want || !strings.Contains(string(raw), fmt.Sprintf(`"undetailed":%d`, want)) {
+			t.Errorf("%d branches: undetailed %d, want %d", n, v.Undetailed, want)
+		}
+		if got := strings.Count(string(raw), `"details":false`); got != want {
+			t.Errorf("%d branches: %d rows send details false, want %d", n, got, want)
+		}
 	}
 }

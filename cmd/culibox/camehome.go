@@ -126,7 +126,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 
 	// What each branch flagged for review: the records a return left for this
 	// repo. A record names its branch as the host sees it, box/<name>.
-	flags := map[string]handback.Record{}
+	flags := map[string]branchFlags{}
 	if c.flagged != nil {
 		recs, err := c.flagged.Pending()
 		if err != nil {
@@ -135,7 +135,15 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		same := sameRepo(cl.Of)
 		for _, r := range recs {
 			if r.Kind == handback.KindClone && same(r.CloneOf) {
-				flags[r.Branch] = r
+				// Two spellings of one repo make two records of one
+				// branch. recs is newest first: the record the row opens is
+				// the newest that has flags, else the newest.
+				e := flags[r.Branch]
+				if e.record == "" || (e.count == 0 && len(r.Flags) > 0) {
+					e.record = r.ID
+				}
+				e.count += len(r.Flags)
+				flags[r.Branch] = e
 			}
 		}
 	}
@@ -203,7 +211,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	for i, e := range v.OnBase {
 		v.OnBase[i].CheckedOut = out(e.Branch)
 		if r, ok := flags["box/"+e.Branch]; ok {
-			v.OnBase[i].Flagged = len(r.Flags)
+			v.OnBase[i].Flagged = r.count
 		}
 	}
 
@@ -233,7 +241,10 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			row.Ahead = b.Ahead
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
-			row.Flagged, row.Record = len(r.Flags), r.ID
+			row.Flagged, row.Record = r.count, r.record
+		}
+		if row.HostFiles == nil {
+			v.Undetailed++
 		}
 		v.Branches = append(v.Branches, row)
 	}
@@ -293,6 +304,13 @@ func (c *cameHome) deletedRows(ctx context.Context, g clone.Git, of string) ([]w
 		}
 	}
 	return rows, ""
+}
+
+// branchFlags is what the pending hand-back records say of one box/<b>: how many
+// files they flag together, and the record a row opens.
+type branchFlags struct {
+	count  int
+	record string
 }
 
 // BringHome starts a return like the session menu's "Bring work home now" but
