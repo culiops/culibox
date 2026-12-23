@@ -675,6 +675,8 @@ test("Agent block: Host runs on the box token once this machine's login has ende
   for (const host_login of ["usable", "unknown", undefined]) assert.ok(line({}, token, { login_state: "token", host_login }).startsWith(OWN), String(host_login));
   assert.ok(line({}, { account: "default", state: "none" }, { login_state: "none", host_login: "ended" }).startsWith(OWN));
   assert.ok(line({ secrets: ["ANTHROPIC_API_KEY"] }, token, { login_state: "token", host_login: "ended" }).startsWith(OWN));
+  assert.ok(line({ host_keeps: ["CLAUDE_CONFIG_DIR env"] }, token, { login_state: "token", host_login: "ended" }).startsWith(OWN), "its own Claude folder never gets the token");
+  assert.strictEqual(line({ host_keeps: ["CLAUDE_CONFIG_DIR env"] }, token, { login_state: "token", host_login: "ended" }), OWN + " In a box: the default account's setup-token.");
   // A Host project says the same of itself.
   assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token", host_login: "ended" }), "Signs in with the box token: your Claude login (~/.claude) has ended.");
   assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token_locked", host_login: "ended" }), "Signs in with the box token once the store is unlocked: your Claude login (~/.claude) has ended.");

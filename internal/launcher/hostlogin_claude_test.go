@@ -425,8 +425,9 @@ func TestBuildDefaultCredentialInEnvWins(t *testing.T) {
 	}
 }
 
-// A config folder the project names is another login's: when that one has ended,
-// the session shows that folder's login screen and never runs on default's token.
+// A config folder the project names, or moves with HOME, is another login's: when
+// that one has ended, the session shows that folder's login screen and never runs
+// on default's token.
 func TestBuildHostOwnConfigDirGetsNoToken(t *testing.T) {
 	const dir = "CLAUDE_CONFIG_DIR"
 	for name, tc := range map[string]struct {
@@ -436,13 +437,18 @@ func TestBuildHostOwnConfigDirGetsNoToken(t *testing.T) {
 		opts   map[string]config.OptionDef
 		token  bool
 	}{
-		"env":              {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }},
-		"env, empty":       {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: ""} }},
-		"env over daemon":  {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }, daemon: "/srv/mine"},
-		"env as daemon":    {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/mine"} }, daemon: "/srv/mine"},
-		"secret":           {cfg: func(c *config.AgentConfig) { c.Secrets = []string{dir} }, chain: map[string]string{dir: "/srv/cfg"}},
-		"option":           {cfg: func(c *config.AgentConfig) { c.Options = map[string]any{"home": "/srv/cfg"} }, opts: map[string]config.OptionDef{"home": {Type: config.OptEnum, Env: dir, Choices: []string{"/srv/cfg"}}}},
-		"the daemon's own": {cfg: func(*config.AgentConfig) {}, daemon: "/srv/mine", token: true},
+		"env":                         {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }},
+		"env, empty":                  {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: ""} }},
+		"env over daemon":             {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/cfg"} }, daemon: "/srv/mine"},
+		"env as daemon":               {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{dir: "/srv/mine"} }, daemon: "/srv/mine"},
+		"secret":                      {cfg: func(c *config.AgentConfig) { c.Secrets = []string{dir} }, chain: map[string]string{dir: "/srv/cfg"}},
+		"option":                      {cfg: func(c *config.AgentConfig) { c.Options = map[string]any{"home": "/srv/cfg"} }, opts: map[string]config.OptionDef{"home": {Type: config.OptEnum, Env: dir, Choices: []string{"/srv/cfg"}}}},
+		"home":                        {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"HOME": "/srv/other"} }},
+		"home, empty":                 {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"HOME": ""} }},
+		"home by a secret":            {cfg: func(c *config.AgentConfig) { c.Secrets = []string{"HOME"} }, chain: map[string]string{"HOME": "/srv/other"}},
+		"home, the same":              {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"HOME": os.Getenv("HOME")} }, token: true},
+		"home under the daemon's own": {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"HOME": "/srv/other"} }, daemon: "/srv/mine", token: true},
+		"the daemon's own":            {cfg: func(*config.AgentConfig) {}, daemon: "/srv/mine", token: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hostEnv(t)

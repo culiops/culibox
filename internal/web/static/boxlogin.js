@@ -52,6 +52,13 @@ function boxLoginNamesSecret(profile) {
   return own.includes("CLAUDE_CODE_OAUTH_TOKEN") || own.includes("ANTHROPIC_API_KEY");
 }
 
+// hostLoginIsOwn: a Host session of this project never gets default's token: a secret of its own wins, or it sets the folder Claude
+// signs in from (CLAUDE_CONFIG_DIR, HOME; ProfileView.host_keeps, "HOME env"). A box has no such folder.
+function hostLoginIsOwn(profile) {
+  const keeps = profile && Array.isArray(profile.host_keeps) ? profile.host_keeps : [];
+  return boxLoginNamesSecret(profile) || keeps.some((k) => /^(CLAUDE_CONFIG_DIR|HOME) (env|secret)$/.test(k));
+}
+
 // boxLoginUsesDefaultToken: a box of this profile on default signs in with default's token. false also while the accounts are
 // not read, so a caller that names the other source asks boxLoginNamesSecret too.
 function boxLoginUsesDefaultToken(profile, accounts) {
@@ -293,5 +300,5 @@ async function boxLoginMount(host, opts, note) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginDefaultToken, boxLoginNamesSecret, boxLoginUsesDefaultToken, boxLoginTarget };
+  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginDefaultToken, boxLoginNamesSecret, hostLoginIsOwn, boxLoginUsesDefaultToken, boxLoginTarget };
 }

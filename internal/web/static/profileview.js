@@ -217,9 +217,9 @@ function pfvAgentModeRows(view, doc, defs, bin) {
 const PFV_HOST_LOGIN = "Signs in on Host with your Claude login (~/.claude).";
 
 // pfvHostToken: once this machine's Claude login has ended, a Host session on default runs on default's box token, unless the
-// project names its own secret. "token" | "locked" (store locked), or "" when Host uses the login. acct is default's list entry.
+// project has a Claude secret or folder of its own. "token" | "locked" (store locked), or "" when Host uses the login. acct is default's list entry.
 function pfvHostToken(view, acct) {
-  if (!acct || acct.host_login !== "ended" || pfvDep("boxLoginNamesSecret", "./boxlogin.js")(view)) return "";
+  if (!acct || acct.host_login !== "ended" || pfvDep("hostLoginIsOwn", "./boxlogin.js")(view)) return "";
   return pfvDep("boxLoginDefaultToken", "./boxlogin.js")([acct]);
 }
 

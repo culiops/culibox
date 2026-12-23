@@ -1022,8 +1022,8 @@ function spawnAcctHint(o) {
   if (mine && mine.login_state === "token_locked") {
     if (chosen !== "default") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
     if (!inBox) {
-      // Unlocking changes nothing for a project that names its own secret: that one wins over the token.
-      const own = spawnDep("boxLoginNamesSecret", "./boxlogin.js")(p);
+      // Unlocking changes nothing for a project with a Claude secret or folder of its own.
+      const own = spawnDep("hostLoginIsOwn", "./boxlogin.js")(p);
       return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
     }
   }

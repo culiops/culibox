@@ -91,19 +91,22 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 	return nil
 }
 
-// claudeConfigDir names the folder Claude Code keeps its sign-in in.
+// claudeConfigDir names the folder Claude Code keeps its sign-in in; without it
+// that is .claude in HOME.
 const claudeConfigDir = "CLAUDE_CONFIG_DIR"
 
 // ownConfigDir reports whether the project, not the session's base env, says
-// which folder that is: by its env (whatever the value), an option or a secret.
-// The sign-in there is another one than the default account's, whose folder the
-// base names, also when the daemon itself was started with the variable.
-func ownConfigDir(cfg config.AgentConfig, base string, hadBase bool, env map[string]string) bool {
+// which folder that is, by its env, an option or a secret. The sign-in there is
+// another one than the default account's, whose folder the base names, also when
+// the daemon itself was started with the variable. CLAUDE_CONFIG_DIR in the
+// project's env counts whatever its value; a HOME only when it is another one.
+func ownConfigDir(cfg config.AgentConfig, base, env map[string]string) bool {
 	if _, named := cfg.Env[claudeConfigDir]; named {
 		return true
 	}
+	was, had := base[claudeConfigDir]
 	dir, has := env[claudeConfigDir]
-	return has != hadBase || dir != base
+	return has != had || dir != was || dir == "" && env["HOME"] != base["HOME"]
 }
 
 // notClaudeCredential are the names account.IsAuthEnv covers that can neither

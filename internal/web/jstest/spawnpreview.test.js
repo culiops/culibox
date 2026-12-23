@@ -1295,6 +1295,10 @@ test("spawnAcctHint: default's locked token stops a box, and a Host session only
       assert.strictEqual(h({ box_claude_credential, secrets: [name] }, def()), null, "the project's own secret wins over the token: " + name + " " + box_claude_credential);
     }
   }
+  for (const host_keeps of [["CLAUDE_CONFIG_DIR env"], ["HOME env"], ["A secret", "CLAUDE_CONFIG_DIR secret"]]) {
+    assert.strictEqual(h({ ...P, host_keeps }, def()), null, "the project's own Claude folder never gets the token: " + host_keeps);
+  }
+  assert.deepStrictEqual(h({ ...P, host_keeps: ["MY_HOME env"] }, def()), unlock);
   assert.deepStrictEqual(h({ account: "work", box_claude_credential: "yes" }, def()), unlock, "that yes may be the pinned account's");
   assert.strictEqual(h({ box_claude_credential: "" }, def()), null, "not claude");
   assert.deepStrictEqual(h(P, def(), { runtime: "box" }), { kind: "locked", text: "This account needs the store unlocked." });
