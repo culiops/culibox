@@ -73,6 +73,20 @@ test("End all confirm: the exact copy, plural and singular; not-home lines come 
   assert.strictEqual(one.body, "Its conversation stays on disk and /resume can still open it.");
 });
 
+test("End all confirm: a session on another named account says /resume needs the same account", () => {
+  assert.strictEqual(B.stoppedEndAllOpts(1, [], true).body, "Its conversation stays on disk and /resume can still open it on the same account.");
+  assert.strictEqual(B.stoppedEndAllOpts(2, [], true).body, "Their conversations stay on disk and /resume can still open them on the same account.");
+});
+
+test("End all: the account of the stopped rows decides the sentence", async () => {
+  for (const [account, tail] of [["work", " on the same account."], ["claude-box", " on the same account."], ["default", "."], ["", "."], [undefined, "."]]) {
+    const { box } = page({ sessions: [stopped("a"), stopped("b", { account }), row("c", { account: "other" })] });
+    box.answer = false;
+    await box.stoppedEndAll();
+    assert.strictEqual(box.asked[0].body, "Their conversations stay on disk and /resume can still open them" + tail, String(account));
+  }
+});
+
 test("End all confirm: a clone with work not home adds confirmKill's line, the same text", () => {
   const doc = {};
   doc.createElement = (t) => new EvNode(t, doc);

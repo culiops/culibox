@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { boxLoginState, boxLoginNextAccount, boxLoginShaped, boxLoginRemember, BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT } = require("../static/boxlogin.js");
+const { boxLoginState, boxLoginNextAccount, boxLoginShaped, boxLoginRemember, boxLoginTarget, boxLoginUsesDefaultToken, BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT } = require("../static/boxlogin.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 
@@ -49,6 +49,39 @@ test("boxLoginState never guesses (R1)", () => {
   assert.strictEqual(boxLoginState({ ...pinned, box_claude_credential: "no" }, "default", ACCTS), "none");
   assert.strictEqual(boxLoginState(P, "work", []), "", "the account list did not load");
   assert.strictEqual(boxLoginState({ ...P, box_claude_credential: "yes" }, "claude-box", [{ name: "claude-box", login_state: "token_unavailable" }]), "token");
+});
+
+test("boxLoginState: default's own token answers for a project pinned elsewhere that has no login of its own", () => {
+  const pinned = { ...P, account: "work" };
+  const st = (login_state) => boxLoginState(pinned, "default", [{ name: "default", default: true, login_state }]);
+  assert.strictEqual(st("token"), "token");
+  assert.strictEqual(st("token_unavailable"), "token");
+  assert.strictEqual(st("token_locked"), "locked");
+  assert.strictEqual(st("token_missing"), "none");
+  assert.strictEqual(boxLoginState({ ...pinned, box_claude_credential: "yes" }, "default", [{ name: "default", login_state: "token" }]), "", "may be the pinned account's");
+});
+
+test("boxLoginTarget: where a pasted token goes", () => {
+  const def = { name: "default", default: true };
+  const work = { name: "work", provider: "claude" };
+  const made = { name: "claude-box", provider: "claude", token_secret: "ACCT_CLAUDE_BOX_TOKEN" };
+  assert.strictEqual(boxLoginTarget(undefined, undefined, [def]), "default");
+  assert.strictEqual(boxLoginTarget("", "default", [def, work]), "default");
+  assert.strictEqual(boxLoginTarget("work", undefined, [def, work, made]), "work");
+  assert.strictEqual(boxLoginTarget("default", undefined, [def, made]), "default");
+  assert.strictEqual(boxLoginTarget(undefined, "default", [def, made]), "claude-box");
+  assert.strictEqual(boxLoginTarget(undefined, "work", [def, work]), "", "the claude-box make-or-reuse flow, as before");
+  assert.strictEqual(boxLoginTarget(undefined, "claude-box", [def]), "default", "combined: not listed");
+  assert.strictEqual(boxLoginTarget(undefined, "gone", [def]), "default");
+});
+
+test("boxLoginUsesDefaultToken: default has a token and the project names no Claude credential of its own", () => {
+  const list = (login_state) => [{ name: "default", default: true, login_state }];
+  assert.ok(boxLoginUsesDefaultToken(P, list("token")));
+  assert.ok(boxLoginUsesDefaultToken({ ...P, secrets: ["OTHER"] }, list("token_locked")));
+  for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) assert.ok(!boxLoginUsesDefaultToken({ ...P, secrets: [name] }, list("token")), name);
+  assert.ok(!boxLoginUsesDefaultToken(P, list("logged_in")));
+  assert.ok(!boxLoginUsesDefaultToken(P, []));
 });
 
 test("boxLoginState: the other login states, an empty account name, a missing credential field", () => {

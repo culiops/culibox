@@ -140,6 +140,76 @@ test("the default row says boxes cannot use its login; only the desktop page off
   assert.equal(buttons(pli).length, 0, "and no button");
 });
 
+const TOKEN_DEFAULT = { ...DEFAULT, login_state: "token", token_secret: "ACCT_DEFAULT_TOKEN", token_saved_at: "2026-12-03T09:30:00Z", host_login: "usable" };
+const stateTexts = (li) => all(li, ".acct-token-state").map((n) => n.textContent);
+
+test("default with a box token: which login Host and boxes use, then Replace and Remove, on the desktop page and the phone", () => {
+  for (const asPage of [true, false]) {
+    const box = page({ asPage, store: { initialized: true } });
+    const li = box.acctRow(TOKEN_DEFAULT, null, 0);
+    assert.deepEqual(li.children.map((c) => c.className), ["acct-head", "acct-meters", "acct-token", "acct-actions"]);
+    assert.deepEqual(stateTexts(li), ["Host: your Claude login", "Boxes: token, saved 3 Dec"]);
+    const line = li.children[2];
+    assert.deepEqual(labels(line), ["Replace", "Remove"]);
+    assert.deepEqual(buttons(line).map((b) => b.className), ["btn", "btn dgr"]);
+    assert.equal(li.querySelector("p.hint"), null, "no 'Boxes cannot use this login'");
+    assert.equal(li.querySelector(".acct-meta").textContent, "claude · /h/.claude", "no bare 'token' beside the Host line");
+    buttons(line)[0].click();
+    assert.equal(box.mounts[0].host, line);
+    assert.equal(box.mounts[0].opts.account, "default");
+    assert.equal(box.mounts[0].opts.rememberFor, "claude");
+    line.replaceChildren();
+    box.mounts[0].opts.onCancel();
+    assert.deepEqual(labels(line), ["Replace", "Remove"]);
+  }
+});
+
+test("default's Host part says the login has ended only for the answer \"ended\"", () => {
+  const box = page({ asPage: true, store: { initialized: true } });
+  const host = (patch) => stateTexts(box.acctRow({ ...TOKEN_DEFAULT, ...patch }, null, 0))[0];
+  assert.equal(host({ host_login: "ended" }), "Host: box token (your login has ended)");
+  assert.equal(host({ host_login: "ended", login_state: "token_locked" }), "Host: box token (your login has ended)");
+  for (const host_login of ["usable", "unknown", undefined, ""]) assert.equal(host({ host_login }), "Host: your Claude login", String(host_login));
+  // A token that cannot be read stands in for nothing.
+  for (const login_state of ["token_missing", "token_unavailable"]) assert.equal(host({ host_login: "ended", login_state }), "Host: your Claude login", login_state);
+});
+
+test("default's Boxes part: the day saved, and what is wrong with the token", () => {
+  const box = page({ asPage: true, store: { initialized: true } });
+  const boxes = (patch) => stateTexts(box.acctRow({ ...TOKEN_DEFAULT, ...patch }, null, 0))[1];
+  assert.equal(boxes({ token_saved_at: "2027-01-31T23:59:00+07:00" }), "Boxes: token, saved 31 Jan");
+  for (const token_saved_at of [undefined, "", "0001-01-01T00:00:00Z"]) assert.equal(boxes({ token_saved_at }), "Boxes: token");
+  assert.equal(boxes({ login_state: "token_locked" }), "Boxes: token, saved 3 Dec · unlock the store to start sessions");
+  assert.equal(boxes({ login_state: "token_unavailable" }), "Boxes: token, saved 3 Dec · the macOS Keychain did not give the store key");
+  assert.equal(boxes({ login_state: "token_missing", token_saved_at: undefined }), "Boxes: token not found (ACCT_DEFAULT_TOKEN)");
+});
+
+test("default's Remove asks, then sends one DELETE; a refusal is said", async () => {
+  for (const secret of ["ACCT_DEFAULT_TOKEN", "ACCT_CLAUDE_BOX_TOKEN"]) {
+    const box = page({ asPage: true, store: { initialized: true } });
+    const calls = [], asked = [], errs = [];
+    let yes = false, fail = null;
+    box.askConfirm = async (o) => { asked.push(o); return yes; };
+    box.api = async (url, opts) => { calls.push([opts.method, url]); if (fail) throw fail; return null; };
+    box.setAcctErr = (m) => { if (m) errs.push(m); };
+    box.refreshProfilesQuiet = async () => { box.log.push("refreshProfilesQuiet"); };
+    const remove = () => buttons(box.acctRow({ ...TOKEN_DEFAULT, token_secret: secret }, null, 0)).find((b) => b.textContent === "Remove").onclick();
+    await remove();
+    assert.deepEqual(calls, [], "Cancel sends nothing");
+    assert.equal(asked[0].title, "Remove token");
+    assert.equal(asked[0].body, 'Remove the token from "default" and delete it from the encrypted store. Running sessions keep working; new sessions under this account need a token or a login.');
+    assert.equal(asked[0].danger, true);
+    yes = true;
+    await remove();
+    assert.deepEqual(calls, [["DELETE", "/api/accounts/default/token"]]);
+    assert.ok(box.log.includes("loadAccounts") && box.log.includes("refreshProfilesQuiet"));
+    assert.equal(box.notes.at(-1), 'Token removed from "default".');
+    fail = new Error("store is locked");
+    await remove();
+    assert.deepEqual(errs, ["Remove failed: store is locked"]);
+  }
+});
+
 test("a saved token reloads the list and says New session now picks it", async () => {
   assert.equal(A.acctBoxSavedNote("claude-box"), 'Token saved for "claude-box". New session now picks this account for claude.');
   const box = page({ asPage: true, store: { initialized: true } });

@@ -7813,12 +7813,13 @@ function paintSpawnAcctHint() {
     }));
   }
   if (!paste) return;
-  // The component makes (or reuses) claude-box and stores the token; no rememberFor, because Start remembers the account (below).
+  // The component picks the account the token goes on (boxLoginTarget); no rememberFor, because Start remembers the account (below).
   // Saved: fetch the accounts and repaint the select on the new account, which ends this line and so closes the form.
   el.append(btn("Paste a setup-token", () => {
     if (!paste.hidden) return; // already open: a second click must not wipe what was typed
     paste.hidden = false;
     boxLoginMount(paste, {
+      forAccount: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
       onCancel: closePaste,
     });
@@ -8299,8 +8300,8 @@ function emptyFirstEl(m) {
   }
   const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), starts);
   // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
-  // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
-  // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
+  // component in the host below the line, in place (no account: boxLoginTarget decides, remembered for the profile New session
+  // opens on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
   const tl = desktop && tier === "box" ? emptyFirstTokenLine(m && m.token) : null;
   if (tl) {
     const tok = emptyEl("div", "empst-token");
@@ -8316,7 +8317,7 @@ function emptyFirstEl(m) {
         welcomeNode = root;
         welcomeForm = form;
         const p = firstStartProfile();
-        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close }))
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", forAccount: boxLoginNow(p).account, onSaved: close, onCancel: close }))
           .catch(() => {})
           .then(() => { if (welcomeForm === form) welcomeFormMounting = false; });
       }));

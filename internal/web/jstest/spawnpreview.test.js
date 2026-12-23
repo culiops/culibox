@@ -1280,6 +1280,38 @@ test("spawnBoxOwnedLine: says why, and names the original folder to use", () => 
   }
 });
 
+test("spawnAcctHint: default's locked token stops a box, and a Host session only once this machine's login has ended", () => {
+  const def = (patch) => [{ name: "default", default: true, login_state: "token_locked", host_login: "ended", ...patch }];
+  const P = { claude: true, box_claude_credential: "locked" };
+  const host = { runtime: "host", clone: false };
+  const h = (profile, acc, where) => spawnAcctHint({ profile, chosen: "default", accounts: acc, where: where || host });
+  const unlock = { kind: "locked", text: "Unlock the store and this session signs in with your box token." };
+  assert.deepStrictEqual(h(P, def()), unlock);
+  assert.deepStrictEqual(h(P, def(), {}), unlock, "no box layer: the session runs on Host");
+  for (const host_login of ["usable", "unknown", undefined]) assert.strictEqual(h(P, def({ host_login })), null, String(host_login));
+  assert.strictEqual(h(P, def({ login_state: "token" })), null);
+  assert.strictEqual(h({ box_claude_credential: "yes" }, def()), null, "the project's own secret wins over the token");
+  assert.deepStrictEqual(h({ account: "work", box_claude_credential: "yes" }, def()), unlock, "that yes may be the pinned account's");
+  assert.strictEqual(h({ box_claude_credential: "" }, def()), null, "not claude");
+  assert.deepStrictEqual(h(P, def(), { runtime: "box" }), { kind: "locked", text: "This account needs the store unlocked." });
+  assert.strictEqual(h({ box_claude_credential: "yes" }, def(), { runtime: "box" }), null, "a box with the project's own secret");
+});
+
+test("spawnAcctHint: a default account with a token is offered to a project whose account has none", () => {
+  const accounts = [{ name: "default", default: true, login_state: "token" }, { name: "claude-box", login_state: "token" }, { name: "mine", login_state: "logged_in" }];
+  const h = spawnAcctHint({ profile: { account: "mine", box_claude_credential: "no" }, chosen: "mine", accounts, where: { runtime: "box" } });
+  assert.deepStrictEqual(h, { kind: "nologin", account: "mine", uses: ["default", "claude-box"] });
+  assert.strictEqual(spawnAcctHint({ profile: { account: "mine", box_claude_credential: "no" }, chosen: "default", accounts, where: { runtime: "box" } }), null);
+});
+
+test("the reach box names default's own token, and the project's secrets only when they are the source", () => {
+  const def = [{ name: "default", default: true, login_state: "token" }];
+  const acct = (profile, accounts) => reachModel({ profile: { claude: true, ...profile }, tier: "box", accounts }).account;
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, def), "default · setup-token");
+  assert.strictEqual(acct({ box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, def), "default · token from this project's secrets");
+  assert.strictEqual(acct({ box_claude_credential: "locked" }, def), "default · setup-token (store locked)");
+});
+
 test("spawnAcctHint: no token for the account the box would use, for any chosen account; the locked store; nothing else", () => {
   const accounts = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" },
     { name: "work", login_state: "token_locked" }, { name: "mine", login_state: "logged_in" }];

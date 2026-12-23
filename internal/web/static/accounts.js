@@ -16,11 +16,17 @@ const ACCT_LOGIN_CONFIRM = {
 };
 const ACCT_LOGIN_TOAST = "Run /login in the new session, then end it.";
 
-// The desktop page's token line (#384): pasting a setup-token for boxes is each claude account's first action, and the
-// `default` row says boxes cannot use its login (it holds the one made on this machine) and offers the claude-box flow.
+// The desktop page's token line (#384): pasting a setup-token for boxes is each claude account's first action, and a
+// `default` row without one says boxes cannot use its login (it holds the one made on this machine) and offers to set one up.
 const ACCT_PASTE_LABEL = "Paste a setup-token (for boxes)";
 const ACCT_DEFAULT_LINE = "Boxes cannot use this login.";
 const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
+// With a box token, the `default` row says which login each tier uses instead.
+const ACCT_HOST_OWN = "Host: your Claude login";
+const ACCT_HOST_TOKEN = "Host: box token (your login has ended)";
+const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// What keeps a saved token from being used, after the words for the token itself.
+const ACCT_TOKEN_TAIL = { token_locked: " · unlock the store to start sessions", token_unavailable: " · the macOS Keychain did not give the store key" };
 // Library slice 2 Part B (Q7, Q8, N4): every account's tick, the default's included, and the line under it. The tick brings CLAUDE.md,
 // settings, agents and commands; skills, MCP servers and plugins come from the Library.
 const ACCT_INHERIT_LABEL = "Bring my own CLAUDE.md, settings, agents and commands into boxes";
@@ -256,9 +262,24 @@ function acctTokenStateText(state, id, savedAt) {
   const day = acctSavedDay(savedAt);
   const saved = "Token saved" + (day ? " " + day : "");
   if (state === "token") return saved;
-  if (state === "token_locked") return saved + " · unlock the store to start sessions";
-  if (state === "token_unavailable") return saved + " · the macOS Keychain did not give the store key";
+  if (ACCT_TOKEN_TAIL[state]) return saved + ACCT_TOKEN_TAIL[state];
   return "Token not found" + (id ? " (" + id + ")" : "");
+}
+
+// acctDefaultHostText: which login a Host session of default gets. Only the answer "ended" says the login has ended; a
+// token that is missing or unreadable stands in for nothing (a locked one does once the store is unlocked).
+function acctDefaultHostText(a) {
+  const st = a && a.login_state;
+  return a && a.host_login === "ended" && (st === "token" || st === "token_locked") ? ACCT_HOST_TOKEN : ACCT_HOST_OWN;
+}
+
+// acctDefaultBoxesText: what boxes sign in with, the day short ("3 Dec").
+function acctDefaultBoxesText(a) {
+  const st = a.login_state;
+  if (st !== "token" && !ACCT_TOKEN_TAIL[st]) return "Boxes: token not found" + (a.token_secret ? " (" + a.token_secret + ")" : "");
+  const day = acctSavedDay(a.token_saved_at);
+  const short = day ? ", saved " + Number(day.slice(8)) + " " + ACCT_MONTHS[Number(day.slice(5, 7)) - 1] : "";
+  return "Boxes: token" + short + (ACCT_TOKEN_TAIL[st] || "");
 }
 
 // acctCanToken: the account's provider signs in with a pasted token and an
@@ -384,7 +405,8 @@ function acctRow(a, limits, now) {
   nm.textContent = a.name;
   const meta = document.createElement("span");
   meta.className = "acct-meta";
-  const rest = acctLoginText(a.login_state) + " · " + a.config_dir;
+  // default with a box token: the line below says which login is used, so a bare "token" here would mislead.
+  const rest = (a.default && a.token_secret ? "" : acctLoginText(a.login_state) + " · ") + a.config_dir;
   // An account from an older server may carry no provider (or an empty / whitespace-only one): then there is no word, no mark and no leading separator.
   if (a.provider == null || String(a.provider).trim() === "") meta.textContent = rest;
   else {
@@ -412,7 +434,9 @@ function acctRow(a, limits, now) {
   li.appendChild(meters);
 
   const page = acctPageMode();
-  if (a.default) {
+  if (a.default && a.token_secret) {
+    li.appendChild(acctDeskSlot((slot) => acctDefaultTokenFill(a, slot)));
+  } else if (a.default) {
     const line = document.createElement("p");
     line.className = "hint";
     line.textContent = ACCT_DEFAULT_LINE;
@@ -472,8 +496,8 @@ function acctTick(a) {
   return wrap;
 }
 
-// acctDeskSlot: the desktop page's token line, one stable host. fill(slot) draws its resting state; the shared component
-// (boxLoginMount) replaces the slot's children, and its Cancel calls fill again.
+// acctDeskSlot: a token line that is one stable host (the desktop page's, and the default row's on the phone too). fill(slot)
+// draws its resting state; the shared component (boxLoginMount) replaces the slot's children, and its Cancel calls fill again.
 function acctDeskSlot(fill) {
   const slot = document.createElement("div");
   slot.className = "acct-token";
@@ -481,7 +505,8 @@ function acctDeskSlot(fill) {
   return slot;
 }
 
-// acctBoxLoginOpts: what every mount on this page passes to boxLoginMount. The account it saves for is `account` (absent: claude-box).
+// acctBoxLoginOpts: what every mount on this page passes to boxLoginMount. The account it saves for is `account` (absent:
+// boxLoginTarget decides).
 function acctBoxLoginOpts(account, slot, fill) {
   const o = {
     rememberFor: BOX_LOGIN_PROFILE,
@@ -506,6 +531,20 @@ function acctDeskTokenFill(a, slot) {
     return;
   }
   slot.appendChild(acctBtn(ACCT_PASTE_LABEL, "btn", open));
+}
+
+// acctDefaultTokenFill: the default row's line once it has a box token, on the desktop page and the phone.
+function acctDefaultTokenFill(a, slot) {
+  const fill = (s) => acctDefaultTokenFill(a, s);
+  const text = (words) => {
+    const t = document.createElement("span");
+    t.className = "acct-token-state";
+    t.textContent = words;
+    return t;
+  };
+  slot.append(text(acctDefaultHostText(a)), text(acctDefaultBoxesText(a)),
+    acctBtn("Replace", "btn", () => boxLoginMount(slot, acctBoxLoginOpts(ACCT_DEFAULT, slot, fill))),
+    acctBtn("Remove", "btn dgr", () => acctTokenRemove(a)));
 }
 
 function acctDefaultSlotFill(slot) {
@@ -638,10 +677,11 @@ async function acctTokenSave(a, inp, btn) {
 
 // acctTokenRemove unlinks the token and, when it is the account's own value,
 // deletes it from the store. Running sessions keep the token they started with.
+// The default account's is one request, which does both.
 async function acctTokenRemove(a) {
   setAcctErr("");
   setAcctNote("");
-  const owned = acctTokenOwned(a);
+  const owned = a.default || acctTokenOwned(a);
   const ok = await askConfirm({
     title: "Remove token",
     body: "Remove the token from \"" + a.name + "\"" + (owned ? " and delete it from the encrypted store" : "") +
@@ -651,17 +691,20 @@ async function acctTokenRemove(a) {
   });
   if (!ok) return;
   try {
-    await api("/api/accounts/" + encodeURIComponent(a.name), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(acctPutBody(a, { token_secret: "" })),
-    });
+    if (a.default) await api("/api/accounts/default/token", { method: "DELETE" });
+    else {
+      await api("/api/accounts/" + encodeURIComponent(a.name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(acctPutBody(a, { token_secret: "" })),
+      });
+    }
   } catch (e) {
     await loadAccounts();
     setAcctErr("Remove failed: " + e.message);
     return;
   }
-  if (owned) {
+  if (owned && !a.default) {
     try {
       await api("/api/store/values/" + encodeURIComponent(a.token_secret), { method: "DELETE" });
     } catch (e) {
@@ -671,6 +714,8 @@ async function acctTokenRemove(a) {
     }
   }
   await loadAccounts();
+  // The profile list says whether a box on default still has a login.
+  if (a.default && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
   setAcctNote("Token removed from \"" + a.name + "\".");
 }
 
