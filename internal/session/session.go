@@ -7,7 +7,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -159,10 +158,13 @@ const inputMuteMax = 3 * time.Second
 // at worst reads as work just as the agent starts some), so the line's echo
 // and the agent's start of work count. That also makes a second SendMessage
 // right after see "working". Caller holds s.mu.
-func (s *Session) noteInput(now time.Time, p []byte) {
-	if bytes.ContainsAny(withoutPastes(p), "\r\n") {
+//
+// It reports whether p has an Enter ('\r' outside a paste).
+func (s *Session) noteInput(now time.Time, p []byte) (enter bool) {
+	enter, lf := s.paste.lineBreaks(now, p)
+	if enter || lf {
 		s.endInputMute()
-		return
+		return enter
 	}
 	if now.Sub(s.inputBudgetStart) >= idleThreshold {
 		s.inputBudgetStart, s.inputMuteUsed = now, 0
@@ -176,13 +178,14 @@ func (s *Session) noteInput(now time.Time, p []byte) {
 		grant = left
 	}
 	if grant <= 0 {
-		return
+		return false
 	}
 	s.inputMuteUsed += grant
 	s.inputMuteUntil = from.Add(grant)
 	if s.inputMuteUntil.After(s.activityMutedUntil) {
 		s.activityMutedUntil = s.inputMuteUntil
 	}
+	return false
 }
 
 // endInputMute ends any activity mute now (a submitted line or a control
@@ -1333,7 +1336,8 @@ type Session struct {
 	stopped, restoredEnded bool
 	stoppedAt              time.Time
 
-	lastActivityAt time.Time // last non-empty PTY output (guarded by mu)
+	paste          pasteInput // the bracketed paste the input may be in (guarded by mu)
+	lastActivityAt time.Time  // last non-empty PTY output (guarded by mu)
 	// activityMutedUntil: output before this instant is a control-action repaint
 	// (resize/forced-redraw on attach), not agent work, so it must not count as
 	// activity. Guarded by mu.
@@ -1663,7 +1667,7 @@ func (s *Session) markSeen(off int64) {
 // Write sends input to the PTY. An Enter anywhere in p marks the session as
 // having been given a turn (see submitted). Focus reports, CPR/DA replies and
 // text without Enter do not count: xterm emits the former on its own. Nor do
-// the line breaks of a bracketed paste (withoutPastes).
+// the line breaks of a bracketed paste (pasteInput).
 //
 // A write without Enter also mutes activity for attachRepaintGrace (budgeted
 // per window, see noteInput): a TUI repaints within milliseconds of a
@@ -1683,40 +1687,26 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 	if s.ptmx == nil { // a restored session has no PTY: no input to note either
 		return 0, errNoPTY
 	}
+	var enter bool
 	s.mu.Lock()
 	if action {
 		s.endInputMute()
+		enter, _ = s.paste.lineBreaks(time.Now(), p)
 	} else {
-		s.noteInput(time.Now(), p)
+		enter = s.noteInput(time.Now(), p)
 	}
+	pasting := s.paste.in
 	s.mu.Unlock()
 	n, err := s.ptmx.Write(p)
-	if n > 0 && bytes.IndexByte(withoutPastes(p[:n]), '\r') >= 0 {
+	if pasting {
+		s.mu.Lock()
+		s.paste.wrote(time.Now())
+		s.mu.Unlock()
+	}
+	if n > 0 && enter {
 		s.markSubmitted()
 	}
 	return n, err
-}
-
-var pasteStart, pasteEnd = []byte("\x1b[200~"), []byte("\x1b[201~")
-
-// withoutPastes is p with its bracketed pastes cut out: a program puts their
-// line breaks (\r) in its input, so they are no Enter. It looks at one write
-// only, which is how xterm sends a paste. One whose end is not in p is cut to
-// the end of p, and the next write is judged afresh, so an end that never
-// comes hides no later Enter.
-func withoutPastes(p []byte) []byte {
-	if !bytes.Contains(p, pasteStart) {
-		return p
-	}
-	var keys []byte
-	for {
-		before, rest, found := bytes.Cut(p, pasteStart)
-		keys = append(keys, before...)
-		if !found {
-			return keys
-		}
-		_, p, _ = bytes.Cut(rest, pasteEnd)
-	}
 }
 
 // markSubmitted sets submitted and fires onSubmitted on the false->true edge
