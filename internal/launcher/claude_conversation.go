@@ -31,10 +31,14 @@ func ConversationIDFlags(bin string, args []string, id string) []string {
 }
 
 // argsPickConversation reports whether Claude Code's args name a conversation or
-// an id. It can say yes to the value of another flag: the session then goes
+// an id, or start something else than a conversation here: a subcommand, the
+// desktop app, one in the cloud. It can say yes to the value of another flag: the session then goes
 // without an id of the host's, which only costs a question later. Scanning stops
 // at the first "--", as in config.ArgsMode.
 func argsPickConversation(args []string) bool {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return true // a subcommand
+	}
 	for _, a := range args {
 		if a == "--" {
 			return false
@@ -48,7 +52,7 @@ func argsPickConversation(args []string) bool {
 		}
 		name, _, _ := strings.Cut(a, "=")
 		switch name {
-		case "--session-id", "--resume", "--continue", "--fork-session", "--from-pr", "--teleport":
+		case "--session-id", "--resume", "--continue", "--fork-session", "--from-pr", "--teleport", "--desktop", "--cloud":
 			return true
 		}
 	}

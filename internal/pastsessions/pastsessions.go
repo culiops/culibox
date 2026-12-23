@@ -359,12 +359,16 @@ func (s *Store) dropOne(p Place, keep string) {
 		}
 	}
 	worst := seen
-	if kept := s.places[p][keep]; reported != nil {
+	kept := s.places[p][keep]
+	if reported != nil {
 		worst = reported
 	} else if kept != nil && kept.Reported {
 		worst = kept
 	} else if unseen != nil && (n > maxNeverSeen || seen == nil) {
 		worst = unseen
+	}
+	if worst == nil {
+		worst = kept
 	}
 	if worst != nil {
 		s.remove(p, worst.AgentSessionID)

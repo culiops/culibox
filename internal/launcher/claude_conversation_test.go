@@ -41,6 +41,7 @@ func TestConversationIDNotGiven(t *testing.T) {
 	for _, args := range [][]string{
 		{"--session-id", "x"}, {"--session-id=x"}, {"--resume"}, {"--resume", "x"}, {"--resume=x"}, {"-r"}, {"-r", "x"}, {"-rx"},
 		{"--continue"}, {"-c"}, {"-pc"}, {"--continue=true"}, {"--fork-session"}, {"--from-pr", "12"}, {"--from-pr=12"}, {"--teleport"}, {"--verbose", "-c"},
+		{"--desktop"}, {"--cloud"}, {"--cloud=x"}, {"attach", "abc"}, {"mcp", "list"}, // a subcommand is no new conversation
 	} {
 		if argv := givenArgv(t, config.AgentConfig{Bin: "claude", Args: args}, SpawnSpec{Runtime: config.RuntimeBox}); slices.Contains(argv, givenID) {
 			t.Errorf("%q: argv %q", args, argv)

@@ -75,14 +75,15 @@ type mustRig struct {
 }
 
 // shScript is a program that runs script, for an argv that flags follow. No
-// "sh -c": its -c reads as Claude Code's --continue.
+// "sh -c": its -c reads as Claude Code's --continue, and a name first as a
+// subcommand.
 func shScript(t *testing.T, script string) []string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "agent.sh")
 	if err := os.WriteFile(f, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"sh", f}
+	return []string{"sh", "-e", f}
 }
 
 func newMustRig(t *testing.T, runtime string) *mustRig {

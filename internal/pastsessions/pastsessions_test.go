@@ -997,3 +997,24 @@ func TestReportedAcrossRekeyAndLoad(t *testing.T) {
 		t.Errorf("merged: %+v", e)
 	}
 }
+
+// More places than entries fit, one entry each: the new one is the only one its
+// place can give.
+func TestTotalBoundEnds(t *testing.T) {
+	s := Open(path(t))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range maxEntries + 2 {
+			s.Put(entry(BoxPlace(fmt.Sprintf("%012x", i)), "a", i))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Put does not come back")
+	}
+	if n := len(s.List()); n != maxEntries {
+		t.Errorf("n=%d", n)
+	}
+}
