@@ -256,6 +256,8 @@ type ProfileManager struct {
 	// (apps.ErrProjectHasApps). A func, so this package's store layer imports
 	// nothing of apps. nil = no guard.
 	deleteGuard func(name string) error
+	// afterDelete runs once a project is gone (SetAfterDelete); nil = nothing.
+	afterDelete func(name, actor string)
 	// cloneCheck is the disk-side check of a clone profile's repo (clone.CheckOf,
 	// wired at boot); nil = pure validation only. Spawn re-checks.
 	cloneCheck func(config.Clone) error
@@ -1728,10 +1730,34 @@ func (m *ProfileManager) SetDeleteGuard(f func(name string) error) {
 	m.mu.Unlock()
 }
 
+// SetAfterDelete installs what follows the delete of a project: f gets its name
+// and who deleted it, under m.mu, so nothing can be added to the project in
+// between (WithProject). A project from config.json is only reverted, and f is
+// not called. f must not call the manager. Wired at boot.
+func (m *ProfileManager) SetAfterDelete(f func(name, actor string)) {
+	m.mu.Lock()
+	m.afterDelete = f
+	m.mu.Unlock()
+}
+
+// ErrNoProject: WithProject was given the name of no project.
+var ErrNoProject = errors.New("no such project")
+
+// WithProject runs f while the project name exists and cannot be deleted. f
+// must not call the manager.
+func (m *ProfileManager) WithProject(name string, f func() error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.getLocked(name); !ok {
+		return ErrNoProject
+	}
+	return f()
+}
+
 // Delete removes a runtime profile (config seeds are not deletable → ErrNotFound)
 // with no revision check, like Save: for tests and callers that really mean
 // "whatever is there". The API goes through Remove.
-func (m *ProfileManager) Delete(name string) error { return m.remove(name, nil) }
+func (m *ProfileManager) Delete(name string) error { return m.remove(name, nil, storeActor) }
 
 // Remove deletes a runtime profile only if it is still the one the caller
 // opened: rev, from Get's value by profileRev, must equal the revision of the
@@ -1740,9 +1766,12 @@ func (m *ProfileManager) Delete(name string) error { return m.remove(name, nil) 
 // where the delete reverts the profile to its seed. A name with no stored
 // profile is ErrNotFound, as for Delete; an empty rev for one that is stored
 // is refused (errDeleteRevRequired).
-func (m *ProfileManager) Remove(name, rev string) error { return m.remove(name, &rev) }
+func (m *ProfileManager) Remove(name, rev string) error { return m.RemoveBy(name, rev, storeActor) }
 
-func (m *ProfileManager) remove(name string, rev *string) error {
+// RemoveBy is Remove for an actor (spawnActor), which SetAfterDelete's func gets.
+func (m *ProfileManager) RemoveBy(name, rev, actor string) error { return m.remove(name, &rev, actor) }
+
+func (m *ProfileManager) remove(name string, rev *string, actor string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.store.Get(name); !ok {
@@ -1762,7 +1791,8 @@ func (m *ProfileManager) remove(name string, rev *string) error {
 	// A config seed is not deleted: removing its stored override reverts it to
 	// the seed, and the project (with its apps) stays. Only a runtime project
 	// that really goes away is guarded.
-	if _, isSeed := m.seeds[name]; !isSeed && m.deleteGuard != nil {
+	_, isSeed := m.seeds[name]
+	if !isSeed && m.deleteGuard != nil {
 		if err := m.deleteGuard(name); err != nil {
 			return err
 		}
@@ -1774,6 +1804,9 @@ func (m *ProfileManager) remove(name string, rev *string) error {
 		return profileStoreErr(err)
 	}
 	m.apply(m.merged())
+	if !isSeed && m.afterDelete != nil {
+		m.afterDelete(name, actor)
+	}
 	return nil
 }
 

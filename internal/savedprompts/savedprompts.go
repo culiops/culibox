@@ -30,6 +30,9 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 )
 
+// FileName is the list's file in the data folder.
+const FileName = "saved-prompts.json"
+
 // Kind says where an item is typed: a prompt to an agent, a command to a shell.
 type Kind string
 
@@ -61,9 +64,12 @@ const (
 )
 
 var (
-	ErrNotFound   = errors.New("saved item not found")
-	ErrChanged    = errors.New("the saved item was changed meanwhile")
-	ErrFull       = errors.New("the saved list is full")
+	ErrNotFound = errors.New("saved item not found")
+	ErrChanged  = errors.New("the saved item was changed meanwhile")
+	ErrFull     = errors.New("the saved list is full")
+	// ErrFullText is ErrFull for the size of the whole list, not for the count
+	// of one project.
+	ErrFullText   = fmt.Errorf("%w: its text is at the limit", ErrFull)
 	ErrUnreadable = errors.New("the saved list could not be read")
 )
 
@@ -239,7 +245,7 @@ func encode(items []Item) ([]byte, error) {
 		return nil, err
 	}
 	if b.Len() > maxFile {
-		return nil, ErrFull
+		return nil, ErrFullText
 	}
 	return b.Bytes(), nil
 }
@@ -339,8 +345,11 @@ func (s *Store) Add(it Item, before func(Item) error) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	if count(items, it.Project) >= maxPer || textSize(items)+len(it.Text) > maxText {
+	if count(items, it.Project) >= maxPer {
 		return Item{}, ErrFull
+	}
+	if textSize(items)+len(it.Text) > maxText {
+		return Item{}, ErrFullText
 	}
 	it.ID, it.Rev, it.Updated = newID(items), 1, time.Now().UTC()
 	err = s.commit(append(items, it), func() error {
@@ -380,10 +389,11 @@ func (s *Store) Update(it Item, before func(was, now Item) error) (Item, error) 
 	if err := Check(it); err != nil {
 		return Item{}, err
 	}
-	grown := len(it.Text) - len(was.Text)
-	if (it.Project != was.Project && count(items, it.Project) >= maxPer) ||
-		(grown > 0 && textSize(items)+grown > maxText) {
+	if it.Project != was.Project && count(items, it.Project) >= maxPer {
 		return Item{}, ErrFull
+	}
+	if grown := len(it.Text) - len(was.Text); grown > 0 && textSize(items)+grown > maxText {
+		return Item{}, ErrFullText
 	}
 	items[i] = it
 	err = s.commit(items, func() error {

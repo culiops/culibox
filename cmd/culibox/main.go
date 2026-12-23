@@ -48,6 +48,7 @@ import (
 	"github.com/culiops/culibox/internal/linktrust"
 	"github.com/culiops/culibox/internal/logring"
 	"github.com/culiops/culibox/internal/modelcatalog"
+	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -1287,6 +1288,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Version: version,
 		Commit:  buildCommit(),
 	}
+	srv.UseSaved(savedprompts.New(filepath.Join(dataDir, savedprompts.FileName)))
 	// The apps API (slice F1): its routes always exist; an engine whose store
 	// did not open answers every apps endpoint with "apps unavailable".
 	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)

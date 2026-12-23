@@ -238,12 +238,12 @@ func TestLimits(t *testing.T) {
 	for _, full := range []string{"web", ""} {
 		s, p := newStore(t)
 		seed(t, p, full, "x", 100)
-		if _, err := s.Add(item(Command, "n", full, "ls"), nil); !errors.Is(err, ErrFull) {
+		if _, err := s.Add(item(Command, "n", full, "ls"), nil); !errors.Is(err, ErrFull) || errors.Is(err, ErrFullText) {
 			t.Errorf("101st in %q: %v, want ErrFull", full, err)
 		}
 		other := add(t, s, item(Command, "n", "other", "ls"))
 		old := read(t, p)
-		if _, err := s.Update(Item{ID: other.ID, Rev: 1, Name: "n", Project: full, Text: "ls"}, nil); !errors.Is(err, ErrFull) {
+		if _, err := s.Update(Item{ID: other.ID, Rev: 1, Name: "n", Project: full, Text: "ls"}, nil); !errors.Is(err, ErrFull) || errors.Is(err, ErrFullText) {
 			t.Errorf("move into full %q: %v, want ErrFull", full, err)
 		}
 		if !bytes.Equal(old, read(t, p)) {
@@ -260,8 +260,8 @@ func TestTextLimitInAll(t *testing.T) {
 	s, p := newStore(t)
 	text := strings.Repeat("a", 8<<10)
 	seed(t, p, "web", text, 512) // 4 MiB exactly
-	if _, err := s.Add(item(Command, "n", "other", "l"), nil); !errors.Is(err, ErrFull) {
-		t.Errorf("past 4 MiB: %v, want ErrFull", err)
+	if _, err := s.Add(item(Command, "n", "other", "l"), nil); !errors.Is(err, ErrFullText) || !errors.Is(err, ErrFull) {
+		t.Errorf("past 4 MiB: %v, want ErrFullText, which is an ErrFull", err)
 	}
 	if _, err := s.Update(Item{ID: "000000000000", Rev: 1, Name: "n", Project: "web", Text: "shorter"}, nil); err != nil {
 		t.Errorf("shrinking: %v", err)
