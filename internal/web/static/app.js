@@ -379,6 +379,14 @@ function drawerRootTree(sessionId, explicit) {
   syncFocusedTree();
 }
 
+// dockTreeResync: what decides the tree's root changed while focus did not (a tab learned its session's folder, the list of
+// workspace roots changed): root the tree at the dock's own session, pinned or not, else at the focused tab. A root picked by
+// hand still holds: the follow key is the same.
+function dockTreeResync() {
+  if (drawerState.open === "files" && drawerState.sessionId && drawerDesktop()) drawerRootTree(drawerState.sessionId);
+  else syncFocusedTree();
+}
+
 function drawerSessionName(id) {
   if (!id) return "";
   const s = (lastSessions || []).find((x) => x.id === id);
@@ -4488,6 +4496,7 @@ async function refreshSessionsRun() {
   sessionsLoaded = true;
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
+  if (tabsLearnWhere(lastSessions)) dockTreeResync();
   if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
   if (typeof reviewMarksLoad === "function") reviewMarksLoad(sessions.map((s) => s && s.id).filter(Boolean));

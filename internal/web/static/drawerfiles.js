@@ -15,6 +15,13 @@ function drawerTreeBlocked(sid, cwd, rootable) {
   return !!sid && !!cwd && !rootable;
 }
 
+// drawerTreeWaits: must the tree column wait? Yes while the dock names a session whose folder nobody can say yet: its tab has
+// none and the session list does not name it (a session just started, a list that has not arrived). The tree would show
+// another place meanwhile (#480). A session that is listed without a folder has nothing to wait for.
+function drawerTreeWaits(sid, cwd, listed) {
+  return !!sid && !cwd && !listed;
+}
+
 // drawerGoneStep: what the open dock does once a session list arrives, for the
 // session it shows. `sessions` is that list (null: a failed poll, which decides
 // nothing), `focusedSid` the session the focused pane shows (null: none), and
@@ -182,5 +189,5 @@ function changedSegs(p) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, goWantsResolve, goSplitLine, goRows, goStep, changedSet, changedSegs, dotsSessionFor };
+  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, drawerTreeWaits, goToFileURL, hitsUnderRoot, goWantsResolve, goSplitLine, goRows, goStep, changedSet, changedSegs, dotsSessionFor };
 }

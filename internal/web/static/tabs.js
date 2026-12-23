@@ -1922,6 +1922,20 @@ function paintPaneViewPlaceholder(host, kind, term) {
   return null;
 }
 
+// tabsLearnWhere(list): the terminals that do not know their session's folder yet take it from this session list. A tab asks
+// for it once, when it is made; without this a lost answer left it with none for good, and the dock then showed the
+// previous session's tree under this one's name (#480). true when one learned.
+function tabsLearnWhere(list) {
+  let learned = false;
+  for (const c of cells) {
+    for (const t of [...c.tabs, ...c.dockTabs.values()]) {
+      if (t.kind !== "terminal" || t.cwd || typeof t.learnWhere !== "function") continue;
+      if (t.learnWhere((list || []).find((s) => s && s.id === t.id))) learned = true;
+    }
+  }
+  return learned;
+}
+
 // syncFocusedTree re-roots the file tree to whatever the focused TAB resolves
 // to — a terminal's cwd, or the directory holding the file a viewer is showing.
 // treeFollowTarget owns that decision and returns null when there is nothing to

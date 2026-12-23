@@ -639,6 +639,8 @@ let ftLoading = Promise.resolve(); // settles when the newest ftLoadRoot has fin
 // refresh), so git status must be re-read rather than reused.
 // done() of the live tree's "Loading…" line for the root load now in flight (null when none).
 let ftLoadingLine = null;
+// The root whose rows are in the live tree, null when none are.
+let ftDrawnRoot = null;
 async function ftLoadRoot(opts) {
   if (!ftRootSel || !ftTreeEl) return;
   const gen = ++ftGen;
@@ -652,6 +654,13 @@ async function ftLoadRoot(opts) {
     // whatever it shows now.
     // One line at a time: a load that starts while an older one is still listing takes over its line.
     if (ftLoadingLine) ftLoadingLine();
+    // Another root's rows never stand under this one's name, however slow the listing is (#480). A refresh of the same root
+    // keeps its rows until the new ones are here, so it does not flash.
+    const root = ftRoot();
+    if (ftDrawnRoot !== null && ftDrawnRoot !== root) {
+      ftTreeEl.replaceChildren();
+      ftDrawnRoot = null;
+    }
     const done = pendingRegion(ftTreeEl, "Loading…");
     ftLoadingLine = done;
     const st = { rows: [], defer: [] };
@@ -667,6 +676,7 @@ async function ftLoadRoot(opts) {
     ftRootReadOnly = ro === true;
     ftApplyReadOnly(ftRootReadOnly);
     ftTreeEl.replaceChildren(...box.childNodes);
+    ftDrawnRoot = root;
     // A status that landed while the rows were drawn off the page painted the old ones: these get its marks now.
     if (typeof gitRepaintRows === "function") gitRepaintRows();
     // A refresh asks again what the agent has changed since (Files drawer only).
@@ -1082,7 +1092,12 @@ async function loadWorkspaceRoots() {
     const v = await api("/api/workspace-roots");
     const rows = v && Array.isArray(v.roots) ? v.roots : [];
     const roots = rows.filter((r) => r && typeof r.path === "string" && r.path && r.available !== false).map((r) => r.path);
-    if (roots.length) window.WORKSPACE_ROOTS = roots;
+    if (!roots.length) return;
+    const had = Array.isArray(window.WORKSPACE_ROOTS) ? window.WORKSPACE_ROOTS.join("\n") : null;
+    window.WORKSPACE_ROOTS = roots;
+    // A session's folder may be browsable only now: its tree takes the place of the one it could not have (#480). Not for the
+    // page's first list: initFileTree roots the tree right after it.
+    if (had !== null && had !== roots.join("\n") && typeof dockTreeResync === "function") dockTreeResync();
   } catch (_) { /* keep the roots the page holds */ }
 }
 

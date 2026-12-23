@@ -1072,7 +1072,10 @@ function drawerPaint(fromViewer) {
   const where = drawerSessionWhere(drawerState.sessionId);
   const blocked = drawerState.open === "files" &&
     drawerTreeBlocked(drawerState.sessionId, where.cwd, typeof rootableCwd === "function" && rootableCwd(where.cwd, undefined, where.resolved));
-  dr.dataset.noroot = blocked ? "1" : "";
+  const waits = drawerState.open === "files" && drawerTreeWaits(drawerState.sessionId, where.cwd, !!sess);
+  dr.dataset.noroot = blocked || waits ? "1" : "";
+  const note = drawerEl("drawer-tnote");
+  if (note) note.textContent = waits ? "Loading…" : "This session's workspace can't be browsed here.";
   const active = dockStateOf(drawerState.sessionId).active;
   const v = drawerState.open === "files" && dockViewersSid === drawerState.sessionId && active ? dockViewers.get(active) || null : null;
   if (v && fromViewer !== true) v.toolbarApi.paint();
