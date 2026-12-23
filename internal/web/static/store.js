@@ -145,7 +145,7 @@ let storeState = null;
 // Unlock requests in flight. refreshSessions holds its list rebuild while any is
 // pending: clicking Unlock moves focus off the field, and a poll that rebuilt
 // the row mid-request would write the outcome into a detached node.
-let storeInflight = 0;
+const storeInflight = new Set(); // the forms whose unlock request is running
 // The last failed unlock's line and when it happened, so a form rebuilt right
 // after the failure (a card row the poll replaced) shows it again.
 let storeLastMsg = "";
@@ -161,10 +161,11 @@ function storeRecentMsg(msg, at, nowMs) {
 // storeUnlockFocused: whether refreshSessions must hold its list rebuild. Read
 // from the DOM, not from focus/blur events: removing a focused element fires no
 // blur in every browser, which would leave a flag stuck on and the list frozen.
-function storeUnlockFocused() {
-  if (storeInflight > 0) return true;
+// `within` asks about the forms inside one element only.
+function storeUnlockFocused(within) {
+  for (const f of storeInflight) if (!within || within.contains(f)) return true;
   const a = typeof document !== "undefined" ? document.activeElement : null;
-  return !!(a && a.isConnected && a.classList && a.classList.contains("storepass"));
+  return !!(a && a.isConnected && a.classList && a.classList.contains("storepass") && (!within || within.contains(a)));
 }
 
 function storeEl(tag, cls, text) {
@@ -226,7 +227,7 @@ function renderUnlockForm(container, onDone, opts) {
     field.value = ""; // cleared on every submit, success or not
     if (!passphrase) { paintErr("Type the store passphrase.", "error"); return; }
     busy = true;
-    storeInflight++;
+    storeInflight.add(form);
     btn.disabled = true;
     if (kit) { field.disabled = true; btn.textContent = "Unlocking\u2026"; }
     paintErr("", "");
@@ -254,13 +255,13 @@ function renderUnlockForm(container, onDone, opts) {
     if (kit) { field.disabled = false; btn.textContent = "Unlock"; }
     if (out.ok) {
       field.blur(); // the form is about to be replaced; drop focus explicitly
-      storeInflight--;
+      storeInflight.delete(form);
       await refreshStore();
       if (typeof refreshSessions === "function") refreshSessions();
       if (onDone) onDone();
       return;
     }
-    storeInflight--;
+    storeInflight.delete(form);
     if (kit && kind === "signedout") {
       // The third wording is gone (F53): the signed-out banner, drawn from `sys`, is the one message.
       if (typeof sysNoteSignedOut === "function") sysNoteSignedOut();
@@ -371,6 +372,31 @@ let storeBannerShown = false;
 // while `storeForced`: someone pressed Unlock… and needs the field.
 let storeRowOpen = false;
 let storeForced = false;
+let storeRowHeld = false; // storeRowQuiet is running
+
+// storeRowBusy: the row holds something a person would lose: a passphrase typed, being typed, or on its way.
+function storeRowBusy() {
+  const row = typeof noticeEl === "function" ? noticeEl("store") : null;
+  const f = row ? row.querySelector(".storepass") : null;
+  return !!f && (!!f.value || storeUnlockFocused(row));
+}
+
+// storeRowQuiet runs `fn`, a lock made on the Credentials page and the reload that draws its field, without the row
+// coming up in between.
+async function storeRowQuiet(fn) {
+  storeRowHeld = true;
+  try { await fn(); } finally {
+    storeRowHeld = false;
+    paintSideStoreBanner();
+  }
+}
+
+// storeRowUnlocked: the Credentials page, when it is open, was drawn for a locked store.
+function storeRowUnlocked() {
+  const dlg = document.getElementById("settings-modal");
+  const tab = document.getElementById("creds");
+  if (dlg && dlg.open && tab && !tab.hidden && typeof loadCredentials === "function") loadCredentials();
+}
 
 // storeCanUnlock: there is a locked store with a passphrase to type (never on macOS, where the Keychain holds the key).
 function storeCanUnlock(st) {
@@ -393,14 +419,14 @@ function storeCredsPageField() {
 }
 
 // paintSideStoreBanner: the desktop's "Store locked" row (sidenotices.js). One place to unlock: while the Credentials
-// page shows its own field the row is not drawn. The form is built once per opening, so a repaint never replaces a field being
+// page shows its own field the row is not drawn (a passphrase already in the row stays until it is sent or cleared). The form is built once per opening, so a repaint never replaces a field being
 // typed into; only the count line moves.
 function paintSideStoreBanner() {
   if (typeof noticeSet !== "function") return;
   if (!storeCanUnlock(storeState)) storeForced = false;
   let m = storeSideModel();
   if (!m && storeForced && !storeIsPhone() && !storeLiveSignedOut()) m = { title: "Store locked", body: "" };
-  const onPage = !!m && !!storeCredsPageField();
+  const onPage = !!m && (storeRowHeld || !!storeCredsPageField() && !storeRowBusy());
   if (!m || onPage) {
     storeRowOpen = false;
     if (onPage) storeForced = false;
@@ -421,7 +447,7 @@ function paintSideStoreBanner() {
     },
     body: open ? () => {
       const slot = storeEl("div", "storeslot");
-      renderUnlockForm(slot, null, { kit: true });
+      renderUnlockForm(slot, storeRowUnlocked, { kit: true });
       const field = slot.querySelector(".storepass");
       if (field) field.dataset.ctl = "field";
       return slot;

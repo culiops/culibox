@@ -503,11 +503,74 @@ test("T9 a row that was asked for does not come back after the Credentials page'
   p.box.storeFocusField();
   assert.ok(readRow(p.list, "store"));
   const dlg = credsTab(p, true);
+  p.doc.activeElement = null; // opening the page takes the focus
   p.box.paintStoreBanner();
   assert.strictEqual(readRow(p.list, "store"), null);
   dlg.open = false;
   p.box.paintStoreBanner();
   assert.strictEqual(readRow(p.list, "store"), null);
+});
+
+test("T9 a passphrase typed in the row, or on its way, is not dropped when the Credentials page draws its own field", async () => {
+  const p = await storePage();
+  const { field } = openForm(p);
+  field.value = "half-typ";
+  p.doc.activeElement = null;
+  credsTab(p, true);
+  p.box.paintStoreBanner();
+  assert.strictEqual(sidebarForm(p).field, field, "typed");
+  field.value = "";
+  p.doc.activeElement = field;
+  p.box.paintStoreBanner();
+  assert.strictEqual(sidebarForm(p).field, field, "being typed into");
+  assert.strictEqual(p.box.storeUnlockFocused(p.els.creds), false, "the page's own repaint does not wait for the sidebar");
+  assert.strictEqual(p.box.storeUnlockFocused(p.list), true);
+  field.value = "pw";
+  let answer;
+  p.box.unlockResp = new Promise((r) => { answer = r; });
+  sidebarForm(p).btn.handlers.click({ stopPropagation() {} });
+  p.doc.activeElement = null;
+  assert.strictEqual(field.value, "", "cleared when sent");
+  p.box.paintStoreBanner();
+  assert.strictEqual(sidebarForm(p).field, field, "on its way: a wrong passphrase still has a place to be said");
+  assert.strictEqual(p.box.storeUnlockFocused(p.els.creds), false);
+  assert.strictEqual(p.box.storeUnlockFocused(), true, "the session list still waits");
+  answer({ status: 401, headers: { get: () => null }, text: async () => '{"error":"wrong passphrase"}' });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.strictEqual(sidebarForm(p).err.textContent, "Wrong passphrase.");
+  p.doc.activeElement = null;
+  p.box.paintStoreBanner();
+  assert.strictEqual(readRow(p.list, "store"), null, "nothing to lose any more: one place to unlock");
+});
+
+test("T9 an unlock in the row loads the Credentials page again when it is open, and only then", async () => {
+  for (const open of [true, false]) {
+    const p = await storePage();
+    let loads = 0;
+    p.box.loadCredentials = async () => { loads++; };
+    if (open) credsTab(p, false);
+    const { field, btn } = openForm(p);
+    field.value = "pw";
+    p.box.unlockResp = { status: 204, headers: { get: () => null }, text: async () => "" };
+    p.box.state = { ...base, locked: false };
+    btn.handlers.click({ stopPropagation() {} });
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    assert.strictEqual(loads, open ? 1 : 0);
+    assert.strictEqual(readRow(p.list, "store"), null);
+  }
+});
+
+test("T9 Lock now on the Credentials page: the row does not flash before the page has its field", async () => {
+  const p = await storePage({ state: { ...base, locked: false } });
+  credsTab(p, false);
+  p.box.state = { ...base, locked: true };
+  let during = "unset";
+  await p.box.storeRowQuiet(async () => { await p.box.refreshStore(); during = readRow(p.list, "store"); });
+  assert.strictEqual(during, null);
+  assert.ok(readRow(p.list, "store"), "a page that never got its field: the row says it");
+  await assert.rejects(p.box.storeRowQuiet(async () => { throw new Error("x"); }));
+  p.box.paintStoreBanner();
+  assert.ok(readRow(p.list, "store"), "a failure leaves nothing held");
 });
 
 test("T9 Unlock… works with a locked store no session is waiting for", async () => {

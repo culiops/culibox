@@ -1815,7 +1815,7 @@ function credStrip(view) {
     b.id = "store-lock";
     // Reload only after a lock that worked: a repaint rebuilds #store-err
     // empty, which would hide why the store is still unlocked.
-    b.onclick = async () => { if (await lockStore()) loadCredentials(); };
+    b.onclick = () => storeRowQuiet(async () => { if (await lockStore()) await loadCredentials(); });
     strip.appendChild(b);
   }
   const wrap = credEl("div", page ? "stack cstrip-wrap" : "stack");
@@ -2017,7 +2017,7 @@ function renderCredentials(view) {
   // The Add / Edit view owns the body until it is left; it reads credView when it needs it. A view in
   // a host (the drawer) does not own the tab's body.
   if (credTabFlowOpen()) return;
-  if (typeof storeUnlockFocused === "function" && storeUnlockFocused()) {
+  if (typeof storeUnlockFocused === "function" && storeUnlockFocused(host)) { // the page's own form, not the sidebar's
     // Held, not dropped: repaint as soon as the field lets go.
     credRepaintHeld = true;
     return;
