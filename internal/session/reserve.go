@@ -24,14 +24,17 @@ import (
 
 // ErrConversationBusy refuses a start of a conversation that another start has
 // claimed and not published yet.
-var ErrConversationBusy = errors.New("this conversation is being started already")
+var ErrConversationBusy = errors.New("This conversation is being started already. Wait a moment, then try again.")
 
 // OpenError refuses a start of a conversation that an agent is on already.
 // SessionID is the session it is open in, "" when that is no session of this
-// CuliBox: a terminal, or another CuliBox.
+// CuliBox: a terminal, or another CuliBox. The page links to the one it names.
 type OpenError struct{ SessionID string }
 
 func (e *OpenError) Error() string {
+	if e.SessionID != "" {
+		return "This conversation is open in another CuliBox session. End it there, then try again."
+	}
 	return "This conversation is open in another window or terminal. End it there, then try again."
 }
 

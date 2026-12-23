@@ -2564,6 +2564,8 @@ async function restartSessionRun(s) {
       const listed = body.read_only === true || body.pending === true;
       toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", listed ? { path: "" } : { path: body.path || "", mode: spawnShareMode(body) }) };
     }
+    // Its conversation runs in another session here: the link goes there, in the word Past sessions uses.
+    if (code === "conversation_open" && body.session_id) toastOpts.link = { label: "Open", run: () => psGoTo(body.session_id, { title: s.name }) };
     // The server's next step (#425), desktop: the toast's one link (Try again, End N sessions…, Set up box…, How to turn it back on, Copy,
     // Report it…). restart_serve has no link: the config banner's restart words end the sentence. An existing link (Share this folder…) wins.
     let toastMsg = shown;
@@ -3153,6 +3155,16 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
     // sign-in line opens the session's Access view instead, where sign-in lives.
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
+  }
+  // Reopen all found its conversation open in another session: the way there (desktop).
+  if (!phone && s.stopped && !s.reopening && s.reopen_session_id) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn-ghost btn-sm sub nh-line";
+    go.textContent = "Open";
+    go.title = "Open the session that has this conversation";
+    go.onclick = (e) => { e.stopPropagation(); psGoTo(s.reopen_session_id, { title: s.name }); };
+    grow.appendChild(go);
   }
   // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the home of that state (safetyhome.js).
   if (nhl) grow.appendChild(nhl);

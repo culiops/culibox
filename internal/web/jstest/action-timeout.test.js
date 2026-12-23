@@ -390,13 +390,25 @@ test("Restart: a not_shared refusal keeps the server's sentence and links to the
 });
 
 test("Restart: a conversation that is open or starting elsewhere is said in the server's words", async () => {
-  for (const [code, error] of [["conversation_open", "This conversation is open in another window or terminal."], ["conversation_busy", "this conversation is being started already"]]) {
+  for (const [code, error] of [["conversation_open", "This conversation is open in another window or terminal."], ["conversation_busy", "This conversation is being started already. Wait a moment, then try again."]]) {
     const t = restartRefusal({ error, code }, { status: 409, spawnRefusedNotShared: () => false, dkRestartNamed: () => false });
     await t.run();
     assert.deepStrictEqual(t.toasts.map((x) => x[0]), ["Restart failed: " + error]);
     assert.strictEqual(t.toasts[0][1].link, undefined);
     assert.deepStrictEqual(t.out.closed, [], "the ended session's tab stays");
   }
+});
+
+test("Restart: a conversation that is open in another session of this CuliBox has a link to that session", async () => {
+  const went = [];
+  const error = "This conversation is open in another CuliBox session. End it there, then try again.";
+  const t = restartRefusal({ error, code: "conversation_open", session_id: "s2" },
+    { status: 409, spawnRefusedNotShared: () => false, dkRestartNamed: () => false, psGoTo: (id, r) => went.push([id, r.title]) });
+  await t.run();
+  assert.strictEqual(t.toasts[0][0], "Restart failed: " + error);
+  assert.strictEqual(t.toasts[0][1].link.label, "Open", "the word Past sessions uses");
+  t.toasts[0][1].link.run();
+  assert.deepStrictEqual(went, [["s2", "docs"]]);
 });
 
 // #424 host review: a refused folder that is already listed (shared read-only, or added and not applied) opens the VM folders list, never
