@@ -244,8 +244,8 @@ func TestIsAttacher(t *testing.T) {
 		{"env unreadable", []string{"abduco", "-a", "zsh-1"}, nil, false},
 	}
 	for _, c := range cases {
-		if got := isAttacher(c.argv, c.env, ours); got != c.want {
-			t.Errorf("%s: isAttacher = %v, want %v", c.name, got, c.want)
+		if got := attachArgv(c.argv) && inSocketDir(c.env, ours); got != c.want {
+			t.Errorf("%s: attach client = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
