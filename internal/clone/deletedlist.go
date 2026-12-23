@@ -116,6 +116,14 @@ func withDeleted(list []DeletedBranch, e DeletedBranch) []DeletedBranch {
 	return append(out, e)
 }
 
+// hasEntry reports whether list has this very entry: the same branch at the same
+// tip, deleted at the same moment.
+func hasEntry(list []DeletedBranch, e DeletedBranch) bool {
+	return slices.ContainsFunc(list, func(o DeletedBranch) bool {
+		return o.Branch == e.Branch && o.Tip == e.Tip && o.At.Equal(e.At)
+	})
+}
+
 // lockedDeleted is one repo's list with its lock held.
 type lockedDeleted struct {
 	dir  *os.Root
@@ -401,9 +409,7 @@ func tidyDeleted(ctx context.Context, g Git, r ReturnRequest, read []DeletedBran
 			changed = true
 			continue
 		}
-		judged := e.At.Before(listedFrom) && slices.ContainsFunc(read, func(o DeletedBranch) bool {
-			return o.Branch == e.Branch && o.Tip == e.Tip && o.At.Equal(e.At)
-		})
+		judged := e.At.Before(listedFrom) && hasEntry(read, e)
 		if !judged {
 			kept = append(kept, e)
 			continue

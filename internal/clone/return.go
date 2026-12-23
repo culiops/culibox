@@ -100,6 +100,12 @@ type ReturnRequest struct {
 	// an override (an Overwrite branch over another tip, an AllowOldHistory
 	// check) before the ref moves; an error leaves that branch where it was.
 	BeforeOverride func(Override) error
+	// BringBack names the branches (as in Overwrite) a person asked to have back:
+	// the deleted list never leaves them out, also when the entry of other deleted
+	// work covers them, and they go first. It is no override: they only
+	// fast-forward, and every history check applies. The caller drops their own
+	// entries (ForgetDeleted). Ignored by ReturnDry.
+	BringBack []string
 	// Copies is the clone dirs of every private copy of Clone.Of, this one
 	// included. An entry of the deleted list goes once none of them needs it.
 	// Nil means they are not known, and no entry goes for that reason.
@@ -361,20 +367,23 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 	}
 
-	// A branch a person named for an override: an Overwrite of a forced run, an
-	// AllowOldHistory with a hook to record it.
+	// A branch a person named in this run: an Overwrite of a forced run, an
+	// AllowOldHistory with a hook to record it, a deleted branch asked back.
 	named := func(b string) bool {
 		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
-			r.Mode != ReturnDry && r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
+			r.Mode != ReturnDry && (r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b) || slices.Contains(r.BringBack, b))
 	}
 
 	// 2a. Which of them a person deleted here: they stay in the box. The list is
 	// read after every HeadInHost above, never before: a branch deleted by then
 	// has its entry (DiscardBoxBranch writes it before the ref goes), one deleted
-	// later was still home. A branch named for an override is asked for, so it is
-	// brought, as `clone fetch` would.
+	// later was still home. A named branch is asked for, so it is brought, as `clone
+	// fetch` would.
+	var deleted []DeletedBranch // the list as read here
+	covered := map[string]cover{}
 	if r.DataDir != "" {
-		deleted, err := ReadDeleted(r.DataDir, of)
+		var err error
+		deleted, err = ReadDeleted(r.DataDir, of)
 		switch {
 		case err != nil:
 			res.Warnings = append(res.Warnings, "could not read which branches were deleted here, so none was left out: "+sanitizeN(err.Error(), maxErrRunes))
@@ -383,7 +392,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			for i, b := range todo {
 				missing[i] = tips[b]
 			}
-			covered := deletedCover(ctx, g, of, deleted, missing)
+			covered = deletedCover(ctx, g, of, deleted, missing)
 			todo = slices.DeleteFunc(todo, func(b string) bool {
 				skip := covered[tips[b]] == coverYes && !named(b)
 				if skip {
@@ -419,7 +428,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		return
 	}
 
-	// 3. Bring them. A branch a person named for an override goes first, so
+	// 3. Bring them. A branch a person named goes first, so
 	// neither the attempt cap nor the run's time budget can defer the one branch
 	// the click was for. A branch that was refused for a reason that waits on a
 	// person goes last, so it cannot use up the attempts of the others.
@@ -461,10 +470,36 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			return nil
 		}
 	}
+	// deletedSince: b was deleted here after step 2a. The fetches before b's can
+	// take minutes, in which a return of another copy can bring b home and a
+	// person can delete it; b's fetch would then undo that delete. Only entries
+	// that step 2a did not see cost a git call.
+	deletedSince := func(b string) bool {
+		if r.DataDir == "" {
+			return false
+		}
+		now, err := ReadDeleted(r.DataDir, of)
+		if err != nil {
+			return false // in doubt the work comes home
+		}
+		added := slices.DeleteFunc(now, func(e DeletedBranch) bool { return hasEntry(deleted, e) })
+		if len(added) == 0 {
+			return false
+		}
+		c := deletedCover(ctx, g, of, added, []string{tips[b]})[tips[b]]
+		if c != coverNo {
+			covered[tips[b]] = c // tidyDeleted: this copy still has that work
+		}
+		return c == coverYes
+	}
 	attempts := 0
 	for _, b := range todo {
 		if ctx.Err() != nil {
 			notHome(b, ReasonDeferred, "the run ran out of time")
+			continue
+		}
+		if !named(b) && deletedSince(b) {
+			res.Skipped++
 			continue
 		}
 		if attempts >= maxReturnAttempts {

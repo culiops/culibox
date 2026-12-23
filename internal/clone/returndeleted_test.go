@@ -302,6 +302,135 @@ func TestReturnBringsADeletedBranchNamedForAnOverride(t *testing.T) {
 	}
 }
 
+// A person asks for x back. Its own entry is gone, but x is also inside the
+// deleted y, whose entry would keep it away: asked for by name, it comes home, and
+// y stays deleted.
+func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*fetchFx, ReturnRequest) {
+		x := deletedFx(t)
+		x.inClone("branch", "part", "refs/keep/part")
+		fixtureGit(t, x.of, "update-ref", "refs/heads/box/part", gitIn(t, x.req.Clone.Dir, "", "rev-parse", "part"))
+		x.discard("part")
+		x.discard("feat")
+		if ok, err := ForgetDeleted(context.Background(), x.req.DataDir, x.of, "part", ""); !ok || err != nil {
+			t.Fatalf("forget: %v, %v", ok, err)
+		}
+		if res := x.ret(ReturnAuto); len(res.Home) != 0 || res.Skipped != 2 {
+			t.Fatalf("control: %+v; want part kept away by feat's entry", res)
+		}
+		return x, x.retReq(ReturnAuto)
+	}
+	for name, mode := range map[string]ReturnMode{"auto": ReturnAuto, "forced": ReturnForced} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x, req := setup(t)
+			req.Mode, req.BringBack, req.Copies = mode, []string{"part"}, []string{req.Clone.Dir}
+			res := Return(context.Background(), x.rec, x.dock, req)
+			if res.Error != "" || !slices.Equal(res.Home, []string{"box/part"}) || res.Skipped != 1 || len(res.NotHome) != 0 {
+				t.Fatalf("%+v", res)
+			}
+			if x.hasBox("feat") || !slices.Equal(x.onList(), []string{"feat"}) {
+				t.Fatalf("box/feat there: %v, list %q; want feat still deleted", x.hasBox("feat"), x.list())
+			}
+		})
+	}
+	t.Run("dry ignores it", func(t *testing.T) {
+		t.Parallel()
+		x, req := setup(t)
+		req.Mode, req.BringBack = ReturnDry, []string{"part"}
+		if res := Return(context.Background(), x.rec, x.dock, req); res.Skipped != 2 || len(res.NotHome) != 0 {
+			t.Fatalf("%+v", res)
+		}
+	})
+	// It is no override: a box/part the host moved on is kept.
+	t.Run("only fast-forwards", func(t *testing.T) {
+		t.Parallel()
+		x, req := setup(t)
+		racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+		fixtureGit(t, x.of, "update-ref", "refs/heads/box/part", racer)
+		req.Mode, req.BringBack = ReturnForced, []string{"part"}
+		res := Return(context.Background(), x.rec, x.dock, req)
+		if !slices.Equal(branchesOf(res.NotHome), []string{"part:not-ff"}) || x.hostTip("box/part") != racer {
+			t.Fatalf("%+v", res)
+		}
+	})
+	// It goes first, so the cap of one run cannot defer what the click was for.
+	t.Run("first", func(t *testing.T) {
+		t.Parallel()
+		x, req := setup(t)
+		for i := 0; i < maxReturnAttempts; i++ {
+			x.inClone("checkout", "-q", "-b", fmt.Sprintf("a%02d", i), "main")
+			x.inClone("commit", "-q", "--allow-empty", "-m", fmt.Sprint(i))
+		}
+		req.BringBack = []string{"part"}
+		if res := Return(context.Background(), x.rec, x.dock, req); !slices.Contains(res.Home, "box/part") || len(res.NotHome) != 1 {
+			t.Fatalf("%+v", res)
+		}
+	})
+}
+
+// atBundle runs do once, when the first bundle container starts.
+type atBundle struct {
+	Docker
+	do func()
+}
+
+func (d *atBundle) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
+	if d.do != nil && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, LabelCloneFetch+"=") }) {
+		do := d.do
+		d.do = nil
+		do()
+	}
+	return d.Docker.RunStream(ctx, args, stdout)
+}
+
+// The second copy's return looked at feat and found it neither home nor deleted.
+// While it fetches another branch, the first copy brings feat home and a person
+// deletes it. feat, and the smaller branch inside it, must not come back.
+func TestReturnSeesADeleteMadeBeforeItsFetch(t *testing.T) {
+	t.Parallel()
+	for name, listed := range map[string]bool{"no list before": false, "a list before": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newReturnFx(t)
+			x.inClone("branch", "part", "feat")
+			x.inClone("checkout", "-q", "feat")
+			x.commitInClone("feat2.txt", "2", "more feat")
+			y := x.secondCopy()
+			y.inClone("branch", "-D", "main")
+			y.inClone("checkout", "-q", "-b", "aaa", "old")
+			y.commitInClone("a.txt", "a", "fetched first")
+			x.inClone("branch", "-D", "part") // the first copy has only feat
+			if listed {
+				// Neither copy has it, so this run's tidy drops it, and must not judge
+				// feat's entry, which came after its listing.
+				putDeleted(t, x.req.DataDir, x.of, DeletedBranch{Branch: "other", Tip: shaN(1), At: time.Now()})
+			}
+			ran := false
+			dock := &atBundle{Docker: y.dock, do: func() {
+				ran = true
+				if res := x.ret(ReturnAuto); !slices.Contains(res.Home, "box/feat") {
+					t.Errorf("first copy: %+v", res)
+				}
+				x.discard("feat")
+			}}
+			req := y.retReq(ReturnAuto)
+			req.Copies = []string{x.req.Clone.Dir, y.req.Clone.Dir}
+			res := Return(context.Background(), y.rec, dock, req)
+			if !ran || res.Error != "" || !slices.Equal(res.Home, []string{"box/aaa"}) || res.Skipped != 2 || len(res.NotHome) != 0 {
+				t.Fatalf("ran=%v %+v", ran, res)
+			}
+			if x.hasBox("feat") || x.hasBox("part") || !slices.Equal(x.onList(), []string{"feat"}) || x.goneMarks() != 0 {
+				t.Fatalf("feat %v, part %v, list %q; want only feat's entry, unjudged", x.hasBox("feat"), x.hasBox("part"), x.list())
+			}
+			if res := y.ret(ReturnAuto); len(res.Home) != 0 || res.Skipped != 2 {
+				t.Fatalf("next return: %+v", res)
+			}
+		})
+	}
+}
+
 // MergeHome gets the clone's tips as ever. With box/main deleted there is
 // nothing to merge and nothing to say.
 func TestReturnMergesNothingForADeletedBranch(t *testing.T) {
