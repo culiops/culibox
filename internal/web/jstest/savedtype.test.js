@@ -60,6 +60,7 @@ function rig(o) {
       addEventListener: (type, fn, opt) => { if (type !== "pagehide") lis.push({ type, fn, capture: opt === true || !!(opt && opt.capture) }); },
       removeEventListener: (type, fn) => { const i = lis.findIndex((l) => l.type === type && l.fn === fn); if (i >= 0) lis.splice(i, 1); } },
     Date: class extends Date { static now() { return clock.now; } },
+    performance: { now: () => clock.now },
     setTimeout: (fn, ms) => { const t = { fn, at: clock.now + (ms || 0) }; clock.timers.push(t); return t; },
     clearTimeout: (t) => { const i = clock.timers.indexOf(t); if (i >= 0) clock.timers.splice(i, 1); },
     showToast: (msg, opt) => { toasts.push({ msg, opt: Object.assign({}, opt) }); return toasts.length; },
@@ -69,12 +70,35 @@ function rig(o) {
     dialogsOpen: () => r.dialogs || 0,
   });
   r.p = p;
+  // An event as the browser gives it: the window's capture listeners first; a key nobody stopped then reaches the terminal that has
+  // the keyboard, and xterm sends \r for Enter.
+  r.event = (type, e) => {
+    let stopped = false;
+    const ev = Object.assign({ type, repeat: false, timeStamp: clock.now, target: p.doc.activeElement, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { stopped = true; } }, e);
+    for (const l of lis.slice()) if (l.type === type && !stopped) l.fn(ev);
+    if (stopped || type !== "keydown") return;
+    for (const id of ["a", "b", ...r.rows.map((s) => s.id)]) {
+      const t = r.tab(id);
+      if (t && t.el === p.doc.activeElement) { t.term.input(e.key === "Enter" ? "\r" : e.key, true); return; }
+    }
+  };
+  // The keyboard goes to `el` as in a browser: the element that had it gets a blur, which window's capture listeners see too, with
+  // that element as its target. Only when the whole window loses the keyboard is the target the window itself.
+  r.moveFocus = (el) => {
+    const was = p.doc.activeElement;
+    if (was === el) return;
+    p.doc.activeElement = p.doc.body;
+    if (was && was !== p.doc.body) r.event("blur", { target: was });
+    p.doc.activeElement = el;
+    r.event("focus", { target: el });
+  };
   p.st.sent = {};
   p.ctx.lastSessions = r.rows.slice();
   p.ctx.__wire = (tab) => {
     const x = new XTerm({ allowProposedApi: true, cols: 80, rows: 24 });
     x._core.textarea = { value: "" };
-    x.focus = () => { p.st.focused.push(tab.id); p.doc.activeElement = tab.el; };
+    x.focus = () => { p.st.focused.push(tab.id); r.moveFocus(tab.el); };
+    real.watchPasteMode.call(tab, x);
     Object.assign(tab, { term: x, replay: { hold: 0, old: 0, ring: 0 }, onInput: real.onInput, sendInput: real.sendInput, replaying: real.replaying, replayingOld: real.replayingOld });
     tab.grabFocus = () => x.focus();
     tab.onShow = () => x.focus();
@@ -83,7 +107,7 @@ function rig(o) {
     tab.shows = (s) => x._core.writeSync(s);
     const row = r.rows.find((s) => s.id === tab.id);
     if (row && row.shell_prompt && row.fresh) (o.newShell || ((t) => t.shows(ON)))(tab);
-    else tab.shows(row && row.shell_prompt ? ON : ON + ALT);
+    else if (!row || !row.plain) tab.shows(row && row.shell_prompt ? ON : ON + ALT);
   };
   p.run("TerminalTab = class extends TerminalTab { constructor(...a) { super(...a); __wire(this); } };");
   // Full mode, as reviewbar.test.js has it: the real way out of it, and a stand-in for what closing the dock does.
@@ -141,18 +165,6 @@ function rig(o) {
       await new Promise(setImmediate);
     }
     clock.now = to;
-  };
-  // An event as the browser gives it: the window's capture listeners first; a key nobody stopped then reaches the terminal that has
-  // the keyboard, and xterm sends \r for Enter.
-  r.event = (type, e) => {
-    let stopped = false;
-    const ev = Object.assign({ type, repeat: false, target: p.doc.activeElement, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { stopped = true; } }, e);
-    for (const l of lis.slice()) if (l.type === type && !stopped) l.fn(ev);
-    if (stopped || type !== "keydown") return;
-    for (const id of ["a", "b", ...r.rows.map((s) => s.id)]) {
-      const t = r.tab(id);
-      if (t && t.el === p.doc.activeElement) { t.term.input(e.key === "Enter" ? "\r" : e.key, true); return; }
-    }
   };
   r.press = (cell) => { r.event("pointerdown", { target: cell.el }); r.focusOn(cell); };
   return r;
@@ -231,13 +243,85 @@ test("held Enter: other keys pass; the window's blur and 3 s without a repeat en
   assert.strictEqual(r.lis.length, n);
   r.event("keydown", { key: "x", repeat: true });
   assert.deepStrictEqual(r.sent(), { a: "x" });
-  r.event("blur", {});
+  r.event("blur", { target: r.p.ctx.window });
   assert.deepStrictEqual(r.lis, []);
   r.p.ctx.svHoldEnter();
   await r.pass(2900);
   assert.strictEqual(r.lis.length, n);
   await r.pass(200);
   assert.deepStrictEqual(r.lis, []);
+});
+
+// The pick is made in a menu or the palette: the keyboard was in `menu`, and goes to a terminal while Enter is down.
+function inMenu(r) {
+  const el = new r.p.DNode("div");
+  r.p.doc.body.appendChild(el);
+  r.moveFocus(el);
+  return el;
+}
+const holdEnter = (r, n) => { for (let i = 0; i < (n || 5); i++) r.event("keydown", { key: "Enter", repeat: true }); };
+
+test("held Enter, picked in a menu: the keyboard moving to the agent does not let the repeats send the prompt", () => {
+  for (const id of ["a", "b"]) {
+    const r = rig();
+    inMenu(r);
+    assert.strictEqual(r.prompt(id), true);
+    inMenu(r); // the menu closes last: its button gets the keyboard, then the terminal again
+    r.focusOn(id === "a" ? r.ca : r.cb);
+    holdEnter(r);
+    assert.deepStrictEqual(r.sent(), { [id]: block(PROMPT.text) });
+  }
+});
+
+test("held Enter, picked in a menu: a new shell gets no empty lines, and the person is not taken to have gone on working", async () => {
+  const r = rig({ newShell: () => {} });
+  inMenu(r);
+  const w = r.command("a");
+  await r.pass(200);
+  holdEnter(r);
+  r.tab("new1").shows(ON);
+  await r.pass(200);
+  holdEnter(r);
+  assert.strictEqual(await w.p, true);
+  assert.deepStrictEqual(r.sent(), { new1: block(COMMAND.text) });
+});
+
+test("held Enter, picked in a menu and refused: it does not answer the question of the agent that gets the keyboard back", async () => {
+  for (const pick of [(r) => r.prompt("a"), (r) => r.command("a").p]) {
+    const r = rig({ a: { activity: "waiting", need: "ask" }, shells: [shell("s1", "a", { need: "ask" })] });
+    inMenu(r);
+    assert.strictEqual(await pick(r), false);
+    r.focusOn(r.ca); // the menu is gone
+    holdEnter(r);
+    assert.deepStrictEqual(r.sent(), {});
+  }
+});
+
+test("a second quick Enter that was pressed before the text was there is dropped, with its repeats; one pressed after it sends", () => {
+  const r = rig();
+  inMenu(r);
+  const open = r.p.ctx.openTerminal;
+  r.p.ctx.openTerminal = (...a) => { r.clock.now += 400; open(...a); }; // the page is busy
+  assert.strictEqual(r.prompt("a"), true);
+  const typed = r.clock.now;
+  r.event("keyup", { key: "Enter", timeStamp: typed - 350 });
+  r.event("keydown", { key: "Enter", timeStamp: typed - 300 });
+  holdEnter(r);
+  assert.deepStrictEqual(r.sent(), { a: block(PROMPT.text) });
+  r.event("keyup", { key: "Enter" });
+  r.event("keydown", { key: "Enter" });
+  assert.deepStrictEqual(r.sent(), { a: block(PROMPT.text) + "\r" });
+});
+
+test("the same after a refused pick: an Enter pressed before the refusal was on screen answers nothing", () => {
+  const r = rig({ a: { activity: "waiting", need: "ask" } });
+  inMenu(r);
+  r.clock.now += 400;
+  assert.strictEqual(r.prompt("a"), false);
+  r.focusOn(r.ca);
+  r.event("keyup", { key: "Enter", timeStamp: r.clock.now - 200 });
+  r.event("keydown", { key: "Enter", timeStamp: r.clock.now - 100 });
+  assert.deepStrictEqual(r.sent(), {});
 });
 
 test("held Enter: a pick that is refused does not press Enter in the terminal that has the keyboard", async () => {
@@ -548,6 +632,24 @@ test("a running shell that another window shows is not taken over", async () => 
   assert.deepStrictEqual(r.msgs(), ["shell 1 is open in another window."]);
 });
 
+test("of two shells, the one its agent's pane shows gets the command, not the one that was in front in another pane", async () => {
+  const r = rig({ shells: [shell("s2", "a"), shell("s1", "a")] });
+  r.ca.removeShell("s2", true);
+  r.p.run('shellDockPut("a", Object.assign({}, shellDockOf("a"), { ids: ["s2", "s1"], active: "s2" }))');
+  assert.strictEqual(r.ca.dock.active, "s1", "the one the person sees");
+  assert.strictEqual(await r.command("a").p, true);
+  assert.deepStrictEqual(r.sent(), { s1: block(COMMAND.text) });
+  assert.strictEqual(r.tab("s2"), null);
+});
+
+test("a shell that never turned bracketed paste on (dash, macOS's bash 3.2) does not accept pasted text; it is not called busy", async () => {
+  const r = rig({ shells: [shell("s1", "a", { plain: true })] });
+  assert.strictEqual(await r.command("a").p, false);
+  assert.deepStrictEqual(r.sent(), {});
+  assert.deepStrictEqual(r.msgs(), ["shell 1 does not accept pasted text here."]);
+  assert.strictEqual(r.toasts[0].opt.link.label, "Copy");
+});
+
 // ---- a new shell ----
 
 test("new shell: ready after 300 ms, docked under its own agent, typed once", async () => {
@@ -673,7 +775,7 @@ test("new shell: the person types in a field, or in the new shell itself, while 
   const v = q.command("a");
   await q.pass(500);
   const field = new q.p.DNode("input");
-  field.focus = () => { q.p.doc.activeElement = field; };
+  field.focus = () => q.moveFocus(field);
   q.p.doc.body.appendChild(field);
   q.event("pointerdown", { target: field });
   field.focus();
@@ -683,6 +785,36 @@ test("new shell: the person types in a field, or in the new shell itself, while 
   assert.strictEqual(await v.p, false);
   assert.strictEqual(q.p.doc.activeElement, field, "the field has the keyboard again");
   assert.deepStrictEqual(q.sent(), {});
+});
+
+test("new shell: text that comes in without a key (dictation, an input method) while it starts counts as going on", async () => {
+  const r = rig({ newShell: () => {} });
+  const w = r.command("a");
+  await r.pass(300);
+  r.event("input", {});
+  r.tab("new1").shows(ON);
+  await r.pass(200);
+  assert.strictEqual(await w.p, false);
+  assert.deepStrictEqual(r.sent(), {});
+  assert.deepStrictEqual(r.msgs(), [AWAY]);
+});
+
+test("new shell: the window is made as narrow as a phone's meanwhile: nothing is typed, and it says so", async () => {
+  for (const at of ["before the shell is there", "after"]) {
+    let go = () => {};
+    const r = rig({ newShell: () => {}, post: at === "after" ? null : () => new Promise((res) => { go = res; }) });
+    const w = r.command("a");
+    await r.pass(300);
+    r.p.phone("terminal");
+    go();
+    await r.pass(100);
+    if (r.tab("new1")) r.tab("new1").shows(ON);
+    await r.pass(300);
+    assert.strictEqual(await w.p, false, at);
+    assert.deepStrictEqual(r.sent(), {});
+    assert.deepStrictEqual(r.msgs(), ["The window is too narrow now, so nothing was typed. Copy the command and paste it."], at);
+    assert.strictEqual(r.toasts[0].opt.link.label, "Copy");
+  }
 });
 
 test("new shell: a press on the new shell, a modifier key, and a pick's own held Enter do not count as going elsewhere", async () => {
@@ -770,6 +902,37 @@ test("a finished turn, a question after 5 s, and a session that ended leave the 
     await r.pass(10000);
     assert.strictEqual(r.toasts.length, 1, JSON.stringify(over));
     assert.deepStrictEqual(r.clock.timers, []);
+  }
+});
+
+test("prompts to two agents are both watched; so are two toasts for one agent", async () => {
+  const r = rig();
+  r.prompt("a");
+  r.prompt("b");
+  await r.pass(1000);
+  r.set("a", { need: "ask" });
+  r.set("b", { need: "ask" });
+  await r.pass(500);
+  assert.deepStrictEqual(r.toasts.slice(2).map((t) => [t.instead, t.msg]), [
+    [1, "alpha is asking something. Read it before you press Enter."],
+    [2, "beta is asking something. Read it before you press Enter."]]);
+  const q = rig();
+  q.prompt("a");
+  q.prompt("a");
+  q.set("a", { need: "ask" });
+  await q.pass(500);
+  assert.deepStrictEqual(q.toasts.slice(2).map((t) => t.instead), [1, 2], "neither goes on saying to press Enter");
+});
+
+test("the watch ends with its session: gone from the list, or ended while it was asking", async () => {
+  for (const end of [(r) => r.drop("a"), (r) => r.set("a", { exited: true, need: "ask", activity: "waiting" })]) {
+    const r = rig();
+    r.prompt("a");
+    await r.pass(500);
+    end(r);
+    await r.pass(4000);
+    assert.deepStrictEqual(r.clock.timers, []);
+    assert.strictEqual(r.toasts.length, 1);
   }
 });
 
