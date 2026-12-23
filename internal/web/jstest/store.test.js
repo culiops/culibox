@@ -540,11 +540,9 @@ test("T9 401 (signed out): no wording of its own and no Reload button; it defers
   await submitKit(p, 401, "unauthorized");
   assert.strictEqual(p.box.calls.signedOut, 1);
   const { slot, err } = sidebarForm(p);
-  if (slot) {
-    assert.strictEqual(err.textContent, "");
-    assert.strictEqual(slot.querySelectorAll(".btn").length, 1, "Unlock only, no Reload");
-    assert.doesNotMatch(slot.textContent, /Signed out|reload/i);
-  }
+  assert.strictEqual(err.textContent, "");
+  assert.strictEqual(slot.querySelectorAll(".btn").length, 1, "Unlock only, no Reload");
+  assert.doesNotMatch(slot.textContent, /Signed out|reload/i);
 });
 
 test("T9 darwin (R6): no field anywhere; the card names the Keychain failure from storeState.unavailable; no banner", async () => {
