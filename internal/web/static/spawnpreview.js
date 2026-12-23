@@ -488,8 +488,12 @@ function spawnAccountLine(p, chosen, accounts, host) {
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
   if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
   if (st === "token") {
-    const fromSecrets = name === "default" && !spawnDep("boxLoginUsesDefaultToken", "./boxlogin.js")(p, accounts);
-    return fromSecrets ? "default · token from this project's secrets" : name + " · setup-token";
+    if (name === "default") {
+      if (spawnDep("boxLoginNamesSecret", "./boxlogin.js")(p)) return "default · token from this project's secrets";
+      // With the accounts not read, nothing says whose token it is.
+      if (!spawnDep("boxLoginUsesDefaultToken", "./boxlogin.js")(p, accounts)) return "default";
+    }
+    return name + " · setup-token";
   }
   if (st === "locked") return name + " · setup-token (store locked)";
   return name;
@@ -1014,9 +1018,11 @@ function spawnAcctHint(o) {
   const inBox = !!x.where && x.where.runtime === "box";
   if (mine && mine.login_state === "token_locked") {
     if (chosen !== "default") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-    // The project's own secret wins over the token; a "yes" of a project pinned elsewhere is about that account.
-    const own = (p.account || "default") === "default" && p.box_claude_credential === "yes";
-    if (!inBox) return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
+    if (!inBox) {
+      // Unlocking changes nothing for a project that names its own secret: that one wins over the token.
+      const own = spawnDep("boxLoginNamesSecret", "./boxlogin.js")(p);
+      return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
+    }
   }
   if (!inBox) return null;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, chosen, accounts);

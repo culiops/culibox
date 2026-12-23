@@ -238,6 +238,32 @@ test("the accounts changed between opening the form and saving: nothing is sent,
   }
 });
 
+test("the accounts cannot be read on Save: nothing is sent and the form says so", async () => {
+  const box = page({ accountsCache: [DEFAULT] });
+  box.fetchAccounts = async () => false;
+  const host = await mounted(box, { onSaved: (n) => box.saved.push(n), rememberFor: "claude" });
+  await paste(box, host, "tok-5");
+  assert.deepStrictEqual(writes(box), []);
+  assert.deepStrictEqual(box.saved, []);
+  assert.deepStrictEqual(box.ls, {});
+  assert.strictEqual(alertText(host), "Nothing was saved: the accounts could not be read. Paste the token and try again.");
+  assert.strictEqual(field(host).value, "");
+  assert.strictEqual(button(host, "Save token").disabled, false);
+});
+
+test("the redrawn form takes focus, and its alert is filled only once it is in the page", async () => {
+  const box = page({ accountsCache: [DEFAULT] });
+  box.fetchAccounts = async () => { box.accountsCache = [DEFAULT, { name: "claude-box", provider: "claude", token_secret: ID }]; return true; };
+  const host = await mounted(box, {});
+  const atInsert = [];
+  const replace = host.replaceChildren.bind(host);
+  host.replaceChildren = (...kids) => { replace(...kids); atInsert.push(alertText(host)); };
+  await paste(box, host, "tok-6");
+  assert.deepStrictEqual(atInsert, [""], "an alert that arrives already filled is not read out");
+  assert.strictEqual(alertText(host), MOVED);
+  assert.strictEqual(box.document.activeElement, field(host));
+});
+
 test("opts.account puts the token on that account", async () => {
   const box = page({ accountsCache: [DEFAULT, { name: "work", provider: "claude", login_state: "logged_in" }] });
   const host = await mounted(box, { account: "work", onSaved: (n) => box.saved.push(n) });

@@ -963,6 +963,29 @@ test("paintSpawnAcctHint: the line for any chosen account names it; Paste a setu
   assert.strictEqual(pg.paste.children.length, 0);
 });
 
+test("paintSpawnAcctHint: an open paste form goes with its field when the account or the project changes", () => {
+  const pg = acctPage({ accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "work", login_state: "logged_in" }] });
+  const open = () => pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  const mounts = () => pg.calls.filter((c) => c[0] === "boxLoginMount");
+  const changed = (label) => {
+    assert.strictEqual(pg.hint.hidden, false, "the new choice has a line of its own: " + label);
+    assert.strictEqual(pg.paste.hidden, true, label);
+    assert.strictEqual(pg.paste.children.length, 0, "the typed token went with the form: " + label);
+  };
+  pg.run("paintSpawnAcctHint()");
+  open();
+  pg.paste.appendChild(pg.doc.createElement("input"));
+  pg.sel.value = "work";
+  pg.run("paintSpawnAcctHint()");
+  changed("another account");
+  open();
+  assert.strictEqual(mounts().at(-1)[2].forAccount, "work");
+  pg.paste.appendChild(pg.doc.createElement("input"));
+  pg.ctx.profile = { name: "other", box_claude_credential: "no" };
+  pg.run("paintSpawnAcctHint()");
+  changed("another project");
+});
+
 test("paintSpawnAcctHint: default's locked token on Host says unlocking signs this session in, with Unlock", () => {
   const pg = acctPage({
     accountsCache: [{ name: "default", default: true, login_state: "token_locked", host_login: "ended" }],

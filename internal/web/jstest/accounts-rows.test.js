@@ -157,7 +157,7 @@ test("default with a box token: which login Host and boxes use, then Replace and
     buttons(line)[0].click();
     assert.equal(box.mounts[0].host, line);
     assert.equal(box.mounts[0].opts.account, "default");
-    assert.equal(box.mounts[0].opts.rememberFor, "claude");
+    assert.equal(box.mounts[0].opts.rememberFor, undefined, "a replaced token changes no New session pick");
     line.replaceChildren();
     box.mounts[0].opts.onCancel();
     assert.deepEqual(labels(line), ["Replace", "Remove"]);
@@ -168,7 +168,7 @@ test("default's Host part says the login has ended only for the answer \"ended\"
   const box = page({ asPage: true, store: { initialized: true } });
   const host = (patch) => stateTexts(box.acctRow({ ...TOKEN_DEFAULT, ...patch }, null, 0))[0];
   assert.equal(host({ host_login: "ended" }), "Host: box token (your login has ended)");
-  assert.equal(host({ host_login: "ended", login_state: "token_locked" }), "Host: box token (your login has ended)");
+  assert.equal(host({ host_login: "ended", login_state: "token_locked" }), "Host: box token, once the store is unlocked (your login has ended)");
   for (const host_login of ["usable", "unknown", undefined, ""]) assert.equal(host({ host_login }), "Host: your Claude login", String(host_login));
   // A token that cannot be read stands in for nothing.
   for (const login_state of ["token_missing", "token_unavailable"]) assert.equal(host({ host_login: "ended", login_state }), "Host: your Claude login", login_state);
@@ -218,6 +218,15 @@ test("a saved token reloads the list and says New session now picks it", async (
   await box.mounts[0].opts.onSaved("claude-box");
   assert.deepEqual(box.log, ["loadAccounts", "note"], "the list reloads first, then the note");
   assert.deepEqual(box.notes, [A.acctBoxSavedNote("claude-box")]);
+});
+
+test("the default row's Replace says the token is saved and nothing about New session", async () => {
+  const box = page({ asPage: true, store: { initialized: true } });
+  const li = box.acctRow(TOKEN_DEFAULT, null, 0);
+  buttons(li).find((b) => b.textContent === "Replace").click();
+  await box.mounts[0].opts.onSaved("default");
+  assert.deepEqual(box.log, ["loadAccounts", "note"]);
+  assert.deepEqual(box.notes, ['Token saved for "default".']);
 });
 
 test("desktop page: the token line sits 8px above the actions line it precedes, inside the desktop block only (M3)", () => {

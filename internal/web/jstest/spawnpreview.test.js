@@ -802,7 +802,7 @@ test("reach Account row: Box says which login the box uses; Host keeps ~/.claude
   assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "box"), "claude-box · setup-token");
   assert.strictEqual(acct({ account: "work", box_claude_credential: "no" }, "box"), "work · no token for boxes (a box asks you to log in)");
   assert.strictEqual(acct({ account: "lk", box_claude_credential: "locked" }, "box"), "lk · setup-token (store locked)");
-  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this project's secrets");
+  assert.strictEqual(acct({ box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, "box"), "default · token from this project's secrets");
   assert.strictEqual(acct({ box_claude_credential: "no" }, "host"), "default (~/.claude)");
   assert.strictEqual(acct({ account: "work" }, "host"), "work");
   const rows = reachRows({ profile: { claude: true, box_claude_credential: "no" }, tier: "box", cwd: "~/w", accounts });
@@ -1290,7 +1290,11 @@ test("spawnAcctHint: default's locked token stops a box, and a Host session only
   assert.deepStrictEqual(h(P, def(), {}), unlock, "no box layer: the session runs on Host");
   for (const host_login of ["usable", "unknown", undefined]) assert.strictEqual(h(P, def({ host_login })), null, String(host_login));
   assert.strictEqual(h(P, def({ login_state: "token" })), null);
-  assert.strictEqual(h({ box_claude_credential: "yes" }, def()), null, "the project's own secret wins over the token");
+  for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) {
+    for (const box_claude_credential of ["yes", "locked"]) {
+      assert.strictEqual(h({ box_claude_credential, secrets: [name] }, def()), null, "the project's own secret wins over the token: " + name + " " + box_claude_credential);
+    }
+  }
   assert.deepStrictEqual(h({ account: "work", box_claude_credential: "yes" }, def()), unlock, "that yes may be the pinned account's");
   assert.strictEqual(h({ box_claude_credential: "" }, def()), null, "not claude");
   assert.deepStrictEqual(h(P, def(), { runtime: "box" }), { kind: "locked", text: "This account needs the store unlocked." });
@@ -1310,6 +1314,9 @@ test("the reach box names default's own token, and the project's secrets only wh
   assert.strictEqual(acct({ box_claude_credential: "yes" }, def), "default · setup-token");
   assert.strictEqual(acct({ box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, def), "default · token from this project's secrets");
   assert.strictEqual(acct({ box_claude_credential: "locked" }, def), "default · setup-token (store locked)");
+  // The accounts are not read yet: nothing says whose token it is, unless the project names its own.
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, []), "default");
+  assert.strictEqual(acct({ box_claude_credential: "yes", secrets: ["ANTHROPIC_API_KEY"] }, []), "default · token from this project's secrets");
 });
 
 test("spawnAcctHint: no token for the account the box would use, for any chosen account; the locked store; nothing else", () => {

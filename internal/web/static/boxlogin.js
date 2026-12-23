@@ -40,11 +40,17 @@ function boxLoginDefaultToken(accounts) {
   return st === "token_locked" ? "locked" : "";
 }
 
-// boxLoginUsesDefaultToken: a box of this profile on default signs in with default's token. A Claude credential among the
-// project's own secrets wins over it (secretchain.ClaudeCredSecrets).
-function boxLoginUsesDefaultToken(profile, accounts) {
+// boxLoginNamesSecret: the project's own secrets name a Claude credential, which wins over default's token on Host and in a
+// box (secretchain.ClaudeCredSecrets).
+function boxLoginNamesSecret(profile) {
   const own = profile && Array.isArray(profile.secrets) ? profile.secrets : [];
-  return boxLoginDefaultToken(accounts) !== "" && !own.includes("CLAUDE_CODE_OAUTH_TOKEN") && !own.includes("ANTHROPIC_API_KEY");
+  return own.includes("CLAUDE_CODE_OAUTH_TOKEN") || own.includes("ANTHROPIC_API_KEY");
+}
+
+// boxLoginUsesDefaultToken: a box of this profile on default signs in with default's token. false also while the accounts are
+// not read, so a caller that names the other source asks boxLoginNamesSecret too.
+function boxLoginUsesDefaultToken(profile, accounts) {
+  return boxLoginDefaultToken(accounts) !== "" && !boxLoginNamesSecret(profile);
 }
 
 // boxLoginTarget: the account a pasted token goes on ("default" has its own request). `account` is the row the form was
@@ -156,7 +162,8 @@ async function boxLoginSave(inp, err, btn, o, shown, moved) {
   try {
     const value = inp.value.trim();
     if (!value) { err.textContent = "Paste the token first."; return; }
-    await fetchAccounts(); // the list may have changed since the form was drawn (another tab, a Combine)
+    // The list may have changed since the form was drawn (another tab, a Combine). Unread, it cannot say where the token goes.
+    if (!(await fetchAccounts())) { err.textContent = "Nothing was saved: the accounts could not be read. Paste the token and try again."; return; }
     const name = boxLoginTarget(o.account, o.forAccount, accountsCache);
     // Never save somewhere the person was not told.
     if (name !== shown) { await moved(); return; }
@@ -260,7 +267,6 @@ async function boxLoginMount(host, opts, note) {
   const save = boxLoginEl("button", "btn", "Save token");
   save.type = "button";
   const target = boxLoginTarget(o.account, o.forAccount, accountsCache);
-  if (note) err.textContent = note;
   save.onclick = () => boxLoginSave(inp, err, save, o, target, () => boxLoginMount(host, o, BOX_LOGIN_MOVED));
   inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save.click(); } };
   const row = boxLoginEl("div", "acct-token");
@@ -274,8 +280,13 @@ async function boxLoginMount(host, opts, note) {
   const box = boxLoginGuard(boxLoginEl("div", "boxlogin"));
   box.append(boxLoginHelpNode(target), row, err);
   host.replaceChildren(box);
+  // Filled after the form is in the page, so the alert is read out.
+  if (note) {
+    inp.focus();
+    err.textContent = note;
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginDefaultToken, boxLoginUsesDefaultToken, boxLoginTarget };
+  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginDefaultToken, boxLoginNamesSecret, boxLoginUsesDefaultToken, boxLoginTarget };
 }

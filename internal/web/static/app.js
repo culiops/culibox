@@ -7762,8 +7762,8 @@ async function spawnShareOpenProject(name) {
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
 // has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
-// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
-// pressed for no change) and goes with the line when it goes.
+// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line for the same account and project
+// (the accounts fetch landing, Use pressed for no change) and goes otherwise, so a token is never saved for an earlier choice.
 function paintSpawnAcctHint() {
   paintSpawnShareHint(); // every place that repaints this line repaints the shared-path line (#410), on the phone too
   const el = $("spawn-acct-hint");
@@ -7775,7 +7775,8 @@ function paintSpawnAcctHint() {
   const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
   el.replaceChildren();
   el.hidden = h === null;
-  if (h === null || h.kind !== "nologin") closePaste();
+  const forWhom = JSON.stringify([prof.name, chosen]);
+  if (h === null || h.kind !== "nologin" || (paste && !paste.hidden && paste.dataset.openedFor !== forWhom)) closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -7818,6 +7819,7 @@ function paintSpawnAcctHint() {
   el.append(btn("Paste a setup-token", () => {
     if (!paste.hidden) return; // already open: a second click must not wipe what was typed
     paste.hidden = false;
+    paste.dataset.openedFor = forWhom;
     boxLoginMount(paste, {
       forAccount: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },

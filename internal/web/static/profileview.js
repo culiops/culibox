@@ -240,10 +240,11 @@ function pfvAgentLogin(acct, host, accounts, boxLogin, view) {
   const via = bl.account === "default" ? "" : bl.account;
   if (bl.state === "none") return { line: PFV_HOST_LOGIN + " In a box: no token yet; the box asks you to log in, and that login stays in that box.", tokenAction: true };
   if (bl.state === "token") {
-    const fromDefault = !via && pfvDep("boxLoginUsesDefaultToken", "./boxlogin.js")(view, accounts);
     const what = via ? "the " + via + " account's setup-token, your last pick in New session."
-      : fromDefault ? "the default account's setup-token." : "the Claude token from this project's secrets.";
-    return { line: PFV_HOST_LOGIN + " In a box: " + what, tokenAction: false };
+      : pfvDep("boxLoginNamesSecret", "./boxlogin.js")(view) ? "the Claude token from this project's secrets."
+      : pfvDep("boxLoginUsesDefaultToken", "./boxlogin.js")(view, accounts) ? "the default account's setup-token." : "";
+    // With the accounts not read, nothing says whose token it is.
+    return { line: what ? PFV_HOST_LOGIN + " In a box: " + what : PFV_HOST_LOGIN, tokenAction: false };
   }
   if (bl.state === "locked") return { line: PFV_HOST_LOGIN + " In a box: its setup-token, once the store is unlocked.", tokenAction: false };
   return { line: PFV_HOST_LOGIN, tokenAction: false };
@@ -391,14 +392,19 @@ function pfvLoginParts(view, acct) {
     if (st === undefined) return { text: n, paste: false };
     return { text: n + " (no login yet)", paste: false };
   }
+  // Once this machine's login has ended, a Host session runs on the box token, unless the project names its own secret.
+  const named = pfvDep("boxLoginNamesSecret", "./boxlogin.js")(v);
+  const token = acct && acct.host_login === "ended" && !named ? pfvDep("boxLoginDefaultToken", "./boxlogin.js")([acct]) : "";
+  const host = "default · " + (!token ? "your login on Host" : "Host uses the box token" + (token === "locked" ? " once the store is unlocked" : ""));
   const cred = v.box_claude_credential;
   if (cred === "yes") {
-    const own = pfvDep("boxLoginUsesDefaultToken", "./boxlogin.js")(v, [acct]);
-    return { text: "default · your login on Host; a box uses " + (own ? "the default account's setup-token" : "the token from this project's secrets"), paste: false };
+    const from = named ? "the token from this project's secrets"
+      : pfvDep("boxLoginUsesDefaultToken", "./boxlogin.js")(v, [acct]) ? "the default account's setup-token" : "";
+    return { text: from ? host + "; a box uses " + from : host, paste: false };
   }
-  if (cred === "locked") return { text: "default · your login on Host; a box uses its token once the store is unlocked", paste: false };
-  if (cred === "no") return { text: "default · your login on Host; a box has no login", paste: true };
-  return { text: "default · your login on Host", paste: false };
+  if (cred === "locked") return { text: host + "; a box uses its token once the store is unlocked", paste: false };
+  if (cred === "no") return { text: host + "; a box has no login", paste: true };
+  return { text: host, paste: false };
 }
 
 // pfvLoginLine: the line as text, the paste link's words included.

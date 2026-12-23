@@ -24,6 +24,7 @@ const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
 // With a box token, the `default` row says which login each tier uses instead.
 const ACCT_HOST_OWN = "Host: your Claude login";
 const ACCT_HOST_TOKEN = "Host: box token (your login has ended)";
+const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked (your login has ended)";
 const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // What keeps a saved token from being used, after the words for the token itself.
 const ACCT_TOKEN_TAIL = { token_locked: " · unlock the store to start sessions", token_unavailable: " · the macOS Keychain did not give the store key" };
@@ -269,8 +270,9 @@ function acctTokenStateText(state, id, savedAt) {
 // acctDefaultHostText: which login a Host session of default gets. Only the answer "ended" says the login has ended; a
 // token that is missing or unreadable stands in for nothing (a locked one does once the store is unlocked).
 function acctDefaultHostText(a) {
-  const st = a && a.login_state;
-  return a && a.host_login === "ended" && (st === "token" || st === "token_locked") ? ACCT_HOST_TOKEN : ACCT_HOST_OWN;
+  if (!a || a.host_login !== "ended") return ACCT_HOST_OWN;
+  if (a.login_state === "token_locked") return ACCT_HOST_TOKEN_LOCKED;
+  return a.login_state === "token" ? ACCT_HOST_TOKEN : ACCT_HOST_OWN;
 }
 
 // acctDefaultBoxesText: what boxes sign in with, the day short ("3 Dec").
@@ -543,7 +545,13 @@ function acctDefaultTokenFill(a, slot) {
     return t;
   };
   slot.append(text(acctDefaultHostText(a)), text(acctDefaultBoxesText(a)),
-    acctBtn("Replace", "btn", () => boxLoginMount(slot, acctBoxLoginOpts(ACCT_DEFAULT, slot, fill))),
+    acctBtn("Replace", "btn", () => {
+      const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
+      // A replaced token changes nothing about which account New session picks.
+      delete o.rememberFor;
+      o.onSaved = async (name) => { await loadAccounts(); setAcctNote('Token saved for "' + name + '".'); };
+      boxLoginMount(slot, o);
+    }),
     acctBtn("Remove", "btn dgr", () => acctTokenRemove(a)));
 }
 

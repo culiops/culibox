@@ -8292,7 +8292,7 @@ test("Claude login: one line for both tiers; with no login for a box it ends wit
   assert.deepStrictEqual(texts(login(), "pfv-main"), ["claude-box (token) · works on Host and in a box"], "the account the next New session signs in with");
   assert.strictEqual(byText(login(), "button", "Paste a token").length, 0, "the token line replaced the paste link");
   // With a token in the project's secrets: the line says where it comes from and offers nothing.
-  const y = noTok({ box_claude_credential: "yes" });
+  const y = noTok({ box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] });
   await y.box.pfvShow("infra-terraform");
   assert.deepStrictEqual(texts(blockOf(y, "login"), "pfv-main"), ["default · your login on Host; a box uses the token from this project's secrets"]);
   // A Host project has the same line: it can start in a box too (#359).
