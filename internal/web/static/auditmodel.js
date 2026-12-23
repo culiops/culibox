@@ -145,18 +145,33 @@ const AUD_FACTS = [
 // auditFacts: those numbers as words. No summary (not read yet, or a failed read) is nothing, never a zero that would pass
 // for a measurement; a field the server did not send is a dash. bad marks the one red number: write elevations above zero. A
 // refusal is containment working, so it is never bad, whatever its count (digest-design §B5). Refused counts requests and
-// connections; its title says how many of each.
+// connections, and says in its own words how many of each (audRefusedText).
+// audRefusedText: "18 refused (3 requests, 15 connections)"; with one kind only, that kind is named; none is "0 refused".
+// Either number not sent makes the whole a dash.
+function audRefusedText(requests, connections) {
+  if (!Number.isFinite(requests) || !Number.isFinite(connections)) return "\u2014 refused";
+  const n = (v, word) => v.toLocaleString("en-US") + " " + word + (v === 1 ? "" : "s");
+  if (requests > 0 && connections > 0) {
+    return (requests + connections).toLocaleString("en-US") + " refused (" + n(requests, "request") + ", " + n(connections, "connection") + ")";
+  }
+  if (requests > 0) return n(requests, "request") + " refused";
+  if (connections > 0) return n(connections, "connection") + " refused";
+  return "0 refused";
+}
+
 function auditFacts(summary) {
   if (!summary) return [];
   const known = (v) => Number.isFinite(v);
   const num = (v) => (known(v) ? v.toLocaleString("en-US") : "\u2014");
   const out = [];
   for (const [k, one, many] of AUD_FACTS) {
-    const both = k === "refused" ? [summary.refused, summary.egress_denied] : null;
-    const v = both ? (both.every(known) ? both[0] + both[1] : NaN) : summary[k];
-    if (v === 0 && !both) continue;
+    if (k === "refused") {
+      out.push({ text: audRefusedText(summary.refused, summary.egress_denied) });
+      continue;
+    }
+    const v = summary[k];
+    if (v === 0) continue;
     const fact = { text: num(v) + " " + (v === 1 ? one : many) };
-    if (both) fact.title = num(both[0]) + (both[0] === 1 ? " request, " : " requests, ") + num(both[1]) + (both[1] === 1 ? " connection" : " connections");
     if (k === "elevations" && v > 0) fact.bad = true;
     out.push(fact);
   }
@@ -186,6 +201,8 @@ function auditEmpty(state) {
   const s = state || {};
   const range = AUD_RANGE_WORDS[s.range] ? s.range : "7d";
   const next = AUD_NEXT_RANGE[range] || "";
+  // Settings and store rows carry no session (internal/auditlog), so no range can show one.
+  if (s.session && s.filter === "settings") return { text: "Settings changes are not recorded per session.", next: "", button: "" };
   return {
     text: (AUD_EMPTY_WHAT[s.filter || ""] || AUD_EMPTY_WHAT[""]) + (s.session ? " for this session" : "") + " in the last " + AUD_RANGE_WORDS[range] + ".",
     next,

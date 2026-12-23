@@ -242,12 +242,19 @@ test("auditWhatRuns: a missing what is an empty plain run, and a missing event d
 const SUM = { issued: 2180, refused: 6, elevations: 3, egress_allowed: 1234567, egress_denied: 1,
   counts: { all: 9000, credentials: 2200, elevations: 7, egress: 6000, settings: 793 } };
 
-test("auditFacts: every former tile number, in words, grouped; refused is one number whose title says what was", () => {
+test("auditFacts: every former tile number, in words, grouped; refused says what was refused, in the text", () => {
   const f = auditFacts(SUM);
-  assert.deepStrictEqual(f.map((x) => x.text), ["2,180 credentials issued", "3 write elevations", "7 refused", "1,234,567 connections allowed"]);
-  assert.deepStrictEqual(f.map((x) => x.title), [undefined, undefined, "6 requests, 1 connection", undefined]);
+  assert.deepStrictEqual(f.map((x) => x.text), ["2,180 credentials issued", "3 write elevations", "7 refused (6 requests, 1 connection)", "1,234,567 connections allowed"]);
+  assert.ok(f.every((x) => x.title === undefined), "nothing needs a mouse");
   assert.deepStrictEqual(auditFacts({ issued: 1, refused: 1, elevations: 1, egress_allowed: 1, egress_denied: 0 }).map((x) => x.text),
-    ["1 credential issued", "1 write elevation", "1 refused", "1 connection allowed"]);
+    ["1 credential issued", "1 write elevation", "1 request refused", "1 connection allowed"]);
+  const refused = (r, e) => auditFacts({ refused: r, egress_denied: e, issued: 0, elevations: 0, egress_allowed: 0 }).map((x) => x.text);
+  assert.deepStrictEqual(refused(0, 15), ["15 connections refused"]);
+  assert.deepStrictEqual(refused(3, 0), ["3 requests refused"]);
+  assert.deepStrictEqual(refused(0, 1), ["1 connection refused"]);
+  assert.deepStrictEqual(refused(3, 15), ["18 refused (3 requests, 15 connections)"]);
+  assert.deepStrictEqual(refused(1, 1200), ["1,201 refused (1 request, 1,200 connections)"]);
+  assert.deepStrictEqual(refused(3, undefined), ["\u2014 refused"]);
   assert.deepStrictEqual(auditFacts({ issued: 0, refused: 0, elevations: 0, egress_allowed: 0, egress_denied: 0 }).map((x) => x.text),
     ["0 refused"], "a zero is left out, except what was refused");
 });
@@ -278,6 +285,9 @@ test("auditEmpty: one sentence and the next longer range, none at the longest", 
     { text: "No credential events for this session in the last 30 days.", next: "", button: "" });
   assert.strictEqual(auditEmpty({ range: "7d", filter: "elevations" }).text, "No elevation events in the last 7 days.");
   assert.strictEqual(auditEmpty({ range: "7d", filter: "settings" }).text, "No settings changes in the last 7 days.");
+  // settings and store rows carry no session (internal/auditlog): no longer range can have one
+  assert.deepStrictEqual(auditEmpty({ range: "7d", filter: "settings", session: "s1" }),
+    { text: "Settings changes are not recorded per session.", next: "", button: "" });
 });
 
 test("auditFootText and auditPolicyText", () => {

@@ -3278,7 +3278,7 @@
     #page-host > #analytics-modal.as-page > .toolbar .seg > .seg-item { padding: 0 var(--sp-1); }
   }
   #page-host > #audit-page.as-page #au-session { flex: none; width: 180px; }
-  #page-host > #audit-page.as-page .au-cnt { margin-left: var(--sp-1); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-cnt { margin-left: 1px; color: var(--muted); font-variant-numeric: tabular-nums; }
   #page-host > #audit-page.as-page .au-cnt:empty { display: none; }
   #page-host > #audit-page.as-page .au-facts { min-width: 0; font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   #page-host > #audit-page.as-page .au-fact.au-bad { color: var(--red); font-weight: var(--w-medium); }

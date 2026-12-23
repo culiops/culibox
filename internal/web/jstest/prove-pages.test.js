@@ -433,7 +433,7 @@ test("each filter shows its own count; the numbers with no filter are text besid
 
   paintSummary(run, SUMMARY);
   assert.deepStrictEqual(counts(), ["1,400", "41", "3", "1,340", "16"]);
-  assert.strictEqual(facts(), "37 credentials issued \u00b7 2 write elevations \u00b7 22 refused \u00b7 1,284 connections allowed");
+  assert.strictEqual(facts(), "37 credentials issued \u00b7 2 write elevations \u00b7 22 refused (2 requests, 20 connections) \u00b7 1,284 connections allowed");
   assert.deepStrictEqual(el("au-facts").elements.map((e) => e.cls.includes("au-bad")), [false, true, false, false]);
 
   paintSummary(run, { ...SUMMARY, elevations: 0 });
@@ -465,6 +465,55 @@ test("the counts are read for the range and session of the list, and again on ea
   assert.match(sum, /session=s1&from=\d+&to=\d+$/);
   assert.ok(!/kind=/.test(sum), "every filter is counted, whichever is pressed");
   assert.strictEqual(/to=(\d+)/.exec(sum)[1], /to=(\d+)/.exec(list)[1], "one window for the count and the rows");
+});
+
+test("a filter reloads the list alone; range and session reload both; a failed or missing summary is asked again", () => {
+  const { run, ctx, el } = auditEnv();
+  let urls = [];
+  ctx.fetch = (u) => { urls.push(u); return new Promise(() => {}); };
+  const kinds = () => urls.map((u) => (u.startsWith("/api/audit/summary?") ? "summary" : "list"));
+  const click = (id, attr, value) => {
+    const b = el(id).elements.find((x) => x.dataset[attr] === value);
+    urls = [];
+    el(id).listeners.click.forEach((f) => f({ target: b }));
+  };
+  run("auReload();");
+  const loaded = 'auSumCtl = null; auData.summary = ' + JSON.stringify(SUMMARY) + '; auData.sumKey = auSumKey(); auData.sumFailed = false;';
+  run(loaded);
+  const nowS = run("auState.nowS = auState.nowS - 100; auState.nowS");
+
+  click("au-filters", "filter", "egress");
+  assert.deepStrictEqual(kinds(), ["list"], "the summary in view still counts this range and session");
+  assert.match(urls[0], new RegExp("&to=" + nowS + "$"), "the same window as the counts");
+
+  run("auData.sumFailed = true;");
+  click("au-filters", "filter", "credentials");
+  assert.deepStrictEqual(kinds().sort(), ["list", "summary"], "a failed summary is asked again");
+
+  // that request is still in flight: a filter click leaves it alone
+  click("au-filters", "filter", "settings");
+  assert.deepStrictEqual(kinds(), ["list"]);
+
+  run("auSumCtl = null; auData.summary = null;");
+  click("au-filters", "filter", "");
+  assert.deepStrictEqual(kinds().sort(), ["list", "summary"], "a missing summary is asked");
+
+  run(loaded);
+  click("au-range", "range", "30d");
+  assert.deepStrictEqual(kinds().sort(), ["list", "summary"]);
+
+  run(loaded);
+  urls = [];
+  const sel = el("au-session");
+  sel.value = "s1";
+  sel.listeners.change.forEach((f) => f({}));
+  assert.deepStrictEqual(kinds().sort(), ["list", "summary"]);
+});
+
+test("each filter's name and count are two words to a screen reader", () => {
+  const { run, el } = auditEnv();
+  paintSummary(run, SUMMARY);
+  for (const b of el("au-filters").elements) assert.match(b.textContent, /[a-z] [\d,]+$/);
 });
 
 test("an empty range is one sentence and one button for the next longer range, with no table headings", () => {
