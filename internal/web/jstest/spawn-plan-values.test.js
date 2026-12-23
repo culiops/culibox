@@ -107,7 +107,7 @@ function startPage(o) {
     spawnHotkeyAction: () => "", spawnWsPicker: { isOpen: () => false, highlighted: () => null, settle() {}, close() {} },
     syncSpawnGate: () => ({ blocked: false }), refreshBoxMeta: async () => {}, setDialogError: (id, msg) => { if (msg) log.push(["error", msg]); },
     spawnCopyRefusal: async () => box.cdRefusalFromCheck(box.spawnWsCheck),
-    spawnAddsRoot: () => false, closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnProgressText: () => "",
+    spawnAddsRoot: () => false, closeDialog: () => log.push(["closed"]), hideSpawnUnlock() {}, hideSpawnNotShared() {}, spawnSubmitPaint: (b) => { b.textContent = "Start session"; }, spawnProgressText: () => "",
     // #425: the refusal's next-step control is drawn by app.js's own helpers (spawnshowrefusal.test.js runs them); here they only record the line
     spawnShowRefusal: (line) => { if (line) log.push(["error", line]); }, spawnNextClear() {}, spawnNextEnable() {},
     dkSpawnErrKind: () => "", spawnBoxRefusalLine: (x) => x.message, toastFailText: () => ({ text: "", detail: "" }), showToast: (m) => log.push(["toast", m]),
@@ -526,6 +526,20 @@ test("F5: while the copy is measured, Start shows its busy state; a second press
   await first;
   assert.strictEqual(pg.sessionPosts().length, 1);
   assert.deepStrictEqual(busyState(pg.go), { disabled: false, busy: null, cls: false, text: "Start session" }, "cleared once the start resolved");
+});
+
+test("a press on a Start that is off posts nothing; the desktop writes no second copy of the reason, the phone keeps its line", async () => {
+  for (const desktop of [true, false]) {
+    const pg = startPage({ profiles: [ASSETS], desktop, card: "host" });
+    const seen = [];
+    pg.box.syncSpawnGate = () => ({ blocked: true, noLayer: true, cause: "folder", text: "This folder cannot go in a box: x." });
+    pg.box.spawnWhyReveal = (g) => seen.push(g.cause);
+    pg.paint();
+    await pg.submit();
+    assert.strictEqual(pg.log.filter((x) => x[0] === "api" && x[1] !== "GET").length, 0, "nothing sent, nothing made");
+    assert.deepStrictEqual(seen, desktop ? ["folder"] : []);
+    assert.deepStrictEqual(pg.log.filter((x) => x[0] === "error"), desktop ? [] : [["error", "This folder cannot go in a box: x."]]);
+  }
 });
 
 test("F5: a start that fails after the measure clears the busy state too, and so does backing out of the dialog", async () => {

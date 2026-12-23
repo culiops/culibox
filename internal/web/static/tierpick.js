@@ -466,10 +466,10 @@ function tierCard(c, joined) {
   const ic = tierEl("span", "tp-i");
   ic.append(uiIcon(ICON_LOCKED["tier-" + c.key], { size: 14 }));
   const name = tierEl("span", "tp-n", c.title);
-  if (c.dflt) name.append(tierEl("span", "tp-dflt", "default"));
   const line = tierEl("span", "tp-l");
   tierSegs(line, c.line);
   b.append(tierEl("span", "tp-rb"), ic, name, line);
+  if (c.dflt) b.append(tierEl("span", "tp-dflt", "default"));
   if (c.vm) b.append(tierEl("div", "tp-vm", c.vm));
   return b;
 }
