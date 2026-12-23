@@ -997,9 +997,10 @@ func TestCombineKeepsWhatTheNeedsHashReads(t *testing.T) {
 }
 
 // serve cannot be run here. Its text says that the order the parts rely on
-// holds: the hooks before a session is restored, the hold and both pauses
-// before the worker, the worker before the passes and before the listener, and
-// its stop before the usage data closes.
+// holds: the box layer, then the hooks, then the restore, which finds a lost
+// state account with both; the hold and both pauses before the worker, the
+// worker before the passes and before the listener, and its stop before the
+// usage data closes.
 func TestMainWiresCombine(t *testing.T) {
 	b, err := os.ReadFile("main.go")
 	if err != nil {
@@ -1007,6 +1008,7 @@ func TestMainWiresCombine(t *testing.T) {
 	}
 	src, at := string(b), 0
 	for _, line := range []string{
+		"mgr.SetBoxes(boxes)",
 		"mgr.SetPersonal(combine.personalHooks())",
 		"mgr.Reconcile()",
 		"accts.SetMemoryMerge(mergeHooks)",

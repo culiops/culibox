@@ -604,14 +604,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	mgr := session.NewManager(lnch, adapter, 128*1024, 15*time.Minute)
 	mgr.SetPaths(home, dataDir)               // where transcripts live: host ~/.claude, boxed <dataDir>/boxstate/<box>
 	mgr.SetRepliesEnabled(cfg.RepliesEnabled) // before Reconcile: restore reads it
-	// One personal account: what claude-box means to a session, and the worker
-	// that brings its chats and memory over. The hooks are set here, before any
-	// session is restored; the worker starts with the usage data, below, and
-	// until then a Restart that needs a chat moved is refused.
-	mergeHooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), storeAudit.RecordCred)
-	combine := newCombiner(accts, mgr, mergeHooks.Live, storeAudit.RecordCred)
-	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
-	mgr.SetPersonal(combine.personalHooks())
 	if err := mgr.SetSidecarPath(filepath.Join(dataDir, "sessions.json")); err != nil {
 		log.Printf("session sidecar unreadable (%v); starting without restart-recovery metadata", err)
 	}
@@ -971,6 +963,16 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the counters with them, so a lost session-ids.json cannot make a new
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
+	// One personal account: what claude-box means to a session, and the worker
+	// that brings its chats and memory over. The hooks are set after the box
+	// layer and before the restore, which looks at the box folders with them to
+	// find the account name a session's box is kept under. The worker starts with
+	// the usage data, below, and until then a Restart that needs a chat moved is
+	// refused.
+	mergeHooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), storeAudit.RecordCred)
+	combine := newCombiner(accts, mgr, mergeHooks.Live, storeAudit.RecordCred)
+	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
+	mgr.SetPersonal(combine.personalHooks())
 	if err := mgr.Reconcile(); err != nil {
 		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
 	}
