@@ -4004,6 +4004,8 @@
   #pal-list li.pal-row.sel { background: var(--raise); border-left-color: var(--accent); }
   #pal-list .pal-hint { font-family: var(--font-mono); color: var(--muted); }
   #pal-list li.pal-row.sel .pal-hint { color: var(--muted); }
+  /* A saved row that may not be typed now: its hint says why, in the text colour. */
+  #pal-list li.pal-row[aria-disabled="true"] .pal-hint { color: var(--fg); }
   #pal-list .pal-copy { border-radius: var(--r-chip); }
   #pal-list .pal-copy:hover { background: var(--line); }
   /* The row's type icon (#168 G4 70-76): muted, full colour on the selected row; the copy button holds only its glyph. */
@@ -4524,6 +4526,22 @@
   /* Off (the kit's one disabled look): its line says why, in the text colour so that it can still be read. */
   .menu-item.sv-item[aria-disabled="true"]:hover { background: transparent; }
   .sv-item[aria-disabled="true"] > .sv-line { color: var(--fg); }
+  /* A pane's saved items (savedmenu.js): #session-menu with other children. The rows scroll, the foot stays. */
+  .menu.sv-panel {
+    box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 8px;
+    border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop);
+  }
+  .menu.sv-panel.open { display: flex; flex-direction: column; }
+  .menu.sv-panel:focus { outline: none; } /* holds the focus while there is no row to put it on */
+  .sv-panel > .sv-scroll { max-height: 60vh; overflow-y: auto; }
+  .sv-panel .sv-group { display: flex; flex-direction: column; }
+  .sv-panel .sv-head { padding: 4px 10px; }
+  .sv-panel .sv-group + .sv-group > .sv-head { padding-top: 10px; }
+  .sv-panel > .sv-foot { display: flex; align-items: center; margin-top: 6px; padding: 8px 2px 0 10px; border-top: 1px solid var(--line); }
+  .sv-panel .sv-how { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  .sv-panel .menu-item.sv-act { flex: none; width: auto; height: var(--h-sm); padding: 0 8px; font-size: var(--t-sm); color: var(--accent); }
+  .sv-panel > .sv-say { display: flex; align-items: center; gap: 8px; padding: 4px 2px 4px 10px; }
+  .sv-panel .sv-msg { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); }
 
   /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
      Audit and Analytics heads'), the body keeps app.css's. */

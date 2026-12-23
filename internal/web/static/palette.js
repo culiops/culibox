@@ -22,6 +22,8 @@ let palTimer = null;
 let palAbort = null;
 let palPastAbort = null; // the past sessions' own request: neither search waits for the other
 let palPast = [];        // the past sessions' rows for what is typed now
+let palSaved = [];       // the saved items' rows for what is typed now (savedmenu.js svPaletteRows)
+let palFront = null;     // the session that was in front when the palette opened: the one a saved item is typed into, whatever happens meanwhile
 // Parallel to palItems: the actual <li> DOM node rendered for each row, in the
 // same order. palSelect and palRender read/write selection through this array
 // rather than `ul.children[i]` — the <ul> also holds non-selectable heading
@@ -48,10 +50,12 @@ function openPalette() {
   if (!d || d.open) return;
   const inp = document.getElementById("pal-input");
   inp.value = "";
+  palFront = palFocusedSession();
   d.showModal();
   inp.focus();
   palOrderFix();
   palRefresh();
+  if (!palMobile() && typeof svLoad === "function") svLoad().then(palSavedPaint);
 }
 
 function closePalette() {
@@ -109,11 +113,13 @@ function palReg() {
 }
 
 // palModHint: what ⌘↵ / Ctrl+↵ does on the selected row. A session opens in a
-// new pane; a file keeps inserting its path (the shipped behaviour).
-function palModHint(kind, mac) {
+// new pane; a file keeps inserting its path (the shipped behaviour); a saved prompt
+// that would be typed starts a new session instead (startsNew).
+function palModHint(kind, mac, startsNew) {
   const k = palReg().shortcutHint("palette.insert", mac);
   if (kind === "session") return k + " open in new pane";
   if (kind === "file") return k + " insert path";
+  if (kind === "saved" && startsNew) return k + " start a new session";
   return "";
 }
 
@@ -124,7 +130,7 @@ function palPaintModHint() {
   const sep = document.getElementById("pal-mod-sep");
   if (!hint) return;
   const it = palItems[palSel];
-  hint.textContent = it ? palModHint(it.kind, IS_MAC) : "";
+  hint.textContent = it ? palModHint(it.kind, IS_MAC, it.types && !!it.runNew) : "";
   hint.hidden = hint.textContent === "";
   if (sep) sep.hidden = hint.hidden;
 }
@@ -137,6 +143,7 @@ function palPaintModHint() {
 // throw escape as an unhandled rejection instead of reaching the toast.
 async function runItem(item) {
   if (!item) return;
+  if (item.kind === "saved" && !palSavedReady(item)) return;
   closePalette();
   try { await Promise.resolve(item.run()); }
   catch (e) {
@@ -419,6 +426,7 @@ function palRefresh() {
   palSel = 0;
   palStop();
   palPast = [];
+  palSaved = [];
   // Computed once here and threaded into paletteSessions()/paletteCommands()
   // rather than each recomputing it.
   const mac = IS_MAC;
@@ -434,11 +442,48 @@ function palRefresh() {
   }
   const lq = q.toLowerCase();
   const local = palFilter(paletteSessions(mac).concat(paletteShells()), lq).concat(palFilter(paletteCommands(mac), lq));
-  palRender(local, "searching files…");
+  palSaved = palSavedRows(lq);
+  palRender(local.concat(palSaved), "searching files…");
   palTimer = setTimeout(() => {
     palSearchFiles(q, seq, local);
     if (!palMobile() && [...q].length >= PAL_PAST_MIN) palSearchPast(q, seq);
   }, PAL_DEBOUNCE_MS);
+}
+
+// palSavedRows: the saved items for what is typed, by name, then by first line. As typed, not scattered letters: the first row of the list
+// is what a quick Enter takes, and this one goes into a terminal. None on a phone.
+function palSavedRows(q) {
+  if (palMobile() || typeof svPaletteRows !== "function" || svItems === null) return [];
+  const score = (it) => {
+    const n = it.label.toLowerCase().indexOf(q), l = it.sub.toLowerCase().indexOf(q);
+    return n >= 0 ? 200 - Math.min(n, 90) : l >= 0 ? 100 - Math.min(l, 90) : -1;
+  };
+  return svPaletteRows(svItems, palFront, profiles).map((it) => ({ it, s: score(it) })).filter((x) => x.s >= 0)
+    .sort((a, b) => b.s - a.s).map((x) => x.it);
+}
+
+// palSavedPaint: the saved rows as they are now, when they are not what is on screen: the list was read, or a session changed. The
+// selected row is followed; when it is gone nothing is selected, so that Enter does not take another.
+function palSavedPaint() {
+  const raw = document.getElementById("pal-input").value, q = raw.trim().toLowerCase();
+  if (!paletteOpen() || !q || raw.charAt(0) === ">") return;
+  const rows = palSavedRows(q), key = (list) => JSON.stringify(list.map((it) => [it.item, it.hint, it.off, !!it.runNew]));
+  if (key(rows) === key(palSaved)) return;
+  palSaved = rows;
+  const on = palItems[palSel];
+  palRender(palItems.filter((it) => it.kind !== "saved").concat(rows), document.getElementById("pal-note").textContent);
+  const at = on ? palItems.findIndex((it) => it === on || (it.kind === "saved" && on.kind === "saved" && it.item.id === on.item.id)) : -1;
+  if (at >= 0) { palSelect(at); return; }
+  palSel = -1;
+  for (const el of palRowEls) el.classList.toggle("sel", false);
+  palPaintModHint();
+}
+
+// palSavedReady: may a saved row do what it says? Not when the answer has changed since it was drawn: then it is drawn again, and the next
+// Enter takes it. A prompt that may not be typed stays where it is; a command goes on, to be offered as Copy.
+function palSavedReady(it) {
+  if (it.why() !== it.off) { palSavedPaint(); return false; }
+  return !it.off || (it.types && it.item.kind === "command");
 }
 
 // palStop: the searches still to run or running are not wanted any more.
@@ -519,7 +564,7 @@ async function palSearchFiles(q, seq, local) {
   if (seq !== palSeq) return;   // a newer query already won
   if (!paletteOpen()) return;   // closed while in flight: nothing to render into
   palAbort = null;
-  if (failed || !data) { palPaintFiles(local.concat(palPast), "file search unavailable"); return; }
+  if (failed || !data) { palPaintFiles(local.concat(palSaved, palPast), "file search unavailable"); return; }
   // Basename in the label column, directory in the hint column. Showing the
   // whole relative path in both truncated the part that identifies the file.
   const files = (data.results || []).map((r) => {
@@ -536,7 +581,7 @@ async function palSearchFiles(q, seq, local) {
       run: () => openFile(r.path),
     };
   });
-  palPaintFiles(local.concat(palPast, files),
+  palPaintFiles(local.concat(palSaved, palPast, files),
     data.truncated ? "index truncated: some files are not listed" : "");
 }
 
@@ -551,13 +596,14 @@ function tailDirs(dir, keep) {
 
 // --- rendering ---------------------------------------------------------------
 // palSection maps an item's kind to the heading it renders under. Sessions,
-// past sessions and files each get their own named section; every other kind (the "new"/"kill"/
+// saved items, past sessions and files each get their own named section; every other kind (the "new"/"kill"/
 // "layout"/"settings"/"view" commands) shares one COMMANDS section — that chip
 // text is gone from the row, so the heading is the only thing that used to say
 // what a command row was.
-const PAL_SECTIONS = ["SESSIONS", "PAST SESSIONS", "FILES", "COMMANDS"];
+const PAL_SECTIONS = ["SESSIONS", "SAVED", "PAST SESSIONS", "FILES", "COMMANDS"];
 function palSection(kind) {
   if (kind === "session") return "SESSIONS";
+  if (kind === "saved") return "SAVED";
   if (kind === "past") return "PAST SESSIONS";
   if (kind === "file") return "FILES";
   return "COMMANDS";
@@ -623,6 +669,7 @@ function palRowLabel(it, mobile) {
 function palBuildRow(it, idx, selected) {
   const li = document.createElement("li");
   li.className = "pal-row" + (selected ? " sel" : "");
+  if (it.off) li.setAttribute("aria-disabled", "true");
   const mobile = palMobile();
   li.append(palGlyph(it, mobile));
   const typeIcon = mobile ? "" : palTypeIconName(it);
@@ -664,6 +711,7 @@ function palBuildRow(it, idx, selected) {
     const h = document.createElement("span");
     h.className = "pal-hint";
     h.textContent = it.hint;
+    if (it.kind === "saved") h.title = it.hint; // it says where the text goes, or why it cannot: never only in part
     li.append(h);
   }
   if (it.path) {
@@ -782,6 +830,14 @@ function initPalette() {
   inp.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); palSelect(palSel + 1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); palSelect(palSel - 1); }
+    // Before the others: an Enter that is held, or that ends a composition, types nothing, and ⌘↵ never means the plain one.
+    else if (e.key === "Enter" && palItems[palSel] && palItems[palSel].kind === "saved") {
+      e.preventDefault();
+      if (e.repeat || e.isComposing) return;
+      const it = palItems[palSel];
+      if (!isInsertHotkey(e, IS_MAC)) runItem(it);
+      else if (it.runNew) runItem({ label: it.label, run: it.runNew });
+    }
     else if (isInsertHotkey(e, IS_MAC) && palItems[palSel] && palItems[palSel].runNewPane) {
       e.preventDefault();
       const it = palItems[palSel];

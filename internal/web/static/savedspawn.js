@@ -123,7 +123,10 @@ function svnPaint() {
 }
 
 // A row holds the item it shows: that text is what a pick puts in, whatever was read since.
-function svnRow(it) {
+const svnRow = (it) => svRowEl(it, it.starts === true ? "" : SVN_ONE_WORD, () => svnPick(it.text));
+
+// svRowEl: an item's row in a menu, here and in the panel under ⋯ (savedmenu.js). off: why it cannot be picked, "" when it can.
+function svRowEl(it, off, pick) {
   const b = cameHomeMk("button", "menu-item sv-item");
   b.type = "button";
   b.setAttribute("role", "menuitem");
@@ -131,11 +134,10 @@ function svnRow(it) {
   const top = cameHomeMk("span", "sv-top");
   top.append(cameHomeMk("span", "sv-name", it.name));
   if (!it.project) top.append(cameHomeMk("span", "sv-tag", "all projects"));
-  const off = it.starts !== true;
-  b.title = off ? SVN_ONE_WORD : it.text;
-  b.append(top, cameHomeMk("span", "sv-line", off ? SVN_ONE_WORD : svFirstLine(it.text)));
+  b.title = off || it.text;
+  b.append(top, cameHomeMk("span", "sv-line", off || svFirstLine(it.text)));
   if (off) b.setAttribute("aria-disabled", "true");
-  else b.onclick = () => svnPick(it.text);
+  else b.onclick = pick;
   return b;
 }
 

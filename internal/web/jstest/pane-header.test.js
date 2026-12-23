@@ -108,6 +108,7 @@ function header(opts = {}) {
     headerDrawerPress: (c, kind, sid) => calls.push("drawerPress:" + kind + ":" + sid),
     halfOf: (c) => (c._dockShell() && opts.half) || null, maxKeyHint: () => " (Ctrl+Shift+Enter)",
     toggleMax: () => calls.push("toggleMax"), toggleHalf: (c, h) => calls.push("toggleHalf:" + h),
+    svMenuRow: (c, sid) => (opts.saved ? { label: "Saved", sid } : null),
     spawnShellIn() {}, toggleSessionMenuAt: (e, s, items) => { calls.menu = items; }, removeCell() {}, openTabSwitcher() {},
     paintDrawerTabs: undefined, fitPaneMeta: (m) => calls.push("fitPaneMeta:" + m.className),
   });
@@ -529,4 +530,13 @@ test("a pane maximized as a whole keeps its way back in the menu once it has a d
   assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true })), ["Maximize the agent", last]);
   assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true, maximized: true })), ["Maximize the agent", "Restore pane", last]);
   assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true, maximized: true, half: "agent" })), ["Show both halves", last]);
+});
+
+test("Saved is the last of the pane's own rows, in a group of its own, for the session as it is at the press", () => {
+  assert.deepStrictEqual(menuOf(header({ saved: true })), ["Saved"]);
+  assert.deepStrictEqual(menuOf(header({ saved: true, narrow: true })), ["Maximize pane", "Close pane (the session keeps running)", undefined, "Saved"]);
+  const h = header({ saved: true });
+  menuOf(h);
+  assert.strictEqual(h.calls.menu.at(-1).sid, "s1");
+  assert.deepStrictEqual(menuOf(header({ saved: true, narrow: true, files: true, session: null, usage: null })).includes("Saved"), false, "a pane of files has no session");
 });

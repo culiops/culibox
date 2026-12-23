@@ -9195,7 +9195,7 @@ function syncRowMenuExpanded() {
 function closeSessionMenu(restoreFocus) {
   const menu = $("session-menu");
   if (menu) menu.classList.remove("open");
-  const a = sessionMenuAnchor;
+  const a = (typeof svPanelDrop === "function" && svPanelDrop()) || sessionMenuAnchor; // the saved panel's ⋯ is the one drawn last
   sessionMenuSid = null;
   sessionMenuAnchor = null;
   sessionMenuRowSid = null;
@@ -9650,7 +9650,7 @@ function kitMenuNodes(own, items, s) {
   const mine = [[]];
   for (const it of own) {
     if (it.sep) { mine.push([]); continue; }
-    const b = kitMenuButton(it.label, it.icon || "", false, () => { closeSessionMenu(false); it.run(); });
+    const b = kitMenuButton(it.label, it.icon || "", false, (e) => { closeSessionMenu(false); it.run(e); });
     if (it.note) {
       const n = document.createElement("span");
       n.className = "menu-kbd";
@@ -9710,6 +9710,7 @@ function openSessionMenu(anchor, s, extra) {
       return b;
     }));
   }
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...nodes);
   sessionMenuSid = s ? s.id : null;
   placeSessionMenu(menu, anchor);
@@ -9827,6 +9828,7 @@ function openTabSwitcher(anchor, cell) {
     row.append(b, x);
     return row;
   });
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...rows);
   sessionMenuSid = null; // not about one session: the list poll must not close it
   placeSessionMenu(menu, anchor);
