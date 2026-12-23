@@ -4278,8 +4278,11 @@ function notifyMono(parent, text, mono) {
 
 // paintNotifyWhy fills the Alerts row's reason (#notify-why) from notifyRowCopy (attention.js): one line under the
 // switch, or, for a state with a way out, a paragraph, the steps (under a heading when the copy has one) and, when
-// the browser can be asked again, Check again (`onAgain`). Frame M8.1.
-function paintNotifyWhy(why, copy, onAgain, link) {
+// the browser can be asked again, Check again (`onAgain`). Frame M8.1. With `fold` (the desktop), a state that cannot be
+// turned on is its one sentence, and the paragraph and steps are behind "How to enable", which stays open over a repaint.
+function paintNotifyWhy(why, copy, onAgain, link, fold) {
+  const was = why.querySelector(".notify-enable");
+  const open = !!(was && was.open);
   why.textContent = "";
   if (!copy.para) {
     why.classList.remove("notify-block");
@@ -4292,9 +4295,22 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     if (cls) n.className = cls;
     return n;
   };
+  const short = fold && copy.short;
+  let detail = why;
+  if (short) {
+    const line = el("p", "t-sm");
+    line.textContent = copy.short;
+    why.appendChild(line);
+    detail = el("details", "notify-enable");
+    detail.open = open;
+    const sum = el("summary", "t-sm w-600");
+    sum.textContent = "How to enable";
+    detail.appendChild(sum);
+    why.appendChild(detail);
+  }
   const para = el("p", "t-sm muted");
-  notifyMono(para, copy.para, copy.paraMono);
-  why.appendChild(para);
+  notifyMono(para, short ? copy.detail : copy.para, copy.paraMono);
+  detail.appendChild(para);
   const list = el("ul", "notify-steps t-sm");
   for (const step of copy.steps) {
     const li = el("li", step.lead ? "" : "muted");   // a list with no lead words is muted whole, bullets too (§E3 a)
@@ -4322,7 +4338,7 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     li.appendChild(body);
     list.appendChild(li);
   }
-  if (copy.heading) {
+  if (copy.heading && !short) {
     const how = el("div", "notify-how");
     const h = el("span", "t-sm w-600");
     h.textContent = copy.heading;
@@ -4330,7 +4346,7 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     how.appendChild(list);
     why.appendChild(how);
   } else {
-    why.appendChild(list);
+    detail.appendChild(list);
   }
   if (copy.checkAgain) {
     const wrap = el("div");
@@ -4392,7 +4408,7 @@ function notifyAlertsSection(row, cb, why) {
   const head = el("div", "alerts-head");
   head.appendChild(el("h2", "section-title", "Alerts"));
   head.appendChild(el("p", "notify-note t-sm muted", NOTIFY_ALWAYS_ON));
-  head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
+  if (isSafariUA(typeof navigator !== "undefined" ? navigator.userAgent : "")) head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
   sec.appendChild(head);
   const card = el("div", "card alerts-card");
   const rowN = el("div", "alerts-row", "", "alerts-row-n");
@@ -4486,7 +4502,7 @@ function initNotifyToggle(refused) {
     // The button that took the press was redrawn or is gone: keep the keyboard on its successor, or on the switch it unlocked.
     const next = why.querySelector(".btn") || (cb.disabled ? null : cb);
     if (next) next.focus();
-  }, drawerDesktop() ? { phrase: REMOTE_ACCESS_PHRASE, href: REMOTE_ACCESS_DOC } : null);
+  }, drawerDesktop() ? { phrase: REMOTE_ACCESS_PHRASE, href: REMOTE_ACCESS_DOC } : null, drawerDesktop());
   if (drawerDesktop()) paintNotifyMore($("fsrow-alerts"), avail.state, cb.checked);
   cb.onchange = async () => {
     if (!cb.checked) { setNotifyWanted(false); initNotifyToggle(); return; }

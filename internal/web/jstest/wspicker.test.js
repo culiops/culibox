@@ -1006,6 +1006,25 @@ test("only the newest typed path's answer is shown; a pick or an emptied field i
   assert.strictEqual(got[got.length - 1], "/home/me/notes");
 });
 
+test("a folder that moves while the old answer is cleared is the only one asked about", async () => {
+  // The New session cards move the folder as onCheck(null) redraws them: the ask that cleared the answer is then the older one.
+  const t = env();
+  const got = [];
+  let p = null, moved = false;
+  p = t.make({ onCheck: (c) => {
+    got.push(c && c.path);
+    if (c === null && p && !moved) { moved = true; p.picker.set("/srv/copy"); }
+  } });
+  t.server.check["/srv/repo"] = chk({ path: "/srv/repo" });
+  t.server.check["/srv/copy"] = chk({ path: "/srv/copy" });
+  t.server.checks.length = 0; got.length = 0; moved = false;
+  p.picker.set("/srv/repo");
+  await flush();
+  assert.deepStrictEqual(t.server.checks, ["/srv/copy"]);
+  assert.strictEqual(got[got.length - 1], "/srv/copy");
+  assert.strictEqual(p.picker.value(), "/srv/copy");
+});
+
 test("without onCheck, or when checkOn says no, the picker never asks", async () => {
   const t = env();
   const plain = t.make();

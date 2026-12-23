@@ -89,6 +89,49 @@ function diskRowsModel(report, paths) {
   return rows;
 }
 
+// healthProblems(snapshot, paths): what the desktop's Health page puts on top (UI simplify U12), worst first: a disk the
+// server rated critical, a disk or the box VM that could not be read, then a disk it rated low. The level is the
+// server's (internal/health), never worked out here. `action` is what one press does: "free" (the docs section),
+// "vm" (Settings > VM folders) or "" (`next` says what to do).
+const HL_DISK_WHY = {
+  data: "A full disk stops the store, the audit log and running sessions.",
+  "vm-disk": "A full disk stops the store, the audit log and running sessions.",
+  docker: "Box images and containers are on this disk.",
+  clones: "Clone copies are on this disk.",
+};
+const HL_PROBLEM_RANK = { critical: 0, unreadable: 1, low: 2 };
+
+function healthProblems(snapshot, paths) {
+  const out = [];
+  const where = paths || {};
+  let vmDiskSaid = false;
+  for (const d of (snapshot && snapshot.disks) || []) {
+    const spec = d && HL_DISK_ROLES.find((r) => (d.roles || []).includes(r.role));
+    if (!spec) continue;
+    const at = where[spec.role] || "";
+    const item = { key: spec.role, title: "", body: [], next: "", pct: null, action: "" };
+    if (d.unavailable) {
+      if (spec.role === "vm-disk") vmDiskSaid = true;
+      Object.assign(item, { kind: "unreadable", title: spec.label + ": free space not readable",
+        body: [at, "unavailable: " + d.unavailable].filter(Boolean), next: "Check that the folder exists and that CuliBox can read it." });
+    } else if (d.level === "low" || d.level === "critical") {
+      const total = Number(d.total_bytes) || 0, free = Number(d.free_bytes) || 0;
+      Object.assign(item, { kind: d.level, action: "free",
+        title: (d.level === "critical" ? "Disk almost out of space: " : "Disk almost full: ") + hlBytes(d.free_bytes) + " free of " + hlBytes(d.total_bytes),
+        body: [spec.label + (at ? " · " + at : ""), HL_DISK_WHY[spec.role]],
+        pct: total > 0 ? Math.max(0, Math.min(100, Math.round(((total - free) / total) * 100))) : null });
+    } else continue;
+    out.push(item);
+  }
+  const vm = snapshot && snapshot.vm;
+  if (vm && vm.unavailable) {
+    out.push({ key: "vm", kind: "unreadable", title: "Box VM not readable", body: ["unavailable on macOS: " + vm.unavailable], next: "", pct: null, action: "vm" });
+  } else if (vm && vm.disk_unavailable && !vmDiskSaid) {
+    out.push({ key: "vm", kind: "unreadable", title: "Disk inside the box VM not readable", body: ["unavailable on macOS: " + vm.disk_unavailable], next: "", pct: null, action: "vm" });
+  }
+  return out.sort((a, b) => HL_PROBLEM_RANK[a.kind] - HL_PROBLEM_RANK[b.kind]);
+}
+
 // ---------------------------------------------------------------- storage
 
 const HL_CATEGORY_LABELS = {
@@ -501,6 +544,6 @@ function diskBannerModel(report, dismissedLow) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
-    hostModel, vmLine, resLineModel, capLine, oomLine, procRowsModel, procPanelHeadModel, hlIsolate,
+    hostModel, vmLine, healthProblems, resLineModel, capLine, oomLine, procRowsModel, procPanelHeadModel, hlIsolate,
   };
 }

@@ -31,18 +31,22 @@ function settingsHeadSpec(tab, info) {
         desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
         action: { id: "set-act-creds", label: "Add credential", menu: true },
       };
-    case "library":
+    case "library": {
+      const held = info && info.libraryCheck;
+      const fromHost = i.libraryFromHost === true;
       return {
         title: "Library",
         desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
         // While the page holds the check of a download, the button says how it stands (info.libraryCheck, librarytools.js).
-        action: info && info.libraryCheck
-          ? { id: "set-act-library", label: info.libraryCheck.label, busy: info.libraryCheck.busy, off: info.libraryCheck.off }
-          : { id: "set-act-library", label: "Add from somewhere else…" },
-        // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
-        // painted on the desktop page only.
-        more: i.libraryFromHost === true ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
+        // One Add: its menu holds both ways (libpAddMenuAttach) where the server wires "from this machine" (info.libraryFromHost), else
+        // it opens the one way there is.
+        action: held
+          ? { id: "set-act-library", label: held.label, busy: held.busy, off: held.off }
+          : Object.assign({ id: "set-act-library", label: "Add" }, fromHost ? { menu: true } : {}),
+        // While a check is held the first button shows it, so "from this machine" keeps a button of its own (libraryhost.js).
+        more: held && fromHost ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
       };
+    }
     case "tokens":
       return {
         title: "Device tokens",
@@ -150,7 +154,9 @@ function settingsHeadAction(action) {
   b.id = action.id;
   b.className = "btn";
   // Add account carries the shared add glyph (#168 G2 12); the other actions stay words (their glyphs are not drawn).
-  if (action.id === "set-act-accounts") b.appendChild(uiIcon(ICON_ACTION.add, { size: 14 }));
+  const libAdd = action.id === "set-act-library" && action.label === "Add";
+  if (libAdd) b.className += " lib-add"; // no room held for a check's words (desktop.css)
+  if (action.id === "set-act-accounts" || libAdd) b.appendChild(uiIcon(ICON_ACTION.add, { size: 14 }));
   if (action.off) b.disabled = true;
   if (action.busy) {
     const dot = document.createElement("span");
@@ -227,7 +233,8 @@ function paintSettingsHead(tab) {
   // the global object, not by name: a bare `credAddMenuAttach(...)` is a no-undef error for scripts/lint.sh until
   // the menu code exists, and a disable comment would turn into an unused-directive warning once it does. So that
   // function must be a top-level function declaration (which is what makes it a property of the global).
-  if (spec.action && spec.action.menu && typeof globalThis.credAddMenuAttach === "function") globalThis.credAddMenuAttach(trigger);
+  const attach = spec.action && spec.action.id === "set-act-library" ? globalThis.libpAddMenuAttach : globalThis.credAddMenuAttach;
+  if (spec.action && spec.action.menu && typeof attach === "function") attach(trigger);
   if (tab === "vmfolders" && typeof vmfSyncHead === "function") vmfSyncHead();
   if (tab === "wsroots" && typeof wsrSync === "function") wsrSync();
   if (refocus) refocus();

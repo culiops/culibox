@@ -145,7 +145,7 @@ function byId(n, id) {
 
 // --- Audit: the markup ----------------------------------------------------------------------------------------
 
-test("Audit head, toolbar and KPI row are the kit components", () => {
+test("Audit head, toolbar and table are the kit components", () => {
   const dlg = auditTree();
   assert.strictEqual(dlg.tag, "dialog");
   assert.strictEqual(dlg.attrs.id, "audit-page");
@@ -159,9 +159,10 @@ test("Audit head, toolbar and KPI row are the kit components", () => {
   const [headText, actions] = kids(head);
   assert.deepStrictEqual(kids(headText).map(sig), ["h1.page-title", "p.page-desc"]);
   assert.strictEqual(text(kids(headText)[0]), "Audit");
-  assert.strictEqual(text(kids(headText)[1]), "Every credential issued, write elevation, egress connection and settings change, newest first.");
-  assert.deepStrictEqual(kids(actions).map(sig), ["a.btn", "button.btn.btn-ghost.page-esc"]);
-  const [csv, esc] = kids(actions);
+  assert.strictEqual(text(kids(headText)[1]), "What agents were given and what they were refused.", "UI simplify E: one help line");
+  // UI simplify E: the range switch sits in the head, beside Export.
+  assert.deepStrictEqual(kids(actions).map(sig), ["div.seg", "a.btn", "button.btn.btn-ghost.page-esc"]);
+  const [range, csv, esc] = kids(actions);
   assert.strictEqual(csv.attrs.id, "au-csv");
   assert.strictEqual(csv.attrs.href, "/api/audit.csv");
   assert.ok("download" in csv.attrs, "an anchor that downloads");
@@ -178,9 +179,11 @@ test("Audit head, toolbar and KPI row are the kit components", () => {
   assert.strictEqual(kids(esc)[1].attrs["data-uicon"], "x");
   assert.strictEqual(kids(esc)[1].attrs.width, "12");
 
-  // The toolbar: Kind seg, Session select, spacer, Range seg (§B2).
-  assert.deepStrictEqual(kids(tools).map(sig), ["div.seg", "select.input", "span.grow", "div.seg"]);
-  const [kind, session, , range] = kids(tools);
+  // The toolbar: the filters, the numbers that have no filter, the Session select.
+  assert.deepStrictEqual(kids(tools).map(sig), ["div.seg", "span.au-facts", "select.input"]);
+  const [kind, facts, session] = kids(tools);
+  assert.strictEqual(facts.attrs.id, "au-facts");
+  assert.ok(kids(kind).every((b) => kids(b).map(sig).pop() === "span.au-cnt"), "every filter has a place for its count");
   assert.strictEqual(kind.attrs.id, "au-filters");
   assert.strictEqual(kind.attrs.role, "group");
   assert.strictEqual(kind.attrs["aria-label"], "Kind");
@@ -200,12 +203,10 @@ test("Audit head, toolbar and KPI row are the kit components", () => {
   assert.deepStrictEqual(kids(range).map((b) => b.attrs["aria-pressed"]), ["false", "true", "false"], "7d is pressed before the first paint");
   assert.ok(kids(range).every((b) => b.attrs.type === "button"));
 
-  // Everything from the KPI row down scrolls (the plan's call 9): KPI row, the table's card, the footer.
-  assert.deepStrictEqual(kids(scroll).map(sig), ["div.kpi-row", "div.au-card", "div.au-foot"]);
-  const [kpis, card, foot] = kids(scroll);
+  // Under the toolbar scrolls: the table's card, the footer. No tiles (UI simplify E).
+  assert.deepStrictEqual(kids(scroll).map(sig), ["div.au-card", "div.au-foot"]);
+  const [card, foot] = kids(scroll);
   assert.strictEqual(scroll.attrs.id, "au-scroll");
-  assert.strictEqual(kpis.attrs.id, "au-kpis");
-  assert.strictEqual(kids(kpis).length, 0, "the tiles are painted by auditpage.js");
   assert.deepStrictEqual(kids(card).map(sig), ["table.tbl.au-tbl"]);
   const table = kids(card)[0];
   assert.strictEqual(table.attrs.id, "au-table");
@@ -417,33 +418,79 @@ test("Audit controls mark the active item with aria-pressed, not .on", () => {
   assert.ok(!/["']on["']/.test(stripJsComments(read("auditpage.js"))), 'no "on" class string anywhere in auditpage.js');
 });
 
-test("Audit KPI tiles are .kpi with .kpi-value/.kpi-label; Write elevations > 0 is .is-bad", () => {
+const SUMMARY = { issued: 37, refused: 2, elevations: 2, egress_allowed: 1284, egress_denied: 20,
+  sessions: [], retention_days: 90, counts: { all: 1400, credentials: 41, elevations: 3, egress: 1340, settings: 16 } };
+// paintSummary: the summary as auLoadSummary leaves it for the range and session in view.
+const paintSummary = (run, sum, extra = "") => run("auData.summary = " + JSON.stringify(sum) + "; auData.sumKey = auSumKey(); " + extra + " auPaintCounts();");
+
+test("each filter shows its own count; the numbers with no filter are text beside them, only write elevations red", () => {
   const { run, el } = auditEnv();
-  const tiles = () => el("au-kpis").elements;
-  const read5 = () => tiles().map((t) => ({
-    cls: t.className,
-    kids: t.elements.map((c) => [c.tag, c.className, c.textContent]),
-    title: t.elements[1] && t.elements[1].attrs.title,
-  }));
+  const counts = () => el("au-filters").elements.map((b) => b.querySelector(".au-cnt").textContent);
+  const facts = () => el("au-facts").textContent;
+  run("auData.summary = null; auPaintCounts();");
+  assert.deepStrictEqual(counts(), Array(5).fill(""), "nothing read yet: no number, never a zero");
+  assert.strictEqual(facts(), "");
 
-  run("auData.summary = null; auPaintKpis();");
-  assert.strictEqual(tiles().length, 5);
-  assert.deepStrictEqual(read5().map((t) => t.kids[0][2]), ["—", "—", "—", "—", "—"], "no summary: dashes");
+  paintSummary(run, SUMMARY);
+  assert.deepStrictEqual(counts(), ["1,400", "41", "3", "1,340", "16"]);
+  assert.strictEqual(facts(), "37 credentials issued \u00b7 2 write elevations \u00b7 22 refused \u00b7 1,284 connections allowed");
+  assert.deepStrictEqual(el("au-facts").elements.map((e) => e.cls.includes("au-bad")), [false, true, false, false]);
 
-  run("auData.summary = { issued: 37, refused: 2, elevations: 2, egress_allowed: 1284, egress_denied: 20 }; auPaintKpis();");
-  const got = read5();
-  assert.deepStrictEqual(got.map((t) => t.cls), Array(5).fill("kpi"));
-  assert.deepStrictEqual(got.map((t) => t.kids.map((k) => k[0])), Array(5).fill(["span", "span"]));
-  assert.deepStrictEqual(got.map((t) => t.kids[1][1]), Array(5).fill("kpi-label"));
-  assert.deepStrictEqual(got.map((t) => t.kids[0][2]), ["37", "2", "2", "1,284", "20"]);
-  assert.deepStrictEqual(got.map((t) => t.kids[1][2]), ["Credentials issued", "Refused", "Write elevations", "Egress allowed", "Egress denied"]);
-  assert.deepStrictEqual(got.map((t) => t.kids[0][1]), ["kpi-value", "kpi-value", "kpi-value is-bad", "kpi-value", "kpi-value"], "red only on Write elevations");
-  assert.deepStrictEqual(got.map((t) => t.title), got.map((t) => t.kids[1][2]), "an ellipsized label keeps its full text in title");
+  paintSummary(run, { ...SUMMARY, elevations: 0 });
+  assert.ok(el("au-facts").elements.every((e) => !e.cls.includes("au-bad")), "no write elevation, nothing red");
 
-  run("auData.summary = { issued: 1, refused: 5, elevations: 0, egress_allowed: 1, egress_denied: 5 }; auPaintKpis();");
-  assert.deepStrictEqual(read5().map((t) => t.kids[0][1]), Array(5).fill("kpi-value"), "no write elevation, nothing red; refused and denied are never red");
-  // The tiles are replaced, not appended to.
-  assert.strictEqual(tiles().length, 5);
+  run('auState.session = "s1";');
+  paintSummary(run, SUMMARY);
+  assert.match(facts(), / \u00b7 all sessions$/, "the numbers are the whole range's while the list is one session's");
+
+  // A count of another range or session is not this list's.
+  run('auState.range = "24h"; auPaintCounts();');
+  assert.deepStrictEqual(counts(), Array(5).fill(""));
+  assert.strictEqual(facts(), "");
+
+  run("auData.sumFailed = true; auPaintCounts();");
+  assert.strictEqual(facts(), "Counts could not be read.");
+  run('auData.sumKey = auSumKey(); auPaintCounts();');
+  assert.match(facts(), /Counts could not be updated\.$/);
+  assert.deepStrictEqual(counts(), ["1,400", "41", "3", "1,340", "16"]);
+});
+
+test("the counts are read for the range and session of the list, and again on each reload", async () => {
+  const { run, ctx } = auditEnv();
+  const urls = [];
+  ctx.fetch = (u) => { urls.push(u); return new Promise(() => {}); };
+  run('auState.session = "s1"; auState.filter = "egress"; auReload();');
+  const sum = urls.find((u) => u.startsWith("/api/audit/summary?"));
+  const list = urls.find((u) => u.startsWith("/api/audit?"));
+  assert.match(sum, /session=s1&from=\d+&to=\d+$/);
+  assert.ok(!/kind=/.test(sum), "every filter is counted, whichever is pressed");
+  assert.strictEqual(/to=(\d+)/.exec(sum)[1], /to=(\d+)/.exec(list)[1], "one window for the count and the rows");
+});
+
+test("an empty range is one sentence and one button for the next longer range, with no table headings", () => {
+  const { run, el, ctx } = auditEnv();
+  ctx.fetch = () => new Promise(() => {});
+  const cell = () => el("au-body").children[0].children[0];
+  const button = () => el("au-body").querySelector("button");
+  run('auData.events = []; auData.total = 0; auData.listState = "ok"; auPaintTable(); auPaintFoot();');
+  assert.strictEqual(cell().children[0].children[0].textContent, "Nothing recorded in the last 7 days.");
+  assert.strictEqual(button().textContent, "Show 30 days");
+  assert.strictEqual(el("au-head").hidden, true);
+  assert.strictEqual(el("au-count").textContent, "", "the sentence says it: no Showing 0 of 0");
+  assert.strictEqual(el("au-csv").getAttribute("href"), "/api/audit.csv", "Export is still there");
+
+  button().listeners.click[0]();
+  assert.strictEqual(run("auState.range"), "30d");
+  assert.strictEqual(run("document.activeElement"), el("au-range").elements[2], "focus goes to the range that was chosen");
+  run('auData.events = []; auData.listState = "ok"; auPaintTable();');
+  assert.strictEqual(button(), null, "no longer range than the longest");
+
+  for (const state of ["loading", "failed"]) {
+    run('auData.listState = "' + state + '"; auPaintTable();');
+    assert.strictEqual(el("au-head").hidden, false);
+    assert.strictEqual(button(), null);
+    assert.ok(!/Nothing recorded/.test(el("au-body").textContent), state + " never reads as nothing here");
+  }
 });
 
 test("an elevated row is tr.is-elevated with a red Kind cell", () => {
@@ -783,14 +830,14 @@ test("everything from the KPI row down scrolls in .au-scroll: 32px sides, 24px u
   assert.strictEqual(card.get("overflow"), "hidden", "clips the row tint to the 8px corners (§D2)");
 });
 
-test("the Audit KPI row is the kit's, and its labels ellipsize", () => {
+test("the KPI row is the kit's, and its labels ellipsize (Analytics)", () => {
   const row = decls(".kpi-row");
   assert.strictEqual(row.get("grid-auto-flow"), "column");
   assert.strictEqual(row.get("grid-auto-columns"), "minmax(0, 1fr)");
   assert.strictEqual(decls(".kpi-value").get("font-size"), "var(--t-kpi)");
   assert.strictEqual(decls(".kpi-value.is-bad").get("color"), "var(--red)");
   assert.strictEqual(decls(".kpi-label").get("color"), "var(--muted)");
-  const label = decls(AU + " .kpi-label");
+  const label = decls("#page-host > #analytics-modal.as-page .kpi-label");
   assert.strictEqual(label.get("overflow"), "hidden");
   assert.strictEqual(label.get("text-overflow"), "ellipsis");
   assert.strictEqual(label.get("white-space"), "nowrap");
@@ -1053,7 +1100,7 @@ test("every class the Audit markup and script use has a rule or is a named hook"
   for (const m of js.matchAll(/"([^"\n]*)"/g)) {
     for (const c of m[1].split(/\s+/)) if (/^(?:au-|kpi|is-)[a-z-]*$/.test(c) && !ids.has(c)) used.add(c);
   }
-  for (const c of ["kpi", "kpi-value", "kpi-label", "is-bad", "is-elevated", "au-bad", "au-ok", "au-empty", "au-reason"]) assert.ok(used.has(c), c + " is used");
+  for (const c of ["au-cnt", "au-fact", "au-facts", "au-none", "is-elevated", "au-bad", "au-ok", "au-empty", "au-reason"]) assert.ok(used.has(c), c + " is used");
   // page-esc is a hook (like set-esc): it marks the Esc ✕ button for the tests and the pages' same-classes check; its
   // whole look is the kit's .btn.btn-ghost, so no rule names it.
   const hooks = new Set(["page-esc"]);
@@ -1100,7 +1147,7 @@ const PHONE_MARKUP = [
 const PAGE_ONLY = new Set(["au-tools", "an-phead", "an-ptools", "an-pcustom"]);
 const shape = (n) => n.tag + classes(n).filter((c) => !PAGE_ONLY.has(c)).map((c) => "." + c).join("");
 
-test("Analytics and Audit share one head, toolbar and KPI component", () => {
+test("Analytics and Audit share one head and toolbar component", () => {
   const au = auditTree();
   const an = analyticsTree();
   const [auHead, auTools] = kids(au);
@@ -1122,7 +1169,7 @@ test("Analytics and Audit share one head, toolbar and KPI component", () => {
   assert.strictEqual(shape(anTools), shape(auTools));
   for (const tools of [auTools, anTools]) {
     const segs = kids(tools).filter((n) => classes(n).includes("seg"));
-    assert.ok(segs.length >= 2, "a toolbar of segmented controls");
+    assert.ok(segs.length >= 1, "a toolbar of segmented controls");
     for (const seg of segs) {
       assert.strictEqual(shape(seg), "div.seg");
       assert.strictEqual(seg.attrs.role, "group");
@@ -1135,22 +1182,16 @@ test("Analytics and Audit share one head, toolbar and KPI component", () => {
       }
     }
   }
-  // The KPI row. Audit's builder emits the kit's kpi-row > kpi > kpi-value + kpi-label, and so does Analytics' (anKpiRow):
-  // the same tags and the same class sequence, one component on both pages.
-  const { run, el } = auditEnv();
-  run("auData.summary = { issued: 1, refused: 0, elevations: 0, egress_allowed: 0, egress_denied: 0 }; auPaintKpis();");
-  assert.deepStrictEqual(classes(kids(kids(au)[2])[0]), ["kpi-row"], "the KPI tiles' row is the kit's .kpi-row");
-  assert.deepStrictEqual([...new Set(el("au-kpis").elements.map((t) => t.className))], ["kpi"]);
-  assert.deepStrictEqual([...new Set(el("au-kpis").elements.flatMap((t) => t.elements.map((c) => c.className)))], ["kpi-value", "kpi-label"]);
+  // Audit has no tiles any more (UI simplify E); Analytics' row is the kit's kpi-row > kpi > kpi-value + kpi-label.
+  const auTile = ["div", "kpi", [["span", "kpi-value"], ["span", "kpi-label"]]];
   const auShape = (tile) => [tile.tag, tile.className, tile.elements.map((c) => [c.tag, c.className])];
-  const auTile = auShape(el("au-kpis").elements[0]);
   const aenv = analyticsEnv();
   aenv.page(true);
   const arow = aenv.run('anKpiRow([{ value: "1", label: "A" }, { value: "2", label: "B", title: "Bee" }])');
   assert.strictEqual(arow.tag, "div");
-  assert.strictEqual(arow.className, "kpi-row", "the same row class as Audit's #au-kpis");
+  assert.strictEqual(arow.className, "kpi-row", "the kit's row");
   assert.strictEqual(arow.elements.length, 2);
-  for (const t of arow.elements) assert.deepStrictEqual(auShape(t), auTile, "an Analytics tile is an Audit tile: div.kpi > span.kpi-value + span.kpi-label");
+  for (const t of arow.elements) assert.deepStrictEqual(auShape(t), auTile, "div.kpi > span.kpi-value + span.kpi-label");
   assert.deepStrictEqual(arow.elements.map((t) => t.elements.map((c) => c.textContent)), [["1", "A"], ["2", "B"]]);
   assert.deepStrictEqual(arow.elements.map((t) => t.elements[1].attrs.title), ["A", "Bee"], "an ellipsized label keeps its full text in title (its own, else the label)");
 });
@@ -2096,34 +2137,35 @@ test("Sessions on the page follow §3.4", () => {
   assert.deepStrictEqual(sec.elements.map((n) => n.tag + "." + n.className), ["div.an-card"]);
   const card = sec.elements[0];
   assert.deepStrictEqual(card.elements[0].elements.map((n) => [n.tag, n.className, n.textContent]), [
-    ["h2", "t-md w-600", "Top sessions by cost"],
+    // UI simplify E: the title says which sessions; this window's rows agree on neither Where nor Model, so no sentence.
+    ["h2", "t-md w-600", "4 costliest sessions"],
     ["span", "t-sm muted", "click a row to open the session"],
   ]);
   const { tbl, head: ths, rows } = tableOf(card);
   assert.strictEqual(tbl.className, "an-table an-stbl");
-  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Workspace", "Where", "Branch", "Model", "Prompts", "API value"]);
-  assert.deepStrictEqual(ths.map((t) => t.className), ["", "", "", "", "", "", "num", "num"]);
+  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Where", "Model", "Prompts", "", "API value"]);
+  assert.deepStrictEqual(ths.map((t) => t.className), ["an-c-name", "an-c-day", "an-c-where", "an-c-model", "num an-c-n", "an-c-bar", "num an-c-val"]);
   assert.strictEqual(rows.length, 4);
   const cell = (c) => [c.className, c.elements.map((s) => [s.tag, s.className, s.textContent]), c.textContent];
-  assert.deepStrictEqual(rows[0].map(cell), [
-    ["", [["span", "mono t-sm", "3d6b98e8"]], "3d6b98e8"],
+  // A row is its workspace and branch; the id is in the tooltip (the row's, and the name cell's with path and branch).
+  assert.deepStrictEqual(cell(rows[0][0]), ["an-wrap an-sname", [["span", "", "acme-api"], ["span", "muted t-sm", "feat/370-rework"]], "acme-api feat/370-rework"]);
+  assert.strictEqual(rows[0][0].attrs.title, "Session 3d6b98e8\nacme-api\nBranch feat/370-rework");
+  assert.strictEqual(rows[0][0].parent.attrs.title, "Session 3d6b98e8");
+  assert.deepStrictEqual(rows[0].slice(1).filter((_, i) => i !== 4).map(cell), [
     ["sub tnum", [], "2026-10-31"],
-    ["an-wrap", [["span", "mono t-sm", "acme-api"]], "acme-api"],
     ["", [["span", "chip chip-box an-wbox", "box · prd"]], "box · prd"],
-    ["an-ell", [["span", "mono t-sm", "feat/370-rework"]], "feat/370-rework"],
     ["sub", [], "mixed"],
     ["num", [], "11"],
     ["num w-500", [], "$121"],
   ]);
-  assert.strictEqual(rows[0][4].attrs.title, "feat/370-rework", "a branch ellipsizes; its full name is the cell's title");
-  assert.deepStrictEqual(rows[1].map(cell).map((c) => c[2]), ["2cf1c405", "2026-10-30", "acme-terraform-course-eu-west", "host", "main", "opus-5-5", "116", "$90.00"]);
-  assert.deepStrictEqual(cell(rows[1][3])[1], [["span", "chip chip-host", "host"]]);
-  assert.deepStrictEqual(cell(rows[1][5]), ["", [["span", "mono t-sm", "opus-5-5"]], "opus-5-5"], "a single model is mono, not muted");
-  // A session with no recorded branch or runtime: a dash, and the plain tag.
-  assert.deepStrictEqual(cell(rows[2][4]), ["an-ell sub", [], "—"]);
-  assert.strictEqual(rows[2][4].attrs.title, undefined);
-  assert.deepStrictEqual(cell(rows[2][3])[1], [["span", "chip", "unknown"]]);
-  assert.deepStrictEqual(rows.map((r) => r[0].textContent), ["3d6b98e8", "2cf1c405", "9d3dc2af", "0174c7b1"]);
+  assert.deepStrictEqual(rows[1].map((c) => c.textContent), ["acme-terraform-course-eu-west main", "2026-10-30", "host", "opus-5-5", "116", "", "$90.00"]);
+  assert.deepStrictEqual(cell(rows[1][2])[1], [["span", "chip chip-host", "host"]]);
+  assert.deepStrictEqual(cell(rows[1][3]), ["", [["span", "mono t-sm", "opus-5-5"]], "opus-5-5"], "a single model is mono, not muted");
+  // A session with no recorded branch or runtime: the workspace alone, and the plain tag.
+  assert.strictEqual(rows[2][0].elements.length, 1);
+  assert.match(rows[2][0].attrs.title, /\nBranch not recorded$/);
+  assert.deepStrictEqual(cell(rows[2][2])[1], [["span", "chip", "unknown"]]);
+  assert.deepStrictEqual(rows.map((r) => r[0].parent.attrs.title), ["3d6b98e8", "2cf1c405", "9d3dc2af", "0174c7b1"].map((x) => "Session " + x));
 
   // The old boxes and the band card are gone from the page.
   const all = [];
@@ -2153,7 +2195,7 @@ test("Sessions on the page: a row culibox still holds opens that session like it
   const { rows } = tableOf(view(env, "anSessions").elements[1].elements[0]);
   // 3d6b98e8 and 9d3dc2af carry a liveId in the fixture (one of them has since left the live list).
   const live = rows.filter((r) => r[0].parent.cls.includes("an-live"));
-  assert.deepStrictEqual(live.map((r) => r[0].textContent), ["3d6b98e8", "9d3dc2af"]);
+  assert.deepStrictEqual(live.map((r) => r[0].parent.attrs.title), ["Session 3d6b98e8", "Session 9d3dc2af"]);
   for (const tr of live.map((r) => r[0].parent)) {
     assert.strictEqual(tr.attrs.role, "button");
     assert.strictEqual(tr.attrs.tabindex, "0");
@@ -2355,16 +2397,16 @@ test("the Sessions table's columns are fixed and let go below 1020px of body; th
   assert.strictEqual(body.get("container-type"), "inline-size");
   assert.strictEqual(body.get("container-name"), "an-body");
   assert.ok(!RULES.some((r) => parts(r.selector).some((x) => /\.an-split|\.an-band/.test(x))), "no rule is left for the removed histogram card");
-  // The fixed columns: 88/100/auto/132/200/112/76/96 (sum of the fixed ones 804).
+  // The fixed columns, by class since Where and Model come and go: the name takes what they leave.
   assert.strictEqual(decls(ANP + " .an-stbl").get("table-layout"), "fixed");
-  const w = (n) => decls(ANP + " .an-stbl th:nth-child(" + n + ")").get("width");
-  assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7, 8].map(w), ["88px", "100px", undefined, "132px", "200px", "112px", "76px", "96px"]);
-  // A body too narrow for them (804px and 200px for Workspace) sizes the columns to the content (Workspace keeps room) and the
+  const w = (c) => decls(ANP + " .an-stbl th.an-c-" + c).get("width");
+  assert.deepStrictEqual(["name", "day", "where", "model", "n", "bar", "val"].map(w), [undefined, "100px", "132px", "120px", "76px", "180px", "96px"]);
+  // A body too narrow for them sizes the columns to the content (the name keeps room) and the
   // card's wrapper scrolls, not the page.
   const narrow = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 1019px)"));
   assert.strictEqual(narrow.find((r) => parts(r.selector).includes(ANP + " .an-stbl")).decls.get("table-layout"), "auto");
   assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl th:nth-child(n)") && r.decls.get("width") === "auto"), "the columns let go of their widths");
-  assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl :is(th, td):nth-child(3)") && /^\d+px$/.test(r.decls.get("min-width"))), "Workspace keeps a minimum");
+  assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl :is(th.an-c-name, td.an-sname)") && /^\d+px$/.test(r.decls.get("min-width"))), "the name keeps a minimum");
   // The two cards stack in a body under 672px.
   const stack = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 671px)") && parts(r.selector).includes(ANP + " .an-pgrid"));
   assert.strictEqual(stack.length, 1);
@@ -2402,9 +2444,8 @@ test("the page's cards and sections: a panel with the kit's radius, 16px apart",
   assert.strictEqual(sec.get("min-width"), "0");
   assert.strictEqual(decls(ANP + " #analytics-body > .kpi-row").get("margin-bottom"), "var(--sp-4)", "§B0: 16px between the KPI row and what follows");
   // The KPI labels ellipsize on both pages through one rule.
-  const label = RULES.filter((r) => parts(r.selector).includes(AU + " .kpi-label"));
+  const label = RULES.filter((r) => parts(r.selector).includes(ANP + " .kpi-label"));
   assert.strictEqual(label.length, 1);
-  assert.ok(parts(label[0].selector).includes(ANP + " .kpi-label"));
   assert.strictEqual(label[0].decls.get("text-overflow"), "ellipsis");
   // The phone's amber .card is never worn: the page's card has its own name.
   const WEARS_CARD = /["'`](?:[^"'`\n]*\s)?card(?:\s[^"'`\n]*)?["'`]/;
@@ -2496,7 +2537,7 @@ test("every class the Analytics views build has a rule or is a named hook", () =
   env.ctx.ROOT = kroot;
   env.run("ROOT.appendChild(anWsChildRow(anWorkspaceRowModel(AN.data.workspaces[0]).children[1]));");
   walk(kroot);
-  for (const c of ["kpi-row", "kpi", "kpi-value", "kpi-label", "an-card", "an-card-body", "an-psec", "an-stbl", "an-wrap", "an-pgrid", "card-head", "meter",
+  for (const c of ["kpi-row", "kpi", "kpi-value", "kpi-label", "an-card", "an-card-body", "an-psec", "an-stbl", "an-wrap", "an-sname", "an-pgrid", "card-head", "meter",
     "an-wtbl", "an-wcell", "an-exp", "an-wtext", "an-wtop", "an-wname", "an-wpath", "an-wtag", "an-child", "an-mini", "an-dgrid", "an-hrow", "an-drow", "an-mut", "an-sub", "an-cov"]) assert.ok(used.has(c), c + " is built");
   const hooks = new Set(["an-timewrap"]);
   const css = DESK_CSS + APP_CSS + stripComments(read("primitives.css"));
@@ -2530,7 +2571,7 @@ test("Model cells are nowrap cells: only Project wraps, so Model keeps its word 
   const { rows } = tableOf(view(env, "anSessions").elements[1].elements[0]);
   assert.ok(rows.length >= 2);
   for (const r of rows) {
-    assert.deepStrictEqual(r.map((c) => c.cls.includes("an-wrap")), [false, false, true, false, false, false, false, false], "§B8: Workspace is the wrap cell, no other");
+    assert.deepStrictEqual(r.map((c) => c.cls.includes("an-wrap")), [true, false, false, false, false, false, false], "§B8: the name (workspace and branch) is the wrap cell, no other");
   }
   // The cascade for a Model cell (the 4th): no rule that reaches an .an-table cell by position or by class other than .an-wrap
   // sets a wrap, and the base cell is nowrap; so a nowrap word can't be squeezed to one glyph by the auto layout.
@@ -2540,7 +2581,7 @@ test("Model cells are nowrap cells: only Project wraps, so Model keeps its word 
   // The narrow layout gives Workspace a floor and no other column one: the shortage goes to the wrap cell, never to Model.
   const narrow = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 1019px)") && parts(r.selector).some((s) => /\.an-stbl/.test(s)));
   const floors = narrow.filter((r) => r.decls.has("min-width")).flatMap((r) => parts(r.selector));
-  assert.deepStrictEqual(floors, [ANP + " .an-stbl :is(th, td):nth-child(3)"]);
+  assert.deepStrictEqual(floors, [ANP + " .an-stbl :is(th.an-c-name, td.an-sname)"]);
   assert.ok(!narrow.some((r) => r.decls.has("white-space") || r.decls.has("overflow-wrap")), "the narrow layout changes no cell's wrapping");
 });
 
@@ -3053,7 +3094,7 @@ test("the Overview's rows, legend and footnote are drawn by the CSS the brief gi
 
 // D2: at 701-760px five tiles were 68-80px wide, their labels cut to five characters and the last Analytics value ($44.59, 77px)
 // spilling out of its tile.
-test("a KPI row too narrow for 120px tiles wraps onto more rows, on both pages, with a hairline at every row start", () => {
+test("a KPI row too narrow for 120px tiles wraps onto more rows (Analytics; Audit has no tiles), with a hairline at every row start", () => {
   // Wide: the kit's one row of equal columns, untouched.
   const kit = decls(".kpi-row");
   assert.strictEqual(kit.get("grid-auto-flow"), "column");
@@ -3062,8 +3103,8 @@ test("a KPI row too narrow for 120px tiles wraps onto more rows, on both pages, 
   const wrap = CONTAINER_RULES.filter((r) => r.at.includes(WRAP));
   assert.strictEqual(wrap.length, 2, "one rule for the row, one for its tiles");
   const [row, tile] = wrap;
-  assert.deepStrictEqual(parts(row.selector), [AU + " .kpi-row", ANP + " .kpi-row"], "one rule for both pages (the shared list)");
-  assert.deepStrictEqual(parts(tile.selector), [AU + " .kpi-row > .kpi", ANP + " .kpi-row > .kpi"]);
+  assert.deepStrictEqual(parts(row.selector), [ANP + " .kpi-row"]);
+  assert.deepStrictEqual(parts(tile.selector), [ANP + " .kpi-row > .kpi"]);
   assert.strictEqual(row.decls.get("grid-auto-flow"), "row");
   assert.strictEqual(row.decls.get("grid-template-columns"), "repeat(auto-fill, minmax(120px, 1fr))", "a tile is never under 120px: its 22px value and 16px sides need about that");
   assert.strictEqual(row.decls.get("overflow"), "hidden", "the row's own edge hides the hairlines that sit on it, and keeps its 8px corners");
@@ -3072,15 +3113,12 @@ test("a KPI row too narrow for 120px tiles wraps onto more rows, on both pages, 
   assert.strictEqual(tile.decls.get("margin"), "-1px 0 0 -1px");
   assert.strictEqual(tile.decls.get("box-shadow"), "inset 1px 0 0 var(--line), inset 0 1px 0 var(--line)");
   assert.ok(![...row.decls.values(), ...tile.decls.values()].some((v) => /color-mix/.test(v)));
-  // The query is answered by the container the row sits in: Analytics' body (which a container already), Audit's scroller.
+  // The query is answered by the container the row sits in: Analytics' body.
   assert.strictEqual(decls(ANP + " #analytics-body").get("container-type"), "inline-size");
-  assert.strictEqual(decls(AU + " > .au-scroll").get("container-type"), "inline-size");
-  assert.strictEqual(decls(AU + " > .au-scroll").get("flex"), "1 1 0", "making it a container leaves it the scroller it was");
   // The labels still ellipsize with their full text in title (the tiles are narrower, not taller).
-  assert.strictEqual(decls(AU + " .kpi-label").get("text-overflow"), "ellipsis");
   assert.strictEqual(decls(ANP + " .kpi-label").get("white-space"), "nowrap");
   // Outside a container there is no wrap rule: the kit's row, tiles and hairline are the wide layout.
-  assert.ok(!BASE_RULES.some((r) => parts(r.selector).some((x) => x.startsWith(AU + " .kpi-row") || x.startsWith(ANP + " .kpi-row"))), "the wrap lives in the query alone");
+  assert.ok(!BASE_RULES.some((r) => parts(r.selector).some((x) => x.startsWith(ANP + " .kpi-row"))), "the wrap lives in the query alone");
   assert.strictEqual(decls(".kpi + .kpi").get("box-shadow"), "inset 1px 0 0 var(--line)");
 });
 
@@ -3456,11 +3494,11 @@ test("phone Cost drivers: a name is text, a newline stays one text node", () => 
   assert.ok(!allNodes(root).some((n) => n.tag === "b" || n.innerHTML));
 });
 
-test("phone Sessions: the page's eight columns and the same cells; a row is not clickable", () => {
-  const phone = phoneView("anSessions"), page = pageView("anSessions");
-  const pageTbl = tableOf(page.root.elements[1].elements[0]);
+test("phone Sessions keeps its eight columns (the page's table is the desktop's); a row is not clickable", () => {
+  const phone = phoneView("anSessions");
   const tbl = nodesOf(phone.root, "table")[0];
-  assert.deepStrictEqual(cellsOf(tbl), [pageTbl.head.map((t) => t.textContent), ...pageTbl.rows.map((r) => r.map((c) => c.textContent))]);
+  assert.deepStrictEqual(cellsOf(tbl)[0], ["Session", "Last day", "Workspace", "Where", "Branch", "Model", "Prompts", "API value"]);
+  assert.strictEqual(cellsOf(tbl).length, 5);
   assert.deepStrictEqual(tbl.elements[0].elements.map((t) => t.className), ["", "", "", "", "", "", "num", "num"]);
   assert.deepStrictEqual(tbl.elements[1].elements.map((c) => c.textContent), ["3d6b98e8", "2026-10-31", "acme-api", "box · prd", "feat/370-rework", "mixed", "11", "$121"]);
   const all = allNodes(phone.root);

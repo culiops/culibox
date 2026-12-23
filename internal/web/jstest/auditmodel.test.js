@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel } =
+const { auditQuery, auditCsvHref, auditRowView, auditFacts, auditCounts, auditEmpty, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel } =
   require("../static/auditmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -237,26 +237,47 @@ test("auditWhatRuns: a missing what is an empty plain run, and a missing event d
   assert.deepStrictEqual(auditWhatRuns(null).map((r) => [r.text, r.id]), [["", false]]);
 });
 
-test("auditKpis: five tiles, labelled as the frame has them, numbers grouped", () => {
-  const k = auditKpis({ issued: 2180, refused: 6, elevations: 3, egress_allowed: 1234567, egress_denied: 0 });
-  assert.deepStrictEqual(k.map((x) => x.label),
-    ["Credentials issued", "Refused", "Write elevations", "Egress allowed", "Egress denied"]);
-  assert.deepStrictEqual(k.map((x) => x.n), ["2,180", "6", "3", "1,234,567", "0"]);
+// The tiles went (UI simplify slice E): every number they gave is now either a filter's own count or plain text beside
+// the filters, so nothing is lost. A count is the filter's list Total (summary.counts), never a tile's number.
+const SUM = { issued: 2180, refused: 6, elevations: 3, egress_allowed: 1234567, egress_denied: 1,
+  counts: { all: 9000, credentials: 2200, elevations: 7, egress: 6000, settings: 793 } };
+
+test("auditFacts: every former tile number, in words, grouped; refused is one number whose title says what was", () => {
+  const f = auditFacts(SUM);
+  assert.deepStrictEqual(f.map((x) => x.text), ["2,180 credentials issued", "3 write elevations", "7 refused", "1,234,567 connections allowed"]);
+  assert.deepStrictEqual(f.map((x) => x.title), [undefined, undefined, "6 requests, 1 connection", undefined]);
+  assert.deepStrictEqual(auditFacts({ issued: 1, refused: 1, elevations: 1, egress_allowed: 1, egress_denied: 0 }).map((x) => x.text),
+    ["1 credential issued", "1 write elevation", "1 refused", "1 connection allowed"]);
+  assert.deepStrictEqual(auditFacts({ issued: 0, refused: 0, elevations: 0, egress_allowed: 0, egress_denied: 0 }).map((x) => x.text),
+    ["0 refused"], "a zero is left out, except what was refused");
 });
 
-// Red only for write (digest-design §B5, §B9): the Write elevations value, and only above zero. Refused and Egress
-// denied are containment working, so they are never bad, whatever their count.
-test("auditKpis: only Write elevations above zero is bad", () => {
-  const bad = (s) => auditKpis(s).map((x) => x.bad === true);
-  assert.deepStrictEqual(bad({ issued: 37, refused: 2, elevations: 2, egress_allowed: 1284, egress_denied: 20 }), [false, false, true, false, false]);
-  assert.deepStrictEqual(bad({ issued: 1, refused: 9, elevations: 0, egress_allowed: 1, egress_denied: 9 }), [false, false, false, false, false]);
-  assert.deepStrictEqual(bad(null), [false, false, false, false, false]);
-  assert.deepStrictEqual(bad({}), [false, false, false, false, false]);
-  assert.strictEqual(auditKpis({ elevations: 1 })[2].bad, true);
+// Red only for write (digest-design §B5): a refusal or a denial is containment working.
+test("auditFacts: only write elevations above zero is red; a refusal never is", () => {
+  assert.deepStrictEqual(auditFacts(SUM).map((x) => x.bad === true), [false, true, false, false]);
+  assert.ok(auditFacts({ issued: 1, refused: 9, elevations: 0, egress_allowed: 1, egress_denied: 9 }).every((x) => !x.bad));
 });
 
-test("auditKpis: a missing summary is dashes, not zeros", () => {
-  assert.deepStrictEqual(auditKpis(null).map((x) => x.n), ["—", "—", "—", "—", "—"]);
+test("auditFacts and auditCounts: no summary is nothing, never a zero", () => {
+  assert.deepStrictEqual(auditFacts(null), []);
+  assert.deepStrictEqual(auditCounts(null), {});
+  assert.deepStrictEqual(auditCounts({ issued: 1 }), {});
+  assert.deepStrictEqual(auditFacts({}).map((x) => x.text.split(" ")[0]), ["\u2014", "\u2014", "\u2014", "\u2014"], "not sent is unknown, not zero");
+});
+
+test("auditCounts: one grouped count per filter key, \"\" for All", () => {
+  assert.deepStrictEqual(auditCounts(SUM), { "": "9,000", credentials: "2,200", elevations: "7", egress: "6,000", settings: "793" });
+});
+
+test("auditEmpty: one sentence and the next longer range, none at the longest", () => {
+  assert.deepStrictEqual(auditEmpty({ range: "24h", filter: "", session: "" }),
+    { text: "Nothing recorded in the last 24 hours.", next: "7d", button: "Show 7 days" });
+  assert.deepStrictEqual(auditEmpty({ range: "7d", filter: "egress", session: "" }),
+    { text: "No egress events in the last 7 days.", next: "30d", button: "Show 30 days" });
+  assert.deepStrictEqual(auditEmpty({ range: "30d", filter: "credentials", session: "s1" }),
+    { text: "No credential events for this session in the last 30 days.", next: "", button: "" });
+  assert.strictEqual(auditEmpty({ range: "7d", filter: "elevations" }).text, "No elevation events in the last 7 days.");
+  assert.strictEqual(auditEmpty({ range: "7d", filter: "settings" }).text, "No settings changes in the last 7 days.");
 });
 
 test("auditFootText and auditPolicyText", () => {
@@ -288,7 +309,7 @@ test("the entry points all call openAudit; the Access card links to it", () => {
 
 test("index.html carries the page markup and loads both scripts after accesstab.js", () => {
   const html = read("index.html");
-  for (const id of ["au-csv", "au-esc", "au-filters", "au-session", "au-range", "au-scroll", "au-kpis", "au-table", "au-body", "au-foot", "au-count", "au-more", "au-policy"]) {
+  for (const id of ["au-csv", "au-esc", "au-filters", "au-session", "au-range", "au-scroll", "au-facts", "au-head", "au-table", "au-body", "au-foot", "au-count", "au-more", "au-policy"]) {
     assert.ok(html.includes('id="' + id + '"'), id);
   }
   assert.match(html, /<dialog id="audit-page" aria-label="Audit">/);

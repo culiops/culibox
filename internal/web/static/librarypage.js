@@ -129,17 +129,112 @@ function libpEntryOf(kind, name) {
   return libState.entries.find((e) => e && e.kind === kind && e.name === name) || { kind, name };
 }
 
-// libpRow: one <tbody class="crow"> per entry, its five cells. A folder has no version and no update state: its row is its own.
-function libpRow(r, kind) {
+// libDesk: the desktop's own layout (one line for empty kinds, no From column of one value, the tools' fold). At 700px and below
+// the page is as before.
+function libDesk() {
+  return typeof drawerDesktop !== "function" || drawerDesktop();
+}
+
+const LIB_FROM_HEAD = "From CuliBox, updated with it"; // said once, by the section head, in place of the From column
+const LIB_NONE = "None added yet.";
+const LIB_ADD_SOMEWHERE = "Add from somewhere else\u2026";
+const LIB_ADD_MACHINE = "Add from this machine\u2026";
+// The kinds that share one line while they have nothing.
+const LIB_NONE_KINDS = ["skill", "plugin", "folder"];
+
+// --- the Add menu (the page head's, and the empty kinds' line) ------------------------------------------------------------
+// The pattern is Credentials' head menu (credAddMenuAttach): kitMenuButton rows, kitMenuKeys for the arrows, Esc closes and gives
+// focus back to the trigger without also closing the page, a click elsewhere closes.
+let libpMenu = null; // the open menu, { wrap, btn, pop }
+let libpMenuWired = false;
+
+function libpMenuClose(refocus) {
+  if (!libpMenu) return;
+  const m = libpMenu;
+  libpMenu = null;
+  m.pop.hidden = true;
+  m.btn.setAttribute("aria-expanded", "false");
+  if (refocus) m.btn.focus();
+}
+
+// libpMenuAttach(btn, label, items): wrap `btn`, which must have a parent, and give it a menu of [{label, run}].
+function libpMenuAttach(btn, label, items) {
+  libpMenuClose(false);
+  const wrap = libpEl("div", "lib-addmenu");
+  btn.parentElement.insertBefore(wrap, btn);
+  const pop = libpEl("div", "menu");
+  pop.setAttribute("role", "menu");
+  pop.setAttribute("aria-label", label);
+  pop.hidden = true;
+  for (const it of items) {
+    // Focus goes to the trigger first: a dialog the row opens gives focus back to it.
+    pop.appendChild(kitMenuButton(it.label, "", false, () => { libpMenuClose(true); it.run(); }));
+  }
+  wrap.append(btn, pop);
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("aria-expanded", "false");
+  btn.onclick = () => {
+    const open = libpMenu && libpMenu.wrap === wrap;
+    libpMenuClose(false);
+    if (open) return;
+    libpMenu = { wrap, btn, pop };
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    const first = pop.querySelector(".menu-item");
+    if (first) first.focus();
+  };
+  wrap.addEventListener("keydown", (ev) => {
+    if (!libpMenu || libpMenu.wrap !== wrap) return;
+    if (ev.key === "Escape") { ev.preventDefault(); libpMenuClose(true); return; }
+    kitMenuKeys(pop, ev);
+  });
+  if (!libpMenuWired && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    libpMenuWired = true;
+    document.addEventListener("click", (ev) => { if (libpMenu && !libpMenu.wrap.contains(ev.target)) libpMenuClose(false); });
+  }
+}
+
+// libpAddMenuAttach: both ways to add, on a trigger (settingshead.js hands it the head's).
+function libpAddMenuAttach(btn) {
+  if (!btn || !btn.parentElement || btn.parentElement.classList.contains("lib-addmenu")) return;
+  libpMenuAttach(btn, "Add to the library", [
+    { label: LIB_ADD_SOMEWHERE, run: () => libpAddStart() },
+    { label: LIB_ADD_MACHINE, run: () => libhAddStart() },
+  ]);
+}
+
+// libpNone: the one line for the kinds with nothing in them, naming only those. `note`: the updates-off line, when Skills is one.
+function libpNone(groups, note) {
+  const sec = libpEl("section", "sec ctab-sec lib-none");
+  sec.dataset.group = "none";
+  const names = groups.map((g, i) => (i ? g.title.toLowerCase() : g.title));
+  const title = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0];
+  sec.setAttribute("aria-label", title);
+  const row = libpEl("div", "lib-none-row");
+  const text = libpEl("div", "lib-none-t");
+  text.append(libpEl("b", null, title), libpEl("span", "t-sm muted", LIB_NONE));
+  if (note) text.appendChild(libpEl("span", "t-sm muted", note));
+  const b = libpEl("button", "btn btn-sm lib-none-add", "Add");
+  b.type = "button";
+  b.setAttribute("aria-label", "Add to the library");
+  row.append(text, b);
+  if (libpHostAvailable()) libpAddMenuAttach(b);
+  else b.onclick = () => libpAddStart();
+  sec.appendChild(row);
+  return sec;
+}
+
+// libpRow: one <tbody class="crow"> per entry, its five cells (four without From). A folder has no version and no update state: its row is its own.
+function libpRow(r, kind, noFrom) {
   const entry = libpEntryOf(kind, r.name);
   if (kind === "folder") return libfRow(r, entry);
-  if (kind === "tool") return libtRowNode(r, entry);
+  if (kind === "tool") return libtRowNode(r, entry, noFrom);
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
   // An added skill or plugin carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
   const upd = kind === "skill" || kind === "plugin" ? libuCell(entry, Date.now()) : null;
   tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
-  tr.appendChild(libpCell({ text: r.from }));
+  if (!noFrom) tr.appendChild(libpCell({ text: r.from }));
   // A copy from this machine says "copied <date>" (Q3), which is wider than the column: only that cell wraps (R14, desktop.css).
   tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted, cls: r.versionWrap ? "lib-copied" : "" }));
   tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
@@ -166,9 +261,10 @@ function libpRow(r, kind) {
 }
 
 // libpTable: the group's table with one colgroup for the head and every row (desktop.css writes the column shares on it).
-function libpTable(rows, kind) {
+function libpTable(rows, kind, noFrom) {
   const table = libpEl("table", "ctab tbl");
-  const columns = kind === "folder" ? LIBF_COLUMNS : LIB_COLUMNS;
+  const columns = kind === "folder" ? LIBF_COLUMNS : LIB_COLUMNS.filter((c) => !(noFrom && c === "From"));
+  if (noFrom) table.className += " lib-nofrom";
   const cols = libpEl("colgroup");
   for (let i = 0; i < columns.length; i++) cols.appendChild(libpEl("col"));
   table.appendChild(cols);
@@ -180,7 +276,14 @@ function libpTable(rows, kind) {
     tr.appendChild(th);
   }
   table.appendChild(libpEl("thead")).appendChild(tr);
-  for (const r of rows) table.appendChild(libpRow(r, kind));
+  // The tools' table shows a few, then "N more" (librarytools.js).
+  const split = kind === "tool" && libDesk() && typeof libtSplit === "function" ? libtSplit(rows) : { shown: rows, folded: [] };
+  for (const r of split.shown) table.appendChild(libpRow(r, kind, noFrom));
+  if (split.folded.length) {
+    const folded = split.folded.map((r) => libpRow(r, kind, noFrom));
+    table.appendChild(libtMoreRow(split.folded, folded, columns.length));
+    for (const tb of folded) table.appendChild(tb);
+  }
   return table;
 }
 
@@ -195,9 +298,12 @@ function libpSection(g, rows, note) {
   title.appendChild(uiIcon(g.glyph, { size: 16 }));
   title.appendChild(document.createTextNode(g.title));
   h.append(title, libpEl("span", "chip tnum", String(rows.length)));
+  const noFrom = libDesk() && g.kind !== "folder" && rows.length > 0 && rows.every((r) => r.from === LIB_FROM_SHIPPED);
+  if (noFrom) h.appendChild(libpEl("span", "lib-from t-sm muted", LIB_FROM_HEAD));
   sec.appendChild(h);
-  if (note) sec.appendChild(libpEl("p", "lib-headnote", note));
-  sec.appendChild(libpTable(rows, g.kind));
+  // The MCP and Tools lines say what the head now says; the Skills line is about the updates check and stays.
+  if (note && !(noFrom && (g.kind === "mcp" || g.kind === "tool"))) sec.appendChild(libpEl("p", "lib-headnote", note));
+  sec.appendChild(libpTable(rows, g.kind, noFrom));
   return sec;
 }
 
@@ -216,14 +322,48 @@ function renderLibrary(view) {
   // wired (`updates` is in the answer); under Tools always.
   const up = libState.updates;
   const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up), tools: typeof LIBT_HEAD === "string" ? LIBT_HEAD : "" };
-  const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind), notes[g.key]));
+  const nodes = [];
+  const none = [];
+  for (const g of LIB_GROUPS) {
+    const rows = libRowsFor(libState.entries, g.kind);
+    if (!rows.length && libDesk() && LIB_NONE_KINDS.includes(g.kind)) none.push(g);
+    else nodes.push(libpSection(g, rows, notes[g.key]));
+  }
   const appRows = libRowsFor(libState.entries, LIB_APPS_GROUP.kind);
   if (appRows.length) nodes.push(libpSection(LIB_APPS_GROUP, appRows, ""));
+  if (none.length) nodes.push(libpNone(none, none.some((g) => g.kind === "skill") ? notes.skills : ""));
+  const held = libDesk() ? libpHeldFocus(body) : "";
   body.replaceChildren(...nodes);
+  if (held) libpRestoreFocus(body, held);
   // The head was painted before the answer came: draw it again when the answer changes whether its second button is there.
   if (libState.fromHost !== hadHostButton && typeof paintSettingsHead === "function") paintSettingsHead("library");
   // A check of a download that the list names, and an install to follow (librarytools.js).
   if (typeof libtAfterRender === "function") libtAfterRender(v);
+}
+
+// libpFocusKey: what names a button of the page across a repaint: its section, its tool and its accessible name ("N more" by its
+// class: its number may change).
+function libpFocusKey(body, el) {
+  let group = "";
+  let tool = "";
+  for (let n = el; n && n !== body; n = n.parentElement) {
+    group = group || n.getAttribute("data-group") || "";
+    tool = tool || n.getAttribute("data-tool") || "";
+  }
+  const name = el.classList.contains("lib-more-t") ? "more" : el.getAttribute("aria-label") || el.textContent;
+  return [group, tool, name].join("|");
+}
+
+// libpHeldFocus: the key of the focused button in the body, "" when focus is elsewhere.
+function libpHeldFocus(body) {
+  const at = document.activeElement;
+  if (!at || at === body || typeof body.contains !== "function" || !body.contains(at)) return "";
+  return libpFocusKey(body, at);
+}
+
+function libpRestoreFocus(body, key) {
+  const to = Array.from(body.querySelectorAll("button")).find((b) => libpFocusKey(body, b) === key);
+  if (to) to.focus({ preventScroll: true });
 }
 
 // libpHostAvailable: the page's head draws "Add from this machine…" only when the server says it can (GET /api/library from_host).

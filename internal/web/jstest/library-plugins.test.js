@@ -220,7 +220,7 @@ test("loadLibrary draws Plugins as the third section with its glyph, count and r
   const p = page({ api: L.api });
   await p.lex("loadLibrary")();
   const secs = p.body.children.filter((n) => n.tag === "section");
-  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools"]);
+  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "tools", "none"]);
   const sec = secs[2];
   assert.strictEqual(sec.getAttribute("aria-label"), "Plugins");
   const h2 = sec.children[0].children[0];
@@ -236,10 +236,10 @@ test("loadLibrary draws Plugins as the third section with its glyph, count and r
   assert.match(sub.textContent, /^Claude Code plugin · Checks a release/);
   assert.deepStrictEqual(tr.children[4].querySelectorAll("button").map((b) => b.textContent), ["View", "Remove…"]);
   assert.strictEqual(tr.children[3].textContent, "infra-prod");
-  // An empty Plugins table still shows, like the other two.
+  // UI simplify slice E: empty Plugins is named on the empty kinds' line, not drawn as a table.
   const empty = page({ api: async () => ({ entries: [] }) });
   return empty.lex("loadLibrary")().then(() => {
-    assert.deepStrictEqual(empty.body.children.filter((n) => n.tag === "section").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools"]);
+    assert.deepStrictEqual(empty.body.children.filter((n) => n.tag === "section").map((s) => s.getAttribute("data-group")), ["mcp", "tools", "none"]);
   });
 });
 

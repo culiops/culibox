@@ -1,7 +1,7 @@
 "use strict";
 
 // The Audit page's pure model (spec §5.8, "Prove"): the query the page sends,
-// how one audit row reads, the KPI tiles and the footer texts. Descriptive only:
+// how one audit row reads, the numbers beside the filters, the empty sentence and the footer texts. Descriptive only:
 // every word shown is one the server returned. DOM wiring lives in auditpage.js.
 //
 // Classic script: accTone is a browser global from accessmodel.js; under node it
@@ -135,23 +135,62 @@ function auditWhatRuns(ev) {
   return [{ text: String(e.what || ""), id: false }];
 }
 
-const AUD_KPI_LABELS = [
-  ["issued", "Credentials issued"], ["refused", "Refused"], ["elevations", "Write elevations"],
-  ["egress_allowed", "Egress allowed"], ["egress_denied", "Egress denied"],
+// The numbers beside the filters: what the five tiles gave that is not some filter's own count. [field, one, many]. A zero is not
+// worth its words, except for what was refused: that one always says something.
+const AUD_FACTS = [
+  ["issued", "credential issued", "credentials issued"], ["elevations", "write elevation", "write elevations"],
+  ["refused", "refused", "refused"], ["egress_allowed", "connection allowed", "connections allowed"],
 ];
 
-// auditKpis: the five tiles. No summary yet (or a failed read) is a dash, never
-// a zero that would pass for a measurement. bad marks the one red value: write
-// elevations above zero. A refusal or a denial is containment working, so it is
-// never bad, whatever its count (digest-design §B5).
-function auditKpis(summary) {
-  return AUD_KPI_LABELS.map(([k, label]) => {
-    const v = summary ? summary[k] : undefined;
-    const known = Number.isFinite(v);
-    const tile = { n: known ? v.toLocaleString("en-US") : "—", label };
-    if (k === "elevations" && known && v > 0) tile.bad = true;
-    return tile;
-  });
+// auditFacts: those numbers as words. No summary (not read yet, or a failed read) is nothing, never a zero that would pass
+// for a measurement; a field the server did not send is a dash. bad marks the one red number: write elevations above zero. A
+// refusal is containment working, so it is never bad, whatever its count (digest-design §B5). Refused counts requests and
+// connections; its title says how many of each.
+function auditFacts(summary) {
+  if (!summary) return [];
+  const known = (v) => Number.isFinite(v);
+  const num = (v) => (known(v) ? v.toLocaleString("en-US") : "\u2014");
+  const out = [];
+  for (const [k, one, many] of AUD_FACTS) {
+    const both = k === "refused" ? [summary.refused, summary.egress_denied] : null;
+    const v = both ? (both.every(known) ? both[0] + both[1] : NaN) : summary[k];
+    if (v === 0 && !both) continue;
+    const fact = { text: num(v) + " " + (v === 1 ? one : many) };
+    if (both) fact.title = num(both[0]) + (both[0] === 1 ? " request, " : " requests, ") + num(both[1]) + (both[1] === 1 ? " connection" : " connections");
+    if (k === "elevations" && v > 0) fact.bad = true;
+    out.push(fact);
+  }
+  return out;
+}
+
+// auditCounts: each filter's own count, by the filter's key ("" is All). Empty when the summary has none.
+function auditCounts(summary) {
+  const c = summary && summary.counts;
+  const out = {};
+  if (!c) return out;
+  for (const [key, field] of [["", "all"], ["credentials", "credentials"], ["elevations", "elevations"], ["egress", "egress"], ["settings", "settings"]]) {
+    if (Number.isFinite(c[field])) out[key] = c[field].toLocaleString("en-US");
+  }
+  return out;
+}
+
+const AUD_RANGE_WORDS = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" };
+const AUD_NEXT_RANGE = { "24h": "7d", "7d": "30d" };
+const AUD_EMPTY_WHAT = {
+  "": "Nothing recorded", credentials: "No credential events", elevations: "No elevation events",
+  egress: "No egress events", settings: "No settings changes",
+};
+
+// auditEmpty: the one sentence of an empty range, and the next longer range with its button ("" at the longest).
+function auditEmpty(state) {
+  const s = state || {};
+  const range = AUD_RANGE_WORDS[s.range] ? s.range : "7d";
+  const next = AUD_NEXT_RANGE[range] || "";
+  return {
+    text: (AUD_EMPTY_WHAT[s.filter || ""] || AUD_EMPTY_WHAT[""]) + (s.session ? " for this session" : "") + " in the last " + AUD_RANGE_WORDS[range] + ".",
+    next,
+    button: next ? "Show " + AUD_RANGE_WORDS[next] : "",
+  };
 }
 
 function auditFootText(shown, total) {
@@ -163,5 +202,5 @@ function auditPolicyText(days) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel };
+  module.exports = { auditQuery, auditCsvHref, auditRowView, auditFacts, auditCounts, auditEmpty, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel };
 }

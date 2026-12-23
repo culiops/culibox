@@ -318,9 +318,10 @@ function createWsPicker(opts) {
   function checkPath(path, delay) {
     checkCancel();
     if (!checking()) return;
-    o.onCheck(null);
-    if (!path || path.charAt(0) !== "/") return;
     const mine = checkSeq;
+    o.onCheck(null);
+    if (mine !== checkSeq) return; // clearing the answer moved the folder, and that asked about the new one
+    if (!path || path.charAt(0) !== "/") return;
     const run = async () => {
       checkTimer = null;
       let data = null;
