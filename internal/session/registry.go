@@ -557,6 +557,9 @@ func (m *Manager) boundTranscript(id string) (located, bool) {
 		return l, false
 	}
 	l.path = filepath.Join(claudeDir, "projects", projectSlug(filepath.Clean(l.cwd)), sid+".jsonl")
+	if p := m.movedChatPath(claudeDir, home, l.path); p != "" {
+		l.path = p
+	}
 	return l, true
 }
 

@@ -1,6 +1,7 @@
 package clone
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -512,5 +513,41 @@ func TestNotesHomeMatchingAHostEditNeverRenewsOwnership(t *testing.T) {
 	}
 	if got := f.hostRead(t, "fact.box.md"); got != "box overwrite\n" {
 		t.Errorf("fact.box.md = %q", got)
+	}
+}
+
+// Combined accounts: the box keeps the key it had under its old account, and its
+// memory source becomes the default one. The ledger under that key says which
+// notes are home, so none comes a second time, and a new one still does.
+func TestNotesHomeOnceAfterTheAccountIsCombined(t *testing.T) {
+	t.Parallel()
+	f := memFixture(t)
+	e := f.env(t)
+	e.DataDir = t.TempDir()
+	acct := t.TempDir()
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{Account: "claude-box", AcctDir: acct}); err != nil {
+		t.Fatal(err)
+	}
+	boxMem := f.convMemory("claude-box")
+	mustWrite(t, filepath.Join(boxMem, "n.md"), "a note\n")
+	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 1 || r.Error != "" {
+		t.Fatalf("first run: %+v", r)
+	}
+	// The merge brings the account's memory into the default one.
+	def := filepath.Join(f.mem, memRel(f.of))
+	mustWrite(t, filepath.Join(def, "n.md"), mustRead(t, filepath.Join(acct, memRel(f.of), "n.md")))
+
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{Account: "claude-box"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := readMemRecord(e.DataDir, f.key("claude-box")); err != nil || rec.Source != def || rec.Notes["n.md"].Host != "n.md" {
+		t.Fatalf("record = %+v %v", rec, err)
+	}
+	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 0 || r.Error != "" {
+		t.Fatalf("the note came home again: %+v", r)
+	}
+	mustWrite(t, filepath.Join(boxMem, "new.md"), "another\n")
+	if r := NotesHome(e.DataDir, f.state, f.dir); r.Copied != 1 || mustRead(t, filepath.Join(def, "new.md")) != "another\n" {
+		t.Fatalf("a new note: %+v", r)
 	}
 }

@@ -938,6 +938,8 @@ type Info struct {
 	// Account is the agent account the session runs under; empty for the
 	// default account, so a default session's wire shape is unchanged.
 	Account string `json:"account,omitempty"`
+	// ConfigDir is Session.ConfigDir, a host path: never on the wire.
+	ConfigDir string `json:"-"`
 	// AWS is the binding the session was spawned with; nil (absent) for an
 	// unbound session, so its wire shape is unchanged.
 	AWS *AWSInfo `json:"aws,omitempty"`
@@ -1046,11 +1048,20 @@ type Session struct {
 	// mounts over its projects dir (box.ConversationsKey, #330), "" when it
 	// mounts none: a host session, or a box from before the folder. Recorded
 	// at spawn so a profile renamed or removed later does not lose it. Set
-	// before publication, never mutated.
+	// before publication; rekeyEnded changes an ended session's, under m.mu and
+	// s.mu.
 	transcriptKey string
-	Runtime       string // box | host; immutable for the session's lifetime
-	Box           string // container name for a boxed session; "" on the host tier
-	Bin           string // resolved agent binary (for claude-only features like usage)
+	// stateAccount is the account name the box's keys were hashed with when it
+	// is not Account ("" = it is): see stateAccountFor. Set before publication,
+	// never mutated.
+	stateAccount string
+	// canonAccount maps Account to the name to show (Manager.canonicalAccount);
+	// nil shows it as it is. Set before publication, never mutated.
+	canonAccount func(string) string
+
+	Runtime string // box | host; immutable for the session's lifetime
+	Box     string // container name for a boxed session; "" on the host tier
+	Bin     string // resolved agent binary (for claude-only features like usage)
 	// ParentID is the session this is a companion shell of. Written before
 	// publication and by relink under s.mu; read under s.mu once published.
 	ParentID string
@@ -1058,7 +1069,8 @@ type Session struct {
 	// ConfigDir is that account's config dir, set only for a host-tier session
 	// under a non-default account: a boxed session's config lives in its box,
 	// and the default account's dir is never ours to record. Both are set
-	// before publication and never mutated.
+	// before publication. ChatMoved clears an ended session's ConfigDir, under
+	// m.mu and s.mu; Account is never mutated.
 	Account   string
 	ConfigDir string
 	// AWS is the binding the session was spawned with; immutable, read without
@@ -1220,6 +1232,9 @@ type Session struct {
 	// restarting latches the first Restart of an exited session, so a double
 	// click cannot start two replacements. Guarded by mu.
 	restarting bool
+	// chatMoving: that Restart waits for the chat to leave the old account
+	// folder, so the restart alone does not keep the chat in use (moveChat).
+	chatMoving bool
 	// reopening and reopenErr belong to "Reopen all" (reopen.go): queued and not
 	// yet done, and why the last reopen of this row failed (guarded by mu).
 	reopening bool
@@ -1779,13 +1794,17 @@ func (s *Session) Exited() bool {
 
 // Info returns a listing snapshot.
 func (s *Session) Info() Info {
+	acct := s.Account
+	if s.canonAccount != nil {
+		acct = s.canonAccount(acct)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	activity := statusDetached
 	if s.status != statusDetached {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
-	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
+	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: acct, ConfigDir: s.ConfigDir, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
 	if s.stopped {
 		in.Stopped = true
 		t := s.stoppedAt
@@ -2045,6 +2064,9 @@ type Manager struct {
 	bundles   Bundles       // nil = boxed sessions run without user config
 	library   LibraryHooks  // nil = no box mounts the Library and no session gets Library content
 	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
+	// personal is what the account store says of the combined account
+	// (SetPersonal); nil = nothing is combined.
+	personal atomic.Pointer[PersonalHooks]
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -2568,6 +2590,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if runtime != config.RuntimeBox {
 			cfgDir = acct.ConfigDir
 		}
+	} else if runtime != config.RuntimeBox {
+		// Here, not in Restart: the account is only sure once it is resolved.
+		if err := m.moveChatFirst(spec.Resume); err != nil {
+			return nil, err
+		}
 	}
 
 	// An AWS binding runs only through the broker: in a box, or on the host
@@ -3078,6 +3105,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 	}
 
+	// boxAcct is the name the box and the clone's memory are keyed with.
+	boxAcct := acctName
+	if runtime == config.RuntimeBox && acct.IsDefault {
+		m.mu.Lock()
+		boxes, bundled := m.boxes, m.bundles != nil && acct.InheritPersonal
+		m.mu.Unlock()
+		boxAcct = m.stateAccountFor(boxes, spec, oldBoxKey(bs, cl, ctxPaths, importsOff && bundled), hasElevate(binding, awsConns))
+	}
+
 	// The clone is made (or verified) on the host only after every cheap
 	// refusal above, and before the box exists: Wrap's mounts are fixed at
 	// container start. Creating a repo copy can take minutes; the error is
@@ -3094,8 +3130,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		stop := st.mark("clone-prepare")
 		var mem CloneMemory
 		if !acct.IsDefault {
-			mem = CloneMemory{Account: acctName, Dir: acct.ConfigDir, Inherit: acct.InheritPersonal}
+			mem = CloneMemory{Dir: acct.ConfigDir, Inherit: acct.InheritPersonal}
 		}
+		mem.Account = boxAcct
 		cm, created, err := ch.Prepare(cctx, *cl, mem)
 		stop()
 		cancel()
@@ -3305,7 +3342,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		spawnBoxes = boxes
 		// Profile is not identity: it names the conversations folder a box this
 		// spawn creates mounts (#330), shared by the profile's boxes in this folder.
-		key := box.BoxKey{Account: acctName, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: spec.Agent, CopyDir: copyDir, Resolved: boxMount}
+		key := box.BoxKey{Account: boxAcct, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: spec.Agent, CopyDir: copyDir, Resolved: boxMount}
 		// The bypass option the user chose for the profile or this spawn is the
 		// consent: the box home it creates pre-accepts the warning that nothing
 		// would answer in an unattended session. Not tied to the bundle or the
@@ -3331,7 +3368,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			// the name asked for here, before the broker mount is built. Wrap must
 			// then report this same name (checked below), or the spawn is refused.
 			key.Binding = bs.Hash()
-			if (binding != nil && binding.Elevate != nil) || slices.ContainsFunc(awsConns, func(c config.AWSConnection) bool { return c.Elevate != nil }) {
+			if hasElevate(binding, awsConns) {
 				// An elevatable binding (or any elevatable connection) gets a box of its own (M3b §7.1):
 				// processes in a shared box can read each other's broker token
 				// from /proc, and an elevated token must not be readable by
@@ -3817,6 +3854,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	}
 	// Outside m.mu: it waits on a store lock and reads the disk, and every Get/List needs m.mu.
 	keptNew := takeKeptNews(spawnBoxes, transcriptKey)
+	// The accounts can be combined while a spawn runs: the record never starts
+	// with the old name, and the box keeps the name it was made with.
+	recAcct, stateAcct := m.canonicalAccount(acctName), ""
+	if runtime == config.RuntimeBox && boxAcct != recAcct {
+		stateAcct = boxAcct
+	}
 	m.mu.Lock()
 	// Uniqueness is resolved in the SAME critical section that inserts
 	// m.sessions[id] below, so two concurrent spawns can never both win the
@@ -3841,7 +3884,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	sess.Runtime = runtime
 	sess.Box = boxName
 	sess.Bin = bin
-	sess.Account = acctName
+	sess.Account, sess.stateAccount, sess.canonAccount = recAcct, stateAcct, m.canonicalAccount
 	sess.accountToken = runtime == config.RuntimeBox && envNames.AccountToken
 	sess.ConfigDir = cfgDir
 	sess.AWS = binding
@@ -3899,7 +3942,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: acctName, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
 	}
@@ -5186,10 +5229,10 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	} else if md.TranscriptKey == "" && runtime == config.RuntimeBox && md.Box != "" {
 		// A record from before #330: the key its profile's folder has (m.mu is
 		// held: m.boxes is read under it, as everywhere).
-		sess.transcriptKey = derivedTranscriptKey(m.boxes, sess.workspace, md.Account, md.Agent)
+		sess.transcriptKey = derivedTranscriptKey(m.boxes, sess.workspace, stateAccountOf(md.StateAccount, md.Account), md.Agent)
 	}
 	sess.Bin = bin
-	sess.Account = md.Account
+	sess.Account, sess.stateAccount, sess.canonAccount = md.Account, md.StateAccount, m.canonicalAccount
 	sess.accountToken = md.AccountToken
 	sess.ConfigDir = md.ConfigDir
 	sess.AWS = md.AWS
