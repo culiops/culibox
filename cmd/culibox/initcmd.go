@@ -412,8 +412,8 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		return 1
 	}
 	// The config goes to disk before the token step, so a stop there keeps the
-	// workspace answer. claude gets no account here: it is linked below, and
-	// only once the token is in the store.
+	// workspace answer. claude gets no account here: only an install that still
+	// has claude-box links it below, once the token is in the store.
 	target := initConfigTarget(a, src)
 	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib}
 	if !initConfigStep(u, target, edit) {
