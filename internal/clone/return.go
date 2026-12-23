@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -101,11 +102,12 @@ type ReturnRequest struct {
 	// check) before the ref moves; an error leaves that branch where it was.
 	BeforeOverride func(Override) error
 	// BringBack is the deleted work a person asked to have back: the deleted list
-	// never leaves out a branch of that name, or at that commit whatever it is
-	// now called, also when the entry of other deleted work covers it, and those
-	// go first. It is no override: they only fast-forward, and every history
-	// check applies. Their entries stay until the host has the commit. Ignored by
-	// ReturnDry.
+	// never leaves out a branch of that name, also when the entry of other
+	// deleted work covers it, and those go first. When the copy has no branch of
+	// that name at that commit, one other branch at the commit is brought the same
+	// way (takenByTip; ReturnResult.ByTip), and this run never merges it home.
+	// It is no override: they only fast-forward, and every history check applies.
+	// Their entries stay until the host has the commit. Ignored by ReturnDry.
 	BringBack []Asked
 	// Copies is the clone dirs of every private copy of Clone.Of, this one
 	// included. An entry of the deleted list goes once none of them needs it.
@@ -121,6 +123,9 @@ type ReturnRequest struct {
 type Asked struct{ Branch, Tip string }
 
 type ReturnResult struct {
+	// ByTip is, for each BringBack name that the copy no longer had at its
+	// commit, the branch taken in its place.
+	ByTip    map[string]string
 	At       time.Time
 	Base     string
 	Home     []string                   // "box/<branch>" refs moved this run
@@ -252,6 +257,13 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
 		} else {
 			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
+			// Work that came under a name no one asked for waits for a later
+			// run or a person: merging it on the click would act on a guess.
+			for _, b := range res.ByTip {
+				if slices.Contains(res.Home, "box/"+b) {
+					delete(tips, b)
+				}
+			}
 			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks, ToolDirs: r.ToolDirs, ToolDirsErr: r.ToolDirsErr}
 			if r.DataDir != "" {
 				// Another process (the CLI's fetch) may mark a tip while this run
@@ -375,9 +387,14 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 	// A branch a person named in this run: an Overwrite of a forced run, an
 	// AllowOldHistory with a hook to record it, a deleted branch asked back.
 	named := func(b string) bool {
+		for _, taken := range res.ByTip {
+			if taken == b {
+				return true
+			}
+		}
 		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
 			r.Mode != ReturnDry && (r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b) ||
-				slices.ContainsFunc(r.BringBack, func(a Asked) bool { return a.Branch == b || a.Tip == tips[b] }))
+				slices.ContainsFunc(r.BringBack, func(a Asked) bool { return a.Branch == b }))
 	}
 
 	// 2a. Which of them a person deleted here: they stay in the box. The list is
@@ -394,6 +411,9 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		case err != nil:
 			res.Warnings = append(res.Warnings, "could not read which branches were deleted here, so none was left out: "+sanitizeN(err.Error(), maxErrRunes))
 		case len(deleted) > 0:
+			if r.Mode != ReturnDry {
+				res.ByTip = takenByTip(r.BringBack, tips, deleted, bb)
+			}
 			missing := make([]string, len(todo))
 			for i, b := range todo {
 				missing[i] = tips[b]
@@ -551,6 +571,42 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 	}
 	return tips
+}
+
+// takenByTip picks, for each asked branch the copy does not have at its commit
+// under that name, the one branch brought in its place: the first by name at
+// that commit that is not itself on the deleted list, else the first by name.
+// Never main, master or the host's base: that would put deleted work on the
+// branch a person builds on. Result: asked name -> branch taken, nil for none.
+func takenByTip(asked []Asked, tips map[string]string, deleted []DeletedBranch, base string) map[string]string {
+	var taken map[string]string
+	names := slices.Sorted(maps.Keys(tips))
+	for _, a := range asked {
+		if tips[a.Branch] == a.Tip {
+			continue
+		}
+		pick := ""
+		for _, name := range names {
+			if tips[name] != a.Tip || name == "main" || name == "master" || name == base {
+				continue
+			}
+			if !slices.ContainsFunc(deleted, func(e DeletedBranch) bool { return e.Branch == name }) {
+				pick = name
+				break
+			}
+			if pick == "" {
+				pick = name
+			}
+		}
+		if pick == "" {
+			continue
+		}
+		if taken == nil {
+			taken = map[string]string{}
+		}
+		taken[a.Branch] = pick
+	}
+	return taken
 }
 
 // parseList reads the listing: complete lines only, each "<sha> refs/heads/<name>"

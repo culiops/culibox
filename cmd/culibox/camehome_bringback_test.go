@@ -50,7 +50,7 @@ func realBringBack(t *testing.T, branch string) (*deleteFix, string) {
 	if _, err := clone.EnsureClone(context.Background(), g, d.cl, home); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(d.bin, "-C", d.cl.Dir, "branch", "--no-track", branch, w.Tip).CombinedOutput(); err != nil {
+	if out, err := exec.Command(d.bin, "-C", d.cl.Dir, "update-ref", "refs/heads/"+branch, w.Tip).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	if err := clone.ResetBaseRecord(d.c.hooks.dataDir, d.cl.Dir, d.git(t, "rev-parse", "main")); err != nil {
@@ -100,5 +100,34 @@ func TestCameHomeBringBackThroughTheRealReturn(t *testing.T) {
 				t.Fatalf("list %v, deleted %v, last %+v", l, v.Deleted, v.Last)
 			}
 		})
+	}
+}
+
+// A renamed branch that was refused says why, under the name it has now.
+func TestCameHomeBringBackOfARenamedBranchSaysWhyItWasRefused(t *testing.T) {
+	d, tip := realBringBack(t, "renamed")
+	d.git(t, "branch", "box/renamed", d.git(t, "commit-tree", "-p", "main", "-m", "other", "main^{tree}"))
+	pressAndWait(t, d, tip)
+	d.c.mu.Lock()
+	defer d.c.mu.Unlock()
+	if l := d.c.last["cl"]; l == nil || !strings.HasPrefix(l.Error, "box/renamed did not come home: ") {
+		t.Fatalf("last %+v", l)
+	}
+}
+
+// The base branch is never taken by commit, so when only it holds the commit
+// nothing comes, and the note claims no more than that.
+func TestCameHomeBringBackWithOnlyTheBaseAtTheCommit(t *testing.T) {
+	d, tip := realBringBack(t, "main")
+	pressAndWait(t, d, tip)
+	v, err := d.c.Branches(context.Background(), "cl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.git(t, "for-each-ref", "refs/heads/box/main"); got != "" || len(d.listed(t)) != 1 {
+		t.Fatalf("box/main %q, list %v", got, d.listed(t))
+	}
+	if v.Last == nil || v.Last.Error != "box/w did not come home from cl's copy." {
+		t.Fatalf("last %+v", v.Last)
 	}
 }

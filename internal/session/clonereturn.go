@@ -178,6 +178,9 @@ type ReturnSummary struct {
 	// (#346): one note per branch, with the count and the record to read them
 	// from. Absent when nothing was flagged.
 	Flagged []HandbackNote `json:"flagged,omitempty"`
+	// ByTip is clone.ReturnResult.ByTip, for the page's note on a "Bring it
+	// back" that just ran; nothing keeps or sends it.
+	ByTip map[string]string `json:"-"`
 	// HostRun lists, for the branches that came home WITHOUT a Flagged note, how
 	// many files host tools run by themselves they change (#405), so the phone
 	// can show one line to the list. Sorted by branch; absent when none.

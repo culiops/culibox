@@ -727,10 +727,14 @@ func (c *cameHome) entryGone(of string, b web.CameHomeDelete) bool {
 // whyNotBack is the sentence for a run that ran and did not bring b.
 func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session.ReturnSummary) string {
 	ref := "box/" + b.Branch
-	for _, n := range sum.NotHome {
-		if n.Branch != b.Branch {
+	// The branch taken for its commit, when the run took one, is the one that
+	// holds the work: its reason comes before the asked name's.
+	for _, name := range []string{sum.ByTip[b.Branch], b.Branch} {
+		i := slices.IndexFunc(sum.NotHome, func(n session.NotHomeBranch) bool { return n.Branch == name })
+		if i < 0 {
 			continue
 		}
+		n := sum.NotHome[i]
 		why := n.Detail
 		if why == "" {
 			why = notBackWhy[n.Reason]
@@ -738,7 +742,7 @@ func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session
 		if why == "" {
 			why = n.Reason
 		}
-		return clone.Sanitize(ref + " did not come home: " + why)
+		return clone.Sanitize("box/" + name + " did not come home: " + why)
 	}
 	// The run did not list it, and neither the name nor the commit was in what
 	// it brought. Say only what is known: that cl's copy does not have the work
@@ -758,7 +762,11 @@ func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session
 	case nowhere:
 		return what + none
 	case again:
-		return what + " Press Bring it back again to try the other copy."
+		which := "the other copy"
+		if len(c.otherCopies(cl)) > 1 {
+			which = "another copy"
+		}
+		return what + " Press Bring it back again to try " + which + "."
 	}
 	return what
 }

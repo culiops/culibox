@@ -564,12 +564,12 @@ func TestCameHomeBringBackTriesEveryCopyInTurn(t *testing.T) {
 	if want := []string{"cl", "three", "two", "cl"}; !slices.Equal(ran, want) {
 		t.Fatalf("ran in %v, want %v", ran, want)
 	}
-	again := " Press Bring it back again to try the other copy."
+	another := " Press Bring it back again to try another copy."
 	want := []string{
-		"box/w did not come home from cl's copy." + again,
-		"box/w did not come home from three's copy." + again,
+		"box/w did not come home from cl's copy." + another,
+		"box/w did not come home from three's copy." + another,
 		"box/w did not come home from two's copy.",
-		"box/w did not come home from cl's copy." + again,
+		"box/w did not come home from cl's copy." + another,
 	}
 	if !slices.Equal(says, want) {
 		t.Fatalf("said %q", says)

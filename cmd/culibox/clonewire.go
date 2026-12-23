@@ -638,7 +638,7 @@ func mergeNoteOf(m *clone.MergeResult) *session.MergeNote {
 func returnSummaryOf(trigger, of string, hb *handbackHooks, r clone.ReturnResult) session.ReturnSummary {
 	s := session.ReturnSummary{
 		Trigger: trigger, At: r.At, Base: r.Base, Home: r.Home, Warnings: r.Warnings, Error: r.Error,
-		UncommittedCut: r.UncommittedCut, Merge: mergeNoteOf(r.Merge),
+		UncommittedCut: r.UncommittedCut, Merge: mergeNoteOf(r.Merge), ByTip: r.ByTip,
 	}
 	if r.Uncommitted != nil {
 		n := *r.Uncommitted

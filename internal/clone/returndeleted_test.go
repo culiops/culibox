@@ -830,3 +830,114 @@ func TestTipsInHost(t *testing.T) {
 		}
 	}
 }
+
+// bringBack runs req with branch asked back at tip.
+func (x *fetchFx) bringBack(req ReturnRequest, branch, tip string) ReturnResult {
+	x.t.Helper()
+	req.BringBack, req.Copies = []Asked{{Branch: branch, Tip: tip}}, []string{req.Clone.Dir}
+	return Return(context.Background(), x.rec, x.dock, req)
+}
+
+// The commit only stands in for a name the copy no longer has there: one
+// branch comes back, never more.
+func TestReturnBringBackTakesOneBranch(t *testing.T) {
+	t.Parallel()
+	// home is a copy whose feat and others, all at one commit, came home; feat
+	// and also are then deleted.
+	home := func(t *testing.T, others []string, also ...string) (*fetchFx, string) {
+		x := newReturnFx(t)
+		for _, b := range others {
+			x.inClone("branch", b, "feat")
+		}
+		if res := x.ret(ReturnAuto); res.Error != "" || len(res.NotHome) != 0 {
+			t.Fatalf("first return: %+v", res)
+		}
+		tip := x.hostTip("box/feat")
+		for _, b := range append([]string{"feat"}, also...) {
+			x.discard(b)
+		}
+		return x, tip
+	}
+	t.Run("the asked name is there", func(t *testing.T) {
+		t.Parallel()
+		x, tip := home(t, []string{"twin"}, "twin")
+		res := x.bringBack(x.retReq(ReturnAuto), "feat", tip)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/feat"}) || x.hasBox("twin") {
+			t.Fatalf("result %+v; twin was deleted and stays so", res)
+		}
+	})
+	t.Run("renamed twice over", func(t *testing.T) {
+		t.Parallel()
+		x, tip := home(t, nil)
+		x.inClone("branch", "-m", "feat", "b-two")
+		x.inClone("branch", "a-one", "b-two")
+		res := x.bringBack(x.retReq(ReturnAuto), "feat", tip)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/a-one"}) || x.hasBox("b-two") || res.ByTip["feat"] != "a-one" {
+			t.Fatalf("result %+v; want the first by name only", res)
+		}
+	})
+	t.Run("one of them was deleted itself", func(t *testing.T) {
+		t.Parallel()
+		x, tip := home(t, []string{"a-one"}, "a-one")
+		x.inClone("branch", "-m", "feat", "b-two")
+		res := x.bringBack(x.retReq(ReturnAuto), "feat", tip)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/b-two"}) || x.hasBox("a-one") {
+			t.Fatalf("result %+v; want the one not deleted", res)
+		}
+	})
+}
+
+// A bring-back must not put deleted work on the host's own branch.
+func TestReturnBringBackNeverMergesByCommit(t *testing.T) {
+	t.Parallel()
+	// deleted is a copy whose main and topic, at one commit, came home and were
+	// deleted.
+	deleted := func(t *testing.T) (*fetchFx, string) {
+		x := newReturnFx(t)
+		x.inClone("branch", "topic", "main")
+		if res := x.ret(ReturnAuto); res.Error != "" || len(res.NotHome) != 0 {
+			t.Fatalf("first return: %+v", res)
+		}
+		tip := x.hostTip("box/topic")
+		x.discard("main")
+		x.discard("topic")
+		return x, tip
+	}
+	for name, c := range map[string]struct {
+		prepare func(x *fetchFx)
+		home    []string
+	}{
+		"the base beside the asked branch": {func(*fetchFx) {}, []string{"box/topic"}},
+		"the base is the only one left":    {func(x *fetchFx) { x.inClone("branch", "-D", "topic") }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x, tip := deleted(t)
+			c.prepare(x)
+			before := x.hostTip("main")
+			res := x.bringBack(x.mergeReq(ReturnAuto, &auditRec{}), "topic", tip)
+			if res.Error != "" || !slices.Equal(res.Home, c.home) || x.hasBox("main") {
+				t.Fatalf("result %+v; want %v", res, c.home)
+			}
+			if x.hostTip("main") != before || res.Merge != nil && res.Merge.Merged {
+				t.Fatalf("host main moved: %+v", res.Merge)
+			}
+		})
+	}
+	// Under another name, the work is not merged by the run that brings it,
+	// also when that name is the one the host has checked out.
+	t.Run("renamed to the checked-out branch", func(t *testing.T) {
+		t.Parallel()
+		x, tip := deleted(t)
+		x.inClone("branch", "-m", "topic", "dev")
+		fixtureGit(t, x.of, "checkout", "-q", "-b", "dev")
+		before := x.hostTip("dev")
+		res := x.bringBack(x.mergeReq(ReturnAuto, &auditRec{}), "topic", tip)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/dev"}) {
+			t.Fatalf("result %+v", res)
+		}
+		if x.hostTip("dev") != before || res.Merge != nil && res.Merge.Merged {
+			t.Fatalf("host dev moved: %+v", res.Merge)
+		}
+	})
+}
