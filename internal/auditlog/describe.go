@@ -1160,9 +1160,9 @@ func appParts(r rawRow) []Part {
 }
 
 // savedKind is the cred_audit kind of a saved prompt or command (web/saved_api.go);
-// name is the item's, detail "<prompt|command> · <project or "all projects">" and,
-// when the person saved it past the warning, " · secret warning accepted". The
-// row of a deleted project has the project as name and the items' names as
+// name is the item's, detail "<prompt|command> · <project or "all projects">", with
+// "secret warning accepted · " before the project when the person saved it past
+// the warning. The row of a deleted project has the project as name and the items' names as
 // detail. The text of an item is in no row.
 const savedKind = "saved"
 

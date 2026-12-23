@@ -23,11 +23,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/culiops/culibox/internal/launcher"
 )
 
 // FileName is the list's file in the data folder.
@@ -89,24 +88,60 @@ func trimmed(it Item) Item {
 	return it
 }
 
-// hidden reports a character the person cannot see: a control, a Unicode format
-// character (bidi, zero width, tags) or a line or paragraph separator.
-func hidden(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) }
+// hasHidden reports a character in s that the person cannot see, or that
+// changes how the text around it reads: a control, format character (bidi, zero
+// width, tag), line or paragraph separator, variation selector, blank filler or
+// any other character that is drawn as nothing. The controls in except pass, and
+// so does one U+FE0E or U+FE0F right after an emoji, which is part of it. This
+// is what the Library's View marks (librarypage.js libpHidden), and a little more.
+func hasHidden(s, except string) bool {
+	emoji := false
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			if (r < ' ' || r == 0x7f) && !strings.ContainsRune(except, r) {
+				return true
+			}
+			emoji = false
+			continue
+		}
+		if emoji && (r == 0xfe0e || r == 0xfe0f) {
+			emoji = false
+			continue
+		}
+		if r == 0x2800 || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+			unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return true
+		}
+		emoji = unicode.Is(pictographic, r)
+	}
+	return false
+}
+
+// damaged reports U+FFFD: what a decoder leaves for bytes it could not read, or
+// for half of a character.
+func damaged(s string) bool { return strings.ContainsRune(s, utf8.RuneError) }
+
+func visible(r rune) bool { return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) }
+
+// otherSpace is a space that a shell does not split words at.
+func otherSpace(r rune) bool { return r != ' ' && unicode.Is(unicode.Zs, r) }
 
 // Check reports why it cannot be saved, as a *BadError. It looks at the name,
 // kind, project and text, with the padding around name and text removed.
 func Check(it Item) error {
 	it = trimmed(it)
 	switch {
-	case !utf8.ValidString(it.Name):
-		return bad("The name is not valid text.")
+	case !utf8.ValidString(it.Name) || damaged(it.Name):
+		return bad("The name has a damaged character.")
 	case it.Name == "":
 		return bad("Give it a name.")
 	case utf8.RuneCountInString(it.Name) > maxName:
 		return bad("The name is longer than 80 characters.")
-	case strings.ContainsFunc(it.Name, hidden):
+	case hasHidden(it.Name, ""):
 		return bad("The name has a control or invisible character.")
-	case !utf8.ValidString(it.Project) || strings.ContainsFunc(it.Project, hidden):
+	case !strings.ContainsFunc(it.Name, visible):
+		return bad("The name has no visible character.")
+	case !utf8.ValidString(it.Project) || damaged(it.Project) || hasHidden(it.Project, ""):
 		return bad("The project name has a control or invisible character.")
 	}
 	switch it.Kind {
@@ -118,35 +153,35 @@ func Check(it Item) error {
 	return bad("A saved item is a prompt or a command.")
 }
 
+// checkPrompt refuses all that launcher.CheckPromptText refuses.
 func checkPrompt(t string) error {
 	switch {
-	case !utf8.ValidString(t):
-		return bad("The prompt is not valid text.")
+	case !utf8.ValidString(t) || damaged(t):
+		return bad("The prompt has a damaged character.")
 	case strings.TrimSpace(t) == "":
 		return bad("The prompt is empty.")
 	case len(t) > maxPrompt:
 		return bad("The prompt is longer than 8 KiB.")
-	// The whole text: CheckPromptText does not look at what it trims away.
-	case strings.ContainsFunc(t, func(r rune) bool {
-		return r != '\n' && r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf)
-	}), launcher.CheckPromptText(t) != nil:
-		return bad("The prompt has a control or invisible format character.")
+	case hasHidden(t, "\n\t"):
+		return bad("The prompt has a control or invisible character.")
 	}
 	return nil
 }
 
 func checkCommand(t string) error {
 	switch {
-	case !utf8.ValidString(t):
-		return bad("The command is not valid text.")
+	case !utf8.ValidString(t) || damaged(t):
+		return bad("The command has a damaged character.")
 	case strings.TrimSpace(t) == "":
 		return bad("The command is empty.")
 	case len(t) > maxCommand:
 		return bad("The command is longer than 2 KiB.")
 	case strings.ContainsAny(t, "\r\n"):
 		return bad("A command is one line.")
-	case strings.ContainsFunc(t, hidden):
-		return bad("The command has a control or invisible format character.")
+	case hasHidden(t, ""):
+		return bad("The command has a control or invisible character.")
+	case strings.ContainsFunc(t, otherSpace):
+		return bad("The command has a special space, which a shell does not read as a space.")
 	}
 	return nil
 }
@@ -171,9 +206,10 @@ func (s *Store) unreadable(why string) error {
 	return fmt.Errorf("%w: %s: %s", ErrUnreadable, s.path, why)
 }
 
-// load reads the file. A missing one holds nothing.
+// load reads the file. A missing one holds nothing. Only a plain file is read:
+// a symlink is not followed, and the open of a FIFO does not wait.
 func (s *Store) load() ([]Item, error) {
-	f, err := os.Open(s.path)
+	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []Item{}, nil
 	}
@@ -181,6 +217,9 @@ func (s *Store) load() ([]Item, error) {
 		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, s.unreadable("it is not a plain file")
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	switch {
 	case err != nil:
@@ -408,8 +447,8 @@ func (s *Store) Update(it Item, before func(was, now Item) error) (Item, error) 
 	return it, nil
 }
 
-// Delete removes the item id.
-func (s *Store) Delete(id string, before func(Item) error) error {
+// Delete removes the item id. rev is the one the caller read.
+func (s *Store) Delete(id string, rev int, before func(Item) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	items, err := s.load()
@@ -421,6 +460,9 @@ func (s *Store) Delete(id string, before func(Item) error) error {
 		return ErrNotFound
 	}
 	was := items[i]
+	if rev != was.Rev {
+		return ErrChanged
+	}
 	return s.commit(slices.Delete(items, i, i+1), func() error {
 		if before == nil {
 			return nil

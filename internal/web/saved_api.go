@@ -4,13 +4,12 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/launcher"
-	"github.com/culiops/culibox/internal/mask"
 	"github.com/culiops/culibox/internal/savedprompts"
-	"github.com/culiops/culibox/internal/secretshape"
 )
 
 const (
@@ -30,7 +29,8 @@ const (
 	savedNoProjectMsg   = "This project no longer exists. Choose another one."
 	savedNotFoundMsg    = "This saved item no longer exists."
 	savedFailedMsg      = "Could not save this. The full error is in the CuliBox log."
-	savedSecretAccepted = " · secret warning accepted"
+	savedLeftMsg        = "The project was deleted, but any saved prompts and commands it had could not be removed and are still in the saved list."
+	savedSecretAccepted = "secret warning accepted · "
 )
 
 var (
@@ -48,6 +48,7 @@ type savedView struct {
 	Text    string            `json:"text"`
 	Rev     int               `json:"rev"`
 	Starts  bool              `json:"starts"`
+	Gone    bool              `json:"gone"` // its project does not exist
 }
 
 func viewSaved(it savedprompts.Item) savedView {
@@ -62,15 +63,10 @@ func (s *Server) UseSaved(st *savedprompts.Store) {
 	s.Profiles.SetAfterDelete(s.deleteProjectSaved)
 }
 
-func looksSecret(t string) bool {
-	_, found := secretshape.Find([]byte(t))
-	return found || mask.Display(t) != t
-}
-
 // savedAuditName is a name for the audit log. The API refuses a name that looks
 // like a secret, but the file can be edited by hand.
 func savedAuditName(name string) string {
-	if looksSecret(name) {
+	if nameLooksSecret(name) {
 		return savedHiddenName
 	}
 	return name
@@ -85,34 +81,36 @@ func (s *Server) recordSaved(action, name, actor, detail string) error {
 	return s.CredAudit.RecordCred(broker.CredEvent{Action: action, Kind: savedKind, Name: name, Actor: actor, Detail: detail})
 }
 
-func savedDetail(it savedprompts.Item) string {
+// savedDetail is "<kind> · <note><project>". The project comes last: the log cuts
+// a long detail at its end.
+func savedDetail(it savedprompts.Item, note string) string {
 	place := it.Project
 	if place == "" {
 		place = savedAllProjects
 	}
-	return string(it.Kind) + " · " + place
+	return string(it.Kind) + " · " + note + place
 }
 
 // recordSavedWrite checks an item for secrets and writes its audit row. newText
 // is false when the text is the stored one, which was answered for before.
 func (s *Server) recordSavedWrite(action string, it savedprompts.Item, newText, secretOK bool) error {
-	if looksSecret(it.Name) {
+	if nameLooksSecret(it.Name) {
 		return errSavedSecretName
 	}
-	detail := savedDetail(it)
-	if newText && looksSecret(it.Text) {
+	note := ""
+	if newText && textLooksSecret(it.Text) {
 		if !secretOK {
 			return errSavedSecret
 		}
-		detail += savedSecretAccepted
+		note = savedSecretAccepted
 	}
-	return s.recordSaved(action, it.Name, storeActor, detail)
+	return s.recordSaved(action, it.Name, storeActor, savedDetail(it, note))
 }
 
 // deleteProjectSaved removes the items of a deleted project. It runs under the
 // ProfileManager's lock, which comes before the store's. The project is gone by
-// then, so a failure is only logged.
-func (s *Server) deleteProjectSaved(project, actor string) {
+// then, so its error is a sentence for the answer; the cause is logged.
+func (s *Server) deleteProjectSaved(project, actor string) error {
 	_, err := s.Saved.DeleteProject(project, func(gone []savedprompts.Item) error {
 		names := make([]string, len(gone))
 		for i, it := range gone {
@@ -126,7 +124,9 @@ func (s *Server) deleteProjectSaved(project, actor string) {
 	})
 	if err != nil {
 		log.Printf("saved prompts: the items of the deleted project %q are still in the list: %v", project, err)
+		return errors.New(savedLeftMsg)
 	}
+	return nil
 }
 
 // inProject runs f while project exists. All projects ("") always does.
@@ -160,8 +160,13 @@ func (s *Server) handleSaved(w http.ResponseWriter, r *http.Request) {
 	case one && r.Method == http.MethodPut:
 		s.updateSaved(w, r, id)
 	case one && r.Method == http.MethodDelete:
-		err := s.Saved.Delete(id, func(it savedprompts.Item) error {
-			return s.recordSaved("deleted", savedAuditName(it.Name), storeActor, savedDetail(it))
+		rev, err := strconv.Atoi(r.URL.Query().Get("rev"))
+		if err != nil || rev < 1 {
+			writeErr(w, http.StatusBadRequest, "invalid request")
+			return
+		}
+		err = s.Saved.Delete(id, rev, func(it savedprompts.Item) error {
+			return s.recordSaved("deleted", savedAuditName(it.Name), storeActor, savedDetail(it, ""))
 		})
 		if err != nil {
 			writeSavedErr(w, err, "")
@@ -180,9 +185,14 @@ func (s *Server) listSaved(w http.ResponseWriter) {
 		writeSavedErr(w, err, "")
 		return
 	}
+	exists := map[string]bool{"": true}
+	for _, p := range s.Profiles.All() {
+		exists[p.Name] = true
+	}
 	views := make([]savedView, len(items))
 	for i, it := range items {
 		views[i] = viewSaved(it)
+		views[i].Gone = !exists[it.Project]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": views})
 }

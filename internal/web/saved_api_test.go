@@ -146,7 +146,7 @@ func TestSavedRoundTrip(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"project":""`) {
 		t.Errorf("no project in the answer: %s", w.Body)
 	}
-	if w := g.call("DELETE", "/api/saved/"+a.ID, nil); w.Code != 204 || w.Body.Len() != 0 {
+	if w := g.call("DELETE", "/api/saved/"+a.ID+"?rev=2", nil); w.Code != 204 || w.Body.Len() != 0 {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)
 	}
 	if l := g.list(t); len(l) != 0 {
@@ -172,7 +172,7 @@ func TestSavedNeedsBrowser(t *testing.T) {
 		{"HEAD", "/api/saved", ""},
 		{"POST", "/api/saved", string(add)},
 		{"PUT", "/api/saved/" + it.ID, `{"rev":1,"name":"x","project":"","text":"ls -l"}`},
-		{"DELETE", "/api/saved/" + it.ID, ""},
+		{"DELETE", "/api/saved/" + it.ID + "?rev=1", ""},
 		{"PATCH", "/api/saved/" + it.ID, "{}"},
 	}
 	who := map[string]struct {
@@ -231,11 +231,12 @@ func TestSavedCodes(t *testing.T) {
 		{"a name of two lines", "POST", "/api/saved", savedBody("prompt", "a\nb", "", "do it now"), 400, "bad_saved", ""},
 		{"no such project", "POST", "/api/saved", savedBody("prompt", "n", "gone", "do it now"), 404, "no_such_project", savedNoProjectMsg},
 		{"moved to no project", "PUT", one, put(1, "n", "gone", "ls"), 404, "no_such_project", savedNoProjectMsg},
+		{"delete with an old rev", "DELETE", one + "?rev=7", nil, 409, "saved_changed", savedChangedMsg},
 		{"old rev", "PUT", one, put(7, "n", "work", "ls"), 409, "saved_changed", savedChangedMsg},
 		{"bad text", "PUT", one, put(1, "n", "work", "a\x1bb"), 400, "bad_saved", ""},
 		{"no such item", "PUT", "/api/saved/000000000000", put(1, "n", "", "ls"), 404, "not_found", ""},
-		{"delete of no item", "DELETE", "/api/saved/000000000000", nil, 404, "not_found", ""},
-		{"delete of no id", "DELETE", "/api/saved/", nil, 404, "not_found", ""},
+		{"delete of no item", "DELETE", "/api/saved/000000000000?rev=1", nil, 404, "not_found", ""},
+		{"delete of no id", "DELETE", "/api/saved/?rev=1", nil, 404, "not_found", ""},
 	} {
 		wantCode(t, c.what, g.call(c.method, c.path, c.body), c.status, c.code, c.msg)
 	}
@@ -252,6 +253,11 @@ func TestSavedCodes(t *testing.T) {
 		`{"rev":1,"name":"n","project":"","text":"ls","kind":"command"}`} {
 		if w := g.send("PUT", one, b, nil); w.Code != 400 {
 			t.Errorf("PUT %s: %d", b, w.Code)
+		}
+	}
+	for _, q := range []string{"", "?rev=", "?rev=0", "?rev=-1", "?rev=x", "?rev=1.0"} {
+		if w := g.send("DELETE", one+q, "", nil); w.Code != 400 {
+			t.Errorf("DELETE %q: %d", q, w.Code)
 		}
 	}
 	for _, m := range [][2]string{{"PUT", "/api/saved"}, {"DELETE", "/api/saved"}, {"POST", one}, {"GET", one}} {
@@ -301,7 +307,7 @@ func TestSavedUnreadable(t *testing.T) {
 		"GET":    g.call("GET", "/api/saved", nil),
 		"POST":   g.call("POST", "/api/saved", savedBody("command", "n", "", "ls")),
 		"PUT":    g.call("PUT", one, map[string]any{"rev": 1, "name": "n", "project": "", "text": "ls"}),
-		"DELETE": g.call("DELETE", one, nil),
+		"DELETE": g.call("DELETE", one+"?rev=1", nil),
 	} {
 		wantCode(t, what, w, 409, "saved_unreadable", savedUnreadableMsg)
 	}
@@ -355,7 +361,7 @@ func TestSavedSecret(t *testing.T) {
 		for _, e := range g.rec.events {
 			details = append(details, e.Detail)
 		}
-		if got, want := strings.Join(details, "|"), "prompt · work · secret warning accepted|prompt · all projects|prompt · all projects · secret warning accepted"; got != want {
+		if got, want := strings.Join(details, "|"), "prompt · secret warning accepted · work|prompt · all projects|prompt · secret warning accepted · all projects"; got != want {
 			t.Errorf("%s: details %q, want %q", what, got, want)
 		}
 		if said := w.Body.String() + w3.Body.String() + g.logs.String() + fmt.Sprint(g.rec.events); strings.Contains(said, secret) || strings.Contains(said, "use this") {
@@ -394,7 +400,7 @@ func TestSecretNameInTheFileIsNotAudited(t *testing.T) {
 	if err := os.WriteFile(g.file, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if w := g.call("DELETE", "/api/saved/000000000001", nil); w.Code != 204 {
+	if w := g.call("DELETE", "/api/saved/000000000001?rev=1", nil); w.Code != 204 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	g.deleteProject(t, "work", nil)
@@ -439,7 +445,7 @@ func TestAuditFailureSavesNothing(t *testing.T) {
 		for name, w := range map[string]*httptest.ResponseRecorder{
 			"POST":   g.call("POST", "/api/saved", savedBody("command", "n", "", "ls")),
 			"PUT":    g.call("PUT", "/api/saved/"+it.ID, map[string]any{"rev": 1, "name": "n", "project": "", "text": "ls"}),
-			"DELETE": g.call("DELETE", "/api/saved/"+it.ID, nil),
+			"DELETE": g.call("DELETE", "/api/saved/"+it.ID+"?rev=1", nil),
 		} {
 			wantCode(t, what+" "+name, w, 500, "failed", savedFailedMsg)
 		}
@@ -515,7 +521,15 @@ func TestDeleteProjectItemsFail(t *testing.T) {
 	if err := os.WriteFile(g.file, []byte("broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g.deleteProject(t, "work", nil)
+	p, _ := g.s.Profiles.Get("work")
+	w := g.send("DELETE", "/api/profiles/work?rev="+profileRev(p), "", nil)
+	var said struct{ Warning string }
+	if err := json.Unmarshal(w.Body.Bytes(), &said); err != nil || w.Code != 200 || said.Warning != savedLeftMsg {
+		t.Errorf("the answer = %d %s", w.Code, w.Body)
+	}
+	if _, ok := g.s.Profiles.Get("work"); ok {
+		t.Error("the project is still there")
+	}
 	if g.bytes(t) != "broken" || !strings.Contains(g.logs.String(), `deleted project "work"`) {
 		t.Errorf("file %q, log %q", g.bytes(t), g.logs)
 	}
@@ -596,5 +610,109 @@ func TestWithProjectHoldsTheDelete(t *testing.T) {
 	}
 	if err := g.s.Profiles.WithProject("work", func() error { t.Error("ran for a deleted project"); return nil }); !errors.Is(err, ErrNoProject) {
 		t.Errorf("after the delete: %v", err)
+	}
+}
+
+// An item whose project is gone is listed and marked, and can be deleted or
+// moved. Every other one is not marked.
+func TestSavedOfAGoneProject(t *testing.T) {
+	g := newSavedRig(t)
+	const doc = `{"version":1,"items":[{"id":"000000000001","kind":"command","name":"left","project":"gone","text":"ls","rev":1}]}`
+	if err := os.WriteFile(g.file, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.add(t, "command", "all", "", "ls")
+	g.add(t, "command", "mine", "work", "ls")
+	g.add(t, "command", "config", "seed", "ls")
+	var got []string
+	for _, it := range g.list(t) {
+		got = append(got, fmt.Sprint(it.Name, it.Gone))
+	}
+	if s := strings.Join(got, " "); s != "lefttrue allfalse minefalse configfalse" {
+		t.Errorf("list = %s", s)
+	}
+	if w := g.call("DELETE", "/api/saved/000000000001?rev=1", nil); w.Code != 204 {
+		t.Errorf("delete: %d %s", w.Code, w.Body)
+	}
+}
+
+// hookRec is a recorder that runs hook before each row of a saved item.
+type hookRec struct {
+	*fakeCredRec
+	hook func()
+}
+
+func (h *hookRec) RecordCred(e broker.CredEvent) error {
+	if e.Kind == savedKind && e.Action != "project_deleted" && h.hook != nil {
+		h.hook()
+	}
+	return h.fakeCredRec.RecordCred(e)
+}
+
+// While an add or a move into a project is being written, the project cannot be
+// deleted: the handlers run the store under WithProject.
+func TestAddAndMoveHoldTheProjectDelete(t *testing.T) {
+	for _, method := range []string{"POST", "PUT"} {
+		g := newSavedRig(t)
+		it := g.add(t, "command", "n", "", "ls -l")
+		rec := &hookRec{fakeCredRec: g.rec}
+		g.s.CredAudit = rec
+		projectGone := func() bool {
+			g.rec.mu.Lock()
+			defer g.rec.mu.Unlock()
+			for _, e := range g.rec.events {
+				if e.Kind == profileKind && e.Action == "deleted" {
+					return true
+				}
+			}
+			return false
+		}
+		done := make(chan error, 1)
+		rec.hook = func() {
+			go func() { done <- g.s.Profiles.Delete("work") }()
+			for range 20 {
+				if projectGone() {
+					t.Errorf("%s: the project was deleted while the item was being written", method)
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		var w *httptest.ResponseRecorder
+		if method == "POST" {
+			w = g.call(method, "/api/saved", savedBody("command", "new", "work", "ls"))
+		} else {
+			w = g.call(method, "/api/saved/"+it.ID, map[string]any{"rev": 1, "name": "moved", "project": "work", "text": "ls -l"})
+		}
+		if w.Code >= 300 {
+			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
+		}
+		rec.hook = nil
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range g.list(t) {
+			if l.Project == "work" {
+				t.Errorf("%s: an item of the deleted project is left", method)
+			}
+		}
+	}
+}
+
+// The row says the warning was accepted, however long the project's name is.
+func TestSecretAcceptedSurvivesTheCut(t *testing.T) {
+	g := newSavedRig(t)
+	long := strings.Repeat("p", 250)
+	if _, err := g.s.Profiles.Create(config.AgentConfig{Name: long, Bin: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	g.rec.events = nil
+	body := savedBody("prompt", "n", long, "use "+savedSecrets()["anthropic key"])
+	body["secret_ok"] = true
+	if w := g.call("POST", "/api/saved", body); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if d := g.rec.events[0].Detail; !strings.HasPrefix(d, "prompt · secret warning accepted · ppp") {
+		t.Errorf("detail = %q", d)
 	}
 }

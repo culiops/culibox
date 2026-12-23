@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
+	"unicode"
 
 	"github.com/culiops/culibox/internal/launcher"
 )
@@ -162,13 +165,13 @@ func TestAddListUpdateDelete(t *testing.T) {
 		t.Fatalf("reread = %+v", l)
 	}
 	var gone Item
-	if err := s.Delete(b.ID, func(it Item) error { gone = it; return nil }); err != nil {
+	if err := s.Delete(b.ID, 1, func(it Item) error { gone = it; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if gone.ID != b.ID || len(list(t, s)) != 1 {
 		t.Fatalf("delete: before got %+v, list %+v", gone, list(t, s))
 	}
-	if err := s.Delete(b.ID, nil); !errors.Is(err, ErrNotFound) {
+	if err := s.Delete(b.ID, 1, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second delete = %v", err)
 	}
 	if _, err := s.Update(Item{ID: b.ID, Rev: 1, Name: "n", Text: "x"}, nil); !errors.Is(err, ErrNotFound) {
@@ -264,7 +267,18 @@ func TestTextLimitInAll(t *testing.T) {
 		t.Errorf("past 4 MiB: %v, want ErrFullText, which is an ErrFull", err)
 	}
 	if _, err := s.Update(Item{ID: "000000000000", Rev: 1, Name: "n", Project: "web", Text: "shorter"}, nil); err != nil {
-		t.Errorf("shrinking: %v", err)
+		t.Fatalf("shrinking: %v", err)
+	}
+	add(t, s, item(Prompt, "fill", "other", text[len("shorter"):])) // 4 MiB exactly again
+	old := read(t, p)
+	if _, err := s.Update(Item{ID: "000000000000", Rev: 2, Name: "n", Project: "web", Text: "shorter+"}, nil); !errors.Is(err, ErrFullText) {
+		t.Errorf("growing past 4 MiB: %v, want ErrFullText", err)
+	}
+	if !bytes.Equal(old, read(t, p)) {
+		t.Error("a refused change wrote the file")
+	}
+	if _, err := s.Update(Item{ID: "000000000000", Rev: 2, Name: "n", Project: "web", Text: "swapped"}, nil); err != nil {
+		t.Errorf("same size: %v", err)
 	}
 }
 
@@ -275,7 +289,7 @@ func TestAuditFirst(t *testing.T) {
 	no := errors.New("no audit")
 	_, addErr := s.Add(item(Command, "n", "", "ls"), func(Item) error { return no })
 	_, updErr := s.Update(Item{ID: a.ID, Rev: 1, Name: "m", Text: "x"}, func(_, _ Item) error { return no })
-	delErr := s.Delete(a.ID, func(Item) error { return no })
+	delErr := s.Delete(a.ID, 1, func(Item) error { return no })
 	n, projErr := s.DeleteProject("web", func([]Item) error { return no })
 	for label, err := range map[string]error{"add": addErr, "update": updErr, "delete": delErr, "project": projErr} {
 		if !errors.Is(err, no) {
@@ -301,7 +315,7 @@ func TestWriteFails(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	_, addErr := s.Add(item(Command, "n", "", "ls"), nil)
 	_, updErr := s.Update(Item{ID: a.ID, Rev: 1, Name: "m", Text: "x"}, nil)
-	delErr := s.Delete(a.ID, nil)
+	delErr := s.Delete(a.ID, 1, nil)
 	n, projErr := s.DeleteProject("web", nil)
 	for label, err := range map[string]error{"add": addErr, "update": updErr, "delete": delErr, "project": projErr} {
 		if err == nil {
@@ -330,6 +344,8 @@ func TestUnreadable(t *testing.T) {
 		"unknown in item":  one(`"rev":1`, `"rev":1,"zzmarker":1`),
 		"ESC by hand":      one(`review it`, `zzmarker \u001b[201~`),
 		"format by hand":   one(`review it`, "zzmarker\u200b"),
+		"lone surrogate":   one(`review it`, `zzmarker \ud83d`),
+		"replacement":      one(`review it`, "zzmarker \ufffd"),
 		"untrimmed":        one(`review it`, ` zzmarker`),
 		"bad utf8":         one(`review it`, "zzmarker\xff"),
 		"bad id":           one(`0123456789ab`, `zzmarker`),
@@ -348,7 +364,7 @@ func TestUnreadable(t *testing.T) {
 		_, listErr := s.List()
 		_, addErr := s.Add(item(Command, "n", "", "ls"), func(Item) error { return saw() })
 		_, updErr := s.Update(Item{ID: "0123456789ab", Rev: 1, Name: "n", Text: "x"}, func(_, _ Item) error { return saw() })
-		delErr := s.Delete("0123456789ab", func(Item) error { return saw() })
+		delErr := s.Delete("0123456789ab", 1, func(Item) error { return saw() })
 		_, projErr := s.DeleteProject("web", func([]Item) error { return saw() })
 		for op, err := range map[string]error{"list": listErr, "add": addErr, "update": updErr, "delete": delErr, "project": projErr} {
 			if !errors.Is(err, ErrUnreadable) {
@@ -452,5 +468,130 @@ func TestConcurrentAdds(t *testing.T) {
 	wg.Wait()
 	if n := len(list(t, s)); n != 50 {
 		t.Fatalf("items = %d, want 50", n)
+	}
+}
+
+// invisible are characters a person cannot see, or that change how the text
+// around them reads.
+var invisible = map[string]string{
+	"variation selector":    "a\ufe0fb",
+	"two selectors":         "\u2764\ufe0f\ufe0f",
+	"selector supplement":   "\u2764\U000e0101",
+	"mongolian selector":    "a\u180bb",
+	"hangul filler":         "a\u3164b",
+	"hangul choseong":       "a\u115fb",
+	"halfwidth filler":      "a\uffa0b",
+	"grapheme joiner":       "a\u034fb",
+	"braille blank":         "a\u2800b",
+	"unassigned, ignorable": "a\u2065b",
+	"unassigned tag":        "a\U000e0002b",
+	"line separator":        "a\u2028b",
+	"paragraph separator":   "a\u2029b",
+	"soft hyphen":           "a\u00adb",
+	"replacement character": "a\ufffdb",
+}
+
+func TestInvisibleRefused(t *testing.T) {
+	for label, s := range invisible {
+		refused(t, "name, "+label, Check(item(Prompt, s, "", "x y")), s)
+		refused(t, "prompt, "+label, Check(item(Prompt, "n", "", s)), s)
+		refused(t, "command, "+label, Check(item(Command, "n", "", s)), s)
+		refused(t, "project, "+label, Check(item(Command, "n", s, "ls")), s)
+	}
+	for _, s := range []string{"\u2764\ufe0f done", "\u2714\ufe0e ok", "\U0001f6e0\ufe0f fix", "\U0001f600 \u6f22\u5b57 Ti\u1ebfng Vi\u1ec7t e\u0302"} {
+		for _, k := range []Kind{Prompt, Command} {
+			if err := Check(item(k, s, s, s)); err != nil {
+				t.Errorf("%s %q: %v", k, s, err)
+			}
+		}
+	}
+}
+
+func TestCommandSpaces(t *testing.T) {
+	for _, sp := range []string{"\u00a0", "\u2003", "\u202f", "\u3000", "\u1680"} {
+		refused(t, fmt.Sprintf("%q", sp), Check(item(Command, "n", "", "rm"+sp+"-r x")), sp)
+		if err := Check(item(Prompt, "a"+sp+"b", "", "a"+sp+"b")); err != nil {
+			t.Errorf("%q in a prompt and a name: %v", sp, err)
+		}
+	}
+}
+
+func TestNameNeedsAVisibleCharacter(t *testing.T) {
+	for _, n := range []string{"\u00a0", "\u3000 \u2003", "\u0301"} {
+		refused(t, fmt.Sprintf("%q", n), Check(item(Prompt, n, "", "x y")), "")
+	}
+	for _, n := range []string{"?", "\U0001f600", "\u6f22", "7"} {
+		if err := Check(item(Prompt, n, "", "x y")); err != nil {
+			t.Errorf("%q: %v", n, err)
+		}
+	}
+}
+
+// A saved prompt is never refused by New session for a character: Check refuses
+// each one CheckPromptText does.
+func TestPromptCharactersAsNewSession(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		s := "a" + string(r) + "b"
+		if launcher.CheckPromptText(s) != nil && Check(item(Prompt, "n", "", s)) == nil {
+			t.Fatalf("U+%04X is refused by New session only", r)
+		}
+	}
+}
+
+func TestDeleteOldRev(t *testing.T) {
+	s, p := newStore(t)
+	a := add(t, s, item(Prompt, "n", "", "first text"))
+	if _, err := s.Update(Item{ID: a.ID, Rev: 1, Name: "n", Text: "second text"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := read(t, p)
+	for _, rev := range []int{0, 1, 3} {
+		if err := s.Delete(a.ID, rev, func(Item) error { t.Error("audited"); return nil }); !errors.Is(err, ErrChanged) {
+			t.Errorf("rev %d: %v, want ErrChanged", rev, err)
+		}
+	}
+	if !bytes.Equal(old, read(t, p)) {
+		t.Fatal("an old delete changed the file")
+	}
+	if err := s.Delete(a.ID, 2, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// What is at the path and is no plain file is unreadable: it neither blocks nor
+// is followed, and it is never replaced.
+func TestOnlyAPlainFile(t *testing.T) {
+	for label, put := range map[string]func(p string) error{
+		"FIFO":             func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"folder":           func(p string) error { return os.Mkdir(p, 0o700) },
+		"dangling symlink": func(p string) error { return os.Symlink(p+".gone", p) },
+		"symlink": func(p string) error {
+			if err := os.WriteFile(p+".real", []byte(`{"version":1,"items":[]}`), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(p+".real", p)
+		},
+	} {
+		s, p := newStore(t)
+		if err := put(p); err != nil {
+			t.Fatal(err)
+		}
+		was, _ := os.Lstat(p)
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.Add(item(Command, "n", "", "ls"), nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrUnreadable) {
+				t.Errorf("%s: %v, want ErrUnreadable", label, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the read hangs", label)
+		}
+		if now, err := os.Lstat(p); err != nil || !os.SameFile(was, now) {
+			t.Errorf("%s was replaced", label)
+		}
 	}
 }

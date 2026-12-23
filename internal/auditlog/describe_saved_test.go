@@ -9,7 +9,7 @@ func TestDescribeSaved(t *testing.T) {
 	for _, c := range []struct{ action, name, detail, what string }{
 		{"created", "Review my changes", "prompt · all projects", `Saved prompt "Review my changes" added · all projects`},
 		{"updated", "status", "command · infra", `Saved command "status" changed · infra`},
-		{"created", "d", "prompt · infra · secret warning accepted", `Saved prompt "d" added · infra · secret warning accepted`},
+		{"created", "d", "prompt · secret warning accepted · infra", `Saved prompt "d" added · secret warning accepted · infra`},
 		{"deleted", "a b", "prompt · infra", `Saved prompt "a b" deleted · infra`},
 		{"project_deleted", "infra", "Review, Status", "Saved prompts and commands of infra deleted with the project · Review, Status"},
 		// A name cannot write a second sentence outside its quotes.
