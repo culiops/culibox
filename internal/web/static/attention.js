@@ -257,7 +257,9 @@ function notifyLocalhost(origin) {
 //   checkAgain the browser can be asked again (blocked), so the row offers Check again
 // The helper names all three classes (frame M8.1b): Ended fires now (UI plan 7).
 function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
-  const copy = (o) => Object.assign({ helper: "", para: "", paraMono: [], heading: "", steps: [], checkAgain: false }, o);
+  // short and detail: the desktop's one sentence for a state that cannot be turned on, and the words behind "How to enable"
+  // (UI simplify U13). The phone draws para, heading and steps as before.
+  const copy = (o) => Object.assign({ helper: "", para: "", paraMono: [], short: "", detail: "", heading: "", steps: [], checkAgain: false }, o);
   if (state === "insecure") {
     const page = notifyOrigin(origin);
     const local = notifyLocalhost(origin);
@@ -266,16 +268,23 @@ function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
     // include 127.0.0.1, #207); an unanswered or non-true `loopback` leaves it out.
     if (loopback === true) steps.push({ text: "On the machine CuliBox runs on, open " + local + ". Localhost counts as secure.", mono: [local] });
     steps.push({ text: "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.", mono: ["tailscale serve", "https://"] });
+    const para = "Not available at this address. Browsers allow notifications only on https:// or localhost pages" + (page ? ", and this page is " + page + "." : ".");
     return copy({
-      para: "Not available at this address. Browsers allow notifications only on https:// or localhost pages" + (page ? ", and this page is " + page + "." : "."),
+      short: "Not available: this page is not on https or localhost.",
+      detail: para,
+      para,
       paraMono: page ? ["https://", page] : ["https://"],
       heading: "How to enable",
       steps,
     });
   }
   if (state === "denied") {
+    const short = "This browser has blocked notifications for this address.";
+    const detail = "Only the browser can undo that:";
     return copy({
-      para: "This browser has blocked notifications for this address. Only the browser can undo that:",
+      short,
+      detail,
+      para: short + " " + detail,
       steps: [
         { lead: "Chrome, Edge:", text: "click the icon left of the address, set Notifications to Allow, then reload." },
         { lead: "Firefox:", text: "click the icon left of the address and clear the Notifications block, then reload." },
@@ -294,10 +303,17 @@ function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
 }
 
 // The Alerts block's words besides the four states (frame M8.1, founder-approved 2026-11-09), and its docs link.
-const NOTIFY_ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can\u2019t be switched off (D10).";
+const NOTIFY_ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can\u2019t be switched off.";
 // Safari draws a page's runtime icon swap only on a reload (measured on Safari 27.2, Mac run 2026-11-30), so the amber
-// and offline icons never show there; the tab title still carries the state. Always shown, like the Firefox note.
+// and offline icons never show there; the tab title still carries the state. Shown in Safari only (isSafariUA).
 const NOTIFY_SAFARI = "Safari does not repaint the tab icon while a page is open, so there it stays the CuliBox logo in every state. The count in the tab title, the \u2713 for finished and the Offline prefix still show.";
+// isSafariUA: is this user agent Safari itself, on macOS, iPadOS or iOS? Every other browser names itself beside "Safari",
+// and an in-app web view has no "Version/". The note above is shown only there (desktop, UI simplify U13).
+function isSafariUA(ua) {
+  const s = String(ua || "");
+  return /AppleWebKit/.test(s) && /Version\/\d/.test(s) && /Safari\//.test(s) &&
+    !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\/|EdgA|OPR|OPiOS|Android|SamsungBrowser/.test(s);
+}
 const NOTIFY_FIREFOX = "Firefox can't re-alert a notification it is replacing, so a new ask may arrive silently there.";
 const NOTIFY_PREF_ROWS = {
   block: { title: "Blocked on you", help: "Asks to run, AWS sign-in expired, store locked. Stays on screen until you dismiss it." },
@@ -498,7 +514,7 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
-    notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_SAFARI, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
+    notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_SAFARI, isSafariUA, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
     sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep,
     ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }

@@ -2805,6 +2805,8 @@
   #page-host > #settings-modal.as-page > #settings .alerts-card .alerts-col > #notify-why.notify-block > * { margin: 0; }
   #page-host > #settings-modal.as-page > #settings .alerts-card .alerts-col > #notify-why:empty { display: none; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-how { display: flex; flex-direction: column; gap: var(--sp-2); }
+  #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-enable > summary { cursor: pointer; color: var(--accent); }
+  #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-enable > :not(summary) { margin: var(--sp-3) 0 0; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .btn.btn-sm { padding: 0 8px; border-radius: var(--r-chip); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-more { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
