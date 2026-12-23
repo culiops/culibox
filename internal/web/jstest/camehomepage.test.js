@@ -137,11 +137,11 @@ test("Older says when its newest branch last changed, with the year when it is n
   };
   const sec = (y, m, d) => new Date(y, m, d, 12).getTime() / 1000;
   const day = (y, m, d, o) => new Date(y, m, d, 12).toLocaleDateString(undefined, Object.assign({ month: "short", day: "numeric" }, o));
-  assert.strictEqual(await say(sec(year, 0, 1)), "2 branches, last change before " + (new Date() < new Date(year, 0, 1, 12) ? day(year, new Date().getMonth(), new Date().getDate()) : day(year, 0, 1)));
-  assert.strictEqual(await say(sec(year - 1, 11, 9)), "2 branches, last change before " + day(year - 1, 11, 9, { year: "numeric" }));
+  assert.strictEqual(await say(sec(year, 0, 1)), "2 branches, last change " + (new Date() < new Date(year, 0, 1, 12) ? day(year, new Date().getMonth(), new Date().getDate()) : day(year, 0, 1)));
+  assert.strictEqual(await say(sec(year - 1, 11, 9)), "2 branches, last change " + day(year - 1, 11, 9, { year: "numeric" }));
   for (const bad of [undefined, 0, -4, "x", 1e20]) assert.strictEqual(await say(bad), "2 branches", String(bad));
   const now = new Date();
-  assert.strictEqual(await say(sec(year + 3, 5, 1)), "2 branches, last change before " + day(now.getFullYear(), now.getMonth(), now.getDate()), "a date ahead of the clock is today, as on the row");
+  assert.strictEqual(await say(sec(year + 3, 5, 1)), "2 branches, last change " + day(now.getFullYear(), now.getMonth(), now.getDate()), "a date ahead of the clock is today, as on the row");
 });
 
 test("every branch left out for its name: the line that says so, and no empty card", async () => {

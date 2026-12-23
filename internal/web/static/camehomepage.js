@@ -348,7 +348,7 @@ function chOlderItems(src, model) {
   const toggle = () => { chState.older = !chState.older; chPaint(); };
   // The newest of them: the list is newest first.
   const day = cameHomeDay(older[0].when);
-  const note = (older.length === 1 ? "1 branch" : older.length + " branches") + (day ? ", last change before " + day : "");
+  const note = (older.length === 1 ? "1 branch" : older.length + " branches") + (day ? ", last change " + day : "");
   return [{
     id: "older", key: "older", make: () => chCard("Older branches"),
     update: (el) => chSync(el, [
