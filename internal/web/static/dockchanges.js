@@ -348,7 +348,9 @@ function dkcFillRow(b, r, label, rv) {
   if (b.title !== title) b.title = title;
 }
 
-// dkcOpenRow: a row's click. A file opens as a preview tab; a deleted one has nothing to read, so its diff opens; an
+// dkcOpenRow: a row's click. A changed file opens as a preview tab in Changes, at its first change, as its letter's click does
+// (#483): the list says what changed, so that is what a row shows. A new file has nothing to compare, and one git has not
+// answered for (provisional) may have nothing: they open as files. An
 // untracked folder is a place in the tree, not a file, so the tree shows it. While the All changes tab is the one on screen the
 // Changes list is its file tree: the click scrolls to the file's section instead (a file past the tab's cap has none, and opens as usual).
 function dkcOpenRow(r) {
@@ -361,8 +363,8 @@ function dkcOpenRow(r) {
     return;
   }
   if (typeof drawerShowFile !== "function") return;
-  if (r.code === "D") drawerShowFile(r.path, { view: "changes" });
-  else drawerShowFile(r.path);
+  if (r.provisional === true || r.code === "U" || r.code === "A") drawerShowFile(r.path);
+  else drawerShowFile(r.path, { view: "changes" });
 }
 
 // dkcFirstFile: whether there is a row Review can open: the first changed file git has answered for (a provisional row has no diff
