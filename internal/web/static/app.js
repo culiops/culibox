@@ -7760,7 +7760,7 @@ async function spawnShareOpenProject(name) {
 }
 
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
-// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// has no Claude token. Desktop only but for the Combine line, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
 // token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line for the same account and project
 // (the accounts fetch landing, Use pressed for no change) and goes otherwise, so a token is never saved for an earlier choice.
@@ -7772,9 +7772,11 @@ function paintSpawnAcctHint() {
   const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
-  const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
+  const want = spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() });
+  const h = drawerDesktop() || (want && want.kind === "combine") ? want : null;
   el.replaceChildren();
   el.hidden = h === null;
+  el.classList.toggle("is-combine", !!h && h.kind === "combine"); // phone.css shows the line by it
   const forWhom = JSON.stringify([prof.name, chosen]);
   if (h === null || h.kind !== "nologin" || (paste && !paste.hidden && paste.dataset.openedFor !== forWhom)) closePaste();
   if (h === null) return;

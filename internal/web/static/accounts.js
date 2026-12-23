@@ -465,7 +465,7 @@ async function acctCombineTick() {
     acctCombinePoll();
     return;
   }
-  await loadAccounts();
+  await loadAccounts(ACCT_COMBINE_ROWS);
   if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
 }
 
@@ -488,37 +488,49 @@ function acctCombineResult() {
   return c.state === "waiting" || (c.state === "done" && (acctCombineRan || left)) ? c.line : "";
 }
 
-// acctCombineStart: the click is the answer (the question is on the row). Buttons are off from the click on.
+// acctCombineStart: the click is the answer (the question is on the row). Buttons are off from the click on. A request
+// that fails may still have started a run (a lost answer, another tab), so what the server says next decides.
 async function acctCombineStart() {
   setAcctErr("");
   setAcctNote("");
   const before = acctCombine;
   acctCombine = { state: "running" };
   acctCombineLost = false;
-  acctDraw();
+  acctDrawRows(["claude-box"]);
+  if (acctCombineEl) acctFocus(acctCombineEl);
   try {
     await api("/api/accounts/claude-box/combine", { method: "POST" });
   } catch (e) {
     acctCombine = before;
-    await loadAccounts();
-    setAcctErr("Combine failed: " + e.message);
+    acctDrawRows(["claude-box"]);
+    acctCombineRan = true;
+    await loadAccounts(ACCT_COMBINE_ROWS);
+    if (!acctCombine || acctCombine.state === "none") {
+      acctCombineRan = false;
+      setAcctErr("Combine failed: " + e.message);
+    } else if (!acctCombining() && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
     return;
   }
   acctCombineRan = true;
   acctCombinePoll();
 }
 
-async function acctCombineKeepSeparate() {
+// acctCombineKeepSeparate: btn is off while the request is out. The focus ends on the row the answer was about.
+async function acctCombineKeepSeparate(btn) {
   setAcctErr("");
   setAcctNote("");
+  btn.disabled = true;
+  let failed = "";
   try {
     await api("/api/accounts/claude-box/keep-separate", { method: "POST" });
   } catch (e) {
-    await loadAccounts();
-    setAcctErr("Keep separate failed: " + e.message);
-    return;
+    failed = "Keep separate failed: " + e.message;
   }
-  await loadAccounts();
+  await loadAccounts(["claude-box"]);
+  btn.disabled = false; // the row could not be read again: the answer can be given once more
+  const row = acctRowEl("claude-box");
+  if (row) acctFocus(row);
+  if (failed) setAcctErr(failed);
 }
 
 // acctOfferParts: the question on the claude-box row, then its two answers on a line of their own. keep: what Keep
@@ -526,7 +538,8 @@ async function acctCombineKeepSeparate() {
 function acctOfferParts(keep) {
   const answers = document.createElement("div");
   answers.className = "acct-token";
-  answers.append(acctBtn("Combine", "btn", acctCombineStart), acctBtn("Keep separate", "btn", keep));
+  const no = acctBtn("Keep separate", "btn", () => keep(no));
+  answers.append(acctBtn("Combine", "btn", acctCombineStart), no);
   return ACCT_OFFER_LINES.map(acctLine).concat(answers);
 }
 
@@ -563,7 +576,24 @@ function acctOpenRow(name) {
   openSettings("accounts");
 }
 
-async function loadAccounts() {
+// The rows a run changes: the old name's goes, default's takes its result.
+const ACCT_COMBINE_ROWS = ["claude-box", ACCT_DEFAULT];
+
+// acctFocus: the keyboard goes to a line or a row that is not a control, not to the page.
+function acctFocus(el) {
+  el.setAttribute("tabindex", "-1");
+  el.focus();
+}
+
+// acctRowEl: the drawn row of one account, or null.
+function acctRowEl(name) {
+  const list = document.getElementById("acct-list");
+  return (list && Array.from(list.children).find((li) => li.dataset.acct === name)) || null;
+}
+
+// loadAccounts: read and draw. rows: draw again only these accounts' rows, so a token half pasted in another row, and
+// the focus there, stay.
+async function loadAccounts(rows) {
   const list = document.getElementById("acct-list");
   if (!list) return;
   setAcctErr("");
@@ -572,6 +602,12 @@ async function loadAccounts() {
   const [, ok] = await Promise.all([typeof refreshStore === "function" ? refreshStore() : null, fetchAccounts()]);
   if (!ok) {
     setAcctErr("Could not load agent accounts.");
+    // The old list stays. A run seen going is polled on; one seen ended gives its row's buttons back.
+    if (acctCombining()) {
+      acctCombineLost = true;
+      acctCombinePoll();
+    }
+    if (acctCombineEl) acctDrawRows(ACCT_COMBINE_ROWS);
     return;
   }
   // The run is asked about only when there is something to combine or something combined.
@@ -580,24 +616,36 @@ async function loadAccounts() {
     try {
       acctCombine = await acctReadCombine();
       acctCombineLost = false;
-    } catch (_) { /* what was last read stands */ }
+    } catch (_) {
+      // A run last seen going, or a combined install never read, may be mid-run: say so and poll. Else what was last
+      // read stands.
+      if (acctCombining() || (!acctCombine && accountsCache.some((a) => a.aka && a.aka.length))) {
+        acctCombine = { state: "running" };
+        acctCombineLost = true;
+      }
+    }
     // It ended while the tab was away: the profile list is as old as the run.
     if (was && !acctCombining() && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
   }
-  acctDraw();
+  if (rows) acctDrawRows(rows);
+  else acctDraw();
   if (acctCombining()) acctCombinePoll();
+}
+
+// acctRowNow: an account's row with the quota as last polled.
+function acctRowNow(a) {
+  const now = Math.floor(Date.now() / 1000);
+  return acctRow(a, acctBestLimits(acctLimitsMap(lastRateLimits)[a.name], now), now);
 }
 
 // acctDraw: the list from what was last read.
 function acctDraw() {
   const list = document.getElementById("acct-list");
   if (!list) return;
-  const lims = acctLimitsMap(lastRateLimits);
-  const now = Math.floor(Date.now() / 1000);
   acctCombineEl = null;
   list.replaceChildren();
   for (const a of accountsCache) {
-    const li = acctRow(a, acctBestLimits(lims[a.name], now), now);
+    const li = acctRowNow(a);
     list.appendChild(li);
     if (a.name !== acctRowWanted) continue;
     acctRowWanted = "";
@@ -605,9 +653,29 @@ function acctDraw() {
   }
 }
 
+// acctDrawRows: draws these accounts' rows again, or drops one whose account is gone. A focus that was in such a row goes
+// to its new row, else to default's.
+function acctDrawRows(names) {
+  const list = document.getElementById("acct-list");
+  if (!list) return;
+  acctCombineEl = null;
+  let held = "";
+  for (const li of Array.from(list.children)) {
+    const name = li.dataset.acct;
+    if (!names.includes(name)) continue;
+    if (li.contains(document.activeElement)) held = name;
+    const a = accountsCache.find((x) => x.name === name);
+    if (a) li.after(acctRowNow(a));
+    li.remove();
+  }
+  const to = held && (acctRowEl(held) || acctRowEl(ACCT_DEFAULT));
+  if (to) acctFocus(to);
+}
+
 function acctRow(a, limits, now) {
   const li = document.createElement("li");
   li.className = "acct-row";
+  li.dataset.acct = a.name;
   const head = document.createElement("div");
   head.className = "acct-head";
   const nm = document.createElement("b");
