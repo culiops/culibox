@@ -16,6 +16,8 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -389,4 +391,28 @@ func (r *recentLogins) put(key [sha256.Size]byte, answer HostLogin, at time.Time
 		clear(r.answers)
 	}
 	r.answers[key] = recentLogin{answer, at}
+}
+
+// ConfigDirFor is the config folder a Host start of spec on the default account
+// reads, as far as it is known before Build, which alone reads secrets. "" when
+// the project says which folder that is (ownConfigDir), a secret by its name.
+func (l *AgentLauncher) ConfigDirFor(spec SpawnSpec) string {
+	cfg, ok := l.agent(spec.Agent)
+	if !ok || slices.Contains(cfg.Secrets, claudeConfigDir) || slices.Contains(cfg.Secrets, "HOME") {
+		return ""
+	}
+	base := l.sessionBaseEnv(cfg.BasePolicy())
+	env := maps.Clone(base)
+	maps.Copy(env, cfg.Env)
+	l.applyOptionEnv(config.StripBoxOnly(l.optionDefs, l.mergeOptions(cfg, spec)), env)
+	if ownConfigDir(cfg, base, env) {
+		return ""
+	}
+	if dir := env[claudeConfigDir]; dir != "" {
+		return dir
+	}
+	if env["HOME"] == "" {
+		return ""
+	}
+	return filepath.Join(env["HOME"], ".claude")
 }

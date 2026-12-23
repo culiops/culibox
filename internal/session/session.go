@@ -265,6 +265,13 @@ type AccountForResolver interface {
 	AccountFor(spec launcher.SpawnSpec) (account.Resolved, error)
 }
 
+// ConfigDirResolver is implemented by launchers that can say, before Build, which
+// config folder a Host start on the default account reads; "" = not known yet.
+// Optional, like AccountForResolver: without it only the env Build answers says.
+type ConfigDirResolver interface {
+	ConfigDirFor(spec launcher.SpawnSpec) string
+}
+
 // LoginDirResolver is implemented by launchers that can name an account's own
 // login folder, the only folder a login session runs in (#384). Optional, like
 // AccountForResolver: without it a login spawn is refused. The production
@@ -927,7 +934,7 @@ type Info struct {
 	// and the desktop shows it as its own neutral state with no needs-you
 	// notification (see backgroundTurn). Filled by List only.
 	Background bool `json:"background,omitempty"`
-	// Resumable: an exited claude (host, or a non-exclusive box) whose
+	// Resumable: an exited session of an agent that resumes, whose
 	// conversation id is known — Restart will try to continue it (`--resume`);
 	// for a boxed one that still depends on the transcript being in the box at
 	// restart time. Filled by List only.
@@ -2463,16 +2470,21 @@ func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.S
 // backend (abduco) if present, else a daemon-owned PTY directly. Every spawn,
 // refused or started, logs one line saying how long each phase took (#411).
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
+	return m.spawnResume(spec, resumePlan{})
+}
+
+// spawnResume is Spawn with a demand on the conversation it resumes.
+func (m *Manager) spawnResume(spec launcher.SpawnSpec, plan resumePlan) (*Session, error) {
 	st := newSpawnTimer(time.Now)
 	st.setProfile(spec.Agent)
-	s, err := m.spawn(spec, st)
+	s, err := m.spawn(spec, st, plan)
 	log.Print(st.line(err))
 	return s, err
 }
 
 // spawn is Spawn's body; st times the phases it runs and learns the session id
-// and the tier once they are known.
-func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, error) {
+// and the tier once they are known. plan is what it demands of spec.Resume.
+func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
@@ -2566,6 +2578,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			bin = b
 		}
 	}
+	// A demand nobody could check is not met: a program that is not known to
+	// resume and to keep a transcript, or no id.
+	if plan.Must && !(resumesConversation(bin) && keepsTranscript(bin)) {
+		return nil, resumeGone(spec, "", "its program does not resume a conversation by id")
+	}
+	if plan.Must && resumeFor(bin, spec.Resume) == "" {
+		return nil, resumeGone(spec, "", "bad id")
+	}
 
 	// The account is resolved before anything is prepared or started, so a
 	// refused one (unknown, codex, a profile carrying its own auth) costs
@@ -2610,6 +2630,20 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		// Here, not in Restart: the account is only sure once it is resolved.
 		if err := m.moveChatFirst(spec.Resume); err != nil {
 			return nil, err
+		}
+	}
+	if plan.Must && runtime != config.RuntimeBox {
+		// The cheap look, before anything is prepared, where the folder is known by
+		// now. The one after the last build decides: it has the agent's own env.
+		dir := cfgDir
+		if cr, ok := m.launcher.(ConfigDirResolver); ok && acct.IsDefault {
+			dir = cr.ConfigDirFor(spec)
+		}
+		// Absolute, as the checks below make it: the agent's folder is named after it.
+		if cwd, err := filepath.Abs(spec.Cwd); err == nil && dir != "" {
+			if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
+				return nil, resumeGone(spec, dir, cause)
+			}
 		}
 	}
 
@@ -3124,13 +3158,24 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// boxAcct is the name the box and the clone's memory are keyed with, and
 	// boxProfile the profile whose folders the box is made with.
 	boxAcct, boxProfile := acctName, spec.Agent
-	if runtime == config.RuntimeBox && acct.IsDefault {
+	if runtime == config.RuntimeBox && (acct.IsDefault || plan.Must) {
 		m.mu.Lock()
 		boxes, bundled := m.boxes, m.bundles != nil && acct.InheritPersonal
 		m.mu.Unlock()
 		key := oldBoxKey(bs, cl, ctxPaths, importsOff && bundled)
 		key.Tools = tools.key()
-		boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, hasElevate(binding, awsConns))
+		ownBox := hasElevate(binding, awsConns)
+		if acct.IsDefault {
+			boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, ownBox)
+		}
+		if plan.Must {
+			// The cheap look, before a copy or a box is made. The one after Wrap
+			// decides: it knows what the box mounts.
+			key.Account = boxAcct
+			if dir, cause := m.chatGoneEarly(boxes, spec.Cwd, spec.Resume, boxProfile, key, ownBox, m.takesLibraryPicks(spec.Agent, bin)); cause != "" {
+				return nil, resumeGone(spec, dir, cause)
+			}
+		}
 	}
 
 	// The clone is made (or verified) on the host only after every cheap
@@ -3667,6 +3712,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				seen = boxTranscriptRoots(stateDir, boxName, transcriptKey)[0]
 			}
 			if !boxedTranscriptPresent(seen, spec.Resume, cwdForms) {
+				if plan.Must {
+					// Before the audit rows and the process: with the box given
+					// back, and the deferred clean-ups, nothing is left.
+					m.releaseBoxNamed(boxName)
+					return nil, resumeGone(spec, seen.dir, boxedTranscriptGone(seen, spec.Resume, cwdForms))
+				}
 				// Drop only on the agent argv's own tail of the wrapped argv: the
 				// wrapper's prefix (docker args, a profile's args) may hold a "--"
 				// that would stop dropResume short. Fail closed: a claude started
@@ -3770,6 +3821,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
+	}
+	if plan.Must && runtime != config.RuntimeBox {
+		// The look that decides, after the last build and in the folder its env
+		// names: a project can have a HOME or a config folder of its own. A login
+		// shell's rc files can still name another; that is not seen here.
+		dir := agentConfigDir(env, spec.Cwd)
+		if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(spec.Cwd)); cause != "" {
+			return nil, resumeGone(spec, dir, cause)
+		}
 	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
@@ -4639,7 +4699,7 @@ func (m *Manager) List() []Info {
 			i.Claude = isClaudeBin(s.Bin)
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
-			i.Resumable = i.Exited && resumeFor(s.Runtime, s.Bin, s.claudeSID(), s.Exclusive) != ""
+			i.Resumable = i.Exited && resumeFor(s.Bin, s.claudeSID()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
 			}
