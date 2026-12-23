@@ -8,6 +8,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, readRow, openMenu, labels, titleOf, labelsOf, buttonOf, secondOf } = require("./noticepage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
@@ -22,12 +23,13 @@ function page() {
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const slot = doc.createElement("div"); slot.hidden = true;
+  const list = noticeDom(doc);
   const timers = new Map();
   let nextTimer = 1;
   const box = {
     ...iconStubs(() => doc.createElement("svg")),
     document: doc, window: { innerWidth: 1280 }, console, Date, Math, JSON, Promise, Array, Object, String,
-    els: { "config-banner-slot": slot },
+    els: { "config-banner-slot": slot, "side-notices": list },
     phone: false,
     mobileActive: () => box.phone,
     fetched: [], copied: [], toasts: [],
@@ -41,10 +43,11 @@ function page() {
   doc.getElementById = (id) => box.els[id] || null;
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  loadNotices(ctx);
   new vm.Script(read("configbanner.js"), { filename: "configbanner.js" }).runInContext(ctx);
   const tick = () => { for (const t of [...timers.values()]) t.fn(); };
   const visible = (hidden) => { doc.hidden = hidden; for (const fn of doc.ev.visibilitychange || []) fn({}); };
-  return { box, doc, slot, timers, tick, visible };
+  return { box, doc, slot, list, timers, tick, visible };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 const buttons = (slot) => slot.querySelectorAll("button");
@@ -95,114 +98,112 @@ test("model: an error wins over changed names, with the error's own words and no
   assert.strictEqual(box.configBannerModel({ error: "x", changed: [] }).kind, "error", "an error with no names is still a banner");
 });
 
-test("desktop: a status banner with the title, the body, the restart command and a Copy button", async () => {
-  const { box, slot } = page();
+test("desktop: an amber row with the names, Copy restart, and the sentence and command in the tooltip", async () => {
+  const { box, list } = page();
   box.configBannerStart();
   await flush();
   assert.deepStrictEqual(box.fetched, ["/api/config-state"]);
-  assert.strictEqual(slot.hidden, false);
-  assert.strictEqual(slot.children.length, 1);
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
-  assert.strictEqual(b.getAttribute("role"), "status");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "config.json changed: audit, box_image, web_port");
-  assert.strictEqual(b.querySelector("p").textContent, BODY);
-  const restart = b.querySelector(".cfg-restart");
-  assert.strictEqual(restart.textContent, "Restart: " + SVC);
-  assert.strictEqual(restart.querySelector("code").textContent, SVC);
-  assert.deepStrictEqual(buttons(slot).map((x) => [x.textContent, x.className]), [["Copy", "btn btn-sm"]]);
+  assert.strictEqual(list.hidden, false);
+  const r = readRow(list, "config");
+  assert.strictEqual(r.tone, "amber");
+  assert.strictEqual(r.role, "status");
+  assert.strictEqual(r.text, "config.json changed: audit, box_image, web_port");
+  assert.strictEqual(r.tip, BODY + " Restart: " + SVC);
+  assert.strictEqual(r.second, "");
+  assert.strictEqual(r.action.textContent, "Copy restart");
+  assert.strictEqual(r.action.getAttribute("aria-label"), "Copy the restart command");
+  assert.strictEqual(r.more, null, "a config notice cannot be dismissed");
 });
 
-test("Copy copies the command and says so in a toast; a failed copy says what to do", async () => {
-  const { box, slot } = page();
+test("Copy restart copies the command and says so; a failed copy shows the command so it can be selected", async () => {
+  const { box, doc, list } = page();
   box.configBannerStart();
   await flush();
-  buttons(slot)[0].click();
+  buttonOf(list, "Copy restart").click();
   assert.deepStrictEqual(box.copied, [SVC]);
   assert.deepStrictEqual(box.toasts, [["Command copied", false]]);
+  assert.strictEqual(readRow(list, "config").second, "");
   box.copyText = (t, done) => done(false);
-  buttons(slot)[0].click();
+  buttonOf(list, "Copy restart").focus();
+  buttonOf(list, "Copy restart").click();
   assert.deepStrictEqual(box.toasts[1], ["Could not copy. Select the command and copy it.", true]);
+  const r = readRow(list, "config");
+  assert.strictEqual(r.el.querySelector(".nsecond code").textContent, SVC);
+  assert.strictEqual(doc.activeElement, r.action, "the rebuilt row keeps the focus");
 });
 
-test("desktop: a hand-run serve gets the sentence, no command and no Copy", async () => {
-  const { box, slot } = page();
+test("desktop: a hand-run serve gets the sentence as the second line, and no button", async () => {
+  const { box, list } = page();
   box.next = { changed: ["web_port"] };
   box.configBannerStart();
   await flush();
-  const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".cfg-restart").textContent, HAND);
-  assert.strictEqual(b.querySelector("code"), null);
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), []);
+  const r = readRow(list, "config");
+  assert.strictEqual(r.second, HAND);
+  assert.strictEqual(r.el.querySelector("code"), null);
+  assert.deepStrictEqual(labelsOf(list), []);
 });
 
-test("desktop: an error banner is an alert with the error text and no restart line", async () => {
-  const { box, slot } = page();
+test("desktop: an error is a red alert row with the error in full and no button", async () => {
+  const { box, list } = page();
   box.next = { changed: ["web_port"], error: "invalid JSON", restart: SVC };
   box.configBannerStart();
   await flush();
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
-  assert.strictEqual(b.getAttribute("role"), "alert");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "config.json has an error");
-  assert.strictEqual(b.querySelector("p").textContent,
-    "invalid JSON. CuliBox would not start with it; fix the file before a restart.");
-  assert.strictEqual(b.querySelector(".cfg-restart"), null);
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), []);
+  const r = readRow(list, "config");
+  assert.strictEqual(r.tone, "red");
+  assert.strictEqual(r.role, "alert");
+  assert.strictEqual(r.text, "config.json has an error");
+  assert.strictEqual(r.second, "invalid JSON. CuliBox would not start with it; fix the file before a restart.");
+  assert.deepStrictEqual(labelsOf(list), []);
 });
 
 test("a key or error that looks like markup reaches the page as text", async () => {
-  const { box, slot } = page();
+  const { box, list } = page();
   const evil = "<img src=x onerror=alert(1)>";
   box.next = { changed: [evil], restart: SVC };
   box.configBannerStart();
   await flush();
-  assert.ok(slot.querySelector(".banner-title").textContent.includes(evil));
-  assert.strictEqual(slot.querySelector("img"), null, "no element was made from it");
+  assert.ok(readRow(list, "config").text.includes(evil));
+  assert.strictEqual(list.querySelector("img"), null, "no element was made from it");
   box.next = { error: evil };
   box.configBannerTick();
   await flush();
-  assert.ok(slot.querySelector("p").textContent.startsWith(evil));
-  assert.strictEqual(slot.querySelector("img"), null);
+  assert.ok(readRow(list, "config").second.startsWith(evil));
+  assert.strictEqual(list.querySelector("img"), null);
 });
 
-test("nothing to say: the slot is hidden and empty, and a banner goes away when the file changes back", async () => {
-  const { box, slot, tick } = page();
+test("nothing to say: no row, and a row goes away when the file changes back", async () => {
+  const { box, list, slot, tick } = page();
   box.next = { changed: [] };
   box.configBannerStart();
   await flush();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(list.hidden, true);
   box.next = CH3;
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, false);
-  box.next = CH3;
-  tick();
-  await flush();
+  assert.strictEqual(list.hidden, false);
+  assert.strictEqual(slot.children.length, 0, "nothing in the phone's slot on the desktop");
   box.next = { changed: [] };
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, true, "the file changed back: the banner goes away");
+  assert.strictEqual(list.hidden, true, "the file changed back: the row goes away");
 });
 
-test("a shown banner survives a later fetch error; a never-loaded state with an error stays hidden", async () => {
-  const { box, slot, tick } = page();
+test("a shown row survives a later fetch error; a never-loaded state with an error stays hidden", async () => {
+  const { box, list, slot, tick } = page();
   box.next = new Error("404");
   box.configBannerStart();
   await flush();
-  assert.strictEqual(slot.hidden, true, "never loaded + error: no banner");
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(list.hidden, true, "never loaded + error: nothing");
   box.next = CH3;
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, false);
-  const shown = slot.children[0];
+  assert.strictEqual(list.hidden, false);
+  const shown = list.querySelector(".nrow");
   box.next = new Error("offline");
   tick();
   await flush();
-  assert.strictEqual(slot.hidden, false, "one failed poll keeps the banner");
-  assert.strictEqual(slot.children[0], shown, "and does not rebuild it");
+  assert.strictEqual(list.hidden, false, "one failed poll keeps the row");
+  assert.strictEqual(list.querySelector(".nrow"), shown, "and does not rebuild it");
   box.phone = true;
   box.configBannerSync();
   assert.ok(slot.querySelector(".banner-tog"), "the kept state still repaints on a width change");
@@ -212,19 +213,19 @@ test("a shown banner survives a later fetch error; a never-loaded state with an 
   assert.strictEqual(slot.hidden, true, "a good answer of nothing changed still clears it");
 });
 
-test("an unchanged banner is not rebuilt (a screen reader hears it once); a new name list is", async () => {
-  const { box, slot, tick } = page();
+test("an unchanged row is not rebuilt (a screen reader hears it once); a new name list is", async () => {
+  const { box, list, tick } = page();
   box.configBannerStart();
   await flush();
-  const first = slot.children[0];
+  const first = list.querySelector(".nrow");
   tick();
   await flush();
-  assert.strictEqual(slot.children[0], first);
+  assert.strictEqual(list.querySelector(".nrow"), first);
   box.next = { changed: ["audit", "box_image", "web_port", "tier"], restart: SVC };
   tick();
   await flush();
-  assert.notStrictEqual(slot.children[0], first);
-  assert.ok(slot.children[0].querySelector(".banner-title").textContent.endsWith("tier, web_port"));
+  assert.ok(readRow(list, "config").text.endsWith("tier, web_port"));
+  assert.ok(readRow(list, "config").tip.includes(SVC));
 });
 
 test("the poll: once at start and every 60 s, none while hidden, one at once on becoming visible", async () => {
@@ -317,17 +318,19 @@ test("phone: a hand-run serve's sentence is in .banner-more", async () => {
 });
 
 test("crossing the phone edge repaints from the last state, with no new fetch", async () => {
-  const { box, slot } = page();
+  const { box, list, slot } = page();
   box.phone = true;
   box.configBannerStart();
   await flush();
   assert.ok(slot.querySelector(".banner-tog"));
+  assert.strictEqual(readRow(list, "config"), null);
   box.phone = false;
   box.configBannerSync();
-  assert.strictEqual(slot.querySelector(".banner-tog"), null);
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Copy"]);
+  assert.strictEqual(slot.children.length, 0);
+  assert.deepStrictEqual(labelsOf(list), ["Copy restart"]);
   box.phone = true;
   box.configBannerSync();
   assert.ok(slot.querySelector(".banner-tog"));
+  assert.strictEqual(readRow(list, "config"), null);
   assert.strictEqual(box.fetched.length, 1);
 });

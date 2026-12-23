@@ -389,7 +389,7 @@ test("wiring: the tab, its panel, the banner slot, the scripts, and the shell's 
   const html = read("index.html");
   assert.match(html, /data-tab="about"[^\n]*About<\/button>\n\s*<button type="button" class="t" data-tab="health" role="tab" aria-selected="false" aria-controls="health"><svg data-uicon="activity" width="15" height="15" aria-hidden="true"><\/svg>Health<\/button>/);
   assert.match(html, /<div class="dbd pad" id="health" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div class="hl-body"><\/div>\s*<\/div>/);
-  assert.match(html, /<div id="sys-banner-slot" hidden><\/div>\n(\s*<!--[^\n]*-->\n)?\s*<div id="disk-banner-slot" hidden><\/div>/);
+  assert.match(html, /<div id="side-notices" hidden><\/div>\n(\s*<!--[^\n]*-->\n)?\s*<div id="disk-banner-slot" hidden><\/div>/);
   const order = [...html.matchAll(/<script src="\/([a-z-]+\.js)"/g)].map((m) => m[1]);
   const at = (f) => order.indexOf(f);
   assert.ok(at("healthmodel.js") >= 0 && at("healthmodel.js") < at("healthtab.js") && at("healthtab.js") < at("app.js"));

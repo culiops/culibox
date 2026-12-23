@@ -1,6 +1,7 @@
 "use strict";
 
-// The box-image banner (#389): #image-banner-slot under the config banner's, on every page. A box whose image is older than
+// The box-image notice (#389), on every page: a row of the sidebar's list (sidenotices.js) on the desktop, a banner in
+// #image-banner-slot on the phone. A box whose image is older than
 // the one this CuliBox wants used to run on silently. GET /api/box-image (it calls docker, so only at load and every 30 min,
 // never while the tab is hidden) answers a verdict; "update" and "stale-unknown" show a banner with Set up box… (after a
 // confirm it runs plain `culibox box setup` through POST /api/box-image/setup) and Dismiss (remembered per wanted image in
@@ -111,8 +112,12 @@ function imageBannerButton(label, onclick) {
   return b;
 }
 
+function imageBannerCopyText(text, what) {
+  copyText(text, (ok) => showToast(ok ? what + " copied" : "Could not copy. Select the text and copy it.", { error: !ok }));
+}
+
 function imageBannerCopyButton(text, what) {
-  return imageBannerButton("Copy", () => copyText(text, (ok) => showToast(ok ? what + " copied" : "Could not copy. Select the text and copy it.", { error: !ok })));
+  return imageBannerButton("Copy", () => imageBannerCopyText(text, what));
 }
 
 function imageBannerCode(text) {
@@ -169,6 +174,57 @@ function imageBannerParts(model) {
   return { body, rest, main };
 }
 
+// imageBannerNotice(model, report): the desktop row. A pinned box_image gets the line to set and no setup button; a
+// running setup's last line and a failure's error, hint and command are the second line.
+function imageBannerNotice(model, report) {
+  const dismiss = [{ label: "Dismiss", run: imageBannerDismiss }];
+  const close = { label: "Close", run: imageBannerClose };
+  if (model.kind === "update") {
+    const mb = report ? Number(report.download_mb) : 0;
+    const row = {
+      key: ["update", model.explicit ? "pin" : "", model.line, model.want].join("|"), tone: "plain", icon: "download", live: "status",
+      text: report && report.verdict === "update" ? "New box image" + (mb > 0 ? " (about " + mb + " MB)" : "") : model.title,
+      tip: model.title, menu: dismiss,
+    };
+    if (!model.explicit) return Object.assign(row, { action: { label: "Set up box…", run: imageBannerSetup } });
+    if (!model.line) return row;
+    return Object.assign(row, {
+      second: () => {
+        const p = document.createElement("p");
+        p.append(document.createTextNode(IMAGE_BANNER_PIN + " "), imageBannerCode(model.line));
+        return [p];
+      },
+      action: { label: "Copy", aria: "Copy the box_image setting", run: () => imageBannerCopyText(model.line, "Setting") },
+    });
+  }
+  if (model.kind === "running") {
+    return { key: "running|" + model.jobId, tone: "plain", icon: "refresh-cw", live: "off", running: true, text: model.title, second: model.last };
+  }
+  if (model.kind === "done") {
+    return { key: "done|" + model.jobId, tone: "plain", icon: "check", live: "status", text: model.title, action: close };
+  }
+  return {
+    key: ["failed", model.jobId, model.error, model.command].join("|"), tone: "red", icon: "circle-alert", live: "alert", failed: true, wrap: true,
+    text: model.title, action: close,
+    second: () => {
+      const out = [];
+      if (model.error) {
+        const e = document.createElement("p");
+        e.className = "img-err";
+        e.textContent = model.error;
+        out.push(e);
+      }
+      const h = document.createElement("p");
+      h.className = "img-hint";
+      const copy = imageBannerCopyButton(model.command, "Command");
+      copy.dataset.ctl = "copy";
+      h.append(document.createTextNode(model.hint), imageBannerCode(model.command), copy);
+      out.push(h);
+      return out;
+    },
+  };
+}
+
 function imageBannerRoot(model) {
   const root = document.createElement("div");
   const failed = model.kind === "failed";
@@ -187,57 +243,43 @@ function imageBannerTitleParts(model) {
   return [uiIcon(icon, { size: 14 }), text];
 }
 
-// paintImageBanner(slot, model, phone): the banner for an imageBannerModel result, or an empty hidden slot for null.
+// paintImageBanner(slot, model, phone): the phone's banner for an imageBannerModel result; an empty hidden slot for null
+// and on the desktop, which has the row.
 function paintImageBanner(slot, model, phone) {
   if (!slot) return;
   imageBannerLive = null;
-  if (!model) { imageBannerOpen = false; imageBannerOpenKind = null; slot.replaceChildren(); slot.hidden = true; return; }
+  if (!model) { imageBannerOpen = false; imageBannerOpenKind = null; }
+  if (!model || !phone) { slot.replaceChildren(); slot.hidden = true; return; }
   const parts = imageBannerParts(model);
   const root = imageBannerRoot(model);
-  if (phone) {
-    if (imageBannerOpenKind !== model.kind) imageBannerOpen = false;
-    imageBannerOpenKind = model.kind;
-    const row = document.createElement("div");
-    row.className = "banner-row";
-    const tog = document.createElement("button");
-    tog.type = "button";
-    tog.className = "banner-title banner-tog";
-    tog.setAttribute("aria-controls", "image-banner-more");
-    tog.append(...imageBannerTitleParts(model));
-    const sync = () => {
-      root.classList.toggle("open", imageBannerOpen);
-      tog.setAttribute("aria-expanded", imageBannerOpen ? "true" : "false");
-    };
-    tog.onclick = () => { imageBannerOpen = !imageBannerOpen; sync(); };
-    sync();
-    row.appendChild(tog);
-    for (const b of parts.main) row.appendChild(b);
-    const more = document.createElement("div");
-    more.className = "banner-more";
-    more.setAttribute("id", "image-banner-more");
-    for (const p of parts.body) more.appendChild(p);
-    if (parts.rest.length) {
-      const acts = document.createElement("div");
-      acts.className = "banner-acts";
-      for (const b of parts.rest) acts.appendChild(b);
-      more.appendChild(acts);
-    }
-    root.append(row, more);
-  } else {
-    imageBannerOpenKind = null;
-    const title = document.createElement("div");
-    title.className = "banner-title";
-    title.append(...imageBannerTitleParts(model));
-    root.appendChild(title);
-    for (const p of parts.body) root.appendChild(p);
-    const buttons = parts.rest.concat(parts.main);
-    if (buttons.length) {
-      const acts = document.createElement("div");
-      acts.className = "banner-acts";
-      for (const b of buttons) acts.appendChild(b);
-      root.appendChild(acts);
-    }
+  if (imageBannerOpenKind !== model.kind) imageBannerOpen = false;
+  imageBannerOpenKind = model.kind;
+  const row = document.createElement("div");
+  row.className = "banner-row";
+  const tog = document.createElement("button");
+  tog.type = "button";
+  tog.className = "banner-title banner-tog";
+  tog.setAttribute("aria-controls", "image-banner-more");
+  tog.append(...imageBannerTitleParts(model));
+  const sync = () => {
+    root.classList.toggle("open", imageBannerOpen);
+    tog.setAttribute("aria-expanded", imageBannerOpen ? "true" : "false");
+  };
+  tog.onclick = () => { imageBannerOpen = !imageBannerOpen; sync(); };
+  sync();
+  row.appendChild(tog);
+  for (const b of parts.main) row.appendChild(b);
+  const more = document.createElement("div");
+  more.className = "banner-more";
+  more.setAttribute("id", "image-banner-more");
+  for (const p of parts.body) more.appendChild(p);
+  if (parts.rest.length) {
+    const acts = document.createElement("div");
+    acts.className = "banner-acts";
+    for (const b of parts.rest) acts.appendChild(b);
+    more.appendChild(acts);
   }
+  root.append(row, more);
   slot.replaceChildren(root);
   slot.hidden = false;
 }
@@ -248,6 +290,7 @@ function imageBannerSync() {
   const slot = document.getElementById("image-banner-slot");
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
   const model = imageBannerModel(imageBannerReport, imageBannerJob, imageBannerDismissed, imageBannerClosed, imageBannerLost);
+  if (typeof noticeSet === "function") noticeSet("image", model && !phone ? imageBannerNotice(model, imageBannerReport) : null);
   const side = phone ? "p|" : "d|";
   let key = null;
   if (model) {

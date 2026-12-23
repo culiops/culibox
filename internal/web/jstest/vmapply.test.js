@@ -235,3 +235,41 @@ test("elapsed counts server time plus the local time since the answer, whatever 
   assert.strictEqual(A.vmApplyProgressModel(j, T0).elapsed, "3 s");
   assert.strictEqual(A.vmApplyProgressModel(j, T0 + 4000).elapsed, "7 s");
 });
+
+// ---- the sidebar row ----------------------------------------------------------------------------------------------------
+
+test("sidebar row: a running restart is a live row that is never folded; a failed one is an alert with Open", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { EvNode, Text } = require("./fakedom.js");
+  const { noticeDom, loadNotices, readRow } = require("./noticepage.js");
+  const doc = { activeElement: null, addEventListener() {} };
+  doc.createElement = (t) => new EvNode(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const list = noticeDom(doc);
+  doc.getElementById = (id) => (id === "side-notices" ? list : null);
+  const opened = [];
+  const box = { document: doc, window: { innerWidth: 1280 }, console, mobileActive: () => false, openSettings: (tab) => opened.push(tab) };
+  const ctx = vm.createContext(box);
+  loadNotices(ctx);
+  new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "vmapply.js"), "utf8")).runInContext(ctx);
+  box.vmaSeen(FAILED);
+  box.paintVMApplyBanner();
+  let r = readRow(list, "vm");
+  assert.strictEqual(r.text, "Box VM stopped");
+  assert.strictEqual(r.second, "Box sessions can’t start.");
+  assert.strictEqual(r.role, "alert");
+  assert.strictEqual(r.action.getAttribute("aria-label"), "Open VM folders");
+  r.action.click();
+  assert.deepStrictEqual(opened, ["vmfolders"]);
+  box.vmaSeen({ ...RUNNING, id: 2 });
+  box.paintVMApplyBanner();
+  r = readRow(list, "vm");
+  assert.strictEqual(r.text, "Box VM restarting");
+  assert.strictEqual(r.role, "status");
+  assert.strictEqual(r.action, null);
+  box.vmaSeen({ id: 2, state: "done", steps: [] });
+  box.paintVMApplyBanner();
+  assert.strictEqual(readRow(list, "vm"), null);
+});

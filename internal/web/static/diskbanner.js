@@ -1,14 +1,15 @@
 "use strict";
 
-// The low-disk banner (#256, Part A): #disk-banner-slot under the system banner's, on every page. It polls
-// GET /api/health/disk (statfs only, cached 30 s by the server) every 60 s while the browser tab is visible, and once
-// at once when the tab comes back. What it says is diskBannerModel's (healthmodel.js); this file only paints it,
-// every string as text. A low banner can be dismissed until the page reloads; a critical one cannot.
+// The low-disk notice (#256, Part A), on every page. It polls GET /api/health/disk (statfs only, cached 30 s by the
+// server) every 60 s while the browser tab is visible, and once at once when the tab comes back. What it says is
+// diskBannerModel's (healthmodel.js); this file only paints it, every string as text. A low notice can be dismissed
+// until the page reloads; a critical one cannot.
 //
-// On the phone it is the same banner in the same slot (the Sessions and Files screens show the sidebar; Terminal does
-// not), without "Open Health": Settings > Health has no phone target (phone-kit spec §6.4). A full disk already broke a
-// host, so it is a safety warning, not a desktop nicety. The disk report comes from the one poll above: the phone has no
-// poll of its own, and crossing the phone edge repaints from the last report.
+// On the desktop it is a row of the sidebar's list (sidenotices.js). On the phone it is a banner in #disk-banner-slot
+// (the Sessions and Files screens show the sidebar; Terminal does not), without "Open Health": Settings > Health has no
+// phone target (phone-kit spec §6.4). A full disk already broke a host, so it is a safety warning, not a desktop
+// nicety. The disk report comes from the one poll above: the phone has no poll of its own, and crossing the phone edge
+// repaints from the last report.
 
 const DISK_BANNER_POLL_MS = 60000;
 
@@ -19,46 +20,39 @@ let diskBannerKey = null;
 // The phone's one-row build is open (its paragraph shown): kept across repaints while the banner shows, closed again when it goes away.
 let diskBannerOpen = false;
 
-// paintDiskBanner(slot, model, phone): the banner for a diskBannerModel result, or an empty hidden slot for null. On the
-// phone there is no Open Health button (it has no phone target); Dismiss stays for a low banner. A low banner on the phone is
-// one row (paintDiskBannerRow below); a critical one stays whole (design §3.7).
+// paintDiskBanner(slot, model, phone): the phone's banner for a diskBannerModel result; an empty hidden slot for null
+// and on the desktop, which has the row. A low banner is one row (paintDiskBannerRow below); a critical one stays
+// whole (design §3.7), with no button (nothing to dismiss, and no phone target for Health).
 function paintDiskBanner(slot, model, phone) {
   if (!slot) return;
-  if (!model) { diskBannerOpen = false; slot.replaceChildren(); slot.hidden = true; return; }
-  const crit = model.level === "critical";
-  if (crit && phone) diskBannerOpen = false; // a full disk paints the whole banner: the low one's disclosure starts closed when it returns
-  if (phone && !crit) { paintDiskBannerRow(slot, model); return; }
+  if (!model) diskBannerOpen = false;
+  if (!model || !phone) { slot.replaceChildren(); slot.hidden = true; return; }
+  if (model.level !== "critical") { paintDiskBannerRow(slot, model); return; }
+  diskBannerOpen = false; // a full disk paints the whole banner: the low one's disclosure starts closed when it returns
   const root = document.createElement("div");
-  root.className = "banner is-needs" + (crit ? " hl-crit" : "");
-  root.setAttribute("role", crit ? "alert" : "status");
+  root.className = "banner is-needs hl-crit";
+  root.setAttribute("role", "alert");
   const title = document.createElement("div");
   title.className = "banner-title";
   title.append(uiIcon("hard-drive", { size: 14 }), document.createTextNode(model.title));
   const body = document.createElement("p");
   body.className = "t-sm";
   body.textContent = model.body;
-  const acts = document.createElement("div");
-  acts.className = "banner-acts";
-  if (!phone) {
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "btn btn-sm";
-    open.textContent = "Open Health";
-    open.onclick = () => openSettings("health");
-    acts.appendChild(open);
-  }
-  if (model.dismissable) {
-    const x = document.createElement("button");
-    x.type = "button";
-    x.className = "btn btn-ghost btn-sm";
-    x.textContent = "Dismiss";
-    x.onclick = () => { diskBannerDismissed = true; diskBannerSync(); };
-    acts.appendChild(x);
-  }
   root.append(title, body);
-  if (acts.children.length) root.appendChild(acts);
   slot.replaceChildren(root);
   slot.hidden = false;
+}
+
+// diskBannerNotice: the desktop row. The sentence gives the space left; which disk and why it matters is the tooltip.
+function diskBannerNotice(model, report) {
+  const crit = model.level === "critical";
+  const free = hlBannerBytes(report.banner.free_bytes);
+  return {
+    key: model.level, tone: crit ? "red" : "amber", icon: "hard-drive", live: crit ? "alert" : "status",
+    text: (crit ? "Disk almost full: " : "Disk low: ") + free + " left", tip: model.body,
+    action: { label: "Open", aria: "Open Health", run: () => openSettings("health") },
+    menu: model.dismissable ? [{ label: "Dismiss", run: () => { diskBannerDismissed = true; diskBannerSync(); } }] : [],
+  };
 }
 
 // paintDiskBannerRow(slot, model): the phone's low-disk banner (screen-budget design §2.3): one row, the title as a disclosure
@@ -108,6 +102,7 @@ function diskBannerSync() {
   const slot = document.getElementById("disk-banner-slot");
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
   const model = diskBannerModel(diskBannerReport, diskBannerDismissed);
+  if (typeof noticeSet === "function") noticeSet("disk", model && !phone ? diskBannerNotice(model, diskBannerReport) : null);
   // The width side is part of the key: crossing the phone edge repaints (the buttons differ).
   const key = model ? (phone ? "p|" : "d|") + model.level + "|" + model.body : null;
   if (key === diskBannerKey) return;

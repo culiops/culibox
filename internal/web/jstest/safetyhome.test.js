@@ -167,12 +167,18 @@ test("mcp desktop and phone", async () => {
   assert.strictEqual(await ph.ctx.openSafetyHome("mcp", { sid: "nope" }), false);
 });
 
-test("image un-dismisses (when it can), syncs and scrolls to the slot", async () => {
+test("image un-dismisses (when it can), syncs and scrolls to the slot on the phone, shows the row on the desktop", async () => {
   const pg = page();
+  pg.state.width = 390;
   assert.strictEqual(await pg.ctx.openSafetyHome("image", {}), true);
   assert.deepStrictEqual(names(pg), ["imageBannerUndismiss", "imageBannerSync"]);
   assert.strictEqual(pg.log.scrolls[0][0], "#image-banner-slot");
+  const shown = [];
+  const desk = page({ noticeReveal: (id) => shown.push(id) });
+  assert.strictEqual(await desk.ctx.openSafetyHome("image", {}), true);
+  assert.deepStrictEqual(shown, ["image"]);
   const old = page({ imageBannerUndismiss: undefined });
+  old.state.width = 390;
   assert.strictEqual(await old.ctx.openSafetyHome("image", {}), true);
   assert.deepStrictEqual(names(old), ["imageBannerSync"]);
 });

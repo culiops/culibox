@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { EvNode, Text } = require("./fakedom.js");
+const { noticeDom, loadNotices, readRow, controlsOf, labelsOf, off } = require("./noticepage.js");
 const shellnest = require("../static/shellnest.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
@@ -108,6 +109,7 @@ function page(opts) {
   doc.createElement = (t) => new EvNode(t, doc);
   doc.createTextNode = (t) => new Text(t);
   const slot = doc.createElement("div"); slot.hidden = true;
+  const list = noticeDom(doc);
   const timers = new Map();
   let nextTimer = 1;
   const box = {
@@ -145,10 +147,11 @@ function page(opts) {
     },
     setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
     clearTimeout: (id) => { timers.delete(id); },
-    els: { "stopped-banner-slot": slot },
+    els: { "stopped-banner-slot": slot, "side-notices": list },
   };
   doc.getElementById = (id) => box.els[id] || null;
   const ctx = vm.createContext(box);
+  loadNotices(ctx);
   new vm.Script(read("stoppedbanner.js"), { filename: "stoppedbanner.js" }).runInContext(ctx);
   // Fires the one pending timer (there must never be two).
   const fire = async () => {
@@ -158,7 +161,7 @@ function page(opts) {
     if (t) t.fn();
     await flush();
   };
-  return { box, doc, slot, timers, fire };
+  return { box, doc, slot, list, timers, fire };
 }
 const flush = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 const btns = (slot) => Array.from(slot.querySelectorAll("button"));
@@ -171,16 +174,18 @@ test("vm, no require: every name app.js calls is a global of the classic script"
   }
 });
 
-test("start paints the banner from the list: amber status block, title, body, two buttons", () => {
-  const { box, slot } = page();
+test("start paints a row from the list: amber, how many, Reopen all, End all in its menu, why in the tooltip", () => {
+  const { box, list, slot } = page();
   box.stoppedBannerStart();
-  assert.strictEqual(slot.hidden, false);
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
-  assert.strictEqual(b.getAttribute("role"), "status");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "2 sessions stopped while CuliBox was off");
-  assert.strictEqual(b.querySelector("p").textContent, "The machine restarted or you logged out. Reopen continues each Claude conversation; other sessions start fresh in the same folder.");
-  assert.deepStrictEqual(btns(slot).map((x) => x.textContent), ["Reopen all", "End all"]);
+  assert.strictEqual(list.hidden, false);
+  assert.strictEqual(slot.children.length, 0, "nothing in the phone's slot on the desktop");
+  const r = readRow(list, "stopped");
+  assert.strictEqual(r.tone, "amber");
+  assert.strictEqual(r.role, "status");
+  assert.strictEqual(r.text, "2 sessions stopped");
+  assert.strictEqual(r.tip, "2 sessions stopped while CuliBox was off. The machine restarted or you logged out. Reopen continues each Claude conversation; other sessions start fresh in the same folder.");
+  assert.strictEqual(r.action.textContent, "Reopen all");
+  assert.deepStrictEqual(labelsOf(list), ["Reopen all", "End all"]);
 });
 
 test("design §2.3: the banner shows on the phone too, no mobileActive gate on whether it shows", () => {
@@ -253,22 +258,18 @@ test("a phone banner keeps the busy labels and disabled state of stoppedBannerTe
   assert.strictEqual(slot.querySelector(".banner-tog").disabled, false, "the title stays tappable while a run goes");
 });
 
-test("crossing the edge with the banner open: the desktop banner is the full one", () => {
-  const { box, slot } = phonePage();
+test("crossing the edge with the banner open: a row on the desktop, and still open back on the phone", () => {
+  const { box, slot, list } = phonePage();
   box.stoppedBannerStart();
   click(slot.querySelector(".banner-tog"));
   box.phone = false;
   box.stoppedBannerSync();
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs", "no open class on the desktop build");
-  assert.strictEqual(b.querySelector(".banner-tog"), null);
-  assert.strictEqual(b.querySelector(".banner-more"), null);
-  assert.strictEqual(b.querySelector(".banner-title").tag, "div");
-  assert.ok(b.querySelector("p"));
-  assert.deepStrictEqual(btns(slot).map((x) => x.textContent), ["Reopen all", "End all"]);
+  assert.strictEqual(slot.children.length, 0, "no banner in the slot on the desktop");
+  assert.deepStrictEqual(labelsOf(list), ["Reopen all", "End all"]);
   box.phone = true;
   box.stoppedBannerSync();
   assert.ok(slot.children[0].classList.contains("open"), "back on the phone it is still open");
+  assert.strictEqual(readRow(list, "stopped"), null, "no row on the phone");
 });
 
 test("open survives a repaint with a new count, and a banner that comes back starts closed", () => {
@@ -292,7 +293,7 @@ test("open survives a repaint with a new count, and a banner that comes back sta
 });
 
 test("crossing the phone breakpoint repaints at once, from the last list (a matchMedia listener from start)", () => {
-  const { box, slot } = phonePage();
+  const { box, slot, list } = phonePage();
   let listener = null;
   box.mobileMediaQuery = () => "(max-width: 700px)";
   box.window.matchMedia = (q) => ({ q, addEventListener: (t, fn) => { assert.strictEqual(t, "change"); listener = fn; } });
@@ -300,28 +301,28 @@ test("crossing the phone breakpoint repaints at once, from the last list (a matc
   assert.ok(listener, "start registers the listener");
   box.phone = false;
   listener();
-  assert.strictEqual(slot.children[0].querySelector(".banner-tog"), null);
+  assert.strictEqual(slot.children.length, 0);
+  assert.ok(readRow(list, "stopped"));
 });
 
 test("stoppedBannerSync repaints when the layout crosses the edge", () => {
-  const { box, slot } = phonePage();
+  const { box, slot, list } = phonePage();
   box.stoppedBannerStart();
-  const first = slot.children[0];
-  assert.ok(first.querySelector(".banner-tog"));
+  assert.ok(slot.children[0].querySelector(".banner-tog"));
   box.phone = false;
   box.stoppedBannerSync();
-  assert.notStrictEqual(slot.children[0], first);
-  assert.strictEqual(slot.children[0].querySelector(".banner-tog"), null);
-  const desk = slot.children[0];
+  assert.strictEqual(slot.children.length, 0);
+  const desk = list.querySelector(".nrow");
   box.stoppedBannerSync();
-  assert.strictEqual(slot.children[0], desk, "an unchanged layout is not repainted");
+  assert.strictEqual(list.querySelector(".nrow"), desk, "an unchanged row is not rebuilt");
   box.phone = true;
   box.stoppedBannerSync();
   assert.ok(slot.children[0].querySelector(".banner-tog"));
+  assert.strictEqual(readRow(list, "stopped"), null);
 });
 
 test("no stopped row: the slot is empty and hidden; sync follows the list", () => {
-  const { box, slot } = page({ sessions: [row("a")] });
+  const { box, list: slot } = page({ sessions: [row("a")] });
   box.stoppedBannerStart();
   assert.strictEqual(slot.hidden, true);
   assert.strictEqual(slot.children.length, 0);
@@ -334,20 +335,20 @@ test("no stopped row: the slot is empty and hidden; sync follows the list", () =
 });
 
 test("an unchanged state is not repainted (a screen reader hears it once)", () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.stoppedBannerStart();
-  const first = slot.children[0];
+  const first = slot.querySelector(".nrow");
   box.stoppedBannerSync();
-  assert.strictEqual(slot.children[0], first);
+  assert.strictEqual(slot.querySelector(".nrow"), first);
 });
 
 test("rows reopening: the first button reads Reopening… and both are disabled", () => {
-  const { box, slot } = page({ sessions: [stopped("a", { reopening: true }), stopped("b")] });
+  const { box, list: slot } = page({ sessions: [stopped("a", { reopening: true }), stopped("b")] });
   box.stoppedBannerStart();
-  const [re, end] = btns(slot);
+  const [re, end] = controlsOf(slot);
   assert.strictEqual(re.textContent, "Reopening…");
   assert.strictEqual(re.disabled, true);
-  assert.strictEqual(end.disabled, true);
+  assert.strictEqual(off(end), true);
 });
 
 test("text: End all in progress disables both buttons but the label stays Reopen all", () => {
@@ -358,36 +359,36 @@ test("text: End all in progress disables both buttons but the label stays Reopen
 });
 
 test("End all in progress: the banner repaints with both buttons disabled, and arms them again at the end", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   let release;
   box.askConfirm = (op) => { box.asked.push(op); return new Promise((r) => { release = r; }); };
   box.stoppedBannerStart();
-  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [false, false]);
-  click(btns(slot)[1]);
+  assert.deepStrictEqual(controlsOf(slot).map(off), [false, false]);
+  click(controlsOf(slot)[1]);
   await flush();
-  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [true, true], "both off while End all runs");
-  assert.strictEqual(btns(slot)[0].textContent, "Reopen all", "nothing is reopening");
+  assert.deepStrictEqual(controlsOf(slot).map(off), [true, true], "both off while End all runs");
+  assert.strictEqual(controlsOf(slot)[0].textContent, "Reopen all", "nothing is reopening");
   // A click on Reopen all that still gets through (the key changed, so the DOM was repainted) is not the point:
   // the button is disabled. Finish the run.
   release(false);
   await flush();
-  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [false, false], "armed again once the loop ends");
+  assert.deepStrictEqual(controlsOf(slot).map(off), [false, false], "armed again once the loop ends");
 });
 
 test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toast when it ends", async () => {
-  const { box, slot, timers, fire } = page();
+  const { box, list: slot, timers, fire } = page();
   box.getReplies = [{ running: true, total: 2, reopened: 1, failed: 0 }, { running: false, total: 2, reopened: 1, failed: 1 }];
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(box.posts.length, 1);
   assert.strictEqual(box.posts[0].url, "/api/sessions/reopen-stopped");
   assert.strictEqual(box.posts[0].init.method, "POST");
   assert.strictEqual(box.posts[0].init.headers, undefined, "sent the way the restart POST is: method only");
-  assert.strictEqual(btns(slot)[0].textContent, "Reopening…", "disabled at once, before any poll");
-  assert.strictEqual(btns(slot)[0].disabled, true);
+  assert.strictEqual(controlsOf(slot)[0].textContent, "Reopening…", "disabled at once, before any poll");
+  assert.strictEqual(controlsOf(slot)[0].disabled, true);
   // Pressing it again while it runs does nothing.
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(box.posts.length, 1);
   // The poll ticks every 2 s.
@@ -405,46 +406,46 @@ test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toa
 });
 
 test("Reopen all: the list is refreshed right after the 202, so the rows show reopening… in a short run", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.getReplies = [{ running: true, total: 2, reopened: 0, failed: 0 }];
   box.stoppedBannerStart();
   const before = box.refreshes;
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(box.refreshes - before, 1, "one refresh at once, before any 2 s poll");
   assert.strictEqual(box.gets.length, 0, "and no status GET yet");
 });
 
 test("Reopen all: when the run ends clean the toast is N reopened and the button is armed again", async () => {
-  const { box, slot, fire } = page();
+  const { box, list: slot, fire } = page();
   box.getReplies = [{ running: false, total: 2, reopened: 2, failed: 0 }];
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   await fire();
   assert.deepStrictEqual(box.toasts.map((t) => t[0]), ["2 reopened"]);
-  assert.strictEqual(btns(slot)[0].textContent, "Reopen all");
-  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].textContent, "Reopen all");
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
 });
 
 test("Reopen all: queued 0 is nothing to reopen: no poll, no toast, button armed again", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postReply = { status: 202, body: { queued: 0 } };
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(timers.size, 0);
   assert.strictEqual(box.gets.length, 0);
   assert.strictEqual(box.toasts.length, 0);
-  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
 });
 
 test("Reopen all: 409 reopen_running (another tab) is already running: poll, no error toast", async () => {
-  const { box, slot, timers, fire } = page();
+  const { box, list: slot, timers, fire } = page();
   box.postReply = { status: 409, body: { error: "a reopen is running", code: "reopen_running" } };
   box.getReplies = [{ running: false, total: 2, reopened: 2, failed: 0 }];
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(timers.size, 1);
   assert.strictEqual(box.toasts.length, 0);
@@ -454,42 +455,42 @@ test("Reopen all: 409 reopen_running (another tab) is already running: poll, no 
 });
 
 test("Reopen all: 423 store_locked says the server's message, offers the Unlock route, polls nothing", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postReply = { status: 423, body: { error: "The secret store is locked. Unlock it first.", code: "store_locked" } };
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(timers.size, 0);
   assert.strictEqual(box.stores, 1, "refreshStore: the banner with the passphrase field");
   assert.deepStrictEqual(box.toasts.map((t) => [t[0], !!t[1].error]), [["Reopen failed: The secret store is locked. Unlock it first.", true]]);
-  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
 });
 
 test("Reopen all: another failure is one error toast and the button is armed again", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postReply = { status: 500, body: null };
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(timers.size, 0);
   assert.deepStrictEqual(box.toasts.map((t) => [t[0], !!t[1].error]), [["Reopen failed (500).", true]]);
-  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
 });
 
 test("the poll gives up quietly after repeated GET failures, with its timer cleared", async () => {
-  const { box, slot, timers, fire } = page();
+  const { box, list: slot, timers, fire } = page();
   box.getReplies = [new Error("offline")];
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   for (let i = 0; i < 20 && timers.size; i++) await fire();
   assert.strictEqual(timers.size, 0);
   assert.strictEqual(box.toasts.length, 0);
-  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
 });
 
 test("a status GET that never answers times out, counts as a failure, and after 5 the loop stops with the buttons armed", async () => {
-  const { box, slot, timers, fire } = page();
+  const { box, list: slot, timers, fire } = page();
   box.opts = [];
   // Like the page's api(): with timeoutMs the request is cut after that long (here by a fake timer); without it, it hangs forever.
   box.api = (p, o) => {
@@ -497,37 +498,37 @@ test("a status GET that never answers times out, counts as a failure, and after 
     return new Promise((_, rej) => { if (o && o.timeoutMs) box.setTimeout(() => rej(new Error("timed out")), o.timeoutMs); });
   };
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
-  assert.strictEqual(btns(slot)[0].disabled, true);
+  assert.strictEqual(controlsOf(slot)[0].disabled, true);
   await fire(); // the poll tick: the GET starts, its deadline timer is the one pending
   for (let i = 0; i < 12 && timers.size; i++) await fire();
   assert.strictEqual(timers.size, 0, "the loop stopped and no timer is left");
   assert.strictEqual(box.gets.length, 5, "five GETs, each timed out");
   assert.ok(box.opts.every((o) => o && o.timeoutMs > 0), "every status GET carries a deadline");
   assert.strictEqual(box.toasts.length, 0);
-  assert.strictEqual(btns(slot)[0].textContent, "Reopen all");
-  assert.strictEqual(btns(slot)[0].disabled, false);
-  assert.strictEqual(btns(slot)[1].disabled, false);
+  assert.strictEqual(controlsOf(slot)[0].textContent, "Reopen all");
+  assert.strictEqual(controlsOf(slot)[0].disabled, false);
+  assert.strictEqual(controlsOf(slot)[1].disabled, false);
 });
 
 test("a second poll never starts while one is going", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postReply = { status: 409, body: { code: "reopen_running", error: "x" } };
   box.getReplies = [{ running: true, total: 2, reopened: 0, failed: 0 }];
   box.stoppedBannerStart();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
-  click(btns(slot)[0]);
+  click(controlsOf(slot)[0]);
   await flush();
   assert.strictEqual(box.posts.length, 1);
   assert.strictEqual(timers.size, 1);
 });
 
 test("End all: one confirm with the copy, then the kill action per stopped id; one summary toast", async () => {
-  const { box, slot } = page({ sessions: [stopped("a"), stopped("b"), row("c"), stopped("d")] });
+  const { box, list: slot } = page({ sessions: [stopped("a"), stopped("b"), row("c"), stopped("d")] });
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.strictEqual(box.asked.length, 1);
   assert.strictEqual(box.asked[0].title, "End 3 stopped sessions?");
@@ -539,50 +540,50 @@ test("End all: one confirm with the copy, then the kill action per stopped id; o
 });
 
 test("End all: cancel kills nothing", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.answer = false;
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.deepStrictEqual(box.killed, []);
 });
 
 test("End all: an id already gone adds no toast and is not counted; a real failure is an error toast", async () => {
-  const { box, slot } = page({ sessions: [stopped("a"), stopped("b"), stopped("c")] });
+  const { box, list: slot } = page({ sessions: [stopped("a"), stopped("b"), stopped("c")] });
   box.goneIds = ["a"];
   box.badIds = ["c"];
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.strictEqual(box.pendingDone.msg, "Ended 1 stopped session");
   assert.deepStrictEqual(box.toasts.map((t) => [t[0], !!t[1].error]), [["End failed: boom", true]]);
 });
 
 test("End all: every id already gone says nothing", async () => {
-  const { box, slot } = page({ sessions: [stopped("a")] });
+  const { box, list: slot } = page({ sessions: [stopped("a")] });
   box.goneIds = ["a"];
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.strictEqual(box.pendingDone, "none");
   assert.strictEqual(box.toasts.length, 0);
 });
 
 test("End all: a clone's not-home line rides in the confirm", async () => {
-  const { box, slot } = page({ sessions: [stopped("a", { clone_of: "/r", notHome: "1 branch not home" }), stopped("b")] });
+  const { box, list: slot } = page({ sessions: [stopped("a", { clone_of: "/r", notHome: "1 branch not home" }), stopped("b")] });
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.deepStrictEqual(Array.from(box.asked[0].notes, (n) => n.join("")), [shellnest.notHomeNote("1 branch not home")]);
 });
 
 test("End all twice in a row asks once", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   let release;
   box.askConfirm = (op) => { box.asked.push(op); return new Promise((r) => { release = r; }); };
   box.stoppedBannerStart();
-  click(btns(slot)[1]);
-  click(btns(slot)[1]);
+  click(controlsOf(slot)[1]);
+  click(controlsOf(slot)[1]);
   await flush();
   assert.strictEqual(box.asked.length, 1);
   release(false);

@@ -213,7 +213,7 @@ test("the sidebar top's palette and collapse are kit ghost icon buttons; the pal
   assert.match(row[0], /<button [^>]*class="btn btn-ghost btn-icon btn-sm xlay"/);
   assert.ok(!html.includes('id="side-layouts"'), "no #side-layouts");
   assert.ok(!html.includes('class="side-ctl"'), "no .side-ctl");
-  const top = html.slice(html.indexOf('<div id="side-top">'), html.indexOf('<div id="sys-banner-slot"'));
+  const top = html.slice(html.indexOf('<div id="side-top">'), html.indexOf('<div id="side-notices"'));
   const at = ["id=\"side-new\"", "xlay\"", "id=\"side-palette\"", "id=\"side-collapse\""].map((s) => top.indexOf(s));
   assert.ok(at.every((i) => i > 0), "all four are in #side-top");
   assert.deepEqual([...at].sort((a, b) => a - b), at, "New session, layout, palette, collapse");

@@ -68,6 +68,7 @@ function openPage(id) {
   host.hidden = false;
   dlg.show();
   paintPageLinks(id);
+  if (typeof paintStoreBanner === "function") paintStoreBanner(); // the Credentials page has the one passphrase field
   if (typeof attnChipSync === "function") attnChipSync(true); // the page hides the grid: no pane is visible
   if (typeof dockWatchSync === "function") dockWatchSync(); // and the dock: nothing is watched for a screen nobody sees
   if (typeof editorSyncSync === "function") editorSyncSync(); // nor is the file on screen asked about
@@ -156,6 +157,7 @@ function pageClosed(dlg) {
   const host = document.getElementById("page-host");
   if (host) host.hidden = true;
   paintPageLinks("");
+  if (typeof paintStoreBanner === "function") paintStoreBanner();
   if (typeof attnChipSync === "function") attnChipSync(true);
   if (typeof dockWatchSync === "function") dockWatchSync(); // the dock is on screen again
   if (typeof editorSyncSync === "function") editorSyncSync(); // and its file is asked about again

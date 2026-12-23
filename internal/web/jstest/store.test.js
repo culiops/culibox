@@ -349,17 +349,20 @@ test("the sidebar footer has div#side-store[hidden] on its own row, between the 
 const vm = require("node:vm");
 const { Node: FNode, Text: FText } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, readRow } = require("./noticepage.js");
 const readStatic = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
 async function storePage(opts) {
   const o = Object.assign({ phone: false, signedOut: false, hidden: false, state: { ...base }, sessions: [{ id: "s1", need: "store_locked" }, { id: "s2", need: "store_locked" }] }, opts || {});
-  const doc = { activeElement: null };
+  const doc = { activeElement: null, addEventListener() {} };
   doc.createElement = (t) => new FNode(t, doc);
   doc.createTextNode = (t) => new FText(t);
   doc.documentElement = new FNode("html", doc);
   if (o.hidden) doc.documentElement.className = "sidebar-hidden";
   const els = {};
-  for (const id of ["store-banner-slot", "store-banner", "sys-banner-slot", "sessions", "rail48"]) { els[id] = new FNode("div", doc); els[id].hidden = true; }
+  for (const id of ["store-banner", "sessions", "rail48"]) { els[id] = new FNode("div", doc); els[id].hidden = true; }
+  const list = noticeDom(doc);
+  els["side-notices"] = list;
   doc.getElementById = (id) => els[id] || null;
   const box = {
     ...iconStubs(() => new FNode("svg", doc)),
@@ -381,50 +384,105 @@ async function storePage(opts) {
   const ctx = vm.createContext(box);
   FNode.prototype.addEventListener = FNode.prototype.addEventListener || function (t, f) { (this.handlers = this.handlers || {})[t] = f; };
   FNode.prototype.blur = FNode.prototype.blur || function () { if (this.doc.activeElement === this) this.doc.activeElement = null; };
+  loadNotices(ctx);
   for (const f of ["notifymodel.js", "attention.js", "store.js", "sysbanner.js"]) new vm.Script(readStatic(f), { filename: f }).runInContext(ctx);
   // The real card builders from app.js (a classic script that cannot be required): cut out by name.
   const appSrc = readStatic("app.js");
   const cut = (name) => { const m = new RegExp("function " + name + "\\s*\\(").exec(appSrc); let d = 0; for (let i = appSrc.indexOf("{", appSrc.indexOf(")", m.index)); i < appSrc.length; i++) { if (appSrc[i] === "{") d++; else if (appSrc[i] === "}" && --d === 0) return appSrc.slice(m.index, i + 1); } };
   new vm.Script(cut("stripOpenButton") + "\n" + cut("renderNeedsBody"), { filename: "app.js(cut)" }).runInContext(ctx);
   await box.refreshStore();
-  return { box, doc, els, ctx };
+  return { box, doc, els, ctx, list };
 }
+// The sidebar's store row: closed it says Store locked with Unlock; open it holds the one passphrase form.
 const sidebarForm = (page) => {
-  const slot = page.els["store-banner-slot"];
-  return { slot, field: slot.querySelector(".storepass"), btn: slot.querySelector(".btn-primary"), err: slot.querySelector(".storeerr") };
+  const r = readRow(page.list, "store");
+  const slot = r ? r.el : null;
+  const q = (sel) => (slot ? slot.querySelector(sel) : null);
+  return { row: r, slot, field: q(".storepass"), btn: q(".btn-primary"), err: q(".storeerr") };
+};
+const openForm = (page) => {
+  const r = readRow(page.list, "store");
+  if (r && !r.body) r.action.click();
+  return sidebarForm(page);
 };
 const submitKit = async (page, status, body) => {
-  const { field, btn } = sidebarForm(page);
+  const { field, btn } = openForm(page);
   page.box.unlockResp = resp(status, body);
   field.value = "pass-phrase-xyz";
   btn.handlers.click({ stopPropagation() {} });
   await flush(); await flush();
 };
 
-test("T9 desktop: a locked store paints ONE amber banner with ONE field in the sidebar slot; the full-width banner stays empty", async () => {
+test("T9 desktop: a locked store is ONE amber row with Unlock; Unlock opens ONE field under it, Close shuts it", async () => {
   const p = await storePage();
-  const { slot, field, btn } = sidebarForm(p);
-  assert.strictEqual(slot.hidden, false);
-  const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Store locked");
-  assert.strictEqual(b.querySelector(".dot").className, "dot dot-needs");
-  assert.strictEqual(b.querySelector("p").textContent, "2 sessions can’t fetch credentials from the store.");
+  let { row, slot, field } = sidebarForm(p);
+  assert.strictEqual(p.list.hidden, false);
+  assert.strictEqual(row.tone, "amber");
+  assert.strictEqual(row.role, "alert");
+  assert.strictEqual(row.icon, "lock");
+  assert.strictEqual(row.text, "Store locked");
+  assert.strictEqual(row.second, "2 sessions can’t fetch credentials from the store.");
+  assert.strictEqual(row.action.textContent, "Unlock");
+  assert.strictEqual(field, null, "no field until asked");
+  row.action.click();
+  let btn;
+  ({ slot, field, btn } = sidebarForm(p));
+  assert.strictEqual(p.doc.activeElement, field, "opening puts the caret in the field");
   assert.strictEqual(slot.querySelectorAll("input").length, 1);
   assert.strictEqual(field.attrs.placeholder === undefined ? field.placeholder : field.attrs.placeholder, "Store passphrase");
   assert.strictEqual(btn.textContent, "Unlock");
   assert.doesNotMatch(slot.textContent, /Stays unlocked/);
   assert.strictEqual(p.els["store-banner"].hidden, true);
   assert.strictEqual(p.els["store-banner"].children.length, 0);
+  assert.strictEqual(readRow(p.list, "store").action.textContent, "Close");
+  readRow(p.list, "store").action.click();
+  assert.strictEqual(sidebarForm(p).field, null);
 });
 
-test("T9 desktop: the store banner title has the lock glyph (ICON_STATUS.locked, 14) right after its amber dot", async () => {
+test("T9 the typed passphrase survives other rows and polls: same field, same text, same focus", async () => {
   const p = await storePage();
-  const title = sidebarForm(p).slot.querySelector(".banner-title");
-  assert.strictEqual(title.children[0].className, "dot dot-needs");
-  assert.strictEqual(title.children[1].attrs["data-icon"], "lock");
-  assert.strictEqual(title.children[1].attrs.width, "14");
-  assert.strictEqual(title.textContent, "Store locked");
+  const { field } = openForm(p);
+  field.value = "half-typ";
+  p.box.lastSessions = [{ id: "s1", need: "store_locked" }];
+  p.box.noticeSet("vm", { key: "v", tone: "plain", icon: "refresh-cw", text: "Box VM restarting", running: true });
+  p.box.noticeSet("system", { key: "s", tone: "plain", icon: "refresh-cw", text: "CuliBox was updated" });
+  await p.box.refreshStore();
+  p.box.noticeSet("vm", null);
+  const after = sidebarForm(p);
+  assert.strictEqual(after.field, field);
+  assert.strictEqual(after.field.value, "half-typ");
+  assert.strictEqual(p.doc.activeElement, field);
+  assert.strictEqual(after.row.second, "1 session can’t fetch credentials from the store.");
+});
+
+test("T9 the Credentials page has the field: no sidebar row while it is open, the rail still says locked", async () => {
+  const p = await storePage();
+  const dlg = new FNode("div", p.doc);
+  dlg.open = true;
+  const tab = new FNode("div", p.doc);
+  tab.hidden = false;
+  const f = new FNode("input", p.doc);
+  f.className = "storepass";
+  tab.appendChild(f);
+  p.els["settings-modal"] = dlg;
+  p.els.creds = tab;
+  p.box.paintStoreBanner();
+  assert.strictEqual(readRow(p.list, "store"), null);
+  assert.strictEqual(p.box.sysRailMarkerModel().key, "store");
+  assert.strictEqual(p.box.storeFocusField(), true);
+  assert.strictEqual(p.doc.activeElement, f);
+  dlg.open = false;
+  p.box.paintStoreBanner();
+  assert.ok(readRow(p.list, "store"), "closed again: the row is back");
+});
+
+test("T9 Unlock… works with a locked store no session is waiting for", async () => {
+  const p = await storePage({ sessions: [], state: { ...base, locked: true } });
+  const before = readRow(p.list, "store");
+  assert.strictEqual(p.box.storeFocusField(), true);
+  const { field } = sidebarForm(p);
+  assert.ok(field, "the row is drawn and open, was " + (before ? "there" : "absent"));
+  assert.strictEqual(p.doc.activeElement, field);
 });
 
 test("T9 desktop: the session card strip is the frame sentence + Unlock…, with no field", async () => {
@@ -445,6 +503,7 @@ test("T9 Unlock… focuses the field, and opens the sidebar first when it is col
   const body = p.box.renderStoreBody({ id: "s1", need: "store_locked" }, { mobile: false, strip: true });
   body.querySelector(".btn").click();
   assert.strictEqual(p.box.calls.toggle, 1);
+  assert.ok(sidebarForm(p).field);
   assert.strictEqual(p.doc.activeElement, sidebarForm(p).field);
   const open = await storePage();
   open.box.renderStoreBody({ id: "s1", need: "store_locked" }, { mobile: false, strip: true }).querySelector(".btn").click();
@@ -479,18 +538,19 @@ test("T9 429: a muted line, not red, and the field is not marked invalid", async
 test("T9 401 (signed out): no wording of its own and no Reload button; it defers to the signed-out banner via sys", async () => {
   const p = await storePage();
   await submitKit(p, 401, "unauthorized");
-  const { slot, err } = sidebarForm(p);
-  assert.strictEqual(err.textContent, "");
-  assert.strictEqual(slot.querySelectorAll(".btn").length, 1, "Unlock only, no Reload");
-  assert.doesNotMatch(slot.textContent, /Signed out|reload/i);
   assert.strictEqual(p.box.calls.signedOut, 1);
+  const { slot, err } = sidebarForm(p);
+  if (slot) {
+    assert.strictEqual(err.textContent, "");
+    assert.strictEqual(slot.querySelectorAll(".btn").length, 1, "Unlock only, no Reload");
+    assert.doesNotMatch(slot.textContent, /Signed out|reload/i);
+  }
 });
 
 test("T9 darwin (R6): no field anywhere; the card names the Keychain failure from storeState.unavailable; no banner", async () => {
   const un = { kind: "access", reason: "the login keychain is locked", fix: "Unlock the login keychain, then retry." };
   const p = await storePage({ state: { ...base, platform: "darwin", locked: false, unavailable: un } });
-  assert.strictEqual(p.els["store-banner-slot"].hidden, true);
-  assert.strictEqual(p.els["store-banner-slot"].children.length, 0);
+  assert.strictEqual(readRow(p.list, "store"), null);
   for (const need of ["store_locked", "ask"]) {
     const body = p.box.renderStoreBody({ id: "s1", need }, { mobile: false, strip: true });
     assert.strictEqual(body.querySelectorAll("input").length, 0);
@@ -502,8 +562,7 @@ test("T9 darwin (R6): no field anywhere; the card names the Keychain failure fro
 
 test("T9 phone is unchanged: the full-width banner with its form, the card with its form, no sidebar banner", async () => {
   const p = await storePage({ phone: true });
-  assert.strictEqual(p.els["store-banner-slot"].hidden, true);
-  assert.strictEqual(p.els["store-banner-slot"].children.length, 0);
+  assert.strictEqual(readRow(p.list, "store"), null, "no sidebar row on the phone");
   const el = p.els["store-banner"];
   assert.strictEqual(el.hidden, false);
   assert.strictEqual(el.children[0].className, "storebanner-msg");
@@ -520,24 +579,22 @@ test("T9 phone is unchanged: the full-width banner with its form, the card with 
   assert.strictEqual(card.querySelectorAll("input").length, 1);
 });
 
-test("T9 signed out hides the store banner (M8.6b); the strip sentence stays; coming back brings the banner back", async () => {
+test("T9 signed out hides the store row (M8.6b); the strip sentence stays; coming back brings it back", async () => {
   const p = await storePage({ signedOut: true });
-  assert.strictEqual(p.els["store-banner-slot"].hidden, true);
-  assert.strictEqual(p.els["store-banner-slot"].children.length, 0);
+  assert.strictEqual(readRow(p.list, "store"), null);
   assert.strictEqual(p.box.renderStoreBody({ id: "s1" }, { mobile: false, strip: true }).querySelectorAll("input").length, 0);
   p.box.sys.signedOut = false;
   p.box.paintStoreBanner();
-  assert.strictEqual(p.els["store-banner-slot"].hidden, false);
-  assert.strictEqual(p.els["store-banner-slot"].querySelectorAll("input").length, 1);
+  assert.ok(readRow(p.list, "store"));
 });
 
 test("T9 a repaint keeps the field being typed into; only the count moves", async () => {
   const p = await storePage();
-  const f1 = sidebarForm(p).field;
+  const f1 = openForm(p).field;
   p.box.lastSessions = [{ id: "s1", need: "store_locked" }];
   p.box.paintStoreBanner();
   assert.strictEqual(sidebarForm(p).field, f1);
-  assert.strictEqual(p.els["store-banner-slot"].querySelector("p").textContent, "1 session can’t fetch credentials from the store.");
+  assert.strictEqual(sidebarForm(p).row.second, "1 session can’t fetch credentials from the store.");
 });
 
 test("T9 rail marker priority (R19): a system banner wins, else the store (amber), else none; one marker", async () => {
@@ -614,7 +671,7 @@ test("T9 R23: signed out, Unlock… opens a collapsed sidebar and focuses the si
   const body = p.box.renderStoreBody({ id: "s1", need: "store_locked" }, { mobile: false, strip: true });
   body.querySelector(".btn").click();
   assert.strictEqual(p.box.calls.toggle, 1);
-  const act = p.els["sys-banner-slot"].querySelector('[data-act="signin"]');
+  const act = p.list.querySelector('[data-act="signin"]');
   assert.ok(act);
   assert.strictEqual(act.textContent, "Sign in again");
   assert.strictEqual(p.doc.activeElement, act);

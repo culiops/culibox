@@ -8,6 +8,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, titleOf, labelsOf, buttonOf, secondOf } = require("./noticepage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
@@ -19,6 +20,7 @@ const RESTARTING = { id: 1, state: "restarting", target: "v0.62.0", started_ms: 
 const FAILED = { id: 1, state: "failed", target: "v0.62.0", started_ms: 1000, elapsed_ms: 9000, error: "GitHub did not answer.", nothing_changed: true, log_path: "/data/upgrade.log" };
 const DOCTOR = [{ check: "box image", detail: "older than this CuliBox wants" }, { check: "VM", detail: "must be recreated" }];
 const T_OFFER = "CuliBox v0.62.0 is out (you have v0.61.0).";
+const T_ROW = "Update to v0.62.0"; // the desktop row says the version; T_OFFER is its tooltip and the phone's title
 const CONFIRM = "Upgrade CuliBox to v0.62.0? CuliBox downloads it, checks that GitHub built it from culiops/culibox, replaces itself and restarts. This page reconnects by itself.";
 const BOXED_1 = " 1 session runs in a box. It keeps running, but end and reopen it when it suits you: a box made by the older CuliBox does not get the new guard checks until it is recreated.";
 const BOXED_N = (n) => " " + n + " sessions run in a box. They keep running, but end and reopen them when it suits you: a box made by the older CuliBox does not get the new guard checks until it is recreated.";
@@ -38,6 +40,7 @@ function page() {
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const slot = doc.createElement("div"); slot.hidden = true;
+  const list = noticeDom(doc);
   const timers = new Map();
   const timeouts = new Map();
   let nextTimer = 1;
@@ -47,7 +50,7 @@ function page() {
     document: doc, window: { innerWidth: 1280 }, console, Math, JSON, Promise, Array, Object, String, Number,
     Date: { now: () => box.nowMs },
     nowMs: 1000000,
-    els: { "upgrade-banner-slot": slot },
+    els: { "upgrade-banner-slot": slot, "side-notices": list },
     phone: false,
     mobileActive: () => box.phone,
     apiOpts: [], fetched: [], posts: [], copied: [], toasts: [], confirms: [],
@@ -76,17 +79,17 @@ function page() {
   doc.getElementById = (id) => box.els[id] || null;
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  loadNotices(ctx);
   new vm.Script(read("upgradebanner.js"), { filename: "upgradebanner.js" }).runInContext(ctx);
   const tickMs = (ms) => { for (const t of [...timers.values()]) if (t.ms === ms) t.fn(); };
   const fireTimeout = (ms) => { for (const [id, t] of [...timeouts]) if (t.ms === ms) { timeouts.delete(id); t.fn(); } };
   const count = (ms) => Array.from(timers.values()).filter((t) => t.ms === ms).length;
-  return { box, doc, slot, timers, timeouts, store, tickMs, fireTimeout, count, run: (code) => vm.runInContext(code, ctx) };
+  return { box, doc, slot, list, timers, timeouts, store, tickMs, fireTimeout, count, run: (code) => vm.runInContext(code, ctx) };
 }
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
-const buttons = (n) => n.querySelectorAll("button");
-const labels = (n) => Array.from(buttons(n)).map((b) => b.textContent);
-const btn = (n, label) => Array.from(buttons(n)).filter((b) => b.textContent === label)[0];
-const title = (slot) => slot.querySelector(".banner-title").textContent;
+const labels = labelsOf;
+const btn = buttonOf;
+const title = titleOf;
 const answer = (report, job, extra) => ({ report, job: job || null, boxed_sessions: 0, doctor_failures: [], ...(extra || {}) });
 const st = (over) => ({ report: OFFER, job: null, boxed: 0, doctor: [], closedJob: null, doctorClosed: null, restarting: false, notback: false, restartSince: null, target: "", exe: "", prev: "", postError: "", ...over });
 
@@ -209,24 +212,25 @@ test("confirm text, exactly: 0, 1 and 3 boxed sessions", () => {
 
 // ---- the offer ----
 
-test("offer on the desktop: a status banner with Upgrade…, a What's new link and Dismiss", async () => {
-  const { box, slot } = page();
+test("offer on the desktop: a row with Upgrade…, and What's new and Dismiss in its menu", async () => {
+  const { box, doc, list: slot } = page();
   box.upgradeBannerStart();
   await flush();
   assert.deepStrictEqual(box.fetched.slice(0, 1), ["/api/upgrade"]);
   assert.strictEqual(slot.hidden, false);
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
+  assert.strictEqual(b.className, "notice is-plain");
   assert.strictEqual(b.getAttribute("role"), "status");
-  assert.strictEqual(title(slot), T_OFFER);
-  assert.deepStrictEqual(labels(slot), ["Upgrade…", "Dismiss"]);
-  const a = Array.from(slot.querySelectorAll("a"))[0];
+  assert.strictEqual(title(slot), T_ROW);
+  assert.strictEqual(slot.querySelector(".sr-only").textContent, T_OFFER, "which version is installed is the tooltip");
+  assert.strictEqual(slot.querySelector(".nact").textContent, "Upgrade…");
+  assert.deepStrictEqual(labels(slot), ["Upgrade…", "What's new", "Dismiss"]);
+  slot.querySelector(".nmore").click();
+  const a = doc.body.querySelector(".notice-menu").querySelector("a");
   assert.strictEqual(a.textContent, "What's new");
   assert.strictEqual(a.getAttribute("href"), OFFER.notes_url);
   assert.strictEqual(a.getAttribute("target"), "_blank");
   assert.strictEqual(a.getAttribute("rel"), "noopener noreferrer");
-  // Upgrade…, What's new, Dismiss: in that order in the action line.
-  assert.deepStrictEqual(Array.from(slot.querySelector(".banner-acts").children).map((c) => c.textContent), ["Upgrade…", "What's new", "Dismiss"]);
 });
 
 test("offer: no What's new without notes_url, and never a link that is not https", async () => {
@@ -234,16 +238,16 @@ test("offer: no What's new without notes_url, and never a link that is not https
   p.box.upgrade = answer({ ...OFFER, notes_url: "" });
   p.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(p.slot.querySelectorAll("a").length, 0);
+  assert.deepStrictEqual(labels(p.list), ["Upgrade…", "Dismiss"]);
   const q = page();
   q.box.upgrade = answer({ ...OFFER, notes_url: "javascript:alert(1)" });
   q.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(q.slot.querySelectorAll("a").length, 0);
+  assert.deepStrictEqual(labels(q.list), ["Upgrade…", "Dismiss"]);
 });
 
 test("Dismiss stores the tag, hides the banner, survives a reload and ends when the tag changes", async () => {
-  const { box, slot, store, tickMs } = page();
+  const { box, list: slot, store, tickMs } = page();
   box.upgradeBannerStart();
   await flush();
   btn(slot, "Dismiss").click();
@@ -261,11 +265,11 @@ test("Dismiss stores the tag, hides the banner, survives a reload and ends when 
   p2.store.set(KEY, "v0.62.0");
   p2.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(p2.slot.hidden, true);
+  assert.strictEqual(p2.list.hidden, true);
 });
 
 test("a localStorage that throws does not break the banner, Dismiss or Close", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.localStorage = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
   box.upgradeBannerStart();
   await flush();
@@ -277,16 +281,16 @@ test("a localStorage that throws does not break the banner, Dismiss or Close", a
   p.box.upgrade = answer(OFFER, FAILED);
   p.box.upgradeBannerStart();
   await flush();
-  btn(p.slot, "Close").click();
-  assert.strictEqual(title(p.slot), T_OFFER, "closed for this page load at least");
+  btn(p.list, "Close").click();
+  assert.strictEqual(title(p.list), T_ROW, "closed for this page load at least");
 });
 
 test("cannot: the reason, the setup line in mono with Copy, and Dismiss; no Upgrade…", async () => {
-  const { box, slot, store } = page();
+  const { box, list: slot, store } = page();
   box.upgrade = answer(CANNOT);
   box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(title(slot), T_OFFER);
+  assert.strictEqual(title(slot), T_ROW);
   assert.deepStrictEqual(labels(slot), ["Copy", "Dismiss"]);
   const ps = Array.from(slot.querySelectorAll("p"));
   assert.strictEqual(ps[0].textContent, CANNOT.reason);
@@ -309,28 +313,28 @@ test("server strings reach the page as text: reason, setup_line, error, log path
   p.box.upgrade = answer({ ...CANNOT, reason: evil, setup_line: evil });
   p.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(p.slot.querySelectorAll("p")[0].textContent, evil);
-  assert.strictEqual(p.slot.querySelector("code").textContent, evil);
-  assert.strictEqual(p.slot.querySelector("img"), null);
+  assert.strictEqual(p.list.querySelectorAll("p")[0].textContent, evil);
+  assert.strictEqual(p.list.querySelector("code").textContent, evil);
+  assert.strictEqual(p.list.querySelector("img"), null);
   const q = page();
   q.box.upgrade = answer(OFFER, { ...FAILED, error: evil, log_path: evil, target: evil });
   q.box.upgradeBannerStart();
   await flush();
-  assert.ok(title(q.slot).includes(evil));
-  assert.strictEqual(q.slot.querySelectorAll("p")[0].textContent, "Log: " + evil);
-  assert.strictEqual(q.slot.querySelector("img"), null);
+  assert.ok(title(q.list).includes(evil));
+  assert.strictEqual(secondOf(q.list), "Log: " + evil);
+  assert.strictEqual(q.list.querySelector("img"), null);
   const d = page();
   d.box.upgrade = answer(CURRENT, null, { doctor_failures: [{ check: evil, detail: evil }] });
   d.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(d.slot.querySelectorAll("p")[0].textContent, evil + ": " + evil);
-  assert.strictEqual(d.slot.querySelector("img"), null);
+  assert.strictEqual(d.list.querySelectorAll("p")[0].textContent, evil + ": " + evil);
+  assert.strictEqual(d.list.querySelector("img"), null);
 });
 
 // ---- Upgrade… and the job ----
 
 test("Upgrade…: the confirm has the exact copy and a Cancel changes nothing", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.answer = false;
   box.upgrade = answer(OFFER, null, { boxed_sessions: 3 });
   box.upgradeBannerStart();
@@ -348,7 +352,7 @@ test("Upgrade…: the confirm has the exact copy and a Cancel changes nothing", 
 });
 
 test("a second click while the confirm is open asks once", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   let resolve;
   box.askConfirm = (o) => { box.confirms.push(o); return new Promise((r) => { resolve = r; }); };
   box.upgradeBannerStart();
@@ -363,7 +367,7 @@ test("a second click while the confirm is open asks once", async () => {
 });
 
 test("confirmed: POST the tag the user saw; the running banner follows the job every second", async () => {
-  const { box, slot, timers, tickMs, count } = page();
+  const { box, list: slot, timers, tickMs, count } = page();
   box.upgradeBannerStart();
   await flush();
   assert.strictEqual(timers.size, 1, "only the report poll before a job");
@@ -393,7 +397,7 @@ test("confirmed: POST the tag the user saw; the running banner follows the job e
 const duringConfirm = (box, fn) => { box.askConfirm = (o) => { box.confirms.push(o); fn(); return Promise.resolve(true); }; };
 
 test("409 upgrade_running: the page follows the running job (GET, then the running view), no error", async () => {
-  const { box, slot, count } = page();
+  const { box, list: slot, count } = page();
   box.postResult = err(409, "upgrade_running", "CuliBox is already being upgraded");
   box.upgradeBannerStart();
   await flush();
@@ -409,7 +413,7 @@ test("409 upgrade_running: the page follows the running job (GET, then the runni
 
 test("another refusal: the server's words as one line in the banner, Dismiss kept, no job", async () => {
   for (const e of [err(403, "", "upgrading CuliBox needs this page's signed-in browser session"), err(409, "binary_replaced", "CuliBox was replaced on disk since it started. Restart it first."), err(400, "bad_tag", "The version to install must be a release tag such as v1.2.3."), err(500, "", "Could not start the upgrade.")]) {
-    const { box, slot, count } = page();
+    const { box, list: slot, count } = page();
     box.postResult = e;
     box.upgradeBannerStart();
     await flush();
@@ -420,12 +424,12 @@ test("another refusal: the server's words as one line in the banner, Dismiss kep
     assert.ok(labels(slot).includes("Dismiss"));
     assert.strictEqual(count(JOBMS), 0);
     assert.strictEqual(box.toasts.length, 0);
-    assert.strictEqual(title(slot), T_OFFER);
+    assert.strictEqual(title(slot), T_ROW);
   }
 });
 
 test("a 409 that says the page is out of date asks the server again", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.postResult = err(409, "not_upgradable", "this CuliBox cannot upgrade itself");
   box.upgradeBannerStart();
   await flush();
@@ -439,7 +443,7 @@ test("a 409 that says the page is out of date asks the server again", async () =
 });
 
 test("the confirm asks the server first: the boxed count is today's (load said 0, now 2)", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.answer = false;
   box.upgradeBannerStart();
   await flush();
@@ -451,7 +455,7 @@ test("the confirm asks the server first: the boxed count is today's (load said 0
 });
 
 test("the confirm: a fresh GET that shows another tab's running job aborts it and follows the job", async () => {
-  const { box, slot, count } = page();
+  const { box, list: slot, count } = page();
   box.upgradeBannerStart();
   await flush();
   box.upgrade = answer(OFFER, { ...RUNNING, id: 2, started_ms: 4000 });
@@ -464,7 +468,7 @@ test("the confirm: a fresh GET that shows another tab's running job aborts it an
 });
 
 test("the confirm: a fresh GET that shows the release is gone (or cannot be installed) shows that banner, no dialog", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.upgradeBannerStart();
   await flush();
   box.upgrade = answer(CANNOT);
@@ -475,7 +479,7 @@ test("the confirm: a fresh GET that shows the release is gone (or cannot be inst
 });
 
 test("a job running at page load is picked up and polled", async () => {
-  const { box, slot, count } = page();
+  const { box, list: slot, count } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, id: 5 });
   box.upgradeBannerStart();
   await flush();
@@ -484,7 +488,7 @@ test("a job running at page load is picked up and polled", async () => {
 });
 
 test("job poll: no new request while one is pending; a reply for an older job is ignored", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.upgrade = answer(OFFER, RUNNING);
   box.upgradeBannerStart();
   await flush();
@@ -501,7 +505,7 @@ test("job poll: no new request while one is pending; a reply for an older job is
 });
 
 test("job poll: a late running reply after the job was seen failed does not bring the running banner back", async () => {
-  const { box, slot, tickMs, count, run } = page();
+  const { box, list: slot, tickMs, count, run } = page();
   box.upgrade = answer(OFFER, RUNNING);
   box.upgradeBannerStart();
   await flush();
@@ -519,47 +523,47 @@ test("job poll: a late running reply after the job was seen failed does not brin
 // ---- failed ----
 
 test("failed: the error, Nothing was changed, the log line, and Close; Close is remembered by id and start", async () => {
-  const { box, slot, store } = page();
+  const { box, list: slot, store } = page();
   box.upgrade = answer(OFFER, FAILED);
   box.upgradeBannerStart();
   await flush();
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
+  assert.strictEqual(b.className, "notice is-red is-wrap");
   assert.strictEqual(b.getAttribute("role"), "alert");
   assert.strictEqual(title(slot), "The upgrade to v0.62.0 failed: GitHub did not answer. Nothing was changed.");
-  assert.strictEqual(slot.querySelectorAll("p")[0].textContent, "Log: /data/upgrade.log");
+  assert.strictEqual(secondOf(slot), "Log: /data/upgrade.log");
   assert.deepStrictEqual(labels(slot), ["Close"]);
   btn(slot, "Close").click();
   assert.strictEqual(store.get(CLOSED_KEY), "1:1000");
-  assert.strictEqual(title(slot), T_OFFER, "the offer comes back so the user can try again");
+  assert.strictEqual(title(slot), T_ROW, "the offer comes back so the user can try again");
   // A reload: the same failed job stays closed; another one does not.
   const p2 = page();
   p2.store.set(CLOSED_KEY, "1:1000");
   p2.box.upgrade = answer(OFFER, FAILED);
   p2.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(title(p2.slot), T_OFFER);
+  assert.strictEqual(title(p2.list), T_ROW);
   const p3 = page();
   p3.store.set(CLOSED_KEY, "1:1000");
   p3.box.upgrade = answer(OFFER, { ...FAILED, started_ms: 9999 });
   p3.box.upgradeBannerStart();
   await flush();
-  assert.ok(title(p3.slot).startsWith("The upgrade to"));
+  assert.ok(title(p3.list).startsWith("The upgrade to"));
 });
 
 test("failed: no Nothing was changed when it did change something; no Log line without a log_path", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.upgrade = answer(OFFER, { ...FAILED, nothing_changed: false, log_path: "", error: "Installed v0.62.0, but CuliBox could not restart itself." });
   box.upgradeBannerStart();
   await flush();
   assert.strictEqual(title(slot), "The upgrade to v0.62.0 failed: Installed v0.62.0, but CuliBox could not restart itself.");
-  assert.strictEqual(slot.querySelectorAll("p").length, 0, "no Log line");
+  assert.strictEqual(secondOf(slot), "", "no Log line");
 });
 
 // ---- the restart ----
 
 test("restarting: entered from the POST's job; polls /api/meta every 2 s; the target's version clears the banner", async () => {
-  const { box, slot, tickMs, count, timeouts } = page();
+  const { box, list: slot, tickMs, count, timeouts } = page();
   box.postResult = RESTARTING;
   box.upgradeBannerStart();
   await flush();
@@ -591,7 +595,7 @@ test("restarting: entered from the POST's job; polls /api/meta every 2 s; the ta
 });
 
 test("not back, then CuliBox answers with another version and no job (a rollback): the wait ends", async () => {
-  const { box, slot, tickMs, fireTimeout, count, timeouts } = page();
+  const { box, list: slot, tickMs, fireTimeout, count, timeouts } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -603,11 +607,11 @@ test("not back, then CuliBox answers with another version and no job (a rollback
   await flush();
   assert.strictEqual(count(METAMS), 0);
   assert.strictEqual(timeouts.size, 0);
-  assert.strictEqual(title(slot), T_OFFER, "the offer is back");
+  assert.strictEqual(title(slot), T_ROW, "the offer is back");
 });
 
 test("restarting: entered from a GET (a page opened mid-restart)", async () => {
-  const { box, slot, count } = page();
+  const { box, list: slot, count } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -628,7 +632,7 @@ test("restarting: the meta poll is skipped while the tab is hidden", async () =>
 });
 
 test("not back: the 90 s timer fires with fake timers, even while /api/meta keeps failing; exe and prev survive from the last job", async () => {
-  const { box, slot, tickMs, fireTimeout, timeouts } = page();
+  const { box, list: slot, tickMs, fireTimeout, timeouts } = page();
   box.upgrade = answer(OFFER, RUNNING);
   box.upgradeBannerStart();
   await flush();
@@ -643,7 +647,7 @@ test("not back: the 90 s timer fires with fake timers, even while /api/meta keep
   await flush();
   fireTimeout(BACKMS);
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
+  assert.strictEqual(b.className, "notice is-red is-wrap");
   assert.strictEqual(b.getAttribute("role"), "alert");
   assert.strictEqual(title(slot), "CuliBox has not come back. Check the terminal it runs in, or the service log. The previous version is at /home/u/.local/bin/culibox.prev.");
   assert.strictEqual(slot.querySelector("code").textContent, "mv -f /home/u/.local/bin/culibox.prev /home/u/.local/bin/culibox");
@@ -659,7 +663,7 @@ test("not back: the 90 s timer fires with fake timers, even while /api/meta keep
 });
 
 test("not back without exe or prev: the sentence and no code line", async () => {
-  const { box, slot, fireTimeout } = page();
+  const { box, list: slot, fireTimeout } = page();
   box.upgrade = answer(OFFER, { id: 1, state: "restarting", target: "v0.62.0", started_ms: 1000, elapsed_ms: 1 });
   box.upgradeBannerStart();
   await flush();
@@ -670,7 +674,7 @@ test("not back without exe or prev: the sentence and no code line", async () => 
 });
 
 test("restarting: a restart that fails (the job ends failed) shows the failure and stops the wait", async () => {
-  const { box, slot, tickMs, count, timeouts } = page();
+  const { box, list: slot, tickMs, count, timeouts } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -691,7 +695,7 @@ const NOTBACK_LOST = "CuliBox has not come back. Check the terminal it runs in, 
 
 test("lost contact (three in a row) during a running job, whatever the step: the neutral waiting view, no install claim", async () => {
   for (const step of ["checking", "downloading", "verifying", "installing"]) {
-    const { box, slot, tickMs, count, timeouts } = page();
+    const { box, list: slot, tickMs, count, timeouts } = page();
     box.upgrade = answer(OFFER, { ...RUNNING, step, elapsed_ms: 5000 });
     box.upgradeBannerStart();
     await flush();
@@ -716,7 +720,7 @@ test("lost contact (three in a row) during a running job, whatever the step: the
 });
 
 test("waiting: the neutral view ticks in place, and a running answer from CuliBox ends the wait", async () => {
-  const { box, slot, tickMs, count, timeouts } = page();
+  const { box, list: slot, tickMs, count, timeouts } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
   box.upgradeBannerStart();
   await flush();
@@ -735,7 +739,7 @@ test("waiting: the neutral view ticks in place, and a running answer from CuliBo
 });
 
 test("waiting for 90 s: not back, WITHOUT the previous version and WITHOUT the mv line (no restarting job was seen)", async () => {
-  const { box, slot, tickMs, fireTimeout } = page();
+  const { box, list: slot, tickMs, fireTimeout } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
   box.upgradeBannerStart();
   await flush();
@@ -745,7 +749,7 @@ test("waiting for 90 s: not back, WITHOUT the previous version and WITHOUT the m
   tickMs(METAMS); await flush();
   fireTimeout(BACKMS);
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
+  assert.strictEqual(b.className, "notice is-red is-wrap");
   assert.strictEqual(title(slot), NOTBACK_LOST);
   assert.strictEqual(slot.querySelector("code"), null);
   assert.deepStrictEqual(labels(slot), []);
@@ -768,7 +772,7 @@ test("model: not back after lost contact never shows prev or the command, even i
 
 test("lost contact is no answer or a proxy's 502/503/504; any other status (401, 403, 404, 500) is CuliBox itself answering", async () => {
   for (const status of [0, undefined, 502, 503, 504]) {
-    const { box, slot, tickMs } = page();
+    const { box, list: slot, tickMs } = page();
     box.upgrade = answer(OFFER, RUNNING);
     box.upgradeBannerStart();
     await flush();
@@ -783,9 +787,9 @@ test("lost contact is no answer or a proxy's 502/503/504; any other status (401,
   await flush();
   p.box.upgrade = timedOut;
   for (let i = 0; i < 3; i++) { p.tickMs(JOBMS); await flush(); }
-  assert.strictEqual(title(p.slot), WAITING("5 s"), "a timeout");
+  assert.strictEqual(title(p.list), WAITING("5 s"), "a timeout");
   for (const status of [401, 403, 404, 500]) {
-    const { box, slot, tickMs, count } = page();
+    const { box, list: slot, tickMs, count } = page();
     box.upgrade = answer(OFFER, RUNNING);
     box.upgradeBannerStart();
     await flush();
@@ -795,7 +799,7 @@ test("lost contact is no answer or a proxy's 502/503/504; any other status (401,
     assert.strictEqual(count(METAMS), 0, "status " + status);
   }
   // An HTTP answer between two drops starts the count over.
-  const { box, slot, tickMs, count } = page();
+  const { box, list: slot, tickMs, count } = page();
   box.upgrade = answer(OFFER, RUNNING);
   box.upgradeBannerStart();
   await flush();
@@ -807,7 +811,7 @@ test("lost contact is no answer or a proxy's 502/503/504; any other status (401,
 });
 
 test("waiting, then a job-less answer whose current is the target: back, and the doctor watch starts", async () => {
-  const { box, slot, tickMs, count, timeouts } = page();
+  const { box, list: slot, tickMs, count, timeouts } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
   box.upgradeBannerStart();
   await flush();
@@ -828,7 +832,7 @@ test("waiting, then a job-less answer whose current is the target: back, and the
 
 test("waiting, then a job-less answer from the OLD version (a crash before the install, a rollback): the wait ends, the report shows, no doctor watch", async () => {
   for (const notback of [false, true]) {
-    const { box, slot, tickMs, count, timeouts, fireTimeout } = page();
+    const { box, list: slot, tickMs, count, timeouts, fireTimeout } = page();
     box.upgrade = answer(OFFER, { ...RUNNING, step: "downloading" });
     box.upgradeBannerStart();
     await flush();
@@ -838,7 +842,7 @@ test("waiting, then a job-less answer from the OLD version (a crash before the i
     if (notback) fireTimeout(BACKMS);
     box.upgrade = answer(OFFER);
     tickMs(JOBMS); await flush();
-    assert.strictEqual(title(slot), T_OFFER, "notback=" + notback);
+    assert.strictEqual(title(slot), T_ROW, "notback=" + notback);
     assert.strictEqual(count(METAMS), 0);
     assert.strictEqual(count(JOBMS), 0);
     assert.strictEqual(count(10000), 0, "no doctor watch");
@@ -847,7 +851,7 @@ test("waiting, then a job-less answer from the OLD version (a crash before the i
 });
 
 test("waiting, then CuliBox answers with a failed job: that view", async () => {
-  const { box, slot, tickMs, count } = page();
+  const { box, list: slot, tickMs, count } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
   box.upgradeBannerStart();
   await flush();
@@ -861,7 +865,7 @@ test("waiting, then CuliBox answers with a failed job: that view", async () => {
 });
 
 test("waiting, then /api/meta answers with the target version: back (the doctor watch starts)", async () => {
-  const { box, slot, tickMs, count } = page();
+  const { box, list: slot, tickMs, count } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
   box.upgradeBannerStart();
   await flush();
@@ -875,7 +879,7 @@ test("waiting, then /api/meta answers with the target version: back (the doctor 
 });
 
 test("a server that crashed before the install and came back with no job clears the running view", async () => {
-  const { box, slot, tickMs, count } = page();
+  const { box, list: slot, tickMs, count } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "downloading" });
   box.upgradeBannerStart();
   await flush();
@@ -883,12 +887,12 @@ test("a server that crashed before the install and came back with no job clears 
   for (let i = 0; i < 4; i++) { tickMs(JOBMS); await flush(); }
   box.upgrade = answer(OFFER); // a new process: the job is gone, nothing was installed
   tickMs(JOBMS); await flush();
-  assert.strictEqual(title(slot), T_OFFER);
+  assert.strictEqual(title(slot), T_ROW);
   assert.strictEqual(count(JOBMS), 0);
 });
 
 test("401 answers never mean the server is gone: any HTTP answer proves it is up, even in the installing step", async () => {
-  const { box, slot, tickMs, count, timeouts } = page();
+  const { box, list: slot, tickMs, count, timeouts } = page();
   box.upgrade = answer(OFFER, INSTALLING);
   box.upgradeBannerStart();
   await flush();
@@ -905,7 +909,7 @@ test("401 answers never mean the server is gone: any HTTP answer proves it is up
 });
 
 test("waiting, then a poll sees the job in restarting: the restarting view, and not back then shows prev and the mv line", async () => {
-  const { box, slot, tickMs, count, fireTimeout } = page();
+  const { box, list: slot, tickMs, count, fireTimeout } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "installing" });
   box.upgradeBannerStart();
   await flush();
@@ -925,7 +929,7 @@ test("waiting, then a poll sees the job in restarting: the restarting view, and 
 });
 
 test("a new job starts from nothing: an earlier upgrade's exe, prev and target never reach a later not-back line", async () => {
-  const { box, slot, tickMs, fireTimeout, run } = page();
+  const { box, list: slot, tickMs, fireTimeout, run } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -966,7 +970,7 @@ test("coming back clears target, exe and prev", async () => {
 const becomeVisible = (doc) => { doc.hidden = false; for (const f of doc.ev.visibilitychange || []) f(); };
 
 test("visible again: one report fetch, so a hidden tab does not contradict the updated banner for 30 min", async () => {
-  const { box, doc, slot } = page();
+  const { box, doc, list: slot } = page();
   box.upgradeBannerStart();
   await flush();
   const n = box.fetched.length;
@@ -981,7 +985,7 @@ test("visible again: one report fetch, so a hidden tab does not contradict the u
 });
 
 test("visible again during the restart wait: one meta try before any not-back shows; it clears when the new version answers", async () => {
-  const { box, doc, slot, fireTimeout } = page();
+  const { box, doc, list: slot, fireTimeout } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -999,7 +1003,7 @@ test("visible again during the restart wait: one meta try before any not-back sh
 });
 
 test("visible again during the restart wait: when the meta try fails too, not back shows", async () => {
-  const { box, doc, slot, fireTimeout } = page();
+  const { box, doc, list: slot, fireTimeout } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -1015,7 +1019,7 @@ test("visible again during the restart wait: when the meta try fails too, not ba
 // ---- the refused Upgrade's line, the doctor watch, Close ----
 
 test("a refused Upgrade's error line ends with the next successful periodic fetch", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.postResult = err(403, "", "upgrading CuliBox needs this page's signed-in browser session");
   box.upgradeBannerStart();
   await flush();
@@ -1028,7 +1032,7 @@ test("a refused Upgrade's error line ends with the next successful periodic fetc
   box.upgrade = answer(OFFER);
   tickMs(POLLMS); await flush();
   assert.strictEqual(slot.querySelectorAll(".img-err").length, 0);
-  assert.strictEqual(title(slot), T_OFFER);
+  assert.strictEqual(title(slot), T_ROW);
 });
 
 test("the doctor watch counts only the tries it made: hidden ticks cost nothing", async () => {
@@ -1052,7 +1056,7 @@ test("the doctor watch counts only the tries it made: hidden ticks cost nothing"
 });
 
 test("the doctor banner's Close with no version known stores nothing, and closes for this page load", async () => {
-  const { box, slot, store } = page();
+  const { box, list: slot, store } = page();
   box.upgrade = { report: null, job: null, boxed_sessions: 0, doctor_failures: DOCTOR };
   box.upgradeBannerStart();
   await flush();
@@ -1065,7 +1069,7 @@ test("the doctor banner's Close with no version known stores nothing, and closes
 // ---- after the restart: doctor ----
 
 test("after the restart: the new server's answer is fetched at once; the doctor's failures show as a banner with Close", async () => {
-  const { box, slot, store, tickMs, count } = page();
+  const { box, list: slot, store, tickMs, count } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -1080,7 +1084,7 @@ test("after the restart: the new server's answer is fetched at once; the doctor'
   await flush();
   assert.strictEqual(count(10000), 0, "found: the watch ends");
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
+  assert.strictEqual(b.className, "notice is-amber is-wrap");
   assert.strictEqual(title(slot), "After the upgrade, culibox doctor found problems:");
   assert.deepStrictEqual(Array.from(slot.querySelectorAll("p")).map((p) => p.textContent), ["box image: older than this CuliBox wants", "VM: must be recreated"]);
   assert.deepStrictEqual(labels(slot), ["Close"]);
@@ -1090,7 +1094,7 @@ test("after the restart: the new server's answer is fetched at once; the doctor'
 });
 
 test("after the restart: a clean doctor shows nothing, and the watch ends after its tries", async () => {
-  const { box, slot, tickMs, count } = page();
+  const { box, list: slot, tickMs, count } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -1108,25 +1112,25 @@ test("the doctor banner at page load; its Close is remembered across a reload an
   p.box.upgrade = answer(CURRENT, null, { doctor_failures: DOCTOR });
   p.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(title(p.slot), "After the upgrade, culibox doctor found problems:");
+  assert.strictEqual(title(p.list), "After the upgrade, culibox doctor found problems:");
   const q = page();
   q.store.set(DOCTOR_KEY, "v0.62.0");
   q.box.upgrade = answer(CURRENT, null, { doctor_failures: DOCTOR });
   q.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(q.slot.hidden, true);
+  assert.strictEqual(q.list.hidden, true);
   const r = page();
   r.store.set(DOCTOR_KEY, "v0.61.0");
   r.box.upgrade = answer(CURRENT, null, { doctor_failures: DOCTOR });
   r.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(r.slot.hidden, false);
+  assert.strictEqual(r.list.hidden, false);
 });
 
 // ---- the poll ----
 
 test("the poll: the report at load and every 30 min, none while hidden; a failed fetch keeps the banner; a 404 shows nothing", async () => {
-  const { box, doc, slot, timers, tickMs, count } = page();
+  const { box, doc, list: slot, timers, tickMs, count } = page();
   box.upgradeBannerStart();
   await flush();
   assert.strictEqual(box.fetched.filter((p) => p === "/api/upgrade").length, 1);
@@ -1155,8 +1159,8 @@ test("the poll: the report at load and every 30 min, none while hidden; a failed
   q.box.upgrade = err(404, "", "not found");
   q.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(q.slot.hidden, true);
-  assert.strictEqual(q.slot.children.length, 0);
+  assert.strictEqual(q.list.hidden, true);
+  assert.strictEqual(q.list.children.length, 0);
 });
 
 // ---- the phone ----
@@ -1301,7 +1305,8 @@ test("every CSS rule that lists #image-banner-slot also lists #upgrade-banner-sl
         assert.ok(sel.split(",").some((p) => p.trim() === twin), f + ": " + part.trim());
       }
     }
-    if (f !== "app.css") assert.ok(seen >= 7, f + ": parsed " + seen + " image-banner rules");
+    if (f === "phone.css") assert.ok(seen >= 7, f + ": parsed " + seen + " image-banner rules");
+    if (f === "desktop.css") assert.strictEqual(seen, 0, "the desktop draws a row, not a banner in the slot");
   }
 });
 
@@ -1316,7 +1321,7 @@ function armedAt(box) {
 }
 
 test("restarting: an old server that still answers (it drains first) moves not back to 90 s after its LAST answer", async () => {
-  const { box, slot, tickMs, timeouts, fireTimeout } = page();
+  const { box, list: slot, tickMs, timeouts, fireTimeout } = page();
   const at = armedAt(box);
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
@@ -1338,7 +1343,7 @@ test("restarting: an old server that still answers (it drains first) moves not b
 });
 
 test("restarting: the old server's job answering again re-arms not back too (a restarting job seen after lost contact counts from then)", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.upgrade = answer(OFFER, { ...RUNNING, step: "installing" });
   box.upgradeBannerStart();
   await flush();
@@ -1359,7 +1364,7 @@ test("restarting: the old server's job answering again re-arms not back too (a r
 });
 
 test("restarting: an old server that keeps answering for more than 5 min ends the wait; the job and the report decide", async () => {
-  const { box, slot, tickMs, count, timeouts, run } = page();
+  const { box, list: slot, tickMs, count, timeouts, run } = page();
   box.upgrade = answer(OFFER, RESTARTING);
   box.upgradeBannerStart();
   await flush();
@@ -1436,8 +1441,8 @@ test("phone: a failed upgrade's row says only that it failed; the error, Nothing
   d.box.upgrade = answer(OFFER, { ...FAILED, error: long });
   d.box.upgradeBannerStart();
   await flush();
-  assert.strictEqual(title(d.slot), "The upgrade to v0.62.0 failed: " + long + ". Nothing was changed.");
-  assert.deepStrictEqual(Array.from(d.slot.querySelectorAll("p")).map((x) => x.textContent), ["Log: /data/upgrade.log"]);
+  assert.strictEqual(title(d.list), "The upgrade to v0.62.0 failed: " + long + ". Nothing was changed.");
+  assert.strictEqual(secondOf(d.list), "Log: /data/upgrade.log");
   // No error and nothing to say beyond it: a plain row with Close.
   const n = page();
   n.box.phone = true;
@@ -1489,7 +1494,7 @@ test("a signed-out page (401 or 403 on the job poll) stops polling every second;
 
 test("the 5 min cap counts from the first restarting answer, not from a lost-contact start: an old server back after 6 min still gets its wait", async () => {
   for (const first of ["job", "meta"]) {
-    const { box, slot, tickMs, count, timeouts } = page();
+    const { box, list: slot, tickMs, count, timeouts } = page();
     box.upgrade = answer(OFFER, { ...RUNNING, step: "installing" });
     box.upgradeBannerStart();
     await flush();
@@ -1515,4 +1520,22 @@ test("the 5 min cap counts from the first restarting answer, not from a lost-con
     tickMs(METAMS); await flush();
     assert.strictEqual(slot.hidden, true, first + ": back, the banner clears");
   }
+});
+
+// The list folds plain rows past the fourth (sidenotices.js): a run that goes and one that failed say so, and stay.
+test("desktop row: running and restarting say running, failed says failed, an offer says neither", async () => {
+  const flags = async (job) => {
+    const p = page();
+    const sent = [];
+    p.box.upgrade = answer(OFFER, job);
+    const real = p.box.noticeSet;
+    p.box.noticeSet = (id, row) => { if (row) sent.push(row); real(id, row); };
+    p.box.upgradeBannerStart();
+    await flush();
+    const r = sent[sent.length - 1];
+    return [!!r.running, !!r.failed];
+  };
+  assert.deepStrictEqual(await flags(RESTARTING), [true, false]);
+  assert.deepStrictEqual(await flags(FAILED), [false, true]);
+  assert.deepStrictEqual(await flags(undefined), [false, false]);
 });

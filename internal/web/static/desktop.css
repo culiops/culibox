@@ -111,8 +111,8 @@
   #limits-side .mtr .rs { width: 74px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
   #limits-side .mtr .acct-age { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #limits-side .mtr .pc { width: 34px; flex: none; text-align: right; }
-  #limits-side .mtr.hot .bar i { background: var(--fg); }
-  #limits-side .mtr.hot .pc, #limits-side .mtr.hot .rs { color: var(--fg); }
+  #limits-side .mtr.hot .bar i { background: var(--warn); }
+  #limits-side .mtr.hot .pc, #limits-side .mtr.hot .rs { color: var(--warn); }
   /* A window at 100% or more (renderRateLimitsInto, F32): "limit reached · resets 25m" replaces the
      percentage. Plain --fg at 600: not amber (that is an agent blocked on you) and not red (a fact,
      not a write). It is wider than "2h 14m left", so it is no 74px column: it keeps its own width, and may
@@ -246,54 +246,39 @@
   .ri.add:hover { background: var(--accent-hover); }
   /* Elevated: a red ring around the status dot (D23), whatever its colour. */
   .ri.is-elevated .dot { box-shadow: 0 0 0 2px var(--red); }
-  /* --- the system banner's slot, the stale list and the rail marker (DD§A8, §B1; R17, R19) --- */
-  /* The slot sits under #side-top and above the list; empty it is [hidden]. The store banner gets its own slot below. */
-  #sys-banner-slot { flex: none; }
-  #sys-banner-slot[hidden] { display: none; }
-  #store-banner-slot { flex: none; }
-  #store-banner-slot[hidden] { display: none; }
-  #vmapply-banner-slot { flex: none; }
-  #vmapply-banner-slot[hidden] { display: none; }
-  #vmapply-banner-slot .vmapply-link { align-self: flex-start; padding: 0; min-height: 0; color: var(--accent); }
-  #vmapply-banner-slot .vmapply-link:hover { background: transparent; text-decoration: underline; }
-  /* The low-disk banner (#256, diskbanner.js) sits under the system banner: the store's amber .banner.is-needs; critical is
-     the red tint with a red ring and title. The body is --fg (it is the warning, not a muted aside). */
-  #disk-banner-slot { flex: none; }
-  #disk-banner-slot[hidden] { display: none; }
-  #disk-banner-slot .banner-title .ui-icon { flex: none; }
-  #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
-  #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
-  /* The config banner (#389, configbanner.js) sits under the disk banner: the same amber .banner.is-needs; a config.json error is the
-     red tint. The restart line is the command in the mono face next to a Copy button. */
-  #config-banner-slot { flex: none; }
-  #config-banner-slot[hidden] { display: none; }
-  #config-banner-slot .banner-title .ui-icon { flex: none; }
-  #config-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
-  #config-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
-  #config-banner-slot .banner p { color: var(--fg); }
-  /* The box-image banner (#389, imagebanner.js) and the upgrade banner (upgradebanner.js, above it) sit under the config banner: the same amber .banner.is-needs; a failed setup is the
-     red tint. The running line (the last output line) is muted; the failure's error line is the warning, so --fg. */
-  #image-banner-slot, #upgrade-banner-slot { flex: none; }
-  #image-banner-slot[hidden], #upgrade-banner-slot[hidden] { display: none; }
-  #image-banner-slot .banner-title .ui-icon, #upgrade-banner-slot .banner-title .ui-icon { flex: none; }
-  #image-banner-slot .banner.hl-crit, #upgrade-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
-  #image-banner-slot .banner.hl-crit .banner-title, #upgrade-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
-  #image-banner-slot .banner p, #upgrade-banner-slot .banner p { color: var(--fg); }
-  #image-banner-slot .banner p.muted, #upgrade-banner-slot .banner p.muted { color: var(--muted); }
-  /* The upgrade banner's text can hold a long unbroken token (a URL or a path in a failure, the Log: line, a doctor line): it wraps
-     inside the sidebar instead of running under its edge, as phone.css does for the same banner. */
-  #upgrade-banner-slot .banner-title, #upgrade-banner-slot .banner p { overflow-wrap: anywhere; }
-  #disk-banner-slot .banner p { color: var(--fg); }
-  /* The stopped-sessions banner (stoppedbanner.js) sits under the disk banner: the same amber .banner.is-needs. */
-  #stopped-banner-slot { flex: none; }
-  #stopped-banner-slot[hidden] { display: none; }
-  #stopped-banner-slot .banner p { color: var(--fg); }
-  /* The store banner's one form (DD§A9 M8.7): the field, its error under it, then Unlock; stacked in the 290 px column. */
-  #store-banner-slot .storeslot { display: block; }
-  #store-banner-slot .storeform { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
-  #store-banner-slot .storepass { flex: none; width: 100%; }
-  #store-banner-slot .storeerr:empty { display: none; }
-  #store-banner-slot .storeform .btn { align-self: flex-start; }
+  /* --- the notices above the list (sidenotices.js) ------------------------- */
+  /* One row per notice: icon, one sentence, one action. A tall list scrolls and leaves the session list its room;
+     nothing scrolls sideways, down to the 200px sidebar. The phone draws none (app.css). */
+  #side-notices { flex: none; max-height: 45%; overflow-y: auto; overflow-x: hidden; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 4px 8px; }
+  #side-notices[hidden] { display: none; }
+  #side-notices .notice { position: relative; min-width: 0; }
+  #side-notices .notice[hidden] { display: none; }
+  #side-notices .nrow { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; font-size: var(--t-sm); color: var(--fg); }
+  #side-notices .nrow > .ui-icon { flex: none; color: var(--muted); }
+  #side-notices .is-amber .nrow > .ui-icon { color: var(--amber); }
+  #side-notices .is-red .nrow > .ui-icon, #side-notices .is-red .ntext { color: var(--red); }
+  #side-notices .ntext { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #side-notices .notice.is-wrap .ntext { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-sm); padding: 6px 0; }
+  #side-notices .nact { flex: none; padding: 0 2px; border: 0; background: transparent; color: var(--accent); font-size: var(--t-sm); white-space: nowrap; }
+  /* Disabled: kit.css's one look; a cursor set on the id above would outrank it. */
+  #side-notices .nact:where(:not(:disabled)) { cursor: pointer; }
+  #side-notices .nact:where(:not(:disabled)):hover { text-decoration: underline; }
+  #side-notices .nmore { flex: none; margin-right: -6px; }
+  #side-notices .nsecond { padding: 0 8px 4px 30px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #side-notices .nsecond[hidden] { display: none; }
+  #side-notices .nsecond p { margin: 0 0 4px; }
+  #side-notices .is-red .nsecond, #side-notices .nsecond .img-err { color: var(--fg); }
+  #side-notices .nsecond .btn { margin-left: 6px; }
+  #side-notices .nfold { display: block; width: 100%; height: 24px; padding: 0 8px 0 30px; border: 0; border-radius: var(--r-chip); background: transparent; color: var(--muted); font-size: var(--t-sm); text-align: left; cursor: pointer; }
+  #side-notices .nfold:hover { background: var(--raise); color: var(--fg); }
+  .menu.notice-menu:has(> .menu-item) { position: fixed; z-index: 50; width: max-content; max-width: calc(100vw - 16px); }
+  .notice-menu a.menu-item { text-decoration: none; }
+  /* The store row's one form (DD§A9 M8.7): the field and Unlock on one line, the error under both. */
+  #side-notices .nbody { padding: 0 8px 8px 30px; }
+  #side-notices .storeform { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+  #side-notices .storepass { flex: 1 1 80px; width: auto; min-width: 0; }
+  #side-notices .storeerr { order: 3; flex: 1 1 100%; overflow-wrap: anywhere; }
+  #side-notices .storeerr:empty { display: none; }
   /* Can't reach / signed out (M8.6, M8.6b): the rows are the last-known list. Groups and order stay; every dot is hollow, the
      names are --muted (the frame's .m8-stale), and the amber goes: a workspace header's waiting pip and an ask's sub-line read as neutral. A
      write window still open keeps its red ring around the hollow dot (R9). Muted text, not opacity, so it stays above 4.5:1. */
@@ -314,7 +299,7 @@
   .rm { display: block; position: relative; height: 3px; border-radius: 2px; background: var(--line); }
   .rm[hidden] { display: none; }
   .rm i { position: absolute; inset: 0 auto 0 0; display: block; border-radius: 2px; background: var(--accent); }
-  .rm.hot i { background: var(--fg); }
+  .rm.hot i { background: var(--warn); }
   .rm.unk { opacity: .45; } /* window past its reset: usage unknown */
   .rm.stale { opacity: .5; } /* its reading is old: same dimming as the meter row */
 

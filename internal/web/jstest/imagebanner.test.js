@@ -8,11 +8,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
+const { noticeDom, loadNotices, titleOf, labelsOf, buttonOf, secondOf } = require("./noticepage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
 const UPDATE = { verdict: "update", explicit: false, download_mb: 412, want: "sha256:aaa", setup_cmd: "culibox box setup" };
 const T_UPDATE = "A newer box image is available (about 412 MB)";
+const T_ROW = "New box image (about 412 MB)"; // the desktop row; T_UPDATE is its tooltip and the phone's title
 const CONFIRM_BODY = "This runs culibox box setup: it downloads about 412 MB (when needed) and removes old box images no box uses. Running boxes keep their image until they restart.";
 const MAC_NOTE = "On this Mac, a changed VM folder list is applied too (a VM restart); setup refuses while any box runs.";
 const RUNNING = { id: 3, state: "running", started_ms: 1, elapsed_ms: 5000, lines: ["pulling layer 2/9"] };
@@ -28,13 +30,14 @@ function page() {
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const slot = doc.createElement("div"); slot.hidden = true;
+  const list = noticeDom(doc);
   const timers = new Map();
   let nextTimer = 1;
   const store = new Map();
   const box = {
     ...iconStubs(() => doc.createElement("svg")),
     document: doc, window: { innerWidth: 1280 }, console, Date, Math, JSON, Promise, Array, Object, String, Number,
-    els: { "image-banner-slot": slot },
+    els: { "image-banner-slot": slot, "side-notices": list },
     phone: false,
     mobileActive: () => box.phone,
     apiOpts: [], fetched: [], posts: [], copied: [], toasts: [], confirms: [],
@@ -61,15 +64,15 @@ function page() {
   doc.getElementById = (id) => box.els[id] || null;
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  loadNotices(ctx);
   new vm.Script(read("imagebanner.js"), { filename: "imagebanner.js" }).runInContext(ctx);
   const tickAll = () => { for (const t of [...timers.values()]) t.fn(); };
   const tickMs = (ms) => { for (const t of [...timers.values()]) if (t.ms === ms) t.fn(); };
-  return { box, doc, slot, timers, store, tickAll, tickMs, run: (code) => vm.runInContext(code, ctx) };
+  return { box, doc, slot, list, timers, store, tickAll, tickMs, run: (code) => vm.runInContext(code, ctx) };
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
-const buttons = (n) => n.querySelectorAll("button");
-const labels = (n) => Array.from(buttons(n)).map((b) => b.textContent);
-const btn = (n, label) => Array.from(buttons(n)).filter((b) => b.textContent === label)[0];
+const labels = labelsOf;
+const btn = buttonOf;
 const JOBMS = 1000;
 const IMGMS = 30 * 60 * 1000;
 
@@ -139,22 +142,23 @@ test("model: done and failed copy", () => {
   assert.strictEqual(f.command, "culibox box setup");
 });
 
-test("desktop update: a status banner with the title and Set up box… and Dismiss", async () => {
-  const { box, slot } = page();
+test("desktop update: a row with Set up box… and Dismiss in its menu", async () => {
+  const { box, list: slot } = page();
   box.imageBannerStart();
   await flush();
-  assert.deepStrictEqual(box.fetched.slice(0, 2), ["/api/box-image", "/api/box-image/setup"]);
   assert.strictEqual(slot.hidden, false);
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs");
+  assert.strictEqual(b.className, "notice is-plain");
   assert.strictEqual(b.getAttribute("role"), "status");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(b.querySelector(".ntext").textContent, T_ROW);
+  assert.strictEqual(b.querySelector(".sr-only").textContent, T_UPDATE);
+  assert.strictEqual(b.querySelector(".nact").textContent, "Set up box…");
   assert.deepStrictEqual(labels(slot), ["Set up box…", "Dismiss"]);
-  assert.strictEqual(slot.querySelector("p"), null, "no paragraph without an explicit pin");
+  assert.strictEqual(secondOf(slot), "", "no second line without an explicit pin");
 });
 
 test("explicit pin: no Set up button, the config line in mono and a Copy button", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.image = { ...UPDATE, explicit: true, config_line: '"box_image": "ghcr.io/x/y@sha256:aaa"' };
   box.imageBannerStart();
   await flush();
@@ -170,7 +174,7 @@ test("explicit pin: no Set up button, the config line in mono and a Copy button"
 });
 
 test("Dismiss stores want, hides the banner, survives a reload and ends when want changes", async () => {
-  const { box, slot, store, tickMs } = page();
+  const { box, list: slot, store, tickMs } = page();
   box.imageBannerStart();
   await flush();
   btn(slot, "Dismiss").click();
@@ -189,11 +193,11 @@ test("Dismiss stores want, hides the banner, survives a reload and ends when wan
   p2.store.set(KEY, "sha256:aaa");
   p2.box.imageBannerStart();
   await flush();
-  assert.strictEqual(p2.slot.hidden, true);
+  assert.strictEqual(p2.list.hidden, true);
 });
 
 test("imageBannerUndismiss clears the stored dismissal and the one in memory; the next imageBannerSync paints the banner again (#424)", async () => {
-  const { box, slot, store } = page();
+  const { box, list: slot, store } = page();
   box.imageBannerStart();
   await flush();
   btn(slot, "Dismiss").click();
@@ -213,7 +217,7 @@ test("imageBannerUndismiss clears the stored dismissal and the one in memory; th
 });
 
 test("imageBannerUndismiss with a localStorage that throws does not throw and still shows the banner (#424)", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.imageBannerStart();
   await flush();
   btn(slot, "Dismiss").click();
@@ -224,7 +228,7 @@ test("imageBannerUndismiss with a localStorage that throws does not throw and st
 });
 
 test("a localStorage that throws does not break the banner or Dismiss", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.localStorage = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
   box.imageBannerStart();
   await flush();
@@ -234,7 +238,7 @@ test("a localStorage that throws does not break the banner or Dismiss", async ()
 });
 
 test("Set up box…: the confirm has the exact copy, no Mac note off the Mac, and a Cancel changes nothing", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.answer = false;
   box.imageBannerStart();
   await flush();
@@ -252,7 +256,7 @@ test("Set up box…: the confirm has the exact copy, no Mac note off the Mac, an
 });
 
 test("Set up box…: on a Mac (vm_folders) the confirm adds the VM note", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.vmFoldersOn = true;
   box.answer = false;
   box.imageBannerStart();
@@ -269,7 +273,7 @@ test("confirm body with no download size still says it plainly", () => {
 });
 
 test("a second click while the confirm is open asks once", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   let resolve;
   box.askConfirm = (o) => { box.confirms.push(o); return new Promise((r) => { resolve = r; }); };
   box.imageBannerStart();
@@ -284,7 +288,7 @@ test("a second click while the confirm is open asks once", async () => {
 });
 
 test("confirmed: POST, then the running banner polls the job every second until it is not running", async () => {
-  const { box, slot, timers, tickMs } = page();
+  const { box, list: slot, timers, tickMs } = page();
   box.imageBannerStart();
   await flush();
   assert.strictEqual(timers.size, 1, "only the image poll before a job");
@@ -295,8 +299,8 @@ test("confirmed: POST, then the running banner polls the job every second until 
   assert.strictEqual(timers.size, 2);
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 1);
   const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
-  assert.strictEqual(b.querySelector(".img-last").textContent, "pulling layer 2/9");
+  assert.strictEqual(b.querySelector(".ntext").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(b.querySelector(".nsecond").textContent, "pulling layer 2/9");
   assert.deepStrictEqual(labels(slot), [], "no button while it runs (no kill, no restart)");
   box.job = { ...RUNNING, elapsed_ms: 61000, lines: ["pulling layer 3/9"] };
   const before = box.fetched.length;
@@ -304,28 +308,28 @@ test("confirmed: POST, then the running banner polls the job every second until 
   await flush();
   assert.strictEqual(box.fetched.length, before + 1);
   assert.strictEqual(slot.children[0], b, "a running banner is updated in place, not rebuilt each second");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Setting up the box image… 1 min");
-  assert.strictEqual(b.querySelector(".img-last").textContent, "pulling layer 3/9");
+  assert.strictEqual(b.querySelector(".ntext").textContent, "Setting up the box image… 1 min");
+  assert.strictEqual(b.querySelector(".nsecond").textContent, "pulling layer 3/9");
   box.job = DONE;
   tickMs(JOBMS);
   await flush();
   assert.strictEqual(timers.size, 1, "the job poll stopped");
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "The box image is set up.");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "The box image is set up.");
   assert.deepStrictEqual(labels(slot), ["Close"]);
 });
 
 test("running with no output yet has no last-line element", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.postResult = { ...RUNNING, lines: [] };
   box.imageBannerStart();
   await flush();
   btn(slot, "Set up box…").click();
   await flush();
-  assert.strictEqual(slot.querySelector(".img-last"), null);
+  assert.strictEqual(secondOf(slot), "");
 });
 
 test("409 setup_running: the page follows the running job instead of starting another", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postResult = err(409, "setup_running", "the box image is already being set up");
   box.imageBannerStart();
   await flush();
@@ -333,12 +337,12 @@ test("409 setup_running: the page follows the running job instead of starting an
   btn(slot, "Set up box…").click();
   await flush();
   assert.strictEqual(box.toasts.length, 0, "not an error");
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 5 s");
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 1);
 });
 
 test("another refusal (403) is a toast with its own words and no job", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.postResult = err(403, "", "setting up the box image needs this page's signed-in browser session");
   box.imageBannerStart();
   await flush();
@@ -346,34 +350,34 @@ test("another refusal (403) is a toast with its own words and no job", async () 
   await flush();
   assert.deepStrictEqual(box.toasts, [["setting up the box image needs this page's signed-in browser session", true]]);
   assert.strictEqual(timers.size, 1);
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW);
 });
 
 test("a job running at page load is picked up and polled", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.job = { ...RUNNING, id: 5 };
   box.imageBannerStart();
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 5 s");
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 1);
 });
 
 test("a job that finished before the page loaded is not shown again; the next job is", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   box.job = { ...DONE, id: 5 };
   box.imageBannerStart();
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW);
   assert.strictEqual(timers.size, 1);
   box.job = { ...DONE, id: 6 };
   box.postResult = { ...RUNNING, id: 6 };
   btn(slot, "Set up box…").click();
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 5 s");
 });
 
 test("failed: the error line, the terminal hint with the command and a Copy, and Close", async () => {
-  const { box, slot, tickMs, timers } = page();
+  const { box, list: slot, tickMs, timers } = page();
   box.job = { ...RUNNING, id: 3 };
   box.imageBannerStart();
   await flush();
@@ -382,11 +386,11 @@ test("failed: the error line, the terminal hint with the command and a Copy, and
   await flush();
   assert.strictEqual(timers.size, 1);
   const b = slot.children[0];
-  assert.strictEqual(b.className, "banner is-needs hl-crit");
+  assert.strictEqual(b.className, "notice is-red is-wrap");
   assert.strictEqual(b.getAttribute("role"), "alert");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Box setup failed");
+  assert.strictEqual(b.querySelector(".ntext").textContent, "Box setup failed");
   assert.strictEqual(b.querySelector(".img-err").textContent, "FAIL: no space left");
-  assert.strictEqual(b.querySelector(".img-hint").textContent, "Run it in a terminal to see every step: culibox box setup");
+  assert.strictEqual(b.querySelector(".img-hint").textContent, "Run it in a terminal to see every step: culibox box setupCopy", "Copy sits beside the command");
   assert.strictEqual(b.querySelector(".img-hint code").textContent, "culibox box setup");
   assert.deepStrictEqual(labels(slot), ["Copy", "Close"]);
   btn(slot, "Copy").click();
@@ -394,7 +398,7 @@ test("failed: the error line, the terminal hint with the command and a Copy, and
 });
 
 test("Close on done hides that job and refetches /api/box-image; the update banner shows from the fresh report", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.job = { ...RUNNING, id: 3 };
   box.imageBannerStart();
   await flush();
@@ -411,7 +415,7 @@ test("Close on done hides that job and refetches /api/box-image; the update bann
 });
 
 test("Close on failed brings the update banner back so the user can try again", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.job = { ...RUNNING, id: 3 };
   box.imageBannerStart();
   await flush();
@@ -420,11 +424,11 @@ test("Close on failed brings the update banner back so the user can try again", 
   await flush();
   btn(slot, "Close").click();
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW);
 });
 
 test("job poll: a 404 (job gone) stops the poll and refetches the report; other errors keep polling", async () => {
-  const { box, slot, timers, tickMs } = page();
+  const { box, list: slot, timers, tickMs } = page();
   box.job = { ...RUNNING };
   box.imageBannerStart();
   await flush();
@@ -432,21 +436,21 @@ test("job poll: a 404 (job gone) stops the poll and refetches the report; other 
   tickMs(JOBMS);
   await flush();
   assert.strictEqual(timers.size, 2, "still polling");
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s", "keeps the last state");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 5 s", "keeps the last state");
   box.job = err(404, "", "no setup has run");
   tickMs(JOBMS);
   await flush();
   assert.strictEqual(timers.size, 1);
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW);
 });
 
 test("server strings reach the page as text: an output line and an error that look like markup", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   const evil = "<img src=x onerror=alert(1)>";
   box.job = { ...RUNNING, lines: ["x", evil] };
   box.imageBannerStart();
   await flush();
-  assert.strictEqual(slot.querySelector(".img-last").textContent, evil);
+  assert.strictEqual(slot.querySelector(".nsecond").textContent, evil);
   assert.strictEqual(slot.querySelector("img"), null);
   box.job = { ...FAILED, error: evil, lines: [evil] };
   tickMs(JOBMS);
@@ -457,12 +461,12 @@ test("server strings reach the page as text: an output line and an error that lo
   p.box.image = { ...UPDATE, explicit: true, config_line: evil };
   p.box.imageBannerStart();
   await flush();
-  assert.strictEqual(p.slot.querySelector("code").textContent, evil);
-  assert.strictEqual(p.slot.querySelector("img"), null);
+  assert.strictEqual(p.list.querySelector("code").textContent, evil);
+  assert.strictEqual(p.list.querySelector("img"), null);
 });
 
 test("the poll: the report at load and every 30 min, none while hidden; a failed fetch keeps the banner", async () => {
-  const { box, doc, slot, timers, tickMs } = page();
+  const { box, doc, list: slot, timers, tickMs } = page();
   box.imageBannerStart();
   await flush();
   assert.strictEqual(box.fetched.filter((p) => p === "/api/box-image").length, 1);
@@ -491,7 +495,7 @@ test("the poll: the report at load and every 30 min, none while hidden; a failed
 });
 
 test("a 404 at load (no box layer) shows nothing", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   box.image = err(404, "", "not found");
   box.imageBannerStart();
   await flush();
@@ -614,7 +618,7 @@ test("job poll: a pending request that fails frees the guard", async () => {
 });
 
 test("job poll: a late running reply after the job was seen done does not bring the banner back to running", async () => {
-  const { box, slot, timers, tickMs, run } = page();
+  const { box, list: slot, timers, tickMs, run } = page();
   box.job = { ...RUNNING };
   box.imageBannerStart();
   await flush();
@@ -622,31 +626,31 @@ test("job poll: a late running reply after the job was seen done does not bring 
   box.job = new Promise((r) => { resolve = r; });
   tickMs(JOBMS); // a request for job 3 is out
   run("imageBannerJob = " + JSON.stringify(DONE) + "; imageBannerJobStop(); imageBannerSync();"); // the job was seen done meanwhile
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "The box image is set up.");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "The box image is set up.");
   resolve({ ...RUNNING, elapsed_ms: 9000 }); // ...and the late answer says running
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "The box image is set up.", "stays done");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "The box image is set up.", "stays done");
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "no poll restarted");
 });
 
 test("job poll: a reply for an older job id is ignored; a newer job's is taken", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.job = { ...RUNNING, id: 5 };
   box.imageBannerStart();
   await flush();
   box.job = { ...RUNNING, id: 4, elapsed_ms: 99000, lines: ["from the old job"] };
   tickMs(JOBMS);
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
-  assert.strictEqual(slot.children[0].querySelector(".img-last").textContent, "pulling layer 2/9");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.children[0].querySelector(".nsecond").textContent, "pulling layer 2/9");
   box.job = { ...RUNNING, id: 6, elapsed_ms: 2000, lines: ["new job"] };
   tickMs(JOBMS);
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 2 s");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, "Setting up the box image… 2 s");
 });
 
 test("Close on done clears the cached report first: no update banner before the refetch answers", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.job = { ...RUNNING, id: 3 };
   box.imageBannerStart();
   await flush();
@@ -661,11 +665,11 @@ test("Close on done clears the cached report first: no update banner before the 
   assert.strictEqual(slot.children.length, 0);
   resolve(UPDATE); // a really newer image: it shows from the fresh answer
   await flush();
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW);
 });
 
 test("Close on failed also clears the cached report before refetching", async () => {
-  const { box, slot, tickMs } = page();
+  const { box, list: slot, tickMs } = page();
   box.job = { ...RUNNING, id: 3 };
   box.imageBannerStart();
   await flush();
@@ -679,7 +683,7 @@ test("Close on failed also clears the cached report before refetching", async ()
 });
 
 test("job poll: three failures in a row stop the poll and say contact was lost; a success in between resets the count", async () => {
-  const { box, slot, timers, tickMs } = page();
+  const { box, list: slot, timers, tickMs } = page();
   box.job = { ...RUNNING };
   box.imageBannerStart();
   await flush();
@@ -693,15 +697,15 @@ test("job poll: three failures in a row stop the poll and say contact was lost; 
   tickMs(JOBMS); await flush();
   tickMs(JOBMS); await flush();
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 1, "two failures after a success: still polling");
-  assert.strictEqual(slot.querySelector(".img-last").textContent, "pulling layer 2/9");
+  assert.strictEqual(slot.querySelector(".nsecond").textContent, "pulling layer 2/9");
   tickMs(JOBMS); await flush(); // the third in a row
   assert.strictEqual(jobReqs(box), base + 6);
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "the poll stopped");
   const b = slot.children[0];
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Setting up the box image… 8 s", "the running state's text stays");
-  const line = b.querySelector(".img-last");
+  assert.strictEqual(b.querySelector(".ntext").textContent, "Setting up the box image… 8 s", "the running state's text stays");
+  const line = b.querySelector(".nsecond");
   assert.strictEqual(line.textContent, LOST);
-  assert.ok(line.className.includes("muted"), "a muted line");
+  assert.strictEqual(b.getAttribute("aria-live"), "off", "the running row ticks without being read out again");
   assert.deepStrictEqual(labels(slot), [], "still no button");
   tickMs(JOBMS); await flush();
   assert.strictEqual(jobReqs(box), base + 6, "no fourth request");
@@ -720,7 +724,7 @@ test("job poll: lost contact on the phone keeps the row and puts the line in .ba
 });
 
 test("409 binary_replaced: the message is a toast, no job is followed and no poll starts", async () => {
-  const { box, slot, timers } = page();
+  const { box, list: slot, timers } = page();
   const msg = "CuliBox was replaced on disk since it started. Restart it first, then set up the box.";
   box.postResult = err(409, "binary_replaced", msg);
   box.imageBannerStart();
@@ -731,11 +735,11 @@ test("409 binary_replaced: the message is a toast, no job is followed and no pol
   assert.deepStrictEqual(box.toasts, [[msg, true]]);
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "no job poll");
   assert.strictEqual(jobReqs(box), base, "no job fetch");
-  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE, "the update banner stays");
+  assert.strictEqual(slot.children[0].querySelector(".ntext").textContent, T_ROW, "the update banner stays");
 });
 
 test("M4: a pinned box_image with stale-unknown shows no banner; a pinned update still shows the line", async () => {
-  const { box, slot } = page();
+  const { box, list: slot } = page();
   const pinned = { verdict: "stale-unknown", explicit: true, want: "", configured: "ghcr.io/x/y:dated", info: { id: "sha256:" + "a".repeat(64) } };
   assert.strictEqual(box.imageBannerModel(pinned, null, null, null), null);
   assert.ok(box.imageBannerModel({ ...pinned, explicit: false }, null, null, null), "unpinned stale-unknown still shows");
@@ -751,7 +755,7 @@ test("M4: the dismiss key is want, else info.id, else configured; an empty want 
   const idA = "sha256:" + "a".repeat(64);
   const idB = "sha256:" + "b".repeat(64);
   const stale = (over) => ({ verdict: "stale-unknown", explicit: false, want: "", configured: "culibox-box:1", info: { id: idA }, ...over });
-  const { box, slot, store, tickMs } = page();
+  const { box, list: slot, store, tickMs } = page();
   assert.strictEqual(box.imageBannerModel(stale(), null, idA, null), null, "dismissed by info.id");
   assert.ok(box.imageBannerModel(stale({ info: { id: idB } }), null, idA, null), "another image id comes back");
   assert.ok(box.imageBannerModel(stale(), null, "", null), "the old empty-want key hides nothing now");
@@ -772,7 +776,7 @@ test("M4: the dismiss key is want, else info.id, else configured; an empty want 
 });
 
 test("job poll: asks with a 10 s deadline; a timeout frees the guard and counts as one of the three failures", async () => {
-  const { box, slot, timers, tickMs } = page();
+  const { box, list: slot, timers, tickMs } = page();
   box.job = { ...RUNNING };
   box.imageBannerStart();
   await flush();
@@ -802,5 +806,5 @@ test("job poll: asks with a 10 s deadline; a timeout frees the guard and counts 
     await flush();
   }
   assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "the poll stopped");
-  assert.strictEqual(slot.querySelector(".img-last").textContent, LOST);
+  assert.strictEqual(slot.querySelector(".nsecond").textContent, LOST);
 });

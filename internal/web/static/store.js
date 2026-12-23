@@ -303,19 +303,28 @@ function storeIsPhone() {
   return typeof mobileActive === "function" && mobileActive(window.innerWidth);
 }
 
-// storeFocusField: `Unlock…` on a strip. Opens the sidebar when it is collapsed to the rail, then focuses the
-// ONE passphrase field in the sidebar banner; while signed out, the "Sign in again" button instead. False when
-// there is nothing to focus.
+// storeFocusField: `Unlock…` anywhere. True when a passphrase field has the focus. Signed out: the "Sign in again"
+// button instead. With the Credentials page open: that page's field. Else the sidebar opens when it is collapsed to the
+// rail, the store row is drawn (even for a locked store no session uses) with its field open, and that takes the focus.
 function storeFocusField() {
+  const signedOut = storeLiveSignedOut();
+  if (!signedOut && storeCredsPageOpen()) {
+    const tab = document.getElementById("creds");
+    const f = tab.querySelector(".storepass");
+    if (!f) return false;
+    f.focus();
+    return true;
+  }
   const root = document.documentElement;
   if (root && root.classList && root.classList.contains("sidebar-hidden") && typeof toggleSidebar === "function") toggleSidebar();
-  // Signed out the store banner is gone (M8.6b): Unlock… lands on the signed-out banner's Sign in again (R23).
-  if (storeLiveSignedOut() && typeof sysBannerFocusSignIn === "function") return sysBannerFocusSignIn();
-  const slot = document.getElementById("store-banner-slot");
-  const f = slot && slot.querySelector ? slot.querySelector(".storepass") : null;
-  if (!f) return false;
-  f.focus();
-  return true;
+  // Signed out the store row is gone (M8.6b): Unlock… lands on the signed-out row's Sign in again (R23).
+  if (signedOut && typeof sysBannerFocusSignIn === "function") return sysBannerFocusSignIn();
+  if (storeIsPhone() || !storeCanUnlock(storeState)) return false;
+  storeForced = true;
+  storeRowOpen = true;
+  paintSideStoreBanner();
+  if (typeof noticeReveal === "function") noticeReveal("store");
+  return storeFocusRowField();
 }
 
 // renderStoreBody builds the needs-you card body for a session whose
@@ -363,48 +372,75 @@ function renderStoreBody(s, opts) {
 // --- the global banner -----------------------------------------------------------
 
 let storeBannerShown = false;
-let storeSideShown = false;
-let storeSideBody = null;
+// The sidebar row's form is open (Unlock was pressed). The row is also drawn for a locked store that no session uses
+// while `storeForced`: someone pressed Unlock… and needs the field.
+let storeRowOpen = false;
+let storeForced = false;
 
-// storeSideModel: the sidebar banner's model right now (null on a phone, signed out, or with nothing to say).
+// storeCanUnlock: there is a locked store with a passphrase to type (never on macOS, where the Keychain holds the key).
+function storeCanUnlock(st) {
+  return !!(st && st.initialized && st.locked && st.platform !== "darwin");
+}
+
+// storeSideModel: the sidebar row's model right now (null on a phone, signed out, or with nothing to say).
 function storeSideModel() {
   if (storeIsPhone()) return null;
   return storeBannerModel(storeState, storeLiveBlocked(), storeLiveSignedOut());
 }
 
-// paintSideStoreBanner: the desktop store banner, in #store-banner-slot below the system banner (R19). Built once
-// per appearance so a repaint never replaces a field being typed into; only its count line moves.
-function paintSideStoreBanner() {
-  const slot = document.getElementById("store-banner-slot");
-  if (!slot) return;
-  const m = storeSideModel();
-  if (m && !storeSideShown) {
-    const root = storeEl("div", "banner is-needs");
-    root.setAttribute("role", "alert");
-    const title = storeEl("div", "banner-title");
-    const dot = storeEl("span", "dot dot-needs");
-    dot.setAttribute("aria-hidden", "true");
-    title.append(dot, uiIcon(ICON_STATUS.locked, { size: 14 }), document.createTextNode(m.title));
-    root.appendChild(title);
-    storeSideBody = storeEl("p", "t-sm", m.body);
-    storeSideBody.hidden = !m.body;
-    root.appendChild(storeSideBody);
-    const fslot = storeEl("div", "storeslot");
-    renderUnlockForm(fslot, null, { kit: true });
-    root.appendChild(fslot);
-    slot.replaceChildren(root);
-  } else if (!m) {
-    if (storeSideShown) slot.replaceChildren();
-    storeSideBody = null;
-  } else if (storeSideBody && storeSideBody.textContent !== m.body) {
-    storeSideBody.textContent = m.body;
-    storeSideBody.hidden = !m.body;
-  }
-  storeSideShown = !!m;
-  slot.hidden = !m;
+// storeCredsPageOpen: Settings is open on its Credentials tab, which has the passphrase field.
+function storeCredsPageOpen() {
+  if (storeIsPhone()) return false;
+  const dlg = document.getElementById("settings-modal");
+  const tab = document.getElementById("creds");
+  return !!(dlg && dlg.open && tab && !tab.hidden);
 }
 
-// storeRailBanner: the store's input to the collapsed rail's one marker (lowest priority, R19), or null.
+// paintSideStoreBanner: the desktop's "Store locked" row (sidenotices.js). One place to unlock: while the Credentials
+// page is open the row is not drawn. The form is built once per opening, so a repaint never replaces a field being
+// typed into; only the count line moves.
+function paintSideStoreBanner() {
+  if (typeof noticeSet !== "function") return;
+  if (!storeCanUnlock(storeState)) storeForced = false;
+  let m = storeSideModel();
+  if (!m && storeForced && !storeIsPhone() && !storeLiveSignedOut()) m = { title: "Store locked", body: "" };
+  if (!m || storeCredsPageOpen()) {
+    storeRowOpen = false;
+    noticeSet("store", null);
+    return;
+  }
+  const open = storeRowOpen;
+  noticeSet("store", {
+    key: open ? "open" : "closed", tone: "amber", icon: ICON_STATUS.locked, live: "alert", text: m.title, second: m.body,
+    action: {
+      label: open ? "Close" : "Unlock",
+      run: () => {
+        storeRowOpen = !open;
+        if (open) storeForced = false;
+        paintSideStoreBanner();
+        if (!open) storeFocusRowField();
+      },
+    },
+    body: open ? () => {
+      const slot = storeEl("div", "storeslot");
+      renderUnlockForm(slot, null, { kit: true });
+      const field = slot.querySelector(".storepass");
+      if (field) field.dataset.ctl = "field";
+      return slot;
+    } : null,
+  });
+}
+
+function storeFocusRowField() {
+  const row = typeof noticeEl === "function" ? noticeEl("store") : null;
+  const f = row ? row.querySelector(".storepass") : null;
+  if (!f) return false;
+  f.focus();
+  return true;
+}
+
+// storeRailBanner: the store's input to the collapsed rail's one marker (lowest priority, R19), or null. It stays while
+// the Credentials page is open: the rail is where one sees that the store is locked.
 function storeRailBanner() {
   const m = storeSideModel();
   return m ? { title: m.title } : null;
@@ -414,7 +450,7 @@ function paintStoreBanner() {
   paintSideStoreBanner();
   const el = document.getElementById("store-banner");
   if (!el) return;
-  // The full-width banner is the phone's; the desktop's one form is the sidebar's.
+  // The full-width banner is the phone's; the desktop's form is in the sidebar's row.
   const show = storeBannerVisible(storeState) && storeIsPhone();
   // Build the form once per appearance: a repaint with the same visibility must
   // not replace a field the operator is typing into.
