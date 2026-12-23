@@ -606,6 +606,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("swept %d orphaned abduco attach client(s) from a previous daemon", n)
 	}
 
+	var _ session.AttachedCreator = adapter // optional on Backend: without it a shell's first prompt is lost
 	mgr := session.NewManager(lnch, adapter, 128*1024, 15*time.Minute)
 	mgr.SetPaths(home, dataDir)               // where transcripts live: host ~/.claude, boxed <dataDir>/boxstate/<box>
 	mgr.SetRepliesEnabled(cfg.RepliesEnabled) // before Reconcile: restore reads it

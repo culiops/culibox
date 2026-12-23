@@ -208,6 +208,15 @@ type Backend interface {
 	List() ([]string, error)
 }
 
+// AttachedCreator is implemented by a Backend that can create a session with its
+// first client already on it, so that nothing the program prints first is lost
+// (Create then Attach leaves a gap). It returns what Attach returns; on an error
+// it has cleaned up after itself. Optional, like RuntimeResolver, so fakes stay
+// two calls; a shell on a Backend without it starts with Create and Attach.
+type AttachedCreator interface {
+	CreateAttached(id, cwd string, argv, env []string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error)
+}
+
 // Boxes is the optional containment layer. A nil Boxes means boxing is
 // unavailable (no docker, or no image) and every spawn runs on the host tier.
 // Kept as an interface here so the session package does not depend on the box
@@ -3953,7 +3962,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		env = withGitCeiling(env, gitCeiling)
 	}
 	stop := st.mark("start")
-	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env)
+	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env, launcher.AcceptsCommand(bin))
 	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
@@ -4565,10 +4574,17 @@ func (m *Manager) brokerReleaseBox(s *Session) {
 
 // startProcess creates the OS process + PTY for a session and returns where its
 // output is read from. With a backend the agent runs under abduco (survives
-// restart) and the daemon holds an `abduco -a` attach PTY; without one the daemon
+// restart) and the daemon holds an abduco client's PTY; without one the daemon
 // owns the agent PTY directly (ephemeral). Either way the PTY is read from before
 // its process starts, so a fast exit cannot lose its output on macOS (ptyrun, #415).
-func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, io.Reader, error) {
+//
+// A shell is created attached (AttachedCreator): the page types a saved command
+// only into a shell that turned bracketed paste on, and a shell does that with its
+// first prompt, at once. Everything else keeps Create, then Attach.
+func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string, shell bool) (*exec.Cmd, *os.File, io.Reader, error) {
+	if ac, ok := m.backend.(AttachedCreator); ok && shell {
+		return ac.CreateAttached(id, spec.Cwd, argv, env, 24, 80) // never Kill(id) here: a refused id can be a live session's
+	}
 	if m.backend != nil {
 		if err := m.backend.Create(id, spec.Cwd, argv, env); err != nil {
 			// Create may fail after abduco created the session (e.g. an agent that
