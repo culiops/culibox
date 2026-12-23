@@ -122,6 +122,33 @@ function wsCheckBlock(check, tier) {
   if (!c || !c.exists || !c.is_dir || tier !== "box" || !c.box || c.box.ok !== false) return "";
   return wsCheckLine(c, tier).text;
 }
+// wsFolderLine: the ONE line under Folder in New session (desktop; UI simplify, slice D). It is wsCheckLine, except that a folder a box
+// cannot take is one error saying why and what to pick instead. Two checks can say so, and either alone is enough:
+//   o.check  the /api/workspace/check answer (null: none yet, or it failed); o.on: whether its line applies (not on the clone card)
+//   o.local  the page's own reason for the folder in the field ("" for none), known before and without the server's answer
+//   o.tier, o.home, o.cwd: the tier on screen, the home folder, the folder in the field
+// A folder the box VM does not share is not that error: its step is the Share button, so it stays amber with it.
+function wsFolderLine(o) {
+  const c = o.check && typeof o.check === "object" ? o.check : null;
+  const line = wsCheckLine(o.on ? c : null, o.tier);
+  const local = String(o.local || "").trim();
+  if (line.kind === "error" || (o.tier !== "box" && local === "")) return line;
+  const boxBad = !!c && !!c.box && c.box.ok === false;
+  const mine = !!c && c.path === o.cwd;
+  if (o.on && boxBad && line.share) return line;
+  if (local !== "" && mine && boxBad && c.box.code === "not_shared" && c.vm_shared === false) {
+    // The clone card (o.on false): wsCheckLine was not asked, so ask it for the covered form, which adds no root sentence.
+    return wsCheckLine(Object.assign({}, c, { would_add: false, refused: "" }), "box");
+  }
+  if (!(o.on && boxBad) && local === "") return line;
+  const bare = (p) => String(p || "").replace(/\/+$/, "");
+  const at = o.on && boxBad ? c.path : o.cwd;
+  if (o.home && bare(at) === bare(o.home)) {
+    return { kind: "error", text: "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets. Pick a project folder.", share: false };
+  }
+  const why = (o.on && boxBad ? String(c.box.reason || "").trim() || local : local).replace(/\.$/, "");
+  return { kind: "error", text: "This folder cannot go in a box" + (why ? ": " + why : "") + ". Pick another folder.", share: false };
+}
 // wsShownPath: how a row shows a folder's path (#343 slice 4): "~/rest" under home, otherwise the absolute path. Home itself is
 // spelled out, under its "~ (home)" name. A sibling sharing home's prefix (/home/meX) is not under it.
 function wsShownPath(path, home) {

@@ -266,6 +266,17 @@ test("spawnPhoneGate: blocked only for no layer; never draws the block; text onl
   assert.deepStrictEqual([spawnPhoneGate(undefined).blocked, spawnPhoneGate(undefined).show], [false, false]);
 });
 
+test("syncSpawnGate: an empty Other… opens Change on the desktop, also when something else blocks first; not on the phone", () => {
+  for (const [desktop, boxRuntime, want] of [[true, "docker", [true]], [true, "", [true]], [false, "docker", []]]) {
+    const opened = [];
+    const { ctx, go } = dialog({ desktop, boxRuntime, optCustomBlock: () => "Type a model id, or pick one from the list.", spawnOptsOpen: (on) => opened.push(on) });
+    const g = ctx.syncSpawnGate();
+    assert.strictEqual(g.blocked, true);
+    assert.deepStrictEqual(opened, want);
+    assert.ok(go, "Start is there");
+  }
+});
+
 test("syncSpawnGate, phone: another note on the error line is not overwritten, and an in-flight Spawn is not re-enabled", () => {
   const { ctx, err } = dialog({ desktop: false });
   err.textContent = "Could not refresh profiles: x";
@@ -402,9 +413,9 @@ test("restart: a box_unavailable refusal is said in the page's plain words", () 
 test("the dialog has the block, above the fields, and the no-layer red 'cannot be boxed' warning is not drawn on the desktop", () => {
   assert.match(HTML, /<div class="span2" id="spawn-nobox" role="status" hidden><\/div>/);
   assert.ok(HTML.indexOf('id="spawn-nobox"') < HTML.indexOf('id="spawn-ws-row"'));
-  const warn = fnSource(APP, "paintRuntimeWarn"); // updateRuntimeWarning's own paint (also run when the workspace check answers)
-  assert.match(warn, /drawerDesktop\(\) && metaLoaded && !boxRuntime[\s\S]*warn\.hidden = true;[\s\S]*return;/);
-  assert.ok(warn.indexOf("drawerDesktop() && metaLoaded && !boxRuntime") < warn.indexOf("cannot be boxed"));
+  // The page's own folder check says nothing with no box layer, so neither the line under Folder nor the phone's box can blame a folder.
+  assert.match(fnSource(APP, "spawnLocalRefusal"), /^function spawnLocalRefusal\(\) \{\s*if \(drawerDesktop\(\) && metaLoaded && !boxRuntime\) return null;/);
+  assert.match(fnSource(APP, "paintRuntimeWarn"), /const own = drawerDesktop\(\) \? null : spawnLocalRefusal\(\);/, "the red box is the phone's alone");
   const panel = fnSource(read("spawnpanel.js"), "renderSpawnReach");
   assert.match(panel, /spawnReachNeedsBox\(/);
   assert.match(fnSource(read("spawnpanel.js"), "syncSpawnPreview"), /syncSpawnGate\(\)/);

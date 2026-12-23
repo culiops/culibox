@@ -2034,35 +2034,39 @@
   #spawn #runtime-row .tp-lbl-ph { display: none; }
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
-  #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
+  #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; }
   /* What Start does with the project (#414 spec 7): a muted line under the cards, the project's name in bold, then the LFS line. */
   #spawn #runtime-row > .tp-start-line { overflow-wrap: anywhere; }
   #spawn #runtime-row > .tp-start-line b { font-weight: var(--w-semibold); color: var(--fg); }
   /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
   #spawn #runtime-row > .tierpick-doc:not(:empty) { margin-top: 6px; font-size: var(--t-sm); }
-  #spawn .tierpick .tp { display: grid; grid-template-columns: 18px 16px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 9px 12px;
-                         border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
+  /* One row per tier (mockup of the simplify round): radio, icon, name, what happens to the folder, and "default" at the end. The rows
+     share their borders; the picked one lies over its neighbours'. A long line wraps in its own column. */
+  #spawn .tierpick .tp { position: relative; display: grid; grid-template-columns: 14px 14px 128px minmax(0, 1fr) auto; column-gap: 10px; align-items: start; min-height: 36px; box-sizing: border-box; padding: 8px 12px 7px;
+                         border: 1px solid var(--line); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
+  #spawn .tierpick .tp + .tp { margin-top: -1px; }
+  #spawn .tierpick .tp:first-child { border-radius: var(--r-ctl) var(--r-ctl) 0 0; }
+  #spawn .tierpick .tp:last-child { border-radius: 0 0 var(--r-ctl) var(--r-ctl); }
   #spawn .tierpick .tp:hover { background: var(--hover); }
-  #spawn .tierpick .tp.on { border-color: var(--accent); background: var(--raise); }
+  #spawn .tierpick .tp.on { z-index: 1; border-color: var(--accent); background: var(--raise); }
   /* A card is a div[role=radio] (R17), so it draws the focus ring a button had. */
   #spawn .tierpick .tp:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
-  #spawn .tierpick .tp .tp-rb { width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
+  #spawn .tierpick .tp .tp-rb { width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
   #spawn .tierpick .tp.on .tp-rb { box-shadow: inset 0 0 0 4px var(--accent); }
-  #spawn .tierpick .tp .tp-i { display: flex; margin-top: 2px; color: var(--muted); }
-  #spawn .tierpick .tp .tp-n { font-weight: var(--w-semibold); font-size: var(--t-md); }
-  #spawn .tierpick .tp .tp-n .tp-dflt { font-weight: var(--w-regular); color: var(--muted); font-size: var(--t-xs); margin-left: 6px; }
-  /* A card is its title and ONE line (.tp-l). */
-  #spawn .tierpick .tp .tp-l { grid-column: 3; display: block; margin-top: 2px; font-size: var(--t-sm); color: var(--fg); }
+  #spawn .tierpick .tp .tp-i { display: flex; margin-top: 3px; color: var(--muted); }
+  #spawn .tierpick .tp .tp-n { font-weight: var(--w-semibold); font-size: var(--t-md); line-height: var(--lh-md); }
+  #spawn .tierpick .tp .tp-dflt { line-height: var(--lh-md); color: var(--muted); font-size: var(--t-xs); }
+  #spawn .tierpick .tp .tp-l { grid-column: 4; display: block; margin-top: 1px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--fg); }
   #spawn .tierpick .tp .tp-l code { font-family: var(--font-mono); font-size: var(--t-xs); }
   #spawn .tierpick .tp.dis { cursor: not-allowed; opacity: .55; }
   #spawn .tierpick .tp.dis:hover { background: transparent; }
-  #spawn .tierpick .tp .tp-vm { grid-column: 3; margin-top: 4px; font-size: var(--t-sm); color: var(--muted); }
+  #spawn .tierpick .tp .tp-vm { grid-column: 4 / -1; margin-top: 2px; font-size: var(--t-sm); color: var(--muted); }
   /* The picked Host card's own lines (.tp-host-l: credentials, Uses + Change, Left out) and Change's radios, in #tierpick-host: drawn
      after the radiogroup so Change and the radios are not inside a radio (R17), and joined to the Host card (the group's last card,
-     tp-joined) so the two read as one card. Its text starts where the card's line does: 1px border + 12px padding + the
-     18px and 16px columns with their two 8px gaps = 63px, so 62px inside its own 1px border. The -6px takes back the row's gap. */
+     tp-joined) so the two read as one card. Its text starts where the card's name does: 12px padding + the two 14px
+     columns with their 10px gaps = 60px inside the 1px border. The -6px takes back the row's gap. */
   #spawn .tierpick .tp.tp-joined { padding-bottom: 0; border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-  #spawn #runtime-row > .tierpick-host:not([hidden]) { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding: 4px 12px 9px 62px;
+  #spawn #runtime-row > .tierpick-host:not([hidden]) { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding: 2px 12px 9px 60px;
                                                      border: 1px solid var(--accent); border-top: 0; border-radius: 0 0 var(--r-ctl) var(--r-ctl);
                                                      background: var(--raise); font-size: var(--t-sm); color: var(--fg); }
   #spawn .tierpick-host .tp-host-l { overflow-wrap: anywhere; }
@@ -2100,7 +2104,6 @@
   /* Fields in the order of the design, two columns: Workspace beside Name, the first message across, then Effort
      in the left column and, when there is a box layer, Where it runs across both (the cards are sentences; its own grid-column rule
      above). Workspace wears .span2 (the phone's one column), which would take the whole row. */
-  #spawn > #spawn-ws-row { grid-column: auto; }
   /* Boxes unavailable (#142, syncSpawnGate): across the top, above the fields, so it is read before the profile is started. A --bg card
      like the reach box below; the reason line is muted, or red with a red ring while the profile on screen needs a box and Spawn is
      blocked (.err), its consequence line under it. Desktop only: the phone never shows it. */
@@ -2110,39 +2113,62 @@
   #spawn > #spawn-nobox.err .nb-line { color: var(--red); font-weight: var(--w-medium); }
   #spawn > #spawn-nobox.err .nb-more { color: var(--fg); }
   #spawn > #spawn-nobox .nb-link { align-self: flex-start; }
+  /* The rows' order, also the DOM's on the desktop (spawnopts.js SPAWN_DESK_ORDER; spawnopts.test.js holds the two together). */
   #spawn > #spawn-ws-row { order: 1; }
-  #spawn > #spawn-name-row { order: 2; }
-  #spawn > #runtime-row { order: 3; }
-  #spawn > #effort-row { order: 4; }
-  #spawn > #spawn-prompt-row { order: 5; }
-  #spawn > #spawn-account-row { order: 6; }
-  #spawn > :is(#spawn-share-hint, #spawn-acct-hint):not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; order: 6; font-size: var(--t-sm); color: var(--fg); }
+  #spawn > #runtime-row { order: 2; }
+  #spawn > #spawn-prompt-row { order: 3; }
+  #spawn > #spawn-account-row { order: 4; }
+  #spawn > #spawn-share-hint, #spawn > #spawn-acct-hint, #spawn > #spawn-acct-paste { order: 5; }
+  #spawn > :is(#spawn-share-hint, #spawn-acct-hint):not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--t-sm); color: var(--fg); }
   #spawn > :is(#spawn-share-hint, #spawn-acct-hint) code { font-family: var(--font-mono); font-size: var(--t-xs); }
-  #spawn > #spawn-acct-paste:not([hidden]) { display: block; order: 6; }
-  #spawn > #spawn-replies-row { order: 7; }
-  #spawn > #spawn-warn-row { order: 8; }
+  #spawn > #spawn-acct-paste:not([hidden]) { display: block; }
+  #spawn > #spawn-opts { order: 6; }
+  #spawn > #spawn-name-row { order: 7; }
+  #spawn > #effort-row { order: 8; }
   #spawn > #spawn-adv { order: 9; }
-  /* What the last start had that this one does not carry (applySpawnCarry): under the options, above the reach box. */
-  #spawn > #spawn-carry-note { order: 9; }
-  /* The line after a share's Apply (#387): first in the form, so it is seen without scrolling. */
+  #spawn > #spawn-replies-row { order: 10; }
+  #spawn > #spawn-opt-notes { order: 11; }
+  #spawn > #spawn-warn-row { order: 12; }
+  /* The "Not carried over" line sits right after the options it is about; the share draft's note goes to the top. */
+  #spawn > #spawn-carry-note { order: 13; }
   #spawn > #spawn-carry-note.is-share { order: -1; }
-  #spawn > #spawn-reach { order: 10; }
-  #spawn > #spawn-unlock { order: 11; }
-  /* A failed start's error line at the top of the form (#414 spec 7), first in the markup for the phone's one column too. */
+  #spawn > #spawn-reach { order: 14; }
+  #spawn > #spawn-unlock { order: 15; }
   #spawn > #spawn-err { order: -1; }
-  #spawn > .spawn-actions { order: 13; }
-  /* Advanced (frame .m4-adv): ONE row, the group label then the option, no rule above it. app.css's .spawn-adv (a
-     border-top and 10px of padding) and .spawn-adv-label (400, .5px tracking, 8px under it) are the phone's too, so
-     this states the desktop's. The label is the kit's .grp-label; the option is the kit's .check (the label's words
-     and the box 8px apart, the box first as the frame draws it: `order`, not markup, so the phone keeps its row). */
-  #spawn > #spawn-adv { display: flex; align-items: center; gap: var(--sp-4); border-top: 0; padding-top: 0; }
-  #spawn-adv .spawn-adv-label {
-    margin: 0; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold);
-    letter-spacing: var(--track-caps); color: var(--muted);
-  }
-  #spawn-adv .opt { display: flex; align-items: center; gap: var(--sp-2); cursor: default; }
-  #spawn #spawn-adv .opt > label { flex: none; font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
-  #spawn-adv .opt > input[type="checkbox"] { order: -1; }
+  #spawn > .spawn-actions { order: 16; }
+  /* The options line (spawnopts.js; UI simplify, slice D): the values, then Change. While #spawn has no .opts-open the option rows
+     are not drawn; they stay in the form, so what is sent does not depend on the fold. The warning about replies without
+     permission checks is in the replies row and stays when its checkbox goes. */
+  #spawn > #spawn-opts { display: flex; align-items: baseline; gap: var(--sp-3); }
+  #spawn-opts-line { flex: 1; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #spawn-opts-line b { font-weight: var(--w-medium); color: var(--fg); }
+  #spawn-opts-btn { flex: none; }
+  #spawn:not(.opts-open) > :is(#spawn-name-row, #effort-row, #spawn-adv) { display: none; }
+  #spawn:not(.opts-open) > #spawn-replies-row > label { display: none; }
+  #spawn:not(.opts-open) > #spawn-replies-row:not(:has(> #spawn-bypass-warn:not([hidden]))) { display: none; }
+  #spawn > #spawn-opt-notes { display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--fg); }
+  #spawn > #spawn-opt-notes:empty { display: none; }
+  #spawn-opt-notes .so-warn { color: var(--amber); }
+  /* Change opened: one grid of labels (90px) and controls, as in the mockup. */
+  #spawn.opts-open > #spawn-name-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 6px 12px; grid-column: 1 / -1; }
+  #spawn.opts-open > #spawn-name-row > label { white-space: nowrap; }
+  #spawn.opts-open > #effort-row { grid-column: 1 / -1; }
+  #spawn #effort-row > label { display: none; }
+  #spawn.opts-open > :is(#effort-row, #spawn-adv, #spawn-replies-row) { margin-top: -4px; }
+  #spawn > #spawn-adv { border-top: 0; padding-top: 0; }
+  #spawn-adv .spawn-adv-label { display: none; }
+  #spawn :is(#options, #effort-slot) { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+  #spawn :is(#options, #effort-slot) > .opt { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 4px 12px; cursor: default; }
+  #spawn :is(#options, #effort-slot) > .opt[hidden] { display: none; }
+  #spawn :is(#options, #effort-slot) > .opt > label { display: block; margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-medium); color: var(--fg); }
+  #spawn :is(#options, #effort-slot) > .opt > :not(label) { grid-column: 2; min-width: 0; width: auto; }
+  #spawn :is(#options, #effort-slot) > .opt > .seg { justify-self: start; max-width: 100%; flex-wrap: wrap; }
+  #spawn #options > .opt select { width: 100%; }
+  /* A yes/no option: the box, then its words, on the controls' line. */
+  #spawn #options > .opt:has(> input[type="checkbox"]) { grid-template-columns: 14px minmax(0, 1fr); column-gap: var(--sp-2); padding-left: 102px; align-items: start; }
+  #spawn #options > .opt:has(> input[type="checkbox"]) > input { grid-column: 1; grid-row: 1; width: 14px; }
+  #spawn #options > .opt:has(> input[type="checkbox"]) > label { grid-column: 2; font-weight: var(--w-regular); font-size: var(--t-md); line-height: var(--lh-md); }
+  #spawn.opts-open > #spawn-replies-row > label { padding-left: 102px; }
   /* Every checkbox of the form (a profile's yes/no options, "Allow replies from the sidebar") is the kit's .check-box:
      14px, an outline on --bg, accent and a tick when checked (the kit section's .check-box, restated because
      app.css's two 16px rules for these inputs carry an id each). The box keeps the kit's 3px drop under a 20px line
@@ -2159,10 +2185,6 @@
     content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
     border: solid var(--on-fill); border-width: 0 2px 2px 0; transform: rotate(45deg);
   }
-  /* Model above Effort, 6px apart: the select takes the column, the seg its own width. */
-  #effort-slot { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-  #effort-slot .opt, #effort-slot .opt.opt-seg { flex: none; flex-direction: row; align-items: center; }
-  #effort-slot .opt:not(.opt-seg) { align-self: stretch; }
   /* The Model control stays a native <select>; only its frame is ours: the kit's select.input.mono, the column's
      width, never capped, so a long model id is never clipped. */
   #effort-slot select {
@@ -2280,7 +2302,7 @@
 
   /* The footer (the kit's .dlg-foot): out of flow at the card's bottom edge across both columns, outside the form's
      scroll box (see the card's comment above). Cancel is the secondary .btn, Start session the primary, both 28px
-     with 12px either side; the hint on the left is the chord as kit .kbd chips and "to start". */
+     with 12px either side. On the left: why Start is off (paintSpawnWhy), empty while it can be pressed. Start's shortcut is inside it. */
   #spawn .spawn-actions {
     position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--sp-2);
     height: var(--ns-foot); margin: 0; padding: var(--sp-3) var(--sp-5); background: var(--panel); border-top: 1px solid var(--line);
@@ -2288,7 +2310,8 @@
   #spawn .spawn-actions .btn.gh { background: var(--raise); color: var(--fg); }
   #spawn .spawn-actions .btn.gh:hover { background: var(--line); }
   #spawn .spawn-actions button[type="submit"] { padding: 0 var(--sp-3); min-height: var(--h-ctl); }
-  #spawn-foot-hint { display: flex; align-items: center; gap: var(--sp-1); margin-right: auto; font-size: var(--t-sm); line-height: var(--lh-md); color: var(--muted); }
+  #spawn-foot-hint { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sm); line-height: var(--lh-md); color: var(--fg); }
+  #spawn .so-key { margin-left: var(--sp-2); font-weight: var(--w-regular); opacity: .75; }
 
   /* --- pages (S4): Settings, Analytics and Audit in the pane area ---------- */
   /* pagehost.js re-parents the dialog into #page-host and shows it non-modally;

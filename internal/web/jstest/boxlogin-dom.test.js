@@ -487,11 +487,12 @@ test("Enter in a store-form input is prevented and stopped; a button keeps its o
 });
 
 test("Ctrl/Cmd+Enter inside the paste host (New session) never reaches the dialog's Start shortcut", async () => {
-  // The real shortcut listener, cut out of app.js, on a fake <form id=spawn> that holds the real component.
+  // The real shortcut listener (spawnopts.js; app.js puts it on the form), on a fake <form id=spawn> that holds the real component.
   const app = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
-  const at = app.indexOf('$("spawn").addEventListener("keydown"');
-  assert.ok(at > 0, "the Start shortcut listener");
-  const handler = app.slice(app.indexOf("(e) =>", at), app.indexOf("\n  });", at) + 5).replace(/\)\s*;?\s*$/, "").replace(/\}\s*$/, "}");
+  assert.match(app, /\$\("spawn"\)\.addEventListener\("keydown", spawnSubmitKey\);/, "the Start shortcut listener");
+  const opts = fs.readFileSync(path.join(STATIC, "spawnopts.js"), "utf8");
+  const at = opts.indexOf("function spawnSubmitKey(");
+  const handler = opts.slice(at, opts.indexOf("\n}\n", at) + 2);
   const box = evPage({ script: { ["PUT /api/store/values/" + ID]: null } });
   const spawn = box.document.createElement("form");
   const host = box.document.createElement("div");

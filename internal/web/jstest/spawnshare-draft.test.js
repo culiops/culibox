@@ -214,7 +214,7 @@ test("the wiring: both share buttons save, a plain open takes the draft, Apply d
   assert.match(read("vmapply.js"), /if \(typeof spawnShareApplyDone === "function"\) spawnShareApplyDone\(prev, vmaJob\);/);
   assert.strictEqual(F.spawnShareDraftPrefill.length, 3);
   // The reopen after Apply puts the focus on the note (tabindex -1), never on a field that submits on Enter.
-  assert.match(open, /if \(prefill && prefill\.shared === true\) \$\("spawn-carry-note"\)\.focus\(\);\s*else \$\("sess-name"\)\.focus\(\);/);
+  assert.match(open, /if \(prefill && prefill\.shared === true\) \$\("spawn-carry-note"\)\.focus\(\);\s*else spawnFocusOpen\(\);/);
   assert.match(read("index.html"), /<div class="span2 form-hint" id="spawn-carry-note" tabindex="-1" role="status" hidden><\/div>/);
   assert.match(read("desktop.css"), /#spawn > #spawn-carry-note\.is-share \{ order: -1; \}/, "top of the form on the desktop");
   assert.match(read("app.css"), /#spawn > #spawn-carry-note\.is-share \{ order: -1; \}/, "and on the phone (a grid)");

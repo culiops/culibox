@@ -413,7 +413,7 @@ test("renderTierPick draws the card text: title, the default tag, one line (with
   assert.strictEqual(pg.pick.dataset.value, "clone", "a clone profile at its clone dir pre-selects the clone card");
   const [box, cl, host] = cardsOf(pg);
   assert.strictEqual(box.querySelector(".tp-n").textContent, "Box · in place");
-  assert.strictEqual(cl.querySelector(".tp-n").textContent, "Box · clonedefault");
+  assert.strictEqual(cl.querySelector(".tp-n").textContent, "Box · clone", "the tag is not part of the name");
   assert.strictEqual(cl.querySelector(".tp-dflt").textContent, "default");
   assert.strictEqual(box.querySelectorAll(".tp-dflt").length, 0);
   assert.strictEqual(host.querySelector(".tp-n").textContent, "Host · not contained");
@@ -1046,12 +1046,13 @@ test("paintSpawnAcctHint closes the paste form when Use switches to an account w
   assert.strictEqual(pg.paste.hidden, true);
 });
 
+const rule0 = (css, sel) => { const i = css.indexOf(sel + " {"); assert.ok(i > 0, sel); return css.slice(i, css.indexOf("}", i)); };
 test("the New session paste form: the desktop rule shows it (display), the phone's base rule hides it (C1)", () => {
   const desk = readStatic("desktop.css");
   const m = /#spawn > #spawn-acct-paste:not\(\[hidden\]\)\s*\{([^}]*)\}/.exec(desk);
   assert.ok(m, "the desktop rule");
   assert.match(m[1], /display:\s*block/, "without a display the base rule's none wins and the form never shows");
-  assert.match(m[1], /order:\s*6/);
+  assert.match(rule0(desk, "#spawn > #spawn-share-hint, #spawn > #spawn-acct-hint, #spawn > #spawn-acct-paste"), /order:\s*5/, "right under the account, above the options line");
   assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "inside the desktop block: the phone stays hidden");
   assert.match(readStatic("app.css"), /#spawn-acct-paste[^{]*\{\s*display:\s*none/, "the base rule hides it");
 });

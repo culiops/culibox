@@ -7,7 +7,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawnSubmitLabel, spawnFootHint } = require("../static/spawnform.js");
+const { spawnSubmitLabel } = require("../static/spawnform.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -57,16 +57,12 @@ test("the submit says Start session on the desktop and keeps Spawn ⏎ on the ph
   assert.strictEqual(spawnSubmitLabel(false), "Spawn ⏎");
 });
 
-test("the footer hint is the spawn.submit chord as keys, then 'to start' (Ctrl ↵ off the Mac, ⌘ ↵ on it)", () => {
-  assert.deepStrictEqual(spawnFootHint(false), { keys: ["Ctrl", "↵"], text: "to start" });
-  assert.deepStrictEqual(spawnFootHint(true), { keys: ["⌘", "↵"], text: "to start" });
-});
-
 test("the label and the hint are set from the helpers on open and after a failed spawn", () => {
   const app = read("app.js");
   const chrome = body(app, "paintSpawnChrome");
-  assert.match(chrome, /spawnSubmitLabel\(/);
-  assert.match(chrome, /spawnFootHint\(/);
+  // Start's words and its shortcut are one painter's (spawnopts.js, tested there); the left of the footer is why Start is off.
+  assert.match(chrome, /spawnSubmitPaint\(go, desktop\)/);
+  assert.match(read("spawnopts.js"), /btn\.textContent = spawnSubmitLabel\(desktop\);/);
   assert.match(chrome, /drawerDesktop\(\)/, "the layout decides, not the platform");
   // The phone keeps its text hint and its static markup (the sha gate): the desktop branch only.
   assert.match(chrome, /to spawn/, "phone hint unchanged");
@@ -78,7 +74,7 @@ test("the label and the hint are set from the helpers on open and after a failed
   assert.match(submit, /goBtn\.textContent = label;/);
   assert.match(submit, /btnBusy\("Starting…"\);/);
   assert.match(submit, /btnBusy\("Preparing…"\);/);
-  assert.match(submit, /textContent = spawnSubmitLabel\(drawerDesktop\(\)\)/, "restore from the helper");
+  assert.match(submit, /spawnSubmitPaint\(goBtn, drawerDesktop\(\)\)/, "restore from the helper");
   assert.doesNotMatch(submit.slice(0, submit.indexOf("spawnBusy = false")), /goLabel/, "no captured label");
 });
 
@@ -178,9 +174,8 @@ test("the footer's buttons: Cancel is the secondary .btn, Start session the prim
   assert.match(go, /padding:\s*0 var\(--sp-3\)/);
   assert.match(go, /min-height:\s*var\(--h-ctl\)/);
   const hint = rule("#spawn-foot-hint");
-  assert.match(hint, /display:\s*flex/);
-  assert.match(hint, /margin-right:\s*auto/);
-  assert.match(hint, /gap:\s*var\(--sp-1\)/);
+  assert.match(hint, /flex:\s*1/, "the reason takes the room left of the buttons");
+  assert.match(hint, /min-width:\s*0/, "and gives way to them, not the other way");
 });
 
 // --- the profile list: kit rows (M4.1) -------------------------------------------------------------
@@ -219,12 +214,9 @@ test("each labelled row is a kit .field: a column with a 6px gap, and a hidden o
   assert.match(rule("#spawn #spawn-account-row[hidden]"), /display:\s*none/);
 });
 
-test("the grid places Workspace and Name side by side, the first message across, Effort and Containment side by side", () => {
-  assert.match(rule("#spawn > #spawn-ws-row"), /grid-column:\s*auto/, "app.css's .span2 would take the whole row");
-  const all = block;
-  assert.doesNotMatch(all, /#spawn > #spawn-ws-row,\s*#spawn > #spawn-name-row\s*\{[^}]*span 6/);
-  assert.doesNotMatch(all, /#spawn > #effort-row\s*\{[^}]*span 8/);
-  assert.doesNotMatch(all, /#spawn > #runtime-row\s*\{[^}]*span 4/);
+test("Folder and the first message take the whole row (UI simplify D: the name is inside Change)", () => {
+  assert.doesNotMatch(block, /#spawn > #spawn-ws-row\s*\{[^}]*grid-column:\s*auto/, "app.css's .span2 holds");
+  assert.match(rule("#spawn.opts-open > #spawn-name-row"), /grid-column:\s*1 \/ -1/);
 });
 
 test("labels are the kit .field-label: 12/500 --fg; (optional) muted 400", () => {
@@ -317,12 +309,11 @@ test("Effort and Containment are the kit .seg; the host item is red only when pr
   assert.match(host, /box-shadow:\s*inset 0 0 0 1px rgba\(240,\s*106,\s*106,\s*\.45\)/);
   assert.match(rule("#spawn .seg[hidden]"), /display:\s*none/);
   assert.match(rule("#spawn #runtime-row > .seg"), /align-self:\s*flex-start/, "Containment keeps its own width");
-  // Model above Effort in one column, the seg at its own width.
-  const slot = rule("#effort-slot");
+  // Change draws every option on one grid: a 90px label, then its control.
+  const slot = rule("#spawn :is(#options, #effort-slot)");
   assert.match(slot, /flex-direction:\s*column/);
-  assert.match(slot, /gap:\s*6px/);
-  assert.match(slot, /align-items:\s*flex-start/, "the seg keeps its own width");
-  assert.match(rule("#effort-slot .opt:not(.opt-seg)"), /align-self:\s*stretch/, "the Model select takes the column");
+  assert.match(rule("#spawn :is(#options, #effort-slot) > .opt"), /grid-template-columns:\s*90px minmax\(0, 1fr\)/);
+  assert.match(rule("#spawn :is(#options, #effort-slot) > .opt[hidden]"), /display:\s*none/, "an option of the other tier stays hidden");
 });
 
 test("the warning box is the kit .elev for the box tier's 'cannot be boxed' line; the Host label and sentence are gone", () => {
@@ -345,9 +336,9 @@ test("the warning box is the kit .elev for the box tier's 'cannot be boxed' line
   assert.match(read("index.html"), /<div class="warnbox" id="runtime-warn" hidden><\/div>/);
 });
 
-test("the fields run in the order Folder, Name, Where it runs, Model · effort, First message (spec §7)", () => {
+test("the fields run in the order Folder, Where it runs, First message, the options (UI simplify D)", () => {
   const order = (sel) => Number(/order:\s*(\d+)/.exec(rule(sel))[1]);
-  assert.deepStrictEqual(["#spawn > #spawn-ws-row", "#spawn > #spawn-name-row", "#spawn > #runtime-row", "#spawn > #effort-row", "#spawn > #spawn-prompt-row"].map(order), [1, 2, 3, 4, 5]);
+  assert.deepStrictEqual(["#spawn > #spawn-ws-row", "#spawn > #runtime-row", "#spawn > #spawn-prompt-row", "#spawn > #spawn-opts", "#spawn > #spawn-name-row", "#spawn > #effort-row", "#spawn > #spawn-adv"].map(order), [1, 2, 3, 6, 7, 8, 9]);
   assert.match(read("index.html"), /<label for="spawn-ws-input">Folder<\/label>/);
 });
 
@@ -372,34 +363,25 @@ test("a profile name clips with an ellipsis, like the frame's .srow-name.ellipsi
   assert.match(rule(".sp-touch"), /overflow-wrap:\s*anywhere/, "the touches line still wraps");
 });
 
-// The frame's .m4-adv: the label then the option on ONE row, the option the kit's .check with the kit's .check-box,
-// no rule above it. app.css's .spawn-adv (border-top, padding-top) and .spawn-adv-label are the phone's too, so this
-// is all desktop.css.
-test("Advanced is one row: the label, then the option, no rule above it (G4)", () => {
+// Change replaced the frame's Advanced row: its options sit on Change's grid and the word Advanced is not drawn on the desktop.
+test("a yes/no option in Change is its box, then its words, on the controls' line; no rule above, no Advanced label", () => {
   const row = rule("#spawn > #spawn-adv");
-  assert.match(row, /display:\s*flex/);
-  assert.match(row, /align-items:\s*center/);
-  assert.match(row, /gap:\s*var\(--sp-4\)/);
   assert.match(row, /border-top:\s*0/);
   assert.match(row, /padding-top:\s*0/);
-  assert.match(row, /order:\s*9/, "it keeps its place in the form");
-  const lab = rule("#spawn-adv .spawn-adv-label");
-  assert.match(lab, /margin:\s*0/);
-  assert.match(lab, /font-size:\s*var\(--t-xs\)/);
-  assert.match(lab, /line-height:\s*var\(--lh-xs\)/);
-  assert.match(lab, /font-weight:\s*var\(--w-semibold\)/);
-  assert.match(lab, /letter-spacing:\s*var\(--track-caps\)/);
-  assert.match(lab, /color:\s*var\(--muted\)/);
-  const opt = rule("#spawn-adv .opt");
-  assert.match(opt, /display:\s*flex/);
-  assert.match(opt, /align-items:\s*center/);
-  assert.match(opt, /gap:\s*var\(--sp-2\)/);
-  assert.match(opt, /cursor:\s*default/);
-  const text = rule("#spawn #spawn-adv .opt > label");
-  assert.match(text, /flex:\s*none/, "the row is as wide as its words, the checkbox does not go to the right edge");
-  assert.match(text, /font-size:\s*var\(--t-md\)/);
-  assert.match(text, /line-height:\s*var\(--lh-md\)/);
-  assert.match(rule("#spawn-adv .opt > input[type=\"checkbox\"]"), /order:\s*-1/, "the box comes first, as the frame draws it, with no markup change");
+  assert.match(rule("#spawn-adv .spawn-adv-label"), /display:\s*none/);
+  const opt = rule('#spawn #options > .opt:has(> input[type="checkbox"])');
+  assert.match(opt, /grid-template-columns:\s*14px minmax\(0, 1fr\)/);
+  assert.match(opt, /padding-left:\s*102px/, "90px and the 12px gap: under the controls");
+  assert.match(rule('#spawn #options > .opt:has(> input[type="checkbox"]) > input'), /grid-column:\s*1/);
+  assert.match(rule('#spawn #options > .opt:has(> input[type="checkbox"]) > label'), /grid-column:\s*2/);
+});
+
+// Nothing the fold hides may be a warning: only these rows go, and the replies row keeps its warning.
+test("closed, only the option rows are hidden", () => {
+  assert.match(rule("#spawn:not(.opts-open) > :is(#spawn-name-row, #effort-row, #spawn-adv)"), /display:\s*none/);
+  const hides = [...block.matchAll(/([^{}]*#spawn:not\(\.opts-open\)[^{}]*)\{([^{}]*)\}/g)].map((m) => m[1].trim());
+  assert.deepStrictEqual(hides, ["#spawn:not(.opts-open) > :is(#spawn-name-row, #effort-row, #spawn-adv)",
+    "#spawn:not(.opts-open) > #spawn-replies-row > label", "#spawn:not(.opts-open) > #spawn-replies-row:not(:has(> #spawn-bypass-warn:not([hidden])))"]);
 });
 
 // The three selectors reach every checkbox in the form and out-weigh app.css's two id-weighted 16px rules

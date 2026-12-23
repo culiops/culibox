@@ -877,6 +877,68 @@ test("wsCheckBlock: Start waits only on the box tier with a folder the box would
   assert.strictEqual(t.box.wsCheckBlock(null, "box"), "");
 });
 
+// --- the one refusal under Folder (UI simplify, slice D) ----------------------------------------------------------------------
+const HOME_BAD = { ok: false, reason: "a box here would mount your whole home, including ~/.ssh and your secrets", code: "unboxable" };
+const HOME_SAYS = "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets. Pick a project folder.";
+const folder = (t, o) => JSON.parse(JSON.stringify(t.box.wsFolderLine(Object.assign({ check: null, on: true, tier: "box", local: "", home: "/home/u", cwd: "/srv/x" }, o))));
+
+test("wsFolderLine: the home folder on Box is one error that says why and what to pick, from either check alone", () => {
+  const t = env();
+  const home = chk({ path: "/home/u", root: "/home/u", would_add: false, box: HOME_BAD });
+  const want = { kind: "error", text: HOME_SAYS, share: false };
+  assert.deepStrictEqual(folder(t, { check: home, cwd: "/home/u", local: HOME_BAD.reason }), want, "both checks: said once");
+  assert.deepStrictEqual(folder(t, { check: home, cwd: "/home/u" }), want, "the server's alone");
+  assert.deepStrictEqual(folder(t, { cwd: "/home/u", local: HOME_BAD.reason }), want, "the page's alone (no answer yet, or it failed)");
+  assert.deepStrictEqual(folder(t, { check: chk({ path: "/home/u" }), cwd: "/home/u", local: HOME_BAD.reason }), want, "the server says yes and the page no: still shown");
+});
+
+test("wsFolderLine: any other refusal of a box keeps its reason and says to pick another folder", () => {
+  const t = env();
+  const bad = chk({ path: "/", add_root_path: "/", would_add: true, box: { ok: false, reason: "it is the filesystem root", code: "unboxable" } });
+  assert.deepStrictEqual(folder(t, { check: bad, cwd: "/" }), { kind: "error", text: "This folder cannot go in a box: it is the filesystem root. Pick another folder.", share: false });
+  const refused = chk({ path: "/etc", add_root_path: "/etc", would_add: false, refused: "system folder", box: { ok: false, reason: "system folder.", code: "unboxable" } });
+  assert.strictEqual(folder(t, { check: refused, cwd: "/etc" }).text, "This folder cannot go in a box: system folder. Pick another folder.", "no doubled full stop, and not the Files sentence");
+  const mute = chk({ root: "/srv", would_add: false, box: { ok: false, reason: "", code: "" } });
+  assert.deepStrictEqual(folder(t, { check: mute }), { kind: "error", text: "This folder cannot go in a box. Pick another folder.", share: false }, "Start waits, so something is said");
+});
+
+test("wsFolderLine: on Host today's lines stay: refused is amber, a covered folder says nothing", () => {
+  const t = env();
+  const refused = chk({ path: "/etc", add_root_path: "/etc", would_add: false, refused: "system folder", box: { ok: false, reason: "system folder", code: "unboxable" } });
+  assert.deepStrictEqual(folder(t, { check: refused, tier: "host", cwd: "/etc" }), JSON.parse(JSON.stringify(t.box.wsCheckLine(refused, "host"))));
+  assert.strictEqual(folder(t, { check: refused, tier: "host", cwd: "/etc" }).kind, "warn");
+  assert.strictEqual(folder(t, { check: chk({ path: "/home/u", root: "/home/u", would_add: false, box: HOME_BAD }), tier: "host", cwd: "/home/u" }).kind, "none");
+});
+
+test("wsFolderLine: a missing folder, a file and a plain folder read as before", () => {
+  const t = env();
+  assert.strictEqual(folder(t, { check: chk({ exists: false, is_dir: false, would_add: false }) }).text, "No such file or directory: /srv/x");
+  assert.strictEqual(folder(t, { check: chk({ is_dir: false, would_add: false }) }).text, "Not a directory: /srv/x");
+  assert.strictEqual(folder(t, { check: chk() }).kind, "info");
+  assert.strictEqual(folder(t, {}).kind, "none");
+});
+
+test("wsFolderLine: a folder the box VM does not share stays amber with its button, on the clone card too", () => {
+  const t = env();
+  const unseen = chk({ root: "/srv", would_add: false, vm_shared: false, box: { ok: false, reason: "not shared", code: "not_shared" } });
+  const says = "/srv/x is not shared with the box VM, so git status and boxes won't work there.";
+  assert.deepStrictEqual(folder(t, { check: unseen, local: "not shared" }), { kind: "warn", text: says, share: true });
+  // The clone card asks for no root (on: false), but the page's own refusal of the folder still shows, with the way to fix it.
+  assert.deepStrictEqual(folder(t, { check: unseen, on: false, local: "not shared" }), { kind: "warn", text: says, share: true });
+  assert.strictEqual(folder(t, { check: unseen, on: false }).kind, "none", "no refusal of the page's own: the clone card says nothing");
+  const pend = Object.assign({}, unseen, { vm_pending: true });
+  assert.strictEqual(folder(t, { check: pend, on: false, local: "not shared" }).listOnly, true);
+  // Shared read-only: a box cannot write it. Its own reason, no button (an add card would switch the user's share).
+  const ro = Object.assign({}, unseen, { vm_shared: true, box: { ok: false, reason: "~/w is shared read-only with the box VM, but a workspace needs read & write", code: "not_shared" } });
+  assert.deepStrictEqual(folder(t, { check: ro }), { kind: "error", text: "This folder cannot go in a box: ~/w is shared read-only with the box VM, but a workspace needs read & write. Pick another folder.", share: false });
+});
+
+test("wsFolderLine: an answer about another folder is not this folder's reason", () => {
+  const t = env();
+  const other = chk({ path: "/srv/old", vm_shared: false, box: { ok: false, reason: "not shared", code: "not_shared" } });
+  assert.deepStrictEqual(folder(t, { check: other, on: false, cwd: "/home/u", local: HOME_BAD.reason }), { kind: "error", text: HOME_SAYS, share: false });
+});
+
 test("a typed outside path is checked after 250 ms and renders the info line, with no toast", async () => {
   const t = env();
   const lines = [];
