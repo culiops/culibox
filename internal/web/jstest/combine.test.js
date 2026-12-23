@@ -635,6 +635,27 @@ test("a first read that fails on an install that is not combined claims no run",
 
 // --- what a run leaves alone, and where the focus goes ----------------------------------------------------------------------
 
+// The sidebar's Store locked row is next to this page, and its unlock changes what the rows say.
+test("an unlock in the sidebar redraws the rows, not one whose token field is open", async () => {
+  const locked = { ...PLAIN, host_login: "ended", login_state: "token_locked" };
+  const field = { BOX_LOGIN_PROFILE: "", boxLoginMount: (host) => { const i = p.box.document.createElement("input"); i.type = "password"; host.append(i); } };
+  const p = page({ server: { accounts: [locked, WORK] }, extra: field });
+  await p.box.loadAccounts();
+  button(p.row("work"), "Paste a setup-token (for boxes)").onclick();
+  assert.match(p.row("default").textContent, /unlock the store to start sessions/);
+  const input = all(p.row("work"), "input").find((i) => i.type === "password");
+  input.value = "half";
+  p.srv.accounts = [{ ...locked, login_state: "token" }, p.srv.accounts[1]];
+  await p.box.acctStoreUnlocked();
+  assert.doesNotMatch(p.row("default").textContent, /store/);
+  assert.equal(hostWords(p), ENDED);
+  assert.ok(all(p.row("work"), "input").includes(input));
+  const reads = p.calls.length;
+  p.els.accounts.hidden = true;
+  await p.box.acctStoreUnlocked();
+  assert.equal(p.calls.length, reads, "another page is open: nothing to redraw");
+});
+
 test("a token half pasted in another row, and the focus there, live through the start and the end of a run", async () => {
   const p = page({ asPage: false, server: { accounts: [DEFAULT, BOX, WORK] } });
   await p.box.loadAccounts();

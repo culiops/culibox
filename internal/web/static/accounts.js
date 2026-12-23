@@ -451,6 +451,14 @@ function acctShowing() {
   return !!dlg && dlg.open === true && !!panel && !panel.hidden;
 }
 
+// acctStoreUnlocked: the store was unlocked in the sidebar, next to this page. The rows say what the lock did, so they
+// are read again, all but one whose token field is open.
+async function acctStoreUnlocked() {
+  if (!acctShowing()) return;
+  const open = (li) => Array.from(li.querySelectorAll("input")).some((i) => i.type === "password");
+  await loadAccounts(Array.from(document.getElementById("acct-list").children).filter((li) => !open(li)).map((li) => li.dataset.acct));
+}
+
 // acctCombinePoll: one loop, and only while the tab is on screen.
 function acctCombinePoll() {
   if (acctCombineTimer !== null || !acctShowing()) return;
