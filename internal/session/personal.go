@@ -91,11 +91,32 @@ type stateBoxes interface {
 	HasState(workspace, account, profile string) bool
 	HomeHasConversations(name string) bool
 	FoldConversations(ctx context.Context, workspace, from, to, profile string) error
-	FoldHome(ctx context.Context, name, workspace, to, profile string) error
+	FoldHome(ctx context.Context, name, workspace, to, profile string, except map[string]bool) error
+}
+
+// accountNameResolver is implemented by launchers that can say which account name
+// a profile stores (launcher.AccountNameFor). Optional: without it only the
+// spawn's own account can name the combined one.
+type accountNameResolver interface {
+	AccountNameFor(agent string) string
+}
+
+// asksForAlias reports whether the spawn or its profile still names the combined
+// account. Combine keeps that name in a profile on purpose, but the account a
+// spawn resolves to no longer has it.
+func (m *Manager) asksForAlias(spec launcher.SpawnSpec, alias string) bool {
+	if spec.Account == alias {
+		return true
+	}
+	r, ok := m.launcher.(accountNameResolver)
+	return ok && r.AccountNameFor(spec.Agent) == alias
 }
 
 // An assertion that fails would only keep the default name, without a word.
-var _ stateBoxes = (*box.Manager)(nil)
+var (
+	_ stateBoxes          = (*box.Manager)(nil)
+	_ accountNameResolver = (*launcher.AgentLauncher)(nil)
+)
 
 // foldBudget bounds what a spawn waits for the chats of the default name.
 const foldBudget = 10 * time.Second
@@ -103,9 +124,11 @@ const foldBudget = 10 * time.Second
 // stateAccountFor picks the state account of a boxed spawn on the default
 // account, and the profile whose folders the box is made with, which is the
 // spawn's own but for one case (joinedBox). The account is the combined name when
-// the project has state under it, else "". key is what names the box as far as it
-// is known here: all but the grants of its Library entries. ownBox is a box of
-// the session's own, which no other session has or had.
+// the project has state under it, else "". A folder of the profile's own is such
+// state; an old box home is one for every profile, so it counts only for a spawn
+// that still asks for that name. key is what names the box as far as it is known
+// here: all but the grants of its Library entries. ownBox is a box of the
+// session's own, which no other session has or had.
 //
 // It is asked once per spawn, before the clone is prepared, and the answer goes
 // to both the clone's memory and the box: the notes ledger and the box's
@@ -136,7 +159,7 @@ func (m *Manager) stateAccountFor(boxes Boxes, spec launcher.SpawnSpec, key box.
 		}
 		return name
 	}
-	if !sb.HasState(ws, alias, spec.Agent) && !sb.HomeHasConversations(oldName(alias)) {
+	if !sb.HasState(ws, alias, spec.Agent) && !(m.asksForAlias(spec, alias) && sb.HomeHasConversations(oldName(alias))) {
 		return "", spec.Agent
 	}
 	home := oldName("")
@@ -186,20 +209,28 @@ func (m *Manager) joinedBox(sb stateBoxes, ws string, spec launcher.SpawnSpec, k
 // foldPersonal brings the chats a project has under the default name into its
 // folder under alias, so /resume lists both: those of its default folder, and
 // those of the home of oldBox, the default account's box from before such folders
-// ("" for none). A place a live session writes in is left alone. A failure is
-// logged and the next spawn tries again.
+// ("" for none). That home is one for every profile that ran there, so a chat
+// that a session gives to another profile stays. A place a live session writes in
+// is left alone. A failure is logged and the next spawn tries again.
 func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile, oldBox string) {
 	from, to := sb.ConversationsKeyFor(ws, "", profile), sb.ConversationsKeyFor(ws, alias, profile)
 	if from == "" || from == to {
 		return
 	}
 	folderLive, homeLive := false, false
+	others := map[string]bool{} // the chats of other profiles' sessions
 	m.mu.Lock()
 	for _, s := range m.sessions {
 		s.mu.Lock()
 		if s.status != statusExited {
 			folderLive = folderLive || s.transcriptKey == from
 			homeLive = homeLive || s.Box == oldBox
+		}
+		if s.Agent != profile {
+			others[s.claudeSessionID] = true
+			for _, sid := range s.claudeSessionIDs {
+				others[sid] = true
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -215,7 +246,7 @@ func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile, oldBox string)
 		}
 	}
 	if oldBox != "" && !homeLive {
-		if err := sb.FoldHome(ctx, oldBox, ws, alias, profile); err != nil {
+		if err := sb.FoldHome(ctx, oldBox, ws, alias, profile, others); err != nil {
 			log.Printf("session: chats of profile %s in %s stay in the old box %s for now: %v", profile, ws, oldBox, err)
 		}
 	}

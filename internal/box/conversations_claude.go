@@ -479,18 +479,44 @@ func (a *adoption) slug(slug string) {
 			return
 		}
 	}
-	sfd, dfd := int(src.Fd()), int(dst.Fd())
+	// Chat by chat: a pass that stops between a chat's file and the folder beside
+	// it would leave that half for good, since the next session makes a new one of
+	// that name in conv.
+	done := map[string]bool{}
 	for _, e := range ents {
+		id := strings.TrimSuffix(e.Name(), chatSuffix)
+		if done[id] {
+			continue
+		}
+		done[id] = true
 		if err := a.ctx.Err(); err != nil {
 			a.err = err
 			return
 		}
-		n := e.Name()
-		file, dir := e.Type().IsRegular(), e.Type().IsDir()
+		if a.chat(slug, int(src.Fd()), int(dst.Fd()), id); a.err != nil {
+			return
+		}
+	}
+}
+
+// chat moves the entries id and id.jsonl of workspace folder slug, one or both. It
+// asks the folder, not the listing, which the cap may have cut between the two.
+func (a *adoption) chat(slug string, sfd, dfd int, id string) {
+	type entry struct {
+		name string
+		file bool
+	}
+	var move []entry
+	for _, n := range []string{id, id + chatSuffix} {
+		var st unix.Stat_t
+		if unix.Fstatat(sfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		kind := uint32(st.Mode) & unix.S_IFMT
+		file, dir := kind == unix.S_IFREG, kind == unix.S_IFDIR
 		if a.take != nil && !a.take(n, dir) {
 			continue
 		}
-		var st unix.Stat_t
 		if (!file && !dir) || unix.Fstatat(dfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != unix.ENOENT {
 			if a.take != nil && file && a.finish(sfd, dfd, n) {
 				a.moved++
@@ -499,23 +525,30 @@ func (a *adoption) slug(slug string) {
 			a.kept++
 			continue
 		}
-		if a.hook != nil {
-			if err := a.hook(filepath.Join(a.from, slug, n), filepath.Join(a.to, slug, n)); err != nil {
-				a.err = err
-				return
-			}
+		move = append(move, entry{n, file})
+	}
+	// The hook first for both: one that fails stops the pass with neither moved.
+	for _, e := range move {
+		if a.hook == nil {
+			break
 		}
-		if file {
-			if err := unix.Linkat(sfd, n, dfd, n, 0); err != nil {
+		if err := a.hook(filepath.Join(a.from, slug, e.name), filepath.Join(a.to, slug, e.name)); err != nil {
+			a.err = err
+			return
+		}
+	}
+	for _, e := range move {
+		if e.file {
+			if err := unix.Linkat(sfd, e.name, dfd, e.name, 0); err != nil {
 				a.failed = err
 				a.kept++
 				continue
 			}
-			if err := unix.Unlinkat(sfd, n, 0); err != nil {
+			if err := unix.Unlinkat(sfd, e.name, 0); err != nil {
 				// Moved all the same: the folder's copy is the one the box sees.
-				log.Printf("box: conversation %s copied into %s but not removed from the home: %v", n, a.to, err)
+				log.Printf("box: conversation %s copied into %s but not removed from the home: %v", e.name, a.to, err)
 			}
-		} else if err := renamex.NoReplace(sfd, n, dfd, n); err != nil {
+		} else if err := renamex.NoReplace(sfd, e.name, dfd, e.name); err != nil {
 			a.failed = err
 			a.kept++
 			continue

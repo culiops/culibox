@@ -265,6 +265,17 @@ func TestAccountFor_SpawnOverrideBeatsProfile(t *testing.T) {
 	}
 }
 
+// The stored name, not what the store makes of it: after Combine they differ.
+func TestAccountNameForIsTheStoredName(t *testing.T) {
+	l := New([]config.AgentConfig{{Name: "c", Bin: "/usr/bin/claude", Account: account.BoxAccount}, {Name: "d", Bin: "/usr/bin/claude"}}, fakeResolver{}, nil)
+	l.SetAccounts(fakeAccounts{account.BoxAccount: account.DefaultResolved("/p")})
+	for agent, want := range map[string]string{"c": account.BoxAccount, "d": "", "nope": ""} {
+		if got := l.AccountNameFor(agent); got != want {
+			t.Errorf("%s = %q, want %q", agent, got, want)
+		}
+	}
+}
+
 func TestBuild_InheritAddsMCPConfigOnHostOnly(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, account.MCPFileName), []byte(`{"mcpServers":{}}`), 0o600)
