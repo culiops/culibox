@@ -7,10 +7,10 @@ import (
 
 // BoxFile is one file a boxed session wrote, as read from its box home.
 // Box is the box's name (host-chosen), a stable key to order boxes by. Account
-// is the account the box's session runs under (account.Default for a default
-// session). AccountToken says every agent session of that account in the
-// box runs on the account's token. Data is untrusted: the caller must validate
-// it.
+// is the account the box's session runs under now (account.Default for a default
+// session, and for one recorded under a name combined into it). AccountToken says every
+// agent session of that account in the box runs on the account's token. Data is
+// untrusted: the caller must validate it.
 type BoxFile struct {
 	Box          string
 	Account      string
@@ -35,7 +35,7 @@ func (m *Manager) BoxFiles(rel string, max int64) []BoxFile {
 		if s.Box == "" {
 			continue
 		}
-		a := s.Account
+		a := m.canonicalAccount(s.Account)
 		if a == "" {
 			a = account.Default
 		}
