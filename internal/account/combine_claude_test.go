@@ -1086,3 +1086,55 @@ func TestMoveListsTheTargetOnce(t *testing.T) {
 	}
 	m.wantAllMoved()
 }
+
+// A name swapped between the look and the move for something that is no chat: it
+// does not stay in the default folder, and the chat, back in place, moves and
+// counts once.
+func TestMoveTakesASwappedNameBack(t *testing.T) {
+	main := "projects/-p/" + chatA + ".jsonl"
+	side := "projects/-p/" + chatA
+	puts := map[string]func(p string) error{
+		"link": func(p string) error { return os.Symlink("/etc/hosts", p) },
+		"fifo": func(p string) error { return unix.Mkfifo(p, 0o600) },
+	}
+	for name, c := range map[string]struct {
+		rel  string // what is swapped
+		side bool   // the chat has a side folder, which goes first
+	}{
+		"the transcript":            {main, false},
+		"the side folder":           {side, true},
+		"a file in the side folder": {side + "/subagents/agent-1.jsonl", true},
+	} {
+		for kind, put := range puts {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				m := newMover(t)
+				if c.side {
+					m.chat("-p", chatA)
+				} else {
+					m.say(main, chatA, 2)
+					m.pass()
+				}
+				was, aside := filepath.Join(m.src, c.rel), filepath.Join(t.TempDir(), "aside")
+				at(t, "carried", func() {
+					if err := errors.Join(os.Rename(was, aside), put(was)); err != nil {
+						t.Error(err)
+					}
+				})
+				before := chatFiles(t, m.src)
+				wantCounts(t, m.run(), 0, 1)
+				if got := chatFiles(t, m.dst); len(got) != 0 {
+					t.Fatalf("in the default folder: %q", got)
+				}
+				if got := chatFiles(t, m.src); len(got) == 0 || len(got) > len(before) {
+					t.Fatalf("in the account folder: %q", got)
+				}
+				if err := errors.Join(os.Remove(was), os.Rename(aside, was)); err != nil {
+					t.Fatal(err)
+				}
+				wantCounts(t, m.run(), 1, 0)
+				m.wantAllMoved()
+				m.wantTotal()
+			})
+		}
+	}
+}

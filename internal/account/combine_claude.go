@@ -533,7 +533,14 @@ func renameFolder(src, dst folder, name string, move func(from, to string) error
 		return cmp.Or(forget(dst, name, move), err)
 	}
 	chatStep("folder renamed")
-	return nil
+	if onlyFiles(dst, name, 0) {
+		return nil
+	}
+	// Something else came into it, or took its name, since the look.
+	if err := chatFS.rename(dst.fd(), name, src.fd(), name); err != nil {
+		return fmt.Errorf("putting its folder back: %w", err)
+	}
+	return cmp.Or(forget(dst, name, move), errChanged)
 }
 
 // onlyFiles reports whether name in d is a folder of nothing but regular files
@@ -693,6 +700,13 @@ func linkFile(src, dst folder, name string, move func(from, to string) error) er
 	st, err := dst.lstat(name)
 	if err != nil {
 		return err
+	}
+	if !isType(st, unix.S_IFREG) {
+		// Another thing took the name since the look. The source still has it.
+		if err := dst.unlink(name); err != nil {
+			return fmt.Errorf("taking a link back from the target: %w", err)
+		}
+		return cmp.Or(forget(dst, name, move), errChanged)
 	}
 	return finish(src, dst, name, st, move)
 }
