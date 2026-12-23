@@ -124,7 +124,9 @@ function lineWorld(state) {
   const wsp = fs.readFileSync(path.join(STATIC, "wspicker.js"), "utf8");
   const box = world([
     ["app.js", "spawnWsCheckOn"], ["app.js", "spawnWsCheckBlock"], ["app.js", "setSpawnWsCheck"], ["app.js", "paintSpawnWsCheck"], ["app.js", "spawnFolderLine"],
+    ["desk.js", "dkNoticeKind"], ["desk.js", "dkFolderToMake"],
   ], Object.assign({
+    dkDesk: null, dkText: (v) => (typeof v === "string" ? v.trim() : ""),
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
     drawerDesktop: () => true,
@@ -202,6 +204,21 @@ test("a folder a box cannot take is one red line under Folder, and Start waits w
   own.box.setSpawnWsCheck(null);
   assert.deepStrictEqual([own.el.className, text(own.el)], ["spawn-ws-check ck-error", says]);
   assert.strictEqual(own.box.spawnWsCheckBlock(), "", "what blocks Start did not change");
+});
+
+// Start on a Desk not made yet opens the Create Desk notice (dkNoticeKind "create"): its missing folder is not an error.
+test("a Desk folder CuliBox has not made yet draws no line; any other missing folder still does", () => {
+  const says = (dkDesk, over) => {
+    const t = lineWorld({ dkDesk });
+    t.box.setSpawnWsCheck(chk(Object.assign({ path: "/home/u/culibox-1", exists: false, is_dir: false, would_add: false }, over)));
+    return text(t.el);
+  };
+  const missing = "No such file or directory: /home/u/culibox-1";
+  assert.strictEqual(says({ state: "absent", path: "/home/u/culibox-1" }), "");
+  assert.strictEqual(says({ state: "absent", path: "/home/u/culibox-2" }), missing);
+  assert.strictEqual(says({ state: "ours", path: "/home/u/culibox-1" }), missing, "made once, then deleted");
+  assert.strictEqual(says({ state: "absent", path: "" }, { path: "" }), "No such file or directory: ");
+  assert.strictEqual(says(null), missing);
 });
 
 // #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens
