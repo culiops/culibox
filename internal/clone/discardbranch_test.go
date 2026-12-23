@@ -152,6 +152,13 @@ func TestDiscardGuards(t *testing.T) {
 		{name: "checked out in a worktree", kept: "checked out", setup: func(t *testing.T, of string, b *BoxBranch) {
 			fixtureGit(t, of, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "box/w")
 		}},
+		// On a file system that ignores case HEAD can name the branch in
+		// another spelling; the branch in use must still be kept.
+		{name: "checked out under another case", kept: "checked out", setup: func(t *testing.T, of string, b *BoxBranch) {
+			wt := filepath.Join(t.TempDir(), "wt")
+			fixtureGit(t, of, "worktree", "add", "-q", "--detach", wt)
+			fixtureGit(t, wt, "symbolic-ref", "HEAD", "refs/heads/box/W")
+		}},
 		{name: "symbolic ref", kept: "not a plain branch", setup: func(t *testing.T, of string, b *BoxBranch) {
 			fixtureGit(t, of, "branch", "feature", "box/w")
 			fixtureGit(t, of, "branch", "-D", "box/w")

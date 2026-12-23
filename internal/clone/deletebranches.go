@@ -265,7 +265,7 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "not a plain branch"})
 		case tips[ref] != b.Tip:
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "moved"})
-		case checkedOut[ref]:
+		case namedInUse(checkedOut, ref):
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "checked out"})
 		case mergedOnly && merged[ref] != b.Tip:
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "not merged into " + base})
@@ -336,6 +336,18 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string
 		res.Deleted = append(res.Deleted, b.Name)
 	}
 	return res, nil
+}
+
+// namedInUse reports whether a worktree has ref checked out, in this or another
+// case: on a file system that ignores case (macOS by default) HEAD can name the
+// branch in another spelling. It only ever keeps more.
+func namedInUse(checkedOut map[string]bool, ref string) bool {
+	for other := range checkedOut {
+		if strings.EqualFold(other, ref) {
+			return true
+		}
+	}
+	return false
 }
 
 // boxRefTips maps every refs/heads/box/* ref to its commit id; with mergedInto
