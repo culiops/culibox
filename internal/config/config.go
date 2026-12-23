@@ -115,6 +115,10 @@ func (o OptionDef) OfferedBy(a AgentConfig) bool {
 // they pick how the agent thinks, not what it may do.
 var unsetOfferKeys = map[string]bool{"model": true, "effort": true, "effortLevel": true}
 
+// PicksThinking reports whether the option only picks how the agent thinks
+// (model, effort), not what it may do.
+func (o OptionDef) PicksThinking() bool { return unsetOfferKeys[o.Key] }
+
 func (o OptionDef) offerUnset() bool {
 	if o.OfferUnset != nil {
 		return *o.OfferUnset

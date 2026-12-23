@@ -266,6 +266,8 @@ type AgentLauncher struct {
 	tokens []config.StaticToken
 	// awsConns are the instance's named AWS connections, read once at boot.
 	awsConns []config.AWSConnection
+	// ghApps are the instance's GitHub App connections (reachfacts.go).
+	ghApps []config.GitHubApp
 	// boxGate, when set, can refuse a boxed spawn (nil = never).
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
