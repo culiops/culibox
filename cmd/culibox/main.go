@@ -1243,7 +1243,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		RateLimitsFile: rateLimitsFile,
 		BoxFiles:       mgr.BoxFiles,
 
-		Accounts: accts,
+		Accounts:  accts,
+		HostLogin: lnch.DefaultHostLogin,
 		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
 			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
 		},

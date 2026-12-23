@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretchain"
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 type accountView struct {
@@ -27,7 +30,15 @@ type accountView struct {
 	// secret_sources env or file source, or the account has none (#388).
 	TokenSavedAt *time.Time `json:"token_saved_at,omitempty"`
 	ConfigDir    string     `json:"config_dir"` // ~-relative for display
+	// HostLogin is usable | ended | unknown: whether this machine's own sign-in
+	// works. Only on GET, and only for the default account with a token, which
+	// stands in on Host when that sign-in has ended.
+	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
 }
+
+// hostLoginWait is how long the accounts list waits for the sign-in check. The
+// check goes on by itself, so a later poll has the answer.
+const hostLoginWait = 300 * time.Millisecond
 
 func (s *Server) accountView(r account.Resolved) accountView {
 	v := accountView{Name: r.Name, Provider: r.Provider, TokenSecret: r.TokenSecret,
@@ -74,7 +85,13 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		list := s.Accounts.List()
 		out := make([]accountView, 0, len(list))
 		for _, a := range list {
-			out = append(out, s.accountView(a))
+			v := s.accountView(a)
+			if a.IsDefault && a.TokenSecret != "" && s.HostLogin != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), hostLoginWait)
+				v.HostLogin = s.HostLogin(ctx)
+				cancel()
+			}
+			out = append(out, v)
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodPost:
@@ -102,6 +119,10 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/accounts/")
+	if name == account.Default+"/token" {
+		s.handleDefaultToken(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodPut:
 		if name == account.Default {
@@ -219,4 +240,83 @@ func (s *Server) putDefaultAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.accountView(res))
+}
+
+// handleDefaultToken is PUT and DELETE /api/accounts/default/token: the token
+// the default account signs boxes in with. A named account's token is a stored
+// value the account names; default's also needs its pointer set, so the two are
+// one request here, with the stored-value routes' checks, errors and audit.
+func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "PUT, DELETE")
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.Creds == nil {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !storeBrowserOnly(w, r, "changing values in") {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		s.removeDefaultToken(w)
+		return
+	}
+	value, done, ok := readStoreValue(w, r)
+	defer done()
+	if !ok {
+		return
+	}
+	s.defaultTokenMu.Lock()
+	defer s.defaultTokenMu.Unlock()
+	id := s.Accounts.DefaultTokenID()
+	if err := s.Creds.SetValue(id, value); err != nil {
+		writeCredErr(w, err)
+		return
+	}
+	// The value first, so default never points at nothing. A replace leaves the
+	// pointer as it is.
+	var err error
+	if s.Accounts.Personal().TokenSecret != id {
+		_, err = s.Accounts.SetDefaultToken(id)
+	}
+	s.storeValueChanged(id)
+	if err != nil {
+		log.Printf("accounts: default account token pointer: %v", err)
+		writeErr(w, http.StatusInternalServerError, "the token is saved in the store, but the default account could not be set to use it; save it again")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeDefaultToken clears default's pointer, then removes the value: the
+// removal is refused while anything reads the value, default included. When it
+// fails the pointer comes back.
+func (s *Server) removeDefaultToken(w http.ResponseWriter) {
+	s.defaultTokenMu.Lock()
+	defer s.defaultTokenMu.Unlock()
+	id := s.Accounts.Personal().TokenSecret
+	if id == "" {
+		writeCredErr(w, secretstore.ErrNoSuchValue)
+		return
+	}
+	if _, err := s.Accounts.SetDefaultToken(""); err != nil {
+		log.Printf("accounts: default account token pointer: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not remove the default account's token")
+		return
+	}
+	// A value already gone is removed: the pointer at it must not stay for good.
+	if err := s.Creds.RemoveValue(id); err != nil && !errors.Is(err, secretstore.ErrNoSuchValue) {
+		if _, back := s.Accounts.SetDefaultToken(id); back != nil {
+			log.Printf("accounts: default account token pointer not restored: %v", back)
+			s.defaultTokenChanged()
+			writeErr(w, http.StatusInternalServerError, "the token is still in the store, but the default account no longer uses it; save it again")
+			return
+		}
+		writeCredErr(w, err)
+		return
+	}
+	s.defaultTokenChanged()
+	w.WriteHeader(http.StatusNoContent)
 }
