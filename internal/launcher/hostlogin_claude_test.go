@@ -1,0 +1,542 @@
+package launcher
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credref"
+)
+
+const boxTok = "box-tok"
+
+// personalAccounts is the account store once default holds the box token.
+type personalAccounts struct{ fakeAccounts }
+
+func (p personalAccounts) Resolve(n string) (account.Resolved, error) {
+	if n == "" || n == account.Default {
+		r := account.DefaultResolved("/home/u/.claude")
+		r.TokenSecret = account.TokenID(account.Default)
+		return r, nil
+	}
+	return p.fakeAccounts.Resolve(n)
+}
+
+// countResolver is a store that says how often it was read.
+type countResolver struct {
+	mu    sync.Mutex
+	vals  map[string]string
+	err   error
+	reads int
+}
+
+func (c *countResolver) Resolve(name string) (string, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
+	if c.err != nil {
+		return "", false, c.err
+	}
+	v, ok := c.vals[name]
+	return v, ok, nil
+}
+
+func (c *countResolver) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reads
+}
+
+func savedToken() *countResolver {
+	return &countResolver{vals: map[string]string{account.TokenID(account.Default): boxTok}}
+}
+
+// fakeClaude is a program named name that notes each run (args, folder, env)
+// beside itself and then does body. $D is its folder.
+type fakeClaude struct{ dir, bin string }
+
+func newFake(t *testing.T, name, body string) fakeClaude {
+	t.Helper()
+	dir := t.TempDir()
+	f := fakeClaude{dir: dir, bin: filepath.Join(dir, name)}
+	script := "#!/bin/sh\nD='" + dir + "'\necho \"$*\" >> \"$D/calls\"\npwd -P > \"$D/cwd\"\nenv > \"$D/env\"\n" + body + "\n"
+	if err := os.WriteFile(f.bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f fakeClaude) read(name string) string {
+	b, _ := os.ReadFile(filepath.Join(f.dir, name))
+	return string(b)
+}
+
+func (f fakeClaude) runs() int { return strings.Count(f.read("calls"), "\n") }
+
+const (
+	sayUsable = `echo '{"loggedIn": true, "authMethod": "api_key"}'`
+	sayEnded  = `echo '{"loggedIn": false}'; exit 1`
+)
+
+// hostEnv keeps this machine's own credentials and home out of a test.
+func hostEnv(t *testing.T) string {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); account.IsAuthEnv(k) {
+			t.Setenv(k, "")
+			os.Unsetenv(k)
+		}
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	return home
+}
+
+func personalLauncher(cfg config.AgentConfig, chain map[string]string, store SecretResolver) *AgentLauncher {
+	l := New([]config.AgentConfig{cfg}, fakeResolver{vals: chain}, nil)
+	l.SetAccounts(personalAccounts{})
+	l.SetAccountTokenStore(store)
+	return l
+}
+
+func claudeCfg(bin string) config.AgentConfig {
+	return config.AgentConfig{Name: "c", Bin: bin, Base: "clean"}
+}
+
+func buildEnv(t *testing.T, l *AgentLauncher, tier string) (map[string]string, SpawnEnvNames) {
+	t.Helper()
+	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: tier, Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envMap(env), names
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	out := log.Writer()
+	log.SetOutput(&b)
+	t.Cleanup(func() { log.SetOutput(out) })
+	return &b
+}
+
+func TestHasLoginStatus(t *testing.T) {
+	for bin, want := range map[string]bool{"claude": true, "/opt/x/claude": true, "codex": false, "bash": false, "": false} {
+		if got := HasLoginStatus(bin); got != want {
+			t.Errorf("HasLoginStatus(%q) = %v, want %v", bin, got, want)
+		}
+	}
+}
+
+func TestBuildHostDefaultUsableLoginGetsNoToken(t *testing.T) {
+	home := hostEnv(t)
+	f := newFake(t, "claude", sayUsable)
+	store := savedToken()
+	l := personalLauncher(claudeCfg(f.bin), nil, store)
+	env, names := buildEnv(t, l, config.RuntimeHost)
+	if _, ok := env[account.TokenEnv]; ok || names.AccountToken {
+		t.Fatalf("a usable login got the token (names %+v)", names)
+	}
+	if store.count() != 0 {
+		t.Fatalf("a usable login read the store %d times", store.count())
+	}
+	if got := f.read("calls"); got != "auth status --json\n" {
+		t.Fatalf("check ran as %q", got)
+	}
+	if got := strings.TrimSpace(f.read("cwd")); got != home {
+		t.Fatalf("check ran in %q, want the home folder %q", got, home)
+	}
+}
+
+func TestBuildHostDefaultEndedLoginGetsTheToken(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", sayEnded)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	env, names := buildEnv(t, l, config.RuntimeHost)
+	if env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Fatalf("an ended login got no token (names %+v)", names)
+	}
+	if v, ok := env["CLAUDE_CONFIG_DIR"]; ok {
+		t.Fatalf("default stays in ~/.claude, got CLAUDE_CONFIG_DIR=%q", v)
+	}
+	if strings.Contains(f.read("env"), account.TokenEnv) || f.runs() != 1 {
+		t.Fatalf("runs = %d; the check must run once, without the token", f.runs())
+	}
+}
+
+func TestBuildHostDefaultReadsTheAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want bool // the token goes in
+	}{
+		"noise around the JSON": {`echo 'welcome {not json'; echo '{"a": 1}'; printf '{\n  "loggedIn": false\n}\n'; echo 'bye }'`, true},
+		"first answer decides":  {`echo '{"loggedIn": true}'; echo '{"loggedIn": false}'`, false},
+		"not a boolean":         {`echo '{"loggedIn": "no"}'`, false},
+		"no JSON":               {`echo 'unknown command'; exit 1`, false},
+		"nothing":               {`exit 0`, false},
+		"past the size limit":   {`head -c 70000 /dev/zero | tr '\0' x; echo '{"loggedIn": false}'`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostEnv(t)
+			f := newFake(t, "claude", tc.body)
+			env, _ := buildEnv(t, personalLauncher(claudeCfg(f.bin), nil, savedToken()), config.RuntimeHost)
+			if _, got := env[account.TokenEnv]; got != tc.want {
+				t.Fatalf("token in env = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A check that hangs is cut at the limit, its children with it, and it runs in
+// its own session: an interactive login shell in a background group of the
+// daemon's terminal is stopped by the kernel until the limit.
+func TestBuildHostDefaultHangingCheck(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", `echo '{"loggedIn": false}'; sleep 30 & echo $! > "$D/child"; echo $$ > "$D/leader"; wait`)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	type result struct {
+		env []string
+		err error
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		_, env, err := l.Build(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost})
+		done <- result{env, err}
+	}()
+	leader := waitPid(t, f, "leader")
+	if sid, err := unix.Getsid(leader); err != nil || sid != leader {
+		t.Errorf("check's session = %d, %v; want its own (%d)", sid, err, leader)
+	}
+	r := <-done
+	if took := time.Since(start); took < loginStatusTimeout || took > loginStatusTimeout+2*time.Second {
+		t.Fatalf("Build took %v, want about %v", took, loginStatusTimeout)
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if _, ok := envMap(r.env)[account.TokenEnv]; ok {
+		t.Fatal("a slow check is unknown: no token")
+	}
+	child := waitPid(t, f, "child")
+	for i := 0; syscall.Kill(child, 0) == nil; i++ {
+		if i > 100 {
+			t.Fatalf("the check's child %d is still running", child)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func waitPid(t *testing.T, f fakeClaude, name string) int {
+	t.Helper()
+	for range 200 {
+		if s := f.read(name); strings.HasSuffix(s, "\n") {
+			n, err := strconv.Atoi(strings.TrimSpace(s))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no %s pid", name)
+	return 0
+}
+
+// A credential the project supplies, or the session inherits, wins: the check
+// does not even run.
+func TestBuildDefaultCredentialInEnvWins(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg     func(*config.AgentConfig)
+		inherit string // set in the daemon's env
+		chain   map[string]string
+	}{
+		"project env key":    {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"ANTHROPIC_API_KEY": "own"} }},
+		"project route":      {cfg: func(c *config.AgentConfig) { c.Env = map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"} }},
+		"project secret":     {cfg: func(c *config.AgentConfig) { c.Secrets = []string{account.TokenEnv} }, chain: map[string]string{account.TokenEnv: "own"}},
+		"project key secret": {cfg: func(c *config.AgentConfig) { c.Secrets = []string{"ANTHROPIC_API_KEY"} }, chain: map[string]string{"ANTHROPIC_API_KEY": "own"}},
+		"inherited key":      {cfg: func(c *config.AgentConfig) { c.Base = "inherit" }, inherit: "ANTHROPIC_API_KEY"},
+		"inherited token":    {cfg: func(c *config.AgentConfig) { c.Base = "inherit" }, inherit: account.TokenEnv},
+	} {
+		tiers := []string{config.RuntimeHost, config.RuntimeBox}
+		if tc.inherit != "" {
+			tiers = tiers[:1] // a box never inherits
+		}
+		for _, tier := range tiers {
+			t.Run(name+" "+tier, func(t *testing.T) {
+				hostEnv(t)
+				if tc.inherit != "" {
+					t.Setenv(tc.inherit, "own")
+				}
+				f := newFake(t, "claude", sayEnded)
+				cfg := claudeCfg(f.bin)
+				tc.cfg(&cfg)
+				store := savedToken()
+				env, names := buildEnv(t, personalLauncher(cfg, tc.chain, store), tier)
+				if env[account.TokenEnv] == boxTok || names.AccountToken {
+					t.Fatal("the fallback overrode a credential")
+				}
+				if f.runs() != 0 || store.count() != 0 {
+					t.Fatalf("check ran %d times, store read %d times; want neither", f.runs(), store.count())
+				}
+			})
+		}
+	}
+}
+
+// The config-dir pointers are not credentials, and an empty value is none.
+func TestBuildHostDefaultPointersAreNoCredential(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", sayEnded)
+	cfg := claudeCfg(f.bin)
+	cfg.Env = map[string]string{"CLAUDE_CONFIG_DIR": "/srv/cfg", "CODEX_HOME": "/srv/codex", "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "m"}
+	env, _ := buildEnv(t, personalLauncher(cfg, nil, savedToken()), config.RuntimeHost)
+	if env[account.TokenEnv] != boxTok {
+		t.Fatal("no token although nothing in the env signs in")
+	}
+}
+
+// base=login checks through the login shell, so what its rc files export counts.
+func TestBuildHostDefaultLoginShellSeesRC(t *testing.T) {
+	home := hostEnv(t)
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export FAKE_RC=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(t, "claude", `if [ -n "$FAKE_RC" ]; then `+sayUsable+`; else `+sayEnded+`; fi`)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = "login"
+	l := personalLauncher(cfg, nil, savedToken())
+	l.shell = "/bin/sh"
+	env, _ := buildEnv(t, l, config.RuntimeHost)
+	if _, ok := env[account.TokenEnv]; ok || f.runs() != 1 {
+		t.Fatalf("runs = %d, token = %v; the rc export makes the login usable", f.runs(), ok)
+	}
+}
+
+func TestBuildBoxDefaultGetsTheTokenWithoutACheck(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", sayUsable)
+	env, names := buildEnv(t, personalLauncher(claudeCfg(f.bin), nil, savedToken()), config.RuntimeBox)
+	if env[account.TokenEnv] != boxTok || !names.AccountToken || f.runs() != 0 {
+		t.Fatalf("token = %v, names %+v, check runs %d", env[account.TokenEnv] == boxTok, names, f.runs())
+	}
+}
+
+func TestBuildDefaultTokenUnreadable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		wantBox error
+	}{
+		"locked":      {credref.ErrLocked, ErrStoreLocked},
+		"unavailable": {unavailableErr(), ErrStoreUnavailable},
+		"other":       {errors.New("disk gone"), nil},
+		"no value":    {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostEnv(t)
+			f := newFake(t, "claude", sayEnded)
+			store := &countResolver{err: tc.err}
+			l := personalLauncher(claudeCfg(f.bin), nil, store)
+
+			logs := captureLog(t)
+			env, names := buildEnv(t, l, config.RuntimeHost)
+			if _, ok := env[account.TokenEnv]; ok || names.AccountToken {
+				t.Fatal("host: a token from nowhere")
+			}
+			if n := strings.Count(logs.String(), "\n"); n != 1 || !strings.Contains(logs.String(), "without it") {
+				t.Fatalf("host: want one log line, got %q", logs.String())
+			}
+
+			_, boxEnv, err := l.Build(SpawnSpec{Agent: "c", Runtime: config.RuntimeBox})
+			switch {
+			case tc.wantBox != nil:
+				if !errors.Is(err, tc.wantBox) {
+					t.Fatalf("box: err = %v, want %v", err, tc.wantBox)
+				}
+			case tc.err != nil: // as for a named account
+				if err == nil || !errors.Is(err, tc.err) {
+					t.Fatalf("box: err = %v, want it wrapped", err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := envMap(boxEnv)[account.TokenEnv]; ok {
+					t.Fatal("box: a token from nowhere")
+				}
+			}
+		})
+	}
+}
+
+func TestBuildDefaultWithoutTokenRunsNoCheck(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", sayEnded)
+	l := New([]config.AgentConfig{claudeCfg(f.bin)}, fakeResolver{}, nil)
+	l.SetAccounts(fakeAccounts{})
+	buildEnv(t, l, config.RuntimeHost)
+	if f.runs() != 0 {
+		t.Fatalf("check ran %d times with no token saved", f.runs())
+	}
+}
+
+func TestBuildDefaultNonClaudeNeverChecked(t *testing.T) {
+	for _, tier := range []string{config.RuntimeHost, config.RuntimeBox} {
+		hostEnv(t)
+		f := newFake(t, "tool", sayEnded)
+		store := savedToken()
+		env, names := buildEnv(t, personalLauncher(claudeCfg(f.bin), nil, store), tier)
+		if _, ok := env[account.TokenEnv]; ok || names.AccountToken || f.runs() != 0 || store.count() != 0 {
+			t.Fatalf("%s: token %v, runs %d, reads %d; want none", tier, ok, f.runs(), store.count())
+		}
+	}
+}
+
+// Nothing changes for a named account, byte for byte.
+func TestBuildNamedAccountUnchangedByDefaultToken(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", sayEnded)
+	acct := workAcct("/data/accounts/work/claude")
+	acct.TokenSecret = account.TokenID("work")
+	l := personalLauncher(claudeCfg(f.bin), nil, fakeResolver{vals: map[string]string{account.TokenID("work"): "work-tok"}})
+	l.SetAccounts(personalAccounts{fakeAccounts{"work": acct}})
+	argv, env, err := l.Build(SpawnSpec{Agent: "c", Account: "work", Runtime: config.RuntimeHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(CuratedEnv(), "CLAUDE_CONFIG_DIR=/data/accounts/work/claude", account.TokenEnv+"=work-tok", "TERM=xterm-256color")
+	slices.Sort(want)
+	if !slices.Equal(env, want) || f.runs() != 0 || !slices.Equal(argv[:1], []string{f.bin}) {
+		t.Fatalf("env = %q\nwant %q\nargv %q, check runs %d", env, want, argv, f.runs())
+	}
+}
+
+func TestDefaultHostLoginCachesOneRun(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", `sleep 0.3; `+sayEnded)
+	// The project's own env and secrets are not part of the answer.
+	cfg := claudeCfg(f.bin)
+	cfg.Env = map[string]string{"ANTHROPIC_API_KEY": "own"}
+	cfg.Secrets = []string{"GITHUB_PAT"}
+	l := personalLauncher(cfg, nil, savedToken())
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if got := l.DefaultHostLogin(context.Background()); got != HostLoginEnded {
+				t.Errorf("DefaultHostLogin = %q, want ended", got)
+			}
+		})
+	}
+	wg.Wait()
+	if got := l.DefaultHostLogin(context.Background()); got != HostLoginEnded || f.runs() != 1 {
+		t.Fatalf("answer %q after %d runs, want ended after one", got, f.runs())
+	}
+	if strings.Contains(f.read("env"), "ANTHROPIC_API_KEY") {
+		t.Fatal("the project's env reached the check")
+	}
+	// An old answer is asked again.
+	l.login.mu.Lock()
+	l.login.at = time.Now().Add(-loginStatusTTL - time.Second)
+	l.login.mu.Unlock()
+	l.DefaultHostLogin(context.Background())
+	if f.runs() != 2 {
+		t.Fatalf("runs = %d after the answer aged out, want 2", f.runs())
+	}
+}
+
+func TestDefaultHostLoginCallerGivesUp(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", `sleep 0.5; `+sayUsable)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if got := l.DefaultHostLogin(ctx); got != HostLoginUnknown {
+		t.Fatalf("got %q, want unknown", got)
+	}
+	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || f.runs() != 1 {
+		t.Fatalf("answer %q after %d runs, want the first run's", got, f.runs())
+	}
+}
+
+// The first agent that can answer is asked, with the env a session of it gets.
+func TestDefaultHostLoginPicksTheFirstClaude(t *testing.T) {
+	hostEnv(t)
+	t.Setenv("FAKE_DAEMON", "1")
+	t.Setenv("AB_FAKE", "1")
+	t.Setenv("CLAUDECODE", "1")
+	first := newFake(t, "claude", sayUsable)
+	second := newFake(t, "claude", sayEnded)
+	other := newFake(t, "tool", sayEnded)
+	cfgs := []config.AgentConfig{
+		{Name: "z-tool", Bin: other.bin},
+		{Name: "y", Bin: first.bin, Base: "inherit"},
+		{Name: "a", Bin: second.bin, Base: "clean"},
+	}
+	l := New(cfgs, fakeResolver{}, nil)
+	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || second.runs()+other.runs() != 0 {
+		t.Fatalf("answer %q, other runs %d", got, second.runs()+other.runs())
+	}
+	env := first.read("env")
+	if !strings.Contains(env, "FAKE_DAEMON=1") || strings.Contains(env, "AB_FAKE") || strings.Contains(env, "CLAUDECODE") {
+		t.Fatal("base=inherit: want the daemon's env without markers and AB_ names")
+	}
+	l = New(cfgs[2:], fakeResolver{}, nil)
+	l.DefaultHostLogin(context.Background())
+	if strings.Contains(second.read("env"), "FAKE_DAEMON") {
+		t.Fatal("base=clean got the daemon's env")
+	}
+	l = New(cfgs[:1], fakeResolver{}, nil)
+	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUnknown || other.runs() != 0 {
+		t.Fatalf("no claude agent: answer %q, runs %d", got, other.runs())
+	}
+}
+
+func TestHeadlessDefaultUsesTheBoxToken(t *testing.T) {
+	store := savedToken()
+	l := personalLauncher(headlessProject("", "GITHUB_PAT"), map[string]string{"GITHUB_PAT": "x"}, store)
+	env, err := l.HeadlessAuth("p")
+	if err != nil || !slices.Equal(env, []string{account.TokenEnv + "=" + boxTok}) {
+		t.Fatalf("env %d entries, err %v", len(env), err)
+	}
+	if err := l.HeadlessReady("p"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The project's own token comes first, and a declared one that resolves to
+	// nothing is not replaced.
+	l = personalLauncher(headlessProject("", account.TokenEnv), map[string]string{account.TokenEnv: "own"}, store)
+	if env, err := l.HeadlessAuth("p"); err != nil || !slices.Equal(env, []string{account.TokenEnv + "=own"}) {
+		t.Fatalf("project secret: %v", err)
+	}
+	l = personalLauncher(headlessProject("", account.TokenEnv), nil, store)
+	if _, err := l.HeadlessAuth("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("declared, missing: err %v", err)
+	}
+
+	l = personalLauncher(headlessProject(""), nil, errResolver{credref.ErrLocked})
+	if _, err := l.HeadlessAuth("p"); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("locked: err %v", err)
+	}
+	l = personalLauncher(headlessProject(""), nil, fakeResolver{})
+	if _, err := l.HeadlessAuth("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("nothing saved: err %v", err)
+	}
+}
