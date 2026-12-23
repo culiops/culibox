@@ -1222,6 +1222,10 @@ type Session struct {
 	// claudeSessionID is Claude Code's conversation id as last validated by
 	// locate (registry), so it follows /clear. Guarded by mu.
 	claudeSessionID string
+	// resumeAsked is the conversation this session was started to resume, "" for
+	// a new one. It counts as the current one while claudeSessionID is "" (see
+	// conversationLocked). Set before publication, immutable.
+	resumeAsked string
 	// claudeSessionIDs is every conversation id noted since spawn, oldest
 	// first, at most maxConversationIDs; costComplete says it is the whole
 	// history (see sessionMeta.CostComplete). Guarded by mu.
@@ -2067,6 +2071,7 @@ type Manager struct {
 	mu        sync.Mutex
 	autoRet   *autoReturner // schedules idle returns of clone sessions; nil in bare test Managers
 	sessions  map[string]*Session
+	claims    []*claim // conversations reserved by a start that is not published yet (reserve.go)
 	launcher  launcher.Builder
 	backend   Backend  // nil = ephemeral (daemon-owned PTY); set = abduco persistence
 	sidecar   *sidecar // nil = no metadata persistence
@@ -2626,7 +2631,25 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		if runtime != config.RuntimeBox {
 			cfgDir = acct.ConfigDir
 		}
-	} else if runtime != config.RuntimeBox {
+	}
+	// chatDir is the config folder a Host start reads its chats in, "" while the
+	// project's own env can still name another.
+	chatDir := cfgDir
+	if cr, ok := m.launcher.(ConfigDirResolver); ok && acct.IsDefault && runtime != config.RuntimeBox && spec.Resume != "" {
+		chatDir = cr.ConfigDirFor(spec)
+	}
+	// One conversation, one agent: claimed before its chat is moved and before
+	// anything is prepared, and held until the session that is on it is published
+	// or this start fails. A new conversation claims nothing.
+	var held *claim
+	if spec.Resume != "" {
+		held, err = m.claimConversation(m.placesOf(runtime, spec.Cwd, acctName, spec.Agent), spec.Resume, chatDir)
+		if err != nil {
+			return nil, err
+		}
+		defer held.release()
+	}
+	if acct.IsDefault && runtime != config.RuntimeBox {
 		// Here, not in Restart: the account is only sure once it is resolved.
 		if err := m.moveChatFirst(spec.Resume); err != nil {
 			return nil, err
@@ -2635,14 +2658,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if plan.Must && runtime != config.RuntimeBox {
 		// The cheap look, before anything is prepared, where the folder is known by
 		// now. The one after the last build decides: it has the agent's own env.
-		dir := cfgDir
-		if cr, ok := m.launcher.(ConfigDirResolver); ok && acct.IsDefault {
-			dir = cr.ConfigDirFor(spec)
-		}
 		// Absolute, as the checks below make it: the agent's folder is named after it.
-		if cwd, err := filepath.Abs(spec.Cwd); err == nil && dir != "" {
-			if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
-				return nil, resumeGone(spec, dir, cause)
+		if cwd, err := filepath.Abs(spec.Cwd); err == nil && chatDir != "" {
+			if cause := hostTranscriptGone(chatDir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
+				return nil, resumeGone(spec, chatDir, cause)
 			}
 		}
 	}
@@ -3737,6 +3756,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 				argv = append(out, tail...)
 				resumeSkipped = resumeSkippedNote
 				log.Printf("session %s: resume %s skipped: transcript not in box %s", id, spec.Resume, boxName)
+			} else if err := held.extend(mountPlace(boxName, transcriptKey)); err != nil {
+				// Another project's session has it, in the box this one joined.
+				m.releaseBoxNamed(boxName)
+				return nil, err
 			}
 		}
 		if bundleHash != "" {
@@ -3822,13 +3845,23 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
 	}
-	if plan.Must && runtime != config.RuntimeBox {
+	// onChat: the conversation is where the agent will read it. A box's was seen
+	// after Wrap.
+	onChat := spec.Resume != "" && resumeSkipped == ""
+	if spec.Resume != "" && runtime != config.RuntimeBox {
 		// The look that decides, after the last build and in the folder its env
 		// names: a project can have a HOME or a config folder of its own. A login
 		// shell's rc files can still name another; that is not seen here.
 		dir := agentConfigDir(env, spec.Cwd)
-		if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(spec.Cwd)); cause != "" {
+		cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(spec.Cwd))
+		if plan.Must && cause != "" {
 			return nil, resumeGone(spec, dir, cause)
+		}
+		onChat = cause == ""
+		// Again: that folder may be another, and a terminal may have opened the
+		// conversation since.
+		if err := m.openElsewhere(spec.Resume, dir); err != nil {
+			return nil, err
 		}
 	}
 	// #427: the answers that unlock a Host start are rows before the process
@@ -3998,6 +4031,16 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// have; its history starts empty and is complete until proven otherwise.
 	sess.costComplete = isClaudeBin(bin)
 	sess.resumeSkipped = resumeSkipped
+	if resumeSkipped == "" {
+		sess.resumeAsked = spec.Resume
+	}
+	if onChat {
+		// Known now, not at the first read of the agent's registry: until then
+		// nothing else says that this conversation is open. One that was not seen
+		// is not recorded: a restart would ask for it again each time.
+		sess.claudeSessionID = spec.Resume
+		sess.addConversationLocked(spec.Resume)
+	}
 	sess.startNotice = startNotice
 	sess.base = maps.Clone(baseAccess) // its own: a re-probe writes into it
 	sess.sso = ssoInfo
@@ -4012,7 +4055,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// Never wider than the box it joins (#95): its token works from the
 	// publication just below, before refreshEgressBox can run. m.mu is held.
 	liveMeta := m.joinBoxEgressLocked(sess, created)
+	// For the record below: once published, the poll writes these.
+	chatID, chatIDs, costComplete := sess.claudeSessionID, slices.Clone(sess.claudeSessionIDs), sess.costComplete
 	m.sessions[id] = sess
+	held.releaseLocked() // the session has the conversation from here
 	sc := m.sidecar
 	m.mu.Unlock()
 	releaseClone() // published: the next spawn of this clone sees this session as live
@@ -4023,7 +4069,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants})
 	}
 	m.watchRetention(id, sess)
 	m.startAutoReturn(sess)

@@ -1,0 +1,203 @@
+package session
+
+import (
+	"cmp"
+	"errors"
+	"log"
+	"path/filepath"
+	"slices"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/pastsessions"
+)
+
+// One conversation, one agent. A start that resumes a conversation claims it
+// before anything slow happens and holds it until its session is published,
+// which says itself what it is on from then on. Resume, Restart and Reopen all
+// share this, since each goes through spawn.
+//
+// A box writes the conversation id CuliBox reads for it, so an id counts only in
+// the place its session works in, and only while that session runs.
+
+// ErrConversationBusy refuses a start of a conversation that another start has
+// claimed and not published yet.
+var ErrConversationBusy = errors.New("this conversation is being started already")
+
+// OpenError refuses a start of a conversation that an agent is on already.
+// SessionID is the session it is open in, "" when that is no session of this
+// CuliBox: a terminal, or another CuliBox.
+type OpenError struct{ SessionID string }
+
+func (e *OpenError) Error() string {
+	return "This conversation is open in another window or terminal. End it there, then try again."
+}
+
+// claim is one start's hold on conversation id at places. m.mu guards places and
+// membership in m.claims. A nil claim, a new conversation's, holds nothing.
+type claim struct {
+	m      *Manager
+	id     string
+	places []pastsessions.Place
+}
+
+// placesOf is every place a conversation of project in cwd can be in under
+// account: both names of the combined account are one. For a box that is where a
+// box of the project's own keeps it; what the box really mounts is known after
+// Wrap (claim.extend). It resolves cwd, so not under m.mu.
+func (m *Manager) placesOf(runtime, cwd, acct, project string) []pastsessions.Place {
+	names := []string{m.canonicalAccount(acct)}
+	if alias := m.personalAlias(); alias != "" && (names[0] == "" || names[0] == account.Default) {
+		names = append(names, alias)
+	}
+	var places []pastsessions.Place
+	if runtime != config.RuntimeBox {
+		for _, n := range names {
+			places = append(places, pastsessions.HostPlace(n))
+		}
+		return places
+	}
+	m.mu.Lock()
+	boxes := m.boxes
+	m.mu.Unlock()
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
+	}
+	ws := boxMountOf(cwd)
+	for _, n := range names {
+		if key := derivedTranscriptKey(boxes, ws, n, project); key != "" {
+			places = append(places, pastsessions.BoxPlace(key))
+		}
+	}
+	return places
+}
+
+// place is where the session's conversations are kept; "" for a box from before
+// the conversations folders, which keeps them in its home. m.mu or s.mu is held
+// once the session is published.
+func (s *Session) place() pastsessions.Place {
+	if s.Runtime == config.RuntimeBox {
+		if s.transcriptKey == "" {
+			return ""
+		}
+		return pastsessions.BoxPlace(s.transcriptKey)
+	}
+	acct := s.Account
+	if s.canonAccount != nil {
+		acct = s.canonAccount(acct)
+	}
+	return pastsessions.HostPlace(acct)
+}
+
+// mountPlace is what box name's agent keeps its conversations in, for a claim:
+// the folder of key, or without one the box's own home, which is no place of the
+// record.
+func mountPlace(name, key string) pastsessions.Place {
+	if key == "" {
+		return pastsessions.Place("home:" + name)
+	}
+	return pastsessions.BoxPlace(key)
+}
+
+// conversationLocked is the conversation the session is on now: the one its
+// agent's registry named last, and until it names one what the session was
+// started on. s.mu is held.
+func (s *Session) conversationLocked() string {
+	return cmp.Or(s.claudeSessionID, s.resumeAsked)
+}
+
+// claimConversation reserves conversation id at places for one start. An
+// OpenError or ErrConversationBusy says who has it. configDir is the config
+// folder a Host start reads as far as it is known, whose registry then has a say
+// too. The files are read after the claim is in place, with no lock held.
+func (m *Manager) claimConversation(places []pastsessions.Place, id, configDir string) (*claim, error) {
+	c := &claim{m: m, id: id}
+	if err := c.extend(places...); err != nil {
+		return nil, err
+	}
+	dirs := []string{configDir}
+	if slices.Contains(places, pastsessions.HostPlace("")) {
+		dirs = append(dirs, m.personalDir())
+	}
+	if err := m.openElsewhere(id, dirs...); err != nil {
+		c.release()
+		return nil, err
+	}
+	return c, nil
+}
+
+// extend adds places to the claim, the one Wrap really mounted for a box: two
+// projects can share a live box, which mounts the first one's folder. An error
+// leaves the claim as it was, and the start must not go on.
+func (c *claim) extend(places ...pastsessions.Place) error {
+	if c == nil {
+		return nil
+	}
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	for id, s := range c.m.sessions {
+		s.mu.Lock()
+		has := s.status != statusExited && s.conversationLocked() == c.id
+		at := s.place()
+		if at == "" {
+			at = mountPlace(s.Box, "")
+		}
+		s.mu.Unlock()
+		if has && slices.Contains(places, at) {
+			return &OpenError{SessionID: id}
+		}
+	}
+	for _, o := range c.m.claims {
+		if o != c && o.id == c.id && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
+			return ErrConversationBusy
+		}
+	}
+	c.places = append(c.places, places...)
+	if !slices.Contains(c.m.claims, c) {
+		c.m.claims = append(c.m.claims, c)
+	}
+	return nil
+}
+
+// release gives the conversation back. Only the first call does anything.
+func (c *claim) release() {
+	if c == nil {
+		return
+	}
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	c.releaseLocked()
+}
+
+// releaseLocked is release under m.mu: at publication, so that the session has
+// the conversation at the moment the claim no longer does.
+func (c *claim) releaseLocked() {
+	if c != nil {
+		c.m.claims = slices.DeleteFunc(c.m.claims, func(o *claim) bool { return o == c })
+	}
+}
+
+// openElsewhere is an OpenError when a live process has conversation id open in
+// one of configDirs, as Claude Code's own registry there says: a terminal,
+// another CuliBox, or a session of this one that moved to it since the last poll.
+// An entry that cannot be read is logged and stops nothing. Not under m.mu.
+func (m *Manager) openElsewhere(id string, configDirs ...string) error {
+	m.mu.Lock()
+	procStart := m.procStart
+	m.mu.Unlock()
+	for _, dir := range configDirs {
+		if dir == "" {
+			continue
+		}
+		byPid, known := registrySessions(dir, procStart)
+		if !known {
+			log.Printf("session: Claude Code's list of open conversations in %q cannot be read in full: one open in a terminal may not be seen", dir)
+		}
+		for _, sid := range byPid {
+			if sid == id {
+				return &OpenError{}
+			}
+		}
+	}
+	return nil
+}

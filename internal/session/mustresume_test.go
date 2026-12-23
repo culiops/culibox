@@ -30,12 +30,16 @@ type mustLauncher struct {
 	acct    account.Resolved
 	env     []string // where the agent reads its chats, as the built env says
 	early   string   // ConfigDirFor's answer
+	fail    error    // a build that fails
 }
 
 func (l *mustLauncher) ConfigDirFor(launcher.SpawnSpec) string { return l.early }
 
 func (l *mustLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
 	argv, env, err := l.ctlLauncher.Build(spec)
+	if l.fail != nil {
+		return nil, nil, launcher.SpawnEnvNames{}, l.fail
+	}
 	if spec.Resume != "" {
 		argv = append(argv, "--resume", spec.Resume)
 	}

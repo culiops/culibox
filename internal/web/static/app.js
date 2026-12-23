@@ -2551,7 +2551,8 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     // Desk (#397): not ready (desk_not_ready) or its guides could not be made (desk_guides): the server's sentence says which.
-    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || dkRestartNamed(res.status, code)) && msg;
+    // conversation_open, conversation_busy: an agent is on its conversation already.
+    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     const toastOpts = { error: true };
