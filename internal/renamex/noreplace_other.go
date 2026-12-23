@@ -1,10 +1,10 @@
 //go:build !linux && !darwin
 
-package box
+package renamex
 
 import "golang.org/x/sys/unix"
 
-// Neither Linux nor macOS: no no-replace rename is used, renameNoReplace
+// Neither Linux nor macOS: no no-replace rename is used, NoReplace
 // falls back to its checked plain rename.
 func renameExcl(int, string, int, string) error { return unix.ENOSYS }
 
