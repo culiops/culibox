@@ -178,3 +178,12 @@ test("the folded strip's New file goes with the tree it would write into: none w
   const css = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8");
   assert.match(css, /#drawer-strip-newfile\[hidden\], #drawer\[data-noroot="1"\] #drawer-strip-newfile \{ display: none; \}/);
 });
+
+test("the line between editor and explorer lies above Monaco's diff overview, so it can be dragged in Changes too", () => {
+  const vendor = fs.readdirSync(path.join(STATIC, "vendor", "monaco", "vs"), { recursive: true }).filter((f) => f.endsWith(".css"))
+    .map((f) => fs.readFileSync(path.join(STATIC, "vendor", "monaco", "vs", f), "utf8")).join("\n");
+  const over = [...vendor.matchAll(/\.diffOverview[^{}]*\{z-index:(\d+)\}/g)].map((m) => Number(m[1]));
+  assert.ok(over.length >= 2, "the vendored editor still says where its overview lies");
+  const own = Number(/\n {2}\.dr-split \{[^}]*z-index: (\d+)/.exec(read("desktop.css"))[1]);
+  assert.ok(own > Math.max(...over), own + " > " + over);
+});

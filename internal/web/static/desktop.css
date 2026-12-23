@@ -787,9 +787,10 @@
     flex: 0 0 var(--dr-tree, 35%); min-width: 0; min-height: 0;
     display: flex; flex-direction: column; border-left: 1px solid var(--line);
   }
-  /* Zero net width (the negative margins): it straddles the explorer's border. */
+  /* Zero net width (the negative margins): it straddles the explorer's border. Above Monaco's diff overview (z-index 9, its
+     viewport 10), which in Changes would cover the half of it that lies over the editor. */
   .dr-split {
-    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 2;
+    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 11;
     cursor: col-resize; touch-action: none;
   }
   /* Narrow dock: the explorer is folded to a 36px icon strip (Explorer, Changes with a count, Go to file); the column
