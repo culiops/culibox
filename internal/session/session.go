@@ -942,9 +942,10 @@ type Info struct {
 	// notification (see backgroundTurn). Filled by List only.
 	Background bool `json:"background,omitempty"`
 	// Resumable: an exited session of an agent that resumes, whose
-	// conversation id is known — Restart will try to continue it (`--resume`);
-	// for a boxed one that still depends on the transcript being in the box at
-	// restart time. Filled by List only.
+	// conversation id is known and whose project still runs such an agent
+	// (restartResume) — Restart will try to continue it (`--resume`); for a
+	// boxed one that still depends on the transcript being in the box at restart
+	// time. Filled by List only.
 	Resumable bool `json:"resumable,omitempty"`
 	// ResumeSkipped is set on the NEW session of a boxed restart that had to
 	// start a fresh conversation because the old one's transcript was not in
@@ -4753,7 +4754,7 @@ func (m *Manager) List() []Info {
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
 			i.ShellPrompt = launcher.AcceptsCommand(s.Bin)
-			i.Resumable = i.Exited && resumeFor(s.Bin, s.claudeSID()) != ""
+			i.Resumable = i.Exited && m.restartResume(s.Agent, s.Bin, s.claudeSID()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
 			}
