@@ -42,7 +42,7 @@ Everything CuliBox writes lives in one data root: `$CULIBOX_HOME` (an absolute p
 | `store.unlock_ttl` | `168h` | How long an unlocked [store](STORE.md) stays unlocked (Linux). A Go duration, 1h to 720h. |
 | `max_upload_bytes` | 64 MiB | Per uploaded file. Zero or negative means the default, never unlimited. |
 | `max_archive_bytes`, `max_archive_files` | 512 MiB, 20000 | Caps on folder downloads. |
-| `analytics.enabled` | `true` | Token and cost analytics. |
+| `analytics.enabled` | `true` | Token and cost analytics. With `false` nothing is counted. A database that is already there is still opened when CuliBox moves chats to another folder, so that they do not count twice once this is on again. |
 | `analytics.roots` | the Claude transcript folders of the host, its boxes, its conversations folders (`boxstate/.conversations/*`) and its accounts | List of transcript folder glob patterns the analytics ingester reads. Expanded on every ingest, so new boxes, conversations folders and accounts are picked up while CuliBox runs. A list you set replaces the default: add `<data root>/boxstate/.conversations/*` to it, or boxed sessions' conversations are not counted. |
 | `analytics.ingest_interval` | `2m` | How often the ingester runs, as a Go duration. An empty or invalid value, or one that is not positive, means `2m`. |
 | `analytics.db_path` | `analytics.db` in the data dir | Where the analytics database lives. |
