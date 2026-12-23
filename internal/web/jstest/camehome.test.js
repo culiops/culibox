@@ -390,8 +390,9 @@ test("Delete them: what the server kept is named, nothing deleted says so, a ref
     [() => ({ deleted: ["a"], kept }), ["Deleted 1 box/* branch · 2 kept: box/b moved, box/x is checked out", ""]],
     [() => ({ deleted: [], kept }), ["Nothing deleted · 2 kept: box/b moved, box/x is checked out", ""]],
     [() => ({ deleted: [], kept: [] }), ["Nothing deleted", ""]],
-    [() => { throw Object.assign(new Error("nothing was deleted"), { status: 409 }); }, ["Delete failed: nothing was deleted", "error"]],
-    [() => { throw new Error(""); }, ["Delete failed: unknown error", "error"]],
+    [() => { throw Object.assign(new Error("nothing was deleted"), { status: 409, body: { error: "nothing was deleted" } }); }, ["Delete failed: nothing was deleted", "error"]],
+    [() => { throw Object.assign(new Error("check the repo"), { status: 503, body: { error: "check the repo" } }); }, ["check the repo", "error"]],
+    [() => { throw new Error("Failed to fetch"); }, ["No answer from CuliBox. The branches may have been deleted; the list is read again.", "error"]],
   ]) {
     const t = await page(DEL(), { post });
     await press(t, "Delete them…");
@@ -413,7 +414,7 @@ test("cameHomeDiscardAsk: what is lost, in each case, and Cancel has the focus",
 });
 
 // refuse(code, message): the server's refusal.
-const refuse = (code, message, status) => () => { throw Object.assign(new Error(message), { status: status || 409, code }); };
+const refuse = (code, message, status) => () => { throw Object.assign(new Error(message), { status: status || 409, code, body: { error: message, code } }); };
 const discard = async (t, branch) => { t.openMenu(branch); t.item("Delete branch…").click(); await settle(); };
 
 test("Delete branch: one confirm, one POST with the tip that was shown, then the list and the count again", async () => {
@@ -453,7 +454,7 @@ test("Delete branch: each refusal says what to do or the server's sentence, and 
     ["not-plain", "box/feat is not a plain branch", 409, "Delete failed: box/feat is not a plain branch"],
     ["busy", "a return is running", 409, "Delete failed: a return is running"],
     ["", "the audit log could not be written; nothing was deleted", 500, "Delete failed: the audit log could not be written; nothing was deleted"],
-    ["", "check the repo", 503, "Delete failed: check the repo"],
+    ["", "the delete did not finish cleanly; check the repo's box/* branches", 503, "the delete did not finish cleanly; check the repo's box/* branches"],
   ]) {
     const t = await page(LIST(FEAT({ record: "" })), { post: refuse(code, msg, status) });
     await discard(t, "feat");
@@ -462,6 +463,117 @@ test("Delete branch: each refusal says what to do or the server's sentence, and 
     const link = t.box.toasts[0][2];
     assert.strictEqual(!!link, code === "flagged", "only the flagged refusal has a next step to open");
     if (link) { assert.strictEqual(link.label, "Review"); link.run(); assert.deepStrictEqual(t.box.opened, [{ cloneOf: "/r" }]); }
+  }
+});
+
+// --- a delete whose answer was lost: the result is unknown, and the page never says it failed ---------
+
+const LOST = "No answer from CuliBox. box/feat may have been deleted; the list is read again.";
+const HERE = "No answer to the last delete, and the branch is still here.";
+const lost = () => { throw new TypeError("Failed to fetch"); };
+
+test("a lost answer: unknown, the list is read again by itself until it can be, and Try again asks again for the same tip", async () => {
+  let down = false, posts = 0;
+  const t = await page(() => { if (down) throw new TypeError("Failed to fetch"); return LIST([FEAT(), FEAT({ branch: "b2", tip: "t2" })]); },
+    { post: () => { posts++; if (posts === 1) { down = true; return lost(); } return { deleted: true }; } });
+  await discard(t, "feat");
+  assert.deepStrictEqual(said(t), [[LOST, "error"]]);
+  assert.ok(!/failed|nothing was deleted/i.test(t.box.toasts[0][0]));
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["No answer from CuliBox. Checking whether it was deleted\u2026"]);
+  assert.strictEqual(t.btn("Try again", t.row("feat")), undefined, "not before the list has been read: it may be gone");
+  t.ctl("more", t.row("feat")).click();
+  assert.strictEqual(t.menu(), null, "nor from the menu");
+  t.timer().fn();
+  await settle();
+  assert.strictEqual(t.gets(), 3, "it asks again while there is no answer");
+  assert.strictEqual(t.btn("Try again", t.row("feat")), undefined);
+  down = false;
+  t.timer().fn();
+  await settle();
+  assert.strictEqual(t.timer(), null, "one answer is enough");
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits", HERE]);
+  t.btn("Try again", t.row("feat")).click();
+  await settle();
+  assert.strictEqual(t.box.asked.length, 2, "it discards work, so it asks again");
+  assert.deepStrictEqual(t.box.posts.map((p) => p[1]), [{ branch: "feat", tip: "t1" }, { branch: "feat", tip: "t1" }]);
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits"], "an answer ends it");
+});
+
+test("a lost answer to a delete that worked: the row goes, with no Try again anywhere", async () => {
+  let list = LIST([FEAT(), FEAT({ branch: "b2", tip: "t2" })]);
+  const t = await page(() => list, { post: () => { list = LIST([FEAT({ branch: "b2", tip: "t2" })]); return lost(); } });
+  await discard(t, "feat");
+  assert.deepStrictEqual([t.names(), t.btn("Try again")], [["box/b2"], undefined]);
+  assert.deepStrictEqual(said(t), [[LOST, "error"]]);
+  // The name comes back later with other work: it is a new branch.
+  list = LIST([FEAT({ tip: "t9" }), FEAT({ branch: "b2", tip: "t2" })]);
+  await t.run("cameHomeReload('p')");
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits"]);
+});
+
+test("Try again answered with moved: the first delete may have worked, so it does not say that nothing was deleted", async () => {
+  let post = lost;
+  const t = await page(LIST(FEAT()), { post: () => post() });
+  await discard(t, "feat");
+  post = refuse("moved", "x");
+  t.btn("Try again", t.row("feat")).click();
+  await settle();
+  assert.deepStrictEqual(said(t)[1], ["The branch changed, or the delete before this one worked.", "error"]);
+});
+
+test("a lost answer and the branch moved meanwhile: no Try again, it would delete work nobody was asked about", async () => {
+  let list = LIST(FEAT());
+  const t = await page(() => list, { post: () => { list = LIST(FEAT({ tip: "NEW", ahead: 3 })); return lost(); } });
+  await discard(t, "feat");
+  assert.deepStrictEqual([texts(t.cls("ch-meta", t.row("feat"))), t.btn("Try again")], [["3 commits"], undefined]);
+});
+
+test("a lost answer and files flagged meanwhile: it says so, and the way on is the review", async () => {
+  let list = LIST(FEAT());
+  const t = await page(() => list, { post: () => { list = LIST(FEAT({ flagged: 1, record: "r1" })); return lost(); } });
+  await discard(t, "feat");
+  assert.deepStrictEqual([texts(t.cls("ch-meta", t.row("feat")))[1], t.btn("Try again")], [HERE, undefined]);
+});
+
+test("a delete does not wait for ever, and a proxy's error page is no answer either", async () => {
+  const opts = [];
+  for (const err of [Object.assign(new Error("The server did not answer within 30 s."), { timedOut: true }), Object.assign(new Error("Bad Gateway"), { status: 502, body: null })]) {
+    const t = await page(LIST(FEAT(), { on_base: [OB("merged", "m"), OB("same-changes", "s")] }), { post: (u, o) => { opts.push(o.timeoutMs); throw err; } });
+    await discard(t, "feat");
+    assert.deepStrictEqual(said(t), [[LOST, "error"]]);
+    await press(t, "Delete it…");
+    assert.strictEqual(said(t)[1][0], "No answer from CuliBox. The branch may have been deleted; the list is read again.");
+    await press(t, "Delete…");
+    assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("s"))), ["Same changes are on main under other commits.", HERE]);
+    assert.ok(t.btn("Try again", t.row("s")) && !t.btn("Delete…", t.row("s")));
+  }
+  assert.ok(opts.length === 6 && opts.every((ms) => ms > 10000 && ms <= 60000), "longer than the server's own 10 s: " + opts);
+});
+
+test("the row stops saying Deleting… when the list has been read, not when the count of every repo has", async () => {
+  let hold = false;
+  const t = await page(LIST(FEAT()), { post: refuse("moved", "x") });
+  const answer = t.box.answer;
+  t.box.answer = (u, o) => (hold && u === "/api/came-home" ? new Promise(() => {}) : answer(u, o));
+  hold = true;
+  await discard(t, "feat");
+  assert.ok(t.box.calls.filter((u) => u === "/api/came-home").length > 0);
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits"]);
+  assert.strictEqual(t.ctl("more", t.row("feat")).getAttribute("aria-disabled"), null);
+});
+
+test("a second press while the first is out asks and sends nothing: the merged delete, Bring work home now, Bring it back", async () => {
+  const d = LIST([], { on_base: [OB("merged", "a")], deleted: [{ branch: "d", tip: "t9", at: "" }] });
+  for (const find of [(t) => t.btn("Delete it…"), (t) => t.el("camehome-bring"), (t) => t.btn("Bring it back")]) {
+    const t = await page(d, { post: () => new Promise(() => {}) });
+    const b = find(t);
+    b.click();
+    await settle();
+    b.click();
+    await settle();
+    assert.strictEqual(b.disabled, true, b.textContent);
+    assert.strictEqual(t.box.posts.length, 1, b.textContent);
+    assert.ok(t.box.asked.length <= 1, b.textContent);
   }
 });
 
@@ -580,12 +692,31 @@ test("the poll stops after 5 minutes", async () => {
   assert.strictEqual(t.timer(), null, "past 5 minutes: it gave up");
 });
 
-test("the poll does not ask for a page that was closed", async () => {
-  const t = await page(LIST(FEAT(), { returning: true }));
+test("a page closed while a return runs: it is asked after until it ends, for the count in the sidebar and the not-home lines", async () => {
+  let returning = true;
+  const t = await page(() => LIST(FEAT(), { returning }));
+  t.el("camehome-bring").click();
+  await settle();
   t.run("closePage()");
+  t.box.calls.length = 0;
   t.timer().fn();
   await settle();
-  assert.strictEqual(t.gets(), 1);
+  returning = false;
+  t.timer().fn();
+  await settle();
+  assert.deepStrictEqual(t.box.calls, ["/api/profiles/p/branches", "/api/profiles/p/branches", "/api/came-home"]);
+  assert.deepStrictEqual([t.box.quiet, t.timer()], [1, null]);
+});
+
+test("on a phone nothing is asked after: it shows no count and has no page", async () => {
+  const t = phone(() => ({ started: true }));
+  t.box.answer = (u, o) => (o ? { started: true } : LIST(FEAT(), { returning: true }));
+  await t.box.cameHomeBringHome("p", null);
+  const n = t.box.calls.length;
+  const next = t.timer();
+  if (next) next.fn();
+  await settle();
+  assert.strictEqual(t.box.calls.length, n);
 });
 
 test("why the last Bring work home did not run is at the top, under the button that started it", async () => {

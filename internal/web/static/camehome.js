@@ -14,12 +14,16 @@ const CAME_HOME_STALE = "The list changed; it is up to date now.";
 const CAME_HOME_CUT = "Showing the 500 newest.";
 const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these are deleted.";
 const CAME_HOME_MOVED = "The branch changed. Nothing was deleted.";
+const CAME_HOME_MOVED_OR_GONE = "The branch changed, or the delete before this one worked.";
+const CAME_HOME_LOST = "No answer from CuliBox. Checking whether it was deleted\u2026";
+const CAME_HOME_STILL_HERE = "No answer to the last delete, and the branch is still here.";
 const CAME_HOME_FLAGGED = "It has files flagged for your review. Review them first.";
 const CAME_HOME_CHECKED_OUT = "checked out in your repo";
 const CAME_HOME_UNCHECKED = "files not checked, open Review";
 const CAME_HOME_NO_WORKTREES = "your repo's worktrees could not be read";
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
+const CAME_HOME_DELETE_MS = 30000; // the server gives a delete up after 10 seconds
 
 // Why a return did not run, by the fixed word the return gave, with the next step where there is one. An unknown word
 // (a newer server) is shown as it is.
@@ -58,6 +62,12 @@ function cameHomeWhen(sec, now) {
   if (n <= 0) return "today";
   if (n === 1) return "yesterday";
   return n < 21 ? n + " days ago" : Math.floor(n / 7) + " weeks ago";
+}
+
+// cameHomeDay: a time (unix seconds) as "Dec 9", with the year when it is not this one; "" when it is not known. A time ahead of the
+// clock is today, as in cameHomeWhen.
+function cameHomeDay(sec) {
+  return cameHomeWhen(sec) ? ltDate(Math.min(sec * 1000, Date.now())) : "";
 }
 
 // cameHomeHb: a function of handbackmodel.js, the one source of the words about flagged and host-run files (#424). The page
@@ -225,6 +235,7 @@ function cameHomeModel(d, now) {
     const flagged = typeof b.flagged === "number" && b.flagged > 0 ? b.flagged : 0;
     rows.push({
       branch: b.branch, base, tip: cameHomeText(b.tip), ahead, flagged, blocked: cameHomeBlocked(d, b),
+      when: typeof b.when === "number" ? b.when : 0,
       review: typeof b.review === "string" ? b.review : "",
       record: typeof b.record === "string" ? b.record : "",
       name: "box/" + b.branch,
@@ -284,21 +295,25 @@ function cameHomeParts(line, parts) {
   return line;
 }
 
-// cameHomeRow: one waiting branch: its name, what is in it, Review, and the ⋯ for the rest. h: {profile, of (the repo, for the
-// host-run link: two copies of different repos both have box/main), busy, onReview(row), onBranch(row), onMore(row, button)}.
+// cameHomeRow: one waiting branch: its name, what is in it, Review, and the ⋯ for the rest. h: {sel ({profile, branch, of} as
+// openHandback takes it, read at the press), busy, lost (cameHomeLostState), onReview(row), onBranch(row), onDelete(row),
+// onMore(row, button)}.
 function cameHomeRow(r, h) {
   const row = cameHomeMk("div", "ch-row");
   const text = cameHomeMk("div", "ch-text");
   text.append(cameHomeMk("div", "ch-name", r.name));
   const parts = [];
-  if (h.busy) parts.push(cameHomeMk("span", "", "Deleting\u2026"));
+  const off = h.busy || h.lost === "asking";
+  if (off) parts.push(cameHomeMk("span", "", h.busy ? "Deleting\u2026" : CAME_HOME_LOST));
   else if (r.meta) parts.push(cameHomeMk("span", "", r.meta));
+  // Also in the menu's item, but the arrow keys step over that one. Worktrees that could not be read are said once, under the list.
+  if (!off && r.blocked === CAME_HOME_CHECKED_OUT) parts.push(cameHomeMk("span", "", r.blocked));
   if (r.flaggedText) parts.push(cameHomeMk("span", "ch-flag", r.flaggedText));
   if (r.edited && r.edited.text) parts.push(cameHomeLink(r.edited.text, "edited", "Review the " + cameHomePlural(r.edited.n, " script", " scripts") + " " + r.name + " edited", () => h.onBranch(r)));
   if (r.host && r.host.text) {
     // Grey, not amber: nearly every branch has such files (a CLAUDE.md, a script), so in amber the line taught people to skip
     // amber, and amber is for the files flagged for a review.
-    const link = safetyHomeLink(r.host.text, "hostrun", { profile: h.profile, branch: r.branch, of: h.of },
+    const link = safetyHomeLink(r.host.text, "hostrun", h.sel,
       { cls: "ch-hostrun", title: "Open the files of " + r.name + " that run on the host by themselves" });
     link.dataset.ctl = "host";
     parts.push(link);
@@ -307,12 +322,18 @@ function cameHomeRow(r, h) {
   if (parts.length) text.append(cameHomeParts(cameHomeMk("div", "ch-meta"), parts));
   // A list that could not be made is said as an error, never as a count of 0.
   for (const x of [r.host, r.edited]) if (x && x.error) text.append(cameHomeMk("div", "ch-err", x.error));
+  if (h.lost === "here") text.append(cameHomeMk("div", "ch-meta", CAME_HOME_STILL_HERE));
   const acts = cameHomeMk("div", "ch-acts");
-  const review = cameHomeBtn("Review", "btn btn-sm", "Review the changes of " + r.name, () => { if (!h.busy) h.onReview(r); });
+  const review = cameHomeBtn("Review", "btn btn-sm", "Review the changes of " + r.name, () => { if (!off) h.onReview(r); });
   review.dataset.ctl = "review";
   acts.append(review);
+  if (h.lost === "here" && r.tip && !r.blocked && !r.flagged) {
+    const again = cameHomeBtn("Try again", "btn btn-sm", "Try to delete " + r.name + " again", () => h.onDelete(r));
+    again.dataset.ctl = "again";
+    acts.append(again);
+  }
   if (cameHomeMenuItems(r, {}).length) {
-    const more = cameHomeBtn("", "btn btn-ghost btn-icon btn-sm", "More actions for " + r.name, () => { if (!h.busy) h.onMore(r, more); });
+    const more = cameHomeBtn("", "btn btn-ghost btn-icon btn-sm", "More actions for " + r.name, () => { if (!off) h.onMore(r, more); });
     more.dataset.ctl = "more";
     more.title = "More actions";
     more.setAttribute("aria-haspopup", "menu");
@@ -321,7 +342,7 @@ function cameHomeRow(r, h) {
     acts.append(more);
   }
   // aria-disabled, not disabled: the row keeps the focus while its branch is deleted.
-  if (h.busy) for (const b of acts.children) b.setAttribute("aria-disabled", "true");
+  if (off) for (const b of acts.children) b.setAttribute("aria-disabled", "true");
   row.append(text, acts);
   return row;
 }
@@ -364,24 +385,27 @@ function cameHomeMerged(om, h) {
   return row;
 }
 
-// cameHomeSameRow: a branch whose changes are on the base under other commits.
+// cameHomeSameRow: a branch whose changes are on the base under other commits. h: {busy, lost, onDelete(row), onFlags(row)}.
 function cameHomeSameRow(r, h) {
   const row = cameHomeMk("div", "ch-row");
   const text = cameHomeMk("div", "ch-text");
-  const parts = [cameHomeMk("span", "", h.busy ? "Deleting\u2026" : r.text)];
+  const parts = [cameHomeMk("span", "", h.busy ? "Deleting\u2026" : h.lost === "asking" ? CAME_HOME_LOST : r.text)];
   if (r.flaggedText) parts.push(cameHomeMk("span", "ch-flag", r.flaggedText));
   text.append(cameHomeMk("div", "ch-name", r.name), cameHomeParts(cameHomeMk("div", "ch-meta"), parts));
+  if (h.lost === "here") text.append(cameHomeMk("div", "ch-meta", CAME_HOME_STILL_HERE));
   row.append(text);
   if (r.blocked) {
     text.append(cameHomeMk("div", "ch-meta", "It stays: " + r.blocked + "."));
     return row;
   }
   if (!r.tip && !r.flagged) return row;
+  const off = h.busy || h.lost === "asking";
+  const label = h.lost === "here" ? "Try again" : "Delete\u2026";
   const b = r.flagged
     ? cameHomeBtn("Review flags first", "btn btn-sm", "Review flags first: " + r.name, () => h.onFlags(r))
-    : cameHomeBtn("Delete\u2026", "btn btn-sm", "Delete\u2026 " + r.name, () => { if (!h.busy) h.onDelete(r); });
+    : cameHomeBtn(label, "btn btn-sm", h.lost === "here" ? "Try to delete " + r.name + " again" : label + " " + r.name, () => { if (!off) h.onDelete(r); });
   b.dataset.ctl = "delete";
-  if (h.busy) b.setAttribute("aria-disabled", "true");
+  if (off) b.setAttribute("aria-disabled", "true");
   const acts = cameHomeMk("div", "ch-acts");
   acts.append(b);
   row.append(acts);
@@ -411,6 +435,7 @@ function cameHomeNotHomeCard(m, who, h) {
   const text = cameHomeMk("div", "ch-text");
   const title = cameHomeMk("h2", "ch-h", who ? "Not home: " + who : "Not home");
   title.setAttribute("tabindex", "-1");
+  title.dataset.ctl = "title";
   const label = cameHomeMk("div", "ch-meta", m.label);
   if (m.title) label.setAttribute("title", m.title);
   text.append(title, label);
@@ -424,7 +449,7 @@ function cameHomeNotHomeCard(m, who, h) {
     head.append(acts);
   }
   card.append(head);
-  m.rows.forEach((r, i) => {
+  m.rows.forEach((r) => {
     const row = cameHomeMk("div", "ch-row ch-nh-row");
     const t = cameHomeMk("div", "ch-text");
     t.append(cameHomeMk("div", "ch-nh-why", r.why));
@@ -435,7 +460,7 @@ function cameHomeNotHomeCard(m, who, h) {
     if (r.over) {
       const go = cameHomeMk("button", "btn btn-sm ch-own", r.over);
       go.type = "button";
-      go.dataset.ctl = "own" + i;
+      go.dataset.ctl = "own " + r.nh.branch; // by name: the rows change places when another branch comes home
       go.onclick = () => h.onOverride(m.name, r.nh, go);
       t.append(go);
     }
@@ -448,14 +473,15 @@ function cameHomeNotHomeCard(m, who, h) {
 // --- the calls: read, poll, bring home, delete ---------------------------------------------------
 
 // What was read, per project: two private copies of one repo are read apart (each has its own return), and one branch list is drawn.
-// {seq, timer, since, order, data, error, refused, busy}: order says which of two reads started last (cameHomeNewest); error: the last
-// read failed; refused: the server's sentence for a project with no private copy (409); busy: no answer yet.
+// {seq, timer, since, order, data, error, refused, busy, recheck}: order says which of two reads started last (cameHomeNewest); error: the last
+// read failed; refused: the server's sentence for a project with no private copy (409); busy: no answer yet;
+// recheck: a delete got no answer, so the list is asked for until it comes.
 const cameHomeReads = new Map();
 let cameHomeOrder = 0;
 
 function cameHomeRead(name) {
   let r = cameHomeReads.get(name);
-  if (!r) cameHomeReads.set(name, r = { seq: 0, timer: null, since: 0, order: 0, data: null, error: "", refused: "", busy: false });
+  if (!r) cameHomeReads.set(name, r = { seq: 0, timer: null, since: 0, order: 0, data: null, error: "", refused: "", busy: false, recheck: false });
   return r;
 }
 
@@ -468,6 +494,36 @@ function cameHomeNewest(names) {
     if (r && r.data && (!out || r.order > cameHomeReads.get(out).order)) out = n;
   }
   return out;
+}
+
+// The deletes whose answer was lost, as project + " " + branch -> {branch, tip, order}: order is the newest read when it was lost, so
+// only a read that started later can say whether the branch went.
+const cameHomeLost = new Map();
+
+// cameHomeLostState: what a branch's row (r, from the list of project `src`) says about a delete with no answer: "asking" until a
+// newer list is there, "here" when that list still has the branch at the same commit, "" otherwise. names: the repo's projects.
+function cameHomeLostState(names, src, r) {
+  for (const n of names) {
+    const l = cameHomeLost.get(n + " " + r.branch);
+    if (l && l.tip === r.tip) return cameHomeRead(src).order > l.order ? "here" : "asking";
+  }
+  return "";
+}
+
+// cameHomeLostSettle: a project's list was read: a lost delete of a branch that is gone, or has other commits now, is over.
+function cameHomeLostSettle(name, d) {
+  const here = new Set([...(Array.isArray(d.branches) ? d.branches : []), ...(Array.isArray(d.on_base) ? d.on_base : [])].filter(Boolean).map((b) => b.tip + " " + b.branch));
+  for (const [id, l] of cameHomeLost) if (id === name + " " + l.branch && !here.has(l.tip + " " + l.branch)) cameHomeLost.delete(id);
+}
+
+// cameHomeNoAnswer: nobody knows what the server did: the connection broke, the time ran out, or a proxy answered in its place.
+const cameHomeNoAnswer = (e) => !e || !e.status || (e.status >= 500 && !(e.body && typeof e.body.error === "string"));
+
+// cameHomeAskUntilRead: read the list again, and again every 3 seconds while that fails (for 5 minutes at most).
+function cameHomeAskUntilRead(name) {
+  const r = cameHomeRead(name);
+  r.recheck = true;
+  if (!(r.data && r.data.returning)) r.since = Date.now();
 }
 
 // cameHomeIsClone: the profile list says this profile is a private copy. Other profiles make no
@@ -513,13 +569,14 @@ async function cameHomeReload(name) {
     if (e && e.status === 409) Object.assign(r, { data: null, error: "", refused: said });
     else {
       r.error = said;
-      if (before) cameHomeSchedule(name);
+      if (before || r.recheck) cameHomeSchedule(name);
     }
     cameHomeRepaint(name);
     return;
   }
   if (seq !== r.seq) return; // a newer reload is the answer
-  Object.assign(r, { busy: false, order, error: "", refused: "", data: d && typeof d === "object" ? d : null });
+  Object.assign(r, { busy: false, recheck: false, order, error: "", refused: "", data: d && typeof d === "object" ? d : null });
+  if (r.data) cameHomeLostSettle(name, r.data);
   cameHomeRepaint(name);
   if (r.data && r.data.returning) {
     if (!before) r.since = Date.now();
@@ -530,11 +587,22 @@ async function cameHomeReload(name) {
   }
 }
 
-// cameHomeSchedule: ask again in 3 seconds, unless 5 minutes have gone by or the page moved on.
+// cameHomeSchedule: ask again in 3 seconds, unless 5 minutes have gone by. Also with the page closed or on another repo: when the
+// return ends the sidebar's count and the not-home lines are read again, and nothing else would tell. A phone shows neither.
 function cameHomeSchedule(name) {
   const r = cameHomeRead(name);
   if (Date.now() - r.since > CAME_HOME_POLL_MAX_MS) return;
-  r.timer = setTimeout(() => { if (cameHomeShown(name)) cameHomeReload(name); }, CAME_HOME_POLL_MS);
+  r.timer = setTimeout(() => { if (typeof chPhone === "function" && !chPhone()) cameHomeReload(name); }, CAME_HOME_POLL_MS);
+}
+
+// cameHomeStarted: a return of this project was started: follow it to its end, then read what it changed.
+async function cameHomeStarted(name) {
+  await cameHomeReload(name);
+  // A return that finished before the first look never shows "returning": the profile list still says what it said.
+  const now = cameHomeRead(name).data;
+  if (now && now.returning) return;
+  if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
+  cameHomeRecount();
 }
 
 // cameHomeBringHome: start the return for a private copy ("Bring work home now"). The server answers
@@ -562,12 +630,7 @@ function cameHomeBringHome(name, btn, over) {
       return;
     }
     showToast(CAME_HOME_RETURNING);
-    await cameHomeReload(name);
-    // A return that finished before the first look never shows "returning": the profile list still says what it said.
-    const now = cameHomeRead(name).data;
-    if (now && now.returning) return;
-    if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
-    cameHomeRecount();
+    await cameHomeStarted(name);
   };
   return btn ? withPending(btn, "Starting…", run) : run();
 }
@@ -618,17 +681,27 @@ async function cameHomeDelete(name, entries, btn) {
     try {
       const r = await api("/api/profiles/" + encodeURIComponent(name) + "/delete-branches", {
         method: "POST",
+        timeoutMs: CAME_HOME_DELETE_MS,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ branches: list.map((e) => ({ branch: e.branch, tip: e.tip })) }),
       });
       const done = r && Array.isArray(r.deleted) ? r.deleted.length : 0;
       showToast((done > 0 ? "Deleted " + cameHomePlural(done, " box/* branch", " box/* branches") : "Nothing deleted") + cameHomeKeptText(r && r.kept));
     } catch (e) {
-      showToast("Delete failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
+      if (cameHomeNoAnswer(e)) cameHomeAskUntilRead(name);
+      showToast(cameHomeDeleteError(e, n === 1 ? "The branch" : "The branches"), { error: true });
     }
     await Promise.all([cameHomeReload(name), cameHomeRecount()]);
   };
   return btn ? withPending(btn, "Deleting…", run) : run();
+}
+
+// cameHomeDeleteError: what a delete that did not say "deleted" is reported as. "failed" only when the server said so: with no answer
+// the branch may be gone, and a 503 is the server's own sentence, which may say the same.
+function cameHomeDeleteError(e, what) {
+  if (cameHomeNoAnswer(e)) return "No answer from CuliBox. " + what + " may have been deleted; the list is read again.";
+  const said = e.message || "unknown error";
+  return e.status === 503 ? said : "Delete failed: " + said;
 }
 
 // cameHomeDiscardAsk: the one question before a branch that is not merged is deleted. It says what is lost and does not promise a
@@ -648,24 +721,33 @@ function cameHomeDiscardAsk(r) {
 
 // cameHomeDiscard: delete one box/* branch that is not merged into the base. The POST carries the tip the page showed when the
 // question was asked (r is that row), so commits that come home while it is open are never deleted unseen: the server answers
-// "moved". onBusy(on) marks the row while the server works. After any answer the list and the count are read again.
+// "moved". onBusy(on) marks the row while the server works. After any answer, and after none, the list and the count are read again; the
+// row waits for the list only, as the count looks at every repo.
 async function cameHomeDiscard(name, r, onBusy) {
   if (!r.tip || (await askChoice(cameHomeDiscardAsk(r))) !== "confirm") return;
+  const id = name + " " + r.branch;
+  const again = cameHomeLost.delete(id);
   onBusy(true);
   try {
     await api("/api/profiles/" + encodeURIComponent(name) + "/discard-branch", {
       method: "POST",
+      timeoutMs: CAME_HOME_DELETE_MS,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ branch: r.branch, tip: r.tip }),
     });
     showToast("Deleted " + r.name);
   } catch (e) {
     const code = e && e.code;
-    if (code === "moved") showToast(CAME_HOME_MOVED, { error: true });
+    if (cameHomeNoAnswer(e)) {
+      cameHomeLost.set(id, { branch: r.branch, tip: r.tip, order: cameHomeOrder });
+      cameHomeAskUntilRead(name);
+    }
+    if (code === "moved") showToast(again ? CAME_HOME_MOVED_OR_GONE : CAME_HOME_MOVED, { error: true });
     else if (code === "flagged") showToast(CAME_HOME_FLAGGED, { error: true, link: { label: "Review", run: () => cameHomeOpenFlags(name, r) } });
-    else showToast("Delete failed: " + ((e && e.message) || "unknown error"), { error: true });
+    else showToast(cameHomeDeleteError(e, r.name), { error: true });
   }
-  await Promise.all([cameHomeReload(name), cameHomeRecount()]);
+  cameHomeRecount();
+  await cameHomeReload(name);
   onBusy(false);
 }
 

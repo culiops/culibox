@@ -526,6 +526,8 @@ async function accBringHomeRequest(s) {
     return;
   }
   showToast("Bringing work home\u2026");
+  // When it ends, the sidebar's count and the not-home lines are read again. A phone shows neither.
+  if (typeof cameHomeStarted === "function" && !mobileActive(window.innerWidth)) cameHomeStarted(s.agent);
 }
 
 // accBringHome: "Bring work home now" for a clone session. aria-disabled (never [disabled], as accBtn) while its own

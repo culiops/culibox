@@ -30,6 +30,11 @@ class PNode extends EvNode {
   getClientRects() { return [1]; }
   before(c) { this.parent.insertBefore(c, this); }
   replaceWith(c) { this.parent.insertBefore(c, this); this.remove(); }
+  // The browser moves the focus to <body>: a click on empty space.
+  blurAway() {
+    this.doc.focused = null;
+    this.dispatchEvent({ type: "focusout", bubbles: true, relatedTarget: null });
+  }
   scrollIntoView(o) { this.scrolled = o; }
   focus(o) {
     if (this.disabled || !this.doc.body.contains(this)) return;
@@ -37,7 +42,9 @@ class PNode extends EvNode {
     super.focus(o);
     if (was !== this) {
       if (was && was !== this.doc.body) was.dispatchEvent({ type: "focusout", bubbles: true, relatedTarget: this });
-      this.dispatchEvent({ type: "focusin", bubbles: true, relatedTarget: was });
+      const e = { type: "focusin", bubbles: true, relatedTarget: was };
+      this.dispatchEvent(e);
+      for (const fn of this.doc.ev.focusin || []) fn(e);
     }
   }
   // A click runs the document's listeners first (the page's click-away one is a capture listener), then the element's.
@@ -93,7 +100,7 @@ function chPage(o) {
   const at = HTML.indexOf('<dialog id="camehome-page"');
   const dlg = parse(doc, HTML.slice(at, HTML.indexOf("</dialog>", at) + 9));
   const mk = (tag, id, hidden) => { const n = new PNode(tag, doc); n.id = id; n.hidden = !!hidden; return n; };
-  doc.body.append(mk("div", "side-notices", true), mk("div", "page-host", true), dlg, mk("dialog", "handback-modal"));
+  doc.body.append(mk("div", "side-notices", true), mk("div", "page-host", true), dlg, mk("dialog", "handback-modal"), mk("dialog", "ask-modal"));
   const timers = [];
   const box = {
     document: doc, console, Promise, JSON, Math, Set, Map, WeakMap,
@@ -126,7 +133,7 @@ function chPage(o) {
   box.Date = opt.Date || Date;
   const ctx = vm.createContext(box);
   // Top-level const and let are not properties of the context: a test reads them with run().
-  for (const f of ["kitmenu.js", "handbackmodel.js", "workhome.js", "camehome.js", "keptview.js", "camehomepage.js", "pagehost.js", "sidenotices.js", "safetyhome.js"]) {
+  for (const f of ["kitmenu.js", "handbackmodel.js", "workhome.js", "camehome.js", "keptview.js", "camehomepage.js", "pagehost.js", "sidenotices.js", "safetyhome.js", "linktrust.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   const run = (code) => new vm.Script(code).runInContext(ctx);

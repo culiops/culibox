@@ -206,6 +206,19 @@ test("the clone block (U5): the unsent-commits button POSTs the profile's fast-f
   assert.deepStrictEqual(p.box.toasts, [["Bringing work home\u2026", false]]);
 });
 
+test("the clone block: a return started here is asked after, so the count and the not-home lines follow it; a refused one, or a phone, asks nothing", async () => {
+  const run = async (over) => {
+    const read = [];
+    const p = await mount(cloneBox({ clone: { head_in_host: false } }), null, Object.assign({ sessionNotHomeLine: () => "", api: homeApi([]), cameHomeStarted: async (n) => { read.push(n); } }, over));
+    homeBtn(p.host).onclick();
+    await tick();
+    return read;
+  };
+  assert.deepStrictEqual(await run({}), ["claude"]);
+  assert.deepStrictEqual(await run({ api: homeApi([], refuse(409, "busy")) }), []);
+  assert.deepStrictEqual(await run({ mobileActive: () => true }), []);
+});
+
 test("the clone block (U5): commits the host does not have draw the button with no not-home line", async () => {
   const p = await mount(cloneBox({ clone: { head_in_host: false, branch: "feat", base: "main", ahead: 2 } }), null, { sessionNotHomeLine: () => "" });
   assert.ok(homeBtn(p.host), "head_in_host === false is enough");

@@ -10,6 +10,8 @@ const { chPage, settle } = require("./chpage.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+// Nodes are compared by identity: a failing strictEqual would print the whole page, which takes minutes.
+const same = (a, b, msg) => assert.ok(a === b, msg || "another node");
 const texts = (nodes) => Array.from(nodes).map((n) => n.textContent);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
@@ -116,6 +118,52 @@ test("a repo that could not be read shows the server's sentence, and no fold or 
   assert.deepStrictEqual(texts(t.cls("ch-msg")), ["<b>no base</b>"], "a search does not say 'No branch matches' of a list that was never read");
 });
 
+test("both folds on one page: the focus stays on the one that was pressed", async () => {
+  const t = make({ branches: { p: ANS(many(8), { deleted: Array.from({ length: 7 }, (_, i) => ({ branch: "d" + i, tip: "t" + i, at: "" })) }) } });
+  await t.open("p");
+  for (const label of ["7 deleted", "Older", "7 deleted", "Older"]) {
+    t.fold(label).focus();
+    t.fold(label).click();
+    same(t.doc.activeElement, t.fold(label), label);
+  }
+});
+
+test("Older says when its newest branch last changed, with the year when it is not this one, and nothing for a date it does not know", async () => {
+  const year = new Date().getFullYear();
+  const say = async (when) => {
+    const t = make({ branches: { p: ANS([...many(5), B(6, { when }), B(7, { when: 1 })]) } });
+    await t.open("p");
+    return t.cls("ch-meta", t.fold("Older"))[0].textContent;
+  };
+  const sec = (y, m, d) => new Date(y, m, d, 12).getTime() / 1000;
+  const day = (y, m, d, o) => new Date(y, m, d, 12).toLocaleDateString(undefined, Object.assign({ month: "short", day: "numeric" }, o));
+  assert.strictEqual(await say(sec(year, 0, 1)), "2 branches, last change before " + (new Date() < new Date(year, 0, 1, 12) ? day(year, new Date().getMonth(), new Date().getDate()) : day(year, 0, 1)));
+  assert.strictEqual(await say(sec(year - 1, 11, 9)), "2 branches, last change before " + day(year - 1, 11, 9, { year: "numeric" }));
+  for (const bad of [undefined, 0, -4, "x", 1e20]) assert.strictEqual(await say(bad), "2 branches", String(bad));
+  const now = new Date();
+  assert.strictEqual(await say(sec(year + 3, 5, 1)), "2 branches, last change before " + day(now.getFullYear(), now.getMonth(), now.getDate()), "a date ahead of the clock is today, as on the row");
+});
+
+test("every branch left out for its name: the line that says so, and no empty card", async () => {
+  const t = make({ branches: { p: ANS([], { skipped: 2 }) } });
+  await t.open("p");
+  assert.strictEqual(t.cls("ch-card").length, 0);
+  assert.deepStrictEqual(texts(t.cls("ch-status")), ["2 box/* branches with names CuliBox does not use are not listed."]);
+});
+
+test("a list that could not be read again has its own Try again", async () => {
+  let fail = false;
+  const t = make({ branches: { p: () => { if (fail) throw new Error("boom"); return ANS(many(1)); } } });
+  await t.open("p");
+  fail = true;
+  await t.reload();
+  assert.deepStrictEqual(texts(t.cls("ch-err")), ["Could not read the branches again: boom"]);
+  fail = false;
+  t.btn("Try again").click();
+  await settle();
+  assert.deepStrictEqual([t.cls("ch-err").length, t.btn("Try again")], [0, undefined]);
+});
+
 // --- search ----------------------------------------------------------------------------------------------------
 
 test("search looks through every branch the page knows, opens no fold, and says when none matches", async () => {
@@ -195,6 +243,23 @@ test("the menu's keyboard: focus goes in, the arrows step over what is off, Esc 
   t.openMenu("b1");
   t.key(t.menu(), "Tab");
   assert.strictEqual(t.menu(), null);
+});
+
+test("a branch that is checked out says so on its row, where no key press or pointer is needed to read it", async () => {
+  const t = make({ branches: { p: ANS([B(1, { checked_out: true }), B(2)]) } });
+  await t.open("p");
+  assert.deepStrictEqual([1, 2].map((n) => t.cls("ch-meta", t.row("b" + n))[0].textContent), ["1 commit · checked out in your repo", "1 commit"]);
+});
+
+test("the window crossing to a phone's width closes the menu", async () => {
+  const t = make({ branches: { p: ANS(many(1)) } });
+  t.run("chStart()");
+  await t.open("p");
+  t.openMenu("b1");
+  t.box.innerWidth = 600;
+  assert.ok(t.box.media.length > 0);
+  t.box.media.forEach((fn) => fn());
+  same(t.menu(), null, "the menu is still there");
 });
 
 test("one menu at a time; a second press, a click elsewhere, a resize and closing the page close it", async () => {
@@ -323,6 +388,52 @@ test("an open folder in Kept from boxes survives a search and a read that brings
   assert.strictEqual(t.cls("pfv-kept-tree").length, 1);
 });
 
+test("a Not home card that changes under the focus keeps it on its title, never on an Overwrite", async () => {
+  const t = make({ profiles: [{ name: "p", clone_of: "/r", not_home: NOTHOME([{ branch: "c", reason: "not-ff" }]) }], branches: { p: ANS([]) } });
+  await t.open("p", { at: "nothome" });
+  const title = () => t.cls("ch-h", t.cls("ch-nh")[0])[0];
+  same(t.doc.activeElement, title());
+  const read = (branches) => { t.box.profiles = [{ name: "p", clone_of: "/r", not_home: NOTHOME(branches) }]; t.run("chProfiles()"); };
+  read([{ branch: "a", reason: "not-ff" }, { branch: "c", reason: "not-ff" }]);
+  same(t.doc.activeElement, title());
+  // On a branch's own button it stays with that branch, and goes to the title when the branch is gone.
+  t.btn("Overwrite box/c…").focus();
+  read([{ branch: "b", reason: "not-ff" }, { branch: "a", reason: "not-ff" }, { branch: "c", reason: "not-ff" }]);
+  same(t.doc.activeElement, t.btn("Overwrite box/c…"));
+  read([{ branch: "b", reason: "not-ff" }, { branch: "a", reason: "not-ff" }]);
+  same(t.doc.activeElement, title());
+});
+
+test("focus that left the page is not pulled back into the list; focus in the question or the menu is not a leaving", async () => {
+  let list = many(3);
+  const t = make({ branches: { p: () => ANS(list) } });
+  await t.open("p");
+  const side = t.doc.createElement("button");
+  t.doc.body.append(side);
+  const change = async () => { list = list.map((b) => Object.assign({}, b, { ahead: b.ahead + 1 })); await t.reload(); };
+  const at = () => t.row("b1").contains(t.doc.activeElement);
+  t.ctl("more", t.row("b1")).focus();
+  side.focus();
+  side.blurAway();
+  await change();
+  same(t.doc.activeElement, t.doc.body, "the sidebar, then empty space");
+  // The menu, then empty space.
+  t.openMenu("b1");
+  t.doc.activeElement.blurAway();
+  t.dlg.click();
+  await change();
+  same(t.doc.activeElement, t.doc.body, "the menu, then empty space");
+  // The question took the focus and its opener was drawn again meanwhile.
+  t.ctl("more", t.row("b1")).focus();
+  const cancel = t.doc.createElement("button");
+  t.el("ask-modal").append(cancel);
+  cancel.focus();
+  await change();
+  cancel.blurAway();
+  await change();
+  assert.ok(at(), "the question closed: back on the row");
+});
+
 // --- not home --------------------------------------------------------------------------------------------------
 
 const NH = [{ branch: "a", reason: "off" }, { branch: "c", reason: "not-ff" }, { branch: "r", reason: "refused", overridable: true, detail: "clone fetch: refusing r: no" }, { branch: "k", reason: "checked-out" }];
@@ -424,6 +535,32 @@ test("two copies: the branches once, a Not home card and a Kept from boxes per p
   assert.deepStrictEqual(t.box.posts.map((x) => x[0]), ["/api/profiles/a/bring-home", "/api/profiles/b/bring-home"]);
 });
 
+test("two copies that say the same: every read keeps every row, and a press outstanding on one", async () => {
+  const list = () => ANS([...many(7)], { on_base: [{ branch: "m", tip: "1", how: "merged" }, { branch: "s", tip: "2", how: "same-changes" }], deleted: [{ branch: "d", tip: "3", at: "" }] });
+  const t = make({ profiles: TWO(), branches: { a: list, b: list }, post: () => new Promise(() => {}) });
+  await t.open("a");
+  const nodes = t.btns();
+  t.btn("Bring it back").click();
+  t.openMenu("b2");
+  const item = t.doc.activeElement;
+  for (const n of ["a", "b", "a"]) {
+    await t.reload(n);
+    assert.deepStrictEqual(t.btns().map((b, i) => b === nodes[i]), nodes.map(() => true), n);
+    same(t.doc.activeElement, item);
+  }
+  assert.strictEqual(t.btn("Bring it back").disabled, true);
+});
+
+test("two copies: what is pressed goes to the copy whose list is on screen", async () => {
+  const t = make({ profiles: TWO(), branches: { a: ANS(many(1)), b: ANS(many(1)) } });
+  await t.open("a");
+  await t.reload("a");
+  t.ctl("review", t.row("b1")).click();
+  await t.reload("b");
+  t.ctl("review", t.row("b1")).click();
+  assert.deepStrictEqual(t.box.opened.map((o) => o.profile), ["a", "b"]);
+});
+
 test("two copies: a return of the one that is not on top is shown and polled by its own name", async () => {
   let ret = true;
   const t = make({ profiles: TWO().map((p) => ({ name: p.name, clone_of: p.clone_of })), branches: { a: ANS(many(1)), b: () => ANS(many(1), { returning: ret }) } });
@@ -505,6 +642,26 @@ test("the picker: every repo with work or an error, the shown one always; pickin
   await settle();
   assert.deepStrictEqual([t.names().length, t.el("camehome-q").value], [5, ""]);
   assert.strictEqual(t.el("camehome-desc").textContent.endsWith("Project: b"), true);
+});
+
+test("a late answer of the repo that was left in the picker is not painted on the new one", async () => {
+  let late;
+  const t = make({ profiles: THREE, repos: [REPO(["a"], 1), REPO(["b"], 1)], branches: { a: () => new Promise((r) => { late = r; }), b: ANS([B(9)]) } });
+  await t.run("chCountRead()");
+  await t.open("a");
+  t.el("camehome-repo").value = "b";
+  t.el("camehome-repo").dispatchEvent({ type: "change" });
+  await settle();
+  late(ANS(many(3)));
+  await settle();
+  assert.deepStrictEqual(t.names(), ["box/b9"]);
+  assert.ok(t.el("camehome-desc").textContent.endsWith("Project: b"));
+  // Its return is still followed, so it may be read after the new one too.
+  const again = t.reload("a");
+  late(ANS(many(3)));
+  await again;
+  t.run("chPaint()"); // whatever paints next
+  assert.deepStrictEqual(t.names(), ["box/b9"]);
 });
 
 test("the page pressed again: the repo on screen stays while it has work, and another one with work takes its place when not", async () => {
@@ -656,6 +813,19 @@ test("the count is read at load, when a return ends or a copy's session goes, ev
   t.doc.ev.visibilitychange.forEach((fn) => fn());
   await settle();
   assert.strictEqual(t.reads("came-home"), 5);
+});
+
+test("a private copy that is new, renamed or gone reads the count again; any other read of the profile list does not", async () => {
+  const t = make({ profiles: THREE, repos: [REPO(["a"], 5)] });
+  t.run("chProfiles()");
+  await settle();
+  const base = t.reads("came-home");
+  const after = async (list) => { t.box.profiles = list; t.run("chProfiles()"); await settle(); return t.reads("came-home") - base; };
+  assert.strictEqual(await after(THREE.map((p) => Object.assign({}, p, { not_home: NOTHOME(NH) }))), 0);
+  assert.strictEqual(await after([...THREE, { name: "plain2" }]), 0, "not a private copy");
+  assert.strictEqual(await after(THREE.slice(1)), 1, "gone");
+  assert.strictEqual(await after([{ name: "b2", clone_of: "/b" }, ...THREE.slice(2)]), 2, "renamed");
+  assert.strictEqual(await after([{ name: "b2", clone_of: "/other" }, ...THREE.slice(2)]), 3, "another repo");
 });
 
 test("a return that ends while the page is open brings its branches onto it", async () => {

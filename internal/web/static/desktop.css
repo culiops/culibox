@@ -4257,7 +4257,7 @@
   #page-host > #camehome-page.as-page .ch-own { height: auto; margin-top: 6px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
   #page-host > #camehome-page.as-page .ch-msg { margin: 0; padding: 12px 16px; font-size: var(--t-md); overflow-wrap: anywhere; }
   #page-host > #camehome-page.as-page .ch-status { margin: 0 0 8px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
-  #page-host > #camehome-page.as-page .ch-status.ch-err { color: var(--red); }
+  #page-host > #camehome-page.as-page .ch-again { margin-left: 8px; }
   /* Kept from boxes brings the project page's card and links with it (keptview.js draws both). */
   #page-host > #camehome-page.as-page .pfv-kept:not(:empty) { margin-bottom: 12px; }
   #page-host > #camehome-page.as-page .pfv-kept .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; overflow-wrap: anywhere; }

@@ -20,7 +20,7 @@ const CH_COUNT_MS = 5 * 60 * 1000;
 // profile: the project the page was opened for ("" before one is known). gone: the deleted branches' fold as a person set it, null
 // while nobody has. at: a project whose Not home card is to be scrolled to once it is drawn.
 const chState = { profile: "", q: "", older: false, gone: null, at: "" };
-const chBusy = new Set(); // the branches being deleted, as repo + " " + branch
+const chBusy = new Set(); // the branches being deleted, as project + " " + branch
 let chMenu = null; // {branch, el, btn, key}
 let chLast = null; // the page's control that last had the focus
 let chWired = false;
@@ -48,6 +48,9 @@ function chCopies(name) {
   return chClones().filter((p) => p.name === name || known.includes(p.name) || p.clone_of === view.clone_of).map((p) => p.name);
 }
 const chNames = () => chCopies(chState.profile);
+// chSrc: the copy whose list is on screen. Two copies of one repo answer in turn, so this is asked for at a press and is never part of
+// a row's key: a row that says the same stays, with its focus and its pending button.
+const chSrc = () => cameHomeNewest(chNames());
 
 // chPick: the project to show when none was asked for: the repo with the newest waiting branch, else a copy with work not home, else
 // a repo that could not be read (its error is on the page), else any copy.
@@ -109,8 +112,13 @@ function chGo(name) {
   chReadAll();
 }
 
-// chProfiles: the profile list was read again (app.js). Not home comes from it; a project that is gone leaves the page to another.
+// chProfiles: the profile list was read again (app.js). Not home comes from it; a project that is gone leaves the page to another. The
+// count names the private copies, so it is read again when they are others. (The first list is not news: chStart reads the count.)
+let chCloneSet = null;
 function chProfiles() {
+  const set = JSON.stringify(chClones().map((p) => [p.name, p.clone_of]).sort());
+  if (chCloneSet !== null && set !== chCloneSet) chCountRead();
+  chCloneSet = set;
   if (chOpen() && chState.profile && !chView(chState.profile)) chGo(chPick());
   else chPaint();
 }
@@ -169,11 +177,13 @@ function chWhere(root, node) {
 function chRefocus(root, was) {
   const now = document.activeElement;
   if (!was || (now && now !== document.body && now !== document.documentElement)) return;
-  const usable = (row) => (row ? Array.from(row.querySelectorAll("button")).filter((b) => !b.disabled) : []);
+  const usable = (row) => (row ? Array.from(row.querySelectorAll('button, [data-ctl="title"]')).filter((b) => !b.disabled) : []);
+  // A card's title before its buttons: an Enter that was meant for a control that is gone must not press another one.
+  const any = (row) => usable(row).find((b) => b.dataset.ctl === "title") || usable(row)[0];
   const rows = chRows(root);
   const same = rows.find((r) => r.dataset.chId === was.id);
-  const to = usable(same).find((b) => (b.dataset.ctl || "") === was.ctl) || usable(same)[0]
-    || usable(rows[was.at])[0] || usable(rows[was.at - 1])[0] || chEl("camehome-title");
+  const to = usable(same).find((b) => (b.dataset.ctl || "") === was.ctl) || any(same) || any(rows[was.at]) || any(rows[was.at - 1])
+    || chEl("camehome-title");
   to.focus({ preventScroll: true });
 }
 
@@ -186,11 +196,13 @@ function chPaint() {
   const src = cameHomeNewest(names);
   const model = src ? cameHomeModel(cameHomeReads.get(src).data) : null;
   const q = chState.q.trim().toLowerCase();
+  const list = q ? chFound(src, model, q) : chListItems(names, src, model);
   chHead(names, model);
   chSync(root, [
     ...(q ? [] : chHomeItems(names)),
-    { id: "list", key: "list", make: () => chCard("Branches waiting"), update: (el) => chSync(el, q ? chFound(src, model, q) : chListItems(names, src, model)) },
-    ...(q || !model ? [] : [...chOlderItems(src, model), ...chBaseItems(src, model), ...chGoneItems(src, model, names)]),
+    // Every branch may have been left out for its name: a line under the list says so, and there is no card to draw.
+    ...(list.length ? [{ id: "list", key: "list", make: () => chCard("Branches waiting"), update: (el) => chSync(el, list) }] : []),
+    ...(q || !model ? [] : [...chOlderItems(src, model), ...chBaseItems(src, model), ...chGoneItems(model)]),
     // Kept from boxes is hidden, not dropped, while a search is on: a folder someone opened stays open.
     ...names.map((n) => ({
       id: "kept " + n, key: String(names.length > 1), make: () => keptHost(n, names.length > 1 ? n : ""),
@@ -259,32 +271,34 @@ function chHomeItems(names) {
 
 // chRowItem: one waiting branch. The handlers keep the row they were drawn from: a changed tip is a changed key, so a new row.
 function chRowItem(src, r) {
-  const of = cameHomeRepo(src);
-  const busy = chBusy.has(of + " " + r.branch);
+  const busy = chIsBusy(r), lost = cameHomeLostState(chNames(), src, r);
+  const sel = { branch: r.branch, get profile() { return chSrc(); }, get of() { return cameHomeRepo(chSrc()); } };
+  const review = () => openHandback({ profile: sel.profile, branch: sel.branch, of: sel.of });
   return {
-    id: "row " + r.branch, key: JSON.stringify([src, of, busy, r]),
+    id: "row " + r.branch, key: JSON.stringify([busy, lost, r]),
     make: () => cameHomeRow(r, {
-      profile: src, of, busy,
-      onReview: () => openHandback({ profile: src, branch: r.branch, of }),
+      sel, busy, lost,
+      onReview: review,
       // The edited scripts: a branch with a hand-back record is read by its record, one without at the branch.
-      onBranch: () => openHandback(r.record ? r.record : { profile: src, branch: r.branch, of }),
+      onBranch: () => (r.record ? openHandback(r.record) : review()),
+      onDelete: chDiscard,
       onMore: (_, btn) => chMenuToggle(r.branch, btn),
     }),
   };
 }
 
 function chSameItem(src, r) {
-  const busy = chBusy.has(cameHomeRepo(src) + " " + r.branch);
+  const busy = chIsBusy(r), lost = cameHomeLostState(chNames(), src, r);
   return {
-    id: "same " + r.branch, key: JSON.stringify([src, busy, r]),
-    make: () => cameHomeSameRow(r, { busy, onDelete: () => chDiscard(src, r), onFlags: () => cameHomeOpenFlags(src, r) }),
+    id: "same " + r.branch, key: JSON.stringify([busy, lost, r]),
+    make: () => cameHomeSameRow(r, { busy, lost, onDelete: chDiscard, onFlags: () => cameHomeOpenFlags(chSrc(), r) }),
   };
 }
 
-function chGoneItem(src, r, names) {
+function chGoneItem(r) {
   return {
-    id: "gone " + r.id, key: JSON.stringify([src, names, r]),
-    make: () => cameHomeDeletedRow(r, { onBack: (_, btn) => cameHomeBringBack(src, r, btn, names) }),
+    id: "gone " + r.id, key: JSON.stringify(r),
+    make: () => cameHomeDeletedRow(r, { onBack: (_, btn) => cameHomeBringBack(chSrc(), r, btn, chNames()) }),
   };
 }
 
@@ -332,10 +346,13 @@ function chOlderItems(src, model) {
   const older = model.error ? [] : model.rows.slice(CH_NEWEST);
   if (!older.length) return [];
   const toggle = () => { chState.older = !chState.older; chPaint(); };
+  // The newest of them: the list is newest first.
+  const day = cameHomeDay(older[0].when);
+  const note = (older.length === 1 ? "1 branch" : older.length + " branches") + (day ? ", last change before " + day : "");
   return [{
     id: "older", key: "older", make: () => chCard("Older branches"),
     update: (el) => chSync(el, [
-      chFold("fold", "Older", older.length === 1 ? "1 branch" : older.length + " branches", chState.older, toggle),
+      chFold("older fold", "Older", note, chState.older, toggle),
       ...(chState.older ? older.map((r) => chRowItem(src, r)) : []),
     ]),
   }];
@@ -350,8 +367,8 @@ function chBaseItems(src, model) {
     update: (el) => chSync(el, [
       { id: "title", key: b.title, make: () => cameHomeMk("h2", "ch-h ch-cardhead", b.title) },
       ...(b.merged ? [{
-        id: "merged", key: JSON.stringify([src, b.merged]),
-        make: () => cameHomeMerged(b.merged, { onDeleteMerged: (entries, btn) => cameHomeDelete(src, entries, btn) }),
+        id: "merged", key: JSON.stringify(b.merged),
+        make: () => cameHomeMerged(b.merged, { onDeleteMerged: (entries, btn) => cameHomeDelete(chSrc(), entries, btn) }),
       }] : []),
       ...b.same.map((r) => chSameItem(src, r)),
     ]),
@@ -360,7 +377,7 @@ function chBaseItems(src, model) {
 
 // chGoneItems: the branches a person deleted. A short list is open: "1 deleted branch is not brought back" is news to someone who
 // expected it home, and the way back should be in sight.
-function chGoneItems(src, model, names) {
+function chGoneItems(model) {
   const g = model.deleted;
   if (!g.rows.length && !g.error) return [];
   const open = chState.gone === null ? g.rows.length <= CH_NEWEST : chState.gone;
@@ -368,8 +385,8 @@ function chGoneItems(src, model, names) {
   return [{
     id: "gone", key: "gone", make: () => chCard("Deleted branches"),
     update: (el) => chSync(el, [
-      ...(g.rows.length ? [chFold("fold", g.title, "", open, toggle)] : []),
-      ...(open ? g.rows.map((r) => chGoneItem(src, r, names)) : []),
+      ...(g.rows.length ? [chFold("gone fold", g.title, "", open, toggle)] : []),
+      ...(open ? g.rows.map(chGoneItem) : []),
       ...(g.error ? [chMsg("error", g.error, true)] : []),
     ]),
   }];
@@ -385,7 +402,7 @@ function chFound(src, model, q) {
     ...model.rows.filter(hit).map((r) => chRowItem(src, r)),
     ...model.onBase.same.filter(hit).map((r) => chSameItem(src, r)),
     ...merged.map((r) => ({ id: "merged " + r.branch, key: r.branch, make: () => chPlainRow(r.name, "Merged into " + model.base + ".") })),
-    ...model.deleted.rows.filter(hit).map((r) => chGoneItem(src, r, chNames())),
+    ...model.deleted.rows.filter(hit).map(chGoneItem),
   ];
   return out.length ? out : [chMsg("nomatch", "No branch matches.")];
 }
@@ -408,7 +425,16 @@ function chStatusItems(names, src, model) {
   if (!model) return [];
   const out = model.status.map((t, i) => chLine("status " + i, "ch-status", t));
   const bad = names.map((n) => cameHomeReads.get(n)).find((r) => r && r.error);
-  if (bad) out.push(chLine("stale", "ch-status ch-err", "Could not read the branches again: " + bad.error));
+  if (bad) {
+    out.push({
+      id: "stale", key: bad.error,
+      make: () => {
+        const p = cameHomeMk("p", "ch-status");
+        p.append(cameHomeMk("span", "ch-err", "Could not read the branches again: " + bad.error), cameHomeBtn("Try again", "btn btn-sm ch-again", "Try again", chReadAll));
+        return p;
+      },
+    });
+  }
   return out;
 }
 
@@ -441,6 +467,7 @@ function chMenuToggle(branch, btn) {
     } else if (e.key === "Tab") chMenuClose(true);
     else kitMenuKeys(el, e);
   };
+  el.addEventListener("focusout", chFocusLeft);
   document.body.appendChild(el);
   chMenu = { branch, el, btn, key: "" };
   chPaint(); // fills it from the row of now
@@ -472,9 +499,8 @@ function chMenuSync(model) {
   }
   chMenu.btn = btn;
   btn.setAttribute("aria-expanded", "true");
-  const src = cameHomeNewest(chNames());
-  const items = cameHomeMenuItems(r, { onFlags: () => cameHomeOpenFlags(src, r), onCopy: cameHomeCopy, onDelete: () => chDiscard(src, r) });
-  const key = JSON.stringify([src, r, items]);
+  const items = cameHomeMenuItems(r, { onFlags: () => cameHomeOpenFlags(chSrc(), r), onCopy: cameHomeCopy, onDelete: chDiscard });
+  const key = JSON.stringify([r, items]);
   if (chMenu.key !== key) {
     chMenu.key = key;
     const rows = Array.from(chMenu.el.querySelectorAll(".menu-item"));
@@ -508,10 +534,12 @@ function chMenuPlace() {
   el.style.left = Math.max(8, Math.min((r.right || r.left || 0) - w, window.innerWidth - w - 8)) + "px";
 }
 
+const chIsBusy = (r) => chNames().some((n) => chBusy.has(n + " " + r.branch));
+
 // chDiscard: delete one branch (camehome.js asks and tells); its row says so while the server works.
-function chDiscard(src, r) {
-  const id = cameHomeRepo(src) + " " + r.branch;
-  if (chBusy.has(id)) return;
+function chDiscard(r) {
+  if (chIsBusy(r)) return;
+  const src = chSrc(), id = src + " " + r.branch;
   return cameHomeDiscard(src, r, (on) => {
     if (on) chBusy.add(id);
     else chBusy.delete(id);
@@ -524,6 +552,19 @@ function chDiscard(src, r) {
 function chSearch(q) {
   chState.q = q;
   if (chEl("camehome-q").value !== q) chEl("camehome-q").value = q;
+}
+
+// chFocusCame: the page's control that has the focus is remembered, for when a repaint takes it away. Focus that goes elsewhere (the
+// sidebar, a session) is not: a later repaint must not pull it back. The menu, the question and the review were opened from a row and
+// give the focus back to it, so going there is not leaving.
+function chFocusCame(e) {
+  if (chEl(CH_ID).contains(e.target)) chLast = chWhere(chEl("camehome-body"), e.target);
+  else if (!(chMenu && chMenu.el.contains(e.target)) && !["ask-modal", "handback-modal"].some((id) => chEl(id) && chEl(id).contains(e.target))) chLast = null;
+}
+
+// chFocusLeft: focus that goes nowhere because the user clicked on an empty place is not lost; a removed or disabled control's is.
+function chFocusLeft(e) {
+  if (!e.relatedTarget && e.target.isConnected && !e.target.disabled) chLast = null;
 }
 
 // chWire: the static controls' listeners, once.
@@ -544,9 +585,8 @@ function chWire() {
   const bring = chEl("camehome-bring");
   bring.addEventListener("click", () => cameHomeBringHome(chState.profile, bring));
   chEl("camehome-body").addEventListener("scroll", chMenuPlace);
-  dlg.addEventListener("focusin", (e) => { chLast = chWhere(chEl("camehome-body"), e.target); });
-  // Focus that leaves for nowhere because the user clicked on the page's background is not lost; a removed or disabled control's is.
-  dlg.addEventListener("focusout", (e) => { if (!e.relatedTarget && e.target.isConnected && !e.target.disabled) chLast = null; });
+  document.addEventListener("focusin", chFocusCame);
+  dlg.addEventListener("focusout", chFocusLeft);
   dlg.addEventListener("close", () => { chGen++; chLast = null; chState.at = ""; chMenuClose(false); });
   window.addEventListener("resize", () => chMenuClose(false));
   document.addEventListener("click", (e) => {
