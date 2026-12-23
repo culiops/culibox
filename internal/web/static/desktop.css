@@ -4468,6 +4468,7 @@
   /* The dialog: the head and the foot stay, the list and the form scroll. 100 items are 100 rows. */
   #saved-modal { width: 640px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px); }
   #saved-modal[open] { display: flex; flex-direction: column; }
+  #saved-title:focus { outline: none; } /* holds the focus when the dialog opens; not a control */
   #saved-modal .svl-head { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0 0 4px; }
   #saved-modal .svl-row + .svl-head, #saved-modal .svl-head + .svl-head, #saved-modal .svl-msg + .svl-head { margin-top: 16px; }
   #saved-modal .svl-h { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
