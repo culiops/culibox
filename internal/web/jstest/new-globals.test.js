@@ -47,6 +47,8 @@ const NEW_GLOBALS = {
   // profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   "camehome.js": { cameHomeCount: "function" },
+  // One personal account: the other scripts, app.js and shell.js call these bare.
+  "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
   // lines accesstab.js builds and asks for the preview.
   "accessmodel.js": { mcpLineText: "function", mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function",

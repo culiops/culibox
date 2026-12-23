@@ -26,7 +26,9 @@ function importsNames(files) {
 // An account the list does not carry is not assumed to refuse: the row stays
 // usable rather than lock on a stale list.
 function importsAccountInherits(account, accounts) {
-  const name = account || "default";
+  // A stored name of a combined account reads as default.
+  const canon = typeof acctCanonical === "function" ? acctCanonical : require("./accounts.js").acctCanonical;
+  const name = canon(account || "default", accounts || []);
   const a = (accounts || []).find((x) => x && x.name === name);
   return !a || !!a.inherit_personal;
 }

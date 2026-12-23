@@ -87,7 +87,9 @@ function stoppedNotHomeItems(sessions, ids, lineOf) {
 // account's folder, so /resume finds them only there.
 function stoppedOnNamedAccount(sessions, ids) {
   const want = new Set(ids || []);
-  return (Array.isArray(sessions) ? sessions : []).some((s) => s && want.has(s.id) && !!s.account && s.account !== "default");
+  // A combined account's old name is default: its chats are in ~/.claude like any other.
+  const canon = typeof acctCanonical === "function" ? acctCanonical : require("./accounts.js").acctCanonical;
+  return (Array.isArray(sessions) ? sessions : []).some((s) => s && want.has(s.id) && !!s.account && canon(s.account) !== "default");
 }
 
 // stoppedEndAllOpts(count, notHome, named): the End all confirm (askConfirm's options). The not-home notes are confirmKill's own

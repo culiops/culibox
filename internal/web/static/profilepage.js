@@ -2551,7 +2551,7 @@ function pfvLoginForm(rec, c) {
       if (pfvState.edits[rec.id] === rec && pfvAccountChoices(rec.values.account).map((x) => x.value).join("\n") !== had) pfvRedrawForm(rec);
     }, () => {});
   }
-  const acct = pfvSelect(rec, "account", pfvAccountChoices(v.account), v.account, false, (val) => { v.account = val; pfvChanged(rec, "account"); });
+  const acct = pfvSelect(rec, "account", pfvAccountChoices(v.account), acctPickerValue(v.account), false, (val) => { v.account = val; pfvChanged(rec, "account"); });
   const manage = pfvDrawLink("Manage", "pfv-manage");
   // Leaving for the accounts page asks first when something here has changed.
   manage.onclick = async () => { if (await pfvLeaveGuard("leave")) openSettings("accounts"); };

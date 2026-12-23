@@ -47,7 +47,7 @@ function page(profile, seed, { desktop = true, setItemThrows = false, accounts =
     currentProfile: () => profile,
     spawnWhere: () => ({ runtime: "box", clone: true }),
     updateRuntimeWarning() {},
-    accountsCache: accounts,
+    accountsCache: accounts, acctCanonical: require("../static/accounts.js").acctCanonical,
     localStorage: {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
       setItem: (k, v) => { if (setItemThrows) throw new Error("QuotaExceededError"); store[k] = String(v); },

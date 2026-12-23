@@ -5091,7 +5091,7 @@ function paintPfAccount(value) {
     o.textContent = n === ACCT_DEFAULT ? "default (~/.claude)" : n;
     return o;
   }));
-  sel.value = value || "";
+  sel.value = acctPickerValue(value);
   syncPfAccountWarn();
   paintPfImports();
 }
@@ -7790,6 +7790,12 @@ function paintSpawnAcctHint() {
     const t = document.createElement("span");
     t.textContent = h.text;
     el.append(t, link("Unlock", () => showSpawnUnlock(h.text, { retry: false })));
+    return;
+  }
+  if (h.kind === "combine") {
+    const t = document.createElement("span");
+    t.textContent = h.text;
+    el.append(t, link("Fix", () => { closeDialog("spawn-modal"); acctOpenRow(h.account); }));
     return;
   }
   // The account and the sentence are ONE flex item (the line is a wrapping flex row), so the name does not sit alone on its own line.

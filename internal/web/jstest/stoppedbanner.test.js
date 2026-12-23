@@ -150,7 +150,7 @@ function page(opts) {
     askConfirm: (op) => { box.asked.push(op); return Promise.resolve(box.answer); },
     sessionNotHomeLine: (s) => s.notHome || "",
     notHomeAskLink: (label, profile) => ({ label, profile }),
-    notHomeNote: shellnest.notHomeNote,
+    notHomeNote: shellnest.notHomeNote, acctCanonical: require("../static/accounts.js").acctCanonical,
     killSession: async (id, batch) => {
       box.killed.push(id); box.batches.push(batch);
       const gone = box.goneIds && box.goneIds.includes(id);

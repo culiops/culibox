@@ -483,7 +483,7 @@ const SPAWN_CLAUDE_HOME = "~/.claude";
 // wins over the profile's pin as the name); boxLoginState still reads the profile's OWN pin, so a pinned profile with
 // `default` chosen is never guessed at (it says "" and the row is the bare name). Host: the name, or the ~/.claude text.
 function spawnAccountLine(p, chosen, accounts, host) {
-  const name = String(chosen || p.account || "") || "default";
+  const name = spawnDep("acctCanonical", "./accounts.js")(String(chosen || p.account || "") || "default", accounts);
   if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
   if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
@@ -1003,17 +1003,20 @@ function spawnWsNoteFor(source, count, cwd) {
 //                                            default's own locked token matters to a Host session only once this machine's
 //                                            login has ended;
 //   {kind:"nologin", account, uses}          the account a box would use (`chosen`, any account) has no Claude token; `uses` are the
-//                                            token accounts that would work instead, in list order (never `chosen`).
+//                                            token accounts that would work instead, in list order (never `chosen`);
+//   {kind:"combine", account, text}          a Host session on claude-box while its Combine question is unanswered: the chats
+//                                            of ~/.claude are not in that account's folder.
 // boxlogin.js' boxLoginState is the one rule: it says "" (draw nothing) when the page cannot tell, so a shell, any other agent or a
 // pinned profile whose secrets hide the answer never gets the line. A host /login is no box token, so every account without one is
 // said, not only `default`.
 const SPAWN_ACCT_LOCKED = "This account needs the store unlocked.";
 const SPAWN_ACCT_HOST_LOCKED = "Unlock the store and this session signs in with your box token.";
+const SPAWN_ACCT_COMBINE = "Chats you had outside CuliBox are not listed here.";
 function spawnAcctHint(o) {
   const x = o || {};
   const p = x.profile || {};
   const accounts = Array.isArray(x.accounts) ? x.accounts : [];
-  const chosen = x.chosen || "default";
+  const chosen = spawnDep("acctCanonical", "./accounts.js")(x.chosen || "default", accounts);
   const mine = accounts.find((a) => a && a.name === chosen);
   const inBox = !!x.where && x.where.runtime === "box";
   if (mine && mine.login_state === "token_locked") {
@@ -1024,7 +1027,10 @@ function spawnAcctHint(o) {
       return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
     }
   }
-  if (!inBox) return null;
+  if (!inBox) {
+    // Only the server's claude-box entry carries `combine`.
+    return mine && mine.combine === "offer" && profHasAgentLogin(p) ? { kind: "combine", account: chosen, text: SPAWN_ACCT_COMBINE } : null;
+  }
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, chosen, accounts);
   if (st === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
   if (st !== "none") return null;
