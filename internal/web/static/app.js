@@ -7193,7 +7193,7 @@ function spawnFolderLine() {
   const own = spawnLocalRefusal();
   return wsFolderLine({
     check: spawnWsCheck, on: spawnWsCheckOn(), tier: own ? "box" : spawnCurrentTier(), local: own ? own.reason : "",
-    home: window.HOME_DIR || "", cwd: getCwd(),
+    home: window.HOME_DIR || "", cwd: getCwd(), copy: tierStartLineShown() !== "",
   });
 }
 function setSpawnWsCheck(check) {
