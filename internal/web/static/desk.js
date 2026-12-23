@@ -34,6 +34,7 @@ const DK_CREATE_TEXT_HOST = "Desk is a folder CuliBox makes for notes and its gu
 const DK_VM_RESTART = "This restarts the box VM.";
 const DK_SEL_NAME = "What the Desk button starts";
 const DK_SEL_ID = "pfv-oneclick-sel"; // the select on Desk's page
+const DK_AGAIN_ID = "pfv-oneclick-again"; // its Try again
 const DK_FOREIGN_PATH_LABEL = "Choose another folder for Desk";
 
 // The one-time notice of a Desk profile not called desk (spec 6.1: the user already had a desk profile), said once per name.
@@ -460,10 +461,23 @@ function dkUnreadRow(failed) {
   if (!failed) return [p];
   const again = document.createElement("button");
   again.type = "button";
+  again.id = DK_AGAIN_ID;
   again.className = "pfv-link";
   again.textContent = "Try again";
-  again.onclick = () => dkRefresh({ loud: true });
+  again.onclick = async () => {
+    const was = document.activeElement;
+    dkReadFailed = false; // it is being read: the row says so, and there is no second button to press
+    dkPaintSettings();
+    await dkRefresh({ loud: true });
+    if (was === again) dkKeepFocus(was);
+  };
   return [p, again];
+}
+
+// dkKeepFocus: Desk's row was drawn again under the keyboard: focus goes to its select (or Try again), unless the user has moved on.
+function dkKeepFocus(was) {
+  const el = document.getElementById(DK_SEL_ID) || document.getElementById(DK_AGAIN_ID), cur = document.activeElement;
+  if (el && (!cur || cur === was || cur === document.body)) el.focus();
 }
 
 // dkOneClickSlot: a new slot for Desk's page, which draws its page afresh (profilepage.js pfvRender).
@@ -486,8 +500,7 @@ async function dkSaveOneClick(body) {
   }
   for (const slot of [document.getElementById("pf-oneclick"), document.getElementById("pfv-oneclick")]) if (slot) slot.dataset.key = "";
   dkPaint();
-  const sel = held ? document.getElementById(DK_SEL_ID) : null, cur = document.activeElement;
-  if (sel && (!cur || cur === was || cur === document.body)) sel.focus();
+  if (held) dkKeepFocus(was);
 }
 
 // dkStoreLocked: the credential store is set up and locked (store.js storeState), the dialog's own test.

@@ -300,6 +300,17 @@ test("a template on screen is never hidden in the closed fold: showing one opens
   foldOf(t).click();
   t.box.pfvRenderNav();
   assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "false");
+  // The project on screen loses its folder, so it is a template now: its row is not lost in the closed fold. Once, not on every repaint.
+  const m = page();
+  await m.box.pfvShow("aws-ops");
+  m.box.profiles = m.box.profiles.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { default_cwd: "" }) : p));
+  m.box.pfvRenderNav();
+  assert.strictEqual(foldOf(m).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(nav(m, "aws-ops").getAttribute("aria-current"), "true");
+  foldOf(m).click();
+  m.box.profiles = m.box.profiles.concat([view("another", { default_cwd: "/home/you/a" })]);
+  m.box.pfvRenderNav();
+  assert.strictEqual(foldOf(m).getAttribute("aria-expanded"), "false", "the user closed it");
   // Desk is a Project here: showing it opens nothing.
   const d = page({ profiles: [DESK_VIEW].concat(PROFILES) });
   d.box.docs.desk = { name: "desk", bin: "claude", default_cwd: "/home/you/culibox" };
@@ -2100,11 +2111,38 @@ test("a Desk that could not be read says so in its row, with Try again; one stil
   await t.box.dkRefresh();
   assert.match(blockOf(t, "deskbtn").textContent, /Could not read what it starts\./);
   assert.strictEqual(deskSel(t), undefined, "no choice that may be wrong");
+  const again = () => byText(blockOf(t, "deskbtn"), "button", "Try again")[0];
+  // Pressed: it reads. Failed again: the keyboard is on the new Try again.
+  const first = again();
+  first.focus();
+  first.click();
+  assert.match(blockOf(t, "deskbtn").textContent, /Reading…/);
+  assert.strictEqual(again(), undefined, "one read at a time");
+  await settle();
+  assert.notStrictEqual(again(), first);
+  assert.strictEqual(Node.focused, again());
+  // Read: the keyboard is on the choice.
   t.desk.fail = null;
   t.desk.now = DESK_STATE;
-  byText(blockOf(t, "deskbtn"), "button", "Try again")[0].click();
+  again().click();
   await settle();
   assert.strictEqual(deskSel(t).value, "desk");
+  assert.strictEqual(Node.focused, deskSel(t));
+});
+
+test("Try again takes the keyboard only when it had it", async () => {
+  const t = deskPage(null);
+  await t.box.pfvShow("desk");
+  t.desk.fail = Object.assign(new Error("bad gateway"), { status: 502 });
+  await t.box.dkRefresh();
+  t.desk.fail = null;
+  t.desk.now = DESK_STATE;
+  const other = nav(t, "aws-ops");
+  other.focus();
+  byText(blockOf(t, "deskbtn"), "button", "Try again")[0].click();
+  await settle();
+  assert.ok(deskSel(t));
+  assert.strictEqual(Node.focused, other);
 });
 
 test("Never run on Host is More settings' checkbox: a set lock is ticked and clearable, ticking it saves box_only", async () => {

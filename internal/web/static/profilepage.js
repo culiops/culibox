@@ -218,9 +218,11 @@ function pfvOnPage() {
 
 // --- the nav list -------------------------------------------------------------
 
-// pfvTplOpen: the Templates fold of the nav is open. Not stored: closed on a page load, opened by a press or by showing a template
-// (pfvShow), so the row of what is on screen is not hidden in it.
+// pfvTplOpen: the Templates fold of the nav is open. Not stored: closed on a page load, opened by a press, or when what is on screen
+// becomes a template (another one is shown, or the shown project lost its folder), so its row is not hidden in it.
+// pfvTplShown: the template that was on screen at the last draw, "" for none: a repaint does not open what the user closed.
 let pfvTplOpen = false;
+let pfvTplShown = "";
 
 // pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first, Desk last among them
 // (name, a lock for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then the "Templates (N)"
@@ -233,6 +235,9 @@ function pfvRenderNav() {
   if (!nav || !pfvOnPage()) return; // a phone's modal keeps its own list
   const list = typeof profiles === "object" && Array.isArray(profiles) ? profiles : [];
   const groups = pfGroups(list, window.HOME_DIR || "", true);
+  const tpl = groups.templates.some((p) => p.name === pfvState.name) ? pfvState.name : "";
+  if (tpl && tpl !== pfvTplShown) pfvTplOpen = true;
+  pfvTplShown = tpl;
   const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])).concat(pfvTplOpen));
   if (key !== pfvNavKey || nav.children.length === 0) {
     const at = document.activeElement;
@@ -888,8 +893,6 @@ async function pfvShow(name) {
     pfvState.warnings = [];
     pfvState.moreOpen = false;
     pfvClearSaved();
-    const shown = profiles.find((p) => p.name === pick);
-    if (shown && pfGroups([shown], window.HOME_DIR || "", true).templates.length) pfvTplOpen = true;
     // Leaving the New profile page, and the first steps of a profile that is not the one on screen.
     pfvState.page = "";
     pfvState.src = null;

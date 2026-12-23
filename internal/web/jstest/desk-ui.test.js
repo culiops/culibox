@@ -427,6 +427,18 @@ test("deskClick spawns only on a spawn plan", async () => {
   assert.strictEqual(log.spawns.length, 0, "create opens the notice, it does not spawn");
 });
 
+test("the page asks for the desktop's words on the desktop and the phone's on the phone: the button and the click", async () => {
+  for (const [desktop, where] of [[true, "on Desk's page in Settings › Projects"], [false, "in Settings › Projects"]]) {
+    const { ctx, log } = clickPage({ oneClick: "gone", plan: () => ({ action: "refuse", reason: "r" }) });
+    ctx.drawerDesktop = () => desktop;
+    await ctx.deskClick();
+    assert.strictEqual(ctx.dkModelNow().title, "One-click start gone no longer exists; choose one " + where);
+    assert.deepStrictEqual(log.plans.map((p) => [p.profileName, p.desktop]), [["gone", desktop]]);
+    // The recorded input, given to the real plan, is the toast.
+    assert.strictEqual(require("../static/oneclick.js").oneClickPlan(log.plans[0]).reason, ctx.dkModelNow().title);
+  }
+});
+
 test("after Create and start, the plan is Desk's even when one click names another profile", async () => {
   // The New session dialog's desk_not_ready opened the notice while one click is set to aws-ops (a profile with credentials).
   const { ctx, log } = clickPage({ oneClick: "aws-ops", desk: { state: "absent" }, plan: (i) => ({ action: "spawn", prefill: prefillOf(i) }) });

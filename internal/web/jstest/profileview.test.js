@@ -231,6 +231,45 @@ test("More settings closed says the model, effort and permissions in use, in New
   assert.deepStrictEqual(sh, ["Command /bin/bash · Never run on Host", "Also: CLAUDE.md imports, environment and args"]);
 });
 
+// What a start runs decides (spawnform.js effectiveBypass), not what the option list lets the page look up; closed and shown say the same.
+test("More settings says Bypass whenever the project runs in it, closed and shown", () => {
+  const { CRIT_RM_COPY } = require("../static/spawnform.js");
+  const mode = (choices) => ({ key: "permission_mode", label: "Permission mode", type: "enum", choices, bins: ["claude"] });
+  const older = { key: "yolo", label: "Skip checks", type: "bool", flag: "--dangerously-skip-permissions", bins: ["claude"] };
+  const both = (view, options, defs) => {
+    const more = byId(pfvReadView({ view: { name: "w", claude: true, bin: "claude", ...view }, doc: { name: "w", bin: "claude", options }, defs }), "more");
+    const r = more.rows.find((x) => x.kind === "Permissions");
+    return [more.lines[0].split(" · permissions ")[1], r.name, r.sub];
+  };
+  const full = [mode(["manual", "auto", "bypassPermissions"]), older];
+  const marked = { options: [{ key: "yolo", type: "bool", value: true, bypass: true, label: "Skip checks" }] };
+  // 1. The arguments turn it on under a stored mode.
+  const args = both({ bypass_args: true, mode_args: true }, { permission_mode: "auto" }, full);
+  assert.deepStrictEqual(args.slice(0, 2), ["Bypass", "Bypass"]);
+  assert.ok(args[2].endsWith(CRIT_RM_COPY.args), args[2]);
+  // 2. The older option, with /api/options failed or not in yet.
+  for (const defs of [[], undefined]) {
+    const un = both({ ...marked, legacy_bypass_key: "yolo" }, { yolo: true }, defs);
+    assert.deepStrictEqual(un.slice(0, 2), ["Bypass", "Bypass"]);
+    assert.ok(un[2].endsWith(CRIT_RM_COPY.legacy("Skip checks")), un[2]);
+  }
+  // 3. The older option, with no permission_mode definition.
+  assert.deepStrictEqual(both(marked, { yolo: true }, [older]).slice(0, 2), ["Bypass", "Bypass"]);
+  // A set mode supersedes the older option, as on the server.
+  assert.deepStrictEqual(both({ ...marked, legacy_bypass_key: "yolo" }, { yolo: true, permission_mode: "auto" }, full).slice(0, 2), ["Auto", "Auto"]);
+});
+
+test("More settings before the option list has answered: what the arguments and a stored mode say, else not a guess", () => {
+  const both = (view, options) => {
+    const more = byId(pfvReadView({ view: { name: "w", claude: true, bin: "claude", ...view }, doc: { name: "w", bin: "claude", options }, defs: [] }), "more");
+    return [more.lines[0].split(" · ").slice(2).join(" · "), more.rows.find((x) => x.kind === "Permissions").name];
+  };
+  assert.deepStrictEqual(both({ mode_args: true }, {}), ["permissions set by its arguments", "set by its arguments"]);
+  assert.deepStrictEqual(both({ bypass_args: true }, {}), ["permissions Bypass", "Bypass"]);
+  assert.deepStrictEqual(both({}, { permission_mode: "auto" }), ["permissions Auto", "Auto"]);
+  assert.deepStrictEqual(both({}, {}), ["", "not read yet"]);
+});
+
 test("the CLAUDE.md imports row is drawn only for an account that brings personal config", () => withHome(() => {
   const rowOf = (inputs) => byId(pfvReadView(inputs), "more").rows.filter((r) => r.kind === "CLAUDE.md imports").map((r) => r.name);
   const withAccounts = (accounts, doc) => ({ ...WORK_INPUTS, accounts, doc: { ...WORK_INPUTS.doc, ...(doc || {}) } });

@@ -14,7 +14,7 @@
 // script's const is in the shared scope, not on globalThis); under node they are required.
 function pfvPerm() {
   return typeof PERM_MODE_KEY !== "undefined"
-    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, PERM_MODE_ARGS_LINE, permModeLabel, permModeLine, permModeUnsetAsks, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, BYPASS_MODE, isLegacyBypassDef }
+    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, PERM_MODE_ARGS_LINE, permModeLabel, permModeLine, permModeUnsetAsks, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, BYPASS_MODE, isLegacyBypassDef }
     : require("./spawnform.js");
 }
 
@@ -409,17 +409,13 @@ function pfvLoginLine(view, acct) {
 
 // pfvMoreNow: the first line of the closed More settings block: the model, effort and permissions in use, in the words of New session's
 // options line (spawnopts.js), or the command where the agent has none of them; then the lock to Box while it is on, so a closed block
-// never hides it. rows: pfvMoreRows. A stored mode is said before the option list has answered; an unset one is left out then.
-function pfvMoreNow(view, doc, a, x, rows) {
+// never hides it. rows: pfvMoreRows, whose Permissions row it repeats; a mode that is not known yet is left out.
+function pfvMoreNow(doc, a, rows) {
   const parts = [];
   if (pfvDep("profHasAgentOptions", "./spawnpreview.js")(a)) {
     parts.push(a.model ? a.model.replace(/^claude-/, "") : "model default", "effort " + (a.effort || "default"));
-    let mode = rows.find((r) => r.kind === "Permissions").name;
-    if (!(Array.isArray(x.defs) && x.defs.length) && view.bypass_args !== true && view.mode_args !== true) {
-      const sf = pfvPerm(), stored = pfvText(pfvOptions(view, doc)[sf.PERM_MODE_KEY]);
-      mode = stored ? sf.permModeLabel(stored) : "";
-    }
-    if (mode) parts.push("permissions " + mode);
+    const mode = rows.find((r) => r.kind === "Permissions");
+    if (mode.unread !== true) parts.push("permissions " + mode.name);
   } else parts.push("Command " + rows.find((r) => r.kind === "Command").name);
   if (doc.box_only === true) parts.push("Never run on Host");
   return parts.join(" · ");
@@ -441,6 +437,32 @@ function pfvMoreSummary(view, o) {
 // The Advanced rows the More block lists under "Environment and args".
 const PFV_ENV_KINDS = ["Starting environment", "Arguments", "Environment", "Secrets"];
 
+// pfvPermRow: the Permissions row, also the words of the closed block (pfvMoreNow). Bypass first, by the rule the start itself follows
+// (effectiveBypass): the project's arguments or the older option run it whatever the mode reads, and also while the option list is not
+// here. m: pfvAgentModeRows' Mode row, if any. Then that row; then the arguments, when they pick a mode; then Manual where the option can
+// say so (#472, config.UnsetModeAsksFirst), else the agent's own default. unread: the option list has not answered, so an unset mode is
+// not known.
+function pfvPermRow(view, doc, defs, bin, m) {
+  const sf = pfvPerm();
+  const v = view && typeof view === "object" ? view : {};
+  const list = Array.isArray(defs) ? defs : [];
+  const o = pfvOptions(v, doc);
+  const row = (name, sub, over) => pfvRow("Permissions", name, Object.assign({ sub }, over));
+  const bypass = sf.permModeLabel(sf.BYPASS_MODE);
+  if (sf.effectiveBypass(v, o) && !(m && m.name === bypass)) {
+    const old = (Array.isArray(v.options) ? v.options : []).find((d) => d && (d.bypass === true || d.key === v.legacy_bypass_key) && o[d.key] === true);
+    const why = v.bypass_args === true ? sf.CRIT_RM_COPY.args : old && !o[sf.PERM_MODE_KEY] ? sf.CRIT_RM_COPY.legacy(old.label || old.key) : "";
+    return row(bypass, [sf.permModeLine(sf.BYPASS_MODE), why].filter(Boolean).join(" "));
+  }
+  if (m) return row(m.name, m.sub);
+  const stored = list.length ? "" : pfvText(o[sf.PERM_MODE_KEY]);
+  if (stored) return row(sf.permModeLabel(stored), sf.permModeLine(stored));
+  if (v.mode_args === true) return row("set by its arguments", sf.PERM_MODE_ARGS_LINE);
+  if (!list.length) return row("not read yet", "", { unread: true });
+  const def = list.find((d) => d && d.key === sf.PERM_MODE_KEY && sf.optionDefApplies(d, bin));
+  return def && sf.permModeUnsetAsks(def.choices) ? row(sf.permModeLabel("manual"), sf.permModeLine("", def.choices)) : row("default", "");
+}
+
 // pfvMoreRows: what the open More settings block lists: one row per setting, its value in words. a: pfvAgentParts.
 function pfvMoreRows(view, doc, a, x) {
   const short = pfvDep("shortPath", "./fsops.js");
@@ -450,19 +472,7 @@ function pfvMoreRows(view, doc, a, x) {
     rows.push(pfvRow("Effort", a.effort || "agent's default"));
     const bin = pfvText(pfvField(view, doc, "bin")) || a.bin;
     const mode = pfvAgentModeRows(view, doc, x.defs, bin);
-    const m = mode.find((r) => r.kind === "Mode");
-    if (m) rows.push(pfvRow("Permissions", m.name, { sub: m.sub }));
-    else {
-      // Unset: the profile's own args decide it when they pick a mode (Bypass or another); else the server passes Manual where the
-      // def can (#472, config.UnsetModeAsksFirst); else the agent's own default.
-      const sf = pfvPerm();
-      const pv = view && typeof view === "object" ? view : {};
-      const def = (Array.isArray(x.defs) ? x.defs : []).find((d) => d && d.key === sf.PERM_MODE_KEY && sf.optionDefApplies(d, bin));
-      const asks = !!def && sf.permModeUnsetAsks(def.choices);
-      if (pv.bypass_args === true) rows.push(pfvRow("Permissions", sf.permModeLabel(sf.BYPASS_MODE), { sub: sf.permModeLine(sf.BYPASS_MODE) + " " + sf.CRIT_RM_COPY.args }));
-      else if (pv.mode_args === true) rows.push(pfvRow("Permissions", "set by its arguments", { sub: sf.PERM_MODE_ARGS_LINE }));
-      else rows.push(pfvRow("Permissions", asks ? sf.permModeLabel("manual") : "default", { sub: asks ? sf.permModeLine("", def.choices) : "" }));
-    }
+    rows.push(pfvPermRow(view, doc, x.defs, bin, mode.find((r) => r.kind === "Mode")));
     for (const r of mode) if (r.kind === "Option") rows.push(pfvRow(r.name, "on"));
   } else {
     rows.push(pfvRow("Command", pfvText(pfvField(view, doc, "bin")) || a.bin || "agent"));
@@ -772,7 +782,7 @@ function pfvReadView(o) {
 
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
-    lines: [pfvMoreNow(view, doc, a, x, moreRows), pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true, boxOnly: doc.box_only === true })],
+    lines: [pfvMoreNow(doc, a, moreRows), pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true, boxOnly: doc.box_only === true })],
   };
 
   return {
