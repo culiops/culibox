@@ -31,23 +31,23 @@ type countFlight struct {
 // an earlier page load found to hold the same changes; it starts no check, no
 // file listing and no commit count, so it can only be too high, never too low.
 //
-// One count runs at a time and everyone who asks meanwhile gets it. It runs on
-// its own context: a closed page must not fail the others' answer.
+// One count runs at a time. Who asks meanwhile does not get it, since it may
+// have read the repo before what they ask about happened (a return that just
+// ended): they all share the next one. It runs on its own context: a closed
+// page must not fail the others' answer.
 func (c *cameHome) Counts(ctx context.Context) ([]web.CameHomeRepoCount, error) {
 	c.mu.Lock()
-	f := c.counting
-	if f == nil {
+	var f *countFlight
+	switch {
+	case c.counting == nil:
 		f = &countFlight{done: make(chan struct{})}
 		c.counting = f
-		go func() {
-			fctx, cancel := context.WithTimeout(context.Background(), c.countBound)
-			defer cancel()
-			f.repos = c.countRepos(fctx)
-			c.mu.Lock()
-			c.counting = nil
-			c.mu.Unlock()
-			close(f.done)
-		}()
+		go c.fly(f)
+	case c.nextCount == nil:
+		f = &countFlight{done: make(chan struct{})}
+		c.nextCount = f
+	default:
+		f = c.nextCount
 	}
 	c.mu.Unlock()
 	select {
@@ -55,6 +55,21 @@ func (c *cameHome) Counts(ctx context.Context) ([]web.CameHomeRepoCount, error) 
 		return f.repos, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// fly runs the count f, then the one that was asked for meanwhile, if any.
+func (c *cameHome) fly(f *countFlight) {
+	for f != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), c.countBound)
+		f.repos = c.countRepos(ctx)
+		cancel()
+		c.mu.Lock()
+		next := c.nextCount
+		c.counting, c.nextCount = next, nil
+		c.mu.Unlock()
+		close(f.done)
+		f = next
 	}
 }
 
@@ -121,7 +136,7 @@ func (c *cameHome) countRepo(ctx context.Context, r repoCopies) web.CameHomeRepo
 	n := web.CameHomeRepoCount{Repo: r.ofs[0], Profiles: r.profiles}
 	// The guard of every host git in a clone_of, before any runs.
 	for _, of := range r.ofs {
-		if err := c.hooks.checkOf(of); err != nil {
+		if err := c.countCheck(of); err != nil {
 			n.Error = clone.Sanitize(err.Error())
 			return n
 		}

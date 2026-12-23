@@ -147,16 +147,24 @@ func TestCameHomeCountNoProjectsIsAnEmptyList(t *testing.T) {
 	}
 }
 
-func TestCameHomeCountOneFlightAtATime(t *testing.T) {
+// One count reads at a time. A request never gets an answer whose reads began
+// before it came: those who arrive meanwhile share the next one.
+func TestCameHomeCountJoinersShareTheNextFlight(t *testing.T) {
 	repo := gitRepo(t, filepath.Join(t.TempDir(), "repo"))
 	gate, started := make(chan struct{}), make(chan struct{}, 8)
+	var mu sync.Mutex
+	runs := 0
 	c := countFix(t, func(context.Context, string) (clone.BoxBranchList, error) {
+		mu.Lock()
+		runs++
+		n := int64(runs)
+		mu.Unlock()
 		started <- struct{}{}
 		<-gate
-		return clone.BoxBranchList{Base: "main"}, nil
+		return clone.BoxBranchList{Base: "main", Ahead: []clone.BoxBranch{{Name: "a", Tip: tipA, When: n}}}, nil
 	}, config.Clone{Of: repo, Dir: t.TempDir(), Profile: "p"})
 
-	// The first asker goes away; the flight goes on for the others.
+	// The first asker goes away; its flight goes on.
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error, 1)
 	go func() {
@@ -176,12 +184,38 @@ func TestCameHomeCountOneFlightAtATime(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(gate)
 	wg.Wait()
-	if len(started) != 0 {
-		t.Errorf("%d more listings ran", len(started))
+	mu.Lock()
+	defer mu.Unlock()
+	if runs != 2 {
+		t.Errorf("%d listings, want the running one and one more for all who came meanwhile", runs)
 	}
 	for _, r := range res {
-		if len(r) != 1 || !slices.Equal(r[0].Profiles, []string{"p"}) {
+		if len(r) != 1 || r[0].Newest != 2 || !slices.Equal(r[0].Profiles, []string{"p"}) {
 			t.Errorf("got %+v", r)
 		}
+	}
+}
+
+// Every spelling of the repo passes the guard before git runs in it.
+func TestCameHomeCountChecksEverySpelling(t *testing.T) {
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "repo"))
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	c := countFix(t, func(context.Context, string) (clone.BoxBranchList, error) {
+		listed = true
+		return clone.BoxBranchList{Base: "main"}, nil
+	}, config.Clone{Of: repo, Dir: t.TempDir(), Profile: "a"}, config.Clone{Of: link, Dir: t.TempDir(), Profile: "b"})
+	c.countCheck = func(of string) error {
+		if of == link {
+			return errors.New("refused spelling")
+		}
+		return nil
+	}
+	got, err := c.Counts(context.Background())
+	if err != nil || len(got) != 1 || got[0].Error != "refused spelling" || listed {
+		t.Fatalf("%v %+v listed %v", err, got, listed)
 	}
 }
