@@ -2137,34 +2137,35 @@ test("Sessions on the page follow §3.4", () => {
   assert.deepStrictEqual(sec.elements.map((n) => n.tag + "." + n.className), ["div.an-card"]);
   const card = sec.elements[0];
   assert.deepStrictEqual(card.elements[0].elements.map((n) => [n.tag, n.className, n.textContent]), [
-    ["h2", "t-md w-600", "Top sessions by cost"],
+    // UI simplify E: the title says which sessions; this window's rows agree on neither Where nor Model, so no sentence.
+    ["h2", "t-md w-600", "4 costliest sessions"],
     ["span", "t-sm muted", "click a row to open the session"],
   ]);
   const { tbl, head: ths, rows } = tableOf(card);
   assert.strictEqual(tbl.className, "an-table an-stbl");
-  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Workspace", "Where", "Branch", "Model", "Prompts", "API value"]);
-  assert.deepStrictEqual(ths.map((t) => t.className), ["", "", "", "", "", "", "num", "num"]);
+  assert.deepStrictEqual(ths.map((t) => t.textContent), ["Session", "Last day", "Where", "Model", "Prompts", "", "API value"]);
+  assert.deepStrictEqual(ths.map((t) => t.className), ["an-c-name", "an-c-day", "an-c-where", "an-c-model", "num an-c-n", "an-c-bar", "num an-c-val"]);
   assert.strictEqual(rows.length, 4);
   const cell = (c) => [c.className, c.elements.map((s) => [s.tag, s.className, s.textContent]), c.textContent];
-  assert.deepStrictEqual(rows[0].map(cell), [
-    ["", [["span", "mono t-sm", "3d6b98e8"]], "3d6b98e8"],
+  // A row is its workspace and branch; the id is in the tooltip (the row's, and the name cell's with path and branch).
+  assert.deepStrictEqual(cell(rows[0][0]), ["an-wrap an-sname", [["span", "", "acme-api"], ["span", "muted t-sm", "feat/370-rework"]], "acme-api feat/370-rework"]);
+  assert.strictEqual(rows[0][0].attrs.title, "Session 3d6b98e8\nacme-api\nBranch feat/370-rework");
+  assert.strictEqual(rows[0][0].parent.attrs.title, "Session 3d6b98e8");
+  assert.deepStrictEqual(rows[0].slice(1).filter((_, i) => i !== 4).map(cell), [
     ["sub tnum", [], "2026-10-31"],
-    ["an-wrap", [["span", "mono t-sm", "acme-api"]], "acme-api"],
     ["", [["span", "chip chip-box an-wbox", "box · prd"]], "box · prd"],
-    ["an-ell", [["span", "mono t-sm", "feat/370-rework"]], "feat/370-rework"],
     ["sub", [], "mixed"],
     ["num", [], "11"],
     ["num w-500", [], "$121"],
   ]);
-  assert.strictEqual(rows[0][4].attrs.title, "feat/370-rework", "a branch ellipsizes; its full name is the cell's title");
-  assert.deepStrictEqual(rows[1].map(cell).map((c) => c[2]), ["2cf1c405", "2026-10-30", "acme-terraform-course-eu-west", "host", "main", "opus-5-5", "116", "$90.00"]);
-  assert.deepStrictEqual(cell(rows[1][3])[1], [["span", "chip chip-host", "host"]]);
-  assert.deepStrictEqual(cell(rows[1][5]), ["", [["span", "mono t-sm", "opus-5-5"]], "opus-5-5"], "a single model is mono, not muted");
-  // A session with no recorded branch or runtime: a dash, and the plain tag.
-  assert.deepStrictEqual(cell(rows[2][4]), ["an-ell sub", [], "—"]);
-  assert.strictEqual(rows[2][4].attrs.title, undefined);
-  assert.deepStrictEqual(cell(rows[2][3])[1], [["span", "chip", "unknown"]]);
-  assert.deepStrictEqual(rows.map((r) => r[0].textContent), ["3d6b98e8", "2cf1c405", "9d3dc2af", "0174c7b1"]);
+  assert.deepStrictEqual(rows[1].map((c) => c.textContent), ["acme-terraform-course-eu-west main", "2026-10-30", "host", "opus-5-5", "116", "", "$90.00"]);
+  assert.deepStrictEqual(cell(rows[1][2])[1], [["span", "chip chip-host", "host"]]);
+  assert.deepStrictEqual(cell(rows[1][3]), ["", [["span", "mono t-sm", "opus-5-5"]], "opus-5-5"], "a single model is mono, not muted");
+  // A session with no recorded branch or runtime: the workspace alone, and the plain tag.
+  assert.strictEqual(rows[2][0].elements.length, 1);
+  assert.match(rows[2][0].attrs.title, /\nBranch not recorded$/);
+  assert.deepStrictEqual(cell(rows[2][2])[1], [["span", "chip", "unknown"]]);
+  assert.deepStrictEqual(rows.map((r) => r[0].parent.attrs.title), ["3d6b98e8", "2cf1c405", "9d3dc2af", "0174c7b1"].map((x) => "Session " + x));
 
   // The old boxes and the band card are gone from the page.
   const all = [];
@@ -2194,7 +2195,7 @@ test("Sessions on the page: a row culibox still holds opens that session like it
   const { rows } = tableOf(view(env, "anSessions").elements[1].elements[0]);
   // 3d6b98e8 and 9d3dc2af carry a liveId in the fixture (one of them has since left the live list).
   const live = rows.filter((r) => r[0].parent.cls.includes("an-live"));
-  assert.deepStrictEqual(live.map((r) => r[0].textContent), ["3d6b98e8", "9d3dc2af"]);
+  assert.deepStrictEqual(live.map((r) => r[0].parent.attrs.title), ["Session 3d6b98e8", "Session 9d3dc2af"]);
   for (const tr of live.map((r) => r[0].parent)) {
     assert.strictEqual(tr.attrs.role, "button");
     assert.strictEqual(tr.attrs.tabindex, "0");
@@ -2396,16 +2397,16 @@ test("the Sessions table's columns are fixed and let go below 1020px of body; th
   assert.strictEqual(body.get("container-type"), "inline-size");
   assert.strictEqual(body.get("container-name"), "an-body");
   assert.ok(!RULES.some((r) => parts(r.selector).some((x) => /\.an-split|\.an-band/.test(x))), "no rule is left for the removed histogram card");
-  // The fixed columns: 88/100/auto/132/200/112/76/96 (sum of the fixed ones 804).
+  // The fixed columns, by class since Where and Model come and go: the name takes what they leave.
   assert.strictEqual(decls(ANP + " .an-stbl").get("table-layout"), "fixed");
-  const w = (n) => decls(ANP + " .an-stbl th:nth-child(" + n + ")").get("width");
-  assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7, 8].map(w), ["88px", "100px", undefined, "132px", "200px", "112px", "76px", "96px"]);
-  // A body too narrow for them (804px and 200px for Workspace) sizes the columns to the content (Workspace keeps room) and the
+  const w = (c) => decls(ANP + " .an-stbl th.an-c-" + c).get("width");
+  assert.deepStrictEqual(["name", "day", "where", "model", "n", "bar", "val"].map(w), [undefined, "100px", "132px", "120px", "76px", "180px", "96px"]);
+  // A body too narrow for them sizes the columns to the content (the name keeps room) and the
   // card's wrapper scrolls, not the page.
   const narrow = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 1019px)"));
   assert.strictEqual(narrow.find((r) => parts(r.selector).includes(ANP + " .an-stbl")).decls.get("table-layout"), "auto");
   assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl th:nth-child(n)") && r.decls.get("width") === "auto"), "the columns let go of their widths");
-  assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl :is(th, td):nth-child(3)") && /^\d+px$/.test(r.decls.get("min-width"))), "Workspace keeps a minimum");
+  assert.ok(narrow.some((r) => parts(r.selector).includes(ANP + " .an-stbl :is(th.an-c-name, td.an-sname)") && /^\d+px$/.test(r.decls.get("min-width"))), "the name keeps a minimum");
   // The two cards stack in a body under 672px.
   const stack = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 671px)") && parts(r.selector).includes(ANP + " .an-pgrid"));
   assert.strictEqual(stack.length, 1);
@@ -2536,7 +2537,7 @@ test("every class the Analytics views build has a rule or is a named hook", () =
   env.ctx.ROOT = kroot;
   env.run("ROOT.appendChild(anWsChildRow(anWorkspaceRowModel(AN.data.workspaces[0]).children[1]));");
   walk(kroot);
-  for (const c of ["kpi-row", "kpi", "kpi-value", "kpi-label", "an-card", "an-card-body", "an-psec", "an-stbl", "an-wrap", "an-pgrid", "card-head", "meter",
+  for (const c of ["kpi-row", "kpi", "kpi-value", "kpi-label", "an-card", "an-card-body", "an-psec", "an-stbl", "an-wrap", "an-sname", "an-pgrid", "card-head", "meter",
     "an-wtbl", "an-wcell", "an-exp", "an-wtext", "an-wtop", "an-wname", "an-wpath", "an-wtag", "an-child", "an-mini", "an-dgrid", "an-hrow", "an-drow", "an-mut", "an-sub", "an-cov"]) assert.ok(used.has(c), c + " is built");
   const hooks = new Set(["an-timewrap"]);
   const css = DESK_CSS + APP_CSS + stripComments(read("primitives.css"));
@@ -2570,7 +2571,7 @@ test("Model cells are nowrap cells: only Project wraps, so Model keeps its word 
   const { rows } = tableOf(view(env, "anSessions").elements[1].elements[0]);
   assert.ok(rows.length >= 2);
   for (const r of rows) {
-    assert.deepStrictEqual(r.map((c) => c.cls.includes("an-wrap")), [false, false, true, false, false, false, false, false], "§B8: Workspace is the wrap cell, no other");
+    assert.deepStrictEqual(r.map((c) => c.cls.includes("an-wrap")), [true, false, false, false, false, false, false], "§B8: the name (workspace and branch) is the wrap cell, no other");
   }
   // The cascade for a Model cell (the 4th): no rule that reaches an .an-table cell by position or by class other than .an-wrap
   // sets a wrap, and the base cell is nowrap; so a nowrap word can't be squeezed to one glyph by the auto layout.
@@ -2580,7 +2581,7 @@ test("Model cells are nowrap cells: only Project wraps, so Model keeps its word 
   // The narrow layout gives Workspace a floor and no other column one: the shortage goes to the wrap cell, never to Model.
   const narrow = CONTAINER_RULES.filter((r) => r.at.includes("@container an-body (max-width: 1019px)") && parts(r.selector).some((s) => /\.an-stbl/.test(s)));
   const floors = narrow.filter((r) => r.decls.has("min-width")).flatMap((r) => parts(r.selector));
-  assert.deepStrictEqual(floors, [ANP + " .an-stbl :is(th, td):nth-child(3)"]);
+  assert.deepStrictEqual(floors, [ANP + " .an-stbl :is(th.an-c-name, td.an-sname)"]);
   assert.ok(!narrow.some((r) => r.decls.has("white-space") || r.decls.has("overflow-wrap")), "the narrow layout changes no cell's wrapping");
 });
 
@@ -3493,11 +3494,11 @@ test("phone Cost drivers: a name is text, a newline stays one text node", () => 
   assert.ok(!allNodes(root).some((n) => n.tag === "b" || n.innerHTML));
 });
 
-test("phone Sessions: the page's eight columns and the same cells; a row is not clickable", () => {
-  const phone = phoneView("anSessions"), page = pageView("anSessions");
-  const pageTbl = tableOf(page.root.elements[1].elements[0]);
+test("phone Sessions keeps its eight columns (the page's table is the desktop's); a row is not clickable", () => {
+  const phone = phoneView("anSessions");
   const tbl = nodesOf(phone.root, "table")[0];
-  assert.deepStrictEqual(cellsOf(tbl), [pageTbl.head.map((t) => t.textContent), ...pageTbl.rows.map((r) => r.map((c) => c.textContent))]);
+  assert.deepStrictEqual(cellsOf(tbl)[0], ["Session", "Last day", "Workspace", "Where", "Branch", "Model", "Prompts", "API value"]);
+  assert.strictEqual(cellsOf(tbl).length, 5);
   assert.deepStrictEqual(tbl.elements[0].elements.map((t) => t.className), ["", "", "", "", "", "", "num", "num"]);
   assert.deepStrictEqual(tbl.elements[1].elements.map((c) => c.textContent), ["3d6b98e8", "2026-10-31", "acme-api", "box · prd", "feat/370-rework", "mixed", "11", "$121"]);
   const all = allNodes(phone.root);

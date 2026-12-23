@@ -3390,13 +3390,12 @@
      132, Branch 200, Model 112, Prompts 76, API value 96 = 804px of the 1086px the table gets at 1440. A branch ellipsizes (its full
      name is the cell's title). */
   #page-host > #analytics-modal.as-page .an-stbl { table-layout: fixed; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(1) { width: 88px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(2) { width: 100px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(4) { width: 132px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(5) { width: 200px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(6) { width: 112px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(7) { width: 76px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(8) { width: 96px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-day { width: 100px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-where { width: 132px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-model { width: 120px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-n { width: 76px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 180px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-val { width: 96px; }
   #page-host > #analytics-modal.as-page .an-table td.an-ell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   /* The Where tag is the kit's .chip; a box's is the blue --an-1 slot (the same hue as the box half of the workspace bars), a host's
      the chip's own faint ring. */
@@ -3411,7 +3410,8 @@
   @container an-body (max-width: 1019px) {
     #page-host > #analytics-modal.as-page .an-stbl { table-layout: auto; }
     #page-host > #analytics-modal.as-page .an-stbl th:nth-child(n) { width: auto; }
-    #page-host > #analytics-modal.as-page .an-stbl :is(th, td):nth-child(3) { min-width: 160px; }
+    #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 72px; }
+    #page-host > #analytics-modal.as-page .an-stbl :is(th.an-c-name, td.an-sname) { min-width: 160px; }
   }
   @container an-body (max-width: 671px) {
     #page-host > #analytics-modal.as-page .an-pgrid { grid-template-columns: minmax(0, 1fr); }
@@ -3485,6 +3485,8 @@
   /* A driver row is the cost card's four columns with a 210px name. An MCP tool row is indented 16px; the muted last row (outside / main
      agent) has no bar, only its value and %. */
   #page-host > #analytics-modal.as-page .an-hrow.an-drow { grid-template-columns: 210px minmax(0, 1fr) 64px 44px; }
+  #page-host > #analytics-modal.as-page .an-drow[hidden] { display: none; }
+  #page-host > #analytics-modal.as-page .an-hrows > .an-more { align-self: flex-start; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
   #page-host > #analytics-modal.as-page .an-drow.an-sub > :first-child { padding-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-mut > .meter { background: transparent; }
 
