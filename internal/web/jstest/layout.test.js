@@ -462,3 +462,36 @@ test("a pick tab (a list of files for a name) is never stored, and a stored one 
   assert.deepStrictEqual(plan.cells[0].tabs, [{ id: "a" }]);
   assert.strictEqual(plan.cells[0].active, 0);
 });
+
+// --- a maximized pane, or half of one (halfmax.js) ------------------------------------------------------------------
+
+const MAXED = { half: "shell", wasMax: true, files: true, paneFiles: false };
+
+test("what was maximized is stored beside the pane's index, and only while a pane is maximized", () => {
+  const t = { kind: "terminal", id: "a" };
+  const c = { tabs: [t], activeTab: t };
+  const max = { half: "shell", files: { sid: "a", pinned: false }, pane: { files: null } };
+  assert.deepStrictEqual(serializeLayout({ cells: [c], focused: c, maximized: c, max, cap: 4 }).max, MAXED);
+  assert.ok(!("max" in serializeLayout({ cells: [c], focused: c, maximized: null, max: null, cap: 4 })), "nothing maximized: the stored shape is unchanged");
+});
+
+test("reconcile: the half comes back with its pane; a snapshot without the value is a maximized pane, as before", () => {
+  const plan = reconcileLayout(snap([cell(["a"]), cell(["b"])], { maximized: 1, max: MAXED }), live("a", "b"));
+  assert.strictEqual(plan.maximized, 1);
+  assert.deepStrictEqual(plan.max, { half: "shell", files: true, pane: { files: null } });
+  assert.ok(!plan.filesBack);
+  const old = reconcileLayout(snap([cell(["a"]), cell(["b"])], { maximized: 1 }), live("a", "b"));
+  assert.strictEqual(old.maximized, 1);
+  assert.ok(!("max" in old));
+});
+
+test("reconcile: an unknown or incomplete value is not maximized, and Files that it hid comes back", () => {
+  const bad = reconcileLayout(snap([cell(["a"])], { maximized: 0, max: { half: "left", files: true } }), live("a"));
+  assert.strictEqual(bad.maximized, null);
+  assert.strictEqual(bad.filesBack, true);
+  const gone = reconcileLayout(snap([cell(["a"]), cell(["b"])], { maximized: 0, max: MAXED }), live("b"));
+  assert.strictEqual(gone.maximized, null, "the maximized pane's session has ended");
+  assert.strictEqual(gone.filesBack, true);
+  assert.ok(!("max" in gone));
+  assert.ok(!reconcileLayout(snap([cell(["a"])], { maximized: 0, max: "x" }), live("a")).filesBack);
+});

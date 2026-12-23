@@ -508,7 +508,9 @@ function steerOpen() {
   const shown = !!el && !el.hidden;
   if (typeof steerRailOpen !== "function" || typeof steerViaPaneView !== "function") return shown;
   const desktop = !(typeof mobileActive === "function" && mobileActive(window.innerWidth));
-  return steerRailOpen(desktop, focusedCell ? focusedCell.view : null, shown);
+  // An Access view behind the strip of a maximized shell is on screen for nobody: the toggle opens it.
+  const hidden = typeof halfOf === "function" && halfOf(focusedCell) === "shell";
+  return steerRailOpen(desktop, focusedCell && !hidden ? focusedCell.view : null, shown);
 }
 
 function setSteerOpen(open) {

@@ -173,7 +173,7 @@ test("shortcutFor: Ctrl+Shift+- stays free for readline undo", () => {
 const R1 = {
   "palette.open": [1, 1, 0, 1, 1], "palette.open.alt": [1, 1, 0, 1, 1], "help.open": [1, 1, 1, 0, 1],
   "sidebar.toggle": [1, 0, 0, 0, 1], "files.toggle": [1, 0, 0, 0, 1], "session.jump": [1, 0, 0, 0, 1],
-  "session.nextNeeds": [1, 0, 0, 0, 1],
+  "session.nextNeeds": [1, 0, 0, 0, 1], "pane.maximize": [1, 0, 0, 0, 1],
   // F6 (#177 call 12): terminal 1, editor 1, input 1, dialog 0, page 1. The way out of xterm must work from the terminal, and
   // from the editor and a field, which would otherwise trap it; a modal dialog keeps its own focus.
   "ui.regionNext": [1, 1, 1, 0, 1],
@@ -569,6 +569,16 @@ test("session.nextNeeds: Mod+Shift+J, listed in the help dialog with its chord o
   assert.strictEqual(ids.indexOf("session.nextNeeds"), ids.indexOf("session.jump") + 1);
 });
 
+test("pane.maximize: Mod+Shift+Enter, listed in the help, and not the Enter chords beside it", () => {
+  const find = (mac) => SC.helpRows(mac).find((r) => r.label === "Maximize this half of the pane, or restore");
+  assert.deepStrictEqual([find(false).keys, find(false).group], [SC.shortcutHint("pane.maximize", false), "Sessions & panes"]);
+  assert.match(find(false).keys, /^Ctrl\+Shift\+/);
+  assert.match(find(true).keys, /^⇧⌘/);
+  assert.strictEqual(SC.shortcutFor(ev("Enter", "Enter", { ctrl: true, shift: true }), false, NONE), "pane.maximize");
+  assert.strictEqual(SC.shortcutFor(ev("Enter", "Enter", { meta: true, shift: true }), true, NONE), "pane.maximize");
+  for (const mods of [{}, { shift: true }, { ctrl: true }, { alt: true }]) assert.notStrictEqual(SC.shortcutFor(ev("Enter", "Enter", mods), false, NONE), "pane.maximize", JSON.stringify(mods));
+});
+
 test("session.nextNeeds: the chord dispatches on a terminal and on the page, not in the editor, an input or a dialog", () => {
   for (const [mac, mods] of [[false, { ctrl: true, shift: true }], [true, { meta: true, shift: true }]]) {
     const e = () => ev("KeyJ", "J", mods);
@@ -581,7 +591,7 @@ test("session.nextNeeds: the chord dispatches on a terminal and on the page, not
 });
 
 // Rows the phone's text leaves out: they work where the desktop's sidebar, panes and drawer are.
-const DESKTOP_ONLY_LABELS = ["Next that needs you", "Next region: sidebar, pane, terminal, files", "Previous region", "Leave Full mode: show the terminal"];
+const DESKTOP_ONLY_LABELS = ["Next that needs you", "Maximize this half of the pane, or restore", "Next region: sidebar, pane, terminal, files", "Previous region", "Leave Full mode: show the terminal"];
 
 // ---- F6 / Shift+F6 (#177, plan call 12, frame M8.8) ------------------------------------------------------------------------------------
 

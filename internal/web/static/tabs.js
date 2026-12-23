@@ -2,7 +2,8 @@
 
 // Layout model: cells are grid windows. Opening a session auto-splits a new
 // window (grow 1→2→3→4, capped at `cap`); beyond the cap it stacks as a tab.
-// Opening a file always tabs into the focused cell. ⛶ maximizes one cell.
+// Opening a file always tabs into the focused cell. ⛶ maximizes one cell, or one half of it (its
+// agent, or the shell docked with it): see "maximize" below.
 let cells = [];
 // INVARIANT. The focus ring is painted by whoever last touched the model:
 // every path that assigns focusedCell must end in setFocusedCell (which toggles
@@ -52,6 +53,9 @@ let cap = 4; // max windows before opens stack as tabs (the 1/2/4 buttons set it
 // is visible on screen, so the message only has to say why.
 const PANE_LIMIT_MSG = "Pane limit reached.";
 let maximized = null;
+// What is remembered of the maximized cell: which half fills it and what Restore brings back (halfmax.js has the shape).
+// Only maxStart, maxEnd, maxClear, maxRestore and the two Files calls beside them write it, always with `maximized`.
+let maxInfo = null;
 // Below this width a pane's desktop header keeps dot + name + one chip (D9): the
 // meta `haiku-4.5 · ctx 35% · $3.12` (F14) needs the room the tabs and Files take.
 const NARROW_PANE_PX = 640;
@@ -93,7 +97,7 @@ function scheduleSaveLayout() {
 function saveLayoutNow() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   if (restoring || typeof writeLayout !== "function") return;
-  const snapshot = serializeLayout({ cells, focused: focusedCell, maximized, cap });
+  const snapshot = serializeLayout({ cells, focused: focusedCell, maximized, max: maxInfo, cap });
   // A boot that never learned the session list may not DELETE the snapshot: its
   // empty grid says nothing about what the user had. It may still write a real
   // one — see gaveUp.
@@ -250,6 +254,9 @@ class Cell {
     this._dockFocus = false;  // the last press in this pane landed in the dock
     this._dockEl = null;
     this._dockBarKey = "";
+    this._halfEl = null;      // the strip that stands in for the hidden half (syncHalf), once made
+    this._halfDrawn = null;   // the half renderBody drew last: null, "agent" or "shell"
+    this._hdrDock = false;    // the header was drawn beside a visible dock: ⛶ then means the agent's half
     // Pane view (spec 5.7, 5.8; paneview.js): "terminal", or Activity / Access
     // of the pane's agent drawn in div.pane-view over the agent's half of the
     // body. Page-local: never in the layout snapshot. See setView.
@@ -264,7 +271,8 @@ class Cell {
     // handed to the host. The dock is not covered.
     this.body.addEventListener("focusin", (e) => {
       const h = this._viewHost;
-      if (this.view === "terminal" || !h || h.contains(e.target)) return;
+      if (this.view === "terminal" || !h || !h.isConnected || h.contains(e.target)) return;
+      if (this._halfEl && this._halfEl.contains(e.target)) return;
       if (this._dockEl && this._dockEl.contains(e.target)) return;
       if (e.target && typeof e.target.blur === "function") e.target.blur();
       h.focus({ preventScroll: true });
@@ -281,6 +289,8 @@ class Cell {
   }
 
   activate(tab) {
+    // Another tab of the pane, or the agent while its shell fills the pane: what was asked for must be on screen.
+    if (this.activeTab === tab ? halfOf(this) === "shell" : halfOf(this)) maxEnd();
     if (tab && tab.kind === "terminal") this._lastTerm = tab; // see cellTerminal
     this._dockFocus = false; // showing a pane tab is asking for it, not the dock
     // ...and not a view over it: the row's open, the strip's Open terminal and
@@ -306,6 +316,7 @@ class Cell {
   closeTab(tab) {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
+    const half = this.activeTab === tab && !!halfOf(this);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     tab.dispose?.();
@@ -316,6 +327,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
+      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
       if (this.activeTab) this.activeTab.onShow?.();
     }
     this.renderBar();
@@ -342,6 +354,7 @@ class Cell {
   detachTab(tab) {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
+    const half = this.activeTab === tab && !!halfOf(this);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     // Same rule as closeTab: the parent gone, its shells' views go. A caller that
@@ -350,6 +363,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
+      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
       if (this.activeTab) this.activeTab.onShow?.();
     }
     this.renderBar();
@@ -372,25 +386,96 @@ class Cell {
     // rides inside it, so the one rule `.dock { display: none }` in app.css
     // leaves a mobile body exactly what it was: the tab alone.
     // Only the front tab's session's dock: a shell is never drawn under another.
+    // With one half maximized the other is out of the document, as a hidden dock
+    // or a background tab is (socket open, no box, so never refitted), and a strip
+    // stands where it was: on top for the agent, at the bottom for the shell.
     const d = this.dock;
-    const shell = d && !d.hidden ? this.dockTabs.get(d.active) || null : null;
-    const dockOn = !!shell;
-    this.body.classList.toggle("dock-below", dockOn && d.placement === "below");
-    this.body.classList.toggle("dock-right", dockOn && d.placement === "right");
-    if (dockOn) {
-      this.body.style.setProperty("--dock-ratio", String(d.ratio));
-      this._renderDock(shell);
-      this.body.replaceChildren(main, this._dockEl);
-    } else {
-      this.body.style.removeProperty("--dock-ratio");
-      this.body.replaceChildren(main);
-    }
+    const shell = this._dockShell();
+    const half = halfOf(this);
+    const both = !!shell && !half;
+    this._halfDrawn = half;
+    this.body.classList.toggle("dock-below", both && d.placement === "below");
+    this.body.classList.toggle("dock-right", both && d.placement === "right");
+    if (both) this.body.style.setProperty("--dock-ratio", String(d.ratio));
+    else this.body.style.removeProperty("--dock-ratio");
+    if (shell && half !== "agent") this._renderDock(shell);
+    if (both) this.body.replaceChildren(main, this._dockEl);
+    else if (half === "agent") this.body.replaceChildren(main, this._halfStrip());
+    else if (half === "shell") this.body.replaceChildren(this._halfStrip(), this._dockEl);
+    else this.body.replaceChildren(main);
+    this.syncHalf();
     // replaceChildren took the view host out with the rest: put it back (or
     // drop it, if the pane lost what it described).
     this._syncView();
     // The element just lost and regained its layout box, so anything inside it
     // that scrolls is back at the top: let the tab put its position back.
-    this.activeTab?.onAttach?.();
+    if (half !== "shell") this.activeTab?.onAttach?.();
+    // The dock came or went: the header's ⛶ now means the other thing.
+    if (this.tabs.length && !!shell !== this._hdrDock) this.renderBar();
+    // The dock of a maximized half was hidden, closed or moved out: there are no two halves left to choose from.
+    if (maxInfo && maxInfo.half && !shell && currentMaximized() === this) maxEnd();
+  }
+
+  // _halfStrip → the button that stands in for the hidden half, made once: a poll repaints its words and never replaces it, so a
+  // press is never eaten.
+  _halfStrip() {
+    if (!this._halfEl) {
+      const b = document.createElement("button");
+      b.type = "button";
+      const dot = document.createElement("span"); // the agent's state, as its header has it
+      const icon = document.createElement("span"); // the shell's glyph
+      icon.className = "hs-i";
+      icon.append(uiIcon(ICON_LOCKED.shell, { size: 14 }));
+      const t = document.createElement("span");
+      t.className = "hs-t";
+      const act = document.createElement("span");
+      act.className = "hs-a";
+      act.textContent = "Show both";
+      b.append(dot, icon, t, act);
+      b.onclick = (e) => { e.stopPropagation(); toggleHalf(this, halfOf(this)); };
+      this._halfEl = b;
+      this._halfText = t;
+      this._halfDot = dot;
+      this._halfIcon = icon;
+    }
+    return this._halfEl;
+  }
+
+  // syncHalf brings what depends on the hidden half up to date: the strip's words and colour (halfmax.js), and, while the
+  // agent is the hidden one, its header and its ask strip, which are not drawn. The ask strip is only hidden: a half-typed
+  // reply is there again after Show both. The write banner is not touched: it is drawn over either half.
+  syncHalf() {
+    const half = halfOf(this);
+    if (this._strip) this._strip.hidden = half === "shell";
+    if (!half || !this._halfEl) return;
+    const list = lastSessions || [];
+    const find = (id) => list.find((x) => x && x.id === id) || null;
+    let m;
+    if (half === "shell") {
+      this.bar.hidden = true;
+      m = agentStripModel(find(this.activeTab.id), this.activeTab.title());
+    } else {
+      const sh = this._dockShell();
+      const s = find(sh.id);
+      m = shellStripModel(s ? shellLabel(s, list) : sh.name, s, sh.status());
+    }
+    this._halfEl.className = half === "shell" ? (m.need ? "halfstrip top need" : "halfstrip top") : "halfstrip";
+    this._halfDot.hidden = half !== "shell";
+    this._halfIcon.hidden = half === "shell";
+    if (m.dot) this._halfDot.className = m.dot;
+    if (this._halfText.textContent !== m.text) {
+      this._halfText.textContent = m.text;
+      this._halfEl.title = m.text; // the whole of an ask that is cut
+    }
+  }
+
+  // _focusShown: the keyboard goes to what the pane shows (a half was maximized or restored): the shell that has it, the
+  // agent's view, or the agent.
+  _focusShown() {
+    const sh = this.focusedShell();
+    if (sh) sh.onShow?.();
+    else if (this.view !== "terminal" && this._viewHost) this._viewHost.focus({ preventScroll: true });
+    else this.activeTab?.onShow?.();
   }
 
   // --- pane views: Activity / Access (spec 5.7, 5.8) -------------------------
@@ -405,6 +490,7 @@ class Cell {
     const mobile = typeof mobileActive === "function" && mobileActive(window.innerWidth);
     let next = paneViewKind(kind);
     if (mobile || !cellTerminal(this)) next = "terminal";
+    if (next !== "terminal" && halfOf(this) === "shell") maxEnd(); // a view is the agent's half
     if (next === this.view) { this._syncView(); return; }
     const was = this.view;
     this.view = next;
@@ -421,6 +507,13 @@ class Cell {
 
   // toggleView: a header tab's press (paneViewFor owns the rule).
   toggleView(kind) {
+    // The agent's half is hidden: its view is on screen for nobody, so the press opens it, never closes it.
+    if (halfOf(this) === "shell") {
+      maxEnd();
+      if (this.view === kind && this._viewHost) this._viewHost.focus({ preventScroll: true });
+      this.setView(kind);
+      return;
+    }
     this.setView(paneViewFor({ view: this.view, hasSession: !!cellTerminal(this) }, kind));
   }
 
@@ -444,6 +537,8 @@ class Cell {
     this.body.classList.toggle("has-view", this.view !== "terminal"); // hides the tab under it (desktop.css)
     if (typeof paintSteerToggle === "function") paintSteerToggle(); // ◧ follows the focused pane's Access
     if (this.view === "terminal") { this._dropView(); return; }
+    // The view is the agent's half: out of the document with it while the shell fills the pane, and kept for its return.
+    if (halfOf(this) === "shell") { this.body.classList.remove("has-view"); return; }
     if (!this._viewHost) {
       const h = document.createElement("div");
       h.className = "pane-view";
@@ -520,11 +615,17 @@ class Cell {
     return (pid && this.tabs.find((t) => t.kind === "terminal" && t.id === pid)) || null;
   }
 
-  // _shownShell → the docked TerminalTab on screen, or null (no dock, or hidden).
-  _shownShell() {
+  // _dockShell → the shell of the dock that goes with the front tab, or null (no dock, or hidden): the pane's other half,
+  // on screen or behind its strip (halfOf).
+  _dockShell() {
     const d = this.dock;
     if (!d || d.hidden) return null;
     return this.dockTabs.get(d.active) || null;
+  }
+
+  // _shownShell → the docked TerminalTab on screen, or null (none, or the agent's half is maximized).
+  _shownShell() {
+    return halfOf(this) === "agent" ? null : this._dockShell();
   }
 
   // dockTabFor(id) → the TerminalTab docked here for that session, or null.
@@ -535,6 +636,7 @@ class Cell {
   // focusedTerminal() asks this first, so insert path, paste and the per-session
   // commands reach the shell. The pane's focus ring stays on the cell.
   focusedShell() {
+    if (halfOf(this) === "shell") return this._dockShell(); // the agent is hidden: no press gives it the keys
     if (!this._dockFocus) return null;
     if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) return null;
     return this._shownShell();
@@ -543,6 +645,7 @@ class Cell {
   _noteDockFocus(target) {
     // The splitter is the dock's edge, not the shell: a drag leaves focus alone.
     if (this._dockSplit && this._dockSplit.contains(target)) return;
+    if (halfOf(this)) return; // one half on screen: it has the keys, wherever the press lands
     const inDock = !!(this._dockEl && this._shownShell() && this._dockEl.contains(target));
     if (inDock === this._dockFocus) return;
     this._dockFocus = inDock;
@@ -583,6 +686,7 @@ class Cell {
     const tab = takeTerminalTab(id) || new TerminalTab(id, name);
     this._adoptShell(tab, parent);
     shellDockPut(parent, keptJoin(shellDockOf(parent), id));
+    if (halfOf(this)) maxEnd(); // a new shell shows both halves
     // Shown, focused and saved exactly as a click on its strip tab would.
     this.activateShell(id);
     if (typeof syncSelectedRow === "function") syncSelectedRow();
@@ -599,6 +703,7 @@ class Cell {
     const parent = this._parentTab(pid);
     if (!parent) return false; // never the keyboard for a shell that cannot be drawn here
     if (this.activeTab !== parent) this.activate(parent);
+    if (halfOf(this) === "agent") maxEnd(); // the hidden half was asked for
     shellDockPut(pid, Object.assign(keptJoin(shellDockOf(pid), id), { hidden: false }));
     this._dockFocus = true;
     this.renderBody();
@@ -658,6 +763,7 @@ class Cell {
   // setDockPlacement("below" | "right"): anything else is "below" (shelldock.js).
   setDockPlacement(p) {
     if (!this.dock) return;
+    if (halfOf(this)) maxEnd(); // a side is a place beside the other half: both are shown
     this._frontState({ placement: dockPlacementOf(p), hidden: false });
     this.renderBody();
     this._fitDock();
@@ -759,7 +865,7 @@ class Cell {
   // covers a change that leaves the element's box where it was.)
   _fitDock() {
     requestAnimationFrame(() => {
-      this.activeTab?.fit?.();
+      if (halfOf(this) !== "shell") this.activeTab?.fit?.();
       this._shownShell()?.fit();
     });
   }
@@ -770,6 +876,7 @@ class Cell {
   syncDockBar() {
     const shell = this._shownShell();
     if (shell && this._dockEl) this._renderDockBar(shell);
+    this.syncHalf(); // or its strip, while the agent's half is maximized
   }
 
   // _renderDock builds the dock node once and refreshes its bar and body.
@@ -842,12 +949,12 @@ class Cell {
     const chip = s && typeof deskContainmentChip === "function"
       ? deskContainmentChip(s, typeof boxRuntime === "string" ? boxRuntime : "") : null;
     const cwd = (s && s.cwd) || shell.cwd || "";
-    return { tabs, chip, cwd, placement: d.placement, canAdd: !!window.shellProfile };
+    return { tabs, chip, cwd, placement: d.placement, canAdd: !!window.shellProfile, full: halfOf(this) === "shell" };
   }
 
   // _renderDockBar paints the shell bar (spec 5.5; sl-1.png, v5-3.png): the
   // strip `shell 1 · shell 2 · +`, the containment chip, the cwd, then Below,
-  // Right, Own pane and Hide. Every label goes in through textContent.
+  // Right, Own pane, Maximize (this half) and Hide. Every label goes in through textContent.
   _renderDockBar(shell) {
     const m = this._dockBarModel(shell);
     const key = JSON.stringify(m);
@@ -899,21 +1006,23 @@ class Cell {
     kids.push(cwd);
     const ics = el("span");
     ics.className = "dock-ics";
-    const ic = (kind, label, on, run) => {
+    const ic = (glyph, label, on, run, name) => {
       const b = el("button");
       b.className = "dock-ic" + (on ? " on" : "");
       b.title = label;
-      b.setAttribute("aria-label", label);
+      b.setAttribute("aria-label", name || label);
       if (on !== null) b.setAttribute("aria-pressed", on ? "true" : "false");
-      b.append(dockIcon(kind));
+      b.append(glyph);
       b.onclick = (e) => { e.stopPropagation(); run(); };
       return b;
     };
     ics.append(
-      ic("below", "Below", m.placement === "below", () => this.setDockPlacement("below")),
-      ic("right", "Right", m.placement === "right", () => this.setDockPlacement("right")),
-      ic("own", "Own pane", null, () => { const t = this._shownShell(); if (t) moveToOwnPane(this, t); }),
-      ic("hide", "Hide (the shells keep running)", null, () => this.hideDock()),
+      ic(dockIcon("below"), "Below", m.placement === "below", () => this.setDockPlacement("below")),
+      ic(dockIcon("right"), "Right", m.placement === "right", () => this.setDockPlacement("right")),
+      ic(dockIcon("own"), "Own pane", null, () => { const t = this._shownShell(); if (t) moveToOwnPane(this, t); }),
+      ic(uiIcon(m.full ? ICON_PANE_CTL.restore : ICON_PANE_CTL.maximize, { size: 14 }), (m.full ? "Restore" : "Maximize") + maxKeyHint(), null,
+        () => toggleHalf(this, "shell"), m.full ? "Show both halves" : "Maximize the shell"),
+      ic(dockIcon("hide"), "Hide (the shells keep running)", null, () => this.hideDock()),
     );
     kids.push(ics);
     this._dockBar.replaceChildren(...kids);
@@ -1278,30 +1387,39 @@ class Cell {
     // the Access tab and + Shell. ⛶ stays in the flow only while pinned, so the
     // way back from a maximized pane is never hidden.
     const narrow = this._narrow;
-    const pinned = maximized === this;
+    const pane = maximized === this;
+    // One ⛶, for one thing: beside a visible dock it is the agent's half (the shell's is in the dock's bar), without one the
+    // whole pane. A pane maximized before it had a dock keeps its own way back in ⋯, which then stays drawn.
+    const dock = !!this._dockShell();
+    this._hdrDock = dock;
+    const pinned = dock ? halfOf(this) === "agent" : pane;
+    const paneBack = pane && dock && !halfOf(this);
+    const maxPress = () => (dock ? toggleHalf(this, "agent") : toggleMax(this));
     let more = null;
-    if (s || narrow) {
+    if (s || narrow || paneBack) {
       // The same menu as the sidebar row's ⋯, End session included (spec 7).
       more = el("button");
       more.append(uiIcon(ICON_ACTION.more, { size: 14 }));
-      more.className = "ph-ic ph-more";
+      more.className = "ph-ic ph-more" + (paneBack ? " stay" : "");
       more.title = narrow ? "Pane and session actions" : "Session actions";
       more.setAttribute("aria-label", more.title);
       more.setAttribute("aria-haspopup", "menu");
+      const back = { label: "Restore pane", run: () => toggleMax(this) };
       const paneItems = narrow ? [
-        { label: pinned ? "Restore pane" : "Maximize pane", run: () => toggleMax(this) },
+        dock ? { label: pinned ? "Show both halves" : "Maximize the agent", run: maxPress } : pane ? back : { label: "Maximize pane", run: maxPress },
+        ...(paneBack ? [back] : []),
         { label: "Close pane (the session keeps running)", run: () => removeCell(this) },
-      ] : null;
+      ] : paneBack ? [back] : null;
       more.onclick = (e) => { e.stopPropagation(); toggleSessionMenuAt(more, s, paneItems); };
     }
     // ⛶ stays visible while maximized: a stored maximized pane must always have
     // its way back (spec 7, localStorage hazards).
     const max = el("button");
     max.append(uiIcon(pinned ? ICON_PANE_CTL.restore : ICON_PANE_CTL.maximize, { size: 14 }));
-    max.className = "ph-ic ph-max" + (pinned ? " pin" : "");
-    max.title = pinned ? "Restore" : "Maximize";
-    max.setAttribute("aria-label", max.title);
-    max.onclick = (e) => { e.stopPropagation(); toggleMax(this); };
+    max.className = "ph-ic ph-max" + (pinned ? " pin" : dock ? " stay" : "");
+    max.title = (pinned ? "Restore" : "Maximize") + maxKeyHint();
+    max.setAttribute("aria-label", !dock ? (pinned ? "Restore" : "Maximize") : pinned ? "Show both halves" : "Maximize the agent");
+    max.onclick = (e) => { e.stopPropagation(); maxPress(); };
     const del = el("button");
     del.append(uiIcon(ICON_ACTION.close, { size: 14 }));
     del.className = "ph-ic ph-del";
@@ -1339,6 +1457,7 @@ class Cell {
   syncNeeds() {
     this.syncElev(); // the write banner: made on desktop, and the one thing a crossing to a phone removes
     this.syncStrip();
+    this.syncHalf(); // after the strip, which it hides while the agent is
   }
 
   // syncElev: the write-access banner for the pane's SESSION (its terminal tab,
@@ -1450,7 +1569,7 @@ class Cell {
   repaintReply() {
     // The poll may have changed what the strip shows (the ask, the need, replies
     // on/off); syncStrip rebuilds only when its key moved.
-    if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); return; }
+    if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); return; } // syncDockBar ends in syncHalf
     // A phone's strip has no reply row to paint in place since screen-budget design §5b: `Reply…` opens the sheet.
     this.syncStrip();
   }
@@ -1674,6 +1793,8 @@ function mobileAskSync() {
 function setFocusedCell(cell) {
   if (focusedCell === cell) return;
   setFocusedCellRaw(cell);
+  // Another pane than the maximized one (a session opened there, from anywhere): it could not be seen, so the maximize ends.
+  if (cell && maximized && maximized !== cell) maxEnd(true);
   // Only the focus ring changes, so only the ring is touched. renderBar() here
   // rebuilt every bar, including the button under the pointer, and this runs
   // from the cell's mousedown, so mouseup landed on a fresh node and the click
@@ -1845,11 +1966,12 @@ function focusedCellOrCreate() {
 function removeCell(cell) {
   cell.dispose();
   cells = cells.filter((c) => c !== cell);
-  if (maximized === cell) maximized = null;
+  const files = maximized === cell ? maxClear() : null;
   if (focusedCell === cell) setFocusedCellRaw(null);
   if (cells.length === 0) ensureFirstCell();
   if (!focusedCell) setFocusedCellRaw(cells[cells.length - 1]);
   renderGrid();
+  if (files) drawerBack(files); // the maximize that hid Files went with its pane
   refreshSessions();
   scheduleSaveLayout();
   // Focus moved via setFocusedCellRaw, so nothing has re-rooted the tree — and
@@ -1860,11 +1982,110 @@ function removeCell(cell) {
   renderSteerRail();
 }
 
+// --- maximize ----------------------------------------------------------------
+// One cell fills the grid (`maximized`), as a whole or with one of its two halves
+// (`maxInfo.half`): its agent, or the shell docked with it. Files goes out of the
+// way meanwhile (drawerAside: hidden, not closed), and Restore brings it back.
+// Per window, stored with the layout; the phone draws neither (currentMaximized).
+
+// halfOf(cell) → the half that fills the cell now, "agent" or "shell", or null: not maximized, maximized as a whole, on a
+// phone, or with no visible dock, where there are no halves. The one reader of what is drawn.
+function halfOf(cell) {
+  const h = maxInfo && maxInfo.half;
+  return h && cell && currentMaximized() === cell && cell._dockShell() ? h : null;
+}
+
+// toggleMax: the pane as a whole.
 function toggleMax(cell) {
   if (closePageHolds(() => toggleMax(cell))) return;
-  maximized = maximized === cell ? null : cell;
-  renderGrid();
+  if (maximized !== cell) { maxStart(cell, null); return; }
+  maxEnd(true);
+  cell._focusShown();
+}
+
+// toggleHalf: one half of the pane, or both again when one is maximized, whichever was asked. Nothing to do without a dock.
+function toggleHalf(cell, half) {
+  if (closePageHolds(() => toggleHalf(cell, half))) return;
+  if (!halfOf(cell)) {
+    if (cell._dockShell()) maxStart(cell, half === "shell" ? "shell" : "agent");
+    return;
+  }
+  maxEnd();
+  cell._focusShown();
+}
+
+function maxStart(cell, half) {
+  setFocusedCell(cell); // the keys go where the eye does; it also ends another pane's maximize
+  const was = maximized === cell ? { files: (maxInfo && maxInfo.files) || null } : null;
+  maxInfo = { half, files: drawerAside(), pane: half ? was : null };
+  maximized = cell;
+  if (half) cell._dockFocus = half === "shell";
+  maxPaint(cell);
+  cell._focusShown();
   scheduleSaveLayout();
+}
+
+// maxEnd goes one step back: from a half to the pane when that was maximized first, else to the grid. `all`: to the grid.
+// Files comes back if the step that ends had hidden it. Never takes the keyboard: its callers know what was asked for.
+function maxEnd(all) {
+  const cell = maximized;
+  if (!cell) return;
+  let files;
+  if (!all && maxInfo && maxInfo.half && maxInfo.pane) {
+    files = maxInfo.files;
+    maxInfo = { half: null, files: maxInfo.pane.files, pane: null };
+  } else files = maxClear();
+  maxPaint(cell);
+  if (files) drawerBack(files);
+  scheduleSaveLayout();
+}
+
+// maxClear forgets the maximize without drawing (its caller draws) and returns what it had hidden of Files, for drawerBack.
+function maxClear() {
+  const i = maxInfo;
+  maximized = null;
+  maxInfo = null;
+  return i ? i.files || (i.pane && i.pane.files) || null : null;
+}
+
+function maxPaint(cell) {
+  cell.renderBody();
+  renderGrid();
+  cell._fitDock();
+  if (typeof syncSelectedRow === "function") syncSelectedRow(); // the row follows the terminal that has the keys
+}
+
+// maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane.
+function maxRestore(cell, info) {
+  maximized = cell;
+  maxInfo = info || null;
+  if (currentMaximized() !== cell) { renderGrid(); return; } // a phone: kept for the desktop width
+  setFocusedCell(cell);
+  if (maxInfo && maxInfo.half) cell._dockFocus = maxInfo.half === "shell";
+  maxPaint(cell);
+  cell._focusShown();
+}
+
+// maxFilesTaken: Files was opened while something is maximized (app.js applyDrawer). It stands beside the maximized half, and it
+// is the user's again: Restore brings nothing back, so a Files closed by hand stays closed.
+function maxFilesTaken() {
+  if (!maxInfo) return;
+  maxInfo = Object.assign({}, maxInfo, { files: null, pane: maxInfo.pane ? { files: null } : null });
+  scheduleSaveLayout();
+}
+
+// maxHoldFiles: Files was open when the page went away and something is maximized (filesdrawer.js dockReopen): it stays away
+// and Restore brings it back.
+function maxHoldFiles() {
+  if (!maximized) return;
+  maxInfo = Object.assign({ half: null, files: null, pane: null }, maxInfo);
+  if (!maxInfo.files) maxInfo.files = true;
+  scheduleSaveLayout();
+}
+
+// maxKeyHint: the chord after a maximize button's word, " (Ctrl+Shift+Enter)".
+function maxKeyHint() {
+  return " (" + shortcutHint("pane.maximize", IS_MAC) + ")";
 }
 
 // currentMaximized: the `maximized` cell to actually honour right now. Mobile
@@ -1873,7 +2094,8 @@ function toggleMax(cell) {
 // chip on that viewport; effectiveMaximized (mobileshell.js) is the pure
 // decision, this just supplies it the live inputs. `maximized` itself is
 // left untouched — desktop still restores it once the viewport widens back
-// past the breakpoint. typeof-guarded because tabs.js is a classic script
+// past the breakpoint, unless a session was opened in another pane meanwhile
+// (setFocusedCell ends it). typeof-guarded because tabs.js is a classic script
 // loaded before mobileshell.js (see index.html's script order).
 function currentMaximized() {
   const isMobile = typeof mobileActive === "function" && mobileActive(window.innerWidth);
@@ -1889,6 +2111,7 @@ function visibleSessionIds() {
   if (typeof currentPage === "function" && currentPage()) return out;
   const max = currentMaximized();
   for (const c of max ? [max] : cells) {
+    if (halfOf(c) === "shell") continue; // the agent is behind its strip
     const t = cellTerminal(c);
     if (t && t.id) out.add(t.id);
   }
@@ -1897,6 +2120,8 @@ function visibleSessionIds() {
 
 function renderGrid() {
   const grid = document.getElementById("grid");
+  // The phone's edge was crossed: a half is drawn on one side of it and not on the other.
+  if (maximized && maximized._halfDrawn !== halfOf(maximized)) maximized.renderBody();
   const max = currentMaximized();
   grid.className = "cols-" + gridCols() + (max ? " maximized" : "");
   // Desktop with no tab anywhere: the empty state stands in for the panes.
@@ -1918,7 +2143,10 @@ function renderGrid() {
 function fitAll() {
   const max = currentMaximized();
   const visible = max ? [max] : cells;
-  visible.forEach((c) => c.activeTab && c.activeTab.fit && c.activeTab.fit());
+  visible.forEach((c) => {
+    const t = halfOf(c) === "shell" ? c._dockShell() : c.activeTab; // never the half that is not on screen
+    if (t && t.fit) t.fit();
+  });
 }
 
 // applyCap sets the max window count (the 1/2/4 buttons). Lowering it below the
@@ -1932,13 +2160,14 @@ function applyCap(n) {
     b.classList.toggle("active", Number(b.dataset.cols) === n);
   }
   for (const b of document.querySelectorAll(".xlay")) xlayPaint(b, n);
+  let files = null;
   while (cells.length > cap) {
     const extra = cells.pop();
     const keep = cells[cells.length - 1];
     for (const t of extra.tabs) { t.onUpdate = () => keep.renderBar(); keep.tabs.push(t); }
     extra._moveShellsTo(keep, null); // docked shells fold in with their parents, sockets intact
     if (!keep.activeTab && keep.tabs.length) keep.activeTab = keep.tabs[0];
-    if (maximized === extra) maximized = null;
+    if (maximized === extra) files = maxClear();
     if (focusedCell === extra) setFocusedCellRaw(keep);
     extra.tabs = []; // detach: do NOT dispose (tabs live on in `keep`)
     if (extra._ro) { extra._ro.disconnect(); extra._ro = null; } // the cell itself is gone
@@ -1947,6 +2176,7 @@ function applyCap(n) {
   ensureFirstCell();
   cells.forEach((c) => { c.renderBar(); c.renderBody(); });
   renderGrid();
+  if (files) drawerBack(files);
   refreshSessions();
   scheduleSaveLayout();
   // Collapsing panes re-parks focus via setFocusedCellRaw, and the cell it lands
@@ -2096,7 +2326,9 @@ function moveToOwnPane(from, tab) {
   // focused but unrendered. Giving the tab a pane of its own is the point of
   // this action, so drop out of maximized rather than block the request or
   // silently lose the tab; the operator can re-maximize afterwards.
-  maximized = null;
+  const was = maximized;
+  const files = maxClear();
+  if (was) was.renderBody(); // its hidden half and the strip, before the grid draws it beside the others
   const cell = new Cell();
   cells.push(cell);
   if (docked) {
@@ -2113,6 +2345,8 @@ function moveToOwnPane(from, tab) {
   cell.addTab(tab); // re-points tab.onUpdate at its new cell
   setFocusedCell(cell);
   renderGrid();
+  if (was) was._fitDock();
+  if (files) drawerBack(files);
   refreshSessions();
 }
 
@@ -2339,7 +2573,7 @@ function applyPlan(plan, sessions) {
   cells.forEach((c) => c.dispose());
   cells = [];
   setFocusedCellRaw(null);
-  maximized = null;
+  maxClear();
   // A snapshot from before #431 held each pane's dock: its shells go to their own
   // parents' states (keptFromLegacy), for a parent that has none yet. A shell of a
   // parent that has ended goes nowhere.
@@ -2373,7 +2607,7 @@ function applyPlan(plan, sessions) {
   // pane: the focus and maximized pane above are references, not indexes.
   dockAllLinkedShells(sessions);
   (cells.includes(target) ? target : focusedCell)?.activeTab?.onShow?.(); // fit + keyboard focus land on the restored pane
-  if (max && cells.includes(max)) toggleMax(max);
+  if (max && cells.includes(max)) maxRestore(max, plan.max);
 }
 
 // restoreLayout replays the boot snapshot against the live session list. Called
@@ -2396,6 +2630,7 @@ function restoreLayout(sessions) {
     }
     const plan = typeof reconcileLayout === "function" ? reconcileLayout(saved, sessions) : null;
     if (plan) applyPlan(plan, sessions);
+    if (plan && plan.filesBack && typeof dockKeepOpen === "function") dockKeepOpen(); // hidden by a maximize that did not come back
   } finally {
     endRestore();
   }

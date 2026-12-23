@@ -94,16 +94,14 @@ test("tabs.js openTerminal acts on the answer of closePage", async () => {
   await scenarios(t, () => t.box.openTerminal("s1", "one"), () => built.length);
 });
 
-test("tabs.js toggleMax acts on the answer of closePage", async () => {
-  const laid = [];
-  const t = world([["tabs.js", "toggleMax"]], { maximized: null, renderGrid: () => laid.push(1), scheduleSaveLayout() {} });
-  const cell = {};
-  await scenarios(t, () => { t.box.maximized = null; t.box.toggleMax(cell); }, () => laid.length);
-  t.box.maximized = null;
-  t.w.verdict = Promise.resolve(true);
-  t.box.toggleMax(cell);
-  await tick();
-  assert.strictEqual(t.box.maximized, cell, "and it did what it does");
+test("tabs.js toggleMax and toggleHalf act on the answer of closePage", async () => {
+  for (const [name, half] of [["toggleMax", null], ["toggleHalf", "agent"], ["toggleHalf", "shell"]]) {
+    const started = [];
+    const cell = { _dockShell: () => ({}) };
+    const t = world([["tabs.js", name]], { maximized: null, halfOf: () => null, maxStart: (c, h) => started.push([c, h]) });
+    await scenarios(t, () => t.box[name](cell, half), () => started.length);
+    assert.deepStrictEqual(started.at(-1), [cell, half], name + " did what it does");
+  }
 });
 
 test("tabs.js applyCap acts on the answer of closePage", async () => {

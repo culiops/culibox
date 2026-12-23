@@ -17,6 +17,8 @@
 //   placed   where the terminal lives: "tab" (a tab of a pane), "dock" (a shell docked in a pane) or "" (nowhere).
 //   full     the Files dock is in Full mode, over the whole pane area (forced or chosen).
 //   paneShown the terminal's pane is in the grid: false while another pane is maximized, which detaches it.
+//   halfShown the terminal's half of the pane is on screen: false while the other half is maximized (the agent behind its
+//            strip, or the docked shell behind its own).
 //   view     the pane's view: "terminal", "activity" or "access". A view covers the pane's own tab, not its dock.
 //   front    whether this terminal is the one showing in its place:
 //              "self"         it is.
@@ -36,7 +38,7 @@
 const INSERT_PAGE_NAMES = { "settings-modal": "Settings", "analytics-modal": "Analytics", "audit-page": "Audit", "app-runs-page": "App runs" };
 
 // insertVisible -> {ok, reason}. `reason` is the sentence a toast shows, empty when ok. It is fail-closed: it answers ok
-// only when every field above says so explicitly (hidden false, page "", full false, paneShown true, laidOut true,
+// only when every field above says so explicitly (hidden false, page "", full false, paneShown true, halfShown true, laidOut true,
 // front "self", and for a tab view "terminal"); a missing or unknown value refuses.
 function insertVisible(state) {
   const s = state || {};
@@ -47,6 +49,7 @@ function insertVisible(state) {
   if (s.page !== "") return no((INSERT_PAGE_NAMES[s.page] || "A page") + " is open over the panes; close it first");
   if (s.full !== false) return no(name + "'s terminal is covered by the dock in Full mode; show the terminal first");
   if (s.paneShown !== true) return no(name + "'s pane is hidden while another pane is maximized; show it first");
+  if (s.halfShown !== true) return no(name + " is hidden while its " + (s.placed === "tab" ? "shell" : "agent") + " fills the pane; press Show both first");
   if (s.front !== "self") {
     const why = {
       viewer: name + "'s terminal is behind a file tab in its pane; show it first",

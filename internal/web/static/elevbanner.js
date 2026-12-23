@@ -117,6 +117,7 @@ function elevPrune() {
 // Activity or Access hands it to the view host, one on its terminal to the
 // terminal's own keyboard path; anything else gets the pane element itself.
 function ebFocusPane(cell) {
+  if (typeof halfOf === "function" && halfOf(cell) === "shell") { cell._focusShown(); return; } // the agent is behind its strip
   const host = cell._viewHost;
   if (host && typeof host.focus === "function") { host.focus({ preventScroll: true }); return; }
   const t = cell.activeTab;

@@ -91,6 +91,7 @@ function header(opts = {}) {
   const cell = {
     tabs: opts.tabCount > 1 ? [active, { kind: "viewer", path: "/work/b.md", name: "b.md" }] : [active], activeTab: active, view: opts.view || "terminal", _narrow: !!opts.narrow, _hdrKey: "",
     bar: el("div"), activate() {}, setView() {}, toggleView(v) { calls.push("toggleView:" + v); }, dock: null,
+    _dockShell: () => (opts.dock ? { id: "as1" } : null), syncHalf() {},
     _metaRo: { disconnect() { calls.push("ro.disconnect"); }, observe(n) { calls.push("ro.observe:" + n.className); } },
   };
   const ctx = vm.createContext({
@@ -104,7 +105,9 @@ function header(opts = {}) {
     shortcutHint: (id, mac) => (id === "files.toggle" ? "Ctrl+Shift+E" : "Ctrl+Shift+`"),
     openPaneView: (sid, v) => calls.push("openPaneView:" + sid + ":" + v), closeDrawerFor() {}, setFocusedCell() {},
     headerDrawerPress: (c, kind, sid) => calls.push("drawerPress:" + kind + ":" + sid),
-    spawnShellIn() {}, toggleSessionMenuAt() {}, toggleMax() {}, removeCell() {}, openTabSwitcher() {},
+    halfOf: (c) => (c._dockShell() && opts.half) || null, maxKeyHint: () => " (Ctrl+Shift+Enter)",
+    toggleMax: () => calls.push("toggleMax"), toggleHalf: (c, h) => calls.push("toggleHalf:" + h),
+    spawnShellIn() {}, toggleSessionMenuAt: (e, s, items) => { calls.menu = items; }, removeCell() {}, openTabSwitcher() {},
     paintDrawerTabs: undefined, fitPaneMeta: (m) => calls.push("fitPaneMeta:" + m.className),
   });
   ctx.paintDrawerTabs = (c) => {
@@ -493,4 +496,36 @@ test("the strip's +sh reads app_open of the pane's session", () => {
   const rule = src.slice(at, src.indexOf("sh.onclick", at));
   assert.match(rule, /sh\.hidden = [^;]*app_open/, "hidden depends on app_open");
   assert.match(rule, /window\.shellProfile/, "and still on there being a shell template");
+});
+
+// --- maximize beside a dock (UI slice A) ---------------------------------------------------------------------------------
+
+const maxOf = (h) => { const [b] = h.byClass("ph-max"); return b && { title: b.title, name: b.getAttribute("aria-label"), pin: b.classList.contains("pin"), stay: b.classList.contains("stay") }; };
+
+test("one Maximize in the header: beside a visible dock it is the agent's half and always drawn, without one the whole pane", () => {
+  const alone = header();
+  assert.deepStrictEqual(maxOf(alone), { title: "Maximize (Ctrl+Shift+Enter)", name: "Maximize", pin: false, stay: false });
+  alone.byClass("ph-max")[0].onclick({ stopPropagation() {} });
+  assert.ok(alone.calls.includes("toggleMax"));
+  const dock = header({ dock: true });
+  assert.strictEqual(dock.byClass("ph-max").length, 1);
+  assert.deepStrictEqual(maxOf(dock), { title: "Maximize (Ctrl+Shift+Enter)", name: "Maximize the agent", pin: false, stay: true });
+  dock.byClass("ph-max")[0].onclick({ stopPropagation() {} });
+  assert.ok(dock.calls.includes("toggleHalf:agent") && !dock.calls.includes("toggleMax"));
+  const half = header({ dock: true, maximized: true, half: "agent" });
+  assert.deepStrictEqual(maxOf(half), { title: "Restore (Ctrl+Shift+Enter)", name: "Show both halves", pin: true, stay: false });
+});
+
+const menuOf = (h) => { h.byClass("ph-more")[0].onclick({ stopPropagation() {}, preventDefault() {}, currentTarget: null }); return [...(h.calls.menu || [])].map((i) => i.label); };
+
+test("a pane maximized as a whole keeps its way back in the menu once it has a dock; a narrow header has every one there", () => {
+  assert.deepStrictEqual(menuOf(header({ dock: true, maximized: true })), ["Restore pane"]);
+  assert.ok(header({ dock: true, maximized: true }).byClass("ph-more")[0].classList.contains("stay"));
+  assert.deepStrictEqual(menuOf(header({ dock: true })), []);
+  const last = "Close pane (the session keeps running)";
+  assert.deepStrictEqual(menuOf(header({ narrow: true })), ["Maximize pane", last]);
+  assert.deepStrictEqual(menuOf(header({ narrow: true, maximized: true })), ["Restore pane", last]);
+  assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true })), ["Maximize the agent", last]);
+  assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true, maximized: true })), ["Maximize the agent", "Restore pane", last]);
+  assert.deepStrictEqual(menuOf(header({ narrow: true, dock: true, maximized: true, half: "agent" })), ["Show both halves", last]);
 });

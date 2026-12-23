@@ -8,6 +8,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { splitAria } = require("../static/drawersize.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const src = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -47,6 +48,9 @@ function page(over) {
     $: (id) => els[id] || null,
     gridCols: () => Math.min(Math.max(st.cells, 1), 4),
     currentMaximized: () => (st.maximized ? {} : null),
+    halfOf: () => st.half || null, // tabs.js: which half of the pane is maximized
+    maxEnd: () => { st.half = null; st.calls.push(["maxEnd"]); },
+    TREE_ONLY_MIN: 200, TREE_ONLY_MAX: 480, splitAria, // drawersize.js
     cellTerminal: () => (st.focusSid ? { id: st.focusSid } : null),
     focusedCell: {},
     lastSessions: [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }],
@@ -62,13 +66,14 @@ function page(over) {
   load(src("docktabs.js"), "docktabs.js");
   load('const TREE_DEFAULT = 0.4; let drawerSize = { width: null, tree: 0.4 };' +
     'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null;' +
-    'let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
+    'let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
   for (const [file, name] of [
     ["app.js", "dockCols"], ["app.js", "dockTreeShare"], ["app.js", "drawerLiveSids"], ["app.js", "paintDrawerMax"], ["app.js", "paintDrawerLayout"],
     ["app.js", "dockTreeReveal"], ["app.js", "dockTreeFold"], ["app.js", "drawerFollowFocus"], ["app.js", "toggleDrawerPin"],
     ["app.js", "paintDrawerHead"], ["app.js", "drawerSessionName"], ["app.js", "paintDrawerTabs"], ["app.js", "positionDrawer"],
     ["app.js", "dockMeasure"], ["app.js", "dockForcesFull"], ["app.js", "applyDrawer"], ["app.js", "drawerPinCheck"], ["filesdrawer.js", "drawerKeepsTree"],
     ["app.js", "setDrawerMax"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
+    ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
     ["tabs.js", "syncFocusedTree"],
   ]) load(fnSource(file, name), file + ":" + name);
   // Stand-ins for what these call into and the tests do not look at. The real positionDrawer is replaced by a spy: the
@@ -80,6 +85,7 @@ function page(over) {
   ctx.syncTreeToRoot = (root, key) => { st.roots.push([root, key]); };
   ctx.drawerOwnsFileClicks = () => true;
   ctx.drawerHasUnsaved = () => false;
+  ctx.dockTreeOnly = () => !!st.treeOnly; // filesdrawer.js: no file open (dock-tabs-dom.test.js has the real one)
   ctx.positionDrawer = () => st.calls.push(["position"]);
   return { els, st, ctx, run: (code) => load(code, "test"), sessions: (list) => { ctx.lastSessions = list; } };
 }
@@ -91,28 +97,28 @@ const dockProps = (p) => ({ dock: p.els.drawer.props["--dock-w"], tree: p.els["d
 test("a wide window: the dock gets dockLayout's width and the explorer its column, nothing is full or folded", () => {
   const p = page();
   p.run("paintDrawerLayout(1190)");
-  assert.deepEqual(dockProps(p), { dock: "738px", tree: "258px" });
+  assert.deepEqual(dockProps(p), { dock: "693px", tree: "248px" });
   assert.equal(p.els.drawer.dataset.max, undefined);
   assert.equal(p.els.drawer.dataset.forced, undefined);
   assert.equal(p.els.drawer.dataset.folded, undefined);
   assert.equal(p.els.drawer.props["--grid-w"], "1190px", "Full mode's width is the pane area's");
-  assert.deepEqual(p.run("dockDrawn"), { fold: "open", avail: 1190, dockW: 738, treeW: 258 });
+  assert.deepEqual(p.run("dockDrawn"), { fold: "open", avail: 1190, dockW: 693, treeW: 248 });
 });
 
 test("the pushed width is also set on #layout, so the grid beside the dock can reserve it in Full mode (a custom property only reaches descendants)", () => {
   const p = page();
   p.els.layout = fake("layout");
   p.run("paintDrawerLayout(1190)");
-  assert.equal(p.els.drawer.props["--dock-w"], "738px");
-  assert.equal(p.els.layout.props["--dock-w"], "738px", "#grid is the dock's sibling: it reads --dock-w from their parent");
+  assert.equal(p.els.drawer.props["--dock-w"], "693px");
+  assert.equal(p.els.layout.props["--dock-w"], "693px", "#grid is the dock's sibling: it reads --dock-w from their parent");
   p.run("paintDrawerMax(true, false)");
   p.run("paintDrawerLayout(1190)");
-  assert.equal(p.els.layout.props["--dock-w"], "738px", "still the pushed width in Full mode that is not forced: that is what the grid keeps");
+  assert.equal(p.els.layout.props["--dock-w"], "693px", "still the pushed width in Full mode that is not forced: that is what the grid keeps");
   // Forced Full has no pushed dock: the value is left as it was and the margin rule does not apply (data-forced).
   p.st.cells = 2;
   p.run("paintDrawerLayout(975)");
   assert.equal(p.els.drawer.dataset.forced, "1");
-  assert.equal(p.els.layout.props["--dock-w"], "738px");
+  assert.equal(p.els.layout.props["--dock-w"], "693px");
   // No #layout (a test page, a page that is not the app): nothing to write, nothing thrown.
   const q = page();
   assert.doesNotThrow(() => q.run("paintDrawerLayout(1190)"));
@@ -159,7 +165,7 @@ test("forced Full mode ends when there is room again, and takes a Full pressed m
   assert.equal(p.els.drawer.dataset.max, undefined);
   assert.equal(p.els.drawer.dataset.forced, undefined);
   assert.equal(p.els["drawer-max-label"].textContent, "Full");
-  assert.equal(p.els.drawer.props["--dock-w"], "680px", "min(.62 of 1400, 1400 - 2 * 360)");
+  assert.equal(p.els.drawer.props["--dock-w"], "680px", "min(440 + 5 + 248, 1400 - 2 * 360)");
 });
 
 test("a Full pressed by the user is not forced: it stays through a layout pass and is laid out over the pane area", () => {
@@ -658,4 +664,137 @@ test("Show terminal in forced Full mode with an edit open: the keyboard moves on
   assert.equal(kept.forced, "1");
   assert.equal(kept.focused, 0, "and its focus is not pulled out from behind it");
   assert.equal(kept.grabbed, 0);
+});
+
+// --- tree only (no file open) ---------------------------------------------------------------------------------------
+
+test("no file open: the dock is only the tree, 248 px or the width the user gave it, and a file opens the editor beside it", () => {
+  const p = page();
+  p.st.treeOnly = true;
+  p.run("paintDrawerLayout(1190)");
+  assert.equal(p.els.drawer.dataset.only, "1");
+  assert.deepEqual(dockProps(p), { dock: "248px", tree: "248px" });
+  p.run("drawerSize = { width: 0.6, tree: 0.4, only: 300 }; paintDrawerLayout(1190)");
+  assert.equal(p.els.drawer.props["--dock-w"], "300px", "its own width, not the one stored for the dock with a file");
+  p.st.treeOnly = false;
+  p.run("paintDrawerLayout(1190)");
+  assert.equal(p.els.drawer.dataset.only, undefined);
+  assert.equal(p.els.drawer.props["--dock-w"], "714px", "the width set for the dock with a file still applies");
+});
+
+test("tree only never opens in Full mode: a narrow window folds it, and closing the last file in Full mode ends Full", () => {
+  const p = page();
+  p.st.cells = 2;
+  p.st.treeOnly = true;
+  p.run("paintDrawerLayout(700)");
+  assert.equal(p.els.drawer.dataset.max, undefined);
+  assert.equal(p.els.drawer.dataset.folded, "1");
+  assert.equal(p.els.drawer.props["--dock-w"], "36px");
+  const q = page();
+  q.run("paintDrawerMax(true, false); paintDrawerLayout(1190)");
+  assert.equal(q.els.drawer.dataset.max, "1");
+  q.st.treeOnly = true;
+  q.run("paintDrawerLayout(1190)");
+  assert.equal(q.els.drawer.dataset.max, undefined);
+  assert.equal(q.els.drawer.props["--dock-w"], "248px");
+});
+
+test("the edge says its width in px while the dock is only the tree", () => {
+  const p = page();
+  p.els["drawer-edge"] = fake("drawer-edge");
+  p.st.treeOnly = true;
+  p.run("paintDrawerLayout(1190); paintDrawerSize()");
+  const a = p.els["drawer-edge"].attrs;
+  assert.deepEqual([a["aria-valuenow"], a["aria-valuemin"], a["aria-valuemax"], a["aria-valuetext"]], ["248", "200", "480", "248 pixels"]);
+  p.st.treeOnly = false;
+  p.run("paintDrawerLayout(1190); paintDrawerSize()");
+  assert.equal(a["aria-valuemax"], "92");
+  assert.equal(a["aria-valuetext"], "58%");
+});
+
+// --- put aside while a pane or half of one is maximized ----------------------------------------------------------------
+
+test("drawerAside closes the dock without the unsaved ask and says what was open; drawerBack opens it again", () => {
+  const asks = [];
+  const p = page({ drawerWouldDiscard: () => true, drawerConfirmLeave: () => { asks.push(1); return Promise.resolve(false); } });
+  p.run("var dockViewersSid = null; dockForcesFull = () => false; dockMeasure = () => ({ avail: 1190, left: 0 })");
+  p.st.calls.length = 0;
+  p.run('drawerState = { open: "files", sessionId: "a", pinned: true }');
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(drawerAside())")), { sid: "a", pinned: true });
+  assert.equal(p.run("drawerState.open"), null);
+  assert.equal(p.els.drawer.hidden, true);
+  assert.equal(asks.length, 0, "nothing is discarded, so nothing is asked");
+  assert.equal(p.run("drawerAside()"), null, "closed: nothing to put aside");
+  p.ctx.drawerWouldDiscard = () => false;
+  p.st.focusSid = "b";
+  p.run('drawerBack({ sid: "a", pinned: true })');
+  assert.deepEqual(p.run("({ o: drawerState.open, s: drawerState.sessionId, p: drawerState.pinned })"), { o: "files", s: "a", p: true }, "a pinned dock comes back on its session");
+});
+
+test("drawerBack: an unpinned dock comes back on the focused pane; one with edits on its own session; none when it would cover the panes", () => {
+  const mk = () => { const p = page({ drawerWouldDiscard: () => false }); p.run("var dockViewersSid = 'a'; dockForcesFull = () => false; dockMeasure = () => ({ avail: 1190, left: 0 }); applyDrawer({ open: null, sessionId: 'a' })"); p.st.focusSid = "b"; return p; };
+  const p = mk();
+  p.run('drawerBack({ sid: "a", pinned: false })');
+  assert.equal(p.run("drawerState.sessionId"), "b");
+  const q = mk();
+  q.ctx.drawerHasUnsaved = () => true;
+  q.run("drawerFollowFocus = () => {}");
+  q.run('drawerBack({ sid: "a", pinned: false })');
+  assert.equal(q.run("drawerState.sessionId"), "a", "the edits are on a: the usual follow then asks about them");
+  const r = mk();
+  r.run("dockForcesFull = () => true");
+  r.run("drawerBack(true)");
+  assert.equal(r.run("drawerState.open"), null);
+  const s = mk();
+  s.run("drawerBack(null)");
+  assert.equal(s.run("drawerState.open"), null, "Files was not open");
+  s.run("drawerBack(true)");
+  assert.equal(s.run("drawerState.sessionId"), "b", "after a reload only 'it was open' is known");
+});
+
+test("Show terminal while the shell's half fills the pane shows both halves first: the terminal asked for is the agent's", () => {
+  const order = [];
+  const term = { id: "a", grabFocus: () => order.push("keys") };
+  const p = page({ terminalTabFor: () => term, setFocusedCell() {}, cellTerminal: () => term });
+  p.ctx.__cell = { tabs: [term] };
+  p.run("cells.push(__cell); dockRefit = () => {}; paintDrawerMax(true, false)");
+  p.st.half = "shell";
+  p.ctx.maxEnd = () => { p.st.half = null; order.push("both"); };
+  assert.equal(p.run("dockShowTerminal()"), true);
+  assert.deepEqual(order, ["both", "keys"]);
+});
+
+test("drawerBack that cannot draw the dock now (a page is open, or the window is phone-wide) keeps it for when it can", () => {
+  for (const why of ["page", "phone"]) {
+    const kept = [];
+    let blocked = true;
+    const p = page({ drawerWouldDiscard: () => false, dockKeepOpen: () => kept.push(1), drawerDesktop: () => !(why === "phone" && blocked) });
+    p.run("var dockViewersSid = null; drawerState = { open: null, sessionId: 'a', pinned: false }; var __measure = dockMeasure");
+    if (why === "page") p.ctx.dockMeasure = () => (blocked ? null : { avail: 1190, left: 0 });
+    else p.ctx.dockMeasure = () => ({ avail: 1190, left: 0 });
+    p.run("drawerBack({ sid: 'a', pinned: false }); drawerBackLate()");
+    assert.equal(p.run("drawerState.open"), null, why);
+    assert.equal(kept.length > 0, true, "a reload meanwhile opens it too");
+    blocked = false;
+    p.st.maximized = true;
+    p.run("drawerBackLate()");
+    assert.equal(p.run("drawerState.open"), null, "not beside a maximized pane");
+    assert.deepEqual(JSON.parse(p.run("JSON.stringify(drawerAside())")), { sid: "a", pinned: false }, "that one takes it over");
+    p.st.maximized = false;
+    p.run("drawerBack({ sid: 'a', pinned: false })");
+    assert.equal(p.run("drawerState.open"), "files");
+    p.run("applyDrawer({ open: null, sessionId: 'a' }); drawerBackLate()");
+    assert.equal(p.run("drawerState.open"), null, "closed by hand: nothing is held any more");
+  }
+});
+
+test("drawerBack held at phone width comes back however the window is widened: too narrow for the file keeps holding it", () => {
+  const p = page({ drawerWouldDiscard: () => false, dockKeepOpen() {} });
+  let avail = 441;
+  p.ctx.dockMeasure = () => ({ avail, left: 0 });
+  p.run("var dockViewersSid = null; drawerState = { open: null, sessionId: 'a', pinned: false }; drawerBack({ sid: 'a', pinned: false })");
+  for (avail of [441, 700]) { p.run("drawerBackLate()"); assert.equal(p.run("drawerState.open"), null, avail + ": the terminals are not covered"); }
+  avail = 1190;
+  p.run("drawerBackLate()");
+  assert.equal(p.run("drawerState.open"), "files");
 });
