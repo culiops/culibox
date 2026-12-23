@@ -216,6 +216,26 @@ function paletteSessions(mac) {
   });
 }
 
+// paletteShells: the shells listed under a session in the sidebar, by the name they have there ("shell 1"). Only a typed
+// query lists them (palRefresh): the empty list is the sessions, and jumpOrder leaves nested shells out of it and of the
+// number hints. Found by that name, by the parent's, by the two together in either order, and by the shell's own name;
+// the row says whose it is and where. Picking one reveals it, as its sidebar row does. None on a phone.
+function paletteShells() {
+  if (palMobile()) return [];
+  return lastSessions.filter((s) => isNestedShell(s, lastSessions)).map((s) => {
+    const parent = lastSessions.find((p) => p.id === s.parent_id);
+    const label = shellLabel(s, lastSessions), of = parent.name || parent.id;
+    const act = palSessionDot(s, false);
+    return {
+      sid: s.id, kind: "session", label, agentKind: "shell", hint: of + " \u00B7 " + (s.stopped ? "stopped" : shellRuns(s) ? shellPlace(s.id) : "ended"),
+      match: [label, of, label, s.name || ""].join(" "), title: s.name || "",
+      dotCls: act.cls, dotTitle: act.title,
+      run: palSessionRun(s, true, { reveal: revealShell }),
+      runNewPane: () => openTerminal(s.id, label, { newPane: true }),
+    };
+  });
+}
+
 // paletteShellCommands: the view commands whose set differs between desktop and
 // mobile. Desktop has the Files dock, the Activity/Access pane views and the
 // shortcuts dialog; the tree no longer lives in a collapsible pane there, so
@@ -407,7 +427,7 @@ function palRefresh() {
     return;
   }
   const lq = q.toLowerCase();
-  const local = palFilter(paletteSessions(mac), lq).concat(palFilter(paletteCommands(mac), lq));
+  const local = palFilter(paletteSessions(mac).concat(paletteShells()), lq).concat(palFilter(paletteCommands(mac), lq));
   palRender(local, "searching files…");
   palTimer = setTimeout(() => palSearchFiles(q, seq, local), PAL_DEBOUNCE_MS);
 }

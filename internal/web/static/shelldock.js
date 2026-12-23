@@ -324,6 +324,6 @@ function revealPlan(model, shellId, parent, mobile) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DOCK_PLACEMENTS, newDock, dockAdd, dockRemove, dockSetPlacement, clampDockRatio, normalizeDock, placeShell, dockRatioFromPointer, shellSpawnRoute, revealPlan,
-    SHELL_DOCKS_KEY, newKept, normalizeKept, keptJoin, keptLeave, keptMembers, storedKeptMap, parseShellDocks, shellDocksText, keptFromLegacy, readShellDocks, writeShellDocks,
+    SHELL_DOCKS_KEY, newKept, normalizeKept, shellRuns, keptJoin, keptLeave, keptMembers, storedKeptMap, parseShellDocks, shellDocksText, keptFromLegacy, readShellDocks, writeShellDocks,
   };
 }

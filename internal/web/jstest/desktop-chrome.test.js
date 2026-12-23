@@ -814,3 +814,19 @@ test("+ Shell: a narrow button still shows a busy mark while withPending holds i
   assert.match(m[1], /content:\s*"…"/);
   assert.match(m[1], /font:\s*500 var\(--t-md\)\/1 var\(--font-ui\)/, "it sets its own font: the button's is size 0");
 });
+
+// #482: Shells N is wider than + Shell (about 18px with its words, 10px as a glyph and a count), so with it in the header every
+// step of the ladder comes earlier by at least that. The ⋯ menu of a narrow header holds the same rows (shells-reopen.test.js).
+test("Shells N: each step of the pane header's ladder has its own, wider floor, and it wears no amber", () => {
+  const step = (re) => { const r = headerRule(re); assert.ok(r, String(re)); return r.px; };
+  const pairs = [
+    [/\.cell-bar:has\(\.ph-shells\) \.ph-sep\s*\{/, /^\s*\.ph-sep\s*\{/, 18],
+    [/\.cell-bar:has\(\.ph-shells\) \.ph-lbl\s*\{/, /^\s*\.ph-lbl\s*\{/, 10],
+    [/\.cell-bar:has\(\.ph-shells\):has\(\.ph-max\.pin\) \.ph-lbl\s*\{/, /^\s*\.cell-bar:has\(\.ph-max\.pin\) \.ph-lbl\s*\{/, 10],
+    [/\.cell-bar:has\(\.ph-shells\) \.ph-tabs/, /^\s*\.ph-tabs:not\(\.one\), \.ph-files\s*\{/, 10],
+    [/^\s*\.ph-shells\s*\{\s*display:\s*none/, /^\s*\.ph-shell\s*\{\s*display:\s*none/, 10],
+  ];
+  for (const [mine, plain, more] of pairs) assert.ok(step(mine) >= step(plain) + more, String(mine));
+  assert.ok(step(pairs[0][0]) < 640 - 20, "all of it in a narrow pane, where the arrow's rows are in the ⋯ menu");
+  for (const c of [".ph-shn", ".ph-sh-more", ".ph-shells"]) assert.ok(rulesFor(c).every((b) => !/amber|warn/.test(b)), c);
+});

@@ -15,7 +15,7 @@ function storage() {
   return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
 }
 // What the strips read, in the page's own order; layout.js last, as tabs.js reads the stored layout while it loads.
-const BEFORE = ["attention.js", "activity.js", "tier.js", "sessionrow.js", "claudemark.js", "shellnest.js", "shortcuts.js", "deskshell.js", "layout.js"];
+const BEFORE = ["attention.js", "activity.js", "tier.js", "sessionrow.js", "claudemark.js", "shortcuts.js", "deskshell.js", "layout.js"];
 const ROWS = () => [
   { id: "a", name: "alpha", activity: "working", need: "", claude: true },
   { id: "b", name: "beta", activity: "working", need: "", claude: true },

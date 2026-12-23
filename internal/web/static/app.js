@@ -9063,6 +9063,7 @@ function closeSessionMenu(restoreFocus) {
   sessionMenuAnchor = null;
   sessionMenuRowSid = null;
   syncRowMenuExpanded();
+  if (a && a.menuOpen) a.menuOpen(false);
   // Focus goes back where it came from, but only when the trigger is still on
   // the page: a poll may have replaced the row while the menu was open.
   if (restoreFocus && a && a.isConnected) a.focus();
@@ -9504,12 +9505,25 @@ function openReplySheet(s) {
   }, { height: "min(648px, 92dvh)" });
 }
 
-// kitMenuNodes: the kit menu's children. `own` are the pane's own rows ({label, run}), a group
-// of their own when there are any; `items` are menuItems' for the session. A .menu-sep goes
+// kitMenuNodes: the kit menu's children. `own` are the pane's own rows ({label, run}, with an optional
+// `icon` kind and a muted `note` at the right), a group of their own when there are any, or several with
+// a {sep: true} between them; `items` are menuItems' for the session. A .menu-sep goes
 // between groups and nowhere else (menuGroups drops the empty ones).
 function kitMenuNodes(own, items, s) {
-  const groups = [];
-  if (own.length) groups.push(own.map((it) => kitMenuButton(it.label, "", false, () => { closeSessionMenu(false); it.run(); })));
+  const mine = [[]];
+  for (const it of own) {
+    if (it.sep) { mine.push([]); continue; }
+    const b = kitMenuButton(it.label, it.icon || "", false, () => { closeSessionMenu(false); it.run(); });
+    if (it.note) {
+      const n = document.createElement("span");
+      n.className = "menu-kbd";
+      n.textContent = it.note;
+      b.append(n);
+      b.setAttribute("aria-label", it.label + ", " + it.note);
+    }
+    mine[mine.length - 1].push(b);
+  }
+  const groups = mine.filter((g) => g.length);
   for (const g of menuGroups(items)) {
     // Close first, then act: an action that opens a dialog would otherwise leave the menu
     // floating over it.
@@ -9538,7 +9552,7 @@ function openSessionMenu(anchor, s, extra) {
   if (desktop) {
     nodes = kitMenuNodes(extra || [], items, s);
   } else {
-    const own = (extra || []).map((it) => {
+    const own = (extra || []).filter((it) => !it.sep).map((it) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "mi";
@@ -9567,8 +9581,11 @@ function openSessionMenu(anchor, s, extra) {
 // placeSessionMenu opens #session-menu under `anchor` (above it if it would
 // clip) and focuses its first item. Shared by the session menu and the pane
 // header's tab switcher, which reuses the same element and its closing rules.
+// An anchor that shows whether its menu is open (the pane header's shells arrow) has a menuOpen(on).
 function placeSessionMenu(menu, anchor) {
+  if (sessionMenuAnchor && sessionMenuAnchor.menuOpen) sessionMenuAnchor.menuOpen(false); // another button's menu was open
   sessionMenuAnchor = anchor;
+  if (anchor.menuOpen) anchor.menuOpen(true);
   // A sidebar row's ⋯ hangs the menu from the whole row (m5-1: below it, the menu's right edge on
   // the row's), not from the 24px button, so the menu never covers the row's own sub-line.
   const row = anchor.closest ? anchor.closest("#sessions .drow") : null;
