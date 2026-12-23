@@ -90,10 +90,13 @@ test("shortcutFor: ? is page-only", () => {
   }
 });
 
-test("shortcutFor: Ctrl+/ reaches terminal, editor and inputs but not a dialog", () => {
+test("shortcutFor: Ctrl+/ reaches the terminal and inputs, not a dialog, and in the editor it is Monaco's Toggle comment (#483)", () => {
   const e = ev("Slash", "/", { ctrl: true });
   assert.strictEqual(SC.shortcutFor(e, false, NONE), "help.open");
-  for (const k of ["inTerminal", "inEditor", "inInput"]) assert.strictEqual(SC.shortcutFor(e, false, ctxWith(k)), "help.open", k);
+  for (const k of ["inTerminal", "inInput"]) assert.strictEqual(SC.shortcutFor(e, false, ctxWith(k)), "help.open", k);
+  assert.strictEqual(SC.shortcutFor(e, false, ctxWith("inEditor")), null);
+  assert.strictEqual(SC.shortcutFor(ev("Slash", "/", { meta: true }), true, ctxWith("inEditor")), null);
+  assert.deepStrictEqual([SC.shortcutHint("editor.comment", false), SC.shortcutHint("editor.comment", true)], ["Ctrl+/", "⌘/"], "and the list names it");
   assert.strictEqual(SC.shortcutFor(e, false, ctxWith("dialogOpen")), null);
 });
 
@@ -171,7 +174,7 @@ test("shortcutFor: Ctrl+Shift+- stays free for readline undo", () => {
 // The R1 table, written out independently of the registry.
 // Order: terminal, editor, input, dialog, page.
 const R1 = {
-  "palette.open": [1, 1, 0, 1, 1], "palette.open.alt": [1, 1, 0, 1, 1], "help.open": [1, 1, 1, 0, 1],
+  "palette.open": [1, 1, 0, 1, 1], "palette.open.alt": [1, 1, 0, 1, 1], "help.open": [1, 0, 1, 0, 1],
   "sidebar.toggle": [1, 0, 0, 0, 1], "files.toggle": [1, 0, 0, 0, 1], "session.jump": [1, 0, 0, 0, 1],
   "session.nextNeeds": [1, 0, 0, 0, 1], "pane.maximize": [1, 0, 0, 0, 1],
   // F6 (#177 call 12): terminal 1, editor 1, input 1, dialog 0, page 1. The way out of xterm must work from the terminal, and
@@ -237,6 +240,8 @@ test("terminal invariant", () => {
 });
 
 test("no two ids render the same chord in overlapping scopes", () => {
+  // A global chord that is off in the editor leaves its key to the editor scope.
+  const apart = (g, s) => g.scope === "global" && s.scope === "editor" && !entry(g.id).allow.editor;
   for (const mac of [true, false]) {
     const seen = [];
     for (const s of SC.SHORTCUTS) {
@@ -247,6 +252,7 @@ test("no two ids render the same chord in overlapping scopes", () => {
       for (let j = i + 1; j < seen.length; j++) {
         const a = seen[i], b = seen[j];
         if (a.id === b.id || a.text !== b.text) continue;
+        if (apart(a, b) || apart(b, a)) continue;
         const overlap = a.scope === b.scope || a.scope === "global" || b.scope === "global";
         assert.ok(!overlap, `${a.id} and ${b.id} both render ${a.text} (mac=${mac})`);
       }
