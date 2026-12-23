@@ -339,7 +339,28 @@ function libtRefuse(name, text) {
 
 // libtLeave: the tab is left, or shown afresh.
 function libtLeave() {
+  libtCancelled.clear();
   for (const name of Array.from(libtRefused.keys())) libtForget(name);
+}
+
+// Tools whose Cancel was taken and whose row has not settled yet: the server does not wait for the job, so a read right
+// after may still say installing.
+const libtCancelled = new Set();
+
+// libtSettleCancelled: after a read. A cancelled tool that settled by folding under "N more" took the focus its Cancel had
+// with it, so "N more" takes it, unless the user has focused something else since (which also forgets the tool).
+function libtSettleCancelled() {
+  for (const name of Array.from(libtCancelled)) {
+    const row = libtRowOf(name);
+    const at = document.activeElement;
+    const idle = !at || at === document.body;
+    if (row && libtState(libtTool(libpEntryOf("tool", name))) === "installing") {
+      if (!idle && !row.contains(at)) libtCancelled.delete(name);
+      continue;
+    }
+    libtCancelled.delete(name);
+    if (row && row.hidden && idle) libtFocusRow(name, "", { preventScroll: true });
+  }
 }
 
 // libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one; a row folded under a
@@ -374,6 +395,7 @@ async function libtPost(name, action, btn, pending) {
   setLibraryErr("");
   try {
     await withPending(btn, pending, () => api(libtPath(name, action), { method: "POST" }));
+    if (action === "cancel") libtCancelled.add(name);
   } catch (e) {
     if (!libtRefuse(name, e.message)) setLibraryErr(e.message);
     // The button was disabled while the request was out, which drops its focus. Back to it, unless the user went elsewhere.
@@ -381,10 +403,6 @@ async function libtPost(name, action, btn, pending) {
     if (!at || at === document.body || at === btn) libtFocusRow(name, btn.getAttribute("aria-label"));
   }
   await libtRefresh();
-  // A cancelled install has nothing left to see, so its row can fold away, taking the focus the click had.
-  const row = libtRowOf(name);
-  const at = document.activeElement;
-  if (action === "cancel" && row && row.hidden && (!at || at === document.body || at === btn)) libtFocusRow(name, "");
   // The list no longer has the tool: its reason has no row to stand on.
   const said = libtRefused.get(name);
   if (said && !libtRowOf(name)) {
@@ -495,6 +513,7 @@ async function libtRefresh() {
     if (held) libtFocusRow(held.name, held.label, { preventScroll: true }); // not the user's doing: the page stays where it is
     else if (more) libpRestoreFocus(old, more); // "N more"
   }
+  libtSettleCancelled();
   libtAdopt(view.checking);
   libtWatch();
 }
