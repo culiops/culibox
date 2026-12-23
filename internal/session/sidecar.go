@@ -193,6 +193,11 @@ type sessionMeta struct {
 	// machine, not ended by the user or by itself). Set by Reconcile, so it says
 	// when that was noticed, never when the agent really stopped.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+	// Launch is Session.launch: a conversation that begins after a daemon restart
+	// (/clear) is recorded with it. Records from before lack it.
+	Launch *LaunchFacts `json:"launch,omitempty"`
+	// NameGiven says a person typed Name. Records from before lack it and read false.
+	NameGiven bool `json:"name_given,omitempty"`
 	// AppOpen marks an app's Open session (appopen.go). Such a record is never
 	// restartable: Reconcile ends the session and drops the record.
 	AppOpen *AppOpenRecord `json:"app_open,omitempty"`
@@ -249,7 +254,7 @@ func (sc *sidecar) remove(id string) {
 	_ = sc.flushLocked()
 }
 
-// rename updates an entry's label. No-op if the id is absent, so a concurrent
+// rename updates an entry's label with one a person gave. No-op if the id is absent, so a concurrent
 // retention-prune can never be resurrected into a stale entry (TOCTOU-safe).
 func (sc *sidecar) rename(id, name string) {
 	sc.mu.Lock()
@@ -258,7 +263,7 @@ func (sc *sidecar) rename(id, name string) {
 	if !ok {
 		return
 	}
-	md.Name = name
+	md.Name, md.NameGiven = name, true
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

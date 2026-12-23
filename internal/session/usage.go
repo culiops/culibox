@@ -260,6 +260,7 @@ func (m *Manager) ResolveBins() {
 	if !ok {
 		return
 	}
+	defer m.recordRestored() // which conversations a program has is known now
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {

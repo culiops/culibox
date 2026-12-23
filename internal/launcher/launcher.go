@@ -98,6 +98,9 @@ type SpawnSpec struct {
 	// the web layer's shell endpoint, never from a spawn request body. Build
 	// ignores it; it is never put in an agent's env.
 	ParentID string
+	// NameAuto: CuliBox made Name up. Set only by a Restart of a session that
+	// nobody named. Build ignores it.
+	NameAuto bool
 }
 
 // The credential kinds a host run can take from this machine's own login.

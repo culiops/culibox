@@ -670,6 +670,7 @@ func TestLaunchFactsCoverSpawnSpec(t *testing.T) {
 		"HostOwnLoginDefault": func(r *factsRig) { r.spec.HostOwnLoginDefault = true },
 	}, map[string]string{
 		"Name":          "words for people",
+		"NameAuto":      "words for people",
 		"Cwd":           "a conversation goes on in its own folder",
 		"Prompt":        "what the person says",
 		"Resume":        "says which conversation it is",

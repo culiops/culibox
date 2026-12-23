@@ -40,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 	"github.com/culiops/culibox/internal/ptyrun"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/sesstoken"
@@ -1236,6 +1237,15 @@ type Session struct {
 	// decides whether a /clear slipped by while nobody was watching. Memory
 	// only; guarded by mu.
 	restoredUnchecked bool
+	// launch is what this session's start could reach and its permission mode;
+	// nil for one from before they were kept, or whose program has no
+	// conversation to resume. Set before publication, immutable.
+	launch *LaunchFacts
+	// nameGiven: a person typed the name, CuliBox did not make it up. Guarded by mu.
+	nameGiven bool
+	// pastRefused: the record would not take a conversation of this session, and
+	// the log says so. Guarded by Manager.pastMu.
+	pastRefused bool
 	// convMu orders the sidecar writes of the three fields above (and
 	// claudeSessionID): taken before the snapshot, held across the write.
 	convMu sync.Mutex
@@ -2094,6 +2104,11 @@ type Manager struct {
 	// personal is what the account store says of the combined account
 	// (SetPersonal); nil = nothing is combined.
 	personal atomic.Pointer[PersonalHooks]
+	// pastMu makes a look at the record of past conversations and the change that
+	// follows from it one step (withPast). Taken with neither mu nor a session's mu
+	// held; both are taken under it. pastStore is nil when nothing is recorded.
+	pastMu    sync.Mutex
+	pastStore *pastsessions.Store
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -2511,6 +2526,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	}
 	spec.Runtime = runtime
 	st.setRuntime(runtime)
+	// The first look at what the start can reach, before anything below reads the
+	// project. asGiven is spec for the second one: the start adds to its own.
+	asGiven := spec
+	launch, err := m.startFacts(asGiven, plan)
+	if err != nil {
+		return nil, err
+	}
 
 	// The host is closed to a profile only by its box_only lock, by any route: a
 	// per-spawn "host", a host-tier profile, or an instance with no box layer.
@@ -3864,6 +3886,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			return nil, err
 		}
 	}
+	if err := m.factsHold(asGiven, plan, launch); err != nil {
+		m.releaseBoxNamed(boxName)
+		return nil, err
+	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
 	// the Host socket): the confirmation of what the run keeps and drops, and a
@@ -4049,6 +4075,8 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	sess.replyable = replyable
 	sess.submitted = submitted
 	sess.options = opts
+	nameGiven := strings.TrimSpace(spec.Name) != "" && !spec.NameAuto
+	sess.launch, sess.nameGiven = launch, nameGiven
 	sess.ParentID = spec.ParentID
 	sess.workspace = wsPath
 	sess.transcriptKey = transcriptKey
@@ -4069,7 +4097,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, NameGiven: nameGiven})
+	}
+	if onChat {
+		m.recordResumed(sess, spec.Resume, plan.Row) // it has its id already: no report brings it to the record
 	}
 	m.watchRetention(id, sess)
 	m.startAutoReturn(sess)
@@ -4578,6 +4609,7 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 			m.releaseSessionHost(sess)
 			m.releaseAppOpen(sess)
 			m.brokerRevoke(sess)
+			m.touchPast(sess)
 			// The box's meet no longer counts this session (#95): a widening
 			// it held back applies now, not after the retention.
 			go m.refreshEgressBox(sess)
@@ -5414,6 +5446,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	// on restores the operator's opt-ins.
 	sess.replyable = md.Replyable && m.repliesOn
 	sess.options = md.Options
+	sess.launch, sess.nameGiven = md.Launch, md.NameGiven
 	sess.ParentID = md.ParentID
 	sess.costComplete = md.CostComplete
 	if sessionIDRe.MatchString(md.ClaudeSessionID) { // never trust a path-ish id, even our own file's
@@ -5637,10 +5670,13 @@ func (m *Manager) Rename(id, name string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	s.SetName(name)
+	s.mu.Lock()
+	s.name, s.nameGiven = name, true
+	s.mu.Unlock()
 	if sc != nil {
 		sc.rename(id, name)
 	}
+	m.namePast(s, name)
 	return nil
 }
 

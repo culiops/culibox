@@ -552,3 +552,9 @@ func (f LaunchFacts) changes(now LaunchFacts) []string {
 	host(f.HostDrops, now.HostDrops, "This Host run would now drop %s")
 	return out
 }
+
+// same reports whether both are the facts of one kind of start. No facts are the
+// same as nothing.
+func (f LaunchFacts) same(o LaunchFacts) bool {
+	return f.V == launchFactsV && o.V == launchFactsV && len(f.changes(o)) == 0
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 )
 
 // One personal account: once the box token's old account is combined into the
@@ -270,6 +271,9 @@ func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile, oldBox string)
 	}
 	if stateDir != "" {
 		m.rekeyEnded(stateDir, from, to, oldBox, done)
+	}
+	if done {
+		m.withPast(func(st *pastsessions.Store) { st.Rekey(pastsessions.BoxPlace(from), pastsessions.BoxPlace(to)) })
 	}
 }
 

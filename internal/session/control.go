@@ -68,7 +68,18 @@ type resumePlan struct {
 	// Must: no transcript, no start (ErrResumeGone). Without it a box starts a
 	// new conversation instead (resumeSkippedNote), and Host does not look.
 	Must bool
+	// Expect is what the person saw the conversation could reach: a start that
+	// reaches anything else is refused (errResumeChanged). nil: nobody compared.
+	Expect *LaunchFacts
+	// Row is the ended session a Restart replaces, nil when the person picked the
+	// conversation itself. Its agent named the conversation, so the record takes
+	// that name no further than it can be checked (recordResumed).
+	Row *Session
 }
+
+// demands reports whether a person picked the conversation to resume: such a
+// start keeps to what they were shown, or does not happen.
+func (p resumePlan) demands() bool { return p.Must || p.Expect != nil }
 
 // dropResume is argv without the first adjacent `--resume <sid>` pair that comes
 // before any "--" token (what follows "--" is the prompt, never a flag). The
@@ -155,7 +166,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
-	name, sid := s.name, s.claudeSessionID
+	name, sid, nameAuto := s.name, s.claudeSessionID, !s.nameGiven
 	wasStopped, parent := s.stopped, s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
@@ -199,8 +210,8 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 			ownActor = s.hostOwnActor
 		}
 	}
-	ns, err := m.Spawn(launcher.SpawnSpec{
-		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
+	ns, err := m.spawnResume(launcher.SpawnSpec{
+		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
 		Resume: resumeFor(bin, sid), ParentID: parent, Clone: clone,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
@@ -218,7 +229,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
-	})
+	}, resumePlan{Row: s})
 	if err != nil {
 		s.mu.Lock()
 		s.restarting = false

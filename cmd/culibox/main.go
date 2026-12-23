@@ -613,6 +613,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
 	wireDesk(dk, mgr, version, buildCommit())                      // Desk's guides and the spawn gate, before anything can spawn
+	pastSessions := openPastSessions(dataDir)
+	mgr.SetPastSessions(pastSessions) // before Reconcile: what comes back is recorded
+	stopPastSessions := runPastSessions(pastSessions)
 
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
@@ -1532,6 +1535,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		StopLibraryUpdates: stopLibraryUpdates,
 		StopLibraryTools:   stopLibraryTools,
+		StopPastSessions:   stopPastSessions,
 		ShutdownHTTP: func(ctx context.Context) error {
 			// The reader closes after the drain, so no request reads a closed handle.
 			err := httpSrv.Shutdown(ctx)
