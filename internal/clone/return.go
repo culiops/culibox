@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -106,7 +107,8 @@ type ReturnRequest struct {
 	// deleted work covers it, and those go first. When the copy has no branch of
 	// that name at that commit, one other branch at the commit is brought the same
 	// way (takenByTip; ReturnResult.ByTip). A run with BringBack merges nothing
-	// home, and what it brought for it is marked like an override (OverrideMark).
+	// home, and what it brought for it is marked like an override (OverrideMark) in
+	// every copy, and only the commit listed comes (FetchRequest.ExpectTip).
 	// Otherwise it is no override: they only fast-forward, and every history
 	// check applies.
 	// Their entries stay until the host has the commit. Ignored by ReturnDry.
@@ -543,13 +545,11 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		// Work a person asked back was deleted by one: it is marked like an
 		// override, before the ref moves, so no later return merges it (or
 		// commits on top of it) by itself. Unmarked, it is not brought.
+		expect := ""
 		if r.Mode != ReturnDry && askedBack(b) {
-			mk := OverrideMark{Branch: b, Tip: tips[b], At: time.Now()}
-			err := errors.New("no data dir to mark the tip in")
-			if r.DataDir != "" {
-				err = AddOverrideMark(r.DataDir, r.Clone.Dir, mk)
-			}
-			if err != nil {
+			expect = tips[b] // the marked commit and no other
+			mk := OverrideMark{Branch: b, Tip: expect, At: time.Now()}
+			if err := holdInEveryCopy(r, mk); err != nil {
 				notHome(b, ReasonFailed, sanitizeN("cannot hold it back from merging: "+err.Error(), maxErrRunes))
 				continue
 			}
@@ -560,6 +560,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			Home: r.Home, Protected: r.Protected, DataDir: r.DataDir,
 			// Only with a hook to record it: an old-history override is never unrecorded.
 			AllowOldHistory:  r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b),
+			ExpectTip:        expect,
 			FastForwardOnly:  !(r.Mode == ReturnForced && slices.Contains(r.Overwrite, b)),
 			RefuseCheckedOut: true,
 			BeforeOverride:   before,
@@ -593,6 +594,36 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 	}
 	return tips
+}
+
+// holdInEveryCopy writes mk to the return state of this copy and of every other
+// copy of the repo that has a folder (Copies): box/<b> is one ref for all of
+// them, so any of them could merge it. A state that cannot be written is an
+// error, and the branch must then not be brought.
+func holdInEveryCopy(r ReturnRequest, mk OverrideMark) error {
+	if r.DataDir == "" {
+		return errors.New("no data dir to mark the tip in")
+	}
+	seen := map[string]bool{}
+	for i, dir := range append([]string{r.Clone.Dir}, r.Copies...) {
+		if i > 0 {
+			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
+		k, err := cloneKeyHash(dir)
+		if err != nil {
+			return err
+		}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if err := AddOverrideMark(r.DataDir, dir, mk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // takenByTip picks, for each asked branch the copy does not have at its commit

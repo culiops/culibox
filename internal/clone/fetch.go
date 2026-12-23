@@ -198,6 +198,11 @@ type FetchRequest struct {
 	// nobody saw. Nil records nothing and marks nothing; the CLI sets it too
 	// (CLIBeforeOverride), so its history-check overrides are recorded and marked.
 	BeforeOverride func(Override) error
+
+	// ExpectTip, when set, is the only commit this fetch brings: a bundle with
+	// another (the branch moved since the caller looked) is refused and nothing
+	// moves. A bring-back sets it, since it marked that commit beforehand.
+	ExpectTip string
 }
 
 // CLIBeforeOverride is the BeforeOverride of `culibox clone fetch`. The CLI
@@ -651,6 +656,10 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	}
 	if head != tip {
 		return res, fmt.Errorf("clone fetch: refusing %s: the imported tip changed while it was checked (a concurrent fetch?); retry", r.Branch)
+	}
+
+	if r.ExpectTip != "" && tip != r.ExpectTip {
+		return res, refused(ReasonFailed, fmt.Errorf("clone fetch: %s changed in the copy while it was being brought back; try again", r.Branch))
 	}
 
 	// 7a. A shallow file in clone_of that cuts the branch's own commits hides

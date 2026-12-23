@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -129,5 +131,19 @@ func TestCameHomeBringBackWithOnlyTheBaseAtTheCommit(t *testing.T) {
 	}
 	if v.Last == nil || v.Last.Error != "box/w did not come home from cl's copy." {
 		t.Fatalf("last %+v", v.Last)
+	}
+}
+
+// A bring-back marks every copy of the repo, so a copy that never returned has
+// a return state with the mark alone: its rows show nothing for it.
+func TestNotHomeOfAStateWithOnlyAMark(t *testing.T) {
+	h := testHooks(t, noClones)
+	h.dataDir = t.TempDir()
+	c := config.Clone{Of: t.TempDir(), Dir: t.TempDir(), Profile: "p"}
+	if err := clone.AddOverrideMark(h.dataDir, c.Dir, clone.OverrideMark{Branch: "w", Tip: tipA, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.NotHome(c); got != nil {
+		t.Fatalf("not home %+v", got)
 	}
 }

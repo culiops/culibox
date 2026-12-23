@@ -802,7 +802,9 @@ func (h *cloneHooks) NotHome(c config.Clone) *session.NotHomeState {
 		return &session.NotHomeState{Error: "cannot read what is not home: " + clone.Sanitize(err.Error())}
 	}
 	uncommitted := st.Uncommitted != nil && *st.Uncommitted > 0
-	if !ok {
+	// A state with no time never had a return: only a bring-back in another copy
+	// wrote its mark there (clone.ReturnRequest.BringBack).
+	if !ok || st.At.IsZero() && len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil {
 		return nil
 	}
 	if len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil {

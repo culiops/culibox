@@ -1011,3 +1011,103 @@ func TestTakenByTipLeavesTheBaseBranches(t *testing.T) {
 		}
 	}
 }
+
+// box/<b> is one ref for every copy of the repo, so the hold on brought-back
+// work is every copy's: another copy with the same commit must not merge it.
+func TestReturnBringBackHoldsTheWorkInEveryCopy(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (x, y *fetchFx, req ReturnRequest, tip string) {
+		x = newReturnFx(t)
+		if res := x.ret(ReturnAuto); res.Error != "" || len(res.NotHome) != 0 {
+			t.Fatalf("first return: %+v", res)
+		}
+		tip = x.hostTip("box/main")
+		x.discard("main")
+		y = x.secondCopy()
+		req = x.retReq(ReturnAuto)
+		req.BringBack = []Asked{{Branch: "main", Tip: tip}}
+		req.Copies = []string{req.Clone.Dir, y.req.Clone.Dir, y.req.Clone.Dir, filepath.Join(t.TempDir(), "never made")}
+		return x, y, req, tip
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		x, y, req, tip := setup(t)
+		before := x.hostTip("main")
+		if res := Return(context.Background(), x.rec, x.dock, req); !slices.Equal(res.Home, []string{"box/main"}) {
+			t.Fatalf("bring back: %+v", res)
+		}
+		st, ok, err := ReadReturnState(req.DataDir, y.req.Clone.Dir)
+		if err != nil || !ok || len(st.Overrides) != 1 || st.Overrides[0].Tip != tip || !st.At.IsZero() || st.Base != "" || st.Merge != nil {
+			t.Fatalf("the other copy's state: %+v, %v, %v; want the mark and nothing else", st, ok, err)
+		}
+		if _, ok, _ := ReadReturnState(req.DataDir, req.Copies[3]); ok {
+			t.Fatal("a copy with no folder got a state")
+		}
+		res := Return(context.Background(), y.rec, y.dock, y.mergeReq(ReturnAuto, &auditRec{}))
+		if x.hostTip("main") != before || res.Merge == nil || res.Merge.Reason != MergeOverride {
+			t.Fatalf("host main moved, or merge %+v", res.Merge)
+		}
+	})
+	t.Run("a copy that cannot be marked", func(t *testing.T) {
+		t.Parallel()
+		x, y, req, _ := setup(t)
+		name, err := returnStateName(y.req.Clone.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(req.DataDir, returnStateDir, name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := Return(context.Background(), x.rec, x.dock, req)
+		if len(res.Home) != 0 || x.hasBox("main") || len(res.NotHome) != 1 || res.NotHome[0].Reason != ReasonFailed {
+			t.Fatalf("result %+v; want nothing brought", res)
+		}
+	})
+}
+
+// movesBeforeBundle runs move once, right before the bundle container: after
+// the listing, as a box that keeps working does.
+type movesBeforeBundle struct {
+	Docker
+	move func()
+}
+
+func (m *movesBeforeBundle) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
+	if m.move != nil && slices.Contains(args, "bundle") {
+		m.move()
+		m.move = nil
+	}
+	return m.Docker.RunStream(ctx, args, stdout)
+}
+
+// The mark is on the commit listed, so only that commit comes: a branch that
+// moved in between stays for the next press.
+func TestReturnBringBackBringsOnlyTheCommitItMarked(t *testing.T) {
+	t.Parallel()
+	for name, asked := range map[string]bool{"asked back": true, "any other branch": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newReturnFx(t)
+			x.inClone("checkout", "-q", "feat")
+			req := x.retReq(ReturnAuto)
+			if asked {
+				req.BringBack = []Asked{{Branch: "feat", Tip: gitIn(t, x.req.Clone.Dir, "", "rev-parse", "feat")}}
+			}
+			d := &movesBeforeBundle{Docker: x.dock, move: func() { x.commitInClone("late.txt", "l", "late") }}
+			// feat goes first: it is the branch checked out in the copy.
+			x.inClone("branch", "-D", "old")
+			x.inClone("branch", "-D", "main")
+			res := Return(context.Background(), x.rec, d, req)
+			if !asked {
+				if !slices.Equal(res.Home, []string{"box/feat"}) {
+					t.Fatalf("result %+v", res)
+				}
+				return
+			}
+			if len(res.Home) != 0 || x.hasBox("feat") || len(res.NotHome) != 1 || res.NotHome[0].Reason != ReasonFailed ||
+				!strings.Contains(res.NotHome[0].Detail, "changed") {
+				t.Fatalf("result %+v; want feat left, with why", res)
+			}
+		})
+	}
+}
