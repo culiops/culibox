@@ -5000,7 +5000,7 @@ func (m *Manager) Reconcile() error {
 			md.WorkspaceRoot = workspaceRootOfMeta(md, meta)
 		}
 		if md.EndedAt == nil && md.StoppedAt == nil {
-			md.StoppedAt, md.stoppedGuessed = &now, true // found now; when it stopped is not known
+			md.StoppedAt = &now
 			if sc != nil {
 				sc.setStoppedAt(id, now)
 			}
@@ -5086,11 +5086,9 @@ func (m *Manager) restoreDead(id string, md sessionMeta, now time.Time) *Session
 		sess.exitAt, sess.restoredEnded = *md.EndedAt, true
 	case md.StoppedAt != nil:
 		sess.exitAt, sess.stopped, sess.stoppedAt = *md.StoppedAt, true, *md.StoppedAt
+		sess.exitGuessed = true // when a boot found it stopped, not when it stopped
 	default:
 		sess.exitAt, sess.stopped, sess.stoppedAt = now, true, now
-		sess.exitGuessed = true
-	}
-	if md.stoppedGuessed {
 		sess.exitGuessed = true
 	}
 	sess.finalize()

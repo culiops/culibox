@@ -4589,3 +4589,16 @@ test("kinds edit: an edit with no new value shows no progress line", async () =>
   d.resolve({ names: ["atl"] });
   await run;
 });
+
+test("the sidebar's Store locked row is asked again when the page's unlock field comes or goes (the list, an Add / Edit view)", async () => {
+  const p = page({ tab: true });
+  let n = 0;
+  p.box.paintSideStoreBanner = () => { n++; };
+  const settled = async () => { await Promise.resolve(); await Promise.resolve(); const was = n; n = 0; return was; };
+  p.box.renderCredentials({ store: { initialized: true, locked: true, platform: "linux" }, aws: [], github_apps: [], tokens: [], values: [], legacy_secrets: [], invalid: [] });
+  assert.ok(await settled(), "the list was drawn");
+  p.box.awsShowFoot(true);
+  assert.ok(await settled(), "the AWS view");
+  p.box.credFormFoot(true);
+  assert.ok(await settled(), "a form view");
+});

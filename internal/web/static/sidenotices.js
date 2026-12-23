@@ -80,6 +80,11 @@ function noticeMenuClose(refocus) {
   if (refocus) m.btn.focus();
 }
 
+// noticeMoreLabel: every row can have a ⋯, so its name says whose it is.
+function noticeMoreLabel(row) {
+  return "More options: " + row.text;
+}
+
 // noticeMenuItem: a row of the ⋯ menu, from the kit's builder (kitmenu.js); a link for one that opens a page.
 function noticeMenuItem(it) {
   let b;
@@ -111,7 +116,7 @@ function noticeMenuOpen(id, btn) {
   noticeWireClick();
   const el = noticeMake("div", "menu notice-menu");
   el.setAttribute("role", "menu");
-  el.setAttribute("aria-label", "More options");
+  el.setAttribute("aria-label", noticeMoreLabel(row));
   for (const it of row.menu) el.appendChild(noticeMenuItem(it));
   el.onkeydown = (e) => {
     if (e.key === "Escape") {
@@ -149,6 +154,7 @@ function noticeBuild(id, n, row) {
   const icon = uiIcon(row.icon, { size: 14 });
   n.textEl = noticeMake("span", "ntext");
   n.srEl = noticeMake("span", "sr-only");
+  n.moreEl = null;
   line.append(icon, n.textEl, n.srEl);
   if (row.action) {
     const b = noticeMake("button", "nact", row.action.label);
@@ -164,7 +170,6 @@ function noticeBuild(id, n, row) {
     const b = noticeMake("button", "btn btn-ghost btn-icon btn-sm nmore");
     b.type = "button";
     b.dataset.ctl = "more";
-    b.setAttribute("aria-label", "More options");
     b.setAttribute("aria-haspopup", "menu");
     b.setAttribute("aria-expanded", "false");
     b.appendChild(uiIcon("ellipsis", { size: 14 }));
@@ -174,6 +179,7 @@ function noticeBuild(id, n, row) {
       noticeMenuOpen(id, b);
     };
     line.appendChild(b);
+    n.moreEl = b;
   }
   n.secondEl = noticeMake("div", "nsecond");
   if (row.quiet) n.secondEl.setAttribute("aria-live", "off");
@@ -197,6 +203,7 @@ function noticeBuild(id, n, row) {
 // noticeUpdate: what changes without a rebuild.
 function noticeUpdate(n, row) {
   if (n.textEl.textContent !== row.text) n.textEl.textContent = row.text;
+  if (n.moreEl && n.moreEl.getAttribute("aria-label") !== noticeMoreLabel(row)) n.moreEl.setAttribute("aria-label", noticeMoreLabel(row));
   const tip = row.tip || "";
   const title = tip ? row.text + "\n" + tip : row.text;
   if (n.textEl.title !== title) n.textEl.title = title;

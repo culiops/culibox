@@ -191,13 +191,6 @@
      hidden it takes no row and so no 8px gap. */
   #side-store { font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   #side-store[hidden] { display: none; }
-  /* #346: "N flagged for your review", its own row above the links while a hand-back record is pending.
-     Warning-tinted text, not a button chrome: it is a pointer to the review, never a verdict. */
-  #side-flagged:not([hidden]) {
-    display: block; width: 100%; padding: 4px 0; text-align: left; cursor: pointer;
-    background: transparent; border: 0; font: var(--t-sm) var(--font-ui); color: var(--warn-fg);
-  }
-  #side-flagged:not([hidden]):hover { text-decoration: underline; }
   .side-links { display: flex; gap: 2px; margin: 0 -8px; } /* the buttons' 8px padding: the first word starts on the 16px edge */
   .side-links button {
     padding: 5px 8px; font: var(--t-sm) var(--font-ui); cursor: pointer;

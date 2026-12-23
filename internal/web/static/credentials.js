@@ -2023,6 +2023,7 @@ function renderCredentials(view) {
     return;
   }
   credRepaintHeld = false;
+  credStoreRow();
   credWireHeld(host);
   credWatchWidth(host);
   credPaint(host, view);
@@ -2032,6 +2033,12 @@ function renderCredentials(view) {
   if (credPaintedTables && credGrowNeed(host)) credPaint(host, view);
   credScrollPending();
   credAddMenuRefocus();
+}
+
+// credStoreRow: the page's unlock field comes or goes with what is about to be drawn, and the sidebar's Store locked row
+// shows only while there is none (store.js). Asked once the drawing is done.
+function credStoreRow() {
+  Promise.resolve().then(() => { if (typeof paintSideStoreBanner === "function") paintSideStoreBanner(); });
 }
 
 // credPaint: one paint of the whole body. The mode this paint draws in (credSection
@@ -2274,6 +2281,7 @@ function awsShowFoot(on) {
   if (add) add.hidden = !on;
   if (base) base.hidden = on;
   credAddMenuSync();
+  credStoreRow();
 }
 
 // awsOpenAdd(opts): the add view in the Credentials tab, or, given opts = { host, foot, onCreated(names,
@@ -4063,6 +4071,7 @@ function credFormFoot(on) {
   if (base) base.hidden = on;
   if (add) add.hidden = true;
   credAddMenuSync();
+  credStoreRow();
 }
 
 function credFormErr(msg) {

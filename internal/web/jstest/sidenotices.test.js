@@ -273,3 +273,20 @@ test("the list is hidden by app.css for the phone and shown again by desktop.css
   assert.match(rule, /display: block/, "without it nothing of the list is ever on screen");
   assert.match(css("desktop.css"), /#side-notices\[hidden\] \{ display: none; \}/);
 });
+
+test("the more button and its menu name their row, also after the row's text changed", () => {
+  const p = page();
+  p.set("disk", { text: "Disk low: 7 GB left", menu: [{ label: "Dismiss", run() {} }] });
+  const more = () => readRow(p.list, "disk").more;
+  assert.strictEqual(more().getAttribute("aria-label"), "More options: Disk low: 7 GB left");
+  p.set("disk", { text: "Disk low: 6 GB left", menu: [{ label: "Dismiss", run() {} }] });
+  assert.strictEqual(more().getAttribute("aria-label"), "More options: Disk low: 6 GB left");
+  openMenu(p.doc, p.list, "disk");
+  assert.strictEqual(p.doc.body.querySelector(".notice-menu").getAttribute("aria-label"), "More options: Disk low: 6 GB left");
+});
+
+test("hiding the sidebar closes an open menu", () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/app.js"), "utf8");
+  const from = app.indexOf("function toggleSidebar(");
+  assert.match(app.slice(from, app.indexOf("\n}", from)), /noticeMenuClose\(false\)/);
+});

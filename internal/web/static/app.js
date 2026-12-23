@@ -141,6 +141,7 @@ function toggleSidebar() {
   try { localStorage.setItem("sidebarHidden", hidden ? "1" : "0"); } catch (_) {}
   // Shown again: the splitter's aria-valuenow reads the drawn width (a page loaded hidden never had one).
   if (!hidden && typeof syncSplitterAria === "function") syncSplitterAria();
+  if (typeof noticeMenuClose === "function") noticeMenuClose(false); // it hangs on <body>, its row is going
   renderGrid(); // reflow/refit terminals to the new width
   renderRail48(); // the rail has just appeared or gone
   if (fromToggle) {
@@ -863,6 +864,7 @@ function paintDrawerMax(on, forced) {
   const dr = $("drawer");
   const b = $("drawer-max");
   if (!dr) return;
+  const was = dr.dataset.max === "1";
   if (on) dr.dataset.max = "1";
   else delete dr.dataset.max;
   if (on && forced) dr.dataset.forced = "1";
@@ -874,6 +876,7 @@ function paintDrawerMax(on, forced) {
   }
   if (typeof drawerGoPosition === "function") drawerGoPosition();
   if (typeof dockAgentSync === "function") dockAgentSync();
+  if (was && !on && typeof seenLooked === "function") seenLooked(); // the panes are on screen again (rowseen.js)
 }
 
 // setDrawerMax: Full / Exit full and Esc. The dock changes geometry (over the panes, or beside them), so it is laid out again at once.

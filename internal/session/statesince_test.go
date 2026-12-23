@@ -300,7 +300,8 @@ func TestListStateSinceOfRestoredSessions(t *testing.T) {
 	born := time.Now().Add(-2 * time.Hour)
 	m.sidecar.put("bash-1", sessionMeta{Agent: "bash", Cwd: dir, Created: born})
 	m.sidecar.put("bash-2", sessionMeta{Agent: "bash", Cwd: dir, Created: born, EndedAt: &ended})
-	m.sidecar.put("bash-3", sessionMeta{Agent: "bash", Cwd: dir, Created: born}) // neither ended nor stopped
+	m.sidecar.put("bash-3", sessionMeta{Agent: "bash", Cwd: dir, Created: born})                    // neither ended nor stopped
+	m.sidecar.put("bash-4", sessionMeta{Agent: "bash", Cwd: dir, Created: born, StoppedAt: &ended}) // found stopped by an earlier boot
 	before := time.Now()
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
@@ -318,7 +319,7 @@ func TestListStateSinceOfRestoredSessions(t *testing.T) {
 	if got := l["bash-2"].StateSince; got == nil || !got.Equal(ended) {
 		t.Fatalf("ended row: state_since = %v, want %v", got, ended)
 	}
-	for _, id := range []string{"bash-1", "bash-3"} {
+	for _, id := range []string{"bash-1", "bash-3", "bash-4"} {
 		if got := l[id].StateSince; got != nil {
 			t.Fatalf("%s: state_since = %v, want none", id, got)
 		}

@@ -304,17 +304,12 @@ function storeIsPhone() {
 }
 
 // storeFocusField: `Unlock…` anywhere. True when a passphrase field has the focus. Signed out: the "Sign in again"
-// button instead. With the Credentials page open: that page's field. Else the sidebar opens when it is collapsed to the
+// button instead. With the Credentials page showing its own field: that one. Else the sidebar opens when it is collapsed to the
 // rail, the store row is drawn (even for a locked store no session uses) with its field open, and that takes the focus.
 function storeFocusField() {
   const signedOut = storeLiveSignedOut();
-  if (!signedOut && storeCredsPageOpen()) {
-    const tab = document.getElementById("creds");
-    const f = tab.querySelector(".storepass");
-    if (!f) return false;
-    f.focus();
-    return true;
-  }
+  const onPage = signedOut ? null : storeCredsPageField();
+  if (onPage) { onPage.focus(); return true; }
   const root = document.documentElement;
   if (root && root.classList && root.classList.contains("sidebar-hidden") && typeof toggleSidebar === "function") toggleSidebar();
   // Signed out the store row is gone (M8.6b): Unlock… lands on the signed-out row's Sign in again (R23).
@@ -388,24 +383,27 @@ function storeSideModel() {
   return storeBannerModel(storeState, storeLiveBlocked(), storeLiveSignedOut());
 }
 
-// storeCredsPageOpen: Settings is open on its Credentials tab, which has the passphrase field.
-function storeCredsPageOpen() {
-  if (storeIsPhone()) return false;
+// storeCredsPageField: the passphrase field of the Credentials page while that page is open, else null. The page has none
+// while it loads, in an Add / Edit view, and when the store locked after the page was drawn.
+function storeCredsPageField() {
+  if (storeIsPhone()) return null;
   const dlg = document.getElementById("settings-modal");
   const tab = document.getElementById("creds");
-  return !!(dlg && dlg.open && tab && !tab.hidden);
+  return dlg && dlg.open && tab && !tab.hidden ? tab.querySelector(".storepass") : null;
 }
 
 // paintSideStoreBanner: the desktop's "Store locked" row (sidenotices.js). One place to unlock: while the Credentials
-// page is open the row is not drawn. The form is built once per opening, so a repaint never replaces a field being
+// page shows its own field the row is not drawn. The form is built once per opening, so a repaint never replaces a field being
 // typed into; only the count line moves.
 function paintSideStoreBanner() {
   if (typeof noticeSet !== "function") return;
   if (!storeCanUnlock(storeState)) storeForced = false;
   let m = storeSideModel();
   if (!m && storeForced && !storeIsPhone() && !storeLiveSignedOut()) m = { title: "Store locked", body: "" };
-  if (!m || storeCredsPageOpen()) {
+  const onPage = !!m && !!storeCredsPageField();
+  if (!m || onPage) {
     storeRowOpen = false;
+    if (onPage) storeForced = false;
     noticeSet("store", null);
     return;
   }

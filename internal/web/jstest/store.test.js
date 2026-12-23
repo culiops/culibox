@@ -476,9 +476,44 @@ test("T9 the Credentials page has the field: no sidebar row while it is open, th
   assert.ok(readRow(p.list, "store"), "closed again: the row is back");
 });
 
+// credsTab: Settings open on its Credentials tab, with or without the page's passphrase field.
+function credsTab(p, withField) {
+  const dlg = new FNode("div", p.doc);
+  dlg.open = true;
+  const tab = new FNode("div", p.doc);
+  tab.hidden = false;
+  if (withField) { const f = new FNode("input", p.doc); f.className = "storepass"; tab.appendChild(f); }
+  p.els["settings-modal"] = dlg;
+  p.els.creds = tab;
+  return dlg;
+}
+
+test("T9 a store that locks while the Credentials page shows no field: the row is there, and Unlock… opens it", async () => {
+  const p = await storePage({ state: { ...base, locked: false } });
+  credsTab(p, false);
+  p.box.state = { ...base, locked: true };
+  await p.box.refreshStore();
+  assert.ok(readRow(p.list, "store"), "the lock is said somewhere");
+  assert.strictEqual(p.box.storeFocusField(), true);
+  assert.strictEqual(p.doc.activeElement, sidebarForm(p).field);
+});
+
+test("T9 a row that was asked for does not come back after the Credentials page's own field took over", async () => {
+  const p = await storePage({ sessions: [], state: { ...base, locked: true, in_use: false } });
+  p.box.storeFocusField();
+  assert.ok(readRow(p.list, "store"));
+  const dlg = credsTab(p, true);
+  p.box.paintStoreBanner();
+  assert.strictEqual(readRow(p.list, "store"), null);
+  dlg.open = false;
+  p.box.paintStoreBanner();
+  assert.strictEqual(readRow(p.list, "store"), null);
+});
+
 test("T9 Unlock… works with a locked store no session is waiting for", async () => {
-  const p = await storePage({ sessions: [], state: { ...base, locked: true } });
+  const p = await storePage({ sessions: [], state: { ...base, locked: true, in_use: false } });
   const before = readRow(p.list, "store");
+  assert.strictEqual(before, null, "nothing uses the store: no row until it is asked for");
   assert.strictEqual(p.box.storeFocusField(), true);
   const { field } = sidebarForm(p);
   assert.ok(field, "the row is drawn and open, was " + (before ? "there" : "absent"));

@@ -2121,10 +2121,13 @@ function visibleSessionIds() {
 
 // lookedAtIds: what the person is really looking at, for the unread mark (rowseen.js). Narrower than
 // visibleSessionIds, which the chime and the attention chip use: the window has the focus, and the session itself
-// is drawn, so not with a file viewer tab in front of its terminal (its Activity and Access views do count).
+// is drawn, so not with a file viewer tab in front of its terminal (its Activity and Access views do count), nor with
+// Files over the panes.
 function lookedAtIds() {
   const out = new Set();
   if (document.hidden || !document.hasFocus()) return out;
+  const dock = document.getElementById("drawer");
+  if (dock && !dock.hidden && dock.dataset.max === "1") return out; // Files in Full mode covers every pane
   const shown = visibleSessionIds();
   const max = currentMaximized();
   for (const c of max ? [max] : cells) {
