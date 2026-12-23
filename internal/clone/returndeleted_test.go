@@ -335,6 +335,19 @@ func TestReturnBringsBackABranchInsideOtherDeletedWork(t *testing.T) {
 			}
 		})
 	}
+	// The page leaves the entry in place for the run it starts: that run's own
+	// tidy drops it once the branch is home.
+	t.Run("the entry goes once it is home", func(t *testing.T) {
+		t.Parallel()
+		x := deletedFx(t)
+		x.discard("feat")
+		req := x.retReq(ReturnAuto)
+		req.BringBack, req.Copies = []string{"feat"}, []string{req.Clone.Dir, x.secondCopy().req.Clone.Dir}
+		res := Return(context.Background(), x.rec, x.dock, req)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/feat"}) || len(x.list()) != 0 {
+			t.Fatalf("%+v, list %q", res, x.list())
+		}
+	})
 	t.Run("dry ignores it", func(t *testing.T) {
 		t.Parallel()
 		x, req := setup(t)

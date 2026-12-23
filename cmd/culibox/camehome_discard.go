@@ -112,17 +112,18 @@ func (c *cameHome) DiscardBranch(ctx context.Context, profile, actor string, b w
 	return fmt.Errorf("box/%s was kept: %s", b.Branch, kept)
 }
 
-// BringBack takes b off the deleted list and starts one return, fast-forward
-// only, that may not leave it out (start).
+// BringBack starts one return, fast-forward only, that may not leave b out
+// although it is in the deleted list (start).
 func (c *cameHome) BringBack(profile, actor string, b web.CameHomeDelete) error {
 	return c.start(profile, actor, nil, &b)
 }
 
-// holderOf is the copy whose return brings back b, with cl already marked
-// busy: cl, unless its last complete listing no longer had the work (the
-// entry's Gone), then the first copy of the same repo by profile name that may
-// still have it and is free. The busy mark moves with it. With no copy left
-// that may have it, cl: the run then finds nothing, which the page shows.
+// holderOf is the copy whose return brings back b, with the busy mark moved to
+// it from cl (start put it there): cl, unless cl has no folder or its last
+// complete listing no longer had the work (the entry's Gone); then the first
+// other copy of the repo by profile name that has a folder, may still have the
+// work and is free. With none that may have it, cl: the run then finds nothing,
+// which finishBack says. Without cl's folder, any copy with one.
 func (c *cameHome) holderOf(cl config.Clone, b web.CameHomeDelete) (config.Clone, error) {
 	stale := &web.CameHomeStale{Branch: b.Branch, Override: web.CameHomeBringBack}
 	if c.hooks.dataDir == "" {
@@ -137,38 +138,77 @@ func (c *cameHome) holderOf(cl config.Clone, b web.CameHomeDelete) (config.Clone
 	if i < 0 {
 		return cl, stale
 	}
-	gone := func(dir string) bool {
-		k, err := clone.CopyKey(dir)
-		return err == nil && slices.Contains(list[i].Gone, k)
-	}
-	if !gone(cl.Dir) {
+	gone := goneIn(list[i])
+	here := hasFolder(cl.Dir)
+	if here && !gone(cl.Dir) {
 		return cl, nil
 	}
-	same := sameRepo(cl.Of)
-	var others []config.Clone
-	for _, o := range c.hooks.clones() {
-		if o.Profile == "" || o.Profile == cl.Profile || !same(o.Of) || gone(o.Dir) || c.hooks.checkOf(o.Of) != nil {
-			continue
-		}
-		if fi, err := os.Lstat(o.Dir); err != nil || !fi.IsDir() {
-			continue
-		}
-		others = append(others, o)
-	}
-	if len(others) == 0 {
+	others := c.otherCopies(cl)
+	may := slices.DeleteFunc(slices.Clone(others), func(o config.Clone) bool { return gone(o.Dir) })
+	switch {
+	case len(may) > 0:
+	case here:
 		return cl, nil
+	case len(others) > 0:
+		may = others
+	default:
+		return cl, web.ErrCameHomeNoCopy
 	}
-	slices.SortFunc(others, func(a, b config.Clone) int { return strings.Compare(a.Profile, b.Profile) })
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, o := range others {
+	for _, o := range may {
 		if !c.returning[o.Profile] {
-			c.returning[o.Profile] = true
 			delete(c.returning, cl.Profile)
+			c.returning[o.Profile] = true
 			return o, nil
 		}
 	}
 	return cl, web.ErrCameHomeBusy
+}
+
+// copiesAfter is what the deleted list says after a run of cl that did not
+// bring b: whether cl's copy is now marked as without it, and whether another
+// copy may still have it. An entry that is gone went because no copy needs it.
+func (c *cameHome) copiesAfter(cl config.Clone, b web.CameHomeDelete) (marked, others bool) {
+	list, err := clone.ReadDeleted(c.hooks.dataDir, cl.Of)
+	if err != nil {
+		return false, len(c.otherCopies(cl)) > 0
+	}
+	i := slices.IndexFunc(list, func(e clone.DeletedBranch) bool { return e.Branch == b.Branch && e.Tip == b.Tip })
+	if i < 0 {
+		return true, false
+	}
+	gone := goneIn(list[i])
+	return gone(cl.Dir), slices.ContainsFunc(c.otherCopies(cl), func(o config.Clone) bool { return !gone(o.Dir) })
+}
+
+// otherCopies is the other private copies of cl's repo that have a folder and
+// pass the repo guard, by profile name.
+func (c *cameHome) otherCopies(cl config.Clone) []config.Clone {
+	same := sameRepo(cl.Of)
+	var others []config.Clone
+	for _, o := range c.hooks.clones() {
+		if o.Profile == "" || o.Profile == cl.Profile || !same(o.Of) || !hasFolder(o.Dir) || c.hooks.checkOf(o.Of) != nil {
+			continue
+		}
+		others = append(others, o)
+	}
+	slices.SortFunc(others, func(a, b config.Clone) int { return strings.Compare(a.Profile, b.Profile) })
+	return others
+}
+
+// goneIn reports for a copy dir whether e marks it as no longer having the work.
+func goneIn(e clone.DeletedBranch) func(dir string) bool {
+	return func(dir string) bool {
+		k, err := clone.CopyKey(dir)
+		return err == nil && slices.Contains(e.Gone, k)
+	}
+}
+
+// hasFolder reports whether a copy has been made at dir.
+func hasFolder(dir string) bool {
+	fi, err := os.Lstat(dir)
+	return err == nil && fi.IsDir()
 }
 
 // returningFor reports whether a return started from the page runs for any copy

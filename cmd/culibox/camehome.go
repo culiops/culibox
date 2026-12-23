@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -56,6 +55,9 @@ type cameHome struct {
 	// time of one count (cameHomeCountBound; tests shorten it).
 	countList  func(context.Context, clone.Git, string) (clone.BoxBranchList, error)
 	countBound time.Duration
+	// countCheck is the guard the count runs on every spelling of a repo
+	// (hooks.checkOf).
+	countCheck func(of string) error
 
 	// lockWait is the most a delete waits for the clone's lock (cameHomeLockWait;
 	// tests shorten it).
@@ -69,6 +71,7 @@ type cameHome struct {
 	returning map[string]bool              // profile -> a bring-home is running
 	last      map[string]*web.CameHomeLast // profile -> its latest bring-home that did not do its job
 	counting  *countFlight                 // the running count, nil when none
+	nextCount *countFlight                 // the one asked for while it ran
 }
 
 func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
@@ -84,6 +87,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 			return clone.ListBoxBranches(ctx, g, of, cameHomeListMax, 1, 0)
 		},
 		countBound:  cameHomeCountBound,
+		countCheck:  h.checkOf,
 		jobs:        newOnBaseJobs(),
 		verdictWait: cameHomeVerdictWait,
 		lockWait:    cameHomeLockWait,
@@ -353,7 +357,10 @@ func (c *cameHome) BringHomeOverride(profile, actor string, o web.CameHomeOverri
 // is. Order: the clone and its copy, the repo guard, busy (taken before
 // anything is read or audited, so two clicks cannot both pass), the override's
 // re-read of the return state or back's of the deleted list, the
-// clone_bring_home row, the entry's removal (back), then the run.
+// clone_bring_home row, then the run. back's entry stays in the deleted list:
+// the run is told to bring the branch all the same, and the entry goes once the
+// host has the tip (the return's tidy), so a run that fails or never happens
+// loses nothing and the row stays.
 func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride, back *web.CameHomeDelete) error {
 	cl, err := c.cloneOf(profile)
 	if err != nil {
@@ -362,7 +369,9 @@ func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride, back *w
 	if c.hooks.unavailable != "" {
 		return &web.CameHomeUnavailable{Reason: c.hooks.unavailable}
 	}
-	if fi, err := os.Lstat(cl.Dir); err != nil || !fi.IsDir() {
+	// Bring it back may run in another copy of the repo (holderOf), so only a
+	// plain bring-home needs this one's folder here.
+	if back == nil && !hasFolder(cl.Dir) {
 		return web.ErrCameHomeNoCopy
 	}
 	if err := c.hooks.checkOf(cl.Of); err != nil {
@@ -414,20 +423,18 @@ func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride, back *w
 		return err
 	}
 	if back != nil {
-		// The entry goes before the run reads the list. If it stays, a run
-		// would leave the branch out again, so none starts.
-		ctx, cancel := context.WithTimeout(context.Background(), c.lockWait)
-		_, err := clone.ForgetDeleted(ctx, c.hooks.dataDir, cl.Of, back.Branch, back.Tip)
-		cancel()
-		if err != nil {
-			done()
-			return &web.CameHomeUnavailable{Reason: "could not take box/" + back.Branch + " off the list of deleted branches, so nothing was started: " + clone.Sanitize(err.Error())}
-		}
+		c.mu.Lock()
+		c.forgetBackNotes(cl.Of, back.Branch)
+		c.mu.Unlock()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), session.BackgroundReturnTimeout)
 		defer cancel()
 		sum := c.ret(ctx, cl, opts)
+		if back != nil {
+			c.finishBack(cl, *back, sum)
+			return
+		}
 		c.finish(profile, sum)
 	}()
 	return nil
@@ -582,6 +589,99 @@ func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
 	}
 	log.Printf("came home: bring %q home did not finish: skipped=%q error=%q", profile, skipped, errText)
 	c.last[profile] = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Skipped: skipped, Error: errText}
+}
+
+// finishBack ends the run of a "Bring it back". The branch came when the run
+// lists it or the host has the tip, not when the run merely said nothing: a
+// branch the copy does not have ends a run in silence. Otherwise the page is
+// told why, and the entry, still there, keeps the row and its button.
+func (c *cameHome) finishBack(cl config.Clone, b web.CameHomeDelete, sum session.ReturnSummary) {
+	came := slices.Contains(sum.Home, "box/"+b.Branch) || c.hostHas(cl.Of, b.Tip)
+	var last *web.CameHomeLast
+	if !came {
+		last = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Back: b.Branch,
+			Skipped: clone.Sanitize(sum.Skipped), Error: clone.Sanitize(sum.Error)}
+		if last.Skipped == "" && last.Error == "" {
+			last.Error = c.whyNotBack(cl, b, sum)
+		}
+		log.Printf("came home: box/%s did not come back from %q: skipped=%q %q", b.Branch, cl.Profile, last.Skipped, last.Error)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.returning, cl.Profile)
+	if came {
+		delete(c.last, cl.Profile)
+		c.forgetBackNotes(cl.Of, b.Branch)
+		return
+	}
+	c.last[cl.Profile] = last
+}
+
+// forgetBackNotes drops what an earlier "Bring it back" of branch said in any
+// copy of the repo of. c.mu is held.
+func (c *cameHome) forgetBackNotes(of, branch string) {
+	same := sameRepo(of)
+	for _, o := range c.hooks.clones() {
+		if l := c.last[o.Profile]; l != nil && l.Back == branch && same(o.Of) {
+			delete(c.last, o.Profile)
+		}
+	}
+}
+
+// hostHas reports whether a branch of the repo of reaches tip; false when that
+// cannot be told.
+func (c *cameHome) hostHas(of, tip string) bool {
+	g, err := c.git()
+	if err != nil {
+		return false
+	}
+	sg, ok := g.(clone.StdinGit)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cameHomeHostReserve)
+	defer cancel()
+	in, err := clone.TipsInHost(ctx, sg, of, []string{tip})
+	return err == nil && in[tip]
+}
+
+// whyNotBack is the sentence for a run that ran and did not bring b.
+func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session.ReturnSummary) string {
+	ref := "box/" + b.Branch
+	for _, n := range sum.NotHome {
+		if n.Branch != b.Branch {
+			continue
+		}
+		why := n.Detail
+		if why == "" {
+			why = notBackWhy[n.Reason]
+		}
+		if why == "" {
+			why = n.Reason
+		}
+		return clone.Sanitize(ref + " did not come home: " + why)
+	}
+	// The run did not list it: the copy does not have it. The return marked the
+	// copy (Gone), so the next press picks another, when one is left.
+	gone, others := c.copiesAfter(cl, b)
+	gonePart := ref + " is not in " + cl.Profile + "'s copy any more."
+	switch {
+	case !others:
+		return gonePart + " The work is not in any copy."
+	case gone:
+		return gonePart + " Press Bring it back again to try the other copy."
+	}
+	return gonePart
+}
+
+// notBackWhy words a not-home reason that came without a detail.
+var notBackWhy = map[string]string{
+	clone.ReasonNotFF:      "the box/ branch here has commits the copy lacks",
+	clone.ReasonCheckedOut: "it is checked out in this repo",
+	clone.ReasonRefused:    "its history was refused",
+	clone.ReasonTooLarge:   "it is too large",
+	clone.ReasonDeferred:   "the run ran out of time",
+	clone.ReasonFailed:     "the run failed",
 }
 
 var _ web.CameHomeService = (*cameHome)(nil)

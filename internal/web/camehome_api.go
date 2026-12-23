@@ -40,8 +40,10 @@ type CameHomeService interface {
 	// else, and remembers it so no return brings it back. It is audited first.
 	// A guard that says no is a *CameHomeRefused.
 	DiscardBranch(ctx context.Context, profile, actor string, b CameHomeDelete) error
-	// BringBack takes b off the deleted list and starts a return, which brings
-	// it home again; *CameHomeStale when the list has no such entry.
+	// BringBack starts a return that brings b home although it is in the
+	// deleted list; b leaves the list once the host has it. When it does not
+	// come, the view's Last says why. *CameHomeStale when the list has no such
+	// entry.
 	BringBack(profile, actor string, b CameHomeDelete) error
 	// Counts is the sidebar's light read, one entry per repo of a private
 	// copy, [] when there is none. It runs host git; the error is ctx ending.
@@ -187,6 +189,9 @@ type CameHomeLast struct {
 	At      string `json:"at"` // RFC3339, UTC
 	Skipped string `json:"skipped,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Back names the deleted branch of a "Bring it back" that did not bring it.
+	// Error is then a whole sentence of its own.
+	Back string `json:"back,omitempty"`
 }
 
 // CameHomeOnBase is one box/* branch whose work is on the base: How is
@@ -282,7 +287,7 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 //	     an optional body {"branch","override"} asks for one not-home row's override
 //	POST /api/profiles/{name}/delete-branches  delete the merged box/* branches it names
 //	POST /api/profiles/{name}/discard-branch   delete one box/* branch, merged or not
-//	POST /api/profiles/{name}/bring-back       take one off the deleted list and return
+//	POST /api/profiles/{name}/bring-back       return, bringing one deleted branch too
 //
 // All are for the page's own signed-in browser session (the list runs host git
 // on every call and the return moves branches in the user's repo); a POST
@@ -505,7 +510,8 @@ func (s *Server) handleCameHomeCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The count is bounded by itself; the margin lets its answer arrive.
-	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout+2*time.Second)
+	// A request may wait for the running count and then for its own.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*cameHomeListTimeout+2*time.Second)
 	defer cancel()
 	repos, err := s.CameHome.Counts(ctx)
 	if err != nil {

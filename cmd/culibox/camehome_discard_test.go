@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -253,9 +252,6 @@ func bringFix(t *testing.T) (*deleteFix, web.CameHomeDelete) {
 func TestCameHomeBringBackOrder(t *testing.T) {
 	d, w := bringFix(t)
 	d.c.hooks.audit = func(e broker.CredEvent) error {
-		if len(d.listed(t)) != 1 {
-			t.Error("the row is written before the entry goes")
-		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.audits = append(d.audits, e)
@@ -263,7 +259,8 @@ func TestCameHomeBringBackOrder(t *testing.T) {
 	}
 	got := make(chan session.ReturnOpts, 1)
 	d.c.ret = func(_ context.Context, cl config.Clone, o session.ReturnOpts) session.ReturnSummary {
-		if len(d.listed(t)) != 0 || cl.Profile != "cl" {
+		// The entry stays: it goes only once the host has the work.
+		if len(d.listed(t)) != 1 || cl.Profile != "cl" {
 			t.Errorf("the run: list %v, copy %q", d.listed(t), cl.Profile)
 		}
 		got <- o
@@ -307,24 +304,6 @@ func TestCameHomeBringBackChangesNothingWhenRefused(t *testing.T) {
 	}
 }
 
-func TestCameHomeBringBackDoesNotRunWhenTheEntryStays(t *testing.T) {
-	d, w := bringFix(t)
-	key, _ := clone.CopyKey(d.repo)
-	lock, err := os.OpenFile(filepath.Join(d.c.hooks.dataDir, "clone-deleted", key+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	err = d.c.BringBack("cl", "web", w)
-	var un *web.CameHomeUnavailable
-	if !errors.As(err, &un) || d.retCount() != 0 || d.c.returning["cl"] {
-		t.Fatalf("err %v, rets %d", err, d.retCount())
-	}
-}
-
 func TestCameHomeBringBackPicksACopyThatStillHoldsIt(t *testing.T) {
 	d, w := bringFix(t)
 	// Sorted by name the copies are: cl (the page's), nodir, two, zed.
@@ -353,6 +332,23 @@ func TestCameHomeBringBackPicksACopyThatStillHoldsIt(t *testing.T) {
 			return len(d.c.returning) == 0
 		})
 	}
+	// The page's copy has no folder: another copy of the repo is used.
+	missing := d.cl
+	missing.Dir = filepath.Join(t.TempDir(), "never made")
+	cls[1] = missing
+	if err := d.c.BringBack("cl", "web", w); err != nil {
+		t.Fatal(err)
+	}
+	wait("two")
+	cls[1] = mk("cl", missing.Dir)
+	d.c.hooks.clones = func() []config.Clone { return []config.Clone{missing} }
+	if err := d.c.BringBack("cl", "web", w); !errors.Is(err, web.ErrCameHomeNoCopy) || d.c.returning["cl"] {
+		t.Fatalf("no copy anywhere: %v", err)
+	}
+	cls[1] = d.cl
+	d.c.hooks.clones = func() []config.Clone { return cls }
+	d.audits = nil
+
 	gone()
 	if err := d.c.BringBack("cl", "web", w); err != nil {
 		t.Fatal(err)
@@ -410,5 +406,125 @@ func TestCameHomeReturnRequestCarriesBringBackAndCopies(t *testing.T) {
 	o.Trigger = session.ReturnNow
 	if r := f.c.hooks.returnRequest(f.cl, clone.ReturnForced, overridesOf(o)); r.BringBack != nil {
 		t.Fatalf("only the page's press asks for a branch back: %v", r.BringBack)
+	}
+}
+
+// bringBackRun presses Bring it back in profile with a return that does run,
+// waits for it to end and gives the page's view.
+func (d *deleteFix) bringBackRun(t *testing.T, profile string, w web.CameHomeDelete, run func() session.ReturnSummary) web.CameHomeView {
+	t.Helper()
+	d.c.ret = func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary { return run() }
+	if err := d.c.BringBack(profile, "web", w); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run to end", func() bool {
+		d.c.mu.Lock()
+		defer d.c.mu.Unlock()
+		return len(d.c.returning) == 0
+	})
+	v, err := d.c.Branches(context.Background(), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestCameHomeBringBackThatDidNotComeSaysWhy(t *testing.T) {
+	d, w := bringFix(t)
+	for _, c := range []struct {
+		name, skipped, says string
+		sum                 session.ReturnSummary
+	}{
+		{"skipped", "in-use", "", session.ReturnSummary{Skipped: "in-use"}},
+		{"failed", "", "docker is down", session.ReturnSummary{Error: "docker is down"}},
+		{"refused", "", "box/w did not come home: unverified history", session.ReturnSummary{NotHome: []session.NotHomeBranch{
+			{Branch: "other", Reason: clone.ReasonFailed}, {Branch: "w", Reason: clone.ReasonRefused, Detail: "unverified history"}}}},
+		{"no detail", "", "box/w did not come home: the run ran out of time", session.ReturnSummary{NotHome: []session.NotHomeBranch{{Branch: "w", Reason: clone.ReasonDeferred}}}},
+		{"empty run", "", "box/w is not in cl's copy any more. The work is not in any copy.", session.ReturnSummary{}},
+		{"only others home", "", "box/w is not in cl's copy any more.", session.ReturnSummary{Home: []string{"box/m1"}}},
+	} {
+		v := d.bringBackRun(t, "cl", w, func() session.ReturnSummary { return c.sum })
+		if len(d.listed(t)) != 1 || len(v.Deleted) != 1 {
+			t.Fatalf("%s: the entry went: %v", c.name, d.listed(t))
+		}
+		if v.Last == nil || v.Last.Back != "w" || v.Last.Skipped != c.skipped || !strings.HasPrefix(v.Last.Error, c.says) || (c.says == "") != (v.Last.Error == "") {
+			t.Fatalf("%s: last %+v", c.name, v.Last)
+		}
+	}
+	// It came: in the run's Home, or the host has the tip again.
+	for name, run := range map[string]func() session.ReturnSummary{
+		"in Home": func() session.ReturnSummary { return session.ReturnSummary{Home: []string{"box/w"}} },
+		"the host has the tip": func() session.ReturnSummary {
+			d.git(t, "branch", "-f", "box/w", w.Tip)
+			return session.ReturnSummary{}
+		},
+	} {
+		d.c.last["cl"] = &web.CameHomeLast{Error: "old", Back: "w"}
+		if v := d.bringBackRun(t, "cl", w, run); v.Last != nil {
+			t.Fatalf("%s: last %+v", name, v.Last)
+		}
+	}
+}
+
+// Inside another deleted branch: a failed run leaves its own entry, so the row
+// and its button stay.
+func TestCameHomeBringBackOfACoveredBranchKeepsItsEntry(t *testing.T) {
+	d := discardFix(t)
+	d.git(t, "branch", "box/part", "box/w")
+	d.git(t, "checkout", "-q", "box/w")
+	d.git(t, "commit", "-q", "--allow-empty", "-m", "more")
+	d.git(t, "checkout", "-q", "main")
+	part := web.CameHomeDelete{Branch: "part", Tip: d.tip(t, "part")}
+	for _, b := range []web.CameHomeDelete{part, d.w(t)} {
+		if err := d.discard(t, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := d.bringBackRun(t, "cl", part, func() session.ReturnSummary {
+		return session.ReturnSummary{NotHome: []session.NotHomeBranch{{Branch: "part", Reason: clone.ReasonFailed}}}
+	})
+	if len(d.listed(t)) != 2 || v.Last == nil {
+		t.Fatalf("list %v, last %+v", d.listed(t), v.Last)
+	}
+}
+
+// The return marks a copy that does not have the work, so a second press picks
+// the next one, and the first press's sentence goes.
+func TestCameHomeBringBackSendsASecondPressToTheOtherCopy(t *testing.T) {
+	d, w := bringFix(t)
+	two := config.Clone{Of: d.repo, Dir: t.TempDir(), Profile: "two"}
+	d.c.hooks.clones = func() []config.Clone { return []config.Clone{d.cl, two} }
+	mark := func(dirs ...string) func() session.ReturnSummary {
+		return func() session.ReturnSummary {
+			e := d.listed(t)[0]
+			for _, dir := range dirs {
+				k, _ := clone.CopyKey(dir)
+				e.Gone = append(e.Gone, k)
+			}
+			writeDeletedList(t, d.c.hooks.dataDir, d.repo, e)
+			return session.ReturnSummary{}
+		}
+	}
+	v := d.bringBackRun(t, "cl", w, mark(d.cl.Dir))
+	want := "box/w is not in cl's copy any more. Press Bring it back again to try the other copy."
+	if v.Last == nil || v.Last.Error != want {
+		t.Fatalf("first: %+v", v.Last)
+	}
+	// Without the mark a second press would pick the same copy: it promises
+	// nothing.
+	d2, w2 := bringFix(t)
+	d2.c.hooks.clones = func() []config.Clone {
+		return []config.Clone{d2.cl, {Of: d2.repo, Dir: two.Dir, Profile: "two"}}
+	}
+	if v := d2.bringBackRun(t, "cl", w2, func() session.ReturnSummary { return session.ReturnSummary{} }); v.Last == nil || v.Last.Error != "box/w is not in cl's copy any more." {
+		t.Fatalf("unmarked: %+v", v.Last)
+	}
+
+	// The second press runs in two, which does not have it either.
+	v = d.bringBackRun(t, "cl", w, mark(two.Dir))
+	d.c.mu.Lock()
+	defer d.c.mu.Unlock()
+	if d.c.last["cl"] != nil || d.c.last["two"] == nil || d.c.last["two"].Error != "box/w is not in two's copy any more. The work is not in any copy." {
+		t.Fatalf("second: cl %+v two %+v", d.c.last["cl"], d.c.last["two"])
 	}
 }
