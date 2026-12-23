@@ -236,6 +236,12 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 	if _, ok := envMap(r.env)[account.TokenEnv]; ok {
 		t.Fatal("a slow check is unknown: no token")
 	}
+	if _, _, err := l.Build(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > loginStatusTimeout+500*time.Millisecond || f.runs() != 1 {
+		t.Fatalf("two builds took %v with %d checks, want one limit and one check", took, f.runs())
+	}
 	child := waitPid(t, f, "child")
 	for i := 0; syscall.Kill(child, 0) == nil; i++ {
 		if i > 100 {
@@ -311,6 +317,81 @@ func TestBuildHostDefaultPointersAreNoCredential(t *testing.T) {
 	env, _ := buildEnv(t, personalLauncher(cfg, nil, savedToken()), config.RuntimeHost)
 	if env[account.TokenEnv] != boxTok {
 		t.Fatal("no token although nothing in the env signs in")
+	}
+}
+
+// Some names account.IsAuthEnv covers neither sign Claude in nor route it, so
+// they leave the token in. Every other one keeps it out.
+func TestBuildHostDefaultWhichNamesStopTheToken(t *testing.T) {
+	for name, want := range map[string]bool{ // the token goes in
+		"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true, "OPENAI_API_KEY": true,
+		"CLOUDSDK_AUTH_ACCESS_TOKEN": true, "CLAUDE_CODE_ACCOUNT_UUID": true,
+		"CLAUDE_CODE_ORGANIZATION_UUID": true, "CLAUDE_CODE_USER_EMAIL": true,
+		"CLAUDE_CODE_ACCOUNT_TAGGED_ID": true, "CLAUDE_CODE_SUBSCRIPTION_TYPE": true,
+		"CLAUDE_CODE_RATE_LIMIT_TIER": true,
+		"ANTHROPIC_API_KEY":           false, "ANTHROPIC_BASE_URL": false,
+		"CLAUDE_CODE_USE_BEDROCK": false, "AWS_BEARER_TOKEN_BEDROCK": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostEnv(t)
+			f := newFake(t, "claude", sayEnded)
+			cfg := claudeCfg(f.bin)
+			cfg.Env = map[string]string{name: "1"}
+			env, _ := buildEnv(t, personalLauncher(cfg, nil, savedToken()), config.RuntimeHost)
+			if got := env[account.TokenEnv] == boxTok; got != want {
+				t.Fatalf("token in env = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A Host session with bindings builds twice: one check answers both, whatever it
+// said. Another env is another question, and an old answer is asked again.
+func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
+	for name, body := range map[string]string{"usable": sayUsable, "ended": sayEnded, "unknown": `exit 1`} {
+		t.Run(name, func(t *testing.T) {
+			hostEnv(t)
+			f := newFake(t, "claude", body)
+			l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+			first, _ := buildEnv(t, l, config.RuntimeHost)
+			second, _ := buildEnv(t, l, config.RuntimeHost)
+			if f.runs() != 1 || first[account.TokenEnv] != second[account.TokenEnv] {
+				t.Fatalf("runs = %d for two builds, same answer = %v", f.runs(), first[account.TokenEnv] == second[account.TokenEnv])
+			}
+
+			cfg := claudeCfg(f.bin)
+			cfg.Env = map[string]string{"OTHER": "1"}
+			l.SetAgents([]config.AgentConfig{cfg})
+			buildEnv(t, l, config.RuntimeHost)
+			if f.runs() != 2 {
+				t.Fatalf("runs = %d after the env changed, want 2", f.runs())
+			}
+
+			l.recent.mu.Lock()
+			for k, a := range l.recent.answers {
+				a.at = time.Now().Add(-loginReuseTTL - time.Second)
+				l.recent.answers[k] = a
+			}
+			l.recent.mu.Unlock()
+			buildEnv(t, l, config.RuntimeHost)
+			if f.runs() != 3 {
+				t.Fatalf("runs = %d after the answer aged out, want 3", f.runs())
+			}
+		})
+	}
+}
+
+func TestRecentLoginsStaysSmall(t *testing.T) {
+	var r recentLogins
+	for i := range 5 * loginReuseMax {
+		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), HostLoginEnded)
+		if len(r.answers) > loginReuseMax {
+			t.Fatalf("%d answers kept, want at most %d", len(r.answers), loginReuseMax)
+		}
+	}
+	// The argv and the env cannot be shifted into each other.
+	if loginKey([]string{"a", "b"}, nil) == loginKey([]string{"a"}, []string{"b"}) {
+		t.Fatal("argv and env share a key")
 	}
 }
 
@@ -424,7 +505,7 @@ func TestBuildNamedAccountUnchangedByDefaultToken(t *testing.T) {
 	}
 	want := append(CuratedEnv(), "CLAUDE_CONFIG_DIR=/data/accounts/work/claude", account.TokenEnv+"=work-tok", "TERM=xterm-256color")
 	slices.Sort(want)
-	if !slices.Equal(env, want) || f.runs() != 0 || !slices.Equal(argv[:1], []string{f.bin}) {
+	if !slices.Equal(env, want) || f.runs() != 0 || !slices.Equal(argv, []string{f.bin}) {
 		t.Fatalf("env = %q\nwant %q\nargv %q, check runs %d", env, want, argv, f.runs())
 	}
 }
@@ -538,5 +619,47 @@ func TestHeadlessDefaultUsesTheBoxToken(t *testing.T) {
 	l = personalLauncher(headlessProject(""), nil, fakeResolver{})
 	if _, err := l.HeadlessAuth("p"); !errors.Is(err, ErrNoHeadlessToken) {
 		t.Fatalf("nothing saved: err %v", err)
+	}
+}
+
+// A default project that signs Claude in its own way is not switched to the box
+// token: that would change who is billed.
+func TestHeadlessDefaultProjectCredential(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env     map[string]string
+		secrets []string
+		refused bool
+	}{
+		"key in env":       {env: map[string]string{"ANTHROPIC_API_KEY": "own"}, refused: true},
+		"key secret":       {secrets: []string{"ANTHROPIC_API_KEY"}, refused: true},
+		"route in env":     {env: map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, refused: true},
+		"static token":     {env: map[string]string{account.TokenEnv: "own"}, refused: true},
+		"openai in env":    {env: map[string]string{"OPENAI_API_KEY": "own"}},
+		"openai secret":    {secrets: []string{"OPENAI_API_KEY"}},
+		"github secret":    {secrets: []string{"GITHUB_PAT"}},
+		"empty key in env": {env: map[string]string{"ANTHROPIC_API_KEY": ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := headlessProject("", tc.secrets...)
+			cfg.Env = tc.env
+			chain, store := &countResolver{}, savedToken()
+			l := New([]config.AgentConfig{cfg}, chain, nil)
+			l.SetAccounts(personalAccounts{})
+			l.SetAccountTokenStore(store)
+			env, err := l.HeadlessAuth("p")
+			ready := l.HeadlessReady("p")
+			if !tc.refused {
+				if err != nil || ready != nil || !slices.Equal(env, []string{account.TokenEnv + "=" + boxTok}) {
+					t.Fatalf("err %v, ready %v; want default's token", err, ready)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNoHeadlessToken) || !errors.Is(ready, ErrNoHeadlessToken) || env != nil {
+				t.Fatalf("err %v, ready %v; want ErrNoHeadlessToken", err, ready)
+			}
+			if chain.count()+store.count() != 0 {
+				t.Fatalf("read %d times; default's token must not be read", chain.count()+store.count())
+			}
+		})
 	}
 }

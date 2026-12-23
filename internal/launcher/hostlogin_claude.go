@@ -8,9 +8,11 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"sync"
@@ -36,6 +38,11 @@ const (
 	loginStatusTimeout = 3 * time.Second
 	loginStatusTTL     = time.Minute
 	loginStatusMax     = 64 << 10
+
+	// A Host session with bindings is built twice in one spawn: the second
+	// build takes the first one's answer.
+	loginReuseTTL = 10 * time.Second
+	loginReuseMax = 32
 )
 
 // HasLoginStatus is the capability "`<bin> auth status --json` says whether the
@@ -51,7 +58,7 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 	if acct.TokenSecret == "" || hasCredential(env) {
 		return nil
 	}
-	if !boxed && l.askLogin(cfg, env) != HostLoginEnded {
+	if !boxed && l.spawnLogin(cfg, env) != HostLoginEnded {
 		return nil
 	}
 	v, ok, err := l.resolveAccountToken(acct.Account)
@@ -72,26 +79,57 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 	return nil
 }
 
-// hasCredential reports whether env already signs a session in or routes it
-// elsewhere. The config folder pointers do neither.
+// notClaudeCredential are the names account.IsAuthEnv covers that can neither
+// sign Claude in nor route it elsewhere: config folder pointers, other tools'
+// keys and identity hints. Any other name it covers, a later one too, counts.
+var notClaudeCredential = map[string]bool{
+	"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
+	"OPENAI_API_KEY": true, "CLOUDSDK_AUTH_ACCESS_TOKEN": true,
+	"CLAUDE_CODE_ACCOUNT_UUID": true, "CLAUDE_CODE_ORGANIZATION_UUID": true,
+	"CLAUDE_CODE_USER_EMAIL": true, "CLAUDE_CODE_ACCOUNT_TAGGED_ID": true,
+	"CLAUDE_CODE_SUBSCRIPTION_TYPE": true, "CLAUDE_CODE_RATE_LIMIT_TIER": true,
+}
+
+// claudeCredentialEnv reports whether a variable of this name signs Claude in
+// or routes it elsewhere.
+func claudeCredentialEnv(name string) bool {
+	return !notClaudeCredential[name] && account.IsAuthEnv(name)
+}
+
+// hasCredential reports whether env already carries such a variable with a
+// value.
 func hasCredential(env map[string]string) bool {
 	for k, v := range env {
-		if v != "" && k != "CLAUDE_CONFIG_DIR" && k != "CODEX_HOME" && account.IsAuthEnv(k) {
+		if v != "" && claudeCredentialEnv(k) {
 			return true
 		}
 	}
 	return false
 }
 
-// askLogin runs the check as a Host session of cfg with env would start the
+// loginArgv is the check as a Host session of cfg with env would start the
 // agent: a base=login profile goes through the login shell, whose rc files may
 // export a credential.
-func (l *AgentLauncher) askLogin(cfg config.AgentConfig, env map[string]string) HostLogin {
-	argv, err := l.argv(cfg, []string{cfg.Bin, "auth", "status", "--json"}, env["PATH"], false)
+func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string) ([]string, error) {
+	return l.argv(cfg, []string{cfg.Bin, "auth", "status", "--json"}, env["PATH"], false)
+}
+
+// spawnLogin is the check for a spawn: the answer of the same command and env
+// from a few seconds ago, else a new run. Two spawns that ask at once both run
+// it.
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string) HostLogin {
+	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
 		return HostLoginUnknown
 	}
-	return l.hostLogin(argv, envSlice(env))
+	envs := envSlice(env)
+	key := loginKey(argv, envs)
+	if answer, ok := l.recent.get(key); ok {
+		return answer
+	}
+	answer := l.hostLogin(argv, envs)
+	l.recent.put(key, answer)
+	return answer
 }
 
 // hostLogin runs a composed check. It runs in the home folder, never the
@@ -219,5 +257,60 @@ func (l *AgentLauncher) askDefaultLogin() HostLogin {
 		env["TERM"] = "xterm-256color"
 	}
 	stripBoxOnlyEnv(env)
-	return l.askLogin(cfg, env)
+	argv, err := l.loginArgv(cfg, env)
+	if err != nil {
+		return HostLoginUnknown
+	}
+	return l.hostLogin(argv, envSlice(env))
+}
+
+// recentLogins are spawnLogin's last answers. A key is a digest: the env holds
+// secrets and is never kept.
+type recentLogins struct {
+	mu      sync.Mutex
+	answers map[[sha256.Size]byte]recentLogin
+}
+
+type recentLogin struct {
+	answer HostLogin
+	at     time.Time
+}
+
+// loginKey is a digest of one command and env (sorted, as envSlice gives it).
+func loginKey(argv, env []string) [sha256.Size]byte {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d\x00", len(argv)) // where the env begins
+	for _, list := range [][]string{argv, env} {
+		for _, v := range list {
+			h.Write([]byte(v + "\x00")) // neither can hold a NUL
+		}
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+func (r *recentLogins) get(key [sha256.Size]byte) (HostLogin, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.answers[key]
+	if !ok || time.Since(a.at) >= loginReuseTTL {
+		return "", false
+	}
+	return a.answer, true
+}
+
+// put keeps at most loginReuseMax answers: the old ones go first, and all of
+// them when none is old, which only costs a new check.
+func (r *recentLogins) put(key [sha256.Size]byte, answer HostLogin) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answers == nil {
+		r.answers = map[[sha256.Size]byte]recentLogin{}
+	}
+	if len(r.answers) >= loginReuseMax {
+		maps.DeleteFunc(r.answers, func(_ [sha256.Size]byte, a recentLogin) bool { return time.Since(a.at) >= loginReuseTTL })
+	}
+	if len(r.answers) >= loginReuseMax {
+		clear(r.answers)
+	}
+	r.answers[key] = recentLogin{answer, time.Now()}
 }

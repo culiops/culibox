@@ -34,8 +34,10 @@ func Headless(bin string) bool { return IsClaudeBin(bin) }
 // options (Build adds those; an app step runs a pinned config, R7). A named
 // account gives its own token. A project on the default account gives the one
 // its own secrets carry under account.TokenEnv when they name it, else the
-// default account's box token: the daemon's login never reaches a step. No
-// token is ErrNoHeadlessToken; a locked or unavailable store is
+// default account's box token: the daemon's login never reaches a step. A
+// default project that signs Claude in another way (an env value or a secret
+// claudeCredentialEnv names) gets neither, since the box token would change who
+// is billed. No token is ErrNoHeadlessToken; a locked or unavailable store is
 // ErrStoreLocked / ErrStoreUnavailable, as in Build.
 func (l *AgentLauncher) HeadlessAuth(project string) ([]string, error) {
 	v, err := l.headlessToken(project, resolveValue)
@@ -109,6 +111,8 @@ func (l *AgentLauncher) headlessToken(project string, read tokenRead) (string, e
 			}
 			return "", fmt.Errorf("launcher: project %q: resolving %s: %w", project, account.TokenEnv, err)
 		}
+	case acct.IsDefault && (hasCredential(cfg.Env) || slices.ContainsFunc(cfg.Secrets, claudeCredentialEnv)):
+		return "", ErrNoHeadlessToken
 	case acct.Provider == account.ProviderCodex:
 		return "", ErrNoHeadless
 	case acct.TokenSecret == "":

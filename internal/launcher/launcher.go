@@ -271,6 +271,8 @@ type AgentLauncher struct {
 	profilesGate func() error
 	// login caches DefaultHostLogin's answer.
 	login loginCache
+	// recent is the spawns' last login checks.
+	recent recentLogins
 }
 
 // SecretResolver resolves a declared secret name to its value. secrets.New's
