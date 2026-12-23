@@ -505,8 +505,8 @@ test("a lost answer to a delete that worked: the row goes, with no Try again any
   await discard(t, "feat");
   assert.deepStrictEqual([t.names(), t.btn("Try again")], [["box/b2"], undefined]);
   assert.deepStrictEqual(said(t), [[LOST, "error"]]);
-  // The name comes back later with other work: it is a new branch.
-  list = LIST([FEAT({ tip: "t9" }), FEAT({ branch: "b2", tip: "t2" })]);
+  // Brought back later, at the same commit: that delete is over.
+  list = LIST([FEAT(), FEAT({ branch: "b2", tip: "t2" })]);
   await t.run("cameHomeReload('p')");
   assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits"]);
 });

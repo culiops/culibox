@@ -551,6 +551,21 @@ test("two copies that say the same: every read keeps every row, and a press outs
   assert.strictEqual(t.btn("Bring it back").disabled, true);
 });
 
+test("two copies: a delete with no answer, and the other copy's list has the branch at another commit: no Try again", async () => {
+  const at = (tip) => ANS([B(1, { tip })]);
+  let a = at("t1");
+  const t = make({ profiles: TWO(), branches: { a: () => a, b: at("t1") }, post: () => { throw new TypeError("Failed to fetch"); } });
+  await t.open("a");
+  t.openMenu("b1");
+  t.item("Delete branch…").click();
+  await settle();
+  assert.ok(t.btn("Try again"));
+  assert.ok(t.box.posts[0][0].includes("/b/"), "it went to b, whose list was read last");
+  a = at("t2");
+  await t.reload("a");
+  assert.strictEqual(t.btn("Try again"), undefined);
+});
+
 test("two copies: what is pressed goes to the copy whose list is on screen", async () => {
   const t = make({ profiles: TWO(), branches: { a: ANS(many(1)), b: ANS(many(1)) } });
   await t.open("a");
