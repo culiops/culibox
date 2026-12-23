@@ -102,3 +102,95 @@ func TestReachFor(t *testing.T) {
 		t.Errorf("unknown agent: %v", err)
 	}
 }
+
+func reachOf(t *testing.T, cfg config.AgentConfig, defs []config.OptionDef, spec SpawnSpec) ReachFacts {
+	t.Helper()
+	cfg.Name, spec.Agent = "p", "p"
+	if spec.Runtime == "" {
+		spec.Runtime = config.RuntimeBox
+	}
+	f, err := New([]config.AgentConfig{cfg}, fakeResolver{}, defs).ReachFor(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Build drops the critical-rm option when the command does not bypass, and a
+// login session never bypasses: neither has it on.
+func TestReachForOptionsBuildDrops(t *testing.T) {
+	defs := config.Defaults().Options
+	opts := func(mode string) map[string]any {
+		return map[string]any{config.PermissionModeKey: mode, config.CriticalRmKey: true}
+	}
+	bypass := config.AgentConfig{Bin: "claude", Options: opts(config.BypassMode)}
+	if f := reachOf(t, bypass, defs, SpawnSpec{}); len(f.Options) != 1 || f.Options[0].Key != config.CriticalRmKey {
+		t.Errorf("bypass: %+v", f.Options)
+	}
+	if f := reachOf(t, config.AgentConfig{Bin: "claude", Options: opts("auto")}, defs, SpawnSpec{}); len(f.Options) != 0 {
+		t.Errorf("auto: %+v", f.Options)
+	}
+	if f := reachOf(t, bypass, defs, SpawnSpec{Login: true}); len(f.Options) != 0 {
+		t.Errorf("login: %+v", f.Options)
+	}
+	bypass.Name = "p"
+	l := New([]config.AgentConfig{bypass}, fakeResolver{}, defs)
+	if got := l.PermissionModeFor(SpawnSpec{Agent: "p", Runtime: config.RuntimeBox, Login: true}); got != config.ManualMode {
+		t.Errorf("login: mode %q", got)
+	}
+}
+
+// PermissionModeFor reads --permission-mode and the bypass flag. A definition
+// that goes anywhere else is an option like any other.
+func TestReachForModeOptionThatIsNoModeFlag(t *testing.T) {
+	for name, def := range map[string]config.OptionDef{
+		"another flag":            {Key: config.PermissionModeKey, Type: config.OptEnum, Choices: []string{"auto"}, Flag: "--mode"},
+		"a variable":              {Key: config.PermissionModeKey, Type: config.OptEnum, Choices: []string{"auto"}, Env: "MODE"},
+		"the flag and a variable": {Key: config.PermissionModeKey, Type: config.OptEnum, Choices: []string{"auto"}, Flag: "--permission-mode", Env: "MODE"},
+		"bypass and a variable":   {Key: "yolo", Type: config.OptBool, Flag: "--dangerously-skip-permissions", Env: "YOLO"},
+	} {
+		value := any("auto")
+		if def.Type == config.OptBool {
+			value = true
+		}
+		f := reachOf(t, config.AgentConfig{Bin: "agent", Options: map[string]any{def.Key: value}}, []config.OptionDef{def}, SpawnSpec{})
+		if len(f.Options) != 1 || f.Options[0].Key != def.Key {
+			t.Errorf("%s: %+v", name, f.Options)
+		}
+	}
+}
+
+func TestReachForEnumValue(t *testing.T) {
+	def := config.OptionDef{Key: "net", Label: "Network", Type: config.OptEnum, Choices: []string{"some", "all"}, Flag: "--net"}
+	of := func(v string) ReachOption {
+		f := reachOf(t, config.AgentConfig{Bin: "agent", Options: map[string]any{"net": v}}, []config.OptionDef{def}, SpawnSpec{})
+		if len(f.Options) != 1 {
+			t.Fatalf("%s: %+v", v, f.Options)
+		}
+		return f.Options[0]
+	}
+	some, all := of("some"), of("all")
+	if some.Key != "net" || some.Label != "Network" || slices.Equal(some.Value, all.Value) {
+		t.Errorf("some %+v, all %+v", some, all)
+	}
+}
+
+// The Apps a project's binding names, as the instance defines them now.
+func TestGitHubAppsFor(t *testing.T) {
+	l := New([]config.AgentConfig{
+		{Name: "p", GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "a", App: "two"}, {Owner: "b", App: "one"}, {Owner: "c", App: "two"}, {Owner: "d", Token: "t"}, {Owner: "e", App: "gone"}}}},
+		{Name: "none"}}, fakeResolver{}, nil)
+	apps := []config.GitHubApp{{Name: "one", ClientID: "1"}, {Name: "other"}, {Name: "two", ClientID: "2"}}
+	l.SetGitHubApps(apps)
+	want := []config.GitHubApp{apps[0], apps[2]}
+	if got := l.GitHubAppsFor("p"); !reflect.DeepEqual(got, want) {
+		t.Errorf("apps %+v, want %+v", got, want)
+	}
+	apps[0].ClientID = "changed by the caller"
+	if got := l.GitHubAppsFor("p"); len(got) != 2 || got[0].ClientID != "1" {
+		t.Errorf("the launcher shares the caller's list: %+v", got)
+	}
+	if l.GitHubAppsFor("none") != nil || l.GitHubAppsFor("gone") != nil {
+		t.Error("a project with no binding has Apps")
+	}
+}

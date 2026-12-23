@@ -73,6 +73,8 @@ var pathEscapes = map[string]int{
 	"internal/web/profiles.go os.UserHomeDir": 1,
 	// Refuses $HOME as a boxed workspace (it would mount the whole home).
 	"internal/box/box.go os.UserHomeDir": 1,
+	// Writes a shared folder as ~/... in the facts of a start; nothing is opened.
+	"internal/session/launchfacts.go os.UserHomeDir": 1,
 	// Expands a "~" / "~user" core.hooksPath the way host git does, to decide
 	// whether the hooks dir lies in an in-place workspace (a read, never a write);
 	// and tells a git refusal whose repo is the home directory to say Host or a

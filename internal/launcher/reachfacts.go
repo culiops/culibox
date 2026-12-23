@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/config"
 )
@@ -21,8 +22,10 @@ type ReachFacts struct {
 }
 
 // ReachOption is a launch option in effect that can change what the agent may
-// do. Value also names the flag and the variable it goes to.
+// do. Label is only the words for it; Value also names the flag and the variable
+// it goes to.
 type ReachOption struct {
+	Key   string
 	Label string
 	Value []string
 }
@@ -45,7 +48,7 @@ func (l *AgentLauncher) ReachFor(spec SpawnSpec) (ReachFacts, error) {
 	opts := l.optionsInEffect(cfg, spec)
 	for _, k := range sortedKeys(opts) {
 		def, ok := l.optionDefs[k]
-		if !ok || !def.On(opts[k]) || def.PicksThinking() || k == config.PermissionModeKey || config.IsLegacyBypassDef(def) {
+		if !ok || !def.On(opts[k]) || def.PicksThinking() || isModeFlag(def) {
 			continue
 		}
 		label := def.Label
@@ -56,7 +59,7 @@ func (l *AgentLauncher) ReachFor(spec SpawnSpec) (ReachFacts, error) {
 		if s, ok := opts[k].(string); ok && def.Type == config.OptEnum {
 			value = s
 		}
-		f.Options = append(f.Options, ReachOption{Label: label, Value: []string{k, value, def.Flag, def.Env}})
+		f.Options = append(f.Options, ReachOption{Key: k, Label: label, Value: []string{value, def.Flag, def.Env}})
 	}
 	return f, nil
 }
@@ -80,4 +83,33 @@ func (l *AgentLauncher) optionsInEffect(cfg config.AgentConfig, spec SpawnSpec) 
 		opts = l.loginAskFirst(cfg, opts)
 	}
 	return opts
+}
+
+// SetGitHubApps installs the instance's GitHub App connections, for
+// GitHubAppsFor: a spawn hands an agent none of them. Safe to call again (a
+// credential save pushes the new list).
+func (l *AgentLauncher) SetGitHubApps(apps []config.GitHubApp) {
+	cp := slices.Clone(apps) // no field of an App is a reference
+	l.mu.Lock()
+	l.ghApps = cp
+	l.mu.Unlock()
+}
+
+// GitHubAppsFor is the Apps the agent's GitHub binding takes its tokens from,
+// sorted by name, without a name the instance does not define.
+func (l *AgentLauncher) GitHubAppsFor(agent string) []config.GitHubApp {
+	b := l.GitHubFor(agent)
+	if b == nil {
+		return nil
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var out []config.GitHubApp
+	for _, a := range l.ghApps {
+		if slices.ContainsFunc(b.Owners, func(o config.GitHubOwner) bool { return o.App == a.Name }) {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(x, y config.GitHubApp) int { return strings.Compare(x.Name, y.Name) })
+	return out
 }

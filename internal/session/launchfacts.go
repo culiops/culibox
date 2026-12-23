@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,18 +19,41 @@ import (
 	"github.com/culiops/culibox/internal/reach"
 )
 
+// launchFactsV is the format of LaunchFacts. Count it up when a new CuliBox
+// fills them another way: a comparison of two formats would say things that did
+// not happen, or miss some that did.
+const launchFactsV = 1
+
+// noLaunchFacts is what LaunchFacts.changes says when there is nothing to
+// compare with.
+const noLaunchFacts = "From before CuliBox kept this list"
+
 // LaunchFacts is what a start could reach and in which permission mode it ran,
 // kept so a later start of the same conversation can be compared with it. Names
-// and digests only, never a value.
+// and digests only, never a value. The zero value stands for a start nobody kept
+// them of; so do facts of another format, once read.
 //
 // HostKeeps and HostDrops are what the person confirms for a Host run: the kinds
 // of credentials it keeps ("AWS", "GitHub", "token") and what it goes without
 // (config.HostDrops). Empty for a box.
 type LaunchFacts struct {
+	V          int       `json:"v"` // launchFactsV
 	Permission string    `json:"permission,omitempty"`
 	Reach      reach.Set `json:"reach"`
 	HostKeeps  []string  `json:"host_keeps,omitempty"`
 	HostDrops  []string  `json:"host_drops,omitempty"`
+}
+
+// UnmarshalJSON reads facts of another format, or broken ones, as none. It is no
+// error: the record around them is still good.
+func (f *LaunchFacts) UnmarshalJSON(raw []byte) error {
+	type plain LaunchFacts
+	var p plain
+	if err := json.Unmarshal(raw, &p); err != nil || p.V != launchFactsV {
+		p = plain{}
+	}
+	*f = LaunchFacts(p)
+	return nil
 }
 
 // ReachResolver is implemented by launchers that know what a project itself hands
@@ -49,10 +73,17 @@ type LibraryEntries interface {
 	TokenEntries() []config.StaticToken
 }
 
+// GitHubAppsResolver is implemented by launchers that know the GitHub Apps the
+// instance defines (launcher.GitHubAppsFor).
+type GitHubAppsResolver interface {
+	GitHubAppsFor(agent string) []config.GitHubApp
+}
+
 // A missing method would silently take items out of every start's facts.
 var (
-	_ ReachResolver  = (*launcher.AgentLauncher)(nil)
-	_ LibraryEntries = library.SpawnHooks{}
+	_ ReachResolver      = (*launcher.AgentLauncher)(nil)
+	_ GitHubAppsResolver = (*launcher.AgentLauncher)(nil)
+	_ LibraryEntries     = library.SpawnHooks{}
 )
 
 // launchFacts is what a start of spec can reach now. It asks the resolvers spawn
@@ -61,10 +92,12 @@ var (
 // spec.Account the account. An error is a resolver's, worded as spawn words it;
 // the other refusals of a start stay spawn's.
 //
-// It reads memory only. The project can be saved in between its reads, so a
-// caller that acts on the answer asks again.
+// It reads memory only, but for ownLogins: a Host start with
+// HostOwnLoginDefault asks that, and it looks at this machine's login files when
+// its cache is old. The project can be saved in between the reads, so a caller
+// that acts on the answer asks again.
 func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
-	var f LaunchFacts
+	f := LaunchFacts{V: launchFactsV}
 	boxed := spec.Runtime == config.RuntimeBox
 	if !boxed && spec.Runtime != config.RuntimeHost {
 		// Read as Host, a box would lose its websites and folders here.
@@ -98,6 +131,10 @@ func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
 	if r, ok := m.launcher.(GitHubResolver); ok {
 		bs.GitHub = r.GitHubFor(spec.Agent)
 	}
+	var apps []config.GitHubApp
+	if r, ok := m.launcher.(GitHubAppsResolver); ok {
+		apps = r.GitHubAppsFor(spec.Agent)
+	}
 	if r, ok := m.launcher.(AWSConnResolver); ok {
 		if bs.AWSConns, err = r.AWSConnectionsFor(spec.Agent); err != nil {
 			return f, refuse("", err) // it names the project
@@ -106,6 +143,13 @@ func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
 	if r, ok := m.launcher.(TokenResolver); ok {
 		if bs.Tokens, bs.PATs, err = r.TokensFor(spec.Agent); err != nil {
 			return f, refuse("", err)
+		}
+	}
+
+	acct := account.DefaultResolved("")
+	if r, ok := m.launcher.(AccountForResolver); ok {
+		if acct, err = r.AccountFor(spec); err != nil {
+			return f, err
 		}
 	}
 
@@ -137,14 +181,28 @@ func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
 		if slices.Contains(own, launcher.OwnLoginAWS) {
 			bs.AWS, bs.AWSConns = nil, nil
 		}
-		f.Reach = reach.Of(append(items, bindingItems(bs)...))
+		// A Host run without a binding for a kind, whoever took it away, runs with
+		// this machine's login for it.
+		if bs.GitHub == nil {
+			add(ownLoginItem(reach.GitHub))
+		}
+		if bs.AWS == nil && len(bs.AWSConns) == 0 {
+			add(ownLoginItem(reach.AWS))
+		}
+		// The default account is the user's own settings, whatever its tick
+		// says: that is about boxes. Any other takes them along when it
+		// inherits (MCP servers, permissions, hooks, variables, plugins).
+		if acct.IsDefault || acct.InheritPersonal {
+			add(reach.Item{Kind: reach.Personal, Name: reach.Account, Digest: reach.Digest()})
+		}
+		f.Reach = reach.Of(append(items, bindingItems(bs, apps)...))
 		return f, nil
 	}
 
 	if r, ok := m.launcher.(EgressResolver); ok {
 		bs.EgressAllow, bs.EgressOpen = r.EgressFor(spec.Agent)
 	}
-	items = append(items, bindingItems(bs)...)
+	items = append(items, bindingItems(bs, apps)...)
 
 	m.mu.Lock()
 	fenced, bundled, lib := m.egressAll, m.bundles != nil, m.library
@@ -172,12 +230,6 @@ func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
 		}
 	}
 
-	acct := account.DefaultResolved("")
-	if r, ok := m.launcher.(AccountForResolver); ok {
-		if acct, err = r.AccountFor(spec); err != nil {
-			return f, err
-		}
-	}
 	if acct.InheritPersonal && bundled {
 		importsOff := false
 		if r, ok := m.launcher.(ImportsResolver); ok {
@@ -211,24 +263,40 @@ func projectItems(p launcher.ReachFacts, boxed bool) []reach.Item {
 		out = append(out, reach.Item{Kind: reach.Secret, Name: n, Digest: reach.Digest(n)})
 	}
 	for _, o := range p.Options {
-		out = append(out, reach.Item{Kind: reach.Option, Name: o.Label, Digest: reach.Digest(o.Value...)})
+		out = append(out, reach.Item{Kind: reach.Option, Name: o.Key, Label: o.Label, Digest: reach.Digest(o.Value...)})
 	}
 	return out
 }
 
-// bindingItems is the credentials of bs, without its websites (webItem).
-func bindingItems(bs config.Bindings) []reach.Item {
+// ownLoginItem is this machine's own login for a kind. What it reaches is not
+// known here, so it counts as one that can write.
+func ownLoginItem(kind string) reach.Item {
+	return reach.Item{Kind: kind, Own: true, Write: true, Digest: reach.Digest("this machine's login")}
+}
+
+// bindingItems is the credentials of bs, without its websites (webItem). apps is
+// the GitHub Apps its GitHub binding names.
+func bindingItems(bs config.Bindings, apps []config.GitHubApp) []reach.Item {
 	var out []reach.Item
 	if b := bs.AWS; b != nil {
-		out = append(out, reach.Item{Kind: reach.AWS, Name: b.Label, Write: b.Elevate != nil, Digest: b.Hash()})
+		def := *b
+		def.Label = ""
+		out = append(out, reach.Item{Kind: reach.AWS, Label: inlineAWSName(*b), Write: b.Elevate != nil, Digest: def.Hash()})
 	}
 	for _, c := range bs.AWSConns {
-		c.Description = ""
+		c.Description, c.Label = "", ""
 		out = append(out, reach.Item{Kind: reach.AWS, Name: c.Name, Write: c.Elevate != nil || c.FullAccess(), Digest: c.DefHash()})
 	}
 	if g := bs.GitHub; g != nil {
-		write := slices.Contains(slices.Collect(maps.Values(g.EffectivePermissions())), "write")
-		out = append(out, reach.Item{Kind: reach.GitHub, Write: write, Digest: g.Hash()})
+		// A personal access token can do whatever it was made for, a push
+		// included (config.GitHubBinding.CanPush).
+		write := g.HasPAT() || slices.Contains(slices.Collect(maps.Values(g.EffectivePermissions())), "write")
+		parts := []string{g.Hash()}
+		for _, a := range apps {
+			parts = append(parts, a.Name, a.ClientID)
+			parts = append(parts, keyParts(a.PrivateKey)...)
+		}
+		out = append(out, reach.Item{Kind: reach.GitHub, Write: write, Digest: reach.Digest(parts...)})
 	}
 	for _, t := range bs.Tokens {
 		out = append(out, tokenItem("token", t))
@@ -237,6 +305,18 @@ func bindingItems(bs config.Bindings) []reach.Item {
 		out = append(out, tokenItem("pat", t))
 	}
 	return out
+}
+
+// inlineAWSName is what a sentence calls a project's own AWS binding: its label,
+// else the role it takes, else the sign-in it takes it with.
+func inlineAWSName(b config.AWSBinding) string {
+	if b.Label != "" {
+		return b.Label
+	}
+	if b.RoleARN != "" {
+		return b.RoleARN[strings.LastIndex(b.RoleARN, "/")+1:]
+	}
+	return b.SourceProfile
 }
 
 func tokenItem(role string, t config.StaticToken) reach.Item {
@@ -248,9 +328,21 @@ func tokenItem(role string, t config.StaticToken) reach.Item {
 // is another credential. A new value in the same place is not seen: nothing of a
 // value is kept.
 func tokenParts(t config.StaticToken) []string {
-	t.Description = ""
-	v := t.Value
-	return []string{t.DefHash(), v.Type, v.Path, v.Var, v.ID}
+	t.Description, t.Label = "", ""
+	return append([]string{t.DefHash()}, keyParts(t.Value)...)
+}
+
+// keyParts is where a value lives, never the value.
+func keyParts(v config.KeyRef) []string { return []string{v.Type, v.Path, v.Var, v.ID} }
+
+// hostSet is hosts as a set: the order and the spelling of a host say nothing.
+func hostSet(hosts []string) []string {
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = strings.TrimSuffix(strings.ToLower(h), ".")
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // webItem is the websites a box reaches: the project's list, or every one. A
@@ -261,9 +353,7 @@ func webItem(bs config.Bindings, fenced bool) reach.Item {
 	i := reach.Item{Kind: reach.Web, Write: bs.EgressOpen || !bs.Any()}
 	parts := []string{"fenced", strconv.FormatBool(fenced || bs.Any()), "open", strconv.FormatBool(i.Write)}
 	if !i.Write {
-		hosts := slices.Clone(bs.EgressAllow)
-		slices.Sort(hosts)
-		parts = append(parts, slices.Compact(hosts)...)
+		parts = append(parts, hostSet(bs.EgressAllow)...)
 	}
 	i.Digest = reach.Digest(parts...)
 	return i
@@ -305,24 +395,25 @@ func libraryItems(picks []config.LibraryPick, h LibraryHooks) []reach.Item {
 	var out []reach.Item
 	for _, p := range picks {
 		if !known {
-			out = append(out, libraryItem(p, nil, nil))
+			out = append(out, libraryItem(p, nil, nil, nil))
 			continue
 		}
 		i := slices.IndexFunc(entries, func(e library.Entry) bool { return string(e.Kind) == p.Kind && e.Name == p.Name })
 		if i >= 0 {
-			out = append(out, libraryItem(p, &entries[i], tokens))
+			out = append(out, libraryItem(p, &entries[i], entries, tokens))
 		}
 	}
 	return out
 }
 
-// libraryItem is the entry e of the pick p (nil: not known); all is every token
-// entry.
+// libraryItem is the entry e of the pick p (nil: not known); entries is every
+// entry and all every token entry.
 //
 // What the person updates by hand is not in it: the version, and the branch or
 // tag it follows. What is: where the entry comes from, the address and command
-// line of its server, and the tokens it is started with.
-func libraryItem(p config.LibraryPick, e *library.Entry, all []config.StaticToken) reach.Item {
+// line of its server, who publishes its tool and the programs that adds, and the
+// tokens it is started with.
+func libraryItem(p config.LibraryPick, e *library.Entry, entries []library.Entry, all []config.StaticToken) reach.Item {
 	name := p.Kind
 	if p.Kind == config.LibraryKindMCP {
 		name = "server"
@@ -338,7 +429,19 @@ func libraryItem(p config.LibraryPick, e *library.Entry, all []config.StaticToke
 		}
 		s := e.Source
 		parts = append(parts, e.Origin, s.Type, s.Repo, s.Path, s.URL, s.Tool, s.Command, reach.Digest(s.Args...),
-			e.Needs.Provider, e.Needs.Auth, reach.Digest(e.Needs.Hosts...), reach.Digest(pluginServers(*e)...))
+			e.Needs.Provider, e.Needs.Auth, reach.Digest(hostSet(e.Needs.Hosts)...), reach.Digest(pluginServers(*e)...))
+		tool := e.Tool
+		if s.Type == library.SourceTool {
+			for i := range entries {
+				if entries[i].Kind == library.KindTool && entries[i].Name == s.Tool {
+					tool = entries[i].Tool
+				}
+			}
+		}
+		if tool != nil {
+			parts = append(parts, "tool")
+			parts = append(parts, toolParts(*tool)...)
+		}
 	}
 	for _, n := range tokens {
 		parts = append(parts, "token", n)
@@ -348,6 +451,50 @@ func libraryItem(p config.LibraryPick, e *library.Entry, all []config.StaticToke
 		}
 	}
 	return reach.Item{Kind: reach.Library, Name: name + " " + p.Name, Digest: reach.Digest(parts...)}
+}
+
+// toolParts is who publishes a tool and the programs it adds. A new version keeps
+// both; another publisher's program under the same name does not.
+func toolParts(t library.ToolSpec) []string {
+	var from, programs []string
+	for _, f := range t.Files {
+		from = append(from, toolPublisher(f.URL))
+	}
+	for _, p := range t.Programs {
+		programs = append(programs, p.Name)
+	}
+	slices.Sort(from)
+	slices.Sort(programs)
+	return []string{reach.Digest(slices.Compact(from)...), reach.Digest(programs...)}
+}
+
+// toolPublisher is the site a tool's file comes from, and on GitHub and GitLab,
+// where anybody can publish, the repository. The rest of the address moves with
+// a version. An address it cannot read stands for itself.
+func toolPublisher(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	host := strings.ToLower(u.Hostname())
+	path := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	switch host {
+	case "github.com", "raw.githubusercontent.com", "codeload.github.com":
+		path = path[:min(2, len(path))]
+	case "gitlab.com":
+		// A repository can be in a group of a group; "-" ends its name. The API
+		// addresses one by its number: api/v4/projects/<number>/packages/...
+		if i := slices.Index(path, "-"); i >= 0 {
+			path = path[:i]
+		} else if path[0] == "api" {
+			path = path[:min(4, len(path))]
+		} else {
+			path = path[:min(2, len(path))]
+		}
+	default:
+		return host
+	}
+	return host + "/" + strings.ToLower(strings.Join(path, "/"))
 }
 
 // pluginServers is the remote servers a plugin declares, by name and address,
@@ -370,17 +517,18 @@ func pluginServers(e library.Entry) []string {
 	return out
 }
 
-// changes is what differs in now, in words, the most serious first; nil when it
-// is the same start.
+// changes is what differs in now, in words: a wider permission mode, then what
+// now has more, then what it has less. nil when it is the same start. f without
+// facts gives the one line that says so.
 func (f LaunchFacts) changes(now LaunchFacts) []string {
-	out := reach.Diff(f.Reach, now.Reach)
-	if f.Permission != now.Permission {
-		s := "Permission mode is now " + config.PermissionModeLabel(now.Permission)
-		if now.Permission == config.BypassMode {
-			out = slices.Insert(out, 0, s)
-		} else {
-			out = append(out, s)
-		}
+	if f.V != launchFactsV {
+		return []string{noLaunchFacts}
+	}
+	var out []string
+	mode := "Permission mode is now " + reach.Clean(config.PermissionModeLabel(now.Permission))
+	wider := config.PermissionModeWider(f.Permission, now.Permission)
+	if wider {
+		out = append(out, mode)
 	}
 	host := func(was, now []string, format string) {
 		for _, x := range now {
@@ -388,13 +536,19 @@ func (f LaunchFacts) changes(now LaunchFacts) []string {
 				if x == "token" {
 					x = "a token"
 				}
-				out = append(out, fmt.Sprintf(format, x))
+				out = append(out, fmt.Sprintf(format, reach.Clean(x)))
 			}
 		}
 	}
+	more, gone := reach.Changes(f.Reach, now.Reach)
+	out = append(out, more...)
 	host(f.HostKeeps, now.HostKeeps, "This Host run now uses %s")
-	host(f.HostDrops, now.HostDrops, "This Host run would now drop %s")
-	host(now.HostKeeps, f.HostKeeps, "This Host run no longer uses %s")
 	host(now.HostDrops, f.HostDrops, "This Host run no longer drops %s")
+	out = append(out, gone...)
+	if !wider && f.Permission != now.Permission {
+		out = append(out, mode)
+	}
+	host(now.HostKeeps, f.HostKeeps, "This Host run no longer uses %s")
+	host(f.HostDrops, now.HostDrops, "This Host run would now drop %s")
 	return out
 }

@@ -379,3 +379,23 @@ func TestBoxOnlyEnvHasToolPath(t *testing.T) {
 		t.Fatalf("BoxOnlyEnv = %q lacks %s", BoxOnlyEnv, ToolPathEnv)
 	}
 }
+
+func TestPermissionModeWider(t *testing.T) {
+	order := []string{"plan", ManualMode, "acceptEdits", "auto", BypassMode}
+	for i, was := range order {
+		for j, now := range order {
+			if got := PermissionModeWider(was, now); got != (j > i) {
+				t.Errorf("%s to %s: wider %v", was, now, got)
+			}
+		}
+		// Nobody knows how wide the agent's own default or a new mode is.
+		for _, now := range []string{"", "later"} {
+			if got := PermissionModeWider(was, now); got != (was != BypassMode) {
+				t.Errorf("%s to %q: wider %v", was, now, got)
+			}
+		}
+	}
+	if !PermissionModeWider("", "acceptEdits") || PermissionModeWider("", ManualMode) || PermissionModeWider("", "") {
+		t.Error("from the agent's own default")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +62,7 @@ func TestDiffSentences(t *testing.T) {
 		{Copy, "", "The private copy was added", "The private copy's settings changed", "The private copy was removed"},
 		{Library, "server grafana", "Library server grafana was added", "Library server grafana changed", "Library server grafana was removed"},
 		{Personal, "", "Your own settings now go into the box", "What goes into the box of your own settings changed", "Your own settings no longer go into the box"},
+		{Personal, Account, "Your own settings now go into this account's sessions", "Your own settings in this account's sessions changed", "Your own settings no longer go into this account's sessions"},
 		{Program, "", "The project starts another program", "The project starts another program", "The project starts another program"},
 		{Option, "Fast", "Fast is now on", "Fast changed", "Fast is now off"},
 		{"later", "thing", "later thing was added", "later thing changed", "later thing was removed"},
@@ -120,6 +122,11 @@ func TestOfMergesOneName(t *testing.T) {
 	if got := Of([]Item{a, w}); len(got) != 1 || !got[0].Write {
 		t.Errorf("a merge lost Write: %+v", got)
 	}
+	o := b
+	o.Own = true
+	if got := Of([]Item{a, o}); len(got) != 1 || !got[0].Own {
+		t.Errorf("a merge lost Own: %+v", got)
+	}
 }
 
 // Diff says something exactly when the sets differ: a difference with no
@@ -155,5 +162,77 @@ func TestSetJSON(t *testing.T) {
 	var out Set
 	if err := json.Unmarshal(raw, &out); err != nil || !out.Equal(in) || !slices.Equal(out, in) {
 		t.Errorf("read back %+v (%v)", out, err)
+	}
+}
+
+// A label is the words for an item, not which one it is: a new label is no
+// change, and the sentence uses it.
+func TestLabelIsOnlyWords(t *testing.T) {
+	was, now := Set{{Kind: Option, Name: "net", Label: "Network", Digest: "1"}}, Set{{Kind: Option, Name: "net", Label: "Network tools", Digest: "1"}}
+	if !was.Equal(now) || Diff(was, now) != nil {
+		t.Errorf("another label is a change: %q", Diff(was, now))
+	}
+	if got := Diff(nil, now); !slices.Equal(got, []string{"Network tools is now on"}) {
+		t.Errorf("Diff = %q", got)
+	}
+}
+
+func TestDiffAWSWithoutLabel(t *testing.T) {
+	was, now := Set{{Kind: AWS, Digest: "1"}}, Set{{Kind: AWS, Digest: "2", Write: true}}
+	if got := Diff(was, now); !slices.Equal(got, []string{"An AWS connection can now write"}) {
+		t.Errorf("Diff = %q", got)
+	}
+	now[0].Label = "Deploy"
+	if got := Diff(was, now); !slices.Equal(got, []string{"AWS connection Deploy can now write"}) {
+		t.Errorf("Diff = %q", got)
+	}
+}
+
+// This machine's own login in place of a binding is more, not less.
+func TestDiffOwnLogin(t *testing.T) {
+	own := func(kind string) Item { return Item{Kind: kind, Own: true, Write: true, Digest: "own"} }
+	gh := Item{Kind: GitHub, Digest: "1"}
+	named, inline := Item{Kind: AWS, Name: "staging", Digest: "1"}, Item{Kind: AWS, Label: "Read", Digest: "1"}
+	for _, c := range []struct {
+		was, now Set
+		want     []string
+	}{
+		{Set{gh}, Set{own(GitHub)}, []string{"GitHub now uses this machine's login"}},
+		{Set{own(GitHub)}, Set{gh}, []string{"GitHub no longer uses this machine's login"}},
+		{Set{inline}, Set{own(AWS)}, []string{"AWS now uses this machine's login"}},
+		{Set{own(AWS)}, Set{inline}, []string{"AWS no longer uses this machine's login"}},
+		{Set{named}, Set{own(AWS)}, []string{"AWS now uses this machine's login", "AWS connection staging was removed"}},
+		{Set{own(AWS)}, Set{named}, []string{"AWS connection staging was added", "AWS no longer uses this machine's login"}},
+	} {
+		if got := Diff(c.was, c.now); !slices.Equal(got, c.want) {
+			t.Errorf("Diff = %q\nwant %q", got, c.want)
+		}
+	}
+	a, b := own(GitHub), own(GitHub)
+	b.Own = false
+	if (Set{a}).Equal(Set{b}) || Diff(Set{a}, Set{b}) == nil {
+		t.Error("a binding is taken for this machine's login")
+	}
+}
+
+// A name can come from a config file or a record: nothing in it may break,
+// reorder or hide a part of the sentence.
+func TestDiffCleansNames(t *testing.T) {
+	const bad = " a\x1b[2J\u202eb\u200b\n\u2028\u2066c\u0085 "
+	for _, kind := range []string{AWS, Token, Secret, Folder, Library, Option, "later\u202e"} {
+		for _, i := range []Item{{Kind: kind, Name: bad, Digest: "1"}, {Kind: kind, Name: "x", Label: bad, Digest: "1"}} {
+			next := i
+			next.Digest = "2"
+			wide := next
+			wide.Write = true
+			for _, got := range slices.Concat(Diff(nil, Set{i}), Diff(Set{i}, nil), Diff(Set{i}, Set{next}), Diff(Set{i}, Set{wide})) {
+				if i.Label == "" && !strings.Contains(got, "a [2J b c ") || strings.ContainsAny(got, "\x1b\n\u202e\u200b\u2028\u2066\u0085") {
+					t.Errorf("%q: %+q", kind, got)
+				}
+			}
+		}
+	}
+	if got := Diff(nil, Set{{Kind: Secret, Name: "\u202e", Digest: "1"}}); !slices.Equal(got, []string{"Secret (no readable name) was added"}) {
+		t.Errorf("Diff = %q", got)
 	}
 }

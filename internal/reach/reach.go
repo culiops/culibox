@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // The kinds of an Item, as they are written in a record.
@@ -28,12 +29,22 @@ const (
 	Option   = "option"   // a launch option that is on
 )
 
+// Account is the Name of the Personal item of a Host run. In a box it has none:
+// there the settings go into the box, on Host into the account's own.
+const Account = "account"
+
 // Item is one thing a start can reach. Write is the wide form of it: a
-// connection that can write, and for Web a box that reaches every website.
+// connection that can write, and for Web a box that reaches every website. Own
+// is this machine's own login in place of an AWS or GitHub binding.
+//
+// Label is what a sentence calls it when that is not Name. It says nothing about
+// which item it is, so two items that differ only there are the same.
 type Item struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name,omitempty"`
+	Label  string `json:"label,omitempty"`
 	Write  bool   `json:"write,omitempty"`
+	Own    bool   `json:"own,omitempty"`
 	Digest string `json:"digest"` // 12 hex, see Digest
 }
 
@@ -56,6 +67,7 @@ func Of(items []Item) Set {
 		one, digests := s[i], []string{s[i].Digest}
 		for i++; i < len(s) && s[i].compare(one) == 0; i++ {
 			one.Write = one.Write || s[i].Write
+			one.Own = one.Own || s[i].Own
 			if s[i].Digest != digests[len(digests)-1] {
 				digests = append(digests, s[i].Digest)
 			}
@@ -75,6 +87,12 @@ func (i Item) compare(o Item) int {
 	return strings.Compare(i.Name, o.Name)
 }
 
+// same reports whether i and o are one thing, reached in one way.
+func (i Item) same(o Item) bool {
+	i.Label, o.Label = "", ""
+	return i == o
+}
+
 // Digest is 12 hex over parts. Each part goes in with its length, so no two
 // lists of parts are read as one.
 func Digest(parts ...string) string {
@@ -89,7 +107,7 @@ func Digest(parts ...string) string {
 }
 
 // Equal reports whether both are the same reach, whatever the order.
-func (s Set) Equal(o Set) bool { return slices.Equal(Of(s), Of(o)) }
+func (s Set) Equal(o Set) bool { return slices.EqualFunc(Of(s), Of(o), Item.same) }
 
 // How serious a change is: the order Diff says them in.
 const (
@@ -104,6 +122,12 @@ const (
 // gained write, added, changed, removed. It is nil exactly when the two are
 // Equal.
 func Diff(was, now Set) []string {
+	more, gone := Changes(was, now)
+	return append(more, gone...)
+}
+
+// Changes is Diff in two parts: what is new or another one, and what is gone.
+func Changes(was, now Set) (more, gone []string) {
 	was, now = Of(was), Of(now)
 	type line struct {
 		how  int
@@ -133,26 +157,66 @@ func Diff(was, now Set) []string {
 			}
 			now = now[1:]
 		default:
-			if now[0].Write && !was[0].Write {
+			switch {
+			case now[0].same(was[0]):
+			case now[0].Write && !was[0].Write:
 				add(gainedWrite, now[0])
-			} else if now[0] != was[0] {
+			case was[0].Own && !now[0].Own:
+				lines = append(lines, line{changed, was[0].sentence(removed)})
+			default:
 				add(changed, now[0])
 			}
 			was, now = was[1:], now[1:]
 		}
 	}
 	slices.SortStableFunc(lines, func(a, b line) int { return a.how - b.how })
-	var out []string
 	for _, l := range lines {
-		out = append(out, l.text)
+		if l.how == removed {
+			gone = append(gone, l.text)
+		} else {
+			more = append(more, l.text)
+		}
 	}
-	return out
+	return more, gone
+}
+
+// Clean makes a name safe to show in one line of text. A name can come from a
+// config file or a record, and a control, bidi or other invisible character in
+// it could hide or reorder what the sentence around it says.
+func Clean(name string) string {
+	s := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, name)), " ")
+	if s == "" && name != "" {
+		return "(no readable name)"
+	}
+	return s
 }
 
 // sentence says what happened to i. A kind this build does not know (a record of
 // a newer CuliBox) still gets one.
 func (i Item) sentence(how int) string {
-	thing := i.Kind + " " + i.Name
+	name := Clean(i.Name)
+	if i.Label != "" {
+		name = Clean(i.Label)
+	}
+	if i.Own {
+		what := Clean(i.Kind)
+		switch i.Kind {
+		case AWS:
+			what = "AWS"
+		case GitHub:
+			what = "GitHub"
+		}
+		if how == removed {
+			return what + " no longer uses this machine's login"
+		}
+		return what + " now uses this machine's login"
+	}
+	thing := Clean(i.Kind) + " " + name
 	switch i.Kind {
 	case Env:
 		return "The project's variables changed"
@@ -164,6 +228,15 @@ func (i Item) sentence(how int) string {
 		}
 		return "Websites changed"
 	case Personal:
+		if i.Name == Account {
+			switch how {
+			case changed, gainedWrite:
+				return "Your own settings in this account's sessions changed"
+			case removed:
+				return "Your own settings no longer go into this account's sessions"
+			}
+			return "Your own settings now go into this account's sessions"
+		}
 		switch how {
 		case changed, gainedWrite:
 			return "What goes into the box of your own settings changed"
@@ -174,11 +247,11 @@ func (i Item) sentence(how int) string {
 	case Option:
 		switch how {
 		case changed, gainedWrite:
-			return i.Name + " changed"
+			return name + " changed"
 		case removed:
-			return i.Name + " is now off"
+			return name + " is now off"
 		}
-		return i.Name + " is now on"
+		return name + " is now on"
 	case Copy:
 		if how == changed || how == gainedWrite {
 			return "The private copy's settings changed"
@@ -190,15 +263,18 @@ func (i Item) sentence(how int) string {
 		}
 		thing = "GitHub access"
 	case AWS:
-		thing = "AWS connection " + i.Name
+		thing = "An AWS connection"
+		if name != "" {
+			thing = "AWS connection " + name
+		}
 	case Token:
-		thing = "Token " + i.Name
+		thing = "Token " + name
 	case Secret:
-		thing = "Secret " + i.Name
+		thing = "Secret " + name
 	case Folder:
-		thing = "Shared folder " + i.Name
+		thing = "Shared folder " + name
 	case Library:
-		thing = "Library " + i.Name
+		thing = "Library " + name
 	}
 	switch how {
 	case gainedWrite:

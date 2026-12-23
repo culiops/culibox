@@ -45,6 +45,12 @@ func (l *AgentLauncher) PermissionModeFor(spec SpawnSpec) string {
 	return config.ArgsMode(cmd)
 }
 
+// isModeFlag reports whether all d does is put into the command what
+// PermissionModeFor reads there.
+func isModeFlag(d config.OptionDef) bool {
+	return d.Env == "" && (d.Key == config.PermissionModeKey && d.Flag == "--permission-mode" || config.IsLegacyBypassDef(d))
+}
+
 // BoxOnlyOptionFor names the box-only option the spawn's own overrides turn on
 // (config.BoxOnlyOptionReason), "" when there is none. The profile's defaults
 // are not looked at: HostDropsFor lists those, and a host run drops them. An

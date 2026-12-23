@@ -66,6 +66,24 @@ func ArgsMode(args []string) string {
 	return last
 }
 
+// permissionModeRank is what the agent may do without asking, least to most
+// (PERM_MODE_RANK in spawnform.js).
+var permissionModeRank = map[string]int{"plan": 0, ManualMode: 1, "acceptEdits": 2, "auto": 3, BypassMode: 4}
+
+// PermissionModeWider reports whether an agent in the mode now may do more
+// without asking than in was. "" (the agent's own default) and a mode CuliBox
+// does not know can be as wide as Bypass, so a change to one is wider; a change
+// from one is measured from Manual.
+func PermissionModeWider(was, now string) bool {
+	rank := func(mode string, unknown int) int {
+		if r, ok := permissionModeRank[mode]; ok {
+			return r
+		}
+		return unknown
+	}
+	return was != now && rank(now, permissionModeRank[BypassMode]) > rank(was, permissionModeRank[ManualMode])
+}
+
 // PermissionModeLabel is the word the page has for a permission mode
 // (PERM_MODE_LABELS in spawnform.js); a mode it has none for is said as it is,
 // and "" is the agent's own default.
