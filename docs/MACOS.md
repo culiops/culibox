@@ -713,6 +713,11 @@ read-only. Until the VM has that folder, boxes start without their tools and say
 "needs a box VM restart first": press Apply in Settings › VM folders. Installing
 and running a tool is not yet verified on a Mac.
 
+On a Mac an install does not check or watch the box VM's own disk, as it does
+with Docker's disk on Linux. The unpacking still has its own size and time
+limits. If the VM's disk is nearly full, an install can fill it, and other boxes
+in the VM then fail to write: look at the Disks card in Settings › Health first.
+
 ### Workspace identity
 
 When a box starts, CuliBox checks that the workspace mount shows the folder
