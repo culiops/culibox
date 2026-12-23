@@ -228,23 +228,29 @@ test("the row: name and dot lead, the age is its own element, and paint changes 
 });
 
 // ---- app.js: when the step runs ---------------------------------------------------------------------------------
-test("app.js seenSync: the whole step only on a fresh list; a focus or a pane change only clears; nothing before the first list or on a phone", () => {
+test("app.js seenSync: the whole step only on a fresh list; a focus or a pane change only clears; nothing before the first list or on a phone", async () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
   const cut = (name) => { const at = app.indexOf("\nfunction " + name + "("); assert.ok(at > 0, name); return app.slice(at, app.indexOf("\n}\n", at) + 3); };
   const runs = [];
-  let width = 1280;
+  let width = 1280, looked = ["a"];
   const ctx = vm.createContext({
     window: { get innerWidth() { return width; } }, mobileActive: (w) => w <= 700, Date, lastSessions: [{ id: "a" }], sessionsLoaded: false,
-    lookedAtIds: () => new Set(["a"]), seenRun: (list) => runs.push(list && list.length), paintRowsSeen() {}, $: () => null,
+    lookedAtIds: () => new Set(looked), seenRun: (list, ids) => { runs.push(list && list.length); ctx.last = [...ids]; }, Promise, paintRowsSeen() {}, $: () => null,
   });
-  vm.runInContext(cut("seenSync") + cut("seenLooked"), ctx);
-  ctx.seenSync(true); ctx.seenLooked();
+  vm.runInContext("let seenQueued = false;" + cut("seenSync") + cut("seenLooked"), ctx);
+  ctx.seenSync(true); ctx.seenLooked(); await null; await null;
   assert.deepEqual(runs, []);
   ctx.sessionsLoaded = true;
-  ctx.seenSync(true); ctx.seenLooked();
+  ctx.seenSync(true); ctx.seenLooked(); await null; await null;
   assert.deepEqual(runs, [1, null]);
+  // A reload puts a pane's tabs back one by one, each in front for a moment: only what is there in the end was looked at.
+  looked = ["behind"]; ctx.seenLooked();
+  looked = ["front"]; ctx.seenLooked();
+  await null; await null;
+  assert.deepEqual(runs, [1, null, null], "one step for the whole change");
+  assert.deepEqual(ctx.last, ["front"]);
   width = 390;
   ctx.seenSync(true);
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 3);
   assert.equal(app.split('addEventListener("focus", () => seenLooked())').length, 2, "one window focus listener");
 });

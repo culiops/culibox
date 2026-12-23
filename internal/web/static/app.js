@@ -3940,8 +3940,13 @@ function seenSync(full) {
   seenRun(full ? lastSessions : null, lookedAtIds());
   paintRowsSeen($("sessions"), lastSessions, Date.now());
 }
+// seenLooked waits for the code that is running to end: a layout put back after a reload, or a tab moved between panes,
+// brings each tab to the front for a moment, and nobody has looked at those.
+let seenQueued = false;
 function seenLooked() {
-  seenSync(false);
+  if (seenQueued) return;
+  seenQueued = true;
+  Promise.resolve().then(() => { seenQueued = false; seenSync(false); });
 }
 
 // lastSessions caches the most recent poll so the command palette can list
