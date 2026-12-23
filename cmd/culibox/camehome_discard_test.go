@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -574,5 +575,73 @@ func TestCameHomeBringBackOfAnOlderCommitSaysSo(t *testing.T) {
 	})
 	if want := "box/w came home at an older commit. Press Bring it back again to try the other copy."; last(v) != want {
 		t.Fatalf("other copy: %q", last(v))
+	}
+}
+
+// What a bring-back said is about one deleted commit: the page drops it once
+// that entry is gone or the host has the commit, so a later delete of the same
+// branch does not inherit it.
+func TestCameHomeBringBackNoteGoesWithItsEntry(t *testing.T) {
+	d, w := bringFix(t)
+	failed := func() session.ReturnSummary { return session.ReturnSummary{Error: "boom"} }
+	view := func() web.CameHomeView {
+		t.Helper()
+		v, err := d.c.Branches(context.Background(), "cl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := d.bringBackRun(t, "cl", w, failed); v.Last == nil {
+		t.Fatal("no note")
+	}
+	entry := d.listed(t)[0]
+	// The list cannot be read: the note stays.
+	key, _ := clone.CopyKey(d.repo)
+	file := filepath.Join(d.c.hooks.dataDir, "clone-deleted", key+".json")
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := view(); v.Last == nil {
+		t.Fatal("unreadable list: the note went")
+	}
+	// The entry went (a clone fetch), and the branch was deleted again at
+	// another commit.
+	other := entry
+	other.Tip = tipA
+	writeDeletedList(t, d.c.hooks.dataDir, d.repo, other)
+	if v := view(); v.Last != nil {
+		t.Fatalf("another entry's note: %+v", v.Last)
+	}
+	writeDeletedList(t, d.c.hooks.dataDir, d.repo, entry)
+	if v := view(); v.Last == nil {
+		t.Fatal("its own entry is back")
+	}
+	d.git(t, "branch", "-f", "box/w", w.Tip)
+	if v := view(); v.Last != nil {
+		t.Fatalf("the host has the commit: %+v", v.Last)
+	}
+}
+
+// The run itself can drop the entry (no copy has the work). The row then goes,
+// so the sentence has to stay to say why, until the branch is deleted again.
+func TestCameHomeBringBackNoteOfARunThatDroppedTheEntry(t *testing.T) {
+	d, w := bringFix(t)
+	entry := d.listed(t)[0]
+	v := d.bringBackRun(t, "cl", w, func() session.ReturnSummary {
+		writeDeletedList(t, d.c.hooks.dataDir, d.repo)
+		return session.ReturnSummary{}
+	})
+	if len(v.Deleted) != 0 || v.Last == nil || !strings.Contains(v.Last.Error, "not in any copy") {
+		t.Fatalf("deleted %v, last %+v", v.Deleted, v.Last)
+	}
+	raw, _ := json.Marshal(v.Last)
+	if strings.Contains(string(raw), w.Tip) {
+		t.Errorf("the tip is on the wire: %s", raw)
+	}
+	entry.Tip = tipA
+	writeDeletedList(t, d.c.hooks.dataDir, d.repo, entry)
+	if v, _ := d.c.Branches(context.Background(), "cl"); v.Last != nil {
+		t.Fatalf("after another delete: %+v", v.Last)
 	}
 }

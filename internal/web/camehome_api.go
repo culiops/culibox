@@ -192,6 +192,11 @@ type CameHomeLast struct {
 	// Back names the deleted branch of a "Bring it back" that did not bring it.
 	// Error is then a whole sentence of its own.
 	Back string `json:"back,omitempty"`
+	// Tip is the deleted commit a Back note is about, and Dropped says the run
+	// itself took its entry off the list. Both decide when the note goes; the
+	// page needs neither.
+	Tip     string `json:"-"`
+	Dropped bool   `json:"-"`
 }
 
 // CameHomeOnBase is one box/* branch whose work is on the base: How is

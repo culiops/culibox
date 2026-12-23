@@ -265,9 +265,33 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	c.mu.Lock()
 	v.Returning = c.returning[profile]
-	v.Last = c.last[profile]
+	last := c.last[profile]
 	c.mu.Unlock()
+	if last == nil || last.Back == "" || c.backNoteHolds(cl.Of, *last, v) {
+		v.Last = last
+	}
 	return v, nil
+}
+
+// backNoteHolds reports whether what a "Bring it back" said is still about
+// something: its entry (branch and commit) is in the list v shows, which leaves
+// out commits the host has. A note of a run that itself dropped the entry
+// explains a row that went, and holds until the branch is deleted again or the
+// host has the commit. With the list unreadable it holds.
+func (c *cameHome) backNoteHolds(of string, n web.CameHomeLast, v web.CameHomeView) bool {
+	if v.DeletedError != "" {
+		return true
+	}
+	listed := func(sameTip bool) bool {
+		return slices.ContainsFunc(v.Deleted, func(e web.CameHomeDeletedBranch) bool {
+			return e.Branch == n.Back && (!sameTip || e.Tip == n.Tip)
+		})
+	}
+	if !n.Dropped {
+		return listed(true)
+	}
+	has, err := c.hostHas(of, n.Tip)
+	return !listed(false) && (err != nil || !has)
 }
 
 // git is the host git the page's reads run.
@@ -605,7 +629,7 @@ func (c *cameHome) finishBack(cl config.Clone, b web.CameHomeDelete, sum session
 	}
 	var last *web.CameHomeLast
 	if !came {
-		last = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Back: b.Branch,
+		last = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Back: b.Branch, Tip: b.Tip, Dropped: c.entryGone(cl.Of, b),
 			Skipped: clone.Sanitize(sum.Skipped), Error: clone.Sanitize(sum.Error)}
 		if last.Skipped == "" && last.Error == "" {
 			last.Error = c.whyNotBack(cl, b, sum)
@@ -662,6 +686,12 @@ func (c *cameHome) hostHasBranch(of, branch string) bool {
 	list, err := clone.ListBoxBranches(ctx, g, of, cameHomeListMax, cameHomeMergedMax, 0)
 	named := func(b clone.BoxBranch) bool { return b.Name == branch }
 	return err == nil && (slices.ContainsFunc(list.Ahead, named) || slices.ContainsFunc(list.Merged, named))
+}
+
+// entryGone reports that the deleted list was read and has no entry of b.
+func (c *cameHome) entryGone(of string, b web.CameHomeDelete) bool {
+	list, err := clone.ReadDeleted(c.hooks.dataDir, of)
+	return err == nil && !slices.ContainsFunc(list, func(e clone.DeletedBranch) bool { return e.Branch == b.Branch && e.Tip == b.Tip })
 }
 
 // whyNotBack is the sentence for a run that ran and did not bring b.
