@@ -92,13 +92,14 @@ function header(opts = {}) {
     tabs: opts.tabCount > 1 ? [active, { kind: "viewer", path: "/work/b.md", name: "b.md" }] : [active], activeTab: active, view: opts.view || "terminal", _narrow: !!opts.narrow, _hdrKey: "",
     bar: el("div"), activate() {}, setView() {}, toggleView(v) { calls.push("toggleView:" + v); }, dock: null,
     _dockShell: () => (opts.dock ? { id: "as1" } : null), syncHalf() {},
+    _shells: () => ({ shells: [], off: [] }), _shEls: null, // no shell off screen: + Shell (the Shells form is shells-reopen.test.js's)
     _metaRo: { disconnect() { calls.push("ro.disconnect"); }, observe(n) { calls.push("ro.observe:" + n.className); } },
   };
   const ctx = vm.createContext({
     document: { createElement: el }, window: { shellProfile: "bash" }, Date, String, JSON, Math, Number, Array, Object,
     lastSessions: sess ? [sess] : [], boxRuntime: "runc", maximized: opts.maximized ? cell : null, focusedCell: cell, IS_MAC: false,
     ...iconStubs(svgIcon),
-    paneHeaderModel: desk.paneHeaderModel, headerSyncKey: desk.headerSyncKey, headerDot: desk.headerDot,
+    shellsKey: () => "", paneHeaderModel: desk.paneHeaderModel, headerSyncKey: desk.headerSyncKey, headerDot: desk.headerDot,
     paneTabs: desk.paneTabs, paneFilesToggle: desk.paneFilesToggle, paneTabsClass: desk.paneTabsClass, paneTitle: desk.paneTitle,
     usageTitle: usage.usageTitle, tabIcon: () => svgIcon(), acctBadgeEl: () => null,
     cellTerminal: (c) => (c.activeTab && c.activeTab.kind === "terminal" ? c.activeTab : null),

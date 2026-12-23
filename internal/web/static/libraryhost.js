@@ -180,7 +180,8 @@ function libhStep2(res, run) {
 // why in that item's step and goes on to the next item (Next) or stops (Cancel); the last one has only Back. The list is read again at the
 // end when anything was added. -> the number added
 async function libhRun(items) {
-  const btn = document.getElementById("set-act-library-host") || document.createElement("span");
+  // The head's own button for this flow while a check is held, else the one Add (as in libhAddStart).
+  const btn = document.getElementById("set-act-library-host") || document.getElementById("set-act-library") || document.createElement("span");
   let added = 0;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
@@ -207,7 +208,8 @@ async function libhAddStart() {
   libpAdding = true;
   let byPath = false;
   try {
-    const btn = document.getElementById("set-act-library-host") || document.createElement("span");
+    // The head's own button for this flow while a check is held, else the one Add (whose menu started it).
+    const btn = document.getElementById("set-act-library-host") || document.getElementById("set-act-library") || document.createElement("span");
     let list;
     try {
       list = await withPending(btn, LIB_LOADING, () => api("/api/library/host"));

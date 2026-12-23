@@ -80,6 +80,7 @@ function page(over) {
     IS_MAC: false,
     drawerOwnsFileClicks: () => st.owns,
     drawerSessionName: (id) => ({ s1: "fix-fs-cap" }[id] || ""),
+    dockOpenFromTree: (open) => open(),
     drawerShowFile: (p, o) => { st.shown.push([p, o]); return true; },
     // The All changes tab (reviewall.js): the tab opens through reviewAllOpen; while it is on screen (st.reviewOn) a row's click is its scrollTo.
     reviewAllOpen: (sid, path) => { st.reviewOpened.push([sid, path]); return true; },
@@ -436,14 +437,16 @@ test("the list is capped with an 'and N more' row, and the count is the whole nu
   assert.strictEqual(text(p.el("drawer-strip-count")), "99+");
 });
 
-test("a row's click shows the file as a preview; a deleted file opens its diff; a folder is shown in the tree; Review opens the All changes tab at the first file", async () => {
+test("a row's click shows a changed or deleted file in Changes (#483), a new one as a file; a folder is shown in the tree; Review opens the All changes tab at the first file", async () => {
   const p = page();
-  await p.status(okStatus([{ p: "a.go", x: "M" }, { p: "gone.go", x: "D" }, { p: "newdir/", x: "U" }]));
+  await p.status(okStatus([{ p: "a.go", x: "M" }, { p: "gone.go", x: "D" }, { p: "new.go", x: "U" }, { p: "added.go", x: "A" }, { p: "newdir/", x: "U" }]));
   const by = Object.fromEntries(p.rows().map((r) => [text(r.querySelector(".dk-nm")), r]));
   by["a.go"].click();
   by["gone.go"].click();
+  by["new.go"].click();
+  by["added.go"].click();
   by["newdir"].click();
-  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", null], ["/w/gone.go", { view: "changes" }]]);
+  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", { view: "changes" }], ["/w/gone.go", { view: "changes" }], ["/w/new.go", null], ["/w/added.go", null]]);
   assert.deepStrictEqual(p.st.reveals, ["/w/newdir"]);
   p.st.shown.length = 0;
   p.el("dock-review").click();
@@ -461,7 +464,7 @@ test("while the All changes tab is on screen a row's click scrolls to its sectio
   const by = Object.fromEntries(p.rows().map((r) => [text(r.querySelector(".dk-nm")), r]));
   // The tab is not on screen: the click opens the file, as before.
   by["a.go"].click();
-  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", null]]);
+  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", { view: "changes" }]]);
   assert.deepStrictEqual(p.st.scrolled, []);
   p.st.shown.length = 0;
   // The tab is on screen, with sections for a.go and b.go only (the cap, say).
@@ -473,7 +476,7 @@ test("while the All changes tab is on screen a row's click scrolls to its sectio
   assert.deepStrictEqual(plain(p.st.shown), [], "no editor tab was opened");
   p.st.reviewHas = new Set(["/w/b.go"]);
   by["a.go"].click();
-  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", null]], "a file with no section opens as usual");
+  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", { view: "changes" }]], "a file with no section opens as usual");
   by["newdir"].click();
   assert.deepStrictEqual(p.st.reveals, ["/w/newdir"], "a folder is still the tree's");
   assert.deepStrictEqual(p.st.scrolled, ["/w/a.go", "/w/b.go"]);
@@ -995,7 +998,7 @@ test("a kept list is drawn Updating… before git answers, and nothing reads it:
   assert.strictEqual(p.ctx.dockChangesRows().length, 0, "F7 and Mark reviewed see no rows");
   assert.strictEqual(p.ctx.dockChangesView(), null, "All changes sees no view");
   p.rows()[0].onclick();
-  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", null]], "a row still opens its file (a read of the file as it is now)");
+  assert.deepStrictEqual(plain(p.st.shown), [["/w/a.go", { view: "changes" }]], "a row still opens its file (the diff is read as it is now)");
 });
 
 test("the live list replaces the kept one; Branch waiting for its list keeps the kept one; a folder that is not a repository hides it", async () => {

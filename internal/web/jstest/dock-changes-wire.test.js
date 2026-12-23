@@ -71,7 +71,7 @@ test("dockchanges.js loads after filesdrawer.js and before app.js; the tree and 
   assert.match(stripComments(read("gitstatus.js")), /typeof dockChangesRender === "function"/);
 });
 
-test("New file: the name prompt, then POST /api/fs/newfile, then the tree refresh, then a pinned tab; 409 is the 'name already exists' toast", () => {
+test("New file: the name prompt, then POST /api/fs/newfile, then a pinned tab, then the tree refresh; 409 is the 'name already exists' toast", () => {
   assert.match(stripComments(read("fsops.js")), /function fsNewFile\(dir, name\)\s*\{\s*return fsPost\("\/api\/fs\/newfile", \{ dir, name \}\);/);
   const text = read("filetree.js");
   const start = text.indexOf("async function promptNewFile(");
@@ -79,8 +79,8 @@ test("New file: the name prompt, then POST /api/fs/newfile, then the tree refres
   const body = stripComments(text.slice(start, text.indexOf("\n}\n", start) + 2));
   const at = (s) => body.indexOf(s);
   assert.ok(at("askPrompt(") >= 0 && at("askPrompt(") < at("fsNewFile("), "the prompt comes first");
-  assert.ok(at("fsNewFile(") < at("ftLoadRoot("), "then the create, then the refresh");
-  assert.ok(at("ftLoadRoot(") < at("drawerShowFile("), "and the file opens after the tree is there");
+  assert.ok(at("fsNewFile(") < at("drawerShowFile("), "then the create, then the file");
+  assert.ok(at("drawerShowFile(") < at("ftLoadRoot("), "the tree's listing, slow or not, does not hold the file back");
   assert.match(body, /preview: false/);
   assert.match(body, /res\.status === 409/);
   assert.match(body, /name already exists/);

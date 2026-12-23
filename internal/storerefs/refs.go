@@ -4,6 +4,7 @@
 package storerefs
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,6 +60,22 @@ func Refs(cfg config.Config, accts []account.Account) map[string][]string {
 // agent's value when the founder adds a store source later.
 func Claims(cfg config.Config, accts []account.Account) map[string][]string {
 	return refs(cfg, secretNames(cfg, accts))
+}
+
+// ClaimedBy lists, sorted, the refs other than self that claim id or an id
+// equal to it ignoring case: the store keeps one file per id, and on a
+// case-insensitive filesystem (macOS APFS by default) "work_token" and
+// "WORK_TOKEN" are the same file.
+func ClaimedBy(claims map[string][]string, id, self string) []string {
+	var out []string
+	for k, refs := range claims {
+		if strings.EqualFold(k, id) {
+			out = append(out, refs...)
+		}
+	}
+	out = slices.DeleteFunc(out, func(r string) bool { return r == self })
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func refs(cfg config.Config, names map[string][]string) map[string][]string {

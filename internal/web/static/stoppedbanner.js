@@ -83,16 +83,26 @@ function stoppedNotHomeItems(sessions, ids, lineOf) {
   return out;
 }
 
-// stoppedEndAllOpts(count, notHome, phone): the End all confirm (askConfirm's options). The not-home notes are confirmKill's own
-// sentence (notHomeNote, shellnest.js); with several clones each is named.
-function stoppedEndAllOpts(count, notHome, phone) {
+// stoppedOnNamedAccount(sessions, ids): any of these rows ran on an account other than the default. Its chats are in that
+// account's folder, so /resume finds them only there.
+function stoppedOnNamedAccount(sessions, ids) {
+  const want = new Set(ids || []);
+  // A combined account's old name is default: its chats are in ~/.claude like any other.
+  const canon = typeof acctCanonical === "function" ? acctCanonical : require("./accounts.js").acctCanonical;
+  return (Array.isArray(sessions) ? sessions : []).some((s) => s && want.has(s.id) && !!s.account && canon(s.account) !== "default");
+}
+
+// stoppedEndAllOpts(count, notHome, phone, named): the End all confirm (askConfirm's options). The not-home notes are confirmKill's
+// own sentence (notHomeNote, shellnest.js); with several clones each is named. named: stoppedOnNamedAccount's answer.
+function stoppedEndAllOpts(count, notHome, phone, named) {
   const note = typeof notHomeNote === "function" ? notHomeNote : require("./shellnest.js").notHomeNote;
   const items = notHome || [];
   const one = count === 1;
   const q = "End " + count + (one ? " stopped session?" : " stopped sessions?");
+  const where = named ? " on the same account." : ".";
   const opts = {
     title: q,
-    body: one ? "Its conversation stays on disk and /resume can still open it." : "Their conversations stay on disk and /resume can still open them.",
+    body: (one ? "Its conversation stays on disk and /resume can still open it" : "Their conversations stay on disk and /resume can still open them") + where,
     notes: items.map((it) => [(items.length > 1 ? it.name + ": " : "") + note(it.line)]),
     confirmLabel: "End all",
     danger: true,
@@ -284,7 +294,8 @@ async function stoppedEndAll() {
   stoppedBannerSync(); // both buttons off until the loop ends: a Reopen all now would race the kills
   try {
     const items = stoppedNotHomeItems(lastSessions, model.ids, sessionNotHomeLine);
-    if (!(await askConfirm(stoppedEndAllOpts(model.count, items, typeof mobileActive === "function" && mobileActive(window.innerWidth))))) return;
+    const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    if (!(await askConfirm(stoppedEndAllOpts(model.count, items, phone, stoppedOnNamedAccount(lastSessions, model.ids))))) return;
     const now = Date.now();
     if (typeof endedMark === "function" && typeof endedByMe !== "undefined") {
       for (const id of model.ids) if (typeof killing === "undefined" || !killing.has(id)) endedMark(endedByMe, id, now);

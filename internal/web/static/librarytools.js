@@ -208,15 +208,68 @@ function libtActionButton(action, entry) {
   return b;
 }
 
+// ---- "N more" -------------------------------------------------------------------------------------------------------------
+// The desktop table shows LIBT_SHOWN rows, then folds the rest. A row is never folded when there is something to see or do in
+// it: installed, installing, failed, unknown or not for this computer, added by the user (it can be removed), on in a project or
+// in every box, carrying an amber line or a refusal.
+const LIBT_SHOWN = 3;
+const LIBT_MORE = (n) => n + " more";
+const LIBT_NONE_INSTALLED = "none installed";
+let libtMoreOpen = false; // kept through a repaint, not stored
+
+function libtPinned(r) {
+  const entry = libpEntryOf("tool", r.name);
+  const t = libtTool(entry);
+  const state = libtState(t);
+  return (state !== "" && state !== "not_installed") || libtStr(t.installed) !== "" || r.actions.includes("remove") ||
+    entry.every_box === true || libtStrs(entry.on_in).length > 0 || r.lines.some((l) => l.amber) || libtRefused.has(r.name);
+}
+
+// libtSplit: the rows to show and the rows to fold, each in the list's order. One row alone is not folded.
+function libtSplit(rows) {
+  let room = LIBT_SHOWN - rows.filter(libtPinned).length;
+  const shown = [];
+  const folded = [];
+  for (const r of rows) {
+    if (libtPinned(r) || room-- > 0) shown.push(r);
+    else folded.push(r);
+  }
+  return folded.length > 1 ? { shown, folded } : { shown: rows, folded: [] };
+}
+
+// libtMoreRow: the "N more" row over the folded rows' <tbody>s, which it shows and hides.
+function libtMoreRow(rows, tbodies, span) {
+  const tb = libpEl("tbody", "lib-more");
+  const tr = libpEl("tr");
+  const td = libpEl("td");
+  td.setAttribute("colspan", String(span));
+  const b = libpEl("button", "btn btn-ghost btn-sm lib-more-t");
+  b.type = "button";
+  const chev = libpEl("span", "lib-chev", "\u203a");
+  chev.setAttribute("aria-hidden", "true");
+  b.append(chev, document.createTextNode(LIBT_MORE(rows.length)));
+  const paint = () => {
+    b.setAttribute("aria-expanded", libtMoreOpen ? "true" : "false");
+    for (const x of tbodies) x.hidden = !libtMoreOpen;
+  };
+  b.onclick = () => { libtMoreOpen = !libtMoreOpen; paint(); };
+  paint();
+  td.appendChild(b);
+  if (rows.every((r) => libtState(libtTool(libpEntryOf("tool", r.name))) === "not_installed")) td.appendChild(libpEl("span", "t-sm muted", LIBT_NONE_INSTALLED));
+  tr.appendChild(td);
+  tb.appendChild(tr);
+  return tb;
+}
+
 // libtRowNode: one tool's <tbody>, from its libRowsFor row: the five cells, then the lines that run across all of them.
-function libtRowNode(r, entry) {
+function libtRowNode(r, entry, noFrom) {
   const tb = libpEl("tbody", "crow");
   tb.setAttribute("data-tool", r.name);
   const tr = libpEl("tr");
   const name = libpCell({ text: r.name, mono: true, sub: libpShowHidden(r.sub) });
   if (r.chip) name.children[0].appendChild(libpEl("span", ("chip " + r.chip.cls).trim(), r.chip.text));
   tr.appendChild(name);
-  tr.appendChild(libpCell({ text: r.from }));
+  if (!noFrom) tr.appendChild(libpCell({ text: r.from }));
   tr.appendChild(libpCell({ text: libpShowHidden(r.version), sub: libpShowHidden(r.versionNew) }));
   tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
   const act = libpEl("td", "ctab-act");
@@ -228,12 +281,12 @@ function libtRowNode(r, entry) {
   if (r.lines.length) {
     const long = libpEl("tr", "libt-long");
     const td = libpEl("td");
-    td.setAttribute("colspan", "5");
+    td.setAttribute("colspan", String(tr.children.length));
     for (const l of r.lines) td.appendChild(libpEl("div", l.amber ? "c-sub lib-warn" : "c-sub", libpShowHidden(l.text)));
     long.appendChild(td);
     tb.appendChild(long);
   }
-  const said = libtRefusalRow(entry);
+  const said = libtRefusalRow(entry, tr.children.length);
   if (said) tb.appendChild(said);
   return tb;
 }
@@ -252,13 +305,13 @@ function libtRowOf(name) {
 }
 
 // libtRefusalRow: the reason's line for a tool's row, null with none to say.
-function libtRefusalRow(entry) {
+function libtRefusalRow(entry, span) {
   const said = libtRefused.get(entry.name);
   if (!said) return null;
   if (said.state !== libtStateKey(entry)) { libtRefused.delete(entry.name); return null; }
   const tr = libpEl("tr", "libt-long libt-refused");
   const td = libpEl("td");
-  td.setAttribute("colspan", "5");
+  td.setAttribute("colspan", String(span));
   td.appendChild(libpEl("div", "c-sub lib-warn", libpShowHidden(said.text)));
   tr.appendChild(td);
   return tr;
@@ -278,7 +331,7 @@ function libtRefuse(name, text) {
   if (!tb || !entry) return false;
   libtForget(name);
   libtRefused.set(name, { text, state: libtStateKey(entry) });
-  const line = libtRefusalRow(entry);
+  const line = libtRefusalRow(entry, tb.children[0].children.length);
   line.querySelector("div").setAttribute("role", "alert"); // said once: a redraw draws it without
   tb.appendChild(line);
   return true;
@@ -286,12 +339,39 @@ function libtRefuse(name, text) {
 
 // libtLeave: the tab is left, or shown afresh.
 function libtLeave() {
+  libtCancelled.clear();
   for (const name of Array.from(libtRefused.keys())) libtForget(name);
 }
 
-// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one. how: focus()'s options.
+// Tools whose Cancel was taken and whose row has not settled yet: the server does not wait for the job, so a read right
+// after may still say installing.
+const libtCancelled = new Set();
+
+// libtSettleCancelled: after a read. A cancelled tool that settled by folding under "N more" took the focus its Cancel had
+// with it, so "N more" takes it, unless the user has focused something else since (which also forgets the tool).
+function libtSettleCancelled() {
+  for (const name of Array.from(libtCancelled)) {
+    const row = libtRowOf(name);
+    const at = document.activeElement;
+    const idle = !at || at === document.body;
+    if (row && libtState(libtTool(libpEntryOf("tool", name))) === "installing") {
+      if (!idle && !row.contains(at)) libtCancelled.delete(name);
+      continue;
+    }
+    libtCancelled.delete(name);
+    if (row && row.hidden && idle) libtFocusRow(name, "", { preventScroll: true });
+  }
+}
+
+// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one; a row folded under a
+// closed "N more" has no button to take it, so "N more" does. how: focus()'s options.
 function libtFocusRow(name, label, how) {
   const tb = libtRowOf(name);
+  if (tb && tb.hidden) {
+    const more = document.getElementById("library-body").querySelector("button.lib-more-t");
+    if (more) more.focus(how);
+    return;
+  }
   const buttons = tb ? Array.from(tb.querySelectorAll("button")) : [];
   const to = buttons.find((b) => b.getAttribute("aria-label") === label) || buttons[0];
   if (to) to.focus(how);
@@ -315,6 +395,7 @@ async function libtPost(name, action, btn, pending) {
   setLibraryErr("");
   try {
     await withPending(btn, pending, () => api(libtPath(name, action), { method: "POST" }));
+    if (action === "cancel") libtCancelled.add(name);
   } catch (e) {
     if (!libtRefuse(name, e.message)) setLibraryErr(e.message);
     // The button was disabled while the request was out, which drops its focus. Back to it, unless the user went elsewhere.
@@ -427,9 +508,12 @@ async function libtRefresh() {
     libtDrawn = now;
     const group = LIB_GROUPS.find((g) => g.key === "tools");
     const held = libtHeldFocus(old);
+    const more = libpHeldFocus(old);
     old.replaceChildren(...Array.from(libpSection(group, libRowsFor(libState.entries, group.kind), LIBT_HEAD).children));
     if (held) libtFocusRow(held.name, held.label, { preventScroll: true }); // not the user's doing: the page stays where it is
+    else if (more) libpRestoreFocus(old, more); // "N more"
   }
+  libtSettleCancelled();
   libtAdopt(view.checking);
   libtWatch();
 }

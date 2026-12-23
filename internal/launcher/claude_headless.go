@@ -32,9 +32,12 @@ func Headless(bin string) bool { return IsClaudeBin(bin) }
 // HeadlessAuth returns the env an unattended agent step of the project gets
 // to sign in: only account.TokenEnv, never the project's env, secrets, args or
 // options (Build adds those; an app step runs a pinned config, R7). A named
-// account gives its own token. A project on the default account counts only
-// when its own secrets carry account.TokenEnv: the daemon's login never reaches
-// a step. No token is ErrNoHeadlessToken; a locked or unavailable store is
+// account gives its own token. A project on the default account gives the one
+// its own secrets carry under account.TokenEnv when they name it, else the
+// default account's box token: the daemon's login never reaches a step. A
+// default project that signs Claude in another way (an env value or a secret
+// claudeCredentialEnv names) gets neither, since the box token would change who
+// is billed. No token is ErrNoHeadlessToken; a locked or unavailable store is
 // ErrStoreLocked / ErrStoreUnavailable, as in Build.
 func (l *AgentLauncher) HeadlessAuth(project string) ([]string, error) {
 	v, err := l.headlessToken(project, resolveValue)
@@ -100,10 +103,7 @@ func (l *AgentLauncher) headlessToken(project string, read tokenRead) (string, e
 	var v string
 	var have bool
 	switch {
-	case acct.IsDefault:
-		if !slices.Contains(cfg.Secrets, account.TokenEnv) {
-			return "", ErrNoHeadlessToken
-		}
+	case acct.IsDefault && slices.Contains(cfg.Secrets, account.TokenEnv):
 		v, have, err = read(l.secrets, account.TokenEnv)
 		if err != nil {
 			if locked := storeLocked(account.TokenEnv, err); locked != nil {
@@ -111,6 +111,8 @@ func (l *AgentLauncher) headlessToken(project string, read tokenRead) (string, e
 			}
 			return "", fmt.Errorf("launcher: project %q: resolving %s: %w", project, account.TokenEnv, err)
 		}
+	case acct.IsDefault && (hasCredential(cfg.Env) || slices.ContainsFunc(cfg.Secrets, claudeCredentialEnv)):
+		return "", ErrNoHeadlessToken
 	case acct.Provider == account.ProviderCodex:
 		return "", ErrNoHeadless
 	case acct.TokenSecret == "":

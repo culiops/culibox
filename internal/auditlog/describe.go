@@ -230,6 +230,9 @@ func settingsParts(r rawRow) []Part {
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
 	}
+	if r.b == accountKind {
+		action = accountAction(r)
+	}
 	lead, tail := "", ""
 	if kind != "" {
 		lead = kind + " "
@@ -256,6 +259,28 @@ const (
 	// words and a branch or workspace path, no secret.
 	handbackReviewedAction = "handback_reviewed"
 )
+
+// accountKind is the cred_audit kind of an agent account's change.
+const accountKind = "account"
+
+// accountAction words an account row's action; the three of combining claude-box
+// into default (cmd/culibox combiner) as what happened to the account. The
+// worker's row can come more than once: its detail ends in "done=true" only when
+// nothing is left to move.
+func accountAction(r rawRow) string {
+	switch r.a {
+	case "account_combine":
+		return "combined with default"
+	case "account_keep_separate":
+		return "kept separate from default"
+	case "account_combine_result":
+		if strings.HasSuffix(r.e, "done=true") {
+			return "combine finished"
+		}
+		return "combine not finished yet"
+	}
+	return words(r.a)
+}
 
 // cloneKind and the two actions of the Came home page's delete of merged box/*
 // branches (cmd/culibox cameHome.DeleteBranches, #421): one row per branch

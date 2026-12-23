@@ -10,9 +10,17 @@
 // showing a tree? Yes when the drawer names a session whose workspace is known
 // and is one /api/fs/list refuses (rootable = filetree.js's rootableCwd, the
 // S1 rule): the tree would otherwise still show some other place, under a
-// header naming this session. A cwd not known yet holds; no session, no block.
+// header naming this session. No cwd is not this case (drawerTreeWaits); no session, no block.
 function drawerTreeBlocked(sid, cwd, rootable) {
   return !!sid && !!cwd && !rootable;
+}
+
+// drawerTreeWaits: must the tree column wait? Yes while the dock names a session whose folder nobody can say yet: its tab has
+// none and the session list does not name it (a session just started, a list that has not arrived). The tree would show
+// another place meanwhile (#480). A session that is listed without a folder has nothing to wait for: drawerPaint says that
+// its folder is not known.
+function drawerTreeWaits(sid, cwd, listed) {
+  return !!sid && !cwd && !listed;
 }
 
 // drawerGoneStep: what the open dock does once a session list arrives, for the
@@ -182,5 +190,5 @@ function changedSegs(p) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, goWantsResolve, goSplitLine, goRows, goStep, changedSet, changedSegs, dotsSessionFor };
+  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, drawerTreeWaits, goToFileURL, hitsUnderRoot, goWantsResolve, goSplitLine, goRows, goStep, changedSet, changedSegs, dotsSessionFor };
 }

@@ -33,7 +33,7 @@ type defaultAccountDoc struct {
 // read, opened without blocking and without following a link, and it must be
 // the file the Lstat saw: a named pipe there never holds up serve start.
 func readDefaultInherit(root *os.Root) bool {
-	b, err := readTickFile(root)
+	b, err := readSmallFile(root, DefaultAccountFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
@@ -51,8 +51,10 @@ func readDefaultInherit(root *os.Root) bool {
 	return *doc.InheritPersonal
 }
 
-func readTickFile(root *os.Root) ([]byte, error) {
-	fi, err := root.Lstat(DefaultAccountFile)
+// readSmallFile reads one of the data dir's one-document files (the tick,
+// PersonalFile) under the rules readDefaultInherit states.
+func readSmallFile(root *os.Root, name string) ([]byte, error) {
+	fi, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +64,7 @@ func readTickFile(root *os.Root) ([]byte, error) {
 	if fi.Size() > maxDefaultAccountFile {
 		return nil, fmt.Errorf("larger than %d bytes", maxDefaultAccountFile)
 	}
-	f, err := root.OpenFile(DefaultAccountFile, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, errors.New("removed while it was read")
@@ -91,17 +93,24 @@ func defaultAccountJSON(on bool) ([]byte, error) {
 // DefaultAccountFile (atomically, 0600, through the data dir's root). Nothing
 // is provisioned: the default account's config dir is the user's own.
 func (s *Store) SetDefaultInherit(on bool) (Resolved, error) {
-	b, err := defaultAccountJSON(on)
-	if err != nil {
-		return Resolved{}, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.writeDefaultInheritLocked(on); err != nil {
+		return Resolved{}, err
+	}
+	return s.defaultLocked(), nil
+}
+
+func (s *Store) writeDefaultInheritLocked(on bool) error {
+	b, err := defaultAccountJSON(on)
+	if err != nil {
+		return err
+	}
 	if err := writeFileAtomic(s.root, DefaultAccountFile, b, 0o600); err != nil {
-		return Resolved{}, fmt.Errorf("account: writing %s: %w", DefaultAccountFile, err)
+		return fmt.Errorf("account: writing %s: %w", DefaultAccountFile, err)
 	}
 	s.defaultInherit = on
-	return s.defaultLocked(), nil
+	return nil
 }
 
 // WriteDefaultInherit writes the default account's tick into dataDir only when

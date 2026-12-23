@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { notifyBodyFor } = require("../static/notifymodel.js");
-const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
+const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, isSafariUA, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
 
 test("needLabel names the two needs, and nothing that is not waiting", () => {
   assert.strictEqual(needLabel({ activity: "waiting", need: "ask" }), "asks");
@@ -640,4 +640,33 @@ test("attentionClass: nothing, or a session that is not there, is ''", () => {
   assert.strictEqual(attentionClass(null), "");
   assert.strictEqual(attentionClass(undefined), "");
   assert.strictEqual(attentionClass({}), "");
+});
+
+test("isSafariUA: Safari on macOS, iPadOS and iOS, and no other browser (the tab icon note is Safari's alone)", () => {
+  const WK = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  const BL = "AppleWebKit/537.36 (KHTML, like Gecko)";
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ";
+  const phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) ";
+  for (const ua of [mac + WK + " Version/18.2 Safari/605.1.15", phone + WK + " Version/18.2 Mobile/15E148 Safari/604.1"]) assert.strictEqual(isSafariUA(ua), true, ua);
+  for (const ua of [
+    mac + BL + " Chrome/131.0.0.0 Safari/537.36",
+    mac + BL + " Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
+    phone + WK + " CriOS/131.0 Mobile/15E148 Safari/604.1",
+    phone + WK + " FxiOS/133.0 Mobile/15E148 Safari/605.1.15",
+    phone + WK + " Version/18.0 EdgiOS/131.0 Mobile/15E148 Safari/604.1",
+    "Mozilla/5.0 (Linux; Android 14) " + BL + " Version/4.0 Chrome/131.0 Mobile Safari/537.36",
+    "", undefined,
+  ]) assert.strictEqual(isSafariUA(ua), false, String(ua));
+});
+
+test("notifyRowCopy: a state that cannot be turned on also has one sentence, with the detail behind How to enable", () => {
+  const h = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, true);
+  assert.strictEqual(h.short, "Not available: this page is not on https or localhost.");
+  assert.strictEqual(h.detail, h.para, "nothing of the longer text is lost");
+  const d = notifyRowCopy("denied", false, "http://x:1");
+  assert.strictEqual(d.short, "This browser has blocked notifications for this address.");
+  assert.strictEqual(d.short + " " + d.detail, d.para);
+  for (const s of ["ready", "unsupported"]) assert.strictEqual(notifyRowCopy(s, false, "https://x").short, "");
 });

@@ -105,10 +105,10 @@ func TestTokensPerPrompt(t *testing.T) {
 // same offset and additively double-count. Holding the lock simulates a pass in
 // flight (e.g. the startup scan) while a "Re-scan" click calls Ingest.
 func TestIngestRefusesConcurrent(t *testing.T) {
-	svc := &Service{store: openTemp(t), roots: nil}
-	svc.mu.Lock() // pretend a pass is running
+	svc := &Service{store: openTemp(t), roots: nil, pass: make(chan struct{}, 1)}
+	svc.pass <- struct{}{} // pretend a pass is running
 	_, err := svc.Ingest()
-	svc.mu.Unlock()
+	<-svc.pass
 	if err != ErrIngestBusy {
 		t.Fatalf("concurrent Ingest err = %v, want ErrIngestBusy", err)
 	}
@@ -1350,5 +1350,56 @@ func TestEstInRange(t *testing.T) {
 		if !approx(got, c.want) {
 			t.Errorf("EstInRange where %+v = %v, want %v", c.w, got, c.want)
 		}
+	}
+}
+
+// A move into a free name leaves exactly the source's rows there: a row an
+// earlier file of that name left is replaced, or removed when the source has
+// none. The source's own row stays, for a move that stops half way.
+func TestMovePathPrefixReplacesAStaleRow(t *testing.T) {
+	s := openTemp(t)
+	apply := func(p string, off int64) {
+		t.Helper()
+		if err := s.Apply("S1", "proj", p, RootInfo{}, newParsed(), true, off, off, 1, []string{"m1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("/a/s.jsonl", 10)
+	apply("/a/s/subagents/x.jsonl", 7)
+	apply("/b/s.jsonl", 20)               // stale
+	apply("/b/s/subagents/gone.jsonl", 9) // stale, and the source has no such file
+	apply("/b/s-2.jsonl", 5)              // another chat
+	for range 2 {
+		if err := s.MovePathPrefix("/a/s.jsonl", "/b/s.jsonl"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MovePathPrefix("/a/s", "/b/s"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]int64{"/a/s.jsonl": 10, "/a/s/subagents/x.jsonl": 7,
+		"/b/s.jsonl": 10, "/b/s/subagents/x.jsonl": 7, "/b/s-2.jsonl": 5}
+	if got := ingestPaths(t, s); len(got) != len(want) {
+		t.Fatalf("paths = %v", got)
+	}
+	for p, off := range want {
+		_, got, ok, seen, bf, err := s.State(p)
+		if err != nil || !ok || got != off || len(seen) != 1 || !bf {
+			t.Errorf("%s: offset %d (ok=%v seen=%v backfilled=%v err=%v), want %d", p, got, ok, seen, bf, err, off)
+		}
+	}
+	// A source never read: the stale row must not hide the new file's start.
+	if err := s.MovePathPrefix("/a/new.jsonl", "/b/s.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _, _, _ := s.State("/b/s.jsonl"); ok {
+		t.Error("the stale row outlived a move from a file with no row")
+	}
+	// The same path twice is no move.
+	if err := s.MovePathPrefix("/a/s.jsonl", "/a/s.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if _, off, ok, _, _, _ := s.State("/a/s.jsonl"); !ok || off != 10 {
+		t.Errorf("a move onto itself changed the row: %d %v", off, ok)
 	}
 }

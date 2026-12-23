@@ -347,6 +347,25 @@ test("a tab asked for the keyboard while it was being read gives it to the pane 
   assert.equal(p.doc.activeElement, pane(tab));
 });
 
+test("a shown tab asked for the keyboard before its file is read takes it off the terminal at once, then hands it to the editor", async () => {
+  const p = page();
+  p.setRead({ ok: true, status: 200, data: { kind: "text", content: "x\n", version: "v1" } });
+  const term = p.doc.createElement("textarea");
+  term.focus();
+  const tab = new p.EditorTab("/p/new.md", { host: p.host, view: "source" });
+  tab.el.closest = (q) => (q === "#drawer" ? tab.el : null); // the dock holds the tab
+  tab.onAttach();
+  assert.equal(p.doc.activeElement, term, "opening alone takes nothing");
+  tab.focusReader();
+  assert.equal(p.doc.activeElement, tab.el, "nothing typed now reaches the terminal");
+  assert.equal(tab.el.tabIndex, -1, "and it is no Tab stop");
+  await p.settle();
+  await p.settle(); // the read, then the editor
+  assert.equal(tab.wantFocus, false);
+  assert.equal(p.st.editors[0].focused, 1, "the editor has it once the file is up");
+  assert.equal(p.get("editorMdView")(tab), "source", "a new markdown file opens to be written, not in Preview");
+});
+
 test("the ⋯ menu's font size steps the markdown size while Preview is up and the code size in Source", async () => {
   const sets = [];
   const sizes = { code: 12.5, markdown: 14 };

@@ -99,7 +99,7 @@ test("the header has the pin and the session chip and keeps close; the Full togg
 test("the strip holds Explorer, Changes with a count, and Go to file", () => {
   const html = read("index.html");
   const strip = html.slice(html.indexOf('id="drawer-strip"'), html.indexOf("</aside>", html.indexOf('id="drawer-strip"')));
-  for (const id of ["drawer-strip-tree", "drawer-strip-changes", "drawer-strip-count", "drawer-strip-goto"]) {
+  for (const id of ["drawer-strip-tree", "drawer-strip-changes", "drawer-strip-count", "drawer-strip-goto", "drawer-strip-newfile"]) {
     assert.ok(strip.includes('id="' + id + '"'), "#" + id);
   }
 });
@@ -172,4 +172,18 @@ test("forced Full mode has one Show terminal, the agent strip's: the tab row's t
 test("Exit full wears the accent border (mockup B5): one token rule, on the toggle while Full mode is on", () => {
   const css = stripComments(read("desktop.css"));
   assert.match(rulesFor(css, '#drawer[data-max="1"] #drawer-max').join(" "), /^\s*border-color:\s*var\(--accent\);\s*$/);
+});
+
+test("the folded strip's New file goes with the tree it would write into: none where the session's folder is not shown (#481)", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8");
+  assert.match(css, /#drawer-strip-newfile\[hidden\], #drawer\[data-noroot="1"\] #drawer-strip-newfile \{ display: none; \}/);
+});
+
+test("the line between editor and explorer lies above Monaco's diff overview, so it can be dragged in Changes too", () => {
+  const vendor = fs.readdirSync(path.join(STATIC, "vendor", "monaco", "vs"), { recursive: true }).filter((f) => f.endsWith(".css"))
+    .map((f) => fs.readFileSync(path.join(STATIC, "vendor", "monaco", "vs", f), "utf8")).join("\n");
+  const over = [...vendor.matchAll(/\.diffOverview[^{}]*\{z-index:(\d+)\}/g)].map((m) => Number(m[1]));
+  assert.ok(over.length >= 2, "the vendored editor still says where its overview lies");
+  const own = Number(/\n {2}\.dr-split \{[^}]*z-index: (\d+)/.exec(read("desktop.css"))[1]);
+  assert.ok(own > Math.max(...over), own + " > " + over);
 });

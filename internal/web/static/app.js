@@ -168,10 +168,11 @@ $("steer-toggle").onclick = toggleSteerRail;
 // painting a header, and a `let` read before its line throws.
 // pinned: the dock stays on sessionId while focus moves (dockFollow, docktabs.js).
 let drawerState = { open: null, sessionId: null, pinned: false };
-// The explorer opened from the folded strip (dockfit.js treeOpen): the fold it was
-// asked at ("folded" or "full"), else null. It is spent when the fold changes, when
+// The explorer opened for the moment (dockfit.js treeOpen; Go to file, Reveal in tree, or
+// the strip where the window cannot hold it): the fold it was asked at ("folded" or "full"), else null. It is spent when the fold changes, when
 // the strip is pressed again, on Esc, and when a file is opened from the column.
 let dockTreeAsk = null;
+let dockLingerTimer = 0; // the fold due after a file opened from the tree (dockOpenFromTree)
 // What the last positionDrawer drew: the fold the strip is at without an ask (the
 // key dockTreeAsk is compared with), the pane area's width and the dock's and
 // explorer's, so a key press steps from what is on screen.
@@ -379,6 +380,14 @@ function drawerRootTree(sessionId, explicit) {
   syncFocusedTree();
 }
 
+// dockTreeResync: what decides the tree's root changed while focus did not (a tab learned its session's folder, the list of
+// workspace roots changed): root the tree at the dock's own session, pinned or not, else at the focused tab. A root picked by
+// hand still holds: the follow key is the same.
+function dockTreeResync() {
+  if (drawerState.open === "files" && drawerState.sessionId && drawerDesktop()) drawerRootTree(drawerState.sessionId);
+  else syncFocusedTree();
+}
+
 function drawerSessionName(id) {
   if (!id) return "";
   const s = (lastSessions || []).find((x) => x.id === id);
@@ -537,7 +546,9 @@ function dockMeasure() {
   if (!lay || !grid) return null;
   const lr = lay.getBoundingClientRect();
   const gr = grid.getBoundingClientRect();
-  if (!(gr.width > 0)) return null;
+  // Not drawn, rather than 0 px wide: a window narrowed in one step leaves a wide dock and no grid at all, and that is
+  // exactly when the dock has to give the room back.
+  if (!(gr.width > 0) && grid.getClientRects().length === 0) return null;
   return { avail: Math.floor(lr.right - gr.left), left: gr.left };
 }
 
@@ -545,7 +556,7 @@ function dockMeasure() {
 // folded strip, and whether the panes can keep their floors at all. When they cannot, the dock opens in Full mode over
 // them (data-forced: the same overlay as Full, so no terminal is resized to nothing) and dockFullLayout divides the pane
 // area. Forced Full mode lasts only while it is needed: the pushed dock comes back when there is room, and a Full
-// pressed before that does not survive it. `over` = {dockShare?, treeShare?, treePx?} is a drag in progress, not yet stored.
+// pressed before that does not survive it. `over` = {dockShare?, explorerPx?, treePx?, explorer?} is a drag in progress, not yet stored.
 // With no file open (dockTreeOnly) the dock is only the tree: data-only drops the editor column, dockTreeLayout sizes it, and
 // it is never in Full mode.
 function paintDrawerLayout(avail, over) {
@@ -554,19 +565,24 @@ function paintDrawerLayout(avail, over) {
   if (!dr || !body) return;
   const o = over || {};
   const dockShare = o.dockShare !== undefined ? o.dockShare : drawerSize.width;
-  const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
+  const treeShare = dockTreeShare();
+  const explorerPx = o.explorerPx !== undefined ? o.explorerPx : drawerSize.explorerPx;
   const treePx = o.treePx !== undefined ? o.treePx : drawerSize.only;
+  const explorer = o.explorer !== undefined ? o.explorer : drawerSize.explorer;
   const only = dockTreeOnly(drawerState.sessionId);
   if (only) dr.dataset.only = "1";
   else delete dr.dataset.only;
   const plan = (treeOpen) => only ? dockTreeLayout({ avail, cols: dockCols(), treePx, treeOpen })
-    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treePx, treeOpen });
+    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, explorerPx, treePx, explorer, treeOpen });
   const base = plan(false);
   // What the strip is at, apart from any ask: a resize that changes it spends an explorer opened from the strip.
   const fold = base.full ? "full" : base.treeFolded ? "folded" : "open";
   if (dockTreeAsk !== null && dockTreeAsk !== fold) dockTreeAsk = null;
   const open = dockTreeAsk !== null;
-  // The explorer column's fold control is drawn only while the column is the strip's transient open (desktop.css).
+  // With no file open the explorer is the whole dock, and its fold control is drawn only for the strip's transient open
+  // (desktop.css). Esc folds only that one, so only then the control names the key.
+  const foldBtn = $("drawer-tree-fold");
+  if (foldBtn) foldBtn.title = open ? "Fold the explorer (Esc)" : "Fold the explorer";
   if (open) dr.dataset.treeOpen = "1";
   else delete dr.dataset.treeOpen;
   const lay = open ? plan(true) : base;
@@ -576,7 +592,7 @@ function paintDrawerLayout(avail, over) {
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
-  const parts = full ? dockFullLayout({ width: avail, treeShare, treeOpen: open }) : lay;
+  const parts = full ? dockFullLayout({ width: avail, treeShare, explorerPx, explorer, treeOpen: open }) : lay;
   dr.style.setProperty("--grid-w", avail + "px");
   if (!lay.full) {
     dr.style.setProperty("--dock-w", lay.dockW + "px");
@@ -609,6 +625,9 @@ function positionDrawer() {
   if (typeof toastPlace === "function") toastPlace(); // the toast stack clears the same strips (Plan 7 call 10)
   const dr = $("drawer");
   if (!dr || dr.hidden || !drawerDesktop()) return;
+  // Not during a drag of the dock's edge or splitter: the drag lays the dock out (wireDrawerSplit), and the stored width would
+  // take its place whenever the pointer rests. The release lays out again.
+  if (["drawer-edge", "drawer-split"].some((id) => $(id) && $(id).classList.contains("dragging"))) return;
   const m = dockMeasure();
   if (!m) return;
   // The chip, hint and pin are for 2+ panes: a pane added or closed changes whether they are drawn. A pin that can no
@@ -626,6 +645,7 @@ function positionDrawer() {
 // dockTreeReveal: something needs the explorer on screen (its strip, Go to file, Reveal in tree). A folded explorer opens as
 // its column, which pushes the terminals (dockfit.js treeOpen); one already open, or no dock, changes nothing.
 function dockTreeReveal() {
+  clearTimeout(dockLingerTimer); // asked for by hand: it stays until it is closed
   const dr = $("drawer");
   if (!dr || dr.hidden || dr.dataset.folded !== "1" || dockTreeAsk !== null) return;
   dockTreeAsk = dockDrawn.fold;
@@ -642,20 +662,67 @@ function dockTreeFold() {
   dockRefit();
 }
 
-// dockTreeFoldPress: the explorer column's own fold control (index.html #drawer-tree-fold, drawn only while the column is
-// the strip's transient open). The same fold as Esc, and focus goes to the strip's Explorer button, which takes the
-// column's place, instead of dropping to the page with the control that has just gone.
+// dockOpenFromTree: a file is opened from the explorer's own rows (`open` does it). The first one brings the editor in, and
+// in many windows that folds the explorer; it stands for one double-click longer, where it was, so the second click still
+// lands on the row (it keeps the tab), and then folds. The terminals do not move: the dock already has its width. Where it
+// has no room for both, the explorer folds at once. A row that held the keyboard hands it to the strip's Explorer button.
+const DOCK_LINGER_MS = 500;
+function dockOpenFromTree(open) {
+  const only = dockOnlyTree();
+  const inTree = () => $("drawer-tree").contains(document.activeElement);
+  open();
+  if ($("drawer").dataset.folded !== "1") return;
+  const toStrip = () => { if (inTree() && $("drawer").dataset.folded === "1") $("drawer-strip-tree").focus({ preventScroll: true }); };
+  if (!only || dockOnlyTree() || dockDrawn.dockW < DOCK_FLOORS.tree + DOCK_FLOORS.split + DOCK_FLOORS.editor) { toStrip(); return; }
+  dockTreeReveal();
+  dockLingerTimer = setTimeout(() => {
+    const held = inTree();
+    dockTreeFold();
+    if (held) toStrip();
+  }, DOCK_LINGER_MS);
+}
+
+// dockPartsAs: how the dock divides now under `o` = {explorer, explorerPx?}, with no transient open: {treeW, treeFolded}. null
+// when nothing can be measured, or there is only the tree and so nothing to divide.
+function dockPartsAs(o) {
+  const m = dockMeasure();
+  if (!m || dockOnlyTree()) return null;
+  const how = { treeShare: dockTreeShare(), explorerPx: o.explorerPx !== undefined ? o.explorerPx : drawerSize.explorerPx, explorer: o.explorer };
+  const lay = dockLayout(Object.assign({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treePx: drawerSize.only }, how));
+  return lay.full || $("drawer").dataset.max === "1" ? dockFullLayout(Object.assign({ width: m.avail }, how)) : lay;
+}
+
+// dockExplorerChoose: the user opened (or folded) the explorer beside the editor, and it stays so for the next files and after
+// a reload (#483). What the layout does by itself needs no choice, so then none is kept and the explorer goes on following the
+// window. An open that this window cannot hold is not a choice either: dockStripOpen opens it as the transient column.
+function dockExplorerChoose(open) {
+  const auto = dockPartsAs({ explorer: null });
+  if (!auto) return;
+  let choice = null;
+  if (auto.treeFolded === open) {
+    choice = open ? "open" : "folded";
+    if (open && dockPartsAs({ explorer: choice }).treeFolded) return;
+  }
+  setDrawerSize(Object.assign({}, drawerSize, { explorer: choice }));
+}
+
+// dockTreeFoldPress: the explorer column's own fold control (index.html #drawer-tree-fold). A column opened only for the
+// moment folds as on Esc; one that stands there is folded for good (dockExplorerChoose). Focus goes to the strip's Explorer
+// button, which takes the column's place, instead of dropping to the page with the control that has just gone.
 function dockTreeFoldPress() {
   dockTreeFold();
+  if ($("drawer").dataset.folded !== "1") dockExplorerChoose(false);
   const to = $("drawer-strip-tree");
   if (to && to.getClientRects().length > 0) to.focus();
 }
 
-// dockStripOpen: a press on the strip's Explorer or Changes. The strip is not drawn while the column is open, so focus
+// dockStripOpen: a press on the strip's Explorer or Changes: the explorer opens and stays open (dockExplorerChoose), or, where
+// the window cannot hold it beside the editor, opens for the moment (dockTreeReveal). The strip is not drawn while the column is open, so focus
 // goes in with it rather than to a button that has just gone: a tree row, or when the tree has not loaded one yet its
 // Go to file field, or (a workspace the fs API refuses hides both) the dock's Close button.
 function dockStripOpen() {
-  dockTreeReveal();
+  dockExplorerChoose(true);
+  dockTreeReveal(); // nothing to do when the choice opened it
   const to = [$("drawer-tree").querySelector('.ft-node[tabindex="0"]'), $("drawer-goto-in"), $("drawer-x")].find((n) => n && n.getClientRects().length > 0);
   if (to) to.focus();
   // The open file is revealed now (it could not be while the column was folded), and becomes the Tab stop: focus follows it
@@ -734,8 +801,8 @@ $("drawer-tree-fold").onclick = () => dockTreeFoldPress();
 
 // --- Files dock size (#34): drawersize.js stores, dockfit.js decides, this applies ------
 // Two separators: the dock's left edge (its share of the pane area, the grid plus the
-// dock) and the splitter between the editor and the explorer (the explorer's share of
-// the dock). dockLayout turns the shares into px and holds the floors; a stored share
+// dock) and the splitter between the editor and the explorer (the explorer's px).
+// dockLayout turns them into widths and holds the floors; a stored one
 // that cannot be drawn is not an error, it is drawn as near as it can be.
 function drawerStorage() {
   try { return window.localStorage; } catch (_) { return null; }
@@ -785,11 +852,30 @@ function setDrawerSize(next) {
   if (typeof drawerGoPosition === "function") drawerGoPosition();
 }
 
-// dockTreeFromPointer: the explorer is the dock's right column, so its share is the distance from the pointer to the
-// dock's right edge. (drawersize.js's treeRatioFromPointer measures from the left, for the old left-hand tree.)
+// dockTreeFromPointer: the explorer is the dock's right column, so its width is the distance from the pointer to the dock's
+// right edge, which stays where it is whatever the dock's own width does meanwhile.
 function dockTreeFromPointer(body, x) {
   if (!body || !(body.width > 0)) return null;
-  return clampShare((body.left + body.width - x) / body.width, "tree");
+  return clampExplorer(body.left + body.width - x);
+}
+
+// dockSizeWith: drawerSize with a separator's new value. "width" is the dock's share: the edge makes the editor wider or
+// narrower, not the explorer, so an explorer still stored as a share (before explorerPx) keeps the `tree` px it is drawn at
+// (0: folded, nothing to keep). "tree" is the explorer's px, or null for its default; dragged, it is an explorer the user
+// opened when by itself it would be narrower (the editor's 80 columns) or folded, and never one still stored as folded.
+function dockSizeWith(kind, v, tree) {
+  const next = Object.assign({}, drawerSize, kind === "width" ? { width: v } : { tree: TREE_DEFAULT, explorerPx: v });
+  if (kind === "width") {
+    if (tree > 0 && dockTreeShare() !== null && drawerSize.explorerPx === undefined) next.explorerPx = tree;
+    return next;
+  }
+  if (v === null) return next;
+  const auto = dockPartsAs({ explorerPx: v, explorer: null });
+  const byHand = dockPartsAs({ explorerPx: v, explorer: "open" });
+  if (byHand && !byHand.treeFolded) next.explorerPx = Math.min(v, byHand.treeW); // as wide as it is drawn, not as far as the pointer went
+  if (auto && !byHand.treeFolded && byHand.treeW !== auto.treeW) next.explorer = "open";
+  else if (next.explorer === "folded") next.explorer = null;
+  return next;
 }
 
 // wireDrawerSplit: drag, arrow keys and double-click (reset) for one
@@ -802,7 +888,8 @@ function wireDrawerSplit(el, kind) {
   const width = kind === "width";
   // What the separator sets: the dock's edge is the dock's share, or the tree's own px while there is only the tree.
   const only = () => width && dockOnlyTree();
-  const stored = (v, px) => Object.assign({}, drawerSize, px ? { only: v } : { [kind]: v });
+  const stored = (v, px, tree) => (px ? Object.assign({}, drawerSize, { only: v }) : dockSizeWith(kind, v, tree));
+  const treeNow = () => ($("drawer").dataset.folded === "1" ? 0 : dockDrawn.treeW);
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || el.classList.contains("dragging")) return; // one drag at a time
     const m = dockMeasure();
@@ -814,13 +901,15 @@ function wireDrawerSplit(el, kind) {
     // The dock's width is a share of the pane area, which the pointer is measured against from the area's right edge.
     const rect = width ? { left: m.left, width: m.avail } : $("drawer-body").getBoundingClientRect();
     const px = only();
+    const tree0 = treeNow();
     let r = null;
     const move = (ev) => {
       if (ev.pointerId !== pid) return;
       const v = px ? treeOnlyFromPointer(rect, ev.clientX) : width ? drawerWidthFromPointer(rect, ev.clientX) : dockTreeFromPointer(rect, ev.clientX);
       if (v === null) return;
       r = v;
-      paintDrawerLayout(m.avail, px ? { treePx: r } : width ? { dockShare: r } : { treeShare: r });
+      paintDrawerLayout(m.avail, px ? { treePx: r } : !width ? { explorerPx: r, explorer: "open" }
+        : tree0 > 0 && drawerSize.explorerPx === undefined ? { dockShare: r, explorerPx: tree0 } : { dockShare: r });
       paintDrawerSize();
     };
     const up = (ev) => {
@@ -831,8 +920,9 @@ function wireDrawerSplit(el, kind) {
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("lostpointercapture", up);
-      if (r !== null) setDrawerSize(stored(r, px));
-      else dockRefit();
+      if (r !== null) { setDrawerSize(stored(r, px, tree0)); return; }
+      positionDrawer(); // what a resize or a new strip asked for meanwhile was left for now
+      dockRefit();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
@@ -842,17 +932,14 @@ function wireDrawerSplit(el, kind) {
     el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("dblclick", () => {
-    setDrawerSize(stored(only() || width ? null : TREE_DEFAULT, only()));
+    setDrawerSize(stored(null, only()));
   });
   el.addEventListener("keydown", (e) => {
-    // The explorer is on the splitter's right, so its arrows are the mirror of drawersize.js's (written for a left-hand
-    // tree): ArrowLeft grows it. The dock's edge already means what stepSplit says (ArrowLeft grows).
-    const key = width ? e.key : e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    // From what is drawn: a stored share the floors held back would otherwise take presses that move nothing.
-    const v = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
+    // From what is drawn: a stored size the floors held back would otherwise take presses that move nothing.
+    const v = only() ? stepTreeOnly(dockDrawn.dockW, e.key) : width ? stepSplit(null, e.key, kind, drawnShare(kind)) : stepExplorer(dockDrawn.treeW, e.key);
     if (v === null) return;
     e.preventDefault();
-    setDrawerSize(stored(v, only()));
+    setDrawerSize(stored(v, only(), treeNow()));
   });
 }
 
@@ -4191,8 +4278,11 @@ function notifyMono(parent, text, mono) {
 
 // paintNotifyWhy fills the Alerts row's reason (#notify-why) from notifyRowCopy (attention.js): one line under the
 // switch, or, for a state with a way out, a paragraph, the steps (under a heading when the copy has one) and, when
-// the browser can be asked again, Check again (`onAgain`). Frame M8.1.
-function paintNotifyWhy(why, copy, onAgain, link) {
+// the browser can be asked again, Check again (`onAgain`). Frame M8.1. With `fold` (the desktop), a state that cannot be
+// turned on is its one sentence, and the paragraph and steps are behind "How to enable", which stays open over a repaint.
+function paintNotifyWhy(why, copy, onAgain, link, fold) {
+  const was = why.querySelector(".notify-enable");
+  const open = !!(was && was.open);
   why.textContent = "";
   if (!copy.para) {
     why.classList.remove("notify-block");
@@ -4205,9 +4295,22 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     if (cls) n.className = cls;
     return n;
   };
+  const short = fold && copy.short;
+  let detail = why;
+  if (short) {
+    const line = el("p", "t-sm");
+    line.textContent = copy.short;
+    why.appendChild(line);
+    detail = el("details", "notify-enable");
+    detail.open = open;
+    const sum = el("summary", "t-sm w-600");
+    sum.textContent = "How to enable";
+    detail.appendChild(sum);
+    why.appendChild(detail);
+  }
   const para = el("p", "t-sm muted");
-  notifyMono(para, copy.para, copy.paraMono);
-  why.appendChild(para);
+  notifyMono(para, short ? copy.detail : copy.para, copy.paraMono);
+  detail.appendChild(para);
   const list = el("ul", "notify-steps t-sm");
   for (const step of copy.steps) {
     const li = el("li", step.lead ? "" : "muted");   // a list with no lead words is muted whole, bullets too (§E3 a)
@@ -4235,7 +4338,7 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     li.appendChild(body);
     list.appendChild(li);
   }
-  if (copy.heading) {
+  if (copy.heading && !short) {
     const how = el("div", "notify-how");
     const h = el("span", "t-sm w-600");
     h.textContent = copy.heading;
@@ -4243,7 +4346,7 @@ function paintNotifyWhy(why, copy, onAgain, link) {
     how.appendChild(list);
     why.appendChild(how);
   } else {
-    why.appendChild(list);
+    detail.appendChild(list);
   }
   if (copy.checkAgain) {
     const wrap = el("div");
@@ -4305,7 +4408,7 @@ function notifyAlertsSection(row, cb, why) {
   const head = el("div", "alerts-head");
   head.appendChild(el("h2", "section-title", "Alerts"));
   head.appendChild(el("p", "notify-note t-sm muted", NOTIFY_ALWAYS_ON));
-  head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
+  if (isSafariUA(typeof navigator !== "undefined" ? navigator.userAgent : "")) head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
   sec.appendChild(head);
   const card = el("div", "card alerts-card");
   const rowN = el("div", "alerts-row", "", "alerts-row-n");
@@ -4399,7 +4502,7 @@ function initNotifyToggle(refused) {
     // The button that took the press was redrawn or is gone: keep the keyboard on its successor, or on the switch it unlocked.
     const next = why.querySelector(".btn") || (cb.disabled ? null : cb);
     if (next) next.focus();
-  }, drawerDesktop() ? { phrase: REMOTE_ACCESS_PHRASE, href: REMOTE_ACCESS_DOC } : null);
+  }, drawerDesktop() ? { phrase: REMOTE_ACCESS_PHRASE, href: REMOTE_ACCESS_DOC } : null, drawerDesktop());
   if (drawerDesktop()) paintNotifyMore($("fsrow-alerts"), avail.state, cb.checked);
   cb.onchange = async () => {
     if (!cb.checked) { setNotifyWanted(false); initNotifyToggle(); return; }
@@ -4488,6 +4591,7 @@ async function refreshSessionsRun() {
   sessionsLoaded = true;
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
+  if (tabsLearnWhere(lastSessions)) dockTreeResync();
   if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
   if (typeof reviewMarksLoad === "function") reviewMarksLoad(sessions.map((s) => s && s.id).filter(Boolean));
@@ -5198,7 +5302,7 @@ function paintPfAccount(value) {
     o.textContent = n === ACCT_DEFAULT ? "default (~/.claude)" : n;
     return o;
   }));
-  sel.value = value || "";
+  sel.value = acctPickerValue(value);
   syncPfAccountWarn();
   paintPfImports();
 }
@@ -7637,6 +7741,7 @@ function syncSpawnAccount(prefillAccount) {
   const before = acctChoices(accountsCache, "").join(",");
   paintSpawnAccount(prefillAccount);
   fetchAccounts().then(() => {
+    acctLoginWatch(); // the hint reads default's login too, and its check can still run
     if (acctChoices(accountsCache, "").join(",") === before) {
       // Same names, so the select stays; but a login_state can have changed (the store locked or unlocked since the last fetch),
       // and the account hint and the reach box's Account row read it.
@@ -7876,10 +7981,10 @@ async function spawnShareOpenProject(name) {
 }
 
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
-// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// has no Claude token. Desktop only but for the Combine line, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
-// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
-// pressed for no change) and goes with the line when it goes.
+// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line for the same account and project
+// (the accounts fetch landing, Use pressed for no change) and goes otherwise, so a token is never saved for an earlier choice.
 function paintSpawnAcctHint() {
   paintSpawnShareHint(); // every place that repaints this line repaints the shared-path line (#410), on the phone too
   const el = $("spawn-acct-hint");
@@ -7888,10 +7993,13 @@ function paintSpawnAcctHint() {
   const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
-  const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
+  const want = spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() });
+  const h = drawerDesktop() || (want && want.kind === "combine") ? want : null;
   el.replaceChildren();
   el.hidden = h === null;
-  if (h === null || h.kind !== "nologin") closePaste();
+  el.classList.toggle("is-combine", !!h && h.kind === "combine"); // phone.css shows the line by it
+  const forWhom = JSON.stringify([prof.name, chosen]);
+  if (h === null || h.kind !== "nologin" || (paste && !paste.hidden && paste.dataset.openedFor !== forWhom)) closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -7905,6 +8013,12 @@ function paintSpawnAcctHint() {
     const t = document.createElement("span");
     t.textContent = h.text;
     el.append(t, link("Unlock", () => showSpawnUnlock(h.text, { retry: false })));
+    return;
+  }
+  if (h.kind === "combine") {
+    const t = document.createElement("span");
+    t.textContent = h.text;
+    el.append(t, link("Fix", () => { closeDialog("spawn-modal"); acctOpenRow(h.account); }));
     return;
   }
   // The account and the sentence are ONE flex item (the line is a wrapping flex row), so the name does not sit alone on its own line.
@@ -7929,12 +8043,14 @@ function paintSpawnAcctHint() {
     }));
   }
   if (!paste) return;
-  // The component makes (or reuses) claude-box and stores the token; no rememberFor, because Start remembers the account (below).
+  // The component picks the account the token goes on (boxLoginTarget); no rememberFor, because Start remembers the account (below).
   // Saved: fetch the accounts and repaint the select on the new account, which ends this line and so closes the form.
   el.append(btn("Paste a setup-token", () => {
     if (!paste.hidden) return; // already open: a second click must not wipe what was typed
     paste.hidden = false;
+    paste.dataset.openedFor = forWhom;
     boxLoginMount(paste, {
+      forAccount: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
       onCancel: closePaste,
     });
@@ -8411,8 +8527,8 @@ function emptyFirstEl(m) {
   }
   const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), starts);
   // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
-  // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
-  // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
+  // component in the host below the line, in place (no account: boxLoginTarget decides, remembered for the profile New session
+  // opens on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
   const tl = desktop && tier === "box" ? emptyFirstTokenLine(m && m.token) : null;
   if (tl) {
     const tok = emptyEl("div", "empst-token");
@@ -8428,7 +8544,7 @@ function emptyFirstEl(m) {
         welcomeNode = root;
         welcomeForm = form;
         const p = firstStartProfile();
-        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close }))
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", forAccount: boxLoginNow(p).account, onSaved: close, onCancel: close }))
           .catch(() => {})
           .then(() => { if (welcomeForm === form) welcomeFormMounting = false; });
       }));
@@ -9001,6 +9117,7 @@ function closeSessionMenu(restoreFocus) {
   sessionMenuAnchor = null;
   sessionMenuRowSid = null;
   syncRowMenuExpanded();
+  if (a && a.menuOpen) a.menuOpen(false);
   // Focus goes back where it came from, but only when the trigger is still on
   // the page: a poll may have replaced the row while the menu was open.
   if (restoreFocus && a && a.isConnected) a.focus();
@@ -9442,12 +9559,25 @@ function openReplySheet(s) {
   }, { height: "min(648px, 92dvh)" });
 }
 
-// kitMenuNodes: the kit menu's children. `own` are the pane's own rows ({label, run}), a group
-// of their own when there are any; `items` are menuItems' for the session. A .menu-sep goes
+// kitMenuNodes: the kit menu's children. `own` are the pane's own rows ({label, run}, with an optional
+// `icon` kind and a muted `note` at the right), a group of their own when there are any, or several with
+// a {sep: true} between them; `items` are menuItems' for the session. A .menu-sep goes
 // between groups and nowhere else (menuGroups drops the empty ones).
 function kitMenuNodes(own, items, s) {
-  const groups = [];
-  if (own.length) groups.push(own.map((it) => kitMenuButton(it.label, "", false, () => { closeSessionMenu(false); it.run(); })));
+  const mine = [[]];
+  for (const it of own) {
+    if (it.sep) { mine.push([]); continue; }
+    const b = kitMenuButton(it.label, it.icon || "", false, () => { closeSessionMenu(false); it.run(); });
+    if (it.note) {
+      const n = document.createElement("span");
+      n.className = "menu-kbd";
+      n.textContent = it.note;
+      b.append(n);
+      b.setAttribute("aria-label", it.label + ", " + it.note);
+    }
+    mine[mine.length - 1].push(b);
+  }
+  const groups = mine.filter((g) => g.length);
   for (const g of menuGroups(items)) {
     // Close first, then act: an action that opens a dialog would otherwise leave the menu
     // floating over it.
@@ -9476,7 +9606,7 @@ function openSessionMenu(anchor, s, extra) {
   if (desktop) {
     nodes = kitMenuNodes(extra || [], items, s);
   } else {
-    const own = (extra || []).map((it) => {
+    const own = (extra || []).filter((it) => !it.sep).map((it) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "mi";
@@ -9505,8 +9635,11 @@ function openSessionMenu(anchor, s, extra) {
 // placeSessionMenu opens #session-menu under `anchor` (above it if it would
 // clip) and focuses its first item. Shared by the session menu and the pane
 // header's tab switcher, which reuses the same element and its closing rules.
+// An anchor that shows whether its menu is open (the pane header's shells arrow) has a menuOpen(on).
 function placeSessionMenu(menu, anchor) {
+  if (sessionMenuAnchor && sessionMenuAnchor.menuOpen) sessionMenuAnchor.menuOpen(false); // another button's menu was open
   sessionMenuAnchor = anchor;
+  if (anchor.menuOpen) anchor.menuOpen(true);
   // A sidebar row's ⋯ hangs the menu from the whole row (m5-1: below it, the menu's right edge on
   // the row's), not from the 24px button, so the menu never covers the row's own sub-line.
   const row = anchor.closest ? anchor.closest("#sessions .drow") : null;

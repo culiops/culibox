@@ -145,7 +145,7 @@ function page(over) {
     window: { HOME_DIR: "/home/you" }, cloneUnavailable: "", createWsPicker: pk.factory, pickers: pk.made, pageLeaveHook: null,
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
-    accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
+    accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
     withPending: PENDING.withPending, vmChecks: [], countGets: 0, repos: [], currentPage: () => "settings-modal", openedHome: [], choices: [], toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
@@ -8092,7 +8092,7 @@ test("Claude login: one line for both tiers; with no login for a box it ends wit
   assert.deepStrictEqual(texts(login(), "pfv-main"), ["claude-box (token) · works on Host and in a box"], "the account the next New session signs in with");
   assert.strictEqual(byText(login(), "button", "Paste a token").length, 0, "the token line replaced the paste link");
   // With a token in the project's secrets: the line says where it comes from and offers nothing.
-  const y = noTok({ box_claude_credential: "yes" });
+  const y = noTok({ box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] });
   await y.box.pfvShow("infra-terraform");
   assert.deepStrictEqual(texts(blockOf(y, "login"), "pfv-main"), ["default · your login on Host; a box uses the token from this project's secrets"]);
   // A Host project has the same line: it can start in a box too (#359).

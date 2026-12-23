@@ -1790,7 +1790,7 @@ function lift(name) {
 const NOTIFY_ON = "When this tab is not focused: blocked on you, done, ended. This browser only.";
 const NOTIFY_C = "When this tab is not focused. This browser only.";   // (c): on and granted; the class rows name the classes
 const NOTIFY_ASK = " Your browser asks for permission when you turn it on.";
-function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.example", wanted = false, prompt = "granted", phone = false, loopback } = {}) {
+function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.example", wanted = false, prompt = "granted", phone = false, loopback, ua } = {}) {
   const el = (tag, id, cls) => { const n = new FNode(tag); if (id) n.id = id; if (cls) n.className = cls; return n; };
   const root = el("div");
   const row = root.appendChild(el("div", "fsrow-alerts", "fsrow card-row"));
@@ -1804,6 +1804,7 @@ function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
     console,
   };
+  if (ua !== undefined) ctx.navigator = { userAgent: ua };
   if (loopback !== undefined) ctx.listensOnLoopback = loopback; // what initEnv sets from /api/meta loopback_bind; unset until it answers
   ctx.$ = (id) => ctx.document.getElementById(id);
   if (perm !== "unsupported") {
@@ -1828,15 +1829,20 @@ test("on an http page the row says it is not available there, names the page and
   assert.strictEqual(cb.disabled, true);
   assert.strictEqual(cb.checked, false);
   assert.ok(classesOf(why).includes("notify-block"));
-  const [para, how] = kids(why);
+  // UI simplify U13: the desktop shows one sentence, and the longer words and the steps are behind "How to enable".
+  const [short, fold] = kids(why);
+  assert.strictEqual(short.textContent, "Not available: this page is not on https or localhost.");
+  assert.strictEqual(fold.tag, "details");
+  assert.ok(!fold.open, "closed at first");
+  assert.strictEqual(kids(fold)[0].tag, "summary");
+  assert.strictEqual(kids(fold)[0].textContent, "How to enable");
+  const [para, list] = kids(fold).slice(1);
   assert.strictEqual(para.tag, "p");
   assert.strictEqual(para.textContent, "Not available at this address. Browsers allow notifications only on https:// or localhost pages, and this page is http://192.0.2.10:8899.");
   assert.deepStrictEqual(monos(para), ["https://", origin], "the scheme and the page's address are machine text");
   assert.deepStrictEqual(classesOf(para), ["t-sm", "muted"]);
-  assert.strictEqual(how.tag, "div");
-  assert.strictEqual(kids(how)[0].textContent, "How to enable");
-  assert.deepStrictEqual(classesOf(kids(how)[0]), ["t-sm", "w-600"]);
-  const items = withCls(how, "notify-steps")[0].children.filter((c) => c.nodeType === 1);
+  assert.deepStrictEqual(classesOf(list), ["notify-steps", "t-sm"]);
+  const items = kids(list);
   assert.deepStrictEqual(items.map((li) => li.textContent), [
     "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.",
     "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.",
@@ -1846,6 +1852,22 @@ test("on an http page the row says it is not available there, names the page and
   assert.deepStrictEqual(monos(items[1]), ["tailscale serve", "https://"]);
   assert.strictEqual(withCls(why, "btn").length, 0, "nothing to check again on a page that cannot ask");
   assert.strictEqual(kids(why).length, 2);
+});
+
+test("How to enable stays open over a repaint (Settings reopened, Check again)", () => {
+  const d = makeNotifyDom({ perm: "denied" });
+  d.ctx.initNotifyToggle();
+  withCls(d.why, "notify-enable")[0].open = true;
+  d.ctx.initNotifyToggle();
+  assert.strictEqual(withCls(d.why, "notify-enable")[0].open, true);
+});
+
+test("the phone's words are as before: no one-sentence line and no fold", () => {
+  const d = makeNotifyDom({ secure: false, origin: "http://192.0.2.10:8899", loopback: true, phone: true });
+  d.ctx.initNotifyToggle();
+  assert.strictEqual(withCls(d.why, "notify-enable").length, 0);
+  assert.match(d.why.textContent, /^Not available at this address\./);
+  assert.strictEqual(withCls(d.why, "notify-how").length, 1);
 });
 
 test("the page's origin never becomes markup: the row is built with text nodes, not innerHTML", () => {
@@ -1868,8 +1890,12 @@ test("blocked in the browser: the browser-by-browser steps and Check again; the 
   assert.strictEqual(cb.disabled, true);
   assert.strictEqual(cb.checked, false, "off, though the user had opted in: nothing can be sent");
   assert.ok(classesOf(why).includes("notify-block"));
-  const [para, list, again] = kids(why);
-  assert.strictEqual(para.textContent, "This browser has blocked notifications for this address. Only the browser can undo that:");
+  // UI simplify U13: one sentence, the steps behind "How to enable"; Check again stays in sight.
+  const [short, fold, again] = kids(why);
+  assert.strictEqual(short.textContent, "This browser has blocked notifications for this address.");
+  assert.strictEqual(kids(fold)[0].textContent, "How to enable");
+  const [para, list] = kids(fold).slice(1);
+  assert.strictEqual(para.textContent, "Only the browser can undo that:");
   const items = kids(list);
   assert.deepStrictEqual(items.map((li) => kids(li)[0].textContent), ["Chrome, Edge:", "Firefox:", "Safari:"]);
   assert.deepStrictEqual(items.map((li) => classesOf(kids(li)[0])), [["w-500"], ["w-500"], ["w-500"]], "the lead word is --fg 500, the rest muted");
@@ -1946,7 +1972,8 @@ test("no Notification at all: the secure page says the browser lacks it, and an 
   assert.strictEqual(classesOf(a.why).includes("notify-block"), false);
   const b = makeNotifyDom({ perm: "unsupported", secure: false, origin: "http://box.lan:9000", loopback: true });
   b.ctx.initNotifyToggle();
-  assert.match(b.why.textContent, /^Not available at this address\./);
+  assert.match(b.why.textContent, /^Not available: this page is not on https or localhost\./);
+  assert.match(b.why.textContent, /Not available at this address\./);
   assert.match(b.why.textContent, /open http:\/\/127\.0\.0\.1:9000\./);
 });
 
@@ -2007,7 +2034,7 @@ const sec = (d) => d.ctx.document.getElementById("alerts-section");
 const prefRows = (d) => withCls(sec(d), "notify-pref");
 const prefTitles = (d) => prefRows(d).map((r) => withCls(r, "t-md")[0].textContent);
 const prefBox = (d, name) => d.root.all((n) => n.dataset && n.dataset.pref === name)[0];
-const ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can’t be switched off (D10).";
+const ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can’t be switched off.";
 const SAFARI_NOTE = "Safari does not repaint the tab icon while a page is open, so there it stays the CuliBox logo in every state. The count in the tab title, the \u2713 for finished and the Offline prefix still show.";
 const CHIME_T = "Chime when a session is blocked on you";
 const CHIME_H = "A short sound from this tab, also in the background, once you have clicked anywhere on the page.";
@@ -2020,7 +2047,10 @@ test("the section is its own: h2 Alerts, the always-on note directly under it, t
   const d = makeNotifyDom({ perm: "granted", wanted: true });
   d.ctx.initNotifyToggle();
   const head = kids(sec(d))[0];
-  assert.deepStrictEqual(kids(head).map((n) => [n.tag, n.textContent]), [["h2", "Alerts"], ["p", ALWAYS_ON], ["p", SAFARI_NOTE]]);
+  assert.deepStrictEqual(kids(head).map((n) => [n.tag, n.textContent]), [["h2", "Alerts"], ["p", ALWAYS_ON]], "UI simplify U13: no Safari note outside Safari");
+  const safari = makeNotifyDom({ perm: "granted", wanted: true, ua: "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15" });
+  safari.ctx.initNotifyToggle();
+  assert.deepStrictEqual(kids(kids(sec(safari))[0]).map((n) => n.textContent), ["Alerts", ALWAYS_ON, SAFARI_NOTE]);
   assert.deepStrictEqual(classesOf(kids(head)[0]), ["section-title"]);
   assert.deepStrictEqual(classesOf(kids(sec(d))[1]), ["card", "alerts-card"]);
   assert.deepStrictEqual(rowLabels(d), ["Notifications", "Message text", "Sound"]);

@@ -1,7 +1,8 @@
 "use strict";
 
-// Settings › Health (#256, #130): the CuliBox, Host, Disks and Storage cards. What each line says is healthmodel.js's (pure);
-// this file builds the DOM, every server string as text (createElement / textContent, never markup), and runs the
+// Settings › Health (#256, #130). The phone has the CuliBox, Host, Disks and Storage cards; the desktop has what needs you on top,
+// then the rows Memory, CPU, CuliBox, Disks, Storage and a closed Details fold (renderHealthDesk). What each line says is
+// healthmodel.js's (pure); this file builds the DOM, every server string as text (createElement / textContent, never markup), and runs the
 // page's poll: GET /api/health every 5 s while the tab is shown and the browser tab is visible (each request renews
 // the server's lease, so nothing is sampled while nobody looks). shell.js calls loadHealth when the tab is shown and
 // healthLeave when it is left or Settings closes.
@@ -9,6 +10,7 @@
 const HEALTH_POLL_MS = 5000;
 const HL_DISKS_NOTE = "Low means under 10 % free (at least 5 GB, at most 20 GB). Every CuliBox page then shows a banner.";
 const HL_PRUNE_CMD = "culibox box setup -prune-local";
+const HL_FREE_DOC = "docs/INSTALL.md#free-disk-space";
 
 let healthTimer = null;
 let healthGen = 0; // bumped by healthLeave: an answer from an earlier poll paints nothing
@@ -172,9 +174,8 @@ function hlStorageNote(note) {
   return p;
 }
 
-function hlStorageCard(storage, nowMs) {
-  const m = storageModel(storage, nowMs);
-  const card = hlCard("hl-t-store", "Storage", m.when);
+// hlStorageBody: the sizes, the Docker block and the note of a storageModel result, into `card`.
+function hlStorageBody(card, m) {
   if (m.cells.length) card.appendChild(hlGrid(m.cells));
   const d = m.docker;
   if (d) {
@@ -186,16 +187,165 @@ function hlStorageCard(storage, nowMs) {
     }
   }
   card.appendChild(hlStorageNote(m.note));
+}
+
+function hlStorageCard(storage, nowMs) {
+  const m = storageModel(storage, nowMs);
+  const card = hlCard("hl-t-store", "Storage", m.when);
+  hlStorageBody(card, m);
   return card;
 }
 
-// renderHealth(root, data, nowMs): the cards for one GET /api/health answer ({snapshot, paths}) into root.
+// ---------------------------------------------------------------- desktop (UI simplify, slice E, U12)
+
+// hlFreeLink: the docs section on freeing disk space. `key` finds it again after a repaint.
+function hlFreeLink(key, button) {
+  const a = docsLinkEl("How to free space", HL_FREE_DOC);
+  if (button) a.className = "btn btn-sm docs-link";
+  a.setAttribute("data-hl-key", "free-" + key);
+  return a;
+}
+
+function hlProblem(p) {
+  const box = hlEl("div", "hl-prob is-" + p.kind);
+  if (typeof uiIcon === "function") box.appendChild(uiIcon("hard-drive", { size: 16 }));
+  const text = hlEl("div", "hl-v");
+  text.appendChild(hlEl("div", "hl-prob-title", p.title));
+  for (const line of p.body) text.appendChild(hlEl("div", "hl-sub", line));
+  if (p.next) text.appendChild(hlEl("div", "hl-sub", p.next));
+  if (p.pct !== null) text.appendChild(hlMeter(HL_LEVEL_METER[p.kind] || "meter", p.pct, p.pct + " % used"));
+  box.appendChild(text);
+  if (p.action === "free") box.appendChild(hlFreeLink(p.key, true));
+  if (p.action === "vm") {
+    const b = hlEl("button", "btn btn-sm", "Open VM folders");
+    b.setAttribute("type", "button");
+    b.setAttribute("data-hl-key", "vm-" + p.key);
+    b.onclick = () => { if (typeof selectSettingsTab === "function") selectSettingsTab("vmfolders"); };
+    box.appendChild(b);
+  }
+  return box;
+}
+
+// hlDiskItem: one disk inside the Disks row: its name, its path, then free of total with the chip and meter, or why not.
+function hlDiskItem(r) {
+  const item = hlEl("div", "hl-disk");
+  item.appendChild(hlEl("div", "hl-disk-name", r.label));
+  if (r.path) {
+    const p = hlEl("div", "hl-sub mono", r.path);
+    p.setAttribute("title", r.path);
+    item.appendChild(p);
+  }
+  if (r.sub) {
+    item.appendChild(hlEl("div", "hl-sub", r.sub));
+    return item;
+  }
+  const line = hlEl("div", "hl-line", r.line);
+  if (HL_LEVEL_CHIP[r.level]) line.append(document.createTextNode(" "), hlEl("span", HL_LEVEL_CHIP[r.level], r.level));
+  item.appendChild(line);
+  if (r.pct !== null) item.appendChild(hlMeter(HL_LEVEL_METER[r.level] || "meter", r.pct, r.pct + " % used"));
+  return item;
+}
+
+// hlDeskRows: the always-shown rows. Each source's age (or state) is under its own label.
+function hlDeskRows(snap, paths, nowMs, library) {
+  const list = hlEl("section", "hl-card hl-list");
+  list.setAttribute("aria-label", "This machine");
+  const add = (spec) => { const r = hlRow(spec); list.appendChild(r); return r; };
+  const subs = (...parts) => parts.filter(Boolean).join(" · ");
+
+  const host = hostModel(snap.host, nowMs);
+  const hostRow = (name) => host.rows.find((r) => r.k === name) || { k: name, v: "measuring…", sub: "" };
+  const mem = hostRow("Memory");
+  add(Object.assign({}, mem, { sub: subs(mem.sub, snap.host ? host.when : "") }));
+  const cpu = Object.assign({}, hostRow("CPU"));
+  const cpuPct = snap.host && hlPresent(snap.host.cpu_percent) ? Math.max(0, Math.min(100, Math.round(Number(snap.host.cpu_percent)))) : null;
+  if (cpuPct !== null) Object.assign(cpu, { pct: cpuPct, meter: cpuPct + " % of CPU used" });
+  add(cpu);
+
+  const cb = culiboxModel(snap, nowMs);
+  const all = cb.rows[1];
+  if (!all) add({ k: "CuliBox", v: "measuring…" });
+  else {
+    const row = add({ k: "CuliBox", sub: cb.when, v: all.v,
+      vsub: all.vsub ? "With everything it runs, including the agents of host sessions." : "" });
+    if (all.vsub) row.children[1].appendChild(hlEl("div", "hl-sub", all.vsub));
+  }
+  const vm = vmLine(snap.vm);
+  if (vm) add(vm);
+  const lib = hlLibraryRow(library);
+  if (lib) add(lib).querySelector("button").setAttribute("data-hl-key", "library");
+
+  const disks = (snap.disks) || [];
+  const diskRows = diskRowsModel(snap, paths);
+  const dr = add({ k: "Disks", sub: disks.length ? "checked " + hlAgo(disks[0].at, nowMs) : "", v: diskRows.length ? "" : "measuring…" });
+  for (const r of diskRows) dr.children[1].appendChild(hlDiskItem(r));
+
+  const store = storageModel(snap.storage, nowMs);
+  // With no sizes, the state ("measuring…", "could not be measured") is the value itself.
+  const sr = add({ k: "Storage", sub: store.cells.length ? store.when : "", v: store.cells.length ? "" : store.when });
+  hlStorageBody(sr.children[1], store);
+  sr.children[1].appendChild(hlFreeLink("storage", false));
+  return list;
+}
+
+// hlDetails: what a person cannot act on. Its title says when one of its numbers could not be read.
+function hlDetails(snap, nowMs, open) {
+  const cb = culiboxModel(snap, nowMs);
+  const load = hostModel(snap.host, nowMs).rows.find((r) => r.k === "Load");
+  const server = cb.rows[0], children = cb.rows[2];
+  const unread = (server && (server.vsub || /not measured|not counted/.test(server.v))) ||
+    (children && children.v.startsWith("unavailable")) || (load && load.v === "not measured");
+  const d = hlEl("details", "hl-card hl-details");
+  d.open = open;
+  const sum = hlEl("summary", "hl-head");
+  sum.setAttribute("data-hl-key", "details");
+  if (typeof uiIcon === "function") sum.appendChild(uiIcon("chevron-right", { size: 14 }));
+  sum.append(hlEl("span", "hl-title", "Details"), document.createTextNode(" "),
+    hlEl("span", "hl-sub", "server, load, child processes" + (unread ? " · some numbers could not be read" : "")));
+  d.appendChild(sum);
+  for (const r of [server, children, load]) if (r) d.appendChild(hlRow(r));
+  if (server) d.appendChild(hlEl("p", "hl-note", cb.note));
+  d.appendChild(hlEl("p", "hl-note", HL_DISKS_NOTE));
+  return d;
+}
+
+// renderHealthDesk: the desktop page. It is rebuilt every 5 s, so the fold, the keyboard focus and the scroll are carried over.
+function renderHealthDesk(root, snap, paths, nowMs, library) {
+  const scroller = root.parentElement;
+  const top = scroller ? scroller.scrollTop : 0;
+  const fold = root.querySelector("details.hl-details");
+  const active = document.activeElement;
+  const key = active && root.contains(active) ? active.getAttribute("data-hl-key") : null;
+
+  const parts = [];
+  const problems = healthProblems(snap, paths);
+  if (problems.length) {
+    const sec = hlEl("section", "hl-problems");
+    sec.setAttribute("aria-label", "Needs you");
+    for (const p of problems) sec.appendChild(hlProblem(p));
+    parts.push(sec);
+  }
+  parts.push(hlDeskRows(snap, paths, nowMs, library), hlDetails(snap, nowMs, !!(fold && fold.open)));
+  root.replaceChildren(...parts);
+
+  if (key) {
+    const again = root.querySelector('[data-hl-key="' + key + '"]');
+    if (again) again.focus({ preventScroll: true });
+  }
+  if (scroller) scroller.scrollTop = top;
+}
+
+// renderHealth(root, data, nowMs): one GET /api/health answer ({snapshot, paths}) into root.
 function renderHealth(root, data, nowMs) {
   const snap = (data && data.snapshot) || {};
   const paths = (data && data.paths) || {};
   // The count on the Library nav item follows the same answer as the Library row, so the tab and the chip never disagree.
   const lib = data && data.library;
   if (lib && typeof libuSetCount === "function") libuSetCount({ on: lib.on, offers: lib.offers });
+  if (typeof drawerDesktop === "function" && drawerDesktop()) {
+    renderHealthDesk(root, snap, paths, nowMs, data && data.library);
+    return;
+  }
   root.replaceChildren(hlCuliboxCard(snap, nowMs, data && data.library), hlHostCard(snap.host, nowMs), hlDisksCard(snap, paths, nowMs),
     hlStorageCard(snap.storage, nowMs));
 }

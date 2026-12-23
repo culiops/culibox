@@ -644,7 +644,7 @@ func TestMainWiresToolGuardBeforeAnySession(t *testing.T) {
 		`mgr\.SetClone\(h\)`,
 		`tools\.use\(&toolPlaces\{`,
 		`wireFolderSpawn\(mgr, libStore, tools\)`,
-		`mgr\.Reconcile\(\)`,
+		`restoreSessions\(mgr, `, // which calls Reconcile
 		`seedBoxedRegistry\(boxedReg`,
 		`recordBoxedProfiles\(boxedReg`,
 		`startApps\(appsDeps`,

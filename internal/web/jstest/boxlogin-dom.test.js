@@ -16,6 +16,10 @@ const SRC = fs.readFileSync(path.join(STATIC, "boxlogin.js"), "utf8");
 
 const ID = "ACCT_CLAUDE_BOX_TOKEN";
 const DEFAULT = { name: "default", default: true, login_state: "logged_in" };
+const TOKEN_URL = "/api/accounts/default/token";
+const SIGNIN = "Sign in with the Claude account you use in your terminal.";
+const savedOn = (name) => "This token is saved on the " + name + " account.";
+const MOVED = "Nothing was saved: the accounts changed while this form was open. Paste the token again.";
 
 // One page. `script` maps "METHOD path" to a result or a function (a thrown value rejects); an unlisted call answers null.
 function page(over) {
@@ -25,11 +29,11 @@ function page(over) {
   const ls = {};
   const box = {
     document: doc, console, Date, JSON, Promise, Array, Object,
-    calls: [], log: [], saved: [], asked: [], script: {}, answers: [],
+    calls: [], log: [], saved: [], script: {},
     storeState: { initialized: true }, credView: null, accountsCache: [DEFAULT],
     localStorage: { getItem: (k) => (k in ls ? ls[k] : null), setItem: (k, v) => { ls[k] = String(v); } },
     ls,
-    acctTokenId: accountsJs.acctTokenId, acctPutBody: accountsJs.acctPutBody,
+    acctTokenId: accountsJs.acctTokenId, acctPutBody: accountsJs.acctPutBody, acctCanonical: accountsJs.acctCanonical,
     spawnChoicesRead: spawnformJs.spawnChoicesRead, spawnChoicesRecord: spawnformJs.spawnChoicesRecord, spawnCarryPlan: spawnformJs.spawnCarryPlan,
     SPAWN_CHOICES_KEY: spawnformJs.SPAWN_CHOICES_KEY,
     api: async (p, o) => {
@@ -59,7 +63,7 @@ function page(over) {
     },
     fetchAccounts: async () => { box.log.push("fetchAccounts"); return true; },
     refreshStore: async () => { box.log.push("refreshStore"); },
-    askPrompt: async (o) => { box.asked.push(o); return box.answers.length ? box.answers.shift() : null; },
+    refreshProfilesQuiet: async () => { box.log.push("refreshProfilesQuiet"); },
   };
   Object.assign(box, over || {});
   vm.createContext(box);
@@ -136,96 +140,128 @@ test("no store and the store details cannot be read: an error line, not a store 
   assert.strictEqual(all(host, "input").length, 0);
 });
 
-test("claude-box is made with its token: the value, then the account naming it; no profile is written", async () => {
+test("no claude-box: the token goes on default, in one request; no account is made and no profile written", async () => {
   const box = page();
   const host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
   await paste(box, host, "tok-1");
-  assert.deepStrictEqual(writes(box), [
-    ["PUT", "/api/store/values/" + ID, { value: "tok-1" }],
-    ["POST", "/api/accounts", { name: "claude-box", provider: "claude", token_secret: ID }],
-  ]);
+  assert.deepStrictEqual(writes(box), [["PUT", TOKEN_URL, { value: "tok-1" }]]);
   assert.ok(!box.calls.some((c) => c[1].startsWith("/api/profiles")), "no profile is written");
   assert.strictEqual(field(host).value, "");
   assert.ok(box.log.includes("fetchAccounts") && box.log.includes("refreshStore"));
-  assert.deepStrictEqual(box.saved, ["claude-box"]);
+  assert.ok(box.log.includes("refreshProfilesQuiet"), "box_claude_credential comes from the profile list: it is read again");
+  assert.deepStrictEqual(box.saved, ["default"]);
   assert.deepStrictEqual(box.ls, {}, "nothing remembered without rememberFor");
 });
 
-test("an existing claude-box: reused when shaped, linked when it has no token, asked a new name otherwise", async () => {
-  const cb = { name: "claude-box", provider: "claude" };
+test("account \"default\" (the default row's Replace) saves on default even beside claude-box", async () => {
+  const box = page({ accountsCache: [DEFAULT, { name: "claude-box", provider: "claude", token_secret: ID }] });
+  const host = await mounted(box, { account: "default", onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-1");
+  assert.deepStrictEqual(writes(box), [["PUT", TOKEN_URL, { value: "tok-1" }]]);
+  assert.deepStrictEqual(box.saved, ["default"]);
+});
 
-  let box = page({ accountsCache: [DEFAULT, { ...cb, token_secret: ID }] });
-  let host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
-  await paste(box, host, "tok-2");
-  assert.deepStrictEqual(writes(box), [["PUT", "/api/store/values/" + ID, { value: "tok-2" }]]);
-  assert.deepStrictEqual(accountCalls(box).filter((c) => c[0] !== "GET"), []);
-  assert.deepStrictEqual(box.saved, ["claude-box"]);
+test("the claude-box account init made, not combined, keeps the token, whatever its tick", async () => {
+  for (const inherit of [false, true]) {
+    for (const forAccount of [undefined, "default", "claude-box"]) {
+      const box = page({ accountsCache: [DEFAULT, { name: "work", provider: "claude" }, { name: "claude-box", provider: "claude", token_secret: ID, inherit_personal: inherit }] });
+      const host = await mounted(box, { forAccount, onSaved: (n) => box.saved.push(n) });
+      await paste(box, host, "tok-2");
+      assert.deepStrictEqual(writes(box), [["PUT", "/api/store/values/" + ID, { value: "tok-2" }]], inherit + " " + forAccount);
+      assert.deepStrictEqual(box.saved, ["claude-box"]);
+    }
+  }
+});
 
-  box = page({ accountsCache: [DEFAULT, { ...cb, token_secret: "" }] });
-  host = await mounted(box, {});
-  await paste(box, host, "tok-3");
-  assert.deepStrictEqual(writes(box), [
-    ["PUT", "/api/store/values/" + ID, { value: "tok-3" }],
-    ["PUT", "/api/accounts/claude-box", { token_secret: ID, inherit_personal: false }],
-  ]);
+test("a claude-box init did not make, or one no longer listed (combined), leaves the token to default", async () => {
+  for (const cb of [{ token_secret: "MY_TOKEN" }, { token_secret: "" }, { token_secret: ID, provider: "codex" }, null]) {
+    const box = page({ accountsCache: cb ? [DEFAULT, { name: "claude-box", provider: "claude", ...cb }] : [DEFAULT] });
+    // A project can still store "claude-box" once it is combined: no such account is listed, so it is default.
+    const host = await mounted(box, { forAccount: cb ? undefined : "claude-box", onSaved: (n) => box.saved.push(n) });
+    await paste(box, host, "tok-2");
+    assert.deepStrictEqual(writes(box), [["PUT", TOKEN_URL, { value: "tok-2" }]], JSON.stringify(cb));
+    assert.deepStrictEqual(box.saved, ["default"]);
+  }
+});
 
-  const personal = { ...cb, inherit_personal: true, token_secret: "" };
-  box = page({ accountsCache: [DEFAULT, personal] });
-  box.answers.push("box-2");
-  host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
-  await paste(box, host, "tok-4");
-  assert.strictEqual(box.asked.length, 1);
-  assert.deepStrictEqual(
-    { title: box.asked[0].title, label: box.asked[0].label, placeholder: box.asked[0].placeholder, confirmLabel: box.asked[0].confirmLabel },
-    { title: "Name the token account", label: "Name", placeholder: "claude-box-2", confirmLabel: "Create" });
-  assert.ok(box.asked[0].body.includes("An account named claude-box already exists"));
-  assert.deepStrictEqual(writes(box), [
-    ["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-4" }],
-    ["POST", "/api/accounts", { name: "box-2", provider: "claude", token_secret: "ACCT_BOX_2_TOKEN" }],
-  ]);
-  assert.deepStrictEqual(box.saved, ["box-2"]);
-
-  box = page({ accountsCache: [DEFAULT, personal] });
-  box.answers.push(null);
-  host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
-  await paste(box, host, "tok-5");
-  assert.deepStrictEqual(writes(box), [], "a dismissed name sends nothing");
-  assert.strictEqual(field(host).value, "");
-  assert.deepStrictEqual(box.saved, []);
-
-  // An account this flow made earlier under another name is reused by that name, linked when it has no token.
-  for (const [ts, expectWrites] of [
-    ["ACCT_BOX_2_TOKEN", [["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-7" }]]],
-    ["", [["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-7" }], ["PUT", "/api/accounts/box-2", { token_secret: "ACCT_BOX_2_TOKEN", inherit_personal: false }]]],
+test("a project on another named account: the token goes on that account, its own store id written and linked, no account made", async () => {
+  const made = { name: "claude-box", provider: "claude", token_secret: ID };
+  const link = ["PUT", "/api/accounts/work", { token_secret: "ACCT_WORK_TOKEN", inherit_personal: false }];
+  for (const [label, patch, others, expectLink] of [
+    ["no token yet", {}, [], true],
+    ["its own token already linked", { token_secret: "ACCT_WORK_TOKEN" }, [], false],
+    ["beside the claude-box init made", {}, [made], true],
   ]) {
-    box = page({ accountsCache: [DEFAULT, personal, { name: "box-2", provider: "claude", token_secret: ts }] });
-    box.answers.push("box-2");
-    host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
-    await paste(box, host, "tok-7");
-    assert.deepStrictEqual(writes(box), expectWrites, "reused box-2 with token_secret " + JSON.stringify(ts));
-    assert.deepStrictEqual(box.saved, ["box-2"]);
-    assert.strictEqual(alertText(host), "");
+    const box = page({ accountsCache: [DEFAULT, { name: "work", provider: "claude", login_state: "logged_in", ...patch }, ...others] });
+    const host = await mounted(box, { forAccount: "work", rememberFor: "claude", onSaved: (n) => box.saved.push(n) });
+    await paste(box, host, "tok-2");
+    const value = ["PUT", "/api/store/values/ACCT_WORK_TOKEN", { value: "tok-2" }];
+    assert.deepStrictEqual(writes(box), expectLink ? [value, link] : [value], label);
+    assert.deepStrictEqual(box.saved, ["work"], label);
+    assert.strictEqual(JSON.parse(box.ls[spawnformJs.SPAWN_CHOICES_KEY]).profiles.claude.account, "work", label);
   }
-  // But one set up another way (a token under a different id, or the personal login) is still refused.
-  for (const other of [{ token_secret: "MY_TOKEN" }, { inherit_personal: true }]) {
-    box = page({ accountsCache: [DEFAULT, personal, { name: "box-2", provider: "claude", ...other }] });
-    box.answers.push("box-2");
-    host = await mounted(box, {});
-    await paste(box, host, "tok-8");
-    assert.deepStrictEqual(writes(box), [], "box-2 set up another way");
-    assert.ok(alertText(host).includes("set up another way"));
-  }
+});
 
-  // A name that would land on another account's token, or that the server would refuse, sends nothing either.
-  for (const bad of ["claude-box", "default", "Work Box", ""]) {
-    box = page({ accountsCache: [DEFAULT, personal] });
-    box.answers.push(bad);
-    host = await mounted(box, {});
-    await paste(box, host, "tok-6");
-    assert.deepStrictEqual(writes(box), [], "refused name " + JSON.stringify(bad));
-    assert.notStrictEqual(alertText(host), "");
-    assert.strictEqual(field(host).value, "");
+test("a new install, and a project account that is not a claude one, save on default", async () => {
+  for (const [forAccount, accounts] of [[undefined, [DEFAULT]], ["default", [DEFAULT]], ["cx", [DEFAULT, { name: "cx", provider: "codex" }]]]) {
+    const box = page({ accountsCache: accounts });
+    const host = await mounted(box, { forAccount });
+    await paste(box, host, "tok-2");
+    assert.deepStrictEqual(writes(box), [["PUT", TOKEN_URL, { value: "tok-2" }]], String(forAccount));
   }
+});
+
+test("the accounts changed between opening the form and saving: nothing is sent, and the redrawn form says where it goes now", async () => {
+  const made = { name: "claude-box", provider: "claude", token_secret: ID };
+  const work = { name: "work", provider: "claude" };
+  for (const [opts, before, after, then, writesThen] of [
+    [{}, [DEFAULT], [DEFAULT, made], savedOn("claude-box"), "/api/store/values/" + ID],
+    [{}, [DEFAULT, made], [DEFAULT], SIGNIN, TOKEN_URL],
+    [{ forAccount: "work" }, [DEFAULT, work], [DEFAULT], SIGNIN, TOKEN_URL],
+    [{ forAccount: "work" }, [DEFAULT], [DEFAULT, work], savedOn("work"), "/api/store/values/ACCT_WORK_TOKEN"],
+  ]) {
+    const box = page({ accountsCache: before });
+    box.fetchAccounts = async () => { box.accountsCache = after; return true; };
+    const host = await mounted(box, Object.assign({ onSaved: (n) => box.saved.push(n), rememberFor: "claude" }, opts));
+    const old = field(host);
+    await paste(box, host, "tok-3");
+    assert.deepStrictEqual(writes(box), [], then);
+    assert.deepStrictEqual(box.saved, []);
+    assert.deepStrictEqual(box.ls, {});
+    assert.strictEqual(alertText(host), MOVED);
+    assert.strictEqual(old.value, "");
+    assert.notStrictEqual(field(host), old, "the form is drawn again");
+    assert.ok(!field(host).value);
+    assert.ok(host.textContent.includes(then), host.textContent);
+    await paste(box, host, "tok-4");
+    assert.strictEqual(writes(box)[0][1], writesThen);
+  }
+});
+
+test("the accounts cannot be read on Save: nothing is sent and the form says so", async () => {
+  const box = page({ accountsCache: [DEFAULT] });
+  box.fetchAccounts = async () => false;
+  const host = await mounted(box, { onSaved: (n) => box.saved.push(n), rememberFor: "claude" });
+  await paste(box, host, "tok-5");
+  assert.deepStrictEqual(writes(box), []);
+  assert.deepStrictEqual(box.saved, []);
+  assert.deepStrictEqual(box.ls, {});
+  assert.strictEqual(alertText(host), "Nothing was saved: the accounts could not be read. Paste the token and try again.");
+  assert.strictEqual(field(host).value, "");
+  assert.strictEqual(button(host, "Save token").disabled, false);
+});
+
+test("the redrawn form takes focus, and its alert is filled only once it is in the page", async () => {
+  const box = page({ accountsCache: [DEFAULT] });
+  box.fetchAccounts = async () => { box.accountsCache = [DEFAULT, { name: "claude-box", provider: "claude", token_secret: ID }]; return true; };
+  const host = await mounted(box, {});
+  const atInsert = [];
+  const replace = host.replaceChildren.bind(host);
+  host.replaceChildren = (...kids) => { replace(...kids); atInsert.push(alertText(host)); };
+  await paste(box, host, "tok-6");
+  assert.deepStrictEqual(atInsert, [""], "an alert that arrives already filled is not read out");
+  assert.strictEqual(alertText(host), MOVED);
+  assert.strictEqual(box.document.activeElement, field(host));
 });
 
 test("opts.account puts the token on that account", async () => {
@@ -247,7 +283,7 @@ test("rememberFor writes the remembered account and keeps the profile's other ch
   let host = await mounted(box, { rememberFor: "claude" });
   await paste(box, host, "tok-8");
   const got = JSON.parse(box.ls[key]);
-  assert.strictEqual(got.profiles.claude.account, "claude-box");
+  assert.strictEqual(got.profiles.claude.account, "default");
   assert.deepStrictEqual(got.profiles.claude.options, { model: "opus" });
 
   box = page();
@@ -264,21 +300,22 @@ test("an empty paste sends nothing; a refused save shows the server's words as t
   assert.strictEqual(alertText(host), "Paste the token first.");
   assert.deepStrictEqual(box.calls.filter((c) => c[0] !== "GET"), []);
 
-  box.script["PUT /api/store/values/" + ID] = Object.assign(new Error("store is locked"), { code: "locked", status: 423 });
+  box.script["PUT " + TOKEN_URL] = Object.assign(new Error("store is locked"), { code: "locked", status: 423 });
   await paste(box, host, "<b>tok</b>");
   assert.strictEqual(alertText(host), "Saving the token failed: store is locked");
   assert.deepStrictEqual(box.saved, []);
   assert.strictEqual(field(host).value, "");
   assert.ok(button(host, "Save token") && !button(host, "Save token").disabled, "the form stays, usable again");
-  assert.deepStrictEqual(writes(box).map((c) => c[0] + " " + c[1]), ["PUT /api/store/values/" + ID]);
+  assert.deepStrictEqual(writes(box).map((c) => c[0] + " " + c[1]), ["PUT " + TOKEN_URL]);
 
-  // The value is stored but the account step is refused: said so, the field still empty.
-  box.script["PUT /api/store/values/" + ID] = null;
-  box.script["POST /api/accounts"] = Object.assign(new Error("name taken"), { status: 409 });
-  await paste(box, host, "tok-10");
-  assert.strictEqual(alertText(host), "The token is stored, but the account could not be created: name taken");
-  assert.strictEqual(field(host).value, "");
-  assert.deepStrictEqual(box.saved, []);
+  // A named account: the value is stored but the link is refused. Said so, the field still empty.
+  const other = page({ accountsCache: [DEFAULT, { name: "work", provider: "claude" }] });
+  const form = await mounted(other, { forAccount: "work", onSaved: (n) => other.saved.push(n) });
+  other.script["PUT /api/accounts/work"] = Object.assign(new Error("name taken"), { status: 409 });
+  await paste(other, form, "tok-10");
+  assert.strictEqual(alertText(form), 'The token is stored, but it could not be linked to "work": name taken');
+  assert.strictEqual(field(form).value, "");
+  assert.deepStrictEqual(other.saved, []);
 });
 
 test("the form: a password field set like the account row's, the help line with its <code>, Save, Cancel only when asked", async () => {
@@ -295,6 +332,7 @@ test("the form: a password field set like the account row's, the help line with 
   assert.strictEqual(code[0].textContent, "claude setup-token");
   assert.ok(host.textContent.includes("On a machine with no browser, run it on your laptop and paste the result here."));
   assert.ok(!host.textContent.includes("`"));
+  assert.ok(host.textContent.includes("prints a token. " + SIGNIN + " On a machine"), "the default path says whose account to use");
   assert.ok(button(host, "Save token"));
   assert.strictEqual(button(host, "Cancel"), undefined);
 
@@ -311,7 +349,46 @@ test("the form: a password field set like the account row's, the help line with 
   await tick();
   await tick();
   assert.ok(prevented);
-  assert.strictEqual(writes(box)[0][1], "/api/store/values/" + ID);
+  assert.strictEqual(writes(box)[0][1], TOKEN_URL);
+});
+
+test("the help line says whose token it is: the sign-in sentence for default, else the account's name", async () => {
+  const made = { name: "claude-box", provider: "claude", token_secret: ID };
+  const work = { name: "work", provider: "claude" };
+  for (const [opts, accounts, said] of [
+    [{}, [DEFAULT], SIGNIN],
+    [{ account: "default" }, [DEFAULT, made], SIGNIN],
+    [{ forAccount: "default" }, [DEFAULT], SIGNIN],
+    [{ forAccount: "claude-box" }, [DEFAULT], SIGNIN],
+    [{}, [DEFAULT, made], savedOn("claude-box")],
+    [{ account: "claude-box" }, [DEFAULT, made], savedOn("claude-box")],
+    [{ account: "work" }, [DEFAULT, work], savedOn("work")],
+    [{ forAccount: "work" }, [DEFAULT, work], savedOn("work")],
+  ]) {
+    const host = await mounted(page({ accountsCache: accounts }), opts);
+    const text = host.textContent;
+    assert.ok(text.includes("prints a token. " + said + " On a machine"), JSON.stringify(opts) + " " + text);
+    assert.strictEqual(text.includes(SIGNIN), said === SIGNIN, JSON.stringify(opts));
+  }
+  const box = page({ script: { ["PUT " + TOKEN_URL]: new Error("could not save") } });
+  box.ls[spawnformJs.SPAWN_CHOICES_KEY] = JSON.stringify({ v: 1, profiles: {} });
+  const host = await mounted(box, { rememberFor: "claude" });
+  await paste(box, host, "tok-secret");
+  assert.ok(!host.textContent.includes("tok-secret") && !JSON.stringify(box.ls).includes("tok-secret"));
+  assert.ok(box.calls.every((c) => !c[1].includes("tok-secret")), "never in a URL");
+  assert.strictEqual(field(host).value, "");
+});
+
+test("closing the dialog the form sits in empties the field", async () => {
+  const box = evPage();
+  const dialog = box.document.createElement("dialog");
+  const host = box.document.createElement("div");
+  dialog.appendChild(host);
+  host.closest = (sel) => (sel === "dialog" ? dialog : null);
+  await box.boxLoginMount(host, {});
+  field(host).value = "tok-12";
+  dialog.dispatchEvent({ type: "close" });
+  assert.strictEqual(field(host).value, "");
 });
 
 test("boxLoginNow reads the stored choice and the account list", () => {

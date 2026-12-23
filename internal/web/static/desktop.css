@@ -466,6 +466,13 @@
   .ph-shell[hidden] { display: none; }
   /* The button holds its words and the plus glyph: wide shows the words, the compact rule below swaps them. */
   .ph-sh-i { display: none; }
+  /* Shells N (#482): the same button while running shells are not on screen, its count in a raised chip, and the arrow beside
+     it, which opens the menu. Neutral: hidden shells ask for nothing, and amber means "needs you". */
+  .ph-shn {
+    padding: 0 5px; font: var(--w-medium) var(--t-xs)/16px var(--font-ui); font-variant-numeric: tabular-nums;
+    background: var(--raise); border-radius: var(--r-chip);
+  }
+  .ph-sh-more { flex: none; margin-left: -2px; }
   /* ⋯ ⛶ × keep their 24px at all times and only fade in while the header is hovered or holds focus,
      so the pointer entering never moves the header (F18: the meta's room is the same in or out).
      No pointer-events while they are invisible, so a click cannot land on an icon nobody sees;
@@ -551,6 +558,32 @@
      columns at 701px. */
   @container (max-width: 210px) {
     .ph-shell { display: none; }
+  }
+  /* Shells N is wider than + Shell, so while it is drawn each step above comes that much earlier (.ph-shells: the button exists
+     only then, and a pane this narrow draws it with no arrow). The words with their count take about 18px more than "+ Shell",
+     the glyph with its count about 10px more than the plus, and a two-figure count 7px on top. */
+  @container (max-width: 554px) {
+    .cell-bar:has(.ph-shells) .ph-sep { display: none; }
+    .cell-bar:has(.ph-shells) .ph-tab, .cell-bar:has(.ph-shells) .ph-files { padding: 0 5px; }
+    .ph-shells { font-size: 0; padding: 0 5px; gap: 3px; }
+    .ph-shells .ph-sh-i { display: block; }
+    .ph-shells .ph-shn { padding: 0; background: transparent; }
+  }
+  @container (max-width: 464px) {
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 438px) {
+    .cell-bar:has(.ph-shells) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 330px) {
+    .cell-bar:has(.ph-shells) .ph-tabs, .cell-bar:has(.ph-shells) .ph-files { display: none; }
+  }
+  @container (max-width: 228px) {
+    .ph-shells { display: none; }
   }
   /* The tier chip's glyph costs the name 14px (11 + the 3px gap). In a pane under 262px (243px of content box) with the tab
      switcher, that is where "agent-box ▾ · 2" ellipsized where it did not before (measured 227-255px). The chip's word still names the tier;
@@ -754,9 +787,10 @@
     flex: 0 0 var(--dr-tree, 35%); min-width: 0; min-height: 0;
     display: flex; flex-direction: column; border-left: 1px solid var(--line);
   }
-  /* Zero net width (the negative margins): it straddles the explorer's border. */
+  /* Zero net width (the negative margins): it straddles the explorer's border. Above Monaco's diff overview (z-index 9, its
+     viewport 10), which in Changes would cover the half of it that lies over the editor. */
   .dr-split {
-    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 2;
+    flex: none; width: 7px; margin: 0 -3px 0 -4px; position: relative; z-index: 11;
     cursor: col-resize; touch-action: none;
   }
   /* Narrow dock: the explorer is folded to a 36px icon strip (Explorer, Changes with a count, Go to file); the column
@@ -768,6 +802,8 @@
     background: var(--panel); border-left: 1px solid var(--line); color: var(--muted);
   }
   .dr-strip .btn { position: relative; flex: none; }
+  /* New file writes into the tree's root: none on a read-only one, and none while the session's folder is not the one shown. */
+  #drawer-strip-newfile[hidden], #drawer[data-noroot="1"] #drawer-strip-newfile { display: none; }
   .dr-count {
     position: absolute; right: 0; bottom: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
     background: var(--accent); color: var(--on-fill); font: var(--w-semibold) var(--t-xs)/14px var(--font-ui); text-align: center;
@@ -813,10 +849,11 @@
   #drawer-goto-in:placeholder-shown { padding-right: 56px; }
   .dr-goto .btn { flex: none; }
   #dock-newfile[hidden] { display: none; }
-  /* The explorer column the folded strip opened is transient (Esc folds it): its top row carries a visible fold control,
-     drawn only then (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
-  #drawer-tree-fold { display: none; flex: none; }
-  #drawer[data-tree-open="1"] #drawer-tree-fold { display: inline-flex; }
+  /* The explorer beside an editor folds with a control in its top row (#483). With no file open (data-only) the explorer is
+     the whole dock, which the dock's own Close puts away, so there the control is drawn only for a column the folded strip
+     opened for the moment (app.js paintDrawerLayout sets data-tree-open). The chevron and bar point at the strip's edge. */
+  #drawer-tree-fold { flex: none; }
+  #drawer[data-only="1"]:not([data-tree-open="1"]) #drawer-tree-fold { display: none; }
   #drawer-goto-in {
     flex: 1 1 auto; min-width: 0; width: 100%; box-sizing: border-box; padding: 4px 7px; font: var(--t-sm) var(--font-ui);
     color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl);
@@ -852,9 +889,9 @@
     background: var(--panel); border: 1px solid var(--line); box-shadow: 0 8px 20px #0009;
   }
   #drawer-goto-list[hidden] { display: none; }
-  /* No root, no field: only the fold control stays, and only while the column is the strip's transient open. */
+  /* No root, no field: only the fold control stays, where it is drawn at all. */
   #drawer[data-noroot="1"] .dr-goto > :not(#drawer-tree-fold) { display: none; }
-  #drawer[data-noroot="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
+  #drawer[data-noroot="1"][data-only="1"]:not([data-tree-open="1"]) .dr-goto { display: none; }
   #drawer[data-noroot="1"] #drawer-tree-fold { margin-left: auto; }
   /* --- the explorer's Changes section and root header (spec 5.4) -------------------------------------------- */
   /* The section sits between the top row and the tree and is as tall as its rows, up to 45% of the column, then its list
@@ -1098,6 +1135,7 @@
   /* A tab's body: a line saying why the file is read-only (only then), the editor, and the status bar. The Monaco element is the
      dock's one shared editor: it is moved into the shown tab's .dk-ed-body and fills it (Monaco lays itself out on resize). */
   .dk-ed { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .dk-ed:focus { outline: none; } /* holds the keyboard while its file loads, or when it could not be read (focusReader) */
   .dk-ed-note { flex: none; padding: 3px 10px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); font: var(--t-xs)/var(--lh-xs) var(--font-ui); overflow-wrap: anywhere; }
   .dk-ed-note[hidden], .dk-sb[hidden], .dk-vact[hidden] { display: none; }
   .dk-ed-body { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
@@ -2805,6 +2843,8 @@
   #page-host > #settings-modal.as-page > #settings .alerts-card .alerts-col > #notify-why.notify-block > * { margin: 0; }
   #page-host > #settings-modal.as-page > #settings .alerts-card .alerts-col > #notify-why:empty { display: none; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-how { display: flex; flex-direction: column; gap: var(--sp-2); }
+  #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-enable > summary { cursor: pointer; color: var(--accent); }
+  #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-enable > :not(summary) { margin: var(--sp-3) 0 0; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .notify-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-why .btn.btn-sm { padding: 0 8px; border-radius: var(--r-chip); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page > #settings .alerts-card #notify-more { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
@@ -2920,6 +2960,29 @@
   #health .hl-cell .muted { color: var(--muted); }
   #health .hl-subhead { display: flex; align-items: baseline; gap: var(--sp-2); padding: 12px var(--sp-4) 0; border-top: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
   #health .hl-subhead .hl-sub { font-weight: 400; }
+  /* UI simplify U12 (healthtab.js renderHealthDesk): what needs you on top, amber (a critical disk keeps its red title and meter), the
+     rows with a narrower label column, and the closed Details fold, its chevron before the title. */
+  #health .hl-problems { display: flex; flex-direction: column; gap: var(--sp-2); }
+  #health .hl-prob { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-card); background: var(--amber-tint); color: var(--fg); }
+  #health .hl-prob > .ui-icon { flex: none; color: var(--amber); }
+  #health .hl-prob > .hl-v { flex: 1 1 200px; overflow-wrap: anywhere; } /* the button goes under it in a narrow window */
+  #health .hl-prob > .btn { flex: none; text-decoration: none; }
+  #health .hl-prob > a.docs-link { display: inline-flex; }
+  #health .hl-prob-title { font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #health .hl-prob.is-critical .hl-prob-title { color: var(--red); }
+  #health :is(.hl-list, .hl-details) .hl-row { grid-template-columns: clamp(84px, 22%, 150px) minmax(0, 1fr); }
+  #health .hl-list .hl-v { overflow-wrap: anywhere; }
+  #health .hl-disk + .hl-disk { margin-top: var(--sp-3); }
+  #health .hl-list .hl-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding: var(--sp-1) 0; }
+  #health .hl-list .hl-note { padding: var(--sp-2) 0 var(--sp-1); }
+  #health .hl-list .hl-subhead { padding: var(--sp-3) 0 0; }
+  #health .hl-list .hl-subhead > :first-child { flex: none; }
+  #health .hl-details > summary { align-items: center; list-style: none; cursor: pointer; border-bottom: 0; }
+  #health .hl-details > summary::-webkit-details-marker { display: none; }
+  #health .hl-details { overflow: visible; } /* the card clips otherwise, and the summary's focus ring sits outside it */
+  #health .hl-details[open] > summary { border-bottom: 1px solid var(--line); }
+  #health .hl-details > summary > .ui-icon { flex: none; }
+  #health .hl-details[open] > summary > .ui-icon { transform: rotate(90deg); }
 
   /* Credentials as tables (S4, pg-2; frame M2.3, digest-design §B4): the store strip, then one
      kit card per provider. Colour roles (D23): amber = needs you (a locked or unavailable store, a write probe not
@@ -3098,19 +3161,36 @@
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-x > td { padding: 0; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-ex > * { margin: 0 16px 12px; }
 
-  /* Stored values (§B4 `.m2-fold`): one row, not a card: the ghost toggle (chevron, name), the count chip, the muted line.
+  /* Stored values and From config.json: a card as wide as the others (UI simplify E), closed to one row: the ghost toggle
+     (chevron, name), the count chip, the muted line.
      The chevron is the frame's glyph › in a span (credChevron), 12px, in the ghost button's muted (--fg on hover, with the
      label), its own inline-block box so the quarter turn when open applies (a transform does not apply to an inline box);
-     no ::before. The body is what the frame leaves undrawn: a panel under the row, its list's labels sentence-case (F17). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold { gap: 8px; padding: 0 2px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h { display: flex; align-items: center; gap: 8px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-chev { display: inline-block; font-size: var(--t-sm); line-height: 1; }
+     no ::before. The body is the rest of the card, its list's labels sentence-case (F17). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold { gap: 0; border-radius: var(--r-card); background: var(--panel); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 16px 6px 8px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h > .vfold-t { gap: 8px; padding: 0 8px; font-size: var(--t-md); color: var(--fg); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-chev { display: inline-block; font-size: var(--t-lg); line-height: 1; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-t[aria-expanded="true"] .vfold-chev { transform: rotate(90deg); }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border-radius: var(--r-card); background: var(--panel); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b[hidden] { display: none; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b > .link { align-self: flex-start; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b .sv.head { font-size: var(--t-sm); letter-spacing: 0; text-transform: none; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b .hint { margin: 0; }
+  /* "From config.json" in its fold: the note over the two-column table, edge to edge like the card it was. */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] > .vfold-b { gap: 0; padding: 4px 0; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b > .ctab-note-top { padding: 8px 16px 10px; border-bottom: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] .ctab { table-layout: fixed; width: 100%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold[data-group="legacy"] .ctab col { width: 50%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-fold-bad { color: var(--red); }
+  /* "Not set up yet": one card, one line per empty kind: its name and help, Add at the right. */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset { display: flex; flex-direction: column; gap: 8px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset > h2 { margin: 4px 4px 0; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset > .hint { margin: 0 4px; color: var(--muted); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-list { background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-row + .cred-unset-row { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-t { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-unset-t > b { font-weight: var(--w-medium); }
   /* The card's room is #creds-body (the window minus the sidebar, the nav and the
      padding), which is 178px at 701px; the drawer's body, #cred-drawer-body, is a
      container the same way. app.css stacks a card in one column only for a
@@ -3147,6 +3227,26 @@
   #page-host > #settings-modal.as-page #library .ctab tbody.crow td.lib-copied { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .c-sub .chip { margin-left: 6px; font-family: var(--font-ui); vertical-align: 1px; }
 
+  /* The From column is gone when every row is CuliBox's (the head says it): Name, Version, On in, Actions. On in wraps. */
+  #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(1) { width: 43%; }
+  #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(2) { width: 14%; }
+  #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(3) { width: 23%; }
+  #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(4) { width: 20%; }
+  #page-host > #settings-modal.as-page #library .ctab.lib-nofrom td:nth-child(3) { white-space: normal; }
+  #page-host > #settings-modal.as-page #library .lib-from { min-width: 0; font-weight: 400; }
+  /* One line for the kinds with nothing in them, Add at the right; the Add menu opens under its trigger, right-aligned. */
+  #page-host > #settings-modal.as-page #library .ctab-sec.lib-none { overflow: visible; }
+  #page-host > #settings-modal.as-page #library .lib-none-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; }
+  #page-host > #settings-modal.as-page #library .lib-none-t { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+  #page-host > #settings-modal.as-page #library .lib-addmenu { position: relative; }
+  #page-host > #settings-modal.as-page #library .lib-addmenu > .menu { position: absolute; z-index: 30; top: calc(100% + var(--sp-1)); right: 0; }
+  #page-host > #settings-modal.as-page #library .lib-none .lib-addmenu > .menu { top: auto; bottom: calc(100% + var(--sp-1)); }
+  /* "N more" (librarytools.js): a row of the Tools table, the arrow before the words. */
+  #page-host > #settings-modal.as-page #library .ctab tbody.lib-more td { border-top: 1px solid var(--line); border-bottom: 0; }
+  #page-host > #settings-modal.as-page #library .lib-more-t { margin-right: 8px; }
+  #page-host > #settings-modal.as-page #library .lib-chev { display: inline-block; margin-right: 6px; font-size: var(--t-lg); line-height: 1; }
+  #page-host > #settings-modal.as-page #library .lib-more-t[aria-expanded="true"] .lib-chev { transform: rotate(90deg); }
+
   /* library folders (libraryfolders.js): the Program folders table has columns of its own (Name 19, Folder 35, Programs 15, On in 17,
      Actions 14), and its second and third cells wrap, unlike From and Version above. A gone folder is amber. In the add's step 2 a value
      of several lines is a stack; the VM line and its link keep app.css' .vmrp-* skin. */
@@ -3170,6 +3270,11 @@
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab td:nth-child(3) { white-space: normal; }
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ent-act { flex-direction: column; align-items: flex-end; }
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab tr.libt-long > td { padding-top: 0; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(1) { width: 44%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(2) { width: 18%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(3) { width: 16%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(4) { width: 22%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom td:nth-child(2) { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .chip.libt-installing::before { background: var(--accent); }
   #page-host > #settings-modal.as-page .page-actions .dot.libt-dot { background: var(--accent); }
 
@@ -3177,7 +3282,7 @@
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
      wears those classes and this block holds only what the frame sets page-locally (M3's .m3-pagehead, .m3-tools,
      .m3-body, .m3-fixed, .m3-au) and the product's own cells. Colour roles: red is the granted or extended write
-     elevation (its tint and its Kind), the Outcome tones from auditRowView and the Write elevations KPI when above
+     elevation (its tint and its Kind), the Outcome tones from auditRowView and the write elevations number when above
      zero; green is status words only; amber is not used here. Prefixed #page-host > #audit-page.as-page so these
      outrank the dialog's own rules. */
   /* The frame's page text sits on the kit's 20px line (--lh-md), which every cell, the Session select and the buttons inherit; the
@@ -3185,7 +3290,7 @@
   #page-host > #audit-page.as-page,
   #page-host > #analytics-modal.as-page { line-height: var(--lh-md); }
 
-  /* The head and the toolbar stay put; everything from the KPI row down scrolls. The Analytics page wears the
+  /* The head and the toolbar stay put; everything under them scrolls. The Analytics page wears the
      same two rules (M3.1 and M3.2 draw the same head and toolbar as M3.3): one list each, so the pages cannot drift. The toolbar
      wraps, so a narrow window never scrolls sideways; Analytics' Custom range row is the second .toolbar of its page. */
   #page-host > #audit-page.as-page > .page-head,
@@ -3198,33 +3303,36 @@
      a side, which brings the widest seg to 329px, inside the 340px the page has at 701px. */
   #page-host > #audit-page.as-page > .toolbar.au-tools,
   #page-host > #analytics-modal.as-page > .toolbar.an-ptools { container-name: page-tools; container-type: inline-size; }
-  /* The kind filters' glyphs (#168) make the Kind seg 469px: under that the glyphs go and the words stay, so the seg is the 389px it
-     was and the 388px rule below still applies to it. */
-  @container page-tools (max-width: 468px) {
+  /* The kind filters carry a glyph (#168) and their own count (UI simplify E): under 600px the glyphs go and the words and
+     counts stay, and a toolbar narrower than that wraps the filters instead of running past the page. */
+  @container page-tools (max-width: 599px) {
     #page-host > #audit-page.as-page #au-filters .seg-item > .ui-icon { display: none; }
+  }
+  @container page-tools (max-width: 479px) {
+    #page-host > #audit-page.as-page #au-filters { flex-wrap: wrap; height: auto; }
   }
   @container page-tools (max-width: 388px) {
     #page-host > #audit-page.as-page > .toolbar .seg > .seg-item,
     #page-host > #analytics-modal.as-page > .toolbar .seg > .seg-item { padding: 0 var(--sp-1); }
   }
   #page-host > #audit-page.as-page #au-session { flex: none; width: 180px; }
+  #page-host > #audit-page.as-page .au-cnt { margin-left: 1px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-cnt:empty { display: none; }
+  #page-host > #audit-page.as-page .au-facts { min-width: 0; font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-fact.au-bad { color: var(--red); font-weight: var(--w-medium); }
+  #page-host > #audit-page.as-page .au-none { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
 
-  /* The scroller is a container too, so its KPI row can answer the room it has (the wrap rule below). */
-  #page-host > #audit-page.as-page > .au-scroll { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-6); container-name: au-scroll; container-type: inline-size; }
+  #page-host > #audit-page.as-page > .au-scroll { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-6); }
   /* A column flex scroller shrinks its children before it scrolls: none of them give way. */
   #page-host > #audit-page.as-page > .au-scroll > * { flex: none; }
-  #page-host > #audit-page.as-page .kpi-label,
   #page-host > #analytics-modal.as-page .kpi-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* A KPI tile is never narrower than 120px: its value (22px, "$44.59" is 77px) and its 16px sides need about that. Five tiles want
      600px, so in a body narrower than that the row wraps onto more rows. The kit's hairline is a left line on every tile but the
      first, which would leave a row's first tile with a line at its edge and no line between rows: here every tile has a left and a
      top line, drawn one pixel outside its cell (the negative margin) so the row's own edge (overflow: hidden, which also keeps the
-     8px corners) hides the ones that sit on it. Both pages ask the container their KPI rows sit in: Analytics' body, and Audit's
-     scroller. */
+     8px corners) hides the ones that sit on it. Analytics' body is the container asked. */
   @container (max-width: 599px) {
-    #page-host > #audit-page.as-page .kpi-row,
     #page-host > #analytics-modal.as-page .kpi-row { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); overflow: hidden; }
-    #page-host > #audit-page.as-page .kpi-row > .kpi,
     #page-host > #analytics-modal.as-page .kpi-row > .kpi { margin: -1px 0 0 -1px; box-shadow: inset 1px 0 0 var(--line), inset 0 1px 0 var(--line); }
   }
 
@@ -3364,7 +3472,7 @@
   #page-host > #analytics-modal.as-page .an-card .card-head > :is(h2, h3, .muted) { flex: none; white-space: nowrap; }
   #page-host > #analytics-modal.as-page .an-card-body { padding: var(--sp-3) var(--sp-4) var(--sp-4); }
   /* A table's card clips its row hover to the 8px corners (the frame's inline overflow: hidden). */
-  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { border-radius: var(--r-card); }
+  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { position: relative; border-radius: var(--r-card); } /* positioned: the bar column's .sr-only name scrolls with it */
   /* Two cards side by side (the share cards, one card per tool kind): equal columns, one when the body is narrow. */
   #page-host > #analytics-modal.as-page .an-pgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
 
@@ -3387,13 +3495,12 @@
      132, Branch 200, Model 112, Prompts 76, API value 96 = 804px of the 1086px the table gets at 1440. A branch ellipsizes (its full
      name is the cell's title). */
   #page-host > #analytics-modal.as-page .an-stbl { table-layout: fixed; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(1) { width: 88px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(2) { width: 100px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(4) { width: 132px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(5) { width: 200px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(6) { width: 112px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(7) { width: 76px; }
-  #page-host > #analytics-modal.as-page .an-stbl th:nth-child(8) { width: 96px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-day { width: 100px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-where { width: 132px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-model { width: 120px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-n { width: 76px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 180px; }
+  #page-host > #analytics-modal.as-page .an-stbl th.an-c-val { width: 96px; }
   #page-host > #analytics-modal.as-page .an-table td.an-ell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   /* The Where tag is the kit's .chip; a box's is the blue --an-1 slot (the same hue as the box half of the workspace bars), a host's
      the chip's own faint ring. */
@@ -3408,7 +3515,8 @@
   @container an-body (max-width: 1019px) {
     #page-host > #analytics-modal.as-page .an-stbl { table-layout: auto; }
     #page-host > #analytics-modal.as-page .an-stbl th:nth-child(n) { width: auto; }
-    #page-host > #analytics-modal.as-page .an-stbl :is(th, td):nth-child(3) { min-width: 160px; }
+    #page-host > #analytics-modal.as-page .an-stbl th.an-c-bar { width: 72px; }
+    #page-host > #analytics-modal.as-page .an-stbl :is(th.an-c-name, td.an-sname) { min-width: 160px; }
   }
   @container an-body (max-width: 671px) {
     #page-host > #analytics-modal.as-page .an-pgrid { grid-template-columns: minmax(0, 1fr); }
@@ -3482,6 +3590,10 @@
   /* A driver row is the cost card's four columns with a 210px name. An MCP tool row is indented 16px; the muted last row (outside / main
      agent) has no bar, only its value and %. */
   #page-host > #analytics-modal.as-page .an-hrow.an-drow { grid-template-columns: 210px minmax(0, 1fr) 64px 44px; }
+  #page-host > #analytics-modal.as-page .an-hrest { display: flex; flex-direction: column; }
+  #page-host > #analytics-modal.as-page .an-hrest[hidden] { display: none; }
+  #page-host > #analytics-modal.as-page .an-more { align-self: flex-start; gap: var(--sp-2); padding: 0; font-variant-numeric: tabular-nums; }
+  #page-host > #analytics-modal.as-page .an-more.an-more-sub { margin-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-sub > :first-child { padding-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-mut > .meter { background: transparent; }
 
@@ -3725,6 +3837,7 @@
   /* The Library head's add button is as wide while it reads "Checking…" or "See the check result…" (librarytools.js libtHeadState): a
      narrower one lets the head buttons jump up beside the title and the description wrap again, at both ends of every check. */
   #set-act-library { min-width: 208px; }
+  #set-act-library.lib-add { min-width: 0; }
   #ask-modal .libt-fp, #ask-modal .libt-name, #ask-modal .libt-args { box-sizing: border-box; width: 100%; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--faint); border-radius: var(--r-ctl); font: 400 var(--t-md) var(--font-ui); }
   #ask-modal .libt-fp:focus-visible, #ask-modal .libt-name:focus-visible, #ask-modal .libt-args:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   #ask-modal .libt-mcp { display: flex; flex-direction: column; min-width: 0; }

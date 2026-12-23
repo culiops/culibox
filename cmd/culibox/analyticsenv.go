@@ -11,13 +11,16 @@ import (
 // every call, so a profile saved or a clone dir recorded after boot is seen on
 // the next pass. convKey may be nil (no containment layer): in-place profiles
 // then cannot be matched, and the service never binds a method of a nil manager.
+// otherAccount is analytics.ResolveEnv's: asked on each match, so a Combine is
+// seen at once.
 func analyticsResolveEnv(profiles func() []config.AgentConfig, cloneDirs func() ([]string, error),
-	convKey func(workspace, account, profile string) string, foldCase bool) func() analytics.ResolveEnv {
+	convKey func(workspace, account, profile string) string, otherAccount func(string) string, foldCase bool) func() analytics.ResolveEnv {
 	return func() analytics.ResolveEnv {
 		env := analytics.ResolveEnv{
-			ConvKey:  convKey,
-			RepoRoot: gitrepo.WorkspaceRoot,
-			FoldCase: foldCase,
+			ConvKey:      convKey,
+			OtherAccount: otherAccount,
+			RepoRoot:     gitrepo.WorkspaceRoot,
+			FoldCase:     foldCase,
 		}
 		for _, p := range profiles() {
 			env.Profiles = append(env.Profiles, analytics.ProfileRef{

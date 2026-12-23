@@ -44,25 +44,26 @@ var afterMemoryMove func()
 func memRel(slug string) string { return path.Join(projectsDir, slug, memoryDir) }
 
 // isSplit reports whether the account's projects/<slug>/memory is a plain
-// folder with at least one entry. Nothing on the way is followed.
+// folder with at least one entry, or one that cannot be read: the merge then
+// says so, where "not split" would hide notes. Nothing on the way is followed.
 func isSplit(cr *os.Root, slug string) bool {
 	for _, rel := range []string{projectsDir, path.Join(projectsDir, slug), memRel(slug)} {
 		if ok, _, err := realDirOrAbsent(cr, rel); err != nil || !ok {
-			return false
+			return err != nil
 		}
 	}
 	ents, _, ok := boxread.ReadDirIn(cr, memRel(slug), 1)
-	return ok && len(ents) > 0
+	return !ok || len(ents) > 0
 }
 
 // splitSlugs lists the account's split projects, sorted.
-func splitSlugs(cr *os.Root) []string {
+func splitSlugs(cr *os.Root) ([]string, error) {
 	if ok, _, err := realDirOrAbsent(cr, projectsDir); err != nil || !ok {
-		return nil
+		return nil, err
 	}
 	ents, more, ok := boxread.ReadDirIn(cr, projectsDir, projectsMax)
 	if !ok {
-		return nil
+		return nil, errors.New("its projects folder could not be read")
 	}
 	if more {
 		log.Printf("memory merge: more than %d project folders; only the first are looked at", projectsMax)
@@ -74,7 +75,7 @@ func splitSlugs(cr *os.Root) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 // mergeProjectLocked merges the account's split projects/<slug>/memory into
@@ -89,10 +90,15 @@ func splitSlugs(cr *os.Root) []string {
 // notes keep any file name and size up to ownNoteMax: only a name no file
 // should have (a path separator, a control character) keeps the project split.
 func (s *Store) mergeProjectLocked(cr *os.Root, acct, slug string, now time.Time) MergeOutcome {
+	s.memMu.Lock() // no note is written into the folder while it moves
+	defer s.memMu.Unlock()
 	out := MergeOutcome{Account: acct, Slug: slug}
 	fail := func(format string, a ...any) MergeOutcome {
 		out.Reason = fmt.Sprintf(format, a...)
 		return out
+	}
+	if s.defaultInAccounts() {
+		return fail("the default config folder is inside CuliBox's accounts folder")
 	}
 	mem := memRel(slug)
 	before, err := cr.Lstat(mem)

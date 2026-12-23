@@ -1203,3 +1203,140 @@ test("an estimate under half a cent shows no mark, no row title and no range lin
   assert.strictEqual(small.cost, "≈$10.00");
   assert.ok(small.costTitle.includes("$0.01"), small.costTitle);
 });
+
+// --- UI simplify slice E: Sessions (U7) ------------------------------------------------------------------------
+
+const sess = (o) => Object.assign({ sid: "aaaaaaaa", day: "2026-12-22", project: "-h-u-repo", workspace: "/h/u/repo", runtime: "host", profile: "", branch: "main", liveId: "", model: "mixed", tokens: 1, cost: 10, prompts: 3 }, o);
+const sessPage = (top, count) => anDraw("anSessionsPage", { topSessions: top, sessionCount: count === undefined ? top.length : count, median: 1 }).root;
+const heads = (root) => root.querySelectorAll("th").map((n) => n.textContent);
+const caption = (root) => root.querySelectorAll(".card-head span").map((n) => n.textContent);
+const bodyRows = (root) => root.querySelectorAll("tr").slice(1);
+
+test("anSessionsPage: a row is its workspace and branch, the id in the tooltip; where and model said once when every row agrees", () => {
+  const root = sessPage([sess({ sid: "0c51b269", cost: 200 }), sess({ sid: "48bf6157", day: "2026-12-11", branch: "fix/x", cost: 100 })]);
+  assert.deepEqual(heads(root), ["Session", "Last day", "Prompts", "Share of the costliest", "API value"]);
+  assert.equal(caption(root)[0], "All ran on the host with more than one model");
+  const [a, b] = bodyRows(root);
+  assert.equal(a.querySelector(".an-sname").textContent, "repo main");
+  assert.equal(b.querySelector(".an-sname").textContent, "repo fix/x");
+  assert.match(a.querySelector(".an-sname").getAttribute("title"), /^Session 0c51b269\n\/h\/u\/repo\nBranch main$/);
+  assert.equal(a.getAttribute("title"), "Session 0c51b269");
+  assert.deepEqual([a, b].map((r) => r.querySelector(".meter i").style.width), ["100%", "50%"], "the bar is the share of the costliest");
+  const barHead = root.querySelector("th.an-c-bar");
+  assert.equal(barHead.querySelector("span.sr-only").textContent, "Share of the costliest", "the bar column has a name, unseen");
+});
+
+test("anSessionsPage: a column whose rows differ stays; each of Where and Model on its own", () => {
+  const where = sessPage([sess({}), sess({ sid: "b", runtime: "box", profile: "prd", branch: "x" })]);
+  assert.deepEqual(heads(where), ["Session", "Last day", "Where", "Prompts", "Share of the costliest", "API value"]);
+  assert.equal(caption(where)[0], "All used more than one model");
+  assert.equal(bodyRows(where)[1].querySelector(".chip").textContent, "box · prd");
+  const model = sessPage([sess({}), sess({ sid: "b", model: "claude-opus-5-5", branch: "x" })]);
+  assert.deepEqual(heads(model), ["Session", "Last day", "Model", "Prompts", "Share of the costliest", "API value"]);
+  assert.equal(caption(model)[0], "All ran on the host");
+  const both = sessPage([sess({}), sess({ sid: "b", model: "claude-opus-5-5", runtime: "", branch: "x" })]);
+  assert.deepEqual(heads(both), ["Session", "Last day", "Where", "Model", "Prompts", "Share of the costliest", "API value"]);
+  assert.deepEqual(caption(both), ["click a row to open the session"]);
+});
+
+test("anAllRanText: the words for every agreed value, and nothing when neither agrees", () => {
+  const { ctx } = anPage(true);
+  const t = (where, model, n = 2) => ctx.anAllRanText(where, model, n);
+  assert.equal(t("box · prd", "opus-5-5"), "All ran in a box (prd) with opus-5-5");
+  assert.equal(t("box · unnamed", null), "All ran in a box with no project name");
+  assert.equal(t("unknown", "mixed"), "All used more than one model; where they ran is not recorded");
+  assert.equal(t("unknown", null), "Where they ran is not recorded");
+  assert.equal(t("host", "(unknown)"), "All ran on the host with no model recorded");
+  assert.equal(t(null, "(unknown)"), "No model is recorded for them");
+  assert.equal(t(null, "(unknown)", 1), "No model is recorded for it");
+  assert.equal(t("unknown", "(unknown)", 1), "No model is recorded for it; where they ran is not recorded".replace("they ran", "it ran"));
+  assert.equal(t("unknown", null, 1), "Where it ran is not recorded");
+  assert.equal(t("host", null, 1), "It ran on the host");
+  assert.equal(t(null, null), "");
+});
+
+test("anSessionsPage: two sessions of one workspace, branch and day show their ids; different days need none", () => {
+  const same = sessPage([sess({ sid: "11111111" }), sess({ sid: "22222222" }), sess({ sid: "33333333", day: "2026-12-01" })]);
+  assert.deepEqual(bodyRows(same).map((r) => r.querySelector(".an-sname").textContent), ["repo main 11111111", "repo main 22222222", "repo main"]);
+});
+
+test("anSessionsPage: the table says how many it holds, and an empty window is a line, not headings", () => {
+  const title = (root) => root.querySelector("h2").textContent;
+  const many = Array.from({ length: 18 }, (_, i) => sess({ sid: "s" + i, branch: "b" + i }));
+  assert.equal(title(sessPage(many, 163)), "18 costliest sessions");
+  assert.equal(title(sessPage(many, 18)), "All 18 sessions, costliest first");
+  assert.equal(title(sessPage([sess({})])), "1 session");
+  const none = sessPage([]);
+  assert.equal(none.querySelector("table"), null);
+  assert.equal(none.querySelector(".an-empty").textContent, "No sessions in this window.");
+});
+
+// --- UI simplify slice E: Cost drivers (U8) --------------------------------------------------------------------
+
+const named = (n, from = 100) => Array.from({ length: n }, (_, i) => ({ name: "n" + i, costUsd: from - i }));
+const drvPage = (over) => anDraw("anDriversPage", DRV_PAGE(Object.assign({ total: 10000, coveredTotal: 10000, agent: [], skill: [], plugin: [], mcp: [] }, over)));
+const card = (root, i) => root.querySelectorAll(".an-dgrid .an-card")[i];
+const shown = (c) => c.querySelectorAll(".an-hrow").filter((r) => { for (let n = r; n && n !== c; n = n.parentNode) if (n.hidden) return false; return true; }).map((r) => r.children[0].textContent);
+
+test("anDriversPage: the top 5, then one button for the rest with their sum; the server's other row and the rest row stay", () => {
+  const { root, ctx } = drvPage({ skill: named(8).concat({ name: "other (4 more)", costUsd: 50, other: true }) });
+  const c = card(root, 1);
+  const btn = c.querySelector("button");
+  assert.equal(btn.getAttribute("aria-expanded"), "false");
+  assert.equal(btn.getAttribute("type"), null);
+  assert.equal(btn.type, "button");
+  assert.equal(btn.textContent, "3 more, " + ctx.usd(95 + 94 + 93) + " together", "n5 n6 n7, not the server's other");
+  assert.deepEqual(shown(c), ["n0", "n1", "n2", "n3", "n4", "other (4 more)", "outside any skill"]);
+  btn.click();
+  assert.equal(btn.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(shown(c), ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "other (4 more)", "outside any skill"]);
+  assert.equal(c.querySelector("button"), btn, "the same button, so it keeps focus");
+  // A repaint (a Where or range change) keeps the card open, and only that card.
+  const again = new Node("div", root.doc);
+  ctx.anDriversPage(again);
+  assert.equal(card(again, 1).querySelector("button").getAttribute("aria-expanded"), "true");
+  assert.equal(shown(card(again, 1)).length, 10);
+  card(again, 1).querySelector("button").click();
+  assert.equal(shown(card(again, 1)).length, 7);
+});
+
+test("anDriversPage: a single remaining row is shown, not folded; five or fewer have no button", () => {
+  for (const n of [0, 5, 6]) {
+    const { root } = drvPage({ plugin: named(n) });
+    assert.equal(card(root, 2).querySelector("button"), null, n + " rows");
+    assert.equal(shown(card(root, 2)).length, n + 1);
+  }
+  assert.ok(card(drvPage({ plugin: named(7) }).root, 2).querySelector("button"));
+});
+
+test("anDriversPage: MCP folds whole servers with their tools; the sum is the servers' cost, tools not added twice", () => {
+  const mcp = named(5, 100).map((x) => ({ server: x.name, costUsd: x.costUsd, tools: [] }))
+    .concat({ server: "s6", costUsd: 7, tools: [{ name: "t1", costUsd: 4 }, { name: "t2", costUsd: 3 }] });
+  const { root, ctx } = drvPage({ mcp });
+  const c = card(root, 3);
+  assert.equal(c.querySelector("button").textContent, "1 more, " + ctx.usd(7) + " together", "one server, but three rows: folded");
+  assert.ok(!shown(c).includes("t1"));
+  c.querySelector("button").click();
+  assert.deepEqual(shown(c).slice(5, 8), ["s6", "t1", "t2"]);
+});
+
+test("anDriversPage: a server's tools fold like the names do, on their own button, which a repaint keeps open", () => {
+  const tools = named(8, 40).concat({ name: "other tools", costUsd: 1, other: true });
+  const { root, ctx } = drvPage({ mcp: [{ server: "pw", costUsd: 400, tools }, { server: "gh", costUsd: 9, tools: named(2, 5) }] });
+  const c = card(root, 3);
+  assert.equal(c.querySelectorAll("button").length, 1, "two servers and two tools need none");
+  const btn = c.querySelector("button");
+  assert.equal(btn.textContent, "3 more tools, " + ctx.usd(35 + 34 + 33) + " together");
+  assert.deepEqual(shown(c), ["pw", "n0", "n1", "n2", "n3", "n4", "other tools", "gh", "n0", "n1"].concat(shown(c).slice(10)));
+  btn.click();
+  assert.deepEqual(shown(c).slice(0, 10), ["pw", "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "other tools"]);
+  const again = new Node("div", root.doc);
+  ctx.anDriversPage(again);
+  assert.equal(card(again, 3).querySelector("button").getAttribute("aria-expanded"), "true");
+});
+
+test("anSessionsPage: the cost bar is a block, so the kit's height applies to it inside a cell", () => {
+  const m = sessPage([sess({})]).querySelector(".meter");
+  assert.equal(m.tag, "div");
+  assert.equal(m.children[0].style.width, "100%");
+});

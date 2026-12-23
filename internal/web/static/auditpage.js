@@ -11,7 +11,8 @@ const AUDIT_PAGE_ID = "audit-page";
 // The page's state. before/nowS belong to the list in view: "Show more" reuses
 // the nowS the first page was read with, so the range does not slide under it.
 const auState = { range: "7d", filter: "", session: "", before: "", nowS: 0 };
-const auData = { summary: null, events: [], total: 0, next: "", listState: "idle", moreFailed: false };
+// sumKey is the range and session auData.summary was read for: a count is shown only for the list it counted.
+const auData = { summary: null, sumKey: "", sumFailed: false, events: [], total: 0, next: "", listState: "idle", moreFailed: false };
 let auMoreHeld = false; // Show more was pressed with focus on it, and the load that follows has not finished (auPaintFoot)
 let auListCtl = null; // the one list request in flight
 let auSumCtl = null;  // the one summary request in flight
@@ -47,17 +48,29 @@ function auPaintControls() {
   if (csv) csv.setAttribute("href", auditCsvHref(auState, auState.nowS || Math.floor(Date.now() / 1000)));
 }
 
-function auPaintKpis() {
-  const box = auEl("au-kpis");
+const auSumKey = () => auState.range + "|" + auState.session;
+
+// auPaintCounts: each filter's own count, and beside them the numbers that have no filter (auditFacts). Both say nothing
+// until the summary of the range and session in view has arrived; a failed read says so.
+function auPaintCounts() {
+  const mine = auData.summary && auData.sumKey === auSumKey() ? auData.summary : null;
+  const counts = auditCounts(mine);
+  for (const b of document.querySelectorAll("#au-filters .seg-item")) {
+    const c = b.querySelector(".au-cnt");
+    if (c) c.textContent = counts[b.dataset.filter] || "";
+  }
+  const box = auEl("au-facts");
   if (!box) return;
-  // The kit's tile: .kpi > .kpi-value + .kpi-label. The label ellipsizes (desktop.css), so it carries its full text.
-  box.replaceChildren(...auditKpis(auData.summary).map((k) => {
-    const t = auText("div", "kpi");
-    const label = auText("span", "kpi-label", k.label);
-    label.setAttribute("title", k.label);
-    t.append(auText("span", k.bad ? "kpi-value is-bad" : "kpi-value", k.n), label);
-    return t;
-  }));
+  const out = [];
+  const add = (node) => { if (out.length) out.push(document.createTextNode(" \u00b7 ")); out.push(node); };
+  for (const f of auditFacts(mine)) {
+    const n = auText("span", f.bad ? "au-fact au-bad" : "au-fact", f.text);
+    add(n);
+  }
+  // These numbers are the whole range's, whichever session the list is narrowed to.
+  if (out.length && auState.session) add(document.createTextNode("all sessions"));
+  if (auData.sumFailed) add(auText("span", "au-fact", mine ? "Counts could not be updated." : "Counts could not be read."));
+  box.replaceChildren(...out);
 }
 
 // auPaintSessions: "All sessions" plus the range's session ids under their live
@@ -139,15 +152,40 @@ function auMessageRow(what, cls) {
   return tr;
 }
 
+// auEmptyNode: the empty sentence, and the next longer range in one click. Focus goes to that range's switch, which
+// stays, not to the button, which the reload removes.
+function auEmptyNode() {
+  const e = auditEmpty(auState);
+  const box = auText("div", "au-none");
+  box.appendChild(auText("span", "", e.text));
+  if (e.next) {
+    const b = auText("button", "btn btn-sm", e.button);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      auState.range = e.next;
+      auReload();
+      for (const s of document.querySelectorAll("#au-range .seg-item")) if (s.dataset.range === e.next) s.focus();
+    });
+    box.appendChild(b);
+  }
+  return box;
+}
+
 function auPaintTable() {
   const body = auEl("au-body");
   if (!body) return;
+  const empty = auData.listState === "ok" && !auData.events.length;
+  // An empty range is a sentence and a button, not a table: its headings go.
+  const head = auEl("au-head");
+  if (head) head.hidden = empty;
   if (auData.listState === "loading" && !auData.events.length) {
     body.replaceChildren(auMessageRow(pendingLine("Loading…"), "au-empty"));
   } else if (auData.listState === "failed" && !auData.events.length) {
     body.replaceChildren(auMessageRow("Could not read the audit log.", "au-empty au-bad"));
+  } else if (empty) {
+    body.replaceChildren(auMessageRow(auEmptyNode(), "au-empty"));
   } else if (!auData.events.length) {
-    body.replaceChildren(auMessageRow("No audit events in this range.", "au-empty"));
+    body.replaceChildren();
   } else {
     const names = auNames();
     body.replaceChildren(...auData.events.map((e) => auRow(e, names)));
@@ -160,7 +198,7 @@ function auPaintFoot() {
   const policy = auEl("au-policy");
   if (count) {
     count.textContent = auData.moreFailed ? "Could not load more."
-      : auData.listState === "ok" ? auditFootText(auData.events.length, auData.total) : "";
+      : auData.listState === "ok" && auData.total > 0 ? auditFootText(auData.events.length, auData.total) : "";
   }
   if (more) {
     const held = auMoreHeld || document.activeElement === more;
@@ -185,7 +223,7 @@ function auPaintFoot() {
 
 function auPaintAll() {
   auPaintControls();
-  auPaintKpis();
+  auPaintCounts();
   auPaintSessions();
   auPaintTable();
   auPaintFoot();
@@ -205,13 +243,16 @@ async function auFetch(url, ctl) {
 async function auLoadSummary() {
   if (auSumCtl) auSumCtl.abort();
   const ctl = (auSumCtl = new AbortController());
-  const qs = auditQuery({ range: auState.range }, auState.nowS);
+  const key = auSumKey();
+  const qs = auditQuery({ range: auState.range, session: auState.session }, auState.nowS);
+  auData.sumFailed = false;
   const r = await auFetch("/api/audit/summary?" + qs, ctl);
   if (ctl !== auSumCtl) return; // a newer request owns the page now
   auSumCtl = null;
-  // A failed read keeps the tiles it had (a dash on first load).
-  if (r && typeof r === "object") auData.summary = r;
-  auPaintKpis();
+  // A failed read keeps the numbers it had for this range and session, and says they were not updated.
+  if (r && typeof r === "object") { auData.summary = r; auData.sumKey = key; }
+  else auData.sumFailed = true;
+  auPaintCounts();
   auPaintSessions();
   auPaintFoot();
 }
@@ -249,12 +290,30 @@ async function auLoadList(append) {
   auPaintFoot();
 }
 
-// auReload: a new filter, range or session: back to the top.
-function auReload(withSummary) {
+// auReload: a new range or session (or a window grown old): back to the top. The counts are read again with the same nowS as the list,
+// so a filter's count and its rows are of one window.
+function auReload() {
   auMoreHeld = false;
   auState.nowS = Math.floor(Date.now() / 1000);
   auPaintControls();
-  if (withSummary) auLoadSummary();
+  auLoadSummary();
+  auPaintCounts();
+  auLoadList(false);
+}
+
+// The oldest window, in seconds, a filter click still reads its list in: past it, events since then would be missing.
+const AUD_WINDOW_S = 30;
+
+// auRefilter: a new filter. The summary counts every filter of the range and session, so only the list is read again, in
+// the same window; a summary that failed or never came is asked again (one still on its way is left alone). A window older
+// than AUD_WINDOW_S is read again whole, up to now.
+function auRefilter() {
+  if (Math.floor(Date.now() / 1000) - auState.nowS > AUD_WINDOW_S) { auReload(); return; }
+  auMoreHeld = false;
+  auPaintControls();
+  const have = auData.summary && auData.sumKey === auSumKey() && !auData.sumFailed;
+  if (!have && !auSumCtl) auLoadSummary();
+  auPaintCounts();
   auLoadList(false);
 }
 
@@ -273,8 +332,9 @@ function openAudit(opts) {
   auState.filter = "";
   auState.session = typeof o.session === "string" ? o.session : "";
   auData.summary = null;
+  auData.sumFailed = false;
   openDialog(AUDIT_PAGE_ID);
-  auReload(true);
+  auReload();
   auPaintAll();
 }
 
@@ -287,21 +347,21 @@ function initAuditPage() {
   const range = auEl("au-range");
   if (range) range.addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-range]");
-    if (!b || b.dataset.range === auState.range) return;
-    auState.range = b.dataset.range;
-    auReload(true);
+    if (!b) return;
+    auState.range = b.dataset.range; // the pressed one too: it reads up to now
+    auReload();
   });
   const filters = auEl("au-filters");
   if (filters) filters.addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-filter]");
     if (!b || b.dataset.filter === auState.filter) return;
     auState.filter = b.dataset.filter;
-    auReload(false);
+    auRefilter();
   });
   const sel = auEl("au-session");
   if (sel) sel.addEventListener("change", () => {
     auState.session = sel.value;
-    auReload(false);
+    auReload();
   });
   const more = auEl("au-more");
   if (more) more.addEventListener("click", () => {

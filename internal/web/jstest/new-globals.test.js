@@ -53,6 +53,8 @@ const NEW_GLOBALS = {
   // app.js (chStart, chOnSessions, chProfiles), camehome.js (chShows, chPaint, chCountRead), profilepage.js (chProjectLine), safetyhome.js, palette.js.
   "camehomepage.js": { openCameHome: "function", chShows: "function", chPaint: "function", chCountRead: "function", chStart: "function", chOnSessions: "function",
     chProfiles: "function", chProjectLine: "function" },
+  // One personal account: the other scripts, app.js and shell.js call these bare.
+  "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
   // lines accesstab.js builds and asks for the preview.
   "accessmodel.js": { mcpLineText: "function", mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function",
@@ -191,7 +193,7 @@ test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profi
 // The read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).
 test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm, no require)", () => {
   const ctx = vm.createContext({});
-  for (const f of ["spawnpreview.js", "tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["boxlogin.js", "spawnpreview.js", "tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
   assert.strictEqual(vm.runInContext("pfvWebsitesLine({ tokens: ['t'], egress_allow: ['a.io'] })", ctx), "the built-in list + 1 more: a.io");
   assert.strictEqual(vm.runInContext("pfvLoginLine({ box_claude_credential: 'no' }, null)", ctx), "default · your login on Host; a box has no login · Paste a token");

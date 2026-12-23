@@ -256,6 +256,8 @@ class Cell {
     this._dockBarKey = "";
     this._halfEl = null;      // the strip that stands in for the hidden half (syncHalf), once made
     this._halfDrawn = null;   // the half renderBody drew last: null, "agent" or "shell"
+    this._shKey = "";         // the shell button the header was drawn with (syncShells)
+    this._shEls = null;       // its Shells form, once made: {words, count, arrow}
     this._hdrDock = false;    // the header was drawn beside a visible dock: ⛶ then means the agent's half
     // Pane view (spec 5.7, 5.8; paneview.js): "terminal", or Activity / Access
     // of the pane's agent drawn in div.pane-view over the agent's half of the
@@ -413,6 +415,7 @@ class Cell {
     if (half !== "shell") this.activeTab?.onAttach?.();
     // The dock came or went: the header's ⛶ now means the other thing.
     if (this.tabs.length && !!shell !== this._hdrDock) this.renderBar();
+    this.syncShells(); // and so did what its shell button is about
     // The dock of a maximized half was hidden, closed or moved out: there are no two halves left to choose from.
     if (maxInfo && maxInfo.half && !shell && currentMaximized() === this) maxEnd();
   }
@@ -585,7 +588,7 @@ class Cell {
 
   // --- companion-shell dock ------------------------------------------------
   // The public dock API: dockShell, activateShell, undockShell, detachShell,
-  // removeShell, setDockPlacement, setDockRatio, hideDock, dockTabFor,
+  // removeShell, showShells, setDockPlacement, setDockRatio, hideDock, dockTabFor,
   // focusedShell and dockLinkedShells. Every one keeps the rule that a shell id
   // is attached in exactly one TerminalTab on the page.
   //
@@ -743,6 +746,19 @@ class Cell {
     if (!tab) return;
     tab.dispose?.();
     shellDockPut(pid, keptLeave(shellDockOf(pid), id, !!closed));
+  }
+
+  // showShells(ids) shows these running shells of the pane's session beside it, at the side and size its dock had (#482): the
+  // header's Shells button and its menu. One closed from the dock is docked again, one open as a tab of its own is moved in
+  // with its socket (dockLinkedShells); none is attached a second time. The shell that was active is in front again, or the
+  // first of these when that one was on screen all along.
+  showShells(ids) {
+    const term = cellTerminal(this);
+    if (!term || !ids.length) return;
+    const st = shellDockOf(term.id) || newKept();
+    shellDockPut(term.id, Object.assign({}, st, { ids: st.ids.concat(ids.filter((id) => !st.ids.includes(id))), closed: st.closed.filter((id) => !ids.includes(id)) }));
+    this.dockLinkedShells(term.id);
+    revealShell(ids.includes(st.active) ? st.active : ids[0]);
   }
 
   // undockShell(id) turns a docked shell into an ordinary tab of this pane, the
@@ -1144,10 +1160,56 @@ class Cell {
     this.syncNeeds();
   }
 
+  // _shells: the running shells of the pane's session and which of them are not on screen (headerShells).
+  _shells() {
+    const term = cellTerminal(this);
+    return headerShells(term ? term.id : null, lastSessions || [], shellPlace);
+  }
+
+  // syncShells redraws the header when its shell button must change: + Shell to Shells N or back, or another N. Keyed like
+  // syncHeaderName, so a poll that moves nothing never rebuilds a header under a press.
+  syncShells() {
+    if (!this.tabs.length || (typeof mobileActive === "function" && mobileActive(window.innerWidth))) return;
+    if (shellsKey(this._shells()) !== this._shKey) this.renderBar();
+  }
+
+  // _shellsCtl(m): the header's Shells button and the arrow beside it, for shells that run but are not on screen (#482).
+  // The words show them again; the arrow's menu (shellRows) shows one, or all, or starts a new one. The two buttons are made
+  // once and repainted, so a header rebuilt under an open menu still has the arrow the menu gives the keyboard back to.
+  // A narrow header has no arrow: its rows are in the ⋯ menu, with Maximize and Close pane.
+  _shellsCtl(m) {
+    if (!this._shEls) {
+      const words = document.createElement("button");
+      words.type = "button";
+      words.className = "btn btn-ghost btn-sm ph-shell ph-shells";
+      const count = document.createElement("span");
+      count.className = "ph-shn";
+      words.append(uiIcon(ICON_LOCKED.shell, { size: 14, cls: "ph-sh-i" }), "Shells", count);
+      words.onclick = (e) => { e.stopPropagation(); closeSessionMenu(false); this.showShells(this._shells().off); };
+      const arrow = document.createElement("button");
+      arrow.type = "button";
+      arrow.className = "btn btn-ghost btn-icon btn-sm ph-sh-more";
+      arrow.append(uiIcon(ICON_LOCKED.collapse, { size: 14 }));
+      arrow.title = "Pick a shell, or start a new one";
+      arrow.setAttribute("aria-label", "Shell menu");
+      arrow.setAttribute("aria-haspopup", "menu");
+      arrow.menuOpen = (on) => arrow.setAttribute("aria-expanded", on ? "true" : "false"); // placeSessionMenu, closeSessionMenu
+      arrow.menuOpen(false);
+      arrow.onclick = (e) => { e.stopPropagation(); toggleSessionMenuAt(arrow, null, shellRows(this)); };
+      this._shEls = { words, count, arrow };
+    }
+    const { words, count, arrow } = this._shEls;
+    const n = m.shells.length;
+    count.textContent = String(n);
+    words.title = n === 1 ? "Show this session's shell again (it is still running)" : "Show this session's shells again (they are still running)";
+    words.setAttribute("aria-label", "Shells " + n + ", show " + (n === 1 ? "it" : "them") + " again");
+    return this._narrow ? [words] : [words, arrow];
+  }
+
   // renderHeader builds the desktop pane header (spec 5.3): one line, fixed
   // slot order, empty slots collapse. Left: dot, name (a switcher when the pane
   // holds several tabs), chips, the meta `model · ctx N% · $cost`. Right: Terminal ·
-  // Activity · Access, the Files toggle, + Shell, then ⋯ ⛶ × on hover. paneHeaderModel (deskshell.js) owns
+  // Activity · Access, the Files toggle, + Shell (Shells N while some are not on screen), then ⋯ ⛶ × on hover. paneHeaderModel (deskshell.js) owns
   // what shows; this only paints it. Rebuilt on every renderBar like the strip
   // it replaces, so no listener outlives its node.
   renderHeader() {
@@ -1382,7 +1444,12 @@ class Cell {
       // button never flips Right to Below.
       spawnShellIn(this, "dock", sh);
     };
-    side.append(sh);
+    // Shells that run and are not on screen come first: the button then says how many there are and brings them back, and a new
+    // one is in its menu. With every shell on screen it stays + Shell: the dock's own strip names them.
+    const shells = this._shells();
+    this._shKey = shellsKey(shells);
+    const back = shells.off.length > 0;
+    side.append(...(back ? this._shellsCtl(shells) : [sh]));
     // A narrow header keeps ONE control, ⋯, always in the flow: Maximize and
     // Close pane move into its menu, because a hover overlay would sit on top of
     // the Access tab and + Shell. ⛶ stays in the flow only while pinned, so the
@@ -1405,13 +1472,14 @@ class Cell {
       more.title = narrow ? "Pane and session actions" : "Session actions";
       more.setAttribute("aria-label", more.title);
       more.setAttribute("aria-haspopup", "menu");
-      const back = { label: "Restore pane", run: () => toggleMax(this) };
+      const restore = { label: "Restore pane", run: () => toggleMax(this) };
       const paneItems = narrow ? [
-        dock ? { label: pinned ? "Show both halves" : "Maximize the agent", run: maxPress } : pane ? back : { label: "Maximize pane", run: maxPress },
-        ...(paneBack ? [back] : []),
+        dock ? { label: pinned ? "Show both halves" : "Maximize the agent", run: maxPress } : pane ? restore : { label: "Maximize pane", run: maxPress },
+        ...(paneBack ? [restore] : []),
         { label: "Close pane (the session keeps running)", run: () => removeCell(this) },
-      ] : paneBack ? [back] : null;
-      more.onclick = (e) => { e.stopPropagation(); toggleSessionMenuAt(more, s, paneItems); };
+      ] : paneBack ? [restore] : null;
+      // The arrow's rows, read at the press: where each shell is may have changed since the header was drawn.
+      more.onclick = (e) => { e.stopPropagation(); toggleSessionMenuAt(more, s, narrow && back ? [...paneItems, { sep: true }, ...shellRows(this)] : paneItems); };
     }
     // ⛶ stays visible while maximized: a stored maximized pane must always have
     // its way back (spec 7, localStorage hazards).
@@ -1434,7 +1502,9 @@ class Cell {
     ics.append(...(narrow ? (pinned ? [more, max] : [more]) : more ? [more, max, del] : [max, del]));
     side.append(ics);
 
+    const had = this._shEls && [this._shEls.words, this._shEls.arrow].find((b) => b === document.activeElement);
     this.bar.replaceChildren(main, side);
+    if (had && side.contains(had)) had.focus({ preventScroll: true }); // the same button, back in the page
     // The meta is new: observe it instead of the one just replaced, then fit it now (the bar is
     // laid out; a pane with no layout gets nothing hidden, and the observer fires when it has).
     const metaEl = this.bar.querySelector(".ph-meta");
@@ -1570,7 +1640,7 @@ class Cell {
   repaintReply() {
     // The poll may have changed what the strip shows (the ask, the need, replies
     // on/off); syncStrip rebuilds only when its key moved.
-    if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); return; } // syncDockBar ends in syncHalf
+    if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); if (!shellStarting(this)) this.syncShells(); return; } // syncDockBar ends in syncHalf
     // A phone's strip has no reply row to paint in place since screen-budget design §5b: `Reply…` opens the sheet.
     this.syncStrip();
   }
@@ -1635,6 +1705,47 @@ function takeTerminalTab(id) {
 // dockHolding(id) → the cell whose dock holds that session, or null.
 function dockHolding(id) {
   return cells.find((c) => c.dockTabs.has(id)) || null;
+}
+
+// shellPlace(id) → where that shell is on the page now, in the words its menu and palette rows show: "on screen" (its dock is
+// drawn, whichever of its shells is in front), "own pane" (the front tab of a pane that is drawn), or "hidden" (its dock is
+// hidden, behind another tab or behind the maximized agent; closed from the dock; in a pane that is not drawn).
+function shellPlace(id) {
+  const max = currentMaximized();
+  for (const c of max ? [max] : cells) {
+    if (c._shownShell() && c.dock.ids.includes(id)) return "on screen";
+    if (c.activeTab && c.activeTab.kind === "terminal" && c.activeTab.id === id) return "own pane";
+  }
+  return "hidden";
+}
+
+// shellsKey: what the header's shell button is drawn from: "" for + Shell, else the count.
+function shellsKey(m) {
+  return m.off.length ? String(m.shells.length) : "";
+}
+
+// shellStarting: a new shell is being started from this pane (spawnShellIn, app.js). A poll may list it before it is docked;
+// the header waits, or it would say "Shells 1" for a moment. Docking it draws the header anyway.
+function shellStarting(cell) {
+  return typeof shellSpawning !== "undefined" && shellSpawning.has(cell);
+}
+
+// shellRows(cell): the rows of the header's shells menu ({label, note, icon, run}, kitMenuNodes): each running shell, shown
+// where it is (its dock, or its own pane) as its sidebar row does; then all of them beside the agent, and a new one.
+function shellRows(cell) {
+  const { shells } = cell._shells();
+  const term = cellTerminal(cell);
+  const st = term && shellDockOf(term.id);
+  const rows = shells.map((x) => ({ label: x.label, note: x.place, run: () => revealShell(x.id) }));
+  rows.push({ sep: true });
+  if (shells.length > 1) {
+    rows.push({
+      label: shells.length === 2 ? "Show both beside the agent" : "Show all " + shells.length + " beside the agent",
+      icon: st && st.placement === "right" ? "dock-right" : "dock-below", run: () => cell.showShells(shells.map((x) => x.id)),
+    });
+  }
+  if (window.shellProfile) rows.push({ label: "New shell", note: shortcutHint("shell.below", IS_MAC), run: () => spawnShellIn(cell, "dock") });
+  return rows;
 }
 
 // shellParentId(id) → the session a shell is a companion of (the server's
@@ -1920,6 +2031,20 @@ function paintPaneViewPlaceholder(host, kind, term) {
   wrap.append(h, n);
   host.append(wrap);
   return null;
+}
+
+// tabsLearnWhere(list): the terminals that do not know their session's folder yet take it from this session list. A tab asks
+// for it once, when it is made; without this a lost answer left it with none for good, and the dock then showed the
+// previous session's tree under this one's name (#480). true when one learned.
+function tabsLearnWhere(list) {
+  let learned = false;
+  for (const c of cells) {
+    for (const t of [...c.tabs, ...c.dockTabs.values()]) {
+      if (t.kind !== "terminal" || t.cwd || typeof t.learnWhere !== "function") continue;
+      if (t.learnWhere((list || []).find((s) => s && s.id === t.id))) learned = true;
+    }
+  }
+  return learned;
 }
 
 // syncFocusedTree re-roots the file tree to whatever the focused TAB resolves

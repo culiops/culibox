@@ -60,7 +60,12 @@ func infoOf(cl classifier, path string) RootInfo {
 //     reverse, so re-reading from 0 would DOUBLE-count. Instead clamp the offset
 //     down to the new size and do not re-add; log it so a real rotation is visible.
 func ingestFile(s *Store, path, project string, info RootInfo, st *IngestStats) error {
-	return ingestOpened(s, path, project, info, st, 0, func() (*os.File, error) {
+	return ingestFileMax(s, path, project, info, st, 0)
+}
+
+// ingestFileMax is ingestFile that reads at most maxRead bytes, when > 0.
+func ingestFileMax(s *Store, path, project string, info RootInfo, st *IngestStats, maxRead int64) error {
+	return ingestOpened(s, path, project, info, st, maxRead, func() (*os.File, error) {
 		return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	})
 }
@@ -166,6 +171,12 @@ func backfillOpened(s *Store, f *os.File, path, project string, info RootInfo, s
 // dir. Errors on individual files are counted and logged, never fatal — one
 // unreadable transcript must not stop the pass.
 func ingestRoot(s *Store, root string, cl classifier, st *IngestStats) {
+	ingestRootMax(s, root, 0, cl, st)
+}
+
+// ingestRootMax is ingestRoot that reads at most maxRead bytes of each file,
+// when > 0; the next pass goes on from there.
+func ingestRootMax(s *Store, root string, maxRead int64, cl classifier, st *IngestStats) {
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			st.Errors++
@@ -183,7 +194,7 @@ func ingestRoot(s *Store, root string, cl classifier, st *IngestStats) {
 			return nil // a jsonl directly in the root, not under a project slug
 		}
 		st.Scanned++
-		if err := ingestFile(s, path, project, infoOf(cl, path), st); err != nil {
+		if err := ingestFileMax(s, path, project, infoOf(cl, path), st, maxRead); err != nil {
 			st.Errors++
 			log.Printf("analytics: ingest %q: %q", path, err.Error())
 		}

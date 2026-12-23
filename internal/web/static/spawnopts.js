@@ -165,7 +165,9 @@ function initSpawnOpts() {
   if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     window.matchMedia(mobileMediaQuery()).addEventListener("change", () => {
       paintSpawnChrome();
-      if ($("spawn-modal").open) updateRuntimeWarning(); // the folder's refusal has its own place on each
+      if (!$("spawn-modal").open) return;
+      renderTierPick(); // the cards are drawn from the seg the phone changed
+      updateRuntimeWarning(); // the folder's refusal has its own place on each
     });
   }
 }

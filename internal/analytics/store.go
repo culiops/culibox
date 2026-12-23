@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -347,28 +348,56 @@ func (s *Store) RewritePathPrefix(oldRoot, newRoot string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return s.copyPathPrefix(tx, oldRoot, newRoot, false)
+}
+
+// MovePathPrefix is RewritePathPrefix for a transcript, or a folder of them,
+// about to take a name where the caller found nothing: a row already there is
+// left from an earlier file and goes, so what is at to reads on from exactly
+// where from was read to. The rows under from stay, because a move that stops
+// before the file has its new name leaves it under the old one. The commit is
+// on disk when this returns: a power cut that kept the renamed file and lost
+// its offset would count it all again.
+func (s *Store) MovePathPrefix(from, to string) error {
+	if from == to {
+		return nil
+	}
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous=FULL`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `PRAGMA synchronous=NORMAL`) //nolint:errcheck // Open's setting; FULL is only slower
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	_, err = s.copyPathPrefix(tx, from, to, true)
+	return err
+}
+
+// copyPathPrefix is the body of RewritePathPrefix and, with replace, of
+// MovePathPrefix. It ends tx.
+func (s *Store) copyPathPrefix(tx *sql.Tx, oldRoot, newRoot string, replace bool) (int, error) {
 	defer tx.Rollback()
-	rows, err := tx.Query(rewritePrefixQuery, underRoot(oldRoot)...)
+	from, err := pathsUnder(tx, oldRoot)
 	if err != nil {
 		return 0, err
 	}
-	var from []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			rows.Close()
+	var stale []string
+	if replace {
+		if stale, err = pathsUnder(tx, newRoot); err != nil {
 			return 0, err
 		}
-		if p == oldRoot || strings.HasPrefix(p, oldRoot+"/") { // what the query selects, kept as a guard
-			from = append(from, p)
+		for _, p := range stale {
+			if _, err := tx.Exec(`DELETE FROM ingest_state WHERE path=?`, p); err != nil {
+				return 0, fmt.Errorf("analytics: drop %q: %w", p, err)
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
 	}
 	var n int64
 	carried := make(map[string]fileState, len(from))
@@ -405,6 +434,9 @@ SELECT ?,size,read_offset,mtime,seen_ids,backfilled FROM ingest_state WHERE path
 	// it misses the copy (the window is the cache load itself).
 	s.stMu.Lock()
 	if s.states != nil {
+		for _, p := range stale {
+			delete(s.states, p)
+		}
 		for to, fs := range carried {
 			if _, ok := s.states[to]; !ok {
 				s.states[to] = fs
@@ -426,6 +458,26 @@ SELECT ?,size,read_offset,mtime,seen_ids,backfilled FROM ingest_state WHERE path
 const rewritePrefixQuery = `SELECT path FROM ingest_state WHERE path = ? OR (path >= ? AND path < ?)`
 
 func underRoot(root string) []any { return []any{root, root + "/", root + "0"} }
+
+// pathsUnder lists the ingest_state paths rewritePrefixQuery selects for root.
+func pathsUnder(tx *sql.Tx, root string) ([]string, error) {
+	rows, err := tx.Query(rewritePrefixQuery, underRoot(root)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p == root || strings.HasPrefix(p, root+"/") { // what the query selects, kept as a guard
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
 
 // State returns the recorded size and read offset for a transcript path, the
 // message ids already counted near that offset (oldest first), which let a
@@ -457,7 +509,7 @@ func (s *Store) State(path string) (size, offset int64, ok bool, seen []string, 
 }
 
 // beginPass loads every ingest_state row into memory so State is a map lookup
-// until endPass. Passes are serialized by Service.mu, so nothing else writes
+// until endPass. Passes are serialized by Service.pass, so nothing else writes
 // ingest_state meanwhile. On error State keeps querying the DB.
 func (s *Store) beginPass() {
 	rows, err := s.db.Query(`SELECT path, size, read_offset, seen_ids, backfilled FROM ingest_state`)

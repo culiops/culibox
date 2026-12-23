@@ -278,6 +278,9 @@ const AN_COPY = {
     title: "Top sessions by cost", hint: "click a row to open the session",
     kpis: ["Sessions in this window", "Costliest session", "Median per session"],
     columns: ["Session", "Last day", "Workspace", "Where", "Branch", "Model", "Prompts", "API value"],
+    // The desktop page's table (UI simplify E): the workspace and branch are one cell, and a Where or Model that every row
+    // shares is said once above the table (anAllRanText) instead of having a column.
+    page: { session: "Session", day: "Last day", where: "Where", model: "Model", prompts: "Prompts", value: "API value", none: "No sessions in this window." },
   },
   models: {
     title: "Per-model breakdown", hint: "Cost, volume & efficiency · window",
@@ -372,6 +375,34 @@ function anSessionRow(s) {
     workspace: anWsName(s.workspace || projShort(s.project)), workspacePath: s.workspace || "", where: anWhereText(s.runtime, s.profile), box: s.runtime === "box",
     branch: s.branch || "", liveId: s.liveId || "", clickable: !!s.liveId,
   };
+}
+
+// anSessionsTitle: what the Sessions table holds: the costliest few of more, or all of them.
+function anSessionsTitle(shown, total) {
+  if (total > shown) return shown + " costliest sessions";
+  return shown === 1 ? "1 session" : "All " + shown + " sessions, costliest first";
+}
+
+// anAllRanText: the sentence for the Where and Model every shown row agrees on (null: they differ, so they keep their column).
+// `where` is anWhereText's words, `model` anSessionRow's (the word "mixed" for several); "" when neither agrees.
+function anAllRanText(where, model, n) {
+  const who = n === 1 ? "It" : "All";
+  let ran = "";
+  if (where === "host") ran = "ran on the host";
+  else if (where === "box · unnamed") ran = "ran in a box with no project name";
+  else if (where && where.startsWith("box · ")) ran = "ran in a box (" + where.slice(6) + ")";
+  const unknown = where === "unknown";
+  let used = "";
+  if (model === "mixed") used = "more than one model";
+  else if (model === "(unknown)") used = "no model recorded";
+  else if (model) used = model;
+  if (ran) return who + " " + ran + (used ? " with " + used : "");
+  const they = n === 1 ? "it" : "they";
+  const tail = unknown ? "where " + they + " ran is not recorded" : "";
+  let head = "";
+  if (used) head = model === "(unknown)" ? "No model is recorded for " + (n === 1 ? "it" : "them") : who + " used " + used;
+  if (head && tail) return head + "; " + tail;
+  return head || (tail && "Where " + they + " ran is not recorded");
 }
 
 // anWhereText: a session's Where tag as words: "host", "box · {profile}", "box · unnamed" for a box with no profile, "unknown" for
@@ -1413,30 +1444,67 @@ function anModelsPage(root) {
 // anSessionsPage: §3.4 (the mockup's frame 4). Three KPI tiles, then the top sessions in a card whose head says a row opens its session.
 // A row culibox still holds (liveId) is a button-like row; any other is plain: no role, no focus stop, no hover or cursor.
 function anSessionsPage(root) {
-  const d = AN.data;
+  const d = AN.data, C = AN_COPY.sessions, P = C.page;
   root.appendChild(anKpiRow(anSessionKpis(d)));
 
+  const rows = d.topSessions.map((x) => anSessionRow(x));
+  const sec = el("section", "an-psec");
+  if (!rows.length) {
+    sec.appendChild(anEmpty(P.none));
+    root.appendChild(sec);
+    return;
+  }
+  // Said once when every row agrees; else the column stays.
+  const agreed = (k) => (rows.every((r) => r[k] === rows[0][k]) ? rows[0][k] : null);
+  const where = agreed("where"), model = agreed("model");
+  // Two rows of one workspace, branch and day look the same: they carry their id.
+  const twin = (r) => r.workspace + "\n" + r.branch + "\n" + r.day;
+  const seen = new Map();
+  for (const r of rows) seen.set(twin(r), (seen.get(twin(r)) || 0) + 1);
+  const max = rows.reduce((m, r, i) => Math.max(m, d.topSessions[i].cost), 0);
+
   const tbl = el("table", "an-table an-stbl");
-  tbl.appendChild(anColHead(AN_COPY.sessions.columns, 6));
-  for (const s of d.topSessions) {
-    const r = anSessionRow(s);
+  const head = el("tr");
+  const th = (cls, text) => head.appendChild(el("th", cls, text));
+  th("an-c-name", P.session);
+  th("an-c-day", P.day);
+  if (where === null) th("an-c-where", P.where);
+  if (model === null) th("an-c-model", P.model);
+  th("num an-c-n", P.prompts);
+  th("an-c-bar", "").appendChild(el("span", "sr-only", "Share of the costliest"));
+  th("num an-c-val", P.value);
+  tbl.appendChild(head);
+
+  rows.forEach((r, i) => {
     const tr = el("tr");
-    // Session, Workspace, Branch and a single Model are ids (mono); "mixed" and the day are muted sans. Only Workspace wraps (§B8
-    // .m3-wrap); Branch ellipsizes and carries its full name in title.
-    const where = el("td");
-    where.appendChild(el("span", r.box ? "chip chip-box an-wbox" : r.where === "host" ? "chip chip-host" : "chip", r.where));
-    const branch = el("td", r.branch ? "an-ell" : "an-ell sub");
-    if (r.branch) { branch.appendChild(el("span", "mono t-sm", r.branch)); branch.setAttribute("title", r.branch); }
-    else branch.textContent = "—";
-    const wsTd = anIdTd(r.workspace, "an-wrap");
-    if (r.workspacePath) wsTd.setAttribute("title", r.workspacePath);
-    tr.append(anIdTd(r.sid), anTd(r.day, "sub tnum"), wsTd, where, branch,
-      r.mixed ? anTd(r.model, "sub") : anIdTd(r.model), anTd(r.prompts, "num"), anTd(r.cost, "num w-500"));
+    tr.setAttribute("title", "Session " + r.sid);
+    const name = el("td", "an-wrap an-sname");
+    name.appendChild(el("span", null, r.workspace));
+    if (r.branch) name.append(document.createTextNode(" "), el("span", "muted t-sm", r.branch));
+    if (seen.get(twin(r)) > 1) name.append(document.createTextNode(" "), el("span", "mono t-sm muted", r.sid));
+    name.setAttribute("title", "Session " + r.sid + "\n" + (r.workspacePath || r.workspace) + "\n" + (r.branch ? "Branch " + r.branch : "Branch not recorded"));
+    tr.append(name, anTd(r.day, "sub tnum"));
+    if (where === null) {
+      const cell = el("td");
+      cell.appendChild(el("span", r.box ? "chip chip-box an-wbox" : r.where === "host" ? "chip chip-host" : "chip", r.where));
+      tr.appendChild(cell);
+    }
+    if (model === null) tr.appendChild(r.mixed ? anTd(r.model, "sub") : anIdTd(r.model));
+    const bar = el("td");
+    const meter = el("div", "meter"); // a block: the kit's .meter has a height only as one, and a cell does not make it so
+    if (max > 0 && d.topSessions[i].cost > 0) {
+      const f = el("i");
+      f.style.width = (d.topSessions[i].cost / max * 100) + "%";
+      f.style.background = "var(--an-1)";
+      meter.appendChild(f);
+    }
+    bar.appendChild(meter);
+    tr.append(anTd(r.prompts, "num"), bar, anTd(r.cost, "num w-500"));
     if (r.clickable) anLiveRow(tr, r.liveId);
     tbl.appendChild(tr);
-  }
-  const sec = el("section", "an-psec");
-  const card = anCard(AN_COPY.sessions.title, AN_COPY.sessions.hint, "h2");
+  });
+  const card = anCard(anSessionsTitle(rows.length, d.sessionCount), anAllRanText(where, model, rows.length), "h2");
+  card.querySelector(".card-head").appendChild(el("span", "t-sm muted", C.hint));
   card.appendChild(anTableWrap(tbl));
   sec.appendChild(card);
   root.appendChild(sec);
@@ -1587,6 +1655,79 @@ function anDriverRow(parent, row, max) {
   }
   r.append(nm, meter, el("span", "t-sm tnum an-hv" + (row.muted ? " muted" : ""), usd(row.cost)), el("span", "t-sm tnum muted an-hp", row.pct + "%"));
   parent.appendChild(r);
+  return r;
+}
+
+// The cards the user opened: a redraw (a Where or range change, a view switch) keeps them open.
+const anOpenDrivers = new Set();
+const AN_DRIVER_TOP = 5;
+
+// anDriverFold: a card's rows as {top, hidden, tail}. The first AN_DRIVER_TOP names (dearest first, as the server sends
+// them) show; an MCP server goes with its tools. `tail` is what always shows after them: the server's own "other" row and
+// the rest of the covered value. `count` and `cost` are the hidden names' (a server's cost holds its tools', so they are
+// not added twice). One hidden row would take the room of the button, so it is shown instead.
+function anDriverFold(rows) {
+  const units = [], tail = [];
+  for (const r of rows) {
+    if (r.sub && units.length && !tail.length) units[units.length - 1].push(r);
+    else if (r.muted) tail.push(r);
+    else units.push([r]);
+  }
+  const top = units.slice(0, AN_DRIVER_TOP).flat();
+  const over = units.slice(AN_DRIVER_TOP);
+  const hidden = over.flat();
+  if (hidden.length < 2) return { top: top.concat(hidden), hidden: [], tail, count: 0, cost: 0 };
+  return { top, hidden, tail, count: over.length, cost: over.reduce((s, u) => s + u[0].cost, 0) };
+}
+
+// anDriverCardRows: one card's rows. The hidden ones are in the page from the start and only shown or hidden, so a button
+// stays where it is and keeps focus.
+function anDriverCardRows(parent, card) {
+  const f = anDriverFold(card.rows);
+  anDriverNamed(parent, f.top, card);
+  if (f.hidden.length) {
+    const rest = el("div", "an-hrest");
+    anDriverNamed(rest, f.hidden, card);
+    anDriverMore(parent, rest, card.kind, f.count + " more, ", f.cost, false);
+  }
+  for (const row of f.tail) anDriverRow(parent, row, card.max);
+}
+
+// anDriverNamed: named rows; an MCP server's own tools fold like a card's names do, under a button of their own.
+function anDriverNamed(parent, rows, card) {
+  for (let i = 0; i < rows.length; i++) {
+    anDriverRow(parent, rows[i], card.max);
+    const tools = [];
+    while (i + 1 < rows.length && rows[i + 1].sub) tools.push(rows[++i]);
+    const named = tools.filter((t) => !t.muted), over = named.slice(AN_DRIVER_TOP);
+    const fold = over.length > 1;
+    for (const t of fold ? named.slice(0, AN_DRIVER_TOP) : named) anDriverRow(parent, t, card.max);
+    if (fold) {
+      const rest = el("div", "an-hrest");
+      for (const t of over) anDriverRow(rest, t, card.max);
+      const server = rows[i - tools.length].name;
+      anDriverMore(parent, rest, card.kind + "/" + server, over.length + " more tools, ", over.reduce((s, t) => s + t.cost, 0), true);
+    }
+    for (const t of tools) if (t.muted) anDriverRow(parent, t, card.max);
+  }
+}
+
+// anDriverMore: `rest` (rows drawn, shown or hidden) and the button under it that says how many and how much they are.
+function anDriverMore(parent, rest, key, words, cost, sub) {
+  const btn = el("button", "btn btn-ghost btn-sm an-more" + (sub ? " an-more-sub" : ""));
+  btn.type = "button";
+  const paint = () => {
+    const on = anOpenDrivers.has(key);
+    btn.setAttribute("aria-expanded", on ? "true" : "false");
+    btn.replaceChildren(uiIcon(on ? "chevron-down" : "chevron-right", { size: 14 }), el("span", null, words), el("span", "muted", usd(cost) + " together"));
+    rest.hidden = !on;
+  };
+  btn.onclick = () => {
+    if (!anOpenDrivers.delete(key)) anOpenDrivers.add(key);
+    paint();
+  };
+  paint();
+  parent.append(rest, btn);
 }
 
 // anDriversPage: §3.3 (the mockup's frame 3): three tiles, one muted coverage line when driver data covers only part of the window,
@@ -1602,7 +1743,7 @@ function anDriversPage(root) {
   for (const card of dr.cards) {
     const c = anCard(card.title, card.caption || null, "h2");
     const rows = el("div", "an-hrows");
-    for (const row of card.rows) anDriverRow(rows, row, card.max);
+    anDriverCardRows(rows, card);
     anCardBody(c).appendChild(rows);
     grid.appendChild(c);
   }

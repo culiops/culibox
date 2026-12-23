@@ -56,7 +56,8 @@ const SHORTCUTS = [
       { mod: true, shiftAny: true, code: "Slash", keys: ["/"] },
       { shiftAny: true, keys: ["?"], allow: scAllow(0, 0, 0, 0, 1) },
     ],
-    allow: scAllow(1, 1, 1, 0, 1) },
+    // Not in the editor, where the key toggles a comment as in every code editor (editor.comment below); #483.
+    allow: scAllow(1, 0, 1, 0, 1) },
   { id: "sidebar.toggle", label: "Toggle sidebar", group: "Sessions & panes", scope: "global", status: "bound",
     chords: [{ mod: true, shift: true, code: "KeyB" }],
     allow: scAllow(1, 0, 0, 0, 1) },
@@ -112,6 +113,10 @@ const SHORTCUTS = [
   // Bound inside the Files dock's editor (Monaco's addCommand, editortab.js), where the toggle also lives in the ⋯ menu.
   { id: "editor.wrap", label: "Wrap lines", group: "Editor & files", scope: "editor", status: "bound",
     chords: [{ alt: true, code: "KeyZ" }] },
+  // Monaco's own key (editor.action.commentLine): listed so it can be found, bound by nothing here. help.open leaves it to the
+  // editor.
+  { id: "editor.comment", label: "Toggle comment", group: "Editor & files", scope: "editor", status: "bound",
+    chords: [{ mod: true, code: "Slash" }] },
   // Bound inside the Files dock's Changes view (editortab.js editorBind, editorreview.js): the next change of the file, and past the
   // last one the next changed file of the session, opened in Changes. Shift goes back, onto the last change of the previous file.
   { id: "editor.nextChange", label: "Next change (then the next changed file)", group: "Editor & files", scope: "editor", status: "bound",

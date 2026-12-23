@@ -151,8 +151,22 @@ test("Claude login is one line for both tiers", () => {
   const DEFAULT_VIEW = { name: "scratch", claude: true, box_claude_credential: "no" };
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, TOKEN_ACCT), "claude-box (token) · works on Host and in a box");
   assert.strictEqual(pfvLoginLine(DEFAULT_VIEW, null), "default · your login on Host; a box has no login · Paste a token");
-  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, null), "default · your login on Host; a box uses the token from this project's secrets");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, null), "default · your login on Host; a box uses the token from this project's secrets");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, null), "default · your login on Host", "the account is not read yet: no source claimed");
+  const withToken = { name: "default", default: true, login_state: "token" };
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, withToken), "default · your login on Host; a box uses the default account's setup-token");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["ANTHROPIC_API_KEY"] }, withToken), "default · your login on Host; a box uses the token from this project's secrets");
   assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "locked" }, null), "default · your login on Host; a box uses its token once the store is unlocked");
+  // This machine's login has ended: Host runs on the box token.
+  const ended = { ...withToken, host_login: "ended" };
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, ended), "default · Host uses the box token; a box uses the default account's setup-token");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "locked" }, { ...ended, login_state: "token_locked" }),
+    "default · Host uses the box token once the store is unlocked; a box uses its token once the store is unlocked");
+  for (const host_login of ["usable", "unknown"]) {
+    assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, { ...withToken, host_login }), "default · your login on Host; a box uses the default account's setup-token", host_login);
+  }
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["ANTHROPIC_API_KEY"] }, ended),
+    "default · your login on Host; a box uses the token from this project's secrets", "the box token is not what this project's Host session gets");
   assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "" }, null), "default · your login on Host", "nothing known about the box: nothing claimed");
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, { name: "claude-box", login_state: "token_unavailable" }), "claude-box (token) · works on Host and in a box");
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, { name: "claude-box", login_state: "token_locked" }), "claude-box (token, store locked) · works on Host and in a box once the store is unlocked");
@@ -620,7 +634,11 @@ test("Agent block: never says a box uses ~/.claude", () => {
   let b = agent({}, { account: "default", state: "none" });
   assert.strictEqual(b.lines[1], H + " In a box: no token yet; the box asks you to log in, and that login stays in that box.");
   assert.strictEqual(b.tokenAction, true);
-  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this project's secrets.");
+  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H, "the account is not read yet: no source claimed");
+  assert.strictEqual(agent({ secrets: ["ANTHROPIC_API_KEY"] }, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this project's secrets.");
+  const own = [{ name: "default", default: true, login_state: "token" }];
+  assert.strictEqual(agent({}, { account: "default", state: "token" }, own).lines[1], H + " In a box: the default account's setup-token.");
+  assert.strictEqual(agent({ secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, { account: "default", state: "token" }, own).lines[1], H + " In a box: the Claude token from this project's secrets.");
   assert.strictEqual(agent({}, { account: "claude-box", state: "token" }).lines[1], H + " In a box: the claude-box account's setup-token, your last pick in New session.");
   assert.strictEqual(agent({}, { account: "default", state: "locked" }).lines[1], H + " In a box: its setup-token, once the store is unlocked.");
   assert.strictEqual(agent({}, null).lines[1], H);
@@ -640,6 +658,29 @@ test("Agent block: never says a box uses ~/.claude", () => {
   assert.strictEqual(agent({ account: "work" }, null, []).lines[1], "Signs in with the work account");
   assert.strictEqual(agent({ account: "work", runtime: "host" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)", "either tier");
   assert.ok(!agent({ account: "work" }, { account: "work", state: "none" }, acc("token_missing")).tokenAction, "a named account has no paste here");
+});
+
+test("Agent block: Host runs on the box token once this machine's login has ended", () => {
+  const line = (over, boxLogin, acct) => byId(pfvDetailView({ view: Object.assign({ name: "claude", claude: true, runtime: "box" }, over), doc: {}, boxLogin, accounts: [Object.assign({ name: "default", default: true }, acct)] }), "agent").lines[1];
+  const token = { account: "default", state: "token" };
+  const ENDED = "Signs in on Host with the box token: your Claude login (~/.claude) has ended.";
+  const LOCKED = "Signs in on Host with the box token once the store is unlocked: your Claude login (~/.claude) has ended.";
+  const OWN = "Signs in on Host with your Claude login (~/.claude).";
+  assert.strictEqual(line({}, token, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the default account's setup-token.");
+  assert.strictEqual(line({}, token, { login_state: "token_unavailable", host_login: "ended" }), ENDED + " In a box: the default account's setup-token.");
+  assert.strictEqual(line({}, { account: "default", state: "locked" }, { login_state: "token_locked", host_login: "ended" }), LOCKED + " In a box: its setup-token, once the store is unlocked.");
+  assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "ended" }), ENDED);
+  assert.strictEqual(line({}, { account: "work", state: "token" }, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the work account's setup-token, your last pick in New session.");
+  // Not the box token: the login still works, there is no token, or the project's own secret wins.
+  for (const host_login of ["usable", "unknown", undefined]) assert.ok(line({}, token, { login_state: "token", host_login }).startsWith(OWN), String(host_login));
+  assert.ok(line({}, { account: "default", state: "none" }, { login_state: "none", host_login: "ended" }).startsWith(OWN));
+  assert.ok(line({ secrets: ["ANTHROPIC_API_KEY"] }, token, { login_state: "token", host_login: "ended" }).startsWith(OWN));
+  assert.ok(line({ host_keeps: ["CLAUDE_CONFIG_DIR env"] }, token, { login_state: "token", host_login: "ended" }).startsWith(OWN), "its own Claude folder never gets the token");
+  assert.strictEqual(line({ host_keeps: ["CLAUDE_CONFIG_DIR env"] }, token, { login_state: "token", host_login: "ended" }), OWN + " In a box: the default account's setup-token.");
+  // A Host project says the same of itself.
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token", host_login: "ended" }), "Signs in with the box token: your Claude login (~/.claude) has ended.");
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token_locked", host_login: "ended" }), "Signs in with the box token once the store is unlocked: your Claude login (~/.claude) has ended.");
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token", host_login: "usable" }), "Signs in with the default Claude login (~/.claude)");
 });
 
 test("advanced count is 0 for replies off and imports on", () => {

@@ -101,7 +101,8 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "no such profile")
 			return
 		}
-		rev, schema := profileRev(p), profileSchema()
+		rev, schema := profileRev(p), profileSchema() // of the stored profile, before the account is mapped
+		p.Account = s.Profiles.ShownAccount(p.Account)
 		writeJSON(w, http.StatusOK, profileDoc{AgentConfig: p, Rev: &rev, Schema: &schema})
 	case http.MethodPut:
 		doc, err := decodeProfile(w, r)

@@ -95,3 +95,23 @@ func TestCatalogTokenClassTexts(t *testing.T) {
 		t.Fatalf("classes %q %q", catalogClassNoToken, catalogClassLocked)
 	}
 }
+
+// default with a box token is asked like any claude account, in name order.
+func TestCatalogTokenDefaultAccount(t *testing.T) {
+	def := account.DefaultResolved("/home/u/.claude")
+	def.TokenSecret = account.TokenID(account.Default)
+	l := catalogLauncher(nil, nil, fakeResolver{vals: map[string]string{def.TokenSecret: "tok-DEF"}})
+	l.SetAccounts(defaultListed{def})
+	if tok, class := l.CatalogToken(); tok != "tok-DEF" || class != "" {
+		t.Fatalf("CatalogToken = (%q, %q), want default's token", tok, class)
+	}
+	l.SetAccountTokenStore(errResolver{credref.ErrLocked})
+	if tok, class := l.CatalogToken(); tok != "" || class != "store_locked" {
+		t.Fatalf("locked: (%q, %q), want store_locked", tok, class)
+	}
+}
+
+type defaultListed struct{ def account.Resolved }
+
+func (d defaultListed) Resolve(string) (account.Resolved, error) { return d.def, nil }
+func (d defaultListed) List() []account.Resolved                 { return []account.Resolved{d.def} }

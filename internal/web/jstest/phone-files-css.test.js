@@ -50,7 +50,7 @@ test("#ft-upload is the first button of the Files header, a labelled Upload", ()
   assert.ok(first, "#ft-upload is in the header");
   assert.ok(buttons.indexOf(first) < buttons.findIndex((b) => /\bid="ft-palette"/.test(b[1])), "before #ft-palette");
   // The collapse caret is hidden on the phone, so "first" means before every other visible button.
-  for (const id of ["ft-palette", "ft-newdir", "ft-refresh"]) {
+  for (const id of ["ft-palette", "ft-newfile", "ft-newdir", "ft-refresh"]) {
     assert.ok(buttons.indexOf(first) < buttons.findIndex((b) => new RegExp('\\bid="' + id + '"').test(b[1])), "before #" + id);
   }
   assert.match(first[1], /aria-label="Upload files"/);
@@ -127,4 +127,13 @@ test("phone.css: tree rows and the row menu reach the 44px floor", () => {
 
 test("phone.css: the stopped-sessions banner is not shown on the Files screen", () => {
   assert.equal(declared(phone, "html.mobile-screen-files #stopped-banner-slot", "display"), "none");
+});
+
+test("the phone's Files bar has New file beside New folder, at the tap floor, and a read-only listing hides it (#481)", () => {
+  const at = (id) => phd.indexOf('id="' + id + '"');
+  assert.ok(at("ft-newfile") > at("ft-palette") && at("ft-newfile") < at("ft-newdir"), "before the +");
+  assert.match(phd, /<button id="ft-newfile"[^>]*aria-label="New file"[^>]*><svg data-uicon="file-plus"/);
+  const app = fs.readFileSync(path.join(__dirname, "..", "static", "app.css"), "utf8");
+  assert.match(app, /html\.mobile-screen-files #files-phd #ft-newfile,\s*html\.mobile-screen-files #files-phd #ft-newdir,/);
+  assert.match(app, /#files-phd #ft-newfile\[hidden\], #files-phd #ft-newdir\[hidden\]/);
 });

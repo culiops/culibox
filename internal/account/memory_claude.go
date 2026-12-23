@@ -206,9 +206,12 @@ func (s *Store) linkProjectMemory(name, cwd string, h *MergeHooks, live bool, ou
 		return err
 	}
 	defer cr.Close()
+	if s.sharedMemory(cr, slug) {
+		return nil // one folder: a merge or a link would replace it with a link to itself
+	}
 	if h != nil && isSplit(cr, slug) {
 		now := h.now()
-		o := MergeOutcome{Account: name, Slug: slug, Reason: reasonLive}
+		o := MergeOutcome{Account: name, Slug: slug, Reason: ReasonLive}
 		if !live {
 			o = s.mergeProjectLocked(cr, name, slug, now)
 		}

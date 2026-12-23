@@ -140,10 +140,11 @@ test("the kind's words are the founder's name, and libraryfolders.js loads befor
   assert.ok(SCRIPTS.indexOf("libraryfolders.js") >= 0 && SCRIPTS.indexOf("libraryfolders.js") < SCRIPTS.indexOf("librarypage.js"));
 });
 
-test("the tables are MCP servers, Skills, Plugins, Program folders, Tools, then Apps; the folder table draws even when empty", async () => {
+// UI simplify slice E: an empty table is not drawn; the empty kinds share one line, after Apps.
+test("the tables are Program folders, Tools, then Apps among MCP servers, with the empty kinds in one line after them", async () => {
   const p = page({ api: libApi({}, { entries: FOLDERS.concat(APP) }).api });
   await p.lex("loadLibrary")();
-  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools", "apps"]);
+  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "folders", "tools", "apps", "none"]);
   const sec = section(p, "folders");
   const h2 = sec.children[0].children[0];
   assert.strictEqual(h2.textContent, "Program folders");
@@ -152,7 +153,8 @@ test("the tables are MCP servers, Skills, Plugins, Program folders, Tools, then 
   assert.strictEqual(sec.children[0].children[1].textContent, "3");
   const empty = page({ api: libApi({}, { entries: [] }).api });
   await empty.lex("loadLibrary")();
-  assert.strictEqual(section(empty, "folders").querySelectorAll("th").length, 5);
+  assert.strictEqual(section(empty, "folders"), undefined);
+  assert.strictEqual(section(empty, "none").querySelector("b").textContent, "Skills, plugins and program folders");
 });
 
 test("the folder table's head is Name, Folder, Programs, On in and an unnamed actions column", async () => {

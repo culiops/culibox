@@ -65,7 +65,9 @@ const ICON_MENU = iconMapOf({
   rename: "pencil-line", edit: "pencil", files: "folder-tree", attribution: "chart-pie", copy: "clipboard-copy",
   split: "columns-2", duplicate: "copy-plus", end: "power", delete: "trash-2", interrupt: "pause",
   bringhome: "arrow-down-to-line", review: "file-search", check: "check", download: "download", upload: "upload", refresh: "refresh-cw",
-  collapse: "chevrons-down-up", insert: "arrow-right-to-line", "folder-plus": "folder-plus",
+  collapse: "chevrons-down-up", insert: "arrow-right-to-line", "folder-plus": "folder-plus", "file-plus": "file-plus",
+  // The shells' menu in the pane header (#482): the side the dock comes back at, the dock bar's own glyphs (ICON_DOCK_PLACE).
+  "dock-below": "panel-bottom", "dock-right": "panel-right",
   restart: "rotate-cw", "replies-on": "message-square-reply", "replies-off": "message-square-off",
   // The phone sheet's jump to the terminal: the shell's glyph.
   "open-terminal": ICON_LOCKED.shell,

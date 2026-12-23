@@ -62,15 +62,15 @@ test("listingReadOnly: only the exact boolean true counts", () => {
 // The labels are copied from what openRowMenu printed before this change, not
 // read back from the code under test, so a reworded or reordered item fails here.
 const TODAY = {
-  dir: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download .tar.gz", "New folder here\u2026", null, "Rename\u2026", "Delete\u2026"],
+  dir: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download .tar.gz", "New file here\u2026", "New folder here\u2026", null, "Rename\u2026", "Delete\u2026"],
   file: ["Insert path at prompt", "Copy path", "Copy relative path", "Copy contents", null, "Download", null, "Rename\u2026", "Delete\u2026"],
   image: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download", null, "Rename\u2026", "Delete\u2026"],
 };
 const labelled = (ids, isDir) => ids.map((id) => (id === null ? null : FT.rowMenuLabel(id, isDir)));
 
-test("rowMenuIds: a writable listing keeps today's menu exactly", () => {
+test("rowMenuIds: a writable listing's menu, with New file on a folder (#481)", () => {
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: true, isImage: false, readOnly: false }),
-    ["insert", "copy", "copyrel", null, "download", "newdir", null, "rename", "delete"]);
+    ["insert", "copy", "copyrel", null, "download", "newfile", "newdir", null, "rename", "delete"]);
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: false, isImage: false, readOnly: false }),
     ["insert", "copy", "copyrel", "copycontents", null, "download", null, "rename", "delete"]);
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: false, isImage: true, readOnly: false }),
@@ -159,7 +159,7 @@ test("openRowMenu: no flag (or false) is the full phone menu, image rule include
   FT.openRowMenu(anchor, "/home/u/w/a.txt", "a.txt", false);
   assert.deepStrictEqual(menuText(menu), ["~/w/a.txt", "Copy path", "Copy relative path", "Copy contents", "---", "Download", "---", "Rename\u2026", "Delete\u2026"]);
   FT.openRowMenu(anchor, "/home/u/w", "w", true, false);
-  assert.deepStrictEqual(menuText(menu), ["~/w", "Copy path", "Copy relative path", "---", "Download .tar.gz", "New folder here\u2026", "---", "Rename\u2026", "Delete\u2026"]);
+  assert.deepStrictEqual(menuText(menu), ["~/w", "Copy path", "Copy relative path", "---", "Download .tar.gz", "New file here\u2026", "New folder here\u2026", "---", "Rename\u2026", "Delete\u2026"]);
   FT.openRowMenu(anchor, "/home/u/w/p.PNG", "p.PNG", false, false);
   assert.ok(!menuText(menu).includes("Copy contents"), "an image has no text to copy");
   assert.ok(menuText(menu).includes("Rename\u2026"));
@@ -178,11 +178,12 @@ test("ftApplyReadOnly hides #ft-newdir and #ft-upload, and only those", () => {
   FT.ftApplyReadOnly(true);
 });
 
-test("ftApplyReadOnly hides the dock's New file with the other write buttons", () => {
-  const els = { "dock-newfile": { hidden: false }, "dock-more": { hidden: false } };
+test("ftApplyReadOnly hides every New file button with the other write buttons: the dock's, the strip's, the phone's (#481)", () => {
+  const els = { "dock-newfile": { hidden: false }, "drawer-strip-newfile": { hidden: false }, "ft-newfile": { hidden: false }, "dock-more": { hidden: false } };
   globalThis.document = { getElementById: (id) => els[id] || null };
   FT.ftApplyReadOnly(true);
   assert.deepStrictEqual([els["dock-newfile"].hidden, els["dock-more"].hidden], [true, false], "the ⋯ stays: Refresh and Collapse all still read");
+  assert.deepStrictEqual([els["drawer-strip-newfile"].hidden, els["ft-newfile"].hidden], [true, true]);
   FT.ftApplyReadOnly(false);
   assert.strictEqual(els["dock-newfile"].hidden, false);
 });
@@ -192,11 +193,12 @@ test("ftApplyReadOnly hides the dock's New file with the other write buttons", (
 // ftLoadRoot returns at once here (no tree is built under node). The order prompt, create, refresh, open is
 // dock-changes-wire.test.js's source pin.
 async function newFile(o) {
-  const log = { prompts: [], creates: [], toasts: [], shown: [], opened: [], renames: [], deletes: [], confirms: [], closed: [] };
+  const log = { prompts: [], creates: [], toasts: [], shown: [], opened: [], renames: [], deletes: [], confirms: [], closed: [], focused: 0 };
   const was = {};
   const set = (k, v) => { was[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined; globalThis[k] = v; };
   set("askPrompt", async (opts) => { log.prompts.push(opts); return Array.isArray(o.name) ? o.name[Math.min(log.prompts.length, o.name.length) - 1] : o.name; });
-  set("fsNewFile", async (dir, name) => { log.creates.push([dir, name]); if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
+  set("drawerState", { sessionId: "s1" });
+  set("fsNewFile", async (dir, name) => { log.creates.push([dir, name]); if (o.dockMoves) globalThis.drawerState.sessionId = "s2"; if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
   set("fsMkdir", async (dir, name) => { log.creates.push([dir, name]); if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
   // Rename and delete: each call is logged and answered from o.replies in turn (the last one repeats); o.throwAt is the
   // 1-based call that never completes.
@@ -217,7 +219,8 @@ async function newFile(o) {
   set("drawerOwnsFileClicks", () => o.docked !== false);
   set("drawerShowFile", (p, opts) => { log.shown.push([p, opts]); return true; });
   set("openFile", (p) => { log.opened.push(p); });
-  try { await FT[o.fn || "promptNewFile"](...(o.args || [o.dir === undefined ? "/w" : o.dir])); } finally {
+  set("dockFocusShown", () => { setTimeout(() => { log.focused++; }, 0); });
+  try { await FT[o.fn || "promptNewFile"](...(o.args || [o.dir === undefined ? "/w" : o.dir])); log.focusedAtOnce = log.focused; await new Promise((r) => setTimeout(r, 5)); } finally {
     for (const k of Object.keys(was)) { if (was[k] === undefined) delete globalThis[k]; else globalThis[k] = was[k]; }
   }
   return log;
@@ -227,9 +230,21 @@ test("promptNewFile: a name creates the file in the folder and opens it as a pin
   const log = await newFile({ name: "notes.md", reply: { ok: true, status: 200, data: { path: "/w/notes.md" } } });
   assert.deepStrictEqual(log.creates, [["/w", "notes.md"]]);
   assert.strictEqual(log.prompts[0].title, "New file");
-  assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false }]]);
+  assert.strictEqual(log.prompts[0].body, "In /w", "the dialog says which folder the file goes into");
+  assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false, view: "source" }]]);
   assert.deepStrictEqual(log.opened, []);
   assert.deepStrictEqual(log.toasts, [["Created notes.md", false]]);
+});
+
+test("promptNewFile: the new file takes the keyboard, after the closing dialog has given it to the terminal", async () => {
+  const ok = { ok: true, status: 200, data: { path: "/w/notes.md" } };
+  const log = await newFile({ name: "notes.md", reply: ok });
+  assert.deepStrictEqual([log.focusedAtOnce, log.focused], [0, 1], "a macrotask later, once");
+  assert.strictEqual((await newFile({ name: "notes.md", reply: ok, docked: false })).focused, 0, "the phone has no dock");
+  assert.strictEqual((await newFile({ name: "notes.md", reply: { ok: false, status: 409, data: {} } })).focused, 0, "nothing was made");
+  const moved = await newFile({ name: "notes.md", reply: ok, dockMoves: true });
+  assert.deepStrictEqual([moved.shown, moved.opened, moved.focused], [[], [], 0], "the dock is on another session by now");
+  assert.deepStrictEqual(moved.toasts, [["Created notes.md", false]]);
 });
 
 test("promptNewFile: a name that exists is the 'name already exists' toast and nothing opens", async () => {
@@ -381,7 +396,7 @@ test("ftRenderDir: every row's menu follows its own listing's flag", async () =>
   for (const name of ["dir1", "readme.txt"]) {
     const m = ro.menus[name];
     assert.ok(m.includes("Download") || m.includes("Download .tar.gz"), name);
-    for (const gone of ["New folder here\u2026", "Rename\u2026", "Delete\u2026"]) assert.ok(!m.includes(gone), name + " must not offer " + gone);
+    for (const gone of ["New file here\u2026", "New folder here\u2026", "Rename\u2026", "Delete\u2026"]) assert.ok(!m.includes(gone), name + " must not offer " + gone);
   }
   const rw = await renderListing({ path: "/h/w", entries });
   assert.ok(rw.menus["dir1"].includes("New folder here\u2026") && rw.menus["dir1"].includes("Rename\u2026") && rw.menus["dir1"].includes("Delete\u2026"));

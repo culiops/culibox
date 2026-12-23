@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/modelcatalog"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -268,6 +269,17 @@ type Server struct {
 	// AccountTokenSaved is when an account's token was stored, by the same lookup
 	// (secretchain.AccountTokenSaved); nil → no time is shown.
 	AccountTokenSaved func(a account.Account) (time.Time, bool)
+	// HostLogin says whether this machine's own sign-in works, for the default
+	// account's row once it has a token. It returns when ctx ends, with the last
+	// answer there was and checking true while a check goes on; nil → the row says
+	// nothing about it.
+	HostLogin func(ctx context.Context) (answer launcher.HostLogin, checking bool)
+	// Combiner combines the claude-box account into default; nil → it is never
+	// offered. Never a typed nil.
+	Combiner Combiner
+	// defaultTokenMu keeps one save or removal of default's token at a time: each
+	// is a store value and a pointer to it.
+	defaultTokenMu sync.Mutex
 
 	// Store is the encrypted store behind /api/store. Nil → the routes are not
 	// registered. Never a typed nil: the daemon leaves it unset without a store.

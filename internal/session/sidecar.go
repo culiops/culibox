@@ -79,6 +79,13 @@ type sessionMeta struct {
 	// Account is the agent account the session runs under; empty = default.
 	// Restart re-spawns under it, so its credentials and transcripts match.
 	Account string `json:"account,omitempty"`
+	// StateAccount is the account name the session's box and its kept state are
+	// keyed with when it is not Account (Session.stateAccount). Records from
+	// before lack it: theirs is Account.
+	StateAccount string `json:"state_account,omitempty"`
+	// AccountToken says the box runs on that account's token, so the quota it
+	// reports is the token's. Records from before lack it and read false.
+	AccountToken bool `json:"account_token,omitempty"`
 	// ConfigDir is that account's config dir, recorded only for a host-tier
 	// session under a non-default account (usage and peek read transcripts
 	// from it). Stored rather than recomputed so it survives the account
@@ -321,6 +328,34 @@ func (sc *sidecar) setStoppedAt(id string, t time.Time) {
 		return
 	}
 	md.StoppedAt = &t
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setTranscriptKey records the conversations folder an ended session's chat went
+// to. No-op if the id is absent.
+func (sc *sidecar) setTranscriptKey(id, key string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.TranscriptKey = key
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setConfigDir records the config dir an ended session's chat is in now ("" =
+// the default one). No-op if the id is absent.
+func (sc *sidecar) setConfigDir(id, dir string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.ConfigDir = dir
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

@@ -565,14 +565,13 @@ class TerminalTab {
     // session). The steer rail draws the same cwd, so it is repainted here too —
     // without this a freshly opened session shows an empty cwd row in the rail
     // until some later focus change happens to rebuild it.
+    // The list the page already holds usually names the session: then there is nothing to wait for. This request is for a
+    // session newer than that list, and when it fails the next poll teaches the tab (tabsLearnWhere, tabs.js).
+    this.learnWhere((typeof lastSessions !== "undefined" && lastSessions || []).find((x) => x && x.id === id));
     api("/api/sessions").then((list) => {
       const s = (list || []).find((x) => x.id === id);
-      // runtime ("box" | "host") decides how a clicked path resolves; it is set
-      // even when cwd is empty.
-      if (s) this.runtime = s.runtime || "";
+      this.learnWhere(s);
       if (s && s.cwd) {
-        this.cwd = s.cwd;
-        this.cwdResolved = typeof s.cwd_resolved === "string" ? s.cwd_resolved : "";
         if (typeof syncFocusedTree === "function") syncFocusedTree();
         if (typeof renderSteerRail === "function") renderSteerRail();
       }
@@ -683,6 +682,17 @@ class TerminalTab {
   // from the tab, so it only learns of a grant/drop through this.
   setAwsSig(k) {
     if (k !== (this._awsSig || "")) { this._awsSig = k; this.onUpdate?.(); }
+  }
+  // learnWhere(s): what the session's record says of its place. runtime ("box" | "host") decides how a clicked path
+  // resolves, so it is taken even when the record has no cwd. true when the tab knew no folder and does now.
+  learnWhere(s) {
+    if (!s) return false;
+    this.runtime = s.runtime || "";
+    if (!s.cwd) return false;
+    const news = !this.cwd;
+    this.cwd = s.cwd;
+    this.cwdResolved = typeof s.cwd_resolved === "string" ? s.cwd_resolved : "";
+    return news;
   }
   usage() { return this.usageData; }
   setUsage(u) {

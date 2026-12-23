@@ -282,6 +282,24 @@ test("the tab keeps the toolbarApi the dock calls, the view has none, and the ta
   tab.revealLine(4, 1);
 });
 
+test("a file that is not text takes the keyboard it was asked for while it loaded; a terminal the user went back to keeps it", async () => {
+  for (const back of [false, true]) {
+    const p = page();
+    p.setRead(META({ kind: "image" }));
+    const term = p.doc.createElement("textarea");
+    term.focus();
+    const tab = new p.EditorTab("/p/pic.png", { host: p.host });
+    tab.el.closest = (q) => (q === "#drawer" ? tab.el : null); // the dock holds the tab
+    tab.onAttach();
+    tab.focusReader();
+    assert.equal(p.doc.activeElement, tab.el);
+    if (back) term.focus();
+    await p.settle();
+    assert.equal(p.doc.activeElement, back ? term : tab.inner.el, back ? "the terminal keeps it" : "not the invisible box");
+    assert.equal(tab.wantFocus, false);
+  }
+});
+
 test("a too-large card that is shown again after its file grew shows the new size and time (the 413 of the metadata read counts as meta)", async () => {
   const p = page();
   const MB = 1024 * 1024;

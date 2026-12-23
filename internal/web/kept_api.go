@@ -98,6 +98,9 @@ func (s *Server) handleKept(w http.ResponseWriter, r *http.Request, profile, sub
 		stores := []box.KeptStoreView{}
 		if s.Kept != nil {
 			stores = append(stores, s.Kept.KeptStores(profile)...)
+			for i := range stores { // the key was made with the stored name; this is what to show
+				stores[i].Account = s.Profiles.ShownAccount(stores[i].Account)
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"stores": stores})
 	case "/list":

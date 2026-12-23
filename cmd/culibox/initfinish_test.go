@@ -1458,33 +1458,56 @@ func TestInitBoxReadyFrom(t *testing.T) {
 }
 
 // On Linux the store is a passphrase store whose CLI unlock expires: a locked
-// store holding the claude-box token is still a ready box, so a re-run asks
-// before running box setup again.
+// store holding the box token is still a ready box, so a re-run asks before
+// running box setup again. The token is default's, or claude-box's.
 func TestBoxStepLinuxLockedStoreWithTokenIsReady(t *testing.T) {
-	f := newTokFix(t, true)
-	if err := f.store().Init([]byte(tokPass), "t"); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{tokDefID, tokAcctID} {
+		t.Run(id, func(t *testing.T) {
+			f := newTokFix(t, true)
+			if id == tokAcctID {
+				f.seed(tokPass)
+			} else {
+				f.saveDefaultToken(tokPass)
+			}
+			if !f.store().Status().Locked {
+				t.Fatal("setup: the store must be locked")
+			}
+			rep := doctor.BoxTierReport{Rows: []doctor.Result{tierPass}, Token: tokenLock, TokenLockedOnly: true}
+			d := (&fakeInit{}).deps("linux")
+			d.boxReady = func(config.Config, []string, string) bool {
+				return initBoxReadyFrom("linux", rep, func() bool { return initTokenStored(f.dataDir, f.k) }, func() bool { return true })
+			}
+			setupRan := false
+			d.boxSetup = func(config.Config, []string, io.Writer) int { setupRan = true; return 0 }
+			var out bytes.Buffer
+			ok := initBoxStep(newTestUI("\n", &out), config.Config{}, nil, f.dataDir, "/w/proj", nil, d)
+			s := out.String()
+			if !ok || setupRan || !strings.Contains(s, "Run box setup again? [y/N]") || !strings.Contains(s, "already done:") {
+				t.Fatalf("ok=%v setupRan=%v out=%s", ok, setupRan, s)
+			}
+			noToken(t, s)
+		})
 	}
-	if err := f.store().Set(account.TokenID(initAccountName), []byte(tokTest), "t"); err != nil {
-		t.Fatal(err)
+}
+
+// saveDefaultToken makes a locked store holding default's token, with the
+// pointer and no account.
+func (f *tokFix) saveDefaultToken(pass string) {
+	f.t.Helper()
+	if err := f.store().Init([]byte(pass), "t"); err != nil {
+		f.t.Fatal(err)
 	}
-	if !f.store().Status().Locked {
-		t.Fatal("setup: the store must be locked")
+	if err := f.store().Set(tokDefID, []byte(tokTest), "t"); err != nil {
+		f.t.Fatal(err)
 	}
-	rep := doctor.BoxTierReport{Rows: []doctor.Result{tierPass}, Token: tokenLock, TokenLockedOnly: true}
-	d := (&fakeInit{}).deps("linux")
-	d.boxReady = func(config.Config, []string, string) bool {
-		return initBoxReadyFrom("linux", rep, func() bool { return initTokenStored(f.dataDir, f.k) }, func() bool { return true })
+	as, err := account.Open(f.accountsPath(), f.dataDir, filepath.Join(f.dataDir, "..", "claude-default"))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	setupRan := false
-	d.boxSetup = func(config.Config, []string, io.Writer) int { setupRan = true; return 0 }
-	var out bytes.Buffer
-	ok := initBoxStep(newTestUI("\n", &out), config.Config{}, nil, f.dataDir, "/w/proj", nil, d)
-	s := out.String()
-	if !ok || setupRan || !strings.Contains(s, "Run box setup again? [y/N]") || !strings.Contains(s, "already done:") {
-		t.Fatalf("ok=%v setupRan=%v out=%s", ok, setupRan, s)
+	defer as.Close()
+	if _, err := as.SetDefaultToken(tokDefID); err != nil {
+		f.t.Fatal(err)
 	}
-	noToken(t, s)
 }
 
 func TestInitTokenStoredNeedsTheTokenID(t *testing.T) {
@@ -1498,8 +1521,19 @@ func TestInitTokenStoredNeedsTheTokenID(t *testing.T) {
 	if err := f.store().Set("OTHER_SECRET", []byte("x"), "t"); err != nil {
 		t.Fatal(err)
 	}
+	// A value no account points at is no token a box can use.
+	for _, id := range []string{tokDefID, tokAcctID} {
+		if err := f.store().Set(id, []byte(tokTest), "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if initTokenStored(f.dataDir, f.k) {
-		t.Fatal("another id is not the claude-box token")
+		t.Fatal("nothing points at a stored token")
+	}
+	// A codex account of that name holds no Claude token.
+	f.createAccount(account.Account{Name: "claude-box", Provider: account.ProviderCodex, TokenSecret: tokAcctID})
+	if initTokenStored(f.dataDir, f.k) {
+		t.Fatal("a codex account's token is not a Claude token")
 	}
 }
 

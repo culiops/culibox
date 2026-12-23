@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { Node, Text } = require("./fakedom.js");
+const { Node, Text, EvNode } = require("./fakedom.js");
 const { iconStubs } = require("./iconpage.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -20,7 +20,7 @@ const VIEW = { entries: [] };
 
 function page(over) {
   const doc = { activeElement: null };
-  doc.createElement = (t) => new Node(t, doc);
+  doc.createElement = (t) => new EvNode(t, doc);
   doc.createTextNode = (t) => new Text(t);
   const byId = {};
   for (const id of ["library-body", "library-err"]) { const n = doc.createElement("div"); n.id = id; byId[id] = n; }
@@ -50,7 +50,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   // index.html's order for the files that matter here.
-  for (const f of ["libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["kitmenu.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, ctx, body: byId["library-body"], lex: (name) => vm.runInContext(name, ctx), run: (code) => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx)) };
 }
 
@@ -160,7 +160,7 @@ function tickRows(p, ask, which) {
 // ---------------------------------------------------------------------------------------------------------------------------
 // The words
 
-test("the Part B words are one constant each, exactly as approved (Q2, Q3, Q4, Q5, N2) and Q1 is the head button's label", () => {
+test("the Part B words are one constant each, exactly as approved (Q2, Q3, Q4, Q5, N2) and Q1 is its button's label", () => {
   const p = page();
   assert.strictEqual(p.lex("LIBH_TITLE"), "From your own Claude setup on this machine");
   assert.strictEqual(p.lex("LIBH_LEAD"), "This is a copy. A change you make on this machine later does not reach it; add it again to take the change.");
@@ -168,7 +168,9 @@ test("the Part B words are one constant each, exactly as approved (Q2, Q3, Q4, Q
   assert.strictEqual(p.run('LIB_COPIED("15 Dec 2026")'), "copied 15 Dec 2026");
   assert.strictEqual(p.run('LIB_RUN_TITLE("Add foo to the library?", 2, 3)'), "Add foo to the library? (2 of 3)");
   const { settingsHeadSpec } = require("../static/settingshead.js");
-  assert.deepStrictEqual(settingsHeadSpec("library", { libraryFromHost: true }).more, [{ id: "set-act-library-host", label: "Add from this machine…" }]);
+  // Q1 is a row of the head's Add menu (librarypage.js), and a button of its own while a check is held (UI simplify slice E).
+  assert.strictEqual(p.lex("LIB_ADD_MACHINE"), "Add from this machine…");
+  assert.deepStrictEqual(settingsHeadSpec("library", { libraryFromHost: true, libraryCheck: { label: "Checking…", busy: true } }).more, [{ id: "set-act-library-host", label: "Add from this machine…" }]);
   assert.strictEqual(vm.runInContext("typeof require + typeof module", p.ctx), "undefinedundefined", "the page scripts see no require and no module");
 });
 
@@ -389,6 +391,20 @@ test("one tick has no (i of n)", async () => {
   answer(list, "confirm");
   const s = await asks(p, 2);
   assert.strictEqual(s.opts.title, "Add code-review to the library?");
+  answer(s, "cancel");
+  await flow;
+});
+
+test("with no check held there is only the one Add button, and it carries Checking…", async () => {
+  const L = libApi(answers());
+  const p = page({ api: L.api });
+  delete p.byId["set-act-library-host"];
+  const flow = p.lex("libhAddStart")();
+  const list = await asks(p, 1);
+  tickRows(p, list, ["plugin:code-review"]);
+  answer(list, "confirm");
+  const s = await asks(p, 2);
+  assert.deepStrictEqual(p.box.pendings.map((x) => [x.el.id, x.label]), [["set-act-library", "Loading…"], ["set-act-library", "Checking…"]]);
   answer(s, "cancel");
   await flow;
 });

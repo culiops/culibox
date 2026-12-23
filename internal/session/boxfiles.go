@@ -6,12 +6,16 @@ import (
 )
 
 // BoxFile is one file a boxed session wrote, as read from its box home.
-// Box is the box's name (host-chosen), a stable key to order boxes by. Account is the account the box's session runs under (account.Default for a
-// default session). Data is untrusted: the caller must validate it.
+// Box is the box's name (host-chosen), a stable key to order boxes by. Account
+// is the account the box's session runs under now (account.Default for a default
+// session, and for one recorded under a name combined into it). AccountToken says every
+// agent session of that account in the box runs on the account's token. Data is
+// untrusted: the caller must validate it.
 type BoxFile struct {
-	Box     string
-	Account string
-	Data    []byte
+	Box          string
+	Account      string
+	AccountToken bool
+	Data         []byte
 }
 
 // BoxFiles reads rel (relative to the box home) from every box known to the
@@ -25,15 +29,28 @@ func (m *Manager) BoxFiles(rel string, max int64) []BoxFile {
 	stateDir := m.stateDir
 	seen := map[pair]bool{}
 	var pairs []pair
+	// The box has one quota file whichever of its sessions wrote it last.
+	onToken, offToken := map[pair]bool{}, map[pair]bool{}
 	for _, s := range m.sessions {
 		if s.Box == "" {
 			continue
 		}
-		a := s.Account
+		a := m.canonicalAccount(s.Account)
 		if a == "" {
 			a = account.Default
 		}
 		p := pair{s.Box, a}
+		s.mu.Lock() // lock order m.mu -> s.mu, for agentKind
+		agent := s.agentKind
+		s.mu.Unlock()
+		switch {
+		// A claude-box record is from before Combine: a named account's box
+		// only ever ran on its token, whether or not the record says so.
+		case s.accountToken || s.Account == account.BoxAccount:
+			onToken[p] = true
+		case agent: // a shell without the token says nothing
+			offToken[p] = true
+		}
 		if !seen[p] {
 			seen[p] = true
 			pairs = append(pairs, p)
@@ -49,7 +66,7 @@ func (m *Manager) BoxFiles(rel string, max int64) []BoxFile {
 		if !ok {
 			continue
 		}
-		out = append(out, BoxFile{Box: p.box, Account: p.acct, Data: b})
+		out = append(out, BoxFile{Box: p.box, Account: p.acct, AccountToken: onToken[p] && !offToken[p], Data: b})
 	}
 	return out
 }

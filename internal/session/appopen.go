@@ -88,6 +88,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	created := time.Now()
 	base := deriveName(spec.Name, "", id)
 	rec := spec.Record
+	acct := m.canonicalAccount(spec.Account)
 	m.mu.Lock()
 	// As in spawn: uniqueness in the critical section that publishes, and an
 	// exited namesake does not count.
@@ -105,7 +106,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	sess := newSessionFrom(id, spec.Project, name, "", created, cmd, ptmx, out, m.ringCap, m.backend)
 	sess.Runtime = config.RuntimeBox
 	sess.Bin = appOpenAgentBin
-	sess.Account = spec.Account
+	sess.Account, sess.canonAccount = acct, m.canonicalAccount
 	sess.WorkspaceRoot = spec.WorkspaceRoot
 	sess.onSubmitted = m.submittedHook(id)
 	sess.agentKind = isAgentBin(appOpenAgentBin) // before publication: no reader can see sess yet
@@ -116,7 +117,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	m.mu.Unlock()
 	if sc != nil {
 		recCopy := rec
-		sc.put(id, sessionMeta{Agent: spec.Project, Name: name, Created: created, Runtime: config.RuntimeBox, Account: spec.Account, AppOpen: &recCopy})
+		sc.put(id, sessionMeta{Agent: spec.Project, Name: name, Created: created, Runtime: config.RuntimeBox, Account: acct, AppOpen: &recCopy})
 	}
 	m.watchRetention(id, sess)
 	return sess, nil

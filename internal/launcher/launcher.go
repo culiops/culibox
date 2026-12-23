@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -241,8 +242,10 @@ var cleanBaseVars = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"}
 // The agents map is refreshable at runtime (SetAgents) so newly stored profiles
 // are spawnable without a restart.
 type AgentLauncher struct {
-	mu         sync.RWMutex
-	agents     map[string]config.AgentConfig
+	mu     sync.RWMutex
+	agents map[string]config.AgentConfig
+	// order is the agents' names as configured.
+	order      []string
 	secrets    SecretResolver
 	shell      string
 	optionDefs map[string]config.OptionDef
@@ -267,6 +270,10 @@ type AgentLauncher struct {
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
 	profilesGate func() error
+	// login caches DefaultHostLogin's answer.
+	login loginCache
+	// recent is the spawns' last login checks.
+	recent recentLogins
 }
 
 // SecretResolver resolves a declared secret name to its value. secrets.New's
@@ -459,6 +466,14 @@ func (l *AgentLauncher) AccountFor(spec SpawnSpec) (account.Resolved, error) {
 	return r.Resolve(name)
 }
 
+// AccountNameFor is the account name agent's profile stores, as it is written: ""
+// for none, or no such profile. AccountFor says what the name means now, which is
+// another account once the store has combined that one into the default.
+func (l *AgentLauncher) AccountNameFor(agent string) string {
+	cfg, _ := l.agent(agent)
+	return cfg.Account
+}
+
 // checkAccount refuses combinations that would mix credentials. boxed is the
 // spawn's effective tier: a boxed spawn never login-wraps (Build forces the
 // clean base), so base=login only matters on the host.
@@ -540,13 +555,20 @@ func (l *AgentLauncher) tierOf(cfg config.AgentConfig) string {
 // SetAgents replaces the launchable profile set (config seeds merged with the
 // runtime store).
 func (l *AgentLauncher) SetAgents(agents []config.AgentConfig) {
+	m, order := indexAgents(agents)
+	l.mu.Lock()
+	l.agents, l.order = m, order
+	l.mu.Unlock()
+}
+
+func indexAgents(agents []config.AgentConfig) (map[string]config.AgentConfig, []string) {
 	m := make(map[string]config.AgentConfig, len(agents))
+	order := make([]string, 0, len(agents))
 	for _, a := range agents {
 		m[a.Name] = a
+		order = append(order, a.Name)
 	}
-	l.mu.Lock()
-	l.agents = m
-	l.mu.Unlock()
+	return m, order
 }
 
 func (l *AgentLauncher) agent(name string) (config.AgentConfig, bool) {
@@ -558,9 +580,8 @@ func (l *AgentLauncher) agent(name string) (config.AgentConfig, bool) {
 
 // New indexes agents + option definitions and resolves a usable login shell.
 func New(agents []config.AgentConfig, resolver SecretResolver, optionDefs []config.OptionDef) *AgentLauncher {
-	m := make(map[string]config.AgentConfig, len(agents))
+	m, order := indexAgents(agents)
 	for _, a := range agents {
-		m[a.Name] = a
 		if a.BasePolicy() == config.BaseLogin && len(a.Secrets) > 0 {
 			log.Printf("config warning: agent %q is base=login and declares secrets; the login profile "+
 				"already exposes profile env and can override injected values; use base=clean for contained/authoritative secrets", a.Name)
@@ -570,7 +591,7 @@ func New(agents []config.AgentConfig, resolver SecretResolver, optionDefs []conf
 	for _, o := range optionDefs {
 		defs[o.Key] = o
 	}
-	return &AgentLauncher{agents: m, secrets: resolver, shell: config.DetectShell(), optionDefs: defs}
+	return &AgentLauncher{agents: m, order: order, secrets: resolver, shell: config.DetectShell(), optionDefs: defs}
 }
 
 // RuntimeFor reports the effective tier for a spawn: the per-spawn override when
@@ -995,7 +1016,8 @@ func (l *AgentLauncher) BuildNamed(spec SpawnSpec) ([]string, []string, SpawnEnv
 }
 
 // build is Build's body; it fills names as it puts the profile's env, its
-// secrets and the account token into the env.
+// secrets and the account token (a named account's, or the default's fallback)
+// into the env.
 func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, []string, error) {
 	if err := l.SpawnRefusal(); err != nil {
 		return nil, nil, err
@@ -1058,15 +1080,8 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	if boxed {
 		basePolicy = config.BaseClean
 	}
-	env := l.baseEnv(basePolicy)
-	l.mu.RLock()
-	daemonSecrets := l.daemonSecretEnv
-	l.mu.RUnlock()
-	for k := range env { // strip Claude session markers and daemon secrets from any base
-		if claudeSessionEnvBlocklist[k] || strings.HasPrefix(k, "AB_") || daemonSecrets[k] {
-			delete(env, k)
-		}
-	}
+	env := l.sessionBaseEnv(basePolicy)
+	base := maps.Clone(env)
 	for k, v := range cfg.Env { // static per-agent overrides
 		env[k] = v
 		names.Env = append(names.Env, k)
@@ -1180,6 +1195,14 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	argv, err := l.argv(cfg, cmd, env["PATH"], boxed)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The default account's token goes in last: it is a fallback, decided on the
+	// finished env, once nothing else can refuse the spawn. A Host session in a
+	// config folder of its own never gets it; a box has no such folder.
+	if acct.IsDefault && HasLoginStatus(cfg.Bin) && (boxed || !ownConfigDir(cfg, base, env)) {
+		if err := l.addDefaultToken(cfg, acct, boxed, env, names); err != nil {
+			return nil, nil, err
+		}
 	}
 	return argv, envSlice(env), nil
 }
@@ -1378,6 +1401,21 @@ func contains(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// sessionBaseEnv is baseEnv without the Claude session markers and the daemon's
+// secrets: what every session starts from.
+func (l *AgentLauncher) sessionBaseEnv(policy string) map[string]string {
+	env := l.baseEnv(policy)
+	l.mu.RLock()
+	daemonSecrets := l.daemonSecretEnv
+	l.mu.RUnlock()
+	for k := range env {
+		if claudeSessionEnvBlocklist[k] || strings.HasPrefix(k, "AB_") || daemonSecrets[k] {
+			delete(env, k)
+		}
+	}
+	return env
 }
 
 func (l *AgentLauncher) baseEnv(policy string) map[string]string {

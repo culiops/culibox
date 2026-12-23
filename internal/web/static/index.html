@@ -104,6 +104,7 @@
           <span class="path" id="files-path" hidden></span>
           <button id="ft-upload" type="button" title="Upload files into the current folder" aria-label="Upload files"><svg data-uicon="upload" width="14" height="14" aria-hidden="true"></svg><span class="ft-up-lbl">Upload</span></button>
           <button id="ft-palette" type="button" title="Command palette" aria-label="Open command palette">&#8984;</button>
+          <button id="ft-newfile" type="button" title="New file in this folder" aria-label="New file"><svg data-uicon="file-plus" width="18" height="18" aria-hidden="true"></svg></button>
           <button id="ft-newdir" type="button" title="New folder in this folder" aria-label="New folder">+</button>
           <button id="ft-refresh" type="button" title="Re-read this folder (open folders collapse)" aria-label="Refresh file tree">↻</button>
           <input id="ft-upload-input" type="file" multiple hidden>
@@ -186,7 +187,7 @@
             <button id="dock-newfile" type="button" class="btn btn-ghost btn-icon btn-sm" title="New file" aria-label="New file"><svg data-uicon="file-plus" width="14" height="14" aria-hidden="true"></svg></button>
             <button id="dock-more" type="button" class="btn btn-ghost btn-icon btn-sm" title="Explorer actions" aria-label="Explorer actions" aria-haspopup="menu" aria-expanded="false" data-menu-from="1"><svg data-uicon="ellipsis" width="14" height="14" aria-hidden="true"></svg></button>
             <span id="dock-follow-host" class="dr-follow"></span>
-            <button id="drawer-tree-fold" type="button" class="btn btn-ghost btn-icon btn-sm" title="Fold the explorer (Esc)" aria-label="Fold the explorer"><svg data-uicon="panel-right-close" width="14" height="14" aria-hidden="true"></svg></button>
+            <button id="drawer-tree-fold" type="button" class="btn btn-ghost btn-icon btn-sm" title="Fold the explorer" aria-label="Fold the explorer"><svg data-uicon="panel-right-close" width="14" height="14" aria-hidden="true"></svg></button>
             <div id="drawer-goto-list" role="listbox" aria-label="Matching files" hidden></div>
           </div>
           <!-- Changes: the workspace's git changes, above the tree. dockchanges.js fills it from changesRows and hides it
@@ -210,11 +211,12 @@
           <!-- The divider between Changes and the tree (docksections.js): drawn only while both are open. -->
           <div id="dock-secsplit" class="dk-secsplit" role="separator" aria-orientation="horizontal" aria-label="Resize Changes and the folder tree" aria-controls="dock-changes" tabindex="0" title="Drag to resize, double-click to reset"></div>
           <div class="dk-roothead"><button id="dock-tree-chev" type="button" class="dk-chev" aria-expanded="true" aria-controls="files-pane" aria-label="Folder tree" title="Collapse the folder tree"><svg data-uicon="chevron-right" class="dk-chev-r" width="14" height="14" aria-hidden="true"></svg><svg data-uicon="chevron-down" class="dk-chev-d" width="14" height="14" aria-hidden="true"></svg></button><button id="dock-root" type="button" class="dk-root" aria-controls="ft-root-input" title="Change the root folder"><span id="dock-root-name" class="dk-root-name"></span><span id="dock-root-chip" class="chip dk-root-chip" hidden></span><span id="dock-root-path" class="dk-root-path"></span></button></div>
-          <p class="dr-tnote">This session's workspace can't be browsed here.</p></div>
+          <p id="drawer-tnote" class="dr-tnote">This session's workspace can't be browsed here.</p></div>
         <div id="drawer-strip" class="dr-strip" role="group" aria-label="Explorer">
           <button id="drawer-strip-tree" type="button" class="btn btn-ghost btn-icon" title="Explorer" aria-label="Open the explorer" aria-expanded="false" aria-controls="drawer-tree"><svg data-uicon="folder-tree" width="14" height="14" aria-hidden="true"></svg></button>
           <button id="drawer-strip-changes" type="button" class="btn btn-ghost btn-icon" title="Changes" aria-label="Open the explorer at Changes" aria-expanded="false" aria-controls="drawer-tree"><svg data-uicon="git-compare" width="14" height="14" aria-hidden="true"></svg><span id="drawer-strip-count" class="dr-count" hidden></span></button>
           <button id="drawer-strip-goto" type="button" class="btn btn-ghost btn-icon" title="Go to file" aria-label="Go to file"><svg data-uicon="file-search" width="14" height="14" aria-hidden="true"></svg></button>
+          <button id="drawer-strip-newfile" type="button" class="btn btn-ghost btn-icon" title="New file" aria-label="New file"><svg data-uicon="file-plus" width="14" height="14" aria-hidden="true"></svg></button>
         </div>
       </div>
       <div id="dock-agent" class="dk-agent" role="group" aria-label="Session in view">
@@ -943,31 +945,31 @@
   <dialog id="audit-page" aria-label="Audit">
     <div class="page-head">
       <div class="page-head-text"><h1 class="page-title">Audit</h1>
-        <p class="page-desc">Every credential issued, write elevation, egress connection and settings change, newest first.</p></div>
-      <div class="page-actions"><a class="btn" id="au-csv" href="/api/audit.csv" download><svg data-uicon="download" width="14" height="14" aria-hidden="true"></svg>Export CSV</a>
+        <p class="page-desc">What agents were given and what they were refused.</p></div>
+      <div class="page-actions">
+        <div class="seg" id="au-range" role="group" aria-label="Range">
+          <button class="seg-item" type="button" data-range="24h" aria-pressed="false">24h</button>
+          <button class="seg-item" type="button" data-range="7d" aria-pressed="true">7d</button>
+          <button class="seg-item" type="button" data-range="30d" aria-pressed="false">30d</button>
+        </div>
+        <a class="btn" id="au-csv" href="/api/audit.csv" download><svg data-uicon="download" width="14" height="14" aria-hidden="true"></svg>Export CSV</a>
         <button class="btn btn-ghost page-esc" id="au-esc" type="button" data-close="audit-page" aria-label="Close (Esc)" title="Close (Esc)"><span class="kbd-hint">Esc</span><svg data-uicon="x" width="12" height="12" aria-hidden="true"></svg></button></div>
     </div>
     <div class="toolbar au-tools">
       <div class="seg" id="au-filters" role="group" aria-label="Kind">
-        <button class="seg-item" type="button" data-filter="" aria-pressed="true">All</button>
-        <button class="seg-item" type="button" data-filter="credentials" aria-pressed="false"><svg data-uicon="key-round" width="14" height="14" aria-hidden="true"></svg>Credentials</button>
-        <button class="seg-item" type="button" data-filter="elevations" aria-pressed="false"><svg data-uicon="shield-alert" width="14" height="14" aria-hidden="true"></svg>Elevations</button>
-        <button class="seg-item" type="button" data-filter="egress" aria-pressed="false"><svg data-uicon="globe" width="14" height="14" aria-hidden="true"></svg>Egress</button>
-        <button class="seg-item" type="button" data-filter="settings" aria-pressed="false"><svg data-uicon="settings" width="14" height="14" aria-hidden="true"></svg>Settings changes</button>
+        <button class="seg-item" type="button" data-filter="" aria-pressed="true">All <span class="au-cnt"></span></button>
+        <button class="seg-item" type="button" data-filter="credentials" aria-pressed="false"><svg data-uicon="key-round" width="14" height="14" aria-hidden="true"></svg>Credentials <span class="au-cnt"></span></button>
+        <button class="seg-item" type="button" data-filter="elevations" aria-pressed="false"><svg data-uicon="shield-alert" width="14" height="14" aria-hidden="true"></svg>Elevations <span class="au-cnt"></span></button>
+        <button class="seg-item" type="button" data-filter="egress" aria-pressed="false"><svg data-uicon="globe" width="14" height="14" aria-hidden="true"></svg>Egress <span class="au-cnt"></span></button>
+        <button class="seg-item" type="button" data-filter="settings" aria-pressed="false"><svg data-uicon="settings" width="14" height="14" aria-hidden="true"></svg>Settings changes <span class="au-cnt"></span></button>
       </div>
+      <span class="au-facts" id="au-facts"></span>
       <select class="input" id="au-session" aria-label="Session"></select>
-      <span class="grow"></span>
-      <div class="seg" id="au-range" role="group" aria-label="Range">
-        <button class="seg-item" type="button" data-range="24h" aria-pressed="false">24h</button>
-        <button class="seg-item" type="button" data-range="7d" aria-pressed="true">7d</button>
-        <button class="seg-item" type="button" data-range="30d" aria-pressed="false">30d</button>
-      </div>
     </div>
     <div class="au-scroll" id="au-scroll">
-      <div class="kpi-row" id="au-kpis"></div>
       <div class="au-card">
         <table class="tbl au-tbl" id="au-table">
-          <thead><tr><th>Time</th><th>Session</th><th>Kind</th><th>What</th><th>Outcome</th></tr></thead>
+          <thead id="au-head"><tr><th>Time</th><th>Session</th><th>Kind</th><th>What</th><th>Outcome</th></tr></thead>
           <tbody id="au-body"></tbody>
         </table>
       </div>

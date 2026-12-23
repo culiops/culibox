@@ -1147,6 +1147,31 @@ func TestDescribeLibraryTools(t *testing.T) {
 	}
 }
 
+// The rows of combining claude-box into default say it in plain words; the
+// outcome stays the stored action.
+func TestDescribeAccountCombine(t *testing.T) {
+	const counts = "chats=2 waiting=1 taken=0 kept_aside=0 notes_left=0 done="
+	for _, tc := range []struct{ action, detail, want string }{
+		{"account_combine", "", "account claude-box combined with default"},
+		{"account_keep_separate", "", "account claude-box kept separate from default"},
+		{"account_combine_result", counts + "true", "account claude-box combine finished"},
+		{"account_combine_result", counts + "false", "account claude-box combine not finished yet"},
+		{"updated", "", "account claude-box updated"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: tc.action, b: "account", c: "claude-box", d: "web", e: tc.detail})
+		if ev.What != tc.want || ev.Outcome != tc.action || ev.Kind != KindSettings {
+			t.Errorf("%s %q: %q, outcome %q, kind %q; want %q", tc.action, tc.detail, ev.What, ev.Outcome, ev.Kind, tc.want)
+		}
+		if len(ev.Parts) != 3 || !ev.Parts[1].ID || ev.Parts[1].Text != "claude-box" {
+			t.Errorf("%s: parts %+v, want the name as an identifier", tc.action, ev.Parts)
+		}
+	}
+	// Another kind with such an action keeps the plain line.
+	if ev := describe(rawRow{src: srcCred, a: "account_combine", b: "token", c: "x", d: "web"}); ev.What != "token x account combine" {
+		t.Errorf("another kind: %q", ev.What)
+	}
+}
+
 // Deleting a branch whose work is nowhere else is its own action, and its line
 // is not the merged delete's.
 func TestDescribeCloneDiscardBoxBranch(t *testing.T) {
