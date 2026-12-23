@@ -2938,6 +2938,7 @@
   #health .hl-list .hl-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding: var(--sp-1) 0; }
   #health .hl-list .hl-note { padding: var(--sp-2) 0 var(--sp-1); }
   #health .hl-list .hl-subhead { padding: var(--sp-3) 0 0; }
+  #health .hl-list .hl-subhead > :first-child { flex: none; }
   #health .hl-details > summary { align-items: center; list-style: none; cursor: pointer; border-bottom: 0; }
   #health .hl-details > summary::-webkit-details-marker { display: none; }
   #health .hl-details { overflow: visible; } /* the card clips otherwise, and the summary's focus ring sits outside it */
