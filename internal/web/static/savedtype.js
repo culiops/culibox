@@ -102,13 +102,21 @@ function svPicked(item) {
   return { kind: it.kind, name: String(it.name || ""), text: it.text };
 }
 
+let svRefused = null; // the toast of the last refusal: the next pick takes it away, or old reasons pile up beside what was typed
+
+function svUnsay() {
+  if (svRefused !== null) dismissToast(svRefused);
+  svRefused = null;
+}
+
 // svRefuse says why nothing was typed and answers false. A command whose text is fine can be copied; its text is not in the toast.
 function svRefuse(item, why) {
-  if (item.kind !== "command") { showToast(why, { error: true }); return false; }
+  svUnsay();
+  if (item.kind !== "command") { svRefused = showToast(why, { error: true }); return false; }
   const copy = () => copyText(item.text, (ok) => showToast(ok ? "Copied the command" : "Could not copy the command", { error: !ok }));
   const opt = { error: true };
   if (!svTextWhy(item)) opt.link = { label: "Copy", run: copy };
-  showToast(/\.$/.test(why) ? why : why + ".", opt);
+  svRefused = showToast(/\.$/.test(why) ? why : why + ".", opt);
   return false;
 }
 
@@ -168,6 +176,7 @@ function svWatchAsk(sid, name, toast) {
 // edits asks its question, and Discard starts here again.
 function svTypePrompt(sid, item) {
   svHoldEnter();
+  svUnsay();
   if (!drawerDesktop()) return false;
   const it = svPicked(item);
   if (it.kind !== "prompt") return svRefuse(it, SV_WRONG_KIND);
@@ -190,6 +199,7 @@ let svShellPending = false; // a command waits for a shell
 // svTypeCommand(sid, item) -> a promise of whether it was typed: into the session's shell (svShellFor says which), or into a new one.
 async function svTypeCommand(sid, item) {
   svHoldEnter();
+  svUnsay();
   if (!drawerDesktop()) return false;
   const it = svPicked(item);
   if (it.kind !== "command") return svRefuse(it, SV_WRONG_KIND);

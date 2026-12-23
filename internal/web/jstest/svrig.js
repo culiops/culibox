@@ -61,6 +61,7 @@ function rig(o) {
     setTimeout: (fn, ms) => { const t = { fn, at: clock.now + (ms || 0) }; clock.timers.push(t); return t; },
     clearTimeout: (t) => { const i = clock.timers.indexOf(t); if (i >= 0) clock.timers.splice(i, 1); },
     showToast: (msg, opt) => { toasts.push({ msg, opt: Object.assign({}, opt) }); return toasts.length; },
+    dismissToast: (h) => { if (toasts[h - 1]) toasts[h - 1].gone = true; },
     resolveToast: (h, msg, opt) => { toasts.push({ msg, opt: Object.assign({}, opt), instead: h }); return h; },
     copyText: (t, done) => { copied.push(t); if (done) done(true); },
     refreshSessions: async () => { await null; p.ctx.lastSessions = r.rows.slice(); },

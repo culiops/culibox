@@ -787,3 +787,18 @@ test("a phone width types nothing and starts nothing", async () => {
   assert.deepStrictEqual(r.sent(), {});
   assert.deepStrictEqual(r.posts, []);
 });
+
+test("a pick takes the refusal of the one before it off the screen; what was typed stays said", async () => {
+  const r = rig({ shells: [shell("s1", "a")] });
+  const up = () => r.toasts.filter((t) => !t.gone).map((t) => t.msg);
+  r.tab("s1").shows(OFF);
+  await r.command("a").p;
+  assert.deepStrictEqual(up(), ["shell 1 is running something; wait for its prompt."]);
+  r.tab("s1").shows(ON);
+  await r.command("a").p;
+  assert.deepStrictEqual(up(), ["\"" + COMMAND.name + "\" is at shell 1's prompt. Press Enter to run it."]);
+  r.set("a", { activity: "waiting", need: "ask" });
+  r.prompt("a");
+  r.prompt("a");
+  assert.strictEqual(up().length, 2, "one line for what is typed, one for the last refusal: " + up());
+});
