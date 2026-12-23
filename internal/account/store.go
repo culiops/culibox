@@ -37,6 +37,10 @@ type Store struct {
 	// merge, set by serve only, lets the Store merge split project memory
 	// (memmerge.go). nil: never merged.
 	merge *MergeHooks
+	// chatMove, one slot, is held for each chat MoveHostChats moves
+	// (combine_claude.go), so two calls take turns. Never with mu: a spawn
+	// asks the Store while a move waits.
+	chatMove chan struct{}
 }
 
 // Open loads accounts.json (path must live inside dataDir). A missing file is
@@ -60,6 +64,7 @@ func Open(path, dataDir, defaultDir string) (*Store, error) {
 		accountsRoot: filepath.Join(dataDir, accountsDir),
 		defaultDir:   defaultDir,
 		byName:       map[string]Account{},
+		chatMove:     make(chan struct{}, 1),
 	}
 	s.defaultInherit = readDefaultInherit(root)
 	s.personal, s.personalBad = readPersonal(root)

@@ -1,8 +1,10 @@
-package box
+// Package renamex renames a file or a folder without replacing what is at the
+// new name.
+package renamex
 
 import "golang.org/x/sys/unix"
 
-// renameNoReplace renames from (in directory fromfd) to to (in directory tofd)
+// NoReplace renames from (in directory fromfd) to to (in directory tofd)
 // unless to exists in any form, an empty directory included: then it fails
 // with EEXIST and moves nothing (#330). The kernel checks and renames in one
 // step (renameExcl: renameat2 RENAME_NOREPLACE on Linux, renameatx_np
@@ -16,7 +18,7 @@ import "golang.org/x/sys/unix"
 // is created at to in between is replaced, a file or a link when from is not a
 // directory, an empty directory when it is one. A known limit, for the moment
 // between the two calls.
-func renameNoReplace(fromfd int, from string, tofd int, to string) error {
+func NoReplace(fromfd int, from string, tofd int, to string) error {
 	err := renameExcl(fromfd, from, tofd, to)
 	if err != nil && noReplaceUnsupported(err) {
 		return unix.Renameat(fromfd, from, tofd, to)
