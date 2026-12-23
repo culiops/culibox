@@ -113,7 +113,15 @@ func TestDoctorSplitMemoryNamesTheAccountOfNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := memorySplitRows(data)
-	if len(rows) != 1 || strings.Contains(rows[0].Detail, `"claude-box"`) || !strings.Contains(rows[0].Detail, `"default"`) {
+	if len(rows) != 1 || strings.Contains(rows[0].Detail, `"claude-box"`) || !strings.Contains(rows[0].Detail, `"default"`) ||
+		!strings.Contains(rows[0].Detail, "when that session ends") {
 		t.Fatalf("combined: %+v", rows)
+	}
+	status = strings.Replace(status, account.ReasonLive, "the notes are larger than 64 MiB in all", 1)
+	if err := os.WriteFile(filepath.Join(data, "memory-merge-status.json"), []byte(status), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rows := memorySplitRows(data); len(rows) != 1 || strings.Contains(rows[0].Detail, "that session") {
+		t.Fatalf("no session is what it waits for: %+v", rows)
 	}
 }

@@ -34,9 +34,12 @@ type CombineResult struct {
 	Waiting int      `json:"waiting"`
 	Taken   []string `json:"taken,omitempty"`
 	// InheritOff: the two accounts differed on the inherit tick, so it is off.
-	InheritOff bool      `json:"inherit_off"`
-	KeptAside  []string  `json:"kept_aside,omitempty"`
-	At         time.Time `json:"at,omitzero"`
+	InheritOff bool     `json:"inherit_off"`
+	KeptAside  []string `json:"kept_aside,omitempty"`
+	// NotesLeft counts the projects whose memory notes are still in claude-box's
+	// folder. culibox doctor says why.
+	NotesLeft int       `json:"notes_left,omitempty"`
+	At        time.Time `json:"at,omitzero"`
 }
 
 // Personal is PersonalFile.

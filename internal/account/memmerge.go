@@ -120,8 +120,9 @@ func (s *Store) mergeableLocked(a Account) bool {
 }
 
 // MergeSplitMemory merges every split project of every inheriting Claude
-// account (and of the combined claude-box) and returns what happened to each;
-// nil when the hooks are not set. The status file is rewritten to hold exactly the projects that stay split.
+// account and returns what happened to each; nil when the hooks are not set. The
+// status file is rewritten to hold exactly the projects that stay split. The
+// combined claude-box is left to MergeCombinedMemory, its entries too.
 func (s *Store) MergeSplitMemory() []MergeOutcome {
 	h := s.currentMerge()
 	if h == nil {
@@ -130,7 +131,7 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	s.mu.Lock()
 	var names []string
 	for n, a := range s.byName {
-		if s.mergeableLocked(a) {
+		if s.mergeableLocked(a) && s.personalNow().Canonical(n) == n {
 			names = append(names, n)
 		}
 	}
@@ -154,7 +155,7 @@ func (s *Store) MergeSplitMemory() []MergeOutcome {
 	}
 	s.recordStatusLocked(outs, func(k string) bool {
 		acct, _, _ := strings.Cut(k, "/")
-		return !unread[acct]
+		return !unread[acct] && s.personalNow().Canonical(acct) == acct
 	}, now)
 	s.mu.Unlock()
 	auditMerged(h, outs)

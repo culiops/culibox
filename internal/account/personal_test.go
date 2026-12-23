@@ -584,7 +584,6 @@ func mergeCombined(t *testing.T) func(*Store) []MergeOutcome {
 
 func TestMergeCombinedClaudeBox(t *testing.T) {
 	for name, run := range map[string]func(*Store) []MergeOutcome{
-		"MergeSplitMemory":    (*Store).MergeSplitMemory,
 		"MergeCombinedMemory": mergeCombined(t),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -649,6 +648,12 @@ func TestMergeCombinedMemoryLiveAndAlone(t *testing.T) {
 	}
 	if st := readStatus(t, data); len(st) != 1 || st["claude-box/s"].Reason != ReasonLive {
 		t.Errorf("status = %v", st)
+	}
+	if outs := s.MergeSplitMemory(); len(outs) != 1 || outs[0].Account != "work" {
+		t.Errorf("MergeSplitMemory: %+v", outs)
+	}
+	if st := readStatus(t, data); len(st) != 2 || st["claude-box/s"].Reason != ReasonLive {
+		t.Errorf("status after it = %v", st)
 	}
 }
 

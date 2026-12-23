@@ -163,9 +163,12 @@ type combineProc struct {
 	stop  func()
 	close func()
 
-	mu   sync.Mutex
-	live bool
+	mu     sync.Mutex
+	live   bool
+	merges int // tries to merge the memory
 }
+
+func (p *combineProc) tries() int { p.mu.Lock(); defer p.mu.Unlock(); return p.merges }
 
 func (p *combineProc) setLive(v bool) { p.mu.Lock(); p.live = v; p.mu.Unlock() }
 
@@ -184,7 +187,12 @@ func (d *combineData) open(t *testing.T) *combineProc {
 	svc.SetBoxState(filepath.Join(d.data, "boxstate"))
 	p := &combineProc{d: d, st: st, svc: svc, sess: &fakeCombineSessions{}}
 	live := func(string) bool { p.mu.Lock(); defer p.mu.Unlock(); return p.live }
-	st.SetMemoryMerge(account.MergeHooks{Live: live, Now: time.Now})
+	st.SetMemoryMerge(account.MergeHooks{Live: live, Now: func() time.Time {
+		p.mu.Lock()
+		p.merges++
+		p.mu.Unlock()
+		return time.Now()
+	}})
 	p.c = newCombiner(st, p.sess, live, d.audit)
 	p.c.token = func() string { return account.TokenID(account.BoxAccount) }
 	p.c.every = 10 * time.Millisecond
@@ -333,7 +341,7 @@ func TestCombineWholeFlow(t *testing.T) {
 	if len(first) != 1 || first[0] != (broker.CredEvent{Action: "account_combine", Kind: "account", Name: "claude-box", Actor: "web"}) {
 		t.Errorf("audit rows = %+v", first)
 	}
-	if len(res) != 1 || res[0].Detail != "chats=2 waiting=0 taken=0 kept_aside=0 done=true" || res[0].Actor != "culibox" {
+	if len(res) != 1 || res[0].Detail != "chats=2 waiting=0 taken=0 kept_aside=0 notes_left=0 done=true" || res[0].Actor != "culibox" {
 		t.Errorf("result rows = %+v", res)
 	}
 
@@ -570,7 +578,7 @@ func TestCombineWaitsForALiveChat(t *testing.T) {
 	if p.st.Personal().Done || files(t, d.old)["projects/"+slug+"/memory/build.md"] == "" || files(t, d.old)["projects/"+slug+"/"+sidA+".jsonl"] == "" {
 		t.Fatal("something of a live session moved")
 	}
-	if rows := d.auditRows("account_combine_result"); len(rows) != 1 || rows[0].Detail != "chats=1 waiting=1 taken=0 kept_aside=0 done=false" {
+	if rows := d.auditRows("account_combine_result"); len(rows) != 1 || rows[0].Detail != "chats=1 waiting=1 taken=0 kept_aside=0 notes_left=1 done=false" {
 		t.Fatalf("rows while it waits = %+v", rows)
 	}
 	// Its chat is free, but it still runs in the old folder and may start another.
@@ -657,6 +665,223 @@ func TestCombineFailureIsSaidOnce(t *testing.T) {
 	p.waitDone(t)
 	if p.c.Status().Failed || p.st.Personal().Result.Chats != 2 {
 		t.Fatalf("status %+v, %+v", p.c.Status(), p.st.Personal().Result)
+	}
+}
+
+func (d *combineData) chat(t *testing.T, sid string) (old, new string) {
+	t.Helper()
+	old = filepath.Join(d.old, "projects", slug, sid+".jsonl")
+	d.put(t, old, usageLine(sid, 50))
+	return old, filepath.Join(d.home, ".claude", "projects", slug, sid+".jsonl")
+}
+
+func isThere(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+const sidD = "dddddddd-0000-4000-8000-000000000004"
+
+// An older build ran for a while and made a chat and a note in the old folder:
+// a finished Combine still looks there at every start.
+func TestCombineLooksAtEveryStart(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	p.close()
+	old, moved := d.chat(t, sidD)
+	link := filepath.Join(d.old, "projects", slug, "memory") // what the merge left; the older build made a folder
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	d.put(t, filepath.Join(link, "late.md"), "late\n")
+	p = d.open(t).start()
+	combineEventually(t, "the chat to move", func() bool { return isThere(moved) && !isThere(old) })
+	combineEventually(t, "the note", func() bool { return isThere(filepath.Join(d.home, ".claude", "projects", slug, "memory", "late.md")) })
+	p.waitDone(t)
+	if r := p.st.Personal().Result; r.Chats != 3 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// One more look comes a while after the first "done": a session that had found
+// its account just before the click can still have left a chat and a note.
+func TestCombineLooksOnceMoreAfterDone(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	p.c.every = 300 * time.Millisecond
+	p.start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	old, moved := d.chat(t, sidD)
+	d.put(t, filepath.Join(d.old, "projects", "-work-other", "memory", "late.md"), "late\n")
+	combineEventually(t, "the late chat to move", func() bool { return isThere(moved) && !isThere(old) })
+	combineEventually(t, "the late note", func() bool {
+		return isThere(filepath.Join(d.home, ".claude", "projects", "-work-other", "memory", "late.md"))
+	})
+	p.waitDone(t)
+}
+
+// A session of the old folder that shows up after the work was done, and makes a
+// note there, is waited for.
+func TestCombineWaitsForALateSession(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	p.c.every = 100 * time.Millisecond
+	p.start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	p.setLive(true)
+	d.put(t, filepath.Join(d.old, "projects", "-work-other", "memory", "late.md"), "late\n")
+	combineEventually(t, "the session to be seen", func() bool { r := p.st.Personal(); return !r.Done && r.Result.NotesLeft == 1 })
+	p.setLive(false)
+	p.waitDone(t)
+	if !isThere(filepath.Join(d.home, ".claude", "projects", "-work-other", "memory", "late.md")) {
+		t.Fatal("its note stayed")
+	}
+}
+
+// A start of an install with nothing left writes nothing, and lets the first
+// pass go at once.
+func TestCombineStartWithNothingLeft(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t).start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	p.close()
+	stamps := func() map[string]string {
+		out := map[string]string{}
+		for _, dir := range []string{d.home, d.data} {
+			err := filepath.WalkDir(dir, func(f string, e fs.DirEntry, err error) error {
+				if err != nil || strings.Contains(e.Name(), "analytics.db") {
+					return err
+				}
+				fi, err := e.Info()
+				if err == nil && f != d.data { // the usage data opens files in it
+					out[f] = fmt.Sprint(fi.ModTime().UnixNano(), fi.Size())
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	rows := len(d.auditRows("account_combine_result"))
+	p = d.open(t) // provision's own writes are not the worker's
+	p.c.kept = func() ([]string, error) { t.Error("the kept folders were read"); return nil, nil }
+	before := stamps()
+	began := time.Now()
+	p.start()
+	<-p.c.ready
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("the first pass waited %s", took)
+	}
+	time.Sleep(10 * p.c.every)
+	if after := stamps(); !reflect.DeepEqual(before, after) {
+		t.Errorf("written:\n%v\n%v", before, after)
+	}
+	if n := len(d.auditRows("account_combine_result")); n != rows {
+		t.Errorf("%d rows more", n-rows)
+	}
+}
+
+// Notes that cannot be merged are said, in the state and the line, and tried
+// again at the next start, not every time the worker looks: a try can write a
+// backup.
+func TestCombineSaysWhichNotesStay(t *testing.T) {
+	d := newCombineData(t)
+	index := filepath.Join(d.home, ".claude", "projects", slug, "memory", "MEMORY.md")
+	if err := os.Rename(index, index+".mine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(index+".mine", index); err != nil {
+		t.Fatal(err)
+	}
+	p := d.open(t).start()
+	page := combinePage(t, p)
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	seen := func(state, says string) bool {
+		var got struct{ State, Line string }
+		w := page("GET", "/api/accounts/combine")
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.State == state && strings.Contains(got.Line, says)
+	}
+	combineEventually(t, "the notes to be named", func() bool { return seen("waiting", "The memory notes of 1 project are still") })
+	combineEventually(t, "the audit row", func() bool {
+		rows := d.auditRows("account_combine_result")
+		return len(rows) > 0 && rows[len(rows)-1].Detail == "chats=2 waiting=0 taken=0 kept_aside=0 notes_left=1 done=false"
+	})
+	time.Sleep(20 * p.c.every)
+	if n := p.tries(); n != 1 {
+		t.Fatalf("%d tries", n)
+	}
+	p.close()
+
+	p = d.open(t).start() // still there
+	time.Sleep(20 * p.c.every)
+	if n := p.tries(); n != 1 || p.st.Personal().Result.NotesLeft != 1 {
+		t.Fatalf("%d tries, %+v", n, p.st.Personal().Result)
+	}
+	p.close()
+
+	if err := os.Rename(index+".mine", index); err != nil {
+		t.Fatal(err)
+	}
+	p = d.open(t).start()
+	page = combinePage(t, p)
+	p.waitDone(t)
+	if !seen("done", "Combined. 2 chats moved to") || seen("done", "notes") {
+		t.Fatalf("%+v", p.st.Personal())
+	}
+}
+
+// Whatever kept the chats from moving may have kept the notes too (a full disk):
+// they get one more try once the chats move again.
+func TestCombineTriesTheNotesAgainOnceTheChatsMove(t *testing.T) {
+	d := newCombineData(t)
+	mem := filepath.Join(d.home, ".claude", "projects", slug, "memory")
+	index := filepath.Join(mem, "MEMORY.md")
+	if err := os.Rename(index, index+".mine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(index, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := d.open(t)
+	p.sess.set(nil, errors.New("not now"))
+	p.start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	combineEventually(t, "the notes to stay", func() bool { return p.st.Personal().Result.NotesLeft == 1 })
+	time.Sleep(20 * p.c.every)
+	if n := p.tries(); n != 1 {
+		t.Fatalf("%d tries while the chats fail", n)
+	}
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(index+".mine", index); err != nil {
+		t.Fatal(err)
+	}
+	p.sess.set([]string{sidA, sidB}, nil) // in use now: that is no failure
+	combineEventually(t, "the notes", func() bool { return p.st.Personal().Result.NotesLeft == 0 })
+	p.sess.set(nil, nil)
+	p.waitDone(t)
+	if !isThere(filepath.Join(mem, "build.md")) || p.st.Personal().Result.NotesLeft != 0 {
+		t.Fatalf("%+v", p.st.Personal().Result)
 	}
 }
 
@@ -996,31 +1221,152 @@ func TestCombineKeepsWhatTheNeedsHashReads(t *testing.T) {
 	}
 }
 
-// serve cannot be run here. Its text says that the order the parts rely on
-// holds: the box layer, then the hooks, then the restore, which finds a lost
-// state account with both; the hold and both pauses before the worker, the
-// worker before the passes and before the listener, and its stop before the
-// usage data closes.
-func TestMainWiresCombine(t *testing.T) {
+// fakeRestorer is a session manager that says, at its restore, what is set.
+type fakeRestorer struct {
+	fakeCombineSessions
+	t       *testing.T
+	d       *combineData
+	clones  *cloneHooks
+	boxes   session.Boxes
+	hooks   *session.PersonalHooks
+	live    bool // a Host session of the old folder is back after the restore
+	restore int
+}
+
+func (f *fakeRestorer) SetBoxes(b session.Boxes)            { f.boxes = b }
+func (f *fakeRestorer) SetPersonal(h session.PersonalHooks) { f.hooks = &h }
+func (f *fakeRestorer) List() []session.Info {
+	if f.live {
+		return []session.Info{{ConfigDir: f.d.old, Runtime: config.RuntimeHost}}
+	}
+	return nil
+}
+
+func (f *fakeRestorer) Reconcile() error {
+	f.restore++
+	if f.boxes == nil || f.hooks == nil || f.clones.placeNotes == nil {
+		f.t.Fatalf("restored before all is set: boxes %v, hooks %v, notes %v", f.boxes != nil, f.hooks != nil, f.clones.placeNotes != nil)
+	}
+	if name, combined := f.hooks.Alias(); name != account.BoxAccount || !combined || f.hooks.Canonical(name) != account.Default ||
+		f.hooks.Dir() != f.d.old || f.hooks.Default() != filepath.Join(f.d.home, ".claude") {
+		f.t.Errorf("the hooks say %q %v", name, combined)
+	}
+	if err := f.hooks.MoveNow(context.Background(), sidA); err == nil {
+		f.t.Error("a chat moved during the restore")
+	}
+	if !isThere(filepath.Join(f.d.data, "accounts", "sharing", "claude", "projects", slug, "memory", "n.md")) {
+		f.t.Error("memory was merged before the restore")
+	}
+	f.live = true
+	return errors.New("one session is lost") // the rest goes on
+}
+
+type someBoxes struct{ session.Boxes }
+
+// Boot, first half: the box layer, the hooks and the notes' place are set when
+// the sessions are restored, and memory is merged only after.
+func TestRestoreSessionsOrder(t *testing.T) {
+	d := newCombineData(t)
+	st, err := account.Open(filepath.Join(d.data, "accounts.json"), d.data, filepath.Join(d.home, ".claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Create(account.Account{Name: "sharing", Provider: account.ProviderClaude}); err != nil {
+		t.Fatal(err)
+	}
+	split := filepath.Join(d.data, "accounts", "sharing", "claude", "projects", slug, "memory", "n.md")
+	d.put(t, split, "n\n")
+	if _, err := st.Update("sharing", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRestorer{t: t, d: d, clones: &cloneHooks{}}
+	c := restoreSessions(f, someBoxes{}, st, f.clones, d.audit)
+	if f.restore != 1 {
+		t.Fatalf("restored %d times", f.restore)
+	}
+	if fi, err := os.Lstat(filepath.Dir(split)); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("the split memory was not merged: %v", err)
+	}
+	// The session that came back counts as live from here on.
+	if !c.live(account.BoxAccount) || c.live("sharing") {
+		t.Error("the restored session does not count")
+	}
+}
+
+// passOrder is the usage data, saying when its passes start.
+type passOrder struct {
+	*analytics.Service
+	started chan bool // whether the worker ran by then
+	held    *bool
+	c       *combiner
+}
+
+func (p passOrder) HoldUntil(over <-chan struct{}) { *p.held = true; p.Service.HoldUntil(over) }
+
+func (p passOrder) Start(ctx context.Context) {
+	p.started <- *p.held && p.c.started.Load() && p.c.paused != nil
+	p.Service.Start(ctx)
+}
+
+// Boot, second half, with the real usage data: the hold and both pauses are set
+// before anything starts, and the first pass runs only after the worker's look.
+func TestCombineStartWithOrder(t *testing.T) {
+	d := newCombineData(t)
+	p := d.open(t)
+	if _, err := p.st.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	late := filepath.Join(d.home, ".claude", "projects", slug, sidD+".jsonl")
+	d.put(t, late, usageLine(sidD, 7))
+	block := make(chan struct{})
+	p.sess.block, p.c.paused = block, nil
+	held, boxPaused := false, false
+	passes := passOrder{p.svc, make(chan bool, 1), &held, p.c}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := p.c.startWith(ctx, passes, func(pause box.Pause) { boxPaused = pause != nil && held && !p.c.started.Load() })
+	if !<-passes.started || !boxPaused {
+		t.Fatalf("started before all is set (box pause %v)", boxPaused)
+	}
+	seen := func() bool {
+		rows, err := p.svc.Sessions("2026-08-01", "2026-08-31", 100, analytics.Where{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(fmt.Sprintf("%+v", rows), sidD)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if seen() {
+		t.Fatal("a pass ran before the worker's first look was over")
+	}
+	close(block)
+	combineEventually(t, "the first pass", seen)
+	cancel()
+	stop()
+
+	// Without usage data there is nothing to hold, and the worker runs.
+	p = newCombineData(t).open(t)
+	p.c.paused = nil
+	p.stop = p.c.startWith(context.Background(), nil, func(box.Pause) { t.Error("a pause without usage data") })
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+}
+
+// What no test runs is serve itself: that it calls both halves, and stops the
+// worker before the usage data closes.
+func TestServeCallsTheCombineWiring(t *testing.T) {
 	b, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src, at := string(b), 0
-	for _, line := range []string{
-		"mgr.SetBoxes(boxes)",
-		"mgr.SetPersonal(combine.personalHooks())",
-		"mgr.Reconcile()",
-		"accts.SetMemoryMerge(mergeHooks)",
-		"combine.paused = svc.Paused",
-		"svc.HoldUntil(combine.ready)",
-		"boxes.SetPause(svc.Paused)",
-		"stopCombine := combine.start(analyticsCtx)",
-		"go analyticsSvc.Start(analyticsCtx)",
-		"stopCombine() //",
-		"analyticsSvc.Close()",
-		"httpSrv.Serve(ln)",
-	} {
+	for _, line := range []string{"combine := restoreSessions(", "stopCombine := combine.startWith(", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {
 			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)

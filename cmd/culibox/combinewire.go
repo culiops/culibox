@@ -33,8 +33,7 @@ type combineSessions interface {
 
 // combiner makes the claude-box account another name for default and then, in
 // one goroutine, moves its Host chats and its memory over. Every step can be
-// cut off: the record in personal-account.json says whether the work is done,
-// and the next start goes on with it.
+// cut off: every start looks at what is left and goes on.
 //
 // Lock order: click, then the Store's lock. A mover's turn, then resMu, then the
 // Store's lock; the sessions are told after resMu is free. Nothing here is held
@@ -67,11 +66,15 @@ type combiner struct {
 	failed bool
 	said   map[string]string // the last cause logged, by what failed
 
-	resMu   sync.Mutex
-	unsaved int    // chats moved that the record does not count yet
-	audited string // the counts of the last audit row
+	resMu     sync.Mutex
+	unsaved   int    // chats moved that the record does not count yet
+	notesLeft int    // projects whose notes are not merged, as last tried
+	audited   string // the counts of the last audit row
 
-	memory memoryStep // the worker's own
+	// The worker's own.
+	memory      memoryStep
+	chatsFailed bool // in the last run
+	looked      bool // the one more look after the work was done
 }
 
 // memoryStep is how far this process got with the memory merge.
@@ -87,8 +90,73 @@ func newCombiner(st *account.Store, sess combineSessions, live func(string) bool
 	c := &combiner{st: st, sess: sess, live: live, audit: audit, every: combineEvery,
 		kick: make(chan struct{}, 1), ready: make(chan struct{}), said: map[string]string{}}
 	p := st.Personal()
-	c.audited = combineCounts(p.Done, p.Result)
+	c.audited, c.notesLeft = combineCounts(p.Done, p.Result), p.Result.NotesLeft
 	return c
+}
+
+// sessionRestorer is the part of the session manager restoreSessions needs.
+type sessionRestorer interface {
+	combineSessions
+	SetBoxes(session.Boxes)
+	SetPersonal(session.PersonalHooks)
+	Reconcile() error
+	List() []session.Info
+}
+
+// restoreSessions brings the sessions of the last run back, in the order the
+// parts rely on. The restore looks at the box folders (boxes, nil without a box
+// layer) with the hooks to find the account name a session's box is kept under,
+// and an exit return can bring a box's notes home as soon as a session is back.
+// Split memory is merged after it, so that a Host session that survived the
+// restart counts as live: a migration (#459), serve only and after the upgrade
+// backup. From here on, inherit-on and a Host spawn merge too. The combiner's
+// worker starts later (startWith); until then a Restart that needs a chat moved
+// is refused.
+func restoreSessions(mgr sessionRestorer, boxes session.Boxes, accts *account.Store, clones *cloneHooks, audit func(broker.CredEvent) error) *combiner {
+	hooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), audit)
+	c := newCombiner(accts, mgr, hooks.Live, audit)
+	if boxes != nil {
+		mgr.SetBoxes(boxes)
+	}
+	mgr.SetPersonal(c.personalHooks())
+	if clones != nil {
+		clones.placeNotes = accts.WithMemory
+	}
+	if err := mgr.Reconcile(); err != nil {
+		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
+	}
+	accts.SetMemoryMerge(hooks)
+	for _, o := range accts.MergeSplitMemory() {
+		log.Print(o.LogLine())
+	}
+	return c
+}
+
+// usagePasses is the part of the usage data the worker starts with.
+type usagePasses interface {
+	Paused(context.Context, func(move func(from, to string) error) error) error
+	HoldUntil(<-chan struct{})
+	Start(context.Context)
+}
+
+// startWith starts the worker, then the usage passes (nil without usage data).
+// A chat moves, on the host and between two box folders (boxPause, nil without a
+// box layer), only while no pass runs, and the first pass waits for the worker's
+// first look: it would count a half moved chat under both names. stop ends the
+// worker: before the usage data closes, since a move carries read offsets in it.
+func (c *combiner) startWith(ctx context.Context, passes usagePasses, boxPause func(box.Pause)) (stop func()) {
+	if passes != nil {
+		c.paused = passes.Paused
+		passes.HoldUntil(c.ready)
+		if boxPause != nil {
+			boxPause(passes.Paused)
+		}
+	}
+	stop = c.start(ctx)
+	if passes != nil {
+		go passes.Start(ctx)
+	}
+	return stop
 }
 
 // personalHooks is what the session manager asks about the combined account.
@@ -97,6 +165,7 @@ func (c *combiner) personalHooks() session.PersonalHooks {
 		Alias:     func() (string, bool) { return account.BoxAccount, c.st.CombinedDir() != "" },
 		Canonical: c.st.Canonical,
 		Dir:       c.st.CombinedDir,
+		Default:   c.st.DefaultDir,
 		MoveNow:   c.moveNow,
 	}
 }
@@ -167,13 +236,6 @@ func (c *combiner) wake() {
 	}
 }
 
-// unfinished says whether the run at start has something to do. A live session
-// of the old folder can still make chats there, also when the record is done.
-func (c *combiner) unfinished() bool {
-	p := c.st.Personal()
-	return p.Combined && (!p.Done || c.live(account.BoxAccount))
-}
-
 // start runs the worker until ctx ends. stop ends it and waits, bounded, for a
 // step in flight. The caller has set paused, and tells nobody before this that
 // a chat can be moved (moveNow refuses until then).
@@ -181,7 +243,9 @@ func (c *combiner) start(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	c.started.Store(true)
-	first := c.unfinished()
+	// Also when the record says done: an older build can have run since and made
+	// chats there. With nothing left the look is a few folder reads.
+	first := c.st.Personal().Combined
 	if first {
 		c.mu.Lock()
 		c.want = true
@@ -232,7 +296,8 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 		c.active, c.failed = false, failed
 		c.mu.Unlock()
 	}()
-	if ctx.Err() != nil || !c.st.Personal().Combined {
+	was := c.st.Personal()
+	if ctx.Err() != nil || !was.Combined {
 		return false
 	}
 	// Asked first: a session that ends during the move can leave a chat that was
@@ -240,44 +305,65 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 	live := c.live(account.BoxAccount)
 	res, err := c.st.MoveHostChats(ctx, nil, c.hooks())
 	if ctx.Err() != nil {
-		c.save(false, res.Waiting, res.Taken, nil)
+		c.save(was.Done && res.Waiting == 0, res.Waiting, res.Taken, nil)
 		return false
 	}
 	failed = c.told("moving the chats", err)
-	c.mergeMemory()
+	live = c.mergeMemory(res.Chats > 0, failed, live)
 	c.at("memory")
 	var aside []string
-	if c.kept != nil {
+	if c.kept != nil && !was.Done { // else they are named already
 		var kerr error
 		aside, kerr = c.kept()
 		c.told("reading the kept folders", kerr) // what was read is named; it holds nothing up
 	}
-	done := err == nil && res.Waiting == 0 && !live
-	if !c.save(done, res.Waiting, res.Taken, aside) {
+	again = failed || res.Waiting > 0 || live
+	if !c.save(!again && c.notesLeft == 0, res.Waiting, res.Taken, aside) {
 		failed = true
 		return true
 	}
 	c.at("saved")
-	return !done
+	if !again && !c.looked {
+		// One look more, a while later: a session that found its account just
+		// before the click can register, and end, after this one.
+		c.looked = true
+		return true
+	}
+	return again
 }
 
-// mergeMemory merges the memory of the old account into default's. While a
-// session runs in the old folder it is postponed; that is recorded once, for
-// doctor. No session can start there any more, so after one merge without a
-// live session only the next start tries again what stayed split.
-func (c *combiner) mergeMemory() {
-	if c.memory == memoryDone {
-		return
+// mergeMemory merges the memory of the old account into default's, and says
+// whether that waits. While a session runs in the old folder it does: that is
+// recorded once, for doctor. What fails for another reason is not tried at every
+// look, since a try can write a backup: once at each start, once more when the
+// chats move again after they could not, and when chats just moved, whose session
+// can have left notes too.
+func (c *combiner) mergeMemory(moved, failed, live bool) (waits bool) {
+	if moved || live && c.memory == memoryDone || c.chatsFailed && !failed && c.st.Personal().Result.NotesLeft > 0 {
+		c.memory = memoryToDo
 	}
-	live := c.live(account.BoxAccount)
-	if live && c.memory == memoryPostponed {
-		return
+	c.chatsFailed = failed
+	if c.memory == memoryDone || live && c.memory == memoryPostponed {
+		return live
 	}
-	c.st.MergeCombinedMemory()
+	outs, err := c.st.MergeCombinedMemory()
+	if c.told("merging the memory", err) {
+		return true // nothing was tried: its folder could not be read
+	}
+	left := 0
 	c.memory = memoryDone
-	if live {
-		c.memory = memoryPostponed
+	for _, o := range outs {
+		if o.Reason == account.ReasonLive {
+			c.memory = memoryPostponed
+		}
+		if o.Reason != "" && !o.Merged {
+			left++
+		}
 	}
+	c.resMu.Lock()
+	c.notesLeft = left
+	c.resMu.Unlock()
+	return live || c.memory == memoryPostponed
 }
 
 func (c *combiner) hooks() account.MoveHooks {
@@ -340,7 +426,7 @@ func (c *combiner) save(done bool, waiting int, taken, aside []string) bool {
 func (c *combiner) merged(waiting int, taken, aside []string) account.CombineResult {
 	r := c.st.Personal().Result
 	r.Chats += c.unsaved
-	r.Waiting = waiting
+	r.Waiting, r.NotesLeft = waiting, c.notesLeft
 	r.Taken = addNames(r.Taken, taken)
 	r.KeptAside = addNames(r.KeptAside, aside)
 	return r
@@ -348,7 +434,7 @@ func (c *combiner) merged(waiting int, taken, aside []string) account.CombineRes
 
 func (c *combiner) saveLocked(done bool, waiting int, taken, aside []string) bool {
 	p, r := c.st.Personal(), c.merged(waiting, taken, aside)
-	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting &&
+	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting && p.Result.NotesLeft == r.NotesLeft &&
 		slices.Equal(p.Result.Taken, r.Taken) && slices.Equal(p.Result.KeptAside, r.KeptAside) {
 		return !c.told("saving the result", nil)
 	}
@@ -372,7 +458,7 @@ func addNames(have, more []string) []string {
 
 // combineCounts is the worker's audit detail: counts only, no name.
 func combineCounts(done bool, r account.CombineResult) string {
-	return fmt.Sprintf("chats=%d waiting=%d taken=%d kept_aside=%d done=%t", r.Chats, r.Waiting, len(r.Taken), len(r.KeptAside), done)
+	return fmt.Sprintf("chats=%d waiting=%d taken=%d kept_aside=%d notes_left=%d done=%t", r.Chats, r.Waiting, len(r.Taken), len(r.KeptAside), r.NotesLeft, done)
 }
 
 // told logs err unless the same cause was the last one said for what, since the

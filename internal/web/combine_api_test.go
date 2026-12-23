@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -230,6 +232,54 @@ func TestCombineForgetsTheOldTokensQuota(t *testing.T) {
 	}
 }
 
+// The page polls the state while a memory merge holds the Store's lock: it gets
+// its answer all the same.
+func TestCombineStateDuringAMerge(t *testing.T) {
+	s, _ := combineAPIServer(t, true)
+	note := filepath.Join(s.Accounts.Root(account.BoxAccount), "claude", "projects", "s", "memory", "a.md")
+	if err := os.MkdirAll(filepath.Dir(note), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(note, []byte("A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := page(s, "POST", combinePath); w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	s.Accounts.SetMemoryMerge(account.MergeHooks{})
+	merged := make(chan struct{})
+	err := s.Accounts.WithMemory(note, func(string, string) error {
+		go func() { defer close(merged); _, _ = s.Accounts.MergeCombinedMemory() }()
+		held := make(chan struct{})
+		for { // until the merge waits for this function with the Store's lock held
+			go func() { _ = s.Accounts.CombineOffer(); held <- struct{}{} }()
+			select {
+			case <-held:
+				time.Sleep(time.Millisecond)
+				continue
+			case <-time.After(200 * time.Millisecond):
+			}
+			break
+		}
+		defer func() { go func() { <-held }() }()
+		got := make(chan int, 1)
+		go func() { got <- page(s, "GET", "/api/accounts/combine").Code }()
+		select {
+		case code := <-got:
+			if code != 200 {
+				t.Errorf("code %d", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the state waits for the merge")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-merged
+}
+
 func TestCombineState(t *testing.T) {
 	s, f := combineAPIServer(t, true)
 	if w := page(s, "POST", combinePath); w.Code != 202 {
@@ -288,6 +338,10 @@ func TestCombineLine(t *testing.T) {
 			"Combined. 2 chats moved to ~/.claude. The folders default kept for project api stay on disk, but its boxes use the ones of claude-box."},
 		{account.CombineResult{Chats: 2, KeptAside: []string{"api", "web"}}, true,
 			"Combined. 2 chats moved to ~/.claude. The folders default kept for projects api, web stay on disk, but their boxes use the ones of claude-box."},
+		{account.CombineResult{Chats: 2, NotesLeft: 1}, false,
+			"Combined. 2 chats moved to ~/.claude. The memory notes of 1 project are still in the old folder. The command culibox doctor says why."},
+		{account.CombineResult{NotesLeft: 3}, false,
+			"Combined. The memory notes of 3 projects are still in the old folder. The command culibox doctor says why."},
 	} {
 		got := combineLine(c.r, "~/.claude", c.done, false)
 		if got != c.want {

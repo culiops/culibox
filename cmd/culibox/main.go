@@ -654,7 +654,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if err := l.loadRelayKey(); err != nil {
 			log.Printf("relay key unavailable: %v; every boxed spawn on this Mac is refused until that is fixed", err)
 		}
-		mgr.SetBoxes(boxes)
 		// The runtime the boot probe read, or "not known yet" when docker could
 		// not answer (#334): it is then read before the first box is created, and
 		// /api/meta's box_runtime follows it (layerRuntime).
@@ -963,27 +962,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the counters with them, so a lost session-ids.json cannot make a new
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
-	// One personal account: what claude-box means to a session, and the worker
-	// that brings its chats and memory over. The hooks are set after the box
-	// layer and before the restore, which looks at the box folders with them to
-	// find the account name a session's box is kept under. The worker starts with
-	// the usage data, below, and until then a Restart that needs a chat moved is
-	// refused.
-	mergeHooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), storeAudit.RecordCred)
-	combine := newCombiner(accts, mgr, mergeHooks.Live, storeAudit.RecordCred)
+	var sessionBoxes session.Boxes // never a nil *box.Manager
+	if boxes != nil {
+		sessionBoxes = boxes
+	}
+	combine := restoreSessions(mgr, sessionBoxes, accts, h, storeAudit.RecordCred)
 	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
-	mgr.SetPersonal(combine.personalHooks())
-	if err := mgr.Reconcile(); err != nil {
-		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
-	}
-	// Split project memory of inheriting accounts is merged into the default
-	// account's (#459). A migration: serve only, after the upgrade backup, and
-	// after Reconcile so the host sessions that survived the restart count as
-	// live. From here on, inherit-on and a host spawn merge too.
-	accts.SetMemoryMerge(mergeHooks)
-	for _, o := range accts.MergeSplitMemory() {
-		log.Print(o.LogLine())
-	}
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own
 	// Reconcile, which stops the boxes with no live session, runs later
@@ -1427,13 +1411,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.AgentIndex = mgr
 			// Only a live service: a nil *Service must never reach the manager.
 			mgr.SetCostSource(svc)
-			// A chat moves, on the host and between two box folders, only while
-			// no pass runs. The first pass waits for a Combine an earlier run left
-			// unfinished: it would count a half moved chat under both names.
-			combine.paused = svc.Paused
-			svc.HoldUntil(combine.ready)
 			if boxes != nil {
-				boxes.SetPause(svc.Paused)
 				// #330: a box home's conversations moved into its profile's
 				// folder keep their read offsets, so they are not counted twice.
 				// Before the API serves: no spawn creates a box earlier.
@@ -1491,10 +1469,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if boxes != nil {
 		combine.kept = combineKeptAside(layer.stateRoot, cfg.BoxInstance(), boxes.HasState)
 	}
-	stopCombine := combine.start(analyticsCtx)
+	var passes usagePasses // never a nil *analytics.Service
 	if analyticsSvc != nil {
-		go analyticsSvc.Start(analyticsCtx)
+		passes = analyticsSvc
 	}
+	var boxPause func(box.Pause)
+	if boxes != nil {
+		boxPause = boxes.SetPause
+	}
+	stopCombine := combine.startWith(analyticsCtx, passes, boxPause)
 
 	// Record /clear conversations for every live claude session even with no
 	// browser open; stops with the same context.

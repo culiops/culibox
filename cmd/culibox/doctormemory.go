@@ -21,9 +21,13 @@ func memorySplitRows(dataDir string) []doctor.Result {
 	var rows []doctor.Result
 	for _, p := range split {
 		if name := now.Canonical(p.Account); name != p.Account { // claude-box, combined: no session starts there any more
+			when := "when culibox serve starts"
+			if p.Reason == account.ReasonLive {
+				when = "when that session ends and " + when
+			}
 			rows = append(rows, doctor.Result{Status: doctor.Warn, Check: "memory-split",
 				Detail: fmt.Sprintf("account %q, project %s: the notes it had before the accounts were combined are not in its memory yet: %s. "+
-					"CuliBox tries again when that session ends and when culibox serve starts", name, p.Slug, p.Reason)})
+					"CuliBox tries again %s", name, p.Slug, p.Reason, when)})
 			continue
 		}
 		rows = append(rows, doctor.Result{Status: doctor.Warn, Check: "memory-split",

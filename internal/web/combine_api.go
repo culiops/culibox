@@ -90,10 +90,7 @@ func (s *Server) handleCombineStatus(w http.ResponseWriter) {
 	p := s.Accounts.Personal()
 	v := combineView{State: "none"}
 	if p.Combined {
-		dir := "~/.claude"
-		if def, err := s.Accounts.Resolve(account.Default); err == nil {
-			dir = tildePath(s.Home, def.ConfigDir)
-		}
+		dir := tildePath(s.Home, s.Accounts.DefaultDir()) // no lock: a memory merge holds the Store's
 		v.State, v.Result = "waiting", p.Result
 		switch {
 		case p.Done:
@@ -141,6 +138,10 @@ func combineLine(r account.CombineResult, dir string, done, failed bool) string 
 	if n := len(r.KeptAside); n > 0 {
 		say("The folders default kept for %s %s stay on disk, but %s boxes use the ones of claude-box.",
 			one(n, "project", "projects"), someNames(r.KeptAside), one(n, "its", "their"))
+	}
+	if r.NotesLeft > 0 {
+		say("The memory notes of %d %s are still in the old folder. The command culibox doctor says why.",
+			r.NotesLeft, one(r.NotesLeft, "project", "projects"))
 	}
 	if failed {
 		say("Some of it could not be done yet. CuliBox tries again, and its log says why.")
