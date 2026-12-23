@@ -342,9 +342,15 @@ function libtLeave() {
   for (const name of Array.from(libtRefused.keys())) libtForget(name);
 }
 
-// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one. how: focus()'s options.
+// libtFocusRow: the focus back on a row's button by its accessible name, else on the row's first one; a row folded under a
+// closed "N more" has no button to take it, so "N more" does. how: focus()'s options.
 function libtFocusRow(name, label, how) {
   const tb = libtRowOf(name);
+  if (tb && tb.hidden) {
+    const more = document.getElementById("library-body").querySelector("button.lib-more-t");
+    if (more) more.focus(how);
+    return;
+  }
   const buttons = tb ? Array.from(tb.querySelectorAll("button")) : [];
   const to = buttons.find((b) => b.getAttribute("aria-label") === label) || buttons[0];
   if (to) to.focus(how);
@@ -375,6 +381,10 @@ async function libtPost(name, action, btn, pending) {
     if (!at || at === document.body || at === btn) libtFocusRow(name, btn.getAttribute("aria-label"));
   }
   await libtRefresh();
+  // A cancelled install has nothing left to see, so its row can fold away, taking the focus the click had.
+  const row = libtRowOf(name);
+  const at = document.activeElement;
+  if (action === "cancel" && row && row.hidden && (!at || at === document.body || at === btn)) libtFocusRow(name, "");
   // The list no longer has the tool: its reason has no row to stand on.
   const said = libtRefused.get(name);
   if (said && !libtRowOf(name)) {

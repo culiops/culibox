@@ -395,6 +395,20 @@ test("one tick has no (i of n)", async () => {
   await flow;
 });
 
+test("with no check held there is only the one Add button, and it carries Checking…", async () => {
+  const L = libApi(answers());
+  const p = page({ api: L.api });
+  delete p.byId["set-act-library-host"];
+  const flow = p.lex("libhAddStart")();
+  const list = await asks(p, 1);
+  tickRows(p, list, ["plugin:code-review"]);
+  answer(list, "confirm");
+  const s = await asks(p, 2);
+  assert.deepStrictEqual(p.box.pendings.map((x) => [x.el.id, x.label]), [["set-act-library", "Loading…"], ["set-act-library", "Checking…"]]);
+  answer(s, "cancel");
+  await flow;
+});
+
 test("Cancel in a step 2 stops the run: later items are never checked, what was added stays added, and the list is read again", async () => {
   const L = libApi(answers());
   const p = page({ api: L.api });
