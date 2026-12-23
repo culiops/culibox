@@ -3,8 +3,9 @@
 // no message text and no secret value.
 //
 // A box chooses the conversation id it reports, so an entry belongs to a place
-// (chosen by the host) plus the id, and nothing done in one place changes
-// another place's entries.
+// (chosen by the host) plus the id: no id reaches an entry of another place.
+// Each place is bounded. Past the bound over all places the largest place
+// loses an entry, so a place never loses one to a place larger than itself.
 package pastsessions
 
 import (
@@ -65,6 +66,10 @@ func (p Place) runtime() string {
 	return ""
 }
 
+// ErrNewerVersion is in Err when a newer CuliBox wrote the file. The record
+// then lives in memory only.
+var ErrNewerVersion = errors.New("written by a newer CuliBox")
+
 // Entry is one conversation and how it was started.
 type Entry struct {
 	Place          Place           `json:"place"`
@@ -87,11 +92,15 @@ type Entry struct {
 
 const (
 	maxPerPlace = 300
-	// Past maxEntries in all, the place that takes a new entry drops one of
-	// its own, down to minPerPlace. Another place never pays, so the file can
-	// hold maxEntries plus minPerPlace per place; the host chooses the places.
 	maxEntries  = 2000
-	minPerPlace = 30
+	// Never-seen entries a full place keeps before the oldest of them goes: an
+	// id is known before its file exists, and an agent can mint ids.
+	maxNeverSeen = 20
+
+	maxPath    = 4096 // Cwd, Workspace
+	maxName    = 1024
+	maxOptions = 16 << 10 // as JSON
+	maxLaunch  = 64 << 10
 
 	fileVersion = 1
 	touchEvery  = time.Minute
@@ -117,84 +126,131 @@ type diskFile struct {
 
 // Store is the record. Only Open and Flush touch the disk.
 type Store struct {
-	path    string
-	openErr error // set by Open only
-	newer   bool  // a newer CuliBox wrote the file: never write over it
+	path string
 
 	flushMu sync.Mutex // one write at a time; never taken under mu
+	unread  bool       // reading failed, the content is unknown; under flushMu
 
-	mu     sync.Mutex
-	places map[Place]map[string]*record
-	total  int
-	seq    uint64
-	dirty  bool
-	aside  bool // the file on disk was not read: keep it as .bad first
+	mu      sync.Mutex
+	places  map[Place]map[string]*record
+	total   int
+	seq     uint64
+	dirty   bool
+	readErr error
+	newer   bool // a newer CuliBox wrote the file: never write over it
+	aside   bool // the file on disk is corrupt: keep it as .bad first
 }
 
 // Open reads the record at path. It never fails: see Err.
 func Open(path string) *Store {
 	s := &Store{path: path, places: map[Place]map[string]*record{}}
-	if err := s.load(); err != nil {
-		s.openErr = fmt.Errorf("past sessions: %s: %w", path, err)
-		s.aside = !s.newer
-	}
+	s.load()
 	return s
 }
 
 // Err is why the file could not be read, nil when it was read or is missing.
-func (s *Store) Err() error { return s.openErr }
+func (s *Store) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readErr
+}
 
+// load reads the file and merges it under what was recorded meanwhile. The
+// error is one that says nothing about the content (permission, I/O): the file
+// is then left as it is and read again before the first write.
 func (s *Store) load() error {
 	b, err := os.ReadFile(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	missing := errors.Is(err, fs.ErrNotExist)
+	s.unread = err != nil && !missing
+	var entries []Entry
+	if err == nil {
+		entries, err = parse(b)
+	}
+	if missing {
+		err = nil
 	}
 	if err != nil {
+		err = fmt.Errorf("past sessions: %s: %w", s.path, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readErr = err
+	s.newer = errors.Is(err, ErrNewerVersion)
+	s.aside = err != nil && !s.unread && !s.newer
+	s.merge(entries)
+	if s.unread {
 		return err
 	}
+	return nil
+}
+
+// merge adds what the file holds; what is already in memory is newer.
+func (s *Store) merge(entries []Entry) {
+	for _, e := range entries {
+		if r := s.places[e.Place][e.AgentSessionID]; r != nil {
+			mem := r.Entry
+			r.Entry = e
+			s.put(mem)
+		} else {
+			s.put(e)
+		}
+	}
+	for p := range s.places {
+		s.trim(p, "")
+	}
+	s.trimTotal("", "")
+}
+
+func parse(b []byte) ([]Entry, error) {
 	var head struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(b, &head); err != nil {
-		return err
+		return nil, err
 	}
 	if head.Version > fileVersion {
-		s.newer = true
-		return fmt.Errorf("written by a newer CuliBox (version %d)", head.Version)
+		return nil, fmt.Errorf("%w (version %d)", ErrNewerVersion, head.Version)
 	}
 	if head.Version != fileVersion {
-		return fmt.Errorf("no known version (%d)", head.Version)
+		return nil, fmt.Errorf("no known version (%d)", head.Version)
 	}
 	var f struct {
 		Launches map[string]json.RawMessage `json:"launches"`
 		Entries  []json.RawMessage          `json:"entries"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
-		return err
+		return nil, err
 	}
+	var out []Entry
 	for _, raw := range f.Entries {
 		var d diskEntry
 		if json.Unmarshal(raw, &d) != nil || !valid(d.Entry) {
 			continue
 		}
 		d.Launch = compact(f.Launches[d.LaunchRef])
-		s.put(d.Entry)
+		out = append(out, d.Entry)
 	}
-	for p := range s.places {
-		s.trim(p, "")
-	}
-	return nil
+	return out, nil
 }
 
 func valid(e Entry) bool {
 	rt := e.Place.runtime()
-	return rt != "" && e.Runtime == rt && launcher.ValidResumeID(e.AgentSessionID)
+	if rt == "" || e.Runtime != rt || !launcher.ValidResumeID(e.AgentSessionID) {
+		return false
+	}
+	if len(e.Cwd) > maxPath || len(e.Workspace) > maxPath || len(e.Name) > maxName {
+		return false
+	}
+	o, err := json.Marshal(e.Options)
+	return err == nil && len(o) <= maxOptions
 }
 
-// compact is a private copy of raw in one form, nil when there is none.
+// compact is a private copy of raw in one form, nil when there is none or it is
+// too large to keep.
 func compact(raw json.RawMessage) json.RawMessage {
 	var b bytes.Buffer
-	if len(raw) == 0 || json.Compact(&b, raw) != nil || b.String() == "null" {
+	if len(raw) == 0 || json.Compact(&b, raw) != nil || b.Len() > maxLaunch || b.String() == "null" {
 		return nil
 	}
 	return b.Bytes()
@@ -262,14 +318,8 @@ func (s *Store) put(e Entry) {
 	old.Entry = e
 }
 
-// older orders entries for removal: never-seen first, then the oldest.
+// older orders entries by last activity, then by arrival.
 func older(a, b *record) int {
-	if a.Seen != b.Seen {
-		if a.Seen {
-			return 1
-		}
-		return -1
-	}
 	at := func(r *record) time.Time {
 		if r.LastActivity.IsZero() {
 			return r.Started
@@ -279,13 +329,30 @@ func older(a, b *record) int {
 	return cmp.Or(at(a).Compare(at(b)), cmp.Compare(a.seq, b.seq))
 }
 
-// dropOldest removes one entry of p, never the one named keep.
-func (s *Store) dropOldest(p Place, keep string) {
-	var worst *record
+// dropOne removes one entry of p, never the one named keep: the oldest
+// never-seen one when there are more than maxNeverSeen of them, else the oldest
+// seen one.
+func (s *Store) dropOne(p Place, keep string) {
+	var seen, unseen *record
+	n := 0
 	for id, r := range s.places[p] {
-		if id != keep && (worst == nil || older(r, worst) < 0) {
-			worst = r
+		if !r.Seen {
+			n++
 		}
+		if id == keep {
+			continue
+		}
+		worst := &unseen
+		if r.Seen {
+			worst = &seen
+		}
+		if *worst == nil || older(r, *worst) < 0 {
+			*worst = r
+		}
+	}
+	worst := seen
+	if unseen != nil && (n > maxNeverSeen || seen == nil) {
+		worst = unseen
 	}
 	if worst != nil {
 		s.remove(p, worst.AgentSessionID)
@@ -294,7 +361,28 @@ func (s *Store) dropOldest(p Place, keep string) {
 
 func (s *Store) trim(p Place, keep string) {
 	for len(s.places[p]) > maxPerPlace {
-		s.dropOldest(p, keep)
+		s.dropOne(p, keep)
+	}
+}
+
+// trimTotal takes from the largest place until the bound over all holds. put
+// and keep are the entry just recorded: on a tie its place pays.
+func (s *Store) trimTotal(put Place, keep string) {
+	for s.total > maxEntries {
+		var largest Place
+		for p, m := range s.places {
+			if n := len(s.places[largest]); len(m) > n || (len(m) == n && p < largest) {
+				largest = p
+			}
+		}
+		id := ""
+		if len(s.places[put]) == len(s.places[largest]) {
+			largest = put
+		}
+		if largest == put {
+			id = keep
+		}
+		s.dropOne(largest, id)
 	}
 }
 
@@ -307,21 +395,28 @@ func (s *Store) remove(p Place, id string) {
 }
 
 // Put records e, merged with what its place already holds for the id: the
-// earliest Started, the given Name and Seen stay. A malformed entry is ignored.
-func (s *Store) Put(e Entry) {
+// earliest Started, the given Name and Seen stay. Launch facts over 64 KiB are
+// dropped. false means nothing was recorded: the place, id or runtime is
+// malformed, or Cwd, Workspace, Name or Options is too large. That is a
+// caller's mistake to log, not a full record.
+func (s *Store) Put(e Entry) bool {
 	if !valid(e) {
-		return
+		return false
 	}
 	e = copyEntry(e)
 	e.Launch = compact(e.Launch)
+	// Wall clock: a monotonic reading stops while a laptop sleeps.
+	e.Started, e.LastActivity = e.Started.Round(0), e.LastActivity.Round(0)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	added := s.places[e.Place][e.AgentSessionID] == nil
 	s.put(e)
-	s.trim(e.Place, e.AgentSessionID)
-	for s.total > maxEntries && len(s.places[e.Place]) > minPerPlace {
-		s.dropOldest(e.Place, e.AgentSessionID)
+	if added {
+		s.trim(e.Place, e.AgentSessionID)
+		s.trimTotal(e.Place, e.AgentSessionID)
 	}
 	s.dirty = true
+	return true
 }
 
 // Get returns a copy of the entry of id at p.
@@ -363,6 +458,7 @@ func (s *Store) change(p Place, id string, f func(*record) bool) {
 
 // Touch moves the last activity forward, at most once a minute.
 func (s *Store) Touch(p Place, id string, at time.Time) {
+	at = at.Round(0)
 	s.change(p, id, func(r *record) bool {
 		if at.Sub(r.LastActivity) < touchEvery {
 			return false
@@ -372,8 +468,11 @@ func (s *Store) Touch(p Place, id string, at time.Time) {
 	})
 }
 
-// SetName records the name the person gave.
+// SetName records the name the person gave; one too large is ignored.
 func (s *Store) SetName(p Place, id, name string) {
+	if len(name) > maxName {
+		return
+	}
 	s.change(p, id, func(r *record) bool {
 		changed := r.Name != name
 		r.Name = name
@@ -401,7 +500,8 @@ func (s *Store) Remove(p Place, id string) {
 }
 
 // Rekey moves the entries of one place to another of the same kind; an entry
-// already at to wins.
+// already at to wins. A Host entry takes the account of to. A box key does not
+// name its account, so for box places Account stays and the caller maps it.
 func (s *Store) Rekey(from, to Place) {
 	if from == to || to.runtime() == "" || from.runtime() != to.runtime() {
 		return
@@ -412,6 +512,9 @@ func (s *Store) Rekey(from, to Place) {
 		if s.places[to][id] == nil {
 			e := r.Entry
 			e.Place = to
+			if name, ok := strings.CutPrefix(string(to), hostPrefix); ok {
+				e.Account = name
+			}
 			s.put(e)
 		}
 		s.remove(from, id)
@@ -421,10 +524,17 @@ func (s *Store) Rekey(from, to Place) {
 }
 
 // Flush writes the record if it changed. A file a newer CuliBox wrote is left
-// alone; one that could not be read is first kept as <path>.bad.
+// alone, a corrupt one is first kept as <path>.bad, and one that cannot be read
+// is read again and not written over until that works.
 func (s *Store) Flush() error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
+
+	if s.unread {
+		if err := s.load(); err != nil {
+			return err
+		}
+	}
 
 	s.mu.Lock()
 	if !s.dirty || s.newer {
@@ -434,7 +544,7 @@ func (s *Store) Flush() error {
 	entries := make([]Entry, 0, s.total)
 	for _, m := range s.places {
 		for _, r := range m {
-			entries = append(entries, r.Entry) // stored values are never changed in place
+			entries = append(entries, r.Entry) // maps and slices in it are never changed in place
 		}
 	}
 	aside := s.aside
@@ -468,6 +578,12 @@ func (s *Store) write(entries []Entry, aside bool) error {
 	if err != nil {
 		return err
 	}
+	// The new file is on disk before the corrupt one moves, so a failed write
+	// leaves it where the next run finds it.
+	tmp := s.path + ".tmp"
+	if err := writeSynced(tmp, b); err != nil {
+		return err
+	}
 	if aside {
 		if err := os.Rename(s.path, s.path+".bad"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -476,16 +592,22 @@ func (s *Store) write(entries []Entry, aside bool) error {
 		s.aside = false
 		s.mu.Unlock()
 	}
-	return writeFile(s.path, b)
-}
-
-// writeFile replaces path atomically with a 0600 file.
-func writeFile(path string, b []byte) error {
-	tmp := path + ".tmp"
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// writeSynced makes a new 0600 file at path.
+func writeSynced(path string, b []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -493,17 +615,7 @@ func writeFile(path string, b []byte) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return errors.Join(err, f.Close())
 }
 
 // Run writes changes at most every 5 s, and once more when ctx ends.

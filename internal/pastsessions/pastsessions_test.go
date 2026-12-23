@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -143,56 +145,129 @@ func TestNewEntryKeptInFullSeenPlace(t *testing.T) {
 	}
 }
 
-// The bound over all places is paid only by the place that grows.
+func fill(s *Store, p Place, prefix string, n, minute int) {
+	for j := range n {
+		s.Put(entry(p, fmt.Sprintf("%s-%d", prefix, j), minute+j))
+	}
+}
+
+func numbered(i int) Place { return BoxPlace(fmt.Sprintf("%012d", i)) }
+
+// Over the total bound the largest place pays, so a small one never loses to a
+// large one.
 func TestTotalBoundNeverTakesFromAnotherPlace(t *testing.T) {
 	s := Open(path(t))
-	// Six full places and one of 200 fill the store; all are older than
-	// what comes later.
-	var places []Place
-	for i := range 7 {
-		p := BoxPlace(fmt.Sprintf("%012d", i))
-		places = append(places, p)
-		n := maxPerPlace
-		if i == 6 {
-			n = maxEntries - 6*maxPerPlace
-		}
-		for j := range n {
-			s.Put(entry(p, fmt.Sprintf("e-%d", j), j))
-		}
+	for i := range 6 {
+		fill(s, numbered(i), "e", maxPerPlace, 0)
 	}
-	before := map[Place]int{}
-	for _, p := range places {
-		before[p] = count(s, p)
+	small := HostPlace("default")
+	fill(s, small, "h", 10, -5000) // the oldest of all
+	fill(s, numbered(6), "e", maxEntries-6*maxPerPlace-10, 0)
+
+	// A large place grows: the small one keeps everything.
+	fill(s, numbered(6), "x", 1000, 10000)
+	if n := count(s, small); n != 10 {
+		t.Errorf("small place lost entries: %d", n)
 	}
-	grow := places[6]
-	for j := range 1000 {
-		s.Put(entry(grow, fmt.Sprintf("x-%d", j), 10000+j))
-	}
-	for _, p := range places {
-		if got := count(s, p); got != before[p] {
-			t.Errorf("%s: %d entries, had %d", p, got, before[p])
-		}
+	// A small place grows: it takes from the largest ones only.
+	late := HostPlace("work")
+	fill(s, late, "w", 100, 20000)
+	if n, m := count(s, late), count(s, small); n != 100 || m != 10 {
+		t.Errorf("late=%d small=%d", n, m)
 	}
 	if n := len(s.List()); n != maxEntries {
 		t.Errorf("total %d, want %d", n, maxEntries)
 	}
-	// A place that starts when the store is full still keeps a few.
-	late := HostPlace("default")
-	for j := range 100 {
-		s.Put(entry(late, fmt.Sprintf("h-%d", j), 20000+j))
+	// An entry that is already there costs nobody anything.
+	before := map[Place]int{}
+	for _, e := range s.List() {
+		before[e.Place]++
 	}
-	if n := count(s, late); n != minPerPlace {
-		t.Errorf("late place holds %d, want %d", n, minPerPlace)
-	}
-	for _, p := range places {
-		if got := count(s, p); got != before[p] {
-			t.Errorf("%s: %d entries, had %d", p, got, before[p])
+	for p := range before {
+		for _, e := range s.List() {
+			if e.Place == p {
+				s.Put(e)
+				break
+			}
 		}
 	}
-	// What was written loads again as it was.
-	flush(t, s)
-	if n := len(Open(s.path).List()); n != maxEntries+minPerPlace {
-		t.Errorf("reloaded %d, want %d", n, maxEntries+minPerPlace)
+	for p, n := range before {
+		if got := count(s, p); got != n {
+			t.Errorf("%s: %d after a re-Put, had %d", p, got, n)
+		}
+	}
+}
+
+func TestTotalBoundTiePaidByPutter(t *testing.T) {
+	s := Open(path(t))
+	for i := range 9 {
+		fill(s, numbered(i), "e", 200, 0)
+	}
+	a := numbered(9)
+	fill(s, a, "a", 199, 5000) // newer than every other entry
+	fill(s, numbered(10), "f", 1, 0)
+	s.Put(entry(a, "new", 9000))
+	if count(s, a) != 199 || !has(s, a, "new") || has(s, a, "a-0") {
+		t.Errorf("a=%d new=%v", count(s, a), has(s, a, "new"))
+	}
+	for i := range 9 {
+		if n := count(s, numbered(i)); n != 200 {
+			t.Errorf("place %d: %d", i, n)
+		}
+	}
+}
+
+func TestLoadKeepsTotalBound(t *testing.T) {
+	f := path(t)
+	var es []string
+	add := func(p Place, n int) {
+		for i := range n {
+			es = append(es, fmt.Sprintf(`{"place":"%s","agent_session_id":"i-%d","runtime":"box"}`, p, i))
+		}
+	}
+	add(numbered(0), 5)
+	for i := 1; i <= 8; i++ {
+		add(numbered(i), maxPerPlace)
+	}
+	if err := os.WriteFile(f, []byte(`{"version":1,"entries":[`+strings.Join(es, ",")+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(f)
+	if n := len(s.List()); n != maxEntries {
+		t.Errorf("loaded %d", n)
+	}
+	if n := count(s, numbered(0)); n != 5 {
+		t.Errorf("small place: %d", n)
+	}
+}
+
+// An agent that mints ids costs its place about maxNeverSeen real entries.
+func TestNeverSeenReserveInFullPlace(t *testing.T) {
+	s := Open(path(t))
+	p := HostPlace("default")
+	for i := range maxPerPlace {
+		id := fmt.Sprintf("s-%d", i)
+		s.Put(entry(p, id, i))
+		s.MarkSeen(p, id)
+	}
+	s.Put(entry(p, "A", 1000))
+	s.Put(entry(p, "B", 1001))
+	if !has(s, p, "A") || !has(s, p, "B") {
+		t.Fatal("two new ones in a full place: one is lost")
+	}
+	fill(s, p, "n", maxNeverSeen-2, 1002)
+	if !has(s, p, "A") || !has(s, p, "B") || !has(s, p, "n-0") {
+		t.Fatal("twenty new ones in a full place: one is lost")
+	}
+	fill(s, p, "minted", 1000, 2000)
+	seen := 0
+	for _, e := range s.List() {
+		if e.Seen {
+			seen++
+		}
+	}
+	if count(s, p) != maxPerPlace || seen != maxPerPlace-maxNeverSeen || !has(s, p, "minted-999") {
+		t.Errorf("n=%d seen=%d", count(s, p), seen)
 	}
 }
 
@@ -211,7 +286,9 @@ func TestInvalidPutIgnored(t *testing.T) {
 		"host in a box":   {Place: HostPlace("default"), AgentSessionID: "a", Runtime: "box"},
 		"unknown runtime": {Place: HostPlace("default"), AgentSessionID: "a", Runtime: "vm"},
 	} {
-		s.Put(e)
+		if s.Put(e) {
+			t.Errorf("%s: Put said recorded", name)
+		}
 		if n := len(s.List()); n != 0 {
 			t.Errorf("%s: stored", name)
 		}
@@ -372,8 +449,8 @@ func TestNewerVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Open(f)
-	if s.Err() == nil {
-		t.Fatal("Err is nil")
+	if !errors.Is(s.Err(), ErrNewerVersion) {
+		t.Fatalf("Err = %v", s.Err())
 	}
 	p := HostPlace("default")
 	s.Put(entry(p, "a", 0))
@@ -536,6 +613,249 @@ func TestRunFlushesAtEnd(t *testing.T) {
 	<-done
 	if !has(Open(f), HostPlace("default"), "a") {
 		t.Error("not written")
+	}
+}
+
+// A write that fails leaves the unreadable file where it is, so the next run
+// still knows something was lost.
+func TestFailedWriteKeepsCorruptFile(t *testing.T) {
+	f := path(t)
+	if err := os.WriteFile(f, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f+".tmp", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(f)
+	s.Put(entry(HostPlace("default"), "a", 0))
+	if s.Flush() == nil {
+		t.Fatal("no error")
+	}
+	if Open(f).Err() == nil {
+		t.Fatal("the next run would not know")
+	}
+	if err := os.RemoveAll(f + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, s)
+	if got := read(t, f+".bad"); string(got) != "broken" {
+		t.Errorf(".bad = %q", got)
+	}
+}
+
+// A folder at the path stands for a read that fails without saying anything
+// about the content.
+func TestReadErrorNeverOverwrites(t *testing.T) {
+	p := HostPlace("default")
+	start := func(t *testing.T) (string, *Store) {
+		f := path(t)
+		if err := os.MkdirAll(filepath.Join(f, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s := Open(f)
+		if s.Err() == nil {
+			t.Fatal("Err is nil")
+		}
+		e := entry(p, "both", 10)
+		e.Project = "meanwhile"
+		s.Put(e)
+		s.Put(entry(p, "new", 11))
+		if s.Flush() == nil || s.Err() == nil {
+			t.Fatal("wrote or forgot the error while unreadable")
+		}
+		if _, err := os.Stat(filepath.Join(f, "x")); err != nil {
+			t.Fatal("the unreadable path was moved")
+		}
+		if err := os.RemoveAll(f); err != nil {
+			t.Fatal(err)
+		}
+		return f, s
+	}
+	t.Run("reads fine later", func(t *testing.T) {
+		f, s := start(t)
+		o := Open(f)
+		old := entry(p, "both", 0)
+		old.Name = "given"
+		o.Put(old)
+		o.MarkSeen(p, "both")
+		o.Put(entry(p, "old", 0))
+		flush(t, o)
+		flush(t, s)
+		if s.Err() != nil {
+			t.Errorf("Err = %v", s.Err())
+		}
+		r := Open(f)
+		e, _ := r.Get(p, "both")
+		if !has(r, p, "old") || !has(r, p, "new") || e.Project != "meanwhile" || e.Name != "given" || !e.Seen || !e.Started.Equal(t0) {
+			t.Errorf("merge: %+v", r.List())
+		}
+		if _, err := os.Stat(f + ".bad"); !os.IsNotExist(err) {
+			t.Error("a .bad file appeared")
+		}
+	})
+	t.Run("corrupt later", func(t *testing.T) {
+		f, s := start(t)
+		if err := os.WriteFile(f, []byte("broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		flush(t, s)
+		if got := read(t, f+".bad"); string(got) != "broken" || s.Err() == nil {
+			t.Errorf(".bad = %q, Err = %v", got, s.Err())
+		}
+		if !has(Open(f), p, "new") {
+			t.Error("not written")
+		}
+	})
+	t.Run("newer later", func(t *testing.T) {
+		f, s := start(t)
+		if err := os.WriteFile(f, []byte(`{"version":9}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		flush(t, s)
+		if got := read(t, f); string(got) != `{"version":9}` || !errors.Is(s.Err(), ErrNewerVersion) {
+			t.Errorf("file %q, Err = %v", got, s.Err())
+		}
+	})
+}
+
+func TestRekeyAccount(t *testing.T) {
+	s := Open(path(t))
+	from := entry(HostPlace("claude-box"), "a", 0)
+	from.Account = "claude-box"
+	s.Put(from)
+	s.Rekey(from.Place, HostPlace("default"))
+	if e, _ := s.Get(HostPlace("default"), "a"); e.Account != "default" {
+		t.Errorf("host account = %q", e.Account)
+	}
+	box := entry(BoxPlace(convA), "a", 0)
+	box.Account = "work"
+	s.Put(box)
+	s.Rekey(box.Place, BoxPlace(convB))
+	if e, _ := s.Get(BoxPlace(convB), "a"); e.Account != "work" {
+		t.Errorf("box account = %q", e.Account)
+	}
+}
+
+// The record compares wall clock times: a monotonic reading stops while a
+// laptop sleeps.
+func TestWallClock(t *testing.T) {
+	s := Open(path(t))
+	p := HostPlace("default")
+	e := entry(p, "a", 0)
+	e.Started, e.LastActivity = time.Now(), time.Now()
+	s.Put(e)
+	got, _ := s.Get(p, "a")
+	if got.Started != got.Started.Round(0) || got.LastActivity != got.LastActivity.Round(0) {
+		t.Error("Put kept a monotonic reading")
+	}
+	s.Touch(p, "a", time.Now().Add(time.Hour))
+	if got, _ := s.Get(p, "a"); got.LastActivity != got.LastActivity.Round(0) {
+		t.Error("Touch kept a monotonic reading")
+	}
+}
+
+func TestSizeCaps(t *testing.T) {
+	s := Open(path(t))
+	p := HostPlace("default")
+	big := strings.Repeat("a", 1<<17)
+	for name, spoil := range map[string]func(*Entry){
+		"cwd":       func(e *Entry) { e.Cwd = big },
+		"workspace": func(e *Entry) { e.Workspace = big },
+		"name":      func(e *Entry) { e.Name = big },
+		"options":   func(e *Entry) { e.Options = map[string]any{"a": big} },
+		"bad value": func(e *Entry) { e.Options = map[string]any{"a": func() {}} },
+	} {
+		e := entry(p, "a", 0)
+		spoil(&e)
+		if s.Put(e) || has(s, p, "a") {
+			t.Errorf("%s: recorded", name)
+		}
+	}
+	e := entry(p, "a", 0)
+	e.Launch = json.RawMessage(`{"a":"` + big + `"}`)
+	if !s.Put(e) {
+		t.Fatal("refused for its launch facts")
+	}
+	if got, _ := s.Get(p, "a"); got.Launch != nil {
+		t.Errorf("kept %d bytes of launch facts", len(got.Launch))
+	}
+	s.SetName(p, "a", big)
+	if got, _ := s.Get(p, "a"); got.Name != "" {
+		t.Error("SetName took a huge name")
+	}
+}
+
+func TestEachChangeReachesDisk(t *testing.T) {
+	p, q := HostPlace("default"), HostPlace("work")
+	for name, c := range map[string]struct {
+		do    func(*Store)
+		check func(*Store) bool
+	}{
+		"touch": {func(s *Store) { s.Touch(p, "a", t0.Add(time.Hour)) },
+			func(s *Store) bool { e, _ := s.Get(p, "a"); return e.LastActivity.Equal(t0.Add(time.Hour)) }},
+		"name": {func(s *Store) { s.SetName(p, "a", "n") },
+			func(s *Store) bool { e, _ := s.Get(p, "a"); return e.Name == "n" }},
+		"seen": {func(s *Store) { s.MarkSeen(p, "a") },
+			func(s *Store) bool { e, _ := s.Get(p, "a"); return e.Seen }},
+		"remove": {func(s *Store) { s.Remove(p, "a") },
+			func(s *Store) bool { return !has(s, p, "a") }},
+		"rekey": {func(s *Store) { s.Rekey(p, q) },
+			func(s *Store) bool { return has(s, q, "a") && !has(s, p, "a") }},
+	} {
+		f := path(t)
+		s := Open(f)
+		s.Put(entry(p, "a", 0))
+		flush(t, s)
+		c.do(s)
+		flush(t, s)
+		if !c.check(Open(f)) {
+			t.Errorf("%s: not on disk", name)
+		}
+	}
+}
+
+func TestRunWritesOnItsTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := path(t)
+		s := Open(f)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { s.Run(ctx); close(done) }()
+		s.Put(entry(HostPlace("default"), "a", 0))
+		time.Sleep(flushEvery + time.Second)
+		synctest.Wait()
+		if !has(Open(f), HostPlace("default"), "a") {
+			t.Error("not written while running")
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestMergeKeepsTimes(t *testing.T) {
+	s := Open(path(t))
+	p := HostPlace("default")
+	s.Put(entry(p, "a", 10))
+	earlier := entry(p, "a", 5)
+	earlier.Started = time.Time{}
+	s.Put(earlier)
+	e, _ := s.Get(p, "a")
+	if want := t0.Add(10 * time.Minute); !e.Started.Equal(want) || !e.LastActivity.Equal(want) {
+		t.Errorf("started %v last %v", e.Started, e.LastActivity)
+	}
+}
+
+// Equal times: the one that arrived first goes first.
+func TestTieBreak(t *testing.T) {
+	for range 5 { // map order must not decide
+		s := Open(path(t))
+		p := HostPlace("default")
+		for i := range maxPerPlace + 1 {
+			s.Put(entry(p, fmt.Sprintf("i-%d", i), 0))
+		}
+		if has(s, p, "i-0") || !has(s, p, "i-1") {
+			t.Fatal("not the first one to arrive")
+		}
 	}
 }
 
