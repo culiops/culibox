@@ -1530,6 +1530,11 @@ func TestInitTokenStoredNeedsTheTokenID(t *testing.T) {
 	if initTokenStored(f.dataDir, f.k) {
 		t.Fatal("nothing points at a stored token")
 	}
+	// A codex account of that name holds no Claude token.
+	f.createAccount(account.Account{Name: "claude-box", Provider: account.ProviderCodex, TokenSecret: tokAcctID})
+	if initTokenStored(f.dataDir, f.k) {
+		t.Fatal("a codex account's token is not a Claude token")
+	}
 }
 
 // vmIsStopped is true only for a status that says "stopped". A status that is

@@ -34,10 +34,16 @@ const (
 )
 
 // initPassphraseWhy are the Linux lines said before the passphrase is asked.
-func initPassphraseWhy(ttl time.Duration) []string {
+// box says the token is claude-box's, whose Host sessions use it too; default's
+// Host sessions keep their own login.
+func initPassphraseWhy(ttl time.Duration, box bool) []string {
+	stops := "boxes that use the token do not start."
+	if box {
+		stops = "claude sessions that use the token do not start, on a box or on Host."
+	}
 	return []string{
 		fmt.Sprintf("CuliBox keeps the token in an encrypted store on this machine. Choose a passphrase for it (at least %d characters).", secretstore.MinPassphraseChars),
-		"After a reboot, or after " + initTTLText(ttl) + ", you type it again (`culibox store unlock`, or Unlock in the web page). Until then, claude sessions that use the token do not start, on a box or on Host.",
+		"After a reboot, or after " + initTTLText(ttl) + ", you type it again (`culibox store unlock`, or Unlock in the web page). Until then, " + stops,
 		"Agents in boxes cannot read the store.",
 	}
 }
@@ -134,6 +140,11 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 			return "", false, false
 		}
 		if inUse && stored {
+			// Saving on default is the person's word that the token is theirs, so
+			// a replace says whose it should be too.
+			if !box {
+				u.say("%s", initTokenWhyDefault)
+			}
 			// A yes here is the consent: no second question.
 			if !u.ask("Replace the token?", false) {
 				if box {
@@ -155,7 +166,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 			u.stopped(status.Unavailable.Fix())
 			return "", false, false
 		}
-		if !initStoreInit(u, st, cfg, d) {
+		if !initStoreInit(u, st, cfg, box, d) {
 			return "", false, false
 		}
 	}
@@ -168,7 +179,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 	accts, err = initOpenAccounts(dataDir)
 	if err != nil {
 		wipe(token)
-		u.stopped(fmt.Sprintf("the accounts file cannot be read (%v); fix that, then run culibox init again", err))
+		u.stopped(fmt.Sprintf("the token was not stored: the accounts file cannot be read (%v); fix that, then run culibox init again", err))
 		return "", false, false
 	}
 	defer accts.Close()
@@ -258,10 +269,10 @@ func initKeyringStop(err error) string {
 // with no passphrase; on Linux it asks for a new one (hidden, twice, at least
 // secretstore.MinPassphraseChars) and unlocks the new store with it, like
 // `culibox store init`.
-func initStoreInit(u *initUI, st *secretstore.Store, cfg config.Config, d initDeps) bool {
+func initStoreInit(u *initUI, st *secretstore.Store, cfg config.Config, box bool, d initDeps) bool {
 	var pass []byte
 	if st.Status().PassphraseMode {
-		for _, l := range initPassphraseWhy(cfg.StoreUnlockTTL()) {
+		for _, l := range initPassphraseWhy(cfg.StoreUnlockTTL(), box) {
 			u.say("%s", l)
 		}
 		if pass = initNewPassphrase(u, d); pass == nil {

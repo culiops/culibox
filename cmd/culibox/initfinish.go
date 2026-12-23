@@ -809,7 +809,7 @@ func initBoxReadyFrom(goos string, rep doctor.BoxTierReport, tokenStored, imageC
 func initTokenStored(dataDir string, k secretstore.Keeper) bool {
 	st := secretstore.Open(dataDir, k, nil)
 	for _, a := range storerefs.ReadAccounts(dataDir) {
-		if (a.Name != account.Default && a.Name != initAccountName) || !a.OwnsStoreToken() {
+		if (a.Name != account.Default && a.Name != initAccountName) || a.Provider != account.ProviderClaude || !a.OwnsStoreToken() {
 			continue
 		}
 		if ok, err := storeHasID(st, a.TokenSecret); err == nil && ok {

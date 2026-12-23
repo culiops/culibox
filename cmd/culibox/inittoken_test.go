@@ -236,12 +236,22 @@ func TestTokenStepRerunOnDefaultAsksToReplace(t *testing.T) {
 		t.Fatalf("got %q,%v reads=%d: %s", name, ok, f.nReads, out)
 	}
 	f.wantDefault(tokDefID, tokTest)
+	wantWhyBeforeReplace(t, out)
 	name, ok, out = f.run("y\nn\n", config.Config{})
 	if !ok || name != "" || !f.storedNow || strings.Contains(out, "restart") {
 		t.Fatalf("got %q,%v,%v: %s", name, f.storedNow, ok, out)
 	}
 	f.wantDefault(tokDefID, tokTest+"2")
 	f.wantNoAccountsFile()
+}
+
+// Saving on default says whose token it is meant to be, also on a replace.
+func wantWhyBeforeReplace(t *testing.T, out string) {
+	t.Helper()
+	why, ask := strings.Index(out, initTokenWhyDefault), strings.Index(out, "Replace the token?")
+	if why < 0 || ask < why {
+		t.Fatalf("the sign-in sentence comes before the question:\n%s", out)
+	}
 }
 
 func TestTokenStepPointerWithoutAStoredValueIsNotDone(t *testing.T) {
@@ -276,6 +286,7 @@ func TestTokenStepCombinedReplacesAtThePointer(t *testing.T) {
 				t.Fatalf("got %q,%v: %s", name, ok, out)
 			}
 			f.wantDefault(id, tokTest)
+			wantWhyBeforeReplace(t, out)
 			after, _ := os.ReadFile(f.accountsPath())
 			if !bytes.Equal(before, after) || !account.ReadPersonal(f.dataDir).Combined {
 				t.Fatalf("accounts.json or the Combine record changed:\n%s\n%s", before, after)
@@ -391,7 +402,7 @@ func TestTokenStepAlreadyDone(t *testing.T) {
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
-	if !strings.Contains(out, "Replace the token? [y/N]") || !strings.Contains(out, "already done") {
+	if !strings.Contains(out, "Replace the token? [y/N]") || !strings.Contains(out, "already done") || strings.Contains(out, initTokenWhyDefault) {
 		t.Fatalf("out=%s", out)
 	}
 	after, _ := f.store().List()
@@ -887,7 +898,7 @@ func TestTokenStepSaysWhyBeforeThePassphrase(t *testing.T) {
 		t.Fatal(out)
 	}
 	order := []string{initTokenWhy, initTokenWhyDefault, initTokenAsk + " [Y/n]",
-		initPassphraseWhy(12 * time.Hour)[0], "after 12 hours, you type it again", initPassphraseWhy(time.Hour)[2],
+		initPassphraseWhy(12*time.Hour, false)[0], "after 12 hours, you type it again", "Until then, boxes that use the token do not start.", initPassphraseWhy(time.Hour, false)[2],
 		"Passphrase (input hidden)", initSetupTokenWhat, initSetupTokenAsk + " [Y/n]", "Paste the token"}
 	at := -1
 	for _, w := range order {
@@ -900,8 +911,44 @@ func TestTokenStepSaysWhyBeforeThePassphrase(t *testing.T) {
 	if strings.Contains(out, initStoreKeychain) {
 		t.Fatal("no Keychain line on Linux")
 	}
+	if strings.Contains(out, "on a box or on Host") {
+		t.Fatalf("default's token does not stop Host sessions: %s", out)
+	}
 	if !strings.Contains(out, fmt.Sprintf("at least %d characters", secretstore.MinPassphraseChars)) {
 		t.Fatalf("the minimum length is said: %s", out)
+	}
+}
+
+// claude-box's token is what its Host sessions sign in with, so a locked store
+// stops those too. An install with the account but no store yet sees this.
+func TestTokenStepBoxAccountPassphraseTextNamesHost(t *testing.T) {
+	f := newTokFix(t, true, tokPass, tokPass, tokTest)
+	f.createAccount(account.Account{Name: "claude-box", Provider: account.ProviderClaude, TokenSecret: tokAcctID})
+	name, ok, out := f.run("y\nn\n", config.Config{})
+	if !ok || name != "claude-box" {
+		t.Fatalf("got %q,%v: %s", name, ok, out)
+	}
+	if !strings.Contains(out, "Until then, claude sessions that use the token do not start, on a box or on Host.") ||
+		strings.Contains(out, "boxes that use the token") {
+		t.Fatalf("out=%s", out)
+	}
+}
+
+// The file breaks while the step waits: nothing is stored, and it says so.
+func TestTokenStepAccountsUnreadableAfterThePaste(t *testing.T) {
+	f := newTokFix(t, false, tokTest)
+	d := f.deps()
+	d.run = func(string, ...string) error {
+		return os.WriteFile(f.accountsPath(), []byte("{"), 0o600)
+	}
+	var b bytes.Buffer
+	name, _, ok := initTokenStep(newTestUI("y\n\n", &b), config.Config{}, f.dataDir, d)
+	noToken(t, b.String())
+	if ok || name != "" || !strings.Contains(b.String(), "stopped: the token was not stored: the accounts file cannot be read (") {
+		t.Fatalf("got %q,%v: %s", name, ok, b.String())
+	}
+	if l, err := f.store().List(); err != nil || len(l) != 0 {
+		t.Fatalf("stored %v %v", l, err)
 	}
 }
 
