@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -362,10 +363,45 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 		return
 	}
 	defer conv.Close()
-	a := adoption{ctx: ctx, hook: hook, home: home, conv: conv,
+	a := adoption{ctx: ctx, hook: hook, home: home, rel: conversationsRel, conv: conv,
 		from: filepath.Join(homeDir, filepath.FromSlash(conversationsRel)), to: convDir}
+	a.run()
+	if a.err != nil {
+		log.Printf("box: %s: adopting conversations into %s stopped: %v", name, convDir, a.err)
+	}
+	if a.moved > 0 || a.kept > 0 || a.cut {
+		more := ""
+		if a.cut {
+			more = fmt.Sprintf(", and more past the %d-entry cap (moved on a later start)", maxAdoptEntries)
+		}
+		log.Printf("box: %s: moved %d conversation file(s) or folder(s) from its home into %s; %d left in %s (the name is taken in the folder, or not a plain file or folder)%s",
+			name, a.moved, convDir, a.kept, a.from, more)
+	}
+}
+
+// adoption is one pass that moves conversations into a conversations folder: out
+// of a box home (adoptConversations) or of another account's folder
+// (FoldConversations).
+type adoption struct {
+	ctx        context.Context
+	hook       AdoptHook
+	home, conv *os.Root
+	rel        string // where the workspace folders are under home
+	from, to   string // that folder and the one moved to, on the host
+	// take, when set, says which entries of a workspace folder move; the rest
+	// stay, uncounted.
+	take  func(name string, dir bool) bool
+	read  int // entries read, against maxAdoptEntries
+	moved int
+	kept  int
+	cut   bool  // the cap was reached
+	err   error // stops the pass
+}
+
+// run moves what every workspace folder holds. a.err is why it stopped early.
+func (a *adoption) run() {
 	var slugs []string
-	err = eachEntry(ctx, home, conversationsRel, func(e fs.DirEntry) bool {
+	err := eachEntry(a.ctx, a.home, a.rel, func(e fs.DirEntry) bool {
 		if a.read++; a.read > maxAdoptEntries {
 			a.cut = true
 			return false
@@ -386,37 +422,13 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 		}
 		a.slug(slug)
 	}
-	if a.err != nil {
-		log.Printf("box: %s: adopting conversations into %s stopped: %v", name, convDir, a.err)
-	}
-	if a.moved > 0 || a.kept > 0 || a.cut {
-		more := ""
-		if a.cut {
-			more = fmt.Sprintf(", and more past the %d-entry cap (moved on a later start)", maxAdoptEntries)
-		}
-		log.Printf("box: %s: moved %d conversation file(s) or folder(s) from its home into %s; %d left in %s (the name is taken in the folder, or not a plain file or folder)%s",
-			name, a.moved, convDir, a.kept, a.from, more)
-	}
 }
 
-// adoption is one adoptConversations pass.
-type adoption struct {
-	ctx        context.Context
-	hook       AdoptHook
-	home, conv *os.Root
-	from, to   string // the home's projects dir and the folder, on the host
-	read       int    // entries read, against maxAdoptEntries
-	moved      int
-	kept       int
-	cut        bool  // the cap was reached
-	err        error // stops the pass
-}
-
-// slug moves the entries of one workspace folder of the home.
+// slug moves the entries of one workspace folder.
 func (a *adoption) slug(slug string) {
 	// Both opens are openDirIn's: a name swapped for a FIFO after it was
 	// listed or Lstat'ed fails to open, it never blocks ensure under opMu.
-	src, err := openDirIn(a.home, conversationsRel+"/"+slug)
+	src, err := openDirIn(a.home, path.Join(a.rel, slug))
 	if err != nil {
 		a.kept++
 		return
@@ -472,6 +484,9 @@ func (a *adoption) slug(slug string) {
 		}
 		n := e.Name()
 		file, dir := e.Type().IsRegular(), e.Type().IsDir()
+		if a.take != nil && !a.take(n, dir) {
+			continue
+		}
 		var st unix.Stat_t
 		if (!file && !dir) || unix.Fstatat(dfd, n, &st, unix.AT_SYMLINK_NOFOLLOW) != unix.ENOENT {
 			a.kept++
