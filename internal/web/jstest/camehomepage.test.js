@@ -13,7 +13,7 @@ const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const texts = (nodes) => Array.from(nodes).map((n) => n.textContent);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-const B = (n, more) => Object.assign({ branch: "b" + n, tip: "t" + n, ahead: 1, review: "rv" + n, flagged: 0, record: "" }, more);
+const B = (n, more) => Object.assign({ branch: "b" + n, tip: "t" + n, details: true, host_files: { rows: [], count: 0 }, ahead: 1, review: "rv" + n, flagged: 0, record: "" }, more);
 const many = (n, more) => Array.from({ length: n }, (_, i) => B(i + 1, more));
 const ANS = (branches, more) => Object.assign({ repo: "/r", base: "main", branches, on_base: [], deleted: [] }, more);
 const REPO = (profiles, waiting, more) => Object.assign({ repo: "/r", profiles, base: "main", waiting, cut: false, newest: 1, error: "" }, more);

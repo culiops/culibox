@@ -195,7 +195,7 @@ async function page(d, more) {
   t.gets = () => t.box.calls.filter((u) => /\/branches$/.test(u)).length;
   return t;
 }
-const FEAT = (more) => Object.assign({ branch: "feat", tip: "t1", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "" }, more);
+const FEAT = (more) => Object.assign({ branch: "feat", tip: "t1", details: true, host_files: { rows: [], count: 0 }, ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "" }, more);
 const LIST = (b, more) => Object.assign({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], on_base: [] }, more);
 const texts = (nodes) => nodes.map((n) => n.textContent);
 
@@ -245,6 +245,34 @@ test("flagged files are the one amber text of a row; the host-run line is a grey
   assert.deepStrictEqual(texts(t.cls("ch-err", c)), ["could not list: git failed"], "an error is a sentence, not a count of 0");
   assert.strictEqual(t.cls("ch-hostrun", c).length, 0);
   assert.doesNotMatch(t.body().textContent, /\b(clean|safe|no threats)\b/i);
+});
+
+test("a row whose files were never checked says so in grey, whatever else it says: never amber, never silent", async () => {
+  const NOT = "files not checked, open Review";
+  const none = { rows: [], count: 0 };
+  const t = await page(LIST([
+    FEAT({ branch: "checked" }),
+    FEAT({ branch: "past-50", details: false, host_files: undefined, ahead: 0, when: undefined }),
+    FEAT({ branch: "said-no", details: false, host_files: none }),
+    FEAT({ branch: "neither", details: undefined, host_files: undefined }),
+    FEAT({ branch: "not-asked", details: true, host_files: undefined }),
+    FEAT({ branch: "older-server", details: undefined, host_files: none }),
+    FEAT({ branch: "odd", details: "true", host_files: "none" }),
+    FEAT({ branch: "flagged", details: false, host_files: undefined, flagged: 1 }),
+  ]));
+  t.cls("ch-fold")[0].click();
+  const meta = (b) => texts(t.cls("ch-meta", t.row(b)));
+  assert.deepStrictEqual(meta("checked"), ["2 commits"]);
+  assert.deepStrictEqual(meta("older-server"), ["2 commits"], "it was checked: the list is there");
+  assert.deepStrictEqual(meta("past-50"), [NOT], "also when it is all the row has to say");
+  for (const b of ["said-no", "neither", "not-asked", "odd"]) assert.deepStrictEqual(meta(b), ["2 commits · " + NOT], b);
+  assert.deepStrictEqual(meta("flagged"), ["2 commits · 1 file flagged for your review · " + NOT]);
+  assert.deepStrictEqual(texts(t.cls("ch-flag")), ["1 file flagged for your review"], "the words are not in the amber part");
+  assert.strictEqual(t.body().querySelectorAll("span").filter((n) => n.textContent === NOT && n.className !== "").length, 0, "grey: the line's own colour");
+  t.ctl("review", t.row("past-50")).click();
+  assert.deepStrictEqual(t.box.opened, [{ profile: "p", branch: "past-50", of: "/r" }], "Review is where they are checked");
+  t.type("past-50");
+  assert.deepStrictEqual(meta("past-50"), [NOT], "a search result says it too");
 });
 
 test("scripts the box edited: one click to the review of the record, or of the branch without one (#420)", async () => {

@@ -16,6 +16,7 @@ const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these a
 const CAME_HOME_MOVED = "The branch changed. Nothing was deleted.";
 const CAME_HOME_FLAGGED = "It has files flagged for your review. Review them first.";
 const CAME_HOME_CHECKED_OUT = "checked out in your repo";
+const CAME_HOME_UNCHECKED = "files not checked, open Review";
 const CAME_HOME_NO_WORKTREES = "your repo's worktrees could not be read";
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
@@ -75,6 +76,13 @@ function cameHomeHostModel(hf) {
   const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, listed);
   if (count === 0) return null;
   return { text: cameHomeHb("hostRunCountText")(count, false), error: "" };
+}
+
+// cameHomeUnchecked: the files of this branch that run on the host by themselves were never looked for. The server looks for the
+// newest branches only (details), and the box writes the dates that say which those are: a row that says nothing would let a box hide
+// such a file by dating its commit back. No list at all is not checked either.
+function cameHomeUnchecked(b) {
+  return b.details === false || !b.host_files || typeof b.host_files !== "object";
 }
 
 // CAME_HOME_WORKTREES_UNKNOWN: said instead of the kept sentence when the server could not read the worktrees.
@@ -191,8 +199,8 @@ function cameHomeNotHome(view) {
 
 // cameHomeModel: what the page shows, from GET /api/profiles/{name}/branches, or null when there is nothing to show (not loaded).
 // rows: one per box/* branch, in the server's order (newest first): {branch, base, tip, name, meta: "12 commits · today",
-// blocked, ahead (0 = not counted), review, flagged, flaggedText, record, host, edited}
-// (host: the files host tools run by themselves, {text, error}, or null; edited: the scripts the box only edited,
+// blocked, ahead (0 = not counted), review, flagged, flaggedText, record, host, unchecked, edited}
+// (host: the files host tools run by themselves, {text, error}, or null; unchecked: nobody looked for them, as words or ""; edited: the scripts the box only edited,
 // {text: "3 scripts edited", n: 3, error}, or null).
 // onBase: the branches whose work is already on the base. merged: {text, count, deletable, kept, cut} or null
 // (text counts every merged branch; deletable is [{branch, tip}] of those the server may delete: not checked
@@ -221,6 +229,7 @@ function cameHomeModel(d, now) {
       meta: [ahead ? cameHomePlural(ahead, " commit", " commits") : "", cameHomeWhen(b.when, now)].filter(Boolean).join(" \u00b7 "),
       flaggedText: cameHomeHb("handbackCountText")(flagged),
       host: cameHomeHostModel(b.host_files),
+      unchecked: cameHomeUnchecked(b) ? CAME_HOME_UNCHECKED : "",
       edited: cameHomeEditedModel(b.edited),
     });
   }
@@ -292,6 +301,7 @@ function cameHomeRow(r, h) {
     link.dataset.ctl = "host";
     parts.push(link);
   }
+  if (r.unchecked) parts.push(cameHomeMk("span", "", r.unchecked));
   if (parts.length) text.append(cameHomeParts(cameHomeMk("div", "ch-meta"), parts));
   // A list that could not be made is said as an error, never as a count of 0.
   for (const x of [r.host, r.edited]) if (x && x.error) text.append(cameHomeMk("div", "ch-err", x.error));
