@@ -20,8 +20,9 @@ function boxLoginState(profile, account, accounts) {
   const acct = account || "default";
   if (acct === "default") {
     if ((p.account || "default") === "default") return cred === "yes" ? "token" : cred === "locked" ? "locked" : "none";
-    // Pinned elsewhere: the profile's own secrets say nothing about the default account.
-    return cred === "no" ? "none" : "";
+    // Pinned elsewhere: "no" means no secret, so default's own token is all a box would have. Anything else may be the
+    // pinned account's.
+    return cred === "no" ? boxLoginDefaultToken(accounts) || "none" : "";
   }
   const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === acct);
   if (!a) return "";
@@ -29,6 +30,41 @@ function boxLoginState(profile, account, accounts) {
   if (a.login_state === "token" || a.login_state === "token_unavailable") return "token";
   if (a.login_state === "token_locked") return "locked";
   return "none";
+}
+
+// boxLoginDefaultToken: the state of default's own token, "token" | "locked", or "" (none, or the list is not loaded).
+function boxLoginDefaultToken(accounts) {
+  const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === "default");
+  const st = a ? a.login_state : "";
+  if (st === "token" || st === "token_unavailable") return "token";
+  return st === "token_locked" ? "locked" : "";
+}
+
+// boxLoginNamesSecret: the project's own secrets name a Claude credential, which wins over default's token on Host and in a
+// box (secretchain.ClaudeCredSecrets).
+function boxLoginNamesSecret(profile) {
+  const own = profile && Array.isArray(profile.secrets) ? profile.secrets : [];
+  return own.includes("CLAUDE_CODE_OAUTH_TOKEN") || own.includes("ANTHROPIC_API_KEY");
+}
+
+// boxLoginUsesDefaultToken: a box of this profile on default signs in with default's token. false also while the accounts are
+// not read, so a caller that names the other source asks boxLoginNamesSecret too.
+function boxLoginUsesDefaultToken(profile, accounts) {
+  return boxLoginDefaultToken(accounts) !== "" && !boxLoginNamesSecret(profile);
+}
+
+// boxLoginTarget: the account a pasted token goes on ("default" has its own request). `account` is the row the form was
+// opened on, `forAccount` the account the project signs in with: a token for another account goes on that account. Else
+// the claude-box init made keeps it until it is combined (a combined one is not listed), as init does, so the two tokens
+// do not drift apart. Nothing here makes an account.
+function boxLoginTarget(account, forAccount, accounts) {
+  if (account) return account;
+  const list = Array.isArray(accounts) ? accounts : [];
+  const find = (n) => list.find((x) => !!x && x.name === n && x.provider === "claude");
+  if (forAccount && forAccount !== "default" && find(forAccount)) return forAccount;
+  const made = find(BOX_LOGIN_ACCOUNT);
+  if (made && made.token_secret === blDep("acctTokenId", "./accounts.js")(BOX_LOGIN_ACCOUNT)) return BOX_LOGIN_ACCOUNT;
+  return "default";
 }
 
 // boxLoginNextAccount: the account New session would preselect for this profile. Reuses spawnCarryPlan so it equals
@@ -43,14 +79,6 @@ function boxLoginNextAccount(profile, choices, accounts) {
   return p.account || "default";
 }
 
-// boxLoginShaped: an existing claude-box the flow may reuse, init's "shaped" test (cmd/culibox/inittoken.go) once linked.
-// `name` is the account the token will go on (default claude-box): its own token id is the one that counts as init's shape.
-function boxLoginShaped(a, name) {
-  if (!a || a.provider !== "claude" || a.inherit_personal === true) return false;
-  const ts = a.token_secret;
-  return !ts || ts === blDep("acctTokenId", "./accounts.js")(name || BOX_LOGIN_ACCOUNT);
-}
-
 // boxLoginRemember: a new choices store with this account remembered for the profile, its other choices kept.
 function boxLoginRemember(choices, profileName, account, nowMs) {
   const profiles = choices && choices.profiles && typeof choices.profiles === "object" ? choices.profiles : {};
@@ -63,11 +91,12 @@ function boxLoginRemember(choices, profileName, account, nowMs) {
 // Declarations stay top-level so the other page scripts can see them. The page globals used below (api, storeState,
 // credView, accountsCache, ...) are declared by the scripts loaded before this one and read only when a function runs.
 
-const BOX_LOGIN_HELP = "Run `claude setup-token` in a terminal where Claude Code is installed. It opens a browser to sign in and prints a token. On a machine with no browser, run it on your laptop and paste the result here.";
+const BOX_LOGIN_HELP = "Run `claude setup-token` in a terminal where Claude Code is installed. It opens a browser to sign in and prints a token.";
+const BOX_LOGIN_HELP_ELSEWHERE = "On a machine with no browser, run it on your laptop and paste the result here.";
+// Said when the token goes on default (init says the same); a named account's form says whose token it is instead.
+const BOX_LOGIN_SIGNIN = "Sign in with the Claude account you use in your terminal.";
 const BOX_LOGIN_STORE_LEAD = "The token is kept in the encrypted store. Create it first.";
-const BOX_LOGIN_NAME_BODY = "An account named claude-box already exists and is set up another way, so it is left as it is. Name the new account: lowercase letters, digits and '-'.";
-// account.ValidName (Go): the server refuses anything else, so a bad name is caught before the token is stored.
-const BOX_LOGIN_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const BOX_LOGIN_MOVED = "Nothing was saved: the accounts changed while this form was open. Paste the token again.";
 
 function boxLoginEl(tag, cls, text) {
   const e = document.createElement(tag);
@@ -86,10 +115,12 @@ function boxLoginNow(profile) {
   return { account, state: boxLoginState(profile, account, accountsCache) };
 }
 
-// boxLoginHelpNode: the help sentence with its backticked command in a <code>, all as text nodes.
-function boxLoginHelpNode() {
+// boxLoginHelpNode: the help sentence with its backticked command in a <code>, all as text nodes. target: where the save
+// will put the token (boxLoginTarget).
+function boxLoginHelpNode(target) {
   const p = boxLoginEl("p", "hint");
-  BOX_LOGIN_HELP.split("`").forEach((part, i) => {
+  const whose = target === "default" ? BOX_LOGIN_SIGNIN : "This token is saved on the " + target + " account.";
+  [BOX_LOGIN_HELP, whose, BOX_LOGIN_HELP_ELSEWHERE].join(" ").split("`").forEach((part, i) => {
     if (i % 2) p.appendChild(boxLoginEl("code", "", part));
     else if (part) p.appendChild(document.createTextNode(part));
   });
@@ -122,65 +153,32 @@ function boxLoginFind(name) {
   return (Array.isArray(accountsCache) ? accountsCache : []).find((x) => !!x && x.name === name) || null;
 }
 
-// boxLoginSave: the token goes to the store under its account's own id, then the account is made or linked (the value first,
-// so an account never points at nothing). The value is only ever in the field and the one request body; the field is emptied
-// after every attempt. A refusal shows the server's own words on the error line.
-async function boxLoginSave(inp, err, btn, o) {
+// boxLoginSave: the token goes to default (one request), or to a named account's store value. The value is only ever in the
+// field and the one request body; the field is emptied after every attempt. A refusal shows the server's own words on the
+// error line. shown: the account the form said it would save on; moved(): draws the form again when that is no longer so.
+async function boxLoginSave(inp, err, btn, o, shown, moved) {
   err.textContent = "";
   btn.disabled = true;
   try {
     const value = inp.value.trim();
     if (!value) { err.textContent = "Paste the token first."; return; }
-    await fetchAccounts(); // the list may be older than another tab's claude-box
-    let name = o.account || "";
-    let existing = null;
-    if (name) {
-      existing = boxLoginFind(name);
-      if (!existing) { err.textContent = "Saving the token failed: there is no account named \"" + name + "\"."; return; }
-    } else {
-      name = BOX_LOGIN_ACCOUNT;
-      existing = boxLoginFind(name);
-      if (existing && !boxLoginShaped(existing)) {
-        const asked = await askPrompt({ title: "Name the token account", body: BOX_LOGIN_NAME_BODY, label: "Name", placeholder: "claude-box-2", confirmLabel: "Create" });
-        if (asked === null) return;
-        name = asked;
-        if (!BOX_LOGIN_NAME_RE.test(name) || name === "default") {
-          err.textContent = "That name is not allowed. Use lowercase letters, digits and '-', up to 32 characters.";
-          return;
-        }
-        existing = boxLoginFind(name);
-        if (existing && !boxLoginShaped(existing, name)) {
-          err.textContent = "An account named \"" + name + "\" already exists and is set up another way. Pick another name.";
-          return;
-        }
-      }
-    }
-    const id = acctTokenId(name);
-    try {
-      await api("/api/store/values/" + encodeURIComponent(id), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) });
-    } catch (e) {
-      err.textContent = "Saving the token failed: " + e.message;
-      return;
-    }
-    if (!existing) {
+    // The list may have changed since the form was drawn (another tab, a Combine). Unread, it cannot say where the token goes.
+    if (!(await fetchAccounts())) { err.textContent = "Nothing was saved: the accounts could not be read. Paste the token and try again."; return; }
+    const name = boxLoginTarget(o.account, o.forAccount, accountsCache);
+    // Never save somewhere the person was not told.
+    if (name !== shown) { await moved(); return; }
+    if (name === "default") {
       try {
-        await api("/api/accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, provider: "claude", token_secret: id }) });
+        await api("/api/accounts/default/token", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) });
       } catch (e) {
-        await fetchAccounts();
-        err.textContent = "The token is stored, but the account could not be created: " + e.message;
+        err.textContent = "Saving the token failed: " + e.message;
         return;
       }
-    } else if (existing.token_secret !== id) {
-      try {
-        await api("/api/accounts/" + encodeURIComponent(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(acctPutBody(existing, { token_secret: id })) });
-      } catch (e) {
-        await fetchAccounts();
-        err.textContent = "The token is stored, but it could not be linked to \"" + name + "\": " + e.message;
-        return;
-      }
-    }
+    } else if (!(await boxLoginSaveNamed(name, value, err))) return;
     await fetchAccounts();
     await refreshStore();
+    // A box's login on default is read off the profile list (box_claude_credential), not the account list.
+    if (name === "default" && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
     if (o.rememberFor) boxLoginRememberWrite(o.rememberFor, name);
     if (typeof o.onSaved === "function") await o.onSaved(name);
   } finally {
@@ -189,11 +187,36 @@ async function boxLoginSave(inp, err, btn, o) {
   }
 }
 
-// boxLoginMount: replaces host's children with the "paste a setup-token" form. opts: account (the existing account that gets the
-// token; absent: claude-box), rememberFor (a profile name: New session starts on the account next time), onSaved(name), onCancel().
+// boxLoginSaveNamed: the token goes to the store under its account's own id, then the account is linked to it (the value
+// first, so an account never points at nothing). false after saying why on the error line.
+async function boxLoginSaveNamed(name, value, err) {
+  const existing = boxLoginFind(name);
+  if (!existing) { err.textContent = "Saving the token failed: there is no account named \"" + name + "\"."; return false; }
+  const id = acctTokenId(name);
+  try {
+    await api("/api/store/values/" + encodeURIComponent(id), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) });
+  } catch (e) {
+    err.textContent = "Saving the token failed: " + e.message;
+    return false;
+  }
+  if (existing.token_secret !== id) {
+    try {
+      await api("/api/accounts/" + encodeURIComponent(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(acctPutBody(existing, { token_secret: id })) });
+    } catch (e) {
+      await fetchAccounts();
+      err.textContent = "The token is stored, but it could not be linked to \"" + name + "\": " + e.message;
+      return false;
+    }
+  }
+  return true;
+}
+
+// boxLoginMount: replaces host's children with the "paste a setup-token" form. opts: account (the account row that gets the
+// token) or forAccount (the account the project signs in with), see boxLoginTarget; rememberFor (a profile name: New session
+// starts on the account next time), onSaved(name), onCancel(). note: a line for the error line of the form as it opens.
 // With no encrypted store it draws the store form first, and re-mounts the whole component once the store exists, so no store
 // line or store error outlives the store.
-async function boxLoginMount(host, opts) {
+async function boxLoginMount(host, opts, note) {
   const o = opts || {};
   if (!(storeState && storeState.initialized)) {
     // The server's own passphrase_mode, so Linux still asks for the passphrase. Without it the form would show the macOS
@@ -233,11 +256,18 @@ async function boxLoginMount(host, opts) {
   inp.placeholder = "Paste a setup-token";
   inp.title = "A token printed by claude setup-token";
   inp.setAttribute("aria-label", "Claude setup-token for boxes");
+  // A half-pasted token does not stay in a closed dialog's field.
+  const dlg = typeof host.closest === "function" ? host.closest("dialog") : null;
+  if (dlg) {
+    const wipe = () => { inp.value = ""; if (!inp.isConnected) dlg.removeEventListener("close", wipe); };
+    dlg.addEventListener("close", wipe);
+  }
   const err = boxLoginEl("div", "ent-err");
   err.setAttribute("role", "alert");
   const save = boxLoginEl("button", "btn", "Save token");
   save.type = "button";
-  save.onclick = () => boxLoginSave(inp, err, save, o);
+  const target = boxLoginTarget(o.account, o.forAccount, accountsCache);
+  save.onclick = () => boxLoginSave(inp, err, save, o, target, () => boxLoginMount(host, o, BOX_LOGIN_MOVED));
   inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); save.click(); } };
   const row = boxLoginEl("div", "acct-token");
   row.append(inp, save);
@@ -248,10 +278,15 @@ async function boxLoginMount(host, opts) {
     row.appendChild(cancel);
   }
   const box = boxLoginGuard(boxLoginEl("div", "boxlogin"));
-  box.append(boxLoginHelpNode(), row, err);
+  box.append(boxLoginHelpNode(target), row, err);
   host.replaceChildren(box);
+  // Filled after the form is in the page, so the alert is read out.
+  if (note) {
+    inp.focus();
+    err.textContent = note;
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginShaped, boxLoginRemember };
+  module.exports = { BOX_LOGIN_PROFILE, BOX_LOGIN_ACCOUNT, boxLoginState, boxLoginNextAccount, boxLoginRemember, boxLoginDefaultToken, boxLoginNamesSecret, boxLoginUsesDefaultToken, boxLoginTarget };
 }

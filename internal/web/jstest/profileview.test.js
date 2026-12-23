@@ -150,8 +150,22 @@ test("Claude login is one line for both tiers", () => {
   const DEFAULT_VIEW = { name: "scratch", claude: true, box_claude_credential: "no" };
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, TOKEN_ACCT), "claude-box (token) · works on Host and in a box");
   assert.strictEqual(pfvLoginLine(DEFAULT_VIEW, null), "default · your login on Host; a box has no login · Paste a token");
-  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, null), "default · your login on Host; a box uses the token from this project's secrets");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, null), "default · your login on Host; a box uses the token from this project's secrets");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, null), "default · your login on Host", "the account is not read yet: no source claimed");
+  const withToken = { name: "default", default: true, login_state: "token" };
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, withToken), "default · your login on Host; a box uses the default account's setup-token");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["ANTHROPIC_API_KEY"] }, withToken), "default · your login on Host; a box uses the token from this project's secrets");
   assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "locked" }, null), "default · your login on Host; a box uses its token once the store is unlocked");
+  // This machine's login has ended: Host runs on the box token.
+  const ended = { ...withToken, host_login: "ended" };
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, ended), "default · Host uses the box token; a box uses the default account's setup-token");
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "locked" }, { ...ended, login_state: "token_locked" }),
+    "default · Host uses the box token once the store is unlocked; a box uses its token once the store is unlocked");
+  for (const host_login of ["usable", "unknown"]) {
+    assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes" }, { ...withToken, host_login }), "default · your login on Host; a box uses the default account's setup-token", host_login);
+  }
+  assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "yes", secrets: ["ANTHROPIC_API_KEY"] }, ended),
+    "default · your login on Host; a box uses the token from this project's secrets", "the box token is not what this project's Host session gets");
   assert.strictEqual(pfvLoginLine({ ...DEFAULT_VIEW, box_claude_credential: "" }, null), "default · your login on Host", "nothing known about the box: nothing claimed");
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, { name: "claude-box", login_state: "token_unavailable" }), "claude-box (token) · works on Host and in a box");
   assert.strictEqual(pfvLoginLine(TOKEN_VIEW, { name: "claude-box", login_state: "token_locked" }), "claude-box (token, store locked) · works on Host and in a box once the store is unlocked");
@@ -663,7 +677,11 @@ test("Agent block: never says a box uses ~/.claude", () => {
   let b = agent({}, { account: "default", state: "none" });
   assert.strictEqual(b.lines[1], H + " In a box: no token yet; the box asks you to log in, and that login stays in that box.");
   assert.strictEqual(b.tokenAction, true);
-  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this project's secrets.");
+  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H, "the account is not read yet: no source claimed");
+  assert.strictEqual(agent({ secrets: ["ANTHROPIC_API_KEY"] }, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this project's secrets.");
+  const own = [{ name: "default", default: true, login_state: "token" }];
+  assert.strictEqual(agent({}, { account: "default", state: "token" }, own).lines[1], H + " In a box: the default account's setup-token.");
+  assert.strictEqual(agent({ secrets: ["CLAUDE_CODE_OAUTH_TOKEN"] }, { account: "default", state: "token" }, own).lines[1], H + " In a box: the Claude token from this project's secrets.");
   assert.strictEqual(agent({}, { account: "claude-box", state: "token" }).lines[1], H + " In a box: the claude-box account's setup-token, your last pick in New session.");
   assert.strictEqual(agent({}, { account: "default", state: "locked" }).lines[1], H + " In a box: its setup-token, once the store is unlocked.");
   assert.strictEqual(agent({}, null).lines[1], H);

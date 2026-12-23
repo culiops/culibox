@@ -487,7 +487,14 @@ function spawnAccountLine(p, chosen, accounts, host) {
   if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
   if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
-  if (st === "token") return name === "default" ? "default · token from this project's secrets" : name + " · setup-token";
+  if (st === "token") {
+    if (name === "default") {
+      if (spawnDep("boxLoginNamesSecret", "./boxlogin.js")(p)) return "default · token from this project's secrets";
+      // With the accounts not read, nothing says whose token it is.
+      if (!spawnDep("boxLoginUsesDefaultToken", "./boxlogin.js")(p, accounts)) return "default";
+    }
+    return name + " · setup-token";
+  }
   if (st === "locked") return name + " · setup-token (store locked)";
   return name;
 }
@@ -993,27 +1000,38 @@ function spawnWsNoteFor(source, count, cwd) {
 
 // spawnAcctHint: the one line under the Agent account row, or null. o = {profile, chosen, accounts, where}.
 //   {kind:"locked", text}                    the chosen account's token is in the locked store, or (inside a box) the profile's own is;
+//                                            default's own locked token matters to a Host session only once this machine's
+//                                            login has ended;
 //   {kind:"nologin", account, uses}          the account a box would use (`chosen`, any account) has no Claude token; `uses` are the
-//                                            token accounts that would work instead, in list order (never `default`, never `chosen`).
+//                                            token accounts that would work instead, in list order (never `chosen`).
 // boxlogin.js' boxLoginState is the one rule: it says "" (draw nothing) when the page cannot tell, so a shell, any other agent or a
 // pinned profile whose secrets hide the answer never gets the line. A host /login is no box token, so every account without one is
 // said, not only `default`.
 const SPAWN_ACCT_LOCKED = "This account needs the store unlocked.";
+const SPAWN_ACCT_HOST_LOCKED = "Unlock the store and this session signs in with your box token.";
 function spawnAcctHint(o) {
   const x = o || {};
   const p = x.profile || {};
   const accounts = Array.isArray(x.accounts) ? x.accounts : [];
   const chosen = x.chosen || "default";
   const mine = accounts.find((a) => a && a.name === chosen);
-  if (mine && mine.login_state === "token_locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-  if (!x.where || x.where.runtime !== "box") return null;
+  const inBox = !!x.where && x.where.runtime === "box";
+  if (mine && mine.login_state === "token_locked") {
+    if (chosen !== "default") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
+    if (!inBox) {
+      // Unlocking changes nothing for a project that names its own secret: that one wins over the token.
+      const own = spawnDep("boxLoginNamesSecret", "./boxlogin.js")(p);
+      return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
+    }
+  }
+  if (!inBox) return null;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, chosen, accounts);
   if (st === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
   if (st !== "none") return null;
   const byName = new Map(accounts.map((a) => [a && a.name, a]));
   const uses = spawnDep("acctChoices", "./accounts.js")(accounts).filter((n) => {
     const ls = byName.get(n) && byName.get(n).login_state;
-    return n !== "default" && n !== chosen && (ls === "token" || ls === "token_locked");
+    return n !== chosen && (ls === "token" || ls === "token_locked");
   });
   return { kind: "nologin", account: chosen, uses };
 }
