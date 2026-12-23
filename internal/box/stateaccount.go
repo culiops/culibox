@@ -78,7 +78,7 @@ func (m *Manager) FoldConversations(ctx context.Context, workspace, from, to, pr
 	if src == "" || src == dst {
 		return nil
 	}
-	return m.fold(ctx, foldSource{dir: ConversationsDir(m.opts.StateRoot, src), rel: ".", busy: func() string {
+	return m.fold(ctx, foldSource{dir: ConversationsDir(m.opts.StateRoot, src), rel: ".", take: isChatEntry, busy: func() string {
 		for name, key := range m.conv {
 			if key == src && m.active[name] > 0 {
 				return name
@@ -90,13 +90,17 @@ func (m *Manager) FoldConversations(ctx context.Context, workspace, from, to, pr
 
 // FoldHome is FoldConversations out of the home of box name: a box from before
 // the conversations folders (#330) has its chats there, and one that is not
-// started again never gives them to a folder (adoptConversations).
-func (m *Manager) FoldHome(ctx context.Context, name, workspace, to, profile string) error {
+// started again never gives them to a folder (adoptConversations). except is the
+// ids of the chats that stay: the home does not say which profile's a chat is.
+func (m *Manager) FoldHome(ctx context.Context, name, workspace, to, profile string, except map[string]bool) error {
 	dst := m.ConversationsKeyFor(workspace, to, profile)
 	if dst == "" || !isBoxName(name) {
 		return nil
 	}
-	return m.fold(ctx, foldSource{dir: m.stateDir(name), rel: conversationsRel, busy: func() string {
+	take := func(n string, dir bool) bool {
+		return isChatEntry(n, dir) && !except[strings.TrimSuffix(n, chatSuffix)]
+	}
+	return m.fold(ctx, foldSource{dir: m.stateDir(name), rel: conversationsRel, take: take, busy: func() string {
 		if m.active[name] > 0 {
 			return name
 		}
@@ -105,10 +109,11 @@ func (m *Manager) FoldHome(ctx context.Context, name, workspace, to, profile str
 }
 
 // foldSource is a place chats are folded out of: the workspace folders in rel
-// under dir. busy names a live box that writes there, "" for none; it is called
-// with mu held.
+// under dir. take says which of their entries are the chats to move. busy names a
+// live box that writes there, "" for none; it is called with mu held.
 type foldSource struct {
 	dir, rel string
+	take     func(name string, dir bool) bool
 	busy     func() string
 }
 
@@ -155,7 +160,7 @@ func (m *Manager) fold(ctx context.Context, src foldSource, dst string) error {
 	}
 	defer from.Close()
 	// Every spawn asks: no pause when there is nothing that can move.
-	look, err := m.lookFold(ctx, from, src.rel, dst)
+	look, err := m.lookFold(ctx, from, src, dst)
 	if err != nil {
 		return err
 	}
@@ -214,10 +219,10 @@ type foldLook struct {
 	sum     string // changes when an entry or a folder that decides it does
 }
 
-// lookFold looks at every chat entry under rel in from, without moving any, and
+// lookFold looks at every chat entry of src, opened as from, without moving any, and
 // reads no more entries than a pass does: what is past the cap, the pass would
 // not reach either.
-func (m *Manager) lookFold(ctx context.Context, from *os.Root, rel, dst string) (foldLook, error) {
+func (m *Manager) lookFold(ctx context.Context, from *os.Root, src foldSource, dst string) (foldLook, error) {
 	var l foldLook
 	var to *os.Root // nil: not made yet, and takes everything
 	toDir := ConversationsDir(m.opts.StateRoot, dst)
@@ -244,7 +249,7 @@ func (m *Manager) lookFold(ctx context.Context, from *os.Root, rel, dst string) 
 		cut = cut || read > maxAdoptEntries
 		return !cut
 	}
-	err := eachEntry(ctx, from, rel, func(ws fs.DirEntry) bool {
+	err := eachEntry(ctx, from, src.rel, func(ws fs.DirEntry) bool {
 		if !next() {
 			return false
 		}
@@ -262,11 +267,11 @@ func (m *Manager) lookFold(ctx context.Context, from *os.Root, rel, dst string) 
 		if fi, err := ws.Info(); err == nil {
 			fmt.Fprintf(h, "%q %v %v\n", slug, fi.Mode(), mode)
 		}
-		err := eachEntry(ctx, from, path.Join(rel, slug), func(e fs.DirEntry) bool {
+		err := eachEntry(ctx, from, path.Join(src.rel, slug), func(e fs.DirEntry) bool {
 			if !next() {
 				return false
 			}
-			if (!e.Type().IsRegular() && !e.IsDir()) || !isChatEntry(e.Name(), e.IsDir()) {
+			if (!e.Type().IsRegular() && !e.IsDir()) || !src.take(e.Name(), e.IsDir()) {
 				return true
 			}
 			name := slug + "/" + e.Name()
@@ -296,7 +301,7 @@ func (m *Manager) lookFold(ctx context.Context, from *os.Root, rel, dst string) 
 		return l, fmt.Errorf("box: looking for conversations to move into %s: %w", dst, err)
 	}
 	if cut && l.movable == 0 {
-		stay(rel, fmt.Sprintf("it holds more than %d entries", maxAdoptEntries))
+		stay(src.rel, fmt.Sprintf("it holds more than %d entries", maxAdoptEntries))
 	}
 	l.sum = hex.EncodeToString(h.Sum(nil))
 	return l, nil
@@ -320,7 +325,7 @@ func (m *Manager) foldLocked(ctx context.Context, src foldSource, from *os.Root,
 		return 0, fmt.Errorf("box: opening conversations folder: %w", err)
 	}
 	defer to.Close()
-	a := adoption{ctx: ctx, hook: move, home: from, rel: src.rel, conv: to, from: src.projects(), to: toDir, take: isChatEntry}
+	a := adoption{ctx: ctx, hook: move, home: from, rel: src.rel, conv: to, from: src.projects(), to: toDir, take: src.take}
 	a.run()
 	if a.moved > 0 {
 		log.Printf("box: moved %d conversation file(s) or folder(s) from %s into conversations folder %s", a.moved, a.from, dst)
@@ -338,6 +343,10 @@ func (m *Manager) foldLocked(ctx context.Context, src foldSource, from *os.Root,
 	return a.moved, nil
 }
 
+// chatSuffix ends the name of a chat's transcript; the rest is its id, which is
+// also the name of the folder beside it.
+const chatSuffix = ".jsonl"
+
 // isChatEntry reports whether an entry of a workspace folder belongs to a chat:
 // its transcript, or the folder of its subagents and tool results. In any case,
 // since a macOS disk folds case.
@@ -345,5 +354,5 @@ func isChatEntry(name string, dir bool) bool {
 	if dir {
 		return !strings.EqualFold(name, "memory")
 	}
-	return filepath.Ext(name) == ".jsonl"
+	return filepath.Ext(name) == chatSuffix
 }

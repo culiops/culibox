@@ -57,11 +57,11 @@ func (b *stateKeyBoxes) FoldConversations(ctx context.Context, ws, from, to, pro
 	return b.real.FoldConversations(ctx, ws, from, to, profile)
 }
 
-func (b *stateKeyBoxes) FoldHome(ctx context.Context, name, ws, to, profile string) error {
+func (b *stateKeyBoxes) FoldHome(ctx context.Context, name, ws, to, profile string, except map[string]bool) error {
 	b.mu.Lock()
 	b.folds++
 	b.mu.Unlock()
-	return b.real.FoldHome(ctx, name, ws, to, profile)
+	return b.real.FoldHome(ctx, name, ws, to, profile, except)
 }
 
 func (b *stateKeyBoxes) ConversationsKeyOf(name string) string {
@@ -110,6 +110,7 @@ type personalFx struct {
 	sidecar  string
 	combined bool
 	moveNow  func(ctx context.Context, sid string) error
+	stored   map[string]string // the account a profile stores, when not the launcher's
 }
 
 func newPersonalFx(t *testing.T, argv ...string) *personalFx {
@@ -171,6 +172,13 @@ func (l combinedLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, er
 		argv = append(argv, "--resume", spec.Resume)
 	}
 	return argv, env, err
+}
+
+func (l combinedLauncher) AccountNameFor(agent string) string {
+	if name, ok := l.fx.stored[agent]; ok {
+		return name
+	}
+	return l.profile
 }
 
 func (l combinedLauncher) AccountFor(spec launcher.SpawnSpec) (account.Resolved, error) {
@@ -562,6 +570,73 @@ func TestCombinedFoldsAnOldDefaultHome(t *testing.T) {
 	}
 	if re.Box != s.Box || re.resumeSkipped != "" {
 		t.Fatalf("restart in %q (%q), its chat is in %q", re.Box, re.resumeSkipped, s.Box)
+	}
+}
+
+// The old home is one for every profile that ran in that box. A chat a record
+// gives to another profile stays there, where that one's restart finds it.
+func TestCombinedLeavesAnotherProfilesChatsInTheHome(t *testing.T) {
+	fx := newPersonalFx(t)
+	cwd := realDir(t)
+	_, mine := fx.oldHome(t, cwd, "dddd-1")
+	other := exitedSession(t, fx.m, launcher.SpawnSpec{Agent: "other", Cwd: cwd, Runtime: config.RuntimeBox, Account: account.Default})
+	setSID(other, "eeee-2")
+	other.mu.Lock()
+	other.claudeSessionIDs = []string{"eeee-1", "eeee-2"} // a /clear in between
+	other.mu.Unlock()
+	dir := filepath.Dir(mine)
+	theirs := []string{filepath.Join(dir, "eeee-1.jsonl"), filepath.Join(dir, "eeee-2.jsonl"), filepath.Join(dir, "eeee-2", "subagents", "a.jsonl")}
+	for _, p := range theirs {
+		fx.write(t, p, "{}\n")
+	}
+	nobodys := filepath.Join(dir, "ffff-1.jsonl")
+	fx.write(t, nobodys, "{}\n")
+
+	fx.combined = true
+	if s := fx.boxed(t, cwd, ""); s.stateAccount != account.BoxAccount {
+		t.Fatalf("state account %q", s.stateAccount)
+	}
+	for _, p := range theirs {
+		if !there(p) {
+			t.Errorf("%s left the home", filepath.Base(p))
+		}
+	}
+	if there(mine) || there(nobodys) {
+		t.Errorf("own chat still in the home %v, a chat with no record %v", there(mine), there(nobodys))
+	}
+	re, err := fx.m.Restart(other.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re.Box != other.Box || re.resumeSkipped != "" {
+		t.Fatalf("restart in %q (%q), its chat is in %q", re.Box, re.resumeSkipped, other.Box)
+	}
+}
+
+// An old claude-box home does not say whose it is. Only a profile that names
+// claude-box, or a start that does, takes it for its own.
+func TestCombinedOldHomeIsNotEveryProfiles(t *testing.T) {
+	fx := newPersonalFx(t)
+	fx.stored = map[string]string{"shell": ""}
+	cwd := realDir(t)
+	spawn := func(agent, acct string) *Session {
+		t.Helper()
+		return exitedSession(t, fx.m, launcher.SpawnSpec{Agent: agent, Cwd: cwd, Runtime: config.RuntimeBox, Account: acct})
+	}
+	own := spawn("shell", account.Default)
+	old, _ := fx.boxes.real.BoxName(cwd, box.BoxKey{Account: account.BoxAccount})
+	fx.write(t, filepath.Join(boxHome(fx.data, old), ".claude", "projects", "-w", "a.jsonl"), "{}\n")
+	fx.combined = true
+	for _, acct := range []string{"", account.Default} {
+		if s := spawn("shell", acct); s.Box != own.Box || s.stateAccount != "" {
+			t.Fatalf("account %q: shell in %q (state account %q), its own box is %q", acct, s.Box, s.stateAccount, own.Box)
+		}
+	}
+	if s := spawn("claude", ""); s.Box != old {
+		t.Fatalf("the profile that stores claude-box is in %q, want %q", s.Box, old)
+	}
+	if s := spawn("shell", account.BoxAccount); s.Box != old {
+		t.Fatalf("a start that asks for claude-box is in %q, want %q", s.Box, old)
 	}
 }
 

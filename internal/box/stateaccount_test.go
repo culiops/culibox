@@ -280,7 +280,7 @@ func TestFoldHomeMovesAnOldHomesChats(t *testing.T) {
 	m.SetPause(func(_ context.Context, fn func(func(from, to string) error) error) error {
 		return fn(func(f, _ string) error { from = append(from, f); return nil })
 	})
-	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p"); err != nil {
+	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p", nil); err != nil {
 		t.Fatal(err)
 	}
 	to := filepath.Join(ConversationsDir(m.opts.StateRoot, m.ConversationsKeyFor(ws, foldTo, "p")), "-w")
@@ -294,11 +294,11 @@ func TestFoldHomeMovesAnOldHomesChats(t *testing.T) {
 		t.Fatalf("the usage data was told of %v", from)
 	}
 	from = nil
-	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p"); err != nil || from != nil {
+	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p", nil); err != nil || from != nil {
 		t.Fatalf("again: %v %v", err, from)
 	}
 	for _, none := range []string{"ab-box-000000000000", "../x"} {
-		if err := m.FoldHome(context.Background(), none, ws, foldTo, "p"); err != nil {
+		if err := m.FoldHome(context.Background(), none, ws, foldTo, "p", nil); err != nil {
 			t.Errorf("%s: %v", none, err)
 		}
 	}
@@ -310,7 +310,7 @@ func TestFoldHomeLeavesALiveBox(t *testing.T) {
 	name, _ := m.BoxName(ws, BoxKey{})
 	seedProjects(t, m.stateDir(name), map[string]string{"-w/h.jsonl": "H"})
 	m.acquire(name)
-	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p"); err == nil {
+	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p", nil); err == nil {
 		t.Fatal("moved chats out of the home of a live box")
 	}
 	if got := readOr(filepath.Join(m.stateDir(name), ".claude/projects/-w/h.jsonl")); got != "H" {
@@ -336,7 +336,7 @@ func TestFoldHomeFollowsNoLink(t *testing.T) {
 	if err := os.Symlink("../x", filepath.Join(home, ".claude/projects")); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p"); err != nil {
+	if err := m.FoldHome(context.Background(), name, ws, foldTo, "p", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOr(filepath.Join(home, "x/-w/h.jsonl")); got != "H" {
@@ -458,11 +458,11 @@ func TestFoldLookIsCapped(t *testing.T) {
 // The deadline holds for the moves too: opMu and the pause are held meanwhile.
 func TestFoldStopsAtTheDeadline(t *testing.T) {
 	defer func(d time.Duration) { foldWait = d }(foldWait)
-	foldWait = 60 * time.Millisecond
+	foldWait = 500 * time.Millisecond
 	m := newTestManager(t)
 	ws := realTemp(t)
 	m.SetPause(func(_ context.Context, fn func(func(from, to string) error) error) error {
-		return fn(func(_, _ string) error { time.Sleep(25 * time.Millisecond); return nil })
+		return fn(func(_, _ string) error { time.Sleep(100 * time.Millisecond); return nil })
 	})
 	var from string
 	for i := range 12 {
@@ -509,5 +509,54 @@ func TestFoldTriesAgainAfterAPassingFailure(t *testing.T) {
 	}
 	if _, err := os.Lstat(src); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the chat did not move the second time: %v", err)
+	}
+}
+
+// A chat is its file and the folder beside it. Neither the deadline nor the cap
+// leaves one of them behind: the next session makes a new one of the same name,
+// and the old one could never follow.
+func TestFoldMovesAChatWhole(t *testing.T) {
+	const chats = 12
+	for name, limit := range map[string]func(){
+		"the deadline": func() { foldWait = 500 * time.Millisecond },
+		"the cap":      func() { maxAdoptEntries = 14 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func(d time.Duration, n int) { foldWait, maxAdoptEntries = d, n }(foldWait, maxAdoptEntries)
+			limit()
+			m := newTestManager(t)
+			ws := realTemp(t)
+			m.SetPause(func(_ context.Context, fn func(func(from, to string) error) error) error {
+				return fn(func(_, _ string) error {
+					if maxAdoptEntries > 14 {
+						time.Sleep(60 * time.Millisecond)
+					}
+					return nil
+				})
+			})
+			var from string
+			for i := range chats {
+				convFile(t, m, ws, foldFrom, fmt.Sprintf("-w/c%02d/subagents/a.jsonl", i), "S")
+				from = filepath.Dir(convFile(t, m, ws, foldFrom, fmt.Sprintf("-w/c%02d.jsonl", i), "C"))
+			}
+			if err := m.FoldConversations(context.Background(), ws, foldFrom, foldTo, "p"); err == nil {
+				t.Fatal("the fold was not stopped")
+			}
+			moved := 0
+			for i := range chats {
+				p := filepath.Join(from, fmt.Sprintf("c%02d", i))
+				_, dirErr := os.Lstat(p)
+				_, fileErr := os.Lstat(p + ".jsonl")
+				if (dirErr == nil) != (fileErr == nil) {
+					t.Errorf("c%02d is split: folder %v, file %v", i, dirErr, fileErr)
+				}
+				if fileErr != nil {
+					moved++
+				}
+			}
+			if moved == 0 || moved == chats {
+				t.Errorf("%d chats moved, want some", moved)
+			}
+		})
 	}
 }
