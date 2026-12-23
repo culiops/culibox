@@ -5302,7 +5302,7 @@ function paintPfAccount(value) {
     o.textContent = n === ACCT_DEFAULT ? "default (~/.claude)" : n;
     return o;
   }));
-  sel.value = value || "";
+  sel.value = acctPickerValue(value);
   syncPfAccountWarn();
   paintPfImports();
 }
@@ -7741,6 +7741,7 @@ function syncSpawnAccount(prefillAccount) {
   const before = acctChoices(accountsCache, "").join(",");
   paintSpawnAccount(prefillAccount);
   fetchAccounts().then(() => {
+    acctLoginWatch(); // the hint reads default's login too, and its check can still run
     if (acctChoices(accountsCache, "").join(",") === before) {
       // Same names, so the select stays; but a login_state can have changed (the store locked or unlocked since the last fetch),
       // and the account hint and the reach box's Account row read it.
@@ -7980,10 +7981,10 @@ async function spawnShareOpenProject(name) {
 }
 
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
-// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// has no Claude token. Desktop only but for the Combine line, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
-// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
-// pressed for no change) and goes with the line when it goes.
+// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line for the same account and project
+// (the accounts fetch landing, Use pressed for no change) and goes otherwise, so a token is never saved for an earlier choice.
 function paintSpawnAcctHint() {
   paintSpawnShareHint(); // every place that repaints this line repaints the shared-path line (#410), on the phone too
   const el = $("spawn-acct-hint");
@@ -7992,10 +7993,13 @@ function paintSpawnAcctHint() {
   const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
-  const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
+  const want = spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() });
+  const h = drawerDesktop() || (want && want.kind === "combine") ? want : null;
   el.replaceChildren();
   el.hidden = h === null;
-  if (h === null || h.kind !== "nologin") closePaste();
+  el.classList.toggle("is-combine", !!h && h.kind === "combine"); // phone.css shows the line by it
+  const forWhom = JSON.stringify([prof.name, chosen]);
+  if (h === null || h.kind !== "nologin" || (paste && !paste.hidden && paste.dataset.openedFor !== forWhom)) closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -8009,6 +8013,12 @@ function paintSpawnAcctHint() {
     const t = document.createElement("span");
     t.textContent = h.text;
     el.append(t, link("Unlock", () => showSpawnUnlock(h.text, { retry: false })));
+    return;
+  }
+  if (h.kind === "combine") {
+    const t = document.createElement("span");
+    t.textContent = h.text;
+    el.append(t, link("Fix", () => { closeDialog("spawn-modal"); acctOpenRow(h.account); }));
     return;
   }
   // The account and the sentence are ONE flex item (the line is a wrapping flex row), so the name does not sit alone on its own line.
@@ -8033,12 +8043,14 @@ function paintSpawnAcctHint() {
     }));
   }
   if (!paste) return;
-  // The component makes (or reuses) claude-box and stores the token; no rememberFor, because Start remembers the account (below).
+  // The component picks the account the token goes on (boxLoginTarget); no rememberFor, because Start remembers the account (below).
   // Saved: fetch the accounts and repaint the select on the new account, which ends this line and so closes the form.
   el.append(btn("Paste a setup-token", () => {
     if (!paste.hidden) return; // already open: a second click must not wipe what was typed
     paste.hidden = false;
+    paste.dataset.openedFor = forWhom;
     boxLoginMount(paste, {
+      forAccount: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
       onCancel: closePaste,
     });
@@ -8515,8 +8527,8 @@ function emptyFirstEl(m) {
   }
   const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), starts);
   // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
-  // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
-  // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
+  // component in the host below the line, in place (no account: boxLoginTarget decides, remembered for the profile New session
+  // opens on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
   const tl = desktop && tier === "box" ? emptyFirstTokenLine(m && m.token) : null;
   if (tl) {
     const tok = emptyEl("div", "empst-token");
@@ -8532,7 +8544,7 @@ function emptyFirstEl(m) {
         welcomeNode = root;
         welcomeForm = form;
         const p = firstStartProfile();
-        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close }))
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", forAccount: boxLoginNow(p).account, onSaved: close, onCancel: close }))
           .catch(() => {})
           .then(() => { if (welcomeForm === form) welcomeFormMounting = false; });
       }));

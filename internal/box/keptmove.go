@@ -8,7 +8,7 @@ package box
 // parent is reached one descriptor at a time without following a link
 // (keptOpenPath), the store side is made and opened the same way
 // (keptMkdirPath), and every rename is relative to those directory
-// descriptors (renameNoReplace: renameat2 RENAME_NOREPLACE on Linux,
+// descriptors (renamex.NoReplace: renameat2 RENAME_NOREPLACE on Linux,
 // renameatx_np RENAME_EXCL on macOS). A link is moved as a link, never
 // followed or descended.
 
@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/culiops/culibox/internal/renamex"
 )
 
 // errKeptChanged is mergeMove's refusal when the home folder is not the one
@@ -184,7 +186,7 @@ func (m *keptMerge) landed(hfd, sfd int, name, rel string, want keptCandidate) e
 	if err != nil {
 		return fmt.Errorf("box: %s: checking it in the store: %w", keptShow(rel), err)
 	}
-	if renameNoReplace(sfd, name, hfd, name) != nil {
+	if renamex.NoReplace(sfd, name, hfd, name) != nil {
 		if cerr := m.toClash(sfd, name, rel); cerr != nil {
 			return fmt.Errorf("box: %s: a folder swapped in before the move is in the store and could not be taken out: %w", keptShow(rel), cerr)
 		}
@@ -330,7 +332,7 @@ func (m *keptMerge) clashIn(fromfd int, name, rel, dir string, tries int) error 
 		if i > 1 {
 			to = name + "~" + strconv.Itoa(i)
 		}
-		// Checked first for renameNoReplace's fallback, which can replace what
+		// Checked first for renamex.NoReplace's fallback, which can replace what
 		// is there; the rename itself refuses any name taken since.
 		var st unix.Stat_t
 		switch err := unix.Fstatat(cfd, to, &st, unix.AT_SYMLINK_NOFOLLOW); {
@@ -361,7 +363,7 @@ func (m *keptMerge) rename(fromfd int, from string, tofd int, to, rel string) er
 	if keptMoveHook != nil {
 		keptMoveHook(rel)
 	}
-	return renameNoReplace(fromfd, from, tofd, to)
+	return renamex.NoReplace(fromfd, from, tofd, to)
 }
 
 // keptTaken reports whether a rename failed because its target exists.

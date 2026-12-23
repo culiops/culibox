@@ -114,6 +114,9 @@ type Project struct {
 	// Account is the name of the project's agent account; "" is the default
 	// login.
 	Account string
+	// OnDefault says Account is another name of the default account, so the
+	// summary calls it that. NeedsHash keeps the name as stored.
+	OnDefault bool
 	// AccountHasToken is whether that account can run an agent unattended: it
 	// carries a token (R7: a project on the default account counts only when
 	// its own secrets carry one). Resolve only consumes the bool.

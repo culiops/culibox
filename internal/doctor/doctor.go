@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/auth"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/box"
@@ -394,7 +395,8 @@ func gatherBoxTier(in Input, dataDir string, vst credref.StoreGetter, withImage 
 	if withImage {
 		bf.ImageReport = imageReport(in, dataDir, bf)
 	}
-	token, lockedOnly := claudeBoxToken(c, vst, AccountStoreFor(c, dataDir), storerefs.ReadAccounts(dataDir))
+	token, lockedOnly := claudeBoxToken(c, vst, AccountStoreFor(c, dataDir),
+		storerefs.ReadAccounts(dataDir), account.ReadPersonal(dataDir))
 	token = noConfigTokenRow(in.Source, token)
 	return BoxTierReport{Rows: boxTierResults(runtime.GOOS, bf, token), Token: token, TokenLockedOnly: lockedOnly, facts: bf}
 }

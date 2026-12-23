@@ -119,12 +119,16 @@ func TokenID(name string) string {
 }
 
 // OwnsStoreToken reports whether the account's token_secret is its own
-// TokenID. Only such a token is read straight from the encrypted store when no
-// store secret_source is configured: an account can never be pointed at
-// another store value (a GitHub App key, another account's token) and have it
-// injected into an agent's environment.
+// TokenID (for default, its own or the combined claude-box's). Only such a
+// token is read straight from the encrypted store when no store secret_source
+// is configured: an account can never be pointed at another store value (a
+// GitHub App key, another account's token) and have it injected into an
+// agent's environment.
 func (a Account) OwnsStoreToken() bool {
-	return a.Name != Default && a.TokenSecret != "" && a.TokenSecret == TokenID(a.Name)
+	if a.Name == Default {
+		return defaultTokenAllowed(a.TokenSecret, true)
+	}
+	return a.TokenSecret != "" && a.TokenSecret == TokenID(a.Name)
 }
 
 // Resolved is an account plus where it lives on this host.

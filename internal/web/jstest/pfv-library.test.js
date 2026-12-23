@@ -131,7 +131,7 @@ function page(over) {
     window: { HOME_DIR: "/home/agent" }, cloneUnavailable: "", pageLeaveHook: null,
     profiles: [row()], profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: [],
-    accountsCache: [], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
+    accountsCache: [], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
     withPending: PENDING.withPending, libGets: [], puts: [], toasts: [], calls, asked: [], docs: { "infra-prod": doc() }, revN: 1,
     pfSchema: SCHEMA(), awscEntries: [], stEntries: META_TOKENS, ghApps: [], pfCredsView: { store: { initialized: true, locked: false }, aws: [] }, secretSources: [],
     refreshCredLists: async () => {},

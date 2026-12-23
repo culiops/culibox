@@ -368,11 +368,45 @@ func adoptManager(t *testing.T) (*Manager, *fakeClient, *[]adoptCall) {
 	t.Helper()
 	m, f := newTestManagerWithFake(t)
 	var calls []adoptCall
-	m.SetAdoptHook(func(from, to string) error {
+	m.SetAdoptHook(adoptTold(func(from, to string) error {
 		calls = append(calls, adoptCall{from, to})
 		return nil
-	})
+	}))
 	return m, f, &calls
+}
+
+// adoptTold is an AdoptHook with nothing to open or close.
+func adoptTold(tell func(from, to string) error) AdoptHook {
+	return func() (func(from, to string) error, func()) { return tell, func() {} }
+}
+
+// One hook per adoption, whatever it moves, and done after the last move, one
+// that failed too: it holds what the moves need open.
+func TestAdoptionHookIsOnePerAdoption(t *testing.T) {
+	for name, fail := range map[string]error{"moves": nil, "fails": errors.New("db locked")} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := newTestManagerWithFake(t)
+			var log []string
+			m.SetAdoptHook(func() (func(from, to string) error, func()) {
+				log = append(log, "start")
+				return func(string, string) error { log = append(log, "move"); return fail },
+					func() { log = append(log, "done") }
+			})
+			ws := realTemp(t)
+			box, _ := m.BoxName(ws, convKey("p"))
+			seedProjects(t, m.stateDir(box), map[string]string{"-w/a.jsonl": "A", "-w/b.jsonl": "B", "-v/c.jsonl": "C"})
+			if _, _, _, err := m.Wrap(context.Background(), ws, "s1", convKey("p"), []string{"bash"}, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := "start move move move done"
+			if fail != nil {
+				want = "start move done"
+			}
+			if got := strings.Join(log, " "); got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 func readOr(p string) string {
@@ -524,7 +558,7 @@ func TestAdoptionStopsAtTheEntryCap(t *testing.T) {
 // the moved transcript again.
 func TestAdoptionStopsWhenTheHookFails(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
-	m.SetAdoptHook(func(from, to string) error { return errors.New("db locked") })
+	m.SetAdoptHook(adoptTold(func(from, to string) error { return errors.New("db locked") }))
 	ws := realTemp(t)
 	name, _ := m.BoxName(ws, convKey("p"))
 	seedProjects(t, m.stateDir(name), map[string]string{"-w/a.jsonl": "A", "-w/b.jsonl": "B"})
@@ -746,45 +780,12 @@ func TestAdoptionRenameNeverReplacesAFolderMadeAfterTheCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.SetAdoptHook(func(_, to string) error { return os.Mkdir(to, 0o700) })
+	m.SetAdoptHook(adoptTold(func(_, to string) error { return os.Mkdir(to, 0o700) }))
 	m.adoptConversations(context.Background(), name, conv)
 	if got := readOr(filepath.Join(home, ".claude", "projects", "-w", "a", "subagents", "agent.jsonl")); got != "S" {
 		t.Fatalf("the home's folder was moved over the box's: %q", got)
 	}
 	if ents, err := os.ReadDir(filepath.Join(conv, "-w", "a")); err != nil || len(ents) != 0 {
 		t.Fatalf("the box's folder was replaced: %v %v", ents, err)
-	}
-}
-
-// renameNoReplace moves a name that is free and refuses one that is taken,
-// whatever is there, on every OS CuliBox builds for.
-func TestRenameNoReplace(t *testing.T) {
-	dir := t.TempDir()
-	for _, p := range []string{"src", "src2", "empty"} {
-		if err := os.Mkdir(filepath.Join(dir, p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	fd := int(d.Fd())
-	for _, taken := range []string{"empty", "file"} {
-		if err := renameNoReplace(fd, "src", fd, taken); !errors.Is(err, syscall.EEXIST) {
-			t.Fatalf("onto %s: %v, want EEXIST", taken, err)
-		}
-	}
-	if err := renameNoReplace(fd, "src", fd, "free"); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{"free", "empty", "file", "src2"} {
-		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
-			t.Fatalf("%s: %v", p, err)
-		}
 	}
 }

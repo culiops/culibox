@@ -76,6 +76,11 @@ type cloneHooks struct {
 	// are reattached: an exit return can run as soon as they are.
 	hostRun func(ctx context.Context, g clone.Git, of string, home, prev []string, flagged []session.HandbackNote) []session.HostRunNote
 
+	// placeNotes says where the notes a box saved go: a box that started on the
+	// combined claude-box account names that account's folder. nil: where the
+	// box's record says.
+	placeNotes clone.MemoryPlace
+
 	// audit records an automatic merge into the host's checked-out branch (#370)
 	// before it happens. nil refuses every merge (fail closed); main sets it to
 	// the store audit.

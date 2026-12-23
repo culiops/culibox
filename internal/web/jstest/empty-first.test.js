@@ -39,6 +39,7 @@ function page({ boxRuntime = "", reason = "", daemon = "", metaLoaded = true, de
     // batch A's component: the page records what it was mounted with (the host element and the opts)
     boxLoginMount: (host, o) => { mounts.push({ host, o }); opened.push("mount:" + (o.rememberFor || "")); return Promise.resolve(); },
     firstStartProfile: () => ({ name: "claude", runtime: "box" }),
+    boxLoginNow: () => ({ account: "work", state: "none" }),
     refreshed: 0, profiles: [], localStorage: { getItem: () => null },
     refreshEmptyStateCalls: 0,
   });
@@ -201,7 +202,8 @@ test("step 1 token line: the paste action mounts batch A's component in place; U
   assert.deepStrictEqual(opened.slice(-1), ["mount:claude"], "remembered for the profile New session opens on");
   assert.strictEqual(mounts.length, 1);
   assert.ok(byClass(none, "empst-token-form").includes(mounts[0].host), "the component draws inside the step");
-  assert.strictEqual(mounts[0].o.account, undefined, "no account: the claude-box flow");
+  assert.strictEqual(mounts[0].o.account, undefined, "no account row: boxLoginTarget decides");
+  assert.strictEqual(mounts[0].o.forAccount, "work", "from the account the profile's next session uses");
   all(s1({ startTier: "box", token: "locked" })).find((n) => n.textContent === "Unlock").onclick();
   assert.deepStrictEqual(opened.slice(-1), ["unlock"]);
   assert.strictEqual(byClass(s1({ startTier: "box", token: "token" }), "empst-token")[0].textContent, "Claude token for boxes: set.");

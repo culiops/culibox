@@ -117,7 +117,8 @@ function rowSig(s, local) {
     l.res || "",
     // The phone's row (the account chip, the action sheet, the guard warning alone) is not the desktop's: crossing the
     // breakpoint rebuilds every row. The account chip reads the session's account.
-    !!l.phone, v.account || "",
+    // Read through acctCanonical: the badge of a combined account's old name goes once the account list says so.
+    !!l.phone, typeof acctCanonical === "function" ? acctCanonical(v.account || "") : v.account || "",
     // The last return: its flagged and host-run notes make the row's hand-back lines (#346, #405) and it is replaced whole at
     // each return, so its time says when they may have changed.
     v.return && v.return.at ? String(v.return.at) : "",

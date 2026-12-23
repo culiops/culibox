@@ -113,10 +113,10 @@ func TestOwnsStoreToken(t *testing.T) {
 		t.Fatal("an account's own token id must count as owned")
 	}
 	for _, a := range []Account{
-		{Name: "work"},                                     // no token
-		{Name: "work", TokenSecret: "WORK_TOK"},            // a secret_sources name
-		{Name: "work", TokenSecret: "ACCT_OTHER_TOKEN"},    // another account's id
-		{Name: Default, TokenSecret: "ACCT_DEFAULT_TOKEN"}, // never the default account
+		{Name: "work"},                                  // no token
+		{Name: "work", TokenSecret: "WORK_TOK"},         // a secret_sources name
+		{Name: "work", TokenSecret: "ACCT_OTHER_TOKEN"}, // another account's id
+		{Name: Default, TokenSecret: "ACCT_WORK_TOKEN"}, // default names two ids only
 	} {
 		if a.OwnsStoreToken() {
 			t.Errorf("%+v: OwnsStoreToken = true, want false", a)

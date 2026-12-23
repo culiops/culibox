@@ -16,15 +16,36 @@ const ACCT_LOGIN_CONFIRM = {
 };
 const ACCT_LOGIN_TOAST = "Run /login in the new session, then end it.";
 
-// The desktop page's token line (#384): pasting a setup-token for boxes is each claude account's first action, and the
-// `default` row says boxes cannot use its login (it holds the one made on this machine) and offers the claude-box flow.
+// The desktop page's token line (#384): pasting a setup-token for boxes is each claude account's first action, and a
+// `default` row without one says boxes cannot use its login (it holds the one made on this machine) and offers to set one up.
 const ACCT_PASTE_LABEL = "Paste a setup-token (for boxes)";
 const ACCT_DEFAULT_LINE = "Boxes cannot use this login.";
 const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
+// With a box token, the `default` row says which login each tier uses instead.
+const ACCT_HOST_OWN = "Host: your Claude login";
+const ACCT_HOST_TOKEN = "Host: box token (your login has ended)";
+const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked (your login has ended)";
+const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// What keeps a saved token from being used, after the words for the token itself.
+const ACCT_TOKEN_TAIL = { token_locked: " · unlock the store to start sessions", token_unavailable: " · the macOS Keychain did not give the store key" };
 // Library slice 2 Part B (Q7, Q8, N4): every account's tick, the default's included, and the line under it. The tick brings CLAUDE.md,
 // settings, agents and commands; skills, MCP servers and plugins come from the Library.
 const ACCT_INHERIT_LABEL = "Bring my own CLAUDE.md, settings, agents and commands into boxes";
 const ACCT_INHERIT_HELP = "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.";
+
+// Combine (claude-box and default become one account): the question on the claude-box row, the run's progress, and its
+// result line on `default`. The question is the design's; the result line is the server's own and is shown as it comes.
+const ACCT_OFFER_LINES = [
+  "Is this you, the same Claude login as default?",
+  "Combine them: one account, and /resume on Host finds all your chats.",
+  "Boxes will also read your Claude notes about the project they work on.",
+  "Claude on Host also reads the notes your boxes write.",
+];
+const ACCT_COMBINING = "Combining ...";
+const ACCT_COMBINE_LOST = "Combining ... The progress could not be read; trying again.";
+const ACCT_COMBINE_POLL_MS = 1500;
+// The status GET's deadline: a request that never answers must count as a failed poll, or the loop stops for good.
+const ACCT_COMBINE_READ_MS = 10000;
 function acctBoxSavedNote(name) {
   return 'Token saved for "' + name + '". New session now picks this account for claude.';
 }
@@ -37,8 +58,23 @@ function acctLimitsMap(rl) {
   return rl;
 }
 
+// acctCanonical: the account a stored name means now. Combine makes claude-box another name for default (default's `aka`).
+// A stored name (a session, a project, a remembered choice) is read through this and never rewritten. accounts absent: the
+// page's own list.
+function acctCanonical(name, accounts) {
+  const list = accounts === undefined ? accountsCache : accounts;
+  const d = (Array.isArray(list) ? list : []).find((x) => !!x && x.name === ACCT_DEFAULT);
+  return d && Array.isArray(d.aka) && d.aka.includes(name) ? ACCT_DEFAULT : name;
+}
+
+// acctPickerValue: a stored account as the project's account selects hold it: "" is the default account.
+function acctPickerValue(name) {
+  const n = acctCanonical(name || "");
+  return n === ACCT_DEFAULT ? "" : n;
+}
+
 function acctFor(session) {
-  return (session && session.account) || ACCT_DEFAULT;
+  return acctCanonical((session && session.account) || ACCT_DEFAULT);
 }
 
 function acctLimitsAge(updatedAt, nowSec) {
@@ -183,7 +219,8 @@ function acctCurrentReadings(cands, key) {
 function acctChoices(list, keep) {
   const out = [ACCT_DEFAULT];
   for (const a of list || []) if (a && !a.default && a.name && !out.includes(a.name)) out.push(a.name);
-  if (keep && !out.includes(keep)) out.push(keep);
+  const kept = keep ? acctCanonical(keep, list) : "";
+  if (kept && !out.includes(kept)) out.push(kept);
   return out;
 }
 
@@ -202,8 +239,7 @@ function acctPutBody(a, patch) {
 // either way the default is the explicit "default" (ruling C2), so a pick of
 // it overrides a profile pinned elsewhere.
 function acctSpawnPick(prefillAccount, profileAccount) {
-  if (prefillAccount !== undefined) return prefillAccount || ACCT_DEFAULT;
-  return profileAccount || ACCT_DEFAULT;
+  return acctCanonical((prefillAccount !== undefined ? prefillAccount : profileAccount) || ACCT_DEFAULT);
 }
 
 // acctLoginProfile: the profile "Log in" spawns under the account — the bare
@@ -256,9 +292,36 @@ function acctTokenStateText(state, id, savedAt) {
   const day = acctSavedDay(savedAt);
   const saved = "Token saved" + (day ? " " + day : "");
   if (state === "token") return saved;
-  if (state === "token_locked") return saved + " · unlock the store to start sessions";
-  if (state === "token_unavailable") return saved + " · the macOS Keychain did not give the store key";
+  if (ACCT_TOKEN_TAIL[state]) return saved + ACCT_TOKEN_TAIL[state];
   return "Token not found" + (id ? " (" + id + ")" : "");
+}
+
+// acctDefaultHostText: which login a Host session of default gets. Only the answer "ended" says the login has ended; a
+// token that is missing or unreadable stands in for nothing (a locked one does once the store is unlocked).
+function acctDefaultHostText(a) {
+  if (!a || a.host_login !== "ended") return ACCT_HOST_OWN;
+  if (a.login_state === "token_locked") return ACCT_HOST_TOKEN_LOCKED;
+  return a.login_state === "token" ? ACCT_HOST_TOKEN : ACCT_HOST_OWN;
+}
+
+// acctSavedShort: ", saved 3 Dec", or "" with no stamp.
+function acctSavedShort(iso) {
+  const day = acctSavedDay(iso);
+  return day ? ", saved " + Number(day.slice(8)) + " " + ACCT_MONTHS[Number(day.slice(5, 7)) - 1] : "";
+}
+
+// acctDefaultBoxesText: what boxes sign in with, the day short ("3 Dec").
+function acctDefaultBoxesText(a) {
+  const st = a.login_state;
+  if (st !== "token" && !ACCT_TOKEN_TAIL[st]) return "Boxes: token not found" + (a.token_secret ? " (" + a.token_secret + ")" : "");
+  return "Boxes: token" + acctSavedShort(a.token_saved_at) + (ACCT_TOKEN_TAIL[st] || "");
+}
+
+// acctRowTokenText: a named account's token line. Under the Combine question it reads as the design draws that row.
+function acctRowTokenText(a) {
+  const st = a.login_state;
+  if (a.combine === "offer" && (st === "token" || ACCT_TOKEN_TAIL[st])) return "token for boxes" + acctSavedShort(a.token_saved_at) + (ACCT_TOKEN_TAIL[st] || "");
+  return acctTokenStateText(st, a.token_secret, a.token_saved_at);
 }
 
 // acctCanToken: the account's provider signs in with a pasted token and an
@@ -286,10 +349,18 @@ let acctHeaderShown = null; // the account the header meters were last drawn for
 
 // fetchAccounts refreshes accountsCache. A failed fetch keeps the previous
 // list rather than wiping it (a transient error must not hide every account
-// from the spawn form) and reports false.
+// from the spawn form) and reports false. An answer that comes after a later
+// request's is dropped.
+let acctFetchSeq = 0;  // the last request sent
+let acctFetchSeen = 0; // the request accountsCache is from
 async function fetchAccounts() {
+  const seq = ++acctFetchSeq;
   try {
-    accountsCache = (await api("/api/accounts")) || [];
+    const list = (await api("/api/accounts")) || [];
+    if (seq > acctFetchSeen) {
+      acctFetchSeen = seq;
+      accountsCache = list;
+    }
     return true;
   } catch (_) {
     return false;
@@ -358,7 +429,248 @@ function awsBadgeEl(s) {
   return b;
 }
 
-async function loadAccounts() {
+let acctCombine = null;       // GET /api/accounts/combine, as last read
+let acctCombineRan = false;   // this page started the run: its result line shows even with nothing left
+let acctCombineLost = false;  // the last poll failed
+let acctCombineTimer = null;
+let acctCombineGen = 0;       // bumped by acctLeave: an answer from an earlier poll does nothing
+let acctCombineEl = null;     // the progress line on screen
+let acctRowWanted = "";       // acctOpenRow: the row to scroll to once it is drawn
+
+function acctCombining() {
+  return !!acctCombine && acctCombine.state === "running";
+}
+
+function acctReadCombine() {
+  return api("/api/accounts/combine", { timeoutMs: ACCT_COMBINE_READ_MS });
+}
+
+// acctShowing: the Agent accounts tab is on screen.
+function acctShowing() {
+  const dlg = document.getElementById("settings-modal");
+  const panel = document.getElementById("accounts");
+  return !!dlg && dlg.open === true && !!panel && !panel.hidden;
+}
+
+// acctStoreUnlocked: the store was unlocked in the sidebar, next to this page. The rows say what the lock did, so they
+// are read again, all but one whose token field is open.
+async function acctStoreUnlocked() {
+  if (!acctShowing()) return;
+  const open = (li) => Array.from(li.querySelectorAll("input")).some((i) => i.type === "password");
+  await loadAccounts(Array.from(document.getElementById("acct-list").children).filter((li) => !open(li)).map((li) => li.dataset.acct));
+}
+
+// acctCombinePoll: one loop, and only while the tab is on screen.
+function acctCombinePoll() {
+  if (acctCombineTimer !== null || !acctShowing()) return;
+  acctCombineTimer = setTimeout(acctCombineTick, ACCT_COMBINE_POLL_MS);
+}
+
+// acctCombineTick: one poll. A failed one says so and tries again: it is no end. When the run has ended the accounts and
+// the profile list are read again. The handle stays set while the request is out, so no second loop starts.
+async function acctCombineTick() {
+  if (!acctShowing()) { acctCombineTimer = null; return; }
+  const gen = acctCombineGen;
+  let st = null;
+  try { st = await acctReadCombine(); } catch (_) { /* said below */ }
+  if (gen !== acctCombineGen) return;
+  acctCombineTimer = null;
+  acctCombineLost = !st;
+  if (st) acctCombine = st;
+  if (acctCombining()) {
+    if (acctCombineEl) acctCombineEl.textContent = acctCombineLost ? ACCT_COMBINE_LOST : ACCT_COMBINING;
+    acctCombinePoll();
+    return;
+  }
+  await loadAccounts(ACCT_COMBINE_ROWS);
+  if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+}
+
+// acctLeave: the tab is left or Settings closed. No timer stays behind. A finished run's line is said once: after this it
+// shows only while something is left.
+function acctLeave() {
+  if (acctCombineTimer !== null) clearTimeout(acctCombineTimer);
+  acctCombineTimer = null;
+  acctCombineGen++;
+  acctCombineLost = false;
+  if (!acctCombining()) acctCombineRan = false;
+  if (!acctSpawnShowing()) acctLoginStop();
+}
+
+// The sign-in check of `default` can take longer than the list waits: the server then sends its last answer with
+// host_login_checking. While the page that shows it is open the list is read again, at most ACCT_LOGIN_ASKS times (a check
+// ends within 10 s).
+const ACCT_LOGIN_ASK_MS = 1500;
+const ACCT_LOGIN_ASKS = 8;
+let acctLoginTimer = null; // set from the first wait to the last answer, so one loop runs
+let acctLoginLeft = 0;     // how many more times to ask
+let acctLoginGen = 0;      // bumped by acctLoginStop: an answer on its way does nothing
+
+// acctSpawnShowing: New session is open; its account hint reads the same answer.
+function acctSpawnShowing() {
+  const dlg = document.getElementById("spawn-modal");
+  return !!dlg && dlg.open === true;
+}
+
+function acctLoginStop() {
+  if (acctLoginTimer !== null) clearTimeout(acctLoginTimer);
+  acctLoginTimer = null;
+  acctLoginGen++;
+}
+
+// acctLoginWatch: the accounts were just read for a page that shows them. A check that runs is asked about again.
+function acctLoginWatch() {
+  acctLoginLeft = ACCT_LOGIN_ASKS;
+  if (acctLoginTimer === null) acctLoginNext();
+}
+
+function acctLoginNext() {
+  const d = accountsCache.find((a) => a.default);
+  const more = !!d && d.host_login_checking === true && acctLoginLeft > 0 && (acctShowing() || acctSpawnShowing());
+  acctLoginTimer = more ? setTimeout(acctLoginTick, ACCT_LOGIN_ASK_MS) : null;
+}
+
+async function acctLoginTick() {
+  if (!acctShowing() && !acctSpawnShowing()) { acctLoginTimer = null; return; }
+  acctLoginLeft--;
+  const gen = acctLoginGen;
+  await fetchAccounts();
+  if (gen !== acctLoginGen) return;
+  acctLoginDraw();
+  acctLoginNext();
+}
+
+// acctLoginDraw: only the words that say which login Host uses, so a token half pasted in the row, and the focus, stay.
+function acctLoginDraw() {
+  const d = accountsCache.find((a) => a.default);
+  const row = acctRowEl(ACCT_DEFAULT);
+  const said = row && Array.from(row.querySelectorAll(".acct-token-state")).find((e) => e.dataset.part === "host");
+  if (d && said) said.textContent = acctDefaultHostText(d);
+  if (acctSpawnShowing() && typeof paintSpawnAcctHint === "function") paintSpawnAcctHint();
+}
+
+// acctCombineResult: the server's line for the `default` row, while chats wait, or something was left, or this page ran it.
+// A tick that Combine turned off counts as left while it is off: nothing else says why.
+function acctCombineResult() {
+  const c = acctCombine;
+  if (!c || !c.line) return "";
+  const r = c.result || {};
+  const d = accountsCache.find((a) => a.default);
+  const left = !!((r.taken && r.taken.length) || (r.kept_aside && r.kept_aside.length) || (r.inherit_off && d && !d.inherit_personal));
+  return c.state === "waiting" || (c.state === "done" && (acctCombineRan || left)) ? c.line : "";
+}
+
+// acctCombineStart: the click is the answer (the question is on the row). Buttons are off from the click on. A request
+// that fails may still have started a run (a lost answer, another tab), so what the server says next decides.
+async function acctCombineStart() {
+  setAcctErr("");
+  setAcctNote("");
+  const before = acctCombine;
+  acctCombine = { state: "running" };
+  acctCombineLost = false;
+  acctDrawRows(["claude-box"]);
+  if (acctCombineEl) acctFocus(acctCombineEl);
+  try {
+    await api("/api/accounts/claude-box/combine", { method: "POST" });
+  } catch (e) {
+    acctCombine = before;
+    acctDrawRows(["claude-box"]);
+    acctCombineRan = true;
+    await loadAccounts(ACCT_COMBINE_ROWS);
+    if (!acctCombine || acctCombine.state === "none") {
+      acctCombineRan = false;
+      setAcctErr("Combine failed: " + e.message);
+    } else if (!acctCombining() && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+    return;
+  }
+  acctCombineRan = true;
+  acctCombinePoll();
+}
+
+// acctCombineKeepSeparate: btn is off while the request is out. The focus ends on the row the answer was about.
+async function acctCombineKeepSeparate(btn) {
+  setAcctErr("");
+  setAcctNote("");
+  btn.disabled = true;
+  let failed = "";
+  try {
+    await api("/api/accounts/claude-box/keep-separate", { method: "POST" });
+  } catch (e) {
+    failed = "Keep separate failed: " + e.message;
+  }
+  await loadAccounts(["claude-box"]);
+  btn.disabled = false; // the row could not be read again: the answer can be given once more
+  const row = acctRowEl("claude-box");
+  if (row) acctFocus(row);
+  if (failed) setAcctErr(failed);
+}
+
+// acctOfferParts: the question on the claude-box row, one paragraph with a line break between its sentences, then its two
+// answers on a line of their own. keep: what Keep separate does.
+function acctOfferParts(keep) {
+  const answers = document.createElement("div");
+  answers.className = "acct-token";
+  const no = acctBtn("Keep separate", "btn", () => keep(no));
+  answers.append(acctBtn("Combine", "btn", acctCombineStart), no);
+  const question = acctLine("");
+  ACCT_OFFER_LINES.forEach((words, i) => {
+    if (i) question.append(document.createElement("br"));
+    question.append(document.createTextNode(words));
+  });
+  return [question, answers];
+}
+
+// acctCombineAgain: the row's button after Keep separate. One tap does not combine: it opens the same question under the
+// row, so what changes is read before the click that runs it. Focus goes to the question, not to a button.
+// The answer is "separate" already, so Keep separate there only closes it.
+function acctCombineAgain(li) {
+  let open = null;
+  const opener = acctBtn("Combine with default", "btn", () => {
+    if (!open) {
+      open = acctOfferParts(() => {
+        for (const el of open) el.remove();
+        open = null;
+        opener.focus();
+      });
+      open[0].setAttribute("tabindex", "-1");
+      li.append(...open);
+    }
+    open[0].focus();
+  });
+  return opener;
+}
+
+function acctLine(words) {
+  const p = document.createElement("p");
+  p.className = "hint";
+  p.textContent = words;
+  return p;
+}
+
+// acctOpenRow: Settings, Agent accounts, scrolled to one account's row once the list is drawn.
+function acctOpenRow(name) {
+  acctRowWanted = name;
+  openSettings("accounts");
+}
+
+// The rows a run changes: the old name's goes, default's takes its result.
+const ACCT_COMBINE_ROWS = ["claude-box", ACCT_DEFAULT];
+
+// acctFocus: the keyboard goes to a line or a row that is not a control, not to the page.
+function acctFocus(el) {
+  el.setAttribute("tabindex", "-1");
+  el.focus();
+}
+
+// acctRowEl: the drawn row of one account, or null.
+function acctRowEl(name) {
+  const list = document.getElementById("acct-list");
+  return (list && Array.from(list.children).find((li) => li.dataset.acct === name)) || null;
+}
+
+// loadAccounts: read and draw. rows: draw again only these accounts' rows, so a token half pasted in another row, and
+// the focus there, stay.
+async function loadAccounts(rows) {
   const list = document.getElementById("acct-list");
   if (!list) return;
   setAcctErr("");
@@ -367,24 +679,89 @@ async function loadAccounts() {
   const [, ok] = await Promise.all([typeof refreshStore === "function" ? refreshStore() : null, fetchAccounts()]);
   if (!ok) {
     setAcctErr("Could not load agent accounts.");
+    // The old list stays. A run seen going is polled on; one seen ended gives its row's buttons back.
+    if (acctCombining()) {
+      acctCombineLost = true;
+      acctCombinePoll();
+    }
+    if (acctCombineEl) acctDrawRows(ACCT_COMBINE_ROWS);
     return;
   }
-  const lims = acctLimitsMap(lastRateLimits);
+  // The run is asked about only when there is something to combine or something combined.
+  if (acctCombining() || accountsCache.some((a) => a.combine || (a.aka && a.aka.length))) {
+    const was = acctCombining();
+    try {
+      acctCombine = await acctReadCombine();
+      acctCombineLost = false;
+    } catch (_) {
+      // A run last seen going, or a combined install never read, may be mid-run: say so and poll. Else what was last
+      // read stands.
+      if (acctCombining() || (!acctCombine && accountsCache.some((a) => a.aka && a.aka.length))) {
+        acctCombine = { state: "running" };
+        acctCombineLost = true;
+      }
+    }
+    // It ended while the tab was away: the profile list is as old as the run.
+    if (was && !acctCombining() && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+  }
+  if (rows) acctDrawRows(rows);
+  else acctDraw();
+  if (acctCombining()) acctCombinePoll();
+  acctLoginWatch();
+}
+
+// acctRowNow: an account's row with the quota as last polled.
+function acctRowNow(a) {
   const now = Math.floor(Date.now() / 1000);
+  return acctRow(a, acctBestLimits(acctLimitsMap(lastRateLimits)[a.name], now), now);
+}
+
+// acctDraw: the list from what was last read.
+function acctDraw() {
+  const list = document.getElementById("acct-list");
+  if (!list) return;
+  acctCombineEl = null;
   list.replaceChildren();
-  for (const a of accountsCache) list.appendChild(acctRow(a, acctBestLimits(lims[a.name], now), now));
+  for (const a of accountsCache) {
+    const li = acctRowNow(a);
+    list.appendChild(li);
+    if (a.name !== acctRowWanted) continue;
+    acctRowWanted = "";
+    if (typeof shScroll === "function") shScroll(li, "center");
+  }
+}
+
+// acctDrawRows: draws these accounts' rows again, or drops one whose account is gone. A focus that was in such a row goes
+// to its new row, else to default's.
+function acctDrawRows(names) {
+  const list = document.getElementById("acct-list");
+  if (!list) return;
+  acctCombineEl = null;
+  let held = "";
+  for (const li of Array.from(list.children)) {
+    const name = li.dataset.acct;
+    if (!names.includes(name)) continue;
+    if (li.contains(document.activeElement)) held = name;
+    const a = accountsCache.find((x) => x.name === name);
+    if (a) li.after(acctRowNow(a));
+    li.remove();
+  }
+  const to = held && (acctRowEl(held) || acctRowEl(ACCT_DEFAULT));
+  if (to) acctFocus(to);
 }
 
 function acctRow(a, limits, now) {
   const li = document.createElement("li");
   li.className = "acct-row";
+  li.dataset.acct = a.name;
   const head = document.createElement("div");
   head.className = "acct-head";
   const nm = document.createElement("b");
   nm.textContent = a.name;
   const meta = document.createElement("span");
   meta.className = "acct-meta";
-  const rest = acctLoginText(a.login_state) + " · " + a.config_dir;
+  // default with a box token: the line below says which login is used, so a bare "token" here would mislead.
+  const rest = (a.default && a.token_secret ? "" : acctLoginText(a.login_state) + " · ") + a.config_dir;
   // An account from an older server may carry no provider (or an empty / whitespace-only one): then there is no word, no mark and no leading separator.
   if (a.provider == null || String(a.provider).trim() === "") meta.textContent = rest;
   else {
@@ -412,7 +789,9 @@ function acctRow(a, limits, now) {
   li.appendChild(meters);
 
   const page = acctPageMode();
-  if (a.default) {
+  if (a.default && a.token_secret) {
+    li.appendChild(acctDeskSlot((slot) => acctDefaultTokenFill(a, slot)));
+  } else if (a.default) {
     const line = document.createElement("p");
     line.className = "hint";
     line.textContent = ACCT_DEFAULT_LINE;
@@ -423,6 +802,15 @@ function acctRow(a, limits, now) {
   // On the desktop page the token line comes first: pasting a token for boxes is the account's main action. The phone keeps
   // today's line (acctTokenBox) after the actions.
   if (!a.default && page && acctCanToken(a)) li.appendChild(acctDeskSlot((slot) => acctDeskTokenFill(a, slot)));
+  // The Combine question follows the token line it is about.
+  const offer = a.combine === "offer" ? acctOfferParts(acctCombineKeepSeparate) : [];
+  if (page) li.append(...offer);
+  const result = a.default ? acctCombineResult() : "";
+  if (result) {
+    const line = acctLine(result);
+    line.setAttribute("role", "status");
+    li.appendChild(line);
+  }
 
   const row = document.createElement("div");
   row.className = "acct-actions";
@@ -441,6 +829,7 @@ function acctRow(a, limits, now) {
       login.onclick = () => acctLogin(a.name);
       row.appendChild(login);
     }
+    if (a.combine === "separate") row.appendChild(acctCombineAgain(li));
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn dgr";
@@ -450,6 +839,14 @@ function acctRow(a, limits, now) {
     row.appendChild(del);
     li.appendChild(row);
     if (!page && acctCanToken(a)) li.appendChild(acctTokenBox(a, false));
+    if (!page) li.append(...offer);
+  }
+  // A run shows on the row it is about: claude-box while it is listed, default once it carries the old name.
+  if (acctCombining() && (a.combine || (a.aka && a.aka.length))) {
+    acctCombineEl = acctLine(acctCombineLost ? ACCT_COMBINE_LOST : ACCT_COMBINING);
+    acctCombineEl.setAttribute("role", "status");
+    li.appendChild(acctCombineEl);
+    for (const el of [...li.querySelectorAll("button"), ...li.querySelectorAll("input")]) el.disabled = true;
   }
   return li;
 }
@@ -472,8 +869,8 @@ function acctTick(a) {
   return wrap;
 }
 
-// acctDeskSlot: the desktop page's token line, one stable host. fill(slot) draws its resting state; the shared component
-// (boxLoginMount) replaces the slot's children, and its Cancel calls fill again.
+// acctDeskSlot: a token line that is one stable host (the desktop page's, and the default row's on the phone too). fill(slot)
+// draws its resting state; the shared component (boxLoginMount) replaces the slot's children, and its Cancel calls fill again.
 function acctDeskSlot(fill) {
   const slot = document.createElement("div");
   slot.className = "acct-token";
@@ -481,7 +878,8 @@ function acctDeskSlot(fill) {
   return slot;
 }
 
-// acctBoxLoginOpts: what every mount on this page passes to boxLoginMount. The account it saves for is `account` (absent: claude-box).
+// acctBoxLoginOpts: what every mount on this page passes to boxLoginMount. The account it saves for is `account` (absent:
+// boxLoginTarget decides).
 function acctBoxLoginOpts(account, slot, fill) {
   const o = {
     rememberFor: BOX_LOGIN_PROFILE,
@@ -501,11 +899,34 @@ function acctDeskTokenFill(a, slot) {
   if (acctTokenMode(a, null) === "set") {
     const t = document.createElement("span");
     t.className = "acct-token-state";
-    t.textContent = acctTokenStateText(a.login_state, a.token_secret, a.token_saved_at);
-    slot.append(t, acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
+    t.textContent = acctRowTokenText(a);
+    slot.append(t, acctBtnGroup(acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a))));
     return;
   }
   slot.appendChild(acctBtn(ACCT_PASTE_LABEL, "btn", open));
+}
+
+// acctDefaultTokenFill: the default row's line once it has a box token, on the desktop page and the phone.
+function acctDefaultTokenFill(a, slot) {
+  // Cancel of the paste form draws from the list as last read: a login check can have ended meanwhile.
+  const fill = (s) => acctDefaultTokenFill(accountsCache.find((x) => x.default && x.token_secret) || a, s);
+  const text = (words) => {
+    const t = document.createElement("span");
+    t.className = "acct-token-state";
+    t.textContent = words;
+    return t;
+  };
+  const host = text(acctDefaultHostText(a));
+  host.dataset.part = "host"; // acctLoginDraw
+  slot.append(host, text(acctDefaultBoxesText(a)),
+    acctBtnGroup(acctBtn("Replace", "btn", () => {
+      const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
+      // A replaced token changes nothing about which account New session picks.
+      delete o.rememberFor;
+      o.onSaved = async (name) => { await loadAccounts(); setAcctNote('Token saved for "' + name + '".'); };
+      boxLoginMount(slot, o);
+    }),
+    acctBtn("Remove", "btn dgr", () => acctTokenRemove(a))));
 }
 
 function acctDefaultSlotFill(slot) {
@@ -549,6 +970,14 @@ function acctBtn(text, cls, onclick) {
   return b;
 }
 
+// acctBtnGroup: buttons that go to the next line together when the line is too narrow for its words and them.
+function acctBtnGroup(...buttons) {
+  const g = document.createElement("div");
+  g.className = "acct-actions";
+  g.append(...buttons);
+  return g;
+}
+
 // acctTokenBox: the row's token line. `editing` shows the paste field on an
 // account that already has a token (Replace). The field is write-only: it
 // is never filled from the server and is emptied after every attempt.
@@ -560,10 +989,10 @@ function acctTokenBox(a, editing) {
   if (mode === "set") {
     const t = document.createElement("span");
     t.className = "acct-token-state";
-    t.textContent = acctTokenStateText(a.login_state, a.token_secret, a.token_saved_at);
-    box.append(t,
+    t.textContent = acctRowTokenText(a);
+    box.append(t, acctBtnGroup(
       acctBtn("Replace token", "btn", () => box.replaceWith(acctTokenBox(a, true))),
-      acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
+      acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a))));
     return box;
   }
   if (mode === "store") {
@@ -638,10 +1067,11 @@ async function acctTokenSave(a, inp, btn) {
 
 // acctTokenRemove unlinks the token and, when it is the account's own value,
 // deletes it from the store. Running sessions keep the token they started with.
+// The default account's is one request, which does both.
 async function acctTokenRemove(a) {
   setAcctErr("");
   setAcctNote("");
-  const owned = acctTokenOwned(a);
+  const owned = a.default || acctTokenOwned(a);
   const ok = await askConfirm({
     title: "Remove token",
     body: "Remove the token from \"" + a.name + "\"" + (owned ? " and delete it from the encrypted store" : "") +
@@ -651,17 +1081,20 @@ async function acctTokenRemove(a) {
   });
   if (!ok) return;
   try {
-    await api("/api/accounts/" + encodeURIComponent(a.name), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(acctPutBody(a, { token_secret: "" })),
-    });
+    if (a.default) await api("/api/accounts/default/token", { method: "DELETE" });
+    else {
+      await api("/api/accounts/" + encodeURIComponent(a.name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(acctPutBody(a, { token_secret: "" })),
+      });
+    }
   } catch (e) {
     await loadAccounts();
     setAcctErr("Remove failed: " + e.message);
     return;
   }
-  if (owned) {
+  if (owned && !a.default) {
     try {
       await api("/api/store/values/" + encodeURIComponent(a.token_secret), { method: "DELETE" });
     } catch (e) {
@@ -671,6 +1104,8 @@ async function acctTokenRemove(a) {
     }
   }
   await loadAccounts();
+  // The profile list says whether a box on default still has a login.
+  if (a.default && typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
   setAcctNote("Token removed from \"" + a.name + "\".");
 }
 
@@ -821,6 +1256,6 @@ if (typeof module !== "undefined" && module.exports) {
     ACCT_DEFAULT, ACCT_STALE_SEC, ACCT_LOGIN_LABEL, ACCT_LOGIN_TITLE, ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST, ACCT_PASTE_LABEL, ACCT_DEFAULT_LINE, ACCT_DEFAULT_ACTION, ACCT_INHERIT_LABEL, ACCT_INHERIT_HELP, acctBoxSavedNote, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
     acctAgeNote, acctBestLimits, acctWinAge,
     acctChoices, acctPutBody, acctSpawnPick, acctLoginProfile, acctLoginText,
-    acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken,
+    acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken, acctCanonical, acctPickerValue,
   };
 }

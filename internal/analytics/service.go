@@ -2,16 +2,20 @@ package analytics
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ErrIngestBusy is returned by Ingest when a pass is already running. Ingestion
-// MUST be serialized: the read offset is loaded outside the write transaction, so
+// ErrIngestBusy is returned by Ingest when a pass is already running, or none
+// may run yet (HoldUntil). Ingestion MUST be serialized: the read offset is loaded outside the write transaction, so
 // two overlapping passes would both start from the same offset and additively
 // upsert the same bytes twice — silent, irreversible double-counting.
 var ErrIngestBusy = errors.New("analytics: ingest already running")
@@ -22,10 +26,16 @@ type Service struct {
 	store    *Store
 	roots    []string
 	interval time.Duration
-	boxState string     // <dataDir>/boxstate; roots inside it are walked through os.Root
-	home     string     // the user's home; its .claude/projects is the host root
-	seeded   bool       // SeedLegacyDims has run in this process
-	mu       sync.Mutex // held for the duration of one Ingest pass
+	boxState string // <dataDir>/boxstate; roots inside it are walked through os.Root
+	home     string // the user's home; its .claude/projects is the host root
+	seeded   bool   // SeedLegacyDims has run in this process
+	// pass has one slot, held for the duration of one Ingest pass or one Paused.
+	// A channel, so Paused can wait with a context and is next in line: passes
+	// run back to back cannot starve it.
+	pass chan struct{}
+	hold <-chan struct{} // HoldUntil; nil: no hold
+
+	carryOnly bool // OpenCarrier: no usage is counted
 
 	// resolveEnv reads the live profiles and clone dirs; nil resolves from a zero env.
 	resolveEnv func() ResolveEnv
@@ -49,11 +59,37 @@ func New(dbPath string, roots []string, interval time.Duration) (*Service, error
 	if interval <= 0 {
 		interval = 2 * time.Minute
 	}
-	svc := &Service{store: st, roots: roots, interval: interval}
+	svc := &Service{store: st, roots: roots, interval: interval, pass: make(chan struct{}, 1)}
 	// Seed the map from what is already stored, so a restart does not show
 	// $0.00 for a whole interval while the first ingest is still scanning.
 	svc.refreshCosts()
 	return svc, nil
+}
+
+// OpenCarrier opens the analytics DB as New does, for Paused and CarryOffsets
+// alone while usage data is off: they carry read offsets and count nothing. No
+// pass may run on it. Close it after the moves.
+func OpenCarrier(dbPath string, roots []string) (*Service, error) {
+	st, err := Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{store: st, roots: roots, pass: make(chan struct{}, 1), carryOnly: true}, nil
+}
+
+// Check reports why the analytics DB at dbPath cannot be opened, nil when it can.
+// It changes nothing in it. Next to one that was closed cleanly it leaves an
+// empty -wal and a -shm file, as any read-only open of a WAL database does; the
+// next open takes them over. immutable=1 would leave none, but it does not look
+// at a serve that is writing.
+func Check(dbPath string) error {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n int
+	return db.QueryRow(`SELECT COUNT(*) FROM sqlite_master`).Scan(&n)
 }
 
 // refreshCosts rebuilds the cost map from the store. On a query error it keeps
@@ -160,16 +196,117 @@ func (s *Service) inBoxState(root string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// followOwn reports whether root is the person's own ~/.claude/projects and a
+// link that may be read through: people keep that folder on another disk or in
+// a dotfiles repo. No other root is followed when it is a link, least of all
+// one an account or a box writes, which could point the pass anywhere. Nor is
+// the own link when it leads into, or around, what another root reads (its
+// transcripts would count twice) or the boxes' folders.
+func (s *Service) followOwn(root string, roots []string) bool {
+	if s.home == "" || s.home == "." || filepath.Clean(root) != filepath.Join(s.home, ".claude", "projects") || !isLink(root) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	others := []string{s.boxState}
+	for _, r := range roots {
+		// A box's path is not resolved (it chose the links in it), and a root
+		// that is a link is not read.
+		if filepath.Clean(r) != filepath.Clean(root) && !s.inBoxState(r) && !isLink(r) {
+			others = append(others, r)
+		}
+	}
+	for _, r := range others {
+		if r == "" {
+			continue
+		}
+		// Case-folded: on a disk that ignores case two spellings are one folder.
+		if o, err := filepath.EvalSymlinks(r); err == nil && (within(o, real, true) || within(real, o, true)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLink(p string) bool {
+	fi, err := os.Lstat(filepath.Clean(p))
+	return err == nil && fi.Mode()&fs.ModeSymlink != 0
+}
+
+// expandRoots lists the roots as they are on disk now. Roots are glob patterns,
+// expanded on every pass so an agent account or box created after startup is
+// ingested without a restart. A literal path is a pattern that matches itself.
+func (s *Service) expandRoots() []string {
+	var roots []string
+	for _, pat := range s.roots {
+		matches, err := filepath.Glob(pat)
+		if err != nil { // malformed pattern: treat as a literal path
+			matches = []string{pat}
+		}
+		roots = append(roots, matches...)
+	}
+	return roots
+}
+
+// spellings is path, and every other path a pass over roots reads the same
+// file under: ~/.claude or its projects can be a link into a folder that
+// another root names. The store keys a file by the path it was read under.
+func (s *Service) spellings(path string, roots []string) []string {
+	out := []string{path}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path)) // path itself may not exist yet
+	if err != nil {
+		return out
+	}
+	read := map[string]os.FileInfo{}
+	for _, r := range roots {
+		if isLink(r) && !s.followOwn(r, roots) {
+			continue // no pass reads it
+		}
+		if fi, err := os.Stat(r); err == nil {
+			read[r] = fi
+		}
+	}
+	for above := dir; ; above = filepath.Dir(above) {
+		if fi, err := os.Stat(above); err == nil {
+			for r, rfi := range read {
+				p := filepath.Join(r, strings.TrimPrefix(dir, above), filepath.Base(path))
+				if os.SameFile(fi, rfi) && !slices.Contains(out, p) {
+					out = append(out, p)
+				}
+			}
+		}
+		if above == filepath.Dir(above) {
+			return out
+		}
+	}
+}
+
+// HoldUntil lets no pass run before over is closed: Ingest returns ErrIngestBusy
+// and Start waits. Paused does not: what holds the passes off may be moving
+// transcripts. Call it before Start.
+func (s *Service) HoldUntil(over <-chan struct{}) { s.hold = over }
+
 // Ingest runs one full pass over all roots. It is serialized: a call made while
-// another pass is running returns ErrIngestBusy immediately rather than racing it
+// another pass is running, or Paused, returns ErrIngestBusy immediately rather than racing it
 // (which would double-count — see ErrIngestBusy). Concurrent READS are unaffected
 // (SQLite WAL). Both the daily ticker and the POST /ingest handler funnel here, so
 // a "Re-scan" click during the multi-minute startup scan is refused, not raced.
 func (s *Service) Ingest() (IngestStats, error) {
-	if !s.mu.TryLock() {
+	if s.hold != nil {
+		select {
+		case <-s.hold:
+		default:
+			return IngestStats{}, ErrIngestBusy
+		}
+	}
+	select {
+	case s.pass <- struct{}{}:
+	default:
 		return IngestStats{}, ErrIngestBusy
 	}
-	defer s.mu.Unlock()
+	defer func() { <-s.pass }()
 	if !s.seeded {
 		// Once per process, before the first pass: sessions counted by an older
 		// version get their runtime from the path alone. It only inserts where
@@ -186,30 +323,97 @@ func (s *Service) Ingest() (IngestStats, error) {
 	s.store.beginPass()
 	defer s.store.endPass()
 	var st IngestStats
-	// Roots are glob patterns, expanded on every pass so an agent account or box
-	// created after startup is ingested without a restart. A literal path is a
-	// pattern that matches itself.
-	for _, pat := range s.roots {
-		matches, err := filepath.Glob(pat)
-		if err != nil { // malformed pattern: treat as a literal path
-			matches = []string{pat}
+	roots := s.expandRoots()
+	for _, root := range roots {
+		if s.inBoxState(root) {
+			ingestBoxRoot(s.store, s.boxState, root, s.classify, &st)
+			continue
 		}
-		for _, root := range matches {
-			if s.inBoxState(root) {
-				ingestBoxRoot(s.store, s.boxState, root, s.classify, &st)
-				continue
-			}
-			ingestRoot(s.store, root, s.classify, &st)
+		if s.followOwn(root, roots) {
+			// A trailing slash makes the walk start at the folder the link leads
+			// to (POSIX path resolution, Linux and macOS alike). The paths under
+			// it, which are the store keys, stay as root is spelled.
+			// The folder may be anywhere, so one file is capped like a box's.
+			ingestRootMax(s.store, root+string(filepath.Separator), boxMaxReadPerPass, s.classify, &st)
+			continue
 		}
+		ingestRoot(s.store, root, s.classify, &st)
 	}
 	s.resolvePending()
 	s.refreshCosts()
 	return st, nil
 }
 
+// Paused runs fn while no ingest pass runs and none can start (Ingest returns
+// ErrIngestBusy). It waits for a running pass, until ctx ends. fn gets move,
+// to call before a transcript, or a folder of them, is renamed from from to to:
+// it counts what no pass has read there yet, then carries the read offsets
+// (Store.MovePathPrefix) to each path under which a pass will read the file.
+// Counting first makes a move that stops while a transcript has both names
+// harmless: the next pass finds nothing new under either. fn must not call
+// Ingest or Paused.
+func (s *Service) Paused(ctx context.Context, fn func(move func(from, to string) error) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.pass <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.pass }()
+	roots := s.expandRoots()
+	return fn(func(from, to string) error {
+		s.countBelow(from)
+		for _, p := range s.spellings(to, roots) {
+			if err := s.store.MovePathPrefix(from, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// countBelow counts the unread bytes of the transcript at path, or of each one
+// in the folder path, as a pass would. Only for the host's own roots, never a
+// box's. A failure is logged: the offsets are carried as they are, and the
+// next pass reads the rest at the new name.
+func (s *Service) countBelow(path string) {
+	if s.carryOnly {
+		return
+	}
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(p, ".jsonl") {
+			return nil
+		}
+		info, rel, ok := s.classify(p)
+		if !ok || info.Runtime != "host" {
+			return nil
+		}
+		project := projectFromRel(rel)
+		if project == "" {
+			return nil
+		}
+		var st IngestStats
+		if err := ingestFile(s.store, p, project, info, &st); err != nil {
+			log.Printf("analytics: ingest %q before its move: %q", p, err.Error())
+		}
+		return nil
+	})
+}
+
 // Start runs an initial ingest, then re-ingests every interval until ctx is done.
 // It blocks; run it in its own goroutine.
 func (s *Service) Start(ctx context.Context) {
+	if s.hold != nil {
+		select {
+		case <-s.hold:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	stats, _ := s.Ingest()
 	log.Printf("analytics: initial ingest — %d files, %d scanned, %d bytes, %d errors",
 		stats.Files, stats.Scanned, stats.BytesRead, stats.Errors)

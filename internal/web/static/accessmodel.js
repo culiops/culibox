@@ -617,7 +617,7 @@ function accessModel(o) {
     workspace: s.cwd || "",
     network,
     refused: accRefused(eg, s, meta.profile),
-    account: s.account || "default",
+    account: accDep("acctCanonical", "./accounts.js")(s.account || "default"),
     runtime: tier === "box" && meta.box_runtime !== undefined ? accDep("tierRuntimeLabel", "./tier.js")(meta.box_runtime) : "",
     started: accDep("startedText", "./steerrail.js")(s.created, now),
     model: u.model ? String(u.model) : "",

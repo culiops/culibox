@@ -71,7 +71,7 @@ const (
 // default, so the client never has to re-derive containment policy.
 type ProfileView struct {
 	Name       string          `json:"name"`
-	Account    string          `json:"account,omitempty"`
+	Account    string          `json:"account,omitempty"` // ShownAccount
 	Editable   bool            `json:"editable"`
 	Source     string          `json:"source"`
 	Runtime    string          `json:"runtime"`
@@ -605,6 +605,33 @@ func (m *ProfileManager) resolveAccount(name string) (account.Resolved, error) {
 	return r.Resolve(name)
 }
 
+// ShownAccount is the account to show for a stored name: a name that means the
+// default account now (account.Store.Canonical) is shown as default. Only for
+// showing: the stored string stays, since an older build and the apps' needs
+// hash read it.
+func (m *ProfileManager) ShownAccount(name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shownAccountLocked(name)
+}
+
+func (m *ProfileManager) shownAccountLocked(name string) string {
+	if c, ok := m.accounts.(interface{ Canonical(string) string }); ok && name != "" {
+		return c.Canonical(name)
+	}
+	return name
+}
+
+// keepAccountLocked is p with the account string the project is stored with
+// when p, read from a page that shows the default account, still means it.
+func (m *ProfileManager) keepAccountLocked(p, stored config.AgentConfig) config.AgentConfig {
+	if (p.Account == "" || p.Account == account.Default) &&
+		stored.Account != "" && stored.Account != account.Default && m.shownAccountLocked(stored.Account) == account.Default {
+		p.Account = stored.Account
+	}
+	return p
+}
+
 // bindingHosts is what egress.Effective allows for bs beyond the built-in
 // list, the GitHub hosts of a GitHub binding (the row names them with the
 // binding) and the profile's own egress_allow (a field of its own): the hosts
@@ -1019,7 +1046,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 		}
 		pv := ProfileView{
 			Name:            a.Name,
-			Account:         a.Account,
+			Account:         m.shownAccountLocked(a.Account),
 			Editable:        source == ProfileSourceRuntime || isLocked,
 			Source:          source,
 			Runtime:         rt,
@@ -1381,6 +1408,7 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	// A save that only turns picks off skips the checks it cannot make worse.
 	m.mu.Lock()
 	was, found := m.getLocked(p.Name)
+	p = m.keepAccountLocked(p, was)
 	turnsOff := found && turnsPicksOffOnly(was, m.lockOf(m.scopeOptions(p)))
 	m.mu.Unlock()
 	if !turnsOff {
@@ -1658,7 +1686,7 @@ func (m *ProfileManager) checkAccount(p config.AgentConfig) error {
 			return config.WithField("env", fmt.Errorf("profile %q: %s is set by the agent account, not the profile", p.Name, k))
 		}
 	}
-	if p.Account == "" || p.Account == account.Default {
+	if name := m.shownAccountLocked(p.Account); name == "" || name == account.Default {
 		return nil
 	}
 	if m.accounts == nil {

@@ -28,9 +28,9 @@ type accountLister interface {
 var _ accountLister = (*account.Store)(nil)
 
 // CatalogToken gives the daily models check a token to list models with: the
-// token of the first claude account, by name, that has one saved. An account
-// with no token_secret (inherit-personal, the default login) and a Codex
-// account are skipped. With no token it says why, as a class and never a
+// token of the first claude account, by name, that has one saved, default
+// included. An account with no token_secret (inherit-personal, a default with
+// no box token) and a Codex account are skipped. With no token it says why, as a class and never a
 // message: store_locked when some account's token sits in a store that is
 // locked, else no_account_token. The token is read the way a spawn reads it
 // (secret_sources chain first, then the account's own store id) and is returned
@@ -47,7 +47,7 @@ func (l *AgentLauncher) CatalogToken() (token string, class string) {
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	locked := false
 	for _, a := range list {
-		if a.IsDefault || a.Name == account.Default || a.Provider != account.ProviderClaude || a.TokenSecret == "" {
+		if a.Provider != account.ProviderClaude || a.TokenSecret == "" {
 			continue
 		}
 		v, found, err := l.resolveAccountToken(a.Account)

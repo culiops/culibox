@@ -527,13 +527,13 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("secrets: %v", err)
 	}
 	lnch.SetAccountTokenStore(acctTokenStore)
-	var acctList []account.Account
-	for _, r := range accts.List() {
-		if !r.IsDefault {
-			acctList = append(acctList, r.Account)
-		}
+	tokenPresence := func(a account.Account) (secretchain.Presence, error) {
+		return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
 	}
-	ptCopies := storerefs.PlaintextCopies(cfg, acctList, vstore, os.LookupEnv)
+	tokenSaved := func(a account.Account) (time.Time, bool) {
+		return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
+	}
+	ptCopies := storerefs.PlaintextCopies(cfg, tokenAccounts(accts.List()), vstore, os.LookupEnv)
 	logPlaintextCopies(ptCopies)
 
 	// Default working dir: config value if set, else $HOME.
@@ -967,17 +967,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the counters with them, so a lost session-ids.json cannot make a new
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
-	if err := mgr.Reconcile(); err != nil {
-		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
-	}
-	// Split project memory of inheriting accounts is merged into the default
-	// account's (#459). A migration: serve only, after the upgrade backup, and
-	// after Reconcile so the host sessions that survived the restart count as
-	// live. From here on, inherit-on and a host spawn merge too.
-	accts.SetMemoryMerge(memoryMergeHooks(mgr.List, storeAudit.RecordCred))
-	for _, o := range accts.MergeSplitMemory() {
-		log.Print(o.LogLine())
-	}
+	combine := restoreSessions(mgr, accts, h, storeAudit.RecordCred) // its Reconcile looks at the box layer set above
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own
 	// Reconcile, which stops the boxes with no live session, runs later
@@ -1131,8 +1121,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	appsEng := startApps(appsDeps{
 		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
 		projects: pm,
-		headless: lnch.HeadlessReady,
-		auth:     lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
+		headless: lnch.HeadlessReady, canonical: accts.Canonical,
+		auth: lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
 		opens: mgr, sessions: mgr, // after mgr.Reconcile, which dropped every Open session
 	})
 
@@ -1192,6 +1182,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The credentials screen. baseCfg is config.json before mergeCredentials.
 	chk, credAWS := awsServiceFor(brokerSvc, storeAudit)
 	creds := web.NewCredentialManager(baseCfg, credFile, dataDir, pm, vstore, storeAudit, chk, live.Apply, web.AccountsOf(accts))
+	combine.token = func() string {
+		return combineToken(tokenPresence, tokenSaved, func(id, self string) bool { return len(creds.ClaimedBy(id, self)) > 0 })
+	}
 	creds.SetFileBad(credBad)
 
 	// The workspace folders the file API serves besides $HOME. Every add and
@@ -1253,13 +1246,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		RateLimitsFile: rateLimitsFile,
 		BoxFiles:       mgr.BoxFiles,
 
-		Accounts: accts,
-		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
-			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
-		},
-		AccountTokenSaved: func(a account.Account) (time.Time, bool) {
-			return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
-		},
+		Accounts:  accts,
+		HostLogin: lnch.DefaultHostLogin,
+		Combiner:  combine,
+
+		AccountTokenPresence: tokenPresence,
+		AccountTokenSaved:    tokenSaved,
 		// The credentials screen's legacy-secret status: presence only, no value.
 		SecretCheck:         resolver.Check,
 		SecretStoredOutside: resolver.StoredOutsideSources,
@@ -1384,52 +1376,27 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	var catalogPrices catalogState
 	// The models list the same way, for the picker's endpoint.
 	var catalogModelList catalogModels
-	if cfg.Analytics.On() {
-		dbPath := cfg.Analytics.DBPath
-		if dbPath == "" {
-			dbPath = filepath.Join(dataDir, "analytics.db")
+	svc, usage := openUsage(cfg, home, dataDir)
+	if boxes != nil {
+		// #330: a box home's conversations moved into its profile's folder keep
+		// their read offsets, so they are not counted twice, with usage data off
+		// too. Before the API serves: no spawn creates a box earlier.
+		boxes.SetAdoptHook(usage.Adoption)
+	}
+	if svc != nil {
+		// Which repo a session belongs to is judged against the live config,
+		// read on every pass. The method value is bound only on a real manager.
+		var convKey func(workspace, account, profile string) string
+		if boxes != nil {
+			convKey = boxes.ConversationsKeyFor
 		}
-		roots := cfg.Analytics.Roots
-		if len(roots) == 0 {
-			// Glob patterns, expanded on every ingest (not at boot) so boxes,
-			// conversations folders and agent accounts created while the daemon
-			// runs are picked up.
-			roots = analytics.DefaultRoots(home, dataDir)
-		}
-		interval := 2 * time.Minute
-		if cfg.Analytics.IngestInterval != "" {
-			if d, perr := time.ParseDuration(cfg.Analytics.IngestInterval); perr == nil && d > 0 {
-				interval = d
-			}
-		}
-		if svc, aerr := analytics.New(dbPath, roots, interval); aerr != nil {
-			log.Printf("analytics disabled: %v", aerr)
-		} else {
-			// Everything under boxstate/ is written by a contained agent: its
-			// transcript roots are walked through os.Root, never followed out.
-			svc.SetBoxState(filepath.Join(dataDir, "boxstate"))
-			svc.SetHome(home)
-			// Which repo a session belongs to is judged against the live config,
-			// read on every pass. The method value is bound only on a real manager.
-			var convKey func(workspace, account, profile string) string
-			if boxes != nil {
-				convKey = boxes.ConversationsKeyFor
-			}
-			svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, runtime.GOOS == "darwin"))
-			analyticsSvc = svc
-			srv.Analytics = svc
-			srv.PricesState = catalogPrices.get
-			srv.AgentIndex = mgr
-			// Only a live service: a nil *Service must never reach the manager.
-			mgr.SetCostSource(svc)
-			if boxes != nil {
-				// #330: a box home's conversations moved into its profile's
-				// folder keep their read offsets, so they are not counted twice.
-				// Before the API serves: no spawn creates a box earlier.
-				boxes.SetAdoptHook(svc.CarryOffsets)
-			}
-			log.Printf("analytics: db %s, %d root(s), ingest every %s", dbPath, len(roots), interval)
-		}
+		svc.SetResolveEnv(analyticsResolveEnv(pm.All, h.recorded, convKey, otherAccountName(accts.Canonical), runtime.GOOS == "darwin"))
+		analyticsSvc = svc
+		srv.Analytics = svc
+		srv.PricesState = catalogPrices.get
+		srv.AgentIndex = mgr
+		// Only a live service: a nil *Service must never reach the manager.
+		mgr.SetCostSource(svc)
 	}
 
 	// A default workspace that can never be contained must fail at boot, not once
@@ -1477,9 +1444,18 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// its context is cancelled on shutdown below.
 	analyticsCtx, analyticsCancel := context.WithCancel(context.Background())
 	defer analyticsCancel()
-	if analyticsSvc != nil {
-		go analyticsSvc.Start(analyticsCtx)
+	if boxes != nil {
+		combine.kept = combineKeptAside(layer.stateRoot, cfg.BoxInstance(), boxes.HasState)
 	}
+	var passes usagePasses // never a nil *analytics.Service
+	if analyticsSvc != nil {
+		passes = analyticsSvc
+	}
+	var boxPause func(box.Pause)
+	if boxes != nil {
+		boxPause = boxes.SetPause
+	}
+	stopCombine := combine.startWith(analyticsCtx, passes, usage.Paused, boxPause)
 
 	// Record /clear conversations for every live claude session even with no
 	// browser open; stops with the same context.
@@ -1539,6 +1515,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		DetachAll:     mgr.DetachAll,
 		StopAnalytics: func() {
 			analyticsCancel()
+			stopCombine() // before the usage data closes: a move carries read offsets in it
 			if analyticsSvc != nil {
 				_ = analyticsSvc.Close()
 			}

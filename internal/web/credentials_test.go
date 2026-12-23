@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1115,5 +1116,64 @@ func TestReplaceRecipeTokenAuditFailureKeepsTheEntry(t *testing.T) {
 	}
 	if e, _ := f.cm.TokenEntry("atl"); !reflect.DeepEqual(e, from) {
 		t.Fatalf("the manager's copy changed: %+v", e)
+	}
+}
+
+// default's token is read straight from the store too, so the id it points at,
+// its own or the combined claude-box's, is claimed: no token or GitHub App
+// entry may read or write it, and it cannot be removed.
+func TestDefaultTokenValueIsClaimed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id    string
+		point func(s *account.Store, id string) error
+	}{
+		"its own": {account.TokenID(account.Default), func(s *account.Store, id string) error {
+			_, err := s.SetDefaultToken(id)
+			return err
+		}},
+		"combined claude-box": {account.TokenID(account.BoxAccount), func(s *account.Store, id string) error {
+			if _, err := s.Create(account.Account{Name: account.BoxAccount, Provider: account.ProviderClaude, TokenSecret: id}); err != nil {
+				return err
+			}
+			_, err := s.RecordCombined(id)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			s, err := account.Open(filepath.Join(data, "accounts.json"), data, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := tc.point(s, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			f := newCredFixture(t, config.Config{}, nil)
+			f.cm.accounts = AccountsOf(s)
+			want := []string{"accounts/default.token_secret"}
+			var inUse ErrCredInUse
+			refused := func(what string, err error) {
+				t.Helper()
+				if !errors.As(err, &inUse) || !slices.Equal(inUse.By, want) {
+					t.Fatalf("%s = %v, want in use by %v", what, err, want)
+				}
+			}
+			e := tok("thief", "THIEF")
+			e.Value = config.KeyRef{Type: "store", ID: tc.id}
+			app := config.GitHubApp{Name: "gh", ClientID: "Iv1", PrivateKey: config.KeyRef{Type: "store", ID: tc.id}}
+			refused("token with a value", f.cm.PutTokens([]config.StaticToken{e}, map[string][]byte{"thief": []byte("chosen")}, true))
+			refused("token without one", f.cm.PutTokens([]config.StaticToken{e}, nil, true))
+			refused("app with a key", f.cm.PutGitHubApp(app, []byte("chosen"), true))
+			refused("app without one", f.cm.PutGitHubApp(app, nil, true))
+			if f.vals.has(tc.id) {
+				t.Fatal("value set despite refusal")
+			}
+			f.vals.m[tc.id] = []byte("the box token")
+			refused("RemoveValue", f.cm.RemoveValue(tc.id))
+			if !f.vals.has(tc.id) {
+				t.Fatal("value removed despite refusal")
+			}
+		})
 	}
 }

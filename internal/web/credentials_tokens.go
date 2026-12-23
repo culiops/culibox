@@ -795,30 +795,42 @@ func (s *Server) handleStoreValue(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	var req struct {
-		Value *secretBytes `json:"value"`
-	}
-	defer func() {
-		if req.Value != nil {
-			zero(*req.Value)
-		}
-	}()
-	if !decodeCredJSONMax(w, r, &req, credValueBodyMax) {
+	value, done, ok := readStoreValue(w, r)
+	defer done()
+	if !ok {
 		return
 	}
-	if req.Value == nil {
-		writeErr(w, http.StatusBadRequest, "the value is empty")
-		return
-	}
-	if !valueCheck(w, *req.Value) {
-		return
-	}
-	if err := s.Creds.SetValue(id, *req.Value); err != nil {
+	if err := s.Creds.SetValue(id, value); err != nil {
 		writeCredErr(w, err)
 		return
 	}
 	s.storeValueChanged(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// readStoreValue reads and checks the {"value"} body of a PUT that saves a
+// stored value. ok=false: the answer is written. The caller defers done, which
+// zeroes the value.
+func readStoreValue(w http.ResponseWriter, r *http.Request) (value []byte, done func(), ok bool) {
+	var req struct {
+		Value *secretBytes `json:"value"`
+	}
+	done = func() {
+		if req.Value != nil {
+			zero(*req.Value)
+		}
+	}
+	if !decodeCredJSONMax(w, r, &req, credValueBodyMax) {
+		return nil, done, false
+	}
+	if req.Value == nil {
+		writeErr(w, http.StatusBadRequest, "the value is empty")
+		return nil, done, false
+	}
+	if !valueCheck(w, *req.Value) {
+		return nil, done, false
+	}
+	return *req.Value, done, true
 }
 
 // keychainRefusedLine is the line for a store init the macOS Keychain refused (secretstore.ErrKeychainWrite): a serve with no GUI

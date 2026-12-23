@@ -16,7 +16,7 @@ func TestAnalyticsResolveEnv(t *testing.T) {
 	dirs := []string{"/c/a"}
 	var dirsErr error
 	f := analyticsResolveEnv(func() []config.AgentConfig { return list },
-		func() ([]string, error) { return dirs, dirsErr }, nil, true)
+		func() ([]string, error) { return dirs, dirsErr }, nil, nil, true)
 
 	env := f()
 	want := []analytics.ProfileRef{{Name: "a", DefaultCwd: "/c/a", CloneOf: "/r/a", Account: "work"}}

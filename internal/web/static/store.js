@@ -398,9 +398,10 @@ function storeCredsTab() {
   return dlg && dlg.open && tab && !tab.hidden && !storeIsPhone() ? tab : null;
 }
 
-// storeRowUnlocked: the Credentials page, when it is open, was drawn for a locked store.
+// storeRowUnlocked: the Credentials or Agent accounts page, when it is open, was drawn for a locked store.
 function storeRowUnlocked() {
   if (storeCredsTab() && typeof loadCredentials === "function") loadCredentials();
+  if (typeof acctStoreUnlocked === "function") acctStoreUnlocked();
 }
 
 // storeCanUnlock: there is a locked store with a passphrase to type (never on macOS, where the Keychain holds the key).

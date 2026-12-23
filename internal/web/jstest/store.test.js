@@ -546,8 +546,9 @@ test("T9 a passphrase typed in the row, or on its way, is not dropped when the C
 test("T9 an unlock in the row loads the Credentials page again when it is open, and only then", async () => {
   for (const open of [true, false]) {
     const p = await storePage();
-    let loads = 0;
+    let loads = 0, accounts = 0;
     p.box.loadCredentials = async () => { loads++; };
+    p.box.acctStoreUnlocked = async () => { accounts++; }; // it looks itself whether its page is open
     if (open) credsTab(p, false);
     const { field, btn } = openForm(p);
     field.value = "pw";
@@ -556,6 +557,7 @@ test("T9 an unlock in the row loads the Credentials page again when it is open, 
     btn.handlers.click({ stopPropagation() {} });
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     assert.strictEqual(loads, open ? 1 : 0);
+    assert.strictEqual(accounts, 1);
     assert.strictEqual(readRow(p.list, "store"), null);
   }
 });

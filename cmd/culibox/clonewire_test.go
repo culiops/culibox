@@ -2683,12 +2683,12 @@ func TestMainWiresHostRunBeforeReconcile(t *testing.T) {
 	}
 	src := string(b)
 	set := strings.Index(src, "h.hostRun = ")
-	rec := strings.Index(src, "mgr.Reconcile()")
+	rec := strings.Index(src, "restoreSessions(mgr, ") // which calls Reconcile
 	if set < 0 {
 		t.Fatal("main.go never sets h.hostRun: the phone's host-run line is off")
 	}
 	if rec < 0 || set > rec {
-		t.Fatalf("h.hostRun is set at byte %d, after mgr.Reconcile() at %d", set, rec)
+		t.Fatalf("h.hostRun is set at byte %d, after restoreSessions at %d", set, rec)
 	}
 	if strings.Count(src, "h.hostRun = ") != 1 {
 		t.Fatal("h.hostRun is set more than once")

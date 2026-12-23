@@ -214,3 +214,29 @@ func TestProjectSlugMatchesClaudeEncoding(t *testing.T) {
 		t.Fatalf("projectSlug = %q", got)
 	}
 }
+
+// An account can have two names, and a box keeps the key of the one it was made
+// under: a session under either belongs to the profile.
+func TestResolveTriesBothAccountNames(t *testing.T) {
+	env := ResolveEnv{
+		Profiles: []ProfileRef{{Name: "stored-old", Account: "old"}, {Name: "stored-none"}, {Name: "other", Account: "work"}},
+		ConvKey:  func(ws, acct, prof string) string { return acct + "/" + prof },
+		OtherAccount: func(acct string) string {
+			return map[string]string{"": "old", "old": "default"}[acct]
+		},
+	}
+	for key, want := range map[string]string{
+		"old/stored-old": "stored-old", "default/stored-old": "stored-old",
+		"/stored-none": "stored-none", "old/stored-none": "stored-none",
+		"work/other": "other", "/other": "", "old/other": "",
+	} {
+		got := resolveOnce(DimIn{Cwd: "/w", Runtime: "box", RootKey: ".conversations/" + key}, env, nil)
+		if got.Profile != want {
+			t.Errorf("key %q: profile %q, want %q", key, got.Profile, want)
+		}
+	}
+	env.OtherAccount = nil
+	if got := resolveOnce(DimIn{Cwd: "/w", Runtime: "box", RootKey: ".conversations/old/stored-none"}, env, nil); got.Profile != "" {
+		t.Errorf("with one name only: profile %q", got.Profile)
+	}
+}

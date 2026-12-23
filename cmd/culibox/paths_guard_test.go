@@ -64,6 +64,9 @@ var pathEscapes = map[string]int{
 	// Lists the profiles of the host's ~/.aws/config for the credentials screen (a read of
 	// the user's own AWS config, never a write; AWS_CONFIG_FILE wins when set).
 	"internal/awshost/profiles.go os.UserHomeDir": 1,
+	// The working folder of the login check: never the workspace, so no project
+	// helper runs before Claude asks about trust. Nothing is written there by us.
+	"internal/launcher/hostlogin_claude.go os.UserHomeDir": 1,
 	// A spawned agent with no HOME gets the user's: the agent's env, not our storage.
 	"internal/launcher/launcher.go os.UserHomeDir": 1,
 	// Refuses the home dir as a boxed profile's default_cwd (UnboxableDefaultCwd).

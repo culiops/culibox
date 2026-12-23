@@ -523,6 +523,12 @@ function acctListedBringsPersonal(name, accounts) {
   return (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === name && a.inherit_personal === true);
 }
 
+// spawnCanonical: a stored name of a combined account reads as default (accounts.js acctCanonical).
+function spawnCanonical(name, accounts) {
+  const canon = typeof acctCanonical === "function" ? acctCanonical : require("./accounts.js").acctCanonical;
+  return canon(name, accounts);
+}
+
 // spawnCarryPlan: what of the profile's last Start to put back in the form. `entry` is { options, account }; `dropped` is what
 // would have widened the run, for spawnCarryNote. A value the profile no longer offers is dropped without a word.
 function spawnCarryPlan(entry, profile, accounts) {
@@ -554,8 +560,8 @@ function spawnCarryPlan(entry, profile, accounts) {
   }
 
   if (profile && profile.claude) {
-    const own = profile.account || "default";
-    const acct = e.account;
+    const own = spawnCanonical(profile.account || "default", accounts);
+    const acct = spawnCanonical(e.account, accounts);
     const known = acct === "default" || (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === acct);
     if (typeof acct === "string" && acct !== "" && acct !== own && known) {
       if (acctWidens(acct, own, accounts)) plan.dropped.push({ label: "Agent account", value: acct });
@@ -607,9 +613,10 @@ function spawnTouchedPlan(touched, account, profile, accounts) {
   }
   if (typeof account === "string" && account !== "") {
     const hasLogin = typeof profHasAgentLogin === "function" ? profHasAgentLogin : require("./spawnpreview.js").profHasAgentLogin;
-    const own = (profile && profile.account) || "default";
-    if (hasLogin(profile) && account !== own && acctWidens(account, own, accounts)) plan.dropped.push({ label: "Agent account", value: account });
-    else plan.account = account;
+    const own = spawnCanonical((profile && profile.account) || "default", accounts);
+    const picked = spawnCanonical(account, accounts);
+    if (hasLogin(profile) && picked !== own && acctWidens(picked, own, accounts)) plan.dropped.push({ label: "Agent account", value: picked });
+    else plan.account = picked;
   }
   return plan;
 }

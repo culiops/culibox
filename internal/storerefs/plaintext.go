@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/culiops/culibox/internal/account"
@@ -50,7 +51,18 @@ func PlaintextCopies(cfg config.Config, accts []account.Account, st StoreIDs, lo
 // ReadAccounts reads accounts.json from the data dir without opening the
 // account store (which would re-provision every account). A missing or
 // unreadable file means no accounts: list only uses it to show references.
+// As the store does, it leaves out a combined claude-box; default is added
+// when it has a token (account.PersonalFile).
 func ReadAccounts(dataDir string) []account.Account {
+	p := account.ReadPersonal(dataDir)
+	list := slices.DeleteFunc(readAccountsFile(dataDir), func(a account.Account) bool { return p.Canonical(a.Name) != a.Name })
+	if p.TokenSecret != "" {
+		list = append(list, account.Account{Name: account.Default, Provider: account.ProviderClaude, TokenSecret: p.TokenSecret})
+	}
+	return list
+}
+
+func readAccountsFile(dataDir string) []account.Account {
 	b, err := os.ReadFile(filepath.Join(dataDir, "accounts.json"))
 	if err != nil {
 		return nil

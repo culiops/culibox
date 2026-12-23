@@ -13,7 +13,7 @@ import (
 // The segments are fixed and joined by " · ": what it reads, the hosts it
 // reaches, what it changes, when it runs and under which account, what it
 // costs, and how many agent runs it makes. Everything here is also in
-// NeedsHash.
+// NeedsHash (the agent account by its stored name).
 func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	var reads, writes []string
 	for _, st := range r.Sources {
@@ -70,7 +70,7 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	when, per := describeSchedule(m.Schedule.Default)
 	if r.Agent {
 		acct := "the default account"
-		if p.Account != "" {
+		if p.Account != "" && !p.OnDefault {
 			acct = "account " + p.Account
 		}
 		when += " under " + acct
