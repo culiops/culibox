@@ -3315,7 +3315,7 @@
     #page-host > #analytics-modal.as-page > .toolbar .seg > .seg-item { padding: 0 var(--sp-1); }
   }
   #page-host > #audit-page.as-page #au-session { flex: none; width: 180px; }
-  #page-host > #audit-page.as-page .au-cnt { margin-left: var(--sp-1); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #page-host > #audit-page.as-page .au-cnt { margin-left: 1px; color: var(--muted); font-variant-numeric: tabular-nums; }
   #page-host > #audit-page.as-page .au-cnt:empty { display: none; }
   #page-host > #audit-page.as-page .au-facts { min-width: 0; font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   #page-host > #audit-page.as-page .au-fact.au-bad { color: var(--red); font-weight: var(--w-medium); }
@@ -3471,7 +3471,7 @@
   #page-host > #analytics-modal.as-page .an-card .card-head > :is(h2, h3, .muted) { flex: none; white-space: nowrap; }
   #page-host > #analytics-modal.as-page .an-card-body { padding: var(--sp-3) var(--sp-4) var(--sp-4); }
   /* A table's card clips its row hover to the 8px corners (the frame's inline overflow: hidden). */
-  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { border-radius: var(--r-card); }
+  #page-host > #analytics-modal.as-page .an-card > .an-tablewrap { position: relative; border-radius: var(--r-card); } /* positioned: the bar column's .sr-only name scrolls with it */
   /* Two cards side by side (the share cards, one card per tool kind): equal columns, one when the body is narrow. */
   #page-host > #analytics-modal.as-page .an-pgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
 

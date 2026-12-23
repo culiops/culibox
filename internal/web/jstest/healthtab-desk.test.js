@@ -161,20 +161,50 @@ test("desktop: an ok level is never a problem, however full the disk looks", () 
   assert.strictEqual(one(paint(x).body, "hl-problems"), null);
 });
 
+// The server's words for a box VM that is simply off (macOS), read from the Go source so the page's copy cannot drift.
+const goStorage = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../health/storage.go"), "utf8");
+const goReason = (name) => goStorage.match(new RegExp(name + '\\s*=\\s*"([^"]+)"'))[1];
+
+test("desktop: a stopped box VM, or one whose state is unknown, is no problem; the Box VM row says it", () => {
+  for (const name of ["unavailVMStopped", "unavailVMUnknown"]) {
+    const x = data();
+    const why = goReason(name);
+    x.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 0, unavailable: why };
+    const { body } = paint(x);
+    assert.strictEqual(one(body, "hl-problems"), null, why);
+    assert.ok(row(body, "Box VM").textContent.includes("unavailable on macOS: " + why), why);
+  }
+});
+
 test("desktop: an unreadable box VM, or its disk, is a problem that opens VM folders", () => {
+  for (const why of ["box VM did not answer", "box VM memory not readable", "box VM answer incomplete"]) {
+    const x = data();
+    x.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 0, unavailable: why };
+    const p = paint(x);
+    assert.strictEqual(problems(p.body)[0].querySelector(".hl-prob-title").textContent, "Box VM not readable");
+    assert.ok(problems(p.body)[0].textContent.includes("unavailable on macOS: " + why));
+    const b = problems(p.body)[0].querySelector("button");
+    assert.strictEqual(b.textContent, "Open VM folders");
+    b.click();
+    assert.deepStrictEqual(p.box.selected, ["vmfolders"]);
+    assert.deepStrictEqual(labels(rows(p.body)), ["Memory", "CPU", "CuliBox", "Box VM", "Disks", "Storage"]);
+  }
   const x = data();
-  x.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 0, unavailable: "box VM stopped" };
-  let p = paint(x);
-  assert.strictEqual(problems(p.body)[0].querySelector(".hl-prob-title").textContent, "Box VM not readable");
-  assert.match(problems(p.body)[0].textContent, /unavailable on macOS: box VM stopped/);
-  const b = problems(p.body)[0].querySelector("button");
-  assert.strictEqual(b.textContent, "Open VM folders");
-  b.click();
-  assert.deepStrictEqual(p.box.selected, ["vmfolders"]);
-  assert.deepStrictEqual(labels(rows(p.body)), ["Memory", "CPU", "CuliBox", "Box VM", "Disks", "Storage"]);
   x.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 3 * GiB, disk_unavailable: "box VM disk not readable" };
-  p = paint(x);
+  const p = paint(x);
   assert.strictEqual(problems(p.body)[0].querySelector(".hl-prob-title").textContent, "Disk inside the box VM not readable");
+});
+
+// two disks with one role (clone copies on two extra disks): the settings hold one path, so neither block may claim it
+test("desktop: two disks of one role name no path", () => {
+  const x = data();
+  x.snapshot.disks = [disk(["clones"], 0.9 * GiB, 458 * GiB, "critical"), disk(["clones"], 40 * GiB, 96 * GiB, "low")];
+  const ps = problems(paint(x).body);
+  assert.strictEqual(ps.length, 2);
+  for (const n of ps) {
+    assert.match(n.textContent, /Clone copies/);
+    assert.doesNotMatch(n.textContent, /\/srv\/work/);
+  }
 });
 
 test("desktop: measuring, and storage that could not be measured, are said, not left blank", () => {

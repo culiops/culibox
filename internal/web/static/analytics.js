@@ -397,11 +397,12 @@ function anAllRanText(where, model, n) {
   else if (model === "(unknown)") used = "no model recorded";
   else if (model) used = model;
   if (ran) return who + " " + ran + (used ? " with " + used : "");
-  const tail = unknown ? "where they ran is not recorded" : "";
+  const they = n === 1 ? "it" : "they";
+  const tail = unknown ? "where " + they + " ran is not recorded" : "";
   let head = "";
-  if (used) head = model === "(unknown)" ? "No model is recorded for them" : who + " used " + used;
+  if (used) head = model === "(unknown)" ? "No model is recorded for " + (n === 1 ? "it" : "them") : who + " used " + used;
   if (head && tail) return head + "; " + tail;
-  return head || (tail && "Where they ran is not recorded");
+  return head || (tail && "Where " + they + " ran is not recorded");
 }
 
 // anWhereText: a session's Where tag as words: "host", "box · {profile}", "box · unnamed" for a box with no profile, "unknown" for
@@ -1470,7 +1471,7 @@ function anSessionsPage(root) {
   if (where === null) th("an-c-where", P.where);
   if (model === null) th("an-c-model", P.model);
   th("num an-c-n", P.prompts);
-  th("an-c-bar", "");
+  th("an-c-bar", "").appendChild(el("span", "sr-only", "Share of the costliest"));
   th("num an-c-val", P.value);
   tbl.appendChild(head);
 

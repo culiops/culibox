@@ -271,6 +271,27 @@ test("Install, Try again and Cancel post to the tool and the list is read again"
   }
 });
 
+// A cancelled install leaves a row with nothing to see, so it folds under a closed "N more": the focus goes to that button.
+test("a cancel that folds its row under a closed N more puts the focus on N more", async () => {
+  for (const drop of [false, true]) {
+    const entries = (state) => ({ entries: [tool("a"), tool("b"), tool("c"), tool("d", { state }), tool("e")] });
+    const L = libApi({ "POST /api/library/entries/tool/d/cancel": {} }, [entries("installing"), entries("not_installed")]);
+    const p = page({ api: L.api });
+    await p.lex("loadLibrary")();
+    await settle();
+    if (drop) dropsFocus(p);
+    assert.ok(!row(p, "d").hidden, "an installing tool is never folded");
+    const b = button(row(p, "d"), "Cancel");
+    b.focus();
+    b.click();
+    await settle();
+    assert.ok(row(p, "d").hidden, "cancelled: nothing to see, folded");
+    const more = section(p, "tools").querySelector("button.lib-more-t");
+    assert.strictEqual(more.getAttribute("aria-expanded"), "false");
+    assert.strictEqual(p.doc.activeElement, more, drop ? "focus dropped by the disabled button" : "focus held");
+  }
+});
+
 // ---- A refused click: its reason is on the tool's own row (the page's foot is far below the table).
 
 const NO_BOX = "Docker is not running. Start it, then try again.";

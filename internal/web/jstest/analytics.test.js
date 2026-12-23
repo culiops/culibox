@@ -1214,7 +1214,7 @@ const bodyRows = (root) => root.querySelectorAll("tr").slice(1);
 
 test("anSessionsPage: a row is its workspace and branch, the id in the tooltip; where and model said once when every row agrees", () => {
   const root = sessPage([sess({ sid: "0c51b269", cost: 200 }), sess({ sid: "48bf6157", day: "2026-12-11", branch: "fix/x", cost: 100 })]);
-  assert.deepEqual(heads(root), ["Session", "Last day", "Prompts", "", "API value"]);
+  assert.deepEqual(heads(root), ["Session", "Last day", "Prompts", "Share of the costliest", "API value"]);
   assert.equal(caption(root)[0], "All ran on the host with more than one model");
   const [a, b] = bodyRows(root);
   assert.equal(a.querySelector(".an-sname").textContent, "repo main");
@@ -1222,18 +1222,20 @@ test("anSessionsPage: a row is its workspace and branch, the id in the tooltip; 
   assert.match(a.querySelector(".an-sname").getAttribute("title"), /^Session 0c51b269\n\/h\/u\/repo\nBranch main$/);
   assert.equal(a.getAttribute("title"), "Session 0c51b269");
   assert.deepEqual([a, b].map((r) => r.querySelector(".meter i").style.width), ["100%", "50%"], "the bar is the share of the costliest");
+  const barHead = root.querySelector("th.an-c-bar");
+  assert.equal(barHead.querySelector("span.sr-only").textContent, "Share of the costliest", "the bar column has a name, unseen");
 });
 
 test("anSessionsPage: a column whose rows differ stays; each of Where and Model on its own", () => {
   const where = sessPage([sess({}), sess({ sid: "b", runtime: "box", profile: "prd", branch: "x" })]);
-  assert.deepEqual(heads(where), ["Session", "Last day", "Where", "Prompts", "", "API value"]);
+  assert.deepEqual(heads(where), ["Session", "Last day", "Where", "Prompts", "Share of the costliest", "API value"]);
   assert.equal(caption(where)[0], "All used more than one model");
   assert.equal(bodyRows(where)[1].querySelector(".chip").textContent, "box · prd");
   const model = sessPage([sess({}), sess({ sid: "b", model: "claude-opus-5-5", branch: "x" })]);
-  assert.deepEqual(heads(model), ["Session", "Last day", "Model", "Prompts", "", "API value"]);
+  assert.deepEqual(heads(model), ["Session", "Last day", "Model", "Prompts", "Share of the costliest", "API value"]);
   assert.equal(caption(model)[0], "All ran on the host");
   const both = sessPage([sess({}), sess({ sid: "b", model: "claude-opus-5-5", runtime: "", branch: "x" })]);
-  assert.deepEqual(heads(both), ["Session", "Last day", "Where", "Model", "Prompts", "", "API value"]);
+  assert.deepEqual(heads(both), ["Session", "Last day", "Where", "Model", "Prompts", "Share of the costliest", "API value"]);
   assert.deepEqual(caption(both), ["click a row to open the session"]);
 });
 
@@ -1246,6 +1248,9 @@ test("anAllRanText: the words for every agreed value, and nothing when neither a
   assert.equal(t("unknown", null), "Where they ran is not recorded");
   assert.equal(t("host", "(unknown)"), "All ran on the host with no model recorded");
   assert.equal(t(null, "(unknown)"), "No model is recorded for them");
+  assert.equal(t(null, "(unknown)", 1), "No model is recorded for it");
+  assert.equal(t("unknown", "(unknown)", 1), "No model is recorded for it; where they ran is not recorded".replace("they ran", "it ran"));
+  assert.equal(t("unknown", null, 1), "Where it ran is not recorded");
   assert.equal(t("host", null, 1), "It ran on the host");
   assert.equal(t(null, null), "");
 });

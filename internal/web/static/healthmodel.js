@@ -100,15 +100,22 @@ const HL_DISK_WHY = {
   clones: "Clone copies are on this disk.",
 };
 const HL_PROBLEM_RANK = { critical: 0, unreadable: 1, low: 2 };
+// The server's reasons for a box VM that is off or not asked (unavailVMStopped, unavailVMUnknown in
+// internal/health/storage.go). Stopping the VM is normal on macOS (docs/MACOS.md): the Box VM row says it, and it is
+// no problem. The snapshot has no state field, so the words are matched; a test reads them from the Go source.
+const HL_VM_OFF = ["box VM stopped", "box VM state unknown"];
 
 function healthProblems(snapshot, paths) {
   const out = [];
   const where = paths || {};
   let vmDiskSaid = false;
-  for (const d of (snapshot && snapshot.disks) || []) {
+  const disks = (snapshot && snapshot.disks) || [];
+  for (const d of disks) {
     const spec = d && HL_DISK_ROLES.find((r) => (d.roles || []).includes(r.role));
     if (!spec) continue;
-    const at = where[spec.role] || "";
+    // The server sends one path per role: with a second disk in that role, nothing says which of them it is on.
+    const twins = disks.filter((x) => ((x && x.roles) || []).includes(spec.role)).length > 1;
+    const at = twins ? "" : where[spec.role] || "";
     const item = { key: spec.role, title: "", body: [], next: "", pct: null, action: "" };
     if (d.unavailable) {
       if (spec.role === "vm-disk") vmDiskSaid = true;
@@ -124,9 +131,9 @@ function healthProblems(snapshot, paths) {
     out.push(item);
   }
   const vm = snapshot && snapshot.vm;
-  if (vm && vm.unavailable) {
+  if (vm && vm.unavailable && !HL_VM_OFF.includes(vm.unavailable)) {
     out.push({ key: "vm", kind: "unreadable", title: "Box VM not readable", body: ["unavailable on macOS: " + vm.unavailable], next: "", pct: null, action: "vm" });
-  } else if (vm && vm.disk_unavailable && !vmDiskSaid) {
+  } else if (vm && !vm.unavailable && vm.disk_unavailable && !vmDiskSaid) {
     out.push({ key: "vm", kind: "unreadable", title: "Disk inside the box VM not readable", body: ["unavailable on macOS: " + vm.disk_unavailable], next: "", pct: null, action: "vm" });
   }
   return out.sort((a, b) => HL_PROBLEM_RANK[a.kind] - HL_PROBLEM_RANK[b.kind]);

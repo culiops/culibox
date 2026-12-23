@@ -65,7 +65,6 @@ function auPaintCounts() {
   const add = (node) => { if (out.length) out.push(document.createTextNode(" \u00b7 ")); out.push(node); };
   for (const f of auditFacts(mine)) {
     const n = auText("span", f.bad ? "au-fact au-bad" : "au-fact", f.text);
-    if (f.title) n.title = f.title;
     add(n);
   }
   // These numbers are the whole range's, whichever session the list is narrowed to.
@@ -291,13 +290,24 @@ async function auLoadList(append) {
   auPaintFoot();
 }
 
-// auReload: a new filter, range or session: back to the top. The counts are read again with the same nowS as the list,
+// auReload: a new range or session: back to the top. The counts are read again with the same nowS as the list,
 // so a filter's count and its rows are of one window.
 function auReload() {
   auMoreHeld = false;
   auState.nowS = Math.floor(Date.now() / 1000);
   auPaintControls();
   auLoadSummary();
+  auPaintCounts();
+  auLoadList(false);
+}
+
+// auRefilter: a new filter. The summary counts every filter of the range and session, so only the list is read again, in
+// the same window; a summary that failed or never came is asked again (one still on its way is left alone).
+function auRefilter() {
+  auMoreHeld = false;
+  auPaintControls();
+  const have = auData.summary && auData.sumKey === auSumKey() && !auData.sumFailed;
+  if (!have && !auSumCtl) auLoadSummary();
   auPaintCounts();
   auLoadList(false);
 }
@@ -341,7 +351,7 @@ function initAuditPage() {
     const b = ev.target.closest("button[data-filter]");
     if (!b || b.dataset.filter === auState.filter) return;
     auState.filter = b.dataset.filter;
-    auReload();
+    auRefilter();
   });
   const sel = auEl("au-session");
   if (sel) sel.addEventListener("change", () => {
