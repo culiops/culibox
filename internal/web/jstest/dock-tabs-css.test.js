@@ -104,7 +104,7 @@ test("a single click on a file row opens a preview tab and a double-click keeps 
   const i = tree.indexOf("row.onclick = () => {\n        if (ftDocked())");
   assert.ok(i > 0, "the file row's click asks ftDocked");
   const block = tree.slice(i, tree.indexOf("}\n  }\n  if (rootCall)", i));
-  assert.match(block, /row\.onclick = \(\) => \{\s*if \(ftDocked\(\)\) \{ ftSelect\(row\); drawerShowFile\(full\); \}\s*else openFile\(full\);\s*\};/);
+  assert.match(block, /row\.onclick = \(\) => \{\s*if \(ftDocked\(\)\) \{ ftSelect\(row\); dockOpenFromTree\(\(\) => drawerShowFile\(full\)\); \}\s*else openFile\(full\);\s*\};/);
   assert.match(block, /row\.ondblclick = \(\) => \{ if \(ftDocked\(\)\) drawerShowFile\(full, \{ preview: false \}\); \};/);
 });
 
