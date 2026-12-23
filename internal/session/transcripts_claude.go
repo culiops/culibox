@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/box"
@@ -149,6 +150,19 @@ func boxedTranscriptPath(roots []transcriptRoot, e claudeRegEntry, cwds []string
 		}
 	}
 	return ""
+}
+
+// hostTranscriptPresent reports whether sid's transcript is a regular file in the
+// config folder configDir, in the project dir of one of the spawn cwd forms. A
+// link in its place is "no". "" (no config folder known) is "no".
+func hostTranscriptPresent(configDir, sid string, cwds []string) bool {
+	if configDir == "" || !sessionIDRe.MatchString(sid) {
+		return false
+	}
+	return slices.ContainsFunc(cwds, func(c string) bool {
+		fi, err := os.Lstat(filepath.Join(configDir, "projects", projectSlug(filepath.Clean(c)), sid+".jsonl"))
+		return err == nil && fi.Mode().IsRegular()
+	})
 }
 
 // boxedTranscriptPresent reports whether sid's transcript is in tr for one of

@@ -41,22 +41,32 @@ var (
 	// while its parent is stopped too: a shell reopened alone would run with no
 	// parent to attach to (or, worse, under whatever later takes the old id).
 	ErrParentStopped = errors.New("this shell comes back with its parent session: restart the parent")
+	// ErrResumeGone refuses a start that must resume (resumePlan.Must) when the
+	// conversation cannot be found where the agent would read it.
+	ErrResumeGone = errors.New("the conversation is not there anymore, so nothing was started")
 )
 
-// resumeFor is the conversation a restart continues: a claude with a known id,
-// on the host or in a box that is not exclusive. An exclusive (elevate-bound)
-// box's key includes the session id, so a restart lands in a new box and the
-// conversation is not there; codex has no equivalent. Both restart fresh. For a
-// boxed claude this only says resume may be tried: spawn still checks that the
-// transcript is in the target box before the flag is passed.
-func resumeFor(runtime, bin, sid string, exclusive bool) string {
-	if runtime != config.RuntimeHost && (runtime != config.RuntimeBox || exclusive) {
-		return ""
-	}
-	if !isClaudeBin(bin) || !sessionIDRe.MatchString(sid) {
+// resumeFor is the conversation a restart continues, or "" for a fresh start: an
+// agent that resumes by id, with a known id. An exclusive (elevate-bound) session
+// restarts in a new box, which still mounts the project's one conversations
+// folder (#330). It gets the conversation and never a write window: a window
+// belongs to the id of the session it was granted to. For a boxed session this
+// only says resume may be tried: spawn still checks that the transcript is in the
+// target box before the flag is passed.
+func resumeFor(bin, sid string) string {
+	if !resumesConversation(bin) || !sessionIDRe.MatchString(sid) {
 		return ""
 	}
 	return sid
+}
+
+// resumePlan is what a start demands of the conversation in spec.Resume. The
+// zero value demands nothing: every caller of Spawn has it, so no request can
+// ask for or switch off a demand.
+type resumePlan struct {
+	// Must: no transcript, no start (ErrResumeGone). Without it a box starts a
+	// new conversation instead (resumeSkippedNote), and Host does not look.
+	Must bool
 }
 
 // dropResume is argv without the first adjacent `--resume <sid>` pair that comes
@@ -190,7 +200,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 	}
 	ns, err := m.Spawn(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resumeFor(s.Runtime, bin, sid, s.Exclusive), ParentID: parent, Clone: clone,
+		Resume: resumeFor(bin, sid), ParentID: parent, Clone: clone,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
