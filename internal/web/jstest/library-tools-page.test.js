@@ -128,8 +128,10 @@ const bodies = (p) => section(p, "tools").querySelectorAll("tbody.crow");
 const cells = (tb) => tb.children[0].children;
 const row = (p, name) => bodies(p).find((tb) => cells(tb)[0].querySelector("span.c-nm").textContent === name);
 const chipOf = (tb) => { const c = cells(tb)[0].querySelector("div.c-main span.chip"); return c ? [c.textContent, classes(c).filter((x) => x !== "chip").join(" ")] : null; };
-const actionsOf = (tb) => cells(tb)[4].querySelectorAll("button").map((b) => b.textContent);
-const button = (tb, text) => cells(tb)[4].querySelectorAll("button").find((b) => b.textContent === text);
+// The actions are the last cell: a table of CuliBox's own tools has no From column (UI simplify slice E).
+const actCell = (tb) => cells(tb)[cells(tb).length - 1];
+const actionsOf = (tb) => actCell(tb).querySelectorAll("button").map((b) => b.textContent);
+const button = (tb, text) => actCell(tb).querySelectorAll("button").find((b) => b.textContent === text);
 const longLines = (tb) => tb.children.length < 2 ? [] : tb.children[1].querySelectorAll("div").map((d) => [d.textContent, classes(d).includes("lib-warn") ? "amber" : ""]);
 const headButton = (p) => p.el("set-act-library");
 const deletes = (L) => L.calls.filter((c) => c[1] === "DELETE").map((c) => c[0]);
@@ -151,13 +153,14 @@ test("librarytools.js loads after libraryfolders.js and before librarypage.js, a
   assert.ok(SCRIPTS.indexOf("libraryfolders.js") < SCRIPTS.indexOf("librarytools.js") && SCRIPTS.indexOf("librarytools.js") < SCRIPTS.indexOf("librarypage.js"));
   const app = { name: "1cost", kind: "app", origin: "shipped", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
   const { p } = await loaded([tool("eksctl"), app]);
-  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools", "apps"]);
+  // Skills, Plugins and Program folders are empty here: one line, after the tables (UI simplify slice E).
+  assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "tools", "apps", "none"]);
   const sec = section(p, "tools");
   assert.strictEqual(sec.getAttribute("aria-label"), "Tools");
   assert.strictEqual(sec.children[0].children[0].children[0].getAttribute("data-icon"), "wrench");
   assert.strictEqual(sec.children[0].children[1].textContent, "1");
-  assert.strictEqual(sec.children[1].textContent, "Tools from CuliBox are updated with CuliBox.");
-  assert.deepStrictEqual(sec.querySelectorAll("th").map((t) => t.own), ["Name", "From", "Version", "On in", ""]);
+  assert.strictEqual(sec.children[0].children[2].textContent, "From CuliBox, updated with it", "every tool is CuliBox's: the head says it, no From column");
+  assert.deepStrictEqual(sec.querySelectorAll("th").map((t) => t.own), ["Name", "Version", "On in", ""]);
 });
 
 test("each state of a shipped tool: its chip beside the name and its actions; no Rebuild, no MCP action", async () => {
@@ -210,6 +213,7 @@ test("the sub-line is what a shipped tool does and where an added one is downloa
   const a = cells(row(p, "eksctl")), b = cells(row(p, "ops-cli"));
   assert.strictEqual(a[0].querySelector("div.c-sub").textContent, "Create and manage EKS clusters");
   assert.strictEqual(b[0].querySelector("div.c-sub").textContent, "Download from github.com");
+  // An added tool is here, so the From column stays for every row.
   assert.deepStrictEqual([a[1].textContent, a[2].textContent, a[3].textContent], ["CuliBox", "0.233.0", "infra-prod"]);
   assert.deepStrictEqual([b[1].textContent, b[2].textContent, b[3].textContent], ["Added by you", "2.3.1", "no project"]);
   assert.strictEqual(a[2].querySelector("div.c-sub"), null);
@@ -220,8 +224,8 @@ test("a tool installed before a CuliBox update shows both versions and offers In
   const p = page({ api: L.api });
   await p.lex("loadLibrary")();
   const tr = cells(row(p, "eksctl"));
-  assert.strictEqual(tr[2].querySelector("span.c-nm").textContent, "0.233.0");
-  assert.strictEqual(tr[2].querySelector("div.c-sub").textContent, "CuliBox has 0.234.0");
+  assert.strictEqual(tr[1].querySelector("span.c-nm").textContent, "0.233.0");
+  assert.strictEqual(tr[1].querySelector("div.c-sub").textContent, "CuliBox has 0.234.0");
   assert.deepStrictEqual(chipOf(row(p, "eksctl")), ["Ready", "chip-ok"]);
   assert.deepStrictEqual(actionsOf(row(p, "eksctl")), ["Install", "Uninstall…"]);
 });
@@ -241,7 +245,7 @@ test("long lines run across their own row: gcloud's two, and the websites a tool
   const long = row(p, "gcloud").children[1];
   assert.ok(classes(long).includes("libt-long"));
   assert.strictEqual(long.children.length, 1);
-  assert.strictEqual(long.children[0].getAttribute("colspan"), "5");
+  assert.strictEqual(long.children[0].getAttribute("colspan"), "4", "no From column: four columns");
 });
 
 test("the Tools table's column widths, its stacked actions, and the 132 px label column of step 2", () => {
@@ -286,7 +290,7 @@ test("a refused Install says why on the tool's row, announced once, not under th
   assert.strictEqual(reason(row(p, "eksctl")), NO_BOX);
   const line = refusedRow(row(p, "eksctl")).querySelector("div");
   assert.deepStrictEqual([line.getAttribute("role"), classes(line).includes("lib-warn")], ["alert", true]);
-  assert.strictEqual(refusedRow(row(p, "eksctl")).children[0].getAttribute("colspan"), "5");
+  assert.strictEqual(refusedRow(row(p, "eksctl")).children[0].getAttribute("colspan"), "4");
   assert.strictEqual(reason(row(p, "sops")), "");
   assert.strictEqual(p.el("library-err").textContent, "");
   assert.strictEqual(p.doc.activeElement, b);
@@ -591,7 +595,7 @@ test("Cancel stops the check: DELETE, no more polling, and the button has its ow
   await flow;
   assert.deepStrictEqual(deletes(L), ["/api/library/check/c1"]);
   assert.strictEqual(p.box.timers.length, 0);
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   assert.strictEqual(p.el("ask-ok").hidden, false, "the next dialog has its button");
 });
 
@@ -622,7 +626,7 @@ test("a check that ends while its dialog is open goes on to step 2 by itself", a
   await fire(p);
   const two = await asks(p, 3);
   assert.strictEqual(two.title, "Add ops-cli to the library?");
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   assert.strictEqual(p.box.timers.length, 0);
   assert.deepStrictEqual(deletes(L), []);
   cancel(p);
@@ -647,7 +651,7 @@ async function closedThenEnded(end) {
 test("ended ready behind a closed dialog: See the check result… opens step 2, and the label is then its own", async () => {
   const { p } = await closedThenEnded(ready());
   assert.strictEqual((await asks(p, 3)).title, "Add ops-cli to the library?");
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   closeX(p);
 });
 
@@ -658,7 +662,7 @@ test("ended refused: step 1 with the refusal under the address, the fingerprint 
   assert.strictEqual(p.el("ask-input").value, ADDR);
   assert.deepStrictEqual([addrHelp(p).textContent, classes(addrHelp(p)).includes("err")], [words, true]);
   assert.deepStrictEqual([fpNodes(p).input.value, fpHelp(p).textContent], [FP, FPHELP]);
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   closeX(p);
 });
 
@@ -679,7 +683,7 @@ test("a check that expired says so on step 1", async () => {
   const { p, L } = await closedThenEnded(gone);
   await asks(p, 3);
   assert.deepStrictEqual([addrHelp(p).textContent, p.el("ask-input").value], [words, ADDR]);
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   assert.deepStrictEqual(deletes(L), []);
   closeX(p);
 });
@@ -711,7 +715,7 @@ test("a page loaded again finds the check in the list and goes on with it", asyn
   await settle();
   await p.lex("loadLibrary")();
   await settle();
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…", "a result that was shown does not come back");
+  assert.strictEqual(headButton(p).textContent, "Add", "a result that was shown does not come back");
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -850,7 +854,7 @@ test("step 2: Cancel drops the check; × leaves it to expire and it does not com
   closeX(b.p);
   await b.flow;
   assert.deepStrictEqual(deletes(b.L), []);
-  assert.strictEqual(headButton(b.p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(b.p).textContent, "Add");
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1108,7 +1112,7 @@ test("a Cancel of a check that is gone lets it go", async () => {
   const { p, flow } = await toWait({ "DELETE /api/library/check/c1": refusal("This check has expired. Check the address again.", "check_expired", 410) });
   cancel(p);
   await flow;
-  assert.deepStrictEqual([p.el("library-err").textContent, headButton(p).textContent, p.box.timers.length], ["", "Add from somewhere else…", 0]);
+  assert.deepStrictEqual([p.el("library-err").textContent, headButton(p).textContent, p.box.timers.length], ["", "Add", 0]);
 });
 
 test("a Cancel on step 2 that fails keeps the result to be seen again", async () => {
@@ -1219,14 +1223,14 @@ test("step 2: the head button reads Checking… until the Add returns", async ()
   assert.strictEqual(headButton(p).textContent, "Checking…");
   release({ added: [] });
   await flow;
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
 });
 
 test("step 2: a refused add gives the head button its own words back", async () => {
   const { p, flow } = await toStep2(ready(), { "POST /api/library/add": refusal("CuliBox is installing another tool. Try again when it is done.", "busy", 429) });
   ok(p);
   await asks(p, 3);
-  assert.strictEqual(headButton(p).textContent, "Add from somewhere else…");
+  assert.strictEqual(headButton(p).textContent, "Add");
   cancel(p);
   await flow;
 });
@@ -1330,7 +1334,7 @@ test("while a Cancel is on its way the head is busy and off, not a button that d
   assert.deepStrictEqual(busy(), ["Checking…", true, true]);
   release(null);
   await flow;
-  assert.deepStrictEqual(busy(), ["Add from somewhere else…", false, false]);
+  assert.deepStrictEqual(busy(), ["Add", false, false]);
 });
 
 test("a Cancel that fails leaves the head open for the check again", async () => {

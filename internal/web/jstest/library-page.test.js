@@ -70,7 +70,7 @@ function page(over) {
   }, iconStubs(() => new Node("svg", doc)), over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["kitmenu.js", "accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, modal, askExtra, askBody, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
 }
 
@@ -209,17 +209,20 @@ test("no foot line: a host member in the answer draws nothing after the sections
   for (const view of [VIEW, { entries: ENTRIES }, { entries: ENTRIES, host: { skills: 1, mcp: 1 } }]) {
     const p = page({ api: async () => view });
     await p.lex("loadLibrary")();
-    assert.strictEqual(p.body.children.length, 5, "just the five sections: " + JSON.stringify(view.host));
+    // MCP, Skills, Tools, then one line for the empty Plugins and Program folders (UI simplify slice E).
+    assert.strictEqual(p.body.children.length, 4, "just the sections: " + JSON.stringify(view.host));
     assert.strictEqual(p.body.children.filter((n) => classes(n).includes("lib-foot")).length, 0);
   }
   assert.strictEqual(page().lex("typeof libpHostLine"), "undefined", "the function is gone");
 });
 
-test("an empty library draws all five sections with a zero count and no rows", async () => {
+// UI simplify slice E: the empty Skills, Plugins and Program folders are one line, not three empty tables.
+test("an empty library draws MCP servers and Tools with a zero count, one line for the other three, and no rows", async () => {
   for (const view of [{ entries: [] }, {}, null]) {
     const p = page({ api: async () => view });
     await p.lex("loadLibrary")();
-    assert.deepStrictEqual(p.body.children.map((s) => s.children[0].children[1].textContent), ["0", "0", "0", "0", "0"]);
+    assert.deepStrictEqual(p.body.children.map((s) => s.getAttribute("data-group")), ["mcp", "tools", "none"]);
+    assert.deepStrictEqual(p.body.children.slice(0, 2).map((s) => s.children[0].children[1].textContent), ["0", "0"]);
     assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 0);
   }
 });
@@ -260,7 +263,7 @@ test("a repaint replaces the page, it does not append to it", async () => {
   const p = page();
   await p.lex("loadLibrary")();
   await p.lex("loadLibrary")();
-  assert.strictEqual(p.body.children.length, 5, "the five sections (no foot line since R15)");
+  assert.strictEqual(p.body.children.length, 4, "the three tables and the empty kinds' line (no foot line since R15)");
   assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 8);
 });
 
@@ -284,8 +287,8 @@ test("settingsHeadSpec('library') is the design's copy, and its action runs libp
   assert.deepStrictEqual(settingsHeadSpec("library", {}), {
     title: "Library",
     desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
-    action: { id: "set-act-library", label: "Add from somewhere else…" },
-    more: [], // Q1's button is drawn only where the server wires it (library-host.test.js)
+    action: { id: "set-act-library", label: "Add" }, // one Add (UI simplify slice E)
+    more: [], // "from this machine" is in its menu, where the server wires it (library-host.test.js)
   });
   let started = 0;
   const ctx = vm.createContext({ document: {}, libpAddStart: () => { started++; } });
@@ -427,12 +430,12 @@ test("an app of the catalog is a read-only row in an Apps table, drawn only when
   const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
   const none = page();
   await none.lex("loadLibrary")();
-  assert.deepStrictEqual(none.body.querySelectorAll("section.sec").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools"]);
+  assert.deepStrictEqual(none.body.querySelectorAll("section.sec").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "tools", "none"]);
   const p = page({ api: async () => ({ entries: [app] }) });
   await p.lex("loadLibrary")();
   const secs = p.body.querySelectorAll("section.sec");
-  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "tools", "apps"]);
-  const rows = secs[5].querySelectorAll("tbody.crow");
+  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "tools", "apps", "none"]);
+  const rows = secs[2].querySelectorAll("tbody.crow");
   assert.strictEqual(rows.length, 1);
   assert.ok(rows[0].textContent.includes("weekly") && rows[0].textContent.includes("Turn on from the project's Apps block"));
 });
@@ -444,7 +447,7 @@ test("an app row's action is a link to the project's Apps block; no View, no Rem
   const opened = [];
   const p = page({ api: async () => ({ entries: [app] }), pfappOpenFromLibrary: (e) => { opened.push(e.name + ":" + e.on_in.join(",")); return Promise.resolve("opened"); } });
   await p.lex("loadLibrary")();
-  const row = p.body.querySelectorAll("section.sec")[5].querySelectorAll("tbody.crow")[0];
+  const row = p.body.querySelector('section[data-group="apps"]').querySelectorAll("tbody.crow")[0];
   const btns = row.querySelectorAll("button");
   assert.strictEqual(btns.length, 1, "the link only: no View, no Remove");
   assert.strictEqual(btns[0].textContent, "Turn on from the project's Apps block");
@@ -474,7 +477,7 @@ test("an app row gets F3's Create a project for this app after its link, once th
   });
   await p.lex("loadLibrary")();
   assert.deepStrictEqual(order, ["library", "catalog:fresh", "offer:weekly:read"], "read fresh each time: which projects fit moves with them");
-  const row = p.body.querySelectorAll("section.sec")[5].querySelectorAll("tbody.crow")[0];
+  const row = p.body.querySelector('section[data-group="apps"]').querySelectorAll("tbody.crow")[0];
   assert.deepStrictEqual(row.querySelectorAll("button").map((b) => b.textContent), ["Turn on from the project's Apps block", "Create a project for this app"]);
   // With no app in the Library, the catalog is not asked for.
   const q = page({ api: async () => ({ entries: [] }), pfappLoadCatalog: async () => { throw new Error("not asked"); } });
@@ -488,9 +491,9 @@ test("an app row's actions are a stacking group that may wrap; the desktop CSS g
   const mcp = { name: "grafana", kind: "mcp", origin: "shipped", description: "Dashboards", source: { type: "image" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
   const p = page({ api: async () => ({ entries: [app, mcp] }), pfappLoadCatalog: async () => {} });
   await p.lex("loadLibrary")();
-  const act = (g) => p.body.querySelectorAll("section.sec")[g].querySelectorAll("tbody.crow")[0].querySelectorAll(".ent-act")[0];
-  assert.ok(String(act(5).className).split(" ").includes("lib-act-app"), "the app row's group is marked");
-  assert.ok(!String(act(0).className).split(" ").includes("lib-act-app"), "an MCP row's is not");
+  const act = (g) => p.body.querySelector('section[data-group="' + g + '"]').querySelectorAll("tbody.crow")[0].querySelectorAll(".ent-act")[0];
+  assert.ok(String(act("apps").className).split(" ").includes("lib-act-app"), "the app row's group is marked");
+  assert.ok(!String(act("mcp").className).split(" ").includes("lib-act-app"), "an MCP row's is not");
   const L = P + " #library";
   const g = decls(DESK, L + " .ctab .ent-act.lib-act-app");
   assert.strictEqual(g.get("flex-direction"), "column");
@@ -716,7 +719,7 @@ test("Add to library posts the check id and the skill, then reloads the page's l
   await flow;
   assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]]);
   assert.deepStrictEqual(L.calls[1][2], { check: "c1", skills: ["incident-notes"] });
-  assert.strictEqual(p.body.children.length, 5, "the list was painted again (five sections)");
+  assert.strictEqual(p.body.children.length, 4, "the list was painted again");
 });
 
 test("several skills: title Add skills to the library?, a tick per skill (a taken one off and disabled with its line), Add N skills follows the ticks, only ticked names are sent", async () => {
@@ -1158,7 +1161,7 @@ test("a partial add (the error carries added) reloads the list before the words,
   const kids = again.input.parent.children;
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, words);
-  assert.strictEqual(p.body.children.length, 5, "the page was painted from the reload (five sections)");
+  assert.strictEqual(p.body.children.length, 4, "the page was painted from the reload");
   answer(again, "cancel");
   await flow;
 });
@@ -1466,16 +1469,20 @@ test("one muted line under the MCP servers head (W7) when the update service is 
   const sec = (p, i) => p.body.children[i];
   const p = updPage(UPD_VIEW);
   await p.lex("loadLibrary")();
-  assert.deepStrictEqual(sec(p, 0).children.map((n) => n.tag), ["div", "p", "table"]);
-  assert.strictEqual(sec(p, 0).children[1].className, "lib-headnote");
-  assert.strictEqual(sec(p, 0).children[1].textContent, "Servers from CuliBox are updated with CuliBox.");
+  // Every MCP server here is CuliBox's: the head says it, and W7's line is not said a second time (UI simplify slice E).
+  assert.deepStrictEqual(sec(p, 0).children.map((n) => n.tag), ["div", "table"]);
+  assert.match(sec(p, 0).children[0].textContent, /From CuliBox, updated with it/);
+  const mine = updPage(updView([ENTRIES[0], ENTRIES[4]], { on: true, offers: 0 }));
+  await mine.lex("loadLibrary")();
+  assert.strictEqual(sec(mine, 0).children[1].className, "lib-headnote");
+  assert.strictEqual(sec(mine, 0).children[1].textContent, "Servers from CuliBox are updated with CuliBox.");
   assert.deepStrictEqual(sec(p, 1).children.map((n) => n.tag), ["div", "table"], "the check is on: no line under Skills");
   const off = updPage(updView([ENTRIES[0], UPD.back], { on: false, offers: 0 }));
   await off.lex("loadLibrary")();
   assert.deepStrictEqual(sec(off, 1).children.map((n) => n.tag), ["div", "p", "table"]);
   assert.strictEqual(sec(off, 1).children[1].className, "lib-headnote");
   assert.strictEqual(sec(off, 1).children[1].textContent, "Updates are not checked. It is turned off in config.json.");
-  assert.strictEqual(sec(off, 0).children[1].textContent, "Servers from CuliBox are updated with CuliBox.");
+  assert.deepStrictEqual(sec(off, 0).children.map((n) => n.tag), ["div", "table"], "said in the head instead");
   // No update service (the 1a page): neither line.
   const bare = updPage(VIEW);
   await bare.lex("loadLibrary")();
