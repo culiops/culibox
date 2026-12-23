@@ -776,3 +776,254 @@ func TestMoveManyChats(t *testing.T) {
 	}
 	m.wantAllMoved()
 }
+
+// at runs f once, at the first step of that name.
+func at(t *testing.T, step string, f func()) {
+	t.Helper()
+	setFS(t, func() {})
+	chatFS.step = func(s string) {
+		if s == step {
+			chatFS.step = nil
+			f()
+		}
+	}
+}
+
+// A writer nobody knows of appends after the copy has its name: the source
+// stays, the copy goes, and each line is there and counted once.
+func TestMoveSourceWrittenAfterPublish(t *testing.T) {
+	m := newMover(t)
+	otherDisk(t)
+	rel := "projects/-p/" + chatA + ".jsonl"
+	m.say(rel, chatA, 2)
+	at(t, "published", func() { m.say(rel, chatA, 1) })
+	wantCounts(t, m.run(), 0, 1)
+	if got := chatFiles(t, m.src); !reflect.DeepEqual(got, m.want) {
+		t.Fatalf("account folder = %q, want %q", got, m.want)
+	}
+	if got := chatFiles(t, m.dst); len(got) != 0 {
+		t.Fatalf("left at the target: %q", got)
+	}
+	m.wantTotal()
+	wantCounts(t, m.run(), 1, 0)
+	m.wantAllMoved()
+	m.wantTotal()
+}
+
+// Both sides written after the copy has its name: neither may go.
+func TestMoveBothWrittenAfterPublish(t *testing.T) {
+	m := newMover(t)
+	otherDisk(t)
+	rel := "projects/-p/" + chatA + ".jsonl"
+	m.say(rel, chatA, 2)
+	old := m.want[rel]
+	at(t, "published", func() {
+		writeNote(t, filepath.Join(m.src, rel), old+"at the source\n")
+		writeNote(t, filepath.Join(m.dst, rel), old+"at the target\n")
+	})
+	wantCounts(t, m.run(), 0, 0, "-p/"+chatA+".jsonl")
+	if a, b := readStr(t, filepath.Join(m.src, rel)), readStr(t, filepath.Join(m.dst, rel)); a != old+"at the source\n" || b != old+"at the target\n" {
+		t.Fatalf("source %q, target %q", a, b)
+	}
+	m.wantTotal()
+}
+
+func TestMoveSourceWrittenWhileFinishing(t *testing.T) {
+	m := newMover(t)
+	rel := "projects/-p/" + chatA + ".jsonl"
+	m.say(rel, chatA, 2)
+	writeNote(t, filepath.Join(m.dst, rel), m.want[rel])
+	at(t, "target synced", func() { m.say(rel, chatA, 1) })
+	wantCounts(t, m.run(), 0, 1)
+	if got := fileBytes(t, filepath.Join(m.src, rel)); string(got) != m.want[rel] {
+		t.Fatalf("source = %q, want %q", got, m.want[rel])
+	}
+}
+
+// The source is gone when it is to be removed: the target is the only copy.
+func TestMoveSourceVanishes(t *testing.T) {
+	for _, step := range []string{"linked", "published"} {
+		t.Run(step, func(t *testing.T) {
+			m := newMover(t)
+			if step == "published" {
+				otherDisk(t)
+			}
+			rel := "projects/-p/" + chatA + ".jsonl"
+			m.say(rel, chatA, 2)
+			at(t, step, func() {
+				if err := os.Remove(filepath.Join(m.src, rel)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			r, err := m.s.MoveHostChats(context.Background(), nil, m.hooks())
+			if got := chatFiles(t, m.dst); !reflect.DeepEqual(got, m.want) {
+				t.Fatalf("default folder = %q (%v)", got, err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCounts(t, r, 1, 0)
+			m.wantTotal()
+		})
+	}
+}
+
+// The source cannot be removed on two disks, and holds something else by then:
+// the copy is the only one with the old lines.
+func TestMoveUndoKeepsTheOnlyCopy(t *testing.T) {
+	m := newMover(t)
+	otherDisk(t)
+	rel := "projects/-p/" + chatA + ".jsonl"
+	m.say(rel, chatA, 2)
+	old := m.want[rel]
+	at(t, "published", func() { writeNote(t, filepath.Join(m.src, rel), "x\n") })
+	wantCounts(t, m.run(), 0, 0, "-p/"+chatA+".jsonl")
+	if got := readStr(t, filepath.Join(m.dst, rel)); got != old {
+		t.Fatalf("target = %q, want %q", got, old)
+	}
+	if got := readStr(t, filepath.Join(m.src, rel)); got != "x\n" {
+		t.Fatalf("source = %q", got)
+	}
+}
+
+// Where the rename can replace a name, one taken while the offsets were
+// carried is still seen, and its own usage is counted from the start.
+func TestMoveNameTakenDuringTheCarry(t *testing.T) {
+	for _, disk := range []string{"one disk", "two disks"} {
+		seen := 0
+		for n := 1; ; n++ {
+			m := newMover(t)
+			setFS(t, func() {})
+			if disk == "two disks" {
+				otherDisk(t)
+				chatFS.name = unix.Renameat
+			}
+			rel := "projects/-p/" + chatA + ".jsonl"
+			m.say(rel, chatA, 1)
+			mine := m.want[rel]
+			m.say(rel, chatA, 3) // what the default account has there, all different
+			theirs := strings.TrimPrefix(m.want[rel], mine)
+			writeNote(t, filepath.Join(m.src, rel), mine)
+			carries := 0
+			chatFS.step = func(s string) {
+				if s != "carried" {
+					return
+				}
+				if carries++; carries == n {
+					writeNote(t, filepath.Join(m.dst, rel), theirs)
+				}
+			}
+			r := m.run()
+			if carries < n {
+				break // the move was over before
+			}
+			seen++
+			wantCounts(t, r, 0, 0, "-p/"+chatA+".jsonl")
+			if got := readStr(t, filepath.Join(m.dst, rel)); got != theirs {
+				t.Fatalf("%s, carry %d: target = %q, want %q", disk, n, got, theirs)
+			}
+			if got := readStr(t, filepath.Join(m.src, rel)); got != mine {
+				t.Fatalf("%s, carry %d: source = %q", disk, n, got)
+			}
+			m.wantTotal()
+		}
+		if want := map[string]int{"one disk": 1, "two disks": 3}[disk]; seen < want {
+			t.Fatalf("%s: the name was taken at %d carries, want at least %d", disk, seen, want)
+		}
+	}
+}
+
+// On a disk that ignores letter case the target can have the project under
+// another case: usage is keyed by the name a pass will list.
+func TestMoveKeysByTheListedName(t *testing.T) {
+	m := newMover(t)
+	m.say("projects/-p/"+chatA+".jsonl", chatA, 1)
+	mustDir(t, filepath.Join(m.dst, "projects/-p"))
+	setFS(t, func() {
+		list := chatFS.list
+		chatFS.list = func(d folder) ([]string, error) {
+			l, err := list(d)
+			if d.path == filepath.Join(m.dst, "projects") {
+				for i := range l {
+					l[i] = strings.ToUpper(l[i])
+				}
+			}
+			return l, err
+		}
+	})
+	var to string
+	h := m.hooks()
+	h.Paused = func(ctx context.Context, fn func(func(from, to string) error) error) error {
+		return fn(func(_, t string) error { to = t; return nil })
+	}
+	if _, err := m.s.MoveHostChats(context.Background(), nil, h); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(m.dst, "projects/-P", chatA+".jsonl"); to != want {
+		t.Fatalf("carried to %s, want %s", to, want)
+	}
+	m.wantAllMoved()
+}
+
+// The target must be on disk before the source goes, its content included.
+func TestMoveFinishSyncsTheTargetFile(t *testing.T) {
+	m := newMover(t)
+	rel := "projects/-p/" + chatA + ".jsonl"
+	m.say(rel, chatA, 1)
+	writeNote(t, filepath.Join(m.dst, rel), m.want[rel])
+	setFS(t, func() {
+		chatFS.sync = func(f *os.File) error {
+			if strings.HasSuffix(f.Name(), ".jsonl") {
+				return unix.EIO
+			}
+			return f.Sync()
+		}
+	})
+	if _, err := m.s.MoveHostChats(context.Background(), nil, m.hooks()); !errors.Is(err, unix.EIO) {
+		t.Errorf("err = %v, want the failed sync", err)
+	}
+	if got := fileBytes(t, filepath.Join(m.src, rel)); string(got) != m.want[rel] {
+		t.Fatalf("source = %q", got)
+	}
+}
+
+// The account's own projects, or file-history, is a link: nothing is read
+// through it, and the result says so.
+func TestMoveFromLinkedAccountFolders(t *testing.T) {
+	m := newMover(t)
+	out := t.TempDir()
+	writeNote(t, filepath.Join(out, "-p", chatA+".jsonl"), "outside\n")
+	if err := os.RemoveAll(filepath.Join(m.src, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"projects", "file-history"} {
+		if err := os.Symlink(out, filepath.Join(m.src, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCounts(t, m.run(), 0, 0, "projects")
+	os.Remove(filepath.Join(m.src, "projects"))
+	m.say("projects/-p/"+chatA+".jsonl", chatA, 1)
+	wantCounts(t, m.run(), 1, 0, "file-history")
+	if got := files(t, out); len(got) != 1 {
+		t.Fatalf("outside = %q", got)
+	}
+}
+
+// ~/.claude/projects is the person's own link: the moved history is counted
+// once, and what is written there later is counted too.
+func TestMoveIntoLinkedProjectsKeepsCounting(t *testing.T) {
+	m := newMover(t)
+	real := t.TempDir()
+	if err := os.Symlink(real, filepath.Join(m.dst, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	m.chat("-p", chatA)
+	wantCounts(t, m.run(), 1, 0)
+	m.wantTotal()
+	src := m.src
+	m.src = m.dst // the next line is written where the chat is now
+	m.say("projects/-p/"+chatA+".jsonl", chatA, 1)
+	m.src = src
+	m.wantTotal()
+}

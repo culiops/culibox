@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -55,14 +56,26 @@ var chatIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-
 var chatFS = struct {
 	link   func(fromfd int, from string, tofd int, to string) error
 	rename func(fromfd int, from string, tofd int, to string) error
-	out    func(*os.File) io.Writer
-	step   func(string)
+	// name gives a finished copy its name in its folder.
+	name func(fromfd int, from string, tofd int, to string) error
+	out  func(*os.File) io.Writer
+	sync func(*os.File) error
+	list func(folder) ([]string, error)
+	step func(string)
 }{
 	link: func(fromfd int, from string, tofd int, to string) error {
 		return unix.Linkat(fromfd, from, tofd, to, 0)
 	},
 	rename: renamex.NoReplace,
+	name:   renamex.NoReplace,
 	out:    func(f *os.File) io.Writer { return f },
+	sync:   (*os.File).Sync,
+	list: func(d folder) ([]string, error) {
+		if _, err := d.f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		return d.f.Readdirnames(-1)
+	},
 }
 
 func chatStep(name string) {
@@ -131,8 +144,11 @@ func (s *Store) MoveHostChats(ctx context.Context, only []string, h MoveHooks) (
 	root := folder{f, dir}
 	defer root.close()
 	src, err := root.open(projectsDir)
-	if errors.Is(err, fs.ErrNotExist) || notFolder(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return CombineResult{}, nil
+	}
+	if notFolder(err) { // a link, most likely: not followed, but not silent
+		return CombineResult{Taken: []string{projectsDir}}, nil
 	}
 	if err != nil {
 		return CombineResult{}, err
@@ -143,7 +159,9 @@ func (s *Store) MoveHostChats(ctx context.Context, only []string, h MoveHooks) (
 	m := &chatMover{s: s, ctx: ctx, h: h, only: only, src: src,
 		tmp: chatTmpPrefix + hex.EncodeToString(sum[:4]) + "-"}
 	defer m.close()
-	if m.srcHist, err = root.open(historyDir); err != nil && !errors.Is(err, fs.ErrNotExist) && !notFolder(err) {
+	if m.srcHist, err = root.open(historyDir); notFolder(err) {
+		m.taken(historyDir)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return CombineResult{}, err
 	}
 	err = m.run()
@@ -489,12 +507,13 @@ func renameFolder(src, dst folder, name string, move func(from, to string) error
 	if err := move(src.key(name), dst.key(name)); err != nil {
 		return err
 	}
-	err := chatFS.rename(src.fd(), name, dst.fd(), name)
-	if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) || needsCopy(err) {
-		return errSlow
-	}
-	if err != nil {
-		return fmt.Errorf("moving its folder: %w", err)
+	if err := chatFS.rename(src.fd(), name, dst.fd(), name); err != nil {
+		if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) || needsCopy(err) {
+			err = errSlow
+		} else {
+			err = fmt.Errorf("moving its folder: %w", err)
+		}
+		return cmp.Or(forget(dst, name, move), err)
 	}
 	chatStep("folder renamed")
 	return nil
@@ -604,20 +623,14 @@ func (m *chatMover) one(busy func(InUse) bool, src, dst folder, name, label stri
 // file moves one regular file that look found st and state for.
 func (m *chatMover) file(busy func(InUse) bool, src, dst folder, name string, st unix.Stat_t, state nameState) error {
 	if state == nameOurs {
-		// Its offsets were carried before it got its name at the target.
+		// Its offsets were carried before it got its name at the target. The
+		// target may be the person's own by now: whatever fails, it stays.
 		return m.paused(busy, func(func(from, to string) error) error {
-			if now, err := src.lstat(name); err != nil || changed(st, now) {
-				return errors.Join(errChanged, err)
-			}
-			if to, err := dst.lstat(name); err != nil || !isType(to, unix.S_IFREG) || to.Size < st.Size {
-				return errors.Join(errChanged, err)
-			}
-			if err := dst.f.Sync(); err != nil {
+			if err := saved(dst, name); err != nil {
 				return err
 			}
-			err := src.unlink(name)
-			chatStep("source removed")
-			return err
+			chatStep("target synced")
+			return removeSource(src, dst, name, st)
 		})
 	}
 	err := m.paused(busy, func(move func(from, to string) error) error { return linkFile(src, dst, name, move) })
@@ -649,28 +662,102 @@ func linkFile(src, dst folder, name string, move func(from, to string) error) er
 	if err := move(src.key(name), dst.key(name)); err != nil {
 		return err
 	}
-	err := chatFS.link(src.fd(), name, dst.fd(), name)
-	if errors.Is(err, unix.EEXIST) {
-		return errTaken
-	}
-	if needsCopy(err) {
-		return errSlow
-	}
-	if err != nil {
-		return fmt.Errorf("linking it at the target: %w", err)
+	if err := chatFS.link(src.fd(), name, dst.fd(), name); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			err = errTaken
+		} else if needsCopy(err) {
+			err = errSlow
+		} else {
+			err = fmt.Errorf("linking it at the target: %w", err)
+		}
+		return cmp.Or(forget(dst, name, move), err)
 	}
 	chatStep("linked")
-	return dropSource(src, dst, name)
+	st, err := dst.lstat(name)
+	if err != nil {
+		return err
+	}
+	return finish(src, dst, name, st, move)
 }
 
-// dropSource removes the source of a file that just got its name at the
-// target. When it cannot, the target goes again: under two names the usage of
-// what is written next would count twice.
-func dropSource(src, dst folder, name string) error {
-	if err := src.unlink(name); err != nil {
-		return errors.Join(fmt.Errorf("removing it from the account folder: %w", err), dst.unlink(name))
+// finish removes the source of a file that just got its name at the target.
+// When it cannot, the new name goes again: under two names the usage of what is
+// written next would count twice.
+func finish(src, dst folder, name string, st unix.Stat_t, move func(from, to string) error) error {
+	if err := removeSource(src, dst, name, st); err != nil {
+		return undo(src, dst, name, err, move)
+	}
+	return nil
+}
+
+// removeSource removes the source, if it is still what the target holds: the
+// very same file, or unchanged since st, when it was copied or compared. A
+// source that is gone is done too: the target is the only copy. What is written
+// between this check and the unlink, some microseconds, is not seen.
+func removeSource(src, dst folder, name string, st unix.Stat_t) error {
+	now, err := src.lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	to, err := dst.lstat(name)
+	if err != nil {
+		return errors.Join(errChanged, err)
+	}
+	if !sameFile(now, to) && (changed(st, now) || !isType(to, unix.S_IFREG) || to.Size < st.Size) {
+		return errChanged
+	}
+	if err := src.unlink(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing it from the account folder: %w", err)
 	}
 	chatStep("source removed")
+	return nil
+}
+
+// undo takes the name just given at the target away again, because of cause,
+// and with it the offsets carried there. Only while the source holds all the
+// target does: else each has bytes the other lacks and both stay, as two files
+// whose usage counts apart from here on.
+func undo(src, dst folder, name string, cause error, move func(from, to string) error) error {
+	// ctx may be what ended; this must be answered all the same.
+	_, state, err := look(context.Background(), dst, src, name)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if state != nameOurs {
+		if waits(cause) {
+			return errTaken
+		}
+		return cause
+	}
+	if err := dst.unlink(name); err != nil {
+		return errors.Join(cause, err)
+	}
+	return errors.Join(cause, forget(dst, name, move))
+}
+
+// forget drops the offsets carried to a name that did not come to hold our
+// file, so what is there, or comes there, is counted from its start. It is a
+// carry from a name that never has any.
+func forget(dst folder, name string, move func(from, to string) error) error {
+	return move(dst.key(chatTmpPrefix), dst.key(name))
+}
+
+// saved puts a finished file and its name on disk.
+func saved(d folder, name string) error {
+	f, _, err := d.openFile(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := chatFS.sync(f); err != nil {
+		return fmt.Errorf("saving the target: %w", err)
+	}
+	if err := chatFS.sync(d.f); err != nil {
+		return fmt.Errorf("saving the target folder: %w", err)
+	}
 	return nil
 }
 
@@ -749,27 +836,36 @@ func publish(src, dst folder, tmp, name string, st unix.Stat_t, move func(from, 
 	if now, err := src.lstat(name); err != nil || changed(st, now) {
 		return errors.Join(errChanged, err)
 	}
-	if has, err := dst.has(name); err != nil { // for NoReplace's fallback
+	if has, err := dst.has(name); err != nil {
 		return err
 	} else if has {
-		return errTaken
+		return errTaken // since the look; its own offsets must not be replaced
 	}
 	if err := move(src.key(name), dst.key(name)); err != nil {
 		return err
 	}
-	err := renamex.NoReplace(dst.fd(), tmp, dst.fd(), name)
-	if errors.Is(err, unix.EEXIST) {
-		return errTaken
+	// Again, for NoReplace's fallback: the carry can take a while.
+	has, err := dst.has(name)
+	if err == nil && has {
+		err = errTaken
+	}
+	if err == nil {
+		err = chatFS.name(dst.fd(), tmp, dst.fd(), name)
+		if errors.Is(err, unix.EEXIST) {
+			err = errTaken
+		} else if err != nil {
+			err = fmt.Errorf("naming the copy: %w", err)
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("naming the copy: %w", err)
+		return cmp.Or(forget(dst, name, move), err)
 	}
 	chatStep("published")
 	// The new name must be on disk before the only other copy goes.
-	if err := dst.f.Sync(); err != nil {
-		return errors.Join(fmt.Errorf("saving the target folder: %w", err), dst.unlink(name))
+	if err := chatFS.sync(dst.f); err != nil {
+		return undo(src, dst, name, fmt.Errorf("saving the target folder: %w", err), move)
 	}
-	return dropSource(src, dst, name)
+	return finish(src, dst, name, st, move)
 }
 
 // target opens the folder name in d, made 0700 when missing, and removes what
@@ -795,7 +891,27 @@ func (m *chatMover) target(d folder, name string) (folder, error) {
 			_ = t.unlink(n)
 		}
 	}
+	listed, err := d.names()
+	if err != nil {
+		t.close()
+		return folder{}, err
+	}
+	t.path = d.key(listedAs(listed, name))
 	return t, nil
+}
+
+// listedAs is name as its folder lists it. A disk that ignores letter case
+// opens a folder made under another case, and a usage pass keys what is in it
+// by the name it lists.
+func listedAs(names []string, name string) string {
+	if !slices.Contains(names, name) {
+		for _, n := range names {
+			if strings.EqualFold(n, name) {
+				return n
+			}
+		}
+	}
+	return name
 }
 
 // openDefaultFolder opens sub of the default config dir, made 0700 when
@@ -853,7 +969,7 @@ func look(ctx context.Context, src, dst folder, name string) (unix.Stat_t, nameS
 	if !isType(to, unix.S_IFREG) || to.Size < st.Size {
 		return st, nameStays, nil
 	}
-	if to.Dev == st.Dev && to.Ino == st.Ino {
+	if sameFile(st, to) {
 		if st.Nlink < 2 {
 			return st, nameStays, nil // one name seen twice: removing it would lose the file
 		}
@@ -933,10 +1049,7 @@ func (d folder) close() {
 }
 
 func (d folder) names() ([]string, error) {
-	if _, err := d.f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	l, err := d.f.Readdirnames(-1)
+	l, err := chatFS.list(d)
 	slices.Sort(l)
 	return l, err
 }
@@ -995,12 +1108,14 @@ func (d folder) unlink(name string) error {
 
 func isType(st unix.Stat_t, t uint32) bool { return uint32(st.Mode)&unix.S_IFMT == t }
 
+func sameFile(a, b unix.Stat_t) bool { return a.Dev == b.Dev && a.Ino == b.Ino }
+
 // changed reports whether a is not the file, or not the content, b is.
 func changed(a, b unix.Stat_t) bool {
-	return a.Dev != b.Dev || a.Ino != b.Ino || a.Size != b.Size || a.Mtim != b.Mtim
+	return !sameFile(a, b) || a.Size != b.Size || a.Mtim != b.Mtim
 }
 
 func sameFolder(a, b folder) bool {
 	var sa, sb unix.Stat_t
-	return unix.Fstat(a.fd(), &sa) == nil && unix.Fstat(b.fd(), &sb) == nil && sa.Dev == sb.Dev && sa.Ino == sb.Ino
+	return unix.Fstat(a.fd(), &sa) == nil && unix.Fstat(b.fd(), &sb) == nil && sameFile(sa, sb)
 }
