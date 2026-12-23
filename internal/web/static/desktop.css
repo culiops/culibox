@@ -2151,6 +2151,7 @@
   #spawn-opt-notes .so-warn { color: var(--amber); }
   /* Change opened: one grid of labels (90px) and controls, as in the mockup. */
   #spawn.opts-open > #spawn-name-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 6px 12px; grid-column: 1 / -1; }
+  #spawn.opts-open > #spawn-name-row > label { white-space: nowrap; }
   #spawn.opts-open > #effort-row { grid-column: 1 / -1; }
   #spawn #effort-row > label { display: none; }
   #spawn.opts-open > :is(#effort-row, #spawn-adv, #spawn-replies-row) { margin-top: -4px; }

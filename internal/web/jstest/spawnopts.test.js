@@ -159,7 +159,11 @@ test("the line is drawn as text with the values standing out, and Change opens a
   const btn = t.els["spawn-opts-btn"];
   assert.deepStrictEqual([btn.textContent, btn.getAttribute("aria-expanded")], ["Change", "false"]);
   t.ctx.initSpawnOpts();
+  const seen = [];
+  for (const id of ["spawn-opts", "spawn-adv", "effort-row"]) { t.els[id].getClientRects = () => [1]; t.els[id].scrollIntoView = () => seen.push(id); }
+  for (const id of ["spawn-opt-notes", "spawn-replies-row"]) t.els[id].getClientRects = () => [];
   btn.click();
+  assert.deepStrictEqual(seen, ["spawn-adv", "spawn-opts"], "the last row comes on screen, then the line above them");
   assert.ok(t.form.classList.contains("opts-open"));
   assert.deepStrictEqual([btn.textContent, btn.getAttribute("aria-expanded")], ["Hide options", "true"]);
   assert.strictEqual(t.els["spawn-opts-line"].textContent, "For this session only", "the controls say the values now");

@@ -134,6 +134,18 @@ function spawnOptsOpen(on) {
   form.classList.toggle("opts-open", on);
   paintSpawnOpts();
 }
+// spawnOptsToggle: the button. What it opened comes on screen: the rows' end first, then their top line, which wins when both do not fit.
+function spawnOptsToggle() {
+  spawnOptsOpen(!spawnOptsIsOpen());
+  if (!spawnOptsIsOpen()) return;
+  for (const id of ["spawn-opt-notes", "spawn-replies-row", "spawn-adv", "effort-row", "spawn-name-row"]) {
+    const n = $(id);
+    if (n.hidden || !n.getClientRects().length) continue;
+    n.scrollIntoView({ block: "nearest" });
+    break;
+  }
+  $("spawn-opts").scrollIntoView({ block: "nearest" });
+}
 function spawnOptsReset() { $("spawn").classList.toggle("opts-open", false); }
 
 // spawnOptsFocusCustom: the typed-id field that holds Start.
@@ -147,7 +159,7 @@ function spawnOptsFocusCustom() {
 }
 
 function initSpawnOpts() {
-  $("spawn-opts-btn").onclick = () => spawnOptsOpen(!spawnOptsIsOpen());
+  $("spawn-opts-btn").onclick = spawnOptsToggle;
   for (const type of ["input", "change", "click"]) $("spawn").addEventListener(type, paintSpawnOpts);
   // A window that crosses the phone edge with the dialog open: each layout has its own order, button and footer.
   if (typeof mobileMediaQuery === "function" && window.matchMedia) window.matchMedia(mobileMediaQuery()).addEventListener("change", paintSpawnChrome);
