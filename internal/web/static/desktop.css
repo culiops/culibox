@@ -2441,8 +2441,7 @@
      than run out of the page. */
   #page-host > #settings-modal.as-page > .dbd > .set-head,
   #page-host > #settings-modal.as-page #pfv .pfv-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-6) 0 var(--sp-5); }
-  /* #397: "One-click starts" above the page head: one quiet line, the select at the kit's control height. */
-  #page-host > #settings-modal.as-page #pfv #pfv-oneclick { padding: var(--sp-4) 0 var(--sp-3); border-bottom: 1px solid var(--border); }
+  /* #397: the "Desk button" row of Desk's page: the select at the kit's control height, the amber line for a deleted project under it. */
   #page-host > #settings-modal.as-page #pfv #pfv-oneclick .desk-oneclick-sel { flex: 0 1 240px; height: var(--h-ctl); }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-head-text,
   #page-host > #settings-modal.as-page #pfv .pfv-head-main { flex: 1 1 240px; min-width: 0; }

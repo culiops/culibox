@@ -2016,6 +2016,81 @@ test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy par
   assert.strictEqual(field(t, "mode-copy"), undefined);
 });
 
+// UI simplify U11: what one click on Desk starts is a row of Desk's page; it was above every project.
+const DESK_DOC = { name: "desk", bin: "claude", runtime: "box", default_cwd: "/home/you/culibox", rev: "d1" };
+const DESK_STATE = { path: "/home/you/culibox", state: "ours", reason: "", profile: "desk", one_click_profile: "desk" };
+// deskPage: the page with Desk's own profile, and /api/desk answered with `state` (null: not read yet).
+function deskPage(state) {
+  const t = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  t.box.docs.desk = DESK_DOC;
+  t.box.drawerDesktop = () => true;
+  const real = t.box.api;
+  t.desk = { now: state, puts: [], fail: null };
+  t.box.api = async (p, o) => {
+    if (!p.startsWith("/api/desk")) return real(p, o);
+    if (t.desk.fail) throw t.desk.fail;
+    if (o && o.method === "PUT") {
+      const b = JSON.parse(o.body);
+      t.desk.puts.push([p, b]);
+      t.desk.now = Object.assign({}, t.desk.now, { one_click_profile: b.profile || "desk" });
+    }
+    return t.desk.now;
+  };
+  t.run("dkReady = true");
+  t.run("dkDesk = " + JSON.stringify(state));
+  t.box.dkPaint = () => t.box.dkPaintSettings(); // the buttons of the sidebar are not on this page
+  return t;
+}
+const deskSel = (t) => t.els["pfv-in"].all((n) => n.tag === "select" && n.getAttribute("aria-label") === "What the Desk button starts")[0];
+
+test("Desk's page has the Desk button row after Folder, with today's choices; no other project's page has the setting", async () => {
+  const t = deskPage(DESK_STATE);
+  await t.box.pfvShow("aws-ops");
+  assert.strictEqual(deskSel(t), undefined);
+  assert.ok(!t.els["pfv-in"].textContent.includes("One-click"), "nothing above another project");
+  await t.box.pfvShow("desk");
+  assert.deepStrictEqual(labelNames(t.els["pfv-in"]), ["Folder", "Desk button", "Access", "Claude login", "More settings"]);
+  const row = blockOf(t, "deskbtn");
+  assert.deepStrictEqual(deskSel(t).children.map((o) => o.textContent), ["desk (Desk)", "claude", "aws-ops", "infra-terraform", "runbook-host"]);
+  assert.strictEqual(deskSel(t).value, "desk");
+  assert.deepStrictEqual(texts(row, "pfv-sub"), ["What one click on the Desk button starts: Desk, unless you pick another project."]);
+  assert.strictEqual(byText(row, "button", "Edit").length, 0, "the select is the control");
+  assert.strictEqual(byCls(row, "desk-oneclick-gap")[0].hidden, true);
+});
+
+test("the Desk button row saves on a pick, keeps the keyboard on the select, and says a deleted project", async () => {
+  const t = deskPage(Object.assign({}, DESK_STATE, { one_click_profile: "gone" }));
+  await t.box.pfvShow("desk");
+  const gap = () => byCls(blockOf(t, "deskbtn"), "desk-oneclick-gap")[0];
+  assert.deepStrictEqual([gap().hidden, gap().textContent], [false, "One-click start gone no longer exists; choose another"]);
+  const sel = deskSel(t);
+  sel.focus();
+  sel.value = "aws-ops";
+  for (const f of sel.handlers.change) f();
+  await settle();
+  assert.deepStrictEqual(t.desk.puts, [["/api/desk/one-click", { profile: "aws-ops" }]]);
+  assert.notStrictEqual(deskSel(t), sel, "the row is drawn again from the answer");
+  assert.strictEqual(deskSel(t).value, "aws-ops");
+  assert.strictEqual(Node.focused, deskSel(t));
+  assert.strictEqual(gap().hidden, true);
+  assert.deepStrictEqual(t.box.toasts, [["The Desk button now starts aws-ops.", ""]]);
+});
+
+test("a Desk that could not be read says so in its row, with Try again; one still being read says that", async () => {
+  const t = deskPage(null);
+  await t.box.pfvShow("desk");
+  assert.match(blockOf(t, "deskbtn").textContent, /Reading…/);
+  t.desk.fail = Object.assign(new Error("bad gateway"), { status: 502 });
+  await t.box.dkRefresh();
+  assert.match(blockOf(t, "deskbtn").textContent, /Could not read what it starts\./);
+  assert.strictEqual(deskSel(t), undefined, "no choice that may be wrong");
+  t.desk.fail = null;
+  t.desk.now = DESK_STATE;
+  byText(blockOf(t, "deskbtn"), "button", "Try again")[0].click();
+  await settle();
+  assert.strictEqual(deskSel(t).value, "desk");
+});
+
 test("Never run on Host is More settings' checkbox: a set lock is ticked and clearable, ticking it saves box_only", async () => {
   const t = page();
   await t.box.pfvShow("infra-terraform");

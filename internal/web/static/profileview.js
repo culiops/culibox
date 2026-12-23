@@ -27,6 +27,8 @@ const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
 // P1: the Library block's read-view row for plugins, after the MCP and Skills rows.
 const PFV_LIB_PLUGINS = "Plugins";
+// The Desk button block's help line (Desk's page only); its control is desk.js'.
+const PFV_DESK_BTN_HELP = "What one click on the Desk button starts: Desk, unless you pick another project.";
 const PFV_MISSING = "Not found in Credentials";
 // The options the Agent block shows; any other option that is set is Advanced.
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
@@ -675,10 +677,11 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
-//   blocks  [folder, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
+//   blocks  [folder, deskbtn, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
 //           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
+//     deskbtn only for Desk: what the Desk button starts (desk.js dkOneClickSlot draws the choice); lines: [its help]
 //     came    only for a private copy: name, and notHome {label, title} or null
 //     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
 //             reachable (reachModel's), which the editor draws
@@ -745,6 +748,8 @@ function pfvReadView(o) {
 
   const came = cloneOf !== "" ? { id: "came", label: "Came home", edit: false, add: "", lines: [], rows: [], count: 0, note: "", name: view.name || doc.name || "", notHome: ws.notHome } : null;
 
+  const deskbtn = view.desk === true ? { id: "deskbtn", label: "Desk button", edit: false, add: "", lines: [PFV_DESK_BTN_HELP], rows: [], count: 0, note: "" } : null;
+
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
     lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
@@ -754,7 +759,7 @@ function pfvReadView(o) {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
+    blocks: [folderBlock, ...(deskbtn ? [deskbtn] : []), ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
   };
 }
 

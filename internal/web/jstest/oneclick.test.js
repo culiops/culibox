@@ -96,6 +96,14 @@ test("a missing profile is named from the Desk setting when the caller gives no 
   assert.strictEqual(r.reason, "One-click start old no longer exists; choose one in Settings › Projects");
 });
 
+// UI simplify U11: on the desktop the setting is the "Desk button" row of Desk's page, so the message says so; the phone's is still at the
+// top of Settings › Projects, and its words are as they were (above).
+test("the message for a deleted one-click project names Desk's page on the desktop", () => {
+  const said = "One-click start gone no longer exists; choose one on Desk's page in Settings › Projects";
+  assert.strictEqual(oneClickPlan({ profile: null, profileName: "gone", desktop: true }).reason, said);
+  assert.strictEqual(oneClickPlan({ profile: null, profileName: "gone", desktop: false }).reason, "One-click start gone no longer exists; choose one in Settings › Projects");
+});
+
 test("host tier: dialog (a host run needs the dialog's own confirmations)", () => {
   const r = oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), { runtime: "host", runtime_asked: "host" }) }));
   assert.strictEqual(r.action, "dialog");

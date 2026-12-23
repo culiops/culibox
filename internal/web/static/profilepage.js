@@ -524,6 +524,14 @@ function pfvDrawCame(b) {
   return body;
 }
 
+// pfvDrawDeskButton: what one click on the Desk button starts (#397), on Desk's page only. The choice is desk.js': it is painted in
+// place when /api/desk or the list is read again, also while another block is in edit.
+function pfvDrawDeskButton(b) {
+  const body = pfvMk("div", "pfv-body");
+  body.append(dkOneClickSlot(), pfvMk("p", "pfv-sub", b.lines[0]));
+  return body;
+}
+
 function pfvCameLinePaint() {
   const line = document.getElementById("pf-came-line");
   if (line && pfvState.name) line.textContent = chProjectLine(pfvState.name);
@@ -738,7 +746,7 @@ function pfvDrawBlock(b, known) {
   if (rec) return pfvDrawEditBlock(b, rec, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : pfvDrawBody(b, known);
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : b.id === "deskbtn" ? pfvDrawDeskButton(b) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }
@@ -774,8 +782,7 @@ function pfvRender() {
   pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
   const o = pfvState.doc.options && typeof pfvState.doc.options === "object" ? pfvState.doc.options : {};
   const known = typeof o.model === "string" && o.model !== "" ? [o.model] : [];
-  // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Projects whichever project is shown.
-  const kids = [...(typeof dkOneClickSlot === "function" ? [dkOneClickSlot()] : []), ...pfvDrawErrors(), pfvDrawHeader(rv, known)];
+  const kids = [...pfvDrawErrors(), pfvDrawHeader(rv, known)];
   if (rv.note) kids.push(pfvDrawNote(rv.note));
   for (const w of pfvState.warnings) kids.push(pfvMk("p", "pfv-warn", w));
   // Right after Create: what the new profile may need next (pfv-new.js).
