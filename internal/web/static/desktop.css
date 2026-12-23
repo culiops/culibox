@@ -768,6 +768,8 @@
     background: var(--panel); border-left: 1px solid var(--line); color: var(--muted);
   }
   .dr-strip .btn { position: relative; flex: none; }
+  /* New file writes into the tree's root: none on a read-only one, and none while the session's folder is not the one shown. */
+  #drawer-strip-newfile[hidden], #drawer[data-noroot="1"] #drawer-strip-newfile { display: none; }
   .dr-count {
     position: absolute; right: 0; bottom: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
     background: var(--accent); color: var(--on-fill); font: var(--w-semibold) var(--t-xs)/14px var(--font-ui); text-align: center;

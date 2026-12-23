@@ -662,6 +662,7 @@ function dockChangesInit() {
   if (kbd && typeof shortcutHint === "function" && typeof IS_MAC !== "undefined") kbd.textContent = shortcutHint("files.goto", IS_MAC);
   const on = (id, fn) => { const el = dkcEl(id); if (el) el.onclick = fn; };
   on("dock-newfile", () => promptNewFile(dkcRoot()));
+  on("drawer-strip-newfile", () => promptNewFile(dkcRoot())); // the same, while the explorer is folded (#481)
   // stopPropagation: the document's closer for the tree's menu would shut the menu this press opens.
   on("dock-more", (e) => { if (e && e.stopPropagation) e.stopPropagation(); dkcOpenMore(); });
   on("dock-review", dkcReview);

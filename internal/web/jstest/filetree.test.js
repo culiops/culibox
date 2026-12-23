@@ -62,15 +62,15 @@ test("listingReadOnly: only the exact boolean true counts", () => {
 // The labels are copied from what openRowMenu printed before this change, not
 // read back from the code under test, so a reworded or reordered item fails here.
 const TODAY = {
-  dir: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download .tar.gz", "New folder here\u2026", null, "Rename\u2026", "Delete\u2026"],
+  dir: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download .tar.gz", "New file here\u2026", "New folder here\u2026", null, "Rename\u2026", "Delete\u2026"],
   file: ["Insert path at prompt", "Copy path", "Copy relative path", "Copy contents", null, "Download", null, "Rename\u2026", "Delete\u2026"],
   image: ["Insert path at prompt", "Copy path", "Copy relative path", null, "Download", null, "Rename\u2026", "Delete\u2026"],
 };
 const labelled = (ids, isDir) => ids.map((id) => (id === null ? null : FT.rowMenuLabel(id, isDir)));
 
-test("rowMenuIds: a writable listing keeps today's menu exactly", () => {
+test("rowMenuIds: a writable listing's menu, with New file on a folder (#481)", () => {
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: true, isImage: false, readOnly: false }),
-    ["insert", "copy", "copyrel", null, "download", "newdir", null, "rename", "delete"]);
+    ["insert", "copy", "copyrel", null, "download", "newfile", "newdir", null, "rename", "delete"]);
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: false, isImage: false, readOnly: false }),
     ["insert", "copy", "copyrel", "copycontents", null, "download", null, "rename", "delete"]);
   assert.deepStrictEqual(FT.rowMenuIds({ isDir: false, isImage: true, readOnly: false }),
@@ -159,7 +159,7 @@ test("openRowMenu: no flag (or false) is the full phone menu, image rule include
   FT.openRowMenu(anchor, "/home/u/w/a.txt", "a.txt", false);
   assert.deepStrictEqual(menuText(menu), ["~/w/a.txt", "Copy path", "Copy relative path", "Copy contents", "---", "Download", "---", "Rename\u2026", "Delete\u2026"]);
   FT.openRowMenu(anchor, "/home/u/w", "w", true, false);
-  assert.deepStrictEqual(menuText(menu), ["~/w", "Copy path", "Copy relative path", "---", "Download .tar.gz", "New folder here\u2026", "---", "Rename\u2026", "Delete\u2026"]);
+  assert.deepStrictEqual(menuText(menu), ["~/w", "Copy path", "Copy relative path", "---", "Download .tar.gz", "New file here\u2026", "New folder here\u2026", "---", "Rename\u2026", "Delete\u2026"]);
   FT.openRowMenu(anchor, "/home/u/w/p.PNG", "p.PNG", false, false);
   assert.ok(!menuText(menu).includes("Copy contents"), "an image has no text to copy");
   assert.ok(menuText(menu).includes("Rename\u2026"));
@@ -178,11 +178,12 @@ test("ftApplyReadOnly hides #ft-newdir and #ft-upload, and only those", () => {
   FT.ftApplyReadOnly(true);
 });
 
-test("ftApplyReadOnly hides the dock's New file with the other write buttons", () => {
-  const els = { "dock-newfile": { hidden: false }, "dock-more": { hidden: false } };
+test("ftApplyReadOnly hides every New file button with the other write buttons: the dock's, the strip's, the phone's (#481)", () => {
+  const els = { "dock-newfile": { hidden: false }, "drawer-strip-newfile": { hidden: false }, "ft-newfile": { hidden: false }, "dock-more": { hidden: false } };
   globalThis.document = { getElementById: (id) => els[id] || null };
   FT.ftApplyReadOnly(true);
   assert.deepStrictEqual([els["dock-newfile"].hidden, els["dock-more"].hidden], [true, false], "the ⋯ stays: Refresh and Collapse all still read");
+  assert.deepStrictEqual([els["drawer-strip-newfile"].hidden, els["ft-newfile"].hidden], [true, true]);
   FT.ftApplyReadOnly(false);
   assert.strictEqual(els["dock-newfile"].hidden, false);
 });
@@ -227,6 +228,7 @@ test("promptNewFile: a name creates the file in the folder and opens it as a pin
   const log = await newFile({ name: "notes.md", reply: { ok: true, status: 200, data: { path: "/w/notes.md" } } });
   assert.deepStrictEqual(log.creates, [["/w", "notes.md"]]);
   assert.strictEqual(log.prompts[0].title, "New file");
+  assert.strictEqual(log.prompts[0].body, "In /w", "the dialog says which folder the file goes into");
   assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false }]]);
   assert.deepStrictEqual(log.opened, []);
   assert.deepStrictEqual(log.toasts, [["Created notes.md", false]]);
@@ -381,7 +383,7 @@ test("ftRenderDir: every row's menu follows its own listing's flag", async () =>
   for (const name of ["dir1", "readme.txt"]) {
     const m = ro.menus[name];
     assert.ok(m.includes("Download") || m.includes("Download .tar.gz"), name);
-    for (const gone of ["New folder here\u2026", "Rename\u2026", "Delete\u2026"]) assert.ok(!m.includes(gone), name + " must not offer " + gone);
+    for (const gone of ["New file here\u2026", "New folder here\u2026", "Rename\u2026", "Delete\u2026"]) assert.ok(!m.includes(gone), name + " must not offer " + gone);
   }
   const rw = await renderListing({ path: "/h/w", entries });
   assert.ok(rw.menus["dir1"].includes("New folder here\u2026") && rw.menus["dir1"].includes("Rename\u2026") && rw.menus["dir1"].includes("Delete\u2026"));

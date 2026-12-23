@@ -91,9 +91,9 @@ test("ftKeyAction: any other key, and a focus that is on no row, is left alone",
 // ---- ftMenuGroups -----------------------------------------------------------------------------------------------------
 const groups = (o) => FT.ftMenuGroups(FT.rowMenuIds(o));
 
-test("ftMenuGroups: a folder is path actions | Download, New folder | Rename | Delete", () => {
+test("ftMenuGroups: a folder is path actions | Download, New file, New folder | Rename | Delete", () => {
   assert.deepStrictEqual(groups({ isDir: true, isImage: false, readOnly: false }),
-    [["insert", "copy", "copyrel"], ["download", "newdir"], ["rename"], ["delete"]]);
+    [["insert", "copy", "copyrel"], ["download", "newfile", "newdir"], ["rename"], ["delete"]]);
 });
 
 test("ftMenuGroups: a file has Copy contents in the first group and no New folder", () => {
@@ -487,7 +487,7 @@ test("Shift+F10 on a folder row opens its menu: the kit's rows, focus on the fir
   assert.deepStrictEqual(shape(w.menu), [
     "label:~/w/dir1",
     "Insert path at prompt", "Copy path", "Copy relative path", "---",
-    "Download .tar.gz", "New folder here…", "---",
+    "Download .tar.gz", "New file here…", "New folder here…", "---",
     "Rename…", "---",
     "!Delete…",
   ]);
@@ -515,7 +515,7 @@ test("the menu's rows are kit rows with a vendored glyph each and a red Delete�
   const rows = items(w.menu);
   assert.deepStrictEqual(rows.map((b) => [b.tag, b.attrs.role, b.className]), rows.map((b, i) => ["button", "menuitem", i === rows.length - 1 ? "menu-item is-danger" : "menu-item"]));
   const icons = rows.map((b) => byCls(b, "menu-icon")[0].children[0].attrs["data-icon"]);
-  assert.deepStrictEqual(icons, ["arrow-right-to-line", "clipboard-copy", "clipboard-copy", "download", "folder-plus", "pencil-line", "trash-2"]);
+  assert.deepStrictEqual(icons, ["arrow-right-to-line", "clipboard-copy", "clipboard-copy", "download", "file-plus", "folder-plus", "pencil-line", "trash-2"]);
   assert.deepStrictEqual(w.menu.all((n) => n.tag === "hr" || n.className === "ft-menu-path"), [], "no legacy nodes on desktop");
 });
 

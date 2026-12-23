@@ -28,6 +28,8 @@ const CHROME = [
   ["drawer-strip-tree", "folder-tree", false],
   ["drawer-strip-changes", "git-compare", false],
   ["drawer-strip-goto", "file-search", false],
+  ["drawer-strip-newfile", "file-plus", false],
+  ["ft-newfile", "file-plus", false],
   ["dock-agent-term", "square-terminal", true],
 ];
 
