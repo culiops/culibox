@@ -787,3 +787,14 @@ test("drawerBack that cannot draw the dock now (a page is open, or the window is
     assert.equal(p.run("drawerState.open"), null, "closed by hand: nothing is held any more");
   }
 });
+
+test("drawerBack held at phone width comes back however the window is widened: too narrow for the file keeps holding it", () => {
+  const p = page({ drawerWouldDiscard: () => false, dockKeepOpen() {} });
+  let avail = 441;
+  p.ctx.dockMeasure = () => ({ avail, left: 0 });
+  p.run("var dockViewersSid = null; drawerState = { open: null, sessionId: 'a', pinned: false }; drawerBack({ sid: 'a', pinned: false })");
+  for (avail of [441, 700]) { p.run("drawerBackLate()"); assert.equal(p.run("drawerState.open"), null, avail + ": the terminals are not covered"); }
+  avail = 1190;
+  p.run("drawerBackLate()");
+  assert.equal(p.run("drawerState.open"), "files");
+});

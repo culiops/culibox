@@ -328,18 +328,17 @@ function drawerAside() {
 // only "it was open" is known. It opens on the focused pane's session, as an unpinned dock follows focus anyway, except where
 // it was pinned to a live session or holds unsaved edits: then on its own, and the usual follow (syncFocusedTree) asks about the edits
 // when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
-// While it cannot be placed at all (a page hides the panes, or the window is phone-wide) it is held for drawerBackLate.
+// While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate.
 let drawerHeld = null;
 function drawerBack(files) {
   if (!files || drawerState.open) return;
   if (!drawerDesktop() || !dockMeasure()) { drawerHeld = files; dockKeepOpen(); return; }
-  drawerHeld = null;
   const was = files === true ? { sid: null, pinned: false } : files;
   const here = (cellTerminal(focusedCell) || {}).id || null;
   const pinned = !!(was.pinned && drawerLiveSids().includes(was.sid));
   const edits = was.sid !== null && drawerHasUnsaved();
   const sid = pinned || edits || !here ? was.sid : here;
-  if (dockForcesFull(sid)) return;
+  if (dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
   applyDrawer({ open: "files", sessionId: sid, pinned });
   if (sid !== here) syncFocusedTree();
 }
