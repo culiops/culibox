@@ -217,6 +217,12 @@ func TestHostCallsRunNoRepoConfigProgram(t *testing.T) {
 	h.none("StaleSHAs")
 	HeadInHost(ctx, g, x.of, tip)
 	h.none("HeadInHost")
+	if _, err := TipsInHost(ctx, g, x.of, []string{tip}); err != nil {
+		t.Fatalf("TipsInHost: %v", err)
+	}
+	h.none("TipsInHost")
+	deletedCover(ctx, g, x.of, []DeletedBranch{{Branch: "main", Tip: tip}}, []string{base})
+	h.none("deletedCover")
 
 	res := x.run(g, &auditRec{})
 	h.none("MergeHome")
@@ -231,6 +237,11 @@ func TestHostCallsRunNoRepoConfigProgram(t *testing.T) {
 		t.Fatalf("DeleteMergedBoxBranches: %v", err)
 	}
 	h.none("DeleteMergedBoxBranches")
+	if _, err := DiscardBoxBranch(ctx, g, t.TempDir(), x.of, "main", tip,
+		BoxBranch{Name: "y", Tip: x.out("rev-parse", "box/y")}, func() error { return nil }); err != nil {
+		t.Fatalf("DiscardBoxBranch: %v", err)
+	}
+	h.none("DiscardBoxBranch")
 }
 
 // The bundle import of a box branch (git fetch in the host repo) must not run

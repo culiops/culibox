@@ -100,6 +100,10 @@ type ReturnRequest struct {
 	// an override (an Overwrite branch over another tip, an AllowOldHistory
 	// check) before the ref moves; an error leaves that branch where it was.
 	BeforeOverride func(Override) error
+	// Copies is the clone dirs of every private copy of Clone.Of, this one
+	// included. An entry of the deleted list goes once none of them needs it.
+	// Nil means they are not known, and no entry goes for that reason.
+	Copies []string
 	// ToolDirs and ToolDirsErr are MergeRequest's, for the merge home.
 	ToolDirs    []string
 	ToolDirsErr error
@@ -123,6 +127,9 @@ type ReturnResult struct {
 	Uncommitted *int
 	// UncommittedCut: the 64 KiB cap cut the status part, so Uncommitted is a floor.
 	UncommittedCut bool
+	// Skipped is how many branches were left in the box because their work was
+	// deleted here (the deleted list). They are not in NotHome.
+	Skipped int
 	// Merge is what merging home did or why it did not (see MergeHome); nil when
 	// the profile does not opt in, the pass was not an automatic one or failed,
 	// or there was nothing to merge.
@@ -155,7 +162,7 @@ func ListArgs(r ReturnRequest, name string) []string {
 // failure lands in the result, never in an error. When r.DataDir is set the
 // outcome is written to the clone's return state.
 func Return(ctx context.Context, g Git, d Docker, r ReturnRequest) ReturnResult {
-	return returnWith(ctx, g, d, r, containerList(d, r))
+	return returnWith(ctx, g, d, r, containerList(d, r), time.Now())
 }
 
 // lister gives a return the clone's listing: the text (at most maxListBytes),
@@ -186,8 +193,9 @@ func returnPrecheck(r ReturnRequest) string {
 	return ""
 }
 
-// returnWith is Return with the listing from list.
-func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list lister) ReturnResult {
+// returnWith is Return with the listing from list, which began at listedFrom or
+// later: what the deleted list got after that is not judged by the listing.
+func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list lister, listedFrom time.Time) ReturnResult {
 	res := ReturnResult{At: time.Now()}
 	var prev ReturnState
 	// stateErr: a state file is there but cannot be read. Its marks (the tips
@@ -204,7 +212,7 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 			prev = st
 		}
 	}
-	tips := returnBranches(ctx, g, d, r, prev, &res, list)
+	tips := returnBranches(ctx, g, d, r, prev, &res, list, listedFrom)
 	if res.Error != "" {
 		// Nothing was checked, so nothing is learned: what was not home stays so.
 		res.Home, res.NotHome = nil, slices.Clone(prev.NotHome)
@@ -279,8 +287,8 @@ type listedBranch struct{ name, sha string }
 
 // returnBranches does the pass, with the listing from list, and returns this
 // clone's listing, branch name -> commit (nil when the listing did not run or
-// failed).
-func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev ReturnState, res *ReturnResult, list lister) (tips map[string]string) {
+// failed). The listing began at listedFrom or later.
+func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev ReturnState, res *ReturnResult, list lister, listedFrom time.Time) (tips map[string]string) {
 	of := r.Clone.Of
 	stopped := func() string {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -334,6 +342,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 	}
 	res.Base = bb
 	var todo []string
+	whole := !cut // every branch of the clone was looked at
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			res.Error = stopped()
@@ -345,9 +354,55 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			res.Error = stopped()
 			return
 		case in == nil:
+			whole = false
 			notHome(e.name, ReasonFailed, "could not check")
 		case !*in:
 			todo = append(todo, e.name)
+		}
+	}
+
+	// A branch a person named for an override: an Overwrite of a forced run, an
+	// AllowOldHistory with a hook to record it.
+	named := func(b string) bool {
+		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
+			r.Mode != ReturnDry && r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
+	}
+
+	// 2a. Which of them a person deleted here: they stay in the box. The list is
+	// read after every HeadInHost above, never before: a branch deleted by then
+	// has its entry (DiscardBoxBranch writes it before the ref goes), one deleted
+	// later was still home. A branch named for an override is asked for, so it is
+	// brought, as `clone fetch` would.
+	if r.DataDir != "" {
+		deleted, err := ReadDeleted(r.DataDir, of)
+		switch {
+		case err != nil:
+			res.Warnings = append(res.Warnings, "could not read which branches were deleted here, so none was left out: "+sanitizeN(err.Error(), maxErrRunes))
+		case len(deleted) > 0:
+			missing := make([]string, len(todo))
+			for i, b := range todo {
+				missing[i] = tips[b]
+			}
+			covered := deletedCover(ctx, g, of, deleted, missing)
+			todo = slices.DeleteFunc(todo, func(b string) bool {
+				skip := covered[tips[b]] == coverYes && !named(b)
+				if skip {
+					res.Skipped++
+				}
+				return skip
+			})
+			if whole {
+				// Once the rest is home, on every path out: what came may be the
+				// last thing an entry waited for.
+				defer func() {
+					if ctx.Err() != nil {
+						return // no time left; the next return does it
+					}
+					if err := tidyDeleted(ctx, g, r, deleted, covered, listedFrom); err != nil {
+						res.Warnings = append(res.Warnings, "could not tidy the list of deleted branches: "+sanitizeN(err.Error(), maxErrRunes))
+					}
+				}()
+			}
 		}
 	}
 
@@ -364,16 +419,10 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		return
 	}
 
-	// 3. Bring them. A branch a person named for an override (an Overwrite of
-	// a forced run, an AllowOldHistory with a hook to record it) goes first,
-	// so neither the attempt cap nor the run's time budget can defer the one
-	// branch the click was for. A branch that was refused for a reason that
-	// waits on a person goes last, so it cannot use up the attempts of the
-	// others.
-	named := func(b string) bool {
-		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
-			r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
-	}
+	// 3. Bring them. A branch a person named for an override goes first, so
+	// neither the attempt cap nor the run's time budget can defer the one branch
+	// the click was for. A branch that was refused for a reason that waits on a
+	// person goes last, so it cannot use up the attempts of the others.
 	waits := func(b string) bool {
 		for _, n := range prev.NotHome {
 			if n.Branch == b {

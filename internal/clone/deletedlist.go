@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -248,4 +249,205 @@ func writeDeletedIn(dir *os.Root, file string, list []DeletedBranch) error {
 		}
 		list = list[1:]
 	}
+}
+
+// cover is what is known of one tip against the deleted list.
+type cover int
+
+const (
+	coverNo      cover = iota // not deleted work: it comes home
+	coverYes                  // a listed tip, or an ancestor of one
+	coverUnknown              // could not be checked: it comes home, and no entry goes because of it
+)
+
+// deletedCover says which of tips (commits the host has on no branch) are work a
+// person deleted: a listed tip, or an ancestor of one, since a smaller branch
+// inside the deleted work was home through it and must not turn up under its own
+// name now. An equal tip needs no git, so it holds after git gc too.
+func deletedCover(ctx context.Context, g Git, of string, list []DeletedBranch, tips []string) map[string]cover {
+	res := make(map[string]cover, len(tips))
+	var ask, listed []string
+	for _, e := range list {
+		if !slices.Contains(listed, e.Tip) {
+			listed = append(listed, e.Tip)
+		}
+	}
+	for _, t := range tips {
+		if _, seen := res[t]; seen {
+			continue
+		}
+		res[t] = coverUnknown
+		if slices.Contains(listed, t) {
+			res[t] = coverYes
+		} else {
+			ask = append(ask, t)
+		}
+	}
+	sg, ok := g.(StdinGit)
+	if len(ask) == 0 || !ok {
+		return res
+	}
+	types, err := objectTypes(ctx, sg, of, slices.Concat(listed, ask))
+	if err != nil {
+		return res
+	}
+	var not strings.Builder
+	for _, t := range listed {
+		if types[t] == "commit" {
+			not.WriteString("^" + t + "\n")
+		}
+	}
+	for _, t := range ask {
+		// A commit the host does not have is in the history of none it has.
+		if types[t] != "commit" || not.Len() == 0 {
+			res[t] = coverNo
+			continue
+		}
+		// t without everything the listed tips reach: nothing left means t is in one
+		// of them. t is always given and known to be there, for a rev-list of nothing
+		// but "^" ids prints nothing as well.
+		out, err := sg.RunStdin(ctx, of, CleanEnv(), strings.NewReader(t+"\n"+not.String()), hardened("rev-list", "--max-count=1", "--stdin")...)
+		switch {
+		case err != nil:
+		case len(strings.TrimSpace(string(out))) == 0:
+			res[t] = coverYes
+		default:
+			res[t] = coverNo
+		}
+	}
+	return res
+}
+
+// tidyLockWait bounds how long a return waits for the list to tidy it. A delete
+// holds it for the time of one transaction; past that the next return does it.
+const tidyLockWait = 5 * time.Second
+
+// tidyDeleted drops the entries that have done their work, after a listing of
+// r.Clone in which every branch was looked at:
+//
+//   - the host has the entry's tip on a branch again, so no return brings it;
+//   - no copy of the repo has work left that the entry keeps away. Each return
+//     sees only its own copy, so it marks that copy in Gone, and the entry goes
+//     when every copy is marked or has no folder. A copy still needs an entry
+//     while a branch of it that is not home is covered by it, whatever the name.
+//
+// covered is deletedCover of the copy's branches that are not home, against
+// read, the list as this return read it. An entry that is not in read, or not
+// older than listedFrom, is not judged by this copy: its branch may have been
+// made, brought home and deleted after the clone was listed.
+//
+// It holds the list's lock throughout, so it never sees a delete half done
+// (DiscardBoxBranch): the entry written and the ref still there.
+func tidyDeleted(ctx context.Context, g Git, r ReturnRequest, read []DeletedBranch, covered map[string]cover, listedFrom time.Time) error {
+	sg, ok := g.(StdinGit)
+	if !ok {
+		return errors.New("this git runner cannot take stdin")
+	}
+	self, err := cloneKeyHash(r.Clone.Dir)
+	if err != nil {
+		return err
+	}
+	lctx, cancel := context.WithTimeout(ctx, tidyLockWait)
+	defer cancel()
+	l, err := lockDeleted(lctx, r.DataDir, r.Clone.Of)
+	if err != nil {
+		return err
+	}
+	defer l.unlock()
+	list, err := l.read()
+	if err != nil || len(list) == 0 {
+		return err
+	}
+	tips := make([]string, len(list))
+	for i, e := range list {
+		tips[i] = e.Tip
+	}
+	inHost, err := TipsInHost(ctx, sg, r.Clone.Of, tips)
+	if err != nil {
+		return err
+	}
+	types, err := objectTypes(ctx, sg, r.Clone.Of, tips)
+	if err != nil {
+		return err
+	}
+	maybe := false // some branch of the copy is, or may be, deleted work
+	for _, c := range covered {
+		maybe = maybe || c != coverNo
+	}
+	needed := func(e DeletedBranch) (bool, error) {
+		if _, listed := covered[e.Tip]; listed {
+			return true, nil
+		}
+		if !maybe || types[e.Tip] != "commit" {
+			return false, nil // nothing to cover, or only an equal tip could be
+		}
+		// The deleted commits: what the entry's tip reaches and no branch does.
+		out, err := sg.RunStdin(ctx, r.Clone.Of, CleanEnv(), strings.NewReader(e.Tip+"\n"), hardened("rev-list", "--stdin", "--not", "--branches")...)
+		if err != nil {
+			return false, err
+		}
+		for _, c := range strings.Fields(string(out)) {
+			if covered[c] != coverNo {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	copies := copyKeys(r)
+	var kept []DeletedBranch
+	changed := false
+	for _, e := range list {
+		if inHost[e.Tip] {
+			changed = true
+			continue
+		}
+		judged := e.At.Before(listedFrom) && slices.ContainsFunc(read, func(o DeletedBranch) bool {
+			return o.Branch == e.Branch && o.Tip == e.Tip && o.At.Equal(e.At)
+		})
+		if !judged {
+			kept = append(kept, e)
+			continue
+		}
+		need, err := needed(e)
+		if err != nil {
+			return err
+		}
+		if marked := slices.Contains(e.Gone, self); marked == need {
+			changed = true
+			e.Gone = slices.DeleteFunc(slices.Clone(e.Gone), func(k string) bool { return k == self })
+			if !need {
+				e.Gone = append(e.Gone, self)
+			}
+		}
+		if copies != nil && !slices.ContainsFunc(copies, func(k string) bool { return !slices.Contains(e.Gone, k) }) {
+			changed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !changed {
+		return nil
+	}
+	return l.write(kept)
+}
+
+// copyKeys is the Gone keys of the copies of r's repo that have a folder, this
+// one included; nil when the copies are not known. A folder that cannot be
+// looked at counts as there.
+func copyKeys(r ReturnRequest) []string {
+	if r.Copies == nil {
+		return nil
+	}
+	keys := []string{}
+	for _, dir := range append([]string{r.Clone.Dir}, r.Copies...) {
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		k, err := cloneKeyHash(dir)
+		if err != nil {
+			return nil
+		}
+		keys = append(keys, k)
+	}
+	return keys
 }

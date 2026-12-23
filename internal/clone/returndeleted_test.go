@@ -1,0 +1,677 @@
+package clone
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+// deletedFx is a returnFx (feat with two commits, main one ahead) whose branches
+// came home. The copy's refs/keep/part, which no return lists, is feat's first
+// commit.
+func deletedFx(t *testing.T) *fetchFx {
+	t.Helper()
+	x := newReturnFx(t)
+	x.inClone("update-ref", "refs/keep/part", "refs/heads/feat")
+	x.inClone("checkout", "-q", "feat")
+	x.commitInClone("feat2.txt", "2", "more feat")
+	x.inClone("checkout", "-q", "main")
+	if res := x.ret(ReturnAuto); !slices.Equal(res.Home, []string{"box/feat", "box/main"}) || res.Skipped != 0 {
+		t.Fatalf("first return: %+v", res)
+	}
+	x.rec.reset()
+	x.dock.calls = 0
+	return x
+}
+
+func (x *fetchFx) discard(name string) {
+	x.t.Helper()
+	b := BoxBranch{Name: name, Tip: x.hostTip("box/" + name)}
+	kept, err := DiscardBoxBranch(context.Background(), newRec(x.t), x.req.DataDir, x.of, "main", x.hostTip("main"), b, func() error { return nil })
+	if kept != "" || err != nil {
+		x.t.Fatalf("discard %s: kept=%q err=%v", name, kept, err)
+	}
+}
+
+func (x *fetchFx) list() []string { x.t.Helper(); return deletedNames(x.t, x.req.DataDir, x.of) }
+
+// onList is the branch names on the list, oldest first.
+func (x *fetchFx) onList() []string {
+	x.t.Helper()
+	out := []string{}
+	for _, e := range x.list() {
+		n, _, _ := strings.Cut(e, "@")
+		out = append(out, n)
+	}
+	return out
+}
+
+func (x *fetchFx) hasBox(name string) bool { return refExists(x.t, x.of, "refs/heads/box/"+name) }
+
+// secondCopy is another private copy of the same repo with every branch of the
+// first, and its own trusted base record.
+func (x *fetchFx) secondCopy() *fetchFx {
+	x.t.Helper()
+	y := *x
+	y.req.Clone = config.Clone{Of: x.of, Dir: filepath.Join(x.t.TempDir(), "clone2")}
+	if _, err := EnsureClone(context.Background(), x.rec, y.req.Clone, x.req.Home); err != nil {
+		x.t.Fatal(err)
+	}
+	if err := ResetBaseRecord(y.req.DataDir, y.req.Clone.Dir, x.hostTip("main")); err != nil {
+		x.t.Fatal(err)
+	}
+	y.inClone("checkout", "-q", "--detach")
+	y.inClone("fetch", "-q", x.req.Clone.Dir, "+refs/heads/*:refs/heads/*")
+	y.dock = &fakeDocker{t: x.t, tempDir: x.req.TempDir}
+	return &y
+}
+
+func TestReturnLeavesADeletedBranchInTheBox(t *testing.T) {
+	t.Parallel()
+	for name, mode := range map[string]ReturnMode{"auto": ReturnAuto, "forced": ReturnForced, "dry": ReturnDry} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := deletedFx(t)
+			x.discard("feat")
+			for i := 0; i < 2; i++ {
+				res := x.ret(mode)
+				if res.Error != "" || len(res.Home) != 0 || len(res.NotHome) != 0 || res.Skipped != 1 || len(res.Warnings) != 0 {
+					t.Fatalf("return %d: %+v; want feat left out, silently", i+1, res)
+				}
+			}
+			if x.hasBox("feat") || !slices.Equal(x.onList(), []string{"feat"}) {
+				t.Fatalf("box/feat is back or its entry gone: %q", x.list())
+			}
+			if x.dock.calls != 2 {
+				t.Errorf("%d containers, want the two listings", x.dock.calls)
+			}
+			st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil || len(st.NotHome) != 0 {
+				t.Errorf("state = %+v, %v; a deleted branch is not reported as not home", st, err)
+			}
+		})
+	}
+}
+
+func TestReturnOfASecondCopyLeavesTheDeletedBranchToo(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	y := x.secondCopy()
+	x.discard("feat")
+	res := y.ret(ReturnAuto)
+	if res.Error != "" || len(res.Home) != 0 || len(res.NotHome) != 0 || res.Skipped != 1 || x.hasBox("feat") {
+		t.Fatalf("second copy: %+v", res)
+	}
+}
+
+// A smaller branch inside the deleted work was home through it, never under its
+// own name. It must not appear as box/part now.
+func TestReturnLeavesASmallerBranchOfDeletedWork(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	x.inClone("branch", "part", "refs/keep/part")
+	if res := x.ret(ReturnAuto); len(res.Home) != 0 || res.Skipped != 0 {
+		t.Fatalf("part is not home through box/feat: %+v", res)
+	}
+	x.discard("feat")
+	res := x.ret(ReturnAuto)
+	if res.Error != "" || len(res.Home) != 0 || len(res.NotHome) != 0 || res.Skipped != 2 || x.hasBox("part") {
+		t.Fatalf("%+v", res)
+	}
+	// feat itself goes from the box; part is still there, so the entry stays, also
+	// with every copy known.
+	x.inClone("branch", "-D", "feat")
+	req := x.retReq(ReturnAuto)
+	req.Copies = []string{x.req.Clone.Dir}
+	for i := 0; i < 2; i++ {
+		res = Return(context.Background(), x.rec, x.dock, req)
+		if len(res.Home) != 0 || res.Skipped != 1 || x.hasBox("part") || !slices.Equal(x.onList(), []string{"feat"}) {
+			t.Fatalf("return %d without feat: %+v, list %q", i+1, res, x.list())
+		}
+	}
+	// part goes too: nothing needs the entry any more.
+	x.inClone("branch", "-D", "part")
+	if Return(context.Background(), x.rec, x.dock, req); len(x.list()) != 0 {
+		t.Fatalf("list = %q, want it empty", x.list())
+	}
+}
+
+func TestReturnBringsNewWorkOnADeletedBranch(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name     string
+		noRecord bool // the branch came home before the import record existed
+		change   func(x *fetchFx)
+		onList   []string
+	}{
+		{"new commit", false, func(x *fetchFx) { x.commitInClone("feat3.txt", "3", "even more") }, []string{}},
+		{"new commit and no import record yet", true, func(x *fetchFx) { x.commitInClone("feat3.txt", "3", "even more") }, []string{}},
+		{"amended", false, func(x *fetchFx) { x.inClone("commit", "-q", "--amend", "-m", "said better") }, []string{"feat"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := deletedFx(t)
+			if c.noRecord {
+				if err := os.RemoveAll(filepath.Join(x.req.DataDir, importRecordDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x.discard("feat")
+			x.inClone("checkout", "-q", "feat")
+			c.change(x)
+			res := x.ret(ReturnAuto)
+			if !slices.Equal(res.Home, []string{"box/feat"}) || len(res.NotHome) != 0 || res.Skipped != 0 {
+				t.Fatalf("%+v", res)
+			}
+			if got, want := x.hostTip("box/feat"), gitIn(t, x.req.Clone.Dir, "", "rev-parse", "feat"); got != want {
+				t.Errorf("box/feat = %s, want the box's %s", got, want)
+			}
+			// A new commit carries the deleted tip home with it: the entry is done.
+			if !slices.Equal(x.onList(), c.onList) {
+				t.Errorf("list = %q, want %q", x.list(), c.onList)
+			}
+		})
+	}
+}
+
+// Every doubt brings the work home: a list that cannot be read, an ancestor check
+// that cannot run.
+func TestReturnInDoubtBringsTheWorkHome(t *testing.T) {
+	t.Parallel()
+	t.Run("unreadable list", func(t *testing.T) {
+		x := deletedFx(t)
+		x.discard("feat")
+		p := deletedPath(t, x.req.DataDir, x.of)
+		if err := os.WriteFile(p, []byte(`{"v":1,"deleted":[{}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := x.ret(ReturnAuto)
+		if res.Error != "" || !slices.Equal(res.Home, []string{"box/feat"}) || res.Skipped != 0 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "deleted branches") {
+			t.Fatalf("%+v", res)
+		}
+		if raw, _ := os.ReadFile(p); string(raw) != `{"v":1,"deleted":[{}]}` {
+			t.Errorf("the unreadable list was rewritten: %s", raw)
+		}
+	})
+	for _, sub := range []string{"cat-file", "rev-list"} {
+		t.Run(sub+" fails", func(t *testing.T) {
+			x := deletedFx(t)
+			x.discard("feat")
+			x.inClone("branch", "part", "refs/keep/part")
+			g := failsStdin{x.rec, sub, "--not"}
+			res := Return(context.Background(), g, x.dock, x.retReq(ReturnAuto))
+			// feat is at the listed tip, which needs no git; part cannot be checked.
+			if res.Error != "" || !slices.Equal(res.Home, []string{"box/part"}) || res.Skipped != 1 {
+				t.Fatalf("%+v", res)
+			}
+			if !slices.Equal(x.onList(), []string{"feat"}) {
+				t.Errorf("list = %q", x.list())
+			}
+		})
+	}
+}
+
+// failsStdin fails the calls of one subcommand that read stdin, except those with
+// the argument but (another check that must go on working).
+type failsStdin struct {
+	*recGit
+	sub, but string
+}
+
+func (f failsStdin) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	// The fetch's own checks use both too; only the deleted list's run before it.
+	if gitSubcommand(args) == f.sub && !slices.Contains(args, f.but) && !f.fetching() {
+		return nil, errors.New("git " + f.sub + ": injected")
+	}
+	return f.recGit.RunStdin(ctx, dir, env, stdin, args...)
+}
+
+// fetching: a fetch has verified its bundle, so the calls from here are its own.
+func (f failsStdin) fetching() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.calls, func(c call) bool { return gitSubcommand(c.args) == "bundle" })
+}
+
+// After git gc the deleted commits are gone from the host. The deleted branch is
+// still known by its tip; a smaller one cannot be compared, so it comes home.
+func TestReturnAfterGcSkipsByEqualTipOnly(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	x.inClone("branch", "part", "refs/keep/part")
+	tip := x.hostTip("box/feat")
+	x.discard("feat")
+	fixtureGit(t, x.of, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	fixtureGit(t, x.of, "gc", "-q", "--prune=now")
+	if _, err := x.ofRev(tip + "^{commit}"); err == nil {
+		t.Fatal("the deleted commit is still there; the test proves nothing")
+	}
+	x.rec.reset()
+	res := x.ret(ReturnAuto)
+	if !slices.Equal(res.Home, []string{"box/part"}) || res.Skipped != 1 || len(res.NotHome) != 0 || x.hasBox("feat") {
+		t.Fatalf("%+v", res)
+	}
+	if !slices.Equal(x.onList(), []string{"feat"}) {
+		t.Errorf("list = %q", x.list())
+	}
+}
+
+// A person who names the branch for an override gets it, like `clone fetch`.
+func TestReturnBringsADeletedBranchNamedForAnOverride(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(r *ReturnRequest){
+		"overwrite": func(r *ReturnRequest) { r.Overwrite = []string{"feat"} },
+		"old history": func(r *ReturnRequest) {
+			r.AllowOldHistory = []string{"feat"}
+			r.BeforeOverride = func(Override) error { return nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := deletedFx(t)
+			x.discard("feat")
+			x.discard("main")
+			req := x.retReq(ReturnForced)
+			edit(&req)
+			res := Return(context.Background(), x.rec, x.dock, req)
+			if !slices.Equal(res.Home, []string{"box/feat"}) || res.Skipped != 1 || len(res.NotHome) != 0 {
+				t.Fatalf("%+v", res)
+			}
+			// The host has feat again, so its entry is done; main's is not.
+			if !slices.Equal(x.onList(), []string{"main"}) {
+				t.Errorf("list = %q", x.list())
+			}
+		})
+	}
+	// The same name in a run that ignores it (dry) changes nothing.
+	x := deletedFx(t)
+	x.discard("feat")
+	req := x.retReq(ReturnDry)
+	req.AllowOldHistory, req.BeforeOverride = []string{"feat"}, func(Override) error { return nil }
+	if res := Return(context.Background(), x.rec, x.dock, req); res.Skipped != 1 || len(res.NotHome) != 0 {
+		t.Fatalf("dry: %+v", res)
+	}
+}
+
+// MergeHome gets the clone's tips as ever. With box/main deleted there is
+// nothing to merge and nothing to say.
+func TestReturnMergesNothingForADeletedBranch(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	x.discard("main")
+	before := x.hostTip("main")
+	a := &auditRec{}
+	res := Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+	if res.Error != "" || res.Merge != nil || res.Skipped != 1 || len(a.calls) != 0 || x.hostTip("main") != before {
+		t.Fatalf("%+v, audit %q", res, a.calls)
+	}
+	st, ok, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || !ok || st.Merge != nil {
+		t.Errorf("state = %+v, %v; want no word about a merge", st, err)
+	}
+}
+
+func TestReturnWithoutAListTakesNoLockAndRunsNoGitForIt(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	if res := x.ret(ReturnAuto); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	if _, err := os.Lstat(filepath.Join(x.req.DataDir, deletedListDir)); err == nil {
+		t.Error("a return made the list's folder")
+	}
+	if n := len(callsWith(x.rec, "rev-list")); n != 0 {
+		t.Errorf("%d rev-list calls with nothing on a list", n)
+	}
+	for _, c := range callsWith(x.rec, "cat-file") {
+		if slices.Contains(c.args, "--batch-check") {
+			t.Errorf("a batch check with nothing on a list: %v", c.args)
+		}
+	}
+}
+
+func TestReturnDropsAnEntryTheHostHasAgain(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]func(x *fetchFx, tip string){
+		"the branch is back": func(x *fetchFx, tip string) { fixtureGit(x.t, x.of, "update-ref", "refs/heads/box/feat", tip) },
+		"in another branch":  func(x *fetchFx, tip string) { fixtureGit(x.t, x.of, "branch", "rescued", tip) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := deletedFx(t)
+			tip := x.hostTip("box/feat")
+			x.discard("feat")
+			x.discard("main")
+			again(x, tip)
+			if res := x.ret(ReturnAuto); res.Skipped != 1 || len(res.Home) != 0 || len(res.Warnings) != 0 {
+				t.Fatalf("%+v", res)
+			}
+			if !slices.Equal(x.onList(), []string{"main"}) {
+				t.Fatalf("list = %q, want only main", x.list())
+			}
+		})
+	}
+}
+
+// goneMarks is how many copies the one entry on the list is done with.
+func (x *fetchFx) goneMarks() int {
+	x.t.Helper()
+	list, err := ReadDeleted(x.req.DataDir, x.of)
+	if err != nil || len(list) != 1 {
+		x.t.Fatalf("list = %+v, %v; want one entry", list, err)
+	}
+	return len(list[0].Gone)
+}
+
+func TestReturnDropsAnEntryNoCopyNeeds(t *testing.T) {
+	t.Parallel()
+	retWith := func(x *fetchFx, copies ...string) {
+		x.t.Helper()
+		req := x.retReq(ReturnAuto)
+		req.Copies = copies
+		if res := Return(context.Background(), x.rec, x.dock, req); res.Error != "" || len(res.Warnings) != 0 || len(res.Home) != 0 {
+			x.t.Fatalf("%+v", res)
+		}
+	}
+	x := deletedFx(t)
+	y := x.secondCopy()
+	d1, d2 := x.req.Clone.Dir, y.req.Clone.Dir
+	x.discard("feat")
+
+	// Both copies still have it.
+	retWith(x, d1, d2)
+	if n := x.goneMarks(); n != 0 {
+		t.Fatalf("%d copies done with it, want 0", n)
+	}
+	// Gone from the first copy, not from the second.
+	x.inClone("branch", "-D", "feat")
+	retWith(x, d1, d2)
+	if n := x.goneMarks(); n != 1 {
+		t.Fatalf("%d copies done with it, want 1", n)
+	}
+	// It is back in the first copy: the mark goes.
+	x.inClone("fetch", "-q", d2, "refs/heads/feat:refs/heads/feat")
+	retWith(x, d1, d2)
+	if n := x.goneMarks(); n != 0 {
+		t.Fatalf("%d copies done with it, want 0 again", n)
+	}
+	// Which copies there are is not known: marked, never dropped.
+	x.inClone("branch", "-D", "feat")
+	retWith(x)
+	if n := x.goneMarks(); n != 1 {
+		t.Fatalf("%d copies done with it, want 1", n)
+	}
+	// A third copy nobody has listed since: unknown, so it stays.
+	d3 := t.TempDir()
+	y.inClone("branch", "-D", "feat")
+	retWith(y, d1, d2, d3)
+	if n := x.goneMarks(); n != 2 {
+		t.Fatalf("%d copies done with it, want 2", n)
+	}
+	// That copy has no folder any more: nobody needs the entry.
+	retWith(y, d1, d2, filepath.Join(d3, "no-such-folder"))
+	if got := x.list(); len(got) != 0 {
+		t.Fatalf("list = %q, want none", got)
+	}
+}
+
+// listEdit changes a listing's text before the return reads it.
+type listEdit struct {
+	*fakeDocker
+	edit func(string) string
+}
+
+func (l listEdit) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
+	if !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, LabelCloneList+"=") }) {
+		return l.fakeDocker.RunStream(ctx, args, stdout)
+	}
+	var b strings.Builder
+	if err := l.fakeDocker.RunStream(ctx, args, &b); err != nil {
+		return err
+	}
+	_, err := io.WriteString(stdout, l.edit(b.String()))
+	return err
+}
+
+// unknownHead cannot tell whether the host has one commit.
+type unknownHead struct {
+	*recGit
+	sha string
+}
+
+func (u unknownHead) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if slices.Contains(args, "--contains") && slices.Contains(args, u.sha) {
+		return nil, errors.New("injected")
+	}
+	return u.recGit.Run(ctx, dir, env, args...)
+}
+
+// What was not looked at in full says nothing about who needs an entry.
+func TestReturnKeepsEntriesAfterAnIncompleteListing(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]func(x *fetchFx, req ReturnRequest) ReturnResult{
+		"cut": func(x *fetchFx, req ReturnRequest) ReturnResult {
+			torn := func(s string) string { s, _, _ = strings.Cut(s, statusSep); return s[:len(s)-5] }
+			return Return(context.Background(), x.rec, listEdit{x.dock, torn}, req)
+		},
+		"a branch could not be checked": func(x *fetchFx, req ReturnRequest) ReturnResult {
+			return Return(context.Background(), unknownHead{x.rec, gitIn(x.t, x.req.Clone.Dir, "", "rev-parse", "old")}, x.dock, req)
+		},
+		"failed": func(x *fetchFx, req ReturnRequest) ReturnResult {
+			x.dock.stderr = "fatal: boom"
+			return Return(context.Background(), x.rec, x.dock, req)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := deletedFx(t)
+			x.discard("feat")
+			x.inClone("branch", "-D", "feat")
+			req := x.retReq(ReturnAuto)
+			req.Copies = []string{x.req.Clone.Dir}
+			run(x, req)
+			if n := x.goneMarks(); n != 0 {
+				t.Fatalf("the entry was judged by it: %d marks", n)
+			}
+			// Control: the same return with a whole listing drops it.
+			x.dock.stderr = ""
+			if Return(context.Background(), x.rec, x.dock, req); len(x.list()) != 0 {
+				t.Fatalf("control: list = %q", x.list())
+			}
+		})
+	}
+}
+
+// duringList runs do once, right after the container listed the clone.
+type duringList struct {
+	Docker
+	do func()
+}
+
+func (d *duringList) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
+	err := d.Docker.RunStream(ctx, args, stdout)
+	if d.do != nil {
+		do := d.do
+		d.do = nil
+		do()
+	}
+	return err
+}
+
+// An entry written while or after the clone was listed is not judged by that
+// listing: the branch may have been made, brought home and deleted since.
+func TestReturnDoesNotJudgeAnEntryNewerThanItsListing(t *testing.T) {
+	t.Parallel()
+	t.Run("return", func(t *testing.T) {
+		t.Parallel()
+		x := deletedFx(t)
+		x.inClone("branch", "-D", "feat") // what the listing says
+		req := x.retReq(ReturnAuto)
+		req.Copies = []string{x.req.Clone.Dir}
+		Return(context.Background(), x.rec, &duringList{Docker: x.dock, do: func() { x.discard("feat") }}, req)
+		if n := x.goneMarks(); n != 0 {
+			t.Fatalf("%d marks", n)
+		}
+	})
+	// The spawn pass lists before the return starts: its listing is as old as the
+	// container, not as the return.
+	t.Run("spawn pass", func(t *testing.T) {
+		t.Parallel()
+		x, rr, d := newFramePass(t)
+		of := rr.Clone.Of
+		fixtureGit(t, of, "checkout", "-q", "-b", "box/w")
+		commitIn(t, of, "w-file")
+		fixtureGit(t, of, "checkout", "-q", "main")
+		w := wantOf(t, of, "w")[0]
+		rr.Copies = []string{rr.Clone.Dir}
+		list := ofRev(t, of, "main") + " refs/heads/main\n" + statusSep + "\n"
+		d.out = fmt.Sprintf("%s 0 %d\n%s", listHeader, len(list), list)
+		dk := &duringList{Docker: d, do: func() {
+			if _, err := DiscardBoxBranch(context.Background(), newRec(t), rr.DataDir, of, "main", baseOf(t, of), w, func() error { return nil }); err != nil {
+				t.Error(err)
+			}
+		}}
+		if ret, _ := ReturnAndRefresh(context.Background(), time.Minute, x.rec, dk, rr, x.req); ret.Error != "" {
+			t.Fatalf("%+v", ret)
+		}
+		es, err := ReadDeleted(rr.DataDir, of)
+		if err != nil || len(es) != 1 || len(es[0].Gone) != 0 {
+			t.Fatalf("list = %+v, %v; want the entry, unjudged", es, err)
+		}
+	})
+}
+
+// deletesOnCheck runs do once, as the return asks whether the host has sha.
+type deletesOnCheck struct {
+	*recGit
+	sha string
+	do  *func()
+}
+
+func (d deletesOnCheck) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if *d.do != nil && slices.Contains(args, d.sha+"^{commit}") {
+		do := *d.do
+		*d.do = nil
+		do()
+	}
+	return d.recGit.Run(ctx, dir, env, args...)
+}
+
+// The branch is deleted while the other copy's return checks its branches: the
+// host lacks the tip by then, and the list, read after that check, says why.
+func TestReturnReadsTheListAfterItsHostChecks(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	y := x.secondCopy()
+	do := func() { x.discard("feat") }
+	g := deletesOnCheck{y.rec, x.hostTip("box/feat"), &do}
+	res := Return(context.Background(), g, y.dock, y.retReq(ReturnAuto))
+	if do != nil {
+		t.Fatal("the hook did not run")
+	}
+	if res.Error != "" || len(res.Home) != 0 || res.Skipped != 1 || x.hasBox("feat") || !slices.Equal(x.onList(), []string{"feat"}) {
+		t.Fatalf("%+v, list %q", res, x.list())
+	}
+}
+
+// D2: a return of the other copy runs while the branch is deleted, at the worst
+// moment: the entry is written and the ref is still there, so "the host has that
+// tip" is true and the entry looks done. The list's lock makes it wait.
+func TestReturnOfAnotherCopyDuringADeleteKeepsTheEntry(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	y := x.secondCopy()
+	w := BoxBranch{Name: "feat", Tip: x.hostTip("box/feat")}
+	base := x.hostTip("main")
+	done := make(chan ReturnResult, 1)
+	g := looksAtTxn{newRec(t), func() {
+		listed := make(chan struct{})
+		go func() {
+			done <- Return(context.Background(), y.rec, &duringList{Docker: y.dock, do: func() { close(listed) }}, y.retReq(ReturnAuto))
+		}()
+		<-listed
+		select {
+		case res := <-done:
+			t.Errorf("the return did not wait for the delete: %+v", res)
+			done <- res
+		case <-time.After(700 * time.Millisecond): // it is at the lock by now
+		}
+	}}
+	if kept, err := DiscardBoxBranch(context.Background(), g, x.req.DataDir, x.of, "main", base, w, func() error { return nil }); kept != "" || err != nil {
+		t.Fatalf("kept=%q err=%v", kept, err)
+	}
+	if res := <-done; res.Error != "" || len(res.Home) != 0 || len(res.Warnings) != 0 {
+		t.Fatalf("the return meanwhile: %+v", res)
+	}
+	if !slices.Equal(x.onList(), []string{"feat"}) || x.hasBox("feat") {
+		t.Fatalf("list = %q, box/feat there: %v", x.list(), x.hasBox("feat"))
+	}
+	for _, c := range []*fetchFx{y, x} {
+		if res := c.ret(ReturnAuto); len(res.Home) != 0 || res.Skipped != 1 || x.hasBox("feat") {
+			t.Fatalf("the next return: %+v", res)
+		}
+	}
+}
+
+// A list that stays locked costs a warning, never the return.
+func TestReturnGoesOnWhenTheListStaysLocked(t *testing.T) {
+	t.Parallel()
+	x := deletedFx(t)
+	x.discard("feat")
+	l, err := lockDeleted(context.Background(), x.req.DataDir, x.of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res := Return(ctx, x.rec, x.dock, x.retReq(ReturnAuto))
+	if res.Error != "" || res.Skipped != 1 || len(res.NotHome) != 0 || len(res.Warnings) != 1 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestTipsInHost(t *testing.T) {
+	t.Parallel()
+	g := newRec(t)
+	of := deleteRepo(t)
+	w, m := ofRev(t, of, "box/w"), ofRev(t, of, "main")
+	inside := ofRev(t, of, "main~1")
+	s := ofRev(t, of, "box/s")
+	tree := ofRev(t, of, "main^{tree}")
+	fixtureGit(t, of, "branch", "-D", "box/s")
+	missing := strings.Repeat("a", 40)
+	got, err := TipsInHost(context.Background(), g, of, []string{w, m, inside, s, tree, missing, w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tip, want := range map[string]bool{w: true, m: true, inside: true, s: false, tree: false, missing: false} {
+		if in, known := got[tip]; in != want || !known {
+			t.Errorf("%s: %v (known %v), want %v", tip[:7], in, known, want)
+		}
+	}
+	if got, err := TipsInHost(context.Background(), g, of, nil); err != nil || len(got) != 0 {
+		t.Errorf("no tips: %v, %v", got, err)
+	}
+	n := len(g.calls)
+	if _, err := TipsInHost(context.Background(), g, of, []string{"HEAD"}); err == nil || len(g.calls) != n {
+		t.Errorf("a tip that is not a commit id: %v", err)
+	}
+	if _, err := TipsInHost(context.Background(), g, t.TempDir(), []string{w}); err == nil {
+		t.Error("no repo: no error")
+	}
+	for _, c := range g.calls {
+		if !slices.Equal(c.env, CleanEnv()) || !slices.Equal(c.args[:len(hardenFlags)], hardenFlags) {
+			t.Fatalf("a call not hardened: %+v", c)
+		}
+	}
+}

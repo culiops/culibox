@@ -166,6 +166,13 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 			t.Errorf("HeadInHost of a missing commit = %v, want false", in)
 		}
 	})
+	t.Run("TipsInHost", func(t *testing.T) {
+		in, err := TipsInHost(ctx, g, of, []string{missing})
+		noMarker(t)
+		if err != nil || in[missing] {
+			t.Errorf("TipsInHost of a missing commit = %v, %v; want false", in, err)
+		}
+	})
 	t.Run("StaleSHAs", func(t *testing.T) {
 		stale, err := StaleSHAs(ctx, g, of, "master", []string{missing})
 		noMarker(t)
@@ -270,6 +277,10 @@ func TestARepoProtocolOverrideRunsNoCommand(t *testing.T) {
 	})
 	t.Run("HeadInHost", func(t *testing.T) {
 		_ = HeadInHost(ctx, old, of, missing)
+		noMarker(t)
+	})
+	t.Run("TipsInHost", func(t *testing.T) {
+		_, _ = TipsInHost(ctx, old, of, []string{missing})
 		noMarker(t)
 	})
 	t.Run("StaleSHAs", func(t *testing.T) {
