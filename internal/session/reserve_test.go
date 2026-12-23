@@ -90,23 +90,30 @@ func TestTwoResumesOneSession(t *testing.T) {
 	}
 }
 
-// The second start is refused while the first is still being prepared.
-func TestClaimHeldWhileTheBoxStarts(t *testing.T) {
+// A second start is refused at every moment of the first: while its box starts,
+// and right before its session is published.
+func TestClaimHeldUntilPublished(t *testing.T) {
 	r := newMustRig(t, config.RuntimeBox)
 	r.chat(t)
-	entered, let := make(chan struct{}, 1), make(chan struct{})
-	r.boxes.onWrap = func() { entered <- struct{}{}; <-let }
-	done := make(chan error, 1)
-	go func() { _, err := r.start(t, r.spec()); done <- err }()
-	<-entered
-	_, err := r.start(t, r.spec())
-	close(let)
-	if !errors.Is(err, ErrConversationBusy) {
-		t.Errorf("err %v, want ErrConversationBusy", err)
+	var errs []error
+	again := func() {
+		if len(errs) < 2 { // a second start that gets this far does not start a third
+			at := len(errs)
+			errs = append(errs, nil)
+			_, errs[at] = r.start(t, r.spec())
+		}
 	}
-	if err := <-done; err != nil {
+	r.boxes.onWrap = again
+	r.boxes.keptNews = func(string) []string { again(); return nil }
+	first, err := r.start(t, r.spec())
+	if err != nil {
 		t.Fatal(err)
 	}
+	if len(errs) != 2 || !errors.Is(errs[0], ErrConversationBusy) || !errors.Is(errs[1], ErrConversationBusy) {
+		t.Fatalf("errs %v, want ErrConversationBusy twice", errs)
+	}
+	_, err = r.start(t, r.spec())
+	isOpenIn(t, err, first.ID)
 	if wraps, _, _ := r.boxes.counts(); wraps != 1 {
 		t.Fatalf("%d boxes started", wraps)
 	}
@@ -258,6 +265,9 @@ func TestSymlinkedFolderSameClaim(t *testing.T) {
 	spec.Cwd = link
 	if _, err := r.start(t, spec); !errors.Is(err, ErrConversationBusy) {
 		t.Fatalf("err %v, want ErrConversationBusy", err)
+	}
+	if wraps, _, _ := r.boxes.counts(); wraps != 0 {
+		t.Fatal("a box was started")
 	}
 	c.release()
 	first, err := r.start(t, spec)

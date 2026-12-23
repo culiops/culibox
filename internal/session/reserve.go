@@ -135,26 +135,37 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 	}
 	c.m.mu.Lock()
 	defer c.m.mu.Unlock()
-	for id, s := range c.m.sessions {
+	if err := c.m.inUseLocked(places, c.id, c); err != nil {
+		return err
+	}
+	c.places = append(c.places, places...)
+	if !slices.Contains(c.m.claims, c) {
+		c.m.claims = append(c.m.claims, c)
+	}
+	return nil
+}
+
+// inUseLocked is why conversation id cannot start at one of places: an OpenError
+// for a session that is on it, ErrConversationBusy for a claim other than self,
+// nil when it is free. m.mu is held. What Claude Code's registry says of Host is
+// openElsewhere's.
+func (m *Manager) inUseLocked(places []pastsessions.Place, id string, self *claim) error {
+	for sid, s := range m.sessions {
 		s.mu.Lock()
-		has := s.status != statusExited && s.conversationLocked() == c.id
+		has := s.status != statusExited && s.conversationLocked() == id
 		at := s.place()
 		if at == "" {
 			at = mountPlace(s.Box, "")
 		}
 		s.mu.Unlock()
 		if has && slices.Contains(places, at) {
-			return &OpenError{SessionID: id}
+			return &OpenError{SessionID: sid}
 		}
 	}
-	for _, o := range c.m.claims {
-		if o != c && o.id == c.id && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
+	for _, o := range m.claims {
+		if o != self && o.id == id && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
 			return ErrConversationBusy
 		}
-	}
-	c.places = append(c.places, places...)
-	if !slices.Contains(c.m.claims, c) {
-		c.m.claims = append(c.m.claims, c)
 	}
 	return nil
 }
