@@ -168,7 +168,7 @@ test("no wording from the model says clean, safe or no threats", () => {
 
 // --- the guard's list: "Runs on the host by itself" (#405) ---------------------------------------
 
-const KINDS = ["submodule", "agent", "mcp", "env", "mise", "hooks", "package", "editor", "git", "import", "named", "link", "ignored"];
+const KINDS = ["submodule", "agent", "mcp", "env", "mise", "hooks", "package", "editor", "git", "import", "named", "link", "ignored", "tools"];
 const hfRow = (i, kind) => ({ path: "p/" + i, kind: kind || "agent" });
 
 test("the section's words are exact", () => {
@@ -177,7 +177,7 @@ test("the section's words are exact", () => {
   assert.strictEqual(hb.HOSTFILE_EMPTY, "None found in this branch's changes.");
 });
 
-test("hostFileKindText: the exact reason for each of the 13 kinds, and the fallback for anything else", () => {
+test("hostFileKindText: the exact reason for each of the 14 kinds, and the fallback for anything else", () => {
   const want = {
     submodule: "Submodule pointer: git can fetch other code",
     agent: "Agent instructions or settings (Claude Code and others)",
@@ -192,6 +192,7 @@ test("hostFileKindText: the exact reason for each of the 13 kinds, and the fallb
     named: "A file a host tool's settings name",
     link: "A file a protected name links to: host tools load it through the link",
     ignored: "Matches your ignore rules (folders host tools load from)",
+    tools: "A file in a folder your boxes run programs from",
   };
   assert.deepStrictEqual(Object.keys(want).sort(), KINDS.slice().sort());
   for (const k of KINDS) assert.strictEqual(hb.hostFileKindText(k), want[k], k);

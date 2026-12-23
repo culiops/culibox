@@ -40,6 +40,11 @@ type DocsRequest struct {
 	DataDir string        // where the ledger lives (<DataDir>/docs-home/)
 	Home    string        // the user's home, as in MergeRequest.Home
 	Budget  time.Duration // walk budget; 0 = 2 s
+	// ToolDirs are the program folders of the Library, as in
+	// MergeRequest.ToolDirs: a doc under one is counted as HostLoaded.
+	ToolDirs []string
+	// ToolDirsErr is as in MergeRequest: no doc comes home then.
+	ToolDirsErr error
 }
 
 // DocsResult is what one DocsHome run did. Every count is of what this run
@@ -622,7 +627,7 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 		}
 	}()
 	d := &docsRun{r: r, ctx: ctx, clone: resolvedDir(r.Dir), met: map[string]bool{}}
-	d.m = &merger{ctx: ctx, g: g, of: r.Of}
+	d.m = &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs, toolDirsErr: r.ToolDirsErr}
 	d.base = filepath.Base(d.clone)
 	if hasControl(d.base) || d.base == "" || d.base == "." || d.base == "/" {
 		d.base = "box"
@@ -720,6 +725,9 @@ func (d *docsRun) process() string {
 	rules, mres := m.hostRules(d.r.Home)
 	if mres != nil {
 		return Sanitize(mres.Detail)
+	}
+	if rules.tools.err != nil {
+		return Sanitize(rules.tools.errWhat() + ": " + rules.tools.err.Error())
 	}
 	d.rules = rules
 	// A dir of the destination that is a link or a file: git refuses every path
@@ -854,13 +862,14 @@ func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
 }
 
 // hostLoaded reports whether rel is counted as a file host tools load: an
-// agent instruction name, or a path the merge guard denies.
+// agent instruction name, a path the merge guard denies, or one of a program
+// folder of the Library.
 func (d *docsRun) hostLoaded(rel string) bool {
 	if agentInstructionName(path.Base(rel)) {
 		return true
 	}
 	_, denied := d.rules.stageOne(rel, false)
-	return denied
+	return denied || d.rules.tools.denied(rel)
 }
 
 // where names a refused path in the end-state line: the file name of an agent

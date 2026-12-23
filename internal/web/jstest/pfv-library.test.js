@@ -170,7 +170,7 @@ function page(over) {
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   // The page's disabled-with-reason helper (credentials.js), as source: the real function, not a copy.
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -463,6 +463,13 @@ test("merge writes the picks, keeping each pick's tokens, and Save sends them", 
   assert.deepStrictEqual(t.box.puts[0].library, [
     { kind: "mcp", name: "atlassian" }, { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] },
   ]);
+});
+
+test("an unchanged Save keeps a program folder pick", async () => {
+  const picks = [{ kind: "folder", name: "ops-bin" }, { kind: "mcp", name: "grafana" }];
+  const t = await openEdit({ docs: { "infra-prod": doc({ library: picks }) } });
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, picks);
 });
 
 test("the desktop saves two picks ticked in reverse order in the phone's order, so the page saved last never changes which server wins a name", async () => {
@@ -955,4 +962,264 @@ test("a remote entry with tokens saved before keeps [default] when edited back t
   setTick(entOf(t, "tracker"), "tracker-b", false);
   assert.deepStrictEqual(t.run("pfvState.edits.library.values.picks.find((p) => p.name === 'tracker').tokens"), ["tracker"], "their explicit choice");
   assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
+});
+
+// --- program folders (slice 3a, mocks F6a and F6b) -----------------------------------------------------------------------
+
+const folder = (name, p, programs) => ({ name, kind: "folder", origin: "added", source: { type: "folder" }, path: p, programs, version: {}, scripts: 0, extra: [], on_in: [] });
+const LONG = "/home/user/work/platform/release-engineering/tools/bin";
+const FOLDERS = [folder("ops-scripts", "/home/user/ops/bin", 8), folder("release-tools", LONG, 2), folder("old-wrappers", "/home/user/scripts/wrappers", -1)];
+const PLUGIN = { name: "deploy-tools", kind: "plugin", origin: "added", source: { type: "git" }, plugin: {}, version: {}, scripts: 0, extra: [], on_in: [] };
+const fpick = (name) => ({ kind: "folder", name });
+const FOLDER_PICKS = [fpick("old-wrappers"), fpick("ops-scripts"), { kind: "mcp", name: "grafana" }];
+const withFolders = (over) => Object.assign({ libEntries: ENTRIES.concat(PLUGIN, FOLDERS), docs: { "infra-prod": doc({ library: FOLDER_PICKS.map((p) => Object.assign({}, p)) }) }, profiles: [row({ library: FOLDER_PICKS })] }, over);
+const needs = (t, name) => texts(entOf(t, name), "lib-need");
+const foot = (t) => texts(block(t, "library"), "pfv-fnote");
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+test("folders: the read view's Program folders row is last, with its count", async () => {
+  const t = await show(withFolders());
+  await settle();
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "grafana", []], ["Program folders", "old-wrappers, ops-scripts", ["1 needs attention"]]]);
+});
+
+test("folders: the editor's last group is Program folders, a tick each with its path in mono, and a gone one ticked says so", async () => {
+  const t = await openEdit(withFolders());
+  await settle();
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-grp"), ["MCP servers", "Skills", "Plugins", "Program folders"]);
+  const names = ["ops-scripts", "release-tools", "old-wrappers"];
+  assert.deepStrictEqual(names.map((n) => tickOf(entOf(t, n)).checked), [true, false, true]);
+  assert.deepStrictEqual(names.map((n) => texts(entOf(t, n), "pfv-check-d")), [["/home/user/ops/bin"], [LONG], ["/home/user/scripts/wrappers"]]);
+  assert.strictEqual(byCls(entOf(t, "release-tools"), "pfv-mono").length, 1);
+  assert.deepStrictEqual(names.map((n) => needs(t, n)), [[], [], ["The folder is not on this machine."]]);
+  assert.strictEqual(byCls(entOf(t, "ops-scripts"), "chip").length, 0);
+  toggle(entOf(t, "old-wrappers"), false);
+  assert.deepStrictEqual(needs(t, "old-wrappers"), []);
+});
+
+test("folders: a changed folder pick says the next session gets a new box; another change keeps the library's own line", async () => {
+  const NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
+  const OWN = "A library change reaches new sessions only.";
+  const t = await openEdit(withFolders());
+  await settle();
+  toggle(entOf(t, "sentry"), true);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "release-tools"), true);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+  toggle(entOf(t, "release-tools"), false);
+  assert.deepStrictEqual(foot(t), [OWN]);
+  toggle(entOf(t, "ops-scripts"), false);
+  assert.deepStrictEqual(foot(t), [NEW_BOX]);
+});
+
+test("folders: the save's refusals (an overlap, too many) are shown in the Library block in the server's words", async () => {
+  for (const [field, words] of [
+    ["library[0]", "The program folder ops-scripts overlaps /home/user/ops, which this project can read. Remove one of them."],
+    ["library", "A project can turn on at most 8 program folders."],
+  ]) {
+    const t = await openEdit(withFolders());
+    await settle();
+    const before = t.box.api;
+    t.box.api = async (p, o) => {
+      if (o && o.method === "PUT") throw Object.assign(new Error(words), { status: 400, body: { error: words, field } });
+      return before(p, o);
+    };
+    toggle(entOf(t, "release-tools"), true);
+    assert.strictEqual(await t.box.pfvSaveBlock("library"), false);
+    assert.ok(block(t, "library").textContent.includes(words), block(t, "library").textContent);
+  }
+});
+
+test("folders on a Mac: a ticked folder says it is not shared, or waits for Apply, each with its own link; off a Mac nothing is asked", async () => {
+  // The words are typed here (W20, W20p). The tick above holds the name, so neither line repeats it.
+  for (const [state, words, link] of [
+    ["not_shared", "Not shared with the box VM, so a box can't read it.", "Share this folder…"],
+    ["pending", "Added to the box VM folders but not applied yet, so a box can't read it.", "Open VM folders"],
+  ]) {
+    const asked = [];
+    const t = await show(withFolders({ vmFoldersOn: true }));
+    // A stand-in for vmfolders.js' own check (the page loads that file over anything set before it).
+    t.box.vmrpCheck = (path) => { asked.push(path); return Promise.resolve({ state, folder: path }); };
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+    const e = entOf(t, "ops-scripts");
+    const line = byCls(e, "lib-need");
+    assert.strictEqual(line.length, 1, state);
+    assert.strictEqual(line[0].textContent, words + " " + link);
+    assert.deepStrictEqual(e.all((n) => n.tag === "button").map((b) => b.textContent), [link], state);
+    assert.deepStrictEqual(needs(t, "release-tools"), [], "an unticked folder says nothing");
+    assert.ok(!asked.includes("/home/user/scripts/wrappers"), "a folder that is gone is not asked about");
+  }
+  const asked = [];
+  const off = await show(withFolders());
+  off.box.api = ((before) => async (p, o) => { asked.push(p); return before(p, o); })(off.box.api);
+  assert.strictEqual(off.box.pfvOpenBlock("library"), true);
+  await settle();
+  assert.deepStrictEqual(needs(off, "ops-scripts"), []);
+  assert.deepStrictEqual(asked.filter((p) => p.startsWith("/api/vm-folders/")), []);
+});
+
+test("folders: a character that turns text in a path is drawn as a visible marker", async () => {
+  const turned = folder("ops-scripts", "/home/user/ops/\u202Enib", 8);
+  const t = await openEdit(withFolders({ libEntries: ENTRIES.concat(turned) }));
+  await settle();
+  assert.deepStrictEqual(texts(entOf(t, "ops-scripts"), "pfv-mono"), ["/home/user/ops/\u27E6U+202E\u27E7nib"]);
+  assert.ok(!block(t, "library").textContent.includes("\u202E"), "the character itself is nowhere in the block");
+});
+
+test("folders: desktop.css lets a long path wrap under its tick", () => {
+  const css = read("desktop.css");
+  assert.match(css, /#pfv \.lib-ent \.pfv-check-t \{[^}]*min-width: 0/);
+  assert.match(css, /#pfv \.lib-ent \.pfv-mono \{[^}]*overflow-wrap: anywhere/);
+});
+
+test("folders on a Mac: the line's link looks as in the Library tab: the accent, flush with the words", () => {
+  // app.css loads before kit.css: the rule needs more weight than .btn-ghost and .btn-sm, and it must hold outside any media block.
+  const css = read("app.css");
+  assert.match(css, /^ {4}\.vmrp-lines \.btn\.vm-share-link, \.lib-need \.btn\.vm-share-link \{ color: var\(--accent\); padding: 0; margin-bottom: 8px; \}$/m);
+  assert.match(css, /^ {4}\.vmrp-lines \.btn\.vm-share-link:hover, \.lib-need \.btn\.vm-share-link:hover \{ color: var\(--fg\); \}$/m);
+});
+
+// --- more folders than a project may turn on -------------------------------------------------------------------------------
+
+const TOO_MANY = "A project can turn on at most 8 program folders.";
+const MANY = Array.from({ length: 9 }, (_, i) => folder("more" + (i + 1), "/home/user/more" + (i + 1), 1));
+const refused = async (picks, field, words) => {
+  const library = picks.map((n) => fpick(n));
+  const t = await openEdit(withFolders({ libEntries: ENTRIES.concat(MANY), docs: { "infra-prod": doc({ library }) }, profiles: [row({ library })] }));
+  await settle();
+  const before = t.box.api;
+  t.box.api = async (p, o) => {
+    if (o && o.method === "PUT") throw Object.assign(new Error(words), { status: 400, body: { error: words, field } });
+    return before(p, o);
+  };
+  toggle(entOf(t, "sentry"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), false);
+  return t;
+};
+const under = (t) => byCls(block(t, "library"), "pfv-ferr");
+const above = (t) => texts(block(t, "library"), "pfv-top-err");
+
+test("folders: too many is said under the folder group, not at the top, and the focus goes to the last ticked folder there", async () => {
+  const t = await refused(MANY.map((e) => e.name), "library", TOO_MANY);
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [TOO_MANY]);
+  assert.deepStrictEqual(above(t), []);
+  const kids = under(t)[0].parent.children;
+  assert.strictEqual(kids[kids.indexOf(under(t)[0]) - 1].className, "lib-list", "right after the folders' list");
+  assert.ok(kids[kids.indexOf(under(t)[0]) - 1].textContent.includes("more9"));
+  const last = tickOf(entOf(t, "more9"));
+  assert.strictEqual(Node.focused, last, "the focus brings the sentence into view");
+  assert.strictEqual(last.getAttribute("aria-describedby"), under(t)[0].id);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), ["One field needs a fix before this can save."]);
+  // A folder tick is the fix: the refusal is stale.
+  toggle(entOf(t, "more9"), false);
+  assert.deepStrictEqual(under(t), []);
+  assert.deepStrictEqual(above(t), []);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), []);
+});
+
+test("folders: another refusal of the library keeps the top of the block", async () => {
+  const few = await refused(["more1"], "library", "library: at most 64 entries, got 65");
+  assert.deepStrictEqual([under(few).length, above(few).length], [0, 1]);
+  const writable = await refused(MANY.map((e) => e.name), "library[0]", "A box can change files here: this folder is inside the folder a box works in (/w). Move the programs to a folder no box works in, then add that one.");
+  assert.deepStrictEqual([under(writable).length, above(writable).length], [0, 1]);
+});
+
+test("folders: the page's limit is the server's", () => {
+  const go = fs.readFileSync(path.join(__dirname, "..", "..", "config", "library.go"), "utf8");
+  const server = /^const MaxLibraryFolders = (\d+)$/m.exec(go);
+  assert.ok(server, "config/library.go names the limit");
+  assert.match(read("pfv-library.js"), new RegExp("^const PFL_MAX_FOLDERS = " + server[1] + ";$", "m"));
+});
+
+// --- a folder that overlaps one the project can read (W26) ----------------------------------------------------------------
+
+const OVERLAP = "The program folder more2 overlaps /home/user, which this project can read. Remove one of them.";
+const described = (t) => ["more1", "more2", "more3"].filter((n) => tickOf(entOf(t, n)).getAttribute("aria-describedby") !== null);
+
+test("folders: an overlap is said under the folder group, and the focus goes to the folder the server names by its index", async () => {
+  // The save sends the picks sorted, folders first: index 1 of what was sent is more2, whatever order the project stores.
+  const t = await refused(["more3", "more2", "more1"], "library[1]", OVERLAP);
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.deepStrictEqual(above(t), []);
+  const kids = under(t)[0].parent.children;
+  assert.strictEqual(kids[kids.indexOf(under(t)[0]) - 1].className, "lib-list", "right after the folders' list");
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")));
+  assert.deepStrictEqual(described(t), ["more2"]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), ["One field needs a fix before this can save."]);
+  // A tick of something else is no fix: the same folder stays marked.
+  toggle(entOf(t, "grafana"), true);
+  assert.deepStrictEqual([under(t).length, described(t)], [1, ["more2"]]);
+  // A folder tick is: the refusal and its index are stale.
+  toggle(entOf(t, "more1"), false);
+  assert.deepStrictEqual([under(t).length, above(t).length, described(t)], [0, 0, []]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-invalid"), []);
+});
+
+test("folders: an overlap with no index, or one that names no folder, goes to the last ticked folder", async () => {
+  // Sent: more1, more2, then mcp/sentry at index 2.
+  for (const field of ["library", "library[2]", "library[99]"]) {
+    const t = await refused(["more2", "more1"], field, OVERLAP);
+    assert.deepStrictEqual([under(t).length, above(t).length], [1, 0], field);
+    assert.strictEqual(Node.focused, tickOf(entOf(t, "more2")), field);
+  }
+});
+
+test("folders: a block that was not part of the refused save counts the index in the stored order", async () => {
+  const library = ["more3", "more1", "more2"].map((n) => fpick(n));
+  const t = await show(withFolders({ libEntries: ENTRIES.concat(MANY), docs: { "infra-prod": doc({ library }) }, profiles: [row({ library })] }));
+  await settle();
+  assert.strictEqual(t.box.pfvOpenBlock("login"), true);
+  t.box.pfvShowError(Object.assign(new Error(OVERLAP), { status: 400, body: { error: OVERLAP, field: "library[0]" } }), "login");
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP]);
+  assert.strictEqual(Node.focused, tickOf(entOf(t, "more3")));
+});
+
+test("folders: the page knows the overlap by the server's own words", () => {
+  const go = fs.readFileSync(path.join(__dirname, "..", "profile_folders.go"), "utf8");
+  const server = /^const folderReadableText = "The " \+ box\.ToolFolderKind \+ "([^"]+)"$/m.exec(go);
+  assert.ok(server, "profile_folders.go names the words");
+  const say = (name, dir) => ("The program folder" + server[1]).replace("%s", () => name).replace("%s", () => dir);
+  assert.strictEqual(say("more2", "/home/user"), OVERLAP);
+  const t = page(withFolders());
+  t.box.words = [OVERLAP, say("more2", "/srv/a, b.\nc"), TOO_MANY, "library: " + OVERLAP, OVERLAP + " more"];
+  assert.strictEqual(t.run("JSON.stringify(words.map((w) => PFL_OVERLAP.test(w)))"), "[true,true,false,false,false]");
+});
+
+test("folders: an overlap shows a character that a path can hide", async () => {
+  const t = await refused(["more2", "more1"], "library[1]", OVERLAP.replace("/home/user", "/home/\u202euser"));
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP.replace("/home/user", "/home/\u27e6U+202E\u27e7user")]);
+});
+
+// --- the Mac share links wait like the block's other links ------------------------------------------------------------------
+
+test("folders on a Mac: with an unsaved change the share links are off with the reason, and a click opens nothing", async () => {
+  for (const [state, link] of [["not_shared", "Share this folder…"], ["pending", "Open VM folders"]]) {
+    const opened = [];
+    const t = await show(withFolders({ vmFoldersOn: true }));
+    t.box.vmrpCheck = (path) => Promise.resolve({ state, folder: path });
+    t.box.openSafetyHome = (home, ctx) => { opened.push([home, ctx.path]); };
+    assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+    await settle();
+    const button = () => entOf(t, "ops-scripts").all((n) => n.tag === "button")[0];
+    assert.deepStrictEqual([button().getAttribute("aria-disabled"), button().getAttribute("title")], [null, null], state);
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), true);
+    await settle();
+    assert.strictEqual(button().textContent, link);
+    assert.strictEqual(button().getAttribute("aria-disabled"), "true", state);
+    assert.strictEqual(button().getAttribute("title"), "Save or discard the library change first");
+    assert.strictEqual(button().disabled, false, "it keeps its focus and its reason");
+    button().click();
+    assert.strictEqual(opened.length, 1, state);
+    toggle(entOf(t, "sentry"), false);
+    await settle();
+    assert.strictEqual(button().getAttribute("aria-disabled"), null, state);
+  }
+});
+
+test("folders on a Mac: a share link that is off does not light up under the pointer", () => {
+  // kit.css paints a ghost button that is off on hover, and the accent rule above turns its words: both need more weight here.
+  assert.match(read("app.css"), /^ {4}\.lib-need \.btn\.vm-share-link\[aria-disabled="true"\]:hover \{ color: var\(--accent\); background: transparent; \}$/m);
 });

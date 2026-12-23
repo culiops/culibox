@@ -34,7 +34,7 @@ function settingsHeadSpec(tab, info) {
     case "library":
       return {
         title: "Library",
-        desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
+        desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
         action: { id: "set-act-library", label: "Add from somewhere else…" },
         // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
         // painted on the desktop page only.

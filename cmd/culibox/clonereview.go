@@ -27,8 +27,16 @@ const (
 
 // hostFilesKey is what a cached list was made from. A commit id changes when
 // the branch gets a commit or is force-updated, and the base's when the host
-// moves it, so an old list is never served for a new tip.
-type hostFilesKey struct{ of, base, tip string }
+// moves it, so an old list is never served for a new tip. tools is the program
+// folders the host-run list was made with (toolsKey), "" for a list that does
+// not read them, so a folder added to the Library changes the list at once.
+type hostFilesKey struct{ of, base, tip, tools string }
+
+// toolsKey is one string for a set of folders, whatever their order. No path
+// holds a NUL, so two sets never share one.
+func toolsKey(dirs []string) string {
+	return strings.Join(slices.Sorted(slices.Values(dirs)), "\x00")
+}
 
 type ttlEntry[V any] struct {
 	at time.Time
@@ -329,16 +337,17 @@ func (c *cloneReview) Changes(ctx context.Context, sel web.CloneReviewSel) (web.
 }
 
 // hostFiles is the list for commits base..tip of the repo, from the cache while
-// it is fresh and keyed by both commit ids. The list is made from the commit
-// ids, not the ref names, so a branch that moves while it runs cannot put new
-// rows under an old key. A list that failed is never cached: the next look asks
-// again.
+// it is fresh and keyed by both commit ids and the program folders. The list is
+// made from the commit ids, not the ref names, so a branch that moves while it
+// runs cannot put new rows under an old key. A list that failed is never
+// cached: the next look asks again.
 func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.HostFiles {
-	k := hostFilesKey{of, baseSha, tip}
+	tools := c.hooks.toolFolders()
+	k := hostFilesKey{of: of, base: baseSha, tip: tip, tools: toolsKey(tools)}
 	if hf, ok := c.cache.get(k); ok {
 		return hf
 	}
-	hf := c.list(ctx, g, of, c.hooks.env.Home, baseSha, tip, clone.HostFileLimits{})
+	hf := c.list(ctx, g, of, c.hooks.env.Home, baseSha, tip, clone.HostFileLimits{ToolDirs: tools, ToolDirsErr: c.hooks.toolFoldersErr()})
 	if hf.Error == "" {
 		c.cache.put(k, hf)
 	}
@@ -349,7 +358,7 @@ func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, t
 // from its own cache while fresh, keyed like the host-run list. A list that
 // failed is never cached: the next look asks again.
 func (c *cloneReview) edited(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.EditedScripts {
-	k := hostFilesKey{of, baseSha, tip}
+	k := hostFilesKey{of: of, base: baseSha, tip: tip}
 	if ed, ok := c.editedCache.get(k); ok {
 		return ed
 	}

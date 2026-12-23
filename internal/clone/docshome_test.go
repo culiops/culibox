@@ -26,6 +26,7 @@ type docsFx struct {
 	of, dir, data, home string
 	rec                 *recGit
 	shares              []string
+	toolDirs            []string
 }
 
 func newDocsFx(t *testing.T) *docsFx {
@@ -68,7 +69,7 @@ func (f *docsFx) run() DocsResult {
 
 func (f *docsFx) runDir(dir string) DocsResult {
 	f.t.Helper()
-	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: dir, Shares: f.shares, DataDir: f.data, Home: f.home})
+	res := DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: dir, Shares: f.shares, DataDir: f.data, Home: f.home, ToolDirs: f.toolDirs})
 	if res.Error != "" {
 		f.t.Fatalf("DocsHome: %s", res.Error)
 	}

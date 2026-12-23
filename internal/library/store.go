@@ -38,14 +38,15 @@ const (
 // one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
 // (Needs.Recipe). Version 4 adds the plugin kind. Version 5 adds the "host"
-// source of a skill or plugin copied from this machine. The file is written as
-// version 5 only while a row has a host source, as version 4 only while a row
+// source of a skill or plugin copied from this machine. Version 6 adds the
+// folder kind. The file is written as version 6 only while a row is a folder,
+// as version 5 only while a row has a host source, as version 4 only while a row
 // is a plugin, as version 3 only while a row carries
 // a recipe, as version 2 only while a row carries an auth, and as version 1
 // otherwise, so a file with none of them stays readable by a build that knows
 // only version 1. An older build reads a newer version as "newer", never as
 // "damaged", and never rewrites the file without the plugin or the recipe.
-var FormatVersion = 5
+var FormatVersion = 6
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
@@ -54,7 +55,7 @@ func maxPerKind(k Kind) int {
 		return maxPlugins
 	case KindApp:
 		return 0 // an app is never added
-	case KindMCP, KindSkill:
+	case KindMCP, KindSkill, KindFolder:
 		return MaxPerKind
 	}
 	return 0 // a kind this build does not know holds nothing
@@ -216,7 +217,10 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	f, err := root.Open(FileName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, nil
+			// A link to nothing is a list that is gone, not one never made.
+			if _, lerr := root.Lstat(FileName); errors.Is(lerr, fs.ErrNotExist) {
+				return nil, nil, nil, nil
+			}
 		}
 		return nil, nil, nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, file, err)
 	}
@@ -541,6 +545,10 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		}
 		if filesDir != "" {
 			return errors.New("library: an MCP entry holds no files")
+		}
+	case KindFolder:
+		if filesDir != "" {
+			return errors.New("library: a folder entry holds no files: boxes read the folder itself")
 		}
 	case KindApp:
 		// Validate refuses an added app above; this arm keeps the switch
@@ -943,6 +951,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowIsHost) {
 		version = 5
 	}
+	if slices.ContainsFunc(rows, rowIsFolder) {
+		version = 6
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -1003,6 +1014,17 @@ func rowIsHost(raw json.RawMessage) bool {
 		} `json:"source"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Source.Type == SourceHost
+}
+
+// rowIsFolder reports whether a row of the file is a folder of programs: an
+// entry this build marshalled, or a kept row it did not load. An older build
+// would not know the kind, so the file is then written as 6, which that reader
+// refuses as newer.
+func rowIsFolder(raw json.RawMessage) bool {
+	var r struct {
+		Kind Kind `json:"kind"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Kind == KindFolder
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -1073,6 +1095,11 @@ func (e Entry) clone() Entry {
 		}
 		u.Sightings = slices.Clone(u.Sightings)
 		e.Update = &u
+	}
+	if e.Facts != nil {
+		f := *e.Facts
+		f.BoxHas = slices.Clone(f.BoxHas)
+		e.Facts = &f
 	}
 	return e
 }

@@ -240,7 +240,37 @@ func (m *Manager) execArgv(boxName, cwd, sessionID string, argv, env []string) [
 // as untrusted. Its write is best effort and silent: a missing directory, a
 // read-only mount or the /dev/null a refused id gets must not stop the agent.
 // Only shell builtins, so it works in a minimal image.
-const inContainerWrap = `echo $$ > "$0"; { echo $$ > "$1"; } 2>/dev/null; shift; exec "$@"`
+//
+// In between it adds the folders of CULIBOX_TOOL_PATH (config.ToolPathEnv, set
+// by CuliBox alone) to the end of the PATH the image gave the box: after it, so
+// a program there never takes the place of one the box has. CuliBox checked the
+// value (config.ValidToolPathEntry); what matters most is checked again here,
+// because an empty or relative entry would run programs from the folder the
+// agent works in: an entry that is empty, not absolute or has a . or .. part is
+// skipped without a word, and at most 32 are taken (config.MaxToolPathEntries).
+// set -f keeps an entry such as /* from being expanded to file names.
+const inContainerWrap = `echo $$ > "$0"; { echo $$ > "$1"; } 2>/dev/null; shift
+if [ -n "${CULIBOX_TOOL_PATH-}" ]; then
+	set -f
+	IFS=:
+	culibox_add= culibox_n=0
+	for culibox_e in $CULIBOX_TOOL_PATH; do
+		case $culibox_e in
+		/*) ;;
+		*) continue ;;
+		esac
+		case $culibox_e/ in
+		*/./*|*/../*) continue ;;
+		esac
+		[ "$culibox_n" -lt 32 ] || break
+		culibox_add=$culibox_add:$culibox_e
+		culibox_n=$((culibox_n+1))
+	done
+	unset IFS
+	set +f
+	[ -z "$culibox_add" ] || { PATH=$PATH$culibox_add; export PATH; }
+fi
+exec "$@"`
 
 // pidFile is where a session's in-container pid lives. /tmp is the box's tmpfs,
 // so it is writable even with a read-only rootfs and vanishes with the box.

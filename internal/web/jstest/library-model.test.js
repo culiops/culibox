@@ -168,7 +168,8 @@ test("the model works in a context with no require and no module (the page)", ()
   const fs = require("node:fs");
   const path = require("node:path");
   const ctx = vm.createContext({});
-  for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
+  for (const f of ["libraryfolders.js", "accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
+  assert.strictEqual(vm.runInContext(`libReachValue([], [], [], ["ops"]) + " / " + libCount(0, 0, 0, 1)`, ctx), "Folders ops / library: 1 folder");
   const out = vm.runInContext(`JSON.stringify([libRowsFor(${JSON.stringify(ENTRIES)}, "mcp").length, libProblems(${JSON.stringify(DOCS)}, ${JSON.stringify(proj())}, []).map((p) => p.code), libProblems(${JSON.stringify(DOCS)}, ${JSON.stringify(proj({ egress_allow: ["mcp.example-kb.com"] }))}, []).length, mcpLineText({name: "a", code: "image"}, false)])`, ctx);
   assert.deepStrictEqual(JSON.parse(out), [5, ["not_allowed"], 0, "a \u2014 not available in this box"]);
 });

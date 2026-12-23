@@ -50,7 +50,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   // index.html's order for the files that matter here.
-  for (const f of ["librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["libraryfolders.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "accessmodel.js", "librarymodel.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, ctx, body: byId["library-body"], lex: (name) => vm.runInContext(name, ctx), run: (code) => JSON.parse(vm.runInContext("JSON.stringify(" + code + ")", ctx)) };
 }
 
@@ -274,7 +274,7 @@ test("the list dialog: Q2 title, Q4 as the lead outside the scroll area, a headi
   assert.strictEqual(o.focusCancel, true);
   assert.strictEqual(o.extra.length, 1, "the lead is the dialog body, not a node of the scrolling list");
   const root = rootOf(p, ask);
-  assert.deepStrictEqual(root.querySelectorAll("p.libh-grp").map((n) => n.textContent), ["Skills", "MCP servers", "Plugins"]);
+  assert.deepStrictEqual(root.querySelectorAll("p.libh-grp").map((n) => n.textContent), ["Skills", "MCP servers", "Plugins", "Program folders"]);
   const boxes = root.querySelectorAll("input");
   assert.strictEqual(boxes.length, 8, "one tick per row");
   assert.ok(boxes.every((b) => b.type === "checkbox"));
@@ -332,7 +332,7 @@ test("nothing copyable at all: Q5 under the Q2 title, one button Back, and nothi
   assert.strictEqual(ask.opts.body, "");
   assert.strictEqual(ask.opts.info, true);
   assert.strictEqual(ask.opts.confirmLabel, "Back");
-  assert.strictEqual(rootOf(p, ask).textContent, "Nothing here can be copied.");
+  assert.strictEqual(rootOf(p, ask).querySelector("p.libh-body").textContent, "Nothing here can be copied.");
   answer(ask, "confirm");
   await flow;
   assert.strictEqual(hostCalls(L).length, 0);

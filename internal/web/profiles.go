@@ -240,6 +240,12 @@ type ProfileManager struct {
 	// root, config and profiles directories; box.ProtectedOverlap). nil only in
 	// tests.
 	protected []box.ProtectedDir
+	// liveProtected lists the ones that come and go (the Library's program
+	// folders, #437), read at every save; nil = none.
+	liveProtected func() []box.ProtectedDir
+	// libraryFolders is the path of a program folder of the Library by its entry
+	// name; nil = the Library is off.
+	libraryFolders func(name string) (path string, ok bool)
 	// shares is the box VM's live folder list (macOS), nil without a VM.
 	shares box.SharesFunc
 	// accounts validates a profile's agent account on save; nil = only the
@@ -443,6 +449,22 @@ func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {
 func (m *ProfileManager) SetLibraryKnown(known func(kind, name string) bool) {
 	m.mu.Lock()
 	m.libraryKnown = known
+	m.mu.Unlock()
+}
+
+// SetLiveProtected installs the list of directories a boxed default_cwd must not
+// overlap that come and go, which Save reads each time. Not wired = none.
+func (m *ProfileManager) SetLiveProtected(dirs func() []box.ProtectedDir) {
+	m.mu.Lock()
+	m.liveProtected = dirs
+	m.mu.Unlock()
+}
+
+// SetLibraryFolders installs the look-up of a program folder's path by its entry
+// name in the Library.
+func (m *ProfileManager) SetLibraryFolders(folders func(name string) (path string, ok bool)) {
+	m.mu.Lock()
+	m.libraryFolders = folders
 	m.mu.Unlock()
 }
 
@@ -1356,8 +1378,15 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := m.CheckLocked(p); err != nil {
 		return "", err
 	}
-	if err := m.checkGuidesCwd(p); err != nil {
-		return "", err
+	// A save that only turns picks off skips the checks it cannot make worse.
+	m.mu.Lock()
+	was, found := m.getLocked(p.Name)
+	turnsOff := found && turnsPicksOffOnly(was, m.lockOf(m.scopeOptions(p)))
+	m.mu.Unlock()
+	if !turnsOff {
+		if err := m.checkGuidesCwd(p); err != nil {
+			return "", err
+		}
 	}
 	if err := config.ValidateProfile(p, m.optDefs); err != nil {
 		return "", err
@@ -1365,14 +1394,32 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	// ValidateProfile lets a whitespace-only box.image through; it is no image,
 	// so drop it rather than store a blank the config layer would ignore.
 	p.Box = config.BoxConfig{}
-	if p.DefaultCwd != "" {
+	if p.DefaultCwd != "" && !turnsOff {
 		rt := config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
 		if rt == config.RuntimeBox {
 			m.mu.Lock()
-			shares := m.shares
+			shares, live := m.shares, m.liveProtected
 			m.mu.Unlock()
-			if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, m.protected, shares); bad {
-				return "", config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
+			check := func(protected []box.ProtectedDir, shares box.SharesFunc) error {
+				if reason, bad := UnboxableDefaultCwd(p.DefaultCwd, m.home, protected, shares); bad {
+					return config.WithField("default_cwd", fmt.Errorf("default working dir cannot be contained: %s", reason))
+				}
+				return nil
+			}
+			// What no box may work in, whatever the Library holds, comes first:
+			// the refusal over the folder would send the user to copy the programs,
+			// to be refused again. The VM's share list waits for the last check:
+			// sharing the folder would not lift that refusal.
+			if err := check(m.protected, nil); err != nil {
+				return "", err
+			}
+			// Before the Library's folders are refused in words about the working
+			// dir: for a pick just turned on, the pick is what to take back.
+			if err := m.checkNewFolderPicks(p); err != nil {
+				return "", err
+			}
+			if err := check(protectedNow(m.protected, live), shares); err != nil {
+				return "", err
 			}
 		}
 	}
@@ -1399,6 +1446,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
 		}
 	}
+	if !turnsOff {
+		if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
+			return "", err
+		}
+	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
 	}
@@ -1409,6 +1461,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		if err := guard(); err != nil {
 			return "", err
 		}
+	}
+	// guard compares with what the caller read, and the checks were skipped for
+	// what was read above: the write must be over that very project.
+	if turnsOff && (!existed || profileRev(cur) != profileRev(was)) {
+		return "", ErrProfileChanged
 	}
 	action, detail := "created", ""
 	if existed {

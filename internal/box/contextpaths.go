@@ -18,14 +18,46 @@ import (
 // is made, at profile save and again at spawn.
 
 // ctxPathError is a context_paths refusal: it wraps ErrUnboxableWorkspace, so a
-// caller can classify it, and reads as "context_paths <p>: <why>".
-type ctxPathError struct{ msg string }
+// caller can classify it, and reads as "context_paths <p>: <why>". rule is the
+// rule that refused, for ContextPathRefusal; "" when it has no name.
+type ctxPathError struct {
+	msg  string
+	rule PathRefusal
+}
 
 func (e *ctxPathError) Error() string { return e.msg }
 func (e *ctxPathError) Unwrap() error { return ErrUnboxableWorkspace }
 
-func ctxPathRefuse(p, format string, a ...any) error {
-	return &ctxPathError{"context_paths " + p + ": " + fmt.Sprintf(format, a...)}
+func ctxPathRefuse(rule PathRefusal, p, format string, a ...any) error {
+	return &ctxPathError{msg: "context_paths " + p + ": " + fmt.Sprintf(format, a...), rule: rule}
+}
+
+// PathRefusal names the rule CheckContextPathID refused a path by, for a caller
+// that words the refusal itself. "" is a refusal none of these names, such as a
+// path that changed during the check.
+type PathRefusal string
+
+const (
+	PathGone        PathRefusal = "gone"         // nothing is there
+	PathNotFolder   PathRefusal = "not_folder"   // neither a folder nor a regular file
+	PathUnreadable  PathRefusal = "unreadable"   // it, a parent or a folder in it cannot be read
+	PathLink        PathRefusal = "link"         // a component is a symlink
+	PathBadChar     PathRefusal = "bad_char"     // MountUnsafe
+	PathHome        PathRefusal = "home"         // the home folder
+	PathHoldsHome   PathRefusal = "holds_home"   // a parent of it
+	PathHostSecrets PathRefusal = "host_secrets" // at or in one of hostSocketDirs
+	PathProtected   PathRefusal = "protected"    // overlaps a ProtectedDir
+	PathIPC         PathRefusal = "ipc"          // holds a socket or a named pipe
+	PathTooLarge    PathRefusal = "too_large"    // too many entries to scan
+)
+
+// ContextPathRefusal is the rule behind err, an answer of CheckContextPathID.
+func ContextPathRefusal(err error) PathRefusal {
+	var refused *ctxPathError
+	if errors.As(err, &refused) {
+		return refused.rule
+	}
+	return ""
 }
 
 // ErrContextMountChanged marks a box refused because a context mount, seen from
@@ -41,7 +73,7 @@ func (e *ctxMountError) Is(target error) bool { return target == ErrContextMount
 // ctxMountChanged is the refusal for context path p, with why saying what the
 // in-box check found. Its text is "context_paths <p>: <why>; refusing".
 func ctxMountChanged(p, why string) error {
-	return &ctxMountError{ctxPathError{"context_paths " + p + ": " + why + "; refusing"}}
+	return &ctxMountError{ctxPathError{msg: "context_paths " + p + ": " + why + "; refusing"}}
 }
 
 // FileID is a file's identity on its filesystem. A bind mount shares its
@@ -253,18 +285,26 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, checked []Mount) 
 //
 // A table that cannot be read, parsed or confirmed as the box's is a check that
 // could not run, named on the first checked mount (mountChanged with the cause).
+// A host path whose disk does not answer is mountHung.
 func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
-	// Only the host path is looked up, which is enough because every checked
-	// mount is bound at its own path (Box == Host: the workspace, an in-place
-	// guard, a context path, Desk's mounts, and bornOnly's from their records).
-	// What revalidates a bind is a lookup of its source where the daemon runs:
+	// Only the host path is looked up. For a mount bound at its own path (the
+	// workspace, an in-place guard, a context path, Desk's mounts) that is enough:
+	// what revalidates a bind is a lookup of its source where the daemon runs:
 	// the bind's root is the entry the source resolved to, and a lookup of the
 	// source is what finds that entry stale and drops the binds made on it.
+	// A ToolMount may be bound at another path, outside the workspace. Its mount
+	// point is then in the box's own filesystem, so no change on the host drops
+	// the bind: a replaced folder is found by the comparisons below and in
+	// checkMountIDs, not by a missing entry.
 	look := make([]string, len(checked))
 	for i, mt := range checked {
 		look[i] = mt.Host
 	}
 	host, box, err := m.boxMountTables(ctx, name, look)
+	var hung *hungPathError
+	if errors.As(err, &hung) {
+		return nil, mountHung(checked, hung.path, hung.err)
+	}
 	if err != nil {
 		return nil, m.mountChanged(checked[0], false, err)
 	}
@@ -320,6 +360,37 @@ func (m *Manager) boxMountTables(ctx context.Context, name string, look []string
 	return host, box, nil
 }
 
+// mountHung is the refusal of a start because a look at the host path p got no
+// answer in time; p is that of one of ms. It wraps err, the ErrFolderNoAnswer of
+// it, and says nothing about the box, which can stay.
+func mountHung(ms []Mount, p string, err error) error {
+	what, step := "folder "+p, tryAgainOnce
+	for _, mt := range ms {
+		switch {
+		case mt.Host != p:
+		case mt.kind == mountWorkspace:
+			what = "workspace " + p
+		case mt.kind == mountTool:
+			what, step = toolMountName(mt), tryAgainFirst+unreadableToolsStep
+		}
+	}
+	return fmt.Errorf("%w: %s: %w%s", ErrBoxUnavailable, what, err, andStep(err, step))
+}
+
+// sourcesAnswer refuses, as mountHung, when the disk of the host path of one of
+// ms does not answer: called before a box is made of them, because docker would
+// wait for that disk while opMu is held.
+func sourcesAnswer(ms []Mount) error {
+	paths := make([]string, len(ms))
+	for i, mt := range ms {
+		paths[i] = mt.Host
+	}
+	if p, err := ToolReads.NoAnswer(paths); err != nil {
+		return mountHung(ms, p, err)
+	}
+	return nil
+}
+
 // droppedWhy is why a reused box is refused when a mount shows another file than
 // the one its bind was made on, or none.
 const droppedWhy = "it was replaced on the host since the box started, so the box no longer holds it read-only"
@@ -327,14 +398,17 @@ const droppedWhy = "it was replaced on the host since the box started, so the bo
 // mountDropped is mountChanged for a mount of a reused box that does not show
 // the file its bind was made on (born): the bind is gone, and the box sees what
 // the host has at that path now, through the writable workspace. ReplacedMsg is
-// the whole text when set (Desk's); a guard is named as one, any other mount as
-// a context path, in mountChanged's kinds of refusal.
+// the whole text when set (Desk's); a guard is named as one, a tool folder has
+// its own words (toolMountReplaced), and any other mount is named as a context
+// path, in mountChanged's kinds of refusal.
 func mountDropped(mt Mount) error {
 	switch {
 	case mt.ReplacedMsg != "":
-		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+		return &ctxMountError{ctxPathError{msg: mt.ReplacedMsg}}
 	case mt.kind == mountGuard:
 		return &wsMountError{msg: "guard " + mt.Host + ": " + droppedWhy + "; refusing"}
+	case mt.kind == mountTool:
+		return toolMountReplaced(mt)
 	}
 	return ctxMountChanged(mt.Host, droppedWhy)
 }
@@ -376,7 +450,8 @@ const wsHostFilesHint = "If this repeats for every folder, CuliBox's docker does
 // mount changed while it started, and otherwise the box was reused and its mount
 // was replaced since it started. A workspace that differs in a box this spawn
 // created, with no VM hook, also carries wsHostFilesHint. A guard is named as one, and as a file or
-// folder, because it is not the workspace.
+// folder, because it is not the workspace. A tool folder that differs has one
+// text for both kinds of box (toolMountReplaced).
 func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	var what, verdict string
 	switch mt.kind {
@@ -397,7 +472,13 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 		why = verdict + " (it was replaced since the box started)"
 	}
 	if mt.kind == mountExtra && mt.ReplacedMsg != "" && checkErr == nil && !created {
-		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+		return &ctxMountError{ctxPathError{msg: mt.ReplacedMsg}}
+	}
+	if mt.kind == mountTool {
+		if checkErr == nil {
+			return toolMountReplaced(mt)
+		}
+		return &ctxMountError{ctxPathError{msg: mt.Host + ": " + why + "; refusing"}}
 	}
 	if mt.kind == mountWorkspace || mt.kind == mountGuard {
 		msg := what + " " + mt.Host + ": " + why + "; refusing"
@@ -410,15 +491,15 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 }
 
 // ctxIdentityFailed is the refusal when the box VM could not give the identity
-// of the context mounts at paths: the same ErrContextMountChanged family, so
+// of the context and tool mounts that what names: the same ErrContextMountChanged family, so
 // the session and web layers show it like the other context refusals. The
 // reason is the VM read's own error: fixed messages that name a position, never
 // a path, saying whether a path is a symlink, is missing or the VM did not
 // answer (plus, when the exec itself failed, the first line colima printed,
 // passed through as it came). The refusal names every path of the batch: the
 // VM read them together.
-func ctxIdentityFailed(paths []string, err error) error {
-	return &ctxMountError{ctxPathError{"context_paths " + strings.Join(paths, ", ") +
+func ctxIdentityFailed(what string, err error) error {
+	return &ctxMountError{ctxPathError{msg: what +
 		": the box VM could not confirm the path (" + err.Error() + "); refusing"}}
 }
 
@@ -428,10 +509,11 @@ func ctxIdentityFailed(paths []string, err error) error {
 // workspace, is ErrWorkspaceMountChanged and ErrBoxUnavailable, and, when
 // context mounts were read with it, names them too and is also the context
 // refusal (ErrContextMountChanged, ErrUnboxableWorkspace): the VM read them
-// together, so the failure cannot be told apart.
+// together, so the failure cannot be told apart. Tool mounts are the same kind
+// of refusal as context mounts, each named as what it is (toolMountName).
 func identityFailed(ms []Mount, err error) error {
 	var wsPath string
-	var ctx []string
+	var ctx, tools []string
 	for _, mt := range ms {
 		switch {
 		case mt.kind == mountWorkspace:
@@ -440,17 +522,24 @@ func identityFailed(ms []Mount, err error) error {
 			if wsPath == "" {
 				wsPath = mt.Host
 			}
+		case mt.kind == mountTool:
+			tools = append(tools, toolMountName(mt))
 		default:
 			ctx = append(ctx, mt.Host)
 		}
 	}
+	names := tools
+	if len(ctx) > 0 {
+		names = append([]string{"context_paths " + strings.Join(ctx, ", ")}, tools...)
+	}
+	others := strings.Join(names, " and ")
 	if wsPath == "" {
-		return ctxIdentityFailed(ctx, err)
+		return ctxIdentityFailed(others, err)
 	}
 	msg := "the box VM could not confirm workspace " + wsPath
 	var also []error
-	if len(ctx) > 0 {
-		msg += " and context_paths " + strings.Join(ctx, ", ")
+	if others != "" {
+		msg += " and " + others
 		also = []error{ErrContextMountChanged, ErrUnboxableWorkspace}
 	}
 	return &wsMountError{msg: msg + " (" + err.Error() + "); refusing", also: also}
@@ -594,10 +683,10 @@ func CheckContextPath(p, home string, protected []ProtectedDir, view *ShareView)
 // the box VM's share list (nil when there is no VM).
 func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareView) (*FileID, error) {
 	if !filepath.IsAbs(p) {
-		return nil, ctxPathRefuse(p, "must be an absolute path")
+		return nil, ctxPathRefuse("", p, "must be an absolute path")
 	}
 	if filepath.Clean(p) != p {
-		return nil, ctxPathRefuse(p, "must be a clean path (no . or .. components, no repeated or trailing slash)")
+		return nil, ctxPathRefuse("", p, "must be a clean path (no . or .. components, no repeated or trailing slash)")
 	}
 	cur := string(filepath.Separator)
 	var info fs.FileInfo
@@ -609,22 +698,22 @@ func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareVie
 		var err error
 		if info, err = os.Lstat(cur); err != nil {
 			if os.IsNotExist(err) {
-				return nil, ctxPathRefuse(p, "does not exist")
+				return nil, ctxPathRefuse(PathGone, p, "does not exist")
 			}
-			return nil, ctxPathRefuse(p, "cannot be read (%v)", err)
+			return nil, ctxPathRefuse(PathUnreadable, p, "cannot be read (%v)", err)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return nil, ctxPathRefuse(p, "%s is a symlink; list the real path", cur)
+			return nil, ctxPathRefuse(PathLink, p, "%s is a symlink; list the real path", cur)
 		}
 	}
 	if info == nil { // p is the filesystem root
 		var err error
 		if info, err = os.Lstat(p); err != nil {
-			return nil, ctxPathRefuse(p, "cannot be read (%v)", err)
+			return nil, ctxPathRefuse(PathUnreadable, p, "cannot be read (%v)", err)
 		}
 	}
 	if !info.IsDir() && !info.Mode().IsRegular() {
-		return nil, ctxPathRefuse(p, "must be a directory or a regular file")
+		return nil, ctxPathRefuse(PathNotFolder, p, "must be a directory or a regular file")
 	}
 	// The identity, straight after the walk above and before the slower checks
 	// below: a second, fd-based walk, because the Lstat walk is a series of
@@ -634,19 +723,23 @@ func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareVie
 		return nil, err
 	}
 	if reason := MountUnsafe(p); reason != "" {
-		return nil, ctxPathRefuse(p, "%s", reason)
+		return nil, ctxPathRefuse(PathBadChar, p, "%s", reason)
 	}
 	if home != "" {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			home = real
 		}
 		if reason := homeReason(p, home); reason != "" {
-			return nil, ctxPathRefuse(p, "%s", reason)
+			rule := PathHoldsHome
+			if p == filepath.Clean(home) {
+				rule = PathHome
+			}
+			return nil, ctxPathRefuse(rule, p, "%s", reason)
 		}
 		for _, name := range hostSocketDirs {
 			d := filepath.Join(home, name)
 			if pathWithin(p, d, runtime.GOOS == "darwin") {
-				return nil, ctxPathRefuse(p, "inside %s, which holds host sockets or credentials", d)
+				return nil, ctxPathRefuse(PathHostSecrets, p, "inside %s, which holds host sockets or credentials", d)
 			}
 		}
 	}
@@ -654,12 +747,12 @@ func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareVie
 		if hint != "" {
 			reason += "; " + hint
 		}
-		return nil, ctxPathRefuse(p, "%s", reason)
+		return nil, ctxPathRefuse(PathProtected, p, "%s", reason)
 	}
 	if view != nil {
 		// A context path is mounted read-only: a read-only share suffices.
 		if err := view.Check(p, false); err != nil {
-			return nil, ctxPathRefuse(p, "%s", err.Error())
+			return nil, ctxPathRefuse("", p, "%s", err.Error())
 		}
 	}
 	if info.IsDir() {
@@ -668,7 +761,7 @@ func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareVie
 			return nil, err
 		}
 		if ipc != "" {
-			return nil, ctxPathRefuse(p, "contains a unix socket or named pipe (%s); a read-only mount does not stop the box "+
+			return nil, ctxPathRefuse(PathIPC, p, "contains a unix socket or named pipe (%s); a read-only mount does not stop the box "+
 				"from connecting to it or writing into it", ipc)
 		}
 	}
@@ -710,11 +803,11 @@ func findSocketOrPipe(p string) (found string, err error) {
 			if rel, rerr := filepath.Rel(p, path); rerr == nil && rel != "." {
 				sub = rel
 			}
-			err = ctxPathRefuse(p, "cannot read %s to scan for unix sockets and named pipes", sub)
+			err = ctxPathRefuse(PathUnreadable, p, "cannot read %s to scan for unix sockets and named pipes", sub)
 			return fs.SkipAll
 		}
 		if visited >= socketScanMaxEntries {
-			err = ctxPathRefuse(p, "too large to scan for unix sockets and named pipes (over %d entries); list narrower subdirectories", socketScanMaxEntries)
+			err = ctxPathRefuse(PathTooLarge, p, "too large to scan for unix sockets and named pipes (over %d entries); list narrower subdirectories", socketScanMaxEntries)
 			return fs.SkipAll
 		}
 		visited++

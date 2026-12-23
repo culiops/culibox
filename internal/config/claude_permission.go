@@ -21,7 +21,7 @@ const (
 
 // BoxOnlyEnv lists the env names that only a box may set: a host process must
 // never see them.
-var BoxOnlyEnv = []string{CriticalRmEnv}
+var BoxOnlyEnv = []string{CriticalRmEnv, ToolPathEnv}
 
 // ArgsBypass reports whether args turn Claude Code's permission checks off: the
 // bare --dangerously-skip-permissions flag, or --permission-mode

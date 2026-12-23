@@ -179,6 +179,7 @@ const HOSTFILE_KIND_TEXT = {
   "named": "A file a host tool's settings name",
   "link": "A file a protected name links to: host tools load it through the link",
   "ignored": "Matches your ignore rules (folders host tools load from)",
+  "tools": "A file in a folder your boxes run programs from",
 };
 
 // hostFileKindText: what one kind means, in words. A kind this script does not know (a newer daemon) gets the fallback.

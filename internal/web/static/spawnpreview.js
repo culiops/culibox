@@ -609,9 +609,16 @@ function reachMcpNames(l) {
   return (l && Array.isArray(l.mcp) ? l.mcp : []).map((m) => (m && typeof m === "object" ? m.name : "")).filter((n) => typeof n === "string" && n !== "");
 }
 
+// The Library's words while a Box start has no preview (libraryState "waiting"), and after none came ("failed").
+const REACH_LIB_WAIT = {
+  waiting: { part: "library: loading…", row: "Loading the library…" },
+  failed: { part: "library: not read", row: "Could not read the library. Reopen to retry." },
+};
+const reachLibWait = (x) => (x.tier !== "host" && !x.library && REACH_LIB_WAIT[x.libraryState]) || null;
+
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
-// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, left_out,
-// remote?, not_carried?}.
+// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, folders?,
+// left_out, remote?, not_carried?}. folders is [{name, programs}]; a folder's left_out entries are lines under the row too.
 // R14: its skill-kind and plugin left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
 // A plugin's loaded server is an `mcp` item with plugin: true: it is the plugin's, so it is neither counted nor named as an MCP server (the
 // plugin is: `plugins`). skillLeft and pluginLeft are the lines of each kind, for the two amber words (P30 counts plugin lines, not plugins).
@@ -624,15 +631,17 @@ function reachLibrary(x) {
   const mcp = (Array.isArray(l.mcp) ? l.mcp : []).filter((m) => m && typeof m === "object" && m.plugin !== true).map((m) => m.name).filter((n) => typeof n === "string" && n !== "");
   const skills = names(l.skills);
   const plugins = names(l.plugins);
+  const folders = names((Array.isArray(l.folders) ? l.folders : []).map((f) => f && f.name));
   const left = Array.isArray(l.left_out) ? l.left_out : [];
   const lineOf = spawnDep("mcpLeftOutLines", "./accessmodel.js");
   // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line. A plugin's are named "<plugin>/<server>".
   const sk = lineOf(left.filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined })), null, "");
   const pl = lineOf(spawnDep("pluginLeftOutItems", "./accessmodel.js")(left), null, "");
+  const fl = lineOf(left.filter((e) => e && e.kind === "folder").map((e) => Object.assign({}, e, { kind: undefined })), null, "");
   const nc = spawnDep("notCarriedLines", "./accessmodel.js")(l.not_carried, !!x.desktop);
-  const lines = sk || pl || nc.length ? { lines: (sk ? sk.lines : []).concat(pl ? pl.lines : [], nc), note: "" } : null;
-  return mcp.length || skills.length || plugins.length || lines
-    ? { mcp, skills, plugins, lines, skillLeft: sk ? sk.lines.length : 0, pluginLeft: pl ? pl.lines.length : 0, notCarried: nc.length }
+  const lines = sk || pl || fl || nc.length ? { lines: (sk ? sk.lines : []).concat(pl ? pl.lines : [], fl ? fl.lines : [], nc), note: "" } : null;
+  return mcp.length || skills.length || plugins.length || folders.length || lines
+    ? { mcp, skills, plugins, folders, lines, skillLeft: sk ? sk.lines.length : 0, pluginLeft: pl ? pl.lines.length : 0, folderLeft: fl ? fl.lines.length : 0, notCarried: nc.length }
     : null;
 }
 
@@ -660,8 +669,8 @@ function reachLeftOut(rows, library) {
   const own = (Array.isArray(rows) ? rows : []).filter((r) => !(r && typeof r === "object" && loaded.has(r.name)));
   for (const r of own.concat(lib)) {
     if (!r || typeof r !== "object") continue;
-    // A skill's and a plugin's lines (a plugin's server too, kind "mcp" with plugin: true) are the Library row's, reachLibrary.
-    if (r.kind === "skill" || r.kind === "plugin" || r.plugin === true) continue;
+    // A skill's, a plugin's (a plugin's server too, kind "mcp" with plugin: true) and a folder's lines are the Library row's, reachLibrary.
+    if (r.kind === "skill" || r.kind === "plugin" || r.kind === "folder" || r.plugin === true) continue;
     const key = [r.name, r.code, r.host || "", r.port || "", r.provider || ""].join("\u0000");
     if (seen.has(key)) continue;
     seen.add(key);
@@ -712,11 +721,14 @@ function reachSummary(o) {
   }
   const lib = reachLibrary(x);
   if (lib) {
-    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins);
+    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins, lib.folders);
     if (added) out.push({ t: added });
     if (lib.skillLeft) out.push({ t: spawnDep("skillLeftOutWord", "./accessmodel.js")(lib.skillLeft), tone: "warn" });
     if (lib.pluginLeft) out.push({ t: spawnDep("pluginLeftOutWord", "./accessmodel.js")(lib.pluginLeft), tone: "warn" });
+    if (lib.folderLeft) out.push({ t: spawnDep("libfLeftOutWord", "./libraryfolders.js")(lib.folderLeft), tone: "warn" });
   }
+  const wait = reachLibWait(x);
+  if (wait) out.push({ t: wait.part, tone: "muted" });
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", in amber.
@@ -817,12 +829,15 @@ function reachRows(o) {
   // Task 21: what the Library adds to this Box start, right after Websites.
   const lib = reachLibrary(x);
   if (lib) {
-    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins) };
+    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins, lib.folders) };
     // R16: a row made by the not-carried lines alone (nothing turned on, nothing left out) says so as the project's Library block does.
-    if (!row.v && lib.notCarried && !lib.skillLeft && !lib.pluginLeft) row.v = spawnNothingOn();
-    if (lib.lines) row.libLines = lib.lines; // R14: the skills and plugin parts it left out, one line each under the value
+    if (!row.v && lib.notCarried && !lib.skillLeft && !lib.pluginLeft && !lib.folderLeft) row.v = spawnNothingOn();
+    if (lib.lines) row.libLines = lib.lines; // R14: the skills, plugin parts and folders it left out, one line each under the value
     rows.push(row);
   }
+
+  const wait = reachLibWait(x);
+  if (wait) rows.push({ k: "Library", id: "library", v: wait.row, tone: "muted" });
 
   // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
   // 1b: the servers CuliBox reaches for the box come first, then the left-out ones; the row is there for either.

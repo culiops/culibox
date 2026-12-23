@@ -790,8 +790,8 @@ func fileVersion(t *testing.T, data string) int {
 
 func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	ts := newTestStore(t)
-	if FormatVersion != 5 {
-		t.Fatalf("FormatVersion = %d, want 5", FormatVersion)
+	if FormatVersion != 6 {
+		t.Fatalf("FormatVersion = %d, want 6", FormatVersion)
 	}
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
 		t.Fatal(err)
@@ -1435,13 +1435,13 @@ func TestStoreFormatFollowsPlugin(t *testing.T) {
 		t.Errorf("recipe without the plugin has version %d, want 3", v)
 	}
 
-	// A file of version 6 is newer, not damaged.
+	// A file of the next version is newer, not damaged.
 	data := t.TempDir()
 	lib := filepath.Join(data, DirName)
 	if err := os.MkdirAll(lib, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":6,"entries":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d,"entries":[]}`, FormatVersion+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s5, err := Open(data, nil, nil)
@@ -1449,7 +1449,7 @@ func TestStoreFormatFollowsPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !errors.Is(s5.LoadErr(), ErrNewerFile) || errors.Is(s5.LoadErr(), ErrCorrupt) {
-		t.Errorf("a version 6 file: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s5.LoadErr())
+		t.Errorf("a file of the next version: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s5.LoadErr())
 	}
 
 	// A build that knows only version 3 reads the 4 file as newer.
@@ -1899,5 +1899,125 @@ func TestLibraryJSONWithKindsRefused(t *testing.T) {
 				t.Error("the row loaded")
 			}
 		})
+	}
+}
+
+// A folder row writes 6, a file without one writes what the older rules give,
+// and a build that reads up to 5 calls the file newer and leaves it alone.
+func TestStoreFormatFollowsFolder(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(folderEntry("ops-bin"), ts.stage(t, "f"), "a"); err == nil {
+		t.Fatal("a folder entry was added with staged files")
+	}
+	if err := ts.Add(folderEntry("ops-bin"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 6 {
+		t.Errorf("a file with a folder has version %d, want 6", v)
+	}
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	got, ok := s2.Get(KindFolder, "ops-bin")
+	want := folderEntry("ops-bin")
+	want.Added = &Added{At: fixedNow, By: "a"}
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("the folder row read back as %+v, %v", got, ok)
+	}
+
+	file := filepath.Join(ts.data, DirName, FileName)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		was := FormatVersion
+		FormatVersion = 5
+		defer func() { FormatVersion = was }()
+		old, err := Open(ts.data, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(old.LoadErr(), ErrNewerFile) || errors.Is(old.LoadErr(), ErrCorrupt) {
+			t.Errorf("a format-5 build: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", old.LoadErr())
+		}
+		if err := old.Add(mcpEntry("more"), "", "a"); !errors.Is(err, ErrNewerFile) {
+			t.Errorf("a format-5 build added to the file: %v", err)
+		}
+		if err := old.Remove(KindMCP, "plain", "a"); !errors.Is(err, ErrNewerFile) {
+			t.Errorf("a format-5 build removed from the file: %v", err)
+		}
+	}()
+	if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
+		t.Errorf("the older build rewrote the file: %v\n%s", err, after)
+	}
+
+	if err := ts.Remove(KindFolder, "ops-bin", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 1 {
+		t.Errorf("after the folder is removed the version is %d, want 1", v)
+	}
+}
+
+// Every version this build knows loads, and the next one is newer.
+func TestStoreFormatVersionsOneToFolderLoad(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for v := 1; v <= 7; v++ {
+		if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d,"entries":[]}`, v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(data, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v <= 6 && s.LoadErr() != nil {
+			t.Errorf("version %d: LoadErr = %v", v, s.LoadErr())
+		}
+		if v == 7 && !errors.Is(s.LoadErr(), ErrNewerFile) {
+			t.Errorf("version 7: LoadErr = %v, want ErrNewerFile", s.LoadErr())
+		}
+	}
+}
+
+// A kept row (one this build does not load) of a folder keeps the file at 6.
+func TestStoreKeptFolderRowKeepsVersion6(t *testing.T) {
+	ts := newTestStore(t)
+	ts.kept = []json.RawMessage{json.RawMessage(`{"name":"later","kind":"folder"}`)}
+	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 6 {
+		t.Errorf("a kept folder row: version %d, want 6", v)
+	}
+}
+
+func TestStoreFolderCapAndClone(t *testing.T) {
+	ts := newTestStore(t)
+	for i := range 64 {
+		if err := ts.Add(folderEntry(fmt.Sprintf("f%d", i)), "", "a"); err != nil {
+			t.Fatalf("folder %d: %v", i+1, err)
+		}
+	}
+	if err := ts.Add(folderEntry("one-more"), "", "a"); !errors.Is(err, ErrTooMany) {
+		t.Errorf("65th folder = %v, want ErrTooMany", err)
+	}
+	listed, ok := ts.Get(KindFolder, "f0")
+	if !ok {
+		t.Fatal("f0 is not there")
+	}
+	listed.Facts.BoxHas[0] = "changed"
+	listed.Facts.Checked = time.Time{}
+	again, _ := ts.Get(KindFolder, "f0")
+	if again.Facts.BoxHas[0] != "jq" || !again.Facts.Checked.Equal(fixedNow) {
+		t.Errorf("the store's facts changed with a listed entry's: %+v", again.Facts)
 	}
 }

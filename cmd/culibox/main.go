@@ -448,10 +448,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatalf("profiles store: %v", err)
 	}
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	// The Library's program folders, which no box may ever write (#437). There
+	// before Desk and the box layer, which ask it at every workspace check, and
+	// filled as soon as the Library is read, before anything records or starts a
+	// boxed session.
+	tools := newToolGuard()
 	// Desk: one folder object per instance. It reads and writes nothing here;
 	// the web handlers (create, repair, status) and the spawn gate use it.
 	dk := desk.New(desk.Options{Home: home, DataDir: dataDir,
-		DefaultInstance: desk.IsDefaultInstance(doctorIn.Source.Root.Kind, explicitConfig), Protected: protected})
+		DefaultInstance: desk.IsDefaultInstance(doctorIn.Source.Root.Kind, explicitConfig), Protected: protected, LiveProtected: tools.Dirs})
 	// Seed a profile for the user's real $SHELL unless a configured agent already
 	// runs that binary, so a quick shell works out of the box. Virtual seed: it is
 	// recomputed every boot and never written to the profile store.
@@ -622,6 +627,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 	} else {
 		layer, boxes = l, l.boxes
+		l.setLiveProtected(tools.Dirs)
 		if note := l.bootRuntimeNote(); note != "" {
 			log.Print(note)
 		}
@@ -688,6 +694,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// at start for the log; the gate re-probes on every boxed spawn once a store
 	// exists, and reads the store's state each time, so `store init` while
 	// running takes effect. macOS boxes run in a VM with the key in the host Keychain.
+	// The gate also refuses every box while the Library's program folders are
+	// unknown, on every OS.
+	boxGate := tools.SpawnGate
 	var seccompProbe func() (bool, error) // also gates store init from the web
 	if layer != nil && layer.vm == nil && runtime.GOOS == "linux" {
 		cli := layer.cli
@@ -702,9 +711,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		} else if !on {
 			log.Printf("seccomp: Docker's default profile is off; boxed spawns are refused while a store exists")
 		}
-		lnch.SetBoxGate(launcher.SeccompGate(probe, func() bool { return vstore.Status().Initialized }))
+		boxGate = bothGates(boxGate, launcher.SeccompGate(probe, func() bool { return vstore.Status().Initialized }))
 		seccompProbe = probe
 	}
+	lnch.SetBoxGate(boxGate)
 
 	// The Library (Settings > Library): the store, the check/add service and the
 	// per-session folders. The store's reserved MCP names include the image's
@@ -721,6 +731,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		return bundleProv.ImageServers()
 	})
+	tools.fill(libStore, dataDir) // no store on an error
 	// On macOS the session folders reach a box through the VM, which must share
 	// them (boxvm.DataMounts); a VM set up before that gets a box without the
 	// Library folder (its entries left out, with the reason) until it is applied.
@@ -819,8 +830,31 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if h != nil { // non-nil even when unavailable: the box-owned guard stays on
 		h.audit = storeAudit.RecordCred // every automatic merge is audited before it happens (#370)
 		h.boxed = boxedReg              // a folder boxed in place without git is never a clone source (#371)
+		h.toolDirs = tools.Paths        // read by every return, so set before Reconcile, which arms the exit returns
+		h.toolDirsErr = tools.ListErr   // the reason given while toolDirs holds everything back
 		mgr.SetClone(h)
+		// Without the hooks there is no record of the private copies, and no
+		// program folder can be checked, so none is added or mounted.
+		tools.use(&toolPlaces{
+			home: home, protected: protected, shares: layer.sharesFunc(),
+			registry: boxedReg.List, sessions: mgr.BoxedCwds, projects: lnch.BoxedDefaultCwds,
+			desk: func() []string {
+				if !dk.Recorded() {
+					return nil
+				}
+				return []string{dk.Path()}
+			},
+			clones: lnch.Clones, recorded: h.recorded, data: fsDenied,
+		})
 	}
+	if libStore != nil {
+		var probe func([]string) (map[string]bool, error)
+		if layer != nil {
+			probe = folderProbe(layer.prober(cfg.BoxImageOrDefault()))
+		}
+		wireFolderService(libSvc, libStore, tools, probe)
+	}
+	wireFolderSpawn(mgr, libStore, tools)
 
 	// Handback (#346): what a boxed session leaves in the user's own folder is
 	// scanned when the session ends and when its box stops; what a clone's
@@ -1029,7 +1063,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	pm.SetAudit(storeAudit)
 	if libStore != nil {
 		pm.SetLibraryKnown(libraryKnown(libStore)) // a save names only entries the Library has
+		pm.SetLibraryFolders(libraryFolderPath(libStore))
 	}
+	pm.SetLiveProtected(tools.Dirs)
 	// What CuliBox added itself is "builtin" in the profile list; config.json's own
 	// agents are "config" (#15). Derived every boot, never written to a file.
 	pm.SetBuiltin(builtinProfileNames(doctorIn.Source, cfg.Agents, agents))
@@ -1177,6 +1213,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Roots:            wsRoots,
 		LinkTrust:        linkTrust,
 		Protected:        protected,
+		LiveProtected:    tools.Dirs,
 		Shares:           vmShares,
 		VMFolders:        vmFolders,
 		Desk:             dk,
@@ -1264,7 +1301,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {

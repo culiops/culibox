@@ -10,6 +10,7 @@ import (
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/library"
 )
 
 func freshInit(t *testing.T, home, in string) (int, string) {
@@ -270,5 +271,25 @@ func TestFolderList(t *testing.T) {
 		if got := folderList(c.in); got != c.want {
 			t.Errorf("folderList(%v) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// Desk is a box workspace too: init makes none over a program folder.
+func TestInitFreshDeskOverProgramFolder(t *testing.T) {
+	home, _, _ := toolsLibrary(t, "")
+	lib := filepath.Join(home, ".local", "share", "culibox", library.DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(home, "culibox")
+	if err := os.WriteFile(filepath.Join(lib, library.FileName), []byte(`{"entries":[`+strings.ReplaceAll(toolsRow, "TOOLS", filepath.Join(dp, "tools"))+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, s := freshInit(t, home, wsAnswer+initRest)
+	if code != 0 || strings.Contains(s, "created Desk") || !strings.Contains(s, "a program folder in the library") {
+		t.Errorf("exit %d: %s", code, s)
+	}
+	if _, err := os.Lstat(dp); err == nil {
+		t.Error("Desk was made")
 	}
 }

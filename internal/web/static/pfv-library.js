@@ -2,8 +2,8 @@
 
 // The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
-// draws them. Edit: a tick per library entry, MCP servers, Skills, then Plugins, every box's own entries (playwright) left out because they are
-// always on. Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
+// draws them. Edit: a tick per library entry, MCP servers, Skills, Plugins, then Program folders, every box's own entries (playwright) left out
+// because they are always on. Under a ticked folder the one line that says why a box would not get it (pflFolderNeed). Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
 // two or more candidate tokens (or a saved token that is no longer one), a tick per token to choose which ones the entry uses (#448).
 // The editor registers with profilepage.js (pfvRegisterEditor), so this file loads after it; what a save writes is profileedit.js's
 // (PFE_MERGE.library).
@@ -18,7 +18,8 @@
 //
 // Every top-level name here starts with pfl/PFL_ (the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk,
 // pfvReg, pfvSelect, pfvDrawLink, pfvChanged, pfvEditDirty, ...), profileview.js's (pfvLibPicks, pfvLibDraft), librarymodel.js's
-// (libRowsFor, libProblems, libTokenGroup, libTokenNext, libTokenOff, LIB_TOKEN_LABEL) and librarypage.js's libState are read at call time, by bare name.
+// (libRowsFor, libProblems, libTokenGroup, libTokenNext, libTokenOff, LIB_TOKEN_LABEL), libraryfolders.js's (LIBF_KIND, the folder words) and
+// librarypage.js's libState are read at call time, by bare name.
 
 // Every [Qn] word lives in one const (rule R12). Q10: the reason a link waits while the block has unsaved ticks.
 const PFL_SAVE_FIRST = "Save or discard the library change first";
@@ -26,6 +27,11 @@ const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
 // P1: the third group, after Skills (mock L3b).
 const PFL_PLUGIN_GROUP = "Plugins";
+// The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
+const PFL_MAX_FOLDERS = 8;
+// The server's words for a folder pick that overlaps a folder the project can read (folderReadableText): the page knows that refusal
+// by them.
+const PFL_OVERLAP = /^The [^]+ overlaps [^]+, which this project can read\. Remove one of them\.$/;
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -128,13 +134,22 @@ const pflPickOf = (rec, e) => rec.values.picks.find((p) => p.kind === e.kind && 
 function pflTick(rec, e, on) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
   rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
+  // A folder tick is what fixes "too many" and an overlap (pflRefusal), so those refusals are stale now, the overlap's index too.
+  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && !PFL_OVERLAP.test(x.text));
+}
+
+// pflWait: a link that leaves the form waits, with the reason, while the block holds a change that is not saved.
+function pflWait(b, off) {
+  const go = b.onclick;
+  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
+  b.onclick = (e) => { if (b.getAttribute("aria-disabled") !== "true") go(e); };
 }
 
 // pflLink: a button.pfv-link that fixes a problem, or, while the block has unsaved ticks, waits with its reason.
 function pflLink(label, off, go) {
   const b = pfvDrawLink(label);
-  setDisabledReason(b, off, PFL_SAVE_FIRST, true);
-  b.onclick = () => { if (b.getAttribute("aria-disabled") !== "true") go(); };
+  b.onclick = () => go();
+  pflWait(b, off);
   return b;
 }
 
@@ -205,6 +220,41 @@ function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
   return wrap;
 }
 
+// pflFolderLine: why a box would not get this folder, "" for no reason: it is gone from this machine, or (a Mac) the box VM cannot read it.
+// vm: the box VM's state for its path (vmfolders.js vmrpCheck), undefined where there is none or it is not known yet. This is the phone
+// editor's line (app.js syncLibBlock): the desktop's sentences (pflFolderNeed), which name no folder, without the link.
+function pflFolderLine(e, vm) {
+  if (e.programs < 0) return LIBF_NOT_ON_MACHINE;
+  return vm === "pending" ? LIBF_PENDING : vm === "not_shared" ? LIBF_NOT_SHARED : "";
+}
+
+// pflFolderNeed: the desktop's line under a ticked folder. On a Mac the box VM is asked, and the line is the Library row's (libraryfolders.js
+// libfShareLines): not shared, with the way to share it, or listed and not applied yet, with the way to the list. It names no folder:
+// the tick above does.
+function pflFolderNeed(ent, e, off) {
+  const say = (text, link) => {
+    const line = pfvMk("span", "lib-need", text);
+    if (link) {
+      pflWait(link, off);
+      line.append(" ", link);
+    }
+    ent.append(line);
+  };
+  if (e.programs < 0) return say(pflFolderLine(e));
+  if (typeof vmrpCheck !== "function") return;
+  vmrpCheck(e.path).then((vm) => {
+    if (!vm || (vm.state !== "not_shared" && vm.state !== "pending")) return;
+    if (vm.state === "pending") say(LIBF_PENDING, vmShareLinkFor("", "", "settings", { label: LIBF_OPEN_VM }));
+    else say(LIBF_NOT_SHARED, vmShareLinkFor(e.path, "ro", "settings"));
+  });
+}
+
+// pflFolderRow: a folder's words beside its tick: its whole path, in mono, with what hides or turns text drawn as markers.
+function pflFolderRow(r) {
+  const path = typeof libpShowHidden === "function" ? libpShowHidden(r.path) : r.path;
+  return { sub: path, subMono: true, chip: "" };
+}
+
 // pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token. A plugin has the problem
 // lines (the Websites line of each remote server's host, with its link) and no token ticks.
 function pflEntry(rec, c, e, row, off) {
@@ -227,6 +277,7 @@ function pflEntry(rec, c, e, row, off) {
   }
   lab.append(cb, t);
   ent.append(lab);
+  if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e, off);
   if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
@@ -277,10 +328,27 @@ function pflGroup(rec, c, kind, title, entries, off) {
   const list = entries.filter((e) => e.kind === kind);
   const gone = rec.values.picks.filter((p) => p.kind === kind && !pflEntries().some((e) => e && e.kind === kind && e.name === p.name));
   if (!list.length && !gone.length) return [];
-  const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, r]));
+  const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, kind === "folder" ? pflFolderRow(r) : r]));
   const out = pfvMk("div", "lib-list");
   out.append(...list.filter((e) => rows.has(e.name)).map((e) => pflEntry(rec, c, e, rows.get(e.name), off)), ...gone.map((p) => pflGone(rec, p)));
   return [pfvMk("p", "lib-grp", title), out];
+}
+
+// pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
+// project may turn on, or one that overlaps a folder the project can read. The folder group ends the block, just above Save, so the
+// words are in sight there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
+function pflRefusal(rec, c) {
+  const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
+  const err = rec.ferrs.find((x) => PFL_OVERLAP.test(x.text) || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));
+  if (!err || !ticked.length) return [];
+  // The server names a pick by its place in the list it counted: the one that was sent (sorted), or else the stored one.
+  const at = /^library\[(\d+)\]$/.exec(err.field);
+  const pick = at ? pfcCounted(rec, c, "library", pfvSortPicks(rec.values.picks))[at[1]] : null;
+  const named = pick ? "library:" + pick.kind + ":" + pick.name : "";
+  rec.consumed.add(err.field);
+  const words = pfvMk("p", "pfv-ferr", libpShowHidden(err.text));
+  pfvBad(rec, rec.fields[ticked.includes(named) ? named : ticked[ticked.length - 1]], words);
+  return [words];
 }
 
 function pflDraw(rec, c) {
@@ -289,7 +357,14 @@ function pflDraw(rec, c) {
   const entries = all.filter((e) => e && typeof e === "object" && e.every_box !== true && typeof e.name === "string");
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
-  return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off)];
+  return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
+    ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflRefusal(rec, c)];
+}
+
+// pflFoldersChanged: the folders turned on differ from the stored project's. A folder is a mount, so the next session needs a new box.
+function pflFoldersChanged(rec, c) {
+  const names = (picks) => picks.filter((p) => p.kind === "folder").map((p) => p.name).sort().join("\n");
+  return names(rec.values.picks) !== names(pfvLibPicks(c.doc.library));
 }
 
 // pflMerge: the values pfvMergeBlock is given: every pick the user did not untick, each with its tokens (copied: the editor keeps its own). A pick the library lacks is not
@@ -304,5 +379,6 @@ pfvRegisterEditor("library", {
   restored: () => { pflLoad(true); },
   // The order of the picks is not a change.
   settled: (v) => ({ picks: pfvSortPicks(v.picks) }),
-  note: () => PFL_NOTE,
+  // true: the page's own new-box line.
+  note: (rec, c) => (pflFoldersChanged(rec, c) ? true : PFL_NOTE),
 });

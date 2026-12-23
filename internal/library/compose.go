@@ -165,6 +165,11 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: ReasonNotInLibrary})
 			continue
 		}
+		if kind == KindFolder {
+			// A folder adds no server, skill or plugin. The session's tool path
+			// part composes it, and says so when its entry is gone.
+			continue
+		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == kind && e.Name == p.Name })
 		if i < 0 {
 			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: ReasonNotInLibrary})

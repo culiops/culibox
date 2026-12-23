@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 // LibraryNamePattern is the rule for a Library entry name. internal/library
@@ -26,12 +28,21 @@ const (
 	// LibraryKindApp names an app of the catalog. It is a Library kind but never
 	// a pick: a project turns an app on from its Apps block.
 	LibraryKindApp = "app"
+	// LibraryKindFolder names a folder of the user's own programs.
+	LibraryKindFolder = "folder"
 )
 
 // LibraryPickKinds is the kinds a pick may name. internal/library keeps the
 // list of every Library kind; TestKindListsAgree there pins the two together:
 // each Library kind is one of these or is LibraryKindApp.
-var LibraryPickKinds = []string{LibraryKindMCP, LibraryKindSkill, LibraryKindPlugin}
+var LibraryPickKinds = []string{LibraryKindMCP, LibraryKindSkill, LibraryKindPlugin, LibraryKindFolder}
+
+// MaxLibraryFolders caps how many folders of programs one profile may turn on:
+// each is one more bind mount and one more entry on the box's PATH.
+const MaxLibraryFolders = 8
+
+// libraryFoldersText is the refusal of more than MaxLibraryFolders.
+var libraryFoldersText = fmt.Sprintf("A project can turn on at most %d %ss.", MaxLibraryFolders, box.ToolFolderKind)
 
 // LibraryAppPickText is the words of the refusal of a pick of kind app.
 const LibraryAppPickText = "apps are turned on from the project's Apps block"
@@ -112,13 +123,14 @@ func validateLibrary(a AgentConfig) error {
 	}
 	type key struct{ kind, name string }
 	seen := make(map[key]bool, len(a.Library))
+	folders := 0
 	for i, p := range a.Library {
 		field := fmt.Sprintf("library[%d]", i)
 		switch {
 		case p.Kind == LibraryKindApp:
 			return WithField(field, fmt.Errorf("library[%d] %s/%s: %s", i, p.Kind, p.Name, LibraryAppPickText))
 		case !slices.Contains(LibraryPickKinds, p.Kind):
-			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill|plugin)", i, p.Kind))
+			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill|plugin|folder)", i, p.Kind))
 		}
 		if !libraryNameRe.MatchString(p.Name) {
 			return WithField(field, fmt.Errorf("library[%d] name %q is not an entry name", i, p.Name))
@@ -128,6 +140,11 @@ func validateLibrary(a AgentConfig) error {
 			return WithField(field, fmt.Errorf("library[%d] %s/%s is listed twice", i, p.Kind, p.Name))
 		}
 		seen[k] = true
+		if p.Kind == LibraryKindFolder {
+			if folders++; folders > MaxLibraryFolders {
+				return WithField("library", errors.New(libraryFoldersText))
+			}
+		}
 		if len(p.Tokens) > 0 {
 			if p.Kind != LibraryKindMCP {
 				return WithField(field, fmt.Errorf("library[%d] %s/%s: a token applies only to an mcp entry", i, p.Kind, p.Name))

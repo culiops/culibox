@@ -1682,3 +1682,271 @@ func TestViewsCarrySuggest(t *testing.T) {
 		}
 	}
 }
+
+// #437: a program folder of the Library is read at every save, so a project
+// that spawns boxed cannot name it, a folder in it or one that holds it.
+func TestProfileSaveRefusesCwdOverToolsFolder(t *testing.T) {
+	home := t.TempDir()
+	tools := filepath.Join(home, "work", "tools")
+	mustMkdir(t, filepath.Join(home, "work"))
+	mustMkdir(t, tools)
+	mustMkdir(t, filepath.Join(tools, "lib"))
+	mustMkdir(t, filepath.Join(home, "proj"))
+	st := newFakeStore()
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.home = home
+	var live []box.ProtectedDir
+	pm.SetLiveProtected(func() []box.ProtectedDir { return live })
+	save := func(cwd, runtime string) error {
+		return pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Runtime: runtime, DefaultCwd: cwd})
+	}
+
+	live = []box.ProtectedDir{box.ToolsDirProtected(tools)}
+	for _, cwd := range []string{tools, filepath.Join(tools, "lib"), filepath.Join(home, "work")} {
+		err := save(cwd, config.RuntimeBox)
+		if err == nil || !strings.Contains(err.Error(), "default working dir cannot be contained: it ") || !strings.Contains(err.Error(), box.ToolFolderKind) {
+			t.Errorf("Save with default_cwd %s = %v, want a refusal that names the %s", cwd, err, box.ToolFolderKind)
+		}
+		var fe *config.FieldError
+		if !errors.As(err, &fe) || fe.Path != "default_cwd" {
+			t.Errorf("Save with default_cwd %s: the error is not on default_cwd: %v", cwd, err)
+		}
+	}
+	if len(st.m) != 0 {
+		t.Fatalf("a refused project was stored: %v", st.m)
+	}
+	if err := save(filepath.Join(home, "proj"), config.RuntimeBox); err != nil {
+		t.Errorf("a project beside the folder: %v", err)
+	}
+	if err := save(tools, config.RuntimeHost); err != nil {
+		t.Errorf("a Host project in the folder: %v", err)
+	}
+	live = nil
+	if err := save(tools, config.RuntimeBox); err != nil {
+		t.Errorf("once the folder is out of the Library: %v", err)
+	}
+}
+
+// The words of a folder pick's refusals are typed here (W8, W26
+// and W28 of the approved words), not read from the code.
+const (
+	wordsFolderNine = "A project can turn on at most 8 program folders."
+)
+
+func wordsFolderReadable(name, read string) string {
+	return "The program folder " + name + " overlaps " + read + ", which this project can read. Remove one of them."
+}
+
+func wordsFolderWritable(how, place string) string {
+	return "A box can change files here: this folder " + how + " " + place +
+		". Copy the programs to a new folder no box works in, then add that one."
+}
+
+// folderPickManager is a manager whose Library knows every pick, and has the
+// program folders of dirs.
+func folderPickManager(home string, dirs map[string]string) (*ProfileManager, *fakeStore) {
+	st := newFakeStore()
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.home = home
+	pm.SetLibraryKnown(func(string, string) bool { return true })
+	pm.SetLibraryFolders(func(name string) (string, bool) {
+		d, ok := dirs[name]
+		return d, ok
+	})
+	return pm, st
+}
+
+func folderPick(name string) config.LibraryPick {
+	return config.LibraryPick{Kind: config.LibraryKindFolder, Name: name}
+}
+
+// wantFieldError holds a refusal to its field and its words as the page shows
+// them: without the `profile "<name>": ` in front.
+func wantFieldError(t *testing.T, what string, err error, field, words string) {
+	t.Helper()
+	at, got := "", fmt.Sprint(err)
+	var fe *config.FieldError
+	if errors.As(err, &fe) {
+		at = fe.Path
+	}
+	got = strings.TrimPrefix(got, `profile "p": `)
+	if at != field || got != words {
+		t.Errorf("%s: %q on %q, want %q on %q", what, got, at, words, field)
+	}
+}
+
+// The paths here need not exist: the save compares a pick's folder with the
+// readable folders by their names alone.
+func TestSaveFolderPickOverlapsContextPath(t *testing.T) {
+	const tools = "/srv/ops/tools"
+	pm, st := folderPickManager(t.TempDir(), map[string]string{"tools": tools})
+	project := func(picks []config.LibraryPick, read ...string) config.AgentConfig {
+		return config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, ContextPaths: read, Library: picks}
+	}
+	picks := []config.LibraryPick{{Kind: config.LibraryKindSkill, Name: "tools"}, folderPick("tools")}
+	const docs = "/srv/docs"
+
+	for what, read := range map[string]string{
+		"the folder itself": tools,
+		"inside it":         tools + "/lib",
+		"what holds it":     "/srv/ops",
+	} {
+		wantFieldError(t, what, pm.Save(project(picks, docs, read)), "library[1]", wordsFolderReadable("tools", read))
+	}
+	if len(st.m) != 0 {
+		t.Fatalf("a refused project was stored: %v", st.m)
+	}
+	// Only a folder pick has a folder: a skill of the same name does not.
+	if err := pm.Save(project(picks[:1], tools)); err != nil {
+		t.Errorf("a skill named like the folder: %v", err)
+	}
+	if err := pm.Save(project(picks, docs, "/srv/ops/tools-notes")); err != nil {
+		t.Errorf("readable folders beside the program folder: %v", err)
+	}
+	// The pick is stored by now: the readable folder added later is refused too.
+	wantFieldError(t, "a readable folder added later", pm.Save(project(picks, tools)), "library[1]", wordsFolderReadable("tools", tools))
+	// A pick the Library has no folder for is left to its own checks.
+	if err := pm.Save(project([]config.LibraryPick{folderPick("gone")}, tools)); err != nil {
+		t.Errorf("a pick with no folder: %v", err)
+	}
+
+	s := &Server{Profiles: pm}
+	body := `{"name":"q","bin":"claude","runtime":"box","context_paths":["/srv/ops/tools"],"library":[{"kind":"folder","name":"tools"}]}`
+	rec := httptest.NewRecorder()
+	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(body)))
+	var got struct{ Error, Field string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 400 || got.Field != "library[0]" || got.Error != wordsFolderReadable("tools", "/srv/ops/tools") {
+		t.Errorf("POST = %d %s, want a 400 on library[0] with the words", rec.Code, rec.Body)
+	}
+}
+
+// The wiring is main.go's: the Library's folders are both what a pick names and
+// what no default_cwd may overlap.
+func TestSaveFolderPickOverWorkspace(t *testing.T) {
+	home := t.TempDir()
+	tools := filepath.Join(home, "work", "tools")
+	for _, d := range []string{"work/tools/lib", "proj"} {
+		mustMkdirAll(t, filepath.Join(home, d))
+	}
+	dirs := map[string]string{}
+	pm, st := folderPickManager(home, dirs)
+	pm.SetLiveProtected(func() []box.ProtectedDir {
+		var out []box.ProtectedDir
+		for _, d := range dirs {
+			out = append(out, box.ToolsDirProtected(d))
+		}
+		return out
+	})
+	project := func(name, cwd string, picks ...config.LibraryPick) config.AgentConfig {
+		return config.AgentConfig{Name: name, Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd, Library: picks}
+	}
+	// Stored before the folder was in the Library, so that it may lie anywhere.
+	stored := map[string]string{"same": tools, "under": filepath.Join(tools, "lib"), "over": filepath.Join(home, "work")}
+	for name, cwd := range stored {
+		if err := pm.Save(project(name, cwd)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs["tools"] = tools
+
+	for name, how := range map[string]string{"same": "is", "under": "holds", "over": "is inside"} {
+		cwd := stored[name]
+		words := wordsFolderWritable(how, "the folder a box works in ("+cwd+")")
+		wantFieldError(t, "turning the pick on, "+name, pm.Save(project(name, cwd, folderPick("tools"))), "library[0]", words)
+		wantFieldError(t, "a new project, "+name, pm.Save(project("new-"+name, cwd, folderPick("tools"))), "library[0]", words)
+		if got, _ := pm.Get(name); len(got.Library) != 0 {
+			t.Errorf("a refused save changed %s: %+v", name, got.Library)
+		}
+	}
+	// A clone project's working folder is its private copy.
+	clone := project("copy", tools, folderPick("tools"))
+	clone.CloneOf = filepath.Join(home, "proj")
+	wantFieldError(t, "a private copy", pm.Save(clone), "library[0]",
+		wordsFolderWritable("is", "a private copy of a repository ("+tools+")"))
+	if len(st.m) != len(stored) {
+		t.Fatalf("stored = %v, want only the three from before", st.m)
+	}
+
+	// The reverse: the pick is on already and the workspace moves. Then it is the
+	// working dir that is refused.
+	ok := project("p", filepath.Join(home, "proj"), folderPick("tools"))
+	if err := pm.Save(ok); err != nil {
+		t.Fatalf("a project beside the folder: %v", err)
+	}
+	ok.DefaultCwd = tools
+	err := pm.Save(ok)
+	var fe *config.FieldError
+	if !errors.As(err, &fe) || fe.Path != "default_cwd" {
+		t.Errorf("moving the workspace into the folder = %v, want a refusal on default_cwd", err)
+	}
+}
+
+func TestSaveNineFolderPicksRefused(t *testing.T) {
+	home := t.TempDir()
+	pm, st := folderPickManager(home, map[string]string{})
+	var picks []config.LibraryPick
+	for i := range 9 {
+		picks = append(picks, folderPick(fmt.Sprintf("tools-%d", i)))
+	}
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, Library: picks}
+	wantFieldError(t, "nine folders", pm.Save(p), "library", wordsFolderNine)
+	if len(st.m) != 0 {
+		t.Fatalf("a refused project was stored: %v", st.m)
+	}
+	p.Library = picks[:8]
+	if err := pm.Save(p); err != nil {
+		t.Errorf("eight folders: %v", err)
+	}
+}
+
+// A working dir no box may have, whatever the Library holds, is what to change:
+// that refusal would send the user to copy the programs and be refused again.
+func TestSaveNamesAnUnusableWorkspaceBeforeTheFolderPick(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "culibox-data")
+	for _, d := range []string{"culibox-data", ".ssh"} {
+		mustMkdirAll(t, filepath.Join(home, d))
+	}
+	for what, cwd := range map[string]string{
+		"the home folder":      home,
+		"a credential folder":  filepath.Join(home, ".ssh"),
+		"a system folder":      "/etc",
+		"CuliBox's own folder": data,
+	} {
+		tools := filepath.Join(cwd, "tools") // under the working dir: W8 applies too
+		pm, st := folderPickManager(home, map[string]string{"tools": tools})
+		pm.protected = []box.ProtectedDir{{Path: data, What: "CuliBox's data", Why: "holds its state", Inside: true}}
+		pm.SetLiveProtected(func() []box.ProtectedDir { return []box.ProtectedDir{box.ToolsDirProtected(tools)} })
+		err := pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+			DefaultCwd: cwd, Library: []config.LibraryPick{folderPick("tools")}})
+		var fe *config.FieldError
+		if !errors.As(err, &fe) || fe.Path != "default_cwd" || !strings.HasPrefix(err.Error(), "default working dir cannot be contained: ") || strings.Contains(err.Error(), box.ToolFolderKind) {
+			t.Errorf("%s: %v, want a refusal of the working dir itself", what, err)
+		}
+		if len(st.m) != 0 {
+			t.Errorf("%s: a refused project was stored", what)
+		}
+	}
+}
+
+// "Share this folder" is no way out for a working dir that lies over a program
+// folder: once shared, W8 refuses it. So the pick is named first.
+func TestSaveNamesTheFolderPickBeforeTheVMShareAdvice(t *testing.T) {
+	home := t.TempDir()
+	cwd := filepath.Join(home, "work")
+	tools := filepath.Join(cwd, "tools")
+	mustMkdirAll(t, tools)
+	pm, _ := folderPickManager(home, map[string]string{"tools": tools})
+	pm.shares = func() (box.ShareView, error) { return box.ShareView{}, nil } // a VM that shares nothing
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd}
+
+	// Without a pick the share is what is missing, so the fake VM does count.
+	err := pm.Save(p)
+	var fe *config.FieldError
+	if !errors.As(err, &fe) || fe.Path != "default_cwd" || !strings.Contains(err.Error(), notSharedReason) {
+		t.Fatalf("an unshared working dir = %v, want the share advice on default_cwd", err)
+	}
+	p.Library = []config.LibraryPick{folderPick("tools")}
+	wantFieldError(t, "a new pick under an unshared working dir", pm.Save(p), "library[0]",
+		wordsFolderWritable("is inside", "the folder a box works in ("+cwd+")"))
+}

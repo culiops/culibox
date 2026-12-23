@@ -973,23 +973,23 @@ func TestServiceStagedFileRefusesEscape(t *testing.T) {
 		"beta/evil", "beta/evildir/secret.txt", "beta/inside", "alpha/gammalink/SKILL.md",
 		"alpha", "alpha/docs", // folders are not files
 	} {
-		b, err := e.StagedFile(res.Check, rel)
+		b, err := e.StagedFile(context.Background(), res.Check, rel)
 		if err == nil {
 			t.Errorf("StagedFile(%q) returned %q", rel, b)
 		} else if !errors.Is(err, ErrBadPath) {
 			t.Errorf("StagedFile(%q) = %v, want ErrBadPath", rel, err)
 		}
 	}
-	if _, err := e.StagedFile(res.Check, "nope/SKILL.md"); !errors.Is(err, ErrNotFound) {
+	if _, err := e.StagedFile(context.Background(), res.Check, "nope/SKILL.md"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a skill that is not in the check: %v", err)
 	}
-	if _, err := e.StagedFile(res.Check, "alpha/missing.md"); !errors.Is(err, ErrNotFound) {
+	if _, err := e.StagedFile(context.Background(), res.Check, "alpha/missing.md"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a missing file: %v", err)
 	}
-	if _, err := e.StagedFile("ffffffffffffffffffffffffffffffff", "alpha/SKILL.md"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.StagedFile(context.Background(), "ffffffffffffffffffffffffffffffff", "alpha/SKILL.md"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("an unknown check: %v", err)
 	}
-	b, err := e.StagedFile(res.Check, "alpha/docs/more.md")
+	b, err := e.StagedFile(context.Background(), res.Check, "alpha/docs/more.md")
 	if err != nil || string(b) != "a\nb\n" {
 		t.Errorf("a normal file: %q, %v", b, err)
 	}
@@ -1010,7 +1010,7 @@ func TestServiceStagedFileRefusesASpecialFile(t *testing.T) {
 		t.Skipf("no FIFOs here: %v", err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := e.StagedFile(res.Check, "beta/pipe"); done <- err }()
+	go func() { _, err := e.StagedFile(context.Background(), res.Check, "beta/pipe"); done <- err }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrBadPath) {
@@ -1029,14 +1029,14 @@ func TestServiceStagedFileLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := e.StagedFile(res.Check, "big/at"); err != nil || len(b) != MaxViewBytes {
+	if b, err := e.StagedFile(context.Background(), res.Check, "big/at"); err != nil || len(b) != MaxViewBytes {
 		t.Errorf("a file of exactly 256 KiB: %d bytes, %v", len(b), err)
 	}
-	if _, err := e.StagedFile(res.Check, "big/over"); !errors.Is(err, ErrFileTooLarge) {
+	if _, err := e.StagedFile(context.Background(), res.Check, "big/over"); !errors.Is(err, ErrFileTooLarge) {
 		t.Errorf("a file over 256 KiB: %v", err)
 	}
 	*e.now = fixedNow.Add(20 * time.Minute)
-	if _, err := e.StagedFile(res.Check, "big/at"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.StagedFile(context.Background(), res.Check, "big/at"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("an expired check: %v", err)
 	}
 }

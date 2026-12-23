@@ -81,6 +81,14 @@ type cloneHooks struct {
 	// the store audit.
 	audit func(broker.CredEvent) error
 
+	// toolDirs is the program folders of the Library now (absolute paths), read
+	// on every call; nil means none. Nothing a box wrote lands in one by itself
+	// (#437): not a doc that comes home, not a file of an automatic merge.
+	toolDirs func() []string
+	// toolDirsErr is why toolDirs cannot name them all now, nil when it can: the
+	// reason nothing comes home then. nil means it always can.
+	toolDirsErr func() error
+
 	// handback records what a returned branch flagged for review (#346); nil
 	// records nothing.
 	handback *handbackHooks
@@ -118,6 +126,11 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.Cl
 	if err := h.checkOf(c.Of); err != nil {
 		return box.CloneMounts{}, false, err
 	}
+	// The box start refuses a copy over a program folder only once the copy is
+	// made: refuse it before anything is written.
+	if why := box.SpelledOverlap(c.Dir, h.programFolders()); why != "" {
+		return box.CloneMounts{}, false, box.UnboxableError(c.Dir, why)
+	}
 	// Record BEFORE creating anything, so a crash between creation and record
 	// cannot leave a box-written clone that nothing remembers. A record that
 	// cannot be written fails the spawn.
@@ -125,6 +138,20 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.Cl
 		return box.CloneMounts{}, false, fmt.Errorf("%w: cannot record the clone dir in %s: %v", box.ErrBoxUnavailable, h.file, err)
 	}
 	return h.prepare(ctx, h.env, c, clone.Memory{Account: mem.Account, AcctDir: mem.Dir, Inherit: mem.Inherit})
+}
+
+// programFolders is the Library's program folders as directories no copy may lie
+// over.
+func (h *cloneHooks) programFolders() []box.ProtectedDir {
+	var out []box.ProtectedDir
+	for _, p := range h.toolFolders() {
+		// "/" is Paths' word for a list it cannot read in full; the box start
+		// refuses then, in words of its own.
+		if p != "/" {
+			out = append(out, box.ToolsDirProtected(p))
+		}
+	}
+	return out
 }
 
 // lockClone takes the clone's lock, waiting at most until ctx is done; ok is
@@ -500,7 +527,24 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 		Clone: c, Mode: mode, Overwrite: ov.overwrite, AllowOldHistory: ov.allowOldHistory, Image: h.image, Instance: h.instance,
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
+		ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr(),
 	}
+}
+
+// toolFolders is what toolDirs answers now, nil without one.
+func (h *cloneHooks) toolFolders() []string {
+	if h.toolDirs == nil {
+		return nil
+	}
+	return h.toolDirs()
+}
+
+// toolFoldersErr is what toolDirsErr answers now, nil without one.
+func (h *cloneHooks) toolFoldersErr() error {
+	if h.toolDirsErr == nil {
+		return nil
+	}
+	return h.toolDirsErr()
 }
 
 // overrideAudit is a return's BeforeOverride for one profile: it writes the
@@ -561,7 +605,7 @@ func mergeNoteOf(m *clone.MergeResult) *session.MergeNote {
 	}
 	return &session.MergeNote{
 		At: m.At, Branch: m.Branch, From: m.From, To: m.To, Merged: m.Merged, Commits: m.Commits, Files: m.Files,
-		Reason: m.Reason, Detail: m.Detail, Paths: slices.Clone(m.Paths), Attempted: m.Attempted,
+		Reason: m.Reason, Rule: m.Rule, Detail: m.Detail, Paths: slices.Clone(m.Paths), Attempted: m.Attempted,
 	}
 }
 

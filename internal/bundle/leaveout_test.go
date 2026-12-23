@@ -97,3 +97,20 @@ func TestLeaveOutSeesNamedServerType(t *testing.T) {
 		t.Fatalf("kept %v left %+v", kept, left)
 	}
 }
+
+// What the user reads after "<name>, dash," (W30a to W30e). The page
+// words four of them by the code (internal/web checks that the two agree); the
+// session's rail and the row of a folder CuliBox cannot use show Reason as it is.
+func TestFolderDropWords(t *testing.T) {
+	for code, want := range map[string]string{
+		"folder_gone":       "its folder is not on this machine",
+		"folder_writable":   "a box can change its folder",
+		"folder_not_shared": "its folder is not shared with the box VM",
+		"folder_unsafe":     "CuliBox cannot use its folder: it is your home folder",
+		"folder_overlap":    "this project can already read its folder",
+	} {
+		if d, want := FolderDrop("ops", code, "it is your home folder"), (Drop{Kind: "folder", Name: "ops", Entry: "ops", Code: code, Reason: want}); d != want {
+			t.Errorf("FolderDrop(%s) = %+v, want %+v", code, d, want)
+		}
+	}
+}

@@ -70,7 +70,7 @@ function page(over) {
   }, iconStubs(() => new Node("svg", doc)), over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "libraryfolders.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, modal, askExtra, askBody, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
 }
 
@@ -205,21 +205,21 @@ test("the buttons are named for their row, View is ghost and Remove… is the da
 
 // Library slice 2 Part B (R15): the foot line that counted the machine's own skills and MCP servers is gone (boxes get none of them now). A
 // `host` member from an older server draws nothing.
-test("no foot line: a host member in the answer draws nothing after the three sections", async () => {
+test("no foot line: a host member in the answer draws nothing after the sections", async () => {
   for (const view of [VIEW, { entries: ENTRIES }, { entries: ENTRIES, host: { skills: 1, mcp: 1 } }]) {
     const p = page({ api: async () => view });
     await p.lex("loadLibrary")();
-    assert.strictEqual(p.body.children.length, 3, "just the three sections: " + JSON.stringify(view.host));
+    assert.strictEqual(p.body.children.length, 4, "just the four sections: " + JSON.stringify(view.host));
     assert.strictEqual(p.body.children.filter((n) => classes(n).includes("lib-foot")).length, 0);
   }
   assert.strictEqual(page().lex("typeof libpHostLine"), "undefined", "the function is gone");
 });
 
-test("an empty library draws all three sections with a zero count and no rows", async () => {
+test("an empty library draws all four sections with a zero count and no rows", async () => {
   for (const view of [{ entries: [] }, {}, null]) {
     const p = page({ api: async () => view });
     await p.lex("loadLibrary")();
-    assert.deepStrictEqual(p.body.children.map((s) => s.children[0].children[1].textContent), ["0", "0", "0"]);
+    assert.deepStrictEqual(p.body.children.map((s) => s.children[0].children[1].textContent), ["0", "0", "0", "0"]);
     assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 0);
   }
 });
@@ -260,7 +260,7 @@ test("a repaint replaces the page, it does not append to it", async () => {
   const p = page();
   await p.lex("loadLibrary")();
   await p.lex("loadLibrary")();
-  assert.strictEqual(p.body.children.length, 3, "the three sections (no foot line since R15)");
+  assert.strictEqual(p.body.children.length, 4, "the four sections (no foot line since R15)");
   assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 8);
 });
 
@@ -283,7 +283,7 @@ test("settingsHeadSpec('library') is the design's copy, and its action runs libp
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("library", {}), {
     title: "Library",
-    desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
+    desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
     action: { id: "set-act-library", label: "Add from somewhere else…" },
     more: [], // Q1's button is drawn only where the server wires it (library-host.test.js)
   });
@@ -415,7 +415,7 @@ test("phone.css hides the Library tab button inside its one phone media block", 
 test("the page keeps no hand-written word of a model cell: it draws what libRowsFor says (a changed model changes the page)", async () => {
   const p = page();
   // Replace the model's rows: the page must show them, not its own idea of the cells.
-  p.box.libRowsFor = (entries, kind) => kind === "app" ? [] : [{ name: kind + "-x", sub: "", subMono: false, chip: "", from: "F", version: "V", versionMono: true, versionMuted: false, on: "O", onMuted: true, actions: ["remove"] }];
+  p.box.libRowsFor = (entries, kind) => kind === "app" || kind === "folder" ? [] : [{ name: kind + "-x", sub: "", subMono: false, chip: "", from: "F", version: "V", versionMono: true, versionMuted: false, on: "O", onMuted: true, actions: ["remove"] }];
   await p.lex("loadLibrary")();
   const rows = p.body.querySelectorAll("tbody.crow").map((tb) => tb.children[0].children.slice(0, 4).map((td) => td.textContent));
   assert.deepStrictEqual(rows, [["mcp-x", "F", "V", "O"], ["skill-x", "F", "V", "O"], ["plugin-x", "F", "V", "O"]]);
@@ -427,12 +427,12 @@ test("an app of the catalog is a read-only row in an Apps table, drawn only when
   const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
   const none = page();
   await none.lex("loadLibrary")();
-  assert.deepStrictEqual(none.body.querySelectorAll("section.sec").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins"]);
+  assert.deepStrictEqual(none.body.querySelectorAll("section.sec").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders"]);
   const p = page({ api: async () => ({ entries: [app] }) });
   await p.lex("loadLibrary")();
   const secs = p.body.querySelectorAll("section.sec");
-  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "apps"]);
-  const rows = secs[3].querySelectorAll("tbody.crow");
+  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "folders", "apps"]);
+  const rows = secs[4].querySelectorAll("tbody.crow");
   assert.strictEqual(rows.length, 1);
   assert.ok(rows[0].textContent.includes("weekly") && rows[0].textContent.includes("Turn on from the project's Apps block"));
 });
@@ -444,7 +444,7 @@ test("an app row's action is a link to the project's Apps block; no View, no Rem
   const opened = [];
   const p = page({ api: async () => ({ entries: [app] }), pfappOpenFromLibrary: (e) => { opened.push(e.name + ":" + e.on_in.join(",")); return Promise.resolve("opened"); } });
   await p.lex("loadLibrary")();
-  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  const row = p.body.querySelectorAll("section.sec")[4].querySelectorAll("tbody.crow")[0];
   const btns = row.querySelectorAll("button");
   assert.strictEqual(btns.length, 1, "the link only: no View, no Remove");
   assert.strictEqual(btns[0].textContent, "Turn on from the project's Apps block");
@@ -474,7 +474,7 @@ test("an app row gets F3's Create a project for this app after its link, once th
   });
   await p.lex("loadLibrary")();
   assert.deepStrictEqual(order, ["library", "catalog:fresh", "offer:weekly:read"], "read fresh each time: which projects fit moves with them");
-  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  const row = p.body.querySelectorAll("section.sec")[4].querySelectorAll("tbody.crow")[0];
   assert.deepStrictEqual(row.querySelectorAll("button").map((b) => b.textContent), ["Turn on from the project's Apps block", "Create a project for this app"]);
   // With no app in the Library, the catalog is not asked for.
   const q = page({ api: async () => ({ entries: [] }), pfappLoadCatalog: async () => { throw new Error("not asked"); } });
@@ -489,7 +489,7 @@ test("an app row's actions are a stacking group that may wrap; the desktop CSS g
   const p = page({ api: async () => ({ entries: [app, mcp] }), pfappLoadCatalog: async () => {} });
   await p.lex("loadLibrary")();
   const act = (g) => p.body.querySelectorAll("section.sec")[g].querySelectorAll("tbody.crow")[0].querySelectorAll(".ent-act")[0];
-  assert.ok(String(act(3).className).split(" ").includes("lib-act-app"), "the app row's group is marked");
+  assert.ok(String(act(4).className).split(" ").includes("lib-act-app"), "the app row's group is marked");
   assert.ok(!String(act(0).className).split(" ").includes("lib-act-app"), "an MCP row's is not");
   const L = P + " #library";
   const g = decls(DESK, L + " .ctab .ent-act.lib-act-app");
@@ -574,7 +574,7 @@ test("step 1 asks for the address as D2a: the real askDialog options, the help l
   const help = parent.children[parent.children.indexOf(ask.input) + 1];
   assert.strictEqual(help.tag, "p");
   assert.strictEqual(help.className, "lib-help");
-  assert.strictEqual(help.textContent, "A git repository that holds skills or Claude Code plugins, or the address of an MCP server.");
+  assert.strictEqual(help.textContent, "A git repository that holds skills or Claude Code plugins, or the address of an MCP server. Or the full path of a folder on this machine that holds your own programs.");
   answer(ask, "cancel");
   await flow;
   assert.strictEqual(parent.children.includes(help), false, "the help line leaves with the dialog");
@@ -716,7 +716,7 @@ test("Add to library posts the check id and the skill, then reloads the page's l
   await flow;
   assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]]);
   assert.deepStrictEqual(L.calls[1][2], { check: "c1", skills: ["incident-notes"] });
-  assert.strictEqual(p.body.children.length, 3, "the list was painted again (three sections)");
+  assert.strictEqual(p.body.children.length, 4, "the list was painted again (four sections)");
 });
 
 test("several skills: title Add skills to the library?, a tick per skill (a taken one off and disabled with its line), Add N skills follows the ticks, only ticked names are sent", async () => {
@@ -1158,7 +1158,7 @@ test("a partial add (the error carries added) reloads the list before the words,
   const kids = again.input.parent.children;
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, words);
-  assert.strictEqual(p.body.children.length, 3, "the page was painted from the reload (three sections)");
+  assert.strictEqual(p.body.children.length, 4, "the page was painted from the reload (four sections)");
   answer(again, "cancel");
   await flow;
 });

@@ -109,7 +109,9 @@ type Mount struct {
 	// (the folder or file was replaced since the box started), instead of the
 	// context-path wording. The refusal is still the context-mount kind (the
 	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
-	// new inode, and a box that predates it must say so in Desk's words.
+	// new inode, and a box that predates it must say so in Desk's words. On a
+	// ToolMount it is also the text for a box this spawn made, and a refusal that
+	// must name the mount calls it a folder, not a ToolFolderKind.
 	ReplacedMsg string
 	// born, when set, is the identity this mount's file had when the running box
 	// was created, read back from LabelFileIDs. ID is what the host shows now;
@@ -128,6 +130,7 @@ const (
 	mountExtra     mountKind = iota // a caller's mount, a context path
 	mountWorkspace                  // the workspace
 	mountGuard                      // an in-place guard of the workspace
+	mountTool                       // a folder of programs (ToolMount)
 )
 
 // State is what docker says about a box container. Stopped is not Missing: an
@@ -381,6 +384,10 @@ type Options struct {
 	// a workspace must not overlap: the config and profiles directories when
 	// they live outside the data root.
 	Protected []ProtectedDir
+	// LiveProtected lists directories that come and go while the daemon runs (the
+	// Library's program folders, #437). It is asked at every workspace check, so
+	// it must be quick and safe for concurrent calls. nil = none.
+	LiveProtected func() []ProtectedDir
 	// Reachable reports whether the daemon answers; false = down, and the idle
 	// sweep skips instead of reaping on a failed list. nil = assume reachable.
 	Reachable func(ctx context.Context) bool
@@ -928,6 +935,11 @@ type BoxKey struct {
 	// grants (and the same binding): another session in the box could read the
 	// token from /proc. It is not a binding: it does not fence the box's egress.
 	Library string
+	// Tools is config.ToolsHash of the host folders whose programs are mounted
+	// for the session (ToolMount; "" = none). It is part of the identity for the
+	// same reason Context is: a changed set must not land in a box that still
+	// mounts the old one.
+	Tools string
 }
 
 // CloneMounts is the clone-mode part of a BoxKey. Hash identifies the clone spec
@@ -951,8 +963,9 @@ type CloneMounts struct {
 // share, and an unbound session's name is unchanged from before bindings.
 // A clone-mode spec hash goes after those, so a non-clone name is unchanged too,
 // and a context_paths hash goes after that for the same reason. An imports-off
-// key adds "\x00noimports", and a key with Library grants their hash last, each
-// only when set, so every other name is unchanged.
+// key adds "\x00noimports", then a key with Library grants their hash, and one
+// with tool folders theirs last, each only when set, so every other name is
+// unchanged.
 func (m *Manager) boxName(cwd string, k BoxKey) (string, error) {
 	abs, err := resolvePath(cwd)
 	if err != nil {
@@ -994,6 +1007,9 @@ func (m *Manager) nameFor(abs string, k BoxKey) string {
 	}
 	if k.Library != "" {
 		key += "\x00library:" + k.Library
+	}
+	if k.Tools != "" {
+		key += "\x00tools:" + k.Tools
 	}
 	sum := sha256.Sum256([]byte(key))
 	return namePrefix + hex.EncodeToString(sum[:6])
@@ -1140,7 +1156,12 @@ func ensureMountpointsUnder(root *os.Root, base string, mounts []Mount) error {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("box: checking mountpoint %q: %w", rel, err)
 		}
-		if fi, err := os.Stat(mt.Host); err == nil && fi.IsDir() {
+		isDir := mt.kind == mountTool // always a folder, and not asked: its disk may not answer
+		if !isDir {
+			fi, err := os.Stat(mt.Host)
+			isDir = err == nil && fi.IsDir()
+		}
+		if isDir {
 			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return fmt.Errorf("box: creating mountpoint %q: %w", rel, err)
 			}
@@ -1242,21 +1263,21 @@ func unboxableResolved(abs string, protected []ProtectedDir, view func() (*Share
 	return "", nil
 }
 
-// errUnboxable is Wrap's refusal of a workspace unboxableWorkspace (or
+// UnboxableError is Wrap's refusal of a workspace unboxableWorkspace (or
 // unboxableResolved) gave a reason for. It names cwd, the path the user chose.
-func errUnboxable(cwd, reason string) error {
+func UnboxableError(cwd, reason string) error {
 	return fmt.Errorf("%w: %s (%s). Pick a project folder, "+
 		"or start it on Host (not contained) if you mean the agent to run as you.",
 		ErrUnboxableWorkspace, cwd, reason)
 }
 
 // refuseUnboxable is Wrap's refusal: the typed *NotSharedError as it is (it
-// names the folder and the fix), else errUnboxable's wording of the reason.
+// names the folder and the fix), else UnboxableError's wording of the reason.
 func refuseUnboxable(cwd, reason string, serr error) error {
 	if serr != nil {
 		return serr
 	}
-	return errUnboxable(cwd, reason)
+	return UnboxableError(cwd, reason)
 }
 
 // homeReason reports why abs (absolute, symlinks resolved) cannot be mounted
@@ -1277,7 +1298,11 @@ func homeReason(abs, home string) string {
 // protected is every directory a workspace must not overlap: the state root
 // first, then the caller's (config, profiles), deduplicated.
 func (m *Manager) protected() []ProtectedDir {
-	return DedupeProtected(append([]ProtectedDir{DataDirProtected(m.opts.StateRoot)}, m.opts.Protected...))
+	dirs := append([]ProtectedDir{DataDirProtected(m.opts.StateRoot)}, m.opts.Protected...)
+	if m.opts.LiveProtected != nil {
+		dirs = append(dirs, m.opts.LiveProtected()...)
+	}
+	return DedupeProtected(dirs)
 }
 
 // Unboxable is the workspace refusal Wrap applies, for the boot-time check.
@@ -1766,6 +1791,11 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		if preTrust {
 			trust = ws.Path
 		}
+		// Before the first use of the sources, making their mountpoints.
+		if err := sourcesAnswer(withWorkspace(wsm, extraRO)); err != nil {
+			m.rearmIfIdle(name)
+			return err
+		}
 		// With a conversations folder, the mounts that land inside it get their
 		// mountpoints there, not in the home it covers.
 		homeRO, convRO := extraRO, []Mount(nil)
@@ -1867,7 +1897,12 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		m.rearmIfIdle(name)
 		return err
 	}
-	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); err != nil {
+	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); errors.Is(err, ErrFolderNoAnswer) {
+		// The disk of a mount does not answer. That says nothing against the box,
+		// and one made anew would wait for the same disk.
+		m.rearmIfIdle(name)
+		return err
+	} else if err != nil {
 		return m.refuseMountChanged(ctx, name, created, err)
 	}
 	if guards && !created {
@@ -2548,8 +2583,9 @@ func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...s
 	return m.grantBlock(ctx, self, true, coveringJudge(append([]string{cwd}, also...), runtime.GOOS == "darwin"))
 }
 
-// judge reads the folder a claim is about, under opMu: real names it in the
-// refusals, and hit says whether a box over the workspace ws matters for it.
+// judge reads the folder a claim is about, under opMu and so with a time limit
+// (ToolReads): real names it in the refusals, and hit says whether a box over the
+// workspace ws matters for it.
 type judge func() (real string, hit func(ws string) bool, err error)
 
 // overlapJudge is the write window's (ClaimForGrant, GrantBlocker): cwd resolved,
@@ -2557,7 +2593,7 @@ type judge func() (real string, hit func(ws string) bool, err error)
 // everything below its folder).
 func overlapJudge(cwd string) judge {
 	return func() (string, func(string) bool, error) {
-		real, err := filepath.EvalSymlinks(cwd)
+		real, err := lookInTime(ToolReads, cwd, func() (string, error) { return filepath.EvalSymlinks(cwd) })
 		if err != nil {
 			return "", nil, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
 		}
@@ -2573,7 +2609,7 @@ func coveringJudge(paths []string, fold bool) judge {
 		var real string
 		var forms []string
 		for i, p := range paths {
-			w, err := WalkPath(p)
+			w, err := lookInTime(ToolReads, p, func() (Walk, error) { return WalkPath(p) })
 			if err != nil {
 				return "", nil, fmt.Errorf("box: resolving %q: %w", p, err)
 			}
@@ -3132,14 +3168,27 @@ func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
 		if !mt.CheckID || pathWithin(mt.Box, ws, false) {
 			continue
 		}
-		for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
-			if st, err := os.Stat(p); err == nil && os.SameFile(st, wst) {
-				return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
-					ErrBoxUnavailable, mt.Host, ws, mt.Box)
+		inWs := func() (bool, error) {
+			for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
+				if st, err := diskStat(p); err == nil && os.SameFile(st, wst) {
+					return true, nil
+				}
+				if filepath.Dir(p) == p {
+					return false, nil
+				}
 			}
-			if filepath.Dir(p) == p {
-				break
+		}
+		var in bool
+		if mt.kind == mountTool {
+			if in, err = lookInTime(ToolReads, mt.Host, inWs); err != nil {
+				return mountHung([]Mount{mt}, mt.Host, err)
 			}
+		} else {
+			in, _ = inWs()
+		}
+		if in {
+			return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
+				ErrBoxUnavailable, mt.Host, ws, mt.Box)
 		}
 	}
 	return nil

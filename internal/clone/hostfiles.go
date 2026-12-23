@@ -29,10 +29,11 @@ const (
 	KindNamed     Kind = "named"     // a file a host tool's settings name (a hook script, a server command)
 	KindLink      Kind = "link"      // a file a protected name links to
 	KindIgnored   Kind = "ignored"   // matches the host's ignore rules (folders host tools load from)
+	KindTools     Kind = "tools"     // in a program folder of the Library, or a file a link there leads to
 )
 
 var kindOrder = []Kind{KindSubmodule, KindAgent, KindMCP, KindEnv, KindMise, KindHooks, KindPackage,
-	KindEditor, KindGit, KindImport, KindNamed, KindLink, KindIgnored}
+	KindEditor, KindGit, KindImport, KindNamed, KindLink, KindIgnored, KindTools}
 
 func kindRank(k Kind) int {
 	if i := slices.Index(kindOrder, k); i >= 0 {
@@ -61,6 +62,11 @@ type HostFiles struct {
 type HostFileLimits struct {
 	MaxRows int           // default 200
 	Timeout time.Duration // default 20 s
+	// ToolDirs are the program folders of the Library, as in
+	// MergeRequest.ToolDirs: a change in one is a row of KindTools.
+	ToolDirs []string
+	// ToolDirsErr is as in MergeRequest: the list is that error then.
+	ToolDirsErr error
 }
 
 const (
@@ -74,7 +80,8 @@ const (
 // merges, writes to the repo or needs a clean work tree, and it reads the host
 // the way the guard does: the hardened git runner, the host's git config (home
 // as MergeRequest.Home), the files a host CLAUDE.md imports, the agent configs,
-// the links protected names lead through and the ignore rules.
+// the links protected names lead through and the ignore rules. A change in a
+// program folder of the Library (lim.ToolDirs) is listed too.
 //
 // The changed paths are those the guard lists (the first-parent log of
 // base..ref plus the tree diff), with the tree diff taken from the merge base
@@ -106,7 +113,7 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, lim.Timeout)
 	defer cancel()
-	m := &merger{ctx: ctx, g: g, of: of}
+	m := &merger{ctx: ctx, g: g, of: of, toolDirs: lim.ToolDirs, toolDirsErr: lim.ToolDirsErr}
 	failRes := func(res *MergeResult) HostFiles {
 		if ctx.Err() != nil {
 			// "took longer" only when our own deadline ran out; a caller that went away is not a slow check.
@@ -161,16 +168,20 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 	if res := m.buildLinks(rules); res != nil {
 		return failRes(res)
 	}
+	if rules.tools.err != nil {
+		return failErr(rules.tools.errWhat(), rules.tools.err)
+	}
 
 	var rows []HostFile
 	seen := map[string]bool{}
 	for _, e := range entries {
 		// As the guard asks: every entry, a path can appear twice (a file, then a
-		// gitlink); only hits dedup.
+		// gitlink); only hits dedup. A program folder's path waits for the ignore
+		// rules below, an older reason.
 		if seen[e.path] {
 			continue
 		}
-		if k, ok := rules.kind(e.path, e.gitlink); ok {
+		if k, ok := rules.kind(e.path, e.gitlink); ok && k != KindTools {
 			seen[e.path] = true
 			rows = append(rows, HostFile{Path: e.path, Kind: k})
 		}

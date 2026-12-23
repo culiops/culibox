@@ -38,6 +38,14 @@ const (
 	MergeOverride = "override" // box/X carries a tip that came home over a refusal (#426) X does not have
 )
 
+// MergeRuleTools is MergeResult.Rule for commits that touch a program folder of
+// the Library, or a file a link there leads to.
+const MergeRuleTools = "tools"
+
+// mergeToolsDetail is the sentence of that refusal; the page shows it, then the
+// paths.
+const mergeToolsDetail = "the commits touch a " + box.ToolFolderKind + " of your Library, or a file a link there leads to; merge by hand"
+
 // MergeResult is what one MergeHome call did or why it did not.
 type MergeResult struct {
 	At      time.Time `json:"at"`
@@ -48,6 +56,10 @@ type MergeResult struct {
 	Commits int       `json:"commits,omitempty"` // in From..To
 	Files   int       `json:"files,omitempty"`   // distinct paths in From..To
 	Reason  string    `json:"reason,omitempty"`  // "" when Merged
+	// Rule names the rule of a refusal whose reason covers several, so that the
+	// page can say which (MergeRuleTools); "" for the others, and in a result
+	// stored before the field.
+	Rule string `json:"rule,omitempty"`
 	// Attempted is true only when `git merge` ran and git refused it: the one
 	// failure the retry window holds. A failed pre-check or audit is not.
 	Attempted bool     `json:"attempted,omitempty"`
@@ -77,6 +89,13 @@ type MergeRequest struct {
 	// writes its mark before it moves box/X, so marks read after box/X was
 	// read include the mark of any tip box/X has. An error refuses the merge.
 	MarksNow func() ([]OverrideMark, error)
+	// ToolDirs are the program folders of the Library (absolute paths): a range
+	// that touches one is refused (MergeGuarded), so its files get there only by
+	// a merge the user makes by hand.
+	ToolDirs []string
+	// ToolDirsErr is why that list is not all of them, nil when it is: nothing is
+	// merged then, and this is the reason given.
+	ToolDirsErr error
 }
 
 // MergeDenyNames are file names, matched case-insensitively against the
@@ -189,7 +208,7 @@ func MergeHome(ctx context.Context, g Git, r MergeRequest) (res *MergeResult) {
 	if now == nil {
 		now = time.Now
 	}
-	m := &merger{ctx: ctx, g: g, of: r.Of}
+	m := &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs, toolDirsErr: r.ToolDirsErr}
 	defer func() {
 		// Parsing what a box wrote must never take the daemon down; a panic
 		// before the merge call means nothing was merged.
@@ -214,6 +233,8 @@ type merger struct {
 	from, to       string
 	commits, files int
 	pins           []string // filterPins once read; nil before
+	toolDirs       []string // the Library's program folders, for hostRules
+	toolDirsErr    error    // why toolDirs is not all of them
 }
 
 // env is the environment of every auto-merge git call: CleanEnv, with
@@ -649,6 +670,18 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return m.result(MergeFilter, "a file the commits change has a git filter attribute (e.g. Git LFS)", filtered)
 	}
 
+	// 4b'. No program folder of the Library, nor a file a link there leads to.
+	// After the rules above, so an older reason keeps its name.
+	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
+	if len(denied) > 0 {
+		res := m.result(MergeGuarded, mergeToolsDetail, denied)
+		res.Rule = MergeRuleTools
+		return res
+	}
+	if err := rules.tools.err; err != nil {
+		return m.failed(rules.tools.errWhat(), err)
+	}
+
 	// 4c. The handback inspection of the range; anything short of a clean,
 	// complete scan refuses. A scan that found none but could not finish (a
 	// deadline, a git failure) is run again; flags found are held above.
@@ -759,16 +792,17 @@ func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mer
 }
 
 // hostRules is what the guard knows about the host: the git config the user's
-// git reads, the files CLAUDE.md imports, the files the agent configs name, and
-// (after buildLinks and setIgnored) the links protected names lead through and
-// the paths the ignore rules match. It is built once per repo and says, for a
-// path of a range, why host tools would load or run it (kind). check refuses on
-// it; ListHostFiles (#405) lists by it.
+// git reads, the files CLAUDE.md imports, the files the agent configs name, the
+// Library's program folders, and (after buildLinks and setIgnored) the links
+// protected names lead through and the paths the ignore rules match. It is
+// built once per repo and says, for a path of a range, why host tools would
+// load or run it (kind). check refuses on it; ListHostFiles (#405) lists by it.
 type hostRules struct {
 	gc          *gitConfigScan
 	agentDenied func(p string) bool
 	importPaths []string
 	rd          *refDenies
+	tools       toolRule
 	links       *linkDenies     // nil until buildLinks
 	ignore      map[string]bool // nil until setIgnored: the paths the ignore rules match
 }
@@ -789,7 +823,8 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 	if err != nil {
 		return nil, m.scanFailed("cannot read the Claude Code config", err)
 	}
-	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd}, nil
+	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd,
+		tools: listedToolRule(m.of, m.toolDirs, m.toolDirsErr)}, nil
 }
 
 // buildLinks reads what the protected names really lead to (linkDenies). A
@@ -837,7 +872,8 @@ func (r *hostRules) setIgnored(paths []string) {
 
 // kind is the kind of a path of a range (gitlink: either side of the change is
 // a submodule), the first of stageOne, a file a protected name links to (after
-// buildLinks), a path the ignore rules match (after setIgnored).
+// buildLinks), a path the ignore rules match (after setIgnored), a program
+// folder of the Library (last, so an older reason keeps its name).
 func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 	if k, ok := r.stageOne(p, gitlink); ok {
 		return k, true
@@ -847,6 +883,9 @@ func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 	}
 	if r.ignore[p] {
 		return KindIgnored, true
+	}
+	if r.tools.denied(p) {
+		return KindTools, true
 	}
 	return "", false
 }

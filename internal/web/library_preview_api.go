@@ -29,9 +29,10 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
-	// Reason is the entry's own words, sent only for bundle.CodeTokenKind: a
-	// shipped entry's fixed text (the CLI route), the one reason a line cannot
-	// word by its code alone. Every other code is worded by the page.
+	// Reason is sent only for the two codes a line cannot word by themselves:
+	// bundle.CodeTokenKind (a shipped entry's fixed text, the CLI route) and
+	// bundle.CodeFolderUnsafe (what is wrong with the folder). Every other code
+	// is worded by the page.
 	Reason string `json:"reason,omitempty"`
 	// Plugin is true for a server a plugin brings that was left out when the
 	// session was composed (kind stays "mcp", entry is the plugin): it is that
@@ -56,6 +57,13 @@ type libraryRemoteView struct {
 	Host string `json:"host"`
 }
 
+// previewFolderView is a folder of programs that loads: its entry and the names
+// of its programs as they are on disk, never its path.
+type previewFolderView struct {
+	Name     string   `json:"name"`
+	Programs []string `json:"programs"`
+}
+
 // libraryPreviewView is the reply of GET /api/profiles/{name}/library. Remote
 // is sent only when an entry that needs a token loads, so a reply without one
 // reads as it always did.
@@ -63,7 +71,9 @@ type libraryPreviewView struct {
 	MCP    []libraryMCPView `json:"mcp"`
 	Skills []string         `json:"skills"`
 	// Plugins are the plugins that load, sent only when one does.
-	Plugins []string             `json:"plugins,omitempty"`
+	Plugins []string `json:"plugins,omitempty"`
+	// Folders are the folders of programs that load, sent only when one does.
+	Folders []previewFolderView  `json:"folders,omitempty"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
 	// NotCarried is sent only for an account named in the Library's record
@@ -145,6 +155,9 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 	}
 	out.Skills = append(out.Skills, pv.Skills...)
 	out.Plugins = append(out.Plugins, pv.Plugins...)
+	for _, f := range pv.Folders {
+		out.Folders = append(out.Folders, previewFolderView{Name: f.Name, Programs: append([]string{}, f.Programs...)})
+	}
 	for _, g := range pv.Remote {
 		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})
 	}
@@ -155,7 +168,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		v := libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
 			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)}
-		if d.Code == bundle.CodeTokenKind {
+		if d.Code == bundle.CodeTokenKind || d.Code == bundle.CodeFolderUnsafe {
 			v.Reason = d.Reason
 		}
 		out.LeftOut = append(out.LeftOut, v)

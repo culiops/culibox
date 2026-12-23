@@ -5466,13 +5466,14 @@ function readStTicked() {
 }
 
 // --- the Library block of the profile editor (design 2026-12-10 section 5, mock P1) -----------------------------------
-// One tick per library entry, MCP servers, Skills, then Plugins, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
+// One tick per library entry, MCP servers, Skills, Plugins, then Program folders, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
 // pfLibPicks is the project's library as the form holds it, [{kind, name, tokens?}]: readForm sends it, so a pick whose row is not drawn
 // (the list is still loading, the block is off, the library no longer lists the entry) and a saved token choice are kept; a tick adds a pick
 // with no tokens (a choice is made, never guessed), an untick takes the pick and its tokens away.
 // Under a ticked MCP entry with two or more candidate tokens (or a saved token that is no longer one) is a tick per token, 44px each, indented
 // (#448): the rows, which ticks are on and what a tick saves are librarymodel.js's (libTokenGroup, libTokenNext), the same the project page draws.
 // Under a ticked MCP entry or plugin the words libProblems gives for it (libPhoneProblemText, no links) follow the form: syncLibBlock re-reads them.
+// Under a ticked folder, the project page's own line (pfv-library.js pflFolderLine), no link.
 let pfLibPicks = [];
 let pfLibHad = new Set(); // names of the MCP picks that had tokens saved when the editor was filled (libTokenNext's hadChoice)
 let pfLibRows = []; // [{entry | null, kind, name, cb, text, lines, toks, tokKey, tokRows}] of the rows drawn
@@ -5481,7 +5482,7 @@ let pfLibLoading = false;
 function renderLibPicker(p) {
   const picks = [];
   for (const q of Array.isArray(p && p.library) ? p.library : []) {
-    if (!q || typeof q !== "object" || (q.kind !== "mcp" && q.kind !== "skill" && q.kind !== "plugin") || typeof q.name !== "string" || q.name === "") continue;
+    if (!q || typeof q !== "object" || !LIB_PICK_KINDS.includes(q.kind) || typeof q.name !== "string" || q.name === "") continue;
     if (picks.some((x) => x.kind === q.kind && x.name === q.name)) continue;
     const pick = { kind: q.kind, name: q.name };
     // The names in the order they are saved, each once (as profileview.js pfvLibPicks reads them); none left is no key.
@@ -5514,7 +5515,7 @@ function drawLibPicker() {
     host.append(d);
     return;
   }
-  for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP], ["plugin", PFL_PLUGIN_GROUP]]) {
+  for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP], ["plugin", PFL_PLUGIN_GROUP], ["folder", LIBF_KIND]]) {
     // Every box's own entries (playwright) are always on: no tick.
     const list = entries.filter((e) => e.kind === kind && e.every_box !== true);
     const gone = pfLibPicks.filter((q) => q.kind === kind && !entries.some((e) => e.kind === kind && e.name === q.name));
@@ -5566,6 +5567,14 @@ function drawLibRow(r, chip, fixed) {
     toks.setAttribute("aria-label", LIB_TOKEN_LABEL + " for " + r.name);
   }
   pfLibRows.push(Object.assign(r, { cb, text, lines: [], fixed: fixed || "", toks, tokKey: null, tokRows: [] }));
+  // A Mac: whether the box VM can read the folder comes later; syncLibBlock then says so under a ticked one.
+  if (r.entry && r.kind === "folder" && r.entry.programs >= 0 && typeof vmrpCheck === "function") {
+    vmrpCheck(r.entry.path).then((vm) => {
+      if (!vm || !pfLibRows.includes(r)) return;
+      r.vm = vm.state;
+      syncLibBlock();
+    });
+  }
   return lab;
 }
 // pfLibBase: the project as the form stands now, as libProblems and libTokenGroup read it (its draft, less the entry's own tokens_chosen).
@@ -5680,6 +5689,9 @@ function syncLibBlock() {
       // An MCP entry has one such line at most; a plugin has one per host of its remote servers.
       want = probs.map(libPhoneProblemText).filter((t) => t !== "");
       group = libTokenGroup(r.entry, draft, stEntries);
+    } else if (pick && r.entry && r.entry.kind === "folder") {
+      const line = pflFolderLine(r.entry, r.vm);
+      want = line ? [line] : [];
     }
     drawLibTokens(r, group, off);
     // One span per line (.pf-st-line is a block): an entry has one at most, a plugin one per host of its remote servers. Updated in place.

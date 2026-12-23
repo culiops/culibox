@@ -1411,3 +1411,29 @@ func TestNamedFor(t *testing.T) {
 		t.Fatal("another path must not name this box")
 	}
 }
+
+// The tool folders are part of a box's identity, after every older part and
+// only when there are any: a name made before them must never change, or live
+// boxes and their homes are orphaned.
+func TestNameForToolsLastAndOnlyWhenSet(t *testing.T) {
+	m := newTestManager(t) // Instance "TEST"
+	full := BoxKey{Account: "work", Binding: "h1", Context: "c1", NoImports: true, Library: "g1"}
+	// Computed by the code as it was before BoxKey.Tools.
+	for want, k := range map[string]BoxKey{
+		"ab-box-94ab17bf2b8a": {},
+		"ab-box-d47a805141b1": {Library: "g1"},
+		"ab-box-6b41676973bc": full,
+	} {
+		if got := m.nameFor("/usr", k); got != want {
+			t.Errorf("a key without Tools changed its name: got %s, want %s", got, want)
+		}
+	}
+	full.Tools = "t1"
+	sum := sha256.Sum256([]byte("TEST\x00/usr\x00work\x00aws:h1\x00ctx:c1\x00noimports\x00library:g1\x00tools:t1"))
+	if got, want := m.nameFor("/usr", full), namePrefix+hex.EncodeToString(sum[:6]); got != want {
+		t.Errorf("Tools is not the last part of the name: got %s, want %s", got, want)
+	}
+	if m.nameFor("/usr", BoxKey{Tools: "t1"}) == m.nameFor("/usr", BoxKey{Tools: "t2"}) {
+		t.Error("two sets of tool folders share a box")
+	}
+}

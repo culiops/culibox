@@ -261,7 +261,7 @@ function workHomeHb(name) {
 }
 
 // --- opt-in merge into the checked-out branch (#370) -------------------------------------------------------------
-// A return's merge result m: {at, branch, from, to, merged, commits, files, reason, detail, paths, attempted}. X is m.branch: the
+// A return's merge result m: {at, branch, from, to, merged, commits, files, reason, rule, detail, paths, attempted}. X is m.branch: the
 // host branch has the box branch's name. Every string in m came from the box or the host repo: plain text only.
 
 // mergePlural: "1 commit", "3 commits".
@@ -281,7 +281,8 @@ function mergeReasonText(m) {
     case "detached": return "the repo has no branch checked out";
     case "diverged": return x + " has commits the box does not have";
     case "dirty": return x + " has uncommitted changes";
-    case "guarded": return "it changes files host tools load by themselves: " + mergePathsText(m);
+    // rule "tools" (a program folder of the Library): the server's own sentence says which.
+    case "guarded": return (m.rule === "tools" && m.detail ? m.detail : "it changes files host tools load by themselves") + ": " + mergePathsText(m);
     case "flagged": return "it has files flagged for review: " + mergePathsText(m);
     case "filter": return "it changes files that use a git filter (such as Git LFS): " + mergePathsText(m);
     case "moved": return x + " moved while it was checked; it is tried again on the next return";

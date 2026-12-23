@@ -1,7 +1,9 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -222,5 +224,115 @@ func TestDefaultCwdForbidden(t *testing.T) {
 	reason, ok := UnboxableDefaultCwd("/etc", home, nil, nil)
 	if !ok || !strings.Contains(reason, "system folder") {
 		t.Fatalf("UnboxableDefaultCwd(/etc) = %q, %v; want (system folder reason, true)", reason, ok)
+	}
+}
+
+// The picker and the folder check read the live list on every request and give
+// the reason a project save gives (#437).
+func TestWorkspaceRoutesMarkCwdOverToolsFolder(t *testing.T) {
+	g := newRootsAPIRig(t)
+	work := filepath.Join(g.home, "zz-work")
+	tools := filepath.Join(work, "tools")
+	mustMkdir(t, work)
+	mustMkdir(t, tools)
+	s, plain := routedServer(t)
+	g.s.AllowedHosts, g.s.Session, g.s.Tokens, g.s.API, g.s.Terminal = s.AllowedHosts, s.Session, s.Tokens, s.API, s.Terminal
+	var live []box.ProtectedDir
+	g.s.LiveProtected = func() []box.ProtectedDir { return live }
+
+	listed := func() Workspace {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/api/workspaces", nil)
+		r.Header.Set("Authorization", "Bearer "+plain)
+		w := httptest.NewRecorder()
+		g.s.Handler().ServeHTTP(w, r)
+		var ws []Workspace
+		if err := json.Unmarshal(w.Body.Bytes(), &ws); err != nil {
+			t.Fatalf("GET /api/workspaces = %d %s", w.Code, w.Body)
+		}
+		for _, x := range ws {
+			if x.Path == work {
+				return x
+			}
+		}
+		t.Fatalf("%s is not listed: %+v", work, ws)
+		return Workspace{}
+	}
+	checked := func(p string) (ok bool, reason, code string) {
+		t.Helper()
+		w := g.check(p)
+		var v struct {
+			Box struct {
+				OK           bool
+				Reason, Code string
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatalf("check %s = %d %s", p, w.Code, w.Body)
+		}
+		return v.Box.OK, v.Box.Reason, v.Box.Code
+	}
+
+	if w := listed(); !w.Boxable {
+		t.Fatalf("with no %s: %+v", box.ToolFolderKind, w)
+	}
+	if ok, reason, _ := checked(tools); !ok {
+		t.Fatalf("with no %s the check refuses: %s", box.ToolFolderKind, reason)
+	}
+	live = []box.ProtectedDir{box.ToolsDirProtected(tools)}
+	want, _ := UnboxableDefaultCwd(work, g.home, live, nil)
+	if w := listed(); w.Boxable || w.Reason != want || !strings.Contains(want, box.ToolFolderKind) {
+		t.Errorf("picker: %+v, want not boxable with %q", w, want)
+	}
+	if ok, reason, code := checked(work); ok || reason != want || code != "unboxable" {
+		t.Errorf("check: %v %q %q, want %q", ok, reason, code, want)
+	}
+}
+
+// The picker asks about every folder of the home, and reads the mount table once
+// for all of them, and again at the next request.
+func TestWorkspacePickerReadsTheMountTableOnce(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"a", "b", "c", "tools"} {
+		mustMkdir(t, filepath.Join(home, d))
+	}
+	tools := []box.ProtectedDir{box.ToolsDirProtected(filepath.Join(home, "tools"))}
+	old, reads := readHostMounts, 0
+	t.Cleanup(func() { readHostMounts = old })
+	var fail error
+	readHostMounts = func() (box.HostMounts, error) {
+		if reads++; fail != nil {
+			return box.HostMounts{}, fail
+		}
+		return old()
+	}
+	for request := 1; request <= 2; request++ {
+		boxable := 0
+		for _, w := range listWorkspaces(home, tools, nil) {
+			if w.Boxable {
+				boxable++
+			}
+		}
+		if boxable != 3 || reads != request {
+			t.Errorf("request %d: %d folders boxable, %d reads; want 3 and %d", request, boxable, reads, request)
+		}
+	}
+	// A failed read is the answer for every folder, not asked again for each.
+	reads, fail = 0, errors.New("denied")
+	for _, w := range listWorkspaces(home, tools, nil) {
+		if w.Boxable || w.Label != "~ (home)" && w.Label != "tools" && !strings.Contains(w.Reason, "denied") {
+			t.Errorf("without a mount table: %+v", w)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("without a mount table: %d reads, want 1", reads)
+	}
+	reads = 0
+	listWorkspaces(home, nil, nil)
+	if reads != 0 {
+		t.Errorf("without a %s: %d reads", box.ToolFolderKind, reads)
 	}
 }

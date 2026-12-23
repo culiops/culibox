@@ -2539,6 +2539,24 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 	}
 }
 
+func TestReturnRequestPassesToolDirs(t *testing.T) {
+	h := testHooks(t, noClones)
+	c := config.Clone{Of: "/r", Dir: "/c", Profile: "dev"}
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; len(got) != 0 {
+		t.Fatalf("ToolDirs with no source = %v, want none", got)
+	}
+	dirs := []string{"/r/tools"}
+	h.toolDirs = func() []string { return dirs }
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; !reflect.DeepEqual(got, dirs) {
+		t.Fatalf("ToolDirs = %v, want %v", got, dirs)
+	}
+	// Read on every call: a folder added after boot counts.
+	dirs = []string{"/r/tools", "/r/bin"}
+	if got := h.returnRequest(c, clone.ReturnAuto, nil).ToolDirs; !reflect.DeepEqual(got, dirs) {
+		t.Fatalf("ToolDirs = %v, want %v", got, dirs)
+	}
+}
+
 func TestReturnSummaryOfMerge(t *testing.T) {
 	at := time.Date(2026, 11, 25, 1, 2, 3, 0, time.UTC)
 	m := &clone.MergeResult{
@@ -2877,5 +2895,60 @@ func TestNotHomeCarriesOverridable(t *testing.T) {
 	sum := returnSummaryOf(session.ReturnNow, "/r", nil, clone.ReturnResult{NotHome: nh})
 	if !reflect.DeepEqual(sum.NotHome, wantRows) {
 		t.Fatalf("summary NotHome = %+v, want %+v", sum.NotHome, wantRows)
+	}
+}
+
+// A box start refuses a copy over a program folder, but only once the copy is
+// there: it is refused before anything is written, by the folder's path as it is
+// written, with no look (box.ToolReads) at it.
+func TestPrepareWritesNoCopyOverAProgramFolder(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := filepath.Join(home, "net", "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(tools, link); err != nil {
+		t.Fatal(err)
+	}
+	looks := 0
+	reads := box.ToolReads
+	box.ToolReads = &box.FolderReads{Answer: time.Second, Check: time.Second, Look: func(string) error { looks++; return nil }}
+	t.Cleanup(func() { box.ToolReads = reads })
+
+	for what, dir := range map[string]string{
+		"is it":             tools,
+		"is inside it":      filepath.Join(tools, "copy"),
+		"is inside, linked": filepath.Join(link, "copy"),
+		"holds it":          filepath.Join(home, "net"),
+		"is beside it":      filepath.Join(home, "net", "tools-copy"),
+	} {
+		h := testHooks(t, noClones)
+		// "/" is Paths' word for a list it cannot read in full.
+		h.toolDirs = func() []string { return []string{"/", tools} }
+		made := false
+		h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
+			made = true
+			return box.CloneMounts{}, false, nil
+		}
+		_, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, session.CloneMemory{})
+		if what == "is beside it" {
+			if err != nil || !made {
+				t.Errorf("%s: Prepare = %v, made %v, want the copy", what, err, made)
+			}
+			continue
+		}
+		if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), box.ToolFolderKind) || made {
+			t.Errorf("%s: Prepare = %v, made %v, want the refusal of a %s", what, err, made, box.ToolFolderKind)
+		}
+		if _, err := os.Lstat(h.file); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: the copy folder was recorded (%v)", what, err)
+		}
+	}
+	if looks != 0 {
+		t.Errorf("the program folder was looked at %d times", looks)
 	}
 }

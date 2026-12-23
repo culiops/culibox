@@ -24,6 +24,7 @@ func TestBoxNameIsTheNameWrapUses(t *testing.T) {
 		"account+binding": {Account: "work", Binding: "h1"},
 		"library":         {Library: "g1"},
 		"binding+library": {Binding: "h1", Library: "g1"},
+		"tools":           {Tools: "t1"},
 	}
 	for label, k := range keys {
 		t.Run(label, func(t *testing.T) {

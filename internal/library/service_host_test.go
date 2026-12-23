@@ -368,7 +368,7 @@ func TestHostCheckAndAddSkill(t *testing.T) {
 		t.Fatalf("secrets = %v", res.Secrets)
 	}
 	// The staged copy can be viewed, as for a git check.
-	b, err := g.StagedFile(res.Check, "foo/SKILL.md")
+	b, err := g.StagedFile(context.Background(), res.Check, "foo/SKILL.md")
 	if err != nil || string(b) != hostSkillBody("foo") {
 		t.Fatalf("StagedFile = %q, %v", b, err)
 	}
@@ -822,7 +822,7 @@ func TestHostCheckKeepsEightAndDropsTheOldest(t *testing.T) {
 	if len(g.checks) != maxChecks {
 		t.Fatalf("%d checks", len(g.checks))
 	}
-	if _, err := g.StagedFile(ids[0], "s0/SKILL.md"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := g.StagedFile(context.Background(), ids[0], "s0/SKILL.md"); !errors.Is(err, ErrCheckExpired) {
 		t.Fatalf("the oldest check = %v", err)
 	}
 	if got := g.stagingNames(t); len(got) != maxChecks {

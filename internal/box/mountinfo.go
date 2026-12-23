@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The mount check of a reused box (#442) reads the box's mount table from
@@ -175,14 +176,15 @@ var procMountTables = readProcMountTables
 // leaf) is an error here, before any table is read, and the check fails
 // closed: the walk stopped above the leaf, so a stale bind could still be in
 // the table.
+//
+// The box manager's lock is held, so the lookups have a time limit (ToolReads): a
+// hungPathError names the path whose disk did not answer.
 func readProcMountTables(_ context.Context, pid int, look []string) (host, box []byte, err error) {
 	if pid <= 0 {
 		return nil, nil, errors.New("no process id for the box")
 	}
-	for _, p := range look {
-		if err := lookUpHostPath(p); err != nil {
-			return nil, nil, err
-		}
+	if err := lookUpAll(look); err != nil {
+		return nil, nil, err
 	}
 	if box, err = readMountTable("/proc/" + strconv.Itoa(pid) + "/mountinfo"); err != nil {
 		return nil, nil, err
@@ -191,6 +193,33 @@ func readProcMountTables(_ context.Context, pid int, look []string) (host, box [
 		return nil, nil, err
 	}
 	return host, box, nil
+}
+
+// hungPathError is a lookup of the host path that got no answer in time; err is
+// an ErrFolderNoAnswer.
+type hungPathError struct {
+	path string
+	err  error
+}
+
+func (e *hungPathError) Error() string { return "looking up " + e.path + ": " + e.err.Error() }
+func (e *hungPathError) Unwrap() error { return e.err }
+
+// lookUpAll is lookUpHostPath of each of paths in turn, up to the first error, in
+// one time limit for all.
+func lookUpAll(paths []string) error {
+	r, lookUp := ToolReads, lookUpHostPath
+	giveUp := time.Now().Add(r.Answer)
+	for _, p := range paths {
+		_, err := inTime(r, folderReadKey{path: p}, r.Answer, giveUp, func() (struct{}, error) { return struct{}{}, lookUp(p) })
+		if errors.Is(err, ErrFolderNoAnswer) {
+			return &hungPathError{p, err}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lookUpHostPath looks host path p up, every component down to the leaf, with

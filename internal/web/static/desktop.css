@@ -2242,9 +2242,11 @@
   #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
   /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in amber. */
   #spawn-reach .reach-sum .tone-warn { color: var(--amber); }
+  #spawn-reach .reach-sum .tone-muted { color: var(--muted); }
   #spawn-reach .reach-body[hidden] { display: none; }
   #spawn-reach .reach-body { margin-top: var(--sp-2); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }
+  .sr-row.tone-muted .sr-v { color: var(--muted); }
   /* U3: an AWS row's sign-in line and Sign in, after the value; wraps with it. Amber only for "needs you" (expired, ends
      within 15 minutes); the rest is muted status text. */
   #spawn-reach .sr-signin { display: inline-block; white-space: nowrap; margin-left: var(--sp-2); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
@@ -3111,6 +3113,20 @@
      stays on one line. The selector is heavier than the nowrap rule above (it adds tbody.crow). */
   #page-host > #settings-modal.as-page #library .ctab tbody.crow td.lib-copied { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .c-sub .chip { margin-left: 6px; font-family: var(--font-ui); vertical-align: 1px; }
+
+  /* library folders (libraryfolders.js): the Program folders table has columns of its own (Name 19, Folder 35, Programs 15, On in 17,
+     Actions 14), and its second and third cells wrap, unlike From and Version above. A gone folder is amber. In the add's step 2 a value
+     of several lines is a stack; the VM line and its link keep app.css' .vmrp-* skin. */
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab col:nth-child(1) { width: 19%; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab col:nth-child(2) { width: 35%; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab col:nth-child(3) { width: 15%; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab col:nth-child(4) { width: 17%; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab col:nth-child(5) { width: 14%; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab td:nth-child(2), #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab td:nth-child(3) { white-space: normal; }
+  #page-host > #settings-modal.as-page #library section[data-group="folders"] .ctab tbody.crow td.libf-gone { color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #ask-modal .libf-lines { display: grid; row-gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  #ask-modal .libf-muted { color: var(--muted); }
+  #ask-modal .libf-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
 
   /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
@@ -4175,6 +4191,9 @@
   #page-host > #settings-modal.as-page #pfv .lib-list { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp { margin-top: 18px; }
   #page-host > #settings-modal.as-page #pfv .lib-ent { display: grid; gap: 2px; }
+  /* A program folder's whole path sits under its tick and has no spaces to wrap at. */
+  #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-check-t { min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .lib-ent .pfv-mono { overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .lib-need { display: block; margin: 0 0 0 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link { font-size: var(--t-sm); padding: 0 2px; }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }

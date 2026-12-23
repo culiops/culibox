@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 )
 
 const gib = uint64(1) << 30
@@ -747,5 +748,78 @@ func mkdirs(t *testing.T, root string, rel ...string) {
 		if err := os.MkdirAll(filepath.Join(root, r), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// toolsLibrary is a home and a data dir whose library.json is body, with TOOLS
+// in it replaced by the path of a folder of programs in base/ws.
+func toolsLibrary(t *testing.T, body string) (home, dataDir, tools string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(shortRoot(t)) // a path a program folder may have
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, dataDir, tools = filepath.Join(base, "home"), filepath.Join(base, "data"), filepath.Join(base, "ws", "tools")
+	lib := filepath.Join(dataDir, library.DirName)
+	for _, d := range []string{home, lib, filepath.Join(tools, "lib"), filepath.Join(base, "other")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(lib, library.FileName), []byte(strings.ReplaceAll(body, "TOOLS", tools)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, dataDir, tools
+}
+
+const toolsRow = `{"kind":"folder","name":"tools","source":{"path":"TOOLS"}}`
+
+// No box may work over a program folder of the Library, so init does not take
+// one, a folder in it or one that holds it, and says why as a box start does.
+func TestWorkspaceStepRefusesProgramFolder(t *testing.T) {
+	home, dataDir, tools := toolsLibrary(t, `{"entries":[`+toolsRow+`]}`)
+	var out bytes.Buffer
+	in := tools + "\n" + filepath.Join(tools, "lib") + "\n" + filepath.Dir(tools) + "\n"
+	if got, ok := initWorkspaceStep(newTestUI(in, &out), config.Config{}, dataDir, home, nil, initDeps{}); ok {
+		t.Fatalf("init took %s: %s", got, out.String())
+	}
+	where := " a program folder in the library (" + tools + "), which holds programs your boxes run, so no box may write there; to work in it, remove it from the Library first. Pick a project folder."
+	for _, how := range []string{"it is", "it is inside", "it contains"} {
+		if n := strings.Count(out.String(), ": "+how+where); n != 1 {
+			t.Errorf("%q is said %d times: %s", how, n, out.String())
+		}
+	}
+	out.Reset()
+	other := filepath.Join(filepath.Dir(filepath.Dir(tools)), "other")
+	if got, ok := initWorkspaceStep(newTestUI(other+"\n", &out), config.Config{}, dataDir, home, nil, initDeps{}); !ok || got != other || strings.Contains(out.String(), "Library") {
+		t.Errorf("another folder: %q, %v: %s", got, ok, out.String())
+	}
+}
+
+// A list init cannot read whole does not stop it. It keeps the folders it could
+// read and says what to repair, because no box starts until then.
+func TestWorkspaceStepGoesOnWithADamagedLibrary(t *testing.T) {
+	for name, body := range map[string]string{
+		"not JSON":        `{"entries":[`,
+		"a row is broken": `{"entries":[{"name":"x"},` + toolsRow + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, dataDir, tools := toolsLibrary(t, body)
+			other := filepath.Join(filepath.Dir(filepath.Dir(tools)), "other")
+			in, refused := other+"\n", 0
+			if strings.Contains(body, "TOOLS") {
+				in, refused = tools+"\n"+in, 1
+			}
+			var out bytes.Buffer
+			got, ok := initWorkspaceStep(newTestUI(in, &out), config.Config{}, dataDir, home, nil, initDeps{})
+			if !ok || got != other {
+				t.Fatalf("got %q, %v: %s", got, ok, out.String())
+			}
+			said := "CuliBox cannot tell which program folders your Library holds, so no box can start: repair or remove " + filepath.Join(dataDir, library.DirName, library.FileName)
+			if strings.Count(out.String(), said) != 1 || strings.Count(out.String(), "cannot be the workspace: it is a program folder") != refused {
+				t.Errorf("out=%s", out.String())
+			}
+		})
 	}
 }
