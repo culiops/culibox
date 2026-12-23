@@ -542,7 +542,7 @@ func TestTurningOffGetsPastAStoredOverlap(t *testing.T) {
 	// The overlap is still refused where the save could make it worse.
 	p.Library = p.Library[:2]
 	p.ContextPaths = []string{tools, g.dir(t, "docs")}
-	wantFieldError(t, "a readable folder added", g.pm.Save(p), "library[0]", wordsFolderReadable)
+	wantFieldError(t, "a readable folder added", g.pm.Save(p), "library[0]", wordsFolderReadable("tools", tools))
 
 	// Another entry is removed; the overlapping pick stays.
 	if in, err := g.pm.TurnOffLibrary("folder", "other"); in != nil || err != nil {

@@ -31,7 +31,7 @@ const PFL_PLUGIN_GROUP = "Plugins";
 const PFL_MAX_FOLDERS = 8;
 // The server's words for a folder pick that overlaps a folder the project can read (folderReadableText): the page knows that refusal
 // by them.
-const PFL_OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
+const PFL_OVERLAP = /^The [^]+ overlaps [^]+, which this project can read\. Remove one of them\.$/;
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -135,7 +135,7 @@ function pflTick(rec, e, on) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
   rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
   // A folder tick is what fixes "too many" and an overlap (pflRefusal), so those refusals are stale now, the overlap's index too.
-  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && x.text !== PFL_OVERLAP);
+  if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && !PFL_OVERLAP.test(x.text));
 }
 
 // pflWait: a link that leaves the form waits, with the reason, while the block holds a change that is not saved.
@@ -339,14 +339,14 @@ function pflGroup(rec, c, kind, title, entries, off) {
 // words are in sight there; at the top of a long block they are not. Another refusal of the library stays where the page puts it.
 function pflRefusal(rec, c) {
   const ticked = Object.keys(rec.fields).filter((k) => k.startsWith("library:folder:") && rec.fields[k].checked);
-  const err = rec.ferrs.find((x) => x.text === PFL_OVERLAP || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));
+  const err = rec.ferrs.find((x) => PFL_OVERLAP.test(x.text) || (x.field === "library" && ticked.length > PFL_MAX_FOLDERS));
   if (!err || !ticked.length) return [];
   // The server names a pick by its place in the list it counted: the one that was sent (sorted), or else the stored one.
   const at = /^library\[(\d+)\]$/.exec(err.field);
   const pick = at ? pfcCounted(rec, c, "library", pfvSortPicks(rec.values.picks))[at[1]] : null;
   const named = pick ? "library:" + pick.kind + ":" + pick.name : "";
   rec.consumed.add(err.field);
-  const words = pfvMk("p", "pfv-ferr", err.text);
+  const words = pfvMk("p", "pfv-ferr", libpShowHidden(err.text));
   pfvBad(rec, rec.fields[ticked.includes(named) ? named : ticked[ticked.length - 1]], words);
   return [words];
 }
