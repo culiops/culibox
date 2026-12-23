@@ -39,6 +39,7 @@ const ACCT_OFFER_LINES = [
   "Is this you, the same Claude login as default?",
   "Combine them: one account, and /resume on Host finds all your chats.",
   "Boxes will also read your Claude notes about the project they work on.",
+  "Claude on Host also reads the notes your boxes write.",
 ];
 const ACCT_COMBINING = "Combining ...";
 const ACCT_COMBINE_LOST = "Combining ... The progress could not be read; trying again.";

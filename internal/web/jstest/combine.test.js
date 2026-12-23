@@ -23,6 +23,7 @@ const OFFER = [
   "Is this you, the same Claude login as default?",
   "Combine them: one account, and /resume on Host finds all your chats.",
   "Boxes will also read your Claude notes about the project they work on.",
+  "Claude on Host also reads the notes your boxes write.",
 ];
 const QUESTION = OFFER.join(""); // one paragraph, a line break between the sentences
 const RESULT = "Combined. 46 chats moved to ~/.claude. 2 move when their sessions end.";
@@ -94,10 +95,10 @@ const controls = (n) => all(n, "button").concat(all(n, "input"));
 const hasText = (n, s) => all(n, "p").some((p) => p.textContent === s);
 const posts = (p) => p.calls.filter((c) => c.startsWith("POST "));
 
-// The question is one p.hint: its three sentences in the design's order, a <br> between them.
+// The question is one p.hint: its four sentences in the design's order, a <br> between them.
 function assertQuestion(p) {
   assert.deepEqual([p.tag, p.className, p.textContent], ["p", "hint", QUESTION]);
-  assert.deepEqual(p.children.map((c) => (c.tag === "br" ? "br" : c.textContent)), [OFFER[0], "br", OFFER[1], "br", OFFER[2]]);
+  assert.deepEqual(p.children.map((c) => (c.tag === "br" ? "br" : c.textContent)), [OFFER[0], "br", OFFER[1], "br", OFFER[2], "br", OFFER[3]]);
 }
 
 // --- the sign-in check of default that outlives the list's wait ---------------------------------------------------------------
