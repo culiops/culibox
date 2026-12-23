@@ -31,21 +31,21 @@ test("an unknown or incomplete stored value is null: not maximized", () => {
 const S = (o) => Object.assign({ id: "a", name: "culipulse", activity: "working", need: "", claude: true }, o);
 
 test("the agent's strip: its name and state, neutral, while it needs nothing", () => {
-  assert.deepStrictEqual(agentStripModel(S(), "x"), { text: "culipulse · working", need: false });
-  assert.deepStrictEqual(agentStripModel(null, "gone"), { text: "gone", need: false }, "no record: the tab's name");
-  assert.deepStrictEqual(agentStripModel(S({ exited: true, activity: "done" }), "x"), { text: "culipulse · ended", need: false });
+  assert.deepStrictEqual(agentStripModel(S(), "x"), { text: "culipulse · working", need: false, dot: "dot working" });
+  assert.deepStrictEqual(agentStripModel(null, "gone"), { text: "gone", need: false, dot: "dot idle" }, "no record: the tab's name");
+  assert.deepStrictEqual(agentStripModel(S({ exited: true, activity: "done" }), "x"), { text: "culipulse · ended", need: false, dot: "dot done" });
 });
 
 test("a finished turn is said but is not amber: amber is an agent blocked on you", () => {
   const m = agentStripModel(S({ activity: "waiting", need: "turn", attention: "done" }), "x");
-  assert.deepStrictEqual(m, { text: "culipulse · your turn", need: false });
+  assert.deepStrictEqual(m, { text: "culipulse · your turn", need: false, dot: "dot idle" });
 });
 
 test("an agent that asks turns the strip amber and says what it asks", () => {
   const ask = (o) => agentStripModel(S(Object.assign({ activity: "waiting", need: "ask", attention: "block" }, o)), "x");
-  assert.deepStrictEqual(ask({ ask: "Bash(terraform plan -out p)" }), { text: "culipulse asks to run terraform plan -out p", need: true });
-  assert.deepStrictEqual(ask({ ask: "Write(/tmp/a.txt)" }), { text: "culipulse asks to run Write(/tmp/a.txt)", need: true });
-  assert.deepStrictEqual(ask({ ask: "" }), { text: "culipulse asks: Waiting on a prompt in the terminal.", need: true }, "no tool call is claimed");
+  assert.deepStrictEqual(ask({ ask: "Bash(terraform plan -out p)" }), { text: "culipulse asks to run terraform plan -out p", need: true, dot: "dot waiting" });
+  assert.deepStrictEqual(ask({ ask: "Write(/tmp/a.txt)" }), { text: "culipulse asks to run Write(/tmp/a.txt)", need: true, dot: "dot waiting" });
+  assert.deepStrictEqual(ask({ ask: "" }), { text: "culipulse asks: Waiting on a prompt in the terminal.", need: true, dot: "dot waiting" }, "no tool call is claimed");
 });
 
 test("a sign-in or a locked store is amber too, in its own words", () => {

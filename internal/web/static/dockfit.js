@@ -73,10 +73,9 @@ function dockLayout(o) {
   // would leave the editor under its floor is not honoured when space allows.
   const auto = dockNum(a.dockShare, null) === null;
   const ownTree = dockNum(a.treePx, DOCK_TREE_ONLY);
-  const editorOpen = DOCK_EDITOR_DEFAULT + F.split;
-  const asked = !auto ? avail * a.dockShare
-    : dockNum(a.treeShare, null) === null ? editorOpen + ownTree
-      : editorOpen / Math.max(0.05, 1 - a.treeShare);
+  // The default does not look at treeShare: the line between the editor and the explorer divides the dock, and a dock that
+  // grew with it would run away from the pointer that drags it.
+  const asked = auto ? DOCK_EDITOR_DEFAULT + F.split + ownTree : avail * a.dockShare;
   const want = Math.max(smallest, Math.round(asked));
   // Held back so the terminals keep their comfortable width, but never under
   // `smallest`: the terminals give in only after the dock has stopped shrinking.

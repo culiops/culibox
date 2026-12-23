@@ -286,6 +286,7 @@ function applyDrawer(next, opts) {
   const keepPin = !!(next.open && prev.open && prev.pinned && next.sessionId === prev.sessionId);
   next = { open: next.open, sessionId: next.sessionId, pinned: next.pinned === undefined ? keepPin : !!next.pinned && !!next.open };
   drawerState = next;
+  if (next.open) drawerHeld = null;
   // Opened, by hand or by Restore: whatever a maximize still meant to bring back is on screen now (tabs.js).
   if (next.open && typeof maxFilesTaken === "function") maxFilesTaken();
   // The explorer is the right column of the Files body; the viewer column beside it
@@ -312,7 +313,12 @@ function applyDrawer(next, opts) {
 // drawerAside: a pane, or half of one, is being maximized (tabs.js): Files goes out of the way, hidden and not closed. Every
 // viewer stays alive with its edits, and nothing is asked. Returns what was open, for drawerBack: {sid, pinned}, or null.
 function drawerAside() {
-  if (!drawerState.open || !drawerDesktop()) return null;
+  if (!drawerDesktop()) return null;
+  if (!drawerState.open) { // or still waiting to come back (drawerBack): this maximize takes it over
+    const held = drawerHeld;
+    drawerHeld = null;
+    return held;
+  }
   const was = { sid: drawerState.sessionId, pinned: !!drawerState.pinned };
   applyDrawer({ open: null, sessionId: was.sid }, { aside: true });
   return was;
@@ -322,8 +328,12 @@ function drawerAside() {
 // only "it was open" is known. It opens on the focused pane's session, as an unpinned dock follows focus anyway, except where
 // it was pinned to a live session or holds unsaved edits: then on its own, and the usual follow (syncFocusedTree) asks about the edits
 // when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
+// While it cannot be placed at all (a page hides the panes, or the window is phone-wide) it is held for drawerBackLate.
+let drawerHeld = null;
 function drawerBack(files) {
-  if (!files || drawerState.open || !drawerDesktop()) return;
+  if (!files || drawerState.open) return;
+  if (!drawerDesktop() || !dockMeasure()) { drawerHeld = files; dockKeepOpen(); return; }
+  drawerHeld = null;
   const was = files === true ? { sid: null, pinned: false } : files;
   const here = (cellTerminal(focusedCell) || {}).id || null;
   const pinned = !!(was.pinned && drawerLiveSids().includes(was.sid));
@@ -332,6 +342,12 @@ function drawerBack(files) {
   if (dockForcesFull(sid)) return;
   applyDrawer({ open: "files", sessionId: sid, pinned });
   if (sid !== here) syncFocusedTree();
+}
+
+// drawerBackLate: the page closed or the window changed size: a held dock comes back, unless something is maximized again
+// (which then holds it: drawerAside).
+function drawerBackLate() {
+  if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld);
 }
 
 // drawerRootTree roots the tree at the drawer's session. A header tab press
@@ -9900,6 +9916,7 @@ function initSettings() {
 // runs first. Without it fitAll measures at the old dock width and the grid's ResizeObserver refits a frame later at
 // the new one, which sends the PTY two sizes for one drag step. The phone has no dock and does not run it.
 window.addEventListener("resize", () => { if (drawerState.open && drawerDesktop()) positionDrawer(); });
+window.addEventListener("resize", drawerBackLate);
 window.addEventListener("resize", fitAll);
 // The desktop's empty grid says "Start"; index.html keeps the phone's "Spawn" (founder call 1, Plan 7).
 {

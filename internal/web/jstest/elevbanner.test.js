@@ -1039,3 +1039,15 @@ test("none of the elevated cues is styled in app.css, so the phone is untouched 
   const app = read("app.css");
   for (const sel of [/\.ph-chip/, /\.dchip/, /#side-elevated/, /\.ph-dot/, /\.ph-main/, /\.chip-write/]) assert.doesNotMatch(app, sel);
 });
+
+test("the banner removed with focus on Drop now while the shell fills the pane: the keyboard goes to what is shown, not to the hidden agent", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "elevbanner.js"), "utf8");
+  const at = src.indexOf("function ebFocusPane(");
+  const got = [];
+  const run = (half) => new Function("halfOf", src.slice(at, src.indexOf("\n}\n", at) + 2) + "; return ebFocusPane;")(() => half)(
+    { _focusShown: () => got.push("shown"), activeTab: { kind: "terminal", onShow: () => got.push("agent") } });
+  run("shell");
+  run("agent");
+  run(null);
+  assert.deepStrictEqual(got, ["shown", "agent", "agent"]);
+});

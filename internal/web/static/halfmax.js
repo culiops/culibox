@@ -40,19 +40,19 @@ function normalizeMax(raw) {
   };
 }
 
-// agentStripModel -> {text, need}: the strip that stands in for the agent's half. `need` draws it amber, and means what amber
+// agentStripModel -> {text, need, dot}: the strip that stands in for the agent's half. `need` draws it amber, and means what amber
 // means everywhere on the desktop: the agent is blocked on you. A finished turn is said and stays neutral. An ask says what
 // it asks to run, as the ask strip and the sidebar row do; one with no tool call claims none.
 function agentStripModel(s, name) {
   const n = (s && (s.name || s.id)) || name || "agent";
   const m = s ? halfDep("needStripModel")(s) : null;
+  const d = s ? halfDep("deskDot")(s) : { cls: "dot idle", title: "" }; // no record yet: the neutral dot
   if (!m || m.tone !== "block") {
-    const state = s ? halfDep("deskDot")(s).title : "";
-    return { text: state ? n + " · " + state : n, need: false };
+    return { text: d.title ? n + " · " + d.title : n, need: false, dot: d.cls };
   }
-  if (m.label === "asks") return { text: s.ask ? n + " asks to run " + (halfDep("bashCommand")(s.ask) || s.ask) : n + " asks: " + m.text, need: true };
+  if (m.label === "asks") return { text: s.ask ? n + " asks to run " + (halfDep("bashCommand")(s.ask) || s.ask) : n + " asks: " + m.text, need: true, dot: d.cls };
   const label = halfDep("stripLabel")(m.label);
-  return { text: n + " · " + label + (m.text && m.text !== label ? ": " + m.text : ""), need: true };
+  return { text: n + " · " + label + (m.text && m.text !== label ? ": " + m.text : ""), need: true, dot: d.cls };
 }
 
 // shellStripModel -> {text, need}: the strip that stands in for the docked shell. `status` is its terminal's connection word.

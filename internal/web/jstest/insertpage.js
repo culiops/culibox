@@ -84,6 +84,7 @@ function page(over, opts) {
     renderSteerRail() {},
     showToast: (m, opt) => { st.toasts.push([m, !!(opt && opt.error)]); },
     refreshSessions: () => { st.refreshes++; },
+    uiIcon: () => new DNode("svg"), // svgicon.js: markup
     // A maximize puts the Files dock aside (app.js); these tests open it by hand where they need it (p.drawer).
     drawerAside: () => null,
     drawerBack() {},
@@ -117,7 +118,7 @@ function page(over, opts) {
   ctx.__focus = (id) => { st.focused.push(id); };
 
   const before = (opts && opts.before) || [];
-  for (const f of ["mobileshell.js", "shelldock.js", "paneview.js", "pagehost.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
+  for (const f of ["mobileshell.js", "shelldock.js", "paneview.js", "pagehost.js", "iconmap.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
   // The header and the dock's bar are markup; the tree and the rail follow focus, which is not what is asked here.
   load(`
     Cell.prototype.renderBar = function () {};

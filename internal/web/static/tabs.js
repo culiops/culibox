@@ -316,6 +316,7 @@ class Cell {
   closeTab(tab) {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
+    const half = this.activeTab === tab && !!halfOf(this);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     tab.dispose?.();
@@ -326,6 +327,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
+      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
       if (this.activeTab) this.activeTab.onShow?.();
     }
     this.renderBar();
@@ -352,6 +354,7 @@ class Cell {
   detachTab(tab) {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
+    const half = this.activeTab === tab && !!halfOf(this);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     // Same rule as closeTab: the parent gone, its shells' views go. A caller that
@@ -360,6 +363,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
+      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
       if (this.activeTab) this.activeTab.onShow?.();
     }
     this.renderBar();
@@ -418,15 +422,21 @@ class Cell {
     if (!this._halfEl) {
       const b = document.createElement("button");
       b.type = "button";
+      const dot = document.createElement("span"); // the agent's state, as its header has it
+      const icon = document.createElement("span"); // the shell's glyph
+      icon.className = "hs-i";
+      icon.append(uiIcon(ICON_LOCKED.shell, { size: 14 }));
       const t = document.createElement("span");
       t.className = "hs-t";
       const act = document.createElement("span");
       act.className = "hs-a";
       act.textContent = "Show both";
-      b.append(t, act);
+      b.append(dot, icon, t, act);
       b.onclick = (e) => { e.stopPropagation(); toggleHalf(this, halfOf(this)); };
       this._halfEl = b;
       this._halfText = t;
+      this._halfDot = dot;
+      this._halfIcon = icon;
     }
     return this._halfEl;
   }
@@ -450,6 +460,9 @@ class Cell {
       m = shellStripModel(s ? shellLabel(s, list) : sh.name, s, sh.status());
     }
     this._halfEl.className = half === "shell" ? (m.need ? "halfstrip top need" : "halfstrip top") : "halfstrip";
+    this._halfDot.hidden = half !== "shell";
+    this._halfIcon.hidden = half === "shell";
+    if (m.dot) this._halfDot.className = m.dot;
     if (this._halfText.textContent !== m.text) {
       this._halfText.textContent = m.text;
       this._halfEl.title = m.text; // the whole of an ask that is cut
@@ -494,6 +507,13 @@ class Cell {
 
   // toggleView: a header tab's press (paneViewFor owns the rule).
   toggleView(kind) {
+    // The agent's half is hidden: its view is on screen for nobody, so the press opens it, never closes it.
+    if (halfOf(this) === "shell") {
+      maxEnd();
+      if (this.view === kind && this._viewHost) this._viewHost.focus({ preventScroll: true });
+      this.setView(kind);
+      return;
+    }
     this.setView(paneViewFor({ view: this.view, hasSession: !!cellTerminal(this) }, kind));
   }
 
@@ -2074,7 +2094,8 @@ function maxKeyHint() {
 // chip on that viewport; effectiveMaximized (mobileshell.js) is the pure
 // decision, this just supplies it the live inputs. `maximized` itself is
 // left untouched — desktop still restores it once the viewport widens back
-// past the breakpoint. typeof-guarded because tabs.js is a classic script
+// past the breakpoint, unless a session was opened in another pane meanwhile
+// (setFocusedCell ends it). typeof-guarded because tabs.js is a classic script
 // loaded before mobileshell.js (see index.html's script order).
 function currentMaximized() {
   const isMobile = typeof mobileActive === "function" && mobileActive(window.innerWidth);
@@ -2305,7 +2326,9 @@ function moveToOwnPane(from, tab) {
   // focused but unrendered. Giving the tab a pane of its own is the point of
   // this action, so drop out of maximized rather than block the request or
   // silently lose the tab; the operator can re-maximize afterwards.
+  const was = maximized;
   const files = maxClear();
+  if (was) was.renderBody(); // its hidden half and the strip, before the grid draws it beside the others
   const cell = new Cell();
   cells.push(cell);
   if (docked) {
@@ -2322,6 +2345,7 @@ function moveToOwnPane(from, tab) {
   cell.addTab(tab); // re-points tab.onUpdate at its new cell
   setFocusedCell(cell);
   renderGrid();
+  if (was) was._fitDock();
   if (files) drawerBack(files);
   refreshSessions();
 }

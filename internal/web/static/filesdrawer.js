@@ -627,7 +627,9 @@ function dockAdopt(map) {
 // dockKeepOpen: the layout says Files was open, hidden by a maximize that this load does not restore (tabs.js restoreLayout,
 // before dockReopen): it comes back as a dock that was open.
 function dockKeepOpen() {
-  if (drawerState.open !== "files") dockOpenKept = true;
+  if (drawerState.open === "files") return;
+  dockOpenKept = true;
+  dockSaveSoon();
 }
 
 // dockReopen: the dock was open when the page went away (the flag dockRestore kept), so it comes back open, on the

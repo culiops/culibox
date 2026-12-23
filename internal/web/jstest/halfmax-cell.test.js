@@ -21,6 +21,7 @@ const ROWS = () => [
   { id: "b", name: "beta", activity: "working", need: "", claude: true },
   { id: "as1", name: "as1", parent_id: "a", activity: "idle", need: "" },
 ];
+const BS1 = { id: "bs1", name: "bs1", parent_id: "b", activity: "idle", need: "" };
 
 // boot: a page on `ls`, restored as restoreBoot does. Session a has one shell, as1, which docks with it.
 function boot(ls, opts) {
@@ -35,7 +36,7 @@ function boot(ls, opts) {
   // As the real TerminalTab: shown means fitted and given the keyboard. Counted, so a hidden half that is refitted is seen.
   p.run("TerminalTab.prototype.fit = function () { this.fits = (this.fits || 0) + 1; };"
     + "TerminalTab.prototype.onShow = function () { this.fit(); this.grabFocus(); };");
-  p.ctx.lastSessions = ROWS();
+  p.ctx.lastSessions = ROWS().concat(o.rows || []);
   p.run("cap = " + (o.cap || 4) + "; shellDocksRestore(lastSessions); restoreLayout(lastSessions);");
   const q = JSON.stringify;
   const w = {
@@ -245,6 +246,46 @@ test("hiding, closing or moving out the last docked shell ends the half's maximi
     assert.strictEqual(c._halfEl && c._halfEl.isConnected, false, name + ": no strip is left");
     assert.strictEqual(w.tab("a").el.isConnected, true, name + ": the agent is on screen");
     assert.strictEqual(w.files.open, true, name);
+  }
+});
+
+test("giving another pane's shell its own pane redraws the pane whose half was maximized", () => {
+  for (const half of ["agent", "shell"]) {
+    const w = boot(null, { rows: [BS1], files: true });
+    w.open("b");
+    const b = w.cell();
+    w.open("a");
+    const a = w.cell();
+    w.toggle(half);
+    w.p.ctx.__c = b;
+    w.run('moveToOwnPane(__c, __c.dockTabFor("bs1"))');
+    assert.strictEqual(w.maxed(), null);
+    assert.deepStrictEqual(w.seen(), [true, true], half + ": both halves are drawn again");
+    assert.strictEqual(w.strip(a), null, "and no strip is left");
+    assert.strictEqual(w.tab("bs1").el.isConnected, true);
+    assert.strictEqual(w.files.open, true);
+  }
+});
+
+test("the tab in front ends while a half fills the pane: the next one comes whole, whatever dock it has", () => {
+  for (const half of ["agent", "shell"]) for (const end of ["closeTerminal", "detach"]) {
+    const w = boot(null, { rows: [BS1], cap: 1 });
+    w.open("b");
+    w.open("a");
+    w.toggle(half);
+    if (end === "detach") { w.p.ctx.__c = w.cell(); w.run('__c.detachTab(__c.activeTab)'); } else w.run('closeTerminal("a")');
+    assert.deepStrictEqual([w.maxed(), w.half()], [null, null], half + " " + end);
+    assert.deepStrictEqual([w.tab("b").el.isConnected, w.tab("bs1").el.isConnected], [true, true]);
+  }
+});
+
+test("Activity or Access toggled while the agent's half is hidden opens it, even one that was open there", () => {
+  for (const was of ["terminal", "activity"]) {
+    const w = opened();
+    w.cell().setView(was);
+    w.toggle("shell");
+    w.cell().toggleView("activity"); // the palette's command
+    assert.deepStrictEqual([w.half(), w.cell().view, w.cell()._viewHost.isConnected], [null, "activity", true], was);
   }
 });
 

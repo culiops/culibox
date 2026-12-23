@@ -1606,6 +1606,8 @@
   }
   .halfstrip.top { border-top: 0; border-bottom: 1px solid var(--line); }
   .halfstrip.need { color: var(--amber); background: var(--amber-tint); }
+  .halfstrip > [hidden] { display: none; }
+  .hs-i { flex: none; display: flex; }
   .hs-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hs-a { flex: none; margin-left: auto; color: var(--fg); }
   .halfstrip:hover .hs-a { text-decoration: underline; }

@@ -40,10 +40,16 @@ test("a width the user set still applies", () => {
   });
 });
 
-test("only the tree's share was set: the editor still opens at 440", () => {
-  const r = dockLayout({ avail: 2000, cols: 1, treeShare: 0.5 });
-  assert.equal(r.editorW, 440);
-  assert.equal(r.treeW, 445);
+test("the line between editor and tree follows the pointer with no dock width stored: the dock keeps its width", () => {
+  const at = (treeShare) => dockLayout({ avail: 1660, cols: 1, treeShare });
+  const start = dockLayout({ avail: 1660, cols: 1 });
+  assert.equal(start.dockW, 693);
+  for (const px of [210, 260, 288]) {
+    const r = at(px / start.dockW); // the share the drag computes, against the dock as it was at the press
+    assert.equal(r.dockW, 693, "the terminals do not move");
+    assert.equal(r.treeW, px);
+  }
+  assert.deepEqual([at(0.6).dockW, at(0.6).editorW], [693, F.editor], "and it stops where the editor is at its floor");
 });
 
 // --- tree only ------------------------------------------------------------------------------------------------------
