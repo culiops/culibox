@@ -446,6 +446,19 @@ test("the result line sits on the default row only while chats wait or something
   }
 });
 
+test("that Combine turned the tick off is said after a reload too, until the tick is on again", async () => {
+  const combine = { state: "done", result: { chats: 46, waiting: 0, inherit_off: true }, line: RESULT };
+  const p = page({ server: { accounts: [{ ...COMBINED, inherit_personal: false }], combine } });
+  await p.box.loadAccounts();
+  assert.ok(hasText(p.row("default"), RESULT), "a fresh page");
+  p.box.acctLeave();
+  await p.box.loadAccounts();
+  assert.ok(hasText(p.row("default"), RESULT), "back on the tab");
+  p.srv.accounts = [{ ...COMBINED, inherit_personal: true }];
+  await p.box.loadAccounts();
+  assert.ok(!hasText(p.row("default"), RESULT), "the person turned it on");
+});
+
 test("the result line is shown as text, never as markup", async () => {
   const line = "Combined. <b>1</b> chat moved to ~/.claude.";
   const p = page({ server: { accounts: [COMBINED], combine: { state: "waiting", result: {}, line } } });

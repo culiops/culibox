@@ -429,7 +429,7 @@ function awsBadgeEl(s) {
 }
 
 let acctCombine = null;       // GET /api/accounts/combine, as last read
-let acctCombineRan = false;   // this page started the run: its result line shows even with nothing left over
+let acctCombineRan = false;   // this page started the run: its result line shows even with nothing left
 let acctCombineLost = false;  // the last poll failed
 let acctCombineTimer = null;
 let acctCombineGen = 0;       // bumped by acctLeave: an answer from an earlier poll does nothing
@@ -541,11 +541,13 @@ function acctLoginDraw() {
 }
 
 // acctCombineResult: the server's line for the `default` row, while chats wait, or something was left, or this page ran it.
+// A tick that Combine turned off counts as left while it is off: nothing else says why.
 function acctCombineResult() {
   const c = acctCombine;
   if (!c || !c.line) return "";
   const r = c.result || {};
-  const left = !!((r.taken && r.taken.length) || (r.kept_aside && r.kept_aside.length));
+  const d = accountsCache.find((a) => a.default);
+  const left = !!((r.taken && r.taken.length) || (r.kept_aside && r.kept_aside.length) || (r.inherit_off && d && !d.inherit_personal));
   return c.state === "waiting" || (c.state === "done" && (acctCombineRan || left)) ? c.line : "";
 }
 
