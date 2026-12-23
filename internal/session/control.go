@@ -74,6 +74,9 @@ type resumePlan struct {
 	// Reported: a boxed agent named the conversation, and no person picked it. The
 	// start goes on with it, but the host does not vouch for it (Session.givenID).
 	Reported bool
+	// Unseen: nobody ever saw a transcript of the conversation. With none in the
+	// folder the agent will read either, a Host start begins a new one.
+	Unseen bool
 }
 
 // demands reports whether a person picked the conversation to resume: such a
@@ -165,7 +168,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
-	name, sid, nameAuto := s.name, s.claudeSessionID, !s.nameGiven
+	name, sid, nameAuto := s.name, s.lastConversationLocked(), !s.nameGiven
 	wasStopped, parent := s.stopped, s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
@@ -210,9 +213,6 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		}
 	}
 	resume := resumeFor(bin, sid)
-	if m.neverUsed(s, resume) {
-		resume = ""
-	}
 	ns, err := m.spawnResume(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
 		Resume: resume, ParentID: parent, Clone: clone,
@@ -232,7 +232,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
-	}, resumePlan{Reported: resume != "" && !s.vouched(resume)})
+	}, resumePlan{Reported: resume != "" && !s.vouched(resume), Unseen: m.unseen(s, resume)})
 	if err != nil {
 		s.mu.Lock()
 		s.restarting = false

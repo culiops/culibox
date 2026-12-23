@@ -299,7 +299,7 @@ func (m *Manager) rekeyEnded(stateDir, from, to, oldBox string, done bool) {
 	sc := m.sidecar
 	m.mu.Unlock()
 	in := func(key string, s *Session) bool {
-		_, ok := transcriptPathIn([]transcriptRoot{{box.ConversationsDir(stateDir, key), "."}}, s.cwdForms(), s.claudeSID())
+		_, ok := transcriptPathIn([]transcriptRoot{{box.ConversationsDir(stateDir, key), "."}}, s.cwdForms(), s.lastConversation())
 		return ok
 	}
 	for _, r := range ended {

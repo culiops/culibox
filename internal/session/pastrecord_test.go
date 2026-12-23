@@ -67,6 +67,9 @@ func newPastRig(t *testing.T, runtime string) *pastRig {
 	t.Helper()
 	r := &pastRig{mustRig: newMustRig(t, runtime), file: filepath.Join(t.TempDir(), "past-sessions.json")}
 	r.mustRig.l.argv = shScript(t, "sleep 30")
+	if err := os.MkdirAll(filepath.Join(r.home, ".claude"), 0o700); err != nil { // an agent that ran made it
+		t.Fatal(err)
+	}
 	r.l = &pastLauncher{mustLauncher: r.mustRig.l, mode: "default"}
 	r.m.launcher = r.l
 	r.st = pastsessions.Open(r.file)
@@ -488,7 +491,9 @@ func TestReportedIdOfASibling(t *testing.T) {
 		"before": func(t *testing.T, r rigs) *Session {
 			r.m.noteClaudeSessionID(r.loose, r.loose.ID, mustSID)
 			r.wantMode(t, r.loose, mustSID, "none")
-			r.m.noteClaudeSessionID(r.loose, r.loose.ID, "elsewhere") // else it holds the conversation
+			_, err := r.m.spawnResume(r.spec(), resumePlan{Must: true})
+			isOpenIn(t, err, r.loose.ID) // named, so the person can end it
+			r.m.noteClaudeSessionID(r.loose, r.loose.ID, "elsewhere")
 			return strictOn(t, r.pastRig)
 		},
 		"after": func(t *testing.T, r rigs) *Session {
@@ -638,41 +643,120 @@ func TestSkippedResumeGetsANewId(t *testing.T) {
 	}
 }
 
-// Restart goes on with the session's own conversation, as the project is now. One
-// nobody wrote in has no transcript, and Claude Code refuses to resume it: that
-// is a new conversation.
+// Restart goes on with the session's own conversation, as the project is now,
+// whether or not its agent ever reported it. One nobody wrote in has no
+// transcript, and Claude Code refuses to resume it: that is a new conversation.
 func TestRestartOfItsOwn(t *testing.T) {
 	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
-		for _, used := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s used %v", runtime, used), func(t *testing.T) {
-				r := newPastRig(t, runtime)
-				spec := r.spec()
-				spec.Resume = ""
-				s, err := r.m.Spawn(spec) // in the project's own mode
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.m.noteClaudeSessionID(s, s.ID, s.givenID)
-				if used {
-					if runtime == config.RuntimeBox {
-						writeConvTx(t, r.convDir(t), r.cwd, s.givenID, "x", time.Now())
-					} else {
-						writeTx(t, r.home, r.cwd, s.givenID, "x", time.Now())
+		for _, reported := range []bool{true, false} {
+			for _, used := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s reported %v used %v", runtime, reported, used), func(t *testing.T) {
+					r := newPastRig(t, runtime)
+					spec := r.spec()
+					spec.Resume = ""
+					s, err := r.m.Spawn(spec) // in the project's own mode
+					if err != nil {
+						t.Fatal(err)
 					}
-				}
-				ends(t, s)
-				r.l.mode = "auto"
-				ns, err := r.m.Restart(s.ID, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
-				if used != (ns.givenID == s.givenID) || ns.givenID == "" {
-					t.Fatalf("on %q, was %q", ns.givenID, s.givenID)
-				}
-				r.wantMode(t, ns, ns.givenID, "auto")
-			})
+					if reported {
+						r.m.noteClaudeSessionID(s, s.ID, s.givenID)
+					}
+					if used {
+						if runtime == config.RuntimeBox {
+							writeConvTx(t, r.convDir(t), r.cwd, s.givenID, "x", time.Now())
+						} else {
+							writeTx(t, r.home, r.cwd, s.givenID, "x", time.Now())
+						}
+					}
+					ends(t, s)
+					if in := r.m.List()[0]; !in.Resumable {
+						t.Error("the row does not say that Restart goes on with it")
+					}
+					r.l.mode = "auto"
+					ns, err := r.m.Restart(s.ID, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+					if used != (ns.givenID == s.givenID) || ns.givenID == "" {
+						t.Fatalf("on %q, was %q", ns.givenID, s.givenID)
+					}
+					r.wantMode(t, ns, ns.givenID, "auto")
+				})
+			}
 		}
+	}
+}
+
+// Only a conversation that is surely nowhere counts as never used: a new one in
+// its place would drop it without a word.
+func TestNeverUsedLooksEverywhere(t *testing.T) {
+	mk := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		used  bool
+		setup func(t *testing.T, r *pastRig, projects, file string)
+	}{
+		"in a worktree's folder": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			writeTx(t, r.home, "/home/user/repo/.claude/worktrees/x", strings.TrimSuffix(file, ".jsonl"), "x", time.Now())
+		}},
+		"behind a linked folder": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			to := t.TempDir()
+			mk(t, errors.Join(os.WriteFile(filepath.Join(to, file), nil, 0o600), os.MkdirAll(projects, 0o700), os.Symlink(to, filepath.Join(projects, "l"))))
+		}},
+		"behind a link to nothing": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			mk(t, errors.Join(os.MkdirAll(projects, 0o700), os.Symlink("/nowhere/at/all", filepath.Join(projects, "l"))))
+		}},
+		"all projects behind a link to nothing": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			mk(t, errors.Join(os.MkdirAll(filepath.Dir(projects), 0o700), os.Symlink("/nowhere/at/all", projects)))
+		}},
+		"no config folder": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			mk(t, os.RemoveAll(filepath.Dir(projects)))
+		}},
+		"a folder that cannot be read": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			dir := filepath.Join(projects, "closed")
+			mk(t, errors.Join(os.MkdirAll(dir, 0o700), os.Chmod(dir, 0)))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		}},
+		"something else of its name": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			mk(t, os.MkdirAll(filepath.Join(projects, "odd", file), 0o700))
+		}},
+		"the project's own config folder": {true, func(t *testing.T, r *pastRig, projects, file string) {
+			own := t.TempDir()
+			r.mustRig.l.env, r.mustRig.l.early = append(r.mustRig.l.env, "CLAUDE_CONFIG_DIR="+own), ""
+			mk(t, errors.Join(os.MkdirAll(filepath.Join(own, "projects", "x"), 0o700), os.WriteFile(filepath.Join(own, "projects", "x", file), nil, 0o600)))
+		}},
+		"no projects yet": {false, func(*testing.T, *pastRig, string, string) {}},
+		"nothing of it": {false, func(t *testing.T, r *pastRig, projects, file string) {
+			writeTx(t, r.home, r.cwd, "other", "x", time.Now())
+			mk(t, errors.Join(os.Symlink(t.TempDir(), filepath.Join(projects, "l")), os.WriteFile(filepath.Join(projects, "note.txt"), nil, 0o600)))
+		}},
+		"nothing of it and no record": {false, func(t *testing.T, r *pastRig, projects, file string) {
+			r.st.Remove(pastsessions.HostPlace(""), strings.TrimSuffix(file, ".jsonl"))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPastRig(t, config.RuntimeHost)
+			s := r.begin(t, "auto", givenID)
+			ends(t, s)
+			tc.setup(t, r, filepath.Join(r.home, ".claude", "projects"), s.givenID+".jsonl")
+			ns, err := r.m.Restart(s.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+			if tc.used {
+				if ns.resumeAsked != s.givenID {
+					t.Fatalf("asked for %q, was %q", ns.resumeAsked, s.givenID)
+				}
+			} else if ns.resumeAsked != "" || !uuidRe.MatchString(ns.givenID) || ns.givenID == s.givenID {
+				t.Fatalf("asked for %q, given %q, was %q", ns.resumeAsked, ns.givenID, s.givenID)
+			}
+		})
 	}
 }
 
@@ -989,5 +1073,24 @@ func TestSameFacts(t *testing.T) {
 	b.HostKeeps = nil
 	if a.same(b) || b.same(a) {
 		t.Error("another confirmation is the same")
+	}
+}
+
+// A folder whose name Claude Code cuts is found by the poll too.
+func TestSeenInALongFolder(t *testing.T) {
+	cwd := "/home/user/" + strings.Repeat("long-name/", 30) + "w"
+	m, home := newLocatorManager(t)
+	m.launcher = fakeLauncher{}
+	m.sessions["s1"].Cwd = cwd
+	st := pastsessions.Open(filepath.Join(t.TempDir(), "past-sessions.json"))
+	m.SetPastSessions(st)
+	writeReg(t, home, 101, strings.ReplaceAll(regJSON(101, "aaaa-1", "5000", "idle"), locCwd, cwd))
+	dir := filepath.Join(home, ".claude", "projects", projectDirName(cwd))
+	if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "aaaa-1.jsonl"), []byte("{}\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	m.locate("s1")
+	if e, ok := st.Get(pastsessions.HostPlace(""), "aaaa-1"); !ok || !e.Seen {
+		t.Fatalf("recorded %+v", e)
 	}
 }

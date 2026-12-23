@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
@@ -18,7 +19,8 @@ import (
 // share this, since each goes through spawn.
 //
 // A box writes the conversation id CuliBox reads for it, so an id counts only in
-// the place its session works in, and only while that session runs.
+// the place its session works in, and only while that session runs. Ids are
+// compared without their case: a disk that ignores it has one transcript for both.
 
 // ErrConversationBusy refuses a start of a conversation that another start has
 // claimed and not published yet.
@@ -106,6 +108,17 @@ func (s *Session) conversationLocked() string {
 	return cmp.Or(s.claudeSessionID, s.resumeAsked, s.givenID)
 }
 
+// lastConversationLocked is the conversation a Restart of the session goes on
+// with: the one its agent named last, or without one, as when it ended first, the
+// one the host started it on. s.mu is held.
+func (s *Session) lastConversationLocked() string { return cmp.Or(s.claudeSessionID, s.givenID) }
+
+func (s *Session) lastConversation() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastConversationLocked()
+}
+
 // claimConversation reserves conversation id at places for one start. An
 // OpenError or ErrConversationBusy says who has it. configDir is the config
 // folder a Host start reads as far as it is known, whose registry then has a say
@@ -152,7 +165,7 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 func (m *Manager) inUseLocked(places []pastsessions.Place, id string, self *claim) error {
 	for sid, s := range m.sessions {
 		s.mu.Lock()
-		has := s.status != statusExited && s.conversationLocked() == id
+		has := s.status != statusExited && strings.EqualFold(s.conversationLocked(), id)
 		at := s.place()
 		if at == "" {
 			at = mountPlace(s.Box, "")
@@ -163,7 +176,7 @@ func (m *Manager) inUseLocked(places []pastsessions.Place, id string, self *clai
 		}
 	}
 	for _, o := range m.claims {
-		if o != self && o.id == id && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
+		if o != self && strings.EqualFold(o.id, id) && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
 			return ErrConversationBusy
 		}
 	}
@@ -205,7 +218,7 @@ func (m *Manager) openElsewhere(id string, configDirs ...string) error {
 			log.Printf("session: Claude Code's list of open conversations in %q cannot be read in full: one open in a terminal may not be seen", dir)
 		}
 		for _, sid := range byPid {
-			if sid == id {
+			if strings.EqualFold(sid, id) {
 				return &OpenError{}
 			}
 		}

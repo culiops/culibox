@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -593,4 +594,26 @@ func TestPlainStartTakesNoClaim(t *testing.T) {
 	if during != 0 || s.claudeSID() != "" {
 		t.Fatalf("%d reserved, conversation %q", during, s.claudeSID())
 	}
+}
+
+// A folder that does not tell cases apart has one file for both spellings.
+func TestOneConversationInEitherCase(t *testing.T) {
+	r := newMustRig(t, config.RuntimeHost)
+	at := []pastsessions.Place{pastsessions.HostPlace("")}
+	r.m.sessions["s1"] = &Session{ID: "s1", Agent: "claude", Runtime: config.RuntimeHost, status: statusLive, claudeSessionID: strings.ToUpper(mustSID)}
+	_, err := r.m.claimConversation(at, mustSID, "")
+	isOpenIn(t, err, "s1")
+	delete(r.m.sessions, "s1")
+	c, err := r.m.claimConversation(at, mustSID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.claimConversation(at, strings.ToUpper(mustSID), ""); !errors.Is(err, ErrConversationBusy) {
+		t.Fatalf("err %v", err)
+	}
+	c.release()
+	writeReg(t, r.home, os.Getpid(), regJSON(os.Getpid(), strings.ToUpper(mustSID), "0", "idle"))
+	r.m.procStart = nil
+	_, err = r.m.claimConversation(at, mustSID, filepath.Join(r.home, ".claude"))
+	isOpenIn(t, err, "")
 }

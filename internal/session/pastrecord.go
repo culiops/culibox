@@ -225,7 +225,7 @@ func (m *Manager) recordRestored() {
 func (m *Manager) changePast(s *Session, f func(st *pastsessions.Store, p pastsessions.Place, sid string)) {
 	m.withPast(func(st *pastsessions.Store) {
 		s.mu.Lock()
-		p, sid := s.place(), cmp.Or(s.claudeSessionID, s.givenID)
+		p, sid := s.place(), s.lastConversationLocked()
 		s.mu.Unlock()
 		if e, known := st.Get(p, sid); known && (e.Reported || s.vouched(sid)) {
 			f(st, p, sid)
@@ -233,22 +233,23 @@ func (m *Manager) changePast(s *Session, f func(st *pastsessions.Store, p pastse
 	})
 }
 
-// neverUsed reports whether nobody wrote anything in the conversation the ended
-// Host session s was given: no transcript was ever found, and there is none now.
-// Claude Code refuses to resume one. A box looks for itself (boxedTranscriptPresent).
-func (m *Manager) neverUsed(s *Session, sid string) bool {
+// unseen reports whether the ended Host session s was given conversation sid and
+// no transcript of it was ever found: it may be one nobody wrote in, which Claude
+// Code refuses to resume. The start looks for one (noTranscript); a box always
+// does (boxedTranscriptPresent).
+func (m *Manager) unseen(s *Session, sid string) bool {
 	if s.Runtime == config.RuntimeBox || sid == "" || sid != s.givenID {
 		return false
 	}
 	s.mu.Lock()
 	p := s.place()
 	s.mu.Unlock()
-	unseen := false
+	seen := false
 	m.withPast(func(st *pastsessions.Store) {
-		e, known := st.Get(p, sid)
-		unseen = known && !e.Seen
+		e, _ := st.Get(p, sid)
+		seen = e.Seen
 	})
-	return unseen && hostTranscriptGone(m.locate(s.ID).claudeDir, sid, s.cwdForms()) == chatMissing
+	return !seen
 }
 
 // touchPast moves the last activity of s's conversation to the session's own.

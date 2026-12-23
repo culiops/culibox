@@ -48,7 +48,7 @@ func (m *Manager) ChatsInUse(configDir string) (account.InUse, error) {
 		s.mu.Lock()
 		running := s.status != statusExited
 		if running || s.restarting && !s.chatMoving {
-			for _, sid := range append(s.claudeSessionIDs[:len(s.claudeSessionIDs):len(s.claudeSessionIDs)], s.claudeSessionID) {
+			for _, sid := range append(s.claudeSessionIDs[:len(s.claudeSessionIDs):len(s.claudeSessionIDs)], s.claudeSessionID, s.givenID) {
 				if sid != "" {
 					u.IDs[sid] = true
 				}
@@ -154,7 +154,7 @@ func (m *Manager) ChatMoved(sid string) {
 	var ids []string
 	for id, s := range m.sessions {
 		s.mu.Lock()
-		if s.status == statusExited && s.claudeSessionID == sid && s.ConfigDir == dir {
+		if s.status == statusExited && s.lastConversationLocked() == sid && s.ConfigDir == dir {
 			s.ConfigDir = record
 			ids = append(ids, id)
 		}
@@ -187,7 +187,7 @@ func (m *Manager) moveChatFirst(sid string) error {
 	def := m.defaultClaudeDir(home)
 	for _, s := range m.sessions {
 		s.mu.Lock()
-		if s.restarting && s.claudeSessionID == sid && s.ConfigDir == dir {
+		if s.restarting && s.lastConversationLocked() == sid && s.ConfigDir == dir {
 			waiting = append(waiting, s)
 		}
 		s.mu.Unlock()

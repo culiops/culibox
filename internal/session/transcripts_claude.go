@@ -252,6 +252,36 @@ func hostTranscriptGone(configDir, sid string, cwds []string) string {
 	return cause
 }
 
+// noTranscript reports whether surely nothing under the config folder configDir is
+// named as sid's transcript, in any project folder: a chat that moved to a
+// worktree is in that one's. Whatever cannot be looked at may hold it.
+func noTranscript(configDir, sid string) bool {
+	if configDir == "" || !sessionIDRe.MatchString(sid) {
+		return false
+	}
+	if _, err := os.Stat(configDir); err != nil {
+		return false
+	}
+	projects := filepath.Join(configDir, "projects")
+	if _, err := os.Lstat(projects); err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	ents, err := os.ReadDir(projects)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		dir := filepath.Join(projects, e.Name())
+		if _, err := os.Stat(dir); err != nil {
+			return false // a link to nothing, for now
+		}
+		if _, err := os.Lstat(filepath.Join(dir, sid+".jsonl")); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+	}
+	return true
+}
+
 // boxedTranscriptGone is why boxedTranscriptPresent says no, "" when it says yes.
 func boxedTranscriptGone(tr transcriptRoot, sid string, cwds []string) string {
 	if boxedTranscriptPresent(tr, sid, cwds) {

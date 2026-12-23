@@ -3380,6 +3380,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		spec.ConversationID = launcher.NewConversationID()
 	}
 	argv, env, envNames, err := m.build(spec)
+	if err == nil && plan.Unseen && runtime != config.RuntimeBox && noTranscript(agentConfigDir(env, spec.Cwd), spec.Resume) {
+		// Nobody wrote in it, and the agent would refuse to resume it.
+		spec.Resume, spec.ConversationID = "", launcher.NewConversationID()
+		argv, env, envNames, err = m.build(spec)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -4798,7 +4803,7 @@ func (m *Manager) List() []Info {
 			i.Claude = isClaudeBin(s.Bin)
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
-			i.Resumable = i.Exited && resumeFor(s.Bin, s.claudeSID()) != ""
+			i.Resumable = i.Exited && resumeFor(s.Bin, s.lastConversation()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
 			}
