@@ -211,7 +211,7 @@ func (a *Adapter) CreateAttached(id, cwd string, argv, env []string, rows, cols 
 
 // innerEnded reports that the wrapper ran and the program is gone again.
 func (a *Adapter) innerEnded(id string) bool {
-	inner, _, err := readPidfile(a.pidfile(id))
+	inner, _, err := a.readPids(id)
 	return err == nil && inner > 1 && !a.procExists(inner)
 }
 
@@ -275,13 +275,14 @@ func creatorPidfile(argv []string) string {
 // isCreator reports whether pid is the client half of a CreateAttached of ours.
 // Its server is a fork with the same argv and env and holds the user's shell, so
 // the answer is yes only while the session is alive and its pidfile names
-// another process as the server.
+// another process as the server. The argv is any process's word: what it names is
+// read by readPids, after the caller has checked whose process it is.
 func (a *Adapter) isCreator(pid int, argv []string) bool {
 	pf := creatorPidfile(argv)
 	if pf == "" || pf != a.pidfile(argv[4]) || !a.InnerAlive(argv[4]) {
 		return false
 	}
-	_, srv, err := readPidfile(pf)
+	_, srv, err := a.readPids(argv[4])
 	return err == nil && srv != pid
 }
 
@@ -371,7 +372,7 @@ func (a *Adapter) Alive(id string) bool {
 // is genuinely ours (its parent is our abduco server, whose id-bearing cmdline we
 // verify). Correctly false after the agent exits even while the server lingers.
 func (a *Adapter) InnerAlive(id string) bool {
-	inner, srv, err := readPidfile(a.pidfile(id))
+	inner, srv, err := a.readPids(id)
 	if err != nil {
 		return false
 	}
@@ -382,7 +383,7 @@ func (a *Adapter) InnerAlive(id string) bool {
 // The wrapper execs the agent, so this is the agent process itself — the key
 // Claude Code's live registry (~/.claude/sessions/<pid>.json) is filed under.
 func (a *Adapter) InnerPid(id string) (int, bool) {
-	inner, _, err := readPidfile(a.pidfile(id))
+	inner, _, err := a.readPids(id)
 	if err != nil || inner <= 0 {
 		return 0, false
 	}
@@ -398,7 +399,7 @@ func (a *Adapter) SessionPids() map[string]int {
 	ids, _ := a.List()
 	out := make(map[string]int, len(ids))
 	for _, id := range ids {
-		_, srv, err := readPidfile(a.pidfile(id))
+		_, srv, err := a.readPids(id)
 		if err != nil || srv <= 1 || !a.srvIsOurs(srv, id) {
 			continue
 		}
@@ -411,7 +412,7 @@ func (a *Adapter) SessionPids() map[string]int {
 // then the abduco SERVER (delist/unlink). Guarded against reused pids. Idempotent.
 func (a *Adapter) Kill(id string) error {
 	pf := a.pidfile(id)
-	inner, srv, err := readPidfile(pf)
+	inner, srv, err := a.readPids(id)
 	if err != nil {
 		return ErrNotFound
 	}
@@ -457,10 +458,37 @@ func (a *Adapter) srvIsOurs(pid int, id string) bool {
 	return hasAbduco && hasID
 }
 
+// readPids is the one way to a session's pidfile. An id can come from another
+// process's argv, so one that is not a plain name leads nowhere.
+func (a *Adapter) readPids(id string) (inner, srv int, err error) {
+	if id == "" || id == "." || id == ".." || strings.ContainsRune(id, filepath.Separator) {
+		return 0, 0, fmt.Errorf("abduco: %q is no session id", id)
+	}
+	return readPidfile(a.pidfile(id))
+}
+
+// maxPidfile is far more than two pids take.
+const maxPidfile = 256
+
+// readPidfile reads a small regular file and nothing else: no link is followed,
+// and a FIFO (which would hold CuliBox's start for ever) or a device is refused.
 func readPidfile(path string) (inner, srv int, err error) {
-	b, err := os.ReadFile(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return 0, 0, err
+	}
+	defer file.Close()
+	if fi, err := file.Stat(); err != nil {
+		return 0, 0, err
+	} else if !fi.Mode().IsRegular() {
+		return 0, 0, fmt.Errorf("abduco: pidfile %q is not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(file, maxPidfile+1))
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(b) > maxPidfile {
+		return 0, 0, fmt.Errorf("abduco: pidfile %q is too large", path)
 	}
 	for _, f := range strings.Fields(string(b)) {
 		kv := strings.SplitN(f, "=", 2)
@@ -556,18 +584,25 @@ func (a *Adapter) SweepOrphanAttachers() int {
 	if err != nil {
 		return 0
 	}
-	self := os.Getpid()
+	self, uid := os.Getpid(), os.Geteuid()
 	killed := 0
 	for _, pid := range pids {
 		if pid <= 1 || pid == self {
 			continue
 		}
 		argv, err := a.procs.args(pid)
-		if err != nil || !(attachArgv(argv) || a.isCreator(pid, argv)) {
-			continue // argv first: env is read only for abduco clients
+		if err != nil || !(attachArgv(argv) || creatorPidfile(argv) != "") {
+			continue // argv first: env is read only for abduco's
+		}
+		if owner, err := a.procs.uid(pid); err != nil || owner != uid {
+			continue
 		}
 		env, err := a.procs.env(pid)
 		if err != nil || !inSocketDir(env, a.SocketDir) {
+			continue
+		}
+		// Last, because it reads a file whose name comes from that argv.
+		if !attachArgv(argv) && !a.isCreator(pid, argv) {
 			continue
 		}
 		// SIGKILL directly: a spinning client is in a tight userspace loop and

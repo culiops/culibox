@@ -108,6 +108,9 @@ func TestLiveSelf(t *testing.T) {
 	if p, err := Ppid(self); err != nil || p != os.Getppid() {
 		t.Errorf("Ppid(self) = %d,%v want %d", p, err, os.Getppid())
 	}
+	if u, err := Uid(self); err != nil || u != os.Geteuid() {
+		t.Errorf("Uid(self) = %d,%v want %d", u, err, os.Geteuid())
+	}
 	if s, err := StartTime(self); err != nil || s == "" {
 		t.Errorf("StartTime(self) = %q,%v", s, err)
 	}
@@ -140,6 +143,9 @@ func TestLiveGonePid(t *testing.T) {
 	pid := cmd.Process.Pid // exited and reaped
 	if _, err := Ppid(pid); err == nil {
 		t.Errorf("Ppid(reaped %d) = nil error, want error", pid)
+	}
+	if _, err := Uid(pid); err == nil {
+		t.Errorf("Uid(reaped %d) = nil error, want error", pid)
 	}
 	if _, err := StartTime(pid); err == nil {
 		t.Errorf("StartTime(reaped %d) = nil error, want error", pid)

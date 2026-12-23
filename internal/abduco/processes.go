@@ -12,10 +12,11 @@ type processes struct {
 	args func(pid int) ([]string, error)
 	env  func(pid int) ([]string, error)
 	ppid func(pid int) (int, error)
+	uid  func(pid int) (int, error)
 	kill func(pid int, sig syscall.Signal) error // a negative pid is a process group
 }
 
 // hostProcesses is this machine's.
 func hostProcesses() processes {
-	return processes{pids: procinfo.PIDs, args: procinfo.Args, env: procinfo.Env, ppid: procinfo.Ppid, kill: syscall.Kill}
+	return processes{pids: procinfo.PIDs, args: procinfo.Args, env: procinfo.Env, ppid: procinfo.Ppid, uid: procinfo.Uid, kill: syscall.Kill}
 }
