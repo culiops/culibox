@@ -206,11 +206,17 @@ After a successful `box setup`, it removes the old box images that are safe to l
 
 Settings › Health shows which disk is short and what CuliBox stores on it. A disk is **low** under 10 % free (never under 5 GiB, never more than 20 GiB), and a full one stops the store, the audit log and running sessions. These free space; read what each removes first.
 
-- `culibox box setup` builds or pulls the box image, then removes old box images a registry can supply again and the image it replaced ([Maintenance](#maintenance) says which). It lists the other unused images built here with the `docker image rm` line for each.
-- `culibox box setup -prune-local` also removes **all** the listed images built here. Nothing can pull them again, and another CuliBox on this Docker may pin one; that instance then has to build its image again.
+`culibox box setup`, with or without `-prune-local`, first pulls or builds the current image when it is missing or old (about 4 GB), and removes old images only after that succeeded. When the disk has no room for that, start with these, which need none:
+
 - `docker builder prune` (Linux) clears Docker's unused build cache. It is **not only CuliBox's**: every project on this machine loses its cache, and the next builds are slower. CuliBox never runs it.
-- **Forget** on a kept box folder, in the project view, deletes that folder's kept files for good.
+- `docker image rm` of an image that `culibox box setup` or Docker lists as unused. On a Mac, use the line `box setup` prints: it points at the box VM's Docker.
+- **Forget** on a kept box folder deletes that folder's kept files for good. It is in the project view; for a project with a private copy it is on the Came home page (desktop).
 - **Old upgrade backups** are in `<data root>/backups/` ([what they hold](UPGRADING.md#the-automatic-backup)). CuliBox prunes them itself; deleting one by hand means you cannot restore it.
+
+Then let box setup remove the old images:
+
+- `culibox box setup` pulls or builds the box image when it has to, then removes old box images a registry can supply again and the image it replaced ([Maintenance](#maintenance) says which). It lists the other unused images built here with the `docker image rm` line for each.
+- `culibox box setup -prune-local` also removes **all** the listed images built here. Nothing can pull them again, and another CuliBox on this Docker may pin one; that instance then has to build its image again.
 
 Do not delete other folders under the data root by hand: they hold your conversations, credentials and box homes. To delete everything, follow the steps below in order.
 
