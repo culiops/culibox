@@ -249,6 +249,20 @@ test("a window that crosses the phone edge with the dialog open repaints what th
   assert.deepStrictEqual(seen, ["chrome", "chrome", "folder"]);
 });
 
+test("a repaint of the dialog's words leaves a busy Start alone and relabels one that is only off", () => {
+  const t = page({ syncSpawnGate() {} });
+  t.ctx.document.querySelector = () => null;
+  vm.runInContext(fnSource(APP, "paintSpawnChrome"), t.ctx);
+  t.go.disabled = true; // what the phone's gate leaves on a Start that waits
+  t.go.textContent = "Spawn ⏎";
+  t.ctx.paintSpawnChrome();
+  assert.match(t.go.textContent, /^Start session/);
+  t.go.setAttribute("aria-busy", "true");
+  t.go.textContent = "Starting…";
+  t.ctx.paintSpawnChrome();
+  assert.strictEqual(t.go.textContent, "Starting…");
+});
+
 test("pressing a Start that is off says the reason again to a screen reader", async () => {
   const t = page();
   const g = { blocked: true, cause: "folder", short: "Pick a project folder to start", text: "long" };
