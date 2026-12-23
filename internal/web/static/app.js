@@ -2904,7 +2904,10 @@ function renderSession(s, opts) {
   const nested = isNestedShell(s, lastSessions);
   nm.textContent = nested ? shellLabel(s, lastSessions) : (s.name || s.id);
   if (ak) sname.appendChild(ak);
-  sname.appendChild(nm);
+  // The desktop row of an agent also says "finished since you looked" and how old its state is (rowseen.js). A
+  // nested shell has neither, and the phone's row is unchanged.
+  const marked = !phone && !nested && !killing.has(s.id) && typeof rowSeenWrap === "function";
+  sname.appendChild(marked ? rowSeenWrap(nm) : nm);
   grow.appendChild(sname);
   if (nested) {
     li.classList.add("nested");
@@ -2930,6 +2933,7 @@ function renderSession(s, opts) {
   nm.ondblclick = (e) => { e.stopPropagation(); startRename(li, nm, s); };
 
   paintCompactRow(li, sname, grow, s, { takenOver }, phone);
+  if (marked) rowSeenPaint(li, s, Date.now());
   return li;
 }
 
@@ -3887,7 +3891,12 @@ function startRename(li, span, s) {
     // takes it back if the save fails; a nested shell keeps its "shell N" label.
     const was = span.textContent;
     const nested = li.classList.contains("nested");
-    if (save && !nested) span.textContent = v;
+    // An unread row's accessible name carries the name too (rowseen.js), so it follows.
+    const name = (text) => {
+      span.textContent = text;
+      if (span.getAttribute && span.getAttribute("aria-label")) span.setAttribute("aria-label", text + SEEN_ARIA);
+    };
+    if (save && !nested) name(v);
     if (input.parentNode) input.parentNode.replaceChild(span, input);
     if (save) {
       try {
@@ -3900,10 +3909,10 @@ function startRename(li, span, s) {
         // lands on the old name leaves the row's signature unchanged, so no
         // refresh would correct the label.
         const stored = (info && info.name) || v;
-        if (!nested) span.textContent = stored;
+        if (!nested) name(stored);
         retitleTerminal(s.id, stored);
       } catch (e) {
-        span.textContent = was;
+        name(was);
         const f = toastFailText("rename " + cur, e);
         showToast("Rename failed: " + e.message, { error: true, human: f.text, detail: f.detail });
       }
@@ -3918,6 +3927,18 @@ function startRename(li, span, s) {
   parent.replaceChild(input, span);
   input.focus();
   input.select();
+}
+
+// seenSync: what is on screen now counts as looked at (rowseen.js), and the rows' marks and ages are painted in
+// place. full: a list that just arrived; otherwise (a focus, a pane) nothing is marked or dropped, as this page's
+// list may be old. Desktop only, and never before the first list: an empty one would drop every stored mark.
+function seenSync(full) {
+  if (!sessionsLoaded || typeof seenRun !== "function" || mobileActive(window.innerWidth)) return;
+  seenRun(full ? lastSessions : null, lookedAtIds());
+  paintRowsSeen($("sessions"), lastSessions, Date.now());
+}
+function seenLooked() {
+  seenSync(false);
 }
 
 // lastSessions caches the most recent poll so the command palette can list
@@ -3989,6 +4010,8 @@ function rowLocal(s) {
     // The compact row's chip turns "write" when a window opens and back when it
     // lapses, which no session field says by itself.
     elev: sessionElevated(s, Date.now()),
+    // Finished since this browser looked (rowseen.js), which another tab changes too.
+    unread: !mobileActive(window.innerWidth) && typeof seenUnread === "function" && seenUnread(s),
     // A nested shell's "shell N" depends on its siblings, not on its own record.
     shellLabel: isNestedShell(s, lastSessions) ? shellLabel(s, lastSessions) : "",
     // The CPU and memory line and its warnings (#130): from their own 30 s poll, not the session record.
@@ -4043,10 +4066,13 @@ document.addEventListener("visibilitychange", () => {
   const step = sysVisibilityStep(sys, document.hidden, Date.now()); // the 30 s rule is notifymodel.js's (R20)
   sys.hiddenSince = step.hiddenSince;
   sys.paused = step.paused;
+  if (!document.hidden && typeof seenLooked === "function") seenLooked(); // the focus event can come before the tab is visible
   if (!step.poll) return;
   if (typeof sysBannerSync === "function") sysBannerSync();
   refreshSessions();
 });
+// Coming back to the window clears the mark of what is on screen at once, not at the next poll.
+window.addEventListener("focus", () => seenLooked());
 // The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
 if (typeof diskBannerStart === "function") diskBannerStart();
 // The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
@@ -4450,6 +4476,7 @@ async function refreshSessionsRun() {
   lastSessions = sessions;
   sessionsLoaded = true;
   noteReturns(lastSessions);
+  if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
   if (typeof reviewMarksLoad === "function") reviewMarksLoad(sessions.map((s) => s && s.id).filter(Boolean));
   // The stored notes likewise (editornotes.js): notesLoad drops the notes of every session the list does not name.
@@ -9004,6 +9031,7 @@ function runSessionAction(action, s) {
     attribution: () => { if (!mobileActive(window.innerWidth)) openPaneView(s.id, "activity"); else openSteerFor(s.id); },
     copycwd: () => copyPath(s.cwd),
     newpane: () => openTerminal(s.id, name, { newPane: true }),
+    "mark-unread": () => { seenMark(s, lookedAtIds().has(s.id)); paintRowsSeen($("sessions"), lastSessions, Date.now()); },
     // Mobile-only: jump to (attaching if needed) and focus this session's
     // terminal, switching the phone off the sheet's originating screen.
     // openTerminal is the existing open-or-focus chokepoint (tabs.js) and
@@ -9426,7 +9454,8 @@ function openSessionMenu(anchor, s, extra) {
   const desktop = !mobileActive(window.innerWidth);
   // Desktop only: a shell listed under its parent gets the short shell menu.
   const nestedShell = !!s && desktop && isNestedShell(s, lastSessions);
-  const items = s ? menuItems(s, { nested: nestedShell }) : [];
+  const markUnread = desktop && typeof seenCanMark === "function" && seenCanMark(s);
+  const items = s ? menuItems(s, { nested: nestedShell, markUnread }) : [];
   let nodes;
   if (desktop) {
     nodes = kitMenuNodes(extra || [], items, s);

@@ -261,7 +261,8 @@ test("the row puts the kind icon before the name (the phone's row too: one build
   const src = fnSrc(read("app.js"), "renderSession");
   const at = src.indexOf("deskKindEl(s, {");
   assert.ok(at > 0, "deskKindEl(s, { is called");
-  assert.ok(at < src.indexOf("sname.appendChild(nm)"), "and before the name is added");
+  // The desktop wraps the name with its unread dot and age (rowseen.js), so the pin names that call.
+  assert.ok(at < src.indexOf("sname.appendChild(marked ? rowSeenWrap(nm) : nm)"), "and before the name is added");
   assert.strictEqual(src.split("deskKindEl(").length - 1, 1, "once");
 });
 
@@ -567,6 +568,7 @@ test("the palette lists every session and numbers only the visible ones", () => 
   const sess = (id, root) => ({ id, name: id, cwd: root, workspace_root: root });
   const ctx = vm.createContext({
     lastSessions: [sess("a1", "/r/a"), sess("a2", "/r/a"), sess("b1", "/r/b"), sess("b2", "/r/b")],
+    palUnread: () => false, palAttention: () => "", // why a row is ordered first (palette.test.js has it)
     jumpOrder: desk.jumpOrder,
     deskWsCollapsedSet: () => new Set(["/r/a"]),
     mobileActive: () => false,

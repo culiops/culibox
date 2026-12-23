@@ -701,6 +701,35 @@
   #sessions .drow:not(.nested):has(.ak) .sub { padding-left: 19px; }
   #sessions .drow:not(.nested) .nm { font-weight: var(--w-medium); line-height: var(--lh-md); }
   #sessions .drow .bdg { flex: none; }
+  /* The name and the state's age (desktop; rowseen.js). The box is one line high and wraps, so an age that does not fit
+     beside the name moves to the clipped second line as a whole, and only a name longer than the line is cut. The
+     padding, taken back by the margin, leaves room for the name's focus ring inside the clip; the row-gap is larger
+     than the padding, so nothing of the second line shows in it. */
+  #sessions .drow .nmbox {
+    flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 8px; row-gap: 8px;
+    box-sizing: content-box; height: var(--lh-md); padding: 4px; margin: -4px; overflow: hidden;
+  }
+  #sessions .drow .nmlead { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  #sessions .drow .nmlead .nm { flex: 1 1 auto; }
+  #sessions .drow .ago {
+    flex: none; margin-left: auto; white-space: nowrap; color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-md);
+    font-weight: var(--w-regular); font-variant-numeric: tabular-nums;
+  }
+  #sessions .drow .ago:empty { display: none; }
+  /* Renaming: the input takes the line, and is taller than it. */
+  #sessions .drow .nmbox:has(.ren-input) { flex-wrap: nowrap; height: auto; overflow: visible; }
+  #sessions .drow .nmbox:has(.ren-input) :is(.ago, .newdot) { display: none; }
+  /* Finished since you looked: a semibold name, a dot after it and the sub-line in full colour. */
+  #sessions .drow .newdot { display: none; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  #sessions .drow.is-unread .newdot { display: inline-block; }
+  #sessions .drow.is-unread .nmlead .nm { flex: 0 1 auto; font-weight: var(--w-semibold); }
+  #sessions .drow.is-unread .sub:not(.amber, .home-line, .nh-line, .hb-line) { color: var(--fg); }
+  /* A stale list is old news: no colour that says otherwise. */
+  #sessions.sess-stale .drow .newdot { background: var(--muted); }
+  #sessions.sess-stale .drow.is-unread .sub:not(.amber, .home-line, .nh-line, .hb-line) { color: var(--muted); }
+  /* The palette's row says the same with the same dot (desktop only draws it). */
+  #pal-list li.pal-row { position: relative; }
+  #pal-list .pal-new { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
   /* One chip. Neutral: box is a raised tile, host adds a 1px outline, and only
      an open write window is red (D23). */
   .dchip {

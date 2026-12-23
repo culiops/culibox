@@ -408,3 +408,31 @@ test("the dock's bar has the shell's own Maximize, drawn as the way back while t
   w.toggle("shell");
   assert.strictEqual(model().full, true, "the model says so, or the bar would not be drawn again");
 });
+
+// ---- looked at (UI slice B) -------------------------------------------------------------------------------------
+test("lookedAtIds: only a session really shown in a focused, visible window; a file over the terminal hides it", () => {
+  const w = opened();
+  const doc = w.p.ctx.document;
+  doc.hasFocus = () => true;
+  const looked = () => [...w.run("lookedAtIds()")];
+  assert.deepStrictEqual(looked(), ["a"]);
+  doc.hasFocus = () => false;
+  assert.deepStrictEqual(looked(), [], "a window in the background looks at nothing");
+  doc.hasFocus = () => true;
+  doc.hidden = true;
+  assert.deepStrictEqual(looked(), []);
+  doc.hidden = false;
+  w.p.ctx.currentPage = () => "settings";
+  assert.deepStrictEqual(looked(), []);
+  delete w.p.ctx.currentPage;
+  w.toggle("shell");
+  assert.deepStrictEqual(looked(), [], "behind its strip");
+  w.toggle("shell");
+  w.toggle("agent");
+  assert.deepStrictEqual(looked(), ["a"]);
+  w.toggle("agent");
+  // A file viewer tab is in front: the chime and the chip still count the pane's agent, the unread mark does not.
+  w.run("focusedCell.activeTab = { kind: 'viewer', el: document.createElement('div') }; focusedCell._lastTerm = terminalTabFor('a');");
+  assert.deepStrictEqual(w.visible(), ["a"]);
+  assert.deepStrictEqual(looked(), []);
+});

@@ -104,6 +104,8 @@ function menuItems(s, opts) {
   if (v.claude) items.push({ id: "attribution", label: "Context by tool", danger: false });
   if (v.cwd) items.push({ id: "copycwd", label: "Copy working directory", danger: false });
   items.push({ id: "newpane", label: "Open in new pane", danger: false });
+  // A finished turn this browser has already looked at (openSessionMenu decides; desktop only).
+  if (opts && opts.markUnread) items.push({ id: "mark-unread", label: "Mark as unread", danger: false });
   if (canInterrupt(v)) items.push({ id: "interrupt", label: "Interrupt", danger: false });
   // Kill-switch: no reply opt-in item (the palette derives from this list).
   if (globalThis.repliesEnabled === true && v.claude && !v.exited) {
@@ -130,7 +132,7 @@ function menuItems(s, opts) {
 // returns the items in this order; the groups only say where the hairlines go.
 const MENU_GROUP_OF = {
   rename: 0,
-  files: 1, attribution: 1, copycwd: 1, newpane: 1,
+  files: 1, attribution: 1, copycwd: 1, newpane: 1, "mark-unread": 1,
   interrupt: 2, "replies-on": 2, "replies-off": 2, restart: 2, bringhome: 2, duplicate: 2,
   end: 3,
 };
