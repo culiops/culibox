@@ -733,3 +733,95 @@ func TestPersonalAnswersWhileTheStoreIsLocked(t *testing.T) {
 	s = reopen(t, s, data)
 	ask("opened again", Default, old, 3)
 }
+
+// culibox init writes default's pointer while serve is up: what serve writes
+// later keeps it, whichever of its writes that is.
+func TestPersonalWritesKeepWhatAnotherProcessWrote(t *testing.T) {
+	for name, write := range map[string]func(*Store) error{
+		"keep separate":   (*Store).KeepSeparate,
+		"combine, result": func(s *Store) error { return s.SaveCombineResult(true, CombineResult{Chats: 3}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			serve, data := newStore(t)
+			initShaped(t, serve, false)
+			if name != "keep separate" {
+				if _, err := serve.RecordCombined(""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			init := reopen(t, serve, data)
+			if _, err := init.SetDefaultToken(ownID); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(serve); err != nil {
+				t.Fatal(err)
+			}
+			p := ReadPersonal(data)
+			if p.TokenSecret != ownID || !p.KeptSeparate && p.Result.Chats != 3 {
+				t.Fatalf("the file says %+v", p)
+			}
+			if serve.Personal().TokenSecret != ownID {
+				t.Error("serve does not know the token it kept")
+			}
+		})
+	}
+	// A file that is gone, or no longer readable, does not make serve forget.
+	for _, body := range []string{"", "{"} {
+		serve, data := newStore(t)
+		initShaped(t, serve, false)
+		if _, err := serve.RecordCombined(boxID); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(data, PersonalFile)
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := serve.SaveCombineResult(true, CombineResult{}); err != nil {
+			t.Fatal(err)
+		}
+		if p := ReadPersonal(data); !p.Combined || p.TokenSecret != boxID || !p.Done {
+			t.Fatalf("with %q there: %+v", body, p)
+		}
+	}
+}
+
+// Two processes at once: no write is lost between the other's read and write.
+func TestPersonalWritesTakeTurns(t *testing.T) {
+	serve, data := newStore(t)
+	initShaped(t, serve, false)
+	if _, err := serve.RecordCombined(""); err != nil {
+		t.Fatal(err)
+	}
+	init := reopen(t, serve, data)
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		for i := 0; i < 50 && err == nil; i++ {
+			err = serve.SaveCombineResult(false, CombineResult{Chats: i})
+		}
+		done <- err
+	}()
+	for i := range 50 {
+		id := ""
+		if i%2 == 1 {
+			id = ownID
+		}
+		if _, err := init.SetDefaultToken(id); err != nil {
+			t.Fatal(err)
+		}
+		if p := ReadPersonal(data); p.TokenSecret != id {
+			t.Fatalf("write %d was lost: %+v", i, p)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if p := ReadPersonal(data); p.Result.Chats != 49 {
+		t.Fatalf("%+v", p)
+	}
+}

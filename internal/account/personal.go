@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 )
 
@@ -119,7 +120,30 @@ func readPersonal(root *os.Root) (p Personal, bad bool) {
 	return p, false
 }
 
-// writePersonalLocked replaces PersonalFile with p and takes p as the state.
+// takePersonal reads PersonalFile again for a change and holds it until free:
+// culibox init can have written default's pointer next to a serve that is up.
+// The lock is one on the data folder, for the few writes of this file. A disk
+// that has none leaves the time between this read and the write. What is not
+// there, or cannot be read, changes nothing. The caller holds s.mu.
+func (s *Store) takePersonal() (free func()) {
+	free = func() {}
+	if d, err := s.root.Open("."); err == nil {
+		// Closing it frees the lock.
+		free = func() { d.Close() }
+		for errors.Is(syscall.Flock(int(d.Fd()), syscall.LOCK_EX), syscall.EINTR) {
+		}
+	}
+	if _, err := s.root.Lstat(PersonalFile); err == nil {
+		if p, bad := readPersonal(s.root); !bad {
+			s.personal.Store(&p)
+			s.personalBad = false
+		}
+	}
+	return free
+}
+
+// writePersonalLocked replaces PersonalFile with p and takes p as the state. The
+// caller made p from what takePersonal read, and still holds the file.
 func (s *Store) writePersonalLocked(p Personal) error {
 	p.Version = personalVersion
 	b, err := json.MarshalIndent(p, "", "  ")
@@ -172,6 +196,7 @@ func (s *Store) DefaultTokenID() string {
 func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.takePersonal()()
 	if id != "" && !defaultTokenAllowed(id, s.personalNow().Combined) {
 		return Resolved{}, fmt.Errorf("account: the default account cannot use the store value %q", id)
 	}
@@ -223,6 +248,7 @@ func (s *Store) HasInitMade() bool {
 func (s *Store) KeepSeparate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.takePersonal()()
 	if s.combineOfferLocked() == "" {
 		return errors.New("account: there is no claude-box account to keep separate")
 	}
@@ -244,6 +270,7 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.takePersonal()()
 	if s.personalNow().Combined {
 		return s.personalNow().Result.InheritOff, nil
 	}
@@ -292,6 +319,7 @@ func (s *Store) RecordCombined(tokenID string) (inheritOff bool, err error) {
 func (s *Store) SaveCombineResult(done bool, r CombineResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.takePersonal()()
 	if !s.personalNow().Combined {
 		return errors.New("account: not combined")
 	}
