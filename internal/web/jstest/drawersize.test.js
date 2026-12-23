@@ -203,3 +203,10 @@ test("explorer: what the user chose is kept, anything else is absent, so the lay
   assert.equal(d.normalizeDrawerSize({ explorer: "folded" }).explorer, "folded");
   for (const junk of [undefined, null, "", "x", true, 1, {}]) assert.ok(!("explorer" in d.normalizeDrawerSize({ explorer: junk })), String(junk));
 });
+
+test("explorerPx: the dragged explorer's px, held to 200..2000, absent until then", () => {
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 300.4 }).explorerPx, 300);
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 12 }).explorerPx, 200);
+  assert.equal(d.normalizeDrawerSize({ explorerPx: 1e9 }).explorerPx, 2000);
+  for (const junk of [undefined, null, "300", NaN]) assert.ok(!("explorerPx" in d.normalizeDrawerSize({ explorerPx: junk })), String(junk));
+});

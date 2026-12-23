@@ -8,7 +8,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { splitAria, clampShare, normalizeDrawerSize } = require("../static/drawersize.js");
+const { splitAria, clampExplorer, normalizeDrawerSize } = require("../static/drawersize.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const src = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -51,7 +51,7 @@ function page(over) {
     currentMaximized: () => (st.maximized ? {} : null),
     halfOf: () => st.half || null, // tabs.js: which half of the pane is maximized
     maxEnd: () => { st.half = null; st.calls.push(["maxEnd"]); },
-    TREE_ONLY_MIN: 200, TREE_ONLY_MAX: 480, splitAria, clampShare, normalizeDrawerSize, // drawersize.js
+    TREE_ONLY_MIN: 200, TREE_ONLY_MAX: 480, splitAria, clampExplorer, normalizeDrawerSize, // drawersize.js
     cellTerminal: () => (st.focusSid ? { id: st.focusSid } : null),
     focusedCell: {},
     lastSessions: [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }],
@@ -196,7 +196,7 @@ test("in Full mode an explorer share the user dragged is honoured, not capped (t
   p.run("drawerSize = { width: null, tree: 0.5, explorer: 'open' }");
   p.run("paintDrawerLayout(1190)");
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "595px");
-  p.run("paintDrawerLayout(1190, { treeShare: 0.6 })"); // a drag in progress
+  p.run("paintDrawerLayout(1190, { explorerPx: 714 })"); // a drag in progress
   assert.equal(p.els["drawer-body"].props["--dr-tree"], "714px");
   p.run("drawerSize = { width: null, tree: TREE_DEFAULT }"); // a double-click on the splitter: back to the default
   p.run("paintDrawerLayout(1190)");
@@ -368,23 +368,55 @@ test("with no file open the choice is neither made nor used: the explorer is the
 test("a dragged splitter keeps the explorer as it was drawn: wider than the editor's 80 columns allow is a choice", () => {
   const p = live(1660);
   assert.equal(p.run("dockDrawn.dockW"), 1080);
-  p.run('setDrawerSize(dockSizeWith("tree", 0.3, 0))');
+  p.run('setDrawerSize(dockSizeWith("tree", 324, 0))');
   assert.deepEqual([p.run("dockDrawn.treeW"), p.choice()], [324, undefined], "both fit: no choice needed");
-  p.run('setDrawerSize(dockSizeWith("tree", 0.5, 0))');
-  assert.deepEqual([p.run("dockDrawn.treeW"), p.choice()], [540, "open"]);
-  p.run('setDrawerSize(dockSizeWith("tree", TREE_DEFAULT, 0))');
+  p.run('setDrawerSize(dockSizeWith("tree", 540, 0))');
+  assert.deepEqual([p.run("dockDrawn.treeW"), p.run("dockDrawn.dockW"), p.choice()], [540, 1080, "open"], "and the dock keeps its width");
+  p.run('setDrawerSize(dockSizeWith("tree", null, 0))');
   assert.equal(p.run("dockDrawn.treeW"), 248);
 });
 
-test("a dragged dock edge makes the editor wider, not an explorer whose width the user had set", () => {
+test("a folded explorer that Go to file opened for the moment stays when its splitter is dragged", () => {
+  const p = live(1623);
+  p.run("dockTreeFoldPress(); dockTreeReveal()");
+  assert.equal(p.choice(), "folded");
+  p.run('paintDrawerLayout(1623, { explorerPx: 300, explorer: "open" })'); // the drag
+  p.run('setDrawerSize(dockSizeWith("tree", 300, 0))');
+  assert.deepEqual([p.folded(), p.run("dockDrawn.treeW")], [false, 300]);
+  assert.notEqual(p.choice(), "folded");
+});
+
+test("a dragged dock edge makes the editor wider, never an explorer whose width the user had set, folded in between or not", () => {
   const p = live(1660);
-  p.run('setDrawerSize(dockSizeWith("tree", 0.3, 0))');
-  p.run('setDrawerSize(dockSizeWith("width", 0.75, 324))');
-  assert.equal(p.run("dockDrawn.dockW"), 1245);
-  assert.ok(Math.abs(p.run("dockDrawn.treeW") - 324) <= 1, "within the share's rounding: " + p.run("dockDrawn.treeW"));
-  const q = live(1660); // never dragged: nothing to restate
-  q.run('setDrawerSize(dockSizeWith("width", 0.75, 248))');
-  assert.deepEqual([q.run("dockDrawn.treeW"), q.run("drawerSize.tree")], [248, 0.4]);
+  const edge = (px) => p.run('setDrawerSize(dockSizeWith("width", ' + px / 1660 + ', drawerSize.explorerPx ? 0 : dockDrawn.treeW))');
+  p.run('setDrawerSize(dockSizeWith("tree", 300, 0))');
+  edge(1245);
+  assert.equal(p.run("dockDrawn.treeW"), 300);
+  edge(700);
+  assert.equal(p.folded(), true);
+  edge(1100);
+  assert.equal(p.run("dockDrawn.treeW"), 300);
+  // Stored by an older version, as a share of the dock: kept at the px it was drawn at.
+  const q = live(1660);
+  q.run("setDrawerSize({ width: null, tree: 0.3 })");
+  assert.equal(q.run("dockDrawn.treeW"), 324);
+  q.run('setDrawerSize(dockSizeWith("width", 0.75, 324))');
+  assert.deepEqual([q.run("dockDrawn.dockW"), q.run("dockDrawn.treeW")], [1245, 324]);
+});
+
+test("while the edge or the splitter is dragged positionDrawer waits, so a pointer at rest does not bring the stored width back", () => {
+  const p = page();
+  new vm.Script(fnSource("app.js", "positionDrawer")).runInContext(p.ctx); // the real one, over page()'s spy
+  p.run("dockMeasure = () => ({ avail: 1660, left: 0 }); var paintDrawerSize = () => {}; paintDrawerLayout(1660, { dockShare: 0.75 })");
+  for (const id of ["drawer-edge", "drawer-split"]) {
+    let dragging = true;
+    p.els[id] = Object.assign(fake(id), { classList: { contains: () => dragging } });
+    p.run("paintDrawerLayout(1660, { dockShare: 0.75 }); positionDrawer()");
+    assert.equal(p.run("dockDrawn.dockW"), 1245, id);
+    dragging = false;
+    p.run("positionDrawer()");
+    assert.equal(p.run("dockDrawn.dockW"), 1080, id);
+  }
 });
 
 // --- the pin -----------------------------------------------------------------------------------------------------
@@ -930,23 +962,4 @@ test("drawerBack held at phone width comes back however the window is widened: t
   avail = 1190;
   p.run("drawerBackLate()");
   assert.equal(p.run("drawerState.open"), "files");
-});
-
-test("the grid's resize observer leaves the dock alone while its edge is dragged, and lays it out otherwise", () => {
-  const text = src("app.js");
-  const at = text.indexOf('if (typeof ResizeObserver === "function") {\n  let queued = false;');
-  assert.ok(at > 0);
-  const code = text.slice(at, text.indexOf('}).observe($("grid"));', at) + '}).observe($("grid"));'.length) + "\n}";
-  let fire = null, n = 0;
-  const edge = { dragging: true, classList: { contains: (c) => c === "dragging" && edge.dragging } };
-  const ctx = vm.createContext({
-    ResizeObserver: class { constructor(f) { fire = f; } observe() {} }, requestAnimationFrame: (f) => f(),
-    $: (id) => (id === "drawer-edge" ? edge : {}), positionDrawer: () => { n++; },
-  });
-  new vm.Script(code).runInContext(ctx);
-  fire();
-  assert.equal(n, 0, "a pointer at rest must not bring the stored width back");
-  edge.dragging = false;
-  fire();
-  assert.equal(n, 1);
 });

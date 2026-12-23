@@ -204,13 +204,17 @@ function drawerKeepsTree() {
 // drawerSessionWhere: the drawer's session's workspace as far as the page knows
 // (its terminal's fetched cwd, else the session list's), {cwd: "", resolved: ""}
 // when unknown. resolved is the same record's cwd_resolved (filetree.js treeCwd),
-// "" when the folder has no link in it.
+// "" when the folder has no link in it. The last answer stands for a session that has gone from both (ended, while the dock
+// stays for an unsaved edit): its folder is still its folder.
+let drawerWhereLast = { sid: null, where: null };
 function drawerSessionWhere(sid) {
   if (!sid) return { cwd: "", resolved: "" };
   const t = typeof terminalTabFor === "function" ? terminalTabFor(sid) : null;
-  if (t && t.cwd) return { cwd: t.cwd, resolved: t.cwdResolved || "" };
   const s = (lastSessions || []).find((x) => x.id === sid);
-  return { cwd: (s && s.cwd) || "", resolved: (s && s.cwd_resolved) || "" };
+  const where = t && t.cwd ? { cwd: t.cwd, resolved: t.cwdResolved || "" } : { cwd: (s && s.cwd) || "", resolved: (s && s.cwd_resolved) || "" };
+  if (!where.cwd && drawerWhereLast.sid === sid) return drawerWhereLast.where;
+  if (where.cwd) drawerWhereLast = { sid, where };
+  return where;
 }
 
 // --- tabs -----------------------------------------------------------------------
@@ -1072,10 +1076,12 @@ function drawerPaint(fromViewer) {
   const where = drawerSessionWhere(drawerState.sessionId);
   const blocked = drawerState.open === "files" &&
     drawerTreeBlocked(drawerState.sessionId, where.cwd, typeof rootableCwd === "function" && rootableCwd(where.cwd, undefined, where.resolved));
-  const waits = drawerState.open === "files" && drawerTreeWaits(drawerState.sessionId, where.cwd, !!sess);
-  dr.dataset.noroot = blocked || waits ? "1" : "";
+  // With no folder known the tree would be some other place's: not listed yet, it waits; listed without one, it says so.
+  const homeless = drawerState.open === "files" && !!drawerState.sessionId && !where.cwd;
+  const waits = homeless && drawerTreeWaits(drawerState.sessionId, where.cwd, !!sess);
+  dr.dataset.noroot = blocked || homeless ? "1" : "";
   const note = drawerEl("drawer-tnote");
-  if (note) note.textContent = waits ? "Loading…" : "This session's workspace can't be browsed here.";
+  if (note) note.textContent = waits ? "Loading…" : homeless ? "This session's folder isn't known." : "This session's workspace can't be browsed here.";
   const active = dockStateOf(drawerState.sessionId).active;
   const v = drawerState.open === "files" && dockViewersSid === drawerState.sessionId && active ? dockViewers.get(active) || null : null;
   if (v && fromViewer !== true) v.toolbarApi.paint();

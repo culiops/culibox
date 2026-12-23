@@ -64,6 +64,12 @@ test("a stored dock width: the explorer keeps its own width, so a wider dock is 
   assert.equal(dockLayout({ avail: 2000, cols: 1, dockShare: 0.6, treePx: 300 }).treeW, 300);
 });
 
+test("the explorer's own px win over a share, and do not move the dock", () => {
+  assert.deepEqual(dockLayout({ avail: 1660, cols: 1, explorerPx: 300, treeShare: 0.5 }), { dockW: 1080, treeW: 300, editorW: 775, treeFolded: false, full: false });
+  assert.equal(dockLayout({ avail: 1660, cols: 1, dockShare: 0.8, explorerPx: 300 }).treeW, 300);
+  assert.equal(dockFullLayout({ width: 1440, explorerPx: 420 }).treeW, 420);
+});
+
 test("the tree beside the file is as wide as the user made it on its own", () => {
   assert.deepEqual(dockLayout({ avail: 1143, cols: 1, treePx: 300, explorer: "open" }), { dockW: 745, treeW: 300, editorW: 440, treeFolded: false, full: false });
 });

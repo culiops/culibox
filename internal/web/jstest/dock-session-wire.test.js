@@ -92,6 +92,20 @@ test("dockTreeResync roots the tree at the dock's own session, and follows focus
 test("the dock covers the tree while its session's folder is not known, and says Loading, not can't be browsed", () => {
   const paint = fnBody(stripComments(read("filesdrawer.js")), "drawerPaint");
   assert.match(paint, /drawerTreeWaits\(drawerState\.sessionId, where\.cwd, !!sess\)/);
-  assert.match(paint, /dr\.dataset\.noroot = blocked \|\| waits \? "1" : "";/);
-  assert.match(paint, /waits \? "Loading…" : "This session's workspace can't be browsed here\."/);
+  assert.match(paint, /dr\.dataset\.noroot = blocked \|\| homeless \? "1" : "";/);
+  assert.match(paint, /waits \? "Loading…" : homeless \? "This session's folder isn't known\." : "This session's workspace can't be browsed here\."/);
+});
+
+test("a session gone from the list and the page keeps the folder it had, so its held dock never says Loading for good; no other session gets it", () => {
+  const vm = require("node:vm");
+  const js = stripComments(read("filesdrawer.js"));
+  const tabs = { s1: { cwd: "/w/one", cwdResolved: "/real/one" } };
+  const ctx = vm.createContext({ terminalTabFor: (id) => tabs[id] || null, lastSessions: [{ id: "s1", cwd: "/w/one" }, { id: "s2" }] });
+  vm.runInContext(/let drawerWhereLast = [^\n]+/.exec(js)[0] + "\n" + fnBody(js, "drawerSessionWhere"), ctx);
+  const where = (id) => ({ ...vm.runInContext("drawerSessionWhere(" + JSON.stringify(id) + ")", ctx) });
+  assert.deepStrictEqual(where("s1"), { cwd: "/w/one", resolved: "/real/one" });
+  delete tabs.s1;
+  ctx.lastSessions = [{ id: "s2" }]; // ended: the dock stays for an unsaved edit
+  assert.deepStrictEqual(where("s1"), { cwd: "/w/one", resolved: "/real/one" });
+  assert.deepStrictEqual(where("s2"), { cwd: "", resolved: "" }, "listed with no folder: not s1's");
 });

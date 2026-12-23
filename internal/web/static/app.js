@@ -556,7 +556,7 @@ function dockMeasure() {
 // folded strip, and whether the panes can keep their floors at all. When they cannot, the dock opens in Full mode over
 // them (data-forced: the same overlay as Full, so no terminal is resized to nothing) and dockFullLayout divides the pane
 // area. Forced Full mode lasts only while it is needed: the pushed dock comes back when there is room, and a Full
-// pressed before that does not survive it. `over` = {dockShare?, treeShare?, treePx?, explorer?} is a drag in progress, not yet stored.
+// pressed before that does not survive it. `over` = {dockShare?, explorerPx?, treePx?, explorer?} is a drag in progress, not yet stored.
 // With no file open (dockTreeOnly) the dock is only the tree: data-only drops the editor column, dockTreeLayout sizes it, and
 // it is never in Full mode.
 function paintDrawerLayout(avail, over) {
@@ -565,14 +565,15 @@ function paintDrawerLayout(avail, over) {
   if (!dr || !body) return;
   const o = over || {};
   const dockShare = o.dockShare !== undefined ? o.dockShare : drawerSize.width;
-  const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
+  const treeShare = dockTreeShare();
+  const explorerPx = o.explorerPx !== undefined ? o.explorerPx : drawerSize.explorerPx;
   const treePx = o.treePx !== undefined ? o.treePx : drawerSize.only;
   const explorer = o.explorer !== undefined ? o.explorer : drawerSize.explorer;
   const only = dockTreeOnly(drawerState.sessionId);
   if (only) dr.dataset.only = "1";
   else delete dr.dataset.only;
   const plan = (treeOpen) => only ? dockTreeLayout({ avail, cols: dockCols(), treePx, treeOpen })
-    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, treePx, explorer, treeOpen });
+    : dockLayout({ avail, cols: dockCols(), dockShare, treeShare, explorerPx, treePx, explorer, treeOpen });
   const base = plan(false);
   // What the strip is at, apart from any ask: a resize that changes it spends an explorer opened from the strip.
   const fold = base.full ? "full" : base.treeFolded ? "folded" : "open";
@@ -591,7 +592,7 @@ function paintDrawerLayout(avail, over) {
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
-  const parts = full ? dockFullLayout({ width: avail, treeShare, explorer, treeOpen: open }) : lay;
+  const parts = full ? dockFullLayout({ width: avail, treeShare, explorerPx, explorer, treeOpen: open }) : lay;
   dr.style.setProperty("--grid-w", avail + "px");
   if (!lay.full) {
     dr.style.setProperty("--dock-w", lay.dockW + "px");
@@ -624,6 +625,9 @@ function positionDrawer() {
   if (typeof toastPlace === "function") toastPlace(); // the toast stack clears the same strips (Plan 7 call 10)
   const dr = $("drawer");
   if (!dr || dr.hidden || !drawerDesktop()) return;
+  // Not during a drag of the dock's edge or splitter: the drag lays the dock out (wireDrawerSplit), and the stored width would
+  // take its place whenever the pointer rests. The release lays out again.
+  if (["drawer-edge", "drawer-split"].some((id) => $(id) && $(id).classList.contains("dragging"))) return;
   const m = dockMeasure();
   if (!m) return;
   // The chip, hint and pin are for 2+ panes: a pane added or closed changes whether they are drawn. A pin that can no
@@ -684,14 +688,14 @@ function dockOpenFromTree(open) {
   }, DOCK_LINGER_MS);
 }
 
-// dockPartsAs: how the dock divides now under `o` = {explorer, treeShare?}, with no transient open: {treeW, treeFolded}. null
+// dockPartsAs: how the dock divides now under `o` = {explorer, explorerPx?}, with no transient open: {treeW, treeFolded}. null
 // when nothing can be measured, or there is only the tree and so nothing to divide.
 function dockPartsAs(o) {
   const m = dockMeasure();
   if (!m || dockOnlyTree()) return null;
-  const treeShare = o.treeShare !== undefined ? o.treeShare : dockTreeShare();
-  const lay = dockLayout({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treeShare, treePx: drawerSize.only, explorer: o.explorer });
-  return lay.full || $("drawer").dataset.max === "1" ? dockFullLayout({ width: m.avail, treeShare, explorer: o.explorer }) : lay;
+  const how = { treeShare: dockTreeShare(), explorerPx: o.explorerPx !== undefined ? o.explorerPx : drawerSize.explorerPx, explorer: o.explorer };
+  const lay = dockLayout(Object.assign({ avail: m.avail, cols: dockCols(), dockShare: drawerSize.width, treePx: drawerSize.only }, how));
+  return lay.full || $("drawer").dataset.max === "1" ? dockFullLayout(Object.assign({ width: m.avail }, how)) : lay;
 }
 
 // dockExplorerChoose: the user opened (or folded) the explorer beside the editor, and it stays so for the next files and after
@@ -803,8 +807,8 @@ $("drawer-tree-fold").onclick = () => dockTreeFoldPress();
 
 // --- Files dock size (#34): drawersize.js stores, dockfit.js decides, this applies ------
 // Two separators: the dock's left edge (its share of the pane area, the grid plus the
-// dock) and the splitter between the editor and the explorer (the explorer's share of
-// the dock). dockLayout turns the shares into px and holds the floors; a stored share
+// dock) and the splitter between the editor and the explorer (the explorer's px).
+// dockLayout turns them into widths and holds the floors; a stored one
 // that cannot be drawn is not an error, it is drawn as near as it can be.
 function drawerStorage() {
   try { return window.localStorage; } catch (_) { return null; }
@@ -854,30 +858,28 @@ function setDrawerSize(next) {
   if (typeof drawerGoPosition === "function") drawerGoPosition();
 }
 
-// dockTreeFromPointer: the explorer is the dock's right column, so its share is the distance from the pointer to the
-// dock's right edge. (drawersize.js's treeRatioFromPointer measures from the left, for the old left-hand tree.)
+// dockTreeFromPointer: the explorer is the dock's right column, so its width is the distance from the pointer to the dock's
+// right edge, which stays where it is whatever the dock's own width does meanwhile.
 function dockTreeFromPointer(body, x) {
   if (!body || !(body.width > 0)) return null;
-  return clampShare((body.left + body.width - x) / body.width, "tree");
+  return clampExplorer(body.left + body.width - x);
 }
 
-// dockSizeWith: drawerSize with a separator's new share. The dock's edge makes the editor wider or narrower, not the explorer,
-// so a stored explorer share is restated for the new width to keep the explorer at `tree` px (0: folded, nothing to keep). The
-// splitter's share is kept as drawn: an explorer that by itself would be narrower (the editor's 80 columns) or folded is one
-// the user opened.
+// dockSizeWith: drawerSize with a separator's new value. "width" is the dock's share: the edge makes the editor wider or
+// narrower, not the explorer, so an explorer still stored as a share (before explorerPx) keeps the `tree` px it is drawn at
+// (0: folded, nothing to keep). "tree" is the explorer's px, or null for its default; dragged, it is an explorer the user
+// opened when by itself it would be narrower (the editor's 80 columns) or folded, and never one still stored as folded.
 function dockSizeWith(kind, v, tree) {
-  const next = Object.assign({}, drawerSize, { [kind]: v });
+  const next = Object.assign({}, drawerSize, kind === "width" ? { width: v } : { tree: TREE_DEFAULT, explorerPx: v });
   if (kind === "width") {
-    const m = v !== null && tree > 0 && dockTreeShare() !== null ? dockMeasure() : null;
-    if (!m) return next;
-    const lay = dockLayout({ avail: m.avail, cols: dockCols(), dockShare: v, treePx: tree, explorer: drawerSize.explorer });
-    if (!lay.full) next.tree = clampShare(tree / lay.dockW, "tree");
+    if (tree > 0 && dockTreeShare() !== null && drawerSize.explorerPx === undefined) next.explorerPx = tree;
     return next;
   }
-  const share = v === TREE_DEFAULT ? null : v;
-  const auto = dockPartsAs({ treeShare: share, explorer: null });
-  const byHand = dockPartsAs({ treeShare: share, explorer: "open" });
-  if (share !== null && auto && !byHand.treeFolded && byHand.treeW !== auto.treeW) next.explorer = "open";
+  if (v === null) return next;
+  const auto = dockPartsAs({ explorerPx: v, explorer: null });
+  const byHand = dockPartsAs({ explorerPx: v, explorer: "open" });
+  if (auto && !byHand.treeFolded && byHand.treeW !== auto.treeW) next.explorer = "open";
+  else if (next.explorer === "folded") next.explorer = null;
   return next;
 }
 
@@ -911,8 +913,8 @@ function wireDrawerSplit(el, kind) {
       const v = px ? treeOnlyFromPointer(rect, ev.clientX) : width ? drawerWidthFromPointer(rect, ev.clientX) : dockTreeFromPointer(rect, ev.clientX);
       if (v === null) return;
       r = v;
-      paintDrawerLayout(m.avail, px ? { treePx: r } : !width ? { treeShare: r, explorer: "open" }
-        : tree0 > 0 ? { dockShare: r, treeShare: null, treePx: tree0 } : { dockShare: r });
+      paintDrawerLayout(m.avail, px ? { treePx: r } : !width ? { explorerPx: r, explorer: "open" }
+        : tree0 > 0 && drawerSize.explorerPx === undefined ? { dockShare: r, explorerPx: tree0 } : { dockShare: r });
       paintDrawerSize();
     };
     const up = (ev) => {
@@ -923,8 +925,9 @@ function wireDrawerSplit(el, kind) {
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("lostpointercapture", up);
-      if (r !== null) setDrawerSize(stored(r, px, tree0));
-      else dockRefit();
+      if (r !== null) { setDrawerSize(stored(r, px, tree0)); return; }
+      positionDrawer(); // what a resize or a new strip asked for meanwhile was left for now
+      dockRefit();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
@@ -934,15 +937,16 @@ function wireDrawerSplit(el, kind) {
     el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("dblclick", () => {
-    setDrawerSize(stored(only() || width ? null : TREE_DEFAULT, only()));
+    setDrawerSize(stored(null, only()));
   });
   el.addEventListener("keydown", (e) => {
     // The explorer is on the splitter's right, so its arrows are the mirror of drawersize.js's (written for a left-hand
     // tree): ArrowLeft grows it. The dock's edge already means what stepSplit says (ArrowLeft grows).
     const key = width ? e.key : e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
     // From what is drawn: a stored share the floors held back would otherwise take presses that move nothing.
-    const v = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
-    if (v === null) return;
+    const s = only() ? stepTreeOnly(dockDrawn.dockW, key) : stepSplit(null, key, kind, drawnShare(kind));
+    if (s === null) return;
+    const v = width ? s : Math.round(s * dockDrawn.dockW);
     e.preventDefault();
     setDrawerSize(stored(v, only(), treeNow()));
   });
@@ -1057,9 +1061,7 @@ if (typeof ResizeObserver === "function") {
   new ResizeObserver(() => {
     if (queued) return;
     queued = true;
-    // Not during a drag of the dock's edge: that is what resizes the grid then, and the stored width would take its place
-    // whenever the pointer rests. The release stores the new one and lays out again.
-    requestAnimationFrame(() => { queued = false; if (!$("drawer-edge").classList.contains("dragging")) positionDrawer(); });
+    requestAnimationFrame(() => { queued = false; positionDrawer(); });
   }).observe($("grid"));
 }
 

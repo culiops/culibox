@@ -65,6 +65,7 @@ function dockNum(v, dflt) {
 //   dockShare  stored share of avail for the dock, or null: the width that follows the window (above)
 //   treeShare  stored share of the dock for the explorer, or null: the explorer keeps its own px (treePx), so a wider dock is
 //              a wider editor
+//   explorerPx the explorer's width in px as the user dragged it, or null; it wins over treeShare (the older way it was stored)
 //   treePx     the tree-only dock's stored width (dockTreeLayout), or null: the explorer stays as wide as it was
 //              before the file opened
 //   explorer   "open" | "folded" as the user chose, else null (see the header)
@@ -99,7 +100,7 @@ function dockLayout(o) {
 
   if (dockW >= unfoldAt) {
     const share = dockNum(a.treeShare, null) === null ? ownTree : dockW * a.treeShare;
-    const split = dockSplit(dockW, Math.round(share), a);
+    const split = dockSplit(dockW, Math.round(dockNum(a.explorerPx, share)), a);
     return { dockW, treeW: split.treeW, editorW: split.editorW, treeFolded: split.treeFolded, full: false };
   }
   if (a.treeOpen === true) {
@@ -146,9 +147,10 @@ function dockTreeLayout(o) {
 // nothing, so there is no dock width to decide, only how that width divides.
 //   width      the pane area's width; a fraction is floored
 //   treeShare  stored share of it for the explorer, or null for the default
+//   explorerPx its width in px as the user dragged it, or null; it wins over treeShare
 //   explorer   "open" | "folded" as the user chose, else null
 //   treeOpen   true when the user opened the explorer from its strip
-// -> {treeW, editorW, treeFolded}, divided as dockSplit says; a share that was never dragged (null) is at most
+// -> {treeW, editorW, treeFolded}, divided as dockSplit says; a width that was never dragged is at most
 // DOCK_FULL_TREE_MAX. A width that does not hold both at their floors folds the explorer to the strip; treeOpen then opens it at its minimum however short the editor is left, because in Full mode there is
 // nothing left to give.
 function dockFullLayout(o) {
@@ -158,7 +160,7 @@ function dockFullLayout(o) {
   if (width >= F.tree + F.split + F.editor) {
     const dragged = typeof a.treeShare === "number" && Number.isFinite(a.treeShare);
     const share = dragged ? Math.round(width * a.treeShare) : Math.min(Math.round(width * DOCK_TREE_DEFAULT), DOCK_FULL_TREE_MAX);
-    return dockSplit(width, share, a);
+    return dockSplit(width, Math.round(dockNum(a.explorerPx, share)), a);
   }
   if (a.treeOpen === true) return { treeW: F.tree, editorW: Math.max(0, width - F.tree - F.split), treeFolded: false };
   return { treeW: F.strip, editorW: Math.max(0, width - F.strip), treeFolded: true };
