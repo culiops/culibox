@@ -392,7 +392,7 @@ test("failed: the error line, the terminal hint with the command and a Copy, and
   assert.strictEqual(b.querySelector(".img-err").textContent, "FAIL: no space left");
   assert.strictEqual(b.querySelector(".img-hint").textContent, "Run it in a terminal to see every step: culibox box setupCopy", "Copy sits beside the command");
   assert.strictEqual(b.querySelector(".img-hint code").textContent, "culibox box setup");
-  assert.deepStrictEqual(labels(slot), ["Copy", "Close"]);
+  assert.deepStrictEqual(labels(slot), ["Close", "Copy"], "Close is the row's action; Copy is under it, beside the command");
   btn(slot, "Copy").click();
   assert.deepStrictEqual(box.copied, ["culibox box setup"]);
 });

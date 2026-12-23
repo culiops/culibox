@@ -159,6 +159,7 @@ function pageClosed(dlg) {
   paintPageLinks("");
   if (typeof paintStoreBanner === "function") paintStoreBanner();
   if (typeof attnChipSync === "function") attnChipSync(true);
+  if (typeof seenLooked === "function") seenLooked(); // the panes are on screen again: what they show counts as looked at
   if (typeof dockWatchSync === "function") dockWatchSync(); // the dock is on screen again
   if (typeof editorSyncSync === "function") editorSyncSync(); // and its file is asked about again
   if (typeof reviewAllSync === "function") reviewAllSync(); // and the All changes tab makes its section editors again
