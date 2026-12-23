@@ -175,6 +175,36 @@ func (s *Store) MoveHostChats(ctx context.Context, only []string, h MoveHooks) (
 	return m.res, err
 }
 
+// StillLeft is which of names, as earlier results listed them in Taken, a new
+// full run cannot say again although they are still there: the side and history
+// folders of chats whose .jsonl has moved. Every other name such a run finds, and
+// says, itself.
+func (s *Store) StillLeft(names []string) ([]string, error) {
+	cr, err := s.openAccountClaude(BoxAccount)
+	if err != nil || cr == nil {
+		return nil, err
+	}
+	defer cr.Close()
+	var left []string
+	for _, n := range names {
+		slug, id, ok := strings.Cut(n, "/")
+		if !ok || !chatIDRe.MatchString(id) {
+			continue
+		}
+		rel := filepath.Join(projectsDir, slug, id)
+		if slug == historyDir {
+			rel = filepath.Join(historyDir, id)
+		}
+		switch _, err := cr.Lstat(rel); {
+		case err == nil:
+			left = append(left, n)
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, err
+		}
+	}
+	return left, nil
+}
+
 type chatMover struct {
 	s    *Store
 	ctx  context.Context

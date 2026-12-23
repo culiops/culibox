@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -462,6 +463,36 @@ func TestMoveMergesASideFolder(t *testing.T) {
 		t.Fatalf("default folder = %q", got)
 	}
 	m.wantTotal()
+}
+
+// StillLeft keeps the names a later run cannot say again: folders of chats that
+// moved. Any other name a full run says itself.
+func TestStillLeft(t *testing.T) {
+	m := newMover(t)
+	m.chat("-p", chatA)
+	writeNote(t, filepath.Join(m.dst, "projects/-p/"+chatA+"/tool-results/r.txt"), "something else")
+	writeNote(t, filepath.Join(m.dst, "file-history/"+chatA+"/f@v1"), "something else")
+	r := m.run()
+	side, hist := "-p/"+chatA, "file-history/"+chatA
+	wantCounts(t, r, 1, 0, side, hist)
+	writeNote(t, filepath.Join(m.src, "projects/-p/"+chatB+".jsonl"), "x")
+	names := append(slices.Clone(r.Taken), "projects", "-p", "-p/"+chatB+".jsonl", "-p/"+chatC, "-gone/"+chatA, "../"+chatA, "")
+	left := func(want ...string) {
+		t.Helper()
+		got, err := m.s.StillLeft(names)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("left = %q, %v; want %q", got, err, want)
+		}
+	}
+	left(side, hist)
+	if err := os.RemoveAll(filepath.Join(m.src, "file-history", chatA)); err != nil {
+		t.Fatal(err)
+	}
+	left(side)
+	if err := os.RemoveAll(m.src); err != nil {
+		t.Fatal(err)
+	}
+	left()
 }
 
 func TestMoveTakenIsCapped(t *testing.T) {

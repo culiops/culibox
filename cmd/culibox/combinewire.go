@@ -313,7 +313,7 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 	live := c.live(account.BoxAccount)
 	res, err := c.st.MoveHostChats(ctx, nil, c.hooks())
 	if ctx.Err() != nil {
-		c.save(was.Done && res.Waiting == 0, res, nil)
+		c.save(was.Done && res.Waiting == 0, res, nil, false)
 		return false
 	}
 	c.resMu.Lock()
@@ -331,7 +331,7 @@ func (c *combiner) run(ctx context.Context) (again bool) {
 		c.told("reading the kept folders", kerr) // what was read is named; it holds nothing up
 	}
 	again = failed || res.Waiting > 0 || live
-	if !c.save(!again && c.notesLeft == 0, res, aside) {
+	if !c.save(!again && c.notesLeft == 0, res, aside, !failed) {
 		failed = true
 		return true
 	}
@@ -407,13 +407,13 @@ func (c *combiner) moveNow(ctx context.Context, sid string) error {
 	}
 	res, err := c.st.MoveHostChats(ctx, []string{sid}, c.hooks())
 	if len(res.Taken) > 0 || res.Chats > 0 {
-		// Only this call names them: the worker does not see that chat again.
+		// A folder of a chat that moved is named by this call only.
 		c.resMu.Lock()
 		c.countLocked(res.Taken)
 		c.resMu.Unlock()
 	}
-	if res.Chats > 0 {
-		c.wake() // fewer chats wait now
+	if res.Chats > 0 || len(res.Taken) > 0 {
+		c.wake() // fewer chats wait now; and a look under way has not seen the names
 	}
 	if err == nil && res.Blocked == account.BlockedUsageData {
 		return account.ErrUsageData
@@ -422,11 +422,12 @@ func (c *combiner) moveNow(ctx context.Context, sid string) error {
 }
 
 // save adds a run to the record and, when its counts changed, writes one audit
-// row with them. False when the record could not be written.
-func (c *combiner) save(done bool, run account.CombineResult, aside []string) bool {
+// row with them. full says that the run saw every chat. False when the record
+// could not be written.
+func (c *combiner) save(done bool, run account.CombineResult, aside []string, full bool) bool {
 	c.resMu.Lock()
 	defer c.resMu.Unlock()
-	next := c.merged(run, aside)
+	next := c.merged(run, aside, full)
 	if counts := combineCounts(done, next); counts != c.audited {
 		// The chats have moved: a row that cannot be written undoes nothing, and
 		// the next run writes it.
@@ -434,15 +435,22 @@ func (c *combiner) save(done bool, run account.CombineResult, aside []string) bo
 			c.audited = counts
 		}
 	}
-	return c.saveLocked(done, run, aside)
+	return c.saveLocked(done, next)
 }
 
 // merged is the record with one more run: chats add up (unsaved, not run's),
-// what waits and why is the last run's, and a name once said stays.
-func (c *combiner) merged(run account.CombineResult, aside []string) account.CombineResult {
+// what waits and why is the last run's, and so are the names of what stays when
+// the run was full, with those only an earlier run could say. After any other run
+// a name once said stays.
+func (c *combiner) merged(run account.CombineResult, aside []string, full bool) account.CombineResult {
 	r := c.st.Personal().Result
 	r.Chats += c.unsaved
 	r.Waiting, r.Blocked, r.NotesLeft = run.Waiting, run.Blocked, c.notesLeft
+	if full {
+		if left, err := c.st.StillLeft(r.Taken); !c.told("looking at what stays", err) {
+			r.Taken = left
+		}
+	}
 	r.Taken = addNames(r.Taken, run.Taken)
 	r.KeptAside = addNames(r.KeptAside, aside)
 	return r
@@ -452,11 +460,11 @@ func (c *combiner) merged(run account.CombineResult, aside []string) account.Com
 // run said.
 func (c *combiner) countLocked(taken []string) {
 	p := c.st.Personal()
-	c.saveLocked(p.Done, account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked, Taken: taken}, nil)
+	c.saveLocked(p.Done, c.merged(account.CombineResult{Waiting: p.Result.Waiting, Blocked: p.Result.Blocked, Taken: taken}, nil, false))
 }
 
-func (c *combiner) saveLocked(done bool, run account.CombineResult, aside []string) bool {
-	p, r := c.st.Personal(), c.merged(run, aside)
+func (c *combiner) saveLocked(done bool, r account.CombineResult) bool {
+	p := c.st.Personal()
 	if p.Done == done && p.Result.Chats == r.Chats && p.Result.Waiting == r.Waiting && p.Result.Blocked == r.Blocked && p.Result.NotesLeft == r.NotesLeft &&
 		slices.Equal(p.Result.Taken, r.Taken) && slices.Equal(p.Result.KeptAside, r.KeptAside) {
 		return !c.told("saving the result", nil)

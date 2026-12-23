@@ -1011,15 +1011,20 @@ func TestCombineMergesResults(t *testing.T) {
 	}
 	p.c.saveEvery = 0
 	p.c.unsaved = 2
-	p.c.save(false, account.CombineResult{Waiting: 3, Blocked: account.BlockedUsageData, Taken: []string{"z", "b"}}, []string{"web"})
+	p.c.save(false, account.CombineResult{Waiting: 3, Blocked: account.BlockedUsageData, Taken: []string{"z", "b"}}, []string{"web"}, true)
 	if r := p.st.Personal().Result; r.Waiting != 3 || r.Blocked != account.BlockedUsageData {
 		t.Fatalf("%+v", r)
 	}
 	p.c.unsaved = 1
-	p.c.save(true, account.CombineResult{Taken: []string{"a", "b"}}, []string{"api"})
+	// Cut off: it did not see every name, so the ones said before stay.
+	p.c.save(false, account.CombineResult{Taken: []string{"a"}}, nil, false)
+	if r := p.st.Personal().Result; !slices.Equal(r.Taken, []string{"a", "b", "z"}) {
+		t.Fatalf("after a run that was cut off: %q", r.Taken)
+	}
+	p.c.save(true, account.CombineResult{Taken: []string{"a", "b"}}, []string{"api"}, true)
 	r := p.st.Personal().Result
 	r.At = time.Time{}
-	want := account.CombineResult{Chats: 3, Taken: []string{"a", "b", "z"}, KeptAside: []string{"api", "web"}, InheritOff: true}
+	want := account.CombineResult{Chats: 3, Taken: []string{"a", "b"}, KeptAside: []string{"api", "web"}, InheritOff: true}
 	if !reflect.DeepEqual(r, want) || !p.st.Personal().Done {
 		t.Fatalf("%+v", r)
 	}
@@ -1027,7 +1032,7 @@ func TestCombineMergesResults(t *testing.T) {
 	for i := range 2 * combineNamesMax {
 		many = append(many, fmt.Sprintf("n%03d", i))
 	}
-	p.c.save(true, account.CombineResult{Taken: many}, nil)
+	p.c.save(true, account.CombineResult{Taken: many}, nil, true)
 	if n := len(p.st.Personal().Result.Taken); n != combineNamesMax {
 		t.Fatalf("%d names kept", n)
 	}
@@ -1047,6 +1052,71 @@ func TestCombineMergesResults(t *testing.T) {
 	if n := p.st.Personal().Result.Chats; n != 5 {
 		t.Fatalf("chats = %d, want 5", n)
 	}
+}
+
+// The line names what is still in the old folder: a clash the person cleared goes
+// at the next look, also after a restart. A side folder of a chat that moved is
+// seen by no later run, so it is named for as long as it is there.
+func TestCombineForgetsWhatIsGone(t *testing.T) {
+	d := newCombineData(t)
+	d.put(t, filepath.Join(d.home, ".claude", "projects", slug, sidA, "subagents", "agent-1.jsonl"), "someone else's\n")
+	d.put(t, filepath.Join(d.home, ".claude", "projects", slug, sidB+".jsonl"), "someone else's\n")
+	p := d.open(t).start()
+	taken := func(what string, want ...string) {
+		t.Helper()
+		p.waitDone(t)
+		if r := p.st.Personal().Result; !slices.Equal(r.Taken, want) {
+			t.Fatalf("%s: taken = %q, want %q", what, r.Taken, want)
+		}
+	}
+	again := func() {
+		t.Helper()
+		p.close()
+		p = d.open(t).start()
+	}
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	side, chat := slug+"/"+sidA, slug+"/"+sidB+".jsonl"
+	taken("combined", side, chat)
+	again()
+	taken("nothing changed", side, chat)
+	if err := os.Remove(filepath.Join(d.old, "projects", chat)); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	taken("the chat is gone", side)
+	if err := os.RemoveAll(filepath.Join(d.old, "projects", side)); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	taken("all gone")
+}
+
+// A look that failed saw only part: it takes no name away.
+func TestCombineFailedLookKeepsNames(t *testing.T) {
+	d := newCombineData(t)
+	chat := slug + "/" + sidB + ".jsonl"
+	d.put(t, filepath.Join(d.home, ".claude", "projects", chat), "someone else's\n")
+	p := d.open(t).start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	p.waitDone(t)
+	p.close()
+	if err := os.Remove(filepath.Join(d.old, "projects", chat)); err != nil {
+		t.Fatal(err)
+	}
+	d.put(t, filepath.Join(d.old, "projects", slug, sidC[:35]+"9.jsonl"), usageLine(sidC, 1))
+	p = d.open(t)
+	p.sess.set(nil, errors.New("not known"))
+	p.start()
+	combineEventually(t, "a failed look", func() bool { return p.c.Status().Failed })
+	if r := p.st.Personal().Result; !slices.Equal(r.Taken, []string{chat}) {
+		t.Fatalf("taken = %q", r.Taken)
+	}
+	p.sess.set(nil, nil)
+	combineEventually(t, "the names to go", func() bool { return len(p.st.Personal().Result.Taken) == 0 })
 }
 
 // The real session manager: a session that started on claude-box keeps running
