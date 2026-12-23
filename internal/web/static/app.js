@@ -7179,7 +7179,16 @@ function spawnAddsRoot() {
 }
 function spawnWsCheckOn() { return drawerDesktop() && !!spawnWsCheck && !spawnWhere().clone; }
 // spawnWsCheckBlock: why Start waits (syncSpawnGate reads it), "" when it need not.
-function spawnWsCheckBlock() { return spawnWsCheckOn() ? wsCheckBlock(spawnWsCheck, spawnCurrentTier()) : ""; }
+// The words are the line's own (spawnFolderLine), so Start and the line under Folder never say two things.
+function spawnWsCheckBlock() { return spawnWsCheckOn() && wsCheckBlock(spawnWsCheck, spawnCurrentTier()) !== "" ? spawnFolderLine().text : ""; }
+// spawnFolderLine: the desktop's one line under Folder, from the server's answer and the page's own check (wspicker.js wsFolderLine).
+function spawnFolderLine() {
+  const own = spawnLocalRefusal();
+  return wsFolderLine({
+    check: spawnWsCheck, on: spawnWsCheckOn(), tier: own ? "box" : spawnCurrentTier(), local: own ? own.reason : "",
+    home: window.HOME_DIR || "", cwd: getCwd(),
+  });
+}
 function setSpawnWsCheck(check) {
   spawnWsCheck = check;
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
@@ -7193,7 +7202,7 @@ function setSpawnWsCheck(check) {
 function paintSpawnWsCheck() {
   const el = $("spawn-ws-check");
   if (!el) return;
-  const line = spawnWsCheckOn() ? wsCheckLine(spawnWsCheck, spawnCurrentTier()) : null;
+  const line = drawerDesktop() ? spawnFolderLine() : null;
   if (!line || line.kind === "none") {
     el.hidden = true;
     el.className = "spawn-ws-check";
@@ -8194,47 +8203,42 @@ function spawnShareLink(path) {
 function paintRuntimeWarn() {
   const seg = $("runtime-seg"), warn = $("runtime-warn");
   if (!seg || !warn) return;
-  if (drawerDesktop() && metaLoaded && !boxRuntime) {
-    // No box layer: the hidden seg holds nothing, so "cannot be boxed" below would blame a folder for a tier no session
-    // is on. The dialog's own boxes-unavailable line (syncSpawnGate) says what is true (#142). The phone is as it was.
+  // The desktop says it once, under Folder (paintSpawnWsCheck draws spawnLocalRefusal's reason there). This box is the phone's.
+  const own = drawerDesktop() ? null : spawnLocalRefusal();
+  if (!own) {
     warn.hidden = true;
     return;
   }
-  if (spawnWhere().runtime === "host") {
-    warn.hidden = true;
-    return;
+  // The check is of this folder (its answer for another one is not this warning's), and says the box VM cannot see it.
+  const chk = spawnWsCheck;
+  const unseen = !!chk && chk.path === getCwd() && !!chk.box && chk.box.code === "not_shared";
+  if (unseen && chk.vm_shared === false) {
+    // A folder listed and not applied yet (vm_pending) says so, and its link opens the list: its fix is Apply (#424 host review).
+    const pending = chk.vm_pending === true;
+    warn.textContent = "⚠ " + spawnVMWords(own.label, pending ? "pending" : "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
+    const link = spawnShareLink(pending ? "" : chk.add_root_path || chk.path);
+    if (link) warn.append(link);
+  } else {
+    warn.textContent = "⚠ " + own.label + " cannot be boxed — " + own.reason + ". Pick a project root, or choose host deliberately.";
   }
+  warn.hidden = false;
+}
+
+// spawnLocalRefusal: the page's own answer to "can a box take the folder in the field", without the server's check: {reason, label}, or
+// null when it can, on Host, or (desktop) with no box layer: the hidden seg holds nothing then, so this would blame a folder for a
+// tier no session is on, and the boxes-unavailable line (syncSpawnGate) says what is true (#142).
+function spawnLocalRefusal() {
+  if (drawerDesktop() && metaLoaded && !boxRuntime) return null;
+  if (spawnWhere().runtime === "host") return null;
   const cwd = getCwd();
+  if (!cwd) return null;
   // A cwd matching one of the depth-1 entries /api/workspaces enumerates
   // already carries the server's own boxable/reason (see workspaceOptions) —
   // prefer that over the heuristic, which knows nothing about, say, a
   // symlinked child of home the server resolved differently.
-  const known = cwd ? workspacesCache.find((w) => w.path === cwd) : null;
-  const reason = known ? (!known.boxable && known.reason) : (cwd ? unboxableCwdReason(cwd, window.HOME_DIR || "") : null);
-  if (reason) {
-    const label = known ? known.label : shortPath(cwd);
-    // The check is of this folder (its answer for another one is not this warning's), and says the box VM cannot see it.
-    const chk = spawnWsCheck;
-    const unseen = !!chk && chk.path === cwd && !!chk.box && chk.box.code === "not_shared";
-    if (unseen && spawnWsCheckOn()) {
-      // The desktop's line under the Workspace field (paintSpawnWsCheck) already says it, with its own Share this folder…: one
-      // sentence per dialog (#424, founder 2026-12-10). The phone has no such line, so this warning says it there.
-      warn.hidden = true;
-      return;
-    }
-    if (unseen && chk.vm_shared === false) {
-      // A folder listed and not applied yet (vm_pending) says so, and its link opens the list: its fix is Apply (#424 host review).
-      const pending = chk.vm_pending === true;
-      warn.textContent = "⚠ " + spawnVMWords(label, pending ? "pending" : "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
-      const link = spawnShareLink(pending ? "" : chk.add_root_path || chk.path);
-      if (link) warn.append(link);
-    } else {
-      warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
-    }
-    warn.hidden = false;
-  } else {
-    warn.hidden = true;
-  }
+  const known = workspacesCache.find((w) => w.path === cwd);
+  const reason = known ? (!known.boxable && known.reason) : unboxableCwdReason(cwd, window.HOME_DIR || "");
+  return reason ? { reason, label: known ? known.label : shortPath(cwd) } : null;
 }
 
 // openSpawnDialog preselects whatever the one-click button would have done, so
@@ -8338,6 +8342,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   onSpawnCwdChanged();
   if (spawnWsPicker) spawnWsPicker.showIdleNote();
   hideSpawnUnlock();
+  spawnOptsReset(); // Change starts closed; the gate below opens it for a field that needs filling in
   spawnPlistResetSearch(); // a fresh open starts with an empty profile filter
   spawnMCPReset(); // and no left-out MCP answer or open confirm from the last open (#409)
   spawnPanelOpen();
@@ -8347,7 +8352,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   // The reopen after Apply comes unasked, maybe while the user types elsewhere: focus the note, never a field a stray Enter submits.
   if (prefill && prefill.shared === true) $("spawn-carry-note").focus();
-  else $("sess-name").focus();
+  else spawnFocusOpen();
   spawnGateReveal(); // after the focus above, which may scroll the form back to its top
 }
 
@@ -8631,24 +8636,21 @@ function refreshEmptyState() {
   if (key !== emptyShownKey) renderGrid();
 }
 
-// paintSpawnChrome: the parts of the New session dialog whose words depend on the layout. On the desktop (frame
-// M4.1) the submit says "Start session", the footer hint is the chord as key chips and "to start", and the Name label's
+// paintSpawnChrome: the parts of the New session dialog whose words, or order, depend on the layout. On the desktop the
+// submit says "Start session" with its shortcut, the footer says why it is off (paintSpawnWhy), and the Name label's
 // "(optional)" is muted; the phone keeps "Spawn ⏎", its text hint (app.css hides it) and its one text node. The
 // desktop's label is built here, not in index.html, so the phone's markup stays what it was. Called when the dialog
-// opens (the window may have changed size since boot) and at boot.
+// opens (the window may have changed size since boot), at boot, and when the window crosses the phone edge.
 function paintSpawnChrome() {
   const desktop = drawerDesktop();
+  spawnOptsPlace(desktop);
   const go = $("spawn").querySelector('button[type="submit"]');
-  if (go && !go.disabled) go.textContent = spawnSubmitLabel(desktop);
+  if (go && go.getAttribute("aria-busy") !== "true") spawnSubmitPaint(go, desktop); // a busy one says "Starting…"
   const foot = $("spawn-foot-hint");
-  if (foot) {
-    if (desktop) {
-      const hint = spawnFootHint(IS_MAC);
-      const keys = hint.keys.map((k) => { const c = document.createElement("kbd"); c.className = "kbd"; c.textContent = k; return c; });
-      foot.replaceChildren(...keys, document.createTextNode(hint.text));
-    } else {
-      foot.textContent = shortcutHint("spawn.submit", IS_MAC) + " to spawn";
-    }
+  if (foot && !desktop) {
+    foot.textContent = shortcutHint("spawn.submit", IS_MAC) + " to spawn";
+    foot.title = "";
+    if (go) go.removeAttribute("aria-describedby");
   }
   const name = document.querySelector('#spawn-name-row > label[for="sess-name"]');
   if (name) {
@@ -8661,6 +8663,7 @@ function paintSpawnChrome() {
       name.textContent = "Name (optional)";
     }
   }
+  syncSpawnGate(); // the footer's reason and the options line are the layout's too
 }
 
 function initSpawnControl() {
@@ -8677,16 +8680,12 @@ function initSpawnControl() {
   $("spawn-replyable").onchange = () => syncSpawnExtras(false);
   $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
+  initSpawnOpts();
   paintSpawnChrome();
   // From any field of the form (it bubbles up from the first message, the name,
-  // the selects). A button keeps its own Enter. The submit handler spawns only
+  // the selects), and from Start (spawnopts.js). The submit handler spawns only
   // when the workspace field shows the directory in use.
-  $("spawn").addEventListener("keydown", (e) => {
-    if (!isSubmitHotkey(e, IS_MAC)) return;
-    if (e.target && (e.target.tagName === "BUTTON" || (e.target.closest && e.target.closest("#spawn-unlock")))) return;
-    e.preventDefault();
-    $("spawn").requestSubmit();
-  });
+  $("spawn").addEventListener("keydown", spawnSubmitKey);
 }
 
 // spawnBusy: a spawn POST is in flight. The dialog now stays open until the
@@ -8869,6 +8868,10 @@ $("spawn").addEventListener("submit", async (ev) => {
     gate = syncSpawnGate();
   }
   if (gate.blocked) {
+    if (drawerDesktop()) {
+      spawnWhyReveal(gate); // the reason is beside the button already: no second copy on the error line
+      return;
+    }
     spawnGateErr = gate.text;
     setDialogError("spawn-modal", gate.text);
     return;
@@ -8890,7 +8893,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // "Preparing…" while Start makes, uses or converts the project (the copy is measured first, up to 15 s), "Starting…" for the POST.
   const goBtn = $("spawn").querySelector('button[type="submit"]');
   const btnBusy = (label) => { if (goBtn) { goBtn.disabled = true; goBtn.classList.add("busy"); goBtn.setAttribute("aria-busy", "true"); goBtn.textContent = label; } };
-  const btnIdle = () => { if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); goBtn.textContent = spawnSubmitLabel(drawerDesktop()); } };
+  const btnIdle = () => { if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); spawnSubmitPaint(goBtn, drawerDesktop()); } };
   if (tierConvertNow()) {
     spawnBusy = true;
     btnBusy("Preparing…");
