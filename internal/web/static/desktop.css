@@ -1135,6 +1135,7 @@
   /* A tab's body: a line saying why the file is read-only (only then), the editor, and the status bar. The Monaco element is the
      dock's one shared editor: it is moved into the shown tab's .dk-ed-body and fills it (Monaco lays itself out on resize). */
   .dk-ed { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .dk-ed:focus { outline: none; } /* held only while its file loads (focusReader) */
   .dk-ed-note { flex: none; padding: 3px 10px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); font: var(--t-xs)/var(--lh-xs) var(--font-ui); overflow-wrap: anywhere; }
   .dk-ed-note[hidden], .dk-sb[hidden], .dk-vact[hidden] { display: none; }
   .dk-ed-body { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }

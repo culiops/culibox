@@ -197,7 +197,8 @@ async function newFile(o) {
   const was = {};
   const set = (k, v) => { was[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined; globalThis[k] = v; };
   set("askPrompt", async (opts) => { log.prompts.push(opts); return Array.isArray(o.name) ? o.name[Math.min(log.prompts.length, o.name.length) - 1] : o.name; });
-  set("fsNewFile", async (dir, name) => { log.creates.push([dir, name]); if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
+  set("drawerState", { sessionId: "s1" });
+  set("fsNewFile", async (dir, name) => { log.creates.push([dir, name]); if (o.dockMoves) globalThis.drawerState.sessionId = "s2"; if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
   set("fsMkdir", async (dir, name) => { log.creates.push([dir, name]); if (o.throws) throw new TypeError("Failed to fetch"); return o.reply; });
   // Rename and delete: each call is logged and answered from o.replies in turn (the last one repeats); o.throwAt is the
   // 1-based call that never completes.
@@ -230,7 +231,7 @@ test("promptNewFile: a name creates the file in the folder and opens it as a pin
   assert.deepStrictEqual(log.creates, [["/w", "notes.md"]]);
   assert.strictEqual(log.prompts[0].title, "New file");
   assert.strictEqual(log.prompts[0].body, "In /w", "the dialog says which folder the file goes into");
-  assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false }]]);
+  assert.deepStrictEqual(log.shown, [["/w/notes.md", { preview: false, view: "source" }]]);
   assert.deepStrictEqual(log.opened, []);
   assert.deepStrictEqual(log.toasts, [["Created notes.md", false]]);
 });
@@ -241,6 +242,9 @@ test("promptNewFile: the new file takes the keyboard, after the closing dialog h
   assert.deepStrictEqual([log.focusedAtOnce, log.focused], [0, 1], "a macrotask later, once");
   assert.strictEqual((await newFile({ name: "notes.md", reply: ok, docked: false })).focused, 0, "the phone has no dock");
   assert.strictEqual((await newFile({ name: "notes.md", reply: { ok: false, status: 409, data: {} } })).focused, 0, "nothing was made");
+  const moved = await newFile({ name: "notes.md", reply: ok, dockMoves: true });
+  assert.deepStrictEqual([moved.shown, moved.opened, moved.focused], [[], [], 0], "the dock is on another session by now");
+  assert.deepStrictEqual(moved.toasts, [["Created notes.md", false]]);
 });
 
 test("promptNewFile: a name that exists is the 'name already exists' toast and nothing opens", async () => {

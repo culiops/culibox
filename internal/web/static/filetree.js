@@ -954,9 +954,13 @@ async function promptMkdir(dir) {
 // promptNewFile makes an empty file in `dir` and opens it as a pinned tab of the dock, ready to be typed into (New file at the
 // top of the explorer, on its folded strip, in a folder's menu and on the phone's Files screen; a quick fix, not IDE work). The
 // dialog names the folder: those places do not all create in the same one. The server refuses a name that exists in any form, so a duplicate is told apart
-// from a bad name by its 409. The tree is read again first, so the new row is there when the tab opens.
+// from a bad name by its 409. The file opens before the tree is read again (a listing can be slow): the closing dialog gave the
+// keyboard to the agent's terminal, and what is typed next belongs in the file. A dock that went to another session meanwhile
+// is left alone, and so is that session's terminal.
 async function promptNewFile(dir) {
   if (!dir) return;
+  const dockSid = () => (typeof drawerState === "object" && drawerState ? drawerState.sessionId : null);
+  const sid = dockSid();
   const name = await askPrompt({
     title: "New file",
     body: "In " + shortPath(dir),
@@ -970,13 +974,12 @@ async function promptNewFile(dir) {
   if (res.status === 409) { showToast("Could not create: name already exists", { error: true }); return; }
   if (!res.ok) { showToast("Could not create: " + fsErrText(res), { error: true }); return; }
   showToast("Created " + name);
-  await ftLoadRoot({ fresh: true });
   const path = res.data && typeof res.data.path === "string" ? res.data.path : "";
-  if (!path) return;
   // On the phone there is no dock: the file opens where a tree row's click would.
-  if (typeof drawerShowFile === "function" && ftDocked()) {
-    if (drawerShowFile(path, { preview: false })) dockFocusShown(); // else what is typed next goes to the agent's prompt
-  } else if (typeof openFile === "function") openFile(path);
+  if (path && typeof drawerShowFile === "function" && ftDocked()) {
+    if (dockSid() === sid && drawerShowFile(path, { preview: false, view: "source" })) dockFocusShown();
+  } else if (path && typeof openFile === "function") openFile(path);
+  await ftLoadRoot({ fresh: true });
 }
 
 // ftFsTry runs one fs request of a mutation. fsPost rejects when the request never completes, which reads as a refused request

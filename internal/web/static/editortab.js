@@ -225,10 +225,12 @@ class EditorTab {
     this.seg = null;            // the Code | Changes toggle in the bar (Preview | Source | Changes for markdown): {el, preview, code, changes}
     this.earlyText = null;      // a markdown file's read text while Monaco is still loading (editorMdEarly), else null
     this.md = null;             // editormd.js: a markdown file's view and its Preview pane ({view, pane, text, timer, sub, top, live})
+    if (o.view === "source" && editorMdIs(this)) editorMdOf(this).view = "source"; // a new, empty markdown file is there to be written
     this.img = null;            // imagediff.js: an image's Image | Changes toggle and its comparer ({seg, on, view}), built with the bar
 
     this.el = document.createElement("div");
     this.el.className = "tab-body dk-ed";
+    this.el.tabIndex = -1; // focusReader's place for the keyboard while the file loads; no Tab stop
     this.altEl = document.createElement("div"); // the one-line note over a file opened from another checkout
     this.altEl.className = "viewer-altnote";
     this.altEl.hidden = true;
@@ -711,8 +713,11 @@ class EditorTab {
     if (this.inner) { this.inner.focusReader(); return; }
     if (this.diff) { this.diff.diff.getModifiedEditor().focus(); return; }
     if (editorMdUp(this)) { this.md.pane.focus({ preventScroll: true }); return; }
-    if (this.attached && dockEditorOwner === this && dockEditor) dockEditor.focus();
-    else this.wantFocus = true;
+    if (this.attached && dockEditorOwner === this && dockEditor) { dockEditor.focus(); return; }
+    this.wantFocus = true;
+    // Off the terminal at once: what is typed before the file is up must not reach the agent, and takeWantedFocus leaves a
+    // terminal that has the keyboard alone.
+    if (this.attached) this.el.focus({ preventScroll: true });
   }
 
   dispose() {
