@@ -717,7 +717,7 @@ func (c *cameHome) whyNotBack(cl config.Clone, b web.CameHomeDelete, sum session
 	what := ref + " is not in " + cl.Profile + "'s copy any more."
 	none := " The work is not in any copy."
 	if slices.Contains(sum.Home, ref) || c.hostHasBranch(cl.Of, b.Branch) {
-		what = ref + " came home at an older commit."
+		what = ref + " came home at another commit."
 		none = " The deleted one (" + b.Tip[:min(len(b.Tip), 7)] + ") is not in any copy."
 	}
 	gone, others := c.copiesAfter(cl, b)

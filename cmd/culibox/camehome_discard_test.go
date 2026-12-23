@@ -557,7 +557,7 @@ func TestCameHomeBringBackOfAnOlderCommitSaysSo(t *testing.T) {
 			d.git(t, "branch", "-f", "box/w", older)
 		}
 		v := d.bringBackRun(t, "cl", w, run)
-		if want := "box/w came home at an older commit. The deleted one (" + short + ") is not in any copy."; last(v) != want || v.Last.Back != "w" {
+		if want := "box/w came home at another commit. The deleted one (" + short + ") is not in any copy."; last(v) != want || v.Last.Back != "w" {
 			t.Fatalf("%s: %q", name, last(v))
 		}
 		if len(d.listed(t)) != 1 {
@@ -573,7 +573,7 @@ func TestCameHomeBringBackOfAnOlderCommitSaysSo(t *testing.T) {
 		writeDeletedList(t, d.c.hooks.dataDir, d.repo, e)
 		return came()
 	})
-	if want := "box/w came home at an older commit. Press Bring it back again to try the other copy."; last(v) != want {
+	if want := "box/w came home at another commit. Press Bring it back again to try the other copy."; last(v) != want {
 		t.Fatalf("other copy: %q", last(v))
 	}
 }
