@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -164,6 +165,45 @@ func (s *Service) inBoxState(root string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// followOwn reports whether root is the person's own ~/.claude/projects and a
+// link that may be read through: people keep that folder on another disk or in
+// a dotfiles repo. No other root is followed when it is a link, least of all
+// one an account or a box writes, which could point the pass anywhere. Nor is
+// the own link when it leads into, or around, what another root reads (its
+// transcripts would count twice) or the boxes' folders.
+func (s *Service) followOwn(root string, roots []string) bool {
+	if s.home == "" || s.home == "." || filepath.Clean(root) != filepath.Join(s.home, ".claude", "projects") || !isLink(root) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	others := []string{s.boxState}
+	for _, r := range roots {
+		// A box's path is not resolved (it chose the links in it), and a root
+		// that is a link is not read.
+		if filepath.Clean(r) != filepath.Clean(root) && !s.inBoxState(r) && !isLink(r) {
+			others = append(others, r)
+		}
+	}
+	for _, r := range others {
+		if r == "" {
+			continue
+		}
+		// Case-folded: on a disk that ignores case two spellings are one folder.
+		if o, err := filepath.EvalSymlinks(r); err == nil && (within(o, real, true) || within(real, o, true)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLink(p string) bool {
+	fi, err := os.Lstat(filepath.Clean(p))
+	return err == nil && fi.Mode()&fs.ModeSymlink != 0
+}
+
 // Ingest runs one full pass over all roots. It is serialized: a call made while
 // another pass is running, or Paused, returns ErrIngestBusy immediately rather than racing it
 // (which would double-count — see ErrIngestBusy). Concurrent READS are unaffected
@@ -195,18 +235,26 @@ func (s *Service) Ingest() (IngestStats, error) {
 	// Roots are glob patterns, expanded on every pass so an agent account or box
 	// created after startup is ingested without a restart. A literal path is a
 	// pattern that matches itself.
+	var roots []string
 	for _, pat := range s.roots {
 		matches, err := filepath.Glob(pat)
 		if err != nil { // malformed pattern: treat as a literal path
 			matches = []string{pat}
 		}
-		for _, root := range matches {
-			if s.inBoxState(root) {
-				ingestBoxRoot(s.store, s.boxState, root, s.classify, &st)
-				continue
-			}
-			ingestRoot(s.store, root, s.classify, &st)
+		roots = append(roots, matches...)
+	}
+	for _, root := range roots {
+		if s.inBoxState(root) {
+			ingestBoxRoot(s.store, s.boxState, root, s.classify, &st)
+			continue
 		}
+		if s.followOwn(root, roots) {
+			// A trailing slash makes the walk start at the folder the link leads
+			// to (POSIX path resolution, Linux and macOS alike). The paths under
+			// it, which are the store keys, stay as root is spelled.
+			root += string(filepath.Separator)
+		}
+		ingestRoot(s.store, root, s.classify, &st)
 	}
 	s.resolvePending()
 	s.refreshCosts()
