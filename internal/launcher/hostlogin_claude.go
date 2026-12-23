@@ -7,6 +7,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,19 +31,29 @@ const (
 	HostLoginUsable HostLogin = "usable"
 	HostLoginEnded  HostLogin = "ended"
 	// HostLoginUnknown: no answer (missing, failing or slow). Treated as before
-	// the check existed: the session starts without the box token.
+	// the check existed: the session starts without the box token. It is never
+	// kept: the next one who asks starts a check, or joins the one that runs.
 	HostLoginUnknown HostLogin = "unknown"
 )
 
 const (
-	loginStatusTimeout = 3 * time.Second
-	loginStatusTTL     = time.Minute
-	loginStatusMax     = 64 << 10
+	loginStatusTTL = time.Minute
+	loginStatusMax = 64 << 10
 
-	// A Host session with bindings is built twice in one spawn: the second
-	// build takes the first one's answer.
+	// loginReuseTTL is how old an answer a session start may use, from when its
+	// check began: a Host session with bindings is built twice in one spawn, and
+	// a retry right after a slow check gets that check's answer. Never older:
+	// the person can have signed in again since.
 	loginReuseTTL = 10 * time.Second
 	loginReuseMax = 32
+)
+
+var ( // a test lowers them
+	// loginStatusTimeout is how long a session start waits for the check.
+	loginStatusTimeout = 3 * time.Second
+	// loginCheckLimit is how long a check may run. A longer one's answer would
+	// be too old for any start.
+	loginCheckLimit = loginReuseTTL
 )
 
 // HasLoginStatus is the capability "`<bin> auth status --json` says whether the
@@ -115,21 +126,15 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string)
 }
 
 // spawnLogin is the check for a spawn: the answer of the same command and env
-// from a few seconds ago, else a new run. Two spawns that ask at once both run
-// it.
+// from a few seconds ago, else that of a run, for which it waits
+// loginStatusTimeout at most.
 func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string) HostLogin {
 	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
 		return HostLoginUnknown
 	}
 	envs := envSlice(env)
-	key := loginKey(argv, envs)
-	if answer, ok := l.recent.get(key); ok {
-		return answer
-	}
-	answer := l.hostLogin(argv, envs)
-	l.recent.put(key, answer)
-	return answer
+	return l.recent.ask(loginKey(argv, envs), func() HostLogin { return l.hostLogin(argv, envs) })
 }
 
 // hostLogin runs a composed check. It runs in the home folder, never the
@@ -142,7 +147,7 @@ func (l *AgentLauncher) hostLogin(argv, env []string) HostLogin {
 	if err != nil {
 		return HostLoginUnknown
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), loginStatusTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), loginCheckLimit)
 	defer cancel()
 	out := &headBuffer{max: loginStatusMax}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -198,29 +203,34 @@ func parseHostLogin(out []byte) HostLogin {
 // loginCache is DefaultHostLogin's last answer and the run in flight.
 type loginCache struct {
 	mu      sync.Mutex
-	answer  HostLogin
+	answer  HostLogin // usable or ended; "" when there never was one
 	at      time.Time
 	running chan struct{} // closed when the run ends; nil when none runs
 }
 
-// DefaultHostLogin is the default account's Host sign-in, for the UI: one run
-// at a time, its answer kept for a minute. A caller whose ctx ends first gets
-// HostLoginUnknown; the run goes on and fills the cache.
-func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) HostLogin {
+// DefaultHostLogin is the default account's Host sign-in, for the UI, never for
+// a session start: one run at a time, its answer kept for a minute. A caller
+// whose ctx ends first gets the last answer there was and checking true: the run
+// goes on, and asking again soon gives its answer. A run without an answer
+// changes nothing. HostLoginUnknown is said only when there never was one.
+func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin, checking bool) {
 	c := &l.login
 	c.mu.Lock()
-	if c.answer != "" && time.Since(c.at) < loginStatusTTL {
+	if c.answer != "" && younger(c.at, loginStatusTTL) {
 		defer c.mu.Unlock()
-		return c.answer
+		return c.answer, false
 	}
 	done := c.running
 	if done == nil {
 		done = make(chan struct{})
 		c.running = done
+		began := time.Now()
 		go func() {
 			answer := l.askDefaultLogin()
 			c.mu.Lock()
-			c.answer, c.at, c.running = answer, time.Now(), nil
+			if c.running = nil; answer != HostLoginUnknown {
+				c.answer, c.at = answer, began
+			}
 			c.mu.Unlock()
 			close(done)
 		}()
@@ -228,12 +238,12 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) HostLogin {
 	c.mu.Unlock()
 	select {
 	case <-done:
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.answer
 	case <-ctx.Done():
-		return HostLoginUnknown
+		checking = true
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return cmp.Or(c.answer, HostLoginUnknown), checking
 }
 
 // askDefaultLogin asks the first agent that can answer, with the env a Host
@@ -264,16 +274,24 @@ func (l *AgentLauncher) askDefaultLogin() HostLogin {
 	return l.hostLogin(argv, envSlice(env))
 }
 
-// recentLogins are spawnLogin's last answers. A key is a digest: the env holds
-// secrets and is never kept.
+// recentLogins are spawnLogin's last answers and the runs in flight. A key is a
+// digest: the env holds secrets and is never kept.
 type recentLogins struct {
 	mu      sync.Mutex
 	answers map[[sha256.Size]byte]recentLogin
+	running map[[sha256.Size]byte]*loginRun
 }
 
 type recentLogin struct {
-	answer HostLogin
+	answer HostLogin // usable or ended
+	at     time.Time // when its check began
+}
+
+// loginRun is one check in flight. answer is set before done is closed.
+type loginRun struct {
 	at     time.Time
+	done   chan struct{}
+	answer HostLogin
 }
 
 // loginKey is a digest of one command and env (sorted, as envSlice gives it).
@@ -288,29 +306,65 @@ func loginKey(argv, env []string) [sha256.Size]byte {
 	return [sha256.Size]byte(h.Sum(nil))
 }
 
-func (r *recentLogins) get(key [sha256.Size]byte) (HostLogin, bool) {
+// younger reports whether at is less than d ago, by the clock on the wall too:
+// the monotonic one can stand still while the machine sleeps. A time in the
+// wall clock's future is not.
+func younger(at time.Time, d time.Duration) bool {
+	wall := time.Now().Round(0).Sub(at.Round(0))
+	return time.Since(at) < d && wall >= 0 && wall < d
+}
+
+// ask is the answer for key: a recent one, else that of run, waited for
+// loginStatusTimeout at most. One run per key goes at a time, and it goes on
+// when nobody waits, so the next one who asks can have its answer.
+func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogin {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	a, ok := r.answers[key]
-	if !ok || time.Since(a.at) >= loginReuseTTL {
-		return "", false
+	if a, ok := r.answers[key]; ok && younger(a.at, loginReuseTTL) {
+		r.mu.Unlock()
+		return a.answer
 	}
-	return a.answer, true
+	c := r.running[key]
+	if c == nil {
+		c = &loginRun{at: time.Now(), done: make(chan struct{}), answer: HostLoginUnknown}
+		if r.running == nil {
+			r.running = map[[sha256.Size]byte]*loginRun{}
+		}
+		r.running[key] = c
+		go func() {
+			answer := run()
+			r.mu.Lock()
+			delete(r.running, key)
+			if answer != HostLoginUnknown && younger(c.at, loginReuseTTL) {
+				r.put(key, answer, c.at)
+				c.answer = answer
+			}
+			r.mu.Unlock()
+			close(c.done)
+		}()
+	}
+	r.mu.Unlock()
+	wait := time.NewTimer(loginStatusTimeout)
+	defer wait.Stop()
+	select {
+	case <-c.done:
+		return c.answer
+	case <-wait.C:
+		return HostLoginUnknown
+	}
 }
 
 // put keeps at most loginReuseMax answers: the old ones go first, and all of
-// them when none is old, which only costs a new check.
-func (r *recentLogins) put(key [sha256.Size]byte, answer HostLogin) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// them when none is old, which only costs a new check. at is when the check
+// began. The caller holds mu.
+func (r *recentLogins) put(key [sha256.Size]byte, answer HostLogin, at time.Time) {
 	if r.answers == nil {
 		r.answers = map[[sha256.Size]byte]recentLogin{}
 	}
 	if len(r.answers) >= loginReuseMax {
-		maps.DeleteFunc(r.answers, func(_ [sha256.Size]byte, a recentLogin) bool { return time.Since(a.at) >= loginReuseTTL })
+		maps.DeleteFunc(r.answers, func(_ [sha256.Size]byte, a recentLogin) bool { return !younger(a.at, loginReuseTTL) })
 	}
 	if len(r.answers) >= loginReuseMax {
 		clear(r.answers)
 	}
-	r.answers[key] = recentLogin{answer, time.Now()}
+	r.answers[key] = recentLogin{answer, at}
 }

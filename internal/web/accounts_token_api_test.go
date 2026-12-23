@@ -339,12 +339,12 @@ func TestAccountsViewHostLogin(t *testing.T) {
 	s.AccountTokenPresence = func(account.Account) (secretchain.Presence, error) { return secretchain.Present, nil }
 	answer, asked := launcher.HostLoginEnded, 0
 	var wait time.Duration
-	s.HostLogin = func(ctx context.Context) launcher.HostLogin {
+	s.HostLogin = func(ctx context.Context) (launcher.HostLogin, bool) {
 		asked++
 		if d, ok := ctx.Deadline(); ok {
 			wait = time.Until(d)
 		}
-		return answer
+		return answer, false
 	}
 	doJSON(t, s.handleAccounts, "POST", "/api/accounts", `{"name":"work","provider":"claude","token_secret":"ACCT_WORK_TOKEN"}`)
 	rows := func() []map[string]any {
@@ -369,6 +369,9 @@ func TestAccountsViewHostLogin(t *testing.T) {
 		if list[0]["host_login"] != string(a) || list[0]["login_state"] != "token" {
 			t.Fatalf("default = %v, want host_login %s", list[0], a)
 		}
+		if _, ok := list[0]["host_login_checking"]; ok {
+			t.Fatalf("no check runs, yet the row says so: %v", list[0])
+		}
 		if _, ok := list[1]["host_login"]; ok {
 			t.Fatalf("a named account has host_login: %v", list[1])
 		}
@@ -377,16 +380,17 @@ func TestAccountsViewHostLogin(t *testing.T) {
 		t.Fatalf("hostLoginWait = %v, the check was given %v; want 300ms", hostLoginWait, wait)
 	}
 
-	// A check still running: the page gets its answer anyway.
-	s.HostLogin = func(ctx context.Context) launcher.HostLogin {
+	// A check still running: the list does not wait for it, gives the last answer
+	// and says that a check runs.
+	s.HostLogin = func(ctx context.Context) (launcher.HostLogin, bool) {
 		select {
 		case <-ctx.Done():
-			return launcher.HostLoginUnknown
+			return launcher.HostLoginEnded, true
 		case <-time.After(10 * time.Second):
-			return launcher.HostLoginUsable
+			return launcher.HostLoginUsable, false
 		}
 	}
-	if list = rows(); list[0]["host_login"] != "unknown" {
+	if list = rows(); list[0]["host_login"] != "ended" || list[0]["host_login_checking"] != true {
 		t.Fatalf("slow check: %v", list[0])
 	}
 

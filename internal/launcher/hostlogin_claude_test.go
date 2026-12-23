@@ -205,11 +205,13 @@ func TestBuildHostDefaultReadsTheAnswer(t *testing.T) {
 	}
 }
 
-// A check that hangs is cut at the limit, its children with it, and it runs in
+// A check that hangs holds a start for loginStatusTimeout. It is cut at
+// loginCheckLimit, its children with it, and it runs in
 // its own session: an interactive login shell in a background group of the
 // daemon's terminal is stopped by the kernel until the limit.
 func TestBuildHostDefaultHangingCheck(t *testing.T) {
 	hostEnv(t)
+	loginTimes(t, 400*time.Millisecond, 1200*time.Millisecond)
 	f := newFake(t, "claude", `echo '{"loggedIn": false}'; sleep 30 & echo $! > "$D/child"; echo $$ > "$D/leader"; wait`)
 	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
 	type result struct {
@@ -227,7 +229,7 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 		t.Errorf("check's session = %d, %v; want its own (%d)", sid, err, leader)
 	}
 	r := <-done
-	if took := time.Since(start); took < loginStatusTimeout || took > loginStatusTimeout+2*time.Second {
+	if took := time.Since(start); took < loginStatusTimeout || took > loginStatusTimeout+600*time.Millisecond {
 		t.Fatalf("Build took %v, want about %v", took, loginStatusTimeout)
 	}
 	if r.err != nil {
@@ -239,15 +241,109 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 	if _, _, err := l.Build(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost}); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > loginStatusTimeout+500*time.Millisecond || f.runs() != 1 {
-		t.Fatalf("two builds took %v with %d checks, want one limit and one check", took, f.runs())
+	if f.runs() != 1 {
+		t.Fatalf("%d checks for one command and env at a time, want one", f.runs())
 	}
 	child := waitPid(t, f, "child")
 	for i := 0; syscall.Kill(child, 0) == nil; i++ {
-		if i > 100 {
+		if i > 250 {
 			t.Fatalf("the check's child %d is still running", child)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// loginTimes shortens how long a start waits for the check and how long the
+// check may run.
+func loginTimes(t *testing.T, wait, limit time.Duration) {
+	t.Helper()
+	w, l := loginStatusTimeout, loginCheckLimit
+	loginStatusTimeout, loginCheckLimit = wait, limit
+	t.Cleanup(func() { loginStatusTimeout, loginCheckLimit = w, l })
+}
+
+// The first check after a reboot can take longer than a start waits. That start
+// goes on without the token, and the next one, at once, gets the real answer of
+// the same check.
+func TestBuildHostDefaultRetryAfterASlowCheck(t *testing.T) {
+	hostEnv(t)
+	loginTimes(t, 150*time.Millisecond, 20*time.Second)
+	f := newFake(t, "claude", `while [ ! -e "$D/go" ]; do sleep 0.02; done; `+sayEnded)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" {
+		t.Fatal("no answer yet: no token")
+	}
+	loginStatusTimeout = 15 * time.Second // the retry waits for what is left of the check
+	if err := os.WriteFile(filepath.Join(f.dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Fatal("the retry did not get the answer")
+	}
+	if f.runs() != 1 {
+		t.Fatalf("%d checks, want the first one's answer", f.runs())
+	}
+}
+
+// No answer is never kept: the next start asks again.
+func TestBuildHostDefaultUnknownIsNotKept(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", `[ -e "$D/calls2" ] && { `+sayEnded+`; }; touch "$D/calls2"; exit 1`)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" {
+		t.Fatal("unknown: no token")
+	}
+	if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || f.runs() != 2 {
+		t.Fatalf("runs = %d; the second start did not ask again", f.runs())
+	}
+}
+
+// The person signed in again: an answer counts from when its check began, so a
+// slow one that ends late hands out no token after loginReuseTTL. The clock on
+// the wall counts too: the other one can stand still while the machine sleeps.
+func TestSpawnLoginAnswerAge(t *testing.T) {
+	r := &recentLogins{}
+	key := loginKey([]string{"claude"}, nil)
+	ask := func(answer HostLogin) (HostLogin, bool) {
+		ran := false
+		got := r.ask(key, func() HostLogin { ran = true; return answer })
+		return got, ran
+	}
+	age := func(by time.Duration) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		a := r.answers[key]
+		a.at = time.Now().Round(0).Add(-by) // Round(0): the wall clock only
+		r.answers[key] = a
+	}
+	if got, ran := ask(HostLoginEnded); got != HostLoginEnded || !ran {
+		t.Fatalf("first: %q, ran %v", got, ran)
+	}
+	age(loginReuseTTL - time.Second)
+	if got, ran := ask(HostLoginUsable); got != HostLoginEnded || ran {
+		t.Fatalf("inside the window: %q, ran %v", got, ran)
+	}
+	for _, by := range []time.Duration{loginReuseTTL, time.Hour, -time.Minute} { // the last: the clock was set back
+		r.put(key, HostLoginEnded, time.Now())
+		age(by)
+		if got, ran := ask(HostLoginUsable); got != HostLoginUsable || !ran {
+			t.Fatalf("%v old: %q, ran %v; want a new check", by, got, ran)
+		}
+	}
+
+	// A check that took longer than the window has no usable answer at all.
+	r = &recentLogins{}
+	got := r.ask(key, func() HostLogin {
+		r.mu.Lock()
+		r.running[key].at = time.Now().Add(-loginReuseTTL)
+		r.mu.Unlock()
+		return HostLoginEnded
+	})
+	if got != HostLoginUnknown || len(r.answers) != 0 {
+		t.Fatalf("an answer from before the window: %q, kept %d", got, len(r.answers))
+	}
+	if loginCheckLimit > loginReuseTTL {
+		t.Fatalf("a check may run %v, past the %v its answer is good for", loginCheckLimit, loginReuseTTL)
 	}
 }
 
@@ -345,10 +441,9 @@ func TestBuildHostDefaultWhichNamesStopTheToken(t *testing.T) {
 	}
 }
 
-// A Host session with bindings builds twice: one check answers both, whatever it
-// said. Another env is another question, and an old answer is asked again.
+// A Host session with bindings builds twice: one check answers both. Another env is another question, and an old answer is asked again.
 func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
-	for name, body := range map[string]string{"usable": sayUsable, "ended": sayEnded, "unknown": `exit 1`} {
+	for name, body := range map[string]string{"usable": sayUsable, "ended": sayEnded} {
 		t.Run(name, func(t *testing.T) {
 			hostEnv(t)
 			f := newFake(t, "claude", body)
@@ -384,7 +479,7 @@ func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
 func TestRecentLoginsStaysSmall(t *testing.T) {
 	var r recentLogins
 	for i := range 5 * loginReuseMax {
-		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), HostLoginEnded)
+		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), HostLoginEnded, time.Now())
 		if len(r.answers) > loginReuseMax {
 			t.Fatalf("%d answers kept, want at most %d", len(r.answers), loginReuseMax)
 		}
@@ -521,13 +616,13 @@ func TestDefaultHostLoginCachesOneRun(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if got := l.DefaultHostLogin(context.Background()); got != HostLoginEnded {
-				t.Errorf("DefaultHostLogin = %q, want ended", got)
+			if got, checking := l.DefaultHostLogin(context.Background()); got != HostLoginEnded || checking {
+				t.Errorf("DefaultHostLogin = %q, checking %v; want ended", got, checking)
 			}
 		})
 	}
 	wg.Wait()
-	if got := l.DefaultHostLogin(context.Background()); got != HostLoginEnded || f.runs() != 1 {
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginEnded || f.runs() != 1 {
 		t.Fatalf("answer %q after %d runs, want ended after one", got, f.runs())
 	}
 	if strings.Contains(f.read("env"), "ANTHROPIC_API_KEY") {
@@ -549,11 +644,60 @@ func TestDefaultHostLoginCallerGivesUp(t *testing.T) {
 	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if got := l.DefaultHostLogin(ctx); got != HostLoginUnknown {
-		t.Fatalf("got %q, want unknown", got)
+	if got, checking := l.DefaultHostLogin(ctx); got != HostLoginUnknown || !checking {
+		t.Fatalf("got %q, checking %v; want unknown, and a check that goes on", got, checking)
 	}
-	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || f.runs() != 1 {
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || f.runs() != 1 {
 		t.Fatalf("answer %q after %d runs, want the first run's", got, f.runs())
+	}
+}
+
+// Once there was an answer, the list shows it while a newer check runs or when
+// one fails, and never holds on to "unknown".
+func TestDefaultHostLoginKeepsTheLastAnswer(t *testing.T) {
+	hostEnv(t)
+	f := newFake(t, "claude", `cat "$D/answer" 2>/dev/null; while [ -e "$D/hold" ]; do sleep 0.02; done`)
+	put := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	soon := func() (HostLogin, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		return l.DefaultHostLogin(ctx)
+	}
+	if got, checking := l.DefaultHostLogin(context.Background()); got != HostLoginUnknown || checking {
+		t.Fatalf("a check with no answer: %q, checking %v", got, checking)
+	}
+	put("answer", `{"loggedIn": false}`)
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginEnded || f.runs() != 2 {
+		t.Fatalf("unknown was kept: %q after %d runs", got, f.runs())
+	}
+	age := func() {
+		l.login.mu.Lock()
+		l.login.at = time.Now().Add(-loginStatusTTL - time.Second)
+		l.login.mu.Unlock()
+	}
+	// The person signed in again; the new check is slow.
+	age()
+	put("answer", `{"loggedIn": true}`)
+	put("hold", "")
+	if got, checking := soon(); got != HostLoginEnded || !checking {
+		t.Fatalf("while a check runs: %q, checking %v; want the last answer and a word that it runs", got, checking)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "hold")); err != nil {
+		t.Fatal(err)
+	}
+	if got, checking := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || checking || f.runs() != 3 {
+		t.Fatalf("after it: %q, checking %v, %d runs", got, checking, f.runs())
+	}
+	age()
+	put("answer", "no")
+	if got, checking := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || checking {
+		t.Fatalf("a check that failed: %q, checking %v; want the last answer", got, checking)
 	}
 }
 
@@ -572,7 +716,7 @@ func TestDefaultHostLoginPicksTheFirstClaude(t *testing.T) {
 		{Name: "a", Bin: second.bin, Base: "clean"},
 	}
 	l := New(cfgs, fakeResolver{}, nil)
-	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || second.runs()+other.runs() != 0 {
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || second.runs()+other.runs() != 0 {
 		t.Fatalf("answer %q, other runs %d", got, second.runs()+other.runs())
 	}
 	env := first.read("env")
@@ -585,7 +729,7 @@ func TestDefaultHostLoginPicksTheFirstClaude(t *testing.T) {
 		t.Fatal("base=clean got the daemon's env")
 	}
 	l = New(cfgs[:1], fakeResolver{}, nil)
-	if got := l.DefaultHostLogin(context.Background()); got != HostLoginUnknown || other.runs() != 0 {
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUnknown || other.runs() != 0 {
 		t.Fatalf("no claude agent: answer %q, runs %d", got, other.runs())
 	}
 }

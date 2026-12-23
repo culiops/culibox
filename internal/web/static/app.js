@@ -7588,6 +7588,7 @@ function syncSpawnAccount(prefillAccount) {
   const before = acctChoices(accountsCache, "").join(",");
   paintSpawnAccount(prefillAccount);
   fetchAccounts().then(() => {
+    acctLoginWatch(); // the hint reads default's login too, and its check can still run
     if (acctChoices(accountsCache, "").join(",") === before) {
       // Same names, so the select stays; but a login_state can have changed (the store locked or unlocked since the last fetch),
       // and the account hint and the reach box's Account row read it.

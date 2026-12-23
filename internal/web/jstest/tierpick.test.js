@@ -1202,8 +1202,9 @@ test("the account hint is repainted by the cards, the seg, the account select an
 
 test("syncSpawnAccount repaints the account hint after the fetch even when only an account's login_state changed", async () => {
   const names = (state) => [{ name: "default", default: true, login_state: "logged_in" }, { name: "work", login_state: state }];
-  let reaches = 0;
+  let reaches = 0, watches = 0;
   const pg = acctPage({
+    acctLoginWatch: () => { watches++; }, // the hint reads default's login, whose check can still run
     profile: { name: "claude", account: "work", box_claude_credential: "yes" },
     accountsCache: names("token"),
     renderSpawnReach: () => { reaches++; }, // the reach box's Account row reads the same login_state
@@ -1218,6 +1219,7 @@ test("syncSpawnAccount repaints the account hint after the fetch even when only 
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(pg.hint.hidden, false, "the fetch says token_locked: the hint must follow");
   assert.ok(pg.hint.textContent.startsWith("This account needs the store unlocked."));
+  assert.strictEqual(watches, 1);
   assert.strictEqual(reaches, 1, "and the reach box's Account row is drawn again from the fresh list");
   // and the reverse: unlocked elsewhere, the stale locked hint clears
   pg.ctx.fetchAccounts = async () => { pg.ctx.accountsCache = names("token"); };

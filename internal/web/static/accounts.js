@@ -348,10 +348,18 @@ let acctHeaderShown = null; // the account the header meters were last drawn for
 
 // fetchAccounts refreshes accountsCache. A failed fetch keeps the previous
 // list rather than wiping it (a transient error must not hide every account
-// from the spawn form) and reports false.
+// from the spawn form) and reports false. An answer that comes after a later
+// request's is dropped.
+let acctFetchSeq = 0;  // the last request sent
+let acctFetchSeen = 0; // the request accountsCache is from
 async function fetchAccounts() {
+  const seq = ++acctFetchSeq;
   try {
-    accountsCache = (await api("/api/accounts")) || [];
+    const list = (await api("/api/accounts")) || [];
+    if (seq > acctFetchSeen) {
+      acctFetchSeen = seq;
+      accountsCache = list;
+    }
     return true;
   } catch (_) {
     return false;
@@ -477,6 +485,59 @@ function acctLeave() {
   acctCombineGen++;
   acctCombineLost = false;
   if (!acctCombining()) acctCombineRan = false;
+  if (!acctSpawnShowing()) acctLoginStop();
+}
+
+// The sign-in check of `default` can take longer than the list waits: the server then sends its last answer with
+// host_login_checking. While the page that shows it is open the list is read again, at most ACCT_LOGIN_ASKS times (a check
+// ends within 10 s).
+const ACCT_LOGIN_ASK_MS = 1500;
+const ACCT_LOGIN_ASKS = 8;
+let acctLoginTimer = null; // set from the first wait to the last answer, so one loop runs
+let acctLoginLeft = 0;     // how many more times to ask
+let acctLoginGen = 0;      // bumped by acctLoginStop: an answer on its way does nothing
+
+// acctSpawnShowing: New session is open; its account hint reads the same answer.
+function acctSpawnShowing() {
+  const dlg = document.getElementById("spawn-modal");
+  return !!dlg && dlg.open === true;
+}
+
+function acctLoginStop() {
+  if (acctLoginTimer !== null) clearTimeout(acctLoginTimer);
+  acctLoginTimer = null;
+  acctLoginGen++;
+}
+
+// acctLoginWatch: the accounts were just read for a page that shows them. A check that runs is asked about again.
+function acctLoginWatch() {
+  acctLoginLeft = ACCT_LOGIN_ASKS;
+  if (acctLoginTimer === null) acctLoginNext();
+}
+
+function acctLoginNext() {
+  const d = accountsCache.find((a) => a.default);
+  const more = !!d && d.host_login_checking === true && acctLoginLeft > 0 && (acctShowing() || acctSpawnShowing());
+  acctLoginTimer = more ? setTimeout(acctLoginTick, ACCT_LOGIN_ASK_MS) : null;
+}
+
+async function acctLoginTick() {
+  if (!acctShowing() && !acctSpawnShowing()) { acctLoginTimer = null; return; }
+  acctLoginLeft--;
+  const gen = acctLoginGen;
+  await fetchAccounts();
+  if (gen !== acctLoginGen) return;
+  acctLoginDraw();
+  acctLoginNext();
+}
+
+// acctLoginDraw: only the words that say which login Host uses, so a token half pasted in the row, and the focus, stay.
+function acctLoginDraw() {
+  const d = accountsCache.find((a) => a.default);
+  const row = acctRowEl(ACCT_DEFAULT);
+  const said = row && Array.from(row.querySelectorAll(".acct-token-state")).find((e) => e.dataset.part === "host");
+  if (d && said) said.textContent = acctDefaultHostText(d);
+  if (acctSpawnShowing() && typeof paintSpawnAcctHint === "function") paintSpawnAcctHint();
 }
 
 // acctCombineResult: the server's line for the `default` row, while chats wait, or something was left, or this page ran it.
@@ -635,6 +696,7 @@ async function loadAccounts(rows) {
   if (rows) acctDrawRows(rows);
   else acctDraw();
   if (acctCombining()) acctCombinePoll();
+  acctLoginWatch();
 }
 
 // acctRowNow: an account's row with the quota as last polled.
@@ -835,14 +897,17 @@ function acctDeskTokenFill(a, slot) {
 
 // acctDefaultTokenFill: the default row's line once it has a box token, on the desktop page and the phone.
 function acctDefaultTokenFill(a, slot) {
-  const fill = (s) => acctDefaultTokenFill(a, s);
+  // Cancel of the paste form draws from the list as last read: a login check can have ended meanwhile.
+  const fill = (s) => acctDefaultTokenFill(accountsCache.find((x) => x.default && x.token_secret) || a, s);
   const text = (words) => {
     const t = document.createElement("span");
     t.className = "acct-token-state";
     t.textContent = words;
     return t;
   };
-  slot.append(text(acctDefaultHostText(a)), text(acctDefaultBoxesText(a)),
+  const host = text(acctDefaultHostText(a));
+  host.dataset.part = "host"; // acctLoginDraw
+  slot.append(host, text(acctDefaultBoxesText(a)),
     acctBtnGroup(acctBtn("Replace", "btn", () => {
       const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
       // A replaced token changes nothing about which account New session picks.

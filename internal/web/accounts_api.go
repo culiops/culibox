@@ -34,6 +34,9 @@ type accountView struct {
 	// works. Only on GET, and only for the default account with a token, which
 	// stands in on Host when that sign-in has ended.
 	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
+	// HostLoginChecking: a check is still running, so HostLogin is the last answer
+	// there was. Asking again soon gives the new one.
+	HostLoginChecking bool `json:"host_login_checking,omitempty"`
 	// Combine is offer | separate on the claude-box account that can be combined
 	// into default (account.Store.CombineOffer). AKA are the other names that
 	// mean this account: claude-box on a combined default.
@@ -42,7 +45,8 @@ type accountView struct {
 }
 
 // hostLoginWait is how long the accounts list waits for the sign-in check. The
-// check goes on by itself, so a later poll has the answer.
+// check goes on by itself, and the page asks again while host_login_checking is
+// true (accounts.js, acctLoginWatch).
 const hostLoginWait = 300 * time.Millisecond
 
 func (s *Server) accountView(r account.Resolved) accountView {
@@ -99,7 +103,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			v := s.accountView(a)
 			if a.IsDefault && a.TokenSecret != "" && s.HostLogin != nil {
 				ctx, cancel := context.WithTimeout(r.Context(), hostLoginWait)
-				v.HostLogin = s.HostLogin(ctx)
+				v.HostLogin, v.HostLoginChecking = s.HostLogin(ctx)
 				cancel()
 			}
 			out = append(out, v)

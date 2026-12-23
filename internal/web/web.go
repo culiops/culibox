@@ -270,9 +270,10 @@ type Server struct {
 	// (secretchain.AccountTokenSaved); nil → no time is shown.
 	AccountTokenSaved func(a account.Account) (time.Time, bool)
 	// HostLogin says whether this machine's own sign-in works, for the default
-	// account's row once it has a token. It returns when ctx ends; nil → the row
-	// says nothing about it.
-	HostLogin func(ctx context.Context) launcher.HostLogin
+	// account's row once it has a token. It returns when ctx ends, with the last
+	// answer there was and checking true while a check goes on; nil → the row says
+	// nothing about it.
+	HostLogin func(ctx context.Context) (answer launcher.HostLogin, checking bool)
 	// Combiner combines the claude-box account into default; nil → it is never
 	// offered. Never a typed nil.
 	Combiner Combiner

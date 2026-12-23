@@ -100,6 +100,111 @@ function assertQuestion(p) {
   assert.deepEqual(p.children.map((c) => (c.tag === "br" ? "br" : c.textContent)), [OFFER[0], "br", OFFER[1], "br", OFFER[2]]);
 }
 
+// --- the sign-in check of default that outlives the list's wait ---------------------------------------------------------------
+
+const USABLE = "Host: your Claude login";
+const ENDED = "Host: box token (your login has ended)";
+const PLAIN = { ...COMBINED, aka: undefined, token_secret: "ACCT_DEFAULT_TOKEN" };
+const hostPart = (p) => all(p.row("default"), ".acct-token-state").find((e) => e.dataset.part === "host");
+const hostWords = (p) => hostPart(p).textContent;
+
+test("a login check still running: the row shows the last answer, asks again and corrects itself, then stops", async () => {
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login_checking: true }] } });
+  await p.box.loadAccounts();
+  assert.equal(hostWords(p), USABLE);
+  assert.deepEqual(p.timers.map((t) => t.ms), [1500]);
+  const row = p.row("default");
+  await p.fire();
+  assert.equal(p.timers.length, 1, "still running: one more wait");
+  p.srv.accounts = [{ ...PLAIN, host_login: "ended" }];
+  await p.fire();
+  assert.equal(hostWords(p), ENDED);
+  assert.ok(p.row("default") === row, "the row is the same one: focus and a half pasted token stay");
+  assert.equal(p.timers.length, 0, "the answer is in: no more asking");
+  assert.equal(p.calls.filter((c) => c === "GET /api/accounts").length, 3);
+});
+
+test("a check that never gives an answer is asked about 8 times, and again only when the page is read anew", async () => {
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login: "unknown", host_login_checking: true }] } });
+  await p.box.loadAccounts();
+  for (let i = 0; i < 8; i++) await p.fire();
+  assert.equal(p.timers.length, 0);
+  assert.equal(p.calls.filter((c) => c === "GET /api/accounts").length, 9);
+  await p.box.loadAccounts();
+  assert.equal(p.timers.length, 1);
+});
+
+test("a failed read in between is one of the times, not the end", async () => {
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login_checking: true }] } });
+  await p.box.loadAccounts();
+  p.srv.fail["GET /api/accounts"] = "down";
+  await p.fire();
+  assert.equal(hostWords(p), USABLE);
+  assert.equal(p.timers.length, 1);
+});
+
+test("leaving Agent accounts stops the asking, and an answer on its way starts nothing", async () => {
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login_checking: true }] } });
+  await p.box.loadAccounts();
+  p.box.acctLeave();
+  assert.equal(p.timers.length, 0);
+
+  let let_go;
+  await p.box.loadAccounts();
+  p.srv.hold["GET /api/accounts"] = new Promise((r) => { let_go = r; });
+  const t = p.timers.shift();
+  const out = t.fn();
+  p.box.acctLeave();
+  let_go();
+  await out;
+  await settle();
+  assert.equal(p.timers.length, 0);
+});
+
+test("New session's hint is painted again when the check ends, and closing it stops the asking", async () => {
+  let paints = 0;
+  const p = page({ server: { accounts: [{ ...PLAIN, login_state: "token_locked", host_login_checking: true }] }, extra: { paintSpawnAcctHint: () => { paints++; } } });
+  p.els["settings-modal"].open = false;
+  const spawn = p.els["spawn-modal"] = Object.assign(new Node("dialog", p.box.document), { open: true });
+  await p.box.fetchAccounts();
+  p.box.acctLoginWatch();
+  p.srv.accounts = [{ ...PLAIN, login_state: "token_locked", host_login: "ended", host_login_checking: true }];
+  await p.fire();
+  assert.equal(paints, 1);
+  assert.equal(vm.runInContext("accountsCache[0].host_login", p.box), "ended");
+  spawn.open = false;
+  const asked = p.calls.length;
+  await p.fire();
+  assert.equal(p.calls.length, asked, "closed: nothing is asked");
+  assert.equal(p.timers.length, 0);
+});
+
+test("Cancel of an open Replace form draws the answer that came meanwhile", async () => {
+  let mounted = null;
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login_checking: true }] }, extra: { BOX_LOGIN_PROFILE: "claude", boxLoginMount: (host, opts) => { host.replaceChildren(); mounted = opts; } } });
+  await p.box.loadAccounts();
+  button(p.row("default"), "Replace").click();
+  p.srv.accounts = [{ ...PLAIN, host_login: "ended" }];
+  await p.fire();
+  assert.equal(hostPart(p), undefined, "the form is left alone");
+  mounted.onCancel();
+  assert.equal(hostWords(p), ENDED);
+});
+
+test("an accounts answer that lands after a later one is dropped", async () => {
+  const p = page({ server: { accounts: [DEFAULT] } });
+  let late;
+  p.srv.hold["GET /api/accounts"] = new Promise((r) => { late = r; });
+  const first = p.box.fetchAccounts();
+  p.srv.hold = {};
+  p.srv.accounts = [DEFAULT, WORK];
+  await p.box.fetchAccounts();
+  p.srv.accounts = [DEFAULT];
+  late();
+  assert.equal(await first, true);
+  assert.equal(vm.runInContext("accountsCache.length", p.box), 2);
+});
+
 // --- the offer -------------------------------------------------------------------------------------------------------------
 
 test("the claude-box row carries the offer, its words and its two buttons, on the desktop page and the phone", async () => {
