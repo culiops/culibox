@@ -107,6 +107,7 @@ const THIN_ALLOW = [
   [".ft-node:focus-visible", INSET + "a tree row spans the full width of the #filetree scroll container, which clips an outside ring"],
   [".ft-node.ft-sel:focus-visible", INSET + "a tree row spans the full width of the #filetree scroll container, which clips an outside ring"],
   ["#page-host > #settings-modal.as-page #pf-navlist .pfv-ni:focus-visible", INSET + "a nav row of the settings page's left list"],
+  ["#page-host > #settings-modal.as-page #pf-navlist .pfv-nh:focus-visible", INSET + "the Templates fold, a nav row of the same list"],
   ["#page-host > #settings-modal.as-page #pfv .pfv-seg button:focus-visible", INSET + "a segmented button: the group's border is the edge"],
   ["#page-host > #settings-modal.as-page #pfv .pfv-opt:focus-visible", INSET + "a menu row of the profile page's option list"],
   [".region-focus", INSET + "the F6 region cycle rings a whole region (sidebar, pane header, terminal body, drawer, page), several of them full-bleed in an overflow-clipped parent"],

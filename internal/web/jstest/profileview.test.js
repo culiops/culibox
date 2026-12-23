@@ -191,13 +191,13 @@ test("Claude login is one line for both tiers", () => {
 test("More settings summary", () => withHome(() => {
   const CLONE_VIEW = { claude: true, clone_of: "/home/you/code/work" };
   const PLAIN_VIEW = { claude: true, default_cwd: "/home/you/code/plain" };
-  // R10: the word is "Never run on Host", in the summary too.
-  assert.strictEqual(pfvMoreSummary(CLONE_VIEW, { replies: true }), "Model, effort, permissions · copy location · shared files, bring work home · CLAUDE.md imports · environment and args · Never run on Host · replies");
-  assert.strictEqual(pfvMoreSummary(PLAIN_VIEW, { replies: false }), "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host");
-  assert.strictEqual(pfvMoreSummary({ claude: false }, {}), "Command · CLAUDE.md imports · environment and args · Never run on Host");
-  assert.ok(!/never on Host/.test(pfvMoreSummary(CLONE_VIEW, { replies: true })));
+  // UI simplify U11: the names of what else is inside; the values in use are the line above it.
+  assert.strictEqual(pfvMoreSummary(CLONE_VIEW, { replies: true }), "Also: copy location, shared files, bring work home, CLAUDE.md imports, environment and args, never run on Host, replies");
+  assert.strictEqual(pfvMoreSummary(PLAIN_VIEW, { replies: false }), "Also: CLAUDE.md imports, environment and args, never run on Host");
+  assert.strictEqual(pfvMoreSummary({ claude: false }, {}), "Also: CLAUDE.md imports, environment and args, never run on Host");
+  assert.strictEqual(pfvMoreSummary(PLAIN_VIEW, { boxOnly: true }), "Also: CLAUDE.md imports, environment and args", "on, it is in the line above, never only a name");
   const more = byId(pfvReadView(WORK_INPUTS), "more");
-  assert.deepStrictEqual(more.lines, [pfvMoreSummary(CLONE_VIEW, { replies: true })]);
+  assert.deepStrictEqual(more.lines, ["model default · effort default · permissions default", pfvMoreSummary(CLONE_VIEW, { replies: true })]);
   assert.deepStrictEqual(more.rows.map((r) => [r.kind, r.name, r.scope]), [
     ["Model", "agent's default", ""], ["Effort", "agent's default", ""], ["Permissions", "default", ""],
     ["Copy location", "~/box-clones/work", "read and write"], ["Shared files", "none", ""],
@@ -211,6 +211,64 @@ test("More settings summary", () => withHome(() => {
   assert.deepStrictEqual([at("Shared files").name, at("Shared files").scope], ["CLAUDE.md", "read only"]);
   assert.strictEqual(at("Environment and args"), undefined, "listed by what is set instead");
 }));
+
+test("More settings closed says the model, effort and permissions in use, in New session's words", () => {
+  const { permModeLabel } = require("../static/spawnform.js");
+  const defs = [{ key: "permission_mode", label: "Permission mode", type: "enum", choices: ["manual", "auto", "bypassPermissions"], bins: ["claude"] }];
+  const line = (options, x) => byId(pfvReadView({ view: { name: "w", claude: true, bin: "claude", ...(x && x.view) }, doc: { name: "w", bin: "claude", options, ...(x && x.doc) }, defs: x && x.defs ? x.defs : defs }), "more").lines[0];
+  assert.strictEqual(line({ model: "claude-opus-5-6", effort: "high", permission_mode: "auto" }), "opus-5-6 · effort high · permissions " + permModeLabel("auto"));
+  assert.strictEqual(line({ effortLevel: "max" }), "model default · effort max · permissions " + permModeLabel("manual"), "unset asks first where the option can say so");
+  // Bypass is said wherever it comes from.
+  assert.match(line({ permission_mode: "bypassPermissions" }), /permissions Bypass$/);
+  assert.match(line({}, { view: { bypass_args: true } }), /permissions Bypass$/);
+  assert.match(line({}, { view: { mode_args: true } }), /permissions set by its arguments$/);
+  // The option list has not answered: a stored mode is said, an unset one is left out rather than guessed.
+  assert.match(line({ permission_mode: "bypassPermissions" }, { defs: [] }), /permissions Bypass$/);
+  assert.strictEqual(line({ model: "m" }, { defs: [] }), "m · effort default");
+  assert.strictEqual(line({}, { doc: { box_only: true } }), "model default · effort default · permissions " + permModeLabel("manual") + " · Never run on Host");
+  // A command with none of the three says the command.
+  const sh = byId(pfvReadView({ view: { name: "s", bin: "/bin/bash", claude: false }, doc: { name: "s", bin: "/bin/bash", box_only: true }, defs }), "more").lines;
+  assert.deepStrictEqual(sh, ["Command /bin/bash · Never run on Host", "Also: CLAUDE.md imports, environment and args"]);
+});
+
+// What a start runs decides (spawnform.js effectiveBypass), not what the option list lets the page look up; closed and shown say the same.
+test("More settings says Bypass whenever the project runs in it, closed and shown", () => {
+  const { CRIT_RM_COPY } = require("../static/spawnform.js");
+  const mode = (choices) => ({ key: "permission_mode", label: "Permission mode", type: "enum", choices, bins: ["claude"] });
+  const older = { key: "yolo", label: "Skip checks", type: "bool", flag: "--dangerously-skip-permissions", bins: ["claude"] };
+  const both = (view, options, defs) => {
+    const more = byId(pfvReadView({ view: { name: "w", claude: true, bin: "claude", ...view }, doc: { name: "w", bin: "claude", options }, defs }), "more");
+    const r = more.rows.find((x) => x.kind === "Permissions");
+    return [more.lines[0].split(" · permissions ")[1], r.name, r.sub];
+  };
+  const full = [mode(["manual", "auto", "bypassPermissions"]), older];
+  const marked = { options: [{ key: "yolo", type: "bool", value: true, bypass: true, label: "Skip checks" }] };
+  // 1. The arguments turn it on under a stored mode.
+  const args = both({ bypass_args: true, mode_args: true }, { permission_mode: "auto" }, full);
+  assert.deepStrictEqual(args.slice(0, 2), ["Bypass", "Bypass"]);
+  assert.ok(args[2].endsWith(CRIT_RM_COPY.args), args[2]);
+  // 2. The older option, with /api/options failed or not in yet.
+  for (const defs of [[], undefined]) {
+    const un = both({ ...marked, legacy_bypass_key: "yolo" }, { yolo: true }, defs);
+    assert.deepStrictEqual(un.slice(0, 2), ["Bypass", "Bypass"]);
+    assert.ok(un[2].endsWith(CRIT_RM_COPY.legacy("Skip checks")), un[2]);
+  }
+  // 3. The older option, with no permission_mode definition.
+  assert.deepStrictEqual(both(marked, { yolo: true }, [older]).slice(0, 2), ["Bypass", "Bypass"]);
+  // A set mode supersedes the older option, as on the server.
+  assert.deepStrictEqual(both({ ...marked, legacy_bypass_key: "yolo" }, { yolo: true, permission_mode: "auto" }, full).slice(0, 2), ["Auto", "Auto"]);
+});
+
+test("More settings before the option list has answered: what the arguments and a stored mode say, else not a guess", () => {
+  const both = (view, options) => {
+    const more = byId(pfvReadView({ view: { name: "w", claude: true, bin: "claude", ...view }, doc: { name: "w", bin: "claude", options }, defs: [] }), "more");
+    return [more.lines[0].split(" · ").slice(2).join(" · "), more.rows.find((x) => x.kind === "Permissions").name];
+  };
+  assert.deepStrictEqual(both({ mode_args: true }, {}), ["permissions set by its arguments", "set by its arguments"]);
+  assert.deepStrictEqual(both({ bypass_args: true }, {}), ["permissions Bypass", "Bypass"]);
+  assert.deepStrictEqual(both({}, { permission_mode: "auto" }), ["permissions Auto", "Auto"]);
+  assert.deepStrictEqual(both({}, {}), ["", "not read yet"]);
+});
 
 test("the CLAUDE.md imports row is drawn only for an account that brings personal config", () => withHome(() => {
   const rowOf = (inputs) => byId(pfvReadView(inputs), "more").rows.filter((r) => r.kind === "CLAUDE.md imports").map((r) => r.name);
@@ -295,7 +353,7 @@ test("a host profile with no folder says so; a shell shows its binary, not a mod
   assert.deepStrictEqual(byId(pfvDetailView(sh), "agent").lines, ["bash"]);
   const more = byId(pfvReadView(sh), "more");
   assert.deepStrictEqual(more.rows.slice(0, 1).map((r) => [r.kind, r.name]), [["Command", "/bin/bash"]], "no model or effort it does not have");
-  assert.strictEqual(more.lines[0].split(" · ")[0], "Command");
+  assert.strictEqual(more.lines[0], "Command /bin/bash", "the value in use (UI simplify U11), not only its name");
 });
 
 test("config.json profile is read-only with the note and no edit", () => {
@@ -827,6 +885,14 @@ test("More settings: an unset Permission mode reads as Manual, and as default wh
   };
   assert.deepStrictEqual(permView({ bypass_args: true, mode_args: true }), ["Bypass", "Runs every action without asking. This project's own arguments also turn Bypass on."]);
   assert.deepStrictEqual(permView({ mode_args: true }), ["set by its arguments", "This project's own arguments set the mode."]);
+});
+
+// The Duplicate dialog lists these rows as what the copy gets (profileedit.js pfvCopyList): they never say a milder mode than the one it runs in.
+test("Agent read rows: arguments that turn Bypass on are said over a stored mode, and with no mode at all", () => {
+  const rows = (options) => byId(pfvDetailView({ ...WORK_INPUTS, view: { ...WORK_INPUTS.view, bypass_args: true, mode_args: true }, defs: PM_READ_DEFS, doc: { ...WORK_INPUTS.doc, options } }), "agent").rows.map((r) => [r.kind, r.name, r.sub]);
+  const says = [["Mode", "Bypass", "Runs every action without asking. This project's own arguments also turn Bypass on."]];
+  assert.deepStrictEqual(rows({ permission_mode: "auto" }), says);
+  assert.deepStrictEqual(rows({}), says);
 });
 
 test("Agent read rows: the older bypass bool reads as Bypass only when true, with its (older form) line, and is never an Advanced row", () => {

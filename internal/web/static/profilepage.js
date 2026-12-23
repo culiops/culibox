@@ -33,7 +33,7 @@
 // page: "new" or "dup" while the New profile page is on screen instead of a profile (pfv-new.js; then there is no name, doc
 // or view, and the page is the record edits.draft); src what a copy is made from, back the profile Cancel returns to,
 // created the profile whose "Profile created" line the overview shows (createdBy "new": with its next steps, "dup": the line only).
-// moreOpen: More settings is shown (its rows), not closed to its one line; closed again when another project is shown.
+// moreOpen: More settings is shown (its rows), not closed to its two lines; closed again when another project is shown.
 const pfvState = {
   name: "", doc: null, view: null, openBlock: "", pending: false, errors: [], edits: {}, saved: [], warnings: [], saving: false, drawer: false,
   page: "", src: null, back: "", created: "", createdBy: "", moreOpen: false,
@@ -218,9 +218,15 @@ function pfvOnPage() {
 
 // --- the nav list -------------------------------------------------------------
 
-// pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first (name, a lock
-// for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then a "Templates" heading and
-// the templates, drawn the same way (pfGroups). The list is
+// pfvTplOpen: the Templates fold of the nav is open. Not stored: closed on a page load, opened by a press, or when what is on screen
+// becomes a template (another one is shown, or the shown project lost its folder), so its row is not hidden in it.
+// pfvTplShown: the template that was on screen at the last draw, "" for none: a repaint does not open what the user closed.
+let pfvTplOpen = false;
+let pfvTplShown = "";
+
+// pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first, Desk last among them
+// (name, a lock for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then the "Templates (N)"
+// fold and, while it is open, the templates, drawn the same way (pfGroups). The list is
 // rebuilt only when what it shows changed (every loadProfiles hands back new objects);
 // otherwise only the current row's aria-current moves, so a refetch or a click never
 // replaces the button that has focus.
@@ -228,11 +234,15 @@ function pfvRenderNav() {
   const nav = document.getElementById("pf-navlist");
   if (!nav || !pfvOnPage()) return; // a phone's modal keeps its own list
   const list = typeof profiles === "object" && Array.isArray(profiles) ? profiles : [];
-  const groups = pfGroups(list, window.HOME_DIR || "");
-  const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])));
+  const groups = pfGroups(list, window.HOME_DIR || "", true);
+  const tpl = groups.templates.some((p) => p.name === pfvState.name) ? pfvState.name : "";
+  if (tpl && tpl !== pfvTplShown) pfvTplOpen = true;
+  pfvTplShown = tpl;
+  const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])).concat(pfvTplOpen));
   if (key !== pfvNavKey || nav.children.length === 0) {
     const at = document.activeElement;
-    const had = at && nav.contains(at) ? at.dataset.pfvName : undefined; // a profile's name, "" for the add row
+    const inNav = !!at && nav.contains(at);
+    const had = inNav ? at.dataset.pfvName : undefined; // a profile's name, "" for the add row, undefined for the fold
     const row = (p) => {
       const b = pfvMk("button", "pfv-ni");
       b.type = "button";
@@ -258,16 +268,23 @@ function pfvRenderNav() {
     add.dataset.pfvName = "";
     add.onclick = () => pfvNew();
     const kids = [...groups.projects.map(row), add];
-    if (groups.templates.length) kids.push(pfvMk("div", "pfv-nh", PF_TEMPLATES), ...groups.templates.map(row));
+    if (groups.templates.length) {
+      const fold = pfvMk("button", "pfv-nh");
+      fold.type = "button";
+      fold.setAttribute("aria-expanded", pfvTplOpen ? "true" : "false");
+      fold.append(uiIcon(iconOf(ICON_LOCKED, pfvTplOpen ? "collapse" : "expand"), { size: 12 }), PF_TEMPLATES + " (" + groups.templates.length + ")");
+      fold.onclick = () => { pfvTplOpen = !pfvTplOpen; pfvRenderNav(); };
+      kids.push(fold, ...(pfvTplOpen ? groups.templates.map(row) : []));
+    }
     nav.replaceChildren(...kids);
     pfvNavKey = key;
-    if (had !== undefined) {
+    if (inNav) {
       const again = Array.from(nav.children).find((b) => b.dataset.pfvName === had);
       if (again) again.focus();
     }
   }
   for (const b of Array.from(nav.children)) {
-    if (b.dataset.pfvName === undefined) continue; // the Templates heading
+    if (b.dataset.pfvName === undefined) continue; // the Templates fold
     // The New project page (and a copy's, which is one) is "+ New project"; no profile is current while it is on screen.
     const on = b.dataset.pfvName === "" ? pfvState.page !== "" : b.dataset.pfvName === pfvState.name;
     if (on) b.setAttribute("aria-current", "true");
@@ -512,6 +529,14 @@ function pfvDrawCame(b) {
   return body;
 }
 
+// pfvDrawDeskButton: what one click on the Desk button starts (#397), on Desk's page only. The choice is desk.js': it is painted in
+// place when /api/desk or the list is read again, also while another block is in edit.
+function pfvDrawDeskButton(b) {
+  const body = pfvMk("div", "pfv-body");
+  body.append(dkOneClickSlot(), pfvMk("p", "pfv-sub", b.lines[0]));
+  return body;
+}
+
 function pfvCameLinePaint() {
   const line = document.getElementById("pf-came-line");
   if (line && pfvState.name) line.textContent = chProjectLine(pfvState.name);
@@ -624,13 +649,13 @@ function pfvDrawAccess(b, known) {
   return body;
 }
 
-// pfvDrawMore: More settings (spec §8): closed, the one muted line of what is inside; shown, what each setting is (a row
+// pfvDrawMore: More settings (spec §8): closed, the values in use and the one muted line of what else is inside; shown, what each setting is (a row
 // per setting). Show and Hide are in the action column (pfvDrawAct); Edit only while it is shown.
 function pfvDrawMore(b, known) {
   const body = pfvMk("div", "pfv-body");
   body.id = "pfvmore-body";
   if (!pfvState.moreOpen) {
-    body.append(pfvMk("p", "pfv-more-sum", b.lines[0] || ""));
+    body.append(pfvMk("p", "pfv-main", b.lines[0]), pfvMk("p", "pfv-more-sum", b.lines[1]));
     return body;
   }
   const dl = pfvMk("dl", "pfv-arows");
@@ -726,7 +751,7 @@ function pfvDrawBlock(b, known) {
   if (rec) return pfvDrawEditBlock(b, rec, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : pfvDrawBody(b, known);
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : b.id === "deskbtn" ? pfvDrawDeskButton(b) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }
@@ -762,8 +787,7 @@ function pfvRender() {
   pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
   const o = pfvState.doc.options && typeof pfvState.doc.options === "object" ? pfvState.doc.options : {};
   const known = typeof o.model === "string" && o.model !== "" ? [o.model] : [];
-  // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Projects whichever project is shown.
-  const kids = [...(typeof dkOneClickSlot === "function" ? [dkOneClickSlot()] : []), ...pfvDrawErrors(), pfvDrawHeader(rv, known)];
+  const kids = [...pfvDrawErrors(), pfvDrawHeader(rv, known)];
   if (rv.note) kids.push(pfvDrawNote(rv.note));
   for (const w of pfvState.warnings) kids.push(pfvMk("p", "pfv-warn", w));
   // Right after Create: what the new profile may need next (pfv-new.js).

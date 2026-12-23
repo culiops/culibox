@@ -1,7 +1,8 @@
 "use strict";
 
 // Desk (#397, spec 3, 6.1-6.5, 8.2): the button that starts a session at Desk (or at the profile chosen for one click), the notices
-// it opens when Desk is not ready, and the "One-click starts" setting.
+// it opens when Desk is not ready, and the setting of what the button starts ("One-click starts" at the top of the phone's
+// Settings › Projects, the "Desk button" row of Desk's page on the desktop).
 //
 // deskClick is the single entry point of every Desk button (sidebar, rail, phone, Welcome, palette). It asks oneClickPlan
 // (oneclick.js) what to do, and spawns directly only when the plan says "spawn"; anything else goes to the New session dialog, to a
@@ -31,13 +32,18 @@ const DK_CREATE_TEXT = "Desk is a folder CuliBox makes for notes and its guides:
 // Desk set to Host (its tier is the user's): after the create the Desk click opens New session (oneClickPlan), never a direct start.
 const DK_CREATE_TEXT_HOST = "Desk is a folder CuliBox makes for notes and its guides: {path}. CuliBox will create it, then open New session for a session on this machine, which is not contained. It has no credentials.";
 const DK_VM_RESTART = "This restarts the box VM.";
+const DK_SEL_NAME = "What the Desk button starts";
+const DK_SEL_ID = "pfv-oneclick-sel"; // the select on Desk's page
+const DK_AGAIN_ID = "pfv-oneclick-again"; // its Try again
 const DK_FOREIGN_PATH_LABEL = "Choose another folder for Desk";
 
 // The one-time notice of a Desk profile not called desk (spec 6.1: the user already had a desk profile), said once per name.
 const DK_NAME_SEEN_KEY = "agent-box:deskNameSeen:";
 
 const dkText = (v) => (typeof v === "string" ? v.trim() : "");
-const dkGone = (name) => "One-click start " + (dkText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Projects";
+// The words of oneclick.js ocGone: desktop says where the setting is there.
+const dkGone = (name, desktop) => "One-click start " + (dkText(name) || "(unnamed)") + " no longer exists; choose one " +
+  (desktop === true ? "on Desk's page in Settings › Projects" : "in Settings › Projects");
 const dkShortDefault = (p) => (typeof shortPath === "function" ? shortPath(p) : p);
 
 // dkButtonModel: what every Desk button shows.
@@ -46,6 +52,7 @@ const dkShortDefault = (p) => (typeof shortPath === "function" ? shortPath(p) : 
 //   o.profiles  /api/profiles
 //   o.meta      {metaLoaded, boxRuntime, boxUnavailableReason, boxNextStep}: the page's box globals
 //   o.short     a path shortener (~/...)
+//   o.desktop   the desktop layout is up (where a deleted one-click profile's words send the user)
 // -> {shown, disabled, label, title, gated, isDesk, name}
 function dkButtonModel(o) {
   const x = o || {};
@@ -66,7 +73,7 @@ function dkButtonModel(o) {
     tier = (p && dkText(p.runtime)) || "box";
     title = "Start a session at Desk (" + short(dkText(desk.path)) + (tier === "host" ? ", host" : "") + ")";
   } else if (!p) {
-    return { shown: true, disabled: false, label: name, title: dkGone(name), gated: false, isDesk: false, name };
+    return { shown: true, disabled: false, label: name, title: dkGone(name, x.desktop), gated: false, isDesk: false, name };
   } else {
     tier = dkText(p.runtime) || "box";
     const folder = dkText(p.default_cwd);
@@ -142,6 +149,12 @@ function dkNoticeKind(desk) {
   return "";
 }
 
+// dkFolderToMake: path is Desk's folder and CuliBox has not made it yet: Start opens the create notice, so New session does not call
+// it missing (app.js spawnFolderLine).
+function dkFolderToMake(desk, path) {
+  return dkNoticeKind(desk) === "create" && dkText(desk.path) !== "" && desk.path === path;
+}
+
 // dkNoticeModel: the notice's words (spec 8.2, 5.3). o.mac: the server has VM folders (macOS), so another folder may need a VM restart.
 function dkNoticeModel(kind, desk, o) {
   const x = o || {};
@@ -194,8 +207,8 @@ function dkRestartNamed(status, code) {
   return (status === 409 && ["desk_not_ready", "desk_busy", "desk_git"].includes(code)) || (status === 500 && code === "desk_guides");
 }
 
-// dkOneClickModel: the "One-click starts" select (spec 6.2): every profile, Desk's first, on the effective value; a value that names
-// a deleted profile is kept as its own option and the gap is said.
+// dkOneClickModel: the select of what the Desk button starts (spec 6.2): every profile, Desk's first, on the effective value; a value
+// that names a deleted profile is kept as its own option and the gap is said. o.here: it is drawn on Desk's page (the desktop).
 function dkOneClickModel(o) {
   const x = o || {};
   const desk = x.desk || {};
@@ -208,7 +221,7 @@ function dkOneClickModel(o) {
   let gap = "";
   if (value && !names.includes(value)) {
     options.push({ value, label: value + " (deleted)", disabled: true });
-    gap = dkGone(value);
+    gap = x.here === true ? "One-click start " + value + " no longer exists; choose another" : dkGone(value);
   }
   return { options, value, gap, deskName };
 }
@@ -225,11 +238,11 @@ function dkPutOneClick(api, body) {
 }
 
 // dkOneClickRow: the setting's row: a label, the select, and the gap line. onPick(body) saves (a promise); the select is disabled
-// while it runs.
-function dkOneClickRow(doc, m, onPick) {
+// while it runs. here: on Desk's page, whose row has the label already: the select says its name to a screen reader only.
+function dkOneClickRow(doc, m, onPick, here) {
   const row = doc.createElement("div");
   row.className = "desk-oneclick";
-  const id = "desk-oneclick-" + Math.random().toString(36).slice(2, 8);
+  const id = here === true ? DK_SEL_ID : "desk-oneclick-" + Math.random().toString(36).slice(2, 8);
   const lab = doc.createElement("label");
   lab.className = "desk-oneclick-lab";
   lab.textContent = "One-click starts";
@@ -238,7 +251,7 @@ function dkOneClickRow(doc, m, onPick) {
   // fld is the phone form's field, pfv-ctl pfv-select the profile page's (each look is scoped to its own screen).
   sel.className = "fld pfv-ctl pfv-select desk-oneclick-sel";
   sel.id = id;
-  sel.setAttribute("title", "What the Desk button starts");
+  sel.setAttribute("title", DK_SEL_NAME);
   for (const o of m.options) {
     const opt = doc.createElement("option");
     opt.value = o.value;
@@ -258,7 +271,10 @@ function dkOneClickRow(doc, m, onPick) {
       .catch(() => {})
       .then(() => { sel.disabled = false; });
   });
-  row.append(lab, sel, hint);
+  if (here === true) {
+    sel.setAttribute("aria-label", DK_SEL_NAME);
+    row.append(sel, hint);
+  } else row.append(lab, sel, hint);
   return row;
 }
 
@@ -343,6 +359,7 @@ async function dkResetProfile(name, doc) {
 }
 
 let dkDesk = null;     // the last GET /api/desk; null while there is none
+let dkReadFailed = false; // the last GET /api/desk failed (not a 404: a server without Desk)
 let dkReady = false;   // dkInit has run: app.js's names are all declared, so painting may read them
 let dkClickBusy = false;
 let dkNotice = null;   // {kind, desk} of the open notice
@@ -353,7 +370,12 @@ function dkModelNow() {
     desk: dkDesk,
     profiles: typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [],
     meta: { metaLoaded, boxRuntime, boxUnavailableReason, boxNextStep },
+    desktop: dkDesktop(),
   });
+}
+
+function dkDesktop() {
+  return typeof drawerDesktop === "function" && drawerDesktop() === true;
 }
 
 // dkWelcome: Welcome's model now (app.js emptyFirstEl), null without a Desk button.
@@ -374,6 +396,7 @@ async function dkRefresh(o) {
       if (o && o.loud) showToast(dkReadFailText(e), { error: true });
     }
   }
+  dkReadFailed = !ok;
   if (ok && dkDesk) dkSayName();
   dkPaint();
   return ok;
@@ -404,7 +427,7 @@ function dkPaintButton(el, m, label) {
   el.classList.toggle("desk-gated", m.gated === true);
 }
 
-// dkPaint: the sidebar's and the phone's buttons, the rail, Welcome and an open Settings › Profiles.
+// dkPaint: the sidebar's and the phone's buttons, the rail, Welcome and an open Settings › Projects.
 function dkPaint() {
   if (!dkReady) return;
   const m = dkModelNow();
@@ -415,25 +438,55 @@ function dkPaint() {
   dkPaintSettings();
 }
 
-// dkPaintSettings: the "One-click starts" row at the top of Settings › Profiles: the phone's list, and the desktop page above the
-// profile it shows. Rebuilt only when what it shows changed, so an open select is never replaced under the pointer.
+// dkPaintSettings: the setting: "One-click starts" at the top of the phone's Settings › Projects, and the "Desk button" row of Desk's
+// page. Rebuilt only when what it shows changed, so an open select is never replaced under the pointer.
 function dkPaintSettings() {
   for (const slot of [document.getElementById("pf-oneclick"), document.getElementById("pfv-oneclick")]) if (slot) dkFillSlot(slot);
 }
 
-// dkFillSlot: one "One-click starts" slot, from the Desk the page holds; empty and hidden without a Desk profile.
+// dkFillSlot: one slot of the setting, from the Desk the page holds; the phone's is empty and hidden without a Desk profile, the one on
+// Desk's page says that it is being read or could not be.
 function dkFillSlot(slot) {
-  const m = dkReady && dkDesk && dkText(dkDesk.profile) ? dkOneClickModel({ desk: dkDesk, profiles: typeof profiles !== "undefined" ? profiles : [] }) : null;
-  const key = m ? JSON.stringify([m.options, m.value, m.gap]) : "";
-  if (!m) { slot.replaceChildren(); slot.hidden = true; slot.dataset.key = ""; return slot; }
+  const here = slot.id === "pfv-oneclick";
+  const m = dkReady && dkDesk && dkText(dkDesk.profile) ? dkOneClickModel({ desk: dkDesk, profiles: typeof profiles !== "undefined" ? profiles : [], here }) : null;
+  if (!m && !here) { slot.replaceChildren(); slot.hidden = true; slot.dataset.key = ""; return slot; }
+  const key = m ? JSON.stringify([m.options, m.value, m.gap]) : dkReadFailed ? "failed" : "reading";
   if (slot.dataset.key === key && slot.children.length) return slot;
   slot.dataset.key = key;
   slot.hidden = false;
-  slot.replaceChildren(dkOneClickRow(document, m, dkSaveOneClick));
+  if (m) slot.replaceChildren(dkOneClickRow(document, m, dkSaveOneClick, here));
+  else slot.replaceChildren(...dkUnreadRow(dkReadFailed));
   return slot;
 }
 
-// dkOneClickSlot: a new slot for the desktop profile page, which draws its page afresh (profilepage.js pfvRender).
+// dkUnreadRow: Desk's row while there is no Desk to show. A failed read is never drawn as a choice.
+function dkUnreadRow(failed) {
+  const p = document.createElement("p");
+  p.className = failed ? "pfv-main pfv-red" : "pfv-main";
+  p.textContent = failed ? "Could not read what it starts." : "Reading…";
+  if (!failed) return [p];
+  const again = document.createElement("button");
+  again.type = "button";
+  again.id = DK_AGAIN_ID;
+  again.className = "pfv-link";
+  again.textContent = "Try again";
+  again.onclick = async () => {
+    const was = document.activeElement;
+    dkReadFailed = false; // it is being read: the row says so, and there is no second button to press
+    dkPaintSettings();
+    await dkRefresh({ loud: true });
+    if (was === again) dkKeepFocus(was);
+  };
+  return [p, again];
+}
+
+// dkKeepFocus: Desk's row was drawn again under the keyboard: focus goes to its select (or Try again), unless the user has moved on.
+function dkKeepFocus(was) {
+  const el = document.getElementById(DK_SEL_ID) || document.getElementById(DK_AGAIN_ID), cur = document.activeElement;
+  if (el && (!cur || cur === was || cur === document.body)) el.focus();
+}
+
+// dkOneClickSlot: a new slot for Desk's page, which draws its page afresh (profilepage.js pfvRender).
 function dkOneClickSlot() {
   const slot = document.createElement("div");
   slot.id = "pfv-oneclick";
@@ -442,6 +495,9 @@ function dkOneClickSlot() {
 }
 
 async function dkSaveOneClick(body) {
+  // The row is drawn again with the answer: a keyboard user on Desk's page stays on the select.
+  const at = document.getElementById("pfv-oneclick"), was = document.activeElement;
+  const held = !!at && !!was && at.contains(was);
   try {
     dkDesk = await dkPutOneClick(api, body);
     showToast(body.profile ? "The Desk button now starts " + body.profile + "." : "The Desk button starts Desk again.");
@@ -450,6 +506,7 @@ async function dkSaveOneClick(body) {
   }
   for (const slot of [document.getElementById("pf-oneclick"), document.getElementById("pfv-oneclick")]) if (slot) slot.dataset.key = "";
   dkPaint();
+  if (held) dkKeepFocus(was);
 }
 
 // dkStoreLocked: the credential store is set up and locked (store.js storeState), the dialog's own test.
@@ -480,7 +537,7 @@ async function deskClick(want) {
       try { check = await api("/api/workspace/check?path=" + encodeURIComponent(folder) + "&profile=" + encodeURIComponent(name)); } catch (_) { check = null; }
     }
     const meta = metaLoaded ? { box_runtime: boxRuntime, box_unavailable_reason: boxUnavailableReason, box_daemon_reason: boxDaemonReason, box_next_step: boxNextStep } : null;
-    const plan = oneClickPlan({ profile, profileName: name, desk, meta, check, boxReady: metaLoaded && !!boxRuntime, storeLocked: dkStoreLocked() });
+    const plan = oneClickPlan({ profile, profileName: name, desk, meta, check, boxReady: metaLoaded && !!boxRuntime, storeLocked: dkStoreLocked(), desktop: dkDesktop() });
     switch (dkRoute(plan, desk, isDesk)) {
       case "spawn": await dkSpawn(plan.prefill, profile); break;
       case "dialog": await openSpawnDialog(plan.prefill.agent, plan.prefill); break;

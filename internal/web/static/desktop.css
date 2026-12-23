@@ -2462,8 +2462,7 @@
      than run out of the page. */
   #page-host > #settings-modal.as-page > .dbd > .set-head,
   #page-host > #settings-modal.as-page #pfv .pfv-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-6) 0 var(--sp-5); }
-  /* #397: "One-click starts" above the page head: one quiet line, the select at the kit's control height. */
-  #page-host > #settings-modal.as-page #pfv #pfv-oneclick { padding: var(--sp-4) 0 var(--sp-3); border-bottom: 1px solid var(--border); }
+  /* #397: the "Desk button" row of Desk's page: the select at the kit's control height, the amber line for a deleted project under it. */
   #page-host > #settings-modal.as-page #pfv #pfv-oneclick .desk-oneclick-sel { flex: 0 1 240px; height: var(--h-ctl); }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-head-text,
   #page-host > #settings-modal.as-page #pfv .pfv-head-main { flex: 1 1 240px; min-width: 0; }
@@ -4118,8 +4117,13 @@
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly)::after { content: ""; flex-basis: 100%; order: 1; height: 0; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-name { flex-basis: 0; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-boxonly { margin-top: 2px; }
-  /* The "Templates" heading under "+ New project": the small caps group label of the New session list (.sp-grp), 10px in to line up with a row's name. */
-  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { padding: var(--sp-2) 10px 4px; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); }
+  /* The "Templates (N)" fold under "+ New project": a nav row (30px, 13px) whose arrow comes before its title. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-chip); background: none; color: var(--fg); font: 400 var(--t-md)/var(--lh-md) var(--font-ui); text-align: left; cursor: pointer; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh:hover { background: var(--hover); }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh > .ui-icon { flex: none; color: var(--muted); }
+  /* What the fold opened starts where its title does. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh ~ .pfv-ni { padding-left: 28px; }
   /* "+ New project" is the kit .link-add (§C2, §B1.2 `.m2-addp`): accent 12/18, padding 6px 10px, underline on hover. */
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add { height: auto; padding: 6px 10px; justify-content: flex-start; color: var(--accent); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add:hover { background: transparent; text-decoration: underline; text-underline-offset: 2px; }
@@ -4164,7 +4168,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-aval { font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-aval .pfv-tag { margin-left: 2px; vertical-align: 1px; }
   #page-host > #settings-modal.as-page #pfv .pfv-asub { display: block; font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
-  /* More settings closed: the one muted line of what is inside. */
+  /* More settings closed: the one muted line of what else is inside, under the values in use (which hold a model id of any length). */
+  #page-host > #settings-modal.as-page #pfv #pfvmore-body > .pfv-main { overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-main + .pfv-more-sum { margin-top: 2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-more-sum { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-act > .pfv-more-btn { margin-top: -2px; }
   /* More settings in edit: its parts (Agent, Private copy, Advanced, Never run on Host), each under a small heading, 24px apart. */

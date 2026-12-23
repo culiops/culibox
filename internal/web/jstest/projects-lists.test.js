@@ -120,6 +120,20 @@ test("New session list: Projects then Templates headings, no Profile heading, a 
   assert.deepStrictEqual(host.find("sp-item").filter((r) => r.className.includes("sel")).map((r) => r.dataset.name), ["work"]);
 });
 
+// UI simplify U11: Desk is a place to work, not a template to copy: it is the last row under Projects, with its folder like the others.
+test("New session list: Desk is the last row under Projects, with its folder; the phone's select keeps it where it was", () => {
+  const desk = { name: "desk", source: "builtin", desk: true, editable: true, default_cwd: HOME + "/culibox" };
+  const pg = page([desk].concat(SIX_AND_THREE));
+  pg.ctx.renderSpawnPlist();
+  const rows = pg.els["spawn-plist"].find("sp-item");
+  assert.deepStrictEqual(rows.map((r) => r.dataset.name), ["alpha", "beta", "delta", "gamma", "work", "zeta", "desk", "claude", "bash", "mine"]);
+  assert.strictEqual(rowNamed(pg, "desk").dataset.group, "projects", "a search that leaves only Desk keeps the Projects heading");
+  assert.deepStrictEqual(texts(rowNamed(pg, "desk").find("sp-folder")), ["~/culibox"]);
+  // The phone's Start from select and its Settings list are not this list's: they group without Desk among the projects.
+  assert.match(fnSource(APP, "loadProfiles"), /pfGroups\(profiles, window\.HOME_DIR \|\| ""\)/);
+  assert.match(fnSource(APP, "renderProfileList"), /pfGroups\(profiles, window\.HOME_DIR \|\| ""\)/);
+});
+
 test("New session list: the search box (9 rows) says Search and is named for projects and templates", () => {
   const pg = page(SIX_AND_THREE);
   pg.ctx.renderSpawnPlist();
