@@ -14,7 +14,7 @@
 // script's const is in the shared scope, not on globalThis); under node they are required.
 function pfvPerm() {
   return typeof PERM_MODE_KEY !== "undefined"
-    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, PERM_MODE_ARGS_LINE, permModeLabel, permModeLine, permModeUnsetAsks, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, BYPASS_MODE, isLegacyBypassDef }
+    ? { PERM_MODE_KEY, CRIT_RM_KEY, CRIT_RM_COPY, PERM_MODE_ARGS_LINE, permModeLabel, permModeLine, permModeUnsetAsks, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, BYPASS_MODE, isLegacyBypassDef }
     : require("./spawnform.js");
 }
 
@@ -27,6 +27,8 @@ const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
 // P1: the Library block's read-view row for plugins, after the MCP and Skills rows.
 const PFV_LIB_PLUGINS = "Plugins";
+// The Desk button block's help line (Desk's page only); its control is desk.js'.
+const PFV_DESK_BTN_HELP = "What one click on the Desk button starts: Desk, unless you pick another project.";
 const PFV_MISSING = "Not found in Credentials";
 // The options the Agent block shows; any other option that is set is Advanced.
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
@@ -265,7 +267,12 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   const main = (a.claude ? "Claude Code" : a.bin || "agent") + (withParts.length ? " with " + withParts.join(", ") : "");
   if (!a.claude) return { id: "agent", label: "Agent", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
   const login = pfvAgentLogin(pfvDep("acctCanonical", "./accounts.js")(pfvText(pfvField(view, doc, "account")), accounts), host, accounts, boxLogin, view);
-  const rows = pfvAgentModeRows(view, doc, defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
+  const bin = pfvText(pfvField(view, doc, "bin")) || a.bin;
+  let rows = pfvAgentModeRows(view, doc, defs, bin);
+  if (pfvPerm().effectiveBypass(view, pfvOptions(view, doc))) { // never a milder mode than the one it runs in, as in More settings
+    const p = pfvPermRow(view, doc, defs, bin, rows.find((r) => r.kind === "Mode"));
+    rows = [pfvRow("Mode", p.name, { sub: p.sub })].concat(rows.filter((r) => r.kind !== "Mode"));
+  }
   const b = { id: "agent", label: "Agent", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
   if (login.tokenAction) b.tokenAction = true;
   return b;
@@ -405,19 +412,61 @@ function pfvLoginLine(view, acct) {
   return p.text + (p.paste ? " · Paste a token" : "");
 }
 
-// pfvMoreSummary: the one muted line of the closed More settings block (spec §8): what is inside, in the order the open block lists it.
-// o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command).
+// pfvMoreNow: the first line of the closed More settings block: the model, effort and permissions in use, in the words of New session's
+// options line (spawnopts.js), or the command where the agent has none of them; then the lock to Box while it is on, so a closed block
+// never hides it. rows: pfvMoreRows, whose Permissions row it repeats; a mode that is not known yet is left out.
+function pfvMoreNow(doc, a, rows) {
+  const parts = [];
+  if (pfvDep("profHasAgentOptions", "./spawnpreview.js")(a)) {
+    parts.push(a.model ? a.model.replace(/^claude-/, "") : "model default", "effort " + (a.effort || "default"));
+    const mode = rows.find((r) => r.kind === "Permissions");
+    if (mode.unread !== true) parts.push("permissions " + mode.name);
+  } else parts.push("Command " + rows.find((r) => r.kind === "Command").name);
+  if (doc.box_only === true) parts.push("Never run on Host");
+  return parts.join(" · ");
+}
+
+// pfvMoreSummary: the muted line under it (spec §8): the names of what else is inside, in the order the open block lists it.
+// o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command); o.boxOnly: the lock
+// to Box is on, which pfvMoreNow says.
 function pfvMoreSummary(view, o) {
   const v = view && typeof view === "object" ? view : {};
-  const parts = [pfvDep("profHasAgentOptions", "./spawnpreview.js")(v) ? "Model, effort, permissions" : "Command"];
-  if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files, bring work home");
-  parts.push("CLAUDE.md imports", "environment and args", "Never run on Host");
+  const parts = [];
+  if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files", "bring work home");
+  parts.push("CLAUDE.md imports", "environment and args");
+  if (!(o && o.boxOnly === true)) parts.push("never run on Host");
   if (o && o.replies === true) parts.push("replies");
-  return parts.join(" · ");
+  return "Also: " + parts.join(", ");
 }
 
 // The Advanced rows the More block lists under "Environment and args".
 const PFV_ENV_KINDS = ["Starting environment", "Arguments", "Environment", "Secrets"];
+
+// pfvPermRow: the Permissions row, also the words of the closed block (pfvMoreNow). Bypass first, by the rule the start itself follows
+// (effectiveBypass): the project's arguments or the older option run it whatever the mode reads, and also while the option list is not
+// here. m: pfvAgentModeRows' Mode row, if any. Then that row; then the arguments, when they pick a mode; then Manual where the option can
+// say so (#472, config.UnsetModeAsksFirst), else the agent's own default. unread: the option list has not answered, so an unset mode is
+// not known.
+function pfvPermRow(view, doc, defs, bin, m) {
+  const sf = pfvPerm();
+  const v = view && typeof view === "object" ? view : {};
+  const list = Array.isArray(defs) ? defs : [];
+  const o = pfvOptions(v, doc);
+  const row = (name, sub, over) => pfvRow("Permissions", name, Object.assign({ sub }, over));
+  const bypass = sf.permModeLabel(sf.BYPASS_MODE);
+  if (sf.effectiveBypass(v, o) && !(m && m.name === bypass)) {
+    const old = (Array.isArray(v.options) ? v.options : []).find((d) => d && (d.bypass === true || d.key === v.legacy_bypass_key) && o[d.key] === true);
+    const why = v.bypass_args === true ? sf.CRIT_RM_COPY.args : old && !o[sf.PERM_MODE_KEY] ? sf.CRIT_RM_COPY.legacy(old.label || old.key) : "";
+    return row(bypass, [sf.permModeLine(sf.BYPASS_MODE), why].filter(Boolean).join(" "));
+  }
+  if (m) return row(m.name, m.sub);
+  const stored = list.length ? "" : pfvText(o[sf.PERM_MODE_KEY]);
+  if (stored) return row(sf.permModeLabel(stored), sf.permModeLine(stored));
+  if (v.mode_args === true) return row("set by its arguments", sf.PERM_MODE_ARGS_LINE);
+  if (!list.length) return row("not read yet", "", { unread: true });
+  const def = list.find((d) => d && d.key === sf.PERM_MODE_KEY && sf.optionDefApplies(d, bin));
+  return def && sf.permModeUnsetAsks(def.choices) ? row(sf.permModeLabel("manual"), sf.permModeLine("", def.choices)) : row("default", "");
+}
 
 // pfvMoreRows: what the open More settings block lists: one row per setting, its value in words. a: pfvAgentParts.
 function pfvMoreRows(view, doc, a, x) {
@@ -428,19 +477,7 @@ function pfvMoreRows(view, doc, a, x) {
     rows.push(pfvRow("Effort", a.effort || "agent's default"));
     const bin = pfvText(pfvField(view, doc, "bin")) || a.bin;
     const mode = pfvAgentModeRows(view, doc, x.defs, bin);
-    const m = mode.find((r) => r.kind === "Mode");
-    if (m) rows.push(pfvRow("Permissions", m.name, { sub: m.sub }));
-    else {
-      // Unset: the profile's own args decide it when they pick a mode (Bypass or another); else the server passes Manual where the
-      // def can (#472, config.UnsetModeAsksFirst); else the agent's own default.
-      const sf = pfvPerm();
-      const pv = view && typeof view === "object" ? view : {};
-      const def = (Array.isArray(x.defs) ? x.defs : []).find((d) => d && d.key === sf.PERM_MODE_KEY && sf.optionDefApplies(d, bin));
-      const asks = !!def && sf.permModeUnsetAsks(def.choices);
-      if (pv.bypass_args === true) rows.push(pfvRow("Permissions", sf.permModeLabel(sf.BYPASS_MODE), { sub: sf.permModeLine(sf.BYPASS_MODE) + " " + sf.CRIT_RM_COPY.args }));
-      else if (pv.mode_args === true) rows.push(pfvRow("Permissions", "set by its arguments", { sub: sf.PERM_MODE_ARGS_LINE }));
-      else rows.push(pfvRow("Permissions", asks ? sf.permModeLabel("manual") : "default", { sub: asks ? sf.permModeLine("", def.choices) : "" }));
-    }
+    rows.push(pfvPermRow(view, doc, x.defs, bin, mode.find((r) => r.kind === "Mode")));
     for (const r of mode) if (r.kind === "Option") rows.push(pfvRow(r.name, "on"));
   } else {
     rows.push(pfvRow("Command", pfvText(pfvField(view, doc, "bin")) || a.bin || "agent"));
@@ -675,16 +712,17 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
-//   blocks  [folder, came, access, library, apps, saved, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
+//   blocks  [folder, deskbtn, came, access, library, apps, saved, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
 //           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
+//     deskbtn only for Desk: what the Desk button starts (desk.js dkOneClickSlot draws the choice); lines: [its help]
 //     came    only for a private copy: name, and notHome {label, title} or null
 //     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
 //             reachable (reachModel's), which the editor draws
 //     saved   only given x.saved: name; the row is drawn and painted by savedlist.js (svRowBlock)
 //     login   lines: [the one line]; tokenAction: the line ends with the token paste
-//     more    lines: [the summary]; rows: what it holds, for when it is shown
+//     more    lines: [the values in use, the names of the rest]; rows: what it holds, for when it is shown
 // A read-only profile (config.json or built in) has edit false and no add action anywhere. Never an ARN, a token value or a
 // reference: only names.
 function pfvReadView(o) {
@@ -750,16 +788,18 @@ function pfvReadView(o) {
 
   const came = cloneOf !== "" ? { id: "came", label: "Came home", edit: false, add: "", lines: [], rows: [], count: 0, note: "", name: view.name || doc.name || "", notHome: ws.notHome } : null;
 
+  const deskbtn = view.desk === true ? { id: "deskbtn", label: "Desk button", edit: false, add: "", lines: [PFV_DESK_BTN_HELP], rows: [], count: 0, note: "" } : null;
+
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
-    lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
+    lines: [pfvMoreNow(doc, a, moreRows), pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true, boxOnly: doc.box_only === true })],
   };
 
   return {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), ...(saved ? [saved] : []), login, more],
+    blocks: [folderBlock, ...(deskbtn ? [deskbtn] : []), ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), ...(saved ? [saved] : []), login, more],
   };
 }
 

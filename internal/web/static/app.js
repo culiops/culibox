@@ -7201,7 +7201,8 @@ function spawnWsCheckOn() { return drawerDesktop() && !!spawnWsCheck && !spawnWh
 function spawnWsCheckBlock() { return spawnWsCheckOn() && wsCheckBlock(spawnWsCheck, spawnCurrentTier()) !== "" ? spawnFolderLine().text : ""; }
 // spawnFolderLine: the desktop's one line under Folder, from the server's answer and the page's own check (wspicker.js wsFolderLine).
 function spawnFolderLine() {
-  const own = spawnLocalRefusal();
+  const own = spawnLocalRefusal(), c = spawnWsCheck;
+  if (c && !c.exists && dkFolderToMake(dkDesk, c.path)) return { kind: "none", text: "", share: false };
   return wsFolderLine({
     check: spawnWsCheck, on: spawnWsCheckOn(), tier: own ? "box" : spawnCurrentTier(), local: own ? own.reason : "",
     home: window.HOME_DIR || "", cwd: getCwd(), copy: tierStartLineShown() !== "", locked: !!globalThis.spawnResume,

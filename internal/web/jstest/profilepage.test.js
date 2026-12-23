@@ -223,7 +223,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js", "oneclick.js", "desk.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -236,9 +236,15 @@ function page(over) {
 const LOCK = "this project is set to never run on Host";
 const lockedInfra = () => PROFILES.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { box_only: true, host_block: LOCK }) : p));
 
-test("pfvRenderNav draws the projects, + New project, a Templates heading, then the templates; the read-only marker and Never run on Host stay on their rows", () => {
+// openTemplates: the nav's Templates fold, opened as the user does.
+const foldOf = (t) => byCls(t.els["pf-navlist"], "pfv-nh")[0];
+const openTemplates = (t) => { if (foldOf(t) && foldOf(t).getAttribute("aria-expanded") === "false") foldOf(t).click(); };
+const navOrder = (t) => t.els["pf-navlist"].children.map((c) => (hasCls("pfv-ni-add")(c) ? c.textContent : hasCls("pfv-nh")(c) ? "# " + c.textContent : c.dataset.pfvName));
+
+test("pfvRenderNav draws the projects, + New project, the Templates fold, then the templates; the read-only marker and Never run on Host stay on their rows", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
+  openTemplates(t);
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["aws-ops", "runbook-host", "claude", "infra-terraform"]);
   // aws-ops holds an AWS binding and a token but no lock: Host is the user's choice, so no chip. Only the lock draws one.
@@ -248,15 +254,71 @@ test("pfvRenderNav draws the projects, + New project, a Templates heading, then 
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-lock").length), [0, 0, 1, 0]);
   assert.deepStrictEqual(items.map((n) => texts(n, "pfv-sr")), [[], [], ["read-only, "], []]);
   assert.strictEqual(items[2].getAttribute("title"), "Defined in config.json (read-only)");
-  // "+ New project" closes the Projects and is not a profile; the Templates heading follows it, then the templates.
-  const add = byCls(t.els["pf-navlist"], "pfv-ni-add");
-  assert.strictEqual(add.length, 1);
-  assert.strictEqual(add[0].textContent, "+ New project");
-  const order = t.els["pf-navlist"].children.map((c) => (c === add[0] ? "+ New project" : hasCls("pfv-nh")(c) ? "# " + c.textContent : c.dataset.pfvName));
-  assert.deepStrictEqual(order, ["aws-ops", "runbook-host", "+ New project", "# Templates", "claude", "infra-terraform"]);
+  // "+ New project" closes the Projects and is not a profile; the Templates fold follows it, then the templates.
+  assert.strictEqual(byCls(t.els["pf-navlist"], "pfv-ni-add").length, 1);
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)", "claude", "infra-terraform"]);
 });
 
-test("pfvRenderNav draws no Templates heading when there is no template, and the add row alone when there is no profile", () => {
+// UI simplify U11: Desk under Projects, the templates folded.
+const DESK_VIEW = view("desk", { desk: true, source: "builtin", default_cwd: "/home/you/culibox", locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
+
+test("the nav lists Desk last under Projects, before + New project", () => {
+  const t = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  t.box.pfvRenderNav();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "desk", "+ New project", "# Templates (2)"]);
+});
+
+test("Templates is a closed fold with its count: a button, its arrow before its title; a press opens it, focus stays on it", () => {
+  const t = page();
+  t.box.pfvRenderNav();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)"]);
+  const fold = foldOf(t);
+  assert.deepStrictEqual([fold.tag, fold.type, fold.getAttribute("aria-expanded")], ["button", "button", "false"]);
+  assert.strictEqual(fold.children[0].getAttribute("data-icon"), "chevron-right", "the arrow first");
+  fold.focus();
+  fold.click();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "runbook-host", "+ New project", "# Templates (2)", "claude", "infra-terraform"]);
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(foldOf(t).children[0].getAttribute("data-icon"), "chevron-down");
+  assert.strictEqual(Node.focused, foldOf(t));
+  // A refetch that changes the list keeps it open, and the focus where it was.
+  t.box.profiles = t.box.profiles.concat([view("new-one", { default_cwd: "/home/you/n" })]);
+  t.box.pfvRenderNav();
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(Node.focused, foldOf(t));
+  foldOf(t).click();
+  assert.deepStrictEqual(navOrder(t), ["aws-ops", "new-one", "runbook-host", "+ New project", "# Templates (2)"]);
+});
+
+test("a template on screen is never hidden in the closed fold: showing one opens it, and a repaint does not reopen what the user closed", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "false");
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "true");
+  assert.deepStrictEqual(byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.dataset.pfvName), ["infra-terraform"]);
+  foldOf(t).click();
+  t.box.pfvRenderNav();
+  assert.strictEqual(foldOf(t).getAttribute("aria-expanded"), "false");
+  // The project on screen loses its folder, so it is a template now: its row is not lost in the closed fold. Once, not on every repaint.
+  const m = page();
+  await m.box.pfvShow("aws-ops");
+  m.box.profiles = m.box.profiles.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { default_cwd: "" }) : p));
+  m.box.pfvRenderNav();
+  assert.strictEqual(foldOf(m).getAttribute("aria-expanded"), "true");
+  assert.strictEqual(nav(m, "aws-ops").getAttribute("aria-current"), "true");
+  foldOf(m).click();
+  m.box.profiles = m.box.profiles.concat([view("another", { default_cwd: "/home/you/a" })]);
+  m.box.pfvRenderNav();
+  assert.strictEqual(foldOf(m).getAttribute("aria-expanded"), "false", "the user closed it");
+  // Desk is a Project here: showing it opens nothing.
+  const d = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  d.box.docs.desk = { name: "desk", bin: "claude", default_cwd: "/home/you/culibox" };
+  await d.box.pfvShow("desk");
+  assert.strictEqual(foldOf(d).getAttribute("aria-expanded"), "false");
+});
+
+test("pfvRenderNav draws no Templates fold when there is no template, and the add row alone when there is no profile", () => {
   const onlyProjects = page({ profiles: PROFILES.filter((p) => p.name === "aws-ops") });
   onlyProjects.box.pfvRenderNav();
   assert.deepStrictEqual(onlyProjects.els["pf-navlist"].children.map((c) => c.textContent), ["aws-ops", "+ New project"]);
@@ -270,6 +332,7 @@ test("pfvRenderNav draws no Templates heading when there is no template, and the
 test("a nav row is name, lock, then Never run on Host when the lock is set", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
+  openTemplates(t);
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   const order = (n) => n.children.filter((c) => c instanceof Node).map((c) => (c.tag === "svg" ? c.className.split(/\s+/).pop() + "(svg)" : c.className.split(/\s+/)[0]));
   assert.deepStrictEqual(order(items[2]), ["pfv-ni-name", "pfv-lock(svg)", "pfv-sr"], "claude: read-only");
@@ -284,6 +347,7 @@ test("a nav row is name, lock, then Never run on Host when the lock is set", () 
 test("the nav rebuilds when host_block changes, not when only runtime does", () => {
   const t = page();
   t.box.pfvRenderNav();
+  openTemplates(t);
   const at = (t.els["pf-navlist"].children.findIndex((c) => c.dataset.pfvName === "infra-terraform"));
   assert.ok(at > 0);
   const kept = t.els["pf-navlist"].children[at];
@@ -302,6 +366,7 @@ test("the nav rebuilds when host_block changes, not when only runtime does", () 
 test("read-only lock is the vendored lock", () => {
   const t = page();
   t.box.pfvRenderNav();
+  openTemplates(t);
   const lock = byCls(t.els["pf-navlist"], "pfv-lock")[0];
   assert.strictEqual(lock.tag, "svg");
   assert.strictEqual(lock.getAttribute("data-icon"), "lock");
@@ -395,7 +460,8 @@ test("pfvShow fetches the stored profile and draws the head and the four blocks 
   ]);
   assert.deepStrictEqual(texts(acc, "pfv-tag"), ["PROD", "production"]);
   assert.deepStrictEqual(texts(blockOf(t, "login"), "pfv-main"), ["default · your login on Host"]);
-  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-more-sum"), ["Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host"]);
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-main"), ["opus-5-5 · effort high · permissions default"]);
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-more-sum"), ["Also: CLAUDE.md imports, environment and args, never run on Host"]);
 });
 
 test("the page reads the meta lists only once /api/meta has answered", async () => {
@@ -687,7 +753,7 @@ test("Edit is a ghost small button in column 3 with the block's aria-label; More
 // Frame M2.1 (design digest §B2): Advanced is the last block of the one card, a normal block with an Edit button and no collapse:
 // its label with "none set" / "N set" under it, the helper as its value, Edit in column 3.
 
-test("More settings is the last block of the one card: closed to one muted line, Show opens what each setting is, Hide closes it", async () => {
+test("More settings is the last block of the one card: closed to what is in use and one muted line, Show opens what each setting is, Hide closes it", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
   const sheets = byCls(t.els["pfv-in"], "pfv-sheet");
@@ -697,13 +763,16 @@ test("More settings is the last block of the one card: closed to one muted line,
   assert.deepStrictEqual(sheets[0].children.map((b) => b.dataset.block), ["folder", "access", "login", "more"]);
   assert.strictEqual(labelName(byCls(more, "pfv-label")[0]), "More settings");
   const sum = byCls(more, "pfv-more-sum");
-  assert.deepStrictEqual(sum.map((n) => [n.tag, n.textContent]), [["p", "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host"]]);
+  assert.deepStrictEqual(sum.map((n) => [n.tag, n.textContent]), [["p", "Also: CLAUDE.md imports, environment and args, never run on Host"]]);
+  // UI simplify U11: closed, it says the values in use, not their names.
+  assert.deepStrictEqual(texts(more, "pfv-main"), ["opus-5-5 · effort high · permissions default"]);
   const show = byText(more, "button", "Show")[0];
   assert.strictEqual(show.getAttribute("aria-expanded"), "false");
   assert.strictEqual(show.getAttribute("aria-controls"), byCls(more, "pfv-body")[0].id);
   show.click();
   const open = blockOf(t, "more");
   assert.strictEqual(byCls(open, "pfv-more-sum").length, 0);
+  assert.strictEqual(byCls(open, "pfv-main").length, 0, "shown, the rows say it: nothing twice");
   assert.deepStrictEqual(byCls(open, "pfv-arow").map((r) => [texts(r, "pfv-ak")[0], texts(r, "pfv-aval")[0]]), [
     ["Model", "claude-opus-5-5"], ["Effort", "high"], ["Permissions", "default"], ["CLAUDE.md imports", "read-only copies"],
     ["Environment and args", "none set"], ["Never run on Host", "off"],
@@ -718,6 +787,18 @@ test("More settings is the last block of the one card: closed to one muted line,
   clickBtn(blockOf(t, "more"), "Show");
   await t.box.pfvShow("runbook-host");
   assert.strictEqual(byCls(blockOf(t, "more"), "pfv-more-sum").length, 1);
+});
+
+test("Never run on Host is on screen while it is on, with More settings closed and shown; off, it is only one of the names inside", async () => {
+  const t = page({ profiles: lockedInfra() });
+  t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { box_only: true });
+  await t.box.pfvShow("infra-terraform");
+  const more = blockOf(t, "more");
+  assert.deepStrictEqual(texts(more, "pfv-main"), ["model default · effort default · permissions default · Never run on Host"]);
+  assert.deepStrictEqual(texts(more, "pfv-more-sum"), ["Also: CLAUDE.md imports, environment and args"], "said once");
+  clickBtn(more, "Show");
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Never run on Host");
+  assert.deepStrictEqual(texts(row, "pfv-aval"), ["on"]);
 });
 
 test("More settings shown lists the starting environment, arguments and variables by name, never a value", async () => {
@@ -1176,7 +1257,7 @@ test("when the list itself changes the nav is rebuilt and the focused row keeps 
   const old = t.els["pf-navlist"].children.slice();
   old[1].focus(); // runbook-host, the second Project
   const name = byCls(old[1], "pfv-ni-name")[0].textContent;
-  t.box.profiles = PROFILES.concat([view("zzz-new")]);
+  t.box.profiles = PROFILES.concat([view("zzz-new", { default_cwd: "/home/you/zzz" })]);
   t.box.pfvRenderNav();
   const now = t.els["pf-navlist"].children;
   assert.strictEqual(now.length, old.length + 1);
@@ -1217,7 +1298,7 @@ test("More settings of a private copy: the copy location and the shared files ar
   const real = t.box.api;
   t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box", clone_of: "/home/you/work/k8s-gitops", default_cwd: "/home/you/box-clones/k8s-gitops", clone_share: ["CLAUDE.md"] } : real(p, o));
   await t.box.pfvShow("gitops-clone");
-  assert.strictEqual(texts(blockOf(t, "more"), "pfv-more-sum")[0], "Model, effort, permissions · copy location · shared files, bring work home · CLAUDE.md imports · environment and args · Never run on Host");
+  assert.strictEqual(texts(blockOf(t, "more"), "pfv-more-sum")[0], "Also: copy location, shared files, bring work home, CLAUDE.md imports, environment and args, never run on Host");
   clickBtn(blockOf(t, "more"), "Show");
   const rows = byCls(blockOf(t, "more"), "pfv-arow");
   const row = (k) => rows.find((r) => texts(r, "pfv-ak")[0] === k);
@@ -2005,7 +2086,6 @@ test("the copy location's box VM line for a read-only folder has no Share this f
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {
   const deskView = view("desk", { desk: true, source: "builtin", default_cwd: "/home/you/culibox", locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
   const t = page({ profiles: PROFILES.concat([deskView]) });
-  t.run(fs.readFileSync(path.join(STATIC, "desk.js"), "utf8"));
   t.box.docs.desk = { name: "desk", bin: "claude", runtime: "box", default_cwd: "/home/you/culibox", rev: "d1" };
   await t.box.pfvShow("desk");
   assert.deepStrictEqual(byText(t.els["pfv-in"], "button", "Edit").map((b) => b.getAttribute("aria-label")), ["Edit folder", "Edit access", "Edit Claude login"]);
@@ -2026,6 +2106,108 @@ test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy par
   edit(t, "more");
   assert.ok(!texts(blockOf(t, "more"), "pfv-msec-h").includes("Private copy"));
   assert.strictEqual(field(t, "mode-copy"), undefined);
+});
+
+// UI simplify U11: what one click on Desk starts is a row of Desk's page; it was above every project.
+const DESK_DOC = { name: "desk", bin: "claude", runtime: "box", default_cwd: "/home/you/culibox", rev: "d1" };
+const DESK_STATE = { path: "/home/you/culibox", state: "ours", reason: "", profile: "desk", one_click_profile: "desk" };
+// deskPage: the page with Desk's own profile, and /api/desk answered with `state` (null: not read yet).
+function deskPage(state) {
+  const t = page({ profiles: [DESK_VIEW].concat(PROFILES) });
+  t.box.docs.desk = DESK_DOC;
+  t.box.drawerDesktop = () => true;
+  const real = t.box.api;
+  t.desk = { now: state, puts: [], fail: null };
+  t.box.api = async (p, o) => {
+    if (!p.startsWith("/api/desk")) return real(p, o);
+    if (t.desk.fail) throw t.desk.fail;
+    if (o && o.method === "PUT") {
+      const b = JSON.parse(o.body);
+      t.desk.puts.push([p, b]);
+      t.desk.now = Object.assign({}, t.desk.now, { one_click_profile: b.profile || "desk" });
+    }
+    return t.desk.now;
+  };
+  t.run("dkReady = true");
+  t.run("dkDesk = " + JSON.stringify(state));
+  t.box.dkPaint = () => t.box.dkPaintSettings(); // the buttons of the sidebar are not on this page
+  return t;
+}
+const deskSel = (t) => t.els["pfv-in"].all((n) => n.tag === "select" && n.getAttribute("aria-label") === "What the Desk button starts")[0];
+
+test("Desk's page has the Desk button row after Folder, with today's choices; no other project's page has the setting", async () => {
+  const t = deskPage(DESK_STATE);
+  await t.box.pfvShow("aws-ops");
+  assert.strictEqual(deskSel(t), undefined);
+  assert.ok(!t.els["pfv-in"].textContent.includes("One-click"), "nothing above another project");
+  await t.box.pfvShow("desk");
+  assert.deepStrictEqual(labelNames(t.els["pfv-in"]), ["Folder", "Desk button", "Access", "Claude login", "More settings"]);
+  const row = blockOf(t, "deskbtn");
+  assert.deepStrictEqual(deskSel(t).children.map((o) => o.textContent), ["desk (Desk)", "claude", "aws-ops", "infra-terraform", "runbook-host"]);
+  assert.strictEqual(deskSel(t).value, "desk");
+  assert.deepStrictEqual(texts(row, "pfv-sub"), ["What one click on the Desk button starts: Desk, unless you pick another project."]);
+  assert.strictEqual(byText(row, "button", "Edit").length, 0, "the select is the control");
+  assert.strictEqual(byCls(row, "desk-oneclick-gap")[0].hidden, true);
+});
+
+test("the Desk button row saves on a pick, keeps the keyboard on the select, and says a deleted project", async () => {
+  const t = deskPage(Object.assign({}, DESK_STATE, { one_click_profile: "gone" }));
+  await t.box.pfvShow("desk");
+  const gap = () => byCls(blockOf(t, "deskbtn"), "desk-oneclick-gap")[0];
+  assert.deepStrictEqual([gap().hidden, gap().textContent], [false, "One-click start gone no longer exists; choose another"]);
+  const sel = deskSel(t);
+  sel.focus();
+  sel.value = "aws-ops";
+  for (const f of sel.handlers.change) f();
+  await settle();
+  assert.deepStrictEqual(t.desk.puts, [["/api/desk/one-click", { profile: "aws-ops" }]]);
+  assert.notStrictEqual(deskSel(t), sel, "the row is drawn again from the answer");
+  assert.strictEqual(deskSel(t).value, "aws-ops");
+  assert.strictEqual(Node.focused, deskSel(t));
+  assert.strictEqual(gap().hidden, true);
+  assert.deepStrictEqual(t.box.toasts, [["The Desk button now starts aws-ops.", ""]]);
+});
+
+test("a Desk that could not be read says so in its row, with Try again; one still being read says that", async () => {
+  const t = deskPage(null);
+  await t.box.pfvShow("desk");
+  assert.match(blockOf(t, "deskbtn").textContent, /Reading…/);
+  t.desk.fail = Object.assign(new Error("bad gateway"), { status: 502 });
+  await t.box.dkRefresh();
+  assert.match(blockOf(t, "deskbtn").textContent, /Could not read what it starts\./);
+  assert.strictEqual(deskSel(t), undefined, "no choice that may be wrong");
+  const again = () => byText(blockOf(t, "deskbtn"), "button", "Try again")[0];
+  // Pressed: it reads. Failed again: the keyboard is on the new Try again.
+  const first = again();
+  first.focus();
+  first.click();
+  assert.match(blockOf(t, "deskbtn").textContent, /Reading…/);
+  assert.strictEqual(again(), undefined, "one read at a time");
+  await settle();
+  assert.notStrictEqual(again(), first);
+  assert.strictEqual(Node.focused, again());
+  // Read: the keyboard is on the choice.
+  t.desk.fail = null;
+  t.desk.now = DESK_STATE;
+  again().click();
+  await settle();
+  assert.strictEqual(deskSel(t).value, "desk");
+  assert.strictEqual(Node.focused, deskSel(t));
+});
+
+test("Try again takes the keyboard only when it had it", async () => {
+  const t = deskPage(null);
+  await t.box.pfvShow("desk");
+  t.desk.fail = Object.assign(new Error("bad gateway"), { status: 502 });
+  await t.box.dkRefresh();
+  t.desk.fail = null;
+  t.desk.now = DESK_STATE;
+  const other = nav(t, "aws-ops");
+  other.focus();
+  byText(blockOf(t, "deskbtn"), "button", "Try again")[0].click();
+  await settle();
+  assert.ok(deskSel(t));
+  assert.strictEqual(Node.focused, other);
 });
 
 test("Never run on Host is More settings' checkbox: a set lock is ticked and clearable, ticking it saves box_only", async () => {
@@ -5129,7 +5311,9 @@ const extraRows = (o) => {
   const kids = dl.children;
   return kids.filter((_, i) => i % 2 === 0).map((dt, i) => [dt.textContent, kids[i * 2 + 1].textContent]);
 };
-const nav = (t, name) => byCls(t.els["pf-navlist"], "pfv-ni").find((n) => n.dataset.pfvName === name);
+// A template's row is in the nav's Templates fold (UI simplify U11), which is opened first, as the user does.
+const nav = (t, name) => navRow(t, name) || (openTemplates(t), navRow(t, name));
+const navRow = (t, name) => byCls(t.els["pf-navlist"], "pfv-ni").find((n) => n.dataset.pfvName === name);
 const dirtyAgent = async (t, name) => {
   await t.box.pfvShow(name || "aws-ops");
   edit(t, "more");
