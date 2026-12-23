@@ -466,6 +466,13 @@
   .ph-shell[hidden] { display: none; }
   /* The button holds its words and the plus glyph: wide shows the words, the compact rule below swaps them. */
   .ph-sh-i { display: none; }
+  /* Shells N (#482): the same button while running shells are not on screen, its count in a raised chip, and the arrow beside
+     it, which opens the menu. Neutral: hidden shells ask for nothing, and amber means "needs you". */
+  .ph-shn {
+    padding: 0 5px; font: var(--w-medium) var(--t-xs)/16px var(--font-ui); font-variant-numeric: tabular-nums;
+    background: var(--raise); border-radius: var(--r-chip);
+  }
+  .ph-sh-more { flex: none; margin-left: -2px; }
   /* ⋯ ⛶ × keep their 24px at all times and only fade in while the header is hovered or holds focus,
      so the pointer entering never moves the header (F18: the meta's room is the same in or out).
      No pointer-events while they are invisible, so a click cannot land on an icon nobody sees;
@@ -551,6 +558,32 @@
      columns at 701px. */
   @container (max-width: 210px) {
     .ph-shell { display: none; }
+  }
+  /* Shells N is wider than + Shell, so while it is drawn each step above comes that much earlier (.ph-shells: the button exists
+     only then, and a pane this narrow draws it with no arrow). The words with their count take about 18px more than "+ Shell",
+     the glyph with its count about 10px more than the plus, and a two-figure count 7px on top. */
+  @container (max-width: 554px) {
+    .cell-bar:has(.ph-shells) .ph-sep { display: none; }
+    .cell-bar:has(.ph-shells) .ph-tab, .cell-bar:has(.ph-shells) .ph-files { padding: 0 5px; }
+    .ph-shells { font-size: 0; padding: 0 5px; gap: 3px; }
+    .ph-shells .ph-sh-i { display: block; }
+    .ph-shells .ph-shn { padding: 0; background: transparent; }
+  }
+  @container (max-width: 464px) {
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells):has(.ph-max.pin) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 438px) {
+    .cell-bar:has(.ph-shells) .ph-lbl { display: none; }
+    .cell-bar:has(.ph-shells) .ph-ico { display: block; }
+    .cell-bar:has(.ph-shells) .ph-files { padding: 0 4px; }
+  }
+  @container (max-width: 330px) {
+    .cell-bar:has(.ph-shells) .ph-tabs, .cell-bar:has(.ph-shells) .ph-files { display: none; }
+  }
+  @container (max-width: 228px) {
+    .ph-shells { display: none; }
   }
   /* The tier chip's glyph costs the name 14px (11 + the 3px gap). In a pane under 262px (243px of content box) with the tab
      switcher, that is where "agent-box ▾ · 2" ellipsized where it did not before (measured 227-255px). The chip's word still names the tier;

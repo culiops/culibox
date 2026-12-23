@@ -3,7 +3,7 @@
 //
 // The REAL tabs.js runs here: Cell with its tabs, dock, views and renderBody, the cells array, renderGrid, toggleMax,
 // currentMaximized, focusedTerminal, terminalTabFor. So do the real pagehost.js (currentPage), mobileshell.js (the phone
-// breakpoint), shelldock.js, paneview.js, editorref.js (insertGate), insertvisible.js and insertdecision.js. P1's hand-made
+// breakpoint), shelldock.js, shellnest.js, paneview.js, editorref.js (insertGate), insertvisible.js and insertdecision.js. P1's hand-made
 // fakes of the layout hid two of the bugs, so the layout is never faked here: a pane's tabs, its active tab, its view,
 // its docked shells and which pane is maximized are what the real Cell makes of the calls a test makes.
 //
@@ -118,7 +118,7 @@ function page(over, opts) {
   ctx.__focus = (id) => { st.focused.push(id); };
 
   const before = (opts && opts.before) || [];
-  for (const f of ["mobileshell.js", "shelldock.js", "paneview.js", "pagehost.js", "iconmap.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
+  for (const f of ["mobileshell.js", "shelldock.js", "shellnest.js", "paneview.js", "pagehost.js", "iconmap.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
   // The header and the dock's bar are markup; the tree and the rail follow focus, which is not what is asked here.
   load(`
     Cell.prototype.renderBar = function () {};

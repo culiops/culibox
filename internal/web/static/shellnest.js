@@ -66,6 +66,22 @@ function liveShellsOf(parentId, sessions) {
   return (shellChildren(sessions).get(parentId) || []).filter((s) => s.status !== "exited");
 }
 
+// headerShells: what a pane header's shell button is about (#482), for the session `pid` the pane shows. `placeOf(id)` says
+// where a shell is on the page now: "hidden" (nowhere on screen), or the words for where it is seen ("on screen", "own pane").
+//
+//   shells  the session's running shells, {id, label, place}, oldest first; `label` is the sidebar's ("shell 1")
+//   off     the ids of those that are hidden
+//
+// With one in `off` the header says "Shells N" (N = shells.length) and brings them back; with none it is "+ Shell", as it
+// always was: either there is no shell to come back to, or every one is on screen already. A shell that ended, or that
+// a reboot stopped, does not count: there is nothing running to show.
+function headerShells(pid, sessions, placeOf) {
+  const runs = typeof shellRuns === "function" ? shellRuns : require("./shelldock.js").shellRuns;
+  const live = pid ? liveShellsOf(pid, sessions).filter(runs) : [];
+  const shells = live.map((s) => ({ id: s.id, label: shellLabel(s, sessions), place: placeOf(s.id) }));
+  return { shells, off: shells.filter((x) => x.place === "hidden").map((x) => x.id) };
+}
+
 // killDialogOpts: the question confirmKill asks. With no live shells it is the
 // plain End dialog, word for word what shipped before nesting; with n > 0 it
 // adds the second way out ("End session only" leaves the shells as top-level
@@ -206,5 +222,5 @@ function shellEndList(labels) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { notHomeAskLink, shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
+  module.exports = { notHomeAskLink, shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, headerShells, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
 }
