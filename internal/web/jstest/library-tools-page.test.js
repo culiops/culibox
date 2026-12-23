@@ -292,6 +292,32 @@ test("a cancel that folds its row under a closed N more puts the focus on N more
   }
 });
 
+// Runner.Cancel does not wait for a working job: the first read after it may still say installing, and a later poll folds the row.
+test("a cancel still installing at first puts the focus on N more when a later read folds the row", async () => {
+  const entries = (state) => ({ entries: [tool("a"), tool("b"), tool("c"), tool("d", { state }), tool("e")] });
+  for (const moved of [false, true]) {
+    const L = libApi({ "POST /api/library/entries/tool/d/cancel": {} }, [entries("installing"), entries("installing"), entries("not_installed")]);
+    const p = page({ api: L.api });
+    await p.lex("loadLibrary")();
+    await settle();
+    dropsFocus(p);
+    button(row(p, "d"), "Cancel").click();
+    await settle();
+    assert.ok(!row(p, "d").hidden, "still installing");
+    const other = button(row(p, "a"), "Install");
+    if (moved) other.focus();
+    await p.lex("libtRefresh")();
+    await settle();
+    assert.ok(row(p, "d").hidden);
+    if (moved) {
+      assert.notStrictEqual(p.doc.activeElement, section(p, "tools").querySelector("button.lib-more-t"), "the user went elsewhere");
+    } else {
+      assert.strictEqual(p.doc.activeElement, section(p, "tools").querySelector("button.lib-more-t"));
+    }
+    assert.strictEqual(p.lex("libtCancelled.size"), 0, "forgotten once the row settled");
+  }
+});
+
 // ---- A refused click: its reason is on the tool's own row (the page's foot is far below the table).
 
 const NO_BOX = "Docker is not running. Start it, then try again.";

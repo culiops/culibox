@@ -142,10 +142,6 @@ const AUD_FACTS = [
   ["refused", "refused", "refused"], ["egress_allowed", "connection allowed", "connections allowed"],
 ];
 
-// auditFacts: those numbers as words. No summary (not read yet, or a failed read) is nothing, never a zero that would pass
-// for a measurement; a field the server did not send is a dash. bad marks the one red number: write elevations above zero. A
-// refusal is containment working, so it is never bad, whatever its count (digest-design §B5). Refused counts requests and
-// connections, and says in its own words how many of each (audRefusedText).
 // audRefusedText: "18 refused (3 requests, 15 connections)"; with one kind only, that kind is named; none is "0 refused".
 // Either number not sent makes the whole a dash.
 function audRefusedText(requests, connections) {
@@ -159,6 +155,10 @@ function audRefusedText(requests, connections) {
   return "0 refused";
 }
 
+// auditFacts: those numbers as words. No summary (not read yet, or a failed read) is nothing, never a zero that would pass
+// for a measurement; a field the server did not send is a dash. bad marks the one red number: write elevations above zero. A
+// refusal is containment working, so it is never bad, whatever its count (digest-design §B5). Refused counts requests and
+// connections, and says in its own words how many of each (audRefusedText).
 function auditFacts(summary) {
   if (!summary) return [];
   const known = (v) => Number.isFinite(v);
