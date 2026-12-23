@@ -402,9 +402,9 @@ test("restart: a box_unavailable refusal is said in the page's plain words", () 
 test("the dialog has the block, above the fields, and the no-layer red 'cannot be boxed' warning is not drawn on the desktop", () => {
   assert.match(HTML, /<div class="span2" id="spawn-nobox" role="status" hidden><\/div>/);
   assert.ok(HTML.indexOf('id="spawn-nobox"') < HTML.indexOf('id="spawn-ws-row"'));
-  const warn = fnSource(APP, "paintRuntimeWarn"); // updateRuntimeWarning's own paint (also run when the workspace check answers)
-  assert.match(warn, /drawerDesktop\(\) && metaLoaded && !boxRuntime[\s\S]*warn\.hidden = true;[\s\S]*return;/);
-  assert.ok(warn.indexOf("drawerDesktop() && metaLoaded && !boxRuntime") < warn.indexOf("cannot be boxed"));
+  // The page's own folder check says nothing with no box layer, so neither the line under Folder nor the phone's box can blame a folder.
+  assert.match(fnSource(APP, "spawnLocalRefusal"), /^function spawnLocalRefusal\(\) \{\s*if \(drawerDesktop\(\) && metaLoaded && !boxRuntime\) return null;/);
+  assert.match(fnSource(APP, "paintRuntimeWarn"), /const own = drawerDesktop\(\) \? null : spawnLocalRefusal\(\);/, "the red box is the phone's alone");
   const panel = fnSource(read("spawnpanel.js"), "renderSpawnReach");
   assert.match(panel, /spawnReachNeedsBox\(/);
   assert.match(fnSource(read("spawnpanel.js"), "syncSpawnPreview"), /syncSpawnGate\(\)/);

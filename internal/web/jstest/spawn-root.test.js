@@ -123,7 +123,7 @@ function lineWorld(state) {
   const calls = [];
   const wsp = fs.readFileSync(path.join(STATIC, "wspicker.js"), "utf8");
   const box = world([
-    ["app.js", "spawnWsCheckOn"], ["app.js", "spawnWsCheckBlock"], ["app.js", "setSpawnWsCheck"], ["app.js", "paintSpawnWsCheck"],
+    ["app.js", "spawnWsCheckOn"], ["app.js", "spawnWsCheckBlock"], ["app.js", "setSpawnWsCheck"], ["app.js", "paintSpawnWsCheck"], ["app.js", "spawnFolderLine"],
   ], Object.assign({
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
@@ -131,6 +131,7 @@ function lineWorld(state) {
     renderTierPick: () => {}, paintRuntimeWarn: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
+    spawnLocalRefusal: () => null, getCwd: () => "/srv/x", window: { HOME_DIR: "/home/u" },
     syncSpawnGate: () => calls.push("gate"),
     spawnShareDraftSave: () => calls.push("draft"), // the form is kept before the dialog closes (#387)
     closeDialog: (id) => calls.push(["close", id]),
@@ -186,6 +187,21 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   host.box.setSpawnWsCheck(unseen);
   assert.strictEqual(host.box.spawnWsCheckBlock(), "");
   assert.strictEqual(host.el.className, "spawn-ws-check ck-info");
+});
+
+// UI simplify, slice D: one refusal, under Folder. The red box further down the form is the phone's alone.
+test("a folder a box cannot take is one red line under Folder, and Start waits with the same words", () => {
+  const home = chk({ path: "/home/u", root: "/home/u", would_add: false, box: { ok: false, reason: "a box here would mount your whole home, including ~/.ssh and your secrets", code: "unboxable" } });
+  const says = "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets. Pick a project folder.";
+  const t = lineWorld({ getCwd: () => "/home/u" });
+  t.box.setSpawnWsCheck(home);
+  assert.deepStrictEqual([t.el.className, text(t.el)], ["spawn-ws-check ck-error", says]);
+  assert.strictEqual(t.box.spawnWsCheckBlock(), says);
+  // The page's own check alone (no server answer): the line shows; Start is not blocked, as before (the server refuses it).
+  const own = lineWorld({ getCwd: () => "/home/u", spawnLocalRefusal: () => ({ reason: "a box here would mount your whole home" }) });
+  own.box.setSpawnWsCheck(null);
+  assert.deepStrictEqual([own.el.className, text(own.el)], ["spawn-ws-check ck-error", says]);
+  assert.strictEqual(own.box.spawnWsCheckBlock(), "", "what blocks Start did not change");
 });
 
 // #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens
