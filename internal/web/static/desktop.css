@@ -2920,6 +2920,27 @@
   #health .hl-cell .muted { color: var(--muted); }
   #health .hl-subhead { display: flex; align-items: baseline; gap: var(--sp-2); padding: 12px var(--sp-4) 0; border-top: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
   #health .hl-subhead .hl-sub { font-weight: 400; }
+  /* UI simplify U12 (healthtab.js renderHealthDesk): what needs you on top, amber (a critical disk keeps its red title and meter), the
+     rows with a narrower label column, and the closed Details fold, its chevron before the title. */
+  #health .hl-problems { display: flex; flex-direction: column; gap: var(--sp-2); }
+  #health .hl-prob { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-card); background: var(--amber-tint); color: var(--fg); }
+  #health .hl-prob > .ui-icon { flex: none; color: var(--amber); }
+  #health .hl-prob > .hl-v { flex: 1 1 auto; overflow-wrap: anywhere; }
+  #health .hl-prob > .btn { flex: none; text-decoration: none; }
+  #health .hl-prob > a.docs-link { display: inline-flex; }
+  #health .hl-prob-title { font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #health .hl-prob.is-critical .hl-prob-title { color: var(--red); }
+  #health :is(.hl-list, .hl-details) .hl-row { grid-template-columns: minmax(80px, 150px) minmax(0, 1fr); }
+  #health .hl-list .hl-v { overflow-wrap: anywhere; }
+  #health .hl-disk + .hl-disk { margin-top: var(--sp-3); }
+  #health .hl-list .hl-grid { padding: var(--sp-1) 0; }
+  #health .hl-list .hl-note { padding: var(--sp-2) 0 var(--sp-1); }
+  #health .hl-list .hl-subhead { padding: var(--sp-3) 0 0; }
+  #health .hl-details > summary { align-items: center; list-style: none; cursor: pointer; border-bottom: 0; }
+  #health .hl-details > summary::-webkit-details-marker { display: none; }
+  #health .hl-details[open] > summary { border-bottom: 1px solid var(--line); }
+  #health .hl-details > summary > .ui-icon { flex: none; }
+  #health .hl-details[open] > summary > .ui-icon { transform: rotate(90deg); }
 
   /* Credentials as tables (S4, pg-2; frame M2.3, digest-design §B4): the store strip, then one
      kit card per provider. Colour roles (D23): amber = needs you (a locked or unavailable store, a write probe not
