@@ -2940,6 +2940,7 @@
   #health .hl-list .hl-subhead { padding: var(--sp-3) 0 0; }
   #health .hl-details > summary { align-items: center; list-style: none; cursor: pointer; border-bottom: 0; }
   #health .hl-details > summary::-webkit-details-marker { display: none; }
+  #health .hl-details { overflow: visible; } /* the card clips otherwise, and the summary's focus ring sits outside it */
   #health .hl-details[open] > summary { border-bottom: 1px solid var(--line); }
   #health .hl-details > summary > .ui-icon { flex: none; }
   #health .hl-details[open] > summary > .ui-icon { transform: rotate(90deg); }
