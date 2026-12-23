@@ -303,7 +303,7 @@ func (c *cameHome) deletedRows(ctx context.Context, g clone.Git, of string) ([]w
 // box/<b>. The return is audited before it starts; with no audit sink nothing
 // starts (fail closed, as mergeAudit does).
 func (c *cameHome) BringHome(profile, actor string) error {
-	return c.start(profile, actor, nil)
+	return c.start(profile, actor, nil, nil)
 }
 
 // BringHomeOverride is BringHome with the one override a not-home row offers
@@ -317,14 +317,15 @@ func (c *cameHome) BringHome(profile, actor string) error {
 // (clone_override, in actor's name) right before the ref moves and is a
 // compare-and-swap on the tip the row names (overrideAudit, clone.Fetch).
 func (c *cameHome) BringHomeOverride(profile, actor string, o web.CameHomeOverride) error {
-	return c.start(profile, actor, &o)
+	return c.start(profile, actor, &o, nil)
 }
 
-// start is BringHome, and BringHomeOverride when o is set. Order: the clone and
-// its copy, the repo guard, busy (taken before anything is read or audited, so
-// two clicks cannot both pass), the override's re-read of the return state,
-// the clone_bring_home row, then the run.
-func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride) error {
+// start is BringHome, BringHomeOverride when o is set, and BringBack when back
+// is. Order: the clone and its copy, the repo guard, busy (taken before
+// anything is read or audited, so two clicks cannot both pass), the override's
+// re-read of the return state or back's of the deleted list, the
+// clone_bring_home row, the entry's removal (back), then the run.
+func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride, back *web.CameHomeDelete) error {
 	cl, err := c.cloneOf(profile)
 	if err != nil {
 		return err
@@ -346,6 +347,7 @@ func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride) error {
 	}
 	c.returning[profile] = true
 	c.mu.Unlock()
+	// profile and cl may move to another copy below (back).
 	done := func() {
 		c.mu.Lock()
 		delete(c.returning, profile)
@@ -363,13 +365,35 @@ func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride) error {
 			opts.AllowOldHistory = []string{o.Branch}
 		}
 	}
+	detail := "now"
+	if back != nil {
+		holder, err := c.holderOf(cl, *back)
+		if err != nil {
+			done()
+			return err
+		}
+		cl, profile = holder, holder.Profile
+		opts.BringBack = []string{back.Branch}
+		detail = "back " + sha12(back.Tip) + " box/" + back.Branch
+	}
 	if c.hooks.audit == nil {
 		done()
 		return errors.New("no audit store")
 	}
-	if err := c.hooks.audit(broker.CredEvent{Action: "clone_bring_home", Kind: "clone", Name: profile, Actor: actor, Detail: "now"}); err != nil {
+	if err := c.hooks.audit(broker.CredEvent{Action: "clone_bring_home", Kind: "clone", Name: profile, Actor: actor, Detail: detail}); err != nil {
 		done()
 		return err
+	}
+	if back != nil {
+		// The entry goes before the run reads the list. If it stays, a run
+		// would leave the branch out again, so none starts.
+		ctx, cancel := context.WithTimeout(context.Background(), c.lockWait)
+		_, err := clone.ForgetDeleted(ctx, c.hooks.dataDir, cl.Of, back.Branch, back.Tip)
+		cancel()
+		if err != nil {
+			done()
+			return &web.CameHomeUnavailable{Reason: "could not take box/" + back.Branch + " off the list of deleted branches, so nothing was started: " + clone.Sanitize(err.Error())}
+		}
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), session.BackgroundReturnTimeout)
@@ -444,41 +468,16 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	if !locked {
 		return out, web.ErrCameHomeBusy
 	}
-	var g clone.StdinGit
-	switch hg := c.hooks.env.Git.(type) {
-	case nil:
-		eg, err := clone.NewExecGit()
-		if err != nil {
-			return out, &web.CameHomeUnavailable{Reason: err.Error()}
-		}
-		g = eg
-	case clone.StdinGit:
-		g = hg
-	default:
-		return out, errors.New("the host git cannot take commands on stdin")
-	}
-	base, baseSha, err := clone.BaseBranch(ctx, g, cl.Of)
+	g, base, baseSha, err := c.deleteBase(ctx, cl.Of)
 	if err != nil {
-		return out, fmt.Errorf("find the base branch: %s", clone.Sanitize(err.Error()))
-	}
-	if base == "" {
-		return out, &web.CameHomeUnavailable{Reason: "no main or master branch in " + cl.Of}
+		return out, err
 	}
 
 	// A branch with a pending hand-back record is never deleted. With the
 	// records unreadable nothing is.
-	flagged := map[string]bool{}
-	if c.flagged != nil {
-		recs, err := c.flagged.Pending()
-		if err != nil {
-			log.Printf("came home: the hand-back records of %q could not be read; nothing was deleted: %v", cl.Of, err)
-			return out, &web.CameHomeUnavailable{Reason: "could not read this project's review records; nothing was deleted"}
-		}
-		for _, r := range recs {
-			if r.Kind == handback.KindClone && r.CloneOf == cl.Of {
-				flagged[r.Branch] = true
-			}
-		}
+	flagged, err := c.flaggedIn(cl.Of)
+	if err != nil {
+		return out, err
 	}
 	var ask []clone.BoxBranch
 	for _, w := range want {

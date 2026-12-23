@@ -27,6 +27,24 @@ type fakeCameHome struct {
 	delActor  string
 	delRes    CameHomeDeleted
 	delErr    error
+	// discarded and back are the one-branch calls; oneErr is what both answer.
+	discarded, back []CameHomeDelete
+	oneActor        string
+	oneErr          error
+}
+
+func (f *fakeCameHome) DiscardBranch(_ context.Context, _, actor string, b CameHomeDelete) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discarded, f.oneActor = append(f.discarded, b), actor
+	return f.oneErr
+}
+
+func (f *fakeCameHome) BringBack(_, actor string, b CameHomeDelete) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.back, f.oneActor = append(f.back, b), actor
+	return f.oneErr
 }
 
 func (f *fakeCameHome) DeleteBranches(_ context.Context, _, actor string, want []CameHomeDelete) (CameHomeDeleted, error) {

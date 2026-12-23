@@ -475,7 +475,10 @@ func returnModeFor(c config.Clone, o session.ReturnOpts) clone.ReturnMode {
 // asked for.
 type returnOverrides struct {
 	overwrite, allowOldHistory []string
-	actor                      string
+	// bringBack is not an override: the deleted branches the person asked to
+	// have back.
+	bringBack []string
+	actor     string
 }
 
 // overridesOf is the overrides a press carries: the session menu's Overwrite
@@ -487,7 +490,7 @@ func overridesOf(o session.ReturnOpts) *returnOverrides {
 	case session.ReturnNow:
 		ov.overwrite = o.Overwrite
 	case session.ReturnNowFastForward:
-		ov.overwrite, ov.allowOldHistory = o.Overwrite, o.AllowOldHistory
+		ov.overwrite, ov.allowOldHistory, ov.bringBack = o.Overwrite, o.AllowOldHistory, o.BringBack
 	}
 	return ov
 }
@@ -528,7 +531,25 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
 		ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr(),
+		BringBack: ov.bringBack, Copies: h.copiesOf(c.Of),
 	}
+}
+
+// copiesOf is the clone dirs of every private copy of the repo of, in the
+// profiles' order: an entry of the deleted list goes once none of them needs
+// it. nil when the profiles are not known.
+func (h *cloneHooks) copiesOf(of string) []string {
+	if h.clones == nil {
+		return nil
+	}
+	same := sameRepo(of)
+	var dirs []string
+	for _, c := range h.clones() {
+		if same(c.Of) {
+			dirs = append(dirs, c.Dir)
+		}
+	}
+	return dirs
 }
 
 // toolFolders is what toolDirs answers now, nil without one.

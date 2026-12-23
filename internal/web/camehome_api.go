@@ -36,6 +36,13 @@ type CameHomeService interface {
 	// first (actor is who asked); a row that cannot be written means nothing is
 	// deleted (ErrCameHomeAudit), a ref that moved ErrCameHomeMoved.
 	DeleteBranches(ctx context.Context, profile, actor string, want []CameHomeDelete) (CameHomeDeleted, error)
+	// DiscardBranch deletes one box/* branch although its work may be nowhere
+	// else, and remembers it so no return brings it back. It is audited first.
+	// A guard that says no is a *CameHomeRefused.
+	DiscardBranch(ctx context.Context, profile, actor string, b CameHomeDelete) error
+	// BringBack takes b off the deleted list and starts a return, which brings
+	// it home again; *CameHomeStale when the list has no such entry.
+	BringBack(profile, actor string, b CameHomeDelete) error
 }
 
 // CameHomeOverride is the one override a bring-home from a not-home row asks
@@ -55,12 +62,34 @@ const (
 	CameHomeOldHistory = "old-history"
 )
 
-// CameHomeStale is an override for a row the page drew that no longer holds:
-// the branch is not listed, or not for the reason the word needs. The page
-// reloads the profile; nothing ran.
+// CameHomeRefused is a delete a guard said no to: Code is the page's word for
+// it, Msg the sentence to show.
+type CameHomeRefused struct{ Code, Msg string }
+
+func (e *CameHomeRefused) Error() string { return e.Msg }
+
+// The codes of CameHomeRefused.
+const (
+	CameHomeFlagged    = "flagged"
+	CameHomeMoved      = "moved"
+	CameHomeCheckedOut = "checked-out"
+	CameHomeNotPlain   = "not-plain"
+	CameHomeBusy       = "busy"
+)
+
+// CameHomeStale is an override or a bring-back for a row the page drew that no
+// longer holds: the branch is not listed, or not for the reason the word needs.
+// The page reloads the profile; nothing ran.
 type CameHomeStale struct{ Branch, Override string }
 
+// CameHomeBringBack is CameHomeStale's Override for a bring-back: the deleted
+// list has no entry of that branch at that tip.
+const CameHomeBringBack = "bring-back"
+
 func (e *CameHomeStale) Error() string {
+	if e.Override == CameHomeBringBack {
+		return "box/" + e.Branch + " is not in the list of deleted branches any more; the list is up to date now"
+	}
 	is := "diverged on the host"
 	if e.Override == CameHomeOldHistory {
 		is = "a refused history that can be brought home anyway"
@@ -212,7 +241,8 @@ func (e *CameHomeUnavailable) Error() string { return e.Reason }
 const cameHomeListTimeout = 10 * time.Second
 
 // cameHomeRoute splits a /api/profiles/ remainder of the form
-// <profile>/branches, <profile>/bring-home or <profile>/delete-branches. A profile name has no "/", so a
+// <profile>/branches, /bring-home, /delete-branches, /discard-branch or
+// /bring-back. A profile name has no "/", so a
 // profile that is itself called "branches" is never mistaken for one.
 func cameHomeRoute(p string) (profile, sub string, ok bool) {
 	profile, rest, found := strings.Cut(p, "/")
@@ -220,7 +250,7 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 		return "", "", false
 	}
 	switch rest {
-	case "branches", "bring-home", "delete-branches":
+	case "branches", "bring-home", "delete-branches", "discard-branch", "bring-back":
 		return profile, rest, true
 	}
 	return "", "", false
@@ -232,9 +262,11 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 //	POST /api/profiles/{name}/bring-home  start the return ("Bring work home now");
 //	     an optional body {"branch","override"} asks for one not-home row's override
 //	POST /api/profiles/{name}/delete-branches  delete the merged box/* branches it names
+//	POST /api/profiles/{name}/discard-branch   delete one box/* branch, merged or not
+//	POST /api/profiles/{name}/bring-back       take one off the deleted list and return
 //
 // All are for the page's own signed-in browser session (the list runs host git
-// on every call and the return moves branches in the user's repo); the POST
+// on every call and the return moves branches in the user's repo); a POST
 // also needs the strict same-origin check. There is no merge here.
 func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile, sub string) {
 	method := http.MethodGet
@@ -251,7 +283,7 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 			writeErr(w, http.StatusForbidden, "this list needs this page's signed-in browser session")
 			return
 		}
-	} else if sub == "delete-branches" {
+	} else if sub == "delete-branches" || sub == "discard-branch" {
 		if !browserOnly(w, r, "deleting branches needs this page's signed-in browser session") {
 			return
 		}
@@ -290,8 +322,15 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 		writeJSON(w, http.StatusOK, v)
 		return
 	}
-	if sub == "delete-branches" {
+	switch sub {
+	case "delete-branches":
 		s.handleCameHomeDelete(w, r, profile)
+		return
+	case "discard-branch":
+		s.handleCameHomeDiscard(w, r, profile)
+		return
+	case "bring-back":
+		s.handleCameHomeBringBack(w, r, profile)
 		return
 	}
 	o, ok := cameHomeOverrideBody(w, r)
@@ -429,13 +468,78 @@ func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, pr
 	writeJSON(w, http.StatusOK, res)
 }
 
+// cameHomeOneBranch is the body of discard-branch and bring-back: exactly
+// {"branch": <a name clone.ValidBranch accepts>, "tip": <a full commit id>}.
+// Anything else answers 400 and ok is false.
+func cameHomeOneBranch(w http.ResponseWriter, r *http.Request) (b CameHomeDelete, ok bool) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, cameHomeOverrideBodyMax))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return b, false
+	}
+	// One value and nothing after it (the bound covers the rest too).
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return b, false
+	}
+	if clone.ValidBranch(b.Branch) != nil || !cameHomeTip(b.Tip) {
+		writeErr(w, http.StatusBadRequest, "a branch name or tip is not valid")
+		return b, false
+	}
+	return b, true
+}
+
+// handleCameHomeDiscard is POST .../discard-branch, after the browser-session
+// gate.
+func (s *Server) handleCameHomeDiscard(w http.ResponseWriter, r *http.Request, profile string) {
+	b, ok := cameHomeOneBranch(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout)
+	defer cancel()
+	err := s.CameHome.DiscardBranch(ctx, profile, spawnActor(r), b)
+	if cameHomeRefused(w, err) {
+		return
+	}
+	if err != nil {
+		log.Printf("came home: delete a branch of %q: %v", profile, err)
+		writeErr(w, http.StatusInternalServerError, "could not delete the branch; nothing was deleted")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// handleCameHomeBringBack is POST .../bring-back, after the browser-session
+// gate.
+func (s *Server) handleCameHomeBringBack(w http.ResponseWriter, r *http.Request, profile string) {
+	b, ok := cameHomeOneBranch(w, r)
+	if !ok {
+		return
+	}
+	err := s.CameHome.BringBack(profile, spawnActor(r), b)
+	if cameHomeRefused(w, err) {
+		return
+	}
+	if err != nil {
+		log.Printf("came home: bring a branch of %q back: %v", profile, err)
+		writeErr(w, http.StatusInternalServerError, "could not bring the branch back")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+}
+
 // cameHomeRefused answers the errors the user can act on and reports whether it did.
 func cameHomeRefused(w http.ResponseWriter, err error) bool {
 	var unavailable *CameHomeUnavailable
 	var stale *CameHomeStale
+	var refused *CameHomeRefused
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &refused):
+		writeErrCode(w, http.StatusConflict, refused.Msg, refused.Code)
 	case errors.As(err, &stale):
 		writeErrCode(w, http.StatusConflict, stale.Error(), "stale")
 	case errors.Is(err, ErrCameHomeNotClone), errors.Is(err, ErrCameHomeNoCopy), errors.Is(err, ErrCameHomeBusy), errors.Is(err, ErrCameHomeMoved):
