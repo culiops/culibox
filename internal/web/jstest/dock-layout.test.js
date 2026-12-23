@@ -135,6 +135,16 @@ test("two panes at 1280 with the sidebar open: the explorer folds to its strip",
   assert.equal(p.els.drawer.dataset.forced, undefined);
 });
 
+test("a window made so narrow at once that the grid is 0 px wide is measured (the dock gives the room back); a grid a page hides is not", () => {
+  const p = page();
+  p.els.layout = Object.assign(fake("layout"), { getBoundingClientRect: () => ({ right: 1280 }) });
+  const grid = (width, drawn) => { p.els.grid = Object.assign(fake("grid"), { getBoundingClientRect: () => ({ left: drawn ? 297 : 0, width }), getClientRects: () => (drawn ? [1] : []) }); };
+  grid(0, true); // 2560 -> 1280 in one step: the dock is still 1103 px wide
+  assert.deepEqual(p.run("dockMeasure()"), { avail: 983, left: 297 });
+  grid(0, false); // display: none
+  assert.equal(p.run("dockMeasure()"), null);
+});
+
 test("a maximized pane is one column on screen, so two cells do not make the dock narrower", () => {
   const p = page();
   p.st.cells = 2;

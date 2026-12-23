@@ -545,7 +545,9 @@ function dockMeasure() {
   if (!lay || !grid) return null;
   const lr = lay.getBoundingClientRect();
   const gr = grid.getBoundingClientRect();
-  if (!(gr.width > 0)) return null;
+  // Not drawn, rather than 0 px wide: a window narrowed in one step leaves a wide dock and no grid at all, and that is
+  // exactly when the dock has to give the room back.
+  if (!(gr.width > 0) && grid.getClientRects().length === 0) return null;
   return { avail: Math.floor(lr.right - gr.left), left: gr.left };
 }
 
