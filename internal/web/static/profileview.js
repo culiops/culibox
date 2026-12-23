@@ -255,16 +255,14 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   return b;
 }
 
-// pfvWorkspaceBlock: the folder the sessions work in. A private copy lists the
-// folder it copies, where the copy lives and, as today's profile form does, the
-// branches that did not come home with their reason and fix.
+// pfvWorkspaceBlock: the folder the sessions work in. A private copy lists the folder it copies, where the copy lives, and says
+// how much work did not come home (notHome).
 function pfvWorkspaceBlock(view, doc, host, edit) {
   const short = pfvDep("shortPath", "./fsops.js");
   const cwd = pfvText(pfvField(view, doc, "default_cwd"));
   const cloneOf = host ? "" : pfvText(pfvField(view, doc, "clone_of"));
   const rows = [];
   let notHome = null;
-  let bring = false;
   if (cloneOf) {
     const auto = view.auto_return === true;
     rows.push(pfvRow("Folder", "Private copy of " + short(cloneOf), {
@@ -283,24 +281,9 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     }
     const share = pfvList(pfvField(view, doc, "clone_share"));
     if (cwd) rows.push(pfvRow("Copy", short(cwd), { sub: share.length ? "Shares " + share.join(", ") + " from the original, read only" : "", scope: "Read and write" }));
-    const nh = view.not_home;
-    const branches = nh && Array.isArray(nh.branches) ? nh.branches : [];
-    const reason = pfvDep("notHomeReasonText", "./workhome.js"), fix = pfvDep("notHomeFix", "./workhome.js");
-    const detail = pfvDep("notHomeDetail", "./workhome.js"), action = pfvDep("notHomeAction", "./workhome.js"), overLabel = pfvDep("notHomeOverrideLabel", "./workhome.js");
-    const name = view.name || doc.name || "";
-    // One button brings every "bringhome" branch home, so those rows carry no fix text of their own.
-    bring = pfvDep("notHomeBring", "./workhome.js")(branches);
-    for (const b of branches) {
-      const act = action(b);
-      rows.push(pfvRow("Not home", b.branch || "", {
-        sub: detail(b), scope: reason(b), act, over: overLabel(b), nh: b,
-        fix: act === "bringhome" ? "" : fix(name, nh.base, b),
-      }));
-    }
-    const label = pfvDep("notHomeLabel", "./workhome.js")(nh);
-    if (!branches.length && nh && nh.error) rows.push(pfvRow("Not home", "", { scope: label + ": " + nh.error, fix: "" }));
-    const line = pfvDep("notHomeLine", "./workhome.js")(nh);
-    if (line) notHome = { label: line, title: pfvDep("notHomeTitle", "./workhome.js")(nh), name, bring };
+    // Work that did not come home is one line of the project page (pfvReadView's came block); the Came home page has the branches.
+    const label = pfvDep("notHomeLine", "./workhome.js")(view.not_home);
+    if (label) notHome = { label, title: pfvDep("notHomeTitle", "./workhome.js")(view.not_home) };
   } else if (host) {
     rows.push(pfvRow("Folder", cwd ? short(cwd) : "No default folder", { sub: cwd ? "Sessions start here" : "Picked in New session", scope: PFV_HOST_SCOPE }));
   } else {
@@ -668,12 +651,12 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //   header  {name, folder, tier, readOnly, source}, plus desk: true for the built-in Desk. folder is the project's folder as the page
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
-//   came    the project has a private copy: the page has a Came home tab
-//   blocks  [folder, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
+//   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
+//   blocks  [folder, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
 //           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
-//             the red line); rows: the Not home and Merge rows of a private copy, notHome {label, title, name, bring} or null,
-//             flagged {text, sel} or null
+//             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
+//     came    only for a private copy: name, and notHome {label, title} or null
 //     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
 //             reachable (reachModel's), which the editor draws
 //     login   lines: [the one line]; tokenAction: the line ends with the token paste
@@ -705,8 +688,8 @@ function pfvReadView(o) {
   const folderBlock = {
     id: "folder", label: "Folder", edit, add: "", note: "",
     lines: [folder ? short(folder) + (git ? " · git repo" : "") : "No folder: picked in New session", "New session opens on: " + pfvOpensOnText(view, doc, tier, git, x.cloneUnavailable)].concat(status.lines),
-    // A private copy's branches that did not come home and the merge switch's last result stay where the folder is.
-    rows: ws.rows.filter((r) => r.kind === "Not home" || r.kind === "Merge"), notHome: ws.notHome, flagged: ws.flagged,
+    // The merge switch's last result stays where the folder is.
+    rows: ws.rows.filter((r) => r.kind === "Merge"), flagged: ws.flagged,
   };
   folderBlock.count = folderBlock.rows.length;
   if (status.error) { folderBlock.tone = "error"; folderBlock.toneAt = 2; }
@@ -736,6 +719,8 @@ function pfvReadView(o) {
   const apps = x.apps && typeof x.apps === "object" && x.apps.show === true
     ? { id: "apps", label: "Apps", edit: false, add: "", lines: [], rows: [], count: 0, note: "" } : null;
 
+  const came = cloneOf !== "" ? { id: "came", label: "Came home", edit: false, add: "", lines: [], rows: [], count: 0, note: "", name: view.name || doc.name || "", notHome: ws.notHome } : null;
+
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
     lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
@@ -745,7 +730,7 @@ function pfvReadView(o) {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
+    blocks: [folderBlock, ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
   };
 }
 

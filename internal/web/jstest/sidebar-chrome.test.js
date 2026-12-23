@@ -398,9 +398,9 @@ function paintRow(s, over) {
     ...iconStubs(() => new El("svg")),
     rowChip: () => null, acctBadge: () => null, awsBadge: () => null, fmtSessionCost: () => "", tierBadge: () => null,
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
-    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle, homeCopyLines: WH.homeCopyLines,
+    sessionNotHomeLine: () => "", profiles: [], shPhone: () => false, sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle, homeCopyLines: WH.homeCopyLines,
   };
-  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
+  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(read("safetyhome.js"), "shHomeTitle") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
 }
 const ASKING = { id: "a", name: "a", activity: "waiting", need: "ask", ask: "Bash(terraform plan -out=tf.plan)" };
@@ -436,7 +436,7 @@ test("another tool's ask reads Asks to run Tool(args), the call mono; a plain su
   assert.equal(plain.children.length, 0);
 });
 
-// A clone session's not-home line is a line of its own under the sub-line (#424): a button that opens the project's Branches, drawn
+// A clone session's not-home line is a line of its own under the sub-line (#424): a button that opens the home of that state, drawn
 // whether or not the sub-line is amber. The whole text stays a line of the row tooltip.
 const NH = "1 branch not home · 4 files not committed";
 const nhCtx = { sessionNotHomeLine: () => NH, wmCopyLine: () => "Private copy of ~/x" };
@@ -485,6 +485,8 @@ test("the not-home line is shown as text whatever the branch holds, and its tool
   assert.equal(l.textContent, evil);
   assert.equal(l.children.length, 0, "no element made from it");
   assert.ok(l.title.includes("<img src=x>"), "a reason line rides in the title, as text");
+  assert.ok(l.title.endsWith("Open the Came home page"));
+  assert.ok(nhLine(paintRow(s, { ctx: { ...nhCtx, shPhone: () => true } })).title.endsWith("Open this project's Branches"), "a phone");
 });
 
 test("the not-home line opens the session's project, not the terminal", () => {

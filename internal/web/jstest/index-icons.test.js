@@ -74,12 +74,13 @@ test("a placeholder carries only what paintStaticIcons keeps", () => {
   }
 });
 
-// #168 G2 11 / G3 2: the page Esc buttons (Analytics .page-esc, Audit #au-esc, and an app's run page, apps F4) draw the shared close
+// #168 G2 11 / G3 2: the page Esc buttons (Analytics .page-esc, Audit #au-esc, Came home, and an app's run page, apps F4) draw the shared close
 // glyph at chip size 12 after the "Esc" hint, not the ✕ text. They keep their label. settingshead.js builds Settings' own (settings-shell.test.js).
 test("page Esc buttons", () => {
   const escs = [...html.matchAll(/<button\b[^>]*\bpage-esc\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  assert.equal(escs.length, 3, "Analytics, Audit and an app's runs");
+  assert.equal(escs.length, 4, "Analytics, Audit, Came home and an app's runs");
   assert.ok(escs.some((b) => b.includes('data-close="app-runs-page"')));
+  assert.ok(escs.some((b) => b.includes('data-close="camehome-page"')));
   assert.ok(escs.some((b) => b.includes('id="au-esc"')));
   for (const b of escs) {
     assert.match(b, /aria-label="Close \(Esc\)"/);

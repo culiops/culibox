@@ -156,7 +156,7 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 		}
 	})
 	t.Run("ListBoxBranches", func(t *testing.T) {
-		_, _ = ListBoxBranches(ctx, g, of, 50, 50, true)
+		_, _ = ListBoxBranches(ctx, g, of, 50, 50, 50)
 		noMarker(t)
 	})
 	t.Run("HeadInHost", func(t *testing.T) {
@@ -164,6 +164,13 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 		noMarker(t)
 		if in == nil || *in {
 			t.Errorf("HeadInHost of a missing commit = %v, want false", in)
+		}
+	})
+	t.Run("TipsInHost", func(t *testing.T) {
+		in, err := TipsInHost(ctx, g, of, []string{missing})
+		noMarker(t)
+		if err != nil || in[missing] {
+			t.Errorf("TipsInHost of a missing commit = %v, %v; want false", in, err)
 		}
 	})
 	t.Run("StaleSHAs", func(t *testing.T) {
@@ -265,11 +272,15 @@ func TestARepoProtocolOverrideRunsNoCommand(t *testing.T) {
 		noMarker(t)
 	})
 	t.Run("ListBoxBranches", func(t *testing.T) {
-		_, _ = ListBoxBranches(ctx, old, of, 50, 50, true)
+		_, _ = ListBoxBranches(ctx, old, of, 50, 50, 50)
 		noMarker(t)
 	})
 	t.Run("HeadInHost", func(t *testing.T) {
 		_ = HeadInHost(ctx, old, of, missing)
+		noMarker(t)
+	})
+	t.Run("TipsInHost", func(t *testing.T) {
+		_, _ = TipsInHost(ctx, old, of, []string{missing})
 		noMarker(t)
 	})
 	t.Run("StaleSHAs", func(t *testing.T) {

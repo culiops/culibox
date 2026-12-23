@@ -125,7 +125,7 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			var list clone.BoxBranchList
 			err := gitErr
 			if err == nil {
-				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, false)
+				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, 0)
 			}
 			if err != nil {
 				out = append(out, doctor.Result{Status: doctor.Warn, Check: "clone-branches " + c.Profile,
@@ -146,7 +146,7 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 				count = "at least " + count
 			}
 			out = append(out, doctor.Result{Status: doctor.Pass, Check: "clone-branches " + c.Profile,
-				Detail: fmt.Sprintf("%s box/* branch(es) in %s already merged into %s; you can also delete them with Delete on the project's Came home tab. To remove them from the shell, run in that repo: git branch -d %s",
+				Detail: fmt.Sprintf("%s box/* branch(es) in %s already merged into %s; you can also delete them with Delete on the Came home page. To remove them from the shell, run in that repo: git branch -d %s",
 					count, c.Of, list.Base, strings.Join(names, " "))})
 		}
 		return out

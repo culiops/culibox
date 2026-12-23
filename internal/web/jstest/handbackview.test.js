@@ -364,8 +364,8 @@ test("noteReturns: a flagged return toasts with a link; the others are plain toa
   ]);
 });
 
-// #424: a toast that carries a not-home count opens the project's Branches; the flagged Review link wins; the stored set is passed in.
-test("noteReturns: a not-home toast links Open to the project's Branches; flagged wins; the stored set is passed to returnNews", () => {
+// #424: a toast that carries a not-home count opens the home of work not home; the flagged Review link wins; the stored set is passed in.
+test("noteReturns: a not-home toast links Open to the home of work not home; flagged wins; the stored set is passed to returnNews", () => {
   const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
   const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
   const wh = require("../static/workhome.js");

@@ -83,6 +83,18 @@ func TestSubscribe_FirstFrameIsOnlyWhatAViewerWasSent(t *testing.T) {
 	if second := nextFrame(t, out1, 2*time.Second); !strings.Contains(string(second), "HELLO") {
 		t.Fatalf("unseen frame = %q, want it to hold HELLO", second)
 	}
+	// deliver marks the frame as seen just after it hands it over.
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		done := s.rb.seenEnd() >= int64(len("HELLO"))
+		s.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("HELLO was handed to a viewer but never marked as seen")
+		}
+	}
 	cancel1()
 
 	// The next viewer (a refresh) gets HELLO in the seen frame: it was sent before.

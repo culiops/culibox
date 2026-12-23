@@ -601,7 +601,7 @@ test("cloneRow: error and unverified are warnings", () => {
   const r = cloneRow({ clone: { error: "x", unverified: true } });
   assert.strictEqual(r.chip, "v warn");
   assert.ok(r.v.includes("Clone not refreshed: x; the box is on older code."));
-  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home on the Came home page after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   assert.ok(!/clone fetch|allow-old-history|culibox/.test(cloneRow({ agent: "ab", clone: { unverified: true } }).v));
 });
 
@@ -634,7 +634,7 @@ test("toastCloneSuffix: one warn clause, else one short info clause", () => {
   // The spawn toast still carries exactly one clause. The unverified one is long
   // for a toast.
   assert.strictEqual(toastCloneSuffix({ agent: "ab", clone: { unverified: true } }),
-    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home on the Came home page after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
   assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host");
   assert.strictEqual(toastCloneSuffix({ clone: { skipped: "in-use" } }), " \u00b7 clone: not refreshed: another session is using this clone");
   assert.strictEqual(toastCloneSuffix({ clone: { refreshed: true, base: "main" } }), " \u00b7 clone: up to date with host main");

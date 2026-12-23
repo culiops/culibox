@@ -264,7 +264,7 @@
   #side-notices .nsecond .btn { margin-left: 6px; }
   #side-notices .nfold { display: block; width: 100%; height: 24px; padding: 0 8px 0 30px; border: 0; border-radius: var(--r-chip); background: transparent; color: var(--muted); font-size: var(--t-sm); text-align: left; cursor: pointer; }
   #side-notices .nfold:hover { background: var(--raise); color: var(--fg); }
-  .menu.notice-menu:has(> .menu-item) { position: fixed; z-index: 50; width: max-content; max-width: calc(100vw - 16px); }
+  .menu.notice-menu:has(> .menu-item), .menu.ch-menu:has(> .menu-item) { position: fixed; z-index: 50; width: max-content; max-width: calc(100vw - 16px); }
   .notice-menu a.menu-item { text-decoration: none; }
   /* The store row's one form (DD§A9 M8.7): the field and Unlock on one line, the error under both. */
   #side-notices .nbody { padding: 0 8px 8px 30px; }
@@ -3998,16 +3998,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
   /* The project's folder under its name (spec §8): machine text, 12/18 mono, muted, cut short on one line like the name. */
   #page-host > #settings-modal.as-page #pfv .pfv-folder { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--t-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
-  /* Settings · Came home (N) (spec §8, §19: no kit tab): a row of text tabs on a 1px rule, the lit one in --fg with a 2px accent
-     underline sitting on the rule. 18px under it before the sheet. */
-  #page-host > #settings-modal.as-page #pfv .pfv-tabs { display: flex; gap: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
-  #page-host > #settings-modal.as-page #pfv .pfv-tab { position: relative; margin-bottom: -1px; padding: 0 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
-  #page-host > #settings-modal.as-page #pfv .pfv-tab:hover { color: var(--fg); }
-  #page-host > #settings-modal.as-page #pfv .pfv-tab.on { color: var(--fg); border-bottom-color: var(--accent); }
-  #page-host > #settings-modal.as-page #pfv .pfv-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-chip); }
-  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel { min-width: 0; }
-  /* The Came home tab's panels: the first sits right under the tabs. */
-  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel > .pfv-came > .pfv-came-sec:first-child { margin-top: 0; }
   /* The Access rows and the shown More settings: one line per grant or setting, a 136px kind column ("Folders it can read" on one
      line), the value beside it, 10px between rows; a long value wraps under itself. */
   #page-host > #settings-modal.as-page #pfv .pfv-arows { display: grid; gap: 10px; }
@@ -4028,49 +4018,23 @@
   #page-host > #settings-modal.as-page #pfv .pfv-vmline { margin-top: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-vmline[hidden] { display: none; }
 
-  /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder under the sheet. Box-chosen names, so
+  /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder, on the project page and on the Came home page. Box-chosen names, so
      long ones wrap anywhere instead of widening the page. */
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-sec { margin-top: 24px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-row { padding: 12px 20px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-row + .pfv-kept-row, #page-host > #settings-modal.as-page #pfv .pfv-kept-row + .pfv-kept-nk { border-top: 1px solid var(--line); }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-main { display: flex; align-items: baseline; gap: 12px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-line { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-md); }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-tag { font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-why { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-acts { display: inline-flex; gap: 12px; flex: none; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-tree { margin: 8px 0 0; padding-left: 16px; list-style: none; font-size: var(--t-sm); overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-item { margin: 2px 0; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-nk { padding: 12px 20px; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-nkh { font-weight: 600; margin-bottom: 4px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-kept-nkrow { overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-sec, #page-host > #camehome-page.as-page .pfv-kept-sec { margin-top: 24px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-note, #page-host > #camehome-page.as-page .pfv-kept-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-row, #page-host > #camehome-page.as-page .pfv-kept-row { padding: 12px 20px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-row + .pfv-kept-row, #page-host > #settings-modal.as-page #pfv .pfv-kept-row + .pfv-kept-nk, #page-host > #camehome-page.as-page .pfv-kept-row + .pfv-kept-row, #page-host > #camehome-page.as-page .pfv-kept-row + .pfv-kept-nk { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-main, #page-host > #camehome-page.as-page .pfv-kept-main { display: flex; align-items: baseline; gap: 12px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-line, #page-host > #camehome-page.as-page .pfv-kept-line { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-md); }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-tag, #page-host > #camehome-page.as-page .pfv-kept-tag { font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-why, #page-host > #camehome-page.as-page .pfv-kept-why { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-acts, #page-host > #camehome-page.as-page .pfv-kept-acts { display: inline-flex; gap: 12px; flex: none; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-tree, #page-host > #camehome-page.as-page .pfv-kept-tree { margin: 8px 0 0; padding-left: 16px; list-style: none; font-size: var(--t-sm); overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-item, #page-host > #camehome-page.as-page .pfv-kept-item { margin: 2px 0; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-nk, #page-host > #camehome-page.as-page .pfv-kept-nk { padding: 12px 20px; font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-nkh, #page-host > #camehome-page.as-page .pfv-kept-nkh { font-weight: 600; margin-bottom: 4px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-kept-nkrow, #page-host > #camehome-page.as-page .pfv-kept-nkrow { overflow-wrap: anywhere; }
 
-  /* Came home (camehome.js): the box/* branches a private copy brought home, one row each, under the sheet and above Kept from boxes. The
-     branch names came from a box, so long ones wrap anywhere instead of widening the page. */
-  #page-host > #settings-modal.as-page #pfv .pfv-came-sec { margin-top: 24px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-same { padding: 12px 20px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-merged + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-same { border-top: 1px solid var(--line); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-main { display: flex; align-items: baseline; gap: 12px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-line { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; font-size: var(--t-md); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-name { font-family: var(--font-mono); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-meta, #page-host > #settings-modal.as-page #pfv .pfv-came-flag { font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-flag { color: var(--warn-fg); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-acts { display: inline-flex; align-items: baseline; gap: 12px; flex: none; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-msg { padding: 12px 20px; font-size: var(--t-md); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-merged { border-top: 1px solid var(--line); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-err { color: var(--red); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-host { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: var(--t-sm); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
-  /* The host-run line is one link to the panel (#424): a kit ghost button that reads as the text line it replaced, so it is as tall as
-     the text, left-aligned, and wraps when the column is narrow. */
-  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home { flex: 0 1 auto; min-height: 0; height: auto; padding: 0; border: 0; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home:hover { background: none; text-decoration: underline; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-same { font-size: var(--t-md); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-hint { margin: 4px 0 0; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-status { margin: 8px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-block { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; column-gap: 24px; align-items: start; position: relative; padding: 14px 16px 14px 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-block + .pfv-block { border-top: 1px solid var(--line); }
   /* No hover tint on a row (§B2: "No hover tint on blocks (none defined)"): the frame's rows do not light up; Edit's own hover is the kit's. */
@@ -4082,8 +4046,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-act > .btn { margin-top: -2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-link { padding: 0 2px; border: 0; border-radius: var(--r-chip); background: none; color: var(--accent); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
   #page-host > #settings-modal.as-page #pfv .pfv-link:hover { text-decoration: underline; }
-  /* "3 scripts edited" (#420): a link button inline in the row's text line, at the size of the flag text beside it. */
-  #page-host > #settings-modal.as-page #pfv .pfv-came-edited { font: 500 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   /* Remove and "Move to a saved connection" sit inside a scope line, so they take its size. */
   #page-host > #settings-modal.as-page #pfv .pfv-rm, #page-host > #settings-modal.as-page #pfv .pfv-act-link { font-size: var(--t-md); }
   /* The value is --fg 500, the helper --muted at --t-sm and as wide as the value column (§B2: no third text tier, no measure of its own). */
@@ -4102,7 +4064,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
-  /* The Branches and Flagged rows (#424) can be the first row under a block's own lines (the Folder block's red copy-location text):
+  /* The Merge and Flagged rows (#424) can be the first row under a block's own lines (the Folder block's red copy-location text):
      the grid's 10px gap only separates rows from each other, so that first row gets the same 10px above it. */
   #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child { margin-top: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
@@ -4133,19 +4095,12 @@
   #page-host > #settings-modal.as-page #pfv .pfv-main > .pfv-token { display: inline; margin-top: 0; font: inherit; }
   #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
-  /* Branches that did not come home: today's amber chip and rows (the old list and form). */
   /* #346: the profile page's "N files flagged for your review" link, in the warning tone. */
   #page-host > #settings-modal.as-page #pfv .pfv-flagged { grid-column: 2 / -1; justify-self: start; color: var(--warn-fg); }
-  #page-host > #settings-modal.as-page #pfv .pfv-nhome { grid-column: 2 / -1; display: grid; gap: 6px; justify-items: start; }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border: 1px solid var(--warn); border-radius: var(--r-chip); background: var(--warn-bg); color: var(--warn-fg); font-size: var(--t-xs); white-space: nowrap; }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-row { display: grid; gap: 1px; justify-self: stretch; padding: 6px 8px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-why { font-size: var(--t-sm); }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-fix { font-family: var(--font-mono); font-size: var(--t-sm); }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-detail { font-size: var(--t-sm); }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
-  /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
-  #page-host > #settings-modal.as-page #pfv .pfv-nh-own { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  /* Came home: "2 branches not home" is one link to the page that has them. A kit ghost button that reads as the amber text line the old
+     list drew, so the kit's height, centring and no-wrap are undone. */
+  #page-host > #settings-modal.as-page #pfv .pfv-came-nh { min-height: 0; height: auto; margin-top: 2px; padding: 0; border: 0; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--warn-fg); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-nh:hover { background: none; text-decoration: underline; }
 
   /* More settings (§B2, Advanced): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */
@@ -4262,6 +4217,54 @@
   /* F5: the card's Delete line, its own row at the foot of the card, apart from the run buttons. */
   #page-host > #settings-modal.as-page #pfv .pfapp-app p.pfapp-del { margin-top: 8px; }
   #page-host > #settings-modal.as-page #pfv .pfapp-approve { display: grid; gap: 4px; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+  /* --- Came home page (camehomepage.js) ----- */
+  /* The head is the kit's, on the padding of the other pages; everything under it scrolls. One card per group, a row per branch. Branch
+     names and reasons come from a box and may be one word of 200 characters: they wrap anywhere, and the page is never wider than its
+     host. Amber is for files flagged for a review only: a second amber thing would teach people to skip it. */
+  #page-host > #camehome-page.as-page { line-height: var(--lh-md); }
+  #page-host > #camehome-page.as-page > .page-head { flex: none; flex-wrap: wrap; padding: var(--sp-6) var(--sp-8) var(--sp-3); }
+  #page-host > #camehome-page.as-page > .page-head .page-head-text { flex-basis: 260px; }
+  #page-host > #camehome-page.as-page > .page-head .page-desc { overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page > .page-head .page-actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  #page-host > #camehome-page.as-page #camehome-repo { width: auto; max-width: 220px; }
+  #page-host > #camehome-page.as-page #camehome-q { flex: 0 1 200px; width: 200px; min-width: 120px; }
+  #page-host > #camehome-page.as-page :is(#camehome-repo, #camehome-bring, .pfv-kept)[hidden] { display: none; }
+  #page-host > #camehome-page.as-page > #camehome-body { position: relative; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: var(--sp-1) var(--sp-8) var(--sp-6); }
+  #page-host > #camehome-page.as-page > #camehome-body > * { max-width: 980px; }
+  #page-host > #camehome-page.as-page .ch-card { margin-bottom: 12px; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #camehome-page.as-page .ch-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 16px; }
+  #page-host > #camehome-page.as-page .ch-card > * + * { border-top: 1px solid var(--line); }
+  #page-host > #camehome-page.as-page .ch-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .ch-name { font: 400 var(--t-md)/var(--lh-md) var(--font-mono); }
+  #page-host > #camehome-page.as-page .ch-line { font-size: var(--t-md); }
+  #page-host > #camehome-page.as-page .ch-meta { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #camehome-page.as-page .ch-flag { color: var(--warn-fg); }
+  #page-host > #camehome-page.as-page .ch-err { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .ch-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+  #page-host > #camehome-page.as-page .ch-h { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .ch-cardhead { padding: 10px 16px; }
+  /* The links in a row's second line read as that line's text: the host-run one is a kit button (safetyhome.js), whose height, centring and
+     no-wrap are undone here. Grey, underlined on hover. */
+  #page-host > #camehome-page.as-page .ch-meta .ch-link, #page-host > #camehome-page.as-page .ch-meta .safety-home.ch-hostrun { display: inline; min-height: 0; height: auto; padding: 0; border: 0; border-radius: var(--r-chip); background: none; color: var(--muted); font: inherit; text-align: left; white-space: normal; text-decoration: underline; text-decoration-color: var(--faint); cursor: pointer; }
+  #page-host > #camehome-page.as-page .ch-meta .ch-link:hover, #page-host > #camehome-page.as-page .ch-meta .safety-home.ch-hostrun:hover { background: none; color: var(--fg); text-decoration-color: currentColor; }
+  #page-host > #camehome-page.as-page .ch-foldhead { display: flex; }
+  #page-host > #camehome-page.as-page .ch-fold { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; padding: 12px 16px; border: 0; border-radius: var(--r-card); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  #page-host > #camehome-page.as-page .ch-fold:hover { background: var(--hover); }
+  #page-host > #camehome-page.as-page .ch-fold > .ui-icon { flex: none; color: var(--muted); }
+  #page-host > #camehome-page.as-page .ch-nh-row { min-height: 0; }
+  #page-host > #camehome-page.as-page .ch-nh-why { font-size: var(--t-sm); line-height: var(--lh-sm); }
+  /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
+  #page-host > #camehome-page.as-page .ch-own { height: auto; margin-top: 6px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  #page-host > #camehome-page.as-page .ch-msg { margin: 0; padding: 12px 16px; font-size: var(--t-md); overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .ch-status { margin: 0 0 8px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .ch-again { margin-left: 8px; }
+  /* Kept from boxes brings the project page's card and links with it (keptview.js draws both). */
+  #page-host > #camehome-page.as-page .pfv-kept:not(:empty) { margin-bottom: 12px; }
+  #page-host > #camehome-page.as-page .pfv-kept .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; overflow-wrap: anywhere; }
+  #page-host > #camehome-page.as-page .pfv-kept .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #camehome-page.as-page .pfv-kept .pfv-link { padding: 0 2px; border: 0; border-radius: var(--r-chip); background: none; color: var(--accent); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
+  #page-host > #camehome-page.as-page .pfv-kept .pfv-link:hover { text-decoration: underline; }
+
   /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
      Audit and Analytics heads'), the body keeps app.css's. */
   #page-host > #app-runs-page.as-page > .page-head { padding: var(--sp-6) var(--sp-8) var(--sp-3); }

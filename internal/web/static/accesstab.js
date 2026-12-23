@@ -320,8 +320,8 @@ function accContainment(c, s) {
   if (c.clone) {
     const lines = [];
     if (c.clone.of) lines.push(accEl("div", "mono t-sm", c.clone.of));
-    // Work not home: the line opens the project's Branches, where "Bring work home now" lives (#424). Never amber here (F2).
-    if (c.clone.notHome) lines.push(safetyHomeLink(c.clone.notHome, "nothome", { profile: s.agent }, { cls: "t-sm w-600 ac-nh", title: "Open this project's Branches" }));
+    // Work not home: the line opens the Came home page (a phone: the project's Branches), where "Bring work home now" lives (#424). Never amber here (F2).
+    if (c.clone.notHome) lines.push(safetyHomeLink(c.clone.notHome, "nothome", { profile: s.agent }, { cls: "t-sm w-600 ac-nh", title: shHomeTitle() }));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
     // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only for commits the
@@ -526,6 +526,8 @@ async function accBringHomeRequest(s) {
     return;
   }
   showToast("Bringing work home\u2026");
+  // When it ends, the sidebar's count and the not-home lines are read again. A phone shows neither.
+  if (typeof cameHomeStarted === "function" && !mobileActive(window.innerWidth)) cameHomeStarted(s.agent);
 }
 
 // accBringHome: "Bring work home now" for a clone session. aria-disabled (never [disabled], as accBtn) while its own

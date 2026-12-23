@@ -253,7 +253,7 @@ test("css: rows never overflow sideways, long text wraps, a tall list scrolls, a
   assert.match(rule("#side-notices .nsecond"), /overflow-wrap: anywhere/);
   assert.match(rule("#side-notices .notice.is-wrap .ntext"), /white-space: normal/);
   assert.match(rule("#side-notices .notice"), /position: relative/);
-  assert.match(css, /\.menu\.notice-menu:has\(> \.menu-item\) \{[^}]*position: fixed/);
+  assert.match(css, /\.menu\.notice-menu:has\(> \.menu-item\), [^{]*\{[^}]*position: fixed/);
   assert.match(read("app.css"), /#side-notices \{ display: none; \}/);
 });
 

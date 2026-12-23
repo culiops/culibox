@@ -365,9 +365,10 @@ function cloneClauses(c) {
     out.warn.push(c.refreshed ? "Clone refreshed, but " + c.error + "." : "Clone not refreshed: " + c.error + "; the box is on older code.");
   }
   // No recreate action exists: the manual route is in docs/CLONE-MODE.md. Bringing a refused history home widens what comes home, so
-  // the clause keeps "after you have checked it". The button is on the project's Branches (#426), so no command is typed.
+  // the clause keeps "after you have checked it". The button is where work not home is shown (safetyhome.js), so no command is typed.
   if (c.unverified) {
-    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+    const phone = typeof shHomeWord === "function" && shHomeWord() === "Branches";
+    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home " + (phone ? "from the project's Branches" : "on the Came home page") + " after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
   }
   if (c.head_in_host === false && !c.rewritten) {
     if (!br) out.unsent = "detached HEAD: commits not sent to host";

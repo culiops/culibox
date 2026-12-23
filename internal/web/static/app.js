@@ -2266,13 +2266,13 @@ function sessionNotHomeLine(s) {
 }
 
 // notHomeRowLine: the session row's own line for work not home (#424), or null for none. A button, like handbackLine: it opens the
-// project's Branches (the home of this state), not the terminal. The caller leaves a nested shell out. The title keeps one line per
+// home of this state (safetyhome.js), not the terminal. The caller leaves a nested shell out. The title keeps one line per
 // branch (the reasons); every string is text.
 function notHomeRowLine(s) {
   const text = sessionNotHomeLine(s);
   if (!text) return null;
   const why = notHomeTitle(sessionNotHomeState(s, profiles.find((x) => x.name === s.agent)));
-  return safetyHomeLink(text, "nothome", { profile: s.agent }, { cls: "sub nh-line", title: (why ? why + "\n" : "") + "Open this project's Branches" });
+  return safetyHomeLink(text, "nothome", { profile: s.agent }, { cls: "sub nh-line", title: (why ? why + "\n" : "") + shHomeTitle() });
 }
 
 // markHostNotHomeSeen: the Host spawn toast just announced these clones' not-home
@@ -2300,7 +2300,7 @@ function noteReturns(sessions) {
     const mg = n.mergeLinks[i] || null;
     // Files flagged for review (#346): the toast opens the review; the pending list is read again for the sidebar entry.
     // One link per toast, in this order (#424): the flagged review, then the review a merge refusal's reason is in, then the
-    // project's Branches when the toast carries a not-home count.
+    // home of work not home when the toast carries a not-home count.
     if (ids.length) handbackToast(t, ids);
     else if (mg) showToast(t, { link: { label: "Review", run: () => openSafetyHome(mg.state, mg.ctx) } });
     else if (nh) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile: nh }) } });
@@ -2332,6 +2332,7 @@ async function refreshProfilesQuiet() {
   renderSpawnPlist(); // the desktop dialog's profile list only: keeps its search box
   syncSpawnCopyLine();
   if (selectedProfile) renderPfNotHome(selectedProfile);
+  if (typeof chProfiles === "function") chProfiles(); // the Came home page's Not home cards
 }
 
 // The not-home signatures already announced, kept across reloads. Storage can be
@@ -2352,7 +2353,7 @@ function notHomeToasts() {
   const seen = notHomeSeenRead();
   const news = notHomeNews(seen || [], profiles);
   // First load with nothing stored (or no storage) only records what is there.
-  // The toast's link opens a merge refusal's review panel, else that project's Branches row (#424).
+  // The toast's link opens a merge refusal's review panel, else the home of work not home (#424).
   if (seen !== null) {
     news.toasts.forEach((t, i) => {
       const profile = news.profiles[i] || "";
@@ -3064,7 +3065,7 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
   }
-  // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the project's Branches.
+  // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the home of that state (safetyhome.js).
   if (nhl) grow.appendChild(nhl);
   for (const l of hcl) {
     const d = document.createElement("div");
@@ -4083,6 +4084,8 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("focus", () => seenLooked());
 // The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
 if (typeof diskBannerStart === "function") diskBannerStart();
+// The Came home count (camehomepage.js): /api/came-home at load, when a return ends, and every 5 minutes.
+if (typeof chStart === "function") chStart();
 // The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
 if (typeof configBannerStart === "function") configBannerStart();
 // The upgrade banner: a newer release exists; Upgrade… installs it and the page reconnects (upgradebanner.js, /api/upgrade at load and every 30 min).
@@ -4484,6 +4487,7 @@ async function refreshSessionsRun() {
   lastSessions = sessions;
   sessionsLoaded = true;
   noteReturns(lastSessions);
+  if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
   if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
   if (typeof reviewMarksLoad === "function") reviewMarksLoad(sessions.map((s) => s && s.id).filter(Boolean));
@@ -4644,6 +4648,7 @@ async function loadProfiles(retry = true) {
     renderProfileList();
     // The editor's list follows the refetch (a return can land while it is open).
     if (selectedProfile) renderPfNotHome(selectedProfile);
+    if (typeof chProfiles === "function") chProfiles();
     refreshEmptyState();
     return true;
   } catch (_) {
@@ -9666,7 +9671,7 @@ async function confirmKill(id, name) {
   const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
   if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
   const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
-    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent })
+    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent, phone: mobile })
     : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
       { exited: !!(session && session.exited), notHome: nh, profile: session && session.agent }));
   // "End session only" leaves the shells running as top-level rows (the parent
