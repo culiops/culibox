@@ -1,11 +1,14 @@
 package session
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,13 +28,18 @@ type mustLauncher struct {
 	binding *config.AWSBinding
 	clone   *config.Clone
 	acct    account.Resolved
+	env     []string // where the agent reads its chats, as the built env says
+	early   string   // ConfigDirFor's answer
 }
+
+func (l *mustLauncher) ConfigDirFor(launcher.SpawnSpec) string { return l.early }
 
 func (l *mustLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
 	argv, env, err := l.ctlLauncher.Build(spec)
 	if spec.Resume != "" {
 		argv = append(argv, "--resume", spec.Resume)
 	}
+	env = append(env, l.env...)
 	return argv, env, launcher.SpawnEnvNames{Env: []string{"PROJECT_VAR"}}, err
 }
 
@@ -69,7 +77,7 @@ func newMustRig(t *testing.T, runtime string) *mustRig {
 	script := `printf '%s\n' "$@" > "` + r.argvFile + `.new" && mv "` + r.argvFile + `.new" "` + r.argvFile + `"
 case " $* " in *" --resume "*) sleep 30;; esac`
 	ctl := &ctlLauncher{argv: []string{"sh", "-c", script, "sh"}, bin: "/usr/bin/claude", runtime: runtime}
-	r.l = &mustLauncher{ctlLauncher: ctl, acct: account.DefaultResolved("")}
+	r.l = &mustLauncher{ctlLauncher: ctl, acct: account.DefaultResolved(""), env: []string{"HOME=" + r.home}, early: filepath.Join(r.home, ".claude")}
 	r.m, r.sidecar = newCtlManager(t, ctl)
 	r.m.launcher = r.l
 	r.m.SetPaths(r.home, r.data)
@@ -176,6 +184,9 @@ func (r *mustRig) refuses(t *testing.T) {
 func TestMustResumeHostMissing(t *testing.T) {
 	r := newMustRig(t, config.RuntimeHost)
 	r.refuses(t)
+	if n := len(r.l.specs); n != 0 {
+		t.Fatalf("the launcher ran %d times for a chat that the early look misses", n)
+	}
 	// Another conversation of the folder, or this one in another folder.
 	writeTx(t, r.home, r.cwd, "other-1", "x", time.Now())
 	writeTx(t, r.home, filepath.Join(r.cwd, "elsewhere"), mustSID, "x", time.Now())
@@ -195,6 +206,7 @@ func TestMustResumeHostPlace(t *testing.T) {
 		r := newMustRig(t, config.RuntimeHost)
 		acctHome := t.TempDir()
 		r.l.acct = account.Resolved{Account: account.Account{Name: "work", Provider: account.ProviderClaude}, ConfigDir: filepath.Join(acctHome, ".claude")}
+		r.l.env = append(r.l.env, "CLAUDE_CONFIG_DIR="+r.l.acct.ConfigDir)
 		writeTx(t, r.home, r.cwd, mustSID, "x", time.Now()) // the default account's
 		r.refuses(t)
 		writeTx(t, acctHome, r.cwd, mustSID, "x", time.Now())
@@ -216,7 +228,7 @@ func TestMustResumeHostPlace(t *testing.T) {
 	t.Run("no home known", func(t *testing.T) {
 		r := newMustRig(t, config.RuntimeHost)
 		writeTx(t, r.home, r.cwd, mustSID, "x", time.Now())
-		r.m.SetPaths("", r.data)
+		r.l.env, r.l.early = nil, ""
 		r.refuses(t)
 	})
 }
@@ -430,5 +442,278 @@ func TestMustResumeSharedKeyWriteCapable(t *testing.T) {
 	s := r.resumes(t)
 	if s.Box == old.Box || s.transcriptKey != old.transcriptKey || !s.Exclusive {
 		t.Fatalf("box %s (was %s), folder %s (was %s), exclusive %v", s.Box, old.Box, s.transcriptKey, old.transcriptKey, s.Exclusive)
+	}
+}
+
+// The folder that decides is the one in the env the agent gets: a project can
+// name another, which only the build knows (a secret can be the one to say it).
+func TestMustResumeHostFolderOfTheBuiltEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  func(other string) []string
+	}{
+		{"another HOME", func(o string) []string { return []string{"HOME=" + o} }},
+		{"its own config folder", func(o string) []string {
+			return []string{"HOME=/nowhere", "CLAUDE_CONFIG_DIR=" + filepath.Join(o, ".claude")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMustRig(t, config.RuntimeHost)
+			other := t.TempDir()
+			r.l.env, r.l.early = tc.env(other), ""
+			writeTx(t, r.home, r.cwd, mustSID, "x", time.Now())
+			r.refuses(t) // the agent would answer that there is no such conversation
+			writeTx(t, other, r.cwd, mustSID, "x", time.Now())
+			r.resumes(t)
+		})
+	}
+}
+
+// The same with the real launcher, whose base decides what of the daemon's own
+// CLAUDE_CONFIG_DIR a project gets.
+func TestMustResumeHostRealLauncher(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.AgentConfig
+		in   string // the only one of home, serve and other that holds the chat
+		ok   bool
+	}{
+		{"clean, chat in home", config.AgentConfig{Base: config.BaseClean}, "home", true},
+		{"clean, chat in serve's folder", config.AgentConfig{Base: config.BaseClean}, "serve", false},
+		{"inherit, chat in serve's folder", config.AgentConfig{Base: config.BaseInherit}, "serve", true},
+		{"inherit, chat in home", config.AgentConfig{Base: config.BaseInherit}, "home", false},
+		{"project's HOME, chat there", config.AgentConfig{Base: config.BaseClean, Env: map[string]string{"HOME": "other"}}, "other", true},
+		{"project's HOME, chat in home", config.AgentConfig{Base: config.BaseClean, Env: map[string]string{"HOME": "other"}}, "home", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dirs := map[string]string{"home": t.TempDir(), "serve": t.TempDir(), "other": t.TempDir()}
+			t.Setenv("HOME", dirs["home"])
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dirs["serve"], ".claude"))
+			bin := filepath.Join(t.TempDir(), "claude")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := tc.cfg
+			cfg.Name, cfg.Bin = "claude", bin
+			if cfg.Env != nil {
+				cfg.Env = map[string]string{"HOME": dirs["other"]}
+			}
+			m := NewManager(launcher.New([]config.AgentConfig{cfg}, nil, nil), nil, 1<<16, time.Minute)
+			m.SetPaths(dirs["home"], t.TempDir())
+			m.SetSpawnAudit(&fakeSpawnAudit{})
+			cwd := t.TempDir()
+			writeTx(t, dirs[tc.in], cwd, mustSID, "x", time.Now())
+			s, err := m.spawnResume(launcher.SpawnSpec{Agent: "claude", Cwd: cwd, Resume: mustSID, HostDropsAck: true}, resumePlan{Must: true})
+			if s != nil {
+				t.Cleanup(func() { _ = m.Kill(s.ID) })
+			}
+			if tc.ok != (err == nil) || err != nil && !errors.Is(err, ErrResumeGone) {
+				t.Fatalf("err %v, want started %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+// The folder can be given relative to the daemon's own; the agent's chats are
+// named after the absolute one.
+func TestMustResumeHostRelativeFolder(t *testing.T) {
+	r := newMustRig(t, config.RuntimeHost)
+	writeTx(t, r.home, r.cwd, mustSID, "x", time.Now())
+	t.Chdir(filepath.Dir(r.cwd))
+	r.cwd = filepath.Base(r.cwd)
+	r.resumes(t)
+}
+
+// The log says where and why, for each way to miss a chat; the text the person
+// reads claims no more than CuliBox knows.
+func TestMustResumeHostNotAFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, cause string
+		plant       func(p string) error
+	}{
+		{"nothing", chatMissing, func(string) error { return nil }},
+		{"a folder", chatNotAFile, func(p string) error { return os.Mkdir(p, 0o700) }},
+		{"a pipe", chatNotAFile, func(p string) error { return syscall.Mkfifo(p, 0o600) }},
+		{"a file it cannot read", chatUnreadable, func(p string) error { return os.WriteFile(p, []byte("SECRET WORDS"), 0) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.cause == chatUnreadable && os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			r := newMustRig(t, config.RuntimeHost)
+			conf := filepath.Join(r.home, ".claude")
+			dir := filepath.Join(conf, "projects", projectSlug(r.cwd))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.plant(filepath.Join(dir, mustSID+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			log.SetOutput(&out)
+			defer log.SetOutput(os.Stderr)
+			r.refuses(t)
+			if l := out.String(); !strings.Contains(l, conf) || !strings.Contains(l, tc.cause) || strings.Contains(l, "SECRET") {
+				t.Fatalf("log %q lacks %q or %q", l, conf, tc.cause)
+			}
+		})
+	}
+	const want = "CuliBox could not find this conversation where the agent would read it, so no agent was started."
+	if ErrResumeGone.Error() != want {
+		t.Fatalf("text %q", ErrResumeGone)
+	}
+}
+
+// A boxed folder reached through a link: the box is named and mounted by the
+// real path.
+func TestMustResumeBoxThroughALink(t *testing.T) {
+	r := newMustRig(t, config.RuntimeBox)
+	real, err := filepath.EvalSymlinks(r.cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cwd = filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, r.cwd); err != nil {
+		t.Fatal(err)
+	}
+	writeConvTx(t, r.convDir(t), real, mustSID, "x", time.Now())
+	r.resumes(t)
+}
+
+// Once the accounts are combined, a project's chats can be under the old name.
+func TestMustResumeBoxCombinedAccount(t *testing.T) {
+	fx := newPersonalFx(t, "sh", "-c", "sleep 30", "sh")
+	fx.combined = true
+	cwd := t.TempDir()
+	key := fx.boxes.ConversationsKeyFor(boxMountOf(cwd), account.BoxAccount, "claude")
+	writeConvTx(t, box.ConversationsDir(fx.data, key), cwd, mustSID, "x", time.Now())
+	s, err := fx.m.spawnResume(launcher.SpawnSpec{Agent: "claude", Cwd: cwd, Runtime: config.RuntimeBox, Resume: mustSID}, resumePlan{Must: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fx.m.Kill(s.ID) })
+	if s.transcriptKey != key {
+		t.Fatalf("folder %s, want %s", s.transcriptKey, key)
+	}
+}
+
+// A box from before the shared folders keeps its chats in its home until Wrap
+// moves them: the early look leaves that to the one after it.
+func TestMustResumeBoxChatStillInTheHome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		binding *config.AWSBinding
+		ok      bool
+	}{{"its box", nil, true}, {"a new box of its own has no such home", elevTestBinding(), false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMustRig(t, config.RuntimeBox)
+			r.l.binding = tc.binding
+			conv := r.convDir(t)
+			p := writeTx(t, boxHome(r.data, "ab-box-test"), r.cwd, mustSID, "x", time.Now())
+			r.boxes.onWrap = func() {
+				dir := filepath.Join(conv, projectSlug(r.cwd))
+				if err := errors.Join(os.MkdirAll(dir, 0o700), os.Rename(p, filepath.Join(dir, mustSID+".jsonl"))); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.ok {
+				r.resumes(t)
+				return
+			}
+			r.refuses(t)
+			if wraps, _, _ := r.boxes.counts(); wraps != 0 {
+				t.Fatal("a box was started")
+			}
+		})
+	}
+}
+
+// A live box shared with another project mounts that one's folder, and the chat
+// is there.
+func TestMustResumeLiveBoxOfAnotherProject(t *testing.T) {
+	r := newMustRig(t, config.RuntimeBox)
+	key := r.boxes.ConversationsKeyFor(boxMountOf(r.cwd), "", "other")
+	r.boxes.conv = key
+	conv := box.ConversationsDir(r.data, key)
+	writeConvTx(t, conv, r.cwd, "other-1", "x", time.Now())
+	writeConvTx(t, conv, r.cwd, mustSID, "x", time.Now())
+	r.refuses(t) // no box runs: a new one would mount this project's folder
+	if wraps, _, _ := r.boxes.counts(); wraps != 0 {
+		t.Fatal("a box was started")
+	}
+
+	// Nor does a session that ended by itself and is still listed.
+	other := r.spec()
+	other.Agent, other.Resume = "other", ""
+	if s := exitedSession(t, r.m, other); s.Box == "" || r.m.boxInUse(s.Box) {
+		t.Fatalf("box %q is in use by a session that ended", s.Box)
+	}
+	if err := os.Remove(r.argvFile); err != nil {
+		t.Fatal(err)
+	}
+
+	other.Resume = "other-1"
+	live, err := r.m.Spawn(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.m.Kill(live.ID) })
+	r.argv(t)
+	if err := os.Remove(r.argvFile); err != nil {
+		t.Fatal(err)
+	}
+	r.resumes(t)
+}
+
+// Which Library entries load is known later and is in the box's name: without
+// the name there is no telling whether that box runs.
+func TestChatGoneEarlyWithLibraryPicks(t *testing.T) {
+	r := newMustRig(t, config.RuntimeBox)
+	look := func(mayGrant bool) string {
+		_, cause := r.m.chatGoneEarly(r.boxes, r.cwd, mustSID, "claude", box.BoxKey{}, false, mayGrant)
+		return cause
+	}
+	if a, b := look(false), look(true); a != chatMissing || b != "" {
+		t.Fatalf("named box: %q, box not named yet: %q", a, b)
+	}
+}
+
+// Names measured with Claude Code 2.1.357.
+func TestProjectDirName(t *testing.T) {
+	const at, cut = "/mnt/cold/past/tmp/slug1074736/w/", "-mnt-cold-past-tmp-slug1074736-w-"
+	name := strings.Repeat("a.b_", 60)
+	for _, tc := range []struct{ cwd, want string }{
+		{at + name[:200-len(at)], cut + strings.Repeat("a-b-", 60)[:200-len(at)]},
+		{at + name[:201-len(at)], cut + strings.Repeat("a-b-", 60)[:200-len(at)] + "-qp1vbn"},
+		{at + name[:230-len(at)], cut + strings.Repeat("a-b-", 60)[:200-len(at)] + "-mt79gu"},
+		{at + "s\U0001F600e\u0301", cut + "s--e-"}, // it counts UTF-16 units
+	} {
+		if got := projectDirName(tc.cwd); got != tc.want {
+			t.Errorf("projectDirName(%q)\n got %q\nwant %q", tc.cwd, got, tc.want)
+		}
+	}
+}
+
+func TestMustResumeLongFolder(t *testing.T) {
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		t.Run(runtime, func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			r.cwd = filepath.Join(r.cwd, strings.Repeat("long_name.", 20))
+			if err := os.Mkdir(r.cwd, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			projects := filepath.Join(r.home, ".claude", "projects")
+			if runtime == config.RuntimeBox {
+				projects = r.convDir(t)
+			}
+			dir := filepath.Join(projects, projectDirName(r.cwd))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, mustSID+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.resumes(t)
+		})
 	}
 }

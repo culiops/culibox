@@ -42,8 +42,9 @@ var (
 	// parent to attach to (or, worse, under whatever later takes the old id).
 	ErrParentStopped = errors.New("this shell comes back with its parent session: restart the parent")
 	// ErrResumeGone refuses a start that must resume (resumePlan.Must) when the
-	// conversation cannot be found where the agent would read it.
-	ErrResumeGone = errors.New("the conversation is not there anymore, so nothing was started")
+	// conversation cannot be found where the agent would read it. The log has the
+	// folder and the cause (resumeGone).
+	ErrResumeGone = errors.New("CuliBox could not find this conversation where the agent would read it, so no agent was started.")
 )
 
 // resumeFor is the conversation a restart continues, or "" for a fresh start: an

@@ -265,6 +265,13 @@ type AccountForResolver interface {
 	AccountFor(spec launcher.SpawnSpec) (account.Resolved, error)
 }
 
+// ConfigDirResolver is implemented by launchers that can say, before Build, which
+// config folder a Host start on the default account reads; "" = not known yet.
+// Optional, like AccountForResolver: without it only the env Build answers says.
+type ConfigDirResolver interface {
+	ConfigDirFor(spec launcher.SpawnSpec) string
+}
+
 // LoginDirResolver is implemented by launchers that can name an account's own
 // login folder, the only folder a login session runs in (#384). Optional, like
 // AccountForResolver: without it a login spawn is refused. The production
@@ -2573,8 +2580,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	}
 	// A demand nobody could check is not met: a program that is not known to
 	// resume and to keep a transcript, or no id.
-	if plan.Must && (resumeFor(bin, spec.Resume) == "" || !keepsTranscript(bin)) {
-		return nil, ErrResumeGone
+	if plan.Must && !(resumesConversation(bin) && keepsTranscript(bin)) {
+		return nil, resumeGone(spec, "", "its program does not resume a conversation by id")
+	}
+	if plan.Must && resumeFor(bin, spec.Resume) == "" {
+		return nil, resumeGone(spec, "", "bad id")
 	}
 
 	// The account is resolved before anything is prepared or started, so a
@@ -2623,17 +2633,17 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		}
 	}
 	if plan.Must && runtime != config.RuntimeBox {
+		// The cheap look, before anything is prepared, where the folder is known by
+		// now. The one after the last build decides: it has the agent's own env.
 		dir := cfgDir
-		if acct.IsDefault {
-			m.mu.Lock()
-			home := m.home
-			m.mu.Unlock()
-			dir = m.defaultClaudeDir(home)
+		if cr, ok := m.launcher.(ConfigDirResolver); ok && acct.IsDefault {
+			dir = cr.ConfigDirFor(spec)
 		}
 		// Absolute, as the checks below make it: the agent's folder is named after it.
-		cwd, err := filepath.Abs(spec.Cwd)
-		if err != nil || !hostTranscriptPresent(dir, spec.Resume, cwdFormsOf(cwd)) {
-			return nil, ErrResumeGone
+		if cwd, err := filepath.Abs(spec.Cwd); err == nil && dir != "" {
+			if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
+				return nil, resumeGone(spec, dir, cause)
+			}
 		}
 	}
 
@@ -3148,24 +3158,23 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// boxAcct is the name the box and the clone's memory are keyed with, and
 	// boxProfile the profile whose folders the box is made with.
 	boxAcct, boxProfile := acctName, spec.Agent
-	if runtime == config.RuntimeBox && acct.IsDefault {
+	if runtime == config.RuntimeBox && (acct.IsDefault || plan.Must) {
 		m.mu.Lock()
 		boxes, bundled := m.boxes, m.bundles != nil && acct.InheritPersonal
 		m.mu.Unlock()
 		key := oldBoxKey(bs, cl, ctxPaths, importsOff && bundled)
 		key.Tools = tools.key()
-		boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, hasElevate(binding, awsConns))
-	}
-	if plan.Must && runtime == config.RuntimeBox {
-		// The cheap look, before a copy or a box is made, in the folder a new box
-		// would mount. The one after Wrap decides: it knows what the box mounts. A
-		// box layer that cannot name the folder leaves all of it to that one.
-		m.mu.Lock()
-		boxes, stateDir := m.boxes, m.stateDir
-		m.mu.Unlock()
-		if ck := derivedTranscriptKey(boxes, boxMountOf(spec.Cwd), boxAcct, boxProfile); ck != "" &&
-			(stateDir == "" || !boxedTranscriptPresent(transcriptRoot{box.ConversationsDir(stateDir, ck), "."}, spec.Resume, cwdFormsOf(spec.Cwd))) {
-			return nil, ErrResumeGone
+		ownBox := hasElevate(binding, awsConns)
+		if acct.IsDefault {
+			boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, ownBox)
+		}
+		if plan.Must {
+			// The cheap look, before a copy or a box is made. The one after Wrap
+			// decides: it knows what the box mounts.
+			key.Account = boxAcct
+			if dir, cause := m.chatGoneEarly(boxes, spec.Cwd, spec.Resume, boxProfile, key, ownBox, m.takesLibraryPicks(spec.Agent, bin)); cause != "" {
+				return nil, resumeGone(spec, dir, cause)
+			}
 		}
 	}
 
@@ -3707,7 +3716,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 					// Before the audit rows and the process: with the box given
 					// back, and the deferred clean-ups, nothing is left.
 					m.releaseBoxNamed(boxName)
-					return nil, ErrResumeGone
+					return nil, resumeGone(spec, seen.dir, boxedTranscriptGone(seen, spec.Resume, cwdForms))
 				}
 				// Drop only on the agent argv's own tail of the wrapped argv: the
 				// wrapper's prefix (docker args, a profile's args) may hold a "--"
@@ -3812,6 +3821,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
+	}
+	if plan.Must && runtime != config.RuntimeBox {
+		// The look that decides, after the last build and in the folder its env
+		// names: a project can have a HOME or a config folder of its own. A login
+		// shell's rc files can still name another; that is not seen here.
+		dir := agentConfigDir(env, spec.Cwd)
+		if cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(spec.Cwd)); cause != "" {
+			return nil, resumeGone(spec, dir, cause)
+		}
 	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
