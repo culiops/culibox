@@ -66,6 +66,8 @@ const NEW_GLOBALS = {
   // Saved prompts and commands: savedtype.js, savedmenu.js and savedlist.js call these bare; savedmodel.js calls agentPromptGate bare.
   "savedmodel.js": { svProjectOf: "function", svFor: "function", svFirstLine: "function", svCount: "function", svOffers: "function",
     svPromptGate: "function", svShellGate: "function", svShellFor: "function" },
+  // profilepage.js, profileview.js and app.js call these bare; savedmenu.js and New session will call svLoad, svOpenList and svSaveForm.
+  "savedlist.js": { svLoad: "function", svOpenList: "function", svSaveForm: "function", svProjectRow: "function", svRowBlock: "function", svGoesWith: "function" },
   "reviewmodel.js": { agentPromptGate: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },

@@ -165,6 +165,7 @@ test("app.css's thin rings are overridden inside the desktop block", () => {
 const isNone = (rule) => rule.decls.some(([p, v]) => (p === "outline" && /^(none|0)$/.test(v)) || (p === "outline-style" && v === "none"));
 const REPLACED_ELSEWHERE = [
   [".dk-ed:focus", "the tab's box, focused by code (tabindex=-1) only while its file loads; the editor takes the keyboard, and shows its caret, when it is up"],
+  ["#saved-title:focus", "the dialog's heading, focused by code (tabindex=-1) when the dialog opens so a screen reader starts there; Tab goes to the first button"],
   [".cell.focus:not(.drop-hot)", "the pane ring (.cell.focus::before, shown with 2+ panes, D26) is the replacement"],
   [".pane-view:focus", "a pane view is a tabindex=-1 container the app focuses; the pane ring (D26) marks the pane and its controls take the ring"],
   ["#page-host > #settings-modal.as-page > #cred-drawer:focus", "a dialog container focused by code (tabindex=-1) so Tab starts inside it; it is not a control and its controls take the ring"],

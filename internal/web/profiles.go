@@ -70,10 +70,14 @@ const (
 // tier the spawn form should open on — already resolved against the instance
 // default, so the client never has to re-derive containment policy.
 type ProfileView struct {
-	Name       string          `json:"name"`
-	Account    string          `json:"account,omitempty"` // ShownAccount
-	Editable   bool            `json:"editable"`
-	Source     string          `json:"source"`
+	Name     string `json:"name"`
+	Account  string `json:"account,omitempty"` // ShownAccount
+	Editable bool   `json:"editable"`
+	Source   string `json:"source"`
+	// Reverts: a stored project over one of the same name from config.json (or a
+	// built-in one). Deleting it brings that one back; the project stays, with
+	// everything that belongs to it.
+	Reverts    bool            `json:"reverts,omitempty"`
 	Runtime    string          `json:"runtime"`
 	DefaultCwd string          `json:"default_cwd,omitempty"`
 	Options    []ProfileOption `json:"options,omitempty"`
@@ -1046,8 +1050,10 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			// unfixed fields are editable.
 			source = ProfileSourceBuiltin
 		}
+		_, isSeed := m.seeds[a.Name]
 		pv := ProfileView{
 			Name:            a.Name,
+			Reverts:         isSeed && editable[a.Name],
 			Account:         m.shownAccountLocked(a.Account),
 			Editable:        source == ProfileSourceRuntime || isLocked,
 			Source:          source,
