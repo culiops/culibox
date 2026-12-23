@@ -982,3 +982,49 @@ func TestTokenStepKeyringFailureThenRerunSavesTheToken(t *testing.T) {
 	f.wantDefault(tokDefID, tokTest)
 	f.wantNoAccountsFile()
 }
+
+// Combine is refused while CLAUDE_CONFIG_DIR is an account's own folder. The
+// claude-box init made is there all the same, so its token is the one replaced.
+func TestTokenStepConfigDirInsideTheAccountsFolder(t *testing.T) {
+	f := newTokFix(t, false, tokTest)
+	f.seed("")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.dataDir, "accounts", "claude-box", "claude"))
+	name, ok, out := f.run("y\nn\n", config.Config{})
+	if !ok || name != "claude-box" || !strings.Contains(out, "Replace the token?") {
+		t.Fatalf("got %q,%v: %s", name, ok, out)
+	}
+	f.wantToken(tokTest)
+	f.wantLinked()
+	if got := account.ReadPersonal(f.dataDir).TokenSecret; got != "" {
+		t.Fatalf("default points at %q", got)
+	}
+}
+
+// A skip names the button of the row the token would go to, in the page's own
+// words (internal/web/static/accounts.js).
+func TestTokenStepSkipNamesTheRowsButton(t *testing.T) {
+	js, err := os.ReadFile(filepath.Join("..", "..", "internal", "web", "static", "accounts.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const onDefault, onBox = "Set up a token for boxes", "Paste a setup-token (for boxes)"
+	for _, w := range []string{onDefault, onBox} {
+		if !strings.Contains(string(js), `"`+w+`"`) {
+			t.Errorf("the accounts page has no button %q", w)
+		}
+	}
+	for _, in := range []string{"n\n", "y\nn\n"} { // a no, and an empty paste
+		f := newTokFix(t, false, "")
+		if _, ok, out := f.run(in, config.Config{}); !ok || !strings.Contains(out, "→ default → "+onDefault+".") || strings.Contains(out, onBox) {
+			t.Errorf("default, %q: %s", in, out)
+		}
+		f = newTokFix(t, false, "")
+		f.seed("")
+		if err := f.store().Remove(tokAcctID, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, out := f.run(in, config.Config{}); !ok || !strings.Contains(out, "→ claude-box → "+onBox+".") || strings.Contains(out, onDefault) {
+			t.Errorf("claude-box, %q: %s", in, out)
+		}
+	}
+}

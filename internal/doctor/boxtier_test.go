@@ -1004,7 +1004,7 @@ func TestClaudeBoxTokenOneReadableOneLockedOfferedAccountPasses(t *testing.T) {
 
 func TestClaudeBoxTokenWordsFollowDC4a(t *testing.T) {
 	r := ClaudeBoxToken(config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}, nil, nil, nil, account.Personal{})
-	for _, w := range []string{"no Claude token for boxes; a box asks you to log in, and that login stays in that box", `"culibox init"`, "Paste a setup-token (for boxes)"} {
+	for _, w := range []string{"no Claude token for boxes; a box asks you to log in, and that login stays in that box", `"culibox init"`, "Settings → Agent accounts → default → Set up a token for boxes"} {
 		if !strings.Contains(r.Detail, w) {
 			t.Errorf("missing %q: %s", w, r.Detail)
 		}
@@ -1012,6 +1012,31 @@ func TestClaudeBoxTokenWordsFollowDC4a(t *testing.T) {
 	for _, bad := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", `"account"`, "/login"} {
 		if strings.Contains(r.Detail, bad) {
 			t.Errorf("%q must not be advertised: %s", bad, r.Detail)
+		}
+	}
+}
+
+// The button named is the one on the row of each agent's own account.
+func TestClaudeBoxTokenNamesTheRowsButton(t *testing.T) {
+	const onDefault, onWork = "default → Set up a token for boxes", "work → Paste a setup-token (for boxes)"
+	for _, tc := range []struct {
+		name     string
+		accts    []string
+		combined bool
+		want     string
+	}{
+		{"default", []string{"", "default"}, false, "Agent accounts → " + onDefault},
+		{"named", []string{"work", "work"}, false, "Agent accounts → " + onWork},
+		{"both", []string{"work", ""}, false, "Agent accounts → " + onWork + ", or " + onDefault},
+		{"combined", []string{"claude-box"}, true, "Agent accounts → " + onDefault},
+	} {
+		c := config.Config{DefaultRuntime: config.RuntimeBox}
+		for i, a := range tc.accts {
+			c.Agents = append(c.Agents, config.AgentConfig{Name: fmt.Sprintf("a%d", i), Bin: "claude", Account: a})
+		}
+		r := ClaudeBoxToken(c, nil, nil, nil, account.Personal{Combined: tc.combined})
+		if r.Status != Warn || !strings.HasSuffix(r.Detail, tc.want) {
+			t.Errorf("%s: %+v, want the end %q", tc.name, r, tc.want)
 		}
 	}
 }

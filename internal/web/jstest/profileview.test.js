@@ -703,6 +703,27 @@ test("Agent block: never says a box uses ~/.claude", () => {
   assert.ok(!agent({ account: "work" }, { account: "work", state: "none" }, acc("token_missing")).tokenAction, "a named account has no paste here");
 });
 
+test("Agent block: Host runs on the box token once this machine's login has ended", () => {
+  const line = (over, boxLogin, acct) => byId(pfvDetailView({ view: Object.assign({ name: "claude", claude: true, runtime: "box" }, over), doc: {}, boxLogin, accounts: [Object.assign({ name: "default", default: true }, acct)] }), "agent").lines[1];
+  const token = { account: "default", state: "token" };
+  const ENDED = "Signs in on Host with the box token: your Claude login (~/.claude) has ended.";
+  const LOCKED = "Signs in on Host with the box token once the store is unlocked: your Claude login (~/.claude) has ended.";
+  const OWN = "Signs in on Host with your Claude login (~/.claude).";
+  assert.strictEqual(line({}, token, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the default account's setup-token.");
+  assert.strictEqual(line({}, token, { login_state: "token_unavailable", host_login: "ended" }), ENDED + " In a box: the default account's setup-token.");
+  assert.strictEqual(line({}, { account: "default", state: "locked" }, { login_state: "token_locked", host_login: "ended" }), LOCKED + " In a box: its setup-token, once the store is unlocked.");
+  assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "ended" }), ENDED);
+  assert.strictEqual(line({}, { account: "work", state: "token" }, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the work account's setup-token, your last pick in New session.");
+  // Not the box token: the login still works, there is no token, or the project's own secret wins.
+  for (const host_login of ["usable", "unknown", undefined]) assert.ok(line({}, token, { login_state: "token", host_login }).startsWith(OWN), String(host_login));
+  assert.ok(line({}, { account: "default", state: "none" }, { login_state: "none", host_login: "ended" }).startsWith(OWN));
+  assert.ok(line({ secrets: ["ANTHROPIC_API_KEY"] }, token, { login_state: "token", host_login: "ended" }).startsWith(OWN));
+  // A Host project says the same of itself.
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token", host_login: "ended" }), "Signs in with the box token: your Claude login (~/.claude) has ended.");
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token_locked", host_login: "ended" }), "Signs in with the box token once the store is unlocked: your Claude login (~/.claude) has ended.");
+  assert.strictEqual(line({ runtime: "host" }, null, { login_state: "token", host_login: "usable" }), "Signs in with the default Claude login (~/.claude)");
+});
+
 test("advanced count is 0 for replies off and imports on", () => {
   assert.strictEqual(pfvAdvancedCount({ replyable: false, imports_off: false, args: [], env: {}, secrets: [], options: {} }), 0);
   assert.strictEqual(pfvAdvancedCount({}), 0);

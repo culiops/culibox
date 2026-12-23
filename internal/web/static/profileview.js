@@ -216,6 +216,13 @@ function pfvAgentModeRows(view, doc, defs, bin) {
 
 const PFV_HOST_LOGIN = "Signs in on Host with your Claude login (~/.claude).";
 
+// pfvHostToken: once this machine's Claude login has ended, a Host session on default runs on default's box token, unless the
+// project names its own secret. "token" | "locked" (store locked), or "" when Host uses the login. acct is default's list entry.
+function pfvHostToken(view, acct) {
+  if (!acct || acct.host_login !== "ended" || pfvDep("boxLoginNamesSecret", "./boxlogin.js")(view)) return "";
+  return pfvDep("boxLoginDefaultToken", "./boxlogin.js")([acct]);
+}
+
 // pfvAccountLoginTail: the words after a named account's name, from its login_state (the reach box and the account row say the same).
 function pfvAccountLoginTail(st) {
   if (st === "token" || st === "token_unavailable") return " (setup-token)";
@@ -225,8 +232,8 @@ function pfvAccountLoginTail(st) {
   return " (no login yet)";
 }
 // pfvAgentLogin: the Agent block's second line, and whether it offers the token paste. A profile on the default account signs in
-// with ~/.claude on Host; in a box it never does (a box cannot read it), so a Box profile says what its next box session uses
-// (boxLogin, boxlogin.js' one rule: {account, state}) and offers the paste only where there is no token. A profile pinned to a
+// with ~/.claude on Host (or with the box token, pfvHostToken); in a box it never does (a box cannot read it), so a Box profile
+// says what its next box session uses (boxLogin, boxlogin.js' one rule: {account, state}) and offers the paste only where there is no token. A profile pinned to a
 // named account says what that account's login is, from the account list.
 function pfvAgentLogin(acct, host, accounts, boxLogin, view) {
   if (acct && acct !== "default") {
@@ -235,19 +242,22 @@ function pfvAgentLogin(acct, host, accounts, boxLogin, view) {
     const tail = pfvAccountLoginTail(a.login_state);
     return { line: "Signs in with the " + acct + " account" + tail, tokenAction: false };
   }
-  if (host) return { line: "Signs in with the default Claude login (~/.claude)", tokenAction: false };
+  const token = pfvHostToken(view, (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === "default"));
+  const onToken = "the box token" + (token === "locked" ? " once the store is unlocked" : "") + ": your Claude login (~/.claude) has ended.";
+  if (host) return { line: token ? "Signs in with " + onToken : "Signs in with the default Claude login (~/.claude)", tokenAction: false };
+  const onHost = token ? "Signs in on Host with " + onToken : PFV_HOST_LOGIN;
   const bl = boxLogin && typeof boxLogin === "object" ? boxLogin : {};
   const via = bl.account === "default" ? "" : bl.account;
-  if (bl.state === "none") return { line: PFV_HOST_LOGIN + " In a box: no token yet; the box asks you to log in, and that login stays in that box.", tokenAction: true };
+  if (bl.state === "none") return { line: onHost + " In a box: no token yet; the box asks you to log in, and that login stays in that box.", tokenAction: true };
   if (bl.state === "token") {
     const what = via ? "the " + via + " account's setup-token, your last pick in New session."
       : pfvDep("boxLoginNamesSecret", "./boxlogin.js")(view) ? "the Claude token from this project's secrets."
       : pfvDep("boxLoginUsesDefaultToken", "./boxlogin.js")(view, accounts) ? "the default account's setup-token." : "";
     // With the accounts not read, nothing says whose token it is.
-    return { line: what ? PFV_HOST_LOGIN + " In a box: " + what : PFV_HOST_LOGIN, tokenAction: false };
+    return { line: what ? onHost + " In a box: " + what : onHost, tokenAction: false };
   }
-  if (bl.state === "locked") return { line: PFV_HOST_LOGIN + " In a box: its setup-token, once the store is unlocked.", tokenAction: false };
-  return { line: PFV_HOST_LOGIN, tokenAction: false };
+  if (bl.state === "locked") return { line: onHost + " In a box: its setup-token, once the store is unlocked.", tokenAction: false };
+  return { line: onHost, tokenAction: false };
 }
 
 function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
@@ -392,9 +402,8 @@ function pfvLoginParts(view, acct) {
     if (st === undefined) return { text: n, paste: false };
     return { text: n + " (no login yet)", paste: false };
   }
-  // Once this machine's login has ended, a Host session runs on the box token, unless the project names its own secret.
   const named = pfvDep("boxLoginNamesSecret", "./boxlogin.js")(v);
-  const token = acct && acct.host_login === "ended" && !named ? pfvDep("boxLoginDefaultToken", "./boxlogin.js")([acct]) : "";
+  const token = pfvHostToken(v, acct);
   const host = "default · " + (!token ? "your login on Host" : "Host uses the box token" + (token === "locked" ? " once the store is unlocked" : ""));
   const cred = v.box_claude_credential;
   if (cred === "yes") {

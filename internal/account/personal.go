@@ -203,6 +203,16 @@ func (s *Store) CombineOffer() string {
 	return s.combineOfferLocked()
 }
 
+// HasInitMade reports whether there is a claude-box as init made it that is not
+// combined, so it still has a token of its own. Unlike CombineOffer it does not
+// ask whether the two can be combined.
+func (s *Store) HasInitMade() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.initShapedLocked()
+	return ok && !s.personalNow().Combined
+}
+
 // KeepSeparate records that claude-box is not to be offered for Combine.
 func (s *Store) KeepSeparate() error {
 	s.mu.Lock()

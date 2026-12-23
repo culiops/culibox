@@ -52,6 +52,7 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 	const check = "boxed claude token"
 	res, rerr := secretchain.New(c.SecretSources, st)
 	var missing []string
+	var pasteAt []string  // the row and button of each missing agent's account, once each
 	var locked []string   // agents whose credential failed only because the store is locked
 	var unavailable error // the first Keychain failure met for an agent that found no other credential
 	var unavailableAgents []string
@@ -95,6 +96,13 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 			locked = append(locked, a.Name)
 		default:
 			missing = append(missing, a.Name)
+			at := a.Account + " → Paste a setup-token (for boxes)"
+			if a.Account == account.Default {
+				at = "default → Set up a token for boxes"
+			}
+			if !slices.Contains(pasteAt, at) {
+				pasteAt = append(pasteAt, at)
+			}
 		}
 	}
 	switch {
@@ -124,7 +132,7 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 				strings.Join(offeredLocked, ", ") + ` have one in the store, which is locked: unlock it ("culibox store unlock")`}, true
 		}
 		return Result{Warn, check, agents + ": no Claude token for boxes; a box asks you to log in, and that login stays in that box. " +
-			`Run "culibox init", or paste one in Settings → Agent accounts → Paste a setup-token (for boxes)`}, false
+			`Run "culibox init", or paste one in Settings → Agent accounts → ` + strings.Join(pasteAt, ", or ")}, false
 	}
 	return Result{Pass, check, fmt.Sprintf("%d boxed claude agent(s) have a credential", boxed)}, false
 }

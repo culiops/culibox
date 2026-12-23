@@ -266,3 +266,19 @@ func TestSummaryFirstRunCost(t *testing.T) {
 		t.Fatalf("summary = %s", r.Summary)
 	}
 }
+
+// An account that is only another name of the default is shown as the default.
+// The hash keeps the stored name: nobody is asked to confirm again.
+func TestSummaryOnDefaultKeepsTheHash(t *testing.T) {
+	p := okProject(connA)
+	p.Account = "claude-box"
+	before := mustResolve(t, fixture(t), p, nil)
+	p.OnDefault = true
+	after := mustResolve(t, fixture(t), p, nil)
+	if want := strings.Replace(before.Summary, "under account claude-box", "under the default account", 1); after.Summary != want || want == before.Summary {
+		t.Fatalf("summary\n got: %s\nwant: %s", after.Summary, want)
+	}
+	if after.NeedsHash != before.NeedsHash {
+		t.Fatal("the needs hash changed")
+	}
+}

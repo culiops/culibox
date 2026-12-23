@@ -32,11 +32,14 @@ const (
 	initTokenWhy        = "Boxes never get your personal Claude login. They need their own token, from `claude setup-token`."
 	initTokenWhyHost    = "After init, `claude` sessions on Host use this token too, not your personal login."
 	initTokenWhyDefault = "Sign in with the Claude account you use in your terminal. Sessions on Host keep your own login; they use this token only when that login has ended."
-	initTokenAsk        = "Set up a Claude token for boxes now?"
-	initTokenSkipped    = "no token. A boxed claude asks you to log in inside each box. Add one later: run culibox init again, or Settings → Agent accounts → Paste a setup-token (for boxes)."
-	initStoreKeychain   = "The store's key is kept in your macOS Keychain: no passphrase."
-	initSetupTokenWhat  = "`claude setup-token` opens a browser to sign in to your Claude account, then prints a token. No browser here (for example over SSH)? Answer n, run it on a machine with a browser, and paste the token."
-	initSetupTokenAsk   = "Run `claude setup-token` now?"
+	// A skip ends with the row the token would go to and that row's button.
+	initTokenSkippedLead = "no token. A boxed claude asks you to log in inside each box. Add one later: run culibox init again, or Settings → Agent accounts → "
+	initTokenAsk         = "Set up a Claude token for boxes now?"
+	initTokenSkipped     = initTokenSkippedLead + "default → Set up a token for boxes."
+	initTokenSkippedBox  = initTokenSkippedLead + initAccountName + " → Paste a setup-token (for boxes)."
+	initStoreKeychain    = "The store's key is kept in your macOS Keychain: no passphrase."
+	initSetupTokenWhat   = "`claude setup-token` opens a browser to sign in to your Claude account, then prints a token. No browser here (for example over SSH)? Answer n, run it on a machine with a browser, and paste the token."
+	initSetupTokenAsk    = "Run `claude setup-token` now?"
 )
 
 // initPassphraseWhy are the Linux lines said before the passphrase is asked.
@@ -85,8 +88,15 @@ func initTokenWanted(u *initUI, box bool) bool {
 	if u.ask(initTokenAsk, true) {
 		return true
 	}
-	u.skipped(initTokenSkipped)
+	u.skipped(initTokenSkippedFor(box))
 	return false
+}
+
+func initTokenSkippedFor(box bool) string {
+	if box {
+		return initTokenSkippedBox
+	}
+	return initTokenSkipped
 }
 
 // How many times a token, or a new passphrase, is asked for before the step
@@ -120,7 +130,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 		u.stopped(fmt.Sprintf("the accounts file cannot be read (%v); fix that, then run culibox init again", err))
 		return "", false, false
 	}
-	box := accts.CombineOffer() != ""
+	box := accts.HasInitMade()
 	tokenID := accts.DefaultTokenID()
 	// claude-box is there, or default already points at a token.
 	inUse := box || accts.Personal().TokenSecret != ""
@@ -184,7 +194,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 
 	token := initReadToken(u, cfg, d)
 	if token == nil {
-		u.skipped(initTokenSkipped)
+		u.skipped(initTokenSkippedFor(box))
 		return "", false, true
 	}
 	accts, err = initOpenAccounts(dataDir)
@@ -196,7 +206,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 	defer accts.Close()
 	// claude-box takes the token only when it did at the start too: one that
 	// appeared meanwhile would contradict what was said about Host sessions.
-	box = box && accts.CombineOffer() != ""
+	box = box && accts.HasInitMade()
 	if !box {
 		tokenID = accts.DefaultTokenID()
 	}

@@ -208,8 +208,16 @@ func below(p, base string) (rel string, ok bool) {
 	return "", false
 }
 
-// mergeAccount is MergeSplitMemory for one account (inherit turned on), with
-// each outcome logged.
+// mergeInherited is mergeAccount for a caller that has no use for the error: it
+// is logged.
+func (s *Store) mergeInherited(name string) {
+	if _, err := s.mergeAccount(name); err != nil {
+		log.Printf("memory merge: account %q: %v", name, err)
+	}
+}
+
+// mergeAccount is MergeSplitMemory for one account, with each outcome logged.
+// The error is the caller's to log: the worker comes back every 20 s.
 func (s *Store) mergeAccount(name string) ([]MergeOutcome, error) {
 	h := s.currentMerge()
 	if h == nil {
@@ -221,9 +229,6 @@ func (s *Store) mergeAccount(name string) ([]MergeOutcome, error) {
 	outs, err := s.mergeAccountLocked(name, live, now)
 	s.recordStatusLocked(outs, func(k string) bool { return err == nil && strings.HasPrefix(k, name+"/") }, now)
 	s.mu.Unlock()
-	if err != nil {
-		log.Printf("memory merge: account %q: %v", name, err)
-	}
 	for _, o := range outs {
 		log.Print(o.LogLine())
 	}

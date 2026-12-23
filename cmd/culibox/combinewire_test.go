@@ -1204,9 +1204,13 @@ func TestCombineKeepsWhatTheNeedsHashReads(t *testing.T) {
 	}
 	read := func() string {
 		t.Helper()
-		n, err := appsProject(pm, nil)("p")
+		n, err := appsWiring(appsDeps{projects: pm, canonical: p.st.Canonical}).svc.Project("p")
 		if err != nil {
 			t.Fatal(err)
+		}
+		// What the person reads is default, once it is.
+		if n.OnDefault != p.st.Personal().Combined {
+			t.Errorf("shown as the default account: %v, combined: %v", n.OnDefault, p.st.Personal().Combined)
 		}
 		return n.Account
 	}

@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/needs"
@@ -187,10 +188,13 @@ type appsDeps struct {
 	broker   *brokerService
 	projects appsProjects
 	headless func(project string) error // launcher.HeadlessReady: a presence check, nothing decrypted
-	auth     runner.AgentAuth           // the launcher
-	audit    apps.Recorder
-	catalog  *catalog.Catalog
-	logf     func(string, ...any)
+	// canonical is account.Store.Canonical, for the account the summary shows;
+	// nil = the name as stored.
+	canonical func(name string) string
+	auth      runner.AgentAuth // the launcher
+	audit     apps.Recorder
+	catalog   *catalog.Catalog
+	logf      func(string, ...any)
 	// opens is the session layer's side of Open session (*session.Manager): the
 	// live ones the sweep must not take, and the ending of them at a stop. nil
 	// = no session layer (tests): none is live, and none is ended.
@@ -210,7 +214,12 @@ type appsParts struct {
 }
 
 func appsWiring(d appsDeps) appsParts {
-	project := appsProject(d.projects, d.headless)
+	stored := appsProject(d.projects, d.headless)
+	project := func(name string) (needs.Project, error) {
+		out, err := stored(name)
+		out.OnDefault = err == nil && d.canonical != nil && d.canonical(out.Account) == account.Default
+		return out, err
+	}
 	var p appsParts
 	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project}
 	if d.layer != nil {

@@ -1,6 +1,8 @@
 package account
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -250,5 +252,47 @@ func TestDefaultDirNeedsNoLock(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("waited for the Store's lock")
+	}
+}
+
+// The worker looks every 20 s and says an error once itself, so a merge that
+// returns it logs nothing. Create and Update drop it: they log it.
+func TestMergeErrorIsLoggedOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	s, _, old, _ := combinedStore(t)
+	work := mustCreate(t, s, "work", ProviderClaude)
+	mem := acctMem(work, "s")
+	writeNote(t, filepath.Join(mem, "b.md"), "B")
+	var buf bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(was)
+	for _, dir := range []string{filepath.Dir(filepath.Dir(old)), filepath.Dir(filepath.Dir(mem))} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0o700)
+	}
+	if _, err := s.MergeCombinedMemory(); err == nil || buf.Len() != 0 {
+		t.Errorf("returned %v and logged %q", err, buf.String())
+	}
+	if _, err := s.Update("work", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), `memory merge: account "work": `); n != 1 {
+		t.Errorf("Update logged it %d times: %q", n, buf.String())
+	}
+	// A deleted account of that name left its folder.
+	if _, err := s.Delete("work"); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if _, err := s.Create(Account{Name: "work", Provider: ProviderClaude, InheritPersonal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), `memory merge: account "work": `); n != 1 {
+		t.Errorf("Create logged it %d times: %q", n, buf.String())
 	}
 }

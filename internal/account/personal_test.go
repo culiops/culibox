@@ -253,6 +253,34 @@ func TestCombineOffer(t *testing.T) {
 	}
 }
 
+// HasInitMade is about the account alone: the answer to the offer and where the
+// default config folder is do not matter, being combined does.
+func TestHasInitMade(t *testing.T) {
+	s, data := newStore(t)
+	if s.HasInitMade() {
+		t.Fatal("no claude-box")
+	}
+	r := initShaped(t, s, false)
+	inside, err := Open(filepath.Join(data, "accounts.json"), data, r.ConfigDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inside.Close() })
+	if !s.HasInitMade() || !inside.HasInitMade() || inside.CombineOffer() != "" {
+		t.Fatalf("usual folder %v, inside the accounts folder %v, offer %q", s.HasInitMade(), inside.HasInitMade(), inside.CombineOffer())
+	}
+	if err := s.KeepSeparate(); err != nil || !s.HasInitMade() {
+		t.Fatalf("kept separate: %v, %v", s.HasInitMade(), err)
+	}
+	if _, err := s.RecordCombined(boxID); err != nil || s.HasInitMade() {
+		t.Fatalf("combined: %v, %v", s.HasInitMade(), err)
+	}
+	s2, _ := newStore(t)
+	if _, err := s2.Create(Account{Name: BoxAccount, Provider: ProviderClaude, TokenSecret: "WORK_TOKEN"}); err != nil || s2.HasInitMade() {
+		t.Fatalf("one a person made: %v, %v", s2.HasInitMade(), err)
+	}
+}
+
 func TestKeepSeparate(t *testing.T) {
 	s, data := newStore(t)
 	initShaped(t, s, false)

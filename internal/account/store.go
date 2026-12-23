@@ -210,7 +210,7 @@ func (s *Store) Resolve(name string) (Resolved, error) {
 func (s *Store) Create(a Account) (Resolved, error) {
 	r, err := s.create(a)
 	if err == nil && a.InheritPersonal {
-		s.mergeAccount(a.Name) // a folder left by a deleted account of that name
+		s.mergeInherited(a.Name) // a folder left by a deleted account of that name
 	}
 	return r, err
 }
@@ -242,7 +242,7 @@ func (s *Store) create(a Account) (Resolved, error) {
 func (s *Store) Update(name, tokenSecret string, inherit bool) (Resolved, error) {
 	r, err := s.update(name, tokenSecret, inherit)
 	if err == nil && inherit {
-		s.mergeAccount(name)
+		s.mergeInherited(name)
 	}
 	return r, err
 }
