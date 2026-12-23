@@ -58,6 +58,41 @@ func TestWriteMarksSubmittedOnlyOnEnter(t *testing.T) {
 	}
 }
 
+// A bracketed paste carries its line breaks as \r, and the program puts them in its input: nothing was sent. Counting them
+// made an agent that was never given a turn read "waiting", with a warning that it asks something.
+func TestWritePastedLineBreaksAreNotEnter(t *testing.T) {
+	const on, off = "\x1b[200~", "\x1b[201~"
+	for in, want := range map[string]bool{
+		on + "one\rtwo" + off:                        false,
+		on + "one\rtwo" + off + on + "three\r" + off: false,
+		on + "one\rtwo":                              false, // the end comes with the next write
+		on + "one\rtwo" + off + "\r":                 true,  // SendMessage's shape: a paste, then Enter
+		"\r" + on + "one" + off:                      true,
+		off + "\r":                                   true, // an end with no start is no paste
+	} {
+		s := devnullSession(t)
+		if _, err := s.Write([]byte(in)); err != nil {
+			t.Fatal(err)
+		}
+		if got := submittedOf(s); got != want {
+			t.Errorf("Write(%q): submitted=%v, want %v", in, got, want)
+		}
+		if muted := !s.inputMuteUntil.IsZero(); muted == want {
+			t.Errorf("Write(%q): muted=%v; the echo of a paste is the viewer's doing, a submitted line's is not", in, muted)
+		}
+	}
+	// A paste whose end was lost holds back nothing after its own write.
+	s := devnullSession(t)
+	for _, in := range []string{on + "one\r", "\r"} {
+		if _, err := s.Write([]byte(in)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !submittedOf(s) {
+		t.Error("Enter after a paste with no end did not mark the session submitted")
+	}
+}
+
 func TestSessionMetaWithoutSubmittedDecodesNil(t *testing.T) {
 	var md sessionMeta
 	old := `{"agent":"claude","cwd":"/tmp/proj","created":"2026-08-01T00:00:00Z","runtime":"host"}`
