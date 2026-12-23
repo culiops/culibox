@@ -337,8 +337,7 @@ func cleanReturnState(st ReturnState) ReturnState {
 	return st
 }
 
-// writeReturnStateIn writes through a temp file in the same dir and renames it
-// over name (the rename replaces, never follows, a symlink at name).
+// writeReturnStateIn replaces name with st (replaceFileIn).
 func writeReturnStateIn(dir *os.Root, name string, st ReturnState) error {
 	st = cleanReturnState(st)
 	st.V = 1
@@ -357,6 +356,13 @@ func writeReturnStateIn(dir *os.Root, name string, st ReturnState) error {
 	if len(data) > maxReturnStateFile {
 		return fmt.Errorf("return state is larger than %d bytes", maxReturnStateFile)
 	}
+	return replaceFileIn(dir, name, data)
+}
+
+// replaceFileIn writes data (0600) to a temp file in dir, syncs it and renames it
+// over name, so a reader sees the old file or the new one, never a part. The
+// rename replaces a symlink at name, it never follows one.
+func replaceFileIn(dir *os.Root, name string, data []byte) error {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
