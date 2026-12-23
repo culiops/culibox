@@ -187,8 +187,8 @@ func (s *Store) StillLeft(names []string) ([]string, error) {
 	defer cr.Close()
 	var left []string
 	for _, n := range names {
-		slug, id, ok := strings.Cut(n, "/")
-		if !ok || !chatIDRe.MatchString(id) {
+		slug, id, ok := chatFolder(n)
+		if !ok {
 			continue
 		}
 		rel := filepath.Join(projectsDir, slug, id)
@@ -275,9 +275,33 @@ func (m *chatMover) locked(fn func() error) error {
 }
 
 func (m *chatMover) taken(name string) {
-	if len(m.res.Taken) < takenMax && !slices.Contains(m.res.Taken, name) {
-		m.res.Taken = append(m.res.Taken, name)
+	if !slices.Contains(m.res.Taken, name) {
+		m.res.Taken = capTaken(append(m.res.Taken, name))
 	}
+}
+
+// chatFolder is the id in the name of a chat's side or history folder in Taken.
+func chatFolder(name string) (parent, id string, ok bool) {
+	parent, id, ok = strings.Cut(name, "/")
+	return parent, id, ok && chatIDRe.MatchString(id)
+}
+
+// capTaken drops names from the end until takenMax are left: first those a later
+// run says again, so not the folders of chats that moved.
+func capTaken(names []string) []string {
+	for i := len(names) - 1; i >= 0 && len(names) > takenMax; i-- {
+		if _, _, ok := chatFolder(names[i]); !ok {
+			names = slices.Delete(names, i, i+1)
+		}
+	}
+	return names[:min(len(names), takenMax)]
+}
+
+// MergeTaken is the names of two results as one list, sorted and capped.
+func MergeTaken(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return capTaken(slices.Compact(out))
 }
 
 // slug moves the chats of one project folder and returns what failed.

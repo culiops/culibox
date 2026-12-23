@@ -502,8 +502,19 @@ func TestMoveTakenIsCapped(t *testing.T) {
 		writeNote(t, filepath.Join(m.src, rel), "a")
 		writeNote(t, filepath.Join(m.dst, rel), "b")
 	}
-	if r := m.run(); len(r.Taken) != takenMax {
-		t.Fatalf("taken = %d names", len(r.Taken))
+	// Listed last, and only this run can name it: it is not what the cap drops.
+	m.chat("-z", chatA)
+	writeNote(t, filepath.Join(m.dst, "projects/-z/"+chatA+"/tool-results/r.txt"), "something else")
+	r := m.run()
+	if len(r.Taken) != takenMax || !slices.Contains(r.Taken, "-z/"+chatA) {
+		t.Fatalf("taken = %d names: %q", len(r.Taken), r.Taken)
+	}
+	many := make([]string, takenMax)
+	for i := range many {
+		many[i] = fmt.Sprintf("-a/%08d-0000-4000-8000-000000000001.jsonl", i)
+	}
+	if got := MergeTaken(many, []string{"-z/" + chatA, many[0]}); len(got) != takenMax || !slices.Contains(got, "-z/"+chatA) || !slices.IsSorted(got) {
+		t.Fatalf("merged = %q", got)
 	}
 }
 

@@ -24,8 +24,8 @@ const combineEvery = 20 * time.Second
 
 // The chats that moved are counted in the record at most this often while a run
 // goes on, or when this many are not counted yet: each write is a file sync. A
-// crash in between loses that part of the count and nothing else: every start
-// looks at the chats on disk.
+// crash in between loses that part of the count, and the name of a side folder
+// that one of those chats left behind: every start looks at the chats on disk.
 const (
 	combineSaveEvery = time.Second
 	combineSaveChats = 50
@@ -451,7 +451,7 @@ func (c *combiner) merged(run account.CombineResult, aside []string, full bool) 
 			r.Taken = left
 		}
 	}
-	r.Taken = addNames(r.Taken, run.Taken)
+	r.Taken = account.MergeTaken(r.Taken, run.Taken)
 	r.KeptAside = addNames(r.KeptAside, aside)
 	return r
 }

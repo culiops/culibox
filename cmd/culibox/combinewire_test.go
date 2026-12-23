@@ -1093,6 +1093,34 @@ func TestCombineForgetsWhatIsGone(t *testing.T) {
 	taken("all gone")
 }
 
+// A Restart that finds its chat's name taken while a full look ends: that look has
+// not seen it, so another one follows and says it.
+func TestCombineRestartNamesAClashDuringALook(t *testing.T) {
+	d := newCombineData(t)
+	late := slug + "/" + sidC[:35] + "9.jsonl"
+	p := d.open(t)
+	p.c.every = time.Hour
+	once := sync.OnceFunc(func() {
+		d.put(t, filepath.Join(d.old, "projects", late), usageLine(sidC, 1))
+		d.put(t, filepath.Join(d.home, ".claude", "projects", late), "someone else's\n")
+		if err := p.c.moveNow(context.Background(), sidC[:35]+"9"); err != nil {
+			t.Error(err)
+		}
+	})
+	p.c.step = func(s string) {
+		if s == "memory" {
+			once()
+		}
+	}
+	p.start()
+	if err := p.c.Combine("web"); err != nil {
+		t.Fatal(err)
+	}
+	combineEventually(t, "the look after", func() bool {
+		return slices.Equal(p.st.Personal().Result.Taken, []string{late}) && !p.c.Status().Running
+	})
+}
+
 // A look that failed saw only part: it takes no name away.
 func TestCombineFailedLookKeepsNames(t *testing.T) {
 	d := newCombineData(t)
