@@ -116,7 +116,7 @@ func (s *Store) currentMerge() *MergeHooks {
 // mergeableLocked reports whether a's memory should be the default's: a Claude
 // account that inherits, or the combined claude-box whatever its tick.
 func (s *Store) mergeableLocked(a Account) bool {
-	return a.Provider == ProviderClaude && (a.InheritPersonal || s.personal.Canonical(a.Name) == Default)
+	return a.Provider == ProviderClaude && (a.InheritPersonal || s.personalNow().Canonical(a.Name) == Default)
 }
 
 // MergeSplitMemory merges every split project of every inheriting Claude

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -29,9 +30,10 @@ type Store struct {
 	defaultDir   string // the default account's config dir
 	// defaultInherit is the default account's tick (DefaultAccountFile).
 	defaultInherit bool
-	// personal is PersonalFile; personalBad: what is there cannot be read, and
-	// the next write keeps it aside.
-	personal    Personal
+	// personal is PersonalFile, never nil after Open, replaced whole under mu and
+	// read without it (personalNow); personalBad: what is there cannot be read,
+	// and the next write keeps it aside.
+	personal    atomic.Pointer[Personal]
 	personalBad bool
 	byName      map[string]Account
 	// merge, set by serve only, lets the Store merge split project memory
@@ -67,7 +69,9 @@ func Open(path, dataDir, defaultDir string) (*Store, error) {
 		chatMove:     make(chan struct{}, 1),
 	}
 	s.defaultInherit = readDefaultInherit(root)
-	s.personal, s.personalBad = readPersonal(root)
+	p, bad := readPersonal(root)
+	s.personal.Store(&p)
+	s.personalBad = bad
 	b, err := root.ReadFile(rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -166,7 +170,7 @@ func (s *Store) resolvedLocked(a Account) Resolved {
 func (s *Store) defaultLocked() Resolved {
 	r := DefaultResolved(s.defaultDir)
 	r.InheritPersonal = s.defaultInherit
-	r.TokenSecret = s.personal.TokenSecret
+	r.TokenSecret = s.personalNow().TokenSecret
 	return r
 }
 
@@ -176,7 +180,7 @@ func (s *Store) List() []Resolved {
 	out := []Resolved{s.defaultLocked()}
 	names := make([]string, 0, len(s.byName))
 	for n := range s.byName {
-		if s.personal.Canonical(n) == n { // a combined claude-box is default
+		if s.personalNow().Canonical(n) == n { // a combined claude-box is default
 			names = append(names, n)
 		}
 	}
@@ -190,7 +194,7 @@ func (s *Store) List() []Resolved {
 func (s *Store) Resolve(name string) (Resolved, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if name = s.personal.Canonical(name); name == Default {
+	if name = s.personalNow().Canonical(name); name == Default {
 		return s.defaultLocked(), nil
 	}
 	a, ok := s.byName[name]
@@ -214,7 +218,7 @@ func (s *Store) create(a Account) (Resolved, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byName[a.Name]; ok || s.personal.Canonical(a.Name) != a.Name {
+	if _, ok := s.byName[a.Name]; ok || s.personalNow().Canonical(a.Name) != a.Name {
 		return Resolved{}, fmt.Errorf("%w: %q", ErrExists, a.Name)
 	}
 	r := s.resolvedLocked(a)
@@ -247,7 +251,7 @@ func (s *Store) update(name, tokenSecret string, inherit bool) (Resolved, error)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.byName[name]
-	if !ok || s.personal.Canonical(name) != name {
+	if !ok || s.personalNow().Canonical(name) != name {
 		return Resolved{}, fmt.Errorf("%w %q", ErrUnknown, name)
 	}
 	prev := a
@@ -276,7 +280,7 @@ func (s *Store) Delete(name string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.byName[name]
-	if !ok || s.personal.Canonical(name) != name {
+	if !ok || s.personalNow().Canonical(name) != name {
 		return "", fmt.Errorf("%w %q", ErrUnknown, name)
 	}
 	delete(s.byName, name)

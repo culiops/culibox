@@ -640,3 +640,52 @@ func TestMergeCombinedMemoryLiveAndAlone(t *testing.T) {
 		t.Errorf("status = %v", st)
 	}
 }
+
+// The session list asks these every second under the session manager's lock,
+// and a memory merge holds the Store's lock from start to end: they must not
+// wait for it, and still say what the last write said.
+func TestPersonalAnswersWhileTheStoreIsLocked(t *testing.T) {
+	s, data := newStore(t)
+	initShaped(t, s, false)
+	ask := func(when, canonical, dir string, chats int) {
+		t.Helper()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if got := s.Canonical(BoxAccount); got != canonical {
+				t.Errorf("%s: Canonical = %q, want %q", when, got, canonical)
+			}
+			if got := s.CombinedDir(); got != dir {
+				t.Errorf("%s: CombinedDir = %q, want %q", when, got, dir)
+			}
+			if got := s.Personal(); got.Combined != (dir != "") || got.Result.Chats != chats {
+				t.Errorf("%s: Personal = %+v", when, got)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: waited for the Store's lock", when)
+		}
+	}
+	old := filepath.Join(s.Root(BoxAccount), "claude")
+	ask("before", BoxAccount, "", 0)
+	if _, err := s.RecordCombined(boxID); err != nil {
+		t.Fatal(err)
+	}
+	ask("combined", Default, old, 0)
+	if err := s.SaveCombineResult(true, CombineResult{Chats: 3}); err != nil {
+		t.Fatal(err)
+	}
+	ask("result saved", Default, old, 3)
+	// A write that fails changes nothing.
+	mustDir(t, filepath.Join(data, PersonalFile+".tmp"))
+	if err := s.SaveCombineResult(true, CombineResult{Chats: 4}); err == nil {
+		t.Fatal("the blocked write: no error")
+	}
+	ask("write failed", Default, old, 3)
+	s = reopen(t, s, data)
+	ask("opened again", Default, old, 3)
+}
