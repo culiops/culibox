@@ -154,6 +154,45 @@ func TestAuditListAndSummaryShape(t *testing.T) {
 	}
 }
 
+// The page puts a count on each filter: it is the Total that filter's own list
+// reports for the same range and session, never a number of another shape.
+func TestAuditSummaryCountsMatchTheFilters(t *testing.T) {
+	f := newAuditFixture(t)
+	f.approval(1, "fix")
+	f.egressRow(2)
+	f.egressRow(3)
+	h, ck, _ := f.server(t)
+	total := func(q string) int {
+		t.Helper()
+		var page auditlog.Page
+		rec := auditReq(h, "GET", "/api/audit?limit=1"+q, ck, "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("list %s: %v %s", q, err, rec.Body)
+		}
+		return page.Total
+	}
+	for _, sess := range []string{"", "&session=s1", "&session=nobody"} {
+		var sum struct {
+			Counts map[string]int `json:"counts"`
+		}
+		rec := auditReq(h, "GET", "/api/audit/summary?x=1"+sess, ck, "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+			t.Fatalf("summary %s: %v %s", sess, err, rec.Body)
+		}
+		if len(sum.Counts) != 5 {
+			t.Fatalf("counts%s = %v, want 5 filters", sess, sum.Counts)
+		}
+		for key, kind := range map[string]string{"all": "", "credentials": "credentials", "elevations": "elevations", "egress": "egress", "settings": "settings"} {
+			if want := total("&kind=" + kind + sess); sum.Counts[key] != want {
+				t.Errorf("counts[%s]%s = %d, want %d", key, sess, sum.Counts[key], want)
+			}
+		}
+	}
+	if rec := auditReq(h, "GET", "/api/audit/summary?session=bad%20id", ck, ""); rec.Code != 400 {
+		t.Fatalf("bad session: got %d", rec.Code)
+	}
+}
+
 func TestAuditBadParams(t *testing.T) {
 	f := newAuditFixture(t)
 	f.approval(1, "fix")
