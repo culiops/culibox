@@ -523,7 +523,7 @@ class EditorTab {
     this.inner = v;
     this.pendingLine = null;
     this.el.replaceChildren(...(this.altEl.hidden ? [] : [this.altEl]), v.el); // a note on where the file came from stays over it
-    if (this.attached) { v.onShow(); v.onAttach(); }
+    if (this.attached) { v.onShow(); v.onAttach(); this.takeWantedFocus({ focus: () => v.focusReader() }); }
     this.changed(); // the view has its own status bar: the dock's bar keeps Follow, the ⋯ (and, for an image git lists, Image | Changes: imagediff.js)
     // A D row, or a badge, asked for the Changes view: an image's is the comparer (a deleted one has only its old side).
     if (kind === "image" && this.pendingChanges) { this.pendingChanges = false; editorImageSet(this, true); }
