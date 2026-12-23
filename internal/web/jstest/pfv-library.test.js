@@ -1014,7 +1014,7 @@ test("folders: a changed folder pick says the next session gets a new box; anoth
 
 test("folders: the save's refusals (an overlap, too many) are shown in the Library block in the server's words", async () => {
   for (const [field, words] of [
-    ["library[0]", "This folder overlaps a folder this project can read. Remove one of them."],
+    ["library[0]", "The program folder ops-scripts overlaps /home/user/ops, which this project can read. Remove one of them."],
     ["library", "A project can turn on at most 8 program folders."],
   ]) {
     const t = await openEdit(withFolders());
@@ -1596,7 +1596,7 @@ test("folders: the page's limit is the server's", () => {
 
 // --- a folder that overlaps one the project can read (W26) ----------------------------------------------------------------
 
-const OVERLAP = "This folder overlaps a folder this project can read. Remove one of them.";
+const OVERLAP = "The program folder more2 overlaps /home/user, which this project can read. Remove one of them.";
 const described = (t) => ["more1", "more2", "more3"].filter((n) => tickOf(entOf(t, n)).getAttribute("aria-describedby") !== null);
 
 test("folders: an overlap is said under the folder group, and the focus goes to the folder the server names by its index", async () => {
@@ -1639,10 +1639,18 @@ test("folders: a block that was not part of the refused save counts the index in
 
 test("folders: the page knows the overlap by the server's own words", () => {
   const go = fs.readFileSync(path.join(__dirname, "..", "profile_folders.go"), "utf8");
-  const server = /^const folderReadableText = "([^"]+)"$/m.exec(go);
+  const server = /^const folderReadableText = "The " \+ box\.ToolFolderKind \+ "([^"]+)"$/m.exec(go);
   assert.ok(server, "profile_folders.go names the words");
-  assert.strictEqual(server[1], OVERLAP);
-  assert.ok(read("pfv-library.js").includes('const PFL_OVERLAP = "' + server[1] + '";'));
+  const say = (name, dir) => ("The program folder" + server[1]).replace("%s", () => name).replace("%s", () => dir);
+  assert.strictEqual(say("more2", "/home/user"), OVERLAP);
+  const t = page(withFolders());
+  t.box.words = [OVERLAP, say("more2", "/srv/a, b.\nc"), TOO_MANY, "library: " + OVERLAP, OVERLAP + " more"];
+  assert.strictEqual(t.run("JSON.stringify(words.map((w) => PFL_OVERLAP.test(w)))"), "[true,true,false,false,false]");
+});
+
+test("folders: an overlap shows a character that a path can hide", async () => {
+  const t = await refused(["more2", "more1"], "library[1]", OVERLAP.replace("/home/user", "/home/\u202euser"));
+  assert.deepStrictEqual(under(t).map((n) => n.textContent), [OVERLAP.replace("/home/user", "/home/\u27e6U+202E\u27e7user")]);
 });
 
 // --- the Mac share links wait like the block's other links ------------------------------------------------------------------

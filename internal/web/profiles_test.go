@@ -1730,9 +1730,12 @@ func TestProfileSaveRefusesCwdOverToolsFolder(t *testing.T) {
 // The words of a folder pick's refusals are typed here (W8, W26
 // and W28 of the approved words), not read from the code.
 const (
-	wordsFolderReadable = "This folder overlaps a folder this project can read. Remove one of them."
-	wordsFolderNine     = "A project can turn on at most 8 program folders."
+	wordsFolderNine = "A project can turn on at most 8 program folders."
 )
+
+func wordsFolderReadable(name, read string) string {
+	return "The program folder " + name + " overlaps " + read + ", which this project can read. Remove one of them."
+}
 
 func wordsFolderWritable(how, place string) string {
 	return "A box can change files here: this folder " + how + " " + place +
@@ -1788,7 +1791,7 @@ func TestSaveFolderPickOverlapsContextPath(t *testing.T) {
 		"inside it":         tools + "/lib",
 		"what holds it":     "/srv/ops",
 	} {
-		wantFieldError(t, what, pm.Save(project(picks, docs, read)), "library[1]", wordsFolderReadable)
+		wantFieldError(t, what, pm.Save(project(picks, docs, read)), "library[1]", wordsFolderReadable("tools", read))
 	}
 	if len(st.m) != 0 {
 		t.Fatalf("a refused project was stored: %v", st.m)
@@ -1801,7 +1804,7 @@ func TestSaveFolderPickOverlapsContextPath(t *testing.T) {
 		t.Errorf("readable folders beside the program folder: %v", err)
 	}
 	// The pick is stored by now: the readable folder added later is refused too.
-	wantFieldError(t, "a readable folder added later", pm.Save(project(picks, tools)), "library[1]", wordsFolderReadable)
+	wantFieldError(t, "a readable folder added later", pm.Save(project(picks, tools)), "library[1]", wordsFolderReadable("tools", tools))
 	// A pick the Library has no folder for is left to its own checks.
 	if err := pm.Save(project([]config.LibraryPick{folderPick("gone")}, tools)); err != nil {
 		t.Errorf("a pick with no folder: %v", err)
@@ -1812,7 +1815,7 @@ func TestSaveFolderPickOverlapsContextPath(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(body)))
 	var got struct{ Error, Field string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 400 || got.Field != "library[0]" || got.Error != wordsFolderReadable {
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 400 || got.Field != "library[0]" || got.Error != wordsFolderReadable("tools", "/srv/ops/tools") {
 		t.Errorf("POST = %d %s, want a 400 on library[0] with the words", rec.Code, rec.Body)
 	}
 }

@@ -127,7 +127,7 @@ func (m *ProfileManager) checkNewFolderPicks(p config.AgentConfig) error {
 
 // folderReadableText refuses a program folder over one of the project's
 // context_paths, and the other way round.
-const folderReadableText = "This folder overlaps a folder this project can read. Remove one of them."
+const folderReadableText = "The " + box.ToolFolderKind + " %s overlaps %s, which this project can read. Remove one of them."
 
 // checkFoldersReadable refuses a program folder that is, holds or sits in one of
 // the project's context_paths: context paths may not nest either, and two
@@ -135,8 +135,12 @@ const folderReadableText = "This folder overlaps a folder this project can read.
 func checkFoldersReadable(p config.AgentConfig, folders func(name string) (string, bool)) error {
 	for i, pick := range p.Library {
 		folder, ok := pickedFolder(folders, pick)
-		if ok && slices.ContainsFunc(p.ContextPaths, func(read string) bool { return box.Overlaps(folder, read) }) {
-			return config.WithField(fmt.Sprintf("library[%d]", i), errors.New(folderReadableText))
+		if !ok {
+			continue
+		}
+		at := slices.IndexFunc(p.ContextPaths, func(read string) bool { return box.Overlaps(folder, read) })
+		if at >= 0 {
+			return config.WithField(fmt.Sprintf("library[%d]", i), fmt.Errorf(folderReadableText, pick.Name, p.ContextPaths[at]))
 		}
 	}
 	return nil
