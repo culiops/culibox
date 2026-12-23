@@ -2935,7 +2935,7 @@
   #health :is(.hl-list, .hl-details) .hl-row { grid-template-columns: clamp(84px, 22%, 150px) minmax(0, 1fr); }
   #health .hl-list .hl-v { overflow-wrap: anywhere; }
   #health .hl-disk + .hl-disk { margin-top: var(--sp-3); }
-  #health .hl-list .hl-grid { padding: var(--sp-1) 0; }
+  #health .hl-list .hl-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding: var(--sp-1) 0; }
   #health .hl-list .hl-note { padding: var(--sp-2) 0 var(--sp-1); }
   #health .hl-list .hl-subhead { padding: var(--sp-3) 0 0; }
   #health .hl-details > summary { align-items: center; list-style: none; cursor: pointer; border-bottom: 0; }
@@ -3122,15 +3122,17 @@
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-x > td { padding: 0; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-ex > * { margin: 0 16px 12px; }
 
-  /* Stored values (§B4 `.m2-fold`): one row, not a card: the ghost toggle (chevron, name), the count chip, the muted line.
+  /* Stored values and From config.json: a card as wide as the others (UI simplify E), closed to one row: the ghost toggle
+     (chevron, name), the count chip, the muted line.
      The chevron is the frame's glyph › in a span (credChevron), 12px, in the ghost button's muted (--fg on hover, with the
      label), its own inline-block box so the quarter turn when open applies (a transform does not apply to an inline box);
-     no ::before. The body is what the frame leaves undrawn: a panel under the row, its list's labels sentence-case (F17). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold { gap: 8px; padding: 0 2px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h { display: flex; align-items: center; gap: 8px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-chev { display: inline-block; font-size: var(--t-sm); line-height: 1; }
+     no ::before. The body is the rest of the card, its list's labels sentence-case (F17). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-fold { gap: 0; border-radius: var(--r-card); background: var(--panel); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 16px 6px 8px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-h > .vfold-t { gap: 8px; padding: 0 8px; font-size: var(--t-md); color: var(--fg); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-chev { display: inline-block; font-size: var(--t-lg); line-height: 1; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-t[aria-expanded="true"] .vfold-chev { transform: rotate(90deg); }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border-radius: var(--r-card); background: var(--panel); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b[hidden] { display: none; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b > .link { align-self: flex-start; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .vfold-b .sv.head { font-size: var(--t-sm); letter-spacing: 0; text-transform: none; }
@@ -3192,7 +3194,7 @@
   #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(3) { width: 23%; }
   #page-host > #settings-modal.as-page #library .ctab.lib-nofrom col:nth-child(4) { width: 20%; }
   #page-host > #settings-modal.as-page #library .ctab.lib-nofrom td:nth-child(3) { white-space: normal; }
-  #page-host > #settings-modal.as-page #library .lib-from { min-width: 0; }
+  #page-host > #settings-modal.as-page #library .lib-from { min-width: 0; font-weight: 400; }
   /* One line for the kinds with nothing in them, Add at the right; the Add menu opens under its trigger, right-aligned. */
   #page-host > #settings-modal.as-page #library .ctab-sec.lib-none { overflow: visible; }
   #page-host > #settings-modal.as-page #library .lib-none-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; }
@@ -3203,7 +3205,7 @@
   /* "N more" (librarytools.js): a row of the Tools table, the arrow before the words. */
   #page-host > #settings-modal.as-page #library .ctab tbody.lib-more td { border-top: 1px solid var(--line); border-bottom: 0; }
   #page-host > #settings-modal.as-page #library .lib-more-t { margin-right: 8px; }
-  #page-host > #settings-modal.as-page #library .lib-chev { display: inline-block; margin-right: 6px; }
+  #page-host > #settings-modal.as-page #library .lib-chev { display: inline-block; margin-right: 6px; font-size: var(--t-lg); line-height: 1; }
   #page-host > #settings-modal.as-page #library .lib-more-t[aria-expanded="true"] .lib-chev { transform: rotate(90deg); }
 
   /* library folders (libraryfolders.js): the Program folders table has columns of its own (Name 19, Folder 35, Programs 15, On in 17,
@@ -3229,10 +3231,10 @@
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab td:nth-child(3) { white-space: normal; }
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ent-act { flex-direction: column; align-items: flex-end; }
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab tr.libt-long > td { padding-top: 0; }
-  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(1) { width: 36%; }
-  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(2) { width: 24%; }
-  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(3) { width: 15%; }
-  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(4) { width: 25%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(1) { width: 44%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(2) { width: 18%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(3) { width: 16%; }
+  #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom col:nth-child(4) { width: 22%; }
   #page-host > #settings-modal.as-page #library section[data-group="tools"] .ctab.lib-nofrom td:nth-child(2) { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .chip.libt-installing::before { background: var(--accent); }
   #page-host > #settings-modal.as-page .page-actions .dot.libt-dot { background: var(--accent); }
@@ -3549,8 +3551,10 @@
   /* A driver row is the cost card's four columns with a 210px name. An MCP tool row is indented 16px; the muted last row (outside / main
      agent) has no bar, only its value and %. */
   #page-host > #analytics-modal.as-page .an-hrow.an-drow { grid-template-columns: 210px minmax(0, 1fr) 64px 44px; }
-  #page-host > #analytics-modal.as-page .an-drow[hidden] { display: none; }
-  #page-host > #analytics-modal.as-page .an-hrows > .an-more { align-self: flex-start; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
+  #page-host > #analytics-modal.as-page .an-hrest { display: flex; flex-direction: column; }
+  #page-host > #analytics-modal.as-page .an-hrest[hidden] { display: none; }
+  #page-host > #analytics-modal.as-page .an-more { align-self: flex-start; gap: var(--sp-2); padding: 0; font-variant-numeric: tabular-nums; }
+  #page-host > #analytics-modal.as-page .an-more.an-more-sub { margin-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-sub > :first-child { padding-left: 16px; }
   #page-host > #analytics-modal.as-page .an-drow.an-mut > .meter { background: transparent; }
 

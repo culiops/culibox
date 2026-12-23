@@ -1490,7 +1490,7 @@ function anSessionsPage(root) {
     }
     if (model === null) tr.appendChild(r.mixed ? anTd(r.model, "sub") : anIdTd(r.model));
     const bar = el("td");
-    const meter = el("span", "meter");
+    const meter = el("div", "meter"); // a block: the kit's .meter has a height only as one, and a cell does not make it so
     if (max > 0 && d.topSessions[i].cost > 0) {
       const f = el("i");
       f.style.width = (d.topSessions[i].cost / max * 100) + "%";
@@ -1679,30 +1679,54 @@ function anDriverFold(rows) {
   return { top, hidden, tail, count: over.length, cost: over.reduce((s, u) => s + u[0].cost, 0) };
 }
 
-// anDriverCardRows: one card's rows. The hidden ones are in the page from the start and only shown or hidden, so the button
+// anDriverCardRows: one card's rows. The hidden ones are in the page from the start and only shown or hidden, so a button
 // stays where it is and keeps focus.
 function anDriverCardRows(parent, card) {
   const f = anDriverFold(card.rows);
-  for (const row of f.top) anDriverRow(parent, row, card.max);
+  anDriverNamed(parent, f.top, card);
   if (f.hidden.length) {
-    const open = anOpenDrivers.has(card.kind);
-    const rest = f.hidden.map((row) => anDriverRow(parent, row, card.max));
-    const btn = el("button", "btn btn-ghost btn-sm an-more");
-    btn.type = "button";
-    const paint = (on) => {
-      btn.setAttribute("aria-expanded", on ? "true" : "false");
-      btn.replaceChildren(uiIcon(on ? "chevron-down" : "chevron-right", { size: 14 }), el("span", null, f.count + " more, "), el("span", "muted", usd(f.cost) + " together"));
-      for (const r of rest) r.hidden = !on;
-    };
-    btn.onclick = () => {
-      const on = !anOpenDrivers.has(card.kind);
-      if (on) anOpenDrivers.add(card.kind); else anOpenDrivers.delete(card.kind);
-      paint(on);
-    };
-    paint(open);
-    parent.appendChild(btn);
+    const rest = el("div", "an-hrest");
+    anDriverNamed(rest, f.hidden, card);
+    anDriverMore(parent, rest, card.kind, f.count + " more, ", f.cost, false);
   }
   for (const row of f.tail) anDriverRow(parent, row, card.max);
+}
+
+// anDriverNamed: named rows; an MCP server's own tools fold like a card's names do, under a button of their own.
+function anDriverNamed(parent, rows, card) {
+  for (let i = 0; i < rows.length; i++) {
+    anDriverRow(parent, rows[i], card.max);
+    const tools = [];
+    while (i + 1 < rows.length && rows[i + 1].sub) tools.push(rows[++i]);
+    const named = tools.filter((t) => !t.muted), over = named.slice(AN_DRIVER_TOP);
+    const fold = over.length > 1;
+    for (const t of fold ? named.slice(0, AN_DRIVER_TOP) : named) anDriverRow(parent, t, card.max);
+    if (fold) {
+      const rest = el("div", "an-hrest");
+      for (const t of over) anDriverRow(rest, t, card.max);
+      const server = rows[i - tools.length].name;
+      anDriverMore(parent, rest, card.kind + "/" + server, over.length + " more tools, ", over.reduce((s, t) => s + t.cost, 0), true);
+    }
+    for (const t of tools) if (t.muted) anDriverRow(parent, t, card.max);
+  }
+}
+
+// anDriverMore: `rest` (rows drawn, shown or hidden) and the button under it that says how many and how much they are.
+function anDriverMore(parent, rest, key, words, cost, sub) {
+  const btn = el("button", "btn btn-ghost btn-sm an-more" + (sub ? " an-more-sub" : ""));
+  btn.type = "button";
+  const paint = () => {
+    const on = anOpenDrivers.has(key);
+    btn.setAttribute("aria-expanded", on ? "true" : "false");
+    btn.replaceChildren(uiIcon(on ? "chevron-down" : "chevron-right", { size: 14 }), el("span", null, words), el("span", "muted", usd(cost) + " together"));
+    rest.hidden = !on;
+  };
+  btn.onclick = () => {
+    if (!anOpenDrivers.delete(key)) anOpenDrivers.add(key);
+    paint();
+  };
+  paint();
+  parent.append(rest, btn);
 }
 
 // anDriversPage: §3.3 (the mockup's frame 3): three tiles, one muted coverage line when driver data covers only part of the window,

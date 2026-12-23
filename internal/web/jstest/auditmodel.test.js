@@ -242,16 +242,19 @@ test("auditWhatRuns: a missing what is an empty plain run, and a missing event d
 const SUM = { issued: 2180, refused: 6, elevations: 3, egress_allowed: 1234567, egress_denied: 1,
   counts: { all: 9000, credentials: 2200, elevations: 7, egress: 6000, settings: 793 } };
 
-test("auditFacts: every former tile number, in words, grouped", () => {
-  assert.deepStrictEqual(auditFacts(SUM).map((x) => x.text), ["2,180 credentials issued", "3 write elevations",
-    "6 requests refused", "1,234,567 connections allowed", "1 connection refused"]);
+test("auditFacts: every former tile number, in words, grouped; refused is one number whose title says what was", () => {
+  const f = auditFacts(SUM);
+  assert.deepStrictEqual(f.map((x) => x.text), ["2,180 credentials issued", "3 write elevations", "7 refused", "1,234,567 connections allowed"]);
+  assert.deepStrictEqual(f.map((x) => x.title), [undefined, undefined, "6 requests, 1 connection", undefined]);
   assert.deepStrictEqual(auditFacts({ issued: 1, refused: 1, elevations: 1, egress_allowed: 1, egress_denied: 0 }).map((x) => x.text),
-    ["1 credential issued", "1 write elevation", "1 request refused", "1 connection allowed", "0 connections refused"]);
+    ["1 credential issued", "1 write elevation", "1 refused", "1 connection allowed"]);
+  assert.deepStrictEqual(auditFacts({ issued: 0, refused: 0, elevations: 0, egress_allowed: 0, egress_denied: 0 }).map((x) => x.text),
+    ["0 refused"], "a zero is left out, except what was refused");
 });
 
 // Red only for write (digest-design §B5): a refusal or a denial is containment working.
 test("auditFacts: only write elevations above zero is red; a refusal never is", () => {
-  assert.deepStrictEqual(auditFacts(SUM).map((x) => x.bad === true), [false, true, false, false, false]);
+  assert.deepStrictEqual(auditFacts(SUM).map((x) => x.bad === true), [false, true, false, false]);
   assert.ok(auditFacts({ issued: 1, refused: 9, elevations: 0, egress_allowed: 1, egress_denied: 9 }).every((x) => !x.bad));
 });
 
@@ -259,7 +262,7 @@ test("auditFacts and auditCounts: no summary is nothing, never a zero", () => {
   assert.deepStrictEqual(auditFacts(null), []);
   assert.deepStrictEqual(auditCounts(null), {});
   assert.deepStrictEqual(auditCounts({ issued: 1 }), {});
-  assert.deepStrictEqual(auditFacts({}).map((x) => x.text.split(" ")[0]), ["\u2014", "\u2014", "\u2014", "\u2014", "\u2014"]);
+  assert.deepStrictEqual(auditFacts({}).map((x) => x.text.split(" ")[0]), ["\u2014", "\u2014", "\u2014", "\u2014"], "not sent is unknown, not zero");
 });
 
 test("auditCounts: one grouped count per filter key, \"\" for All", () => {

@@ -2662,9 +2662,9 @@ test("CSS: the Stored values disclosure draws no ▸/▾ and sizes and turns its
   assert.deepStrictEqual(CSS_RULES.filter((r) => /#creds|#cred-drawer/.test(r.selector) && /[▸▾]/.test(asText(r))).map((r) => r.selector), [], "no triangle glyph on the Credentials page");
   assert.deepStrictEqual(rulesNaming(/vfold/).filter((r) => r.decls.has("content")).map((r) => r.selector), [], "no pseudo-content on the disclosure");
   const chev = cssDecls(CR + " .vfold-chev");
-  assert.strictEqual(chev.get("font-size"), "var(--t-sm)", "§B4: a 12px glyph");
+  assert.strictEqual(chev.get("font-size"), "var(--t-lg)", "the size of the other folds' arrows (UI simplify E)");
   assert.strictEqual(chev.get("display"), "inline-block", "a transform does not apply to an inline box");
-  assert.strictEqual(chev.get("color"), undefined, "muted is the ghost button's own colour, and it turns --fg on hover with the label");
+  assert.strictEqual(chev.get("color"), undefined, "it takes the label's colour");
   assert.strictEqual(cssDecls(CR + ' .vfold-t[aria-expanded="true"] .vfold-chev').get("transform"), "rotate(90deg)");
   assert.deepStrictEqual(rulesNaming(/\.vfold-t[^ ]* svg/).map((r) => r.selector), [], "no svg rule is left");
   assert.strictEqual(cssDecls(CR + " .vfold-b[hidden]").get("display"), "none", "the body's own display would otherwise show through [hidden]");

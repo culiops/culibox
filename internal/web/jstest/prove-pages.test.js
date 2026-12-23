@@ -433,8 +433,8 @@ test("each filter shows its own count; the numbers with no filter are text besid
 
   paintSummary(run, SUMMARY);
   assert.deepStrictEqual(counts(), ["1,400", "41", "3", "1,340", "16"]);
-  assert.strictEqual(facts(), "37 credentials issued \u00b7 2 write elevations \u00b7 2 requests refused \u00b7 1,284 connections allowed \u00b7 20 connections refused");
-  assert.deepStrictEqual(el("au-facts").elements.map((e) => e.cls.includes("au-bad")), [false, true, false, false, false]);
+  assert.strictEqual(facts(), "37 credentials issued \u00b7 2 write elevations \u00b7 22 refused \u00b7 1,284 connections allowed");
+  assert.deepStrictEqual(el("au-facts").elements.map((e) => e.cls.includes("au-bad")), [false, true, false, false]);
 
   paintSummary(run, { ...SUMMARY, elevations: 0 });
   assert.ok(el("au-facts").elements.every((e) => !e.cls.includes("au-bad")), "no write elevation, nothing red");

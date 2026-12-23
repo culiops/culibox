@@ -135,25 +135,32 @@ function auditWhatRuns(ev) {
   return [{ text: String(e.what || ""), id: false }];
 }
 
-// The numbers beside the filters: what the five tiles gave that is not some filter's own count. [field, one, many].
+// The numbers beside the filters: what the five tiles gave that is not some filter's own count. [field, one, many]. A zero is not
+// worth its words, except for what was refused: that one always says something.
 const AUD_FACTS = [
   ["issued", "credential issued", "credentials issued"], ["elevations", "write elevation", "write elevations"],
-  ["refused", "request refused", "requests refused"], ["egress_allowed", "connection allowed", "connections allowed"],
-  ["egress_denied", "connection refused", "connections refused"],
+  ["refused", "refused", "refused"], ["egress_allowed", "connection allowed", "connections allowed"],
 ];
 
 // auditFacts: those numbers as words. No summary (not read yet, or a failed read) is nothing, never a zero that would pass
-// for a measurement. bad marks the one red number: write elevations above zero. A refusal or a denial is containment
-// working, so it is never bad, whatever its count (digest-design §B5).
+// for a measurement; a field the server did not send is a dash. bad marks the one red number: write elevations above zero. A
+// refusal is containment working, so it is never bad, whatever its count (digest-design §B5). Refused counts requests and
+// connections; its title says how many of each.
 function auditFacts(summary) {
   if (!summary) return [];
-  return AUD_FACTS.map(([k, one, many]) => {
-    const v = summary[k];
-    const known = Number.isFinite(v);
-    const fact = { text: (known ? v.toLocaleString("en-US") : "\u2014") + " " + (v === 1 ? one : many) };
-    if (k === "elevations" && known && v > 0) fact.bad = true;
-    return fact;
-  });
+  const known = (v) => Number.isFinite(v);
+  const num = (v) => (known(v) ? v.toLocaleString("en-US") : "\u2014");
+  const out = [];
+  for (const [k, one, many] of AUD_FACTS) {
+    const both = k === "refused" ? [summary.refused, summary.egress_denied] : null;
+    const v = both ? (both.every(known) ? both[0] + both[1] : NaN) : summary[k];
+    if (v === 0 && !both) continue;
+    const fact = { text: num(v) + " " + (v === 1 ? one : many) };
+    if (both) fact.title = num(both[0]) + (both[0] === 1 ? " request, " : " requests, ") + num(both[1]) + (both[1] === 1 ? " connection" : " connections");
+    if (k === "elevations" && v > 0) fact.bad = true;
+    out.push(fact);
+  }
+  return out;
 }
 
 // auditCounts: each filter's own count, by the filter's key ("" is All). Empty when the summary has none.

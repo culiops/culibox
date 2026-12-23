@@ -63,7 +63,11 @@ function auPaintCounts() {
   if (!box) return;
   const out = [];
   const add = (node) => { if (out.length) out.push(document.createTextNode(" \u00b7 ")); out.push(node); };
-  for (const f of auditFacts(mine)) add(auText("span", f.bad ? "au-fact au-bad" : "au-fact", f.text));
+  for (const f of auditFacts(mine)) {
+    const n = auText("span", f.bad ? "au-fact au-bad" : "au-fact", f.text);
+    if (f.title) n.title = f.title;
+    add(n);
+  }
   // These numbers are the whole range's, whichever session the list is narrowed to.
   if (out.length && auState.session) add(document.createTextNode("all sessions"));
   if (auData.sumFailed) add(auText("span", "au-fact", mine ? "Counts could not be updated." : "Counts could not be read."));

@@ -1271,7 +1271,7 @@ test("anSessionsPage: the table says how many it holds, and an empty window is a
 const named = (n, from = 100) => Array.from({ length: n }, (_, i) => ({ name: "n" + i, costUsd: from - i }));
 const drvPage = (over) => anDraw("anDriversPage", DRV_PAGE(Object.assign({ total: 10000, coveredTotal: 10000, agent: [], skill: [], plugin: [], mcp: [] }, over)));
 const card = (root, i) => root.querySelectorAll(".an-dgrid .an-card")[i];
-const shown = (c) => c.querySelectorAll(".an-hrow").filter((r) => !r.hidden).map((r) => r.children[0].textContent);
+const shown = (c) => c.querySelectorAll(".an-hrow").filter((r) => { for (let n = r; n && n !== c; n = n.parentNode) if (n.hidden) return false; return true; }).map((r) => r.children[0].textContent);
 
 test("anDriversPage: the top 5, then one button for the rest with their sum; the server's other row and the rest row stay", () => {
   const { root, ctx } = drvPage({ skill: named(8).concat({ name: "other (4 more)", costUsd: 50, other: true }) });
@@ -1313,4 +1313,25 @@ test("anDriversPage: MCP folds whole servers with their tools; the sum is the se
   assert.ok(!shown(c).includes("t1"));
   c.querySelector("button").click();
   assert.deepEqual(shown(c).slice(5, 8), ["s6", "t1", "t2"]);
+});
+
+test("anDriversPage: a server's tools fold like the names do, on their own button, which a repaint keeps open", () => {
+  const tools = named(8, 40).concat({ name: "other tools", costUsd: 1, other: true });
+  const { root, ctx } = drvPage({ mcp: [{ server: "pw", costUsd: 400, tools }, { server: "gh", costUsd: 9, tools: named(2, 5) }] });
+  const c = card(root, 3);
+  assert.equal(c.querySelectorAll("button").length, 1, "two servers and two tools need none");
+  const btn = c.querySelector("button");
+  assert.equal(btn.textContent, "3 more tools, " + ctx.usd(35 + 34 + 33) + " together");
+  assert.deepEqual(shown(c), ["pw", "n0", "n1", "n2", "n3", "n4", "other tools", "gh", "n0", "n1"].concat(shown(c).slice(10)));
+  btn.click();
+  assert.deepEqual(shown(c).slice(0, 10), ["pw", "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "other tools"]);
+  const again = new Node("div", root.doc);
+  ctx.anDriversPage(again);
+  assert.equal(card(again, 3).querySelector("button").getAttribute("aria-expanded"), "true");
+});
+
+test("anSessionsPage: the cost bar is a block, so the kit's height applies to it inside a cell", () => {
+  const m = sessPage([sess({})]).querySelector(".meter");
+  assert.equal(m.tag, "div");
+  assert.equal(m.children[0].style.width, "100%");
 });
