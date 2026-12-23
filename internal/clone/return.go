@@ -105,8 +105,10 @@ type ReturnRequest struct {
 	// never leaves out a branch of that name, also when the entry of other
 	// deleted work covers it, and those go first. When the copy has no branch of
 	// that name at that commit, one other branch at the commit is brought the same
-	// way (takenByTip; ReturnResult.ByTip), and this run never merges it home.
-	// It is no override: they only fast-forward, and every history check applies.
+	// way (takenByTip; ReturnResult.ByTip). A run with BringBack merges nothing
+	// home, and what it brought for it is marked like an override (OverrideMark).
+	// Otherwise it is no override: they only fast-forward, and every history
+	// check applies.
 	// Their entries stay until the host has the commit. Ignored by ReturnDry.
 	BringBack []Asked
 	// Copies is the clone dirs of every private copy of Clone.Of, this one
@@ -249,21 +251,16 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 	marks := slices.Clone(known)
 	// Merging home runs after every automatic pass that could check the clone,
 	// also when nothing moved: a refusal (a dirty tree) may have cleared since.
-	// It never merges a marked tip by itself; the marks the checked-out branch
-	// now has (merged by hand) are dropped first.
-	if r.Clone.MergeHome && r.Mode == ReturnAuto && res.Error == "" && res.Base != "" {
+	// A pass that brings work back (BringBack) is the exception: it merges
+	// nothing, not even another branch, since a person pressed for work to
+	// review. It never merges a marked tip by itself; the marks the checked-out
+	// branch now has (merged by hand) are dropped first.
+	if r.Clone.MergeHome && r.Mode == ReturnAuto && len(r.BringBack) == 0 && res.Error == "" && res.Base != "" {
 		if stateErr != nil {
 			res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
 				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
 		} else {
 			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
-			// Work that came under a name no one asked for waits for a later
-			// run or a person: merging it on the click would act on a guess.
-			for _, b := range res.ByTip {
-				if slices.Contains(res.Home, "box/"+b) {
-					delete(tips, b)
-				}
-			}
 			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks, ToolDirs: r.ToolDirs, ToolDirsErr: r.ToolDirsErr}
 			if r.DataDir != "" {
 				// Another process (the CLI's fetch) may mark a tip while this run
@@ -296,6 +293,8 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 			m := *res.Merge
 			m.Paths = slices.Clone(m.Paths)
 			st.Merge = &m
+		case r.Clone.MergeHome && len(r.BringBack) > 0:
+			st.Merge = prev.Merge // no merge was tried, so the last word stands
 		case r.Clone.MergeHome && prev.Merge != nil && prev.Merge.Merged:
 			st.Merge = prev.Merge // a merge stays the last word until something else is said
 		}
@@ -384,17 +383,25 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 	}
 
-	// A branch a person named in this run: an Overwrite of a forced run, an
-	// AllowOldHistory with a hook to record it, a deleted branch asked back.
-	named := func(b string) bool {
+	// askedBack: b is deleted work a person asked to have back, by its name or
+	// as the branch taken for its commit.
+	askedBack := func(b string) bool {
 		for _, taken := range res.ByTip {
 			if taken == b {
 				return true
 			}
 		}
+		return slices.ContainsFunc(r.BringBack, func(a Asked) bool { return a.Branch == b })
+	}
+
+	// A branch a person named in this run: an Overwrite of a forced run, an
+	// AllowOldHistory with a hook to record it, a deleted branch asked back.
+	named := func(b string) bool {
+		if askedBack(b) {
+			return r.Mode != ReturnDry
+		}
 		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
-			r.Mode != ReturnDry && (r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b) ||
-				slices.ContainsFunc(r.BringBack, func(a Asked) bool { return a.Branch == b }))
+			r.Mode != ReturnDry && r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
 	}
 
 	// 2a. Which of them a person deleted here: they stay in the box. The list is
@@ -533,6 +540,21 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			continue
 		}
 		attempts++
+		// Work a person asked back was deleted by one: it is marked like an
+		// override, before the ref moves, so no later return merges it (or
+		// commits on top of it) by itself. Unmarked, it is not brought.
+		if r.Mode != ReturnDry && askedBack(b) {
+			mk := OverrideMark{Branch: b, Tip: tips[b], At: time.Now()}
+			err := errors.New("no data dir to mark the tip in")
+			if r.DataDir != "" {
+				err = AddOverrideMark(r.DataDir, r.Clone.Dir, mk)
+			}
+			if err != nil {
+				notHome(b, ReasonFailed, sanitizeN("cannot hold it back from merging: "+err.Error(), maxErrRunes))
+				continue
+			}
+			res.overrides = append(res.overrides, mk)
+		}
 		fr, err := Fetch(ctx, g, d, FetchRequest{
 			Clone: r.Clone, Branch: b, Base: bb, Image: r.Image, Instance: r.Instance, TempDir: r.TempDir,
 			Home: r.Home, Protected: r.Protected, DataDir: r.DataDir,

@@ -71,7 +71,9 @@ const maxOverrideMarks = 100
 
 // OverrideMark is a tip that came home over a refusal (#426): an override (an
 // overwrite of a box/<b> the host moved on, or a refused history let through)
-// moved refs/heads/box/<Branch> to Tip. It is written before the ref moves.
+// moved refs/heads/box/<Branch> to Tip. Deleted work a person asked back
+// (ReturnRequest.BringBack) is marked the same way. It is written before the
+// ref moves.
 // MergeHome never merges a box/X whose tip is, or descends from, a marked tip
 // the host's X does not contain: the user reviews it and merges it by hand.
 // The mark goes once the host's checked-out branch contains its tip, its

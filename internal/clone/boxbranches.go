@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,7 +53,8 @@ const maxNotMergedRead = 5000
 //
 // counts is how many of the newest Ahead branches get a commit count, one
 // `rev-list` per branch, by commit ids, so the count is of the tip that is
-// listed even when the ref moves meanwhile.
+// listed even when the ref moves meanwhile. A count is best effort
+// (boxCountBudget): a row without one has Counted false, and the list stands.
 //
 // The dates are read with %(committerdate:unix) and sorted here, never with
 // git's --sort: --sort=-committerdate fails the whole list (exit 128) when one
@@ -112,22 +114,72 @@ func ListBoxBranches(ctx context.Context, g Git, of string, maxAhead, maxMerged,
 		ahead, cutA = ahead[:maxAhead], true
 	}
 	res.Merged, res.CutAhead, res.CutMerged = merged, cutA, cutM
+	countCtx, cancel := context.WithTimeout(ctx, boxCountBudget)
+	defer cancel()
 	for i, b := range ahead {
 		if i < counts {
-			out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-list", "--count", "--end-of-options",
-				baseSha+".."+b.Tip)...)
-			if err != nil {
-				return BoxBranchList{}, boxBranchErr("rev-list", err)
-			}
-			n, err := strconv.Atoi(strings.TrimSpace(string(out)))
-			if err != nil || n < 0 {
-				return BoxBranchList{}, fmt.Errorf("rev-list --count: unexpected output %q", sanitize(string(out)))
-			}
-			b.Ahead, b.Counted = n, true
+			b.Ahead, b.Counted = aheadCount(countCtx, g, of, baseSha, b.Tip)
 		}
 		res.Ahead = append(res.Ahead, b)
 	}
 	return res, nil
+}
+
+// boxCountBudget is the time all the commit counts of one list have. A count
+// walks a history the box wrote, as long as it likes, and the list with its
+// Review and Delete must not wait on it or fail with it.
+var boxCountBudget = 3 * time.Second
+
+// aheadCount is how many commits tip has that baseSha lacks; false when it
+// cannot be told in ctx. An answer is kept (boxCounts), so a page that polls
+// gets further each time and does not count twice.
+func aheadCount(ctx context.Context, g Git, of, baseSha, tip string) (int, bool) {
+	k := countKey{of, baseSha, tip}
+	if n, ok := boxCounts.get(k); ok {
+		return n, true
+	}
+	if ctx.Err() != nil {
+		return 0, false
+	}
+	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-list", "--count", "--end-of-options", baseSha+".."+tip)...)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	boxCounts.put(k, n)
+	return n, true
+}
+
+// maxCountCache bounds boxCounts; a full cache is emptied.
+const maxCountCache = 2000
+
+// countKey is one commit count: two commits fix it.
+type countKey struct{ of, base, tip string }
+
+type countCache struct {
+	mu sync.Mutex
+	m  map[countKey]int
+}
+
+var boxCounts countCache
+
+func (c *countCache) get(k countKey) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, ok := c.m[k]
+	return n, ok
+}
+
+func (c *countCache) put(k countKey, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= maxCountCache {
+		c.m = map[countKey]int{}
+	}
+	c.m[k] = n
 }
 
 // boxDate is a %(committerdate:unix) as BoxBranch.When. git prints nothing for a

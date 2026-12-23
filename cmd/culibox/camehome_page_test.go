@@ -253,3 +253,28 @@ func TestCameHomeSaysHowManyRowsWereNotChecked(t *testing.T) {
 		}
 	}
 }
+
+// A check of host files that runs out of time leaves its rows not checked, and
+// the list is served.
+func TestCameHomeSlowHostFilesLeaveRowsUnchecked(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.list = newCameHome(d.c.hooks, d.c.flagged).list
+	d.c.review.list = func(ctx context.Context, _ clone.Git, _, _, _, _ string, _ clone.HostFileLimits) clone.HostFiles {
+		<-ctx.Done()
+		return clone.HostFiles{Error: "stopped"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	v, err := d.c.Branches(ctx, "cl")
+	if err != nil || v.Error != "" || len(v.Branches) == 0 {
+		t.Fatalf("err %v, view error %q, %d rows", err, v.Error, len(v.Branches))
+	}
+	for _, b := range v.Branches {
+		if b.Details || b.HostFiles != nil || b.Edited != nil || b.Ahead != 0 {
+			t.Errorf("%s: %+v", b.Branch, b)
+		}
+	}
+	if v.Undetailed != len(v.Branches) {
+		t.Errorf("undetailed %d of %d", v.Undetailed, len(v.Branches))
+	}
+}

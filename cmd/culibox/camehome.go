@@ -245,6 +245,17 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	hostFiles := c.review.forBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
 	edited := c.review.editedForBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
+	// A check that ran out of time was not made: its row says so like a row
+	// past cameHomeDetailMax, not with an error of its own.
+	if ctx.Err() != nil {
+		for name, hf := range hostFiles {
+			if hf.Error != "" {
+				delete(hostFiles, name)
+				delete(edited, name)
+				details[name] = false
+			}
+		}
+	}
 	for _, b := range waiting {
 		row := web.CameHomeBranch{
 			HostFiles:  hostFiles[b.Name],

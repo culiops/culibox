@@ -418,3 +418,103 @@ func TestListBoxBranchesPast500(t *testing.T) {
 		t.Fatalf("%d ahead, cut=%v, err=%v; want 500 and cut", len(got.Ahead), got.CutAhead, err)
 	}
 }
+
+// countGit counts the rev-list calls of a list, and fails or stalls them.
+type countGit struct {
+	Git
+	calls int
+	fail  error
+	stall bool
+}
+
+func (g *countGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if gitSub(args) == "rev-list" {
+		g.calls++
+		if g.stall {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		if g.fail != nil {
+			return nil, g.fail
+		}
+	}
+	return g.Git.Run(ctx, dir, env, args...)
+}
+
+// countRepo has two box branches one commit ahead of main.
+func countRepo(t *testing.T) string {
+	t.Helper()
+	of := makeOf(t, true)
+	fixtureGit(t, of, "branch", "-M", "main")
+	for _, b := range []string{"a", "b"} {
+		fixtureGit(t, of, "checkout", "-q", "-b", "box/"+b, "main")
+		fixtureGit(t, of, "commit", "-q", "--allow-empty", "-m", b)
+	}
+	fixtureGit(t, of, "checkout", "-q", "main")
+	return of
+}
+
+func countsOf(t *testing.T, g Git, of string) []string {
+	t.Helper()
+	list, err := ListBoxBranches(context.Background(), g, of, 50, 50, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, b := range list.Ahead {
+		out = append(out, fmt.Sprintf("%s:%d:%v", b.Name, b.Ahead, b.Counted))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A count that cannot be made leaves its row without a number; the box chooses
+// what is counted, so it must never take the list with it.
+func TestListBoxBranchesCountsAreBestEffort(t *testing.T) {
+	want := []string{"a:0:false", "b:0:false"}
+	t.Run("fails", func(t *testing.T) {
+		g := &countGit{Git: newRec(t), fail: errors.New("boom")}
+		if got := countsOf(t, g, countRepo(t)); !slices.Equal(got, want) {
+			t.Fatalf("got %v", got)
+		}
+	})
+	t.Run("stalls", func(t *testing.T) {
+		defer func(d time.Duration) { boxCountBudget = d }(boxCountBudget)
+		boxCountBudget = 100 * time.Millisecond
+		g := &countGit{Git: newRec(t), stall: true}
+		// One budget for the whole list, not one for each branch.
+		if got := countsOf(t, g, countRepo(t)); !slices.Equal(got, want) || g.calls != 1 {
+			t.Fatalf("got %v after %d counts", got, g.calls)
+		}
+	})
+}
+
+// The page polls: a count of the same commits is made once.
+func TestListBoxBranchesKeepsCounts(t *testing.T) {
+	of := countRepo(t)
+	g := &countGit{Git: newRec(t), fail: errors.New("boom")}
+	countsOf(t, g, of)
+	g.fail = nil // a failed count is not kept
+	want := []string{"a:1:true", "b:1:true"}
+	if got := countsOf(t, g, of); !slices.Equal(got, want) || g.calls != 4 {
+		t.Fatalf("got %v after %d counts", got, g.calls)
+	}
+	if got := countsOf(t, g, of); !slices.Equal(got, want) || g.calls != 4 {
+		t.Fatalf("the second list: %v after %d counts", got, g.calls)
+	}
+	// Another base is another count.
+	fixtureGit(t, of, "commit", "-q", "--allow-empty", "-m", "on main")
+	if got := countsOf(t, g, of); !slices.Equal(got, want) || g.calls != 6 {
+		t.Fatalf("a moved base: %v after %d counts", got, g.calls)
+	}
+}
+
+func TestCountCacheIsBounded(t *testing.T) {
+	var c countCache
+	for i := range maxCountCache + 10 {
+		c.put(countKey{tip: strconv.Itoa(i)}, i)
+	}
+	if n := len(c.m); n > maxCountCache {
+		t.Fatalf("%d entries", n)
+	}
+}

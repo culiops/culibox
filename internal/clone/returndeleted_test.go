@@ -941,3 +941,73 @@ func TestReturnBringBackNeverMergesByCommit(t *testing.T) {
 		}
 	})
 }
+
+// A bring-back merges nothing home, and no later automatic return merges what
+// it brought: the person deleted it, and asking for it back is not asking for a
+// merge. Commits on top of it are held the same way, as after an override.
+func TestReturnBringBackIsNeverMergedHome(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ head, asked, now string }{
+		"by name":   {"main", "main", "main"},
+		"by commit": {"dev", "topic", "dev"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newReturnFx(t)
+			x.inClone("branch", "topic", "main")
+			if res := x.ret(ReturnAuto); res.Error != "" || len(res.NotHome) != 0 {
+				t.Fatalf("first return: %+v", res)
+			}
+			tip := x.hostTip("box/topic")
+			x.discard("main")
+			x.discard("topic")
+			if c.now != c.asked {
+				x.inClone("branch", "-m", c.asked, c.now)
+				fixtureGit(t, x.of, "checkout", "-q", "-b", c.head)
+			}
+			before := x.hostTip(c.head)
+			res := x.bringBack(x.mergeReq(ReturnAuto, &auditRec{}), c.asked, tip)
+			if res.Error != "" || !slices.Equal(res.Home, []string{"box/" + c.now}) || res.Merge != nil {
+				t.Fatalf("bring back: %+v merge %+v", res, res.Merge)
+			}
+			later := func(when string) {
+				t.Helper()
+				got := Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, &auditRec{}))
+				if x.hostTip(c.head) != before || got.Merge == nil || got.Merge.Merged || got.Merge.Reason != MergeOverride {
+					t.Fatalf("%s: host %s moved or merge %+v", when, c.head, got.Merge)
+				}
+			}
+			later("the next return")
+			if c.now != "main" {
+				x.inClone("checkout", "-q", c.now)
+			}
+			x.commitInClone("more.txt", "m", "more")
+			later("after a new commit")
+		})
+	}
+}
+
+// main, master and the host's base are never taken for their commit.
+func TestTakenByTipLeavesTheBaseBranches(t *testing.T) {
+	t.Parallel()
+	const tip = "1111111111111111111111111111111111111111"
+	for name, c := range map[string]struct {
+		branches []string
+		base     string
+		want     string
+	}{
+		"main":        {[]string{"main", "zz"}, "master", "zz"},
+		"master":      {[]string{"master", "zz"}, "main", "zz"},
+		"the base":    {[]string{"trunk", "zz"}, "trunk", "zz"},
+		"only bases":  {[]string{"main", "master", "trunk"}, "trunk", ""},
+		"no base yet": {[]string{"a"}, "", "a"},
+	} {
+		tips := map[string]string{}
+		for _, b := range c.branches {
+			tips[b] = tip
+		}
+		if got := takenByTip([]Asked{{Branch: "w", Tip: tip}}, tips, nil, c.base)["w"]; got != c.want {
+			t.Errorf("%s: took %q, want %q", name, got, c.want)
+		}
+	}
+}
