@@ -664,8 +664,10 @@ function runtimeSegChoices() {
 // spawnPayload builds the POST /api/sessions body from what the form holds.
 // A first message and the replies flag are sent only for a profile that shows
 // them, so a value left in a hidden field never reaches the server.
+// resume: the state of a past conversation (spawnresume.js): then it is the resume request's body, which names no folder, tier or account.
 function spawnPayload(f) {
   const v = f || {};
+  if (v.resume) return spawnResumePayload(v);
   const req = { agent: v.agent, name: String(v.name || "").trim(), cwd: v.cwd || "", options: v.options || {} };
   if (v.runtime) req.runtime = v.runtime;
   // clone: the desktop card's pick (Box · clone / in place). Unset keeps the profile deciding, as the phone does.
@@ -1008,9 +1010,9 @@ function spawnLatest() {
 // (#36). The server answers only once the session exists, and a boxed spawn may
 // first start the box (on a Mac, its VM too) and a container, which takes tens of seconds after an
 // idle spell. So: an elapsed count, and for a box past 3s, the reason.
-function spawnProgressText(seconds, runtime) {
+function spawnProgressText(seconds, runtime, resume) {
   const s = Math.max(0, Math.floor(seconds || 0));
-  let line = "Starting session…";
+  let line = resume === true ? "Resuming…" : "Starting session…";
   if (s > 0) line += " " + (s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s");
   if (runtime === "box" && s >= 3) line += " · starting the box (this can take a minute after an idle spell)";
   return line;

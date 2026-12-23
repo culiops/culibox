@@ -29,6 +29,7 @@ function spawnPanelEl(tag, cls, text) {
 // spawnCurrentTier: the tier the form is on now. Without a box layer every
 // session is host, whatever the profile says.
 function spawnCurrentTier() {
+  if (globalThis.spawnResume) return globalThis.spawnResume.where.runtime;
   if (!boxRuntime) return "host";
   return spawnWhere().runtime === "host" ? "host" : "box";
 }
@@ -50,6 +51,12 @@ let spawnGateErr = "";
 function syncSpawnGate() {
   let g = spawnPanelOn() ? spawnBoxGate(spawnGateInput()) : spawnPhoneGate(spawnBoxGate(spawnGateInput()));
   if (g.blocked) g = Object.assign({}, g, { cause: "box" }); // which place says it in full (spawnopts.js spawnWhyReveal)
+  // A past conversation's own reasons first: no project yet, or one that cannot take it where it ran. On Host it needs no box, whatever
+  // the project opens on.
+  const rs = globalThis.spawnResume;
+  if (rs && rs.where.runtime === "host") g = Object.assign({}, g, { show: false, blocked: false });
+  const rsWhy = rs ? spawnResumeBlock() : "";
+  if (rsWhy) g = Object.assign({}, g, { blocked: true, noLayer: true, text: rsWhy, cause: "resume", more: "" });
   // The workspace line's own block (app.js): the box tier is picked and the box would refuse the folder (a Mac's VM cannot see it).
   // Not a boxes-unavailable case, so the submit handler need not re-read the daemon: noLayer says so.
   const wsWhy = typeof spawnWsCheckBlock === "function" ? spawnWsCheckBlock() : "";
@@ -88,7 +95,7 @@ function syncSpawnGate() {
   if (spawnPanelOn() && typeof paintSpawnWhy === "function") {
     g.short = spawnWhyShort({
       cause: g.cause, noLayer: g.noLayer, text: g.text,
-      hostOk: g.cause === "tier" && tierHostState(currentProfile()).ok, line: g.cause === "folder" ? spawnFolderLine() : null,
+      hostOk: g.cause === "tier" && tierHostState(currentProfile()).ok, line: g.cause === "folder" ? spawnFolderLine() : null, locked: !!rs,
     });
     paintSpawnWhy(g);
   }
@@ -161,9 +168,9 @@ function spawnPlistFilter() {
     if (ok) { shown++; perGroup[b.dataset.group] = true; }
   }
   for (const h of box.querySelectorAll(".sp-grp")) h.hidden = !perGroup[h.dataset.group];
-  const old = box.querySelector(".sp-empty");
+  const old = box.querySelector(".sp-nomatch");
   if (old) old.remove();
-  if (shown === 0 && q.trim() !== "") box.append(spawnPanelEl("div", "sp-empty", 'Nothing matches "' + q.trim() + '"'));
+  if (shown === 0 && q.trim() !== "") box.append(spawnPanelEl("div", "sp-empty sp-nomatch", 'Nothing matches "' + q.trim() + '"'));
 }
 
 // spawnPlistResetSearch: a fresh open starts unfiltered.
@@ -226,11 +233,15 @@ function spawnPlistSearchInput() {
 // a "Templates" heading and its rows (pfGroups; an empty group has no heading). Once
 // the box exists a re-render replaces only the rows, so the box keeps its node, value
 // and focus, and the current filter is applied to the new rows.
+// For a past conversation the list has its own project alone, as text to read; or, when nobody knows its project, those it may be
+// continued in, with the words that ask for one.
 function renderSpawnPlist() {
   const host = $("spawn-plist");
   if (!host || !spawnPanelOn()) return;
   const cur = $("agent").value;
-  const groups = pfGroups(profiles, window.HOME_DIR || "");
+  const rs = globalThis.spawnResume;
+  const offered = !rs ? profiles : rs.locked ? profiles.filter((p) => p.name === rs.agent) : spawnResumeMayPick(profiles);
+  const groups = pfGroups(offered, window.HOME_DIR || "");
   const row = (p, group) => {
     const b = spawnPanelEl("button", "sp-item");
     b.type = "button";
@@ -261,6 +272,12 @@ function renderSpawnPlist() {
       b.append(fo);
     }
     b.append(touch);
+    if (rs && rs.locked) {
+      b.classList.add("locked");
+      b.setAttribute("aria-disabled", "true");
+      b.tabIndex = -1;
+      return b;
+    }
     b.onclick = () => spawnPlistPick(p.name);
     b.onkeydown = (e) => {
       if (e.key === "ArrowDown") { e.preventDefault(); spawnPlistMove(b, 1); }
@@ -276,6 +293,9 @@ function renderSpawnPlist() {
     h.dataset.group = group;
     kids.push(h, ...list.map((p) => row(p, group)));
     count += list.length;
+  }
+  if (rs && !(rs.locked && count)) {
+    kids.unshift(spawnPanelEl("div", "sp-empty", rs.locked ? rs.agent + " is gone" : count ? SPAWN_RESUME_PICK : "No project here can run it on Host"));
   }
   const wantSearch = count >= PLIST_SEARCH_MIN;
   let box = host.querySelector("#sp-rows");

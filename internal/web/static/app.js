@@ -2414,6 +2414,7 @@ async function refreshProfilesQuiet() {
   if (seq !== quietProfilesSeq || !Array.isArray(got)) return;
   profiles = got;
   profilesLoaded = true;
+  if (globalThis.spawnResume) syncSpawnGate(); // its project may be gone, or not run there any more
   notHomeToasts();
   renderProfileList();
   renderSpawnPlist(); // the desktop dialog's profile list only: keeps its search box
@@ -4750,6 +4751,7 @@ async function loadProfiles(retry = true) {
       return og;
     }));
     if (profiles.some((p) => p.name === prev)) $("agent").value = prev;
+    if (globalThis.spawnResume) spawnResumeHold();
     renderProfileSeg();
     renderOptions();
     renderProfileList();
@@ -4841,7 +4843,8 @@ function isEffortOptionKey(key) {
 // group) — getOptions() below reads both by [data-key], not by container, so
 // nothing is lost by living in a different slot.
 function renderOptions(src) {
-  const p = src || currentProfile();
+  let p = src || currentProfile();
+  if (globalThis.spawnResume) p = spawnResumeOptions(p);
   spawnValuesOf = p ? p.name : ""; // R29: the controls now hold this project's values
   const opts = (p && p.options) || [];
   const effortRows = [], advRows = [];
@@ -5051,6 +5054,7 @@ function syncCritRmRow() {
 // tier it runs under. Leaving the tier behind would show the previous profile's
 // containment while naming this one.
 $("agent").addEventListener("change", () => {
+  if (globalThis.spawnResume && !spawnResumePicked()) return;
   spawnAcctTouched = false; // another profile: an account picked for the previous one is not this one's
   renderOptions();
   const carried = applySpawnCarry();
@@ -7137,6 +7141,7 @@ function initSpawnWsPicker() {
     // Desktop (#343 slice 4): each folder's path under its name, the added workspace roots, and the Recent group first.
     paths: drawerDesktop,
     recents: () => (drawerDesktop() ? loadRecentWorkspaces() : []),
+    locked: () => !!globalThis.spawnResume,
     idleText: spawnWsCaption,
     // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only. The
     // phone asks too (R2), but only its box line, its reach box and its start line read the answer (spawnPhoneGitRepo, tierPhoneConvertNow).
@@ -7185,7 +7190,7 @@ let spawnWsCheck = null;
 // spawnAddsRoot: whether a Start from the New session form may add its folder as a workspace root. Desktop only: the phone
 // shows no line saying what Start would open (#340 freeze), and a reach must never be granted without one.
 function spawnAddsRoot() {
-  return drawerDesktop();
+  return drawerDesktop() && !globalThis.spawnResume;
 }
 function spawnWsCheckOn() { return drawerDesktop() && !!spawnWsCheck && !spawnWhere().clone; }
 // spawnWsCheckBlock: why Start waits (syncSpawnGate reads it), "" when it need not.
@@ -7196,7 +7201,7 @@ function spawnFolderLine() {
   const own = spawnLocalRefusal();
   return wsFolderLine({
     check: spawnWsCheck, on: spawnWsCheckOn(), tier: own ? "box" : spawnCurrentTier(), local: own ? own.reason : "",
-    home: window.HOME_DIR || "", cwd: getCwd(), copy: tierStartLineShown() !== "",
+    home: window.HOME_DIR || "", cwd: getCwd(), copy: tierStartLineShown() !== "", locked: !!globalThis.spawnResume,
   });
 }
 function setSpawnWsCheck(check) {
@@ -7357,7 +7362,7 @@ function spawnNextDeps(o) {
     setupImage: async () => {
       await imageBannerSetup();
       if (inDialog && typeof imageBannerJob !== "undefined" && imageBannerJob && imageBannerJob.state === "running") {
-        spawnPromptDraft = $("spawn-prompt").value;
+        if (!globalThis.spawnResume) spawnPromptDraft = $("spawn-prompt").value;
         closeDialog("spawn-modal");
       }
     },
@@ -7445,6 +7450,7 @@ function spawnShowRefusal(line, body) {
 // spawnWsCaption: the steady-state line under the field: the plain "N project roots · type to filter · ↵ to pick", with
 // where the value came from in front of it while the field holds that value, on the desktop only.
 function spawnWsCaption(count) {
+  if (globalThis.spawnResume) return SPAWN_RESUME_TIED;
   const named = drawerDesktop() && spawnWsSource !== "" && spawnWsPicker && spawnWsPicker.value() === spawnWsPrefill;
   return spawnWsNoteFor(named ? spawnWsSource : "", count, spawnWsPrefill);
 }
@@ -7454,12 +7460,16 @@ function spawnWsCaption(count) {
 // fallback. It does not call onSpawnCwdChanged: its callers do. `source` is
 // where a prefilled value came from (spawnCwdChoice); no source claims nothing.
 function setSpawnCwd(path, source) {
+  if (globalThis.spawnResume) return; // a past conversation's folder is spawnResumeBegin's alone
   spawnWsSource = source || "";
   spawnWsPrefill = path || "";
   if (spawnWsPicker) spawnWsPicker.set(path);
 }
 // getCwd is the picker's value: the resolved directory, never the half-typed query.
-function getCwd() { return spawnWsPicker ? spawnWsPicker.value() : ""; }
+function getCwd() {
+  if (globalThis.spawnResume) return globalThis.spawnResume.cwd;
+  return spawnWsPicker ? spawnWsPicker.value() : "";
+}
 // Called on every cwd change (typing an absolute path, a pick, a resolve, a
 // profile default, the last-spawn fallback) so the box/host copy and the
 // unboxable-workspace warning never lag behind what will actually be spawned.
@@ -7719,7 +7729,7 @@ async function spawnSession(req, opts) {
 function syncRuntimeField() {
   const row = $("runtime-row"), seg = $("runtime-seg");
   if (!row || !seg) return;
-  const shown = boxRuntime ? "" : "none";
+  const shown = boxRuntime || globalThis.spawnResume ? "" : "none"; // where a past conversation runs is always said
   row.style.display = shown;
   // The box/host explainer only makes sense alongside an actual choice —
   // with no box layer every session is host tier anyway (see the comment
@@ -7763,6 +7773,12 @@ function syncSpawnAccount(prefillAccount) {
 // paintSpawnAccount: the account select for src (the project the form's values are for, spawnSyncValues), else the picked profile.
 function paintSpawnAccount(prefillAccount, src) {
   const row = $("spawn-account-row"), sel = $("spawn-account");
+  if (globalThis.spawnResume) {
+    spawnResumeAccount();
+    syncSpawnPreview();
+    paintSpawnAcctHint();
+    return;
+  }
   const prof = src || currentProfile();
   const pick = acctSpawnPick(prefillAccount, prof && prof.account);
   const names = acctChoices(accountsCache, pick);
@@ -7799,6 +7815,7 @@ function paintSpawnAccount(prefillAccount, src) {
 // that project (spawnTouchedPlan): a touched value that would widen its own settings falls back to its saved value, and the carry
 // note names it. A redraw of the same project keeps every touched value: those are choices made for it.
 function spawnSyncValues(again) {
+  if (globalThis.spawnResume) return; // it runs its own project, with the account of the conversation
   const planned = tierPlannedProfile();
   const src = planned ? planned.profile : currentProfile();
   if (!src || (src.name === spawnValuesOf && !(again === true && planned))) return;
@@ -8042,7 +8059,9 @@ function paintSpawnAcctHint() {
     b.onclick = fn;
     return b;
   };
-  for (const name of h.uses) {
+  // A past conversation keeps its account: no other is offered, and the token goes on that one.
+  const tied = !!globalThis.spawnResume;
+  for (const name of tied ? [] : h.uses) {
     el.append(btn("Use: " + name, () => {
       $("spawn-account").value = name;
       syncSpawnPreview();
@@ -8057,7 +8076,7 @@ function paintSpawnAcctHint() {
     paste.hidden = false;
     paste.dataset.openedFor = forWhom;
     boxLoginMount(paste, {
-      forAccount: h.account,
+      [tied ? "account" : "forAccount"]: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
       onCancel: closePaste,
     });
@@ -8072,7 +8091,7 @@ function paintSpawnAcctHint() {
 // so it calls this itself (memory profile-default-cwd-built).
 function syncSpawnExtras(resetReplies) {
   const p = currentProfile();
-  $("spawn-prompt-row").hidden = !promptFieldVisible(p);
+  $("spawn-prompt-row").hidden = !promptFieldVisible(p) || !!globalThis.spawnResume;
   $("spawn-replies-row").hidden = !repliesFieldVisible(p);
   if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
@@ -8126,6 +8145,10 @@ function spawnCarryNoteSet(text, top) {
 function applySpawnCarry(src) {
   if (!drawerDesktop()) return undefined;
   const p = src || currentProfile();
+  if (globalThis.spawnResume) { // its values are the server's, never the last start's
+    spawnCarryNoteSet(spawnResumeNote(p));
+    return undefined;
+  }
   let raw = null;
   try { raw = localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) {}
   const store = spawnChoicesRead(raw);
@@ -8155,6 +8178,7 @@ let spawnPromptDraft = "";
 // (spawnShareDraftBuild / Parse / Prefill); this half reads the form and sessionStorage, and storage can be off (then nothing is
 // kept and the dialog opens as it always did).
 function spawnShareDraftSave() {
+  if (globalThis.spawnResume) return; // a draft comes back as a plain New session, which would start something else
   try {
     const d = spawnShareDraftBuild({ agent: $("agent").value, cwd: getCwd(), name: $("sess-name").value, prompt: $("spawn-prompt").value, tier: tierPicked }, Date.now());
     sessionStorage.setItem(SPAWN_SHARE_DRAFT_KEY, JSON.stringify(d));
@@ -8173,10 +8197,11 @@ function spawnShareDraftTake() {
 
 // spawnShareApplyDone: the VM folder Apply moved from running to done (vmapply.js, vmaChanged). With a fresh draft, New session
 // opens filled in, nothing submitted: openSpawnDialog fills the dialog in place when it is already open. A failed Apply keeps the
-// draft (the next successful Apply, or the next plain New session, restores it). An open or a start already in flight leaves it where it is:
+// draft (the next successful Apply, or the next plain New session, restores it). An open or a start already in flight, or a past
+// conversation in the form, leaves it where it is:
 // a start's success would clear the form, and the draft with it.
 function spawnShareApplyDone(prev, job) {
-  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening || spawnBusy) return;
+  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening || spawnBusy || globalThis.spawnResume) return;
   const d = spawnShareDraftTake();
   if (!d) return;
   openSpawnDialog(d.agent, spawnShareDraftPrefill(d, true, tierWhere(d.tier)));
@@ -8190,7 +8215,7 @@ function updateSpawnBoxOwned() {
   if (!el) return;
   const host = (metaLoaded && !boxRuntime) || spawnWhere().runtime === "host";
   const hit = spawnBoxOwnedHit(getCwd(), host ? "host" : "box", profiles);
-  el.textContent = hit ? spawnBoxOwnedLine(hit) : "";
+  el.textContent = hit ? spawnBoxOwnedLine(hit, !!globalThis.spawnResume) : "";
   el.hidden = !hit;
 }
 
@@ -8290,7 +8315,11 @@ async function refreshBoxMeta() {
     applyBoxMeta(meta);
   } catch (_) { /* the values the page already holds */ }
 }
+// prefill.resume ({place, id, title, reason, form}): the dialog continues a past conversation (spawnresume.js). false when it did not
+// open for it: the phone has no such form, and a start under way still reads and writes the controls.
 async function openSpawnDialog(preselectAgent, prefill) {
+  const resume = (prefill && prefill.resume) || null;
+  if (resume && (spawnOpening || spawnBusy || !drawerDesktop())) return false;
   if (spawnOpening) return;
   spawnOpening = true;
   let fresh;
@@ -8302,6 +8331,9 @@ async function openSpawnDialog(preselectAgent, prefill) {
   } finally {
     spawnOpening = false;
   }
+  if (resume && (spawnBusy || !drawerDesktop())) return false; // either may have changed while the projects were read
+  if (globalThis.spawnResume) spawnResumeEnd(); // its close event may still be queued
+  if (resume) spawnResumeBegin(resume);
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
   spawnShareReset(); // the repo may have changed since the last open
   spawnCarryNoteSet(""); // the phone never writes it otherwise: a note from the last open must not stay
@@ -8327,7 +8359,10 @@ async function openSpawnDialog(preselectAgent, prefill) {
   const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent && prefill.draft !== true);
   let carried;
   spawnAcctTouched = false; // a fresh open: no account was picked in it yet
-  if (want) {
+  if (resume) {
+    renderOptions();
+    applySpawnCarry();
+  } else if (want) {
     $("agent").value = want;
     renderOptions();
     if (!prefillApplies) carried = applySpawnCarry();
@@ -8344,8 +8379,10 @@ async function openSpawnDialog(preselectAgent, prefill) {
   loadSpawnVMFilter(); // not awaited: the picker reads the filter when it draws
   // A Duplicate's account applies only where its prefill does (same profile).
   syncSpawnAccount(prefillApplies ? prefill.account : carried);
-  $("spawn-prompt").value = spawnPromptDraft;
-  spawnPromptDraft = "";
+  if (!resume) {
+    $("spawn-prompt").value = spawnPromptDraft;
+    spawnPromptDraft = "";
+  }
   syncSpawnExtras(true);
   // Fresh open: don't carry a stale pick across dialog sessions. In priority
   // order (spawnCwdChoice): the profile's default_cwd, the last spawn's directory
@@ -8356,8 +8393,8 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // names why, so choosing box vs. host stays the user's call, not a silent discard.
   // The source rides along: the help line under the field names it.
   const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd });
-  setSpawnCwd(choice.cwd, choice.source);
-  if (prefill) {
+  setSpawnCwd(choice.cwd, choice.source); // no effect on a past conversation's folder
+  if (prefill && !resume) {
     // A group's + names a workspace and no profile: that is not a profile gone missing, so no toast.
     // With no path either there is nothing to apply: the workspace spawnCwdChoice chose stays.
     if (!prefill.agent) {
@@ -8876,9 +8913,10 @@ async function spawnUndoMade(made, from) {
 $("spawn").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (spawnBusy) return;
+  const rs = globalThis.spawnResume; // the past conversation this start is for, null for a new session
   // The workspace field may show text that is not the directory in use: settle
   // it first, never spawn in the previously resolved one (#20).
-  if (spawnHotkeyAction({ text: $("spawn-ws-input").value, cwd: getCwd(), listOpen: spawnWsPicker.isOpen(), highlighted: spawnWsPicker.highlighted() }) === "pick") {
+  if (!rs && spawnHotkeyAction({ text: $("spawn-ws-input").value, cwd: getCwd(), listOpen: spawnWsPicker.isOpen(), highlighted: spawnWsPicker.highlighted() }) === "pick") {
     spawnWsPicker.settle();
     return;
   }
@@ -8891,6 +8929,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     // refusing, or the user is stuck until the dialog is reopened. Held busy meanwhile so a second press cannot start a second read.
     spawnBusy = true;
     try { await refreshBoxMeta(); } finally { spawnBusy = false; }
+    if (globalThis.spawnResume !== rs) return; // closed meanwhile: what the dialog holds now is not what was pressed
     gate = syncSpawnGate();
   }
   if (gate.blocked) {
@@ -8937,7 +8976,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     if (copied.created) made = { name: copied.profile, rev: copied.rev };
   }
   spawnBusy = true;
-  btnBusy("Starting…");
+  btnBusy(rs ? "Resuming…" : "Starting…");
   const req = spawnPayload({
     agent: $("agent").value, name: $("sess-name").value, cwd: spawnCwdFor(w), options: getOptions(),
     runtime: w.runtime || "", clone: w.clone, prompt: $("spawn-prompt").value,
@@ -8946,6 +8985,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     hostDropsBindings: hostDrops.length > 0 || hostGuardrail.length > 0,
     // #375, #414 D8, R30: on Host, the list the Host lines show ([] included), the default until Change was used; null on Box.
     hostOwnLogin: spawnOwnLoginToSend(),
+    resume: rs,
   });
   // Only this form asks: a folder outside every root becomes one when the session starts (the server decides, and only for
   // this signed-in browser). Duplicate, the bearer API and scripts never send it, nor does the phone (spawnAddsRoot).
@@ -8975,9 +9015,9 @@ $("spawn").addEventListener("submit", async (ev) => {
   spawnUnavailMsg = "";
   // The POST returns only once the session exists (#36): say it is working.
   const prog = $("spawn-progress");
-  const rt = req.runtime || (currentProfile() || {}).runtime || "";
+  const rt = rs ? w.runtime : req.runtime || (currentProfile() || {}).runtime || "";
   const t0 = Date.now();
-  const paintProg = () => { prog.textContent = spawnProgressText((Date.now() - t0) / 1000, rt); };
+  const paintProg = () => { prog.textContent = spawnProgressText((Date.now() - t0) / 1000, rt, !!rs); };
   paintProg();
   prog.hidden = false;
   let progTimer = setInterval(paintProg, 1000);
@@ -9001,9 +9041,11 @@ $("spawn").addEventListener("submit", async (ev) => {
     for (let again = true, asked = false; again;) {
       again = false;
       try {
-        await spawnSession(toSend, { onCreated: spawnStarted, remember: true });
+        // Past sessions stays up behind the dialog until the session is there; it has nothing to ask.
+        if (rs) await spawnSession(req, { onCreated: () => spawnResumeStarted(rs), resume: true, stay: psUp() });
+        else await spawnSession(toSend, { onCreated: spawnStarted, remember: true });
       } catch (e) {
-        if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
+        if (rs || asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
         spawnPreparing();
         spawnBusy = true; // as on the card path: no second Start while the copy is measured and the project saved
@@ -9029,7 +9071,9 @@ $("spawn").addEventListener("submit", async (ev) => {
     // own try: a full storage must not cost the error handling.
     const undone = !!made && !started && cdRollbackOK(e) && (await spawnUndoMade(made, from));
     if (made && !undone && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: made.name })); } catch (_) {}
-    if (dkSpawnErrKind(e) === "notice") {
+    if (rs && (globalThis.spawnResume !== rs || spawnResumeSays(e))) {
+      spawnResumeRefused(rs, e);
+    } else if (dkSpawnErrKind(e) === "notice") {
       // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
       closeSpawn();
       spawnPromptDraft = draft; // reopening New session restores the typed first message

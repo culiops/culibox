@@ -289,6 +289,8 @@
       <div id="spawn-plist" role="group" aria-label="Projects and templates"></div>
       <form id="spawn">
         <div class="dlg-err span2" id="spawn-err" role="alert"></div>
+        <!-- Desktop (spawnresume.js): the past conversation this form continues, and why it asks. -->
+        <div class="span2" id="spawn-resume" tabindex="-1" hidden></div>
         <div id="spawn-agent-row">
           <label for="agent">Start from</label>
           <div class="seg" id="agent-seg" data-value="" role="group" aria-label="Start from" hidden></div>
@@ -1203,6 +1205,7 @@
   <script src="/dockwatch.js"></script>
   <script src="/spawnpreview.js"></script>
   <script src="/spawnopts.js"></script>
+  <script src="/spawnresume.js"></script>
   <script src="/handbackmodel.js"></script>
   <script src="/workhome.js"></script>
   <script src="/profileview.js"></script>

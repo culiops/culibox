@@ -194,7 +194,7 @@ test("the wiring in app.js: the submit asks to remember, and both entry points c
   assert.match(APP, /spawnSession\(toSend, \{ onCreated: spawnStarted, remember: true \}\)/);
   assert.match(APP, /const spawnStarted = \(s\) => \{ started = true; closeSpawn\(s\); \};/, "the dialog still closes the moment the session exists");
   // R29: the account picked for the previous profile is forgotten first; a planned project's values are drawn last (spawnSyncValues).
-  assert.match(APP, /\$\("agent"\)\.addEventListener\("change", \(\) => \{\n {2}spawnAcctTouched = false;[^\n]*\n {2}renderOptions\(\);\n {2}const carried = applySpawnCarry\(\);\n {2}syncRuntimeField\(\);\n {2}syncSpawnAccount\(carried\);[\s\S]*?\n {2}spawnSyncValues\(true\);[^\n]*\n\}\);/);
+  assert.match(APP, /\$\("agent"\)\.addEventListener\("change", \(\) => \{\n {2}if \(globalThis\.spawnResume && !spawnResumePicked\(\)\) return;\n {2}spawnAcctTouched = false;[^\n]*\n {2}renderOptions\(\);\n {2}const carried = applySpawnCarry\(\);\n {2}syncRuntimeField\(\);\n {2}syncSpawnAccount\(carried\);[\s\S]*?\n {2}spawnSyncValues\(true\);[^\n]*\n\}\);/);
   assert.match(APP, /if \(!prefillApplies\) carried = applySpawnCarry\(\);/);
   assert.match(APP, /syncSpawnAccount\(prefillApplies \? prefill\.account : carried\);/);
   assert.match(APP, /if \(prefillApplies\) spawnCarryNoteSet\(""\);/);

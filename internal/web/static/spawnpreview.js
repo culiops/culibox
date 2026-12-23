@@ -54,6 +54,10 @@ function profHasAgentOptions(p) {
 function profOffersReplies(p) {
   return !!p && p.claude === true;
 }
+// profResumes: the command can continue a past conversation by its id.
+function profResumes(p) {
+  return !!p && p.claude === true;
+}
 
 // spawnTierOf: the tier a profile runs under. boxRuntime, when given, is the
 // answer of /api/meta: without a box layer every session is host tier whatever
@@ -965,9 +969,10 @@ function spawnBoxOwnedHit(cwd, tier, profiles) {
 }
 
 // spawnBoxOwnedLine: the line under the Workspace field for a spawnBoxOwnedHit, before the server has to refuse it.
-function spawnBoxOwnedLine(hit) {
+// locked: the folder is a past conversation's and cannot be another one.
+function spawnBoxOwnedLine(hit, locked) {
   const short = spawnDep("shortPath", "./fsops.js");
-  return "Host sessions can't run in a box's private copy (" + short(hit.dir) + "). Use the original folder instead: " + short(hit.of) + ".";
+  return "Host sessions can't run in a box's private copy (" + short(hit.dir) + ")." + (locked ? "" : " Use the original folder instead: " + short(hit.of) + ".");
 }
 
 // spawnScratchCwd: /tmp itself or anything under it, whole components ("/tmpfoo" is not scratch).
@@ -1109,5 +1114,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { reachLeftOut, OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { reachLeftOut, OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profResumes, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }
