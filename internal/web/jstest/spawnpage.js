@@ -39,6 +39,7 @@ class DNode extends PNode {
   showModal() { this.open = true; }
   requestSubmit() { this.dispatchEvent({ type: "submit" }); }
   select() {}
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
   blur() {}
 }
 // A select as the browser keeps one: a value no option has picks nothing, and a change of the list picks its first option again.
@@ -62,6 +63,7 @@ function adopt(n) {
   const own = Object.assign({}, n);
   delete n.id;
   if (own.tag === "select") delete n.value;
+  if (own.tag === "textarea") n.value = "";
   Object.setPrototypeOf(n, (KIND[n.tag] || DNode).prototype);
   if (own.id) n.id = own.id;
   for (const c of n.children) adopt(c);
@@ -87,7 +89,8 @@ function spawnPage(o) {
   const host = mk("div", "page-host");
   host.hidden = true;
   doc.body.append(mk("button", "spawn-go"), mk("button", "side-new"), adopt(parse(doc, cut('<button id="side-past"', "</button>"))), host,
-    adopt(parse(doc, cut('<dialog id="past-page"', "</dialog>"))), adopt(parse(doc, cut('<dialog id="spawn-modal"', "</dialog>"))));
+    adopt(parse(doc, cut('<dialog id="past-page"', "</dialog>"))), adopt(parse(doc, cut('<dialog id="spawn-modal"', "</dialog>"))),
+    adopt(parse(doc, cut('<dialog id="saved-modal"', "</dialog>"))));
   const store = {}, session = {};
   const storage = (s) => ({ getItem: (k) => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: (k) => { delete s[k]; } });
   const answer = (url, method) => {

@@ -2,14 +2,14 @@
 
 // The saved prompts and commands (desktop only): the read of the list, the one dialog where items are added, changed and deleted
 // (#saved-modal), the project page's Saved row, and how many items a project delete takes with it. savedmodel.js says which items belong
-// where; typing one into a session is savedtype.js.
+// where; typing one into a session is savedtype.js, and starting one is savedspawn.js.
 //
 // The dialog shows the list, or the form of one item. What was typed in the form is never dropped without asking: every way out goes
 // through svlLeave. The list is painted with camehomepage.js's chSync, which keeps every node whose content stays, so an answer that
 // lands does not move the focus. Names and texts are text nodes only, and leave the page when the dialog closes.
 //
 // Top-level names are sv- (what other scripts call) or svl-prefixed. Classic script: camehome.js (cameHomeMk, cameHomeBtn),
-// camehomepage.js (chSync, chWhere, chRefocus, chPhone), shell.js (askConfirm, showToast) and app.js (api, profiles) are page globals.
+// camehomepage.js (chSync, chWhere, chRefocus, chPhone), savedspawn.js (svStart, svStartWhy), shell.js (askConfirm, showToast) and app.js (api, profiles) are page globals.
 
 const SVL_MODAL = "saved-modal";
 const SVL_TITLE = "Saved prompts and commands";
@@ -21,7 +21,7 @@ let svItems = null; // the last good answer; null: never read
 let svlWhy = null; // the last read failed: the server's reason, or "" when it gave none; null: it did not fail
 let svlReading = null; // the read that is out
 let svlWrites = 0; // changes made from this page: a read asked before one is older than it
-let svlUI = null; // the open dialog: {project, direct, onSaved, opener, form, notes: id -> words, busy: id -> {late}, asking}
+let svlUI = null; // the open dialog: {project, direct, onSaved, opener, form, notes: id -> words, busy: id -> {late}, starting: {id, late}, asking}
 let svlRow = null; // the project page's row: {project, line, sub, btn}
 let svlWired = false;
 
@@ -154,7 +154,7 @@ function svlOpen(ui) {
   const d = svlEl(SVL_MODAL);
   if (d.open || chPhone()) return false;
   svlWire(d);
-  svlUI = Object.assign({ onSaved: null, opener: document.activeElement, form: null, notes: new Map(), busy: new Map(), asking: false }, ui);
+  svlUI = Object.assign({ onSaved: null, opener: document.activeElement, form: null, notes: new Map(), busy: new Map(), starting: null, asking: false }, ui);
   svlPaint();
   d.showModal();
   return true;
@@ -290,8 +290,9 @@ function svlHead(kind, label, n) {
 
 function svlRowItem(it, tag) {
   const note = svlUI.notes.get(it.id) || "";
+  const starts = it.kind === "prompt" && !it.gone, off = starts ? svStartWhy(it, svlUI.project) : "";
   return {
-    id: "item " + it.id, key: JSON.stringify([it.kind, it.name, it.text, tag, note]),
+    id: "item " + it.id, key: JSON.stringify([it.kind, it.name, it.text, tag, note, starts, off]),
     make: () => {
       const row = cameHomeMk("div", "svl-row"), text = cameHomeMk("div", "svl-text"), top = cameHomeMk("div", "svl-top");
       row.title = it.text;
@@ -300,10 +301,20 @@ function svlRowItem(it, tag) {
       text.append(top, cameHomeMk("div", "svl-line", svFirstLine(it.text)));
       if (note) { const n = cameHomeMk("div", "svl-note", note); n.setAttribute("role", "alert"); text.append(n); }
       const btn = (label, ctl, run) => { const b = cameHomeBtn(label, "btn btn-ghost btn-sm", label + " " + it.name, run); b.dataset.ctl = ctl; return b; };
-      row.append(text, btn("Edit", "edit", () => svlForm({ item: svlItem(it.id) })), btn("Delete", "delete", () => svlDelete(it.id)));
+      row.append(text);
+      if (starts) {
+        const b = btn("Start", "start", () => svlStart(it, off));
+        if (off) b.title = off;
+        row.append(b);
+      }
+      row.append(btn("Edit", "edit", () => svlForm({ item: svlItem(it.id) })), btn("Delete", "delete", () => svlDelete(it.id)));
       return row;
     },
-    update: (el) => svlWaitPaint(el.querySelector('[data-ctl="delete"]'), svlUI.busy.get(it.id), "Delete", "Deleting…"),
+    update: (el) => {
+      svlWaitPaint(el.querySelector('[data-ctl="delete"]'), svlUI.busy.get(it.id), "Delete", "Deleting…");
+      const b = el.querySelector('[data-ctl="start"]'), w = svlUI.starting;
+      if (b) svlWaitPaint(b, w && w.id === it.id ? w : off ? { late: false } : null, "Start", "Starting…"); // off looks like a wait: it says why when it is pressed
+    },
   };
 }
 
@@ -313,6 +324,32 @@ function svlWaitPaint(btn, w, label, late) {
   if (btn.textContent !== text) btn.textContent = text;
   if (w) btn.setAttribute("aria-disabled", "true");
   else btn.removeAttribute("aria-disabled");
+}
+
+// svlStart: Start on a prompt, as the row shows it. The list stays while the start is planned, and closes when New session opens or the
+// start goes out. When the person went on meanwhile (closed it, is in the form or at a question), nothing starts.
+async function svlStart(it, off) {
+  const ui = svlUI;
+  if (ui.starting) return;
+  let went = false;
+  const say = (why) => {
+    if (svlUI === ui) { ui.notes.set(it.id, why); svlPaint(); } else if (went) showToast('"' + it.name + '": ' + why, { error: true });
+  };
+  if (off) { say(off); return; }
+  const w = ui.starting = { id: it.id, late: false };
+  const timer = setTimeout(() => { w.late = true; if (svlUI === ui) svlPaint(); }, SVL_LATE_MS);
+  ui.notes.delete(it.id);
+  svlPaint();
+  const go = () => {
+    if (svlUI !== ui || ui.form || svlEl("ask-modal").open) return false;
+    went = true;
+    svlClose();
+    return true;
+  };
+  await svStart(it, ui.project, { go, say });
+  clearTimeout(timer);
+  ui.starting = null;
+  if (svlUI === ui) svlPaint();
 }
 
 // svlDelete: one item, after the question. What is sent is the rev the person saw: one changed elsewhere stays, and its row says so.

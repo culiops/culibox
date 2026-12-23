@@ -364,8 +364,8 @@ test("submit: the not_shared refusal keeps the form for the share button; only t
   const click = fn.slice(fn.indexOf("btn.onclick"));
   assert.ok(click.indexOf("spawnShareDraftSave()") > 0 && click.indexOf("spawnShareDraftSave()") < click.indexOf('closeDialog("spawn-modal")'), "the draft is saved, then only the dialog closes");
   assert.ok(!click.includes("closeSpawn"), "the name and first message are not cleared");
-  // The other refusals that close the dialog keep today's behaviour: the generic failure and the Desk notice still clear it (and keep the prompt in spawnPromptDraft).
-  const generic = submit.slice(submit.indexOf("closeSpawn();\n      spawnPromptDraft = draft; // reopening New session restores it"));
+  // The other refusals that close the dialog keep today's behaviour: the generic failure and the Desk notice still clear it (and keep the prompt, spawnPromptKeep).
+  const generic = submit.slice(submit.indexOf("closeSpawn();\n      const keeps = spawnPromptKeep(draft); // reopening New session restores it"));
   assert.match(generic.slice(0, 120), /^closeSpawn\(\);/);
   assert.match(submit, /const closeSpawn = \(\) => \{\n\s+closeDialog\("spawn-modal"\);\n\s+\$\("sess-name"\)\.value = "";\n\s+\$\("spawn-prompt"\)\.value = "";/);
 });

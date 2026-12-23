@@ -828,7 +828,7 @@ test("rename, spawn and + Shell keep msg for the phone and add the human sentenc
   const app = read("app.js");
   assert.match(app, /const f = toastFailText\("rename " \+ cur, e\);\s*showToast\("Rename failed: " \+ e\.message, \{ error: true, human: f\.text, detail: f\.detail \}\);/);
   assert.match(app, /toastFailText\("start the session", e\)/);
-  assert.match(app, /const kept = draft\.trim\(\) \? " — your first message is kept" : "";/);
+  assert.match(app, /const kept = keeps && draft\.trim\(\) \? " — your first message is kept" : "";/);
   // The spawn sentence, run as written: the closing period gives way to the note only when there
   // is a note; without one the sentence keeps its full stop like every other (review M1).
   const m = /showToast\("Spawn failed: " \+ e\.message \+ kept, \{ error: true, human: ([^\n]*?), detail: f\.detail \}\);/.exec(app);

@@ -514,6 +514,29 @@ function dkStoreLocked() {
   return typeof storeState !== "undefined" && spawnStoreLocked({ store: storeState });
 }
 
+// dkRead: what a direct start is planned from (dkPlanFor), read again: Desk, the projects and the box fields. {desk, profiles}: false for
+// one that could not be read; the page then still has the older copy.
+async function dkRead(o) {
+  const [desk, list] = await Promise.all([dkRefresh(o), loadProfiles(false), refreshBoxMeta()]);
+  return { desk, profiles: list === true };
+}
+
+// dkPlanFor: may a session of this project start directly, from what the page holds now (dkRead first)? oneClickPlan decides.
+async function dkPlanFor(name) {
+  const desk = dkDesk;
+  const profile = profiles.find((p) => p.name === name) || null;
+  const isDesk = !!profile && profile.desk === true;
+  const folder = profile ? (isDesk ? dkText(desk && desk.path) : dkText(profile.default_cwd)) : "";
+  let check = null;
+  // Desk's folder is asked about only once it is CuliBox's: before that the plan answers with a notice and never reads the check.
+  if (profile && folder && (!isDesk || desk.state === "ours")) {
+    try { check = await api("/api/workspace/check?path=" + encodeURIComponent(folder) + "&profile=" + encodeURIComponent(name)); } catch (_) { check = null; }
+  }
+  const meta = metaLoaded ? { box_runtime: boxRuntime, box_unavailable_reason: boxUnavailableReason, box_daemon_reason: boxDaemonReason, box_next_step: boxNextStep } : null;
+  const plan = oneClickPlan({ profile, profileName: name, desk, meta, check, boxReady: metaLoaded && !!boxRuntime, storeLocked: dkStoreLocked(), desktop: dkDesktop() });
+  return { plan, profile, desk, isDesk };
+}
+
 // deskClick: every Desk button. Reads Desk, the profiles and the box fields fresh, asks oneClickPlan, and does what it says.
 // want: the profile to start instead of the one-click one. The notice passes Desk's own: it promised a boxed session at Desk with no
 // credentials, so after a create or a repair the start is Desk's whatever one click is set to.
@@ -521,23 +544,12 @@ async function deskClick(want) {
   if (dkClickBusy) return;
   dkClickBusy = true;
   try {
-    const [ok] = await Promise.all([dkRefresh({ loud: true }), loadProfiles(false), refreshBoxMeta()]);
-    if (!ok) return;
+    if (!(await dkRead({ loud: true })).desk) return;
     const desk = dkDesk;
     const m = dkModelNow();
     if (!desk || !m.shown) return;
     if (m.disabled) { showToast(m.title, { error: true }); return; }
-    const name = dkText(want) || m.name;
-    const profile = profiles.find((p) => p.name === name) || null;
-    const isDesk = !!profile && profile.desk === true;
-    const folder = profile ? (isDesk ? dkText(desk.path) : dkText(profile.default_cwd)) : "";
-    let check = null;
-    // Desk's folder is asked about only once it is CuliBox's: before that the plan answers with a notice and never reads the check.
-    if (profile && folder && (!isDesk || desk.state === "ours")) {
-      try { check = await api("/api/workspace/check?path=" + encodeURIComponent(folder) + "&profile=" + encodeURIComponent(name)); } catch (_) { check = null; }
-    }
-    const meta = metaLoaded ? { box_runtime: boxRuntime, box_unavailable_reason: boxUnavailableReason, box_daemon_reason: boxDaemonReason, box_next_step: boxNextStep } : null;
-    const plan = oneClickPlan({ profile, profileName: name, desk, meta, check, boxReady: metaLoaded && !!boxRuntime, storeLocked: dkStoreLocked(), desktop: dkDesktop() });
+    const { plan, profile, isDesk } = await dkPlanFor(dkText(want) || m.name);
     switch (dkRoute(plan, desk, isDesk)) {
       case "spawn": await dkSpawn(plan.prefill, profile); break;
       case "dialog": await openSpawnDialog(plan.prefill.agent, plan.prefill); break;
@@ -553,13 +565,22 @@ async function deskClick(want) {
 }
 
 // dkSpawn: the direct start, through spawnSession (last used, the undo toast and start_notice are its). A refusal goes where the
-// dialog's own Start handler would take it.
-async function dkSpawn(prefill, profile) {
-  const req = spawnPayload({ agent: prefill.agent, cwd: prefill.cwd, runtime: prefill.runtime, clone: false, options: prefill.options || {}, profile, replyable: !!(profile && profile.replyable === true) });
+// dialog's own Start handler would take it. prompt: a saved prompt, sent as the first message (savedspawn.js); a refusal then opens New
+// session with it. Resolves true when the session is there, or New session is open instead.
+async function dkSpawn(prefill, profile, prompt) {
+  const req = spawnPayload({ agent: prefill.agent, cwd: prefill.cwd, runtime: prefill.runtime, clone: false, options: prefill.options || {}, prompt, profile, replyable: !!(profile && profile.replyable === true) });
   try {
-    await spawnSession(req, {});
+    return !!(await spawnSession(req, {}));
   } catch (e) {
     const kind = dkSpawnErrKind(e);
+    // Only a start the server refused: after any other failure the session may be running, and the form would start it twice.
+    if (prompt && (kind === "dialog" || cdRollbackOK(e))) {
+      if (kind === "notice") await dkRefresh();
+      if ((await openSpawnDialog(prefill.agent, { prompt })) === false) { showToast("Start failed: " + e.message, { error: true }); return false; }
+      if (kind === "dialog") dkDialogRefusal(e);
+      else setDialogError("spawn-modal", spawnFailedLine(e.message));
+      return true;
+    }
     if (kind === "notice") {
       await dkRefresh();
       const n = dkNoticeKind(dkDesk);
@@ -574,6 +595,7 @@ async function dkSpawn(prefill, profile) {
       const f = toastFailText("start the session", e);
       showToast("Start failed: " + e.message, { error: true, human: f.text, detail: f.detail });
     }
+    return false;
   }
 }
 

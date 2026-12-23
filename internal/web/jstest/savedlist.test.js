@@ -149,6 +149,91 @@ test("never at 700 px or below: no dialog and no request", async () => {
   assert.deepStrictEqual([t.modal.open, t.box.reqs], [undefined, []]);
 });
 
+// --- Start ------------------------------------------------------------------------------------------------------
+
+test("Start is on a prompt, before Edit; never on a command or on what a deleted project left", async () => {
+  const t = svPage({ items: [...FOUR, LEFT] });
+  await t.open(P);
+  const labels = (name) => t.row(name).querySelectorAll("button").map((b) => b.textContent);
+  assert.deepStrictEqual(labels("Review my changes"), ["Start", "Edit", "Delete"]);
+  assert.deepStrictEqual(labels("Format check"), ["Edit", "Delete"]);
+  assert.deepStrictEqual(labels("Old one"), ["Edit", "Delete"]);
+  assert.strictEqual(t.btn("Start", t.row("Review my changes")).getAttribute("aria-label"), "Start Review my changes");
+});
+
+test("Start that cannot start is off, says why on hover, and a press writes it on the row", async () => {
+  const word = IT("b1", { name: "Go on", text: "continue", starts: false });
+  for (const [project, item, why] of [[P, word, "One word works in a running session only"], ["bash", REVIEW, "bash takes no first message"], ["", REVIEW, "No project takes a first message"]]) {
+    const t = svPage({ items: [item], profiles: [{ name: "bash" }].concat(project === P ? [{ name: P, accepts_prompt: true }] : []) });
+    await t.open(project);
+    const b = () => t.btn("Start", t.row(item.name));
+    assert.deepStrictEqual([b().getAttribute("aria-disabled"), b().title], ["true", why]);
+    b().click();
+    await settle();
+    assert.deepStrictEqual(t.texts("svl-note"), [why]);
+    assert.strictEqual(b().getAttribute("aria-disabled"), "true");
+    assert.deepStrictEqual([t.box.starts.length, t.modal.open], [0, true], why);
+  }
+});
+
+test("Start: the item as it is shown, for the page's project; the list says so while it is planned, and goes when it may go on", async () => {
+  const t = svPage({ items: FOUR });
+  await t.open(P);
+  t.btn("Start", t.row("Review my changes")).click();
+  t.btn("Start", t.row("Plan, do not apply")).click(); // one at a time
+  await settle();
+  assert.deepStrictEqual(t.box.starts.map((s) => [s.item.id, s.item.text, s.project]), [["a1", REVIEW.text, P]]);
+  assert.strictEqual(t.btn("Start", t.row("Review my changes")).getAttribute("aria-disabled"), "true");
+  await t.fire(1000);
+  assert.ok(t.btn("Starting…", t.row("Review my changes")));
+  assert.strictEqual(t.modal.open, true);
+  assert.strictEqual(t.box.starts[0].how.go(), true);
+  await settle();
+  assert.strictEqual(t.modal.open, false);
+});
+
+test("Start refused before anything opened: the row says why and Start works again", async () => {
+  const t = svPage({ items: FOUR });
+  await t.open(P);
+  t.btn("Start", t.row("Review my changes")).click();
+  t.box.starts[0].how.say("Another session is starting. Try again when it is open.");
+  t.box.starts[0].done(false);
+  await settle();
+  assert.deepStrictEqual(t.texts("svl-note"), ["Another session is starting. Try again when it is open."]);
+  assert.strictEqual(t.btn("Start", t.row("Review my changes")).getAttribute("aria-disabled"), null);
+  t.btn("Start", t.row("Review my changes")).click();
+  assert.strictEqual(t.box.starts.length, 2);
+  assert.deepStrictEqual(t.texts("svl-note"), []);
+});
+
+test("the person went on while a start was planned: it does not go on, and drops nothing", async () => {
+  // Closed.
+  let t = svPage({ items: FOUR });
+  await t.open(P);
+  t.btn("Start", t.row("Review my changes")).click();
+  await t.key("Escape");
+  assert.strictEqual(t.box.starts[0].how.go(), false);
+  await t.open(P);
+  assert.strictEqual(t.box.starts[0].how.go(), false, "nor in a list opened again");
+  assert.strictEqual(t.modal.open, true);
+  // Typing in the form.
+  t = svPage({ items: FOUR });
+  await t.open(P);
+  t.btn("Start", t.row("Review my changes")).click();
+  t.btn("Add prompt").click();
+  t.type("saved-text", "half written");
+  assert.strictEqual(t.box.starts[0].how.go(), false);
+  assert.deepStrictEqual([t.modal.open, t.el("saved-text").value], [true, "half written"]);
+  // Asked whether to delete.
+  t = svPage({ items: FOUR });
+  await t.open(P);
+  t.btn("Start", t.row("Review my changes")).click();
+  t.btn("Delete", t.row("Review my changes")).click();
+  await settle();
+  assert.strictEqual(t.box.starts[0].how.go(), false);
+  assert.strictEqual(t.modal.open, true);
+});
+
 // --- the form --------------------------------------------------------------------------------------------------
 
 test("adding a prompt: Save is off while a field is empty, then the item is in the list and has the focus", async () => {

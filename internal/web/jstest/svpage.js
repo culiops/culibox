@@ -79,7 +79,7 @@ function svPage(o) {
   const box = {
     document: doc, console, Promise, JSON, Math, Set, Map, WeakMap, Object, Array, Error,
     reqs: [], toasts: [], timers: [], asks: [], stolen: 0,
-    profiles: opt.profiles || [{ name: "culipulse" }, { name: "docs" }], profilesLoaded: true, innerWidth: opt.width || 1440,
+    profiles: opt.profiles || [{ name: "culipulse", accepts_prompt: true }, { name: "docs", accepts_prompt: true }], profilesLoaded: true, innerWidth: opt.width || 1440,
     mobileActive: (w) => w <= 700, addEventListener() {}, clearInterval() {}, setInterval() {},
     setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; }, clearTimeout: (i) => { if (i) box.timers[i - 1].off = true; },
     focusedTerminal: () => ({ term: { focus: () => { box.stolen++; } } }),
@@ -89,14 +89,18 @@ function svPage(o) {
       const got = method === "GET" ? (typeof opt.items === "function" ? { items: await opt.items() } : { items: opt.items || [] }) : await opt.api(method, url, body);
       return got === undefined || got === null ? null : JSON.parse(JSON.stringify(got));
     },
+    promptFieldVisible: (p) => !!(p && p.accepts_prompt),
     pfvDrawLabel: (b) => { const h = doc.createElement("h3"); h.textContent = b.label; return h; },
   };
   box.window = box;
   Object.assign(box, iconStubs(() => new SNode("svg", doc)));
   const ctx = vm.createContext(box);
-  for (const f of ["shell.js", "shellnest.js", "shelldock.js", "camehome.js", "camehomepage.js", "reviewmodel.js", "savedmodel.js", "savedlist.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["shell.js", "shellnest.js", "shelldock.js", "camehome.js", "camehomepage.js", "reviewmodel.js", "savedmodel.js", "savedlist.js", "savedspawn.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   box.showToast = (m, x) => { box.toasts.push([m, x && x.error ? "error" : ""]); };
   box.initDialogs();
+  // The start itself is savedspawn.test.js's: here it is what the row asked for. o.go() says whether it may go on.
+  box.starts = [];
+  box.svStart = (item, project, how) => new Promise((done) => { box.starts.push({ item, project, how, done }); });
   const el = (id) => doc.getElementById(id);
   const list = () => el("saved-list");
   const t = {
