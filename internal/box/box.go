@@ -540,8 +540,8 @@ type Manager struct {
 	// mounts none: a box from before #330, or a spawn with no profile), as ensure
 	// last found or made it. Dropped when the box is gone. Guarded by mu.
 	conv map[string]string
-	// adopt, when set, is told before each move adoptConversations makes out of
-	// a home (SetAdoptHook). Guarded by mu.
+	// adopt, when set, gives what is told before each move adoptConversations
+	// makes out of a home (SetAdoptHook). Guarded by mu.
 	adopt AdoptHook
 	// pause, when set, holds the usage data off while FoldConversations moves
 	// chats (SetPause). Guarded by mu.

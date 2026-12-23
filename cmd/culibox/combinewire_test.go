@@ -1463,7 +1463,7 @@ func TestServeCallsTheCombineWiring(t *testing.T) {
 	}
 	src, at := string(b), 0
 	for _, line := range []string{"mgr.SetBoxes(boxes)", "combine := restoreSessions(",
-		"svc, usage := openUsage(cfg, home, dataDir)", "boxes.SetAdoptHook(usage.CarryOffsets)", "boxPause = boxes.SetPause",
+		"svc, usage := openUsage(cfg, home, dataDir)", "boxes.SetAdoptHook(usage.Adoption)", "boxPause = boxes.SetPause",
 		"stopCombine := combine.startWith(analyticsCtx, passes, usage.Paused, boxPause)", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {

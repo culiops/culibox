@@ -20,7 +20,16 @@ import (
 // usageMoves is what everything that moves a transcript tells the usage data.
 type usageMoves interface {
 	Paused(context.Context, func(move func(from, to string) error) error) error
-	CarryOffsets(from, to string) error
+	// Adoption is a box.AdoptHook.
+	Adoption() (carry func(from, to string) error, done func())
+}
+
+// liveUsage is the usage data serve has open. An adoption does not wait for a
+// running pass: a box start waits for the adoption.
+type liveUsage struct{ *analytics.Service }
+
+func (u liveUsage) Adoption() (func(from, to string) error, func()) {
+	return u.CarryOffsets, func() {}
 }
 
 // openUsage opens the usage data for serve. svc is nil when it is off or cannot
@@ -64,7 +73,7 @@ func openUsage(cfg config.Config, home, dataDir string) (svc *analytics.Service,
 	}
 	set(svc)
 	log.Printf("analytics: db %s, %d root(s), ingest every %s", dbPath, len(roots), interval)
-	return svc, svc
+	return svc, liveUsage{svc}
 }
 
 func usageDBPath(cfg config.Config, dataDir string) string {
@@ -74,12 +83,13 @@ func usageDBPath(cfg config.Config, dataDir string) string {
 	return filepath.Join(dataDir, "analytics.db")
 }
 
-// usageCarryWait bounds the opening for CarryOffsets, which a box start waits
-// for (a variable so a test can lower it).
+// usageCarryWait bounds the opening for an adoption, which a box start waits for
+// (a variable so a test can lower it).
 var usageCarryWait = 5 * time.Second
 
-// usageCarry carries read offsets while no usage data is open. Each move opens
-// the database, if there is one, and closes it again; there is nothing to pause.
+// usageCarry carries read offsets while no usage data is open. Each batch of
+// moves opens the database, if there is one, and closes it again; there is
+// nothing to pause.
 // One that is there and does not open stops the move with account.ErrUsageData.
 type usageCarry struct {
 	path string
@@ -104,15 +114,30 @@ func (u *usageCarry) Paused(ctx context.Context, fn func(move func(from, to stri
 	})
 }
 
-func (u *usageCarry) CarryOffsets(from, to string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), usageCarryWait)
-	defer cancel()
-	svc, err := u.get(ctx)
-	if err != nil || svc == nil {
-		return err
+// Adoption opens the database at the first move: most adoptions have none.
+func (u *usageCarry) Adoption() (carry func(from, to string) error, done func()) {
+	var svc *analytics.Service // nil after looked: there is no database
+	looked := false
+	carry = func(from, to string) error {
+		if !looked {
+			ctx, cancel := context.WithTimeout(context.Background(), usageCarryWait)
+			defer cancel()
+			var err error
+			if svc, err = u.get(ctx); err != nil {
+				return err
+			}
+			looked = true
+		}
+		if svc == nil {
+			return nil
+		}
+		return u.failed(svc.CarryOffsets(from, to))
 	}
-	defer svc.Close()
-	return u.failed(svc.CarryOffsets(from, to))
+	return carry, func() {
+		if svc != nil {
+			svc.Close()
+		}
+	}
 }
 
 // get opens the database, nil when there is none. When ctx ends first the
@@ -206,9 +231,15 @@ func usageDoctorRows(cfg config.Config, dataDir string) []doctor.Result {
 	} else if account.ReadPersonal(dataDir).Result.Blocked != account.BlockedUsageData {
 		return nil
 	}
+	what := fmt.Sprintf("the usage database %s cannot be opened: %s", path, why)
+	fix := "If the file cannot be repaired, stop CuliBox, move it and the files next to it that end in -wal and -shm " +
+		"to another folder, and start CuliBox: usage is then counted anew from the chats that are still on disk"
+	if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, fs.ErrNotExist) {
+		what = fmt.Sprintf("the usage database is set to %s, and the folder %s does not exist", path, filepath.Dir(path))
+		fix = "If the folder is on a disk that is not mounted, mount it. Else create the folder, or correct analytics.db_path in the config, and restart CuliBox"
+	}
 	return []doctor.Result{{Status: doctor.Warn, Check: "usage-data",
-		Detail: fmt.Sprintf("the usage database %s cannot be opened: %s. Sessions start as usual, but chats that belong in another folder now "+
-			"(after Combine, or from an old box) stay where they are: moved without it, their usage would be counted twice. "+
-			"CuliBox tries again by itself. If the file cannot be repaired, stop CuliBox, move it and the files next to it that end in -wal and -shm "+
-			"to another folder, and start CuliBox: usage is then counted anew from the chats that are still on disk", path, why)}}
+		Detail: what + ". Sessions start as usual, but chats that belong in another folder now " +
+			"(after Combine, or from an old box) stay where they are: moved without it, their usage would be counted twice. " +
+			"CuliBox tries again by itself. " + fix}}
 }

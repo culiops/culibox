@@ -305,12 +305,14 @@ func (m *Manager) reuseConversations(ctx context.Context, name string, have []st
 	return StateMissing, "", nil
 }
 
-// AdoptHook is told, before adoptConversations moves a conversation (a file or a
-// conversation's folder) out of a home, the host path it is moved from and the
-// one it is moved to. An error stops the adoption before that move. The daemon
-// carries analytics' ingest offsets this way (internal/box does not import
-// analytics), so a moved transcript is not counted again.
-type AdoptHook func(from, to string) error
+// AdoptHook is called once per adoption. tell is told, before adoptConversations
+// moves a conversation (a file or a conversation's folder) out of a home, the
+// host path it is moved from and the one it is moved to; an error stops the
+// adoption before that move. done is called after the last move, so what tell
+// needs is opened once and not for every entry. The daemon carries analytics'
+// ingest offsets this way (internal/box does not import analytics), so a moved
+// transcript is not counted again.
+type AdoptHook func() (tell func(from, to string) error, done func())
 
 // SetAdoptHook sets the hook adoptConversations calls; nil, the default, moves
 // with nobody told.
@@ -348,9 +350,6 @@ var maxAdoptEntries = 10000
 // maxAdoptEntries entries are read; ctx bounds it too. Nothing here fails the
 // spawn: what is not moved stays on disk in the home.
 func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) {
-	m.mu.Lock()
-	hook := m.adopt
-	m.mu.Unlock()
 	homeDir := m.stateDir(name)
 	home, err := os.OpenRoot(homeDir)
 	if err != nil {
@@ -363,7 +362,16 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 		return
 	}
 	defer conv.Close()
-	a := adoption{ctx: ctx, hook: hook, home: home, rel: conversationsRel, conv: conv,
+	m.mu.Lock()
+	hook := m.adopt
+	m.mu.Unlock()
+	var tell func(from, to string) error
+	if hook != nil {
+		var done func()
+		tell, done = hook()
+		defer done()
+	}
+	a := adoption{ctx: ctx, hook: tell, home: home, rel: conversationsRel, conv: conv,
 		from: filepath.Join(homeDir, filepath.FromSlash(conversationsRel)), to: convDir}
 	a.run()
 	if a.err != nil {
@@ -384,7 +392,7 @@ func (m *Manager) adoptConversations(ctx context.Context, name, convDir string) 
 // (fold).
 type adoption struct {
 	ctx        context.Context
-	hook       AdoptHook
+	hook       func(from, to string) error // told before each move, nil for nobody
 	home, conv *os.Root
 	rel        string // where the workspace folders are under home
 	from, to   string // that folder and the one moved to, on the host

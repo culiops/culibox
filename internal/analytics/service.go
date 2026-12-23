@@ -78,7 +78,10 @@ func OpenCarrier(dbPath string, roots []string) (*Service, error) {
 }
 
 // Check reports why the analytics DB at dbPath cannot be opened, nil when it can.
-// It changes nothing in it.
+// It changes nothing in it. Next to one that was closed cleanly it leaves an
+// empty -wal and a -shm file, as any read-only open of a WAL database does; the
+// next open takes them over. immutable=1 would leave none, but it does not look
+// at a serve that is writing.
 func Check(dbPath string) error {
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {

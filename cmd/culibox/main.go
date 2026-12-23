@@ -1381,7 +1381,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// #330: a box home's conversations moved into its profile's folder keep
 		// their read offsets, so they are not counted twice, with usage data off
 		// too. Before the API serves: no spawn creates a box earlier.
-		boxes.SetAdoptHook(usage.CarryOffsets)
+		boxes.SetAdoptHook(usage.Adoption)
 	}
 	if svc != nil {
 		// Which repo a session belongs to is judged against the live config,

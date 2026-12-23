@@ -285,6 +285,27 @@ func TestBuildHostDefaultRetryAfterASlowCheck(t *testing.T) {
 	}
 }
 
+// A spawn with bindings builds twice. A check that hangs holds both together for
+// loginStatusTimeout, counted from when it began, and neither gets the token.
+func TestBuildHostDefaultHangingCheckHoldsTwoBuildsOnce(t *testing.T) {
+	hostEnv(t)
+	loginTimes(t, 600*time.Millisecond, 3*time.Second)
+	f := newFake(t, "claude", `sleep 30`)
+	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	start := time.Now()
+	for range 2 {
+		if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" {
+			t.Fatal("no answer: no token")
+		}
+	}
+	if took := time.Since(start); took < loginStatusTimeout || took > loginStatusTimeout+500*time.Millisecond {
+		t.Fatalf("two builds took %v, want about %v", took, loginStatusTimeout)
+	}
+	if f.runs() != 1 {
+		t.Fatalf("%d checks, want one", f.runs())
+	}
+}
+
 // No answer is never kept: the next start asks again.
 func TestBuildHostDefaultUnknownIsNotKept(t *testing.T) {
 	hostEnv(t)

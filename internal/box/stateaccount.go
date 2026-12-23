@@ -175,7 +175,14 @@ func (m *Manager) fold(ctx context.Context, src foldSource, dst string) error {
 		return nil
 	}
 	if pause == nil {
-		pause = func(_ context.Context, fn func(func(from, to string) error) error) error { return fn(hook) }
+		pause = func(_ context.Context, fn func(func(from, to string) error) error) error {
+			if hook == nil {
+				return fn(nil)
+			}
+			tell, done := hook()
+			defer done()
+			return fn(tell)
+		}
 	}
 	moved := 0
 	err = pause(ctx, func(move func(from, to string) error) error {
@@ -309,7 +316,7 @@ func (m *Manager) lookFold(ctx context.Context, from *os.Root, src foldSource, d
 
 // foldLocked does the moves and returns how many it made. Caller holds opMu, so
 // no box starts on either folder meanwhile.
-func (m *Manager) foldLocked(ctx context.Context, src foldSource, from *os.Root, dst string, move AdoptHook) (int, error) {
+func (m *Manager) foldLocked(ctx context.Context, src foldSource, from *os.Root, dst string, move func(from, to string) error) (int, error) {
 	m.mu.Lock()
 	busy := src.busy()
 	m.mu.Unlock()

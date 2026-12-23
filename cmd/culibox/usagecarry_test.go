@@ -226,21 +226,25 @@ func TestBoxMovesWithUsageOffCountOnce(t *testing.T) {
 	if err := fold(); !errors.Is(err, account.ErrUsageData) || !isThere(from) || isThere(to) {
 		t.Fatalf("with no way to carry: %v", err)
 	}
-	if err := p.moves.CarryOffsets(home, home+"x"); !errors.Is(err, account.ErrUsageData) {
+	carry, done := p.moves.Adoption()
+	if err := carry(home, home+"x"); !errors.Is(err, account.ErrUsageData) {
 		t.Fatalf("the adoption is told %v", err)
 	}
+	done()
 	fix()
 	if err := fold(); err != nil || isThere(from) || !isThere(to) {
 		t.Fatalf("not folded: %v", err)
 	}
 	// As adoptConversations does it: told, then moved.
 	adopted := filepath.Join(dir(account.BoxAccount), "-w", sidE+".jsonl")
-	if err := p.moves.CarryOffsets(home, adopted); err != nil {
+	carry, done = p.moves.Adoption()
+	if err := carry(home, adopted); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(home, adopted); err != nil {
 		t.Fatal(err)
 	}
+	done()
 	p.close()
 	d.wantCounted(t, before)
 }
@@ -262,17 +266,87 @@ func TestUsageCarryBoundsTheOpening(t *testing.T) {
 		return analytics.OpenCarrier(db, nil)
 	}}
 	for range 2 {
-		if err := u.CarryOffsets("/a", "/b"); !errors.Is(err, context.DeadlineExceeded) {
+		carry, done := u.Adoption()
+		if err := carry("/a", "/b"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("got %v", err)
 		}
+		done()
 	}
 	if len(opened) != 1 {
 		t.Fatalf("%d openings at once", len(opened))
 	}
 	close(answer)
 	usageCarryWait = 10 * time.Second
-	if err := u.CarryOffsets("/a", "/b"); err != nil {
+	carry, done := u.Adoption()
+	defer done()
+	if err := carry("/a", "/b"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A box start waits for the adoption: it opens the database once however many
+// chats move, not at all when none does, and closes it.
+func TestUsageCarryOpensOncePerAdoption(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "a.db")
+	var opened []*analytics.Service
+	u := &usageCarry{path: db, slot: make(chan struct{}, 1), open: func() (*analytics.Service, error) {
+		svc, err := analytics.OpenCarrier(db, nil)
+		opened = append(opened, svc)
+		return svc, err
+	}}
+	adopt := func(moves int) {
+		t.Helper()
+		carry, done := u.Adoption()
+		defer done()
+		for range moves {
+			if err := carry("/a", "/b"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	adopt(3)
+	if len(opened) != 0 || isThere(db) {
+		t.Fatal("a database was made")
+	}
+	if err := os.WriteFile(db, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adopt(0)
+	if len(opened) != 0 {
+		t.Fatal("opened with nothing to move")
+	}
+	adopt(3)
+	if len(opened) != 1 {
+		t.Fatalf("opened %d times", len(opened))
+	}
+	if err := opened[0].CarryOffsets("/a", "/b"); err == nil {
+		t.Fatal("it is still open")
+	}
+}
+
+// The advice for a database that will not open is no use when its folder is
+// missing: there is no file to move away.
+func TestUsageDoctorRowsMissingFolder(t *testing.T) {
+	data := t.TempDir()
+	folder := filepath.Join(data, "disk")
+	cfg := config.Config{Analytics: config.AnalyticsConfig{DBPath: filepath.Join(folder, "a.db")}}
+	rows := usageDoctorRows(cfg, data)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn {
+		t.Fatalf("doctor says %+v", rows)
+	}
+	for _, want := range []string{folder + " does not exist", "mount", "create", "analytics.db_path"} {
+		if !strings.Contains(rows[0].Detail, want) {
+			t.Errorf("%q is not in: %s", want, rows[0].Detail)
+		}
+	}
+	if strings.Contains(rows[0].Detail, "-wal") {
+		t.Errorf("it says to move files that are not there: %s", rows[0].Detail)
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rows := usageDoctorRows(cfg, data); len(rows) != 0 {
+		t.Errorf("with the folder: %+v", rows)
 	}
 }
 

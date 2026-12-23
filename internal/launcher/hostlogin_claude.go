@@ -49,7 +49,8 @@ const (
 )
 
 var ( // a test lowers them
-	// loginStatusTimeout is how long a session start waits for the check.
+	// loginStatusTimeout is how long a session start waits for the check,
+	// counted from when the check began: a start that builds twice waits once.
 	loginStatusTimeout = 3 * time.Second
 	// loginCheckLimit is how long a check may run. A longer one's answer would
 	// be too old for any start.
@@ -287,11 +288,11 @@ type recentLogin struct {
 	at     time.Time // when its check began
 }
 
-// loginRun is one check in flight. answer is set before done is closed.
+// loginRun is one check in flight. answer is unknown until it ends.
 type loginRun struct {
 	at     time.Time
 	done   chan struct{}
-	answer HostLogin
+	answer HostLogin // guarded by recentLogins.mu
 }
 
 // loginKey is a digest of one command and env (sorted, as envSlice gives it).
@@ -314,9 +315,9 @@ func younger(at time.Time, d time.Duration) bool {
 	return time.Since(at) < d && wall >= 0 && wall < d
 }
 
-// ask is the answer for key: a recent one, else that of run, waited for
-// loginStatusTimeout at most. One run per key goes at a time, and it goes on
-// when nobody waits, so the next one who asks can have its answer.
+// ask is the answer for key: a recent one, else that of run, waited for until
+// loginStatusTimeout after it began. One run per key goes at a time, and it goes
+// on when nobody waits, so the next one who asks can have its answer.
 func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogin {
 	r.mu.Lock()
 	if a, ok := r.answers[key]; ok && younger(a.at, loginReuseTTL) {
@@ -342,15 +343,17 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogi
 			close(c.done)
 		}()
 	}
+	left := loginStatusTimeout - time.Since(c.at)
 	r.mu.Unlock()
-	wait := time.NewTimer(loginStatusTimeout)
+	wait := time.NewTimer(left)
 	defer wait.Stop()
 	select {
 	case <-c.done:
-		return c.answer
 	case <-wait.C:
-		return HostLoginUnknown
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.answer
 }
 
 // put keeps at most loginReuseMax answers: the old ones go first, and all of
