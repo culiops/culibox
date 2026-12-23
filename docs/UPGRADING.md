@@ -81,12 +81,12 @@ From this version the token boxes sign in with belongs to the `default` account,
 
 **If you have the `claude-box` account** that `culibox init` made, it keeps working as before until you choose. Its row in Settings, Agent accounts asks whether it is the same Claude login as `default`. No other account is asked.
 
-- **Keep separate** leaves both accounts as they are. **Combine with default** stays in the row's menu.
-- **Combine** makes them one account. Running sessions are not interrupted.
+- **Keep separate** leaves both accounts as they are. The row then has a **Combine with default** button. It asks the question again before it combines anything.
+- **Combine** makes them one account. Running sessions are not interrupted. The `default` row then says what was moved and what stayed.
   - **Moves:** the chats of `claude-box` Host sessions, with their sub-agent files and file history, go into your `~/.claude`, so `/resume` on Host lists all of them. Usage numbers stay the same. A chat in use moves when its session ends. Nothing is overwritten: a chat whose name is already taken stays where it was, and CuliBox says so.
-  - **Merged:** project notes that were still separate go into the default folder, with the backup [described below](#one-memory-per-repo-for-inheriting-accounts).
+  - **Merged:** project notes that were still separate go into the default folder, with the backup [described below](#one-memory-per-repo-for-inheriting-accounts). If some cannot be merged yet, for example while a Host session still runs in the old folder, the `default` row says for how many projects, and `culibox doctor` says why. CuliBox tries again when that session ends and each time it starts.
   - **Stays:** box conversations, kept box folders and box homes, so a project's boxes keep what they had; the old folder `<R>/accounts/claude-box/`, with its settings and command history; its row in `accounts.json`; and the name `claude-box` in `config.json` and your projects, which now means `default`. No list or picker shows it.
-  - A project with box chats under both names gets them in one `/resume` list. The kept box folders `default` had for it stay on disk, unused, and CuliBox names them.
+  - A project with box chats under both names gets them in one `/resume` list from its next box session. This waits while a box session started on `default` before Combine still runs. If `default` had kept box folders for such a project, they stay on disk, unused, and CuliBox names the project.
   - If both accounts have a token, the one saved last is used.
   - If the two accounts differ on **Bring my own CLAUDE.md, settings, agents and commands into boxes**, it ends up off, and CuliBox says so. Tick it again if you want it.
   - A box of a project that was on `claude-box` and works on a private copy of a repo then [reads your Claude notes](SECURITY.md#what-is-protected-and-how) about that repo.
