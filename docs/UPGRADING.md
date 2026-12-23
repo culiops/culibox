@@ -90,7 +90,7 @@ What you see after the upgrade:
 
 How to get each item back:
 
-1. Open Settings, Library, and press **Add from this machine…**. It lists your own skills, MCP servers and plugins, the ones your boxes used to get first.
+1. Open Settings, Library, and press **Add**, then **Add from this machine…**. It lists your own skills, MCP servers and plugins, the ones your boxes used to get first.
 2. Tick the ones you want and press **Next**. Each ticked item gets its own second step, one after the other, that shows what it holds before anything is kept. A plugin with hooks has the "has hooks" chip in the list, and its second step shows the hooks and the scripts they run. **Cancel** stops there; the items already added stay.
 3. **Add** keeps a copy, pinned to what the second step showed. A change you make on this machine later does not reach it; add it again to take the change.
 4. Turn it on in each project that should have it (Settings, Projects, Library).

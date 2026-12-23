@@ -207,7 +207,8 @@ async function libhAddStart() {
   libpAdding = true;
   let byPath = false;
   try {
-    const btn = document.getElementById("set-act-library-host") || document.createElement("span");
+    // The head's own button for this flow while a check is held, else the one Add (whose menu started it).
+    const btn = document.getElementById("set-act-library-host") || document.getElementById("set-act-library") || document.createElement("span");
     let list;
     try {
       list = await withPending(btn, LIB_LOADING, () => api("/api/library/host"));
