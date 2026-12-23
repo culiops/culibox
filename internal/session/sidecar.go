@@ -35,6 +35,9 @@ type sessionMeta struct {
 	// adoption time, not the start. In memory only, between reconcile and
 	// reattach.
 	createdGuessed bool
+	// stoppedGuessed marks a StoppedAt this boot filled in for a record that had
+	// none. Never persisted: the next boot reads it as the recorded time.
+	stoppedGuessed bool
 	// ToolsUnknown marks the same orphan for good: its box may have any version of
 	// the tool store mounted, and no later record can say which (KeepsTool).
 	ToolsUnknown bool `json:"tools_unknown,omitempty"`
