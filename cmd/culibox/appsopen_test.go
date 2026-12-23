@@ -608,16 +608,17 @@ func TestServeStartsAppsAfterReconcileWithTheManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	rec := strings.Index(src, "mgr.Reconcile()")
+	const restore = "restoreSessions(mgr, " // which calls Reconcile
+	rec := strings.Index(src, restore)
 	start := strings.Index(src, "appsEng := startApps(appsDeps{")
 	if rec < 0 || start < 0 || rec > start {
-		t.Fatalf("mgr.Reconcile at %d, startApps at %d: Reconcile must come first", rec, start)
+		t.Fatalf("restoreSessions at %d, startApps at %d: Reconcile must come first", rec, start)
 	}
 	end := strings.Index(src[start:], "})")
 	if !regexp.MustCompile(`\bopens:\s*mgr,`).MatchString(src[start : start+end]) {
 		t.Error("main.go's startApps call does not hand the session manager (opens: mgr)")
 	}
-	if n := strings.Count(src, "mgr.Reconcile()"); n != 1 {
+	if n := strings.Count(src, restore) + strings.Count(src, "mgr.Reconcile()"); n != 1 {
 		t.Errorf("Reconcile is called %d times; a second call after startApps would drop a live Open session", n)
 	}
 	// And inside startApps the open sweep follows the step sweep.

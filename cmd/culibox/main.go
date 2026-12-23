@@ -654,6 +654,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if err := l.loadRelayKey(); err != nil {
 			log.Printf("relay key unavailable: %v; every boxed spawn on this Mac is refused until that is fixed", err)
 		}
+		mgr.SetBoxes(boxes)
 		// The runtime the boot probe read, or "not known yet" when docker could
 		// not answer (#334): it is then read before the first box is created, and
 		// /api/meta's box_runtime follows it (layerRuntime).
@@ -962,11 +963,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the counters with them, so a lost session-ids.json cannot make a new
 	// session inherit an old one's audit history.
 	mgr.SeedIDFloor(auditIDFloor(dataDir))
-	var sessionBoxes session.Boxes // never a nil *box.Manager
-	if boxes != nil {
-		sessionBoxes = boxes
-	}
-	combine := restoreSessions(mgr, sessionBoxes, accts, h, storeAudit.RecordCred)
+	combine := restoreSessions(mgr, accts, h, storeAudit.RecordCred) // its Reconcile looks at the box layer set above
 	combine.token = func() string { return combineToken(tokenPresence, tokenSaved) }
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own

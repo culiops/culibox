@@ -97,27 +97,23 @@ func newCombiner(st *account.Store, sess combineSessions, live func(string) bool
 // sessionRestorer is the part of the session manager restoreSessions needs.
 type sessionRestorer interface {
 	combineSessions
-	SetBoxes(session.Boxes)
 	SetPersonal(session.PersonalHooks)
 	Reconcile() error
 	List() []session.Info
 }
 
 // restoreSessions brings the sessions of the last run back, in the order the
-// parts rely on. The restore looks at the box folders (boxes, nil without a box
-// layer) with the hooks to find the account name a session's box is kept under,
-// and an exit return can bring a box's notes home as soon as a session is back.
+// parts rely on. mgr has its box layer already: the restore looks at the box
+// folders with the hooks to find the account name a session's box is kept under.
+// They are set before it, and so is where a box's notes go, since an exit return can bring a box's notes home as soon as a session is back.
 // Split memory is merged after it, so that a Host session that survived the
 // restart counts as live: a migration (#459), serve only and after the upgrade
 // backup. From here on, inherit-on and a Host spawn merge too. The combiner's
 // worker starts later (startWith); until then a Restart that needs a chat moved
 // is refused.
-func restoreSessions(mgr sessionRestorer, boxes session.Boxes, accts *account.Store, clones *cloneHooks, audit func(broker.CredEvent) error) *combiner {
+func restoreSessions(mgr sessionRestorer, accts *account.Store, clones *cloneHooks, audit func(broker.CredEvent) error) *combiner {
 	hooks := memoryMergeHooks(mgr.List, accountConfigDir(accts), audit)
 	c := newCombiner(accts, mgr, hooks.Live, audit)
-	if boxes != nil {
-		mgr.SetBoxes(boxes)
-	}
 	mgr.SetPersonal(c.personalHooks())
 	if clones != nil {
 		clones.placeNotes = accts.WithMemory

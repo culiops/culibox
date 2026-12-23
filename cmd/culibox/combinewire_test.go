@@ -256,9 +256,13 @@ func files(t *testing.T, dir string) map[string]string {
 // conversation.
 func (p *combineProc) usage(t *testing.T) string {
 	t.Helper()
-	if _, err := p.svc.Ingest(); err != nil {
-		t.Fatal(err)
-	}
+	combineEventually(t, "a pass", func() bool { // the worker's look holds it for a moment
+		_, err := p.svc.Ingest()
+		if err != nil && !errors.Is(err, analytics.ErrIngestBusy) {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
 	days, err := p.svc.ByDayModel("2026-08-01", "2026-08-31", analytics.Where{})
 	if err != nil {
 		t.Fatal(err)
@@ -1227,13 +1231,11 @@ type fakeRestorer struct {
 	t       *testing.T
 	d       *combineData
 	clones  *cloneHooks
-	boxes   session.Boxes
 	hooks   *session.PersonalHooks
 	live    bool // a Host session of the old folder is back after the restore
 	restore int
 }
 
-func (f *fakeRestorer) SetBoxes(b session.Boxes)            { f.boxes = b }
 func (f *fakeRestorer) SetPersonal(h session.PersonalHooks) { f.hooks = &h }
 func (f *fakeRestorer) List() []session.Info {
 	if f.live {
@@ -1244,8 +1246,8 @@ func (f *fakeRestorer) List() []session.Info {
 
 func (f *fakeRestorer) Reconcile() error {
 	f.restore++
-	if f.boxes == nil || f.hooks == nil || f.clones.placeNotes == nil {
-		f.t.Fatalf("restored before all is set: boxes %v, hooks %v, notes %v", f.boxes != nil, f.hooks != nil, f.clones.placeNotes != nil)
+	if f.hooks == nil || f.clones.placeNotes == nil {
+		f.t.Fatalf("restored before all is set: hooks %v, notes %v", f.hooks != nil, f.clones.placeNotes != nil)
 	}
 	if name, combined := f.hooks.Alias(); name != account.BoxAccount || !combined || f.hooks.Canonical(name) != account.Default ||
 		f.hooks.Dir() != f.d.old || f.hooks.Default() != filepath.Join(f.d.home, ".claude") {
@@ -1261,10 +1263,8 @@ func (f *fakeRestorer) Reconcile() error {
 	return errors.New("one session is lost") // the rest goes on
 }
 
-type someBoxes struct{ session.Boxes }
-
-// Boot, first half: the box layer, the hooks and the notes' place are set when
-// the sessions are restored, and memory is merged only after.
+// Boot, first half: the hooks and the notes' place are set when the sessions are
+// restored, and memory is merged only after.
 func TestRestoreSessionsOrder(t *testing.T) {
 	d := newCombineData(t)
 	st, err := account.Open(filepath.Join(d.data, "accounts.json"), d.data, filepath.Join(d.home, ".claude"))
@@ -1284,7 +1284,7 @@ func TestRestoreSessionsOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &fakeRestorer{t: t, d: d, clones: &cloneHooks{}}
-	c := restoreSessions(f, someBoxes{}, st, f.clones, d.audit)
+	c := restoreSessions(f, st, f.clones, d.audit)
 	if f.restore != 1 {
 		t.Fatalf("restored %d times", f.restore)
 	}
@@ -1358,15 +1358,15 @@ func TestCombineStartWithOrder(t *testing.T) {
 	p.waitDone(t)
 }
 
-// What no test runs is serve itself: that it calls both halves, and stops the
-// worker before the usage data closes.
+// What no test runs is serve itself: that it calls both halves, the first with
+// the box layer set, and stops the worker before the usage data closes.
 func TestServeCallsTheCombineWiring(t *testing.T) {
 	b, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src, at := string(b), 0
-	for _, line := range []string{"combine := restoreSessions(", "stopCombine := combine.startWith(", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
+	for _, line := range []string{"mgr.SetBoxes(boxes)", "combine := restoreSessions(", "stopCombine := combine.startWith(", "stopCombine() //", "analyticsSvc.Close()", "httpSrv.Serve(ln)"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {
 			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)
