@@ -544,7 +544,7 @@ function chDiscard(r) {
     if (on) chBusy.add(id);
     else chBusy.delete(id);
     chPaint();
-  });
+  }, chNames());
 }
 
 // --- the page's own controls -----------------------------------------------------------------------------------
@@ -587,7 +587,7 @@ function chWire() {
   chEl("camehome-body").addEventListener("scroll", chMenuPlace);
   document.addEventListener("focusin", chFocusCame);
   dlg.addEventListener("focusout", chFocusLeft);
-  dlg.addEventListener("close", () => { chGen++; chLast = null; chState.at = ""; chMenuClose(false); });
+  dlg.addEventListener("close", () => { chLast = null; chState.at = ""; chMenuClose(false); });
   window.addEventListener("resize", () => chMenuClose(false));
   document.addEventListener("click", (e) => {
     if (chMenu && !chMenu.el.contains(e.target) && !chMenu.btn.contains(e.target)) chMenuClose(false);

@@ -23,7 +23,7 @@ const CAME_HOME_UNCHECKED = "files not checked, open Review";
 const CAME_HOME_NO_WORKTREES = "your repo's worktrees could not be read";
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
-const CAME_HOME_DELETE_MS = 30000; // the server gives a delete up after 10 seconds
+const CAME_HOME_WAIT_MS = 30000; // for a list or a delete: the server gives either up after 10 seconds
 
 // Why a return did not run, by the fixed word the return gave, with the next step where there is one. An unknown word
 // (a newer server) is shown as it is.
@@ -475,7 +475,7 @@ function cameHomeNotHomeCard(m, who, h) {
 // What was read, per project: two private copies of one repo are read apart (each has its own return), and one branch list is drawn.
 // {seq, timer, since, order, data, error, refused, busy, recheck}: order says which of two reads started last (cameHomeNewest); error: the last
 // read failed; refused: the server's sentence for a project with no private copy (409); busy: no answer yet;
-// recheck: a delete got no answer, so the list is asked for until it comes.
+// recheck: a delete got no answer or a return was started, so the list is asked for until it comes.
 const cameHomeReads = new Map();
 let cameHomeOrder = 0;
 
@@ -523,7 +523,7 @@ const cameHomeNoAnswer = (e) => !e || !e.status || (e.status >= 500 && !(e.body 
 function cameHomeAskUntilRead(name) {
   const r = cameHomeRead(name);
   r.recheck = true;
-  if (!(r.data && r.data.returning)) r.since = Date.now();
+  r.since = Date.now(); // also when the last list says "returning": that may be from before the asking gave up
 }
 
 // cameHomeIsClone: the profile list says this profile is a private copy. Other profiles make no
@@ -561,7 +561,7 @@ async function cameHomeReload(name) {
   r.busy = true;
   let d;
   try {
-    d = await api("/api/profiles/" + encodeURIComponent(name) + "/branches");
+    d = await api("/api/profiles/" + encodeURIComponent(name) + "/branches", { timeoutMs: CAME_HOME_WAIT_MS });
   } catch (e) {
     if (seq !== r.seq) return;
     r.busy = false;
@@ -575,13 +575,14 @@ async function cameHomeReload(name) {
     return;
   }
   if (seq !== r.seq) return; // a newer reload is the answer
+  const late = r.recheck && r.error !== "";
   Object.assign(r, { busy: false, recheck: false, order, error: "", refused: "", data: d && typeof d === "object" ? d : null });
   if (r.data) cameHomeLostSettle(name, r.data);
   cameHomeRepaint(name);
   if (r.data && r.data.returning) {
     if (!before) r.since = Date.now();
     cameHomeSchedule(name);
-  } else if (before) {
+  } else if (before || late) { // late: the first look after a start failed, so the return may have ended since
     if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
     cameHomeRecount();
   }
@@ -597,6 +598,7 @@ function cameHomeSchedule(name) {
 
 // cameHomeStarted: a return of this project was started: follow it to its end, then read what it changed.
 async function cameHomeStarted(name) {
+  cameHomeAskUntilRead(name);
   await cameHomeReload(name);
   // A return that finished before the first look never shows "returning": the profile list still says what it said.
   const now = cameHomeRead(name).data;
@@ -681,7 +683,7 @@ async function cameHomeDelete(name, entries, btn) {
     try {
       const r = await api("/api/profiles/" + encodeURIComponent(name) + "/delete-branches", {
         method: "POST",
-        timeoutMs: CAME_HOME_DELETE_MS,
+        timeoutMs: CAME_HOME_WAIT_MS,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ branches: list.map((e) => ({ branch: e.branch, tip: e.tip })) }),
       });
@@ -722,16 +724,17 @@ function cameHomeDiscardAsk(r) {
 // cameHomeDiscard: delete one box/* branch that is not merged into the base. The POST carries the tip the page showed when the
 // question was asked (r is that row), so commits that come home while it is open are never deleted unseen: the server answers
 // "moved". onBusy(on) marks the row while the server works. After any answer, and after none, the list and the count are read again; the
-// row waits for the list only, as the count looks at every repo.
-async function cameHomeDiscard(name, r, onBusy) {
+// row waits for the list only, as the count looks at every repo. copies: the repo's projects, as the delete before this one may have
+// been sent for another of them.
+async function cameHomeDiscard(name, r, onBusy, copies) {
   if (!r.tip || (await askChoice(cameHomeDiscardAsk(r))) !== "confirm") return;
   const id = name + " " + r.branch;
-  const again = cameHomeLost.delete(id);
+  const again = copies.filter((n) => cameHomeLost.delete(n + " " + r.branch)).length > 0;
   onBusy(true);
   try {
     await api("/api/profiles/" + encodeURIComponent(name) + "/discard-branch", {
       method: "POST",
-      timeoutMs: CAME_HOME_DELETE_MS,
+      timeoutMs: CAME_HOME_WAIT_MS,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ branch: r.branch, tip: r.tip }),
     });

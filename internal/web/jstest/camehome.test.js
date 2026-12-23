@@ -679,6 +679,71 @@ test("while a return runs it reads again every 3 s, and when it ends the profile
   assert.strictEqual(t.cls("ch-status").length, 0);
 });
 
+test("the read after a lost delete that hangs too: it has an end, and the re-read takes over", async () => {
+  let hang = false, bound;
+  const t = await page(LIST(FEAT()), { post: () => { hang = true; return lost(); } });
+  const answer = t.box.answer;
+  t.box.answer = (u, o) => {
+    if (!hang || !u.endsWith("/branches")) return answer(u, o);
+    bound = o && o.timeoutMs;
+    if (!bound) return new Promise(() => {}); // for ever, as a dead connection
+    throw Object.assign(new Error("The server did not answer within 30 s."), { timedOut: true });
+  };
+  await discard(t, "feat");
+  assert.ok(bound > 10000 && bound <= 60000, "longer than the server's own 10 s: " + bound);
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["No answer from CuliBox. Checking whether it was deleted\u2026"]);
+  hang = false;
+  t.timer().fn();
+  await settle();
+  assert.deepStrictEqual(texts(t.cls("ch-meta", t.row("feat"))), ["2 commits", HERE]);
+});
+
+test("a list that came ends the asking: a later read that fails starts none", async () => {
+  let down = false;
+  const t = await page(() => { if (down) throw new TypeError("Failed to fetch"); return LIST(FEAT()); }, { post: lost });
+  await discard(t, "feat");
+  down = true;
+  await t.run("cameHomeReload('p')");
+  assert.strictEqual(t.timer(), null);
+});
+
+test("a return started after one that outlasted the 5 minutes, and a lost delete then, are followed", async () => {
+  for (const press of [(t) => { t.el("camehome-bring").click(); }, (t) => discard(t, "feat")]) {
+    let down = false;
+    const t = await page(() => { if (down) throw new TypeError("Failed to fetch"); return LIST(FEAT(), { returning: true }); },
+      { post: (u) => { if (u.endsWith("/bring-home")) return { started: true }; down = true; return lost(); } });
+    t.run("cameHomeReads.get('p').since -= 6 * 60 * 1000");
+    t.timer().fn();
+    await settle();
+    assert.strictEqual(t.timer(), null, "it gave up");
+    await press(t);
+    await settle();
+    assert.ok(t.timer(), "and asks again");
+  }
+});
+
+test("a return whose first look fails with the page closed: asked again, and what it changed is read when it is known to be over", async () => {
+  let down = true;
+  const t = await page(LIST(FEAT()));
+  t.run("closePage()");
+  t.box.answer = (u, o) => {
+    if (o && o.method === "POST") return { started: true };
+    if (u === "/api/came-home") return { repos: [] };
+    if (down) throw new TypeError("Failed to fetch");
+    return LIST(FEAT());
+  };
+  await t.run("cameHomeStarted('p')");
+  await settle();
+  const next = t.timer();
+  assert.ok(next, "asked again");
+  down = false;
+  t.box.calls.length = 0;
+  t.box.quiet = 0;
+  next.fn();
+  await settle();
+  assert.deepStrictEqual([t.box.calls, t.box.quiet, t.timer()], [["/api/profiles/p/branches", "/api/came-home"], 1, null]);
+});
+
 test("the poll stops after 5 minutes", async () => {
   const t = await page(LIST(FEAT(), { returning: true }));
   t.run("cameHomeReads.get('p').since -= 4 * 60 * 1000");

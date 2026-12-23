@@ -566,6 +566,38 @@ test("two copies: a delete with no answer, and the other copy's list has the bra
   assert.strictEqual(t.btn("Try again"), undefined);
 });
 
+test("two copies: Try again sent for the other copy still knows the first delete had no answer, and its answer ends that", async () => {
+  for (const [code, status, text] of [["moved", 409, "The branch changed, or the delete before this one worked."], ["", 500, "Delete failed: no"]]) {
+    let post = () => { throw new TypeError("Failed to fetch"); };
+    const t = make({ profiles: TWO(), branches: { a: ANS(many(1)), b: ANS(many(1)) }, post: () => post() });
+    await t.open("a");
+    t.openMenu("b1");
+    t.item("Delete branch…").click();
+    await settle();
+    await t.reload("a");
+    post = () => { throw Object.assign(new Error("no"), { status, code, body: { error: "no", code } }); };
+    t.btn("Try again").click();
+    await settle();
+    assert.deepStrictEqual(t.box.posts.map((p) => /profiles\/(.)\//.exec(p[0])[1]), ["b", "a"]);
+    assert.strictEqual(t.box.toasts[1][0], text);
+    assert.deepStrictEqual([texts(t.cls("ch-meta", t.row("b1"))), t.btn("Try again")], [["1 commit"], undefined]);
+  }
+});
+
+test("the page closed while the first count is read: nothing opens or is read when it comes", async () => {
+  let count;
+  const t = make({ branches: { p: ANS(many(1)) } });
+  const answer = t.box.answer;
+  t.box.answer = (u, o) => (u === "/api/came-home" ? new Promise((r) => { count = r; }) : answer(u, o));
+  const opened = t.run("openCameHome()");
+  await settle();
+  t.run("closePage()");
+  count({ repos: [REPO(["p"], 1)] });
+  assert.strictEqual(await opened, false);
+  await settle();
+  assert.deepStrictEqual([t.run("chOpen()"), t.reads("/branches")], [false, 0]);
+});
+
 test("two copies: what is pressed goes to the copy whose list is on screen", async () => {
   const t = make({ profiles: TWO(), branches: { a: ANS(many(1)), b: ANS(many(1)) } });
   await t.open("a");
