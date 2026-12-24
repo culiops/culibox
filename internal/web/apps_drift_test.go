@@ -77,13 +77,13 @@ func TestAppsReconfirmTakesADriftedInstance(t *testing.T) {
 	g := newAppsRig(t)
 	g.enable("proj")
 	pv := g.preview("proj")
-	w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+pv.NeedsHash+`"}`)
+	w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+pv.PowerDigest+`","needs_hash":"`+pv.NeedsHash+`"}`)
 	if code, _ := errCode(t, w); w.Code != 409 || code != "not_waiting" {
 		t.Fatalf("nothing to confirm: %d %s", w.Code, w.Body)
 	}
 	g.setConns("proj", needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"})
 	pv = g.preview("proj")
-	w = g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+pv.NeedsHash+`"}`)
+	w = g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+pv.PowerDigest+`","needs_hash":"`+pv.NeedsHash+`"}`)
 	var v struct{ App appCard }
 	g.decode(w, &v)
 	if got := confirmFixes(v.App); len(got) != 0 {
@@ -102,7 +102,7 @@ func TestAppsCardDriftedApprovedSaysConfirmThenTrial(t *testing.T) {
 	g := newAppsRig(t)
 	in := g.enable("proj")
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run.ID+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run.ID+`","power_digest":"`+g.card("proj").Approval.PowerDigest+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
 	g.setConns("proj", needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"})
@@ -120,7 +120,7 @@ func TestAppsCardDriftedApprovedSaysConfirmThenTrial(t *testing.T) {
 		t.Fatalf("drifted problems %+v (state %q)", drifted, c.StateText)
 	}
 	pv := g.preview("proj")
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+pv.NeedsHash+`"}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+pv.PowerDigest+`","needs_hash":"`+pv.NeedsHash+`"}`); w.Code != 200 {
 		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
 	}
 	c = g.card("proj")

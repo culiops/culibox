@@ -27,6 +27,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -78,6 +79,10 @@ type appsRig struct {
 	pmu   sync.Mutex
 	projs map[string]needs.Project
 	mints []broker.Row
+	// sign is what every connection's host sign-in reads as; renew, when set,
+	// is asked to renew it. The card's look ahead of a slot is off.
+	sign  broker.SignIn
+	renew func() error
 }
 
 func newAppsRig(t *testing.T) *appsRig {
@@ -88,7 +93,7 @@ func newAppsRig(t *testing.T) *appsRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	g := &appsRig{t: t, st: st, rec: &fakeCredRec{}, data: data, now: time.Now()}
+	g := &appsRig{t: t, st: st, rec: &fakeCredRec{}, data: data, now: time.Now(), sign: broker.SignIn{State: broker.SignInNotSSO}}
 	conn := needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}
 	base := needs.Project{AWSConnections: []needs.AWSConn{conn}, Account: "work", AccountHasToken: true,
 		EffectiveEgress: needs.Egress{Open: true}}
@@ -114,9 +119,20 @@ func newAppsRig(t *testing.T) *appsRig {
 		return p, nil
 	}
 	cat := appsFixture(t)
-	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project})
+	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project,
+		Now: func() time.Time { return g.now }})
 	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
-		Live: svc.Live, Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth})
+		Live: svc.Live, Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,
+		SignInConns: func(in store.Instance) ([]config.AWSConnection, error) {
+			p, err := project(in.Project)
+			var out []config.AWSConnection
+			for _, c := range p.AWSConnections {
+				out = append(out, config.AWSConnection{Name: c.Name, AWSBinding: config.AWSBinding{SourceProfile: "host-" + c.Name}})
+			}
+			return out, err
+		},
+		SignInRead:  func(context.Context, config.AWSConnection, time.Time) broker.SignIn { return g.sign },
+		SignInRenew: func(context.Context, config.AWSConnection) error { return g.renew() }})
 	t.Cleanup(sch.Stop)
 	g.e = &AppsEngine{Svc: svc, Sched: sch, Store: st, DataDir: data, Audit: g.rec, Project: project,
 		Now: func() time.Time { return g.now },
@@ -179,7 +195,7 @@ func (g *appsRig) preview(project string, acked ...string) appPreview {
 func (g *appsRig) enable(project string) store.Instance {
 	g.t.Helper()
 	v := g.preview(project)
-	w := g.call("POST", "/api/projects/"+project+"/apps/fixture/enable", `{"needs_hash":"`+v.NeedsHash+`"}`)
+	w := g.call("POST", "/api/projects/"+project+"/apps/fixture/enable", `{"power_digest":"`+v.PowerDigest+`","needs_hash":"`+v.NeedsHash+`"}`)
 	if w.Code != 200 {
 		g.t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
@@ -279,7 +295,7 @@ func (g *appsRig) card(project string) appCard {
 func (g *appsRig) auditActions() []string { return g.rec.actions() }
 
 // appsPosts are every state-changing POST, with a body that would be valid.
-var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "ceiling", "schedule", "delete"}
+var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "renew", "ceiling", "schedule", "delete"}
 
 // Controller resolution 1 (R17): every POST is browserOnly. A bearer
 // request is refused before it reaches the engine, and the refusal is
@@ -294,8 +310,10 @@ func TestAppsBearerRefusedOnEveryPost(t *testing.T) {
 			switch op {
 			case "preview", "disable", "run", "trial":
 				body = `{}`
+			case "enable", "reconfirm", "renew":
+				body = `{"needs_hash":"` + in.NeedsHash + `","power_digest":"` + g.card("proj").Approval.PowerDigest + `"}`
 			case "approve":
-				body = `{"run":"0123456789abcdef","needs_hash":"` + in.NeedsHash + `"}`
+				body = `{"run":"0123456789abcdef","needs_hash":"` + in.NeedsHash + `","power_digest":"` + g.card("proj").Approval.PowerDigest + `"}`
 			case "ceiling":
 				body = `{"month":"` + g.now.Format("2006-01") + `","usd":10}`
 			case "schedule":
@@ -426,12 +444,13 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	if plain.NeedsHash == ticked.NeedsHash || !ticked.Sources[0].AckRequired || !ticked.Sources[0].Acked || plain.Sources[0].Acked {
 		t.Fatalf("the tick is not in the preview: %+v / %+v", plain.Sources, ticked.Sources)
 	}
+	digest := `"power_digest":"` + plain.PowerDigest + `"` // the same with and without the tick
 	for name, body := range map[string]string{
-		"no hash":                      `{}`,
-		"empty hash":                   `{"needs_hash":""}`,
-		"another hash":                 `{"needs_hash":"` + strings.Repeat("0", 64) + `"}`,
-		"the ticked hash, no tick":     `{"needs_hash":"` + ticked.NeedsHash + `"}`,
-		"the plain hash with the tick": `{"needs_hash":"` + plain.NeedsHash + `","acked":{"sso":"ack-digest-1"}}`,
+		"no hash":                      `{` + digest + `}`,
+		"empty hash":                   `{` + digest + `,"needs_hash":""}`,
+		"another hash":                 `{` + digest + `,"needs_hash":"` + strings.Repeat("0", 64) + `"}`,
+		"the ticked hash, no tick":     `{` + digest + `,"needs_hash":"` + ticked.NeedsHash + `"}`,
+		"the plain hash with the tick": `{` + digest + `,"needs_hash":"` + plain.NeedsHash + `","acked":{"sso":"ack-digest-1"}}`,
 	} {
 		w := g.call("POST", "/api/projects/proj/apps/fixture/enable", body)
 		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
@@ -441,7 +460,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	if list, _ := g.st.ListInstances(); len(list) != 0 {
 		t.Fatalf("a refused enable made an instance")
 	}
-	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"},"params":{"window_days":14}}`)
+	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"power_digest":"`+ticked.PowerDigest+`","needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"},"params":{"window_days":14}}`)
 	var v struct{ App appCard }
 	g.decode(w, &v)
 	if v.App.State != "trial" || v.App.StateText != apps.ReasonWaitingApproval || !v.App.Enabled {
@@ -459,7 +478,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	}
 
 	// Reconfirm: only while waiting, bound the same way.
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 409 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+ticked.PowerDigest+`","needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 409 {
 		t.Fatalf("reconfirm while not waiting: %d %s", w.Code, w.Body)
 	}
 	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, "asks for more"); err != nil {
@@ -468,13 +487,13 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	if c := g.card("proj"); c.State != "paused" || len(c.Problems) == 0 || c.Problems[0].Fix != "reconfirm" {
 		t.Fatalf("waiting card %+v", c)
 	}
-	for _, body := range []string{`{}`, `{"needs_hash":"` + ticked.NeedsHash + `"}`} {
+	for _, body := range []string{`{` + digest + `}`, `{` + digest + `,"needs_hash":"` + ticked.NeedsHash + `"}`} {
 		w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", body)
 		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
 			t.Errorf("reconfirm %s: %d %s", body, w.Code, w.Body)
 		}
 	}
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+ticked.PowerDigest+`","needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 200 {
 		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
 	}
 	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {
@@ -498,7 +517,7 @@ func TestAppsApproveTrial(t *testing.T) {
 		t.Fatalf("card after a crashed trial %+v", c)
 	}
 	post := func(run, hash string) *httptest.ResponseRecorder {
-		return g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run+`","needs_hash":"`+hash+`"}`)
+		return g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run+`","power_digest":"`+g.card("proj").Approval.PowerDigest+`","needs_hash":"`+hash+`"}`)
 	}
 	for name, c := range map[string]struct {
 		run, hash, code string
@@ -590,7 +609,7 @@ func TestAppsCardStates(t *testing.T) {
 		t.Fatalf("findings card %+v", c)
 	}
 	// Approved, then a project change sends it back to trial with its words.
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+good.ID+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+good.ID+`","power_digest":"`+g.card("proj").Approval.PowerDigest+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
 	if c = g.card("proj"); c.State != "approved" {
@@ -673,21 +692,30 @@ func TestAppsPreviewOfAnOffAppSaysWhatTurnOnKeeps(t *testing.T) {
 	if v := g.preview("proj"); v.Existing || v.KeepsApproval {
 		t.Fatalf("a new app: existing %v keeps %v", v.Existing, v.KeepsApproval)
 	}
-	in := g.enable("proj")
+	g.enable("proj")
 	if v := g.preview("proj"); !v.Existing || !v.Enabled || v.KeepsApproval {
 		t.Fatalf("a trial app: %+v", v)
 	}
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", ``); w.Code != 200 {
-		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	off := func() {
+		t.Helper()
+		if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", ``); w.Code != 200 {
+			t.Fatalf("disable: %d %s", w.Code, w.Body)
+		}
 	}
+	off()
 	if v := g.preview("proj"); !v.Existing || v.Enabled || v.KeepsApproval {
 		t.Fatalf("off, never approved: %+v", v)
 	}
-	if ok, err := g.st.SetApproval(in.ID, in.Version, in.NeedsHash, "trial-run"); !ok || err != nil {
-		t.Fatalf("SetApproval = %v %v", ok, err)
-	}
+	in := g.enable("proj")
+	g.approve(in)
+	off()
 	if v := g.preview("proj"); !v.Existing || v.Enabled || !v.KeepsApproval {
 		t.Fatalf("off, approved, nothing changed: %+v", v)
+	}
+	// Another role in the same account: the same needs, and still a new trial.
+	g.signsAs("arn:aws:iam::123456789012:role/other")
+	if v := g.preview("proj"); !v.Existing || v.KeepsApproval || v.NeedsHash != in.NeedsHash {
+		t.Fatalf("off, approved, another role: %+v", v)
 	}
 	// The project changed under it (another account): the approval would be cleared.
 	g.pmu.Lock()
@@ -721,7 +749,7 @@ func TestAppsCardOfTheUncountedPause(t *testing.T) {
 		t.Fatalf("problems %+v; want the confirm", c.Problems)
 	}
 	v := g.preview("proj")
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+v.NeedsHash+`"}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"power_digest":"`+v.PowerDigest+`","needs_hash":"`+v.NeedsHash+`"}`); w.Code != 200 {
 		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
 	}
 	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {
