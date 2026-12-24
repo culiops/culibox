@@ -310,7 +310,8 @@ func MintingScreen(residual []string) (mustDeny []string, unknown []string) {
 // credential or secret value, or a role session cannot call the action at all.
 // When unsure an action stays in mustDeny. The list covers the screen's false
 // positives on the policy fixtures; an action no supported permission set
-// grants is not pre-listed.
+// grants is not pre-listed. A row also gives a read to apps (AppRead), with
+// nothing else behind it.
 var HarmlessMinting = map[string]string{
 	"sts:getsessiontoken":                                     "a role session cannot call it (GetSessionToken/GetFederationToken need long-term IAM user credentials)",
 	"sts:getfederationtoken":                                  "a role session cannot call it (GetSessionToken/GetFederationToken need long-term IAM user credentials)",
