@@ -738,6 +738,36 @@ func TestDeleteTakesTheWrites(t *testing.T) {
 	}
 }
 
+// A request whose audit row is not written yet keeps its app, whatever else is
+// in its record; one of another app does not.
+func TestDeleteWaitsForTheRows(t *testing.T) {
+	s, in, _ := writeStore(t)
+	other := inst("i2", "p", "b")
+	insertApproved(t, s, other)
+	for id, in := range map[string]Instance{"w1": in, "x1": other} {
+		ask(t, s, writeReq(id, in))
+		if ok, err := s.RefuseWrite(id, "you", "a no"); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	if err := s.DeleteInstance(in.ID, "2026-12"); !errors.Is(err, ErrRowDue) {
+		t.Fatalf("DeleteInstance: %v", err)
+	}
+	if _, err := s.GetInstance(in.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantDue(t, s, "w1", permission.Refused, "you", "a no")
+	if _, err := s.db.Exec(`UPDATE permission_requests SET extra = 'x' WHERE id = 'w1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteInstance(in.ID, "2026-12"); err != nil {
+		t.Fatalf("with its row written: %v", err)
+	}
+	if list, err := s.UnrecordedWrites(); err != nil || len(list) != 1 || list[0].ID != "x1" {
+		t.Errorf("the other app: %+v, %v", list, err)
+	}
+}
+
 // Guards of the source: every function that changes the row of an instance is
 // driven above, and none goes around the transaction that voids the writes.
 func TestInstanceWritesAreListed(t *testing.T) {

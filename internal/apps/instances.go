@@ -833,7 +833,7 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 		// written. The row comes once the delete is done, so the log does not
 		// end at app_enable and never claims a delete that failed (Delete
 		// writes nothing after a failed delete either).
-		if derr := s.cfg.Store.DeleteInstance(id, ""); derr != nil {
+		if derr := s.deleteInstance(id, ""); derr != nil {
 			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
 		}
 		if aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on"); aerr != nil {
@@ -1458,13 +1458,27 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 	if err := s.record(ActionDelete, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
 	}
-	if err := s.cfg.Store.DeleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
+	if err := s.deleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
 		return err
 	}
 	if err := removeInstanceDir(dir); err != nil {
 		return fmt.Errorf("apps: the app was deleted but its folder could not be fully removed: %w", err)
 	}
 	return nil
+}
+
+// deleteInstance is the store's DeleteInstance, once more after the audit rows
+// of requests for a change that were closed or used meanwhile: a no takes no
+// lock of the service.
+func (s *Service) deleteInstance(id, month string) error {
+	err := s.cfg.Store.DeleteInstance(id, month)
+	if !errors.Is(err, store.ErrRowDue) {
+		return err
+	}
+	if err := s.tellWrites(); err != nil {
+		return fmt.Errorf("apps: the audit row of a request could not be written, so the app was not deleted: %w", err)
+	}
+	return s.cfg.Store.DeleteInstance(id, month)
 }
 
 // removeInstanceDir removes an instance folder with its store marker

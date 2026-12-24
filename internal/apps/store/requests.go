@@ -738,6 +738,10 @@ func rowDue(actor, why string) string {
   '$.row_due', json_object('actor', ` + actor + `, 'why', ` + why + `))`
 }
 
+// rowIsDue is the condition of a write request with that mark.
+const rowIsDue = `mode = 'single_use' AND state NOT IN ('waiting', 'approved')
+    AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.row_due') END IS NOT NULL`
+
 // UnrecordedWrite is a write request that is closed or used and may have no
 // audit row about that.
 type UnrecordedWrite struct {
@@ -762,8 +766,7 @@ func (s *Store) UnrecordedWrites() ([]UnrecordedWrite, error) {
 	}
 	rows, err := s.db.Query(`SELECT id, project, app, instance_id, mode, state,
     COALESCE(json_extract(extra, '$.row_due.actor'), ''), COALESCE(json_extract(extra, '$.row_due.why'), '')
-  FROM permission_requests WHERE mode = 'single_use' AND state NOT IN ('waiting', 'approved')
-    AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.row_due') END IS NOT NULL ORDER BY rowid`)
+  FROM permission_requests WHERE ` + rowIsDue + ` ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
