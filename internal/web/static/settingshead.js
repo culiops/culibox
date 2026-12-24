@@ -36,7 +36,7 @@ function settingsHeadSpec(tab, info) {
       const fromHost = i.libraryFromHost === true;
       return {
         title: "Library",
-        desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
+        desc: "MCP servers, skills, plugins and programs for your agent. Each project turns on the ones it needs. On Host, only skills load.",
         // While the page holds the check of a download, the button says how it stands (info.libraryCheck, librarytools.js).
         // One Add: its menu holds both ways (libpAddMenuAttach) where the server wires "from this machine" (info.libraryFromHost), else
         // it opens the one way there is.

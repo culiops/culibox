@@ -223,9 +223,7 @@ test("D3a: nothing on says 'Nothing turned on' (Q2, R11), from one named constan
   assert.strictEqual(t.run("PFV_LIB_NOTHING_ON"), "Nothing turned on");
 });
 
-test("only a box project has the block; a config.json project shows it with no Edit", async () => {
-  const host = await show({ profiles: [row({ runtime: "host" })], docs: { "infra-prod": doc({ runtime: "host", library: undefined }) } });
-  assert.deepStrictEqual(ids(host), ["folder", "access", "login", "more"]);
+test("a config.json project shows its picks with no Edit", async () => {
   const cfg = await show({ profiles: [row({ editable: false, source: "config" })] });
   const sec = block(cfg, "library");
   assert.ok(sec, "a read-only project still lists what is on");
@@ -731,7 +729,7 @@ test("desktop.css styles the block under #pfv, inside the desktop media block", 
 
 // --- the model on its own (node, with require: pfvDep falls back to librarymodel.js) ---------------------------------------
 
-test("pfvReadView: the block needs the library input and a box project; the rows and the count are data", () => {
+test("pfvReadView: the block needs the library input; a box project's rows and count are data", () => {
   const { pfvReadView } = require("../static/profileview.js");
   const input = (over) => Object.assign({ view: row(), doc: doc(), library: { entries: ENTRIES, tokens: META_TOKENS } }, over);
   const lib = pfvReadView(input()).blocks.find((b) => b.id === "library");
@@ -739,19 +737,128 @@ test("pfvReadView: the block needs the library input and a box project; the rows
   assert.deepStrictEqual(lib.rows, [{ kind: "MCP", line: "grafana, sentry, docs-kb", attn: "2 need attention" }, { kind: "Skills", line: "pre-flight, terraform-review", attn: "" }]);
   assert.strictEqual(lib.edit, true);
   assert.deepStrictEqual(pfvReadView(input({ library: undefined })).blocks.map((b) => b.id), ["folder", "access", "login", "more"]);
-  assert.ok(!pfvReadView(input({ view: row({ runtime: "host" }), doc: doc({ runtime: "host" }) })).blocks.some((b) => b.id === "library"));
   // Entries not known yet: the names are there and nothing is counted.
   assert.strictEqual(pfvReadView(input({ library: { entries: [], tokens: [] } })).blocks.find((b) => b.id === "library").rows[0].attn, "");
 });
 
-// --- the host switch clears the library -----------------------------------------------------------------------------------
+// --- Host (#485): the block opens and saves; the list never changes with the tier -----------------------------------------
 
-test("switching to Host: the picks are listed in the confirm's removals and the library key goes", () => {
-  const { pfvHostRemovals, pfvToHost } = require("../static/profileedit.js");
-  const d = doc({ tokens: ["grafana"] });
-  assert.deepStrictEqual(pfvHostRemovals(d), [{ kind: "Tokens", names: ["grafana"] }, { kind: "Library", names: PICKS.map((p) => p.name) }]);
-  assert.ok(!("library" in pfvToHost(d)));
-  assert.deepStrictEqual(pfvHostRemovals(doc({ library: undefined })).filter((r) => r.kind === "Library"), []);
+const RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+// grafana carries a token choice: the thing a tier move must not lose.
+const HOST_PICKS = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }];
+const hostDocOf = (over) => doc(Object.assign({ runtime: "host", tokens: undefined, library: HOST_PICKS.map((p) => Object.assign({}, p)) }, over));
+const hostPage = (over) => Object.assign({ profiles: [row({ runtime: "host", tokens: [], library: HOST_PICKS })], docs: { "infra-prod": hostDocOf() } }, over);
+const off = (t, name) => tickOf(entOf(t, name)).getAttribute("aria-disabled") === "true";
+// press: what a click does to a checkbox: the box toggles whatever aria-disabled says, then change fires.
+const press = (t, name) => { const cb = tickOf(entOf(t, name)); cb.checked = !cb.checked; cb.onchange(); };
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+test("switching to Host: no pick is listed as removed, and Box to Host and back returns the same list, tokens included", () => {
+  const { pfvHostRemovals, pfvToHost, pfvMergeBlock, pfvDuplicateDoc } = require("../static/profileedit.js");
+  const picks = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }, { kind: "plugin", name: "deploy-tools" },
+    { kind: "folder", name: "scripts" }, { kind: "tool", name: "jq" }];
+  const d = doc({ tokens: ["grafana"], library: plain(picks) });
+  assert.deepStrictEqual(pfvHostRemovals(d), [{ kind: "Tokens", names: ["grafana"] }]);
+  const host = pfvToHost(d);
+  assert.deepStrictEqual([host.runtime, host.tokens, host.library], ["host", undefined, picks]);
+  const back = pfvMergeBlock(host, "runs", { tier: "box", boxAvailable: true });
+  assert.deepStrictEqual([back.runtime, back.library], ["box", picks]);
+  assert.deepStrictEqual(pfvDuplicateDoc(host, "copy", { tier: "host" }).library, picks);
+});
+
+test("the page's own switch: Box to Host and back through the Folder block saves the same list, tokens included", async () => {
+  const t = await show({ docs: { "infra-prod": doc({ library: plain(HOST_PICKS) }) } });
+  const move = async (tier) => {
+    assert.strictEqual(t.box.pfvOpenBlock("folder"), true);
+    t.run('pfvState.edits.folder.values.tier = "' + tier + '"');
+    // The folder field shows the folder it holds (pfwFolderCheck); this fake page's input starts with no value of its own.
+    t.run("pfvState.edits.folder.ui.folderInput.value = pfvState.edits.folder.values.folder");
+    assert.strictEqual(await t.box.pfvSaveBlock("folder"), true);
+    await tick();
+  };
+  await move("host");
+  await move("box");
+  assert.deepStrictEqual(t.box.puts.map((p) => p.runtime), ["host", "box"]);
+  for (const p of t.box.puts) assert.deepStrictEqual(p.library, HOST_PICKS);
+});
+
+test("Host read view: the risk line is there with nothing to click, box kinds say box sessions only, and there is an Edit", async () => {
+  const t = await show(hostPage());
+  const sec = block(t, "library");
+  assert.deepStrictEqual(texts(sec, "lib-risk"), [RISK]);
+  assert.deepStrictEqual(byCls(sec, "pfv-arow").map((r) => [texts(r, "pfv-ak")[0], texts(r, "pfv-aval")[0], texts(r, "lib-only")]),
+    [["MCP", "grafana: grafana", ["box sessions only"]], ["Skills", "pre-flight", []]]);
+  assert.strictEqual(byCls(sec, "pfv-act")[0].children.filter((n) => n.tag === "button").length, 1);
+  const empty = await show(hostPage({ docs: { "infra-prod": hostDocOf({ library: undefined }) } }));
+  assert.deepStrictEqual([texts(block(empty, "library"), "lib-risk"), texts(block(empty, "library"), "pfv-main")], [[RISK], ["Nothing turned on"]]);
+});
+
+test("Host editor: skills can be ticked, the other kinds are grouped box sessions only and cannot be newly ticked", async () => {
+  const t = await openEdit(hostPage());
+  const sec = block(t, "library");
+  assert.deepStrictEqual(texts(sec, "lib-risk"), [RISK]);
+  assert.deepStrictEqual(texts(sec, "lib-grp"), ["MCP servers (box sessions only)", "Skills", "Plugins (box sessions only)",
+    "Program folders (box sessions only)", "Tools (box sessions only)"].filter((h) => texts(sec, "lib-grp").includes(h)));
+  assert.deepStrictEqual(texts(sec, "lib-grp").slice(0, 2), ["MCP servers (box sessions only)", "Skills"]);
+  assert.strictEqual(off(t, "terraform-review"), false);
+  assert.strictEqual(off(t, "incident-notes"), false);
+  assert.strictEqual(off(t, "sentry"), true);
+  assert.strictEqual(off(t, "atlassian"), true);
+  assert.strictEqual(tickOf(entOf(t, "sentry")).getAttribute("title"), "Box sessions only");
+  press(t, "sentry");
+  assert.strictEqual(tickOf(entOf(t, "sentry")).checked, false, "a press puts the box back");
+  assert.strictEqual(t.run('pfvEditDirty(pfvState.edits.library)'), false);
+  // One already on stays on, is shown as on and can be unticked; it shows no problem line and no token ticks, as nothing of it loads here.
+  assert.strictEqual(tickOf(entOf(t, "grafana")).checked, true);
+  assert.strictEqual(off(t, "grafana"), false);
+  assert.deepStrictEqual([texts(entOf(t, "grafana"), "lib-need"), byCls(entOf(t, "grafana"), "lib-tok").length], [[], 0]);
+});
+
+test("Host editor: a skill ticked keeps the project on Host, and the box picks are saved unchanged", async () => {
+  const t = await openEdit(hostPage());
+  press(t, "terraform-review");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.strictEqual(t.box.puts[0].runtime, "host");
+  assert.deepStrictEqual(t.box.puts[0].library, HOST_PICKS.concat([{ kind: "skill", name: "terraform-review" }]));
+});
+
+test("Host editor: a stored box pick can be unticked and ticked again with its tokens; unticked and saved it is gone", async () => {
+  const t = await openEdit(hostPage());
+  press(t, "grafana");
+  assert.strictEqual(off(t, "grafana"), false, "it was on: it can go back on");
+  press(t, "grafana");
+  assert.strictEqual(t.run('pfvEditDirty(pfvState.edits.library)'), false, "the same list, tokens included");
+  press(t, "grafana");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "skill", name: "pre-flight" }]);
+});
+
+test("Host editor: the new-box line is not said, since a Host session mounts nothing", async () => {
+  const t = await openEdit(hostPage({ libEntries: ENTRIES.concat([{ name: "scripts", kind: "folder", path: "/srv/scripts", programs: 1, source: { type: "folder" } }]),
+    docs: { "infra-prod": hostDocOf({ library: [{ kind: "folder", name: "scripts" }] }) } }));
+  press(t, "scripts");
+  assert.strictEqual(t.run('pfvBoxNote(pfvState.edits.library, pfvEditCtx())'), "A library change reaches new sessions only.");
+});
+
+test("a project that names no tier follows the instance default: on a host default it is a Host block, and a skill keeps it there", async () => {
+  const t = await openEdit(hostPage({ docs: { "infra-prod": hostDocOf({ runtime: undefined }) } }));
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-risk"), [RISK]);
+  press(t, "terraform-review");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.strictEqual(t.box.puts[0].runtime, "host");
+});
+
+test("a box project's block has no risk line, and nothing of it is off", async () => {
+  const t = await openEdit();
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-risk"), []);
+  assert.deepStrictEqual(texts(block(t, "library"), "lib-grp"), ["MCP servers", "Skills"]);
+  assert.strictEqual(off(t, "atlassian"), false);
+});
+
+test("Choose tokens on a project that is on Host opens the Library block", async () => {
+  const t = await show(hostPage());
+  assert.strictEqual(await t.box.pfvOpenLibrary("infra-prod"), "opened");
+  assert.ok(t.run('pfvState.edits.library'), "the form is open");
 });
 
 test("the editor says 'Loading the library…' while the first answer is out", async () => {

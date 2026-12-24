@@ -5731,9 +5731,13 @@ function readStTicked() {
 // Under a ticked MCP entry or plugin the words libProblems gives for it (libPhoneProblemText, no links) follow the form: syncLibBlock re-reads them.
 // Under a ticked folder, the project page's own line (pfv-library.js pflFolderLine), no link. Under a ticked tool, the line of its state
 // (libProblems), no action.
+// While the form's tier is Host (#485) only skills load: the risk line is above the list (syncPfLibHost), every other group is headed
+// "box sessions only", its ticks can't be newly taken, and one that is on stays on, with nothing under it.
 let pfLibPicks = [];
 let pfLibHad = new Set(); // names of the MCP picks that had tokens saved when the editor was filled (libTokenNext's hadChoice)
 let pfLibRows = []; // [{entry | null, kind, name, cb, text, lines, toks, tokKey, tokRows}] of the rows drawn
+let pfLibHeads = []; // [{el, kind, title}] of the group labels drawn
+let pfLibStored = []; // the picks the form was filled with: on Host one of these can be ticked again, with its tokens
 let pfLibSeq = 0;
 let pfLibLoading = false;
 function renderLibPicker(p) {
@@ -5748,6 +5752,7 @@ function renderLibPicker(p) {
     picks.push(pick);
   }
   pfLibPicks = picks;
+  pfLibStored = picks.map((q) => Object.assign({}, q));
   pfLibHad = new Set(picks.filter((q) => q.tokens).map((q) => q.name));
   const seq = ++pfLibSeq;
   // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then. A tool's
@@ -5763,6 +5768,7 @@ function drawLibPicker() {
   const host = $("pf-lib-list");
   host.replaceChildren();
   pfLibRows = [];
+  pfLibHeads = [];
   if (typeof pflEntries !== "function") return; // no library loader on this page
   const entries = pflEntries().filter((e) => e && typeof e === "object" && typeof e.name === "string");
   // Only while the list is being asked for, or after a failed ask, is there nothing to draw but a line (the picks stay in pfLibPicks).
@@ -5783,6 +5789,7 @@ function drawLibPicker() {
     const head = document.createElement("span");
     head.className = "tiny mut pf-st-group";
     head.textContent = title;
+    pfLibHeads.push({ el: head, kind, title });
     host.append(head);
     // A tool row's chip is the Library table's state chip, not words for a tick: its state is the line syncLibBlock draws.
     const chips = new Map(libRowsFor(list, kind).map((r) => [r.name, typeof r.chip === "string" ? r.chip : ""]));
@@ -5811,7 +5818,8 @@ function drawLibRow(r, chip, fixed) {
   cb.checked = pfLibPicks.some((q) => q.kind === r.kind && q.name === r.name);
   cb.addEventListener("change", () => {
     pfLibPicks = pfLibPicks.filter((q) => !(q.kind === r.kind && q.name === r.name));
-    if (cb.checked) pfLibPicks.push({ kind: r.kind, name: r.name });
+    const was = r.kind !== "skill" && segValue($("pf-runtime")) === "host" ? pfLibStored.find((q) => q.kind === r.kind && q.name === r.name) : null;
+    if (cb.checked) pfLibPicks.push(was ? Object.assign({}, was) : { kind: r.kind, name: r.name });
     syncLibBlock();
   });
   const text = document.createElement("span");
@@ -5935,17 +5943,28 @@ function drawLibTokens(r, g, off) {
     if (t.why) t.why.textContent = why;
   }
 }
-// syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template only, like Tokens and
-// Websites (a Host project is offered it: the save that ticks an entry moves the project to Box, readForm and pfAutoBox); each ticked
+// syncPfLibHost: while the form's tier is Host, the project page's risk line (profileview.js PFV_LIB_HOST_RISK) above the ticks.
+function syncPfLibHost() {
+  const el = $("pf-lib-host");
+  el.hidden = segValue($("pf-runtime")) !== "host";
+  el.textContent = el.hidden ? "" : PFV_LIB_HOST_RISK;
+}
+// syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template, like Tokens and
+// Websites; on Host the entries that are not skills can't be newly ticked (#485). Each ticked
 // MCP row shows what stops it from loading as the form stands now, and its token ticks (drawLibTokens).
 function syncLibBlock() {
+  syncPfLibHost();
+  const onHost = !$("pf-lib-host").hidden;
+  for (const h of pfLibHeads) h.el.textContent = onHost && h.kind !== "skill" ? PFL_GROUP_BOX_ONLY(h.title) : h.title;
   const view = profiles.find((x) => x.name === selectedProfileName()) || null;
   const off = editorState(view).locked;
   const base = pfLibBase();
   for (const r of pfLibRows) {
-    r.cb.classList.toggle("off", off);
-    r.cb.disabled = off;
     const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
+    const boxOnly = onHost && r.kind !== "skill";
+    const closed = off || (boxOnly && !pick && !pfLibStored.some((q) => q.kind === r.kind && q.name === r.name));
+    r.cb.classList.toggle("off", closed);
+    r.cb.disabled = closed;
     let want = [];
     const muted = new Set(); // the lines that wait for something on their own (an install)
     const words = (probs) => probs.map((q) => {
@@ -5955,6 +5974,7 @@ function syncLibBlock() {
     }).filter((t) => t !== "");
     let group = null;
     if (pick && r.fixed) want = [r.fixed];
+    else if (boxOnly) want = [];
     else if (pick && r.entry && (r.entry.kind === "mcp" || r.entry.kind === "plugin")) {
       // A plugin has only the Websites line of each remote server's host (libProblems), in the same words, and no token ticks.
       const draft = Object.assign({ tokens_chosen: pick.tokens || [] }, base);
@@ -6339,7 +6359,7 @@ function syncEditorActions() {
     f.disabled = aws.disabled;
   }
   // Last but one: the lock loop above re-enabled every radio, and this is the pass that
-  // knows the tier, the instance and the lock together. (It also closes the Library block for a project that is not on Box: syncLibBlock.)
+  // knows the tier, the instance and the lock together. (On Host it also closes the Library entries that are not skills: syncLibBlock.)
   syncPfMode();
   // Last: the keep-websites question decides whether Save is on screen (its two buttons are the save while it lists websites).
   paintPfKeep();
@@ -6381,7 +6401,7 @@ function syncPfMode() {
   const ghBinding = ghBindingFromForm({ owners: readGhRows(), permissions: readGhPerms() });
   $("pf-copy-gh").hidden = st.copyDisabled || !wmNeedsGitHubHint(mode, ghBinding, readStTicked(), stEntries);
   pfDeskLock(view); // after the radios above: Desk's work mode stays fixed
-  syncLibBlock(); // after syncEditorActions' lock loop re-enabled every checkbox: the Library block is off for a non-box project
+  syncLibBlock(); // after syncEditorActions' lock loop re-enabled every checkbox: on Host only the Library's skills can be newly ticked
 }
 // pfDeskLock: the built-in Desk (#397) is editable but for the fields it fixes: their controls are disabled and #pf-lock says so.
 // Last in every pass that re-enables controls (syncEditorActions, syncPfMode).
@@ -7750,7 +7770,7 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    showToast((opts.resume === true ? "Resumed" : mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
+    showToast((opts.resume === true ? "Resumed" : mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops, s.runtime) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
       { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }

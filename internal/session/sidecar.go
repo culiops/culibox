@@ -129,6 +129,9 @@ type sessionMeta struct {
 	// kept so the UI still says so after a daemon restart. Records from before
 	// A3 lack it and read as none.
 	BundleDrops []bundle.Drop `json:"bundle_drops,omitempty"`
+	// LibrarySkills is Info.LibrarySkills. Records from before lack it and read as
+	// none.
+	LibrarySkills []LibrarySkill `json:"library_skills,omitempty"`
 	// HostDropped is what a host session runs without (Info.HostDropped), kept
 	// so the card still says so after a daemon restart. Records from before
 	// lack it and read as none.

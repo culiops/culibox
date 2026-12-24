@@ -195,7 +195,7 @@ func (m *Manager) launchFacts(spec launcher.SpawnSpec) (LaunchFacts, error) {
 		if acct.IsDefault || acct.InheritPersonal {
 			add(reach.Item{Kind: reach.Personal, Name: reach.Account, Digest: reach.Digest()})
 		}
-		f.Reach = reach.Of(append(items, bindingItems(bs, apps)...))
+		f.Reach = reach.Of(append(append(items, bindingItems(bs, apps)...), m.hostSkillItems(spec)...))
 		return f, nil
 	}
 

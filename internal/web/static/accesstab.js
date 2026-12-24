@@ -346,6 +346,11 @@ function accContainment(c, s) {
     if (c.dropped) nodes.push(accEl("div", "t-md mcp-rest", c.dropped.v));
     kv("Left out of the box", nodes, "", true);
   } else if (c.dropped) kv("Left out of the box", c.dropped.v);
+  // #485: a Host session's Library skills by their call names, then what it did not get and why.
+  if (c.library) {
+    if (c.library.skills.length) kv("Library skills", [accEl("span", "mono t-sm", c.library.skills.join(", "))]);
+    if (c.library.lines.length) kv("Not loaded from the library", [accMCPLines({ lines: c.library.lines, note: "" }, "", {})], "", true);
+  }
   if (c.shadowed) kv("Tools", c.shadowed.v); // tool_shadow: in the box, so not under "Left out"
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);
   if (c.hostOwnLogin) kv(c.hostOwnLogin.k, c.hostOwnLogin.v);

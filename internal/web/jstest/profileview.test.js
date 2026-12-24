@@ -989,3 +989,39 @@ test("Folder: the server's next step replaces the 'can't start until' tail, and 
   assert.strictEqual(daemon("run `culibox doctor` for details", dn)[3], "Sessions of this project may fail to start.");
 });
 
+
+// #485: on Host a project's Library skills load; the other kinds reach box sessions only. The words are typed here, not read from the code.
+const RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+const HOST_PICKS = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }, { kind: "plugin", name: "deploy-tools" },
+  { kind: "folder", name: "scripts" }, { kind: "tool", name: "jq" }];
+const hostLib = (over, view) => byId(pfvReadView(hostIn(Object.assign({ view: { ...hostView, ...view }, library: { entries: [], tokens: [] } }, over))), "library");
+
+test("a Host project's Library block is the box block with an Edit, the risk line, and box sessions only beside every kind but Skills", () => withHome(() => {
+  const b = hostLib({ doc: { ...hostDoc, library: HOST_PICKS } });
+  assert.deepStrictEqual([b.id, b.label, b.edit, b.risk], ["library", "Library", true, RISK]);
+  assert.deepStrictEqual(b.rows.map((r) => [r.kind, r.line, r.note || ""]), [
+    ["MCP", "grafana: grafana", "box sessions only"],
+    ["Skills", "pre-flight", ""],
+    ["Plugins", "deploy-tools", "box sessions only"],
+    ["Program folders", "scripts", "box sessions only"],
+    ["Tools", "jq", "box sessions only"],
+  ]);
+  const none = hostLib();
+  assert.deepStrictEqual([none.lines, none.rows, none.risk], [["Nothing turned on"], [], RISK]);
+  // Without the library's inputs there is no Library block, as on a box project.
+  assert.ok(!hostLib({ library: undefined }));
+}));
+
+test("on Host only a skill can need attention: nothing else is going to load", () => withHome(() => {
+  const entries = [{ name: "docs-kb", kind: "mcp", source: { type: "url", url: "https://mcp.example-kb.com/mcp", host: "mcp.example-kb.com" } }];
+  const picks = [{ kind: "mcp", name: "docs-kb" }, { kind: "mcp", name: "gone-server" }, { kind: "plugin", name: "gone-plugin" }, { kind: "skill", name: "gone-skill" }];
+  const b = hostLib({ doc: { ...hostDoc, library: picks }, library: { entries, tokens: [] } });
+  assert.deepStrictEqual(b.rows.map((r) => [r.kind, r.attn]), [["MCP", ""], ["Skills", "1 needs attention"], ["Plugins", ""]]);
+}));
+
+test("a box project's block has no risk line and no box sessions only; Desk on Host has both", () => withHome(() => {
+  const desk = { ...hostView, name: "desk", desk: true, source: "builtin", editable: true };
+  assert.strictEqual(byId(pfvReadView(hostIn({ view: desk, doc: { ...hostDoc, name: "desk" }, library: { entries: [], tokens: [] } })), "library").risk, RISK);
+  const box = byId(pfvReadView(awsIn({ view: awsOpsView, library: { entries: [], tokens: [] } })), "library");
+  assert.deepStrictEqual([box.lines, box.edit, "risk" in box], [["Nothing turned on"], true, false]);
+}));

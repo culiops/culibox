@@ -2,7 +2,7 @@
 // Library 1a: what a person reads in the Library screens is sentence case and in the product's words, and the Library scripts
 // work as the browser runs them (classic scripts in one global scope, no require, no module).
 //   (a) every user-visible literal of librarymodel.js, librarypage.js, libraryupdates.js, pfv-library.js, the Library text of index.html and the Library
-//       strings added to accessmodel.js, spawnpreview.js and profileform.js is sentence case;
+//       strings added to accessmodel.js, spawnpreview.js and profileview.js is sentence case;
 //   (b) none says "profile" (vocab-sweep.test.js scans these files too) or an old network word (websites-words.test.js);
 //   (c) the scripts run in one vm context in index.html order with no require/module and the model functions throw no ReferenceError;
 //   (d) the specificity list of phone-handback-css.test.js holds the Library's link selectors.
@@ -30,9 +30,9 @@ function literals(src) {
 // A literal is shown to a person when it holds a space or opens with a capital: the rest is a class name, a tag, a key or a path.
 const shown = (s) => /[A-Za-z]/.test(s) && !/^\/api\//.test(s) && !/^https?:\/\//.test(s) && (/\s/.test(s) || /^[A-Z]/.test(s));
 
-// Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name) and Code (Claude Code, slice 2: "Claude Code plugin"). "Library" is not one: the
+// Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name) and Code (Claude Code, slice 2: "Claude Code plugin"), and Host (the tier, #485). "Library" is not one: the
 // design's words say "the library" in lowercase mid-sentence, and the block or tab name only ever opens a line.
-const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps", "Google", "Cloud", "Linux", "MB"]);
+const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites", "Apps", "Google", "Cloud", "Linux", "MB", "Host"]);
 
 // capitalised: the words of a literal that are capitalised where a sentence does not start. A segment starts at the literal's start and
 // after ". ", "? ", "! ", an em dash or the middle dot the row values use ("MCP grafana · Skills pre-flight").
@@ -78,10 +78,12 @@ const FIXED_WORDS = new Set([
   ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
   // A server's gone tool, in the words of the server side's left-out line ("your Library").
   " is no longer in your Library.",
+  // #485: the line of a skill the agent cannot take, in the words the server side's own line has (the design's section 4).
+  "this agent cannot take Library skills",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
-const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own|no longer come|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i, "accounts.js": /library|claude\.md/i };
+const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own|no longer come|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileview.js": /library|nothing turned on|contains a skill/i, "accounts.js": /library|claude\.md/i };
 
 function checked() {
   const out = [];

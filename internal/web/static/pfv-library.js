@@ -10,6 +10,10 @@
 // The editor registers with profilepage.js (pfvRegisterEditor), so this file loads after it; what a save writes is profileedit.js's
 // (PFE_MERGE.library).
 //
+// On a Host project (#485) only skills load. The block always shows profileview.js' PFV_LIB_HOST_RISK; every other group is headed
+// "box sessions only", its ticks can't be newly taken, and one that is on stays on until the user unticks it, with no problem line,
+// token tick or Install under it.
+//
 // Values of the editor (rec.values): { picks: [{kind, name, tokens?}] }, the project's library list as it would be saved. A tick adds a
 // pick with no tokens (a choice is made, never guessed: libProblems says "Choose which ones it uses." until it is, and the page never
 // ticks a token by itself), an untick takes the pick and its tokens away.
@@ -28,6 +32,9 @@
 const PFL_SAVE_FIRST = "Save or discard the library change first";
 const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
+// #485: a group's label on Host, and why one of its ticks can't be taken there.
+const PFL_GROUP_BOX_ONLY = (title) => title + " (" + PFV_LIB_BOX_SESSIONS + ")";
+const PFL_BOX_ONLY_REASON = "Box sessions only";
 // P1: the third group, after Skills.
 const PFL_PLUGIN_GROUP = "Plugins";
 // The most folders one project may turn on: config.MaxLibraryFolders (a test holds the two together).
@@ -161,16 +168,25 @@ function pflInput() {
   return { entries: pflEntries(), tokens: tokens.filter((t) => t && typeof t === "object").map((t) => ({ name: t.name, provider: t.provider, label: t.label, prod: t.prod === true, hosts: t.hosts })) };
 }
 
+// pflRisk: the line a Host project's block always shows (#485).
+const pflRisk = () => pfvMk("p", "pfv-hint lib-risk", PFV_LIB_HOST_RISK);
+
 // pflDrawRead: the read view's body: a row per kind (MCP, Skills, Plugins), the amber count under the MCP names (a plugin's under its own);
-// with nothing on, the one line.
+// with nothing on, the one line. On Host the risk line is first, and a row of another kind than Skills says it is for box sessions.
 function pflDrawRead(b, known) {
-  if (!b.rows.length) return pfvDrawBody(b, known);
+  if (!b.rows.length) {
+    const body = pfvDrawBody(b, known);
+    if (b.risk) body.replaceChildren(pflRisk(), ...body.children);
+    return body;
+  }
   const body = pfvMk("div", "pfv-body");
+  if (b.risk) body.append(pflRisk());
   const rows = pfvMk("div", "pfv-arows");
   for (const r of b.rows) {
     const row = pfvMk("div", "pfv-arow");
     const vals = pfvMk("div", "pfv-av");
     vals.append(pfvMk("p", "pfv-aval", r.line));
+    if (r.note) vals.append(pfvMk("p", "pfv-hint lib-only", r.note));
     if (r.attn) vals.append(pfvMk("p", "lib-attn", r.attn));
     row.append(pfvMk("span", "pfv-ak", r.kind), vals);
     rows.append(row);
@@ -190,10 +206,15 @@ function pflValues(c) {
 
 const pflPickOf = (rec, e) => rec.values.picks.find((p) => p.kind === e.kind && p.name === e.name) || null;
 
-// pflTick: tick or untick an entry. A new pick has no tokens.
-function pflTick(rec, e, on) {
+// pflBoxOnly: nothing of this entry loads in the sessions the project opens on (#485: on Host only skills do).
+const pflBoxOnly = (c, e) => c.tier === "host" && e.kind !== "skill";
+const pflStored = (c, e) => pfvLibPicks(c.doc.library).find((q) => q.kind === e.kind && q.name === e.name) || null;
+
+// pflTick: tick or untick an entry. A new pick has no tokens; `was` is a stored pick that goes back on as it was (Host, where its
+// tokens can't be chosen again).
+function pflTick(rec, e, on, was) {
   const rest = rec.values.picks.filter((p) => !(p.kind === e.kind && p.name === e.name));
-  rec.values.picks = on ? rest.concat([{ kind: e.kind, name: e.name }]) : rest;
+  rec.values.picks = on ? rest.concat([was || { kind: e.kind, name: e.name }]) : rest;
   // A folder tick is what fixes "too many" and an overlap (pflRefusal), so those refusals are stale now, the overlap's index too.
   if (e.kind === "folder") rec.ferrs = rec.ferrs.filter((x) => x.field !== "library" && !PFL_OVERLAP.test(x.text));
 }
@@ -371,7 +392,20 @@ function pflEntry(rec, c, e, row, off) {
   const cb = pfvMk("input");
   cb.type = "checkbox";
   cb.checked = pick !== null;
-  cb.onchange = () => { pflTick(rec, e, cb.checked); pfvChanged(rec, key); };
+  const boxOnly = pflBoxOnly(c, e);
+  const was = boxOnly ? pflStored(c, e) : null;
+  // Newly ticking is what Host refuses: one that is on, or stored, can be unticked and ticked again.
+  const closed = boxOnly && pick === null && was === null;
+  if (closed) {
+    setDisabledReason(cb, true, PFL_BOX_ONLY_REASON, true);
+    lab.classList.add("pfv-off");
+  }
+  cb.onchange = () => {
+    // aria-disabled does not stop a browser from toggling the box: it goes back.
+    if (closed) { cb.checked = false; return; }
+    pflTick(rec, e, cb.checked, was);
+    pfvChanged(rec, key);
+  };
   pfvReg(rec, key, cb);
   const t = pfvMk("span", "pfv-check-t");
   t.append(pfvMk("span", "pfv-nm", e.name));
@@ -383,6 +417,7 @@ function pflEntry(rec, c, e, row, off) {
   }
   lab.append(cb, t);
   ent.append(lab);
+  if (boxOnly) return ent;
   if (pick !== null && e.kind === "folder") pflFolderNeed(ent, e, off);
   if (pick !== null && e.kind === "tool") pflToolNeed(rec, ent, e);
   if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
@@ -440,7 +475,7 @@ function pflGroup(rec, c, kind, title, entries, off) {
   const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, words[kind] ? words[kind](r) : r]));
   const out = pfvMk("div", "lib-list");
   out.append(...list.filter((e) => rows.has(e.name)).map((e) => pflEntry(rec, c, e, rows.get(e.name), off)), ...gone.map((p) => pflGone(rec, p)));
-  return [pfvMk("p", "lib-grp", title), out];
+  return [pfvMk("p", "lib-grp", c.tier === "host" && kind !== "skill" ? PFL_GROUP_BOX_ONLY(title) : title), out];
 }
 
 // pflRefusal: a refusal that a folder tick fixes is said under the folders, with the focus on a ticked one: more folders than a
@@ -463,12 +498,13 @@ function pflRefusal(rec, c) {
 
 function pflDraw(rec, c) {
   const all = pflEntries();
-  if (!all.length) return [pflErr ? pfvMk("p", "pfv-ferr", PFL_LOAD_FAIL(pflErr)) : pfvMk("p", "pfv-hint", PFL_LOADING)];
+  const risk = c.tier === "host" ? [pflRisk()] : [];
+  if (!all.length) return [...risk, pflErr ? pfvMk("p", "pfv-ferr", PFL_LOAD_FAIL(pflErr)) : pfvMk("p", "pfv-hint", PFL_LOADING)];
   const entries = all.filter((e) => e && typeof e === "object" && e.every_box !== true && typeof e.name === "string");
   pflWatch();
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
-  return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
+  return [...risk, ...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off),
     ...pflGroup(rec, c, "folder", LIBF_KIND, entries, off), ...pflRefusal(rec, c), ...pflGroup(rec, c, "tool", LIBT_KIND, entries, off)];
 }
 
@@ -493,6 +529,6 @@ pfvRegisterEditor("library", {
   restored: () => { pflLoad(true); },
   // The order of the picks is not a change.
   settled: (v) => ({ picks: pfvSortPicks(v.picks) }),
-  // true: the page's own new-box line.
-  note: (rec, c) => (pflMountsChanged(rec, c) ? true : PFL_NOTE),
+  // true: the page's own new-box line. A Host session mounts nothing.
+  note: (rec, c) => (c.tier !== "host" && pflMountsChanged(rec, c) ? true : PFL_NOTE),
 });

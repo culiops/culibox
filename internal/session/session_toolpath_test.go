@@ -399,7 +399,12 @@ func TestSpawnHostTierIgnoresFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
-	if n := r.tools.checks(); n != 0 || len(r.tools.holds()) != 0 || len(s.Info().BundleDrops) != 0 {
+	for _, d := range s.Info().BundleDrops { // each entry says that it works in a box only (#485)
+		if d.Code != bundle.CodeNeedsBox {
+			t.Errorf("says %+v", d)
+		}
+	}
+	if n := r.tools.checks(); n != 0 || len(r.tools.holds()) != 0 || len(s.Info().BundleDrops) != 3 {
 		t.Errorf("a host spawn made %d checks, holds %v, says %v", n, r.tools.holds(), s.Info().BundleDrops)
 	}
 }

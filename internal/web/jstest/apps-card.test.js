@@ -232,7 +232,7 @@ test("a project with an app: the Apps block after Library, read-only (no Edit), 
 
 test("a host project gets the block too: app steps run in boxes whatever the project's runtime", async () => {
   const t = await show({ profiles: [row({ runtime: "host" })], docs: { "infra-prod": doc({ runtime: "host" }) }, appsList: list(card()) });
-  assert.deepStrictEqual(ids(t), ["folder", "access", "apps", "login", "more"]);
+  assert.deepStrictEqual(ids(t), ["folder", "access", "library", "apps", "login", "more"]); // library: a Host project has the block too (#485)
 });
 
 test("apps unavailable: the block says so in the server's words", async () => {

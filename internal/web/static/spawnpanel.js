@@ -490,12 +490,13 @@ function spawnMCPFetch(p, account) {
   return null;
 }
 
-// The Library preview of a Box start: what the project's Library picks add to the session and what they leave out, as
+// The Library preview of a start: what the project's Library picks add to the session and what they leave out, as
 // GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
 // {mcp, skills, plugins, folders, tools, left_out}, once the reply for `key` is in. A read still unanswered after PENDING_DELAY_MS (pending.js)
 // marks its pair `slow`, and only then does the box say the library is being read: most reads answer sooner, and must show nothing. A failed or
 // malformed read is asked once more at once, and then `failed` says it could not be read; Start is never touched. `retried` holds the pairs
-// asked again, `seq` voids stale replies.
+// asked again, `seq` voids stale replies. A Host start asks with tier=host (#485): its pair is its own, and its rows are marked tier
+// "host", so neither tier's answer is ever drawn for the other.
 const spawnLib = { key: "", rows: null, failed: false, slow: "", timer: 0, retried: [], seq: 0, closed: false };
 
 // spawnLibReset: a fresh open of the dialog forgets the last answer.
@@ -525,12 +526,14 @@ function spawnLibHookClose() {
   spawnLibCloseHooked = true;
 }
 
-// spawnLibFetch: the preview known now for the project and account on screen, or null while there is none. The URL and the rules
+// spawnLibFetch: the preview known now for the project, account and tier on screen, or null while there is none. The URL and the rules
 // are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure. The retry does not
 // wait for a change in the form: a slow disk or a busy Docker may answer the second time, and the folders would else go unsaid.
-function spawnLibFetch(p, account) {
+function spawnLibFetch(p, account, tier) {
   if (spawnLib.closed) return null;
-  const key = p.name + "\u0000" + account;
+  const host = tier === "host";
+  const key = p.name + "\u0000" + account + (host ? "\u0000host" : "");
+  const query = [account ? "account=" + encodeURIComponent(account) : "", host ? "tier=host" : ""].filter(Boolean).join("&");
   if (spawnLib.key === key) return spawnLib.rows;
   spawnLib.key = key;
   spawnLib.rows = null;
@@ -552,7 +555,7 @@ function spawnLibFetch(p, account) {
   (async () => {
     let v = null;
     try {
-      v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(limit) });
+      v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (query ? "?" + query : ""), { signal: deadlineSignal(limit) });
     } catch (_) { /* no answer: handled as a malformed one */ }
     if (spawnLib.seq !== seq || spawnLib.key !== key) return;
     clearTimeout(spawnLib.timer);
@@ -570,6 +573,7 @@ function spawnLibFetch(p, account) {
     spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], folders: Array.isArray(v.folders) ? v.folders : [], tools: Array.isArray(v.tools) ? v.tools : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
       // Library slice 2 Part B (Q6): the account's own items its boxes no longer get, {skills, mcp, plugins}; absent for an account the record does not name.
       not_carried: v.not_carried && typeof v.not_carried === "object" ? v.not_carried : null };
+    if (host) Object.assign(spawnLib.rows, { tier: "host", skill_calls: v.skill_calls && typeof v.skill_calls === "object" ? v.skill_calls : {} });
     renderSpawnReach();
   })();
   return null;
@@ -618,9 +622,11 @@ function renderSpawnReach() {
   // p is always a saved project: tierPlannedProfile answers only one in the list, so a Start that makes a project asks for the Template it copies.
   const mcpToday = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
   // A Box start also asks which Library entries the project adds and which it leaves out (any project, bound or not); the
-  // left-out ones join the MCP row's lines.
-  const library = tier !== "host" ? spawnLibFetch(p, acct) : null;
-  const mcpRows = reachLeftOut(mcpToday, library);
+  // left-out ones join the MCP row's lines. A Host start asks only for a project that turns an entry on (#485), and says all of it
+  // under the Library row.
+  const asksLibrary = tier !== "host" || reachHasLibrary(p);
+  const library = asksLibrary ? spawnLibFetch(p, acct, tier) : null;
+  const mcpRows = tier === "host" ? null : reachLeftOut(mcpToday, library);
   const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
@@ -628,7 +634,7 @@ function renderSpawnReach() {
     tier,
     mcpRows,
     library,
-    libraryState: library || tier === "host" ? "" : spawnLib.failed ? "failed" : spawnLib.slow && spawnLib.slow === spawnLib.key ? "waiting" : "",
+    libraryState: library || !asksLibrary ? "" : spawnLib.failed ? "failed" : spawnLib.slow && spawnLib.slow === spawnLib.key ? "waiting" : "",
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),

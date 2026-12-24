@@ -39,6 +39,64 @@ type Layout struct {
 	// (a relative slash path). Both are the agent's own convention (design §18).
 	LibraryPluginFlags func(dir string) []string
 	LibraryPlugins     string
+	// HostSkills is where the agent keeps the user's setup in a Host session, and
+	// how a skill is called there; nil for an agent that takes none.
+	HostSkills *HostSkills
+	// LibrarySkillsHostFlags points the agent of a Host session at the skills
+	// plugin's own folder (pluginDir, a host path), beside the user's own setup.
+	// The folder of plugins that holds it is never named on Host: an agent may
+	// watch such a folder and load whatever is dropped in it (#485).
+	// LibraryHostRefuses is what a skill may not hold there, and
+	// LibrarySkillsOff whether the agent would leave the plugin off in a run, and
+	// where that is said. An agent takes Library skills on Host only with the
+	// first two (TakesHostLibrarySkills).
+	LibrarySkillsHostFlags func(pluginDir string) []string
+	LibraryHostRefuses     *HostRefusals
+	LibrarySkillsOff       func(HostRun) (where string, off bool)
+}
+
+// HostRun is what is known of a Host run for LibrarySkillsOff. "" ConfigDir or
+// Cwd: not known, and nothing is read there. Env is the run's environment, by
+// name; nil: not known.
+type HostRun struct {
+	ConfigDir, Cwd string
+	Args           []string
+	Env            func(name string) string
+}
+
+// HostRefusals is what lets a skill act without the agent deciding to, in the
+// agent's own convention: the header keys that do, and the form of a command in
+// the text that runs when the skill loads. In a box the box holds it; on Host
+// nothing would.
+type HostRefusals struct {
+	HeaderKeys []string
+	// ArgumentNames is the header key that names a skill's own placeholders, and
+	// Inline gets those names, plain words only: a placeholder can hide a command.
+	// It says what lets the text act (HostActs…), "" for nothing.
+	ArgumentNames string
+	Inline        func(text []byte, names []string) string
+}
+
+// HostSkills says how a skill is called on Host, and where the agent keeps its
+// setup: in the folder the variable ConfigEnv names, else in HomeDir under HOME.
+type HostSkills struct {
+	ConfigEnv, HomeDir string
+	CallAs             func(name string) string
+}
+
+// ConfigDir is the folder an agent started with env keeps its setup in; "" when
+// env does not tell it (no absolute path).
+func (h HostSkills) ConfigDir(env map[string]string) string {
+	cfg := env[h.ConfigEnv]
+	if cfg == "" {
+		if home := env["HOME"]; filepath.IsAbs(home) {
+			cfg = filepath.Join(home, h.HomeDir)
+		}
+	}
+	if !filepath.IsAbs(cfg) {
+		return ""
+	}
+	return cfg
 }
 
 // BoxBundleDir is where the bundle itself is mounted inside the box. The flags
@@ -107,6 +165,16 @@ var layouts = []Layout{
 		// never last before a positional: Build puts "--" first.
 		LibraryPluginFlags: func(dir string) []string { return []string{"--plugin-dir", dir} },
 		LibraryPlugins:     "plugins",
+		HostSkills: &HostSkills{
+			ConfigEnv: "CLAUDE_CONFIG_DIR", HomeDir: ".claude",
+			CallAs: func(name string) string { return "/" + name },
+		},
+		// Measured on claude 2.1.354 (#485): the plugin's own folder is read at the
+		// start and not watched, and the user's skills, plugins, hooks and MCP
+		// servers stay.
+		LibrarySkillsHostFlags: func(pluginDir string) []string { return []string{"--plugin-dir", pluginDir} },
+		LibraryHostRefuses:     &HostRefusals{HeaderKeys: []string{"hooks", "allowed-tools"}, ArgumentNames: "arguments", Inline: claudeInlineCommand},
+		LibrarySkillsOff:       claudeSkillsPluginOff,
 	},
 }
 
@@ -141,6 +209,25 @@ func (l Layout) MountsFor(dir, home string, exists func(string) bool) []Mount {
 func (l Layout) TakesLibrarySkills() bool {
 	return l.LibrarySkillsPlugin != "" && l.LibrarySkills != "" && l.LibrarySkillsManifest != nil &&
 		l.LibrarySkillAs != nil && l.LibraryPluginFlags != nil && l.LibraryPlugins != ""
+}
+
+// TakesHostLibrarySkills reports whether a Host session of the agent takes
+// Library skills.
+func (l Layout) TakesHostLibrarySkills() bool {
+	return l.TakesLibrarySkills() && l.LibrarySkillsHostFlags != nil && l.LibraryHostRefuses != nil && l.LibraryHostRefuses.Inline != nil
+}
+
+// LibrarySkillCall is what to type for a Library skill, the full name: it stays
+// right when the user has a skill of that name too. "" for an agent that takes
+// no Library skills.
+func (l Layout) LibrarySkillCall(name string) string {
+	if l.LibrarySkillAs == nil {
+		return ""
+	}
+	if l.HostSkills == nil || l.HostSkills.CallAs == nil {
+		return l.LibrarySkillAs(name)
+	}
+	return l.HostSkills.CallAs(l.LibrarySkillAs(name))
 }
 
 // LibrarySkillsDir is where, under a session's Library folder, the skills are

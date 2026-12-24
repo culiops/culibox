@@ -286,7 +286,7 @@ test("settingsHeadSpec('library') is the design's copy, and its action runs libp
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("library", {}), {
     title: "Library",
-    desc: "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.",
+    desc: "MCP servers, skills, plugins and programs for your agent. Each project turns on the ones it needs. On Host, only skills load.",
     action: { id: "set-act-library", label: "Add" }, // one Add (UI simplify slice E)
     more: [], // "from this machine" is in its menu, where the server wires it (library-host.test.js)
   });

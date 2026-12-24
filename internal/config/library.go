@@ -110,16 +110,14 @@ type LibraryGrant struct {
 	Added  time.Time `json:"added"`
 }
 
-// validateLibrary checks a profile's library list on its own: boxed only (the
-// same rule validateTokens applies), a bounded count, a known kind, a
+// validateLibrary checks a profile's library list on its own, the same on every
+// tier: the list is the project's and stays when the project moves (#485), and a
+// Host session loads its skills and names the rest. It wants a bounded count, a known kind, a
 // well-formed and unique name, and a token only on an MCP server. Whether the
 // entries exist is CheckLibrary's question.
 func validateLibrary(a AgentConfig) error {
 	if len(a.Library) == 0 {
 		return nil
-	}
-	if a.Runtime != RuntimeBox {
-		return WithField("library", errors.New("library requires runtime: box (set it explicitly)"))
 	}
 	if len(a.Library) > MaxLibraryPicks {
 		return WithField("library", fmt.Errorf("library: at most %d entries, got %d", MaxLibraryPicks, len(a.Library)))

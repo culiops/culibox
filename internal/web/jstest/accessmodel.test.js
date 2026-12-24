@@ -1195,3 +1195,51 @@ test("mcpLineText / mcpLeftOutLines (#460): a token_kind left-out is worded by t
   const { dropsRow } = require("../static/steerrail.js");
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "atlassian", code: "token_kind", provider: "Atlassian", reason }] }).v, "atlassian \u2014 " + reason, "the session's start note");
 });
+
+// ---- #485: Library skills on Host ------------------------------------------------------------------------------------------
+test("#485: the words of each code a Library entry is left out with", () => {
+  const say = (code, reason) => mcpLineText({ name: "pf", code, reason });
+  assert.strictEqual(say("copy_changed"), "pf \u2014 its stored copy changed. Remove it and add it again");
+  assert.strictEqual(say("acts_alone", "an inline command"), "pf \u2014 it can run commands without the agent deciding to (an inline command). Start in a box to use it");
+  assert.strictEqual(say("acts_alone"), "pf \u2014 it can run commands without the agent deciding to. Start in a box to use it");
+  assert.strictEqual(say("needs_box"), "pf \u2014 works in box sessions only");
+  assert.strictEqual(say("agent_no_skills"), "pf \u2014 this agent cannot take Library skills");
+  assert.strictEqual(say("turned_off", "your settings.json"), "pf \u2014 turned off in your settings.json");
+  assert.strictEqual(say("turned_off"), "pf \u2014 turned off in the agent's settings");
+  assert.strictEqual(say("copy_failed"), "pf \u2014 CuliBox could not make its copy. Try again; the log has the cause");
+  assert.strictEqual(say("something_new", "its own words"), "pf \u2014 its own words");
+});
+
+const HOST_DROPS = [
+  { kind: "skill", name: "x", entry: "x", code: "acts_alone", reason: "allowed-tools" },
+  { kind: "skill", name: "y", entry: "y", code: "needs_box" },
+  { kind: "mcp", name: "grafana", entry: "grafana", code: "needs_box" },
+  { kind: "tool", name: "grafana", entry: "grafana", code: "needs_box" },
+];
+
+test("#485: a Host session's Library is its call names, then what was left out; box-only names are one line, each once", () => {
+  const s = sess({ agent: "work", runtime: "host", library_skills: [{ name: "pdf", call: "/lib-x:pdf" }, { name: "docx" }, null], bundle_drops: HOST_DROPS });
+  const c = accessModel({ session: s, nowMs: NOW }).containment;
+  assert.deepStrictEqual(c.library.skills, ["/lib-x:pdf", "docx"]);
+  assert.deepStrictEqual(c.library.lines.map((l) => l.text), [
+    "x \u2014 it can run commands without the agent deciding to (allowed-tools). Start in a box to use it",
+    "Box sessions only: y, grafana",
+  ]);
+  assert.strictEqual(c.dropped, null, "a Library drop is not said a second time as the box's");
+});
+
+test("#485: a Host session's other drops keep their old row; with no Library it has none", () => {
+  const other = { kind: "mcp", name: "local-stdio", reason: "command x was not found on this session's PATH" };
+  const c = accessModel({ session: sess({ agent: "work", runtime: "host", bundle_drops: [other].concat(HOST_DROPS.slice(0, 1)) }), nowMs: NOW }).containment;
+  assert.strictEqual(c.dropped.v, "local-stdio \u2014 command x was not found on this session's PATH");
+  assert.strictEqual(c.library.lines.length, 1);
+  const none = accessModel({ session: sess({ agent: "work", runtime: "host", bundle_drops: [other] }), nowMs: NOW }).containment;
+  assert.strictEqual(none.library, null);
+});
+
+test("#485: a box session has no Library row of its own", () => {
+  const s = sess({ agent: "work", library_skills: [{ name: "pdf", call: "/lib-x:pdf" }], bundle_drops: [{ kind: "skill", name: "pf", entry: "pf", code: "not_in_library" }] });
+  const c = accessModel({ session: s, nowMs: NOW }).containment;
+  assert.strictEqual(c.library, null);
+  assert.strictEqual(c.dropped.v, "pf \u2014 is not in the library");
+});

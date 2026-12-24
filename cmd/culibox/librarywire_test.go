@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
@@ -362,7 +364,8 @@ func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ str
 	f.picks, f.bs, f.broker, f.pluginsAt, f.tools = p, bs, broker, pluginsAt, tools
 	return f.set
 }
-func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
+func (f *fakeLibHooks) Sessions() library.Sessions         { return library.Sessions{} }
+func (f *fakeLibHooks) HostSessions() library.HostSessions { return library.HostSessions{} }
 
 // The preview resolves the project's picks with its draft bindings and whether
 // the broker runs; with the bundle off its source is a nil interface.
@@ -641,5 +644,122 @@ func TestRecordLibraryNotCarriedAtStart(t *testing.T) {
 	}
 	if len(logs) != 1 {
 		t.Fatalf("logs = %q", logs)
+	}
+}
+
+// The Host sessions' folder is the real hooks' own, beside the boxes' one, and the
+// macOS box VM is never handed it (#485).
+func TestLibraryHostSessionsFolder(t *testing.T) {
+	state := t.TempDir()
+	boxes := library.Sessions{Root: filepath.Join(state, "library-sessions")}
+	h := newLibraryHooks(nil, boxes, nil, nil)
+	want := filepath.Join(state, "library-host-sessions")
+	if got := h.HostSessions().Root; got != want {
+		t.Fatalf("root %q, want %q", got, want)
+	}
+	for _, m := range boxvm.DataMounts(state) {
+		if m.Location == want || strings.HasPrefix(want, m.Location+"/") {
+			t.Fatalf("the VM shares %s, which shows the Host copies", m.Location)
+		}
+	}
+}
+
+func TestSweepLibraryHostNeedsToKnowWhatRuns(t *testing.T) {
+	hs := library.HostSessions{Root: filepath.Join(t.TempDir(), "library-host-sessions")}
+	for _, id := range []string{"p-1", "p-2"} {
+		if err := os.MkdirAll(filepath.Join(hs.Root, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() (names []string) {
+		ents, err := os.ReadDir(hs.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	if err := sweepLibraryHost(hs, nil, false); err != nil || len(left()) != 2 {
+		t.Fatalf("nobody knew what runs: %v, left %v", err, left())
+	}
+	if err := sweepLibraryHost(hs, map[string]bool{"p-1": true}, true); err != nil || !slices.Equal(left(), []string{"p-1"}) {
+		t.Fatalf("one runs: %v, left %v", err, left())
+	}
+}
+
+func TestLibraryHostPreviewReadsTheRightFolders(t *testing.T) {
+	home, cwd, acctDir, other := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	src := filepath.Join(t.TempDir(), "files")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: notes\n---\nGo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := library.BuildInventory(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := &fakeLibHooks{set: library.SessionSet{Skills: []library.SkillCopy{{Name: "notes", Dir: src, Inventory: &inv}}}}
+	p := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: "skill", Name: "notes"}}}
+	off := func(dir string) (undo func()) {
+		f := filepath.Join(dir, "settings.json")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(`{"enabledPlugins": {"culibox-library@inline": false}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = os.Remove(f) }
+	}
+	def, named := account.Resolved{IsDefault: true, ConfigDir: "/not/read"}, account.Resolved{ConfigDir: acctDir}
+	ask := func(acct account.Resolved, p config.AgentConfig, defaultCwd string) string {
+		pv := libraryHostPreviewFunc(hooks, nil, defaultCwd)(acct, p)
+		if len(pv.Skills) == 1 && len(pv.LeftOut) == 0 {
+			return "loads"
+		}
+		if len(pv.LeftOut) == 1 {
+			return pv.LeftOut[0].Reason
+		}
+		t.Fatalf("preview %+v", pv)
+		return ""
+	}
+	if got := ask(def, p, cwd); got != "loads" {
+		t.Fatalf("nothing off: %q", got)
+	}
+	undo := off(filepath.Join(home, ".claude"))
+	if a, b := ask(def, p, cwd), ask(named, p, cwd); a != "your settings.json" || b != "loads" {
+		t.Fatalf("the default account's settings: %q, another account: %q", a, b)
+	}
+	undo()
+	undo = off(acctDir)
+	if a, b := ask(def, p, cwd), ask(named, p, cwd); a != "loads" || b != "your settings.json" {
+		t.Fatalf("a named account's settings: default %q, it %q", a, b)
+	}
+	undo()
+	safe := p
+	safe.Env = map[string]string{"CLAUDE_CODE_SAFE_MODE": "1"}
+	if got := ask(def, safe, cwd); got != "the environment (CLAUDE_CODE_SAFE_MODE)" {
+		t.Fatalf("safe mode in the project's env: %q", got)
+	}
+	opt := p
+	opt.Options = map[string]any{"careful": true, "other": true}
+	defs := []config.OptionDef{{Key: "careful", Type: config.OptBool, Flag: "--safe-mode"}}
+	if pv := libraryHostPreviewFunc(hooks, defs, cwd)(def, opt); len(pv.LeftOut) != 1 || pv.LeftOut[0].Reason != "this project's arguments (--safe-mode)" {
+		t.Fatalf("a launch option that is the flag: %+v", pv)
+	}
+	defs[0].Tier = config.RuntimeBox
+	if pv := libraryHostPreviewFunc(hooks, defs, cwd)(def, opt); len(pv.Skills) != 1 {
+		t.Fatalf("a box-only option: %+v", pv)
+	}
+	off(filepath.Join(cwd, ".claude"))
+	own := p
+	own.DefaultCwd = other
+	if a, b := ask(def, p, cwd), ask(def, own, cwd); a != "this folder's .claude/settings.json" || b != "loads" {
+		t.Fatalf("the folder's settings: %q, a project with a folder of its own: %q", a, b)
 	}
 }
