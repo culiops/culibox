@@ -487,7 +487,9 @@ test("the session row menu is the kit menu: the kit's surface, rows of --h-menu,
   const placed = ruleFor(page, ["#session-menu:has(> .menu-item, > .menu-row)"]);
   assert.ok(placed, "a page rule places the kit menu");
   assert.strictEqual(decl(placed, "position"), "fixed", "script-placed (placeSessionMenu sets left and top)");
-  assert.strictEqual(decl(placed, "z-index"), "40", "above the panes, as the legacy popover was");
+  assert.ok(Number(decl(placed, "z-index")) > Number(decl(ruleFor(page, ["#toasts"]), "z-index")),
+    "above the panes and above the toasts: a toast that is left under the pointer never goes away by itself, and it covered the first rows");
+  assert.strictEqual(decl(ruleFor(page, [".menu.sv-panel"]), "z-index"), decl(placed, "z-index"), "the Saved panel, which opens in its place, too");
   assert.strictEqual(decl(placed, "display"), "none", "closed until .open: the kit rule's display: flex would show it at once");
   assert.strictEqual(decl(ruleFor(page, ["#session-menu.open:has(> .menu-item, > .menu-row)"]), "display"), "flex");
   assert.deepStrictEqual(placed.decls.map(([p]) => p).filter((p) => /^(background|border|box-shadow|padding|color|font)/.test(p)), [],

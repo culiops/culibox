@@ -21,6 +21,7 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/modelcatalog"
+	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -194,6 +195,10 @@ type Server struct {
 	// LinkTrust is the per-person list of hosts whose agent links open without
 	// the confirm dialog (#348). Nil → no /api/link-trust route.
 	LinkTrust LinkTrust
+
+	// Saved is the person's saved prompts and commands behind /api/saved; set
+	// it with UseSaved. Nil → no route.
+	Saved *savedprompts.Store
 
 	// Apps is the apps engine behind /api/apps and /api/projects/{p}/apps
 	// (slice F1). The routes always exist: nil, or an engine without its
@@ -634,6 +639,10 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.LinkTrust != nil {
 		protected.HandleFunc("/api/link-trust", s.handleLinkTrust)
+	}
+	if s.Saved != nil {
+		protected.HandleFunc("/api/saved", s.handleSaved)
+		protected.HandleFunc("/api/saved/", s.handleSaved)
 	}
 	protected.HandleFunc("/api/link-answer", s.handleLinkAnswer)
 	protected.HandleFunc("/api/fs/list", s.handleFsList)

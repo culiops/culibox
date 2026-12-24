@@ -234,6 +234,62 @@ func TestListMarksResumable(t *testing.T) {
 	}
 }
 
+// TestRestartAfterTheProjectChangedItsProgram: a restart runs the program the
+// project has now. When that one cannot continue the conversation, the row
+// offers no resume and Restart starts it plainly, instead of failing for ever
+// on the conversation's id. The launcher is the real one, whose check refused it.
+func TestRestartAfterTheProjectChangedItsProgram(t *testing.T) {
+	dir := t.TempDir()
+	prog := func(name string) config.AgentConfig {
+		bin := filepath.Join(dir, name)
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return config.AgentConfig{Name: "api", Bin: bin, Runtime: config.RuntimeHost, Base: config.BaseInherit}
+	}
+	agent, shell := prog("claude"), prog("bash")
+	for _, tc := range []struct {
+		name    string
+		now     config.AgentConfig
+		resumes bool
+	}{
+		{"the same program", agent, true},
+		{"a program that does not resume", shell, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := launcher.New([]config.AgentConfig{agent}, fakeSecretResolver{}, nil)
+			rec := &recordingLauncher{Builder: l, resolver: l}
+			m := NewManager(struct {
+				*recordingLauncher
+				BinResolver
+			}{rec, l}, nil, 1<<16, time.Minute)
+			s := exitedSession(t, m, launcher.SpawnSpec{Agent: "api", Cwd: t.TempDir()})
+			t.Cleanup(func() { _ = m.Kill(s.ID) })
+			s.mu.Lock()
+			s.claudeSessionID = "abcd-1234"
+			s.mu.Unlock()
+			l.SetAgents([]config.AgentConfig{tc.now})
+			for _, i := range m.List() {
+				if i.ID == s.ID && i.Resumable != tc.resumes {
+					t.Errorf("Resumable = %v, want %v", i.Resumable, tc.resumes)
+				}
+			}
+			ns, err := m.Restart(s.ID, "web")
+			if err != nil {
+				t.Fatalf("Restart: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Kill(ns.ID) })
+			want := ""
+			if tc.resumes {
+				want = "abcd-1234"
+			}
+			if got := rec.lastSpec().Resume; got != want {
+				t.Errorf("restarted with Resume %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // resumeLauncher honours spec.Resume the way the real launcher does, so the
 // argv the box wrapper sees carries `--resume <sid>` exactly when asked.
 type resumeLauncher struct{ ctlLauncher }

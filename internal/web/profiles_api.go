@@ -161,7 +161,8 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		// The revision the page opened the profile at, in the query (a DELETE has
 		// no body to rely on). A delete without one is refused like a PUT is: a
 		// page from before it existed must not delete what was edited since.
-		if err := s.Profiles.Remove(name, r.URL.Query().Get("rev")); err != nil {
+		left, err := s.Profiles.RemoveBy(name, r.URL.Query().Get("rev"), spawnActor(r))
+		if err != nil {
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				writeErr(w, http.StatusNotFound, "no such editable profile")
@@ -185,6 +186,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 				log.Printf("profile delete: %v", err)
 				writeErrCode(w, http.StatusInternalServerError, deleteFailedMsg, "delete_failed")
 			}
+			return
+		}
+		if left != nil { // deleted, with something the person should know
+			writeJSON(w, http.StatusOK, map[string]string{"warning": left.Error()})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

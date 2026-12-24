@@ -14,6 +14,12 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
+  // The menus that offer saved items call these; the rest of savedtype.js is its own.
+  "savedtype.js": { svTypePrompt: "function", svTypeCommand: "function", svPasteNow: "function", svHoldEnter: "function", SV_SHELL_WAIT_MS: "number" },
+  // tabs.js's ⋯, app.js's menu and palette.js call these bare.
+  "savedmenu.js": { svMenuRow: "function", svPanelDrop: "function", svPaletteRows: "function" },
+  // savedlist.js's rows and the palette start a prompt with these; spawnopts.js paints New session's links.
+  "savedspawn.js": { svStart: "function", svStartWhy: "function", paintSpawnSaved: "function" },
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", reachLeftOut: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
     // The named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
@@ -61,6 +67,12 @@ const NEW_GLOBALS = {
   // app.js calls psStart and psOnSessions bare; palette.js will call openPastSessions and pastResume, and draw its rows from the model.
   "pastmodel.js": { psRows: "function", psButton: "function", psTitle: "function", psSub: "function", psAgo: "function", psSearch: "function", psListPath: "function", psItemPath: "function" },
   "pastpage.js": { openPastSessions: "function", pastResume: "function", psStart: "function", psOnSessions: "function" },
+  // Saved prompts and commands: savedtype.js, savedmenu.js and savedlist.js call these bare; savedmodel.js calls agentPromptGate bare.
+  "savedmodel.js": { svProjectOf: "function", svFor: "function", svFirstLine: "function", svCount: "function", svOffers: "function",
+    svPromptGate: "function", svShellGate: "function", svShellFor: "function" },
+  // profilepage.js, profileview.js and app.js call these bare; savedmenu.js and New session will call svLoad, svOpenList and svSaveForm.
+  "savedlist.js": { svLoad: "function", svOpenList: "function", svSaveForm: "function", svProjectRow: "function", svRowBlock: "function", svGoesWith: "function" },
+  "reviewmodel.js": { agentPromptGate: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the

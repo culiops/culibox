@@ -7,7 +7,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -155,15 +154,18 @@ const inputMuteMax = 3 * time.Second
 // idleThreshold; a pause does not refill it. It never shortens a longer mute
 // already set by a resize or forced redraw.
 //
-// A write holding '\r' or '\n' is a submitted line, not an echo: it mutes
+// A write holding '\r' or '\n' outside a paste is a submitted line, not an echo: it mutes
 // nothing and ends the mute its keystrokes started (and any resize mute, which
 // at worst reads as work just as the agent starts some), so the line's echo
 // and the agent's start of work count. That also makes a second SendMessage
 // right after see "working". Caller holds s.mu.
-func (s *Session) noteInput(now time.Time, p []byte) {
-	if bytes.ContainsAny(p, "\r\n") {
+//
+// It reports whether p has an Enter ('\r' outside a paste).
+func (s *Session) noteInput(now time.Time, p []byte) (enter bool) {
+	enter, lf := s.paste.lineBreaks(now, p)
+	if enter || lf {
 		s.endInputMute()
-		return
+		return enter
 	}
 	if now.Sub(s.inputBudgetStart) >= idleThreshold {
 		s.inputBudgetStart, s.inputMuteUsed = now, 0
@@ -177,13 +179,14 @@ func (s *Session) noteInput(now time.Time, p []byte) {
 		grant = left
 	}
 	if grant <= 0 {
-		return
+		return false
 	}
 	s.inputMuteUsed += grant
 	s.inputMuteUntil = from.Add(grant)
 	if s.inputMuteUntil.After(s.activityMutedUntil) {
 		s.activityMutedUntil = s.inputMuteUntil
 	}
+	return false
 }
 
 // endInputMute ends any activity mute now (a submitted line or a control
@@ -207,6 +210,15 @@ type Backend interface {
 	InnerAlive(id string) bool
 	Kill(id string) error
 	List() ([]string, error)
+}
+
+// AttachedCreator is implemented by a Backend that can create a session with its
+// first client already on it, so that nothing the program prints first is lost
+// (Create then Attach leaves a gap). It returns what Attach returns; on an error
+// it has cleaned up after itself. Optional, like RuntimeResolver, so fakes stay
+// two calls; a shell on a Backend without it starts with Create and Attach.
+type AttachedCreator interface {
+	CreateAttached(id, cwd string, argv, env []string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error)
 }
 
 // Boxes is the optional containment layer. A nil Boxes means boxing is
@@ -909,6 +921,13 @@ type Info struct {
 	// (#352). Not Replyable: that is the remote-reply opt-in. Filled by List
 	// only, like Claude.
 	AgentPrompt bool `json:"agent_prompt,omitempty"`
+	// ShellPrompt is the capability "this session is a shell, whose prompt runs
+	// a typed line" (launcher.AcceptsCommand): a saved command goes only there.
+	// Never set together with AgentPrompt, and not its opposite: another program
+	// has neither. From the session's own Bin, not its project's settings, which
+	// can be edited while it runs (after a restart of CuliBox too: binForMeta).
+	// Filled by List only, like Claude.
+	ShellPrompt bool `json:"shell_prompt,omitempty"`
 	// CostUSD is the summed analytics cost of every conversation this session
 	// has had since spawn. Present only for a claude session whose whole
 	// conversation history is known (costComplete) while a cost source is set:
@@ -944,9 +963,10 @@ type Info struct {
 	// notification (see backgroundTurn). Filled by List only.
 	Background bool `json:"background,omitempty"`
 	// Resumable: an exited session of an agent that resumes, whose
-	// conversation id is known — Restart will try to continue it (`--resume`);
-	// for a boxed one that still depends on the transcript being in the box at
-	// restart time. Filled by List only.
+	// conversation id is known and whose project still runs such an agent
+	// (restartResume) — Restart will try to continue it (`--resume`); for a
+	// boxed one that still depends on the transcript being in the box at restart
+	// time. Filled by List only.
 	Resumable bool `json:"resumable,omitempty"`
 	// ResumeSkipped is set on the NEW session of a boxed restart that had to
 	// start a fresh conversation because the old one's transcript was not in
@@ -1345,7 +1365,8 @@ type Session struct {
 	stopped, restoredEnded bool
 	stoppedAt              time.Time
 
-	lastActivityAt time.Time // last non-empty PTY output (guarded by mu)
+	paste          pasteInput // the bracketed paste the input may be in (guarded by mu)
+	lastActivityAt time.Time  // last non-empty PTY output (guarded by mu)
 	// activityMutedUntil: output before this instant is a control-action repaint
 	// (resize/forced-redraw on attach), not agent work, so it must not count as
 	// activity. Guarded by mu.
@@ -1599,7 +1620,8 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 	// queries (cursor position, device attributes, colours) in the first only: a
 	// viewer answered those when they were live, and answered again they reach
 	// the PTY as typed text, one more set per refresh (2026-12-02). A program
-	// still waiting on a query in the second gets its answer.
+	// still waiting on a query in the second gets its answer. The first starts with
+	// the modes a program set in output the ring no longer holds (lostModes).
 	s.mu.Lock()
 	if sub.stopped {
 		s.mu.Unlock()
@@ -1612,7 +1634,7 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 	if seen < cursor {
 		seen = cursor
 	}
-	old := s.rb.bytesRange(cursor, seen)
+	old := append(s.rb.lost.prelude(), s.rb.bytesRange(cursor, seen)...)
 	cursor = s.rb.end()
 	unseen := s.rb.bytesRange(seen, cursor)
 	s.mu.Unlock()
@@ -1637,7 +1659,8 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 		var chunk []byte
 		if cursor < s.rb.start {
 			cursor = s.rb.start
-			chunk = append([]byte("\x1bc"), s.rb.bytesFrom(cursor)...) // RIS reset + resync
+			chunk = append([]byte("\x1bc"), s.rb.lost.prelude()...) // RIS reset + resync
+			chunk = append(chunk, s.rb.bytesFrom(cursor)...)
 			cursor = s.rb.end()
 		} else if cursor < s.rb.end() {
 			chunk = s.rb.bytesFrom(cursor)
@@ -1674,7 +1697,8 @@ func (s *Session) markSeen(off int64) {
 
 // Write sends input to the PTY. An Enter anywhere in p marks the session as
 // having been given a turn (see submitted). Focus reports, CPR/DA replies and
-// text without Enter do not count: xterm emits the former on its own.
+// text without Enter do not count: xterm emits the former on its own. Nor do
+// the line breaks of a bracketed paste (pasteInput).
 //
 // A write without Enter also mutes activity for attachRepaintGrace (budgeted
 // per window, see noteInput): a TUI repaints within milliseconds of a
@@ -1694,15 +1718,23 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 	if s.ptmx == nil { // a restored session has no PTY: no input to note either
 		return 0, errNoPTY
 	}
+	var enter bool
 	s.mu.Lock()
 	if action {
 		s.endInputMute()
+		enter, _ = s.paste.lineBreaks(time.Now(), p)
 	} else {
-		s.noteInput(time.Now(), p)
+		enter = s.noteInput(time.Now(), p)
 	}
+	pasting := s.paste.in
 	s.mu.Unlock()
 	n, err := s.ptmx.Write(p)
-	if n > 0 && bytes.IndexByte(p[:n], '\r') >= 0 {
+	if pasting {
+		s.mu.Lock()
+		s.paste.wrote(time.Now())
+		s.mu.Unlock()
+	}
+	if n > 0 && enter {
 		s.markSubmitted()
 	}
 	return n, err
@@ -4029,7 +4061,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		env = withGitCeiling(env, gitCeiling)
 	}
 	stop := st.mark("start")
-	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env)
+	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env, launcher.AcceptsCommand(bin))
 	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
@@ -4174,7 +4206,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	releaseDesk()  // published: a spawn of the other Desk tier sees this session as live
 
 	if sc != nil {
-		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
+		sc.put(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
@@ -4647,10 +4679,17 @@ func (m *Manager) brokerReleaseBox(s *Session) {
 
 // startProcess creates the OS process + PTY for a session and returns where its
 // output is read from. With a backend the agent runs under abduco (survives
-// restart) and the daemon holds an `abduco -a` attach PTY; without one the daemon
+// restart) and the daemon holds an abduco client's PTY; without one the daemon
 // owns the agent PTY directly (ephemeral). Either way the PTY is read from before
 // its process starts, so a fast exit cannot lose its output on macOS (ptyrun, #415).
-func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, io.Reader, error) {
+//
+// A shell is created attached (AttachedCreator): the page types a saved command
+// only into a shell that turned bracketed paste on, and a shell does that with its
+// first prompt, at once. Everything else keeps Create, then Attach.
+func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string, shell bool) (*exec.Cmd, *os.File, io.Reader, error) {
+	if ac, ok := m.backend.(AttachedCreator); ok && shell {
+		return ac.CreateAttached(id, spec.Cwd, argv, env, 24, 80) // never Kill(id) here: a refused id can be a live session's
+	}
 	if m.backend != nil {
 		if err := m.backend.Create(id, spec.Cwd, argv, env); err != nil {
 			// Create may fail after abduco created the session (e.g. an agent that
@@ -4860,7 +4899,8 @@ func (m *Manager) List() []Info {
 			i.Claude = isClaudeBin(s.Bin)
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
-			i.Resumable = i.Exited && resumeFor(s.Bin, s.lastConversation()) != ""
+			i.ShellPrompt = launcher.AcceptsCommand(s.Bin)
+			i.Resumable = i.Exited && m.restartResume(s.Agent, s.Bin, s.lastConversation()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
 			}
@@ -5441,10 +5481,15 @@ func metaName(md sessionMeta, id string) string {
 	return md.Name
 }
 
-// binForMeta re-resolves a record's agent bin from its name (the sidecar does
-// not store it); "" while the profile is not registered yet, which ResolveBins
-// fills in later. Call it before m.mu is taken, as the launcher may be slow.
+// binForMeta is the program a recorded session was started with: a project
+// edited since does not change what a running session is. A record from before
+// the program was stored has it looked up from the project as it is now; "" while
+// the profile is not registered yet, which ResolveBins fills in later. Call it
+// before m.mu is taken, as the launcher may be slow.
 func (m *Manager) binForMeta(md sessionMeta) string {
+	if md.Bin != "" {
+		return md.Bin
+	}
 	if br, ok := m.launcher.(BinResolver); ok {
 		if b, err := br.BinFor(launcher.SpawnSpec{Agent: md.Agent}); err == nil {
 			return b
@@ -5575,10 +5620,9 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	}
 	runtime := metaRuntime(md)
 	created, _ := metaCreated(md)
-	// Re-resolve the agent bin from its name: the sidecar does not store it, and
-	// without this a session that survived a daemon restart would have an empty
-	// Bin — disabling claude-only features (usage) for every reconciled session,
-	// i.e. almost all of them under abduco persistence.
+	// Without its program a session that survived a daemon restart would have an
+	// empty Bin, which disables claude-only features (usage) for every reconciled
+	// session, i.e. almost all of them under abduco persistence.
 	bin := m.binForMeta(md)
 	// A restored bound session's box gets its broker socket back, BEFORE the
 	// session is published: the socket returns in the directory the running box

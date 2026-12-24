@@ -426,6 +426,28 @@ test("no PTY write path was added: sendText and sendKey are called only where th
   assert.deepStrictEqual(callers(/\.sendKey\(/g), ["app.js:3"]);
 });
 
+test("a block is pasted in two places, the review bar's Send and a saved item, each asking first; a saved item has no other way to the terminal", () => {
+  const seen = [];
+  for (const f of fs.readdirSync(STATIC).filter((n) => /\.js$/.test(n) && !/^monaco/.test(n))) {
+    const text = src(f);
+    for (const m of text.matchAll(/\.paste\(/g)) {
+      if (/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", m.index) + 1, m.index))) continue;
+      const body = code(enclosing(text, m.index));
+      seen.push(f + ": " + /function (\w+)/.exec(body)[1]);
+      const ask = body.search(/insertRefused\(|insertDecision\(/);
+      assert.ok(ask >= 0 && ask < body.indexOf(".paste("), f + " pastes without asking first");
+    }
+  }
+  assert.deepStrictEqual(seen.sort().map((s) => s.split(":")[0]), ["reviewbar.js", "savedtype.js"]);
+  assert.ok(seen.includes("savedtype.js: svPasteNow"));
+  // From the last question to the paste nothing is awaited or put off, so what was asked is still true.
+  const paste = code(fnText("savedtype.js", "svPasteNow"));
+  assert.doesNotMatch(paste, /await|setTimeout|requestAnimationFrame|\.then\(/);
+  assert.ok(paste.indexOf("own(row, term)") > 0 && paste.indexOf("own(row, term)") < paste.indexOf(".paste("));
+  // No key and no raw bytes: the Enter is the person's.
+  assert.doesNotMatch(code(src("savedtype.js")), /sendInput|sendKey|sendText|SendMessage|\\r|onInput|\.input\(|\.send\(|triggerDataEvent|dispatchEvent|fetch\(|\bapi\(/);
+});
+
 test("the row menu, the palette, the Path menu and the line-number menu all reach the decision through these callers", () => {
   const menu = code(src("filetree.js"));
   assert.match(menu, /insert: \(\) => \{ const to = treeInsertTarget\(\); insertPathAtPrompt\(path, to\.term, to\.absent\); \},/, "the tree's row menu inserts at the target the tree picks");

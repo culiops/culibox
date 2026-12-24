@@ -156,19 +156,29 @@ function notesPendingByPath(list) {
 // need, and a waiting session with no need are refused. A session that is neither idle, working nor waiting (done, crashed, exited)
 // has no terminal to paste into and reads "Not connected". Only a strict `true` from xterm passes, so a program that never asked
 // for bracketed paste gets no block typed at it. This is the agent-state half; the visibility half (insertDecision) is the bar's.
+//
+// The rules themselves are agentPromptGate's, which saved prompts ask too (savedmodel.js); only the words about notes are the bar's.
 function pasteGate(session, term) {
   if (!session) return { ok: false, label: "Paste to session", why: "Not connected" };
+  const g = agentPromptGate(session, term);
+  return { ok: g.ok, label: "Paste to " + session.name, why: g.busy ? session.name + " is working; notes wait here" : g.why };
+}
+
+// May a block of text be pasted at this session's agent prompt? The rules and their order are described above pasteGate.
+// {ok, busy, why}: `busy` says the one reason that passes by itself, the agent is working.
+function agentPromptGate(session, term) {
+  const no = (why, busy) => ({ ok: false, busy: busy === true, why });
+  if (!session) return no("Not connected");
   const name = session.name;
-  const no = (why) => ({ ok: false, label: "Paste to " + name, why });
   if (session.agent_prompt !== true) return no("This session has no agent prompt");
   if (!term || !term.term) return no("Not connected");
-  if (session.activity === "working") return no(name + " is working; notes wait here");
+  if (session.activity === "working") return no(name + " is working; wait until it finishes", true);
   const turn = session.need === "turn";
   if (turn && session.activity !== "waiting" && session.activity !== "idle") return no("Not connected"); // a finished turn of a session that is over
   if (!turn && (session.activity === "waiting" || session.need)) return no(name + " is waiting on you; answer it first");
   if (!turn && session.activity !== "idle") return no("Not connected");
   if (!term.term.modes || term.term.modes.bracketedPasteMode !== true) return no("This program does not accept pasted blocks");
-  return { ok: true, label: "Paste to " + name, why: "" };
+  return { ok: true, busy: false, why: "" };
 }
 
 // The names of the open files that have pending notes and an unsaved edit (ruling R12). A note's line number is the open buffer's, but
@@ -357,7 +367,7 @@ function onionOpacity(v) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    REVIEWED_KEY, reviewFp, reviewMarkFor, reviewedState, reviewedCount, nextChange, pasteGate, dirtyNotedNames, pasteBarState, saveReviewed, loadReviewed,
+    REVIEWED_KEY, reviewFp, reviewMarkFor, reviewedState, reviewedCount, nextChange, pasteGate, agentPromptGate, dirtyNotedNames, pasteBarState, saveReviewed, loadReviewed,
     reviewRows, reviewNeighbour, reviewFirstOpen, reviewLineOf, reviewChangePos, notesPendingByPath, swipeClip, onionOpacity,
     REVIEW_ALL_MAX, REVIEW_ALL_HEIGHT, reviewAllRows, reviewAllIndex, reviewAllHeight, reviewAllPlan, reviewAllStepPlan,
   };

@@ -33,6 +33,7 @@ function page(over) {
     log, err, form, spawnBusy: false, spawnPromptDraft: "", lastSessions: [],
     $: (id) => (id === "spawn-err" ? err : id === "spawn" ? form : id === "spawn-prompt" ? { value: "hello" } : null),
     setDialogError: (id, msg) => { for (const c of err.children) c.isConnected = false; err.textContent = msg || ""; },
+    spawnPromptKeep: (t) => { box.spawnPromptDraft = t; return true; },
     askChoice: async (o) => { log.push(["ask", o]); return box.answer; }, answer: "confirm",
     killSessions: async (ids, o) => { log.push(["kill", ids.slice(), o]); },
     imageBannerSetup: async () => { log.push(["setup"]); }, openBugReport: async () => { log.push(["report"]); },

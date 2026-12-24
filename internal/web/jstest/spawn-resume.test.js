@@ -220,6 +220,23 @@ test("a cancelled resume leaves nothing: the next New session is plain, editable
   assert.deepStrictEqual(await plain(t), want);
 });
 
+test("no saved prompt in it: neither link is shown, before and after a plain form that had them", async () => {
+  const t = page();
+  await t.open("web");
+  assert.strictEqual(t.shown(t.el("spawn-saved-btn")), true);
+  t.run('closeDialog("spawn-modal")');
+  await resume(t, FORM());
+  for (const id of ["spawn-saved-btn", "spawn-save-btn"]) assert.strictEqual(t.shown(t.el(id)), false, id);
+  await t.submit();
+  assert.ok(!JSON.stringify(sent(t)).includes("prompt"));
+  // A saved prompt's form in between leaves nothing in it either.
+  const u = page();
+  await u.open("web", { prompt: "Do it all" });
+  await resume(u, FORM());
+  await u.submit();
+  assert.ok(!JSON.stringify(sent(u)).includes("Do it all"));
+});
+
 test("the name typed in a plain form is back after a resume in between", async () => {
   const t = page();
   await t.open("ops");

@@ -812,6 +812,23 @@
     </div>
   </dialog>
 
+  <!-- Saved prompts and commands (desktop only; savedlist.js fills it): the list, or its form. The close button asks first when text would be lost. -->
+  <dialog id="saved-modal" aria-labelledby="saved-title">
+    <div class="dhd">
+      <span class="grow" id="saved-title" tabindex="-1">Saved prompts and commands</span>
+      <button type="button" class="btn gh" id="saved-x" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="dbd pad">
+      <div id="saved-list"></div>
+      <div id="saved-form" hidden></div>
+    </div>
+    <div class="dft" id="saved-foot" hidden>
+      <span class="grow"></span>
+      <button type="button" class="btn" id="saved-cancel">Cancel</button>
+      <button type="button" class="btn pri" id="saved-go">Save</button>
+    </div>
+  </dialog>
+
   <!-- Turn on an app, or confirm it again (apps phase 1, F3; pfv-appsenable.js draws the body from the server's preview). -->
   <dialog id="app-enable-modal" aria-labelledby="appen-title">
     <div class="dhd">
@@ -1191,6 +1208,8 @@
   <script src="/editorfollow.js"></script>
   <script src="/notesmodel.js"></script>
   <script src="/reviewmodel.js"></script>
+  <script src="/savedmodel.js"></script>
+  <script src="/savedtype.js"></script>
   <script src="/editorreview.js"></script>
   <script src="/editornotes.js"></script>
   <script src="/editorblame.js"></script>
@@ -1214,6 +1233,9 @@
   <script src="/camehomepage.js"></script>
   <script src="/pastmodel.js"></script>
   <script src="/pastpage.js"></script>
+  <script src="/savedlist.js"></script>
+  <script src="/savedspawn.js"></script>
+  <script src="/savedmenu.js"></script>
   <script src="/profileedit.js"></script>
   <script src="/profilepage.js"></script>
   <script src="/pfv-workspace.js"></script>

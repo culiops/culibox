@@ -6958,11 +6958,13 @@ async function deleteProfile(name) {
   }
   // The sibling destructive action (kill session) has always confirmed; this one
   // used to delete on the first click.
-  const ok = await deleteProfileAsk(name);
+  const ok = await deleteProfileAsk(name, await svGoesWith(view));
   if (!ok) return;
   setDialogError("settings-modal", "");
-  try { await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
+  let left;
+  try { left = await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
   catch (e) { setDialogError("settings-modal", "Delete failed: " + e.message); return; }
+  if (left && left.warning) setDialogError("settings-modal", left.warning); // the project is gone, something of it is not
   await loadProfiles();
 }
 // The list shows every profile, built-ins included: a built-in is a thing you
@@ -7377,7 +7379,7 @@ function spawnNextDeps(o) {
     setupImage: async () => {
       await imageBannerSetup();
       if (inDialog && typeof imageBannerJob !== "undefined" && imageBannerJob && imageBannerJob.state === "running") {
-        if (!globalThis.spawnResume) spawnPromptDraft = $("spawn-prompt").value;
+        if (!globalThis.spawnResume) spawnPromptKeep($("spawn-prompt").value);
         closeDialog("spawn-modal");
       }
     },
@@ -7644,7 +7646,8 @@ function loadLastSpawn() {
 // workspace is the box's only writable mount, so choosing it IS choosing what the agent can reach. The Desk button (desk.js
 // deskClick) starts without the form only when the form would show nothing beyond its normal preview for that start: a box
 // profile, a folder that is already a workspace root, not a git folder, no permission warning, no locked store, a box layer
-// ready (oneclick.js has the whole list). Every other start, and every other button, goes through the form and its confirmations.
+// ready (oneclick.js has the whole list). Start on a saved prompt (savedspawn.js svStart) asks the same plan. Every other start, and
+// every other button, goes through the form and its confirmations.
 
 // spawnSession is the single POST path for every agent spawn, so "last used"
 // and the undo toast are recorded in exactly one place. spawnShellIn
@@ -8185,8 +8188,27 @@ function applySpawnCarry(src) {
 }
 
 // spawnPromptDraft keeps a first message whose spawn failed, so reopening the
-// dialog does not make the operator retype it.
+// dialog does not make the operator retype it. A form opened with a saved prompt (openSpawnDialog's {prompt}) does not take it: it can
+// fail while an older message is kept.
 let spawnPromptDraft = "";
+const spawnPromptOlder = []; // the ones under it, the newest last: a plain open takes one at a time
+let spawnPromptSaved = null; // the saved prompt this form opened with, as its field held it; null for every other open
+
+// spawnPromptKeep: keep this first message; true when it is the one the next plain open shows. A saved prompt nobody changed is still in
+// its list, so it never takes the place of an older message; anything else goes on top of it.
+function spawnPromptKeep(text) {
+  if (spawnPromptDraft.trim() !== "" && text !== spawnPromptDraft) {
+    if (text === spawnPromptSaved || text.trim() === "") return false;
+    spawnPromptOlder.push(spawnPromptDraft);
+  }
+  spawnPromptDraft = text;
+  return true;
+}
+function spawnPromptTake() {
+  const text = spawnPromptDraft;
+  spawnPromptDraft = spawnPromptOlder.pop() || "";
+  return text;
+}
 
 // The share draft (#387): "Share this folder…" (the refusal's button and the line under the Workspace field's) saves the form
 // here, because the detour through Settings > VM folders and the Apply's restart takes minutes. The pure half is spawnform.js's
@@ -8332,9 +8354,15 @@ async function refreshBoxMeta() {
 }
 // prefill.resume ({place, id, title, reason, form}): the dialog continues a past conversation (spawnresume.js). false when it did not
 // open for it: the phone has no such form, and a start under way still reads and writes the controls.
+// prefill.prompt (a string): the dialog opens with this saved prompt as its first message (savedspawn.js), otherwise as a plain New
+// session of that project. A kept first message stays kept. false when it did not open: as for a resume, or the dialog is open already
+// and may hold a message being written.
 async function openSpawnDialog(preselectAgent, prefill) {
   const resume = (prefill && prefill.resume) || null;
-  if (resume && (spawnOpening || spawnBusy || !drawerDesktop())) return false;
+  // A share draft carries its own message, with the rest of its form.
+  const prompt = prefill && prefill.draft !== true && typeof prefill.prompt === "string" ? prefill.prompt : null;
+  if ((resume || prompt !== null) && (spawnOpening || spawnBusy || !drawerDesktop())) return false;
+  if (prompt !== null && $("spawn-modal").open) return false;
   if (spawnOpening) return;
   spawnOpening = true;
   let fresh;
@@ -8346,7 +8374,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   } finally {
     spawnOpening = false;
   }
-  if (resume && (spawnBusy || !drawerDesktop())) return false; // either may have changed while the projects were read
+  if ((resume || prompt !== null) && (spawnBusy || !drawerDesktop())) return false; // either may have changed while the projects were read
   if (globalThis.spawnResume) spawnResumeEnd(); // its close event may still be queued
   if (resume) spawnResumeBegin(resume);
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
@@ -8395,8 +8423,10 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // A Duplicate's account applies only where its prefill does (same profile).
   syncSpawnAccount(prefillApplies ? prefill.account : carried);
   if (!resume) {
-    $("spawn-prompt").value = spawnPromptDraft;
-    spawnPromptDraft = "";
+    // A share draft's own message goes in below, over what is in the field: the kept one stays kept then too.
+    const drafted = prefill && prefill.draft === true && want === prefill.agent && !!prefill.prompt;
+    $("spawn-prompt").value = prompt !== null ? prompt : drafted ? "" : spawnPromptTake();
+    spawnPromptSaved = prompt !== null ? $("spawn-prompt").value : null;
   }
   syncSpawnExtras(true);
   // Fresh open: don't carry a stale pick across dialog sessions. In priority
@@ -9094,7 +9124,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     } else if (dkSpawnErrKind(e) === "notice") {
       // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
       closeSpawn();
-      spawnPromptDraft = draft; // reopening New session restores the typed first message
+      spawnPromptKeep(draft); // reopening New session restores the typed first message
       await dkRefresh();
       const kind = dkNoticeKind(dkDesk);
       if (kind) dkOpenNotice(kind);
@@ -9132,10 +9162,10 @@ $("spawn").addEventListener("submit", async (ev) => {
       spawnShowRefusal(spawnUnavailMsg, e.body); // a tagged one (a context-mount change) carries its step too (#425)
     } else {
       closeSpawn();
-      spawnPromptDraft = draft; // reopening New session restores it
+      const keeps = spawnPromptKeep(draft); // reopening New session restores it
       // The desktop sentence drops toastFailText's closing period for the note, and
       // only when there is a note.
-      const kept = draft.trim() ? " — your first message is kept" : "";
+      const kept = keeps && draft.trim() ? " — your first message is kept" : "";
       const f = toastFailText("start the session", e);
       showToast("Spawn failed: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
     }
@@ -9181,7 +9211,7 @@ function syncRowMenuExpanded() {
 function closeSessionMenu(restoreFocus) {
   const menu = $("session-menu");
   if (menu) menu.classList.remove("open");
-  const a = sessionMenuAnchor;
+  const a = (typeof svPanelDrop === "function" && svPanelDrop()) || sessionMenuAnchor; // the saved panel's ⋯ is the one drawn last
   sessionMenuSid = null;
   sessionMenuAnchor = null;
   sessionMenuRowSid = null;
@@ -9636,7 +9666,7 @@ function kitMenuNodes(own, items, s) {
   const mine = [[]];
   for (const it of own) {
     if (it.sep) { mine.push([]); continue; }
-    const b = kitMenuButton(it.label, it.icon || "", false, () => { closeSessionMenu(false); it.run(); });
+    const b = kitMenuButton(it.label, it.icon || "", false, (e) => { closeSessionMenu(false); it.run(e); });
     if (it.note) {
       const n = document.createElement("span");
       n.className = "menu-kbd";
@@ -9696,6 +9726,7 @@ function openSessionMenu(anchor, s, extra) {
       return b;
     }));
   }
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...nodes);
   sessionMenuSid = s ? s.id : null;
   placeSessionMenu(menu, anchor);
@@ -9813,6 +9844,7 @@ function openTabSwitcher(anchor, cell) {
     row.append(b, x);
     return row;
   });
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...rows);
   sessionMenuSid = null; // not about one session: the list poll must not close it
   placeSessionMenu(menu, anchor);
@@ -9979,9 +10011,11 @@ const shellSpawning = new WeakSet();
 // label: the text the trigger shows while pending. Icon-sized buttons (the dock
 // "+", the "+sh" chip) pass "…" so they do not grow into a sentence; if a re-render
 // detaches the trigger, the wait is a toast, which always reads "Starting shell…".
+//
+// It answers the new session once it is shown, or null when there is none (refused, already starting, or a question is on screen).
 async function spawnShellIn(cell, placement = "dock", trigger, label = "Starting shell…") {
-  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return;
-  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return;
+  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return null;
+  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return null;
   if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false), "Starting shell…");
   return spawnShellRun(cell, placement, true);
 }
@@ -9995,14 +10029,14 @@ async function spawnShellRun(cell, placement, toastWait) {
     // withholds it once a stored profile takes over the seed's name, and profiles
     // can be created after this page loaded.
     const profile = await currentShellProfile();
-    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return; }
+    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return null; }
     const neighbour = await resolveCellNeighbour(cell);
     const plan = shellSpawnPlan(neighbour);
     if (plan.mode === "form") {
       // Nothing to sit beside: there is no context to inherit, so let the user
       // choose one rather than guessing a directory that may not be containable.
       openSpawnDialog(profile);
-      return;
+      return null;
     }
     const done = toastWait ? pendingToast("Starting shell…") : () => {};
     let s;
@@ -10022,7 +10056,7 @@ async function spawnShellRun(cell, placement, toastWait) {
     if (route === "tab" || route === "own") {
       if (alive) setFocusedCell(cell);
       openTerminal(s.id, s.name, route === "own" ? { newPane: true } : undefined);
-      return;
+      return s;
     }
     // "dock" names no side: the session's dock keeps its own (#431). Only a
     // named side (+ Shell right) sets it.
@@ -10031,16 +10065,18 @@ async function spawnShellRun(cell, placement, toastWait) {
     // flattened to its parent). No pane holds it (e.g. "+ Shell" in a shell's
     // own pane whose agent is closed): open the parent and dock beside it, as a
     // sidebar click does, so a dock's host is always the shell's parent.
-    if (dockShellBesideParent(s, side)) return;
+    if (dockShellBesideParent(s, side)) return s;
     revealShell(s.id);
     const host = dockHolding(s.id);
     if (host && side) host.setDockPlacement(side);
     else if (!terminalTabFor(s.id)) openTerminal(s.id, s.name); // not in the list yet: never leave it unshown
+    return s;
   } catch (e) {
     // 403 / 404 / 409 carry the server's sentence ("no shell profile").
     const f = toastFailText("start a shell", e);
     showToast("Shell failed: " + e.message, { error: true, human: f.text, detail: f.detail });
     if (spawnRefusedLocked(e.status, e.code)) refreshStore();
+    return null;
   } finally {
     shellSpawning.delete(cell);
   }

@@ -1478,8 +1478,14 @@ class Cell {
         ...(paneBack ? [restore] : []),
         { label: "Close pane (the session keeps running)", run: () => removeCell(this) },
       ] : paneBack ? [restore] : null;
-      // The arrow's rows, read at the press: where each shell is may have changed since the header was drawn.
-      more.onclick = (e) => { e.stopPropagation(); toggleSessionMenuAt(more, s, narrow && back ? [...paneItems, { sep: true }, ...shellRows(this)] : paneItems); };
+      // The arrow's rows and Saved, read at the press: where each shell is, and what the session takes, may have changed since the
+      // header was drawn.
+      more.onclick = (e) => {
+        e.stopPropagation();
+        const rows = narrow && back ? [...paneItems, { sep: true }, ...shellRows(this)] : paneItems;
+        const saved = s && svMenuRow(this, s.id);
+        toggleSessionMenuAt(more, s, saved ? [...(rows ? [...rows, { sep: true }] : []), saved] : rows);
+      };
     }
     // ⛶ stays visible while maximized: a stored maximized pane must always have
     // its way back (spec 7, localStorage hazards).

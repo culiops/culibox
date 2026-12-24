@@ -46,6 +46,18 @@ skip() {
 cur=$(scripts/version.sh)
 head=$(git rev-parse HEAD)
 
+# The server built from this checkout ends orphaned terminals at its start, on this machine. A
+# copy whose checks are broken on purpose, to see a test go red, would end those of a CuliBox
+# that runs here. A CI runner has none.
+if [ -z "${CI:-}" ] && [ -z "$AB_CUR_BIN" ]; then
+  dirty=$(git status --porcelain -- internal/abduco internal/procinfo)
+  if [ -n "$dirty" ]; then
+    echo "upgrade-test: refused, because it starts a server that ends processes on this machine, and the code that chooses them has changes that are not committed. Commit or undo them first:" >&2
+    echo "$dirty" >&2
+    exit 1
+  fi
+fi
+
 if [ -n "${AB_PREV_REF:-}" ]; then
   prev=$AB_PREV_REF
   if ! git rev-parse -q --verify "$prev^{commit}" >/dev/null; then

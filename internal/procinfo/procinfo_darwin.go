@@ -31,6 +31,15 @@ func Ppid(pid int) (int, error) {
 	return int(k.Eproc.Ppid), nil
 }
 
+// Uid is the process's effective uid.
+func Uid(pid int) (int, error) {
+	k, err := kinfo(pid)
+	if err != nil {
+		return 0, err
+	}
+	return int(k.Eproc.Ucred.Uid), nil
+}
+
 // StartTime is the process start as "<sec>.<usec>". Claude Code's registry
 // writes the same instant as a UTC ctime string; session.StartMatches compares
 // the two.

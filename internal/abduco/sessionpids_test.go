@@ -51,7 +51,7 @@ func startFakeServer(t *testing.T, dir, id string) int {
 	// The shell must have exec'd its script argv before the guard reads it.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		a := &Adapter{}
+		a := &Adapter{procs: only(t, cmd.Process.Pid)}
 		if a.srvIsOurs(cmd.Process.Pid, id) {
 			break
 		}
@@ -64,7 +64,7 @@ func startFakeServer(t *testing.T, dir, id string) int {
 // something else) must never be attributed to CuliBox.
 func TestSessionPidsGuardsReusedPid(t *testing.T) {
 	dir := shortTempDir(t)
-	a := &Adapter{SocketDir: dir, PidDir: filepath.Join(dir, "pids")}
+	a := &Adapter{SocketDir: dir, PidDir: filepath.Join(dir, "pids"), procs: only(t)}
 
 	sleeper := exec.Command("sleep", "30")
 	if err := sleeper.Start(); err != nil {

@@ -24,6 +24,9 @@ type sessionMeta struct {
 	Name    string    `json:"name,omitempty"` // mutable display label
 	Cwd     string    `json:"cwd,omitempty"`
 	Created time.Time `json:"created"`
+	// Bin is the program the session was started with. Its project may name
+	// another one since. Records from before lack it (binForMeta).
+	Bin string `json:"bin,omitempty"`
 	// Workspace is the boxed workspace's real path when the box was made (see
 	// Session.workspace); "" for a host session or a record from before it.
 	Workspace string `json:"workspace,omitempty"`

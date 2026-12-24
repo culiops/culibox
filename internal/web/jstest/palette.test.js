@@ -51,6 +51,7 @@ test("palSection maps session and file to their own headings, everything else to
   assert.strictEqual(palSection("session"), "SESSIONS");
   assert.strictEqual(palSection("file"), "FILES");
   assert.strictEqual(palSection("past"), "PAST SESSIONS");
+  assert.strictEqual(palSection("saved"), "SAVED");
   for (const kind of ["new", "kill", "layout", "settings", "view"]) {
     assert.strictEqual(palSection(kind), "COMMANDS");
   }
@@ -464,7 +465,7 @@ test("palette row glyph by kind: one glyph per kind, never per command", () => {
   const ctx = paletteVm();
   const { ICON_PALETTE_KIND, ICON_LOCKED } = ctx;
   assert.deepStrictEqual({ ...ICON_PALETTE_KIND }, {
-    new: "plus", "session-action": "arrow-right", view: "arrow-right", kill: "power", layout: "layout-grid", settings: "settings", file: "file", past: "message-square",
+    new: "plus", "session-action": "arrow-right", view: "arrow-right", kill: "power", layout: "layout-grid", settings: "settings", file: "file", past: "message-square", saved: "bookmark",
   });
   assert.strictEqual(ICON_PALETTE_KIND.layout, ctx.ICON_LAYOUT[4], "one concept, one glyph: the layout picker's");
   // The type icon of a built row: the svg beside the label (null when the row draws none).

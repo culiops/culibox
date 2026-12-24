@@ -679,7 +679,7 @@ function builtTab() {
     },
   };
   global.Terminal = class {
-    constructor() { this.modes = { mouseTrackingMode: "any" }; this.parser = { registerOscHandler() {} }; this.textarea = textarea; this.rows = 24; this.cols = 80; }
+    constructor() { this.modes = { mouseTrackingMode: "any" }; this.parser = { registerOscHandler() {}, registerCsiHandler: (id, fn) => { this.csi = [id, fn]; } }; this.textarea = textarea; this.rows = 24; this.cols = 80; }
     loadAddon() {} open() {} onData() {} attachCustomKeyEventHandler() {} registerLinkProvider() {}
     reset() {} dispose() {} focus() {} write() {}
   };
@@ -705,6 +705,25 @@ function builtTab() {
     cleanup: () => { for (const k of ["IS_MAC", "window", "location", "WebSocket", "api", "document", "Terminal", "FitAddon", "WebglAddon"]) delete global[k]; },
   };
 }
+
+test("a terminal knows whether it saw its program turn bracketed paste on; a new connection forgets it until the replay shows it again", () => {
+  const r = builtTab();
+  try {
+    const [id, set] = r.tab.term.csi;
+    assert.deepStrictEqual(id, { prefix: "?", final: "h" });
+    assert.strictEqual(r.tab.pasteSeen, false);
+    assert.strictEqual(set([1049]), false, "xterm still does its own part");
+    assert.strictEqual(r.tab.pasteSeen, false);
+    assert.strictEqual(set([1, 2004]), false);
+    assert.strictEqual(r.tab.pasteSeen, true);
+    // CuliBox restarted and kept no output: the mode is off after xterm's reset, and a shell at its prompt says nothing more. "It ran
+    // something" (seen once, off now) would never come to an end.
+    r.tab.connect();
+    assert.strictEqual(r.tab.pasteSeen, false);
+    set([2004]); // the replay still holds it
+    assert.strictEqual(r.tab.pasteSeen, true);
+  } finally { r.cleanup(); }
+});
 
 test("a press anywhere in the document drops a release still pending", () => {
   const r = builtTab();

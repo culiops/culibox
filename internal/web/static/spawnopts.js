@@ -91,6 +91,7 @@ function spawnOptsIsOpen() { return $("spawn").classList.contains("opts-open"); 
 function paintSpawnOpts() {
   const line = $("spawn-opts-line"), btn = $("spawn-opts-btn"), box = $("spawn-opt-notes");
   if (!line || !btn || !box) return;
+  if (typeof paintSpawnSaved === "function") paintSpawnSaved(); // what can be saved, and which prompts are offered, follow the form too
   if (!drawerDesktop()) {
     line.replaceChildren();
     box.replaceChildren();

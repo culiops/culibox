@@ -107,6 +107,16 @@ has "upgrade-test: v0.1.0 (" "5: AB_PREV_REF wins"
 run "$r" AB_PREV_REF=v9.9.9
 expect_rc "$rc" 1 "5: an unknown AB_PREV_REF fails"
 
+# 5b. A server built from uncommitted process code never starts on a machine where a CuliBox can run.
+mkdir -p "$r/internal/abduco"
+echo 'package abduco' >"$r/internal/abduco/x.go"
+run "$r" AB_PREV_REF=v0.1.0 CI=
+expect_rc "$rc" 1 "5b: uncommitted process code is refused"
+has "internal/abduco" "5b: and names it"
+run "$r" AB_PREV_REF=v0.1.0 CI=true
+expect_rc "$rc" 0 "5b: a CI runner has no other CuliBox"
+rm -r "$r/internal"
+
 # 6, 7, 8. The version guard on a supplied AB_PREV_BIN.
 run "$r" AB_PREV_REF=v0.1.0 AB_PREV_BIN="$(stub wrong 'agent-box v0.9.9 (x)' 0)"
 expect_rc "$rc" 1 "6: a supplied binary of another version fails"

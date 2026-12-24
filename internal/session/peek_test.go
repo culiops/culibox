@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 func TestParsePeekTailFindsLastAssistantText(t *testing.T) {
@@ -557,6 +559,65 @@ func TestListReportsAgentPrompt(t *testing.T) {
 	if m.List()[0].AgentPrompt {
 		t.Error("AgentPrompt=true for a shell bin")
 	}
+}
+
+// ShellPrompt is the named capability a saved command is gated on: a companion
+// shell and a shell started on its own have it, an agent and any other program
+// do not, and no row has both prompts.
+func TestListReportsShellPrompt(t *testing.T) {
+	l := &ctlLauncher{argv: []string{"sleep", "30"}}
+	m, _ := newCtlManager(t, l)
+	spawn := func(agent, bin, parent string) string {
+		t.Helper()
+		l.bin = bin
+		s, err := m.Spawn(launcher.SpawnSpec{Agent: agent, Cwd: t.TempDir(), ParentID: parent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(s.ID) })
+		return s.ID
+	}
+	agent := spawn("api", "/usr/local/bin/claude", "")
+	companion := spawn("shell", "/usr/bin/zsh", agent)
+	own := spawn("term", "bash", "")
+	other := spawn("tool", "python3", "")
+	unknown := spawn("nobin", "", "")
+	want := map[string]bool{agent: false, companion: true, own: true, other: false, unknown: false}
+
+	check := func(when string) {
+		t.Helper()
+		seen := 0
+		for _, in := range m.List() {
+			w, ok := want[in.ID]
+			if !ok {
+				continue
+			}
+			seen++
+			if in.ShellPrompt != w {
+				t.Errorf("%s: %s ShellPrompt=%v, want %v", when, in.ID, in.ShellPrompt, w)
+			}
+			if in.AgentPrompt != (in.ID == agent) {
+				t.Errorf("%s: %s AgentPrompt=%v", when, in.ID, in.AgentPrompt)
+			}
+			b, err := json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(b), `"shell_prompt":true`); got != w {
+				t.Errorf("%s: %s shell_prompt on the wire = %v, want %v", when, in.ID, got, w)
+			}
+		}
+		if seen != len(want) {
+			t.Fatalf("%s: %d of %d sessions listed", when, seen, len(want))
+		}
+	}
+	check("after the start")
+	// Every project now names another program: a running session is still what it
+	// was started as.
+	l.bin = "/bin/bash"
+	check("projects edited to a shell")
+	l.bin = "claude"
+	check("projects edited to an agent")
 }
 
 // The kill-switch (config replies_enabled, Manager.SetRepliesEnabled) refuses a

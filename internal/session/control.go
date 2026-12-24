@@ -62,6 +62,25 @@ func resumeFor(bin, sid string) string {
 	return sid
 }
 
+// restartResume is the conversation Restart asks for: resumeFor, and only when
+// the program it will start can continue one too. A restart runs what the
+// project runs now, which an edit since may have changed; the launcher refuses
+// a conversation for a program that has none. A project that is unknown (deleted,
+// or not registered yet) leaves the answer to the program the session had. m.mu
+// is held, as for ResolveBins.
+func (m *Manager) restartResume(agent, bin, sid string) string {
+	sid = resumeFor(bin, sid)
+	if sid == "" {
+		return ""
+	}
+	if br, ok := m.launcher.(BinResolver); ok {
+		if now, err := br.BinFor(launcher.SpawnSpec{Agent: agent}); err == nil {
+			return resumeFor(now, sid)
+		}
+	}
+	return sid
+}
+
 // resumePlan is what a start demands of the conversation in spec.Resume. The
 // zero value demands nothing: every caller of Spawn has it, so no request can
 // ask for or switch off a demand.
@@ -111,7 +130,7 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 
 // Restart replaces an exited session (still in retention) with a new one
 // spawned from the same profile, cwd, runtime, options and name — resuming the
-// same conversation where resumeFor allows — then drops the old one from the
+// same conversation where restartResume allows — then drops the old one from the
 // list. Replies start at the profile default, never inherited: an opt-in was
 // given to that run.
 //
@@ -229,7 +248,9 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 			ownActor = s.hostOwnActor
 		}
 	}
-	resume := resumeFor(bin, sid)
+	m.mu.Lock()
+	resume := m.restartResume(s.Agent, bin, sid)
+	m.mu.Unlock()
 	plan := resumePlan{Reported: resume != "" && !s.vouched(resume), Unseen: m.unseen(s, resume)}
 	var replies *bool // nil: the project's default
 	if pick != nil {

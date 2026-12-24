@@ -1485,6 +1485,11 @@ func procsUnder(dirs ...string) (found []string, pids []int) {
 // killUnder kills the processes procsUnder finds: only ever this test's own
 // git processes, found by its own temp folders.
 func killUnder(dirs ...string) {
+	for _, d := range dirs {
+		if !filepath.IsAbs(d) || strings.Count(d, "/") < 3 { // "" is in every command line
+			panic(fmt.Sprintf("killUnder: %q is no test's temp folder", d))
+		}
+	}
 	_, pids := procsUnder(dirs...)
 	for _, pid := range pids {
 		syscall.Kill(pid, syscall.SIGKILL)

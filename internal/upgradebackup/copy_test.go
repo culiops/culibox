@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/savedprompts"
 )
 
 func writeMode(t *testing.T, dir, name, body string, mode os.FileMode) {
@@ -196,6 +197,21 @@ func TestPersonalAccountFileIsBackedUp(t *testing.T) {
 	}
 	if got := files(t, res.Dir)["personal-account.json"]; got != "-rw------- "+body {
 		t.Errorf("personal-account.json in the backup = %q", got)
+	}
+}
+
+// saved-prompts.json is the person's only copy of their saved prompts.
+func TestBackupHasSavedPrompts(t *testing.T) {
+	r := t.TempDir()
+	const body = `{"version":1,"items":[]}`
+	writeMode(t, r, savedprompts.FileName, body, 0o600)
+	writeFile(t, r, StampName, "v0 old\n")
+	res, err := Run(opts(r, "v1"))
+	if err != nil || !res.Taken {
+		t.Fatalf("no backup: %+v, %v", res, err)
+	}
+	if got := files(t, res.Dir)["saved-prompts.json"]; got != "-rw------- "+body {
+		t.Errorf("saved-prompts.json in the backup = %q", got)
 	}
 }
 
