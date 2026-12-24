@@ -291,7 +291,7 @@ keep() {
     if [ -n "$open" ]; then
       gh issue edit "$open" --title "$title" --body "$body"
     else
-      gh issue create --title "$title" --body "$body"
+      gh issue create --title "$title" --body "$body" --label work:host
     fi
   elif [ -n "$open" ]; then
     gh issue close "$open" --comment "$body"$'\n\n'"Closed by the weekly check."
