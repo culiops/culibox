@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/permission"
 )
 
@@ -22,7 +23,8 @@ type ConnectionApp struct {
 // approved app counts with the actions of its approval, any other with those of
 // its confirmed choices as the project gives them now. One of which that cannot
 // be read is an error that names it: whoever sets up a sign-in for the apps must
-// not miss one without a word.
+// not miss one without a word. That is so only in a project that has the
+// connection, or that cannot be read either: in any other the app cannot use it.
 func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -39,8 +41,13 @@ func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 		bad := func(err error) error {
 			return fmt.Errorf("what the app %s in the project %s needs cannot be read: %w", in.App, in.Project, err)
 		}
+		p, projectErr := s.cfg.Project(in.Project)
+		has := slices.ContainsFunc(p.AWSConnections, func(c needs.AWSConn) bool { return c.Name == connection })
 		latest, err := s.latest(in.ID)
 		if err != nil {
+			if projectErr == nil && !has {
+				continue
+			}
 			return nil, bad(err)
 		}
 		a := ConnectionApp{Project: in.Project, App: in.App}
@@ -58,12 +65,11 @@ func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 				a.Role = had.Identity
 			}
 		}
-		if !approved {
+		if !approved && projectErr != nil {
+			return nil, bad(projectErr)
+		}
+		if !approved && has {
 			m, err := ConfirmedManifest(in)
-			if err != nil {
-				return nil, bad(err)
-			}
-			p, err := s.cfg.Project(in.Project)
 			if err != nil {
 				return nil, bad(err)
 			}
