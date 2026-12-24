@@ -77,16 +77,29 @@ func (g *appsRig) post(op, body string, status int) map[string]any {
 }
 
 // started counts the runs a person started.
-func (g *appsRig) started() int {
+func (g *appsRig) started() int { return g.details("started") }
+
+func (g *appsRig) details(prefix string) int {
 	g.rec.mu.Lock()
 	defer g.rec.mu.Unlock()
 	n := 0
 	for _, e := range g.rec.events {
-		if strings.HasPrefix(e.Detail, "started") {
+		if strings.HasPrefix(e.Detail, prefix) {
 			n++
 		}
 	}
 	return n
+}
+
+// settle waits until every run that was asked for has been refused by appsRunner:
+// the scheduler writes that row later, and a count of rows must not race it.
+func (g *appsRig) settle() {
+	g.t.Helper()
+	for end := time.Now().Add(10 * time.Second); g.details("not started") < g.started(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			g.t.Fatalf("a run that was asked for is not over: %v", g.auditActions())
+		}
+	}
 }
 
 func (g *appsRig) records() []permission.Request {
@@ -168,6 +181,7 @@ func TestAppsSamePressTwice(t *testing.T) {
 	again := func(t *testing.T, g *appsRig, op, body string, changes ...map[string]any) {
 		t.Helper()
 		in, _ := g.st.FindInstance("proj", "fixture")
+		g.settle()
 		before, rows, runs := g.records(), len(g.auditActions()), g.started()
 		v := g.post(op, body, 200)
 		if app, ok := v["app"].(map[string]any); !ok || app["app"] != "fixture" {
@@ -325,6 +339,7 @@ func TestAppsPressNeedsTheDigestShownNow(t *testing.T) {
 			g := newAppsRig(t)
 			b := c.setup(g)
 			g.signsAs(other)
+			g.settle()
 			before, rows := g.records(), len(g.auditActions())
 			for op, want := range c.want {
 				if w := g.call("POST", fixtureAPI+"/"+op, b[op]); w.Code != 409 || !strings.Contains(w.Body.String(), `"`+want+`"`) {
