@@ -371,7 +371,7 @@ func TestLaunchFactsOneChange(t *testing.T) {
 		{"host has no box settings", hostRig, func(r *factsRig) {
 			r.agent.EgressOpen, r.agent.Library, r.agent.ImportsOff, r.tick = true, nil, true, false
 			r.agent.ContextPaths = []string{"/srv/x"}
-		}, nil},
+		}, []string{"Library skill review was removed"}}, // of the Library, only its skills reach a Host session (#485)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			was, r := c.rig(), c.rig()
@@ -833,7 +833,7 @@ func TestLaunchFactsCoverEveryField(t *testing.T) {
 		func(c config.Clone) reach.Set { return reach.Of(copyItems(c)) }, map[string]string{
 			"Dir": "the folder of the start, which is refused in any other", "Profile": "says which project it is"})
 	everyField(t, config.LibraryPick{Kind: "mcp", Name: "e"}, func(p config.LibraryPick) reach.Set {
-		return reach.Of(libraryItems([]config.LibraryPick{p}, &fakeLibrary{})) // hooks that know no entries
+		return reach.Of(libraryItems([]config.LibraryPick{p}, struct{ LibraryHooks }{&fakeLibrary{}})) // hooks that know no entries
 	}, nil)
 	everyField(t, entry, ofEntry, map[string]string{
 		"Description": "words for people", "Added": "who added it and when",

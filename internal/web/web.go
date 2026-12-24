@@ -231,6 +231,9 @@ type Server struct {
 	// session.PreviewLibrary with the project's picks and draft bindings. Nil →
 	// the route answers empty lists.
 	LibraryPreview func(name string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error)
+	// LibraryHostPreview answers the same of a Host session (?tier=host):
+	// session.PreviewHostLibrary with the project's picks. Nil → empty lists.
+	LibraryHostPreview func(acct account.Resolved, p config.AgentConfig) session.LibraryPreview
 
 	// ScratchDirs are candidate Claude Code temp folders (claude-<uid>), from
 	// ScratchCandidates. The fs API reads an accepted one read-only.

@@ -984,6 +984,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if err := libSessions.Sweep(libraryLive(mgr.LiveSessionBoxes())); err != nil {
 			log.Printf("library sessions sweep: %v", err)
 		}
+		if err := libraryHostSessions(libSessions).Sweep(libraryHostLive(mgr.LiveSessionBoxes())); err != nil {
+			log.Printf("library host sessions sweep: %v", err)
+		}
 	}
 	// Seed the boxed-workspace record from what exists now, until a seed
 	// completes (a docker listing failure is retried next start). AFTER
@@ -1312,6 +1315,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		srv.LibraryTools = libTools
 		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, newPreviewFolders(folderHooks{libStore, tools}), newPreviewTools(mgr.StoreTools()), brokerSvc != nil)
+		srv.LibraryHostPreview = libraryHostPreviewFunc(libHooks, pm.OptionDefs(), defaultCwd)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {

@@ -33,6 +33,9 @@ func TestHostSkillsFolder(t *testing.T) {
 		if got := HostSkillsFolder(c.cfg, nil, *l.HostSkills); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+		if got := HostConfigDir(c.cfg, nil, *l.HostSkills); got != strings.TrimSuffix(c.want, "/skills") {
+			t.Errorf("%s: the config folder is %q", c.name, got)
+		}
 	}
 	// An option can set the folder too, and New session can pick one.
 	for env, want := range map[string]string{"CLAUDE_CONFIG_DIR": "", "HOME": "", "OTHER": "/home/u/.claude/skills"} {
@@ -66,6 +69,9 @@ func TestHostSkillsFolderIsTheOneBuildUses(t *testing.T) {
 		}
 		if got, want := HostSkillsFolder(cfg, nil, *layout.HostSkills), layout.HostSkills.Folder(env); got != want || want == "" {
 			t.Errorf("%s: the page says %q, the session gets %q", name, got, want)
+		}
+		if got, want := HostConfigDir(cfg, nil, *layout.HostSkills), layout.HostSkills.ConfigDir(env); got != want || want == "" {
+			t.Errorf("%s: the preview reads %q, the session %q", name, got, want)
 		}
 	}
 }

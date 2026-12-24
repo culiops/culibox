@@ -43,8 +43,10 @@ func TestValidateLibrary(t *testing.T) {
 		{"65 picks", libProfile(RuntimeBox, many...), "library", "at most 64"},
 		{"token on a skill", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "a", Tokens: []string{"t"}}), "library[0]", "token"},
 		{"bad token name", libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "a", Tokens: []string{"Bad_Token"}}), "library[0]", "token"},
-		{"host runtime", libProfile(RuntimeHost, LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
-		{"unset runtime", libProfile("", LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
+		{"host runtime, any kind", libProfile(RuntimeHost, LibraryPick{Kind: "skill", Name: "a"},
+			LibraryPick{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}, LibraryPick{Kind: "folder", Name: "bin"}), "", ""},
+		{"unset runtime", libProfile("", LibraryPick{Kind: "tool", Name: "a"}), "", ""},
+		{"host runtime keeps the other rules", libProfile(RuntimeHost, LibraryPick{Kind: "widget", Name: "x"}), "library[0]", "kind"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

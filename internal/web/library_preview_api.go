@@ -8,6 +8,7 @@ import (
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -30,13 +31,15 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
-	// Reason is sent only for the six codes a line cannot word by themselves:
+	// Reason is sent only for the codes a line cannot word by themselves:
 	// bundle.CodeTokenKind (a shipped entry's fixed text, the CLI route),
 	// bundle.CodeFolderUnsafe (what is wrong with the folder),
 	// bundle.CodeToolShadow (which program another one hides),
 	// bundle.CodeToolUnknown (why nothing is known of the tool), and
 	// bundle.CodeToolGone and bundle.CodeServerTool (which tool the server runs
-	// from). Every other code is worded by the page.
+	// from), and, of a Host session, bundle.CodeActsAlone (what in the skill does
+	// it) and bundle.CodeTurnedOff (where that is said). Every other code is
+	// worded by the page.
 	Reason string `json:"reason,omitempty"`
 	// Plugin is true for a server a plugin brings that was left out when the
 	// session was composed (kind stays "mcp", entry is the plugin): it is that
@@ -81,6 +84,9 @@ type previewToolView struct {
 type libraryPreviewView struct {
 	MCP    []libraryMCPView `json:"mcp"`
 	Skills []string         `json:"skills"`
+	// SkillCalls is what to type for each skill, by its name; a Host session's
+	// answer only.
+	SkillCalls map[string]string `json:"skill_calls,omitempty"`
 	// Plugins are the plugins that load, sent only when one does.
 	Plugins []string `json:"plugins,omitempty"`
 	// Folders are the folders of programs that load, sent only when one does.
@@ -111,7 +117,9 @@ type libraryNotCarriedView struct {
 }
 
 // handleProfileLibrary is GET /api/profiles/{name}/library?account=<account>:
-// what a box session of the saved project would do with its Library entries:
+// what a session of the saved project would do with its Library entries, in a box
+// or, with ?tier=host, on Host (where only skills load, and not_carried, which is
+// about boxes, is not sent). In a box:
 // the servers and skills that load, and the coded reasons for those left out
 // (design section 6.3), and for an account named in the Library's record, the
 // counts of the user's own items its boxes no longer get (not_carried). It
@@ -131,6 +139,15 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 		writeErr(w, http.StatusNotFound, "no such profile")
 		return
 	}
+	host := false
+	switch r.URL.Query().Get("tier") {
+	case "", config.RuntimeBox:
+	case config.RuntimeHost:
+		host = true
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown tier")
+		return
+	}
 	name := r.URL.Query().Get("account")
 	if name == "" {
 		name = p.Account
@@ -145,6 +162,13 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	var pv session.LibraryPreview
+	if host {
+		if s.LibraryHostPreview != nil {
+			pv = s.LibraryHostPreview(acct, p)
+		}
+		writeJSON(w, http.StatusOK, newLibraryPreviewView(pv))
+		return
+	}
 	if s.LibraryPreview != nil {
 		if pv, err = s.LibraryPreview(profile, acct, p); err != nil {
 			writeErr(w, http.StatusInternalServerError, "could not read the library")
@@ -162,7 +186,7 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 }
 
 func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
-	out := libraryPreviewView{MCP: []libraryMCPView{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
+	out := libraryPreviewView{MCP: []libraryMCPView{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}, SkillCalls: pv.SkillCalls}
 	for _, m := range pv.MCP {
 		out.MCP = append(out.MCP, libraryMCPView{Name: m.Name, Entry: m.Entry, Plugin: m.Plugin})
 	}
@@ -184,7 +208,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		v := libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
 			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)}
-		if slices.Contains([]string{bundle.CodeTokenKind, bundle.CodeFolderUnsafe, bundle.CodeToolShadow, bundle.CodeToolUnknown, bundle.CodeToolGone, bundle.CodeServerTool}, d.Code) {
+		if slices.Contains([]string{bundle.CodeTokenKind, bundle.CodeFolderUnsafe, bundle.CodeToolShadow, bundle.CodeToolUnknown, bundle.CodeToolGone, bundle.CodeServerTool, bundle.CodeActsAlone, bundle.CodeTurnedOff}, d.Code) {
 			v.Reason = d.Reason
 		}
 		out.LeftOut = append(out.LeftOut, v)
