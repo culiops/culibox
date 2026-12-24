@@ -885,11 +885,13 @@ func (s *Service) beforePremade(instanceID, connection string, approved bool) (*
 
 // ---- time and older stores ----
 
-// Tick is the work of about once a minute: it ends the approvals whose end is
-// before now, reconciles what is left with the instances, and asks for a new
-// confirm where the app's reads reach another place, or sign in as somebody
-// else, than its record says. One app in the way does not keep the others from
-// it; the errors come back joined.
+// Tick is the work of about once a minute: it ends the approvals, of the apps
+// and of single changes, whose end is before now, reconciles what is left with
+// the instances, and asks for a new confirm where the app's reads reach another
+// place, or sign in as somebody else, than its record says. It also writes the
+// audit rows that requests for a change still need, such as those of a pause by
+// the runner. One app in the way does not keep the others from it; the errors
+// come back joined.
 func (s *Service) Tick(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -900,7 +902,11 @@ func (s *Service) Tick(now time.Time) error {
 		if err != nil {
 			in = store.Instance{ID: r.InstanceID, Project: r.Project, App: r.App} // only its row's name is missing
 		}
-		if err := s.closeRequest(in, r, permission.Ended, "", now); err != nil {
+		end := func() error { return s.closeRequest(in, r, permission.Ended, "", now) }
+		if r.Mode == permission.SingleUse {
+			end = func() error { return s.endWrite(r.ID) }
+		}
+		if err := end(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", auditName(in.Project, in.App), err))
 		}
 	}
@@ -914,7 +920,7 @@ func (s *Service) Tick(now time.Time) error {
 		}
 		_, err = s.pauseIfChanged(in, false)
 		return err
-	}))
+	}), s.tellWrites())
 	return errors.Join(errs...)
 }
 
@@ -927,7 +933,8 @@ func (s *Service) Reconcile() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.cfg.Now()
-	return s.eachInstance(func(in store.Instance) error { return s.reconcileLocked(in, now) })
+	err := s.eachInstance(func(in store.Instance) error { return s.reconcileLocked(in, now) })
+	return errors.Join(err, s.tellWrites())
 }
 
 func (s *Service) eachInstance(do func(store.Instance) error) error {
