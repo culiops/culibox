@@ -32,6 +32,7 @@ package main
 // Every account id here is a documented made-up one.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -223,6 +224,7 @@ type fxConn struct {
 	profile string   // sso_direct: the source profile
 	full    bool     // sso_direct: carries a full-access acknowledgement
 	hosts   []string // websites the connection allows beyond the AWS ones
+	role    string   // assume_role: the role's name; "" = culibox-reader
 }
 
 // fxProject is what the adapter says of a fixture project.
@@ -241,6 +243,8 @@ type fxProject struct {
 	second string
 	// late changes the project after the seed (the project "moved on").
 	late func(p *fxProject)
+	// seen: the engine then looked at the project, and paused the app when what was approved is not what it finds.
+	seen bool
 }
 
 var fxHosts = []string{"ce.us-east-1.amazonaws.com", "sts.us-east-1.amazonaws.com"}
@@ -281,6 +285,9 @@ func fxWorldList() []*fxProject {
 		{name: "fx-migration", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "migration"},
 		{name: "fx-drift", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.conns = []fxConn{roConn("ro-main", "210987654321")} }},
+		// The app signs in as another role than the one that was approved.
+		{name: "fx-role", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet", seen: true,
+			late: func(p *fxProject) { p.conns[0].role = "culibox-auditor" }},
 		{name: "fx-unread", conns: []fxConn{{name: "sso-main", direct: true, profile: "fx-unread", account: "111122223333"}}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.conns[0].profile = "fx-no-such-profile" }},
 		// What the project lost after the app was approved: a website and the agent's token,
@@ -384,7 +391,7 @@ func (c fxConn) config() config.AWSConnection {
 		return cc
 	}
 	cc.SourceProfile = "fx-source"
-	cc.RoleARN = "arn:aws:iam::" + c.account + ":role/culibox-reader"
+	cc.RoleARN = "arn:aws:iam::" + c.account + ":role/" + cmp.Or(c.role, "culibox-reader")
 	return cc
 }
 
@@ -450,6 +457,16 @@ func fxSeed(e *appsEngine, world []*fxProject) error {
 	for _, p := range world {
 		if p.late != nil {
 			p.late(p)
+		}
+		if !p.seen {
+			continue
+		}
+		in, err := f.st.FindInstance(p.name, "fixture")
+		if err == nil {
+			err = f.svc.BeforeTrial(in)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
 		}
 	}
 	return nil
