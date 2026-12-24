@@ -130,6 +130,7 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			if !world {
 				return
 			}
+			d.now = fxNow
 			real := d.projects
 			d.projects = &fxProjects{real: real, byName: tbl}
 			fxOpenProjects = real // the config's profile of the same name carries the default folder; the fixture's table does not
@@ -567,6 +568,11 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 		row.StartedAt = r.at
 		if r.state != store.StateRunning {
 			row.EndedAt = r.at.Add(r.dur)
+		}
+	}
+	if r.trigger == store.TriggerTrial {
+		if q, err := f.st.LatestRequest(in.ID); err == nil {
+			row.RequestID = q.ID // as its claim does
 		}
 	}
 	if err := f.st.InsertRun(row); err != nil {

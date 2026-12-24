@@ -322,7 +322,7 @@ func TestFeedbackPostRefusesUnknownFindingAndOption(t *testing.T) {
 	if w := g.call("POST", fbBase+none.ID+"/feedback", `{"finding_id":"f1","answer":"real"}`); w.Code != 422 {
 		t.Errorf("no report: %d", w.Code)
 	}
-	if got := g.auditActions(); len(got) != 1 { // the enable row only
+	if got := g.auditActions(); len(got) != 2 { // the turn on and its approval record only
 		t.Errorf("audit rows: %v", got)
 	}
 }

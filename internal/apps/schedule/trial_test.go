@@ -14,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // trialRig is the rig with the real E5 gate (apps.ApprovalGate) over a
@@ -22,6 +23,13 @@ type trialRig struct {
 	*rig
 	mu   sync.Mutex
 	proj needs.Project
+	read func(store.Instance) apps.Live // the real live half, also when a test swaps live
+}
+
+func (tr *trialRig) setAccount(name string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.proj.Account = name
 }
 
 func newTrialRig(t *testing.T, start time.Time) *trialRig {
@@ -34,7 +42,8 @@ func newTrialRig(t *testing.T, start time.Time) *trialRig {
 		defer tr.mu.Unlock()
 		return tr.proj, nil
 	}
-	tr.live, tr.decide = apps.LiveApproval(project), apps.ApprovalDecision
+	tr.live, tr.decide = apps.LiveApproval(project, apps.ProjectSigner(project), tr.st.LatestRequest, tr.clock.Now), apps.ApprovalDecision
+	tr.read = tr.live
 	tr.run.live = func(in store.Instance) string {
 		p, _ := project(in.Project)
 		res, _, err := apps.LiveNeeds(tr.app.Manifest, p, in)
@@ -68,14 +77,22 @@ func (tr *trialRig) addConfirmed(id string, created time.Time) store.Instance {
 		tr.t.Fatal(err)
 	}
 	got, _ := tr.st.GetInstance(id)
-	return got
+	return putInTrial(tr.t, tr.st, id, tr.power(got))
+}
+
+// power is what the instance may do now, as its confirm records it.
+func (tr *trialRig) power(in store.Instance) permission.Power {
+	tr.t.Helper()
+	lv := tr.read(in)
+	if !lv.PowerKnown {
+		tr.t.Fatalf("the power is not known: %+v", lv)
+	}
+	return lv.Power
 }
 
 func (tr *trialRig) approve(in store.Instance) {
 	tr.t.Helper()
-	if done, err := tr.st.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
-		tr.t.Fatalf("SetApproval: %v, %v", done, err)
-	}
+	approveInStore(tr.t, tr.st, in.ID, tr.power(in), "0123456789abcdef")
 }
 
 // Plan §8 A2: schedule slots of an instance in trial run nothing and record
@@ -197,12 +214,18 @@ func TestRunTrialOnlyWhileInTrial(t *testing.T) {
 	if last.Action != apps.ActionRunTrial || !strings.HasPrefix(last.Detail, "refused: ") {
 		t.Fatalf("refusal row %+v", last)
 	}
-	// What the app may do changed since: in trial again, a trial may run.
-	tr.mu.Lock()
-	tr.proj.Account = "other"
-	tr.mu.Unlock()
-	if err := tr.sch.RunTrial(in.ID, "web"); err != nil {
+	// What the app may do changed since: a trial has no record to run under, so
+	// it is refused with what to do.
+	tr.setAccount("other")
+	if err := tr.sch.RunTrial(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != apps.ReasonChangedSinceApproval {
 		t.Fatalf("trial after the live hash changed: %v", err)
+	}
+	tr.noStart()
+	// Confirmed again: in trial again, a trial may run.
+	tr.setAccount("work")
+	putInTrial(t, tr.st, in.ID, tr.power(in))
+	if err := tr.sch.RunTrial(in.ID, "web"); err != nil {
+		t.Fatalf("trial after a new confirm: %v", err)
 	}
 	tr.waitStarted()
 }
@@ -234,9 +257,7 @@ func TestTrialCountsTowardRunNowLimit(t *testing.T) {
 		t.Fatalf("fourth manual run: %v", err)
 	}
 	// In trial again, a trial is refused by the same limit, naming it.
-	tr.mu.Lock()
-	tr.proj.Account = "other"
-	tr.mu.Unlock()
+	putInTrial(t, tr.st, in.ID, tr.power(in))
 	if err := tr.sch.RunTrial(in.ID, "web"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, "3 runs a day") {
 		t.Fatalf("fourth manual run as a trial: %v", err)
 	}
@@ -444,4 +465,89 @@ func TestRunNowRereadsTheInstanceAfterTheLiveRead(t *testing.T) {
 		t.Fatalf("Run now: %v; want refused as turned off", err)
 	}
 	tr.noStart()
+}
+
+// An approval that ended or was stopped is renewed, not tried again.
+func TestRunTrialIsNotTheWayOutOfAnEndedApproval(t *testing.T) {
+	tr := newTrialRig(t, mon7)
+	in := tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-time.Hour))
+	tr.approve(in)
+	for state, want := range map[permission.State]string{permission.Ended: "The approval ended: renew it to let the app run again",
+		permission.Stopped: apps.ReasonStopped} {
+		q, err := tr.st.LatestRequest(in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.live = func(x store.Instance) apps.Live {
+			lv := tr.read(x)
+			q.State, lv.Request = state, &q
+			return lv
+		}
+		var ref *Refused
+		if err := tr.sch.RunTrial(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != want {
+			t.Errorf("%s: trial %v; want refused with %q", state, err, want)
+		}
+		if err := tr.sch.RunNow(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != want {
+			t.Errorf("%s: Run now %v; want refused with %q", state, err, want)
+		}
+	}
+	tr.noStart()
+}
+
+// Before a trial is judged the project is compared with the confirm. When that
+// pauses the app, the answer is the pause's words.
+func TestRunTrialSaysThatTheProjectChanged(t *testing.T) {
+	tr := newTrialRig(t, mon7)
+	in := tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-time.Hour))
+	asked := 0
+	tr.sch = tr.newScheduler(Config{BeforeTrial: func(x store.Instance) error {
+		asked++
+		return tr.st.SetPaused(x.ID, apps.PausedNeedReconfirm, apps.ReasonProjectChanged)
+	}})
+	tr.sch.RunNow(in.ID, "web") //nolint:errcheck // refused: in trial
+	if asked != 0 {
+		t.Error("Run now compared the project")
+	}
+	var ref *Refused
+	if err := tr.sch.RunTrial(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != "this app is paused: "+apps.ReasonProjectChanged {
+		t.Errorf("%v; want refused with the pause", err)
+	}
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
+	}
+	tr.noStart()
+	// It cannot be compared: the trial goes on, and its first step says why.
+	tr.st.ClearPaused(in.ID, apps.PausedNeedReconfirm)
+	tr.sch = tr.newScheduler(Config{BeforeTrial: func(store.Instance) error { return errors.New("no") }})
+	if err := tr.sch.RunTrial(in.ID, "web"); err != nil {
+		t.Error(err)
+	}
+	tr.waitStarted()
+}
+
+// Config.Tick is called at the start and then every minute, before the slots
+// are looked at and without the lock.
+func TestTickRunsEveryMinute(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(time.Hour))
+	at := make(chan time.Time, 10)
+	var s *Scheduler
+	s = r.newScheduler(Config{Tick: func(now time.Time) error {
+		s.mu.Lock()   // it would hang here
+		s.mu.Unlock() //nolint:staticcheck // only that it can be taken
+		at <- now
+		return errors.New("one app in the way")
+	}})
+	s.Start()
+	for i := range 3 {
+		select {
+		case got := <-at:
+			if want := mon7.Add(time.Hour + time.Duration(i)*time.Minute); !got.Equal(want) {
+				t.Fatalf("tick %d at %v, want %v", i, got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no tick %d", i)
+		}
+		<-r.clock.made
+		r.clock.set(mon7.Add(time.Hour + time.Duration(i+1)*time.Minute))
+	}
 }

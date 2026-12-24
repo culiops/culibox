@@ -289,9 +289,7 @@ func (r *runRig) confirm() {
 		r.t.Fatal(err)
 	}
 	// The person approves what they confirmed (E5): most tests run "now".
-	if ok, err := r.st.SetApproval(testInst, in.Version, res.NeedsHash, "trial-run"); !ok || err != nil {
-		r.t.Fatalf("SetApproval = %v %v", ok, err)
-	}
+	r.approve()
 }
 
 func (r *runRig) setProject(fn func(p *needs.Project)) {

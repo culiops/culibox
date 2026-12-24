@@ -7,11 +7,12 @@ import (
 
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // gate is the rig's approval gate, on the rig's project reader.
 func (r *rig) gate() func(store.Instance) (bool, string) {
-	return ApprovalGate(r.svc.cfg.Project)
+	return ApprovalGate(r.svc.Live)
 }
 
 func (r *rig) get(t *testing.T, id string) store.Instance {
@@ -33,6 +34,9 @@ func (r *rig) trialRun(t *testing.T, in store.Instance, state, class string, row
 	t.Helper()
 	run := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: store.TriggerTrial, State: state, Class: class,
 		AppVersion: in.Version, NeedsHash: in.NeedsHash, CreatedAt: testNow, StartedAt: testNow, EndedAt: testNow}
+	if q, err := r.st.LatestRequest(in.ID); err == nil {
+		run.RequestID = q.ID // as its claim does
+	}
 	if err := r.st.InsertRun(run); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +156,7 @@ func TestApproveNeedsEndedTrial(t *testing.T) {
 	refuse("a run that ended crash after its steps", unrecorded.ID, ErrTrialIncomplete)
 	skippedRow := r.trialRun(t, in, store.StateSkipped, "skipped_missed", nil)
 	refuse("a skipped row", skippedRow.ID, ErrTrialIncomplete)
-	if len(r.au.events) != 2 {
+	if len(r.au.appActions()) != 2 {
 		t.Fatalf("refused approvals wrote audit rows: %v", r.au.actions())
 	}
 
@@ -353,8 +357,8 @@ func TestApprovalGateOpensUnlessDefinite(t *testing.T) {
 	if ok, _ := g(bad); !ok {
 		t.Fatal("stored choices unreadable: the gate closed on no answer")
 	}
-	if ok, _ := ApprovalGate(nil)(in); !ok {
-		t.Fatal("no project reader: the gate closed on no answer")
+	if ok, _ := ApprovalGate(nil)(in); ok {
+		t.Fatal("nothing reads the approval's record: the gate opened")
 	}
 	// Never approved stays closed whatever else is wrong.
 	none := in
@@ -499,12 +503,25 @@ func TestCatalogVersionClearsMigrationFailed(t *testing.T) {
 	}
 }
 
+// approvedPair is an instance approved for "h1" and what completes a Live with
+// the record that approval has.
+func approvedPair() (store.Instance, func(Live) Live) {
+	pw := permission.Power{Format: permission.ReadFormat, Targets: []permission.Target{{Provider: "example", Connection: "prod",
+		Account: "123456789012", Identity: "reader", NarrowedBy: permission.PerTask, Actions: []string{"read"}}}}
+	req := permission.Request{ID: "r1", InstanceID: "i1", Mode: permission.Reusable, State: permission.Approved, NeedsHash: "h1", TrialRun: "t1",
+		Term: permission.Term90Days, StartsAt: testNow, EndsAt: ninety(testNow), Power: pw}
+	return store.Instance{ID: "i1", Enabled: true, NeedsHash: "h1", ApprovedHash: "h1", ApprovedTrialRun: "t1"}, func(lv Live) Live {
+		lv.Request, lv.Power, lv.PowerKnown, lv.Now = &req, pw, true, testNow
+		return lv
+	}
+}
+
 // E5 fix round 1, Important 2 (b): the gate is two halves. LiveApproval reads
 // the live project (the host's AWS files for an sso_direct account), so the
 // scheduler calls it without its lock; ApprovalDecision only compares, under
 // the lock. ApprovalGate is the two together.
 func TestApprovalDecision(t *testing.T) {
-	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}
+	in, lvOf := approvedPair()
 	const hold = "Can't read the AWS account for prod; check the AWS config"
 	for _, c := range []struct {
 		name     string
@@ -524,7 +541,7 @@ func TestApprovalDecision(t *testing.T) {
 	} {
 		x := in
 		x.ApprovedHash = c.approved
-		if open, why := ApprovalDecision(x, c.lv); open != c.open || why != c.why {
+		if open, why := ApprovalDecision(x, lvOf(c.lv)); open != c.open || why != c.why {
 			t.Errorf("%s: %v %q; want %v %q", c.name, open, why, c.open, c.why)
 		}
 	}
@@ -546,12 +563,12 @@ func TestApprovalDecisionProjectChangedSinceApproval(t *testing.T) {
 	if ReasonChangedSinceApproval != "This project changed since you approved the app: review and confirm what it uses now" {
 		t.Fatalf("the words are %q", ReasonChangedSinceApproval)
 	}
-	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}
-	if open, why := ApprovalDecision(in, Live{Hash: "h2"}); open || why != ReasonChangedSinceApproval {
+	in, lvOf := approvedPair()
+	if open, why := ApprovalDecision(in, lvOf(Live{Hash: "h2"})); open || why != ReasonChangedSinceApproval {
 		t.Fatalf("approved, project changed: %v %q", open, why)
 	}
 	in.ApprovedHash = "h0"
-	if open, why := ApprovalDecision(in, Live{Hash: "h2"}); open || why != ReasonWaitingApproval {
+	if open, why := ApprovalDecision(in, lvOf(Live{Hash: "h2"})); open || why != ReasonWaitingApproval {
 		t.Fatalf("approval of a replaced confirm, project changed: %v %q", open, why)
 	}
 }
@@ -562,7 +579,7 @@ func TestApprovalDecisionProjectChangedSinceApproval(t *testing.T) {
 func TestLiveApprovalHoldsAnUnreadAccount(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
 	in := r.enable(t, "proj")
-	live := LiveApproval(r.svc.cfg.Project)
+	live := r.svc.Live
 	if lv := live(in); lv.Hash != in.NeedsHash || lv.Hold != "" {
 		t.Fatalf("live %+v; want the confirmed hash %q", lv, in.NeedsHash)
 	}
@@ -587,7 +604,7 @@ func TestLiveApprovalHoldsAnUnreadAccount(t *testing.T) {
 	r.proj = saved
 	r.known["proj"] = false
 	r.pmu.Unlock()
-	if lv := live(in); lv != (Live{}) {
+	if lv := live(in); lv.Hash != "" || lv.Hold != "" || lv.PowerKnown {
 		t.Fatalf("project gone: %+v; want nothing known", lv)
 	}
 }
