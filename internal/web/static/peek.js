@@ -70,7 +70,7 @@ function sendState(s) {
   // An older server does not send it; the activity decides there, as before.
   if (typeof s.reply_ready === "boolean") {
     if (s.reply_ready) return { enabled: true, reason: "" };
-    if (s.activity !== "waiting") return { enabled: false, reason: notWaitingReason(s.activity) };
+    if (s.activity !== "waiting") return { enabled: false, reason: notWaitingReason(s) };
     // need "turn" means the server read the transcript, so the refusal is the
     // short settle after a turn. Anything else (an unreadable transcript is
     // permanent, or the caller does not say) gets words that promise nothing.
@@ -80,7 +80,7 @@ function sendState(s) {
   // Not needsYou on purpose: a send is only accepted while the agent itself is
   // waiting (the server's canReply), and an expired sign-in does not change that.
   if (s.activity !== "waiting") {
-    return { enabled: false, reason: notWaitingReason(s.activity) };
+    return { enabled: false, reason: notWaitingReason(s) };
   }
   return { enabled: true, reason: "" };
 }
@@ -98,7 +98,7 @@ function sheetGateInput(list, s, pending, loaded) {
   if (!live && loaded) return { replyable: true, activity: "done", pending: false, need: "", reply_ready: false };
   const v = live || s || {};
   return {
-    replyable: v.replyable, activity: v.activity, need: v.need, reply_ready: v.reply_ready,
+    replyable: v.replyable, activity: v.activity, reattach: v.reattach, need: v.need, reply_ready: v.reply_ready,
     pending: (typeof v.reply_ready === "boolean" ? false : !!pending) || v.need === "ask",
   };
 }
@@ -112,12 +112,16 @@ function optinChecked(list, s, busy, checked) {
   return live ? !!live.replyable : !!checked;
 }
 
-// notWaitingReason phrases a non-waiting activity. Branching matters: "wait
+// notWaitingReason phrases the activity of a session (its record) that is not waiting. Branching matters: "wait
 // until it stops" was shown for done, crashed and detached too, and a dead
 // agent telling you to wait until it stops is wrong in a way an operator
 // notices immediately.
-function notWaitingReason(activity) {
-  switch (activity) {
+//
+// A detached session has two sentences (#484): the server is attaching it again by itself, or it gave up and the pane's
+// Reattach button is the way.
+function notWaitingReason(s) {
+  const gaveUp = typeof reattachGaveUp === "function" ? reattachGaveUp : require("./activity.js").reattachGaveUp;
+  switch (s ? s.activity : "") {
     case "working":
       return "Session is working — wait until it stops.";
     case "done":
@@ -125,7 +129,8 @@ function notWaitingReason(activity) {
     case "crashed":
       return "Session crashed — there is nothing listening.";
     case "detached":
-      return "Session is detached — open it to reattach first.";
+      return gaveUp(s) ? "Session is detached — open it and press Reattach first."
+        : "Session is detached — CuliBox is reattaching it. Try again in a moment.";
     case "idle":
       return "Nothing to answer yet — give this session its first prompt in its terminal.";
     default:

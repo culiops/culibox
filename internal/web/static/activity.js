@@ -7,6 +7,7 @@
 // why is the optional reason a session reads "waiting" without the agent
 // waiting for input (tabNeedWhy in attention.js): "sso" labels the dot "AWS
 // sign-in needed" ("store": "Store locked") so a working agent is not described as waiting for input.
+// "gave-up" (detachedWhy below) is a detached session the server no longer reattaches by itself: not "reconnecting".
 function activityClass(activity, why) {
   if (activity === "waiting" && why === "sso") return { cls: "dot waiting", title: "AWS sign-in needed" };
   if (activity === "waiting" && why === "store") return { cls: "dot waiting", title: "Store locked" };
@@ -16,9 +17,26 @@ function activityClass(activity, why) {
     case "idle":     return { cls: "dot idle",     title: "idle" };
     case "crashed":  return { cls: "dot crashed",  title: "crashed" };
     case "done":     return { cls: "dot done",     title: "exited" };
-    case "detached": return { cls: "dot detached", title: "reconnecting" };
+    case "detached": return { cls: "dot detached", title: why === "gave-up" ? "detached" : "reconnecting" };
     default:         return { cls: "dot unknown",  title: "" };
   }
+}
+
+// reattachGaveUp: the server lost this session's terminal, tried to attach again by itself and stopped trying; the agent
+// still runs (#484). A detached session without a `reattach` field (an older payload) is still being tried.
+function reattachGaveUp(s) {
+  return !!s && (s.status === "detached" || s.activity === "detached") && s.reattach === "failed";
+}
+
+// detachedWhy: the reason activityClass takes for such a session, "" for any other.
+function detachedWhy(s) { return reattachGaveUp(s) ? "gave-up" : ""; }
+
+// sessionConn: what an open terminal needs from its session's record (no record: the session is gone, status null).
+// Its two readers are sessionRecord (app.js, one fresh list) and the session poll, so the two cannot read it differently.
+// attached: some page is viewing it.
+function sessionConn(s) {
+  if (!s) return { status: null, restartBlocked: false, gaveUp: false, attached: false };
+  return { status: s.status, restartBlocked: !!s.restart_blocked, gaveUp: reattachGaveUp(s), attached: s.attached === true };
 }
 
 // connStateLabel: the one wording for a session's connection state, on the
@@ -30,9 +48,14 @@ function activityClass(activity, why) {
 // vocabulary). Anything else has no connection word: "". The phone's dot titles
 // in activityClass are NOT these and stay as they are. Plan 7 reuses this map on
 // its pane bars. "ended" and "crashed" are the row's words for an exited / crashed session (M8.6c).
+// "gave-up" is the row of a session the server stopped reattaching (reattachGaveUp); "gave-up-pane" and
+// "reattach-failed" (the person's own attempt did not work) are the pane's line for it, on both widths.
 function connStateLabel(state) {
   switch (state) {
     case "detached":   return "detached \u00b7 reconnecting";
+    case "gave-up":         return "detached \u00b7 open it to reattach";
+    case "gave-up-pane":    return "detached \u00b7 the agent is still running";
+    case "reattach-failed": return "could not reattach \u00b7 the agent is still running";
     case "taken-over": return "open in another tab";
     case "offline":    return "offline";
     case "ended":      return "ended";
@@ -44,5 +67,5 @@ function connStateLabel(state) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { activityClass, connStateLabel };
+  module.exports = { activityClass, connStateLabel, reattachGaveUp, detachedWhy, sessionConn };
 }

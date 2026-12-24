@@ -372,8 +372,8 @@ function sysBannerModel(sys, now, fmt) {
   return null;
 }
 
-// paneBarModel(kind, activity, status, noRestart) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
-// pane bar (.pane-bar, M8.6/6b/6c, DD A8), pure. kind is the terminal tab's trouble: "offline", "detached",
+// paneBarModel(kind, activity, status, noRestart, reattach) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
+// pane bar (.pane-bar, M8.6/6b/6c, DD A8), pure. kind is the terminal tab's trouble: "offline", "detached", "gave-up",
 // "taken-over", "signedout" (the one sys.signedOut flag) or "ended". For "ended", status is the session's
 // state ("exited" = restartable, anything else = gone from the list) and activity "crashed" reads Crashed;
 // noRestart (ended only) hides Restart for an exited session whose Restart the server refuses.
@@ -384,16 +384,26 @@ function sysBannerModel(sys, now, fmt) {
 // does an ended one whose Restart the server refuses (noRestart: a stopped shell under a stopped parent), which
 // still reads Session ended.
 // "detached" reads connStateLabel, the row sub-line's wording, so the two cannot drift.
-function paneBarModel(kind, activity, status, noRestart) {
+// "detached" is a session the server is still attaching again by itself; "gave-up" one it stopped trying (#484), whose
+// line has no countdown because nothing is coming. Their one button asks the server for an attempt. reattach
+// { busy, failed } is that button's state: busy while the request runs, failed when the last one did not work. The key
+// stays the same through it, so the painter updates the bar in place and the button keeps keyboard focus.
+function paneBarModel(kind, activity, status, noRestart, reattach) {
   const retry = { id: "retry", label: "Retry now", tone: "secondary" };
+  const re = reattach || {};
+  const line = (state) => { const w = nmDep("connStateLabel")(state); return w.charAt(0).toUpperCase() + w.slice(1); };
+  const ask = (label) => ({ id: "reattach", label: re.busy ? "Reattaching\u2026" : label, tone: "secondary", busy: !!re.busy });
   switch (kind) {
     case "offline":
       return { key: "offline", text: "Lost connection \u00b7 retrying in {n} s", base: "Lost connection", dot: "detached",
         countdown: true, buttons: [retry] };
     case "detached": {
-      const w = nmDep("connStateLabel")("detached");
-      const base = w.charAt(0).toUpperCase() + w.slice(1);
-      return { key: "detached", text: base + " in {n} s", base, dot: "detached", countdown: true, buttons: [retry] };
+      const base = line("detached");
+      return { key: "detached", text: re.busy ? base : base + " in {n} s", base, dot: "detached", countdown: !re.busy, buttons: [ask("Retry now")] };
+    }
+    case "gave-up": {
+      const text = line(re.failed && !re.busy ? "reattach-failed" : "gave-up-pane");
+      return { key: "gave-up", text, base: text, dot: "detached", countdown: false, buttons: [ask("Reattach")] };
     }
     case "taken-over":
       return { key: "taken-over", text: "Another tab or window took over this session.",
