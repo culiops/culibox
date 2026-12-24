@@ -448,10 +448,12 @@ creates two customer-managed policies, which are not bound by that limit (6,144 
   access points included) and access point public access blocks; and the irreversible class
   (see "The irreversible class and its opt-out" below). It also denies creating a role
   or a user, or setting a permissions boundary, unless the boundary below is named; removing a boundary; changing or deleting the
-  two policies; and detaching the guardrail from a role.
+  two policies; and detaching the guardrail from a role. Last, it denies what could change the trust
+  that lets apps run without a sign-in (see below): every IAM Roles Anywhere change, and every IAM
+  change to a role or policy whose name starts with `agentbox-`.
 - `agentbox-workload-boundary`, a permissions boundary: `Allow` everything, minus the
   credential, audit, billing and account-setting classes above, the irreversible class, and the same protection of the
-  two policies. A role or user the agent creates with `allow_iam` on must carry it, so that role
+  two policies and of the trust for apps. A role or user the agent creates with `allow_iam` on must carry it, so that role
   cannot mint credentials, tamper with CloudTrail, budgets or account settings, create a role
   without the boundary, or remove the guardrail. In Terraform the agent sets
   `permissions_boundary = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"` on every role and user it
@@ -464,9 +466,28 @@ creates two customer-managed policies, which are not bound by that limit (6,144 
 policies with exactly those names from `guardrail.json.tftpl` and `boundary.json.tftpl` (plain
 JSON; replace `${guardrail_arn}` and `${boundary_arn}` with
 `arn:aws:iam::123456789012:policy/agentbox-write-guardrail` and
-`arn:aws:iam::123456789012:policy/agentbox-workload-boundary` for your account and partition), and attach the
+`arn:aws:iam::123456789012:policy/agentbox-workload-boundary` for your account and partition, and
+`${partition}` and `${account}` with your partition, usually `aws`, and your account id), and attach the
 guardrail to the write role. A guardrail kept in an inline policy or under another name also
 counts, as long as the check below finds the same denies.
+
+**Apps that run without a sign-in.** When you turn this on for a connection, CuliBox gives you one
+Terraform file of its own. It adds an IAM Roles Anywhere trust anchor and profile, one narrow role
+for each app (`agentbox-app-*`), and a policy `agentbox-app-trust-<id>` on the connection's write
+role. A write window must not be able to change any of that. Two statements deny it, the same ones
+in the guardrail, the boundary and that policy:
+
+- `CuliBoxAppTrustKept`: every change to IAM Roles Anywhere, on every resource;
+- `CuliBoxAppRolesKept`: every IAM change to roles and policies named `agentbox-*` in the account.
+
+The policy also denies detaching itself from any role, as the guardrail does, so it holds for a
+write role with any name. That one file is enough when no connection of the account has `allow_iam`
+on and no role or user carries the workload boundary. Otherwise apply this module again too, so
+that the boundary has the two statements. For this feature the denies must be in one managed policy
+whose name starts with `agentbox-`: an inline policy, or one with another name, could be changed in a
+window with `allow_iam` on, so it does not count here. If you do not use this feature you need not apply
+anything again: the check below does not ask for these two statements, and a guardrail without them
+still counts as attached.
 
 **The irreversible class and its opt-out.** Both policies also deny, on every resource, a fixed
 class of actions that delete a resource or its recovery copy. The list is `IrreversibleDenies()` in
