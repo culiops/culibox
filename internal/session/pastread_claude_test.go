@@ -99,7 +99,7 @@ func TestReadPast(t *testing.T) {
 		pastAsst("<synthetic>", nil)
 	pt := readPastOK(t, body, false)
 	want := pastText{
-		Title: "New title", First: "fix the login page", FirstFull: "fix the login page\nand the footer",
+		Title: "New title", First: "fix the login page", Head: "fix the login page\nand the footer", FirstFull: "fix the login page\nand the footer",
 		Branch: "feat/x", Model: "model-b", Cwd: "/work/proj",
 		Started: time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), Last: time.Date(2026, 3, 2, 11, 0, 0, 0, time.UTC),
 	}
@@ -529,5 +529,48 @@ func TestReadPastEscapeNeverEatsAKey(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A folder that is no git repository has no branch, whatever Claude Code writes,
+// and a folder that stopped being on one has none either.
+func TestReadPastNoBranch(t *testing.T) {
+	head := map[string]any{"gitBranch": "HEAD"}
+	for name, body := range map[string]string{
+		"never":     pastUser("hi", head) + pastAsst("m", head),
+		"not later": pastUser("hi", map[string]any{"gitBranch": "main"}) + pastAsst("m", head),
+	} {
+		if b := readPastOK(t, body, false).Branch; b != "" {
+			t.Errorf("%s: branch %q", name, b)
+		}
+	}
+	if b := readPastOK(t, pastUser("hi", head)+pastAsst("m", map[string]any{"gitBranch": "HEAD-fix"}), false).Branch; b != "HEAD-fix" {
+		t.Errorf("branch %q", b)
+	}
+}
+
+// What a search looks in: the beginning of the first message, all its lines.
+func TestReadPastSearchText(t *testing.T) {
+	key := "AKIA" + strings.Repeat("Q", 16)
+	pt := readPastOK(t, pastUser("Subject\n\nplease look at the footer "+key+"\n"+strings.Repeat("é ", 5000)+"the end", nil), false)
+	if !strings.HasPrefix(pt.Head, "Subject\n\nplease look at the footer [masked:aws-key-id]") || strings.Contains(pt.Head, "the end") ||
+		len(pt.Head) > pastHeadTextMax || len(pt.Head) < pastHeadTextMax-2 || !utf8.ValidString(pt.Head) {
+		t.Errorf("%d bytes: %.80q", len(pt.Head), pt.Head)
+	}
+}
+
+// Only the records that can still say something are decoded: a list has
+// thousands of files.
+func TestReadPastDecodesLittle(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(pastUser("first words", map[string]any{"cwd": "/work/proj"}))
+	for sb.Len() < 800<<10 {
+		sb.WriteString(pastAsst("model", map[string]any{"gitBranch": "main", "pad": strings.Repeat("p", 1000)}))
+	}
+	sb.WriteString(pastTitle("Late title") + pastAsst("last-model", map[string]any{"gitBranch": "main"}))
+	p := pastParse{id: pastID, now: time.Now()}
+	p.scan([]byte(sb.String()), true, true)
+	if p.decoded > 5 || p.first != "first words" || p.title != "Late title" || p.model != "last-model" || p.branch != "main" {
+		t.Errorf("decoded %d records: %+v", p.decoded, p)
 	}
 }

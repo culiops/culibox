@@ -27,23 +27,29 @@ const (
 	pastHeadMax, pastTailMax = 1 << 20, 256 << 10
 	pastLineMax              = 200      // runes of a one-line field
 	pastFullMax              = 64 << 10 // bytes of FirstFull
+	pastHeadTextMax          = 2 << 10  // bytes of Head; the list keeps up to pastTextsMax of them
 	pastCwdMax               = 4096
 	// pastRawMax is how much of a one-line field is cleaned and masked, and how
 	// far past pastFullMax the full text is.
 	pastRawMax = 8 << 10
 )
 
+// pastNoBranch is what Claude Code writes as the branch of a folder that is no git
+// repository, or that is on no branch.
+const pastNoBranch = "HEAD"
+
 var (
 	errNotThisConversation = errors.New("the file holds no record of this conversation")
 	errPastUnreadable      = errors.New("the transcript cannot be read as a regular file")
 )
 
-// pastText is what the list shows. Last may be zero and Model empty when the
+// pastText is what the list shows. Head is the start of FirstFull, for a search.
+// Branch is empty for a folder that was on none at the end. Last may be zero and Model empty when the
 // last record is larger than the tail that is read. Started and Last are from
 // the records, clamped to now: of a box's file they are the box's claims.
 type pastText struct {
-	Title, First, FirstFull, Branch, Model, Cwd string
-	Started, Last                               time.Time
+	Title, First, Head, FirstFull, Branch, Model, Cwd string
+	Started, Last                                     time.Time
 }
 
 // pastRec is a transcript record as the list reads it: the timeline's, plus the
@@ -163,8 +169,11 @@ func readPastFrom(r io.ReaderAt, size int64, id string, box bool) (pastText, err
 	// Cloned: a short result must not keep the line it was cut from alive.
 	out.Title = strings.Clone(title)
 	out.First = strings.Clone(first)
+	out.Head = strings.Clone(pastCut(p.first, pastHeadTextMax))
 	out.FirstFull = strings.Clone(pastCut(p.first, pastFullMax))
-	out.Branch = strings.Clone(pastOneLine(p.branch))
+	if p.branch != pastNoBranch {
+		out.Branch = strings.Clone(pastOneLine(p.branch))
+	}
 	out.Model = strings.Clone(pastOneLine(p.model))
 	out.Cwd = strings.Clone(cwd)
 	return out, nil
@@ -184,6 +193,7 @@ type pastParse struct {
 	id      string
 	now     time.Time
 	matched bool
+	decoded int // records
 	// first and the titles are already cleaned and masked, so that a blank one
 	// does not replace a good one; branch, model and cwd are raw.
 	custom, title, first, branch, model, cwd string
@@ -191,19 +201,22 @@ type pastParse struct {
 }
 
 // scan applies the lines of one chunk. head: the chunk starts the file; tail:
-// it ends it. A small file is both.
+// it ends it. A small file is both. Decoding is what a look costs, so a record is
+// only decoded where it can still say something: from the start until the first
+// message is known, from the end until the last branch and model are, and the
+// titles.
 func (p *pastParse) scan(data []byte, head, tail bool) {
-	for len(data) > 0 {
+	for rest := data; len(rest) > 0; {
 		var line []byte
-		line, data, _ = bytes.Cut(data, []byte{'\n'})
-		if !bytes.Contains(line, []byte(p.id)) {
-			continue // spares decoding a record that cannot be this conversation's
-		}
-		var rec pastRec
-		if json.Unmarshal(line, &rec) != nil || rec.SessionID != p.id {
+		line, rest, _ = bytes.Cut(rest, []byte{'\n'})
+		start := head && (p.out.Started.IsZero() || p.cwd == "" || p.first == "")
+		if !start && !bytes.Contains(line, []byte(`-title"`)) {
 			continue
 		}
-		p.matched = true
+		rec, at, ok := p.record(line)
+		if !ok {
+			continue
+		}
 		switch rec.Type {
 		case "ai-title":
 			if t := pastOneLine(rec.AITitle); t != "" {
@@ -214,35 +227,57 @@ func (p *pastParse) scan(data []byte, head, tail bool) {
 				p.custom = t
 			}
 		}
-		at, err := time.Parse(time.RFC3339, rec.Timestamp)
-		if err != nil {
-			at = time.Time{}
-		} else if at.After(p.now) {
-			at = p.now
+		if !start {
+			continue
 		}
-		if head {
-			if p.out.Started.IsZero() {
-				p.out.Started = at
-			}
-			if p.cwd == "" {
-				p.cwd = rec.Cwd
-			}
-			if p.first == "" && rec.Type == "user" && !rec.IsMeta && !rec.IsSidechain && !rec.IsCompactSummary {
-				p.first = pastUserText(rec.Message.Content)
-			}
+		if p.out.Started.IsZero() {
+			p.out.Started = at
 		}
-		if tail && !rec.IsSidechain {
-			if at.After(p.out.Last) {
-				p.out.Last = at
-			}
-			if rec.GitBranch != "" {
-				p.branch = rec.GitBranch
-			}
-			if m := rec.Message.Model; rec.Type == "assistant" && m != "" && m != "<synthetic>" {
-				p.model = m
-			}
+		if p.cwd == "" {
+			p.cwd = rec.Cwd
+		}
+		if p.first == "" && rec.Type == "user" && !rec.IsMeta && !rec.IsSidechain && !rec.IsCompactSummary {
+			p.first = pastUserText(rec.Message.Content)
 		}
 	}
+	for rest := data; tail && len(rest) > 0 && (p.out.Last.IsZero() || p.branch == "" || p.model == ""); {
+		cut := bytes.LastIndexByte(rest, '\n')
+		line := rest[cut+1:]
+		rest = rest[:max(cut, 0)]
+		rec, at, ok := p.record(line)
+		if !ok || rec.IsSidechain {
+			continue
+		}
+		if at.After(p.out.Last) {
+			p.out.Last = at
+		}
+		if p.branch == "" {
+			p.branch = rec.GitBranch
+		}
+		if m := rec.Message.Model; p.model == "" && rec.Type == "assistant" && m != "<synthetic>" {
+			p.model = m
+		}
+	}
+}
+
+// record is line when it is a record of this conversation, with its time, which is
+// never after now.
+func (p *pastParse) record(line []byte) (rec pastRec, at time.Time, ok bool) {
+	if !bytes.Contains(line, []byte(p.id)) {
+		return rec, at, false // spares decoding what cannot be this conversation's
+	}
+	p.decoded++
+	if json.Unmarshal(line, &rec) != nil || rec.SessionID != p.id {
+		return rec, at, false
+	}
+	p.matched = true
+	if t, err := time.Parse(time.RFC3339, rec.Timestamp); err == nil {
+		at = t
+		if at.After(p.now) {
+			at = p.now
+		}
+	}
+	return rec, at, true
 }
 
 // pastUserText is what a person wrote in a user record, cleaned and masked: a
