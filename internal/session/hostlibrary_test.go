@@ -37,6 +37,11 @@ func newHostLibRig(t *testing.T, prof config.AgentConfig, skills ...string) *hos
 			t.Fatal(err)
 		}
 	}
+	// base login runs the shell of whoever runs the test: a zsh with no startup file
+	// asks its first-run questions instead.
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	claude := filepath.Join(bin, "claude")
 	if err := os.WriteFile(claude, []byte("#!/bin/sh\n"+argDumpScript+"\n"), 0o755); err != nil {
 		t.Fatal(err)
