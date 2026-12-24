@@ -471,6 +471,32 @@ func TestDetachAllReleasesTheClientOfAnAttemptUnderWay(t *testing.T) {
 	until(t, "no client", time.Second, func() bool { return b.running() == 0 })
 }
 
+// abduco's preamble ends with a cursor-home. On a screen that is already drawn it
+// goes too, in any split; what the program itself writes stays.
+func TestAReattachedClientsCursorHomeIsTrimmed(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[?1049h\x1b[Hprompt":        "prompt",
+		"\x1b[?1049h\x1b[H\x1b[Hprompt":  "\x1b[Hprompt",
+		"\x1b[?1049hprompt":              "prompt",
+		"\x1b[?1049h\x1b[2Jx":            "\x1b[2Jx",
+		"prompt":                         "prompt",
+		"\x1b[Hprompt":                   "\x1b[Hprompt",
+		"\x1b[?1049h\x1b[H\x1b[?1049hvim": "\x1b[?1049hvim",
+	} {
+		for size := 1; size <= len(in); size++ {
+			tr := &preambleTrimmer{home: true}
+			var got []byte
+			for i := 0; i < len(in); i += size {
+				got = append(got, tr.filter([]byte(in[i:min(i+size, len(in))]))...)
+			}
+			got = append(got, tr.flush()...)
+			if string(got) != want {
+				t.Errorf("%q in reads of %d: %q, want %q", in, size, got, want)
+			}
+		}
+	}
+}
+
 // The whole path with a real abduco and a real bash, for each way a client ends.
 func TestARealShellIsAttachedAgain(t *testing.T) {
 	ad, dir := realAbduco(t)
@@ -531,5 +557,9 @@ func TestARealShellIsAttachedAgain(t *testing.T) {
 	if strings.Contains(got, attachPreamble) {
 		t.Errorf("abduco's alternate screen reaches the page: %q", got)
 	}
-	t.Logf("scrollback: %q", got)
+	// Only the session's first client may put the cursor home: a later one's would
+	// have the shell draw its prompt over the top of what is on the page.
+	if n := strings.Count(got, "\x1b[H"); n > 1 {
+		t.Errorf("a reattach moves the cursor home (%d times): %q", n-1, got)
+	}
 }

@@ -361,6 +361,7 @@ func (m *Manager) startClient(s *Session) (*client, error) {
 		return nil, err
 	}
 	c := newClient(cmd, ptmx, out, true)
+	c.trim.home = true // the page still shows the screen (attachHome)
 	s.mu.Lock()
 	ending = s.ending
 	if !ending {
