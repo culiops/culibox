@@ -48,7 +48,8 @@ function page(over) {
       return Promise.reject(new Error("unexpected " + p));
     },
     pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
-    pfappReload: (name) => { box.reloads.push(name); },
+    // pfv-apps.js: read again only when that project is the one on screen.
+    pfappAgain: (name) => { if (box.pfappState.name === name) box.reloads.push(name); },
     // pfv-apps.js's card state: the held project, and the refusals shown on a card.
     pfappState: { name: "infra-prod" }, pfappUI: { errs: {} }, repaints: 0, pfappRepaint: () => { box.repaints++; },
   });
@@ -343,4 +344,5 @@ test("a refusal after the person moved to another project is not shown on that p
   await p;
   await tick();
   assert.deepStrictEqual(t.box.pfappUI.errs, {});
+  assert.deepStrictEqual(t.box.reloads, [], "and its cards are not read over the ones on screen");
 });

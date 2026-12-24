@@ -411,6 +411,27 @@ test("turn on again: with its approval kept there is no trial to run; without it
   assert.strictEqual(M.appsEnConfirmBody(again, {}).run_trial, true);
 });
 
+test("a full-access box on screen and not ticked: the trial could only fail, so the press only turns the app on, and the note says why", () => {
+  const SRC = { name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false, ack_fp: "fp1" };
+  const st = fresh();
+  round(st, REPLY({ sources: [SRC] }));
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.confirmLabel, "Turn on");
+  assert.strictEqual(v.note, "It starts with a trial, and a trial needs that tick first. Nothing runs on its schedule until you run a trial and approve what it did.");
+  assert.ok(!("run_trial" in M.appsEnConfirmBody(st, {})));
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).term, "90d");
+  // Ticked, and asked again with the tick: the trial runs with the press.
+  M.appsEnTick(st, "prod-admin", true);
+  round(st, REPLY({ sources: [Object.assign({}, SRC, { acked: true })] }));
+  assert.strictEqual(M.appsEnView(st).confirmLabel, "Turn on and run a trial");
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).run_trial, true);
+  // Turned on again, unticked: the same, and its data is kept.
+  const again = fresh();
+  round(again, REPLY({ existing: true, enabled: false, keeps_approval: false, sources: [SRC] }));
+  assert.strictEqual(M.appsEnView(again).confirmLabel, "Turn on");
+  assert.ok(M.appsEnView(again).note.startsWith("It continues where it stopped: its data and history are kept. It starts with a trial, and a trial needs that tick first."));
+});
+
 test("a preview without power_digest (an older server): today's button, note and body", () => {
   const st = fresh();
   round(st, reply());

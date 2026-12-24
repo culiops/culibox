@@ -31,7 +31,7 @@ function page(over) {
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; box.modals++; };
   dlg.close = () => { if (!dlg.open) return; dlg.open = false; dlg.dispatchEvent({ type: "close" }); };
-  const els = { "app-enable-modal": dlg, "appen-title": mk("span"), "appen-body": mk("div"), "appen-go": mk("button") };
+  const els = { "app-enable-modal": dlg, "appen-title": mk("span"), "appen-body": mk("div"), "appen-go": mk("button"), "appen-x": mk("button"), "appen-cancel": mk("button") };
   dom.getElementById = (id) => els[id] || null;
   dom.createElement = mk;
   dom.createTextNode = (t) => new Text(String(t));
@@ -48,7 +48,11 @@ function page(over) {
       return Promise.reject(new Error("unexpected " + p));
     },
     pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
+    // pfv-apps.js: the project on screen, its cards read again, and a refusal on the card of a dialog that is gone.
+    shown: "infra-prod", late: [],
     pfappReload: (name) => { box.reloads.push(name); },
+    pfappAgain: (name) => { if (box.shown === name) box.reloads.push(name); },
+    pfappLate: (project, app, msg) => { box.late.push([project, app, msg]); },
     openSettings: (tab, group) => { box.calls.push("openSettings:" + tab + (group ? ":" + group : "")); },
     pfvOnPage: () => true,
     pfvLeaveGuard: async () => true,
@@ -577,6 +581,77 @@ test("a dialog opened for Turn on after a renewal is the Turn on dialog again", 
   await turnOn(t);
   assert.strictEqual(t.els["appen-title"].textContent, "Turn on cost-watch in infra-prod");
   assert.strictEqual(byCls(body(t), "appsee").length, 0);
+});
+
+// The dialog while a press is out. A press waits for its answer here: Esc, the x and Cancel are held, as in the Delete dialog.
+const heldEnable = async (t) => {
+  let done;
+  await turnOn(t, reply({ power_digest: "pd-1" }));
+  t.box.api = () => new Promise((res, rej) => { done = { res, rej }; });
+  const out = go(t).onclick();
+  await tick();
+  return { out, done };
+};
+const esc = (t) => { const e = { type: "cancel", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; t.dlg.dispatchEvent(e); return e.defaultPrevented; };
+
+test("while Turn on is out the dialog cannot be closed; it can again after the answer", async () => {
+  const t = page();
+  await turnOn(t, reply({ power_digest: "pd-1" }));
+  assert.strictEqual(esc(t), false);
+  t.dlg.close();
+  const { out, done } = await heldEnable(Object.assign(t, { again: t.box.previews.splice(0) }));
+  assert.strictEqual(esc(t), true);
+  assert.deepStrictEqual([t.els["appen-x"].disabled, t.els["appen-cancel"].disabled], [true, true]);
+  done.rej(apiErr("This app is already on in this project", 409, "already_on"));
+  await out;
+  assert.strictEqual(esc(t), false);
+  assert.deepStrictEqual([t.els["appen-x"].disabled, t.els["appen-cancel"].disabled], [false, false]);
+});
+
+test("a dialog closed anyway while its press is out: another project on screen is left as it is, and a refusal goes to the app's card", async () => {
+  const t = page();
+  const { out, done } = await heldEnable(t);
+  t.dlg.close();
+  t.box.shown = "infra-b";
+  done.rej(apiErr("This app is already on in this project", 409, "already_on"));
+  await out;
+  assert.deepStrictEqual(t.box.reloads, []);
+  assert.deepStrictEqual(t.box.late, [["infra-prod", "cost-watch", "This app is already on in this project"]]);
+});
+
+test("while Renew is out the dialog cannot be closed; its answer never reads the cards of another project", async () => {
+  const t = renewPage();
+  const real = t.box.api;
+  let go1;
+  t.box.api = (p, opt) => (/\/renew$/.test(p) ? new Promise((res) => { go1 = res; }) : real(p, opt));
+  t.box.hooks.renew(ENDING());
+  const out = go(t).onclick();
+  await tick();
+  assert.strictEqual(esc(t), true);
+  t.dlg.close();
+  t.box.shown = "infra-b";
+  go1({ app: {} });
+  await out;
+  assert.deepStrictEqual(t.box.reloads, []);
+});
+
+test("Renew refused: the page it was opened from reads its card again too", async () => {
+  const t = renewPage({ renewFail: apiErr("This app is paused", 409, "paused"), now: ENDING({ state: "paused", paused: "failing" }) });
+  let read = 0;
+  t.box.hooks.renew(ENDING(), () => { read++; });
+  await press(t);
+  assert.strictEqual(read, 1);
+});
+
+test("Renew whose answer was lost: a new approval on the card is told as renewed", async () => {
+  const now = ENDING({ state: "approved" });
+  Object.assign(now.approval, { id: "b", state: "approved", ends: "2027-03-24T07:00:00+07:00", renew: false });
+  const t = renewPage({ renewFail: new Error("Failed to fetch"), now });
+  t.box.hooks.renew(ENDING());
+  await press(t);
+  assert.deepStrictEqual(texts(body(t), "appen-said"), ["The approval is renewed, until 24 Mar 2027."]);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), []);
+  assert.strictEqual(go(t).disabled, true);
 });
 
 // ---- the page ------------------------------------------------------------------------------------------------------------------------------
