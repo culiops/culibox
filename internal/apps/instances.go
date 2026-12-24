@@ -147,6 +147,10 @@ type Config struct {
 	// Signer says how an app signs in to a connection now; nil = ProjectSigner
 	// over Project.
 	Signer Signer
+	// AppRole is the role made for app that t, a premade_role target of its record,
+	// names, while that may be used. The error says why it may not (one of
+	// internal/unattended). nil = there are none.
+	AppRole func(t permission.Target, app string) (*broker.UnattendedRole, error)
 }
 
 // Service is the instance lifecycle. It is safe for concurrent use; every
@@ -1633,7 +1637,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	pw, err := PowerOf(app.Manifest, res, s.cfg.Signer, in.Project, in.App, prevPower(latest))
 	if err != nil {
 		log.Printf("apps: %s/%s: %v", in.Project, in.App, err)
-		return s.pauseLocked(in, latest, ReasonSigningUnknown, "")
+		return s.pauseLocked(in, latest, signingWords(err), "")
 	}
 	// The hash does not see who the app signs in as, nor how that is narrowed. An
 	// update never takes a change of them in, also when it ends an earlier wait.

@@ -91,6 +91,7 @@ type AppsOn struct {
 // SignRole is what a step needs to sign in as its app's role. It has the fields
 // of broker.UnattendedRole, which this package cannot import.
 type SignRole struct {
+	Setup                                                   string // the id its key is kept under
 	Connection, AnchorARN, ProfileARN, RoleARN, Region, App string
 }
 
@@ -1543,5 +1544,5 @@ func (s *Setup) Role(t permission.Target, app string) (*SignRole, error) {
 	if !ok || t.Account != st.Account || r.App != app || !holds(r.Actions, t.Actions) {
 		return nil, fmt.Errorf("%w: apply the current file, then turn it on again", ErrNotCovered)
 	}
-	return &SignRole{Connection: t.Connection, AnchorARN: st.AnchorARN, ProfileARN: st.ProfileARN, RoleARN: t.Identity, Region: st.Region, App: app}, nil
+	return &SignRole{Setup: st.ID, Connection: t.Connection, AnchorARN: st.AnchorARN, ProfileARN: st.ProfileARN, RoleARN: t.Identity, Region: st.Region, App: app}, nil
 }

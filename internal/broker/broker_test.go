@@ -45,7 +45,11 @@ func (f *fakeMinter) Mint(_ context.Context, in MintInput) (Creds, error) {
 	f.mu.Lock()
 	f.exps[i] = exp
 	f.mu.Unlock()
-	return Creds{AccessKeyID: "ASIAFAKE", SecretAccessKey: "s", SessionToken: "t", Expiration: exp}, nil
+	c := Creds{AccessKeyID: "ASIAFAKE", SecretAccessKey: "s", SessionToken: "t", Expiration: exp}
+	if in.Unattended != nil {
+		c.Principal, c.SessionName = in.Unattended.RoleARN, ownSerial
+	}
+	return c, nil
 }
 
 // expOf is the Expiration handed out for call i; calls0Exp for the first call.

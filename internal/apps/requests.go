@@ -257,7 +257,7 @@ func (s *Service) power(r *resolved, project, app string) (permission.Power, err
 	}
 	pw, err := PowerOf(r.app.Manifest, r.res, s.cfg.Signer, project, app, prevPower(latest))
 	if err != nil {
-		return permission.Power{}, fmt.Errorf("%w (%v)", ErrPowerUnknown, err)
+		return permission.Power{}, fmt.Errorf("%w (%w)", ErrPowerUnknown, err)
 	}
 	return pw, nil
 }
@@ -1143,7 +1143,7 @@ func (s *Service) BeforeStep(ap broker.StepApproval) error {
 	case err != nil:
 		return Refused(err, endedAt(r, at))
 	case project.unread != nil:
-		return &Refusal{Words: ReasonSigningUnknown, Err: project.unread}
+		return &Refusal{Words: signingWords(project.unread), Err: project.unread}
 	}
 	return nil // a project that cannot be read: the run says it in its own words
 }
@@ -1152,7 +1152,8 @@ func (s *Service) BeforeStep(ap broker.StepApproval) error {
 
 // Refusal is why an approval does not let a run, or a credential of it, go on:
 // Words for the person, and Err for errors.Is and errors.As (the permission
-// errors, store.ErrNoRequest, *broker.NarrowingError, or a store failure).
+// errors, store.ErrNoRequest, *broker.NarrowingError, *broker.AppRoleError, or a
+// store failure).
 type Refusal struct {
 	Words string
 	Err   error
@@ -1173,6 +1174,8 @@ func Refused(err error, ends time.Time) error {
 	switch {
 	case errors.As(err, &ne):
 		words = narrowingWords(ne)
+	case ownRoleWords(err) != "":
+		words = ownRoleWords(err)
 	case errors.Is(err, permission.ErrEnded):
 		words = EndedWords(ends)
 	case errors.Is(err, permission.ErrNotYet):
@@ -1209,7 +1212,7 @@ func narrowingWords(e *broker.NarrowingError) string {
 // Approvals is what the broker asks for every credential of an app's step. It
 // can be asked without a limit, so Check and Narrowing only read the store:
 // they never take s.mu, which a press holds while it reads the project and the
-// host's AWS files. Every refusal is a *Refusal. It wraps a permission error when
+// host's AWS files. For an app's own role they read its setup too. Every refusal is a *Refusal. It wraps a permission error when
 // the approval says no, and none when the store or the record cannot be read.
 func (s *Service) Approvals() broker.Approvals { return approvals{s} }
 
@@ -1231,6 +1234,13 @@ func (a approvals) check(r permission.Request, ap broker.StepApproval, t permiss
 	}
 	if ok, why := r.Power.CoversTarget(t); !ok {
 		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
+	}
+	if t.NarrowedBy == permission.PremadeRole { // of the record, as was just seen: is it still turned on
+		own, err := a.s.ownRole(*targetOf(&r.Power, t.Connection), r.App)
+		if err == nil && own.RoleARN != t.Identity {
+			err = permission.ErrOtherPower
+		}
+		return err
 	}
 	return nil
 }

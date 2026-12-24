@@ -92,8 +92,11 @@ func TestTheWholeWay(t *testing.T) {
 	}
 	want, _ := appRoleOf(g, "1cost")
 	role, err := g.s.Role(g.records["web/1cost"].target, "1cost")
-	if err != nil || *role != (SignRole{"sandbox", g.aws.anchors[0].ARN, g.aws.profiles[0].ARN, want, rigRegion, "1cost"}) {
-		t.Errorf("%+v, %v", role, err)
+	if err != nil || *role != (SignRole{role.Setup, "sandbox", g.aws.anchors[0].ARN, g.aws.profiles[0].ARN, want, rigRegion, "1cost"}) {
+		t.Fatalf("%+v, %v", role, err)
+	}
+	if _, err := g.s.d.Keys.Load(role.Setup); err != nil {
+		t.Errorf("its key: %v", err)
 	}
 	if _, err := g.s.Role(g.records["web/1cost"].target, "idle"); !errors.Is(err, ErrNotCovered) {
 		t.Errorf("another app got the role: %v", err)

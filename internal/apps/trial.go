@@ -95,7 +95,7 @@ type Live struct {
 	Hash string
 	// Hold is why the instance cannot run whatever its approval: the words of
 	// an sso_direct account that cannot be read (needs.UnmetAccountUnread), or
-	// ReasonSigningUnknown.
+	// why it is not known how the app signs in (signingWords).
 	Hold string
 	// Power is what the app may do as the project is now; PowerKnown false: it
 	// cannot be worked out. Its Digest is what a press on the card is bound to.
@@ -127,7 +127,7 @@ func LiveApproval(project func(string) (needs.Project, error), sg Signer, latest
 			}
 		}
 		if lv.Hold == "" && !lv.PowerKnown {
-			lv.Hold = ReasonSigningUnknown
+			lv.Hold = signingWords(live.perr)
 		}
 		return lv
 	}

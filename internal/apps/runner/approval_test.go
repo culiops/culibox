@@ -310,6 +310,7 @@ func (allowAll) Narrowing(string, string) (permission.Narrowing, error) {
 }
 func (allowAll) Check(broker.StepApproval, permission.Target, time.Time) error { return nil }
 func (allowAll) Narrowed(string, string) error                                 { return nil }
+func (allowAll) AppRole(string, string) (*broker.UnattendedRole, error)        { return nil, nil }
 
 // The connection signs in as another role of the same account. The needs hash is
 // the same, so the run is claimed; no box starts, and the app waits for a confirm.
