@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -926,5 +927,183 @@ func TestMoveReadsNeedsTheApprovalOfTheRecord(t *testing.T) {
 		if err := s.SetConfirmed("i1", Confirmed{Version: "1.1.0", ConfirmedNeeds: "{}", NeedsHash: "h2", CarryApproval: true, MoveReads: &p}); !errors.Is(err, ErrRequestChanged) {
 			t.Errorf("%s: %v; want ErrRequestChanged", name, err)
 		}
+	}
+}
+
+// A time no record can have is damage, not a date.
+func TestATimeOutOfRangeIsDamage(t *testing.T) {
+	s, _ := openTemp(t)
+	clockAt(s, reqT0)
+	in := inst("i1", "p", "a")
+	insertTrial(t, s, in)
+	approve(t, s, in)
+	for _, set := range []string{"starts_at = -1", "ends_at = -1", "ends_at = 253402300800", "ends_at = 9223372036854775807", "created_at = -5"} {
+		if _, err := s.db.Exec(`UPDATE permission_requests SET created_at = 1, starts_at = 1800000000, ends_at = 0, term = 'until_stopped'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.GetRequest("req-i1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE permission_requests SET ` + set); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := s.GetRequest("req-i1"); err == nil {
+			t.Errorf("%s: read as %+v", set, r)
+		}
+		if _, err := s.ClaimRun(claim("r1", "i1", StateRunning)); err == nil {
+			t.Fatalf("%s: claimed", set)
+		}
+	}
+}
+
+// A record that names no format says nothing about what it allows.
+func TestAPowerWithoutAFormat(t *testing.T) {
+	s, _ := openTemp(t)
+	clockAt(s, reqT0)
+	in := inst("i1", "p", "a")
+	r := trialReq("q1", in)
+	r.Power = permission.Power{}
+	if err := s.InsertInstanceRequest(in, r); err == nil {
+		t.Fatal("stored")
+	}
+	insertTrial(t, s, in)
+	if _, err := s.db.Exec(`UPDATE permission_requests SET power = '{}'`); err != nil {
+		t.Fatal(err)
+	}
+	trial := claim("r1", "i1", StateRunning)
+	trial.Trigger = TriggerTrial
+	if _, err := s.ClaimRun(trial); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("trial: %v; want ErrNotApproved", err)
+	}
+	approve(t, s, in)
+	if _, err := s.ClaimRun(claim("r1", "i1", StateRunning)); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("run: %v; want ErrNotApproved", err)
+	}
+}
+
+// A record in trial is for the needs the instance is confirmed with, however it
+// is written.
+func TestATrialRecordIsForTheConfirmedNeeds(t *testing.T) {
+	s, _ := openTemp(t)
+	in := inst("i1", "p", "a")
+	other := trialReq("q2", in)
+	other.NeedsHash = "h2"
+	if err := s.InsertInstanceRequest(in, other); err == nil {
+		t.Fatal("InsertInstanceRequest wrote a record for other needs")
+	}
+	if _, err := s.GetInstance("i1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the instance was added without its record: %v", err)
+	}
+	insertTrial(t, s, in)
+	if err := s.ReplaceRequest("i1", "req-i1", permission.Void, other); !errors.Is(err, ErrRequestChanged) {
+		t.Errorf("ReplaceRequest: %v; want ErrRequestChanged", err)
+	}
+	if err := s.SetConfirmed("i1", Confirmed{Version: "1.0.0", ConfirmedNeeds: "{}", NeedsHash: "h1", Request: &other, OldRequest: permission.Void}); err == nil {
+		t.Error("SetConfirmed wrote a record for other needs")
+	}
+	wantState(t, s, "req-i1", permission.Trial)
+}
+
+func TestSettleApprovalNeedsTheWholeApproval(t *testing.T) {
+	for name, change := range map[string]string{
+		"nothing changed":          ``,
+		"turned off":               `UPDATE instances SET enabled = 0`,
+		"other needs confirmed":    `UPDATE instances SET needs_hash = 'h2'`,
+		"another approval":         `UPDATE instances SET approved_hash = 'h2', needs_hash = 'h2'`,
+		"approved on another run":  `UPDATE instances SET approved_trial_run = 'later'`,
+		"approved on no trial run": `UPDATE instances SET approved_trial_run = NULL`,
+	} {
+		s, _ := openTemp(t)
+		in := inst("i1", "p", "a")
+		insertTrial(t, s, in)
+		approve(t, s, in)
+		if _, err := s.db.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		r := approvedReq("q2", in, "trial-i1", reqT0)
+		err := s.tx(func(tx *sql.Tx) error { return settleApproval(tx, "i1", permission.Void, &r) })
+		if change == "" && err != nil || change != "" && !errors.Is(err, ErrRequestChanged) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// extra belongs to a later CuliBox: no write of this one changes it.
+func TestExtraSurvivesEveryWrite(t *testing.T) {
+	const extra = `{"later": {"a": 1}}`
+	less := testPower("ce:Get")
+	next := inst("i1", "p", "a")
+	next.NeedsHash = "h2"
+	for name, write := range map[string]func(*Store) error{
+		"ReplaceRequest": func(s *Store) error {
+			return s.ReplaceRequest("i1", "req-i1", permission.Void, trialReq("q2", inst("i1", "p", "a")))
+		},
+		"MoveRequest": func(s *Store) error {
+			_, err := s.MoveRequest("req-i1", permission.Approved, permission.Ended, reqT0)
+			return err
+		},
+		"MoveReads": func(s *Store) error {
+			return s.SetConfirmed("i1", Confirmed{Version: "1", ConfirmedNeeds: "{}", NeedsHash: "h2", CarryApproval: true, MoveReads: &less})
+		},
+		"SetConfirmed": func(s *Store) error {
+			r := trialReq("q2", next)
+			return s.SetConfirmed("i1", Confirmed{Version: "1", ConfirmedNeeds: "{}", NeedsHash: "h2", Request: &r, OldRequest: permission.Void})
+		},
+		"SetEnabled":                func(s *Store) error { return s.SetEnabled("i1", false) },
+		"UpdateInstance":            func(s *Store) error { in := next; in.Enabled = false; return s.UpdateInstance(in) },
+		"ClearApproval":             func(s *Store) error { return s.ClearApproval("i1") },
+		"SetPausedClearingApproval": func(s *Store) error { return s.SetPausedClearingApproval("i1", "need_reconfirm", "x") },
+		"SetPausedIfClearClearingApproval": func(s *Store) error {
+			_, err := s.SetPausedIfClearClearingApproval("i1", "need_reconfirm", "x")
+			return err
+		},
+	} {
+		s, _ := openTemp(t)
+		clockAt(s, reqT0)
+		in := inst("i1", "p", "a")
+		insertTrial(t, s, in)
+		if _, err := s.db.Exec(`UPDATE permission_requests SET extra = ?`, extra); err != nil {
+			t.Fatal(err)
+		}
+		approve(t, s, in) // ApproveTrial is a write too
+		before := wantState(t, s, "req-i1", permission.Approved)
+		if err := write(s); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if after, err := s.GetRequest("req-i1"); err != nil || reflect.DeepEqual(after, before) {
+			t.Errorf("%s: the write did not change the record: %v", name, err)
+		}
+		var got string
+		if err := s.db.QueryRow(`SELECT extra FROM permission_requests WHERE id = 'req-i1'`).Scan(&got); err != nil || got != extra {
+			t.Errorf("%s: extra = %q, %v", name, got, err)
+		}
+	}
+}
+
+// Two live records of one app, written by something else while the index was
+// gone: which one the person gave is not known, so the store does not open.
+func TestOpenRefusesTwoLiveRecords(t *testing.T) {
+	s, path := openTemp(t)
+	in := inst("i1", "p", "a")
+	insertTrial(t, s, in)
+	if _, err := s.db.Exec(`DROP INDEX permission_requests_one_live`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tx(func(tx *sql.Tx) error { return insertRequest(tx, trialReq("q2", in)) }); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, err := Open(path)
+	if err == nil {
+		s2.Close()
+		t.Fatal("opened")
+	}
+	for _, part := range []string{path, "more than one live approval", "move it aside", "the app folders it had are kept"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("Open = %v; want %q in it", err, part)
+		}
+	}
+	if s2 != nil {
+		t.Error("Open returned a store with its error")
 	}
 }

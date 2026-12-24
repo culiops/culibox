@@ -133,6 +133,9 @@ func Open(path string) (*Store, error) {
 	}
 	if _, err := db.Exec(schemaRequests); err != nil {
 		db.Close()
+		if msg, ok := uniqueViolation(err); ok && requestConflict(msg) {
+			return nil, fmt.Errorf("%s holds more than one live approval for one app. CuliBox never writes that, so something else changed the file, and which approval is yours is not known. Stop CuliBox, move it aside with its -wal and -shm files, then start CuliBox again: it makes a new apps store, and the app folders it had are kept (the log lists them; delete them by hand if you no longer need them): %w", path, err)
+		}
 		return nil, fmt.Errorf("apps schema (permission requests): %w", err)
 	}
 	if err := checkColumns(db, path); err != nil {
