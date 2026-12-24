@@ -104,6 +104,62 @@ The result is fixed at spawn and cached for up to 1 hour. Respawn to pick up a r
 - **Before a session needs it.** New session shows the same sign-in state for each connection the profile uses, under "This agent will be able to", and offers **Sign in** when the sign-in has expired, was never made, or ends within 15 minutes. It is the same device sign-in as the Credentials screen. The **Sign in** button is on the desktop only; on the phone, New session shows the sign-in state as text (for example "Sign-in: expires in 7 min") and no button. A running session's Access view shows "expires in N min" in its SSO column when less than an hour is left, read for the source profile that session recorded when it started. The text is bold under 15 minutes and green above that, never amber, and the column offers **Sign in** when the sign-in has expired, was never made, or ends within 15 minutes. It signs in through the session's own route, which starts the sign-in for the profile the session recorded, and draws the same address and code under the row. The phone has no Access view.
 - **Rolling back to an older binary (operator step).** An older CuliBox ignores the `aws_connections` key, so a profile that uses it spawns **unbound**: no AWS credentials, and also no websites list, so its box reaches any public website like any unbound profile. Saving such a profile in the old UI drops the key permanently, and restored sessions get a fresh box. So before rolling back, kill every session that uses `aws_connections`, and do not edit those profiles in the old UI until you roll forward. Profiles with an older inline `aws` binding are unaffected.
 
+## Apps that run without a sign-in
+
+An app's run on a schedule needs your AWS sign-in to be live. With `apps_unattended` on (off by default, [CONFIG](CONFIG.md)) you can let the apps of one connection run without it. **This is not tested on real AWS yet.** Read [Security](SECURITY.md#apps-and-their-aws-access) first: removing your SSO access does not stop apps that run this way, and the key that lets them in is on this computer.
+
+It works for a connection that uses an agent role, not for `sso_direct`, and needs at least one app turned on for that connection. Each app keeps its approval and the date it ends.
+
+1. Set `"apps_unattended": true` in `config.json` and restart CuliBox.
+2. In Settings, Credentials, the connection's line reads "Runs without you: off". Press *Manage*, then *Set up*.
+3. The page shows a Terraform file, `culibox-<connection>.tf`. Put it in a folder of its own and apply it with your own sign-in to that account:
+
+```bash
+terraform init
+AWS_PROFILE=my-profile terraform apply
+```
+
+Put the name of your own AWS profile for that account in place of `my-profile`. The file refuses any other account.
+
+4. Keep the folder. Terraform needs its state to change or remove this later.
+5. If a connection of that account writes through a different write role than this connection does, or has `elevate.allow_iam`, first run `terraform apply` in [docs/aws/agent-role](aws/agent-role/README.md) with its current files. *Check* fails until then.
+6. Press *Check*. If it cannot find what the file made, paste what `terraform output culibox_unattended` prints into the box and press *Check* again. When it lists roles that another IAM Roles Anywhere profile could open with CuliBox's certificate, read them and accept each one, or fix them in AWS first.
+7. Press *Turn on*. It is refused while a write window is open on that account.
+
+**What the file adds** to the account. There is no secret in it.
+
+- a trust anchor, `agentbox-apps-<id>`, holding CuliBox's public certificate;
+- one role for each app and list of reads, `agentbox-app-<app>-<id>-<hash>`, which allows that list and nothing else;
+- a profile, `agentbox-apps-<id>`, which opens those roles and no other, for 15 minutes at a time;
+- when the connection has a write role, the policy `agentbox-app-trust-<id>` on it, so that a write window cannot change any of this.
+
+**Only from your addresses.** The file has a variable, `only_from`. With it set to your public address ranges, the apps' reads work only from there. Put it in `terraform.tfvars` in the same folder, so that the next file keeps it:
+
+```hcl
+only_from = ["203.0.113.7/32"]
+```
+
+Then run `terraform apply`, *Check* and *Turn on*. *Check* lists the addresses while the limit is on, but cannot test them: a wrong address shows when an app's reads fail. When the limit is gone or changed after *Turn on*, the weekly check stops the apps until you press *Check* and *Turn on*.
+
+**When the apps change.** A new app, or one that asks for more reads, needs the new file: apply it in the same folder, then press *Check* and *Turn on*. Until then what the applied file does not cover is refused, and the other apps go on.
+
+**Write windows.** From *Turn on* to *Turn off*, a write window on any connection of that account opens only when its write role cannot change the above. The file does that for this connection's write role, and step 5 covers the others.
+
+**When something is wrong** the line reads "Runs without you: broken"; press *Fix* or *Manage* to see what to do. The apps on that connection do not run until it is mended. Some changes only take something away, for example a trust anchor that was disabled. CuliBox looks at those again about every hour while you are signed in, and when all is as it was, the apps go on without a press. They never go back to your sign-in by themselves; *Turn off* does that.
+
+**A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, run `terraform apply` as in step 3, then *Check* and *Turn on*. Until then the apps need your AWS sign-in.
+
+**Removing it all.**
+
+1. Press *Turn off* on the connection. CuliBox deletes its key on this computer, and the apps on the connection need your AWS sign-in again.
+2. In the folder with the file, run:
+
+```bash
+AWS_PROFILE=my-profile terraform destroy
+```
+
+Until then what the file made stays in AWS. If the key may have been copied, disable or delete the trust anchor in AWS at once, and any other trust anchor that holds CuliBox's certificate: *Turn off* does not end a copy.
+
 ## SSO role directly (opt-in)
 
 The recommended way to give an agent AWS access is the **agent role**: a role you create (see [docs/aws/agent-role](aws/agent-role/README.md)), assumed for 15 minutes at a time with a session policy that narrows it, and recorded in CloudTrail as the agent session. That stays the default.
@@ -123,7 +179,8 @@ The UI states what you give up:
 
 > SSO role directly: the agent gets your permission set's own credentials, valid for up to N h. CloudTrail shows you, not the agent, and they cannot be revoked when the session ends. A permission set that is not read-only needs an acknowledgement and then has full access.
 
-- **No session policy, no S3-read scoping, no elevate.** Nothing narrows the permission set, and a write window cannot be granted in this mode.
+- **No session policy, no S3-read scoping, no elevate.** For a session nothing narrows the permission set, and a write window cannot be granted in this mode.
+- **An app run can be limited.** With `apps_scoped_sso` on (off by default, **not tested on real AWS yet**) CuliBox asks AWS to limit the credential of an app run to the app's own reads, with `sts:GetScopedCredentials` in the connection's region. The permission set must allow that action. An app that was never limited runs as before when AWS does not limit it, and its card says "Not limited to these reads". An app that was limited once does not run without the limit until you allow it, also after you turn the setting off.
 - **Long-lived.** Credentials keep the expiry of your SSO role credentials (up to N hours), not 15 minutes, and cannot be revoked when the agent session ends.
 - **No agent attribution.** CloudTrail shows you, not an `agentbox-*` session.
 - **SSO profiles only.** The `source_profile` must be a plain IAM Identity Center profile. Static keys, a `credential_process` or an assume-role chain are refused, so no long-lived key is ever handed out.
