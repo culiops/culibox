@@ -35,6 +35,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 )
 
 // StepGrant is what one app code step's box may mint.
@@ -109,6 +110,18 @@ type AppRoleError struct {
 
 func (e *AppRoleError) Error() string { return e.Err.Error() }
 func (e *AppRoleError) Unwrap() error { return e.Err }
+
+// ownRoleStays are the causes that a person has to do something about. Anything else
+// may be gone the next time: no network, trouble at AWS, a Turn on that is going. A key
+// that cannot be used, or has ended, is ErrBroken when the next credential is asked for.
+var ownRoleStays = []error{unattended.ErrRefused, unattended.ErrClock, unattended.ErrNoKey, unattended.ErrNotCovered,
+	unattended.ErrBroken, unattended.ErrLost, unattended.ErrOff, unattended.ErrStopping}
+
+// Lasting reports whether the next try gets the same answer, until a person changes
+// something.
+func (e *AppRoleError) Lasting() bool {
+	return slices.ContainsFunc(ownRoleStays, func(cause error) bool { return errors.Is(e.Err, cause) })
+}
 
 // StepConn is one connection a step may mint for, and its declared actions.
 type StepConn struct {

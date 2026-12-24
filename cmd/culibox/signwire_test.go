@@ -730,8 +730,17 @@ func TestBrokerKeepsWhatItsMinterCanDo(t *testing.T) {
 // A minter is asked by a type assertion what else it can do, and a wrapper that does
 // not pass that on fails without a word. A new assertion has to be passed on by
 // unattendedMinter, and then named here.
+//
+// It reads the text, and so only sees an assertion on something whose name ends in
+// "minter". Not seen: one on a minter under another name (m := b.minter; m.(X)), or on
+// what a call gives (Minter(m).(X)).
 func TestMinterAssertionsArePassedOn(t *testing.T) {
-	assertion := regexp.MustCompile(`(?i)\bminter\)?\.\(([^)]+)\)`)
+	assertion := regexp.MustCompile(`(?i)minter\)?\.\(([^)]+)\)`)
+	for _, s := range []string{"b.minter.(X)", "svc.Minter.(X)", "stsMinter.(X)", "b.stsMinter.(X)", "(b.minter).(X)", "switch minter.(type)"} {
+		if !assertion.MatchString(s) {
+			t.Errorf("%s is not seen", s)
+		}
+	}
 	found := 0
 	for _, dir := range []string{"../../internal", "../../cmd"} {
 		err := filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
