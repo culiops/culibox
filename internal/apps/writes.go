@@ -64,7 +64,7 @@ func writeErr(err error) error {
 	return err
 }
 
-// writeCore is what the write requests of one Service share.
+// writeCore is what the write requests of a Service share.
 type writeCore struct {
 	mu      sync.Mutex
 	runners map[string]permission.Runner // by app
@@ -72,21 +72,15 @@ type writeCore struct {
 	mint    *permission.Mint             // never handed out: it makes the grants
 }
 
-// writeCores holds the writeCore of each Service. There is one Service in a
-// process, and it lives as long as that.
-var writeCores sync.Map
-
-func (s *Service) writeCore() *writeCore {
-	c, _ := writeCores.LoadOrStore(s, &writeCore{runners: map[string]permission.Runner{},
-		places: map[string]permission.Place{}, mint: permission.NewMint()})
-	return c.(*writeCore)
+func newWriteCore() writeCore {
+	return writeCore{runners: map[string]permission.Runner{}, places: map[string]permission.Place{}, mint: permission.NewMint()}
 }
 
 // RegisterRunner sets who carries out the changes of an app. It is called while
 // CuliBox starts; a second runner for the same app is a mistake in the code and
 // panics, so that none silently takes the place of another.
 func (s *Service) RegisterRunner(app string, r permission.Runner) {
-	c := s.writeCore()
+	c := &s.writes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, taken := c.runners[app]; taken || app == "" || r == nil {
@@ -98,7 +92,7 @@ func (s *Service) RegisterRunner(app string, r permission.Runner) {
 // RegisterPlace adds a place where a person can decide, under its own name. As
 // with RegisterRunner, a name that is taken panics.
 func (s *Service) RegisterPlace(p permission.Place) {
-	c, name := s.writeCore(), p.Name()
+	c, name := &s.writes, p.Name()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, taken := c.places[name]; taken || name == "" {
@@ -108,7 +102,7 @@ func (s *Service) RegisterPlace(p permission.Place) {
 }
 
 func (s *Service) runner(app string) (permission.Runner, error) {
-	c := s.writeCore()
+	c := &s.writes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r, ok := c.runners[app]; ok {
@@ -120,7 +114,7 @@ func (s *Service) runner(app string) (permission.Runner, error) {
 // place is the registered place with this name, if a decision made there
 // counts. Until a project can choose its place, only CuliBox's own page does.
 func (s *Service) place(name string) (permission.Place, error) {
-	c := s.writeCore()
+	c := &s.writes
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if p, ok := c.places[name]; ok && name == permission.PlaceCuliBox {
@@ -147,6 +141,10 @@ func (s *Service) recordWrite(action string, r permission.Request, actor, more s
 // prints in it are ignored, they come from the runner. The runner's proposal
 // must be for that same change, and the prints of its summary and its power must
 // be of the summary and the power it proposes.
+//
+// The summary itself is not kept yet, only its print. The first app that asks
+// for writes keeps it with the screen that shows it; the column extra of the
+// record has the room.
 func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string, b permission.Binding) (permission.Request, error) {
 	none := permission.Request{}
 	in, err := s.cfg.Store.GetInstance(instanceID)
@@ -341,7 +339,7 @@ func (p *slip) Redeem(ctx context.Context, live permission.Fingerprints) (permis
 		return none, p.s.closedErr(r, err)
 	}
 	p.used = true
-	return p.s.writeCore().mint.Grant(p.run, r.ID, r.Power), nil
+	return p.s.writes.mint.Grant(p.run, r.ID, r.Power), nil
 }
 
 // VoidWrite takes back a request that waits or is approved and not used; why is
@@ -352,25 +350,29 @@ func (s *Service) VoidWrite(requestID, why string) error {
 	if err != nil {
 		return writeErr(err)
 	}
-	return s.recordVoided(voided, why)
+	if len(voided) == 0 {
+		return nil
+	}
+	return s.recordClosed(voided[0], systemActor, why)
 }
 
-// voidWrites takes back every request of an app that waits or is approved and
-// not used. It is for whatever turns the app off or pauses it, and comes after
-// the write that does so: from then on no new request gets in, so none is
-// missed. It takes no lock, so a caller may hold the Service's.
-func (s *Service) voidWrites(instanceID, why string) error {
-	voided, err := s.cfg.Store.VoidWrites(instanceID)
+// tellVoided writes the audit rows of the requests the store voided because
+// their app was turned off, paused, confirmed for something else or lost its
+// approval. The store did that whatever happens here; a row that cannot be
+// written is told and tried again the next time. The caller holds s.mu, so no
+// row is written twice.
+func (s *Service) tellVoided() error {
+	voided, err := s.cfg.Store.UnrecordedVoids()
 	if err != nil {
 		return err
 	}
-	return s.recordVoided(voided, why)
-}
-
-func (s *Service) recordVoided(voided []permission.Request, why string) error {
 	var errs []error
-	for _, r := range voided {
-		errs = append(errs, s.recordClosed(r, systemActor, why))
+	for _, v := range voided {
+		if err := s.recordClosed(v.Request, systemActor, v.Why); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, s.cfg.Store.VoidRecorded(v.ID))
 	}
 	return errors.Join(errs...)
 }

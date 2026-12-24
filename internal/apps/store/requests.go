@@ -185,7 +185,12 @@ func closeLive(tx *sql.Tx, instanceID string, to permission.State) error {
 	return err
 }
 
+// clearApproval takes the approval of the instance away, and with it every write
+// request of the app that is open.
 func clearApproval(tx *sql.Tx, instanceID string) (sql.Result, error) {
+	if err := voidOpen(tx, `'the approval of the app was cleared'`, `instance_id = ?`, instanceID); err != nil {
+		return nil, err
+	}
 	return tx.Exec(`UPDATE instances SET approved_hash = '', approved_trial_run = NULL WHERE id = ?`, instanceID)
 }
 
@@ -605,6 +610,121 @@ func (s *Store) NarrowRequest(id, connection string) (bool, error) {
 // instance tells, and the approval is still good, for at most the 24 hours it
 // had. No released CuliBox has an app that makes changes.
 
+// openWrites is the condition of the permission_requests_open_writes index.
+const openWrites = `mode = 'single_use' AND state IN ('waiting', 'approved')`
+
+// errWaitForDisk: the transaction voids a write request and has to be done by
+// durableTx.
+var errWaitForDisk = errors.New("apps store: this write has to wait for the disk")
+
+// keepWrites runs fn and voids every open write request whose instance is not as
+// the request needs it any more. It looks at the instances and not at what fn
+// did, so no function that turns an app off, pauses it or confirms it for
+// something else can forget to. It looks before fn too: an earlier CuliBox may
+// have turned an app off, and fn turns it on again.
+//
+// Unless durable, it gives errWaitForDisk when it closed one.
+func keepWrites(tx *sql.Tx, durable bool, fn func(*sql.Tx) error) error {
+	was, err := countOpenWrites(tx)
+	if err != nil {
+		return err
+	}
+	if was == 0 { // so it is for nearly every write; fn adds none
+		return fn(tx)
+	}
+	if err := voidStale(tx); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := voidStale(tx); err != nil {
+		return err
+	}
+	now, err := countOpenWrites(tx)
+	if err == nil && now < was && !durable {
+		err = errWaitForDisk
+	}
+	return err
+}
+
+func countOpenWrites(q querier) (n int, err error) {
+	err = q.QueryRow(`SELECT COUNT(*) FROM permission_requests WHERE ` + openWrites).Scan(&n)
+	return n, err
+}
+
+// voidStale voids every open write request for whose instance appAllows would
+// say no.
+func voidStale(tx *sql.Tx) error {
+	return voidOpen(tx, `COALESCE((SELECT CASE WHEN i.enabled = 0 THEN 'the app was turned off'
+    WHEN i.paused <> '' THEN 'the app was paused'
+    ELSE 'the app was confirmed for something else' END
+  FROM instances i WHERE i.id = instance_id), 'the app is gone')`,
+		`(needs_hash = '' OR NOT EXISTS (SELECT 1 FROM instances i WHERE i.id = instance_id
+    AND i.enabled = 1 AND i.paused = '' AND i.needs_hash = permission_requests.needs_hash))`)
+}
+
+// voidOpen voids the open write requests that fit where and keeps why with each,
+// for its audit row (UnrecordedVoids). It reads none of their other JSON, so a
+// damaged one is voided too. why and where are SQL.
+func voidOpen(tx *sql.Tx, why, where string, args ...any) error {
+	_, err := tx.Exec(`UPDATE permission_requests SET state = 'void', extra = json_set(
+  CASE WHEN json_valid(extra) THEN CASE json_type(extra) WHEN 'object' THEN extra ELSE '{}' END ELSE '{}' END,
+  '$.void_why', `+why+`) WHERE `+openWrites+` AND `+where, args...)
+	return err
+}
+
+// VoidedWrite is a write request that a change of its app voided.
+type VoidedWrite struct {
+	permission.Request // its id, project, app, instance, mode and state
+	Why                string
+}
+
+// UnrecordedVoids are the write requests that were voided with a change of their
+// app and have no audit row yet, oldest first: the store takes the power away and
+// does not write that row. VoidRecorded says that one has it, so a row that could
+// not be written, or a stop in between, only delays it. Those that VoidWrite,
+// RedeemWrite or MoveRequest closed are not here, their caller has them.
+func (s *Store) UnrecordedVoids() ([]VoidedWrite, error) {
+	if s.ReadOnly() {
+		return nil, nil // nothing here was voided by this CuliBox
+	}
+	// An earlier CuliBox may have turned an app off, and nothing was written since.
+	if n, err := countOpenWrites(s.db); err != nil {
+		return nil, err
+	} else if n > 0 {
+		if err := s.tx(func(*sql.Tx) error { return nil }); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := s.db.Query(`SELECT id, project, app, instance_id, mode, state, why FROM (
+  SELECT rowid AS n, id, project, app, instance_id, mode, state,
+    CASE WHEN json_valid(extra) THEN json_extract(extra, '$.void_why') END AS why
+  FROM permission_requests WHERE mode = 'single_use' AND state = 'void') WHERE why IS NOT NULL ORDER BY n`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VoidedWrite
+	for rows.Next() {
+		var v VoidedWrite
+		if err := rows.Scan(&v.ID, &v.Project, &v.App, &v.InstanceID, &v.Mode, &v.State, &v.Why); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// VoidRecorded notes that the audit row of a voided write request is written.
+func (s *Store) VoidRecorded(id string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE permission_requests SET extra = json_remove(extra, '$.void_why')
+  WHERE id = ? AND state = 'void' AND json_valid(extra)`, id)
+		return err
+	})
+}
+
 // durableTx is tx for what must still be so after a power cut: the commit is on
 // disk when it returns. The store's other writes may lose the last ones then,
 // which is harmless for them, but a used request would be good once more.
@@ -832,8 +952,8 @@ func (s *Store) spendWrite(key []byte, id string, live *permission.Fingerprints,
 }
 
 // VoidWrite voids a write request that waits or is approved and not used, and
-// returns it: as VoidWrites, in a list of one. One that is closed already stays
-// as it is and gives none, with permission.ErrUsed when it was used: that change
+// returns it, without its power, in a list of one. One that is closed already
+// stays as it is and gives none, with permission.ErrUsed when it was used: that change
 // was let go. ErrNotFound for an unknown id.
 func (s *Store) VoidWrite(id string) ([]permission.Request, error) {
 	return s.closeWrite(id, `'void'`)
@@ -867,24 +987,11 @@ func (s *Store) closeWrite(id, to string) (closed []permission.Request, err erro
 	return closed, nil
 }
 
-// VoidWrites voids every write request of the instance that waits or is
-// approved and not used. What it returns names them, without their power.
-func (s *Store) VoidWrites(instanceID string) (voided []permission.Request, err error) {
-	err = s.durableTx(func(tx *sql.Tx) error {
-		voided, err = closeWrites(tx, `'void'`, `instance_id = ?`, instanceID)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return voided, nil
-}
-
 // closeWrites reads no JSON and no dates, so a damaged record is closed too. to
 // and where are SQL.
 func closeWrites(tx *sql.Tx, to, where, arg string) ([]permission.Request, error) {
 	rows, err := tx.Query(`UPDATE permission_requests SET state = `+to+`
-  WHERE mode = 'single_use' AND state IN ('waiting', 'approved') AND `+where+`
+  WHERE `+openWrites+` AND `+where+`
   RETURNING id, project, app, instance_id, mode, state`, arg)
 	if err != nil {
 		return nil, err

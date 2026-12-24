@@ -150,11 +150,14 @@ type Config struct {
 }
 
 // Service is the instance lifecycle. It is safe for concurrent use; every
-// operation takes one lock, so two clicks cannot interleave.
+// operation but those of writes.go takes one lock, so two clicks cannot
+// interleave.
 type Service struct {
 	cfg Config
 	mu  sync.Mutex
 	cat *catalog.Catalog
+
+	writes writeCore // has a lock of its own
 }
 
 // New returns a Service.
@@ -165,7 +168,7 @@ func New(cfg Config) *Service {
 	if cfg.Signer == nil {
 		cfg.Signer = ProjectSigner(cfg.Project)
 	}
-	return &Service{cfg: cfg, cat: cfg.Catalog}
+	return &Service{cfg: cfg, cat: cfg.Catalog, writes: newWriteCore()}
 }
 
 // Catalog returns the catalog the service reads now (SetCatalog replaces it).

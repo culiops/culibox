@@ -3,7 +3,13 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,15 +208,18 @@ func TestApproveWriteRefused(t *testing.T) {
 	if _, err := s.ApproveWrite(writeKey, own, "culibox", recordedFor); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the app's own approval: %v", err)
 	}
-	if err := s.SetEnabled("i1", false); err != nil {
-		t.Fatal(err)
+	// As an earlier CuliBox changes the app: this one would void the request.
+	older := func(set string) {
+		t.Helper()
+		if _, err := s.db.Exec(`UPDATE instances SET ` + set + ` WHERE id = 'i1'`); err != nil {
+			t.Fatal(err)
+		}
 	}
+	older("enabled = 0")
 	if _, err := s.ApproveWrite(writeKey, good, "culibox", recordedFor); !errors.Is(err, ErrNotRunnable) {
 		t.Errorf("off: %v", err)
 	}
-	if err := s.SetEnabled("i1", true); err != nil {
-		t.Fatal(err)
-	}
+	older("enabled = 1")
 	wantState(t, s, "w1", permission.Waiting)
 
 	// A yes that is older than a day gives nothing any more.
@@ -226,11 +235,11 @@ func TestApproveWriteRefused(t *testing.T) {
 		t.Errorf("a no: %v", err)
 	}
 	// What was edited or confirmed since is not what the person is shown.
-	confirmed(t, s, in, "h2")
+	older("needs_hash = 'h2'")
 	if _, err := s.ApproveWrite(writeKey, yes("w1", *now), "culibox", recordedFor); !errors.Is(err, ErrOtherNeeds) {
 		t.Errorf("the app was confirmed for other needs: %v", err)
 	}
-	confirmed(t, s, in, "h1")
+	older("needs_hash = 'h1'")
 	widen(t, s, "w1")
 	if _, err := s.ApproveWrite(writeKey, yes("w1", *now), "culibox", recordedFor); !errors.Is(err, permission.ErrOtherPlan) {
 		t.Errorf("another power: %v", err)
@@ -337,11 +346,18 @@ func TestRedeemWriteRefused(t *testing.T) {
 	}{
 		{"another plan", other, nil, permission.ErrOtherPlan, permission.Void},
 		{"no print", missing, nil, permission.ErrBadBinding, permission.Approved},
-		{"off", good, func(s *Store, _ *time.Time) error { return s.SetEnabled("i1", false) }, ErrNotRunnable, permission.Void},
-		{"paused", good, func(s *Store, _ *time.Time) error { return s.SetPaused("i1", "need_reconfirm", "x") }, ErrNotRunnable, permission.Void},
+		{"off", good, func(s *Store, _ *time.Time) error {
+			_, err := s.db.Exec(`UPDATE instances SET enabled = 0`)
+			return err
+		}, ErrNotRunnable, permission.Void},
+		{"paused", good, func(s *Store, _ *time.Time) error {
+			_, err := s.db.Exec(`UPDATE instances SET paused = 'budget_ceiling'`)
+			return err
+		}, ErrNotRunnable, permission.Void},
 		{"after a day", good, func(_ *Store, now *time.Time) error { *now = reqT0.Add(24 * time.Hour); return nil }, permission.ErrEnded, permission.Ended},
 		{"confirmed for other needs", good, func(s *Store, _ *time.Time) error {
-			return s.SetConfirmed("i1", Confirmed{Version: "1.0.0", ConfirmedNeeds: "{}", NeedsHash: "h2"})
+			_, err := s.db.Exec(`UPDATE instances SET needs_hash = 'h2'`)
+			return err
 		}, ErrOtherNeeds, permission.Void},
 		{"another power", good, func(s *Store, _ *time.Time) error { widen(t, s, "w1"); return nil }, permission.ErrOtherPlan, permission.Void},
 		{"no commit", good, func(s *Store, _ *time.Time) error {
@@ -396,14 +412,11 @@ func TestRedeemWriteRefused(t *testing.T) {
 	})
 }
 
-func TestVoidWrites(t *testing.T) {
+func TestVoidWrite(t *testing.T) {
 	s, in, _ := writeStore(t)
-	other := inst("i2", "p", "b")
-	insertTrial(t, s, other)
 	for _, id := range []string{"w1", "w2", "w3"} {
 		ask(t, s, writeReq(id, in))
 	}
-	ask(t, s, writeReq("x1", other))
 	say(t, s, yes("w2", reqT0))
 	say(t, s, yes("w3", reqT0))
 	if _, err := s.RedeemWrite(writeKey, "w3", writePrints("w3", "plan"), recordedFor); err != nil {
@@ -413,22 +426,12 @@ func TestVoidWrites(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE permission_requests SET power = '{' WHERE id = 'w1'`); err != nil {
 		t.Fatal(err)
 	}
-	voided, err := s.VoidWrites("i1")
-	var ids []string
-	for _, r := range voided {
-		ids = append(ids, r.ID)
-		if r.Project != "p" || r.App != "a" || r.State != permission.Void {
-			t.Errorf("voided: %+v", r)
+	for _, id := range []string{"w1", "w2"} {
+		if v, err := s.VoidWrite(id); err != nil || len(v) != 1 || v[0].ID != id || v[0].Project != "p" || v[0].App != "a" || v[0].State != permission.Void {
+			t.Errorf("VoidWrite(%s) = %+v, %v", id, v, err)
 		}
 	}
-	slices.Sort(ids)
-	if err != nil || !slices.Equal(ids, []string{"w1", "w2"}) {
-		t.Fatalf("VoidWrites = %v, %v", ids, err)
-	}
 	wantState(t, s, "w2", permission.Void)
-	wantState(t, s, "w3", permission.Used)
-	wantState(t, s, "x1", permission.Waiting)
-	wantState(t, s, "req-i1", permission.Trial)
 	if v, err := s.VoidWrite("w3"); len(v) > 0 || !errors.Is(err, permission.ErrUsed) {
 		t.Errorf("a used one: %v", err)
 	}
@@ -438,6 +441,359 @@ func TestVoidWrites(t *testing.T) {
 	if _, err := s.VoidWrite("nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an unknown one: %v", err)
 	}
+	// The caller has their rows to write itself.
+	if v, err := s.UnrecordedVoids(); err != nil || len(v) != 0 {
+		t.Errorf("UnrecordedVoids = %+v, %v", v, err)
+	}
+}
+
+// drive is one call of a store function that changes an instance, and what the
+// open write requests of that instance become.
+type drive struct {
+	name  string
+	do    func(*Store, Instance) error
+	voids string // the reason, "" when they stay as they are
+}
+
+const (
+	off, paused  = "the app was turned off", "the app was paused"
+	other, clear = "the app was confirmed for something else", "the approval of the app was cleared"
+)
+
+// instanceWrites is every exported function of the store that can change the
+// row of an instance. TestInstanceWritesAreListed fails when one is missing.
+func instanceWrites() map[string][]drive {
+	yes, no := true, false
+	conf := func(hash string, edit func(*Confirmed)) func(*Store, Instance) error {
+		return func(s *Store, in Instance) error {
+			c := Confirmed{Version: in.Version, ConfirmedNeeds: "{}", NeedsHash: hash, CarryApproval: true}
+			if edit != nil {
+				edit(&c)
+			}
+			return s.SetConfirmed(in.ID, c)
+		}
+	}
+	update := func(edit func(*Instance)) func(*Store, Instance) error {
+		return func(s *Store, in Instance) error { edit(&in); return s.UpdateInstance(in) }
+	}
+	// older is what a CuliBox does that knows no write requests.
+	older := func(set string, then func(*Store, Instance) error) func(*Store, Instance) error {
+		return func(s *Store, in Instance) error {
+			if _, err := s.db.Exec(`UPDATE instances SET `+set+` WHERE id = ?`, in.ID); err != nil {
+				return err
+			}
+			return then(s, in)
+		}
+	}
+	on := func(s *Store, in Instance) error { return s.SetEnabled(in.ID, true) }
+	did := func(ok bool, err error) error {
+		if err == nil && !ok {
+			return errors.New("it did nothing")
+		}
+		return err
+	}
+	move := func(to permission.State) func(*Store, Instance) error {
+		return func(s *Store, in Instance) error {
+			return did(s.MoveRequest("req-"+in.ID, permission.Approved, to, reqT0))
+		}
+	}
+	return map[string][]drive{
+		"SetEnabled": {{"off", func(s *Store, in Instance) error { return s.SetEnabled(in.ID, false) }, off}, {"on", on, ""},
+			{"on, after an older CuliBox turned it off", older("enabled = 0", on), off}},
+		"SetPaused": {{"a pause", func(s *Store, in Instance) error { return s.SetPaused(in.ID, "budget_ceiling", "r") }, paused},
+			{"no pause", func(s *Store, in Instance) error { return s.SetPaused(in.ID, "", "") }, ""}},
+		"SetPausedIfClear": {{"", func(s *Store, in Instance) error { return did(s.SetPausedIfClear(in.ID, "budget_ceiling", "r")) }, paused}},
+		"ClearPaused": {{"not paused", func(s *Store, in Instance) error { _, err := s.ClearPaused(in.ID, "budget_ceiling"); return err }, ""},
+			{"an older CuliBox paused it", older("paused = 'budget_ceiling'", func(s *Store, in Instance) error {
+				return did(s.ClearPaused(in.ID, "budget_ceiling"))
+			}), paused}},
+		"ClearApproval":             {{"", func(s *Store, in Instance) error { return s.ClearApproval(in.ID) }, clear}},
+		"SetPausedClearingApproval": {{"", func(s *Store, in Instance) error { return s.SetPausedClearingApproval(in.ID, "need_reconfirm", "r") }, clear}},
+		"SetPausedIfClearClearingApproval": {{"", func(s *Store, in Instance) error {
+			return did(s.SetPausedIfClearClearingApproval(in.ID, "need_reconfirm", "r"))
+		}, clear}},
+		"SetConfirmed": {{"the same needs", conf("h1", nil), ""}, {"other needs", conf("h2", nil), other},
+			{"off", conf("h1", func(c *Confirmed) { c.Enabled = &no }), off},
+			{"on", conf("h1", func(c *Confirmed) { c.Enabled = &yes }), ""},
+			{"on, after an older CuliBox turned it off", older("enabled = 0", conf("h1", func(c *Confirmed) { c.Enabled = &yes })), off},
+			{"back to trial", conf("h1", func(c *Confirmed) { c.OldRequest = permission.Void }), clear}},
+		"UpdateInstance": {{"nothing new", update(func(in *Instance) { in.Params = `{"a":1}` }), ""},
+			{"off", update(func(in *Instance) { in.Enabled = false }), off},
+			{"paused", update(func(in *Instance) { in.Paused = "need_reconfirm" }), paused},
+			{"other needs", update(func(in *Instance) { in.NeedsHash = "h2" }), other}},
+		"MarkOrphansCrashedReport": {{"a pause", orphan(func(s *Store) error { _, err := s.MarkOrphansCrashedReport(reqT0); return err }), paused},
+			{"nothing to end", func(s *Store, _ Instance) error { _, err := s.MarkOrphansCrashedReport(reqT0); return err }, ""}},
+		"MarkOrphansCrashed": {{"a pause", orphan(func(s *Store) error { _, err := s.MarkOrphansCrashed(reqT0); return err }), paused}},
+		"MoveRequest":        {{"void", move(permission.Void), clear}, {"ended", move(permission.Ended), ""}, {"stopped", move(permission.Stopped), ""}},
+		"ReplaceRequest": {{"a renewal", func(s *Store, in Instance) error {
+			return s.ReplaceRequest(in.ID, "req-"+in.ID, permission.Ended, approvedReq("new", in, "trial-"+in.ID, reqT0))
+		}, ""}, {"a new trial", func(s *Store, in Instance) error {
+			return s.ReplaceRequest(in.ID, "req-"+in.ID, permission.Void, trialReq("new", in))
+		}, clear}},
+		"ReplaceRequests": {{"another way to sign in", func(s *Store, in Instance) error {
+			return s.ReplaceRequests([]Replacement{{InstanceID: in.ID, LatestID: "req-" + in.ID, Old: permission.Void,
+				Request: approvedReq("new", in, "trial-"+in.ID, reqT0)}})
+		}, ""}},
+		// These cannot turn off, pause, clear or confirm anything.
+		"SetApproval": {{"", func(s *Store, in Instance) error { return did(s.SetApproval(in.ID, in.Version, in.NeedsHash, "t2")) }, ""}},
+		"ApproveTrial": {{"", func(s *Store, in Instance) error {
+			if err := s.ReplaceRequest(in.ID, "req-"+in.ID, permission.Void, trialReq("new", in)); err != nil {
+				return err
+			}
+			for _, id := range []string{"w1", "w2"} { // that took the open ones; put them back
+				if _, err := s.db.Exec(`UPDATE permission_requests SET state = ?, extra = '{}' WHERE id = ?`,
+					map[string]string{"w1": "waiting", "w2": "approved"}[id], id); err != nil {
+					return err
+				}
+			}
+			return did(s.ApproveTrial(in.ID, in.Version, in.NeedsHash, "t2", "you", "culibox", reqT0))
+		}, ""}},
+		"SetScheduleHHMM":    {{"", func(s *Store, in Instance) error { return s.SetScheduleHHMM(in.ID, "07:00") }, ""}},
+		"SetStateVersion":    {{"", func(s *Store, in Instance) error { return s.SetStateVersion(in.ID, "2") }, ""}},
+		"SetCeilingOverride": {{"", func(s *Store, in Instance) error { return s.SetCeilingOverride(in.ID, "2026-12", 5) }, ""}},
+		"NoteQuietSlot":      {{"", func(s *Store, in Instance) error { return s.NoteQuietSlot(in.ID, reqT0) }, ""}},
+		// A new instance has no requests; the others stay as they are.
+		"InsertInstance": {{"", func(s *Store, _ Instance) error { return s.InsertInstance(inst("i9", "p", "z")) }, ""}},
+		"InsertInstanceRequest": {{"", func(s *Store, _ Instance) error {
+			return s.InsertInstanceRequest(inst("i9", "p", "z"), trialReq("new", inst("i9", "p", "z")))
+		}, ""}},
+		// It removes the records with the app: TestDeleteTakesTheWrites.
+		"DeleteInstance": nil,
+	}
+}
+
+// orphan leaves a run cut off with paid limits that cannot be read, for which
+// the sweep at the start pauses the app.
+func orphan(sweep func(*Store) error) func(*Store, Instance) error {
+	return func(s *Store, in Instance) error {
+		if err := s.InsertRun(Run{ID: "r1", InstanceID: in.ID, Trigger: "now", State: StateRunning, NeedsHash: in.NeedsHash}); err != nil {
+			return err
+		}
+		if err := s.InsertStep(Step{RunID: "r1", Step: "collect", Attempt: 1, State: StateRunning, StartedAt: reqT0}); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE steps SET paid_caps = '['`); err != nil {
+			return err
+		}
+		return sweep(s)
+	}
+}
+
+// Whatever turns an app off, pauses it, clears its approval or gives it other
+// needs voids its open write requests in the same write, and notes that their
+// audit rows are to be written.
+func TestInstanceWritesVoidTheOpenWrites(t *testing.T) {
+	for fn, drives := range instanceWrites() {
+		for _, d := range drives {
+			t.Run(fn+"/"+d.name, func(t *testing.T) {
+				s, in, _ := writeStore(t)
+				approve(t, s, in)
+				in, _ = s.GetInstance(in.ID)
+				bystander := inst("i2", "p", "b")
+				insertApproved(t, s, bystander)
+				for _, id := range []string{"w1", "w2", "w3"} {
+					ask(t, s, writeReq(id, in))
+				}
+				ask(t, s, writeReq("x1", bystander))
+				for _, id := range []string{"w2", "w3", "x1"} {
+					say(t, s, yes(id, reqT0))
+				}
+				if _, err := s.RedeemWrite(writeKey, "w3", writePrints("w3", "plan"), recordedFor); err != nil {
+					t.Fatal(err)
+				}
+				// Damage does not keep a request alive.
+				if _, err := s.db.Exec(`UPDATE permission_requests SET power = '{', extra = 'x' WHERE id = 'w1'`); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.do(s, in); err != nil {
+					t.Fatal(err)
+				}
+				var got []permission.State
+				for _, id := range []string{"w1", "w2", "w3", "x1"} {
+					var st permission.State
+					if err := s.db.QueryRow(`SELECT state FROM permission_requests WHERE id = ?`, id).Scan(&st); err != nil {
+						t.Fatal(err)
+					}
+					got = append(got, st)
+				}
+				want := []permission.State{permission.Waiting, permission.Approved, permission.Used, permission.Approved}
+				if d.voids != "" {
+					want[0], want[1] = permission.Void, permission.Void
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("states %v, want %v", got, want)
+				}
+				list, err := s.UnrecordedVoids()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, v := range list {
+					if v.ID != []string{"w1", "w2"}[i] || v.Why != d.voids || v.Project != "p" || v.App != "a" || v.State != permission.Void {
+						t.Errorf("to record: %+v", v)
+					}
+				}
+				if (len(list) == 2) != (d.voids != "") || len(list)%2 != 0 {
+					t.Errorf("%d rows to write", len(list))
+				}
+			})
+		}
+	}
+}
+
+func TestVoidRecordedOnce(t *testing.T) {
+	s, in, _ := writeStore(t)
+	ask(t, s, writeReq("w1", in))
+	if _, err := s.db.Exec(`UPDATE permission_requests SET extra = '{"later":7}' WHERE id = 'w1'`); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing of this store wrote since an older CuliBox turned the app off.
+	if _, err := s.db.Exec(`UPDATE instances SET enabled = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.UnrecordedVoids(); err != nil || len(list) != 1 || list[0].Why != off {
+		t.Fatalf("UnrecordedVoids = %+v, %v", list, err)
+	}
+	if err := s.VoidRecorded("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.UnrecordedVoids(); err != nil || len(list) != 0 {
+		t.Fatalf("after its row: %+v, %v", list, err)
+	}
+	var extra string
+	if err := s.db.QueryRow(`SELECT extra FROM permission_requests WHERE id = 'w1'`).Scan(&extra); err != nil || extra != `{"later":7}` {
+		t.Fatalf("extra = %s, %v", extra, err)
+	}
+}
+
+func TestDeleteTakesTheWrites(t *testing.T) {
+	s, in, _ := writeStore(t)
+	ask(t, s, writeReq("w1", in))
+	if err := s.DeleteInstance(in.ID, "2026-12"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetRequest("w1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRequest: %v", err)
+	}
+}
+
+// Guards of the source: every function that changes the row of an instance is
+// driven above, and none goes around the transaction that voids the writes.
+func TestInstanceWritesAreListed(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := regexp.MustCompile(`(?i)(UPDATE|INTO|DELETE FROM)\s+instances\b`)
+	touches, calls, exported := map[string]bool{}, map[string][]string{}, map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			me := fn.Name.Name
+			exported[me] = fn.Name.IsExported() && fn.Recv != nil
+			ast.Inspect(fn, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.BasicLit:
+					touches[me] = touches[me] || changes.MatchString(n.Value)
+				case *ast.Ident:
+					calls[me] = append(calls[me], n.Name)
+				case *ast.SelectorExpr:
+					if x := src(n.X); (x == "db" || strings.HasSuffix(x, ".db")) && !strings.HasPrefix(n.Sel.Name, "Query") && n.Sel.Name != "Close" &&
+						!slices.Contains([]string{"Open", "migrate", "openNewer", "plainTx", "durableTx"}, me) {
+						t.Errorf("%s calls %s.%s: a write of this store goes through s.tx", me, x, n.Sel.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for me, names := range calls {
+			if !touches[me] && slices.ContainsFunc(names, func(n string) bool { return touches[n] }) {
+				touches[me], grew = true, true
+			}
+		}
+	}
+	listed := instanceWrites()
+	for me := range touches {
+		if _, ok := listed[me]; touches[me] && exported[me] && !ok {
+			t.Errorf("%s changes instances: say in instanceWrites what becomes of the open write requests", me)
+		}
+	}
+	for me := range listed {
+		if !touches[me] || !exported[me] {
+			t.Errorf("%s is listed and changes no instance", me)
+		}
+	}
+}
+
+// src is the text of a chain of names, "" for anything else.
+func src(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return src(e.X) + "." + e.Sel.Name
+	}
+	return ""
+}
+
+// Only a write that voids something waits for the disk. It starts like any
+// other, is taken back when it voids, and then runs once more; what was asked
+// for in between is found by the second one.
+func TestVoidingWaitsForTheDisk(t *testing.T) {
+	s, in, _ := writeStore(t)
+	var levels []int
+	run := func(set string) func(*sql.Tx) error {
+		return func(tx *sql.Tx) error {
+			var n int
+			if err := tx.QueryRow(`PRAGMA synchronous`).Scan(&n); err != nil {
+				return err
+			}
+			levels = append(levels, n)
+			_, err := tx.Exec(`UPDATE instances SET ` + set + ` WHERE id = 'i1'`)
+			return err
+		}
+	}
+	write := func(what, set string, want ...int) {
+		t.Helper()
+		levels = nil
+		if err := s.tx(run(set)); err != nil || !slices.Equal(levels, want) {
+			t.Errorf("%s: synchronous %v, %v; want %v", what, levels, err, want)
+		}
+	}
+	write("off without a write request", "enabled = 0", 1)
+	write("on again", "enabled = 1", 1)
+	ask(t, s, writeReq("w1", in))
+	write("nothing to void", "schedule_hhmm = '07:00'", 1)
+	write("off", "enabled = 0", 1, 2)
+	wantState(t, s, "w1", permission.Void)
+	write("on again", "enabled = 1", 1)
+
+	ask(t, s, writeReq("w2", in))
+	fn := run("enabled = 0")
+	if err := s.plainTx(func(tx *sql.Tx) error { return keepWrites(tx, false, fn) }); !errors.Is(err, errWaitForDisk) {
+		t.Fatalf("the first time: %v", err)
+	}
+	if got, _ := s.GetInstance("i1"); !got.Enabled {
+		t.Fatal("the first time was not taken back")
+	}
+	ask(t, s, writeReq("w3", in))
+	if err := s.durableTx(func(tx *sql.Tx) error { return keepWrites(tx, true, fn) }); err != nil {
+		t.Fatal(err)
+	}
+	wantState(t, s, "w2", permission.Void)
+	wantState(t, s, "w3", permission.Void)
 }
 
 // An end that was seen stays, also when the clock is set back after it, and

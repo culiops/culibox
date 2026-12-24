@@ -269,7 +269,7 @@ func TestAWriteFromAskToUsed(t *testing.T) {
 			if name == "change sets" {
 				run, c = sets, &sets.tool
 			}
-			c.print, c.open = w.svc.Printer(), w.svc.writeCore().mint.Open
+			c.print, c.open = w.svc.Printer(), w.svc.writes.mint.Open
 			w.svc.RegisterRunner("fixture", run)
 			w.svc.RegisterPlace(place{name: permission.PlaceCuliBox})
 
@@ -304,7 +304,7 @@ func TestAWriteFromAskToUsed(t *testing.T) {
 			if c.opened != r.ID {
 				t.Errorf("during the change the grant opened as %q", c.opened)
 			}
-			if id, p, ok := w.svc.writeCore().mint.Open(c.grants[0]); ok {
+			if id, p, ok := w.svc.writes.mint.Open(c.grants[0]); ok {
 				t.Errorf("after the change a kept grant opens as %q %+v", id, p)
 			}
 			if len(c.seen) != 2 {
@@ -677,7 +677,7 @@ func TestAReusableRequestIsNoWrite(t *testing.T) {
 		t.Errorf("DecideWrite, a yes: %v", err)
 	}
 	r := w.approved(t)
-	if err := w.svc.voidWrites(in.ID, "x"); err != nil {
+	if err := w.st.SetPaused(in.ID, PausedBudgetCeiling, "x"); err != nil {
 		t.Fatal(err)
 	}
 	w.wantState(t, r.ID, permission.Void)
@@ -716,14 +716,20 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 		stop func(*writeRig, string) error
 		want error
 	}{
-		"off":    {func(w *writeRig, _ string) error { return w.st.SetEnabled(writeInstance, false) }, ErrWriteOff},
-		"paused": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedNeedReconfirm, "x") }, ErrWriteOff},
-		"budget": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedBudgetCeiling, "x") }, ErrWriteOff},
+		"off":    {func(w *writeRig, _ string) error { return w.st.SetEnabled(writeInstance, false) }, permission.ErrNotApproved},
+		"paused": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedNeedReconfirm, "x") }, permission.ErrNotApproved},
+		"budget": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedBudgetCeiling, "x") }, permission.ErrNotApproved},
+		"off and on again": {func(w *writeRig, _ string) error {
+			return errors.Join(w.st.SetEnabled(writeInstance, false), w.st.SetEnabled(writeInstance, true))
+		}, permission.ErrNotApproved},
 		"voided": {func(w *writeRig, id string) error { return w.svc.VoidWrite(id, "the person stopped it") }, permission.ErrNotApproved},
-		"all":    {func(w *writeRig, _ string) error { return w.svc.voidWrites(writeInstance, "the app was turned off") }, permission.ErrNotApproved},
 		"confirmed again": {func(w *writeRig, _ string) error {
 			return w.st.SetConfirmed(writeInstance, store.Confirmed{Version: "1.0.1", ConfirmedNeeds: "{}", NeedsHash: "h2"})
-		}, store.ErrOtherNeeds},
+		}, permission.ErrNotApproved},
+		// An older CuliBox does not void the request, so Redeem does.
+		"off, older":             {func(w *writeRig, _ string) error { w.exec(t, `UPDATE instances SET enabled = 0`); return nil }, ErrWriteOff},
+		"paused, older":          {func(w *writeRig, _ string) error { w.exec(t, `UPDATE instances SET paused = 'x'`); return nil }, ErrWriteOff},
+		"confirmed again, older": {func(w *writeRig, _ string) error { w.exec(t, `UPDATE instances SET needs_hash = 'h2'`); return nil }, store.ErrOtherNeeds},
 		"a no": {func(w *writeRig, id string) error {
 			return w.svc.DecideWrite(permission.PlaceCuliBox, permission.Decision{RequestID: id, By: "web"})
 		}, permission.ErrNotApproved},
@@ -745,15 +751,16 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 				return
 			}
 			w.wantState(t, r.ID, permission.Void)
+			if err := w.svc.tellVoided(); err != nil {
+				t.Fatal(err)
+			}
 			w.wantAudit(t, ActionWriteAsked, ActionWriteApproved, ActionWriteVoid)
 		})
 	}
 	t.Run("before RunWrite", func(t *testing.T) {
 		w := newWriteRig(t)
 		r := w.approved(t)
-		if err := w.st.SetEnabled(writeInstance, false); err != nil {
-			t.Fatal(err)
-		}
+		w.exec(t, `UPDATE instances SET enabled = 0`)
 		if err := w.svc.RunWrite(t.Context(), r.ID); !errors.Is(err, ErrWriteOff) || len(w.run.seen) != 1 {
 			t.Fatalf("RunWrite: %v", err)
 		}
@@ -777,14 +784,14 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 	})
 }
 
-func TestVoidWritesOfAnApp(t *testing.T) {
+func TestAnAppTurnedOffVoidsItsWrites(t *testing.T) {
 	w := newWriteRig(t)
 	waiting, approved, used := w.ask(t), w.approved(t), w.approved(t)
 	if err := w.svc.RunWrite(t.Context(), used.ID); err != nil {
 		t.Fatal(err)
 	}
 	w.au.events = nil
-	if err := w.svc.voidWrites(writeInstance, "the app was turned off"); err != nil {
+	if err := errors.Join(w.st.SetEnabled(writeInstance, false), w.svc.tellVoided(), w.svc.tellVoided()); err != nil {
 		t.Fatal(err)
 	}
 	w.wantState(t, waiting.ID, permission.Void)
@@ -848,10 +855,20 @@ func TestWritesWithoutAnAuditRow(t *testing.T) {
 		t.Errorf("a no: %v", err)
 	}
 	w.wantState(t, no.ID, permission.Refused)
-	if err := w.svc.voidWrites(writeInstance, "x"); err == nil {
-		t.Error("voidWrites says nothing about the missing row")
+	if err := w.st.SetEnabled(writeInstance, false); err != nil {
+		t.Fatal(err)
 	}
 	w.wantState(t, off.ID, permission.Void)
+	if err := w.svc.tellVoided(); err == nil || !strings.Contains(err.Error(), "audit") {
+		t.Errorf("tellVoided: %v", err)
+	}
+	// The rows that are missing (the first request still waited) are written as
+	// soon as they can be, and once.
+	w.au.failOn, w.au.events = "", nil
+	if err := errors.Join(w.svc.tellVoided(), w.svc.tellVoided()); err != nil {
+		t.Fatal(err)
+	}
+	w.wantAudit(t, ActionWriteVoid, ActionWriteVoid)
 }
 
 func TestTheSlipIsGoodDuringItsApplyOnly(t *testing.T) {
