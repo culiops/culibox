@@ -50,6 +50,7 @@ test("shift or alt-graph or IME composition is not the insert hotkey", () => {
 test("palSection maps session and file to their own headings, everything else to COMMANDS", () => {
   assert.strictEqual(palSection("session"), "SESSIONS");
   assert.strictEqual(palSection("file"), "FILES");
+  assert.strictEqual(palSection("past"), "PAST SESSIONS");
   for (const kind of ["new", "kill", "layout", "settings", "view"]) {
     assert.strictEqual(palSection(kind), "COMMANDS");
   }
@@ -208,16 +209,16 @@ test("paletteProfileSpawns: one entry per profile, no hint (bin is not shown), o
 test("palettePageCommands: desktop lists Audit, Analytics and the six Settings sections", () => {
   const { palettePageCommands } = require("../static/palette.js");
   const ran = [];
-  const h = { audit: () => ran.push("audit"), analytics: () => ran.push("analytics"), settings: (t) => ran.push("settings:" + t) };
+  const h = { past: () => ran.push("past"), audit: () => ran.push("audit"), analytics: () => ran.push("analytics"), settings: (t) => ran.push("settings:" + t) };
   const cmds = palettePageCommands(true, { analytics: true, audit: true }, h);
   assert.deepEqual(cmds.map((c) => c.label), [
-    "Audit", "Analytics",
+    "Past sessions", "Audit", "Analytics",
     "Settings · Projects", "Settings · Agent accounts", "Settings · Credentials",
     "Settings · Device tokens", "Settings · Appearance", "Settings · About",
   ]);
   for (const c of cmds) assert.ok(c.kind === "settings" || c.kind === "view", c.label + " kind " + c.kind);
   cmds.forEach((c) => c.run());
-  assert.deepEqual(ran, ["audit", "analytics",
+  assert.deepEqual(ran, ["past", "audit", "analytics",
     "settings:manage", "settings:accounts", "settings:creds", "settings:tokens", "settings:settings", "settings:about"]);
 });
 
@@ -233,10 +234,10 @@ test("palettePageCommands: Came home where some project has a private copy, neve
   assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "palette.js"), "utf8"), /camehome: profiles\.some\(\(p\) => p && !!p\.clone_of\)/);
 });
 
-test("palettePageCommands: desktop without analytics drops only Analytics (7 entries)", () => {
+test("palettePageCommands: desktop without analytics drops only Analytics (8 entries)", () => {
   const { palettePageCommands } = require("../static/palette.js");
   const labels = palettePageCommands(true, { analytics: false, audit: true }, {}).map((c) => c.label);
-  assert.equal(labels.length, 7);
+  assert.equal(labels.length, 8);
   assert.ok(!labels.includes("Analytics"));
   assert.ok(labels.includes("Audit"));
 });
@@ -245,7 +246,7 @@ test("palettePageCommands: desktop without the audit store offers no Audit (its 
   const { palettePageCommands } = require("../static/palette.js");
   const labels = palettePageCommands(true, { analytics: true, audit: false }, {}).map((c) => c.label);
   assert.ok(!labels.includes("Audit"));
-  assert.equal(labels.length, 7);
+  assert.equal(labels.length, 8);
 });
 
 test("palettePageCommands: mobile keeps exactly today's two Settings entries", () => {
@@ -463,7 +464,7 @@ test("palette row glyph by kind: one glyph per kind, never per command", () => {
   const ctx = paletteVm();
   const { ICON_PALETTE_KIND, ICON_LOCKED } = ctx;
   assert.deepStrictEqual({ ...ICON_PALETTE_KIND }, {
-    new: "plus", "session-action": "arrow-right", view: "arrow-right", kill: "power", layout: "layout-grid", settings: "settings", file: "file",
+    new: "plus", "session-action": "arrow-right", view: "arrow-right", kill: "power", layout: "layout-grid", settings: "settings", file: "file", past: "message-square",
   });
   assert.strictEqual(ICON_PALETTE_KIND.layout, ctx.ICON_LAYOUT[4], "one concept, one glyph: the layout picker's");
   // The type icon of a built row: the svg beside the label (null when the row draws none).
@@ -662,4 +663,258 @@ test("nothing typed: the palette lists no shell and the number hints are as they
   assert.deepStrictEqual(p.type("").filter((i) => i.kind === "session").map((i) => i.sid).sort(), ["api", "web"]);
   assert.deepStrictEqual(p.rows(">sh:culibox"), []);
   assert.deepStrictEqual(shellPal({ window: { innerWidth: 390 } }).rows("shell 1"), []);
+});
+
+// ---- past sessions in the palette -------------------------------------------------------------------------------
+// palette.js and pastmodel.js whole, the real palRefresh and palRender over a stand-in DOM, with the clock, the debounce and the network
+// held by the test.
+const tick = () => new Promise((r) => setImmediate(r));
+const PAST = (n, more) => Object.assign({ place: "box:p", id: "id-" + n, title: "Old " + n, project: "culipulse", tier: "box", cwd: "/home/user/culipulse", last_activity: new Date(Date.now() - 3 * 86400000).toISOString(), state: "ready" }, more);
+
+function pastPal(over) {
+  const reqs = [], timers = [], done = [];
+  const el = (tag) => ({
+    tag, className: "", title: "", hidden: false, open: true, value: "", children: [], attrs: {}, _t: "",
+    get textContent() { return this._t; },
+    set textContent(v) { this._t = String(v); this.children = []; },
+    set innerHTML(v) { throw new Error("innerHTML"); },
+    classList: { toggle() {} },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    append(...n) { this.children.push(...n); },
+    prepend(...n) { this.children.unshift(...n); },
+    replaceChildren(...n) { this.children = n; },
+    scrollIntoView() {},
+    close() { this.open = false; },
+    handlers: {},
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+  });
+  const ids = {};
+  for (const id of ["palette", "pal-input", "pal-list", "pal-empty", "pal-note"]) ids[id] = el("div");
+  const ctx = paletteVm(Object.assign({
+    IS_MAC: false, AbortController, encodeURIComponent, shortPath: (x) => x,
+    clearTimeout: (id) => { if (id) timers[id - 1] = null; },
+    setTimeout: (fn, ms) => timers.push({ fn, ms }),
+    document: { getElementById: (id) => ids[id] || null, createElement: (t) => el(t), createElementNS: (_, t) => el(t) },
+    fetch: (url, o) => new Promise((go, fail) => {
+      const r = { url, signal: o.signal, answer: (body, status) => go({ ok: (status || 200) < 300, status: status || 200, json: async () => body }), fail };
+      o.signal.addEventListener("abort", () => fail(new Error("aborted")));
+      reqs.push(r);
+    }),
+    pastResume: async (row) => { done.push(["resume", row.id]); return null; },
+    openPastSessions: async (o) => { done.push(["page", o.q, o.project]); return true; },
+  }, over));
+  new (require("node:vm").Script)(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "pastmodel.js"), "utf8").replace(/^const /gm, "var "), { filename: "pastmodel.js" }).runInContext(ctx);
+  const local = { sessions: [], commands: [] };
+  ctx.paletteSessions = () => local.sessions;
+  ctx.paletteShells = () => [];
+  ctx.paletteCommands = () => local.commands;
+  const run = (ms) => timers.forEach((t, i) => { if (t && t.ms === ms) { timers[i] = null; t.fn(); } });
+  const labelOf = (li) => li.children.find((c) => c.className === "pal-label").textContent;
+  const list = () => ids["pal-list"].children;
+  return {
+    ctx, ids, reqs, done, local,
+    type(q) { ids["pal-input"].value = q; ctx.palRefresh(); },
+    debounce: () => run(150),
+    deadline: () => run(4000),
+    past: () => reqs.filter((r) => r.url.startsWith("/api/past-sessions?")),
+    files: () => reqs.filter((r) => r.url.startsWith("/api/fs/search?")),
+    shown: () => list().map((li) => (li.className === "pal-head" ? "# " + li.textContent : labelOf(li))),
+    rows: () => list().filter((li) => li.className !== "pal-head"),
+    move: (n) => ctx.palSelect(n),
+    async enter() { await ctx.runItem(ctx.palItems[ctx.palSel]); },
+    note: () => ids["pal-note"].textContent,
+  };
+}
+const SES = (label) => ({ kind: "session", label, agentKind: "", run() {} });
+const CMD = (label) => ({ kind: "view", label, run() {} });
+
+// The label of the row Enter would run.
+function selected(p) { const it = p.ctx.palItems[p.ctx.palSel]; return it ? it.label : null; }
+
+test("past sessions: the command, desktop only", () => {
+  const { palettePageCommands } = require("../static/palette.js");
+  let ran = 0;
+  const c = palettePageCommands(true, {}, { past: () => ran++ }).find((x) => x.label === "Past sessions");
+  assert.strictEqual(c.kind, "view");
+  c.run();
+  assert.strictEqual(ran, 1);
+  assert.ok(!palettePageCommands(false, {}, {}).some((x) => x.label === "Past sessions"));
+});
+
+test("past sessions: asked from two characters on, in the debounce of the file search, never for > or on a phone", () => {
+  const p = pastPal();
+  p.type("l"); p.debounce();
+  assert.strictEqual(p.past().length, 0);
+  assert.strictEqual(p.files().length, 1);
+  p.type("lo");
+  assert.strictEqual(p.past().length, 0, "not before the debounce");
+  p.debounce();
+  assert.deepStrictEqual(p.past().map((r) => r.url), ["/api/past-sessions?q=lo&project=&limit=5&offset=0"]);
+  p.type(">log"); p.debounce();
+  p.type("  "); p.debounce();
+  assert.strictEqual(p.past().length, 1);
+  const phone = pastPal({ window: { innerWidth: 390 } });
+  phone.type("login"); phone.debounce();
+  assert.strictEqual(phone.past().length, 0);
+  assert.strictEqual(phone.files().length, 1);
+});
+
+test("past sessions: their section sits between SESSIONS and FILES, the hint says project and age, open ones are left out", async () => {
+  const p = pastPal();
+  p.local.sessions = [SES("login agent")];
+  p.local.commands = [CMD("login command")];
+  p.type("login"); p.debounce();
+  p.files()[0].answer({ results: [{ rel: "login.go", path: "/w/login.go" }] });
+  await tick();
+  p.past()[0].answer({ rows: [PAST(1), PAST(2, { state: "open", session_id: "s1" }), PAST(3, { project: "" })] });
+  await tick();
+  assert.deepStrictEqual(p.shown(), ["# SESSIONS", "login agent", "# PAST SESSIONS", "Old 1", "Old 3", "# FILES", "login.go", "# COMMANDS", "login command"]);
+  const hint = (n) => p.rows()[n].children.find((c) => c.className === "pal-hint").textContent;
+  assert.deepStrictEqual([hint(1), hint(2)], ["culipulse · 3 days ago", "3 days ago"]);
+  assert.strictEqual(p.rows()[1].children.find((c) => c.tag === "svg").attrs["data-icon"], "message-square");
+});
+
+test("past sessions: the answer neither moves the selection nor reorders, whichever answer comes first", async () => {
+  // past after files, the person on a command below the new section
+  const p = pastPal();
+  p.local.commands = [CMD("aa one"), CMD("aa two")];
+  p.type("aa"); p.debounce();
+  p.files()[0].answer({ results: [{ rel: "aa.go", path: "/w/aa.go" }] });
+  await tick();
+  p.move(2);
+  assert.strictEqual(selected(p), "aa two");
+  const before = p.shown();
+  p.past()[0].answer({ rows: [PAST(1), PAST(2)] });
+  await tick();
+  assert.strictEqual(selected(p), "aa two");
+  assert.deepStrictEqual(p.shown().filter((x) => before.includes(x)), before);
+  // the untouched first row stays the selected one too, with the section put above it
+  const q = pastPal();
+  q.local.commands = [CMD("aa one")];
+  q.type("aa"); q.debounce();
+  q.past()[0].answer({ rows: [PAST(1)] });
+  await tick();
+  assert.deepStrictEqual(q.shown(), ["# PAST SESSIONS", "Old 1", "# COMMANDS", "aa one"]);
+  assert.strictEqual(selected(q), "aa one");
+  assert.strictEqual(q.note(), "searching files…", "the file search still says so");
+  // then files: as without the past rows, the first of the list's own rows is the one selected
+  q.files()[0].answer({ results: [{ rel: "aa.go", path: "/w/aa.go" }] });
+  await tick();
+  assert.deepStrictEqual(q.shown(), ["# PAST SESSIONS", "Old 1", "# FILES", "aa.go", "# COMMANDS", "aa one"]);
+  assert.strictEqual(selected(q), "aa.go");
+  // a past row the person is on survives the file answer
+  const r = pastPal();
+  r.local.commands = [CMD("aa one")];
+  r.type("aa"); r.debounce();
+  r.past()[0].answer({ rows: [PAST(1), PAST(2)] });
+  await tick();
+  r.move(1);
+  r.files()[0].answer({ results: [{ rel: "aa.go", path: "/w/aa.go" }] });
+  await tick();
+  assert.strictEqual(selected(r), "Old 2");
+});
+
+test("past sessions: a slow, refused, broken or empty answer leaves the palette as it is, and neither search waits for the other", async () => {
+  const answers = [
+    (r) => r.answer({ error: "no" }, 403),
+    (r) => r.answer({ error: "no" }, 404),
+    (r) => r.fail(new Error("down")),
+    (r) => r.answer("<html>"),
+    (r) => r.answer(null),
+    (r) => r.answer({ rows: [] }),
+    // the file search has answered, so the 4 s limit that runs out is the past sessions' own
+    async (r, p) => { p.files()[0].answer({ results: [] }); await tick(); p.repainted(); p.deadline(); assert.ok(r.signal.aborted, "4 s limit"); },
+  ];
+  for (const answer of answers) {
+    const p = pastPal();
+    p.local.commands = [CMD("aa one"), CMD("aa two")];
+    p.type("aa"); p.debounce();
+    p.move(1);
+    let list = p.ids["pal-list"].children;
+    p.repainted = () => { list = p.ids["pal-list"].children; };
+    await answer(p.past()[0], p);
+    await tick();
+    assert.strictEqual(p.ids["pal-list"].children, list, "not repainted");
+    assert.strictEqual(selected(p), "aa two");
+  }
+  const p = pastPal();
+  p.type("aa"); p.debounce();
+  p.files()[0].answer({ results: [{ rel: "aa.go", path: "/w/aa.go" }] });
+  await tick();
+  assert.deepStrictEqual(p.shown(), ["# FILES", "aa.go"], "files do not wait for the past sessions");
+});
+
+test("past sessions: while some are still being read the palette does not say that nothing matches", async () => {
+  const PART = "Some conversations are still being read.";
+  for (const pastFirst of [true, false]) {
+    const p = pastPal();
+    const past = async (n, body) => { p.past()[n].answer(body); await tick(); };
+    const files = async (n) => { p.files()[n].answer({ results: [] }); await tick(); };
+    p.type("zzzz"); p.debounce();
+    if (pastFirst) { await past(0, { rows: [], partial: true }); await files(0); } else { await files(0); await past(0, { rows: [], partial: true }); }
+    assert.deepStrictEqual([p.ids["pal-empty"].hidden, p.note()], [true, PART]);
+    p.type("zzzy"); p.debounce();
+    assert.strictEqual(p.note(), "searching files…");
+    if (pastFirst) { await past(1, { rows: [], partial: false }); await files(1); } else { await files(1); await past(1, { rows: [], partial: false }); }
+    assert.deepStrictEqual([p.ids["pal-empty"].hidden, p.note()], [false, ""]);
+    p.type("old"); p.debounce();
+    await past(2, { rows: [PAST(1)], partial: true });
+    assert.deepStrictEqual([p.shown(), p.note()], [["# PAST SESSIONS", "Old 1"], "searching files… \u00B7 " + PART]);
+    await files(2);
+    assert.strictEqual(p.note(), PART, "said once");
+  }
+});
+
+test("past sessions: one request in flight; the next query, or closing, drops it and its answer", async () => {
+  const p = pastPal();
+  p.type("aa"); p.debounce();
+  const first = p.past()[0];
+  p.type("aab");
+  assert.ok(first.signal.aborted);
+  p.debounce();
+  assert.strictEqual(p.past().filter((r) => !r.signal.aborted).length, 1);
+  // an answer already on its way for the older query
+  const late = pastPal();
+  late.type("aa"); late.debounce();
+  const old = late.past()[0];
+  old.answer({ rows: [PAST(1)] });
+  late.type("zz");
+  await tick();
+  assert.ok(!late.shown().includes("Old 1"));
+  p.ids.palette.open = false;
+  p.past()[1].answer({ rows: [PAST(1)] });
+  await tick();
+  assert.deepStrictEqual(p.shown(), []);
+  const shut = pastPal({ bindShortcut() {} });
+  shut.ctx.initPalette();
+  shut.type("aa"); shut.debounce();
+  shut.ids.palette.handlers.close();
+  assert.deepStrictEqual(shut.reqs.map((r) => r.signal.aborted), [true, true]);
+});
+
+test("past sessions: picking a row resumes it; one with nothing to resume opens the page on the search", async () => {
+  const p = pastPal();
+  p.type("old"); p.debounce();
+  p.past()[0].answer({ rows: [PAST(1), PAST(2, { state: "form" }), PAST(3, { state: "off", can_new: true }), PAST(4, { state: "off" })] });
+  await tick();
+  for (const n of [0, 1, 2, 3]) {
+    p.move(n);
+    await p.enter();
+  }
+  assert.deepStrictEqual(p.done, [["resume", "id-1"], ["resume", "id-2"], ["page", "old", ""], ["page", "old", ""]]);
+});
+
+test("past sessions: a title is text, and a pointer resting on the list does not move the selection by a repaint", async () => {
+  const p = pastPal();
+  const bad = '<img src=x onerror="1">';
+  p.local.commands = [CMD("<i>")];
+  p.type("<i"); p.debounce();
+  p.past()[0].answer({ rows: [PAST(1, { title: bad, project: bad })] }); // the stand-in throws on innerHTML
+  await tick();
+  assert.strictEqual(p.shown()[1], bad);
+  // A browser fires mouseenter on a row that lands under a still pointer, never mousemove.
+  const li = p.rows()[0];
+  assert.ok(!li.onmouseenter, "a repaint under the pointer selects nothing");
+  li.onmousemove();
+  assert.strictEqual(selected(p), bad);
 });

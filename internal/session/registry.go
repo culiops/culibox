@@ -385,6 +385,9 @@ func (m *Manager) locate(id string) located {
 			// Trusted as is, whether or not the transcript exists: never fall
 			// back to a sibling's file.
 			l.path = boxedTranscriptPath(l.roots, e, l.cwds)
+			if l.path != "" {
+				m.seenPast(s)
+			}
 			return l
 		}
 	}
@@ -402,6 +405,7 @@ func (m *Manager) locate(id string) located {
 						p := filepath.Join(claudeDir, "projects", projectSlug(filepath.Clean(dir)), e.SessionID+".jsonl")
 						if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
 							l.path = p
+							m.seenPast(s)
 							break
 						}
 					}
@@ -480,6 +484,7 @@ func (m *Manager) noteClaudeSessionID(s *Session, id, sid string) {
 	if !changed {
 		return
 	}
+	m.recordReported(s, sid)
 	m.persistConversations(s, id)
 }
 
@@ -582,6 +587,9 @@ func (m *Manager) PollConversations(ctx context.Context, every time.Duration) {
 				return
 			}
 			m.locate(id)
+			if s, ok := m.Get(id); ok {
+				m.touchPast(s)
+			}
 		}
 	}
 }

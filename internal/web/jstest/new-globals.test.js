@@ -17,9 +17,14 @@ const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", reachLeftOut: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
     // The named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
-    profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function",
+    profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function", profResumes: "function",
     // #410: app.js's shared-path line (paintSpawnShareHint) and Stop sharing call them bare.
     spawnShareHint: "function", shareRemoveBody: "function" },
+  // app.js, spawnform.js, spawnpanel.js, tierpick.js, spawnopts.js and wspicker.js call them bare while globalThis.spawnResume is set.
+  "spawnresume.js": { SPAWN_RESUME_TIED: "string", SPAWN_RESUME_PICK: "string", spawnResumeState: "function", spawnResumePayload: "function", spawnResumeProfile: "function", spawnResumeReplies: "function",
+    spawnResumeMayPick: "function", spawnResumeBegin: "function", spawnResumeEnd: "function", spawnResumeHold: "function", spawnResumePicked: "function", spawnResumeOptions: "function",
+    spawnResumeNote: "function", spawnResumeAccount: "function", spawnResumeBlock: "function", spawnResumeFocus: "function", spawnResumeStarted: "function", spawnResumeSays: "function",
+    spawnResumeRefused: "function" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
     // renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",
@@ -53,6 +58,9 @@ const NEW_GLOBALS = {
   // app.js (chStart, chOnSessions, chProfiles), camehome.js (chShows, chPaint, chCountRead), profilepage.js (chProjectLine), safetyhome.js, palette.js.
   "camehomepage.js": { openCameHome: "function", chShows: "function", chPaint: "function", chCountRead: "function", chStart: "function", chOnSessions: "function",
     chProfiles: "function", chProjectLine: "function" },
+  // app.js calls psStart and psOnSessions bare; palette.js will call openPastSessions and pastResume, and draw its rows from the model.
+  "pastmodel.js": { psRows: "function", psButton: "function", psTitle: "function", psSub: "function", psAgo: "function", psSearch: "function", psListPath: "function", psItemPath: "function" },
+  "pastpage.js": { openPastSessions: "function", pastResume: "function", psStart: "function", psOnSessions: "function" },
   // One personal account: the other scripts, app.js and shell.js call these bare.
   "accounts.js": { acctCanonical: "function", acctPickerValue: "function", acctOpenRow: "function", acctLeave: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
@@ -122,7 +130,7 @@ for (const [file, names] of Object.entries(NEW_GLOBALS)) {
 test("profHasAgentLogin, profHasAgentOptions and profOffersReplies read the claude flag once and take only true (vm, no require)", () => {
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(STATIC, "spawnpreview.js"), "utf8"), { filename: "spawnpreview.js" }).runInContext(ctx);
-  for (const fn of ["profHasAgentLogin", "profHasAgentOptions", "profOffersReplies"]) {
+  for (const fn of ["profHasAgentLogin", "profHasAgentOptions", "profOffersReplies", "profResumes"]) {
     assert.strictEqual(vm.runInContext(fn + "({ claude: true })", ctx), true, fn);
     for (const p of ["{ claude: false }", "{ claude: 'yes' }", "{}", "null", "undefined"]) assert.strictEqual(vm.runInContext(fn + "(" + p + ")", ctx), false, fn + " " + p);
   }

@@ -149,6 +149,12 @@ function dkNoticeKind(desk) {
   return "";
 }
 
+// dkFolderToMake: path is Desk's folder and CuliBox has not made it yet: Start opens the create notice, so New session does not call
+// it missing (app.js spawnFolderLine).
+function dkFolderToMake(desk, path) {
+  return dkNoticeKind(desk) === "create" && dkText(desk.path) !== "" && desk.path === path;
+}
+
 // dkNoticeModel: the notice's words (spec 8.2, 5.3). o.mac: the server has VM folders (macOS), so another folder may need a VM restart.
 function dkNoticeModel(kind, desk, o) {
   const x = o || {};

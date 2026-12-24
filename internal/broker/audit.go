@@ -386,6 +386,9 @@ const (
 	// CredSessionEndNotHome records the end of a clone session while work was
 	// not home (#427). Best-effort: it never blocks the end.
 	CredSessionEndNotHome = "session_end_not_home"
+	// CredSessionResume records a start that goes on with a conversation a person
+	// picked in the list of past ones. Ids only, never a word of it.
+	CredSessionResume = "session_resume"
 	// CredDetected records one request made to find a token's kind: a lookup
 	// of a public value or a probe (Detail "<step> kind=<k> host=<h>
 	// <status|class>"), or one wrong-kind warning shown on a saved token

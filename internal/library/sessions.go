@@ -85,6 +85,24 @@ func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, laun
 		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker, PluginsAt: pluginsAt, MCPTools: tools})
 }
 
+// Entries is what the Library has now, as copies (Store.List). It reads memory
+// only.
+func (h SpawnHooks) Entries() []Entry {
+	if h.Store == nil {
+		return nil
+	}
+	return h.Store.List()
+}
+
+// TokenEntries is every token entry, bound to a project or not: a server that
+// needs a bearer token can use any (resolveBearer).
+func (h SpawnHooks) TokenEntries() []config.StaticToken {
+	if h.Tokens == nil {
+		return nil
+	}
+	return h.Tokens()
+}
+
 // Sessions is where the per-session folders live.
 func (h SpawnHooks) Sessions() Sessions { return h.Folders }
 

@@ -40,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 	"github.com/culiops/culibox/internal/ptyrun"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/sesstoken"
@@ -223,7 +224,12 @@ type Boxes interface {
 	Wrap(ctx context.Context, cwd, sessionID string, key box.BoxKey, argv, env []string, extraRO []box.Mount) (argvOut, envOut []string, boxName string, err error)
 	AdoptBox(boxName string)
 	ReleaseBox(boxName string)
+	// KillSession ends the session's agent in its box; an error means that it may
+	// still run. EndSession is that for a session whose docker client is gone: it
+	// signals only a process proven to be the agent, and ended is false when it
+	// runs on or that cannot be known.
 	KillSession(ctx context.Context, boxName, sessionID string) error
+	EndSession(ctx context.Context, boxName, sessionID string) (ended bool, err error)
 	Runtime() string
 }
 
@@ -263,6 +269,13 @@ type BinResolver interface {
 // session runs under the default account.
 type AccountForResolver interface {
 	AccountFor(spec launcher.SpawnSpec) (account.Resolved, error)
+}
+
+// ConfigDirResolver is implemented by launchers that can say, before Build, which
+// config folder a Host start on the default account reads; "" = not known yet.
+// Optional, like AccountForResolver: without it only the env Build answers says.
+type ConfigDirResolver interface {
+	ConfigDirFor(spec launcher.SpawnSpec) string
 }
 
 // LoginDirResolver is implemented by launchers that can name an account's own
@@ -841,6 +854,9 @@ type Info struct {
 	Reopening   bool   `json:"reopening,omitempty"`
 	ReopenErr   error  `json:"-"`
 	ReopenError string `json:"reopen_error,omitempty"`
+	// ReopenSessionID is the session that has the conversation, when that is why
+	// the reopen failed. Filled with ReopenError.
+	ReopenSessionID string `json:"reopen_session_id,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -927,7 +943,7 @@ type Info struct {
 	// and the desktop shows it as its own neutral state with no needs-you
 	// notification (see backgroundTurn). Filled by List only.
 	Background bool `json:"background,omitempty"`
-	// Resumable: an exited claude (host, or a non-exclusive box) whose
+	// Resumable: an exited session of an agent that resumes, whose
 	// conversation id is known — Restart will try to continue it (`--resume`);
 	// for a boxed one that still depends on the transcript being in the box at
 	// restart time. Filled by List only.
@@ -1212,9 +1228,15 @@ type Session struct {
 	// before publication and never mutated, so read without a lock.
 	options map[string]any
 
-	// claudeSessionID is Claude Code's conversation id as last validated by
-	// locate (registry), so it follows /clear. Guarded by mu.
+	// claudeSessionID is Claude Code's conversation id: what the session was
+	// started to resume, set when it is published, and from then on what locate
+	// last validated (registry), so it follows /clear. "" for a new conversation
+	// until the first locate. Guarded by mu.
 	claudeSessionID string
+	// resumeAsked is the conversation this session was started to resume, "" for
+	// a new one. It counts as the current one while claudeSessionID is "" (see
+	// conversationLocked). Set before publication, immutable.
+	resumeAsked string
 	// claudeSessionIDs is every conversation id noted since spawn, oldest
 	// first, at most maxConversationIDs; costComplete says it is the whole
 	// history (see sessionMeta.CostComplete). Guarded by mu.
@@ -1225,6 +1247,19 @@ type Session struct {
 	// decides whether a /clear slipped by while nobody was watching. Memory
 	// only; guarded by mu.
 	restoredUnchecked bool
+	// launch is what this session's start could reach and its permission mode;
+	// nil for one from before they were kept, or whose program has no
+	// conversation to resume. Set before publication, immutable.
+	launch *LaunchFacts
+	// givenID is the conversation the host itself started this session on: the id
+	// it gave a new one, or the one a person resumed. "" when the agent chose. Set
+	// before publication, immutable.
+	givenID string
+	// nameGiven: a person typed the name, CuliBox did not make it up. Guarded by mu.
+	nameGiven bool
+	// pastRefused: the record would not take a conversation of this session, and
+	// the log says so. Guarded by Manager.pastMu.
+	pastRefused bool
 	// convMu orders the sidecar writes of the three fields above (and
 	// claudeSessionID): taken before the snapshot, held across the write.
 	convMu sync.Mutex
@@ -1245,6 +1280,11 @@ type Session struct {
 	// yet done, and why the last reopen of this row failed (guarded by mu).
 	reopening bool
 	reopenErr error
+	// agentGone: the agent of this boxed session is known not to run in its box any
+	// more, which the end of the session does not say (leftagent.go). endAsked: the
+	// user ended the session. Both guarded by mu; endMu orders the tries.
+	agentGone, endAsked bool
+	endMu               sync.Mutex
 
 	// brokerBox is the box whose broker socket this session holds a reference on
 	// ("" = none: an unbound session, or a restored one whose adopt failed, which
@@ -2028,6 +2068,7 @@ func (m *Manager) SetReplyable(id string, v bool) error {
 	if sc != nil {
 		sc.setReplyable(id, v)
 	}
+	m.replyPast(s, v)
 	return nil
 }
 
@@ -2060,6 +2101,7 @@ type Manager struct {
 	mu        sync.Mutex
 	autoRet   *autoReturner // schedules idle returns of clone sessions; nil in bare test Managers
 	sessions  map[string]*Session
+	claims    []*claim // conversations reserved by a start that is not published yet (reserve.go)
 	launcher  launcher.Builder
 	backend   Backend  // nil = ephemeral (daemon-owned PTY); set = abduco persistence
 	sidecar   *sidecar // nil = no metadata persistence
@@ -2082,9 +2124,22 @@ type Manager struct {
 	// personal is what the account store says of the combined account
 	// (SetPersonal); nil = nothing is combined.
 	personal atomic.Pointer[PersonalHooks]
+	// pastMu makes a look at the record of past conversations and the change that
+	// follows from it one step (withPast). Taken with neither mu nor a session's mu
+	// held; both are taken under it. pastStore is nil when nothing is recorded.
+	pastMu    sync.Mutex
+	pastStore *pastsessions.Store
+	// pastNoFacts: the projects logNoFacts said it of. Guarded by pastMu.
+	pastNoFacts map[string]bool
+	// past is what the list of past conversations keeps (pastlist.go). Its lock is
+	// a leaf: nothing else is taken under it.
+	past pastLooks
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
+	// left is every session that is gone from sessions while its agent may still
+	// run in its box (leftagent.go). Guarded by mu.
+	left []*Session
 	// egressMu serialises live egress refreshes (#95), so two never interleave
 	// a box's meet; taken before mu, never under it. egressLiveOn (guarded by
 	// mu) is set by the first RefreshEgress: per-box refreshes wait for it.
@@ -2463,16 +2518,21 @@ func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.S
 // backend (abduco) if present, else a daemon-owned PTY directly. Every spawn,
 // refused or started, logs one line saying how long each phase took (#411).
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
+	return m.spawnResume(spec, resumePlan{})
+}
+
+// spawnResume is Spawn with a demand on the conversation it resumes.
+func (m *Manager) spawnResume(spec launcher.SpawnSpec, plan resumePlan) (*Session, error) {
 	st := newSpawnTimer(time.Now)
 	st.setProfile(spec.Agent)
-	s, err := m.spawn(spec, st)
+	s, err := m.spawn(spec, st, plan)
 	log.Print(st.line(err))
 	return s, err
 }
 
 // spawn is Spawn's body; st times the phases it runs and learns the session id
-// and the tier once they are known.
-func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, error) {
+// and the tier once they are known. plan is what it demands of spec.Resume.
+func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
@@ -2492,8 +2552,22 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
+	if plan.demands() && asked != "" && runtime != asked {
+		// A person picked a conversation of the other tier: never the one for the other.
+		if asked == config.RuntimeBox {
+			return nil, fmt.Errorf("%w: this conversation ran in a box, and no box can be used now, so it was not started", box.ErrBoxUnavailable)
+		}
+		return nil, ErrResumeChanged
+	}
 	spec.Runtime = runtime
 	st.setRuntime(runtime)
+	// The first look at what the start can reach, before anything below reads the
+	// project. asGiven is spec for the second one: the start adds to its own.
+	asGiven := spec
+	launch, err := m.startFacts(asGiven, plan)
+	if err != nil {
+		return nil, err
+	}
 
 	// The host is closed to a profile only by its box_only lock, by any route: a
 	// per-spawn "host", a host-tier profile, or an instance with no box layer.
@@ -2566,6 +2640,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			bin = b
 		}
 	}
+	// A demand nobody could check is not met: a program that is not known to
+	// resume and to keep a transcript, or no id.
+	if plan.Must && !(resumesConversation(bin) && keepsTranscript(bin)) {
+		return nil, resumeGone(spec, "", "its program does not resume a conversation by id")
+	}
+	if plan.Must && resumeFor(bin, spec.Resume) == "" {
+		return nil, resumeGone(spec, "", "bad id")
+	}
 
 	// The account is resolved before anything is prepared or started, so a
 	// refused one (unknown, codex, a profile carrying its own auth) costs
@@ -2606,10 +2688,41 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if runtime != config.RuntimeBox {
 			cfgDir = acct.ConfigDir
 		}
-	} else if runtime != config.RuntimeBox {
-		// Here, not in Restart: the account is only sure once it is resolved.
-		if err := m.moveChatFirst(spec.Resume); err != nil {
+	}
+	// chatDir is the config folder a Host start reads its chats in, "" while the
+	// project's own env can still name another.
+	chatDir := cfgDir
+	if cr, ok := m.launcher.(ConfigDirResolver); ok && acct.IsDefault && runtime != config.RuntimeBox && spec.Resume != "" {
+		chatDir = cr.ConfigDirFor(spec)
+	}
+	// One conversation, one agent: claimed before its chat is moved and before
+	// anything is prepared, and held until the session that is on it is published
+	// or this start fails. A new conversation claims nothing.
+	var held *claim
+	if spec.Resume != "" {
+		held, err = m.claimConversation(m.placesOf(runtime, spec.Cwd, acctName, spec.Agent), spec.Resume, chatDir)
+		if err != nil {
 			return nil, err
+		}
+		defer held.release()
+		if plan.From != "" && !held.at(plan.From) {
+			return nil, resumeGone(spec, "", "the project keeps its conversations in another place now")
+		}
+	}
+	if acct.IsDefault && runtime != config.RuntimeBox {
+		// Here, not in Restart: the account is only sure once it is resolved.
+		if err := m.moveChatFirst(spec.Resume, held, plan.Must); err != nil {
+			return nil, err
+		}
+	}
+	if plan.Must && runtime != config.RuntimeBox {
+		// The cheap look, before anything is prepared, where the folder is known by
+		// now. The one after the last build decides: it has the agent's own env.
+		// Absolute, as the checks below make it: the agent's folder is named after it.
+		if cwd, err := filepath.Abs(spec.Cwd); err == nil && chatDir != "" {
+			if cause := hostChatGone(chatDir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
+				return nil, resumeGone(spec, chatDir, cause)
+			}
 		}
 	}
 
@@ -3124,13 +3237,24 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// boxAcct is the name the box and the clone's memory are keyed with, and
 	// boxProfile the profile whose folders the box is made with.
 	boxAcct, boxProfile := acctName, spec.Agent
-	if runtime == config.RuntimeBox && acct.IsDefault {
+	if runtime == config.RuntimeBox && (acct.IsDefault || plan.Must) {
 		m.mu.Lock()
 		boxes, bundled := m.boxes, m.bundles != nil && acct.InheritPersonal
 		m.mu.Unlock()
 		key := oldBoxKey(bs, cl, ctxPaths, importsOff && bundled)
 		key.Tools = tools.key()
-		boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, hasElevate(binding, awsConns))
+		ownBox := hasElevate(binding, awsConns)
+		if acct.IsDefault {
+			boxAcct, boxProfile = m.stateAccountFor(boxes, spec, key, bin, ownBox)
+		}
+		if plan.Must {
+			// The cheap look, before a copy or a box is made. The one after Wrap
+			// decides: it knows what the box mounts.
+			key.Account = boxAcct
+			if dir, cause := m.chatGoneEarly(boxes, spec.Cwd, spec.Resume, boxProfile, key, ownBox, m.takesLibraryPicks(spec.Agent, bin)); cause != "" {
+				return nil, resumeGone(spec, dir, cause)
+			}
+		}
 	}
 
 	// The clone is made (or verified) on the host only after every cheap
@@ -3284,7 +3408,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
+	if spec.Resume == "" {
+		spec.ConversationID = launcher.NewConversationID()
+	}
 	argv, env, envNames, err := m.build(spec)
+	if err == nil && plan.Unseen && runtime != config.RuntimeBox && noTranscript(agentConfigDir(env, spec.Cwd), spec.Resume) {
+		// Nobody wrote in it, and the agent would refuse to resume it.
+		spec.Resume, spec.ConversationID = "", launcher.NewConversationID()
+		argv, env, envNames, err = m.build(spec)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3666,7 +3798,25 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if boxName != "" && stateDir != "" {
 				seen = boxTranscriptRoots(stateDir, boxName, transcriptKey)[0]
 			}
-			if !boxedTranscriptPresent(seen, spec.Resume, cwdForms) {
+			mounted := mountPlace(boxName, transcriptKey)
+			var cause string
+			switch {
+			case plan.From != "" && !held.at(mounted):
+				// The box of another project was joined: an id in its folder is that
+				// one's agents' word, not the conversation that was picked.
+				cause = "the box keeps its conversations in another place"
+			case plan.Must:
+				cause = boxedChatGone(seen, spec.Resume, cwdForms)
+			default:
+				cause = boxedTranscriptGone(seen, spec.Resume, cwdForms)
+			}
+			if cause != "" {
+				if plan.Must {
+					// Before the audit rows and the process: with the box given
+					// back, and the deferred clean-ups, nothing is left.
+					m.releaseBoxNamed(boxName)
+					return nil, resumeGone(spec, seen.dir, cause)
+				}
 				// Drop only on the agent argv's own tail of the wrapped argv: the
 				// wrapper's prefix (docker args, a profile's args) may hold a "--"
 				// that would stop dropResume short. Fail closed: a claude started
@@ -3676,7 +3826,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 					m.releaseBoxNamed(boxName)
 					return nil, fmt.Errorf("session: box %s: wrapped argv does not end with the agent argv; not starting with a resume that cannot be dropped", boxName)
 				}
-				tail, ok := dropResume(argv[len(argv)-n:], spec.Resume)
+				spec.ConversationID = launcher.NewConversationID() // it is a new one instead
+				tail, ok := dropResume(argv[len(argv)-n:], spec.Resume, func(rest []string) []string {
+					return launcher.ConversationIDFlags(bin, rest, spec.ConversationID)
+				})
 				if !ok {
 					m.releaseBoxNamed(boxName)
 					return nil, fmt.Errorf("session: box %s: could not drop --resume from the agent argv; not starting", boxName)
@@ -3686,6 +3839,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				argv = append(out, tail...)
 				resumeSkipped = resumeSkippedNote
 				log.Printf("session %s: resume %s skipped: transcript not in box %s", id, spec.Resume, boxName)
+			} else if err := held.extendInBox(mounted); err != nil {
+				// Another project's session has it, in the box this one joined, or
+				// the agent of an ended session may.
+				m.releaseBoxNamed(boxName)
+				return nil, err
 			}
 		}
 		if bundleHash != "" {
@@ -3771,6 +3929,41 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
 	}
+	// onChat: the conversation is where the agent will read it. A box's was seen
+	// after Wrap.
+	onChat := spec.Resume != "" && resumeSkipped == ""
+	if spec.Resume != "" && runtime != config.RuntimeBox {
+		// The look that decides, after the last build and in the folder its env
+		// names: a project can have a HOME or a config folder of its own. A login
+		// shell's rc files can still name another; that is not seen here.
+		dir := agentConfigDir(env, spec.Cwd)
+		look := hostTranscriptGone
+		if plan.Must {
+			look = hostChatGone
+		}
+		cause := look(dir, spec.Resume, cwdFormsOf(spec.Cwd))
+		if plan.Must && cause != "" {
+			return nil, resumeGone(spec, dir, cause)
+		}
+		onChat = cause == ""
+		// Again: that folder may be another, and a terminal may have opened the
+		// conversation since.
+		if err := m.openElsewhere(spec.Resume, dir); err != nil {
+			return nil, err
+		}
+	}
+	// givenID: what the host started the session on, "" when it left that to the
+	// agent. Read off the finished command: a launcher can leave the id out.
+	givenID := ""
+	if onChat && !plan.Reported {
+		givenID = spec.Resume
+	} else if id := spec.ConversationID; id != "" && slices.ContainsFunc(argv, func(a string) bool { return strings.Contains(a, id) }) {
+		givenID = id // inside a longer one when a login shell runs the agent
+	}
+	if err := m.factsHold(asGiven, plan, launch); err != nil {
+		m.releaseBoxNamed(boxName)
+		return nil, err
+	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
 	// the Host socket): the confirmation of what the run keeps and drops, and a
@@ -3807,6 +4000,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		if err := m.auditSpawnEnv(SpawnEnvRecord{SessionID: id, Profile: spec.Agent, Tier: tier, Actor: ownActor,
 			Env: envNames.Env, Secrets: envNames.Secrets, AccountToken: envNames.AccountToken}); err != nil {
+			m.releaseBoxNamed(boxName)
+			return nil, err
+		}
+	}
+
+	if plan.From != "" {
+		if err := m.auditResume(ResumeRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Place: string(plan.From), AgentSessionID: spec.Resume}); err != nil {
 			m.releaseBoxNamed(boxName)
 			return nil, err
 		}
@@ -3938,6 +4138,16 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// have; its history starts empty and is complete until proven otherwise.
 	sess.costComplete = isClaudeBin(bin)
 	sess.resumeSkipped = resumeSkipped
+	if resumeSkipped == "" {
+		sess.resumeAsked = spec.Resume
+	}
+	if onChat {
+		// Known now, not at the first read of the agent's registry: until then
+		// nothing else says that this conversation is open. One that was not seen
+		// is not recorded: a restart would ask for it again each time.
+		sess.claudeSessionID = spec.Resume
+		sess.addConversationLocked(spec.Resume)
+	}
 	sess.startNotice = startNotice
 	sess.base = maps.Clone(baseAccess) // its own: a re-probe writes into it
 	sess.sso = ssoInfo
@@ -3946,13 +4156,18 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	sess.replyable = replyable
 	sess.submitted = submitted
 	sess.options = opts
+	nameGiven := strings.TrimSpace(spec.Name) != "" && !spec.NameAuto
+	sess.launch, sess.givenID, sess.nameGiven = launch, givenID, nameGiven
 	sess.ParentID = spec.ParentID
 	sess.workspace = wsPath
 	sess.transcriptKey = transcriptKey
 	// Never wider than the box it joins (#95): its token works from the
 	// publication just below, before refreshEgressBox can run. m.mu is held.
 	liveMeta := m.joinBoxEgressLocked(sess, created)
+	// For the record below: once published, the poll writes these.
+	chatID, chatIDs, costComplete := sess.claudeSessionID, slices.Clone(sess.claudeSessionIDs), sess.costComplete
 	m.sessions[id] = sess
+	held.releaseLocked() // the session has the conversation from here
 	sc := m.sidecar
 	m.mu.Unlock()
 	releaseClone() // published: the next spawn of this clone sees this session as live
@@ -3963,7 +4178,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven})
+	}
+	m.recordStart(sess, onChat)
+	if onChat && givenID == "" {
+		m.recordReported(sess, spec.Resume) // it has its id already: no report brings it to the record
 	}
 	m.watchRetention(id, sess)
 	m.startAutoReturn(sess)
@@ -4472,10 +4691,12 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 			m.releaseSessionHost(sess)
 			m.releaseAppOpen(sess)
 			m.brokerRevoke(sess)
+			m.touchPast(sess)
 			// The box's meet no longer counts this session (#95): a widening
 			// it held back applies now, not after the retention.
 			go m.refreshEgressBox(sess)
 			go m.returnWork(sess, ReturnOnExit)
+			go m.endAgentAtExit(sess)
 			go func() {
 				defer sess.takeHandbackEnd()()
 				m.handbackWork(sess)
@@ -4639,7 +4860,7 @@ func (m *Manager) List() []Info {
 			i.Claude = isClaudeBin(s.Bin)
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
-			i.Resumable = i.Exited && resumeFor(s.Runtime, s.Bin, s.claudeSID(), s.Exclusive) != ""
+			i.Resumable = i.Exited && resumeFor(s.Bin, s.lastConversation()) != ""
 			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
 				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
 			}
@@ -4893,14 +5114,7 @@ func (m *Manager) KillAs(id, actor string) error {
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
 	if s.Runtime == config.RuntimeBox {
-		m.mu.Lock()
-		boxes := m.boxes
-		m.mu.Unlock()
-		if boxes != nil {
-			if err := boxes.KillSession(context.Background(), s.Box, id); err != nil {
-				log.Printf("session %s: killing agent inside its box: %v", id, err)
-			}
-		}
+		m.endAgent(s, true)
 	}
 	// A restored session takes this path too: a record comes back stopped
 	// whenever abduco has no live session (abduco killed without a reboot, an
@@ -4932,13 +5146,17 @@ func (m *Manager) removeSession(id string, s *Session) {
 	}
 	m.mu.Lock()
 	delete(m.sessions, id)
+	left := m.keepLeftLocked(s)
 	sc := m.sidecar
 	m.mu.Unlock()
 	m.peekForget(id) // the cached transcript parse dies with the session
 	m.timelineForget(id)
 	m.brokerForget(s)
 	m.egressForget(s)
-	if sc != nil {
+	switch {
+	case sc != nil && left:
+		sc.recordLeft(s)
+	case sc != nil:
 		sc.remove(id)
 	}
 	s.finalize()                                  // close done uniformly (live/exited/detached)
@@ -4995,6 +5213,7 @@ func (m *Manager) Reconcile() error {
 		// A record with no genuinely-alive session behind it is NOT dropped: it
 		// comes back below as a stopped or ended row (a reboot killed its agent).
 		meta = sc.all()
+		m.restoreLeft(sc, meta, aliveSet, time.Now())
 	}
 	aliveIDs = m.endAppOpenRecords(sc, meta, aliveSet, aliveIDs) // G5: an app's Open session never comes back
 
@@ -5308,6 +5527,10 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	// on restores the operator's opt-ins.
 	sess.replyable = md.Replyable && m.repliesOn
 	sess.options = md.Options
+	sess.launch, sess.nameGiven = md.Launch, md.NameGiven
+	if sessionIDRe.MatchString(md.GivenSessionID) {
+		sess.givenID = md.GivenSessionID
+	}
 	sess.ParentID = md.ParentID
 	sess.costComplete = md.CostComplete
 	if sessionIDRe.MatchString(md.ClaudeSessionID) { // never trust a path-ish id, even our own file's
@@ -5452,6 +5675,9 @@ func (m *Manager) nextIDLocked(agent string) string {
 		if _, exists := m.sessions[id]; exists {
 			continue
 		}
+		if slices.ContainsFunc(m.left, func(s *Session) bool { return s.ID == id }) {
+			continue // its agent is still to be ended, by this id
+		}
 		if m.backend != nil && m.backend.Alive(id) {
 			continue
 		}
@@ -5531,10 +5757,13 @@ func (m *Manager) Rename(id, name string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	s.SetName(name)
+	s.mu.Lock()
+	s.name, s.nameGiven = name, true
+	s.mu.Unlock()
 	if sc != nil {
 		sc.rename(id, name)
 	}
+	m.namePast(s, name)
 	return nil
 }
 

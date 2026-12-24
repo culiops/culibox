@@ -79,7 +79,13 @@
      use, so the rule is scoped to #sidebar and never hides it in #drawer). The
      ids out-rank app.css's .sessions-collapsed / .files-collapsed selectors. */
   #sidebar #sessions-pane { flex: 1 1 auto; min-height: 0; }
-  #sidebar #sessions-pane > #sessions { display: block; }
+  /* The list is as tall as its rows, up to what is there; then it scrolls, with Past sessions still under it. */
+  #sidebar #sessions-pane > #sessions { display: block; flex: 0 1 auto; }
+  #sidebar #sessions-pane > #side-past { display: flex; flex: none; align-items: center; gap: 8px; min-height: 30px; margin: 4px 8px 8px; padding: 0 8px; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); font: var(--t-sm) var(--font-ui); text-align: left; cursor: pointer; }
+  #sidebar #sessions-pane > #side-past[hidden] { display: none; }
+  #sidebar #sessions-pane > #side-past > .ui-icon { flex: none; color: var(--muted); }
+  #sidebar #sessions-pane > #side-past:hover { background: var(--hover); }
+  #sidebar #sessions-pane > #side-past.on { background: var(--raise); }
   #sidebar #split-h, #sidebar #files-pane { display: none; }
   /* Its caret, count, + new and pip are the group headers, the New session button
      and the rail dots now; a caret that no longer collapses anything goes too. */
@@ -2174,6 +2180,21 @@
   #spawn > #spawn-unlock { order: 15; }
   #spawn > #spawn-err { order: -1; }
   #spawn > .spawn-actions { order: 16; }
+  /* A past conversation (spawnresume.js): what it continues and why it asks, above the fields. What cannot change keeps its value and
+     loses what says "press me": the pointer, the select's arrow, the field's own ground, the accent of a pick. */
+  #spawn > #spawn-resume { order: 0; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+  #spawn-resume b { font-weight: var(--w-semibold); }
+  /* A resumed conversation's folder is shown, not asked: no field border that invites typing (its account beside it is disabled). */
+  #spawn input[type=text][readonly]:not(:focus-visible) { border-color: var(--border); color: var(--muted); }
+  #spawn-resume .resume-why { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #spawn #spawn-ws-input:read-only { background: transparent; cursor: default; }
+  #spawn #spawn-account:disabled { appearance: none; -webkit-appearance: none; background: transparent; }
+  #spawn .tierpick .tp.locked { cursor: default; border-color: var(--line); border-radius: var(--r-ctl); background: transparent; }
+  #spawn .tierpick .tp.locked.tp-joined { border-radius: var(--r-ctl) var(--r-ctl) 0 0; }
+  #spawn .tierpick .tp.locked .tp-rb { box-shadow: inset 0 0 0 4px var(--muted); }
+  #spawn #runtime-row > .tierpick:has(> .tp.locked) + .tierpick-host:not([hidden]) { border-color: var(--line); background: transparent; }
+  #spawn-plist .sp-item.locked { cursor: default; }
+  #spawn-reach:empty { display: none; }
   /* The options line (spawnopts.js; UI simplify, slice D): the values, then Change. While #spawn has no .opts-open the option rows
      are not drawn; they stay in the form, so what is sent does not depend on the fold. The warning about replies without
      permission checks is in the replies row and stays when its checkbox goes. */
@@ -4406,6 +4427,46 @@
   #page-host > #camehome-page.as-page .pfv-kept .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #camehome-page.as-page .pfv-kept .pfv-link { padding: 0 2px; border: 0; border-radius: var(--r-chip); background: none; color: var(--accent); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
   #page-host > #camehome-page.as-page .pfv-kept .pfv-link:hover { text-decoration: underline; }
+
+  /* --- Past sessions page (pastpage.js) ----- */
+  /* The Came home page's head, body and widths; a card per conversation. Titles and first messages come from files a box can write and may
+     be one word of any length: they wrap anywhere. No amber and no red: nothing here needs the person. */
+  #page-host > #past-page.as-page { line-height: var(--lh-md); }
+  #page-host > #past-page.as-page > .page-head { position: relative; flex: none; flex-wrap: wrap; max-width: calc(980px + 2 * var(--sp-8)); padding: var(--sp-6) var(--sp-8) var(--sp-3); }
+  #page-host > #past-page.as-page > .page-head .page-head-text { flex-basis: 260px; }
+  #page-host > #past-page.as-page > .page-head .page-actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  #page-host > #past-page.as-page #past-q { flex: 0 1 220px; width: 220px; min-width: 120px; }
+  #page-host > #past-page.as-page #past-project { width: auto; max-width: 220px; }
+  #page-host > #past-page.as-page > #past-body { position: relative; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: var(--sp-1) var(--sp-8) var(--sp-6); }
+  #page-host > #past-page.as-page > #past-body > * { max-width: 980px; }
+  #page-host > #past-page.as-page .ps-group { margin: 20px 4px 10px; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #page-host > #past-page.as-page .ps-group:first-child { margin-top: 8px; }
+  #page-host > #past-page.as-page .ps-row { margin-bottom: 6px; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #past-page.as-page .ps-main { display: flex; align-items: center; gap: 12px; padding-right: 16px; }
+  #page-host > #past-page.as-page .ps-fold { display: flex; flex: 1 1 auto; align-items: center; gap: 20px; min-width: 0; min-height: 60px; padding: 10px 0 10px 20px; border: 0; border-radius: var(--r-card); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  #page-host > #past-page.as-page .ps-main:has(> .ps-fold:hover) { background: var(--hover); border-radius: var(--r-card); }
+  #page-host > #past-page.as-page .ps-arrow { display: flex; flex: none; color: var(--muted); }
+  #page-host > #past-page.as-page .ps-text { display: block; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #past-page.as-page :is(.ps-title, .ps-sub, .ps-why) { display: block; unicode-bidi: isolate; }
+  #page-host > #past-page.as-page .ps-title { font-size: var(--t-md); line-height: var(--lh-md); }
+  #page-host > #past-page.as-page :is(.ps-sub, .ps-why) { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-why { margin-top: 2px; }
+  #page-host > #past-page.as-page .ps-main > .btn { flex: none; }
+  /* An open row's details, under its title. */
+  #page-host > #past-page.as-page .ps-more { padding: 2px 16px 14px 54px; }
+  #page-host > #past-page.as-page .ps-left { margin: 0; padding: 0 16px 14px 54px; }
+  #page-host > #past-page.as-page .ps-firsthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #page-host > #past-page.as-page .ps-h { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 600; }
+  #page-host > #past-page.as-page .ps-first { max-height: 240px; margin: 4px 0 12px; padding: 10px 12px; overflow-x: hidden; overflow-y: auto; border-radius: var(--r-ctl); background: var(--bg); font-size: var(--t-sm); line-height: var(--lh-sm); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+  #page-host > #past-page.as-page .ps-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #page-host > #past-page.as-page .ps-facts > dt { color: var(--muted); }
+  #page-host > #past-page.as-page .ps-facts > dd { margin: 0; overflow-wrap: anywhere; }
+  #page-host > #past-page.as-page .ps-quiet { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-msg { margin: 0; padding: 12px 4px; font-size: var(--t-md); }
+  #page-host > #past-page.as-page .ps-status { margin: 12px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-status + .ps-group { margin-top: 12px; }
+  #page-host > #past-page.as-page .ps-next { margin: 12px 0 0; }
+  #page-host > #past-page.as-page .ps-again { margin-left: 8px; }
 
   /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
      Audit and Analytics heads'), the body keeps app.css's. */

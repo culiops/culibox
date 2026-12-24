@@ -613,6 +613,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
 	wireDesk(dk, mgr, version, buildCommit())                      // Desk's guides and the spawn gate, before anything can spawn
+	pastSessions := openPastSessions(dataDir)
+	mgr.SetPastSessions(pastSessions) // before Reconcile: what comes back is recorded
+	stopPastSessions := runPastSessions(pastSessions)
 
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
@@ -1130,7 +1133,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if rateLimitsFile == "" {
 		rateLimitsFile = filepath.Join(home, ".claude", "abtop-rate-limits.json")
 	}
-	api := &web.API{Sessions: web.ManagerService{M: mgr}, DefaultCwd: defaultCwd, Home: home,
+	api := &web.API{Sessions: web.ManagerService{M: mgr}, Past: web.ManagerService{M: mgr}, DefaultCwd: defaultCwd, Home: home,
 		Handback:       flagged,
 		OptionsDropped: lnch.DroppedOptions,
 		ProfileCwd: func(name string) string {
@@ -1287,6 +1290,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Version: version,
 		Commit:  buildCommit(),
 	}
+	// The list of past conversations: what a box folder nobody recorded may belong
+	// to, and which folders a Host transcript may suggest.
+	mgr.SetPastKnown(pastKnown(pm.All, func() []string { return append(wsRoots.Paths(), defaultCwd) }, boxedReg.List, accts.List))
+	mgr.SetPastFolder(srv.SessionFolder)
 	// The apps API (slice F1): its routes always exist; an engine whose store
 	// did not open answers every apps endpoint with "apps unavailable".
 	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)
@@ -1532,6 +1539,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		StopLibraryUpdates: stopLibraryUpdates,
 		StopLibraryTools:   stopLibraryTools,
+		StopPastSessions:   stopPastSessions,
 		ShutdownHTTP: func(ctx context.Context) error {
 			// The reader closes after the drain, so no request reads a closed handle.
 			err := httpSrv.Shutdown(ctx)

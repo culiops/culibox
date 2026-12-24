@@ -94,7 +94,8 @@ test("the list has no Profile heading: the groups are Projects and Templates hea
   const b = body(panel, "renderSpawnPlist");
   assert.doesNotMatch(b, /sp-head/);
   assert.doesNotMatch(b, /"Profile"/);
-  assert.match(b, /pfGroups\(profiles/);
+  assert.match(b, /const offered = !rs \? profiles :/); // a past conversation offers fewer (spawn-resume.test.js)
+  assert.match(b, /pfGroups\(offered/);
   assert.match(b, /PF_PROJECTS/);
   assert.match(b, /PF_TEMPLATES/);
   assert.match(b, /"sp-grp"/);

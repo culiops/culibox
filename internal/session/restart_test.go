@@ -76,23 +76,19 @@ func TestReconcileRestoresClaudeSessionID(t *testing.T) {
 }
 
 func TestResumeFor(t *testing.T) {
-	cases := []struct {
-		runtime, bin, sid string
-		exclusive         bool
-		want              string
-	}{
-		{config.RuntimeHost, "/usr/bin/claude", "abcd-1", false, "abcd-1"},
-		{config.RuntimeBox, "/usr/bin/claude", "abcd-1", false, "abcd-1"},
-		{config.RuntimeBox, "/usr/bin/claude", "abcd-1", true, ""}, // an elevate-bound box is new on restart
-		{config.RuntimeBox, "codex", "abcd-1", false, ""},          // codex restarts fresh
-		{config.RuntimeBox, "/usr/bin/claude", "a/b", false, ""},   // never a path-ish id
-		{config.RuntimeHost, "codex", "abcd-1", false, ""},         // codex restarts fresh
-		{config.RuntimeHost, "/usr/bin/claude", "", false, ""},     // no id known
-		{config.RuntimeHost, "/usr/bin/claude", "a/b", false, ""},  // never a path-ish id
+	// Neither the tier nor an exclusive box has a say any more: every box of a
+	// project in a folder shares one conversations folder since #330, so the new
+	// box of a session that can open a write window has the conversation too.
+	cases := []struct{ bin, sid, want string }{
+		{"/usr/bin/claude", "abcd-1", "abcd-1"},
+		{"codex", "abcd-1", ""},        // codex restarts fresh
+		{"", "abcd-1", ""},             // a program not known yet
+		{"/usr/bin/claude", "", ""},    // no id known
+		{"/usr/bin/claude", "a/b", ""}, // never a path-ish id
 	}
 	for _, c := range cases {
-		if got := resumeFor(c.runtime, c.bin, c.sid, c.exclusive); got != c.want {
-			t.Errorf("resumeFor(%q,%q,%q,%v)=%q want %q", c.runtime, c.bin, c.sid, c.exclusive, got, c.want)
+		if got := resumeFor(c.bin, c.sid); got != c.want {
+			t.Errorf("resumeFor(%q,%q)=%q want %q", c.bin, c.sid, got, c.want)
 		}
 	}
 }
@@ -104,16 +100,20 @@ func TestDropResume(t *testing.T) {
 		want []string
 		ok   bool
 	}{
-		{"present", []string{"claude", "--resume", "abcd-1", "--model", "x"}, []string{"claude", "--model", "x"}, true},
+		{"present", []string{"claude", "--resume", "abcd-1", "--model", "x"}, []string{"claude", "--new", "--model", "x"}, true},
 		{"absent", []string{"claude", "--model", "x"}, []string{"claude", "--model", "x"}, false},
 		{"other id", []string{"claude", "--resume", "zzzz-9"}, []string{"claude", "--resume", "zzzz-9"}, false},
 		{"after the prompt marker", []string{"claude", "--", "--resume", "abcd-1"}, []string{"claude", "--", "--resume", "abcd-1"}, false},
-		{"both sides of the marker", []string{"claude", "--resume", "abcd-1", "--", "--resume", "abcd-1"}, []string{"claude", "--", "--resume", "abcd-1"}, true},
+		{"both sides of the marker", []string{"claude", "--resume", "abcd-1", "--", "--resume", "abcd-1"}, []string{"claude", "--new", "--", "--resume", "abcd-1"}, true},
 		{"dangling flag", []string{"claude", "--resume"}, []string{"claude", "--resume"}, false},
 	}
 	for _, c := range cases {
 		in := append([]string(nil), c.in...)
-		got, ok := dropResume(in, "abcd-1")
+		var left []string
+		got, ok := dropResume(in, "abcd-1", func(args []string) []string { left = slices.Clone(args); return []string{"--new"} })
+		if i := slices.Index(c.want, "--new"); ok && !slices.Equal(left, slices.Concat(c.want[1:i], c.want[i+1:])) {
+			t.Errorf("%s: asked with %v", c.name, left)
+		}
 		if ok != c.ok || !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %v,%v want %v,%v", c.name, got, ok, c.want, c.ok)
 		}
@@ -392,9 +392,11 @@ func TestListResumableBoxed(t *testing.T) {
 	if !find().Resumable {
 		t.Fatal("an exited boxed claude with an id must be resumable")
 	}
+	// A box of its own (a write-capable session) mounts the project's shared
+	// conversations folder like any other since #330, so it offers resume too.
 	s.Exclusive = true
-	if find().Resumable {
-		t.Fatal("an exclusive box never offers resume")
+	if !find().Resumable {
+		t.Fatal("an exited session of an exclusive box must be resumable")
 	}
 }
 

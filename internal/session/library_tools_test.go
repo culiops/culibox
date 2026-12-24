@@ -594,7 +594,8 @@ func TestKeepsToolAfterARestart(t *testing.T) {
 		"p-1":{"agent":"p","runtime":"box","box":"b","tools":["tofu@1"]},
 		"p-2":{"agent":"p","runtime":"box","box":"b","tools":["kctx@1"]},
 		"p-3":{"agent":"p","runtime":"box","box":"b","tools":["old@1"],"ended_at":"2026-12-01T00:00:00Z"},
-		"p-4":{"agent":"p","runtime":"box","box":"b","tools":["off@1"],"stopped_at":"2026-12-01T00:00:00Z"}}`), 0o600); err != nil {
+		"p-4":{"agent":"p","runtime":"box","box":"b","tools":["off@1"],"stopped_at":"2026-12-01T00:00:00Z"},
+		"p-5":{"agent":"p","runtime":"box","box":"b","tools":["left@1"],"left":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	be := newFakeBackend()
@@ -611,7 +612,7 @@ func TestKeepsToolAfterARestart(t *testing.T) {
 	keeps := func(when string, want ...string) {
 		t.Helper()
 		var got []string
-		for _, n := range []string{"tofu", "kctx", "old", "off"} {
+		for _, n := range []string{"tofu", "kctx", "old", "off", "left"} {
 			if m.KeepsTool(n, "1") {
 				got = append(got, n)
 			}
@@ -620,11 +621,11 @@ func TestKeepsToolAfterARestart(t *testing.T) {
 			t.Errorf("%s: kept %q, want %q", when, got, want)
 		}
 	}
-	keeps("before Reconcile", "tofu", "kctx", "old", "off")
+	keeps("before Reconcile", "tofu", "kctx", "old", "off", "left")
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	keeps("after Reconcile", "tofu") // p-2's agent did not survive
+	keeps("after Reconcile", "tofu") // p-2's agent did not survive, p-5 has no row
 	if _, _, ended := st.counts(); ended == 0 {
 		t.Error("the store was not told that it can look again")
 	}

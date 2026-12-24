@@ -52,7 +52,7 @@ func (m *Manager) KeepsTool(entry, vid string) bool {
 	}
 	name := library.ToolVersion{Entry: entry, Vid: vid}.String()
 	for id, md := range sc.all() {
-		if md.EndedAt != nil || md.StoppedAt != nil || !md.ToolsUnknown && !slices.Contains(md.Tools, name) {
+		if md.Left || md.EndedAt != nil || md.StoppedAt != nil || !md.ToolsUnknown && !slices.Contains(md.Tools, name) {
 			continue
 		}
 		m.mu.Lock()

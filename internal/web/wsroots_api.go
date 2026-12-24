@@ -184,6 +184,44 @@ func (s *Server) handleWorkspaceRoots(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// folderCheck is what New session says of a folder. root covers it already, ""
+// when none does: addRoot is then the folder that would become one, and refused
+// is why it may not, "" when it may.
+type folderCheck struct {
+	path, root, addRoot, refused string
+	exists, isDir                bool
+}
+
+func (s *Server) checkFolder(in string) folderCheck {
+	c := folderCheck{path: gitrepo.Normalize(in)}
+	fi, err := os.Stat(c.path)
+	c.exists = err == nil
+	c.isDir = c.exists && fi.IsDir()
+	c.root = s.Roots.Covering(c.path)
+	c.addRoot = c.path
+	if c.isDir {
+		if top := gitrepo.WorkspaceRoot(c.path); top != "" {
+			c.addRoot = top
+		}
+	}
+	// A covered path is already reachable: the refusal line applies only to a
+	// folder that would have to become a root.
+	if c.root == "" {
+		c.refused = wsroots.Refusal(c.addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
+	}
+	return c
+}
+
+// SessionFolder reports whether New session takes path as a session's folder.
+// path must be absolute.
+func (s *Server) SessionFolder(path string) bool {
+	if s.Roots == nil || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) {
+		return false
+	}
+	c := s.checkFolder(path)
+	return c.isDir && c.refused == ""
+}
+
 // handleWorkspaceCheck serves GET /api/workspace/check?path=: what starting a
 // session in one path would do to the workspace roots. It is an existence check
 // on a single path and never lists contents.
@@ -201,24 +239,8 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path must be absolute")
 		return
 	}
-	path := gitrepo.Normalize(in)
-	fi, statErr := os.Stat(path)
-	exists := statErr == nil
-	isDir := exists && fi.IsDir()
-
-	root := s.Roots.Covering(path)
-	addRoot := path
-	if isDir {
-		if top := gitrepo.WorkspaceRoot(path); top != "" {
-			addRoot = top
-		}
-	}
-	// A covered path is already reachable: the refusal line applies only to a
-	// folder that would have to become a root.
-	refused := ""
-	if root == "" {
-		refused = wsroots.Refusal(addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
-	}
+	c := s.checkFolder(in)
+	path, exists, isDir, root, addRoot, refused := c.path, c.exists, c.isDir, c.root, c.addRoot, c.refused
 	reason, code, bad := unboxableCwdCode(path, s.Home, protectedNow(s.Protected, s.LiveProtected), s.Shares, readHostMounts)
 	vmShared, vmPending := s.vmShared(addRoot)
 	if bad && code == "" {

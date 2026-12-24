@@ -199,6 +199,22 @@ func TestPersonalAccountFileIsBackedUp(t *testing.T) {
 	}
 }
 
+// past-sessions.json (how each past conversation was started) is in the backup:
+// without it every one of them asks again before it goes on.
+func TestPastSessionsFileIsBackedUp(t *testing.T) {
+	r := t.TempDir()
+	const body = `{"version": 1, "launches": {}, "entries": []}`
+	writeMode(t, r, "past-sessions.json", body, 0o600)
+	writeFile(t, r, StampName, "v0 old\n")
+	res, err := Run(opts(r, "v1"))
+	if err != nil || !res.Taken {
+		t.Fatalf("no backup: %+v, %v", res, err)
+	}
+	if got := files(t, res.Dir)["past-sessions.json"]; got != "-rw------- "+body {
+		t.Errorf("past-sessions.json in the backup = %q", got)
+	}
+}
+
 func TestConfigOnlyWhenInRoot(t *testing.T) {
 	for _, include := range []bool{false, true} {
 		r := t.TempDir()

@@ -851,6 +851,9 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Ended w-9 with 1+ files not committed"},
 		{"end, malformed", "session_end_not_home", "session", "w", "web", "w-9 · lots not home", "session w session end not home"},
 
+		{"resume", "session_resume", "session", "w", "web", "w-9 · aaaa-1 · box:0123456789ab", "Resumed a past conversation (aaaa-1) in w"},
+		{"resume, malformed", "session_resume", "session", "w", "web", "w-9 · aaaa-1", "session w session resume"},
+
 		{"link open", "link_answer", "link", "github.com", "web", "open", "Opened a link to github.com"},
 		{"link warned", "link_answer", "link", "github.com", "web", "open-warned", "Opened a link to github.com (warned)"},
 		{"link cancel", "link_answer", "link", "github.com", "web", "cancel", "Cancelled a link to github.com"},

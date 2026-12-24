@@ -30,10 +30,10 @@ const ICON_ACTION = iconMapOf({
   filter: "list-filter", search: "search", close: "x", more: "ellipsis",
 });
 
-// GLYPHS.md "Navigation".
+// GLYPHS.md "Navigation", and the Past sessions page (the glyph of its approved mockup).
 const ICON_NAV = iconMapOf({
   audit: "scroll-text", analytics: "chart-no-axes-column", settings: "settings", palette: "search",
-  files: "folder-tree", activity: "activity", access: "shield",
+  files: "folder-tree", activity: "activity", access: "shield", past: "message-square",
 });
 
 // GLYPHS.md "Status". Warning is circle-alert, never triangle-alert (the host tier).
@@ -114,7 +114,7 @@ const ICON_ROW = iconMapOf({ nested: "corner-down-right" });
 // (ICON_LAYOUT[4]): one concept, one glyph.
 const ICON_PALETTE_KIND = iconMapOf({
   new: ICON_LOCKED.new, "session-action": "arrow-right", view: "arrow-right", kill: ICON_MENU.end, layout: ICON_LAYOUT[4],
-  settings: ICON_NAV.settings, file: "file",
+  settings: ICON_NAV.settings, file: "file", past: ICON_NAV.past,
 });
 
 // The four empty states (G4 90, 91, 78), by the kind the CALLER is rendering, never by the message text: none = no session
