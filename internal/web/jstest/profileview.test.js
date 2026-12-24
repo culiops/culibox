@@ -1027,10 +1027,10 @@ test("Host skills: the folder is the one of the account the project signs in wit
 
 test("Host skills: an agent whose layout takes no skills says so and names no folder", () => withHome(() => {
   const sh = byId(pfvReadView(hostIn({ view: { ...hostView, bin: "/bin/bash", claude: false }, doc: { ...hostDoc, bin: "/bin/bash" }, library: { entries: [], tokens: [] } })), "library");
-  assert.deepStrictEqual([sh.lines, sh.edit], [[BOX_ONLY + " bash takes no skills."], false]);
+  assert.deepStrictEqual([sh.lines, sh.edit], [[BOX_ONLY + " CuliBox knows no skills folder for bash."], false]);
   // The layout's answer decides, not the program's name.
   const none = byId(pfvReadView(hostIn({ library: { entries: [], tokens: [] } })), "library");
-  assert.deepStrictEqual(none.lines, [BOX_ONLY + " claude takes no skills."]);
+  assert.deepStrictEqual(none.lines, [BOX_ONLY + " CuliBox knows no skills folder for claude."]);
 }));
 
 test("Host skills: Desk on Host has the line; a box project's block is as before", () => withHome(() => {

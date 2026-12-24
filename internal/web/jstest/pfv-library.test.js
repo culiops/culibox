@@ -230,7 +230,8 @@ test("a Host project's block is one line with no Edit and no form; a config.json
   assert.strictEqual(byCls(block(host, "library"), "pfv-arow").length, 0);
   // "Choose tokens" on a left-out row of an older box session: the block has no ticks, so no form opens (#485).
   assert.strictEqual(host.box.pfvOpenBlock("library"), false);
-  assert.strictEqual(await host.box.pfvOpenLibrary("infra-prod"), "refused");
+  // The page is on screen with its line, which is the answer: "refused" would toast that something is unsaved.
+  assert.strictEqual(await host.box.pfvOpenLibrary("infra-prod"), "opened");
   const cfg = await show({ profiles: [row({ editable: false, source: "config" })] });
   const sec = block(cfg, "library");
   assert.ok(sec, "a read-only project still lists what is on");

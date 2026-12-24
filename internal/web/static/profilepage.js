@@ -1411,7 +1411,9 @@ async function pfvAddFolder(name, path) {
 // Answers "opened", "refused" or "unavailable" as pfvAllowHost does.
 async function pfvOpenLibrary(name) {
   const rec = await pfvOpenAccessFor(name, "library");
-  return typeof rec === "string" ? rec : "opened";
+  if (typeof rec !== "string") return "opened";
+  // The project runs on Host now: its page is on screen, and the block's one line (#485) is the answer.
+  return rec === "refused" && pfvState.name === name && pfvState.doc && pfvTierOf(pfvState.view, pfvState.doc) === "host" ? "opened" : rec;
 }
 
 // pfvOpenAccessFor: Settings on `name`'s Access block (or the block `id` names: the Library's, pfvOpenLibrary), open for a new row (the part

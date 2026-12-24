@@ -641,14 +641,14 @@ function pfvLibDraft(view, doc, chosen) {
 
 // pfvHostLibraryLine: the one line a project that runs on Host has of the Library (#485): its entries reach box sessions only,
 // and where a skill of the user's own goes and how it is called. view: the saved project's list row, whose host_skills is the agent's
-// layout's (absent: the agent takes no skills); null when there is no saved one to ask, which leaves the first sentence alone.
+// layout's (absent: CuliBox knows no skills folder for this program, which may still have one); null when there is no saved one to ask, which leaves the first sentence alone.
 // bin names the agent in the words. account: the one New session signs the project in with ("" for the default's); a named account
 // has a config folder of its own (accounts: GET /api/accounts), and a folder that is not known is not guessed: the list cuts a
 // folder outside HOME to its last two parts (accounts_api.go tildePath), so only a ~/ or / path is one.
 function pfvHostLibraryLine(view, bin, accounts, account) {
   if (!view) return PFV_LIB_BOX_ONLY;
   const h = view.host_skills;
-  if (!h) return PFV_LIB_BOX_ONLY + " " + (bin || "This agent") + " takes no skills.";
+  if (!h) return PFV_LIB_BOX_ONLY + " CuliBox knows no skills folder for " + (bin || "this agent") + ".";
   const name = pfvDep("acctCanonical", "./accounts.js")(pfvText(account), accounts);
   let folder;
   if (name && name !== "default") {

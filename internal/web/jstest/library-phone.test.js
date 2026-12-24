@@ -627,7 +627,7 @@ test("phone: an agent whose layout takes no skills says so", async () => {
   const p = hostSkillsPage({ bin: "bash" }, Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { bin: "bash", library: [] }) }));
   p.open("host");
   await p.flush();
-  assert.strictEqual(hostNote(p), HOST_LINE + " bash takes no skills.");
+  assert.strictEqual(hostNote(p), HOST_LINE + " CuliBox knows no skills folder for bash.");
 });
 
 test("phone: the folder follows the account on the form, else the last one New session used", async () => {

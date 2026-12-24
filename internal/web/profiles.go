@@ -123,8 +123,8 @@ type ProfileView struct {
 	// wire says [] for a project with none.
 	Library []config.LibraryPick `json:"library"`
 	// HostSkills says where a skill of the user's own goes for a Host session of
-	// this project, and how it is called: the agent's layout's. Absent when the
-	// agent takes no skills.
+	// this project, and how it is called: the agent's layout's. Absent when no
+	// layout of the agent says so.
 	HostSkills *ProfileHostSkills `json:"host_skills,omitempty"`
 	// Secrets are the names of the profile's own secrets (never a value or a
 	// source), and EgressOpen its egress_open switch: with the bindings above
@@ -215,13 +215,13 @@ type ProfileHostSkills struct {
 }
 
 // hostSkills is p's ProfileView.HostSkills.
-func hostSkills(p config.AgentConfig) *ProfileHostSkills {
+func hostSkills(p config.AgentConfig, options []config.OptionDef) *ProfileHostSkills {
 	layout, ok := bundle.LayoutFor(p.Bin)
 	if !ok || layout.HostSkills == nil {
 		return nil
 	}
 	h := *layout.HostSkills
-	return &ProfileHostSkills{Dir: launcher.HostSkillsFolder(p, h), Sub: h.Dir, Call: h.CallAs("<name>")}
+	return &ProfileHostSkills{Dir: launcher.HostSkillsFolder(p, options, h), Sub: h.Dir, Call: h.CallAs("<name>")}
 }
 
 // ProfileGitHubRepos is one owner of a profile's GitHub binding and the repos it
@@ -1094,7 +1094,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
 			Library:         libraryPicks(a.Library),
-			HostSkills:      hostSkills(a),
+			HostSkills:      hostSkills(a, m.options),
 			Secrets:         slices.Clone(a.Secrets),
 			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory
