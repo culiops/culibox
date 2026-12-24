@@ -83,7 +83,7 @@ type BucketLimits struct {
 const (
 	rateLimitsCacheMax   = 64 // sources remembered (see rlLastGood)
 	rateLimitsMaxBuckets = 8  // by_model entries kept per snapshot
-	rateLimitsSeenMax    = 8  // remembered readings per window (one per bucket and resets_at)
+	rateLimitsSeenMax    = 8  // remembered readings per window (one per resets_at)
 )
 
 // rlEntry is what is remembered about one snapshot source: a file path (its last
@@ -270,24 +270,28 @@ func (s *Server) storeValueChanged(id string) {
 // only rise within a window: a usage reset either zeroes the counters and keeps
 // resets_at, or starts a new window with a later resets_at, and keeping the
 // highest reading showed the pre-reset number until its old reset time (#417).
-// So per bucket and resets_at only the newest reading is kept (the higher of two
-// equally new ones), and prune drops a reading taken before a newer reading's
-// window began (predates). Readings of different buckets are different quotas,
-// even with one resets_at, and the client shows the highest (#78).
+// So prune drops a reading taken before a newer reading's window began
+// (predates), and of the readings with one resets_at it keeps only the newest
+// (the higher of two equally new ones), whichever model wrote it: in every file
+// measured the models share one weekly counter, and a model not used since a
+// reset kept its old number on the meter until the week ended (#486). Readings
+// with different resets_at are different quotas, and the client shows the
+// highest (#78).
 //
-// Known limits (#417): a reset that keeps resets_at is seen only in the buckets
-// that report after it, so another bucket's pre-reset reading stays until that
-// bucket reports or its window ends; a writer that names no bucket (the host's
-// own statusLine script) cannot tell two models' readings of one resets_at
-// apart, so the newest of them wins, and its five-hour readings get no rounding
-// slack (predates), so if a five-hour resets_at is rounded down, a reset in the
+// Known limits (#417, #486): a reset that keeps resets_at does not reach a
+// bucket with another resets_at, whose pre-reset reading stays until it reports
+// or its window ends; if two models ever have different quotas with one
+// resets_at, the meter shows whichever reported last; a writer that names no
+// bucket (the host's own statusLine script) gets no rounding slack on five-hour
+// readings (predates), so if their resets_at is rounded down, a reset in the
 // same clock hour as the last pre-reset reading can leave that reading until the
 // old five-hour window ends; a session that re-renders its statusLine without an
-// API call re-stamps its old numbers as new (#105); a reading with no
-// updated_at counts as the oldest; a boxed agent can write a reading that looks
-// like a fresh reset and so lower its own account's meter, and a box clock
-// running behind (a colima VM after sleep) makes its readings look older. All of
-// these change the number on the meter only, never what Claude allows.
+// API call re-stamps its old numbers as new (#105), and they then show until
+// another session with that resets_at reports; a reading with no updated_at
+// counts as the oldest; a boxed agent can write a reading that looks like a
+// fresh reset and so lower its own account's meter, and a box clock running
+// behind (a colima VM after sleep) makes its readings look older. All of these
+// change the number on the meter only, never what Claude allows.
 //
 // Readings whose window has reset, or whose reset time is further away than the
 // window is long, are dropped, and at most rateLimitsSeenMax remain per window:
@@ -313,14 +317,14 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 }
 
 // keep records r in window i: per bucket and resets_at the newest reading, the
-// higher of two equally new ones.
+// higher of two equally new ones. prune then keeps one per resets_at.
 func (e *rlEntry) keep(i int, r SeenReading) {
 	if e.seen[i] == nil {
 		e.seen[i] = map[seenKey]SeenReading{}
 	}
 	k := seenKey{r.Bucket, r.ResetsAt}
 	cur, have := e.seen[i][k]
-	if !have || r.UpdatedAt > cur.UpdatedAt || (r.UpdatedAt == cur.UpdatedAt && r.UsedPercentage > cur.UsedPercentage) {
+	if !have || supersedes(r, cur) {
 		e.seen[i][k] = r
 	}
 }
@@ -355,8 +359,10 @@ func joinQuota(a, b RateLimits, now time.Time) RateLimits {
 
 // prune drops the readings of window i that have reset, then those taken before a
 // newer reading's window began (judged against the same set, so the result does
-// not depend on map order), then the oldest resets_at beyond rateLimitsSeenMax
-// (among equal resets_at the oldest reading, then the smaller bucket name).
+// not depend on map order), then all but the newest of each resets_at, then the
+// oldest resets_at beyond rateLimitsSeenMax. The order matters: predates gives
+// slack within a bucket only, and an older reading of another bucket comes back
+// with every poll of the file, so it must be judged on its own each time.
 func (e *rlEntry) prune(i int, now time.Time) {
 	for k := range e.seen[i] {
 		if k.reset <= now.Unix() {
@@ -375,18 +381,40 @@ func (e *rlEntry) prune(i int, now time.Time) {
 	for _, k := range old {
 		delete(e.seen[i], k)
 	}
+	newest := map[int64]SeenReading{}
+	for k, r := range e.seen[i] {
+		if cur, have := newest[k.reset]; !have || supersedes(r, cur) {
+			newest[k.reset] = r
+		}
+	}
+	for k := range e.seen[i] {
+		if newest[k.reset].Bucket != k.bucket {
+			delete(e.seen[i], k)
+		}
+	}
 	for len(e.seen[i]) > rateLimitsSeenMax {
 		var victim seenKey
 		found := false
-		for k, r := range e.seen[i] {
-			v := e.seen[i][victim]
-			if !found || k.reset < victim.reset || (k.reset == victim.reset &&
-				(r.UpdatedAt < v.UpdatedAt || (r.UpdatedAt == v.UpdatedAt && k.bucket < victim.bucket))) {
+		for k := range e.seen[i] {
+			if !found || k.reset < victim.reset {
 				victim, found = k, true
 			}
 		}
 		delete(e.seen[i], victim)
 	}
+}
+
+// supersedes reports whether a, not b, is the reading to keep of two with one
+// resets_at: the newer, then the higher, then (so that map order never decides)
+// the later bucket name.
+func supersedes(a, b SeenReading) bool {
+	if a.UpdatedAt != b.UpdatedAt {
+		return a.UpdatedAt > b.UpdatedAt
+	}
+	if a.UsedPercentage != b.UsedPercentage {
+		return a.UsedPercentage > b.UsedPercentage
+	}
+	return a.Bucket > b.Bucket
 }
 
 // predates reports whether reading a was taken before the window of the newer

@@ -211,23 +211,78 @@ func abWeek(t *testing.T, f string, updated int64, fam string, buckets map[strin
 	writeRLBody(t, f, body+"}}")
 }
 
-// Review I-2a: two model buckets can share one weekly resets_at (whole hours, a
-// reset that restarts every window at once). Keyed by resets_at alone, the newest
-// of the two won and the meter flipped with each write; keyed by bucket, both stay.
-func TestReadRateLimits_twoNamedBucketsSharingAResetBothStay(t *testing.T) {
+// #486, measured 2026-12-24: the models share one weekly counter, and a usage
+// reset keeps resets_at. Fable's 78% from before the reset stayed on the meter,
+// because Fable was not used since. Readings with one resets_at are one quota,
+// whichever model wrote them: the newest is kept. The first read is also the one
+// right after a restart, when only the file remembers.
+func TestReadRateLimits_resetSeenByOneModelDropsAnotherModelsReadingOfThatReset(t *testing.T) {
+	at := func(day, hour, minute int) int64 {
+		return time.Date(2026, 12, day, hour, minute, 0, 0, time.UTC).Unix()
+	}
+	week, fableAt, opusAt := at(25, 13, 0), at(22, 5, 16), at(24, 2, 18)
+	const fable = "claude-fable-5-2"
+	want := func(t *testing.T, f string) {
+		t.Helper()
+		for i := range 2 { // the file brings the old bucket back with every poll
+			rl, ok := readRateLimitsAt(f, time.Unix(opusAt+60, 0))
+			if got := seenBy(rl, 1); !ok || len(got) != 1 || got[fmt.Sprintf("opus@%d", week)] != 28 {
+				t.Fatalf("read %d: seen week readings = %v ok=%v, want only opus's 28", i, got, ok)
+			}
+			if got := rl.Seen.SevenDay[0].UpdatedAt; got != opusAt {
+				t.Fatalf("read %d: age %d, want the reading's own %d", i, got, opusAt)
+			}
+		}
+	}
+	after := map[string][3]int64{fable: {fableAt, 78, week}, "opus": {opusAt, 28, week}}
+	t.Run("after a restart", func(t *testing.T) {
+		f := filepath.Join(t.TempDir(), "rl.json")
+		abWeek(t, f, opusAt, "opus", after)
+		want(t, f)
+	})
+	t.Run("while running", func(t *testing.T) {
+		f := filepath.Join(t.TempDir(), "rl.json")
+		abWeek(t, f, fableAt, fable, map[string][3]int64{fable: {fableAt, 78, week}})
+		if rl, _ := readRateLimitsAt(f, time.Unix(fableAt, 0)); seenWeek(rl)[week] != 78 {
+			t.Fatalf("before the reset: seen %v, want 78", seenWeek(rl))
+		}
+		abWeek(t, f, opusAt, "opus", after)
+		want(t, f)
+	})
+}
+
+// The same across the sources of one account: a box saw the reset on one model,
+// the host file still holds another model's reading from before it.
+func TestMergeBoxRateLimits_resetInABoxDropsAnotherModelsReadingOfThatReset(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	r := now.Add(3 * 24 * time.Hour).Unix()
-	f := filepath.Join(t.TempDir(), "rl.json")
-	t0 := now.Unix()
-	abWeek(t, f, t0, "opus", map[string][3]int64{"opus": {t0, 76, r}})
-	readRateLimitsAt(f, now)
-	abWeek(t, f, t0+20, "haiku", map[string][3]int64{"opus": {t0, 76, r}, "haiku": {t0 + 20, 94, r}})
-	readRateLimitsAt(f, now)
-	abWeek(t, f, t0+50, "opus", map[string][3]int64{"opus": {t0 + 50, 77, r}, "haiku": {t0 + 20, 94, r}})
-	rl, _ := readRateLimitsAt(f, now)
-	want := map[string]float64{fmt.Sprintf("opus@%d", r): 77, fmt.Sprintf("haiku@%d", r): 94}
-	if got := seenBy(rl, 1); len(got) != 2 || got[fmt.Sprintf("opus@%d", r)] != 77 || got[fmt.Sprintf("haiku@%d", r)] != 94 {
-		t.Fatalf("seen week readings = %v, want %v", got, want)
+	pre, week, five := now.Add(-44*time.Hour).Unix(), now.Add(34*time.Hour).Unix(), now.Add(4*time.Hour).Unix()
+	acct := "acct486-" + t.Name()
+	s := &Server{BoxFiles: boxFilesOf(session.BoxFile{Box: "box486-" + t.Name(), Account: acct, Data: rlBody(now.Unix(), 1, five, 28, week)})}
+	var got RateLimits
+	for range 2 {
+		host := rlSnap(pre, 40, pre+3600, 78, week)
+		host.ModelFamily = "claude-fable-5-2"
+		out := map[string]RateLimits{acct: host}
+		s.mergeBoxRateLimits(out, now)
+		got = out[acct]
+	}
+	if w := seenBy(got, 1); len(w) != 1 || w[fmt.Sprintf("@%d", week)] != 28 {
+		t.Fatalf("pooled seen week readings = %v, want only the box's 28", w)
+	}
+}
+
+// Two equally new readings of one resets_at: the higher is kept, whichever model
+// wrote it, so the result does not depend on map order.
+func TestReadRateLimits_equallyNewReadingsOfOneResetKeepTheHigher(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	r, t0 := now.Add(3*24*time.Hour).Unix(), now.Unix()
+	for range 20 {
+		f := filepath.Join(t.TempDir(), "rl.json")
+		abWeek(t, f, t0, "opus", map[string][3]int64{"opus": {t0, 54, r}, "haiku": {t0, 55, r}, "sonnet": {t0, 55, r}})
+		rl, _ := readRateLimitsAt(f, now)
+		if got := seenBy(rl, 1); len(got) != 1 || got[fmt.Sprintf("sonnet@%d", r)] != 55 {
+			t.Fatalf("seen week readings = %v, want only sonnet's 55", got)
+		}
 	}
 }
 
@@ -257,10 +312,10 @@ func TestReadRateLimits_resetWithAWholeHourResetDropsTheSameBucketsReadingFromTh
 	}
 }
 
-// Known limit (review I-2b): a reset that keeps resets_at shows only in the
-// buckets that report after it; another bucket's pre-reset reading stays until
+// Known limit (review I-2b): a reset that keeps resets_at does not reach a bucket
+// with another resets_at (another quota, #78): its pre-reset reading stays until
 // that bucket reports or its own window ends.
-func TestReadRateLimits_resetKeepingResetsAtShowsOnlyInBucketsThatReport(t *testing.T) {
+func TestReadRateLimits_resetKeepingResetsAtDoesNotReachABucketWithAnotherReset(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	rH, rO := now.Add(2*24*time.Hour).Unix(), now.Add(3*24*time.Hour).Unix()
 	f := filepath.Join(t.TempDir(), "rl.json")

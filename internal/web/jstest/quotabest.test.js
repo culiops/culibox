@@ -3,10 +3,10 @@ const test = require("node:test");
 const assert = require("node:assert");
 const { acctOptionLabel, acctBestLimits } = require("../static/accounts.js");
 
-// acctBestLimits: whether the quota is per account or per model is not known, so
-// each window shows the HIGHEST current reading still inside its window: per
-// model it is the most constraining limit. A reading a usage reset outdated is
-// not current (#417, at the end of this file).
+// acctBestLimits: readings with one resets_at are one quota, and the newest of
+// them counts (#486). Of quotas with different resets_at (#78) each window shows
+// the HIGHEST current reading still inside its window, the most constraining
+// limit. A reading a usage reset outdated is not current (#417).
 const NOW = 1000;
 const win = (pct, resets) => ({ used_percentage: pct, resets_at: resets });
 
@@ -201,16 +201,49 @@ test("acctBestLimits: two equally new readings of one bucket and resets_at show 
 
 const named = (pct, resets, at, bucket) => Object.assign(seen(pct, resets, at), { bucket });
 
-test("acctBestLimits: two named buckets sharing one resets_at both count, whichever wrote last (no flip)", () => {
-  // A reset that restarts every window at once gives the buckets one resets_at.
-  const r = T + 3 * D;
-  const buckets = (o, h) => ({ opus: { updated_at: o[0], seven_day: win(o[1], r) }, haiku: { updated_at: h[0], seven_day: win(h[1], r) } });
-  const states = [
-    { updated_at: T + 20, model_family: "haiku", seven_day: win(94, r), by_model: buckets([T, 76], [T + 20, 94]) },
-    { updated_at: T + 50, model_family: "opus", seven_day: win(77, r), by_model: buckets([T + 50, 77], [T + 20, 94]) },
-    { updated_at: T + 50, model_family: "opus", seven_day: win(77, r), seen: { seven_day: [named(94, r, T + 20, "haiku"), named(77, r, T + 50, "opus")] } },
-  ];
-  for (const lim of states) assert.equal(acctBestLimits(lim, T + 60).seven_day.used_percentage, 94);
+// #486, measured 2026-12-24: the models share one weekly counter, and a usage
+// reset keeps resets_at. Readings with one resets_at are one quota, whichever
+// model wrote them, so the newest counts; Fable's 78% from before the reset
+// stayed on the meter until its week ended, because Fable was not used since.
+const at486 = (iso) => Date.parse(iso) / 1000;
+const W486 = at486("2026-12-25T13:00:00Z"), FABLE_AT = at486("2026-12-22T05:16:00Z"), OPUS_AT = at486("2026-12-24T02:18:00Z");
+const NOW486 = OPUS_AT + 60;
+
+test("acctBestLimits #486: a reset seen by one model shows, though another model was not used since", () => {
+  const top = { updated_at: OPUS_AT, model_family: "opus", seven_day: win(28, W486) };
+  const buckets = { opus: { updated_at: OPUS_AT, seven_day: win(28, W486) }, "claude-fable-5-2": { updated_at: FABLE_AT, seven_day: win(78, W486) } };
+  const seenBoth = { seven_day: [named(78, W486, FABLE_AT, "claude-fable-5-2"), named(28, W486, OPUS_AT, "opus")] };
+  const states = {
+    file: Object.assign({ by_model: buckets }, top),
+    seen: Object.assign({ seen: seenBoth }, top),
+    "unnamed top level": { updated_at: OPUS_AT, seven_day: win(28, W486), by_model: { "claude-fable-5-2": buckets["claude-fable-5-2"] } },
+    // Two snapshots joined: the top level is not the newest reading.
+    "older top level": { updated_at: FABLE_AT, model_family: "claude-fable-5-2", seven_day: win(78, W486), by_model: buckets },
+  };
+  for (const [name, lim] of Object.entries(states)) {
+    const b = acctBestLimits(lim, NOW486);
+    assert.equal(b.seven_day.used_percentage, 28, name);
+    assert.equal(b.seven_day.updated_at, OPUS_AT, name);
+    assert.equal(acctOptionLabel("work", lim, NOW486), "work · wk 28%", name);
+  }
+});
+
+test("acctBestLimits #486: five-hour readings with one resets_at are one quota too", () => {
+  const r = T + 2 * H;
+  const lim = { updated_at: T, model_family: "opus", five_hour: win(3, r), by_model: { haiku: { updated_at: T - H, five_hour: win(80, r) } } };
+  assert.equal(acctBestLimits(lim, T).five_hour.used_percentage, 3);
+});
+
+test("acctBestLimits #486: one resets_at follows the newest reading, and another resets_at still counts on its own", () => {
+  const r = T + 3 * D, other = r + 6 * H;
+  const lim = {
+    updated_at: T, model_family: "opus", seven_day: win(28, r),
+    by_model: { fable: { updated_at: T - D, seven_day: win(78, r) }, haiku: { updated_at: T - H, seven_day: win(40, other) } },
+  };
+  assert.equal(acctBestLimits(lim, T).seven_day.used_percentage, 40);
+  assert.equal(acctBestLimits(lim, T).seven_day.resets_at, other);
+  lim.by_model.fable = { updated_at: T + 60, seven_day: win(41, r) };
+  assert.equal(acctBestLimits(lim, T + 60).seven_day.used_percentage, 41);
 });
 
 test("acctBestLimits: a whole-hour reset drops the same bucket's reading from the reset's own hour, not another bucket's", () => {
@@ -225,7 +258,7 @@ test("acctBestLimits: a whole-hour reset drops the same bucket's reading from th
   assert.equal(acctBestLimits(lim, at).seven_day.used_percentage, 40); // no slack across buckets
 });
 
-test("acctBestLimits known limit: a reset that keeps resets_at shows only in the buckets that report after it", () => {
+test("acctBestLimits known limit: a reset that keeps resets_at does not reach a bucket with another resets_at until it reports", () => {
   const rH = T + 2 * D, rO = T + 3 * D;
   const lim = {
     updated_at: T + 600, model_family: "opus", seven_day: win(1, rO),
