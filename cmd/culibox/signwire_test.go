@@ -784,13 +784,13 @@ func TestBrokerIsStartedWithBothWays(t *testing.T) {
 		t.Errorf("%v, want no key", err)
 	}
 	if runtime.GOOS == "darwin" {
-		return // the key would go to the login Keychain of whoever runs this
+		return // the broker reads the login Keychain there, and no test writes to that
 	}
 	ca, err := unattended.NewCA(time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := unattended.NewKeys(root).Save("0a0a0a0a", ca); err != nil {
+	if err := unattended.NewFileKeys(root).Save("0a0a0a0a", ca); err != nil {
 		t.Fatal(err)
 	}
 	(&approvalRig{b: b}).ask(tok)
