@@ -80,3 +80,39 @@ func TestStateDamaged(t *testing.T) {
 		t.Error("the setups were read through a link")
 	}
 }
+
+// A name without a state is a setup that lost its state. So a stop in the middle
+// of making or forgetting one never leaves that.
+func TestStateBesideItsName(t *testing.T) {
+	dir := t.TempDir()
+	s := states{foldersOf(dir), NewFileKeys(dir)}
+	item := filepath.Join(dir, "unattended", testID)
+	// A folder that is not empty stands where the file is written first.
+	block := func(name string) string {
+		p := filepath.Join(item, name+".new")
+		if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := block("state.json")
+	if err := s.create(testState()); err == nil {
+		t.Fatal("the state was not kept, and nobody says so")
+	}
+	if _, err := os.Lstat(filepath.Join(item, "connection")); !os.IsNotExist(err) {
+		t.Errorf("the name was kept before the state (%v)", err)
+	}
+	if err := os.RemoveAll(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.create(testState()); err != nil {
+		t.Fatal(err)
+	}
+	block("connection")
+	if err := s.remove(testID); err == nil {
+		t.Fatal("it was not removed, and nobody says so")
+	}
+	if list, damaged, err := s.load(); len(list) != 1 || len(damaged) != 0 || err != nil {
+		t.Errorf("load = %v %v %v, want the state", list, damaged, err)
+	}
+}

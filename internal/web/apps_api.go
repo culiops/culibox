@@ -289,17 +289,18 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 
 // appsPostOps are the POSTs, with the words of their refusal row.
 var appsPostOps = map[string]string{
-	"preview":   "look at what it asks for",
-	"enable":    "turn on",
-	"reconfirm": "confirm the new needs",
-	"disable":   "turn off",
-	"run":       "Run now",
-	"trial":     "Run trial",
-	"approve":   "approve the trial",
-	"renew":     "renew the approval",
-	"ceiling":   "raise the monthly limit",
-	"schedule":  "change the run time",
-	"delete":    "delete with its data",
+	"preview":    "look at what it asks for",
+	"enable":     "turn on",
+	"reconfirm":  "confirm the new needs",
+	"disable":    "turn off",
+	"run":        "Run now",
+	"trial":      "Run trial",
+	"approve":    "approve the trial",
+	"renew":      "renew the approval",
+	appsAcceptOp: "accept that AWS does not limit a connection",
+	"ceiling":    "raise the monthly limit",
+	"schedule":   "change the run time",
+	"delete":     "delete with its data",
 }
 
 // appsGetOps are the GETs below an app.
@@ -564,6 +565,9 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 	case "renew":
 		e.renew(w, r, rt)
 		return
+	case appsAcceptOp:
+		e.acceptNotNarrowed(w, r, rt)
+		return
 	case "reconfirm":
 		var req appsConfirmReq
 		if !decodeAppsBody(w, r, &req) {
@@ -746,7 +750,7 @@ func appsErrReply(err error) (int, map[string]any) {
 			switch c.target {
 			case apps.ErrBadParam:
 				msg = err.Error() // names the setting the request sent
-			case permission.ErrNotApproved: // only a renew ends here
+			case permission.ErrNotApproved: // only a renew ends here: acceptNotNarrowed has words of its own
 				msg = "this app has no approval to renew: run a trial, then approve what it did"
 			}
 			return reply(c.status, msg, c.code)
@@ -788,7 +792,7 @@ func (e *AppsEngine) project(name string) (needs.Project, error) {
 // ---- views ----
 
 // AppsProblem is one thing in the way of an app, with the fix the card
-// offers (a needs.Fix* kind, "reconfirm", "raise_ceiling", or none).
+// offers (a needs.Fix* kind, "reconfirm", "raise_ceiling", appsAcceptOp, or none).
 type AppsProblem struct {
 	Kind       string `json:"kind"`
 	Text       string `json:"text"`
@@ -796,6 +800,11 @@ type AppsProblem struct {
 	Source     string `json:"source,omitempty"`
 	Host       string `json:"host,omitempty"`
 	Connection string `json:"connection,omitempty"`
+	// RequestID and PowerDigest are what the press of appsAcceptOp posts, with the
+	// card's needs hash. The digest is of the app without that limit, and is not the
+	// one in the approval.
+	RequestID   string `json:"request_id,omitempty"`
+	PowerDigest string `json:"power_digest,omitempty"`
 }
 
 type appSignInView struct {
@@ -1038,6 +1047,12 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	lv := e.Svc.Live(in)
 	if c.Approval = approvalView(in, lv); c.Approval != nil && c.Approval.Renew {
 		c.NeedsHash = in.NeedsHash
+	}
+	if p := e.lostProblem(in, lv); p != nil {
+		if p.Fix != "" {
+			c.NeedsHash = in.NeedsHash
+		}
+		c.Problems = append(c.Problems, *p)
 	}
 	switch m, err := apps.ConfirmedManifest(in); {
 	case perr != nil:

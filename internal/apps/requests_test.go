@@ -2223,6 +2223,7 @@ func TestAcceptNotNarrowedInTrial(t *testing.T) {
 	if row := r.lastRow(t); !strings.HasPrefix(row, ActionPermissionNotNarrowed) {
 		t.Fatalf("row %s", row)
 	}
+	r.exec(t, `DELETE FROM runs WHERE id <> ?`, good.ID) // so that it is the newest, and only its record is in the way
 	if err := r.svc.Approve("proj", "fixture", good.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
 		t.Errorf("a trial from before the press: %v, want ErrTrialOutdated", err)
 	}
@@ -2363,6 +2364,28 @@ func TestAcceptNotNarrowedRefusals(t *testing.T) {
 	}
 }
 
+// A run that starts while the press reads the project would lose its record.
+func TestAcceptNotNarrowedWaitsForARunThatStarts(t *testing.T) {
+	for _, state := range []permission.State{permission.Approved, permission.Trial} {
+		r, in, q := ssoApp(t, state)
+		id, s := r.offer(t, in)
+		base, started := r.svc.cfg.Signer, false
+		r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+			if !started {
+				started = true
+				r.startRun(t, in)
+			}
+			return base.Target(project, connection, app, actions, prev)
+		})
+		if err := r.svc.AcceptNotNarrowed("proj", "fixture", id, s, "web"); !errors.Is(err, ErrRunning) || !started {
+			t.Errorf("%s: %v, want ErrRunning", state, err)
+		}
+		if got := r.latest(t, in.ID); got.ID != q.ID || got.State != state {
+			t.Errorf("record %+v", got)
+		}
+	}
+}
+
 // startRun claims a run that goes on, as the runner does.
 func (r *rig) startRun(t *testing.T, in store.Instance) {
 	t.Helper()
@@ -2423,6 +2446,20 @@ func TestLostLimitByCause(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("%s: the press: %v", tc.code, err)
 		}
+	}
+	// The app's own role signs now, in a record that took the trials over: there is
+	// no limit of AWS to lose.
+	tr, tin, _ := ssoApp(t, permission.Trial)
+	tr.lastRun(t, tin, "words", lostProd)
+	tr.svc.cfg.Signer = tr.premade()
+	if err := tr.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if marks, err := tr.st.NoLimits(tr.latest(t, tin.ID).ID); err != nil || len(marks) != 1 {
+		t.Fatalf("marks %+v, %v", marks, err)
+	}
+	if l, ok := tr.lostLimit(t, tin); ok {
+		t.Errorf("with the app's own role: %+v", l)
 	}
 	// Said and not offered while a pause is in the way.
 	r, in, _ := ssoApp(t, permission.Approved)

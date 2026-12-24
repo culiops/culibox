@@ -144,6 +144,9 @@ type Setup struct {
 	// another sign-in. It is gone after a restart; the apps then say themselves
 	// that they wait.
 	left map[string][]AppsOn
+	// noKey are the connections whose last Turn off found no key of a damaged
+	// setup. One with a state keeps that there (State.Note).
+	noKey map[string]bool
 	// doubt are the setups whose last weekly look found something odd that a
 	// second one has to confirm.
 	doubt map[string]bool
@@ -170,7 +173,8 @@ func New(d Deps) *Setup {
 	if d.Caller == nil {
 		d.Caller = callerARN
 	}
-	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, left: map[string][]AppsOn{}, doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
+	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
+		doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
 		tried: map[string]time.Time{}, late: map[string]string{}}
 }
 
@@ -350,6 +354,9 @@ func (s *Setup) View(connection string) (View, error) {
 		v.Phase, v.Broken = PhaseBroken, ErrLost.Error()
 	}
 	if v.Phase == PhaseOff {
+		if s.foundNoKey(connection) && v.Note == "" {
+			v.Note = noKeyNote
+		}
 		v.Note = strings.TrimSpace(v.Note + " " + s.whoLeft(connection, apps))
 	}
 	running := v.Phase == PhaseOn || v.Phase == PhaseTurningOn
@@ -530,6 +537,7 @@ func (s *Setup) start(connection, actor string) error {
 		return err
 	}
 	s.setLeft(connection, nil)
+	s.setNoKey(connection, false)
 	st = State{ID: hex.EncodeToString(id), Connection: connection, DefHash: defHash(c), Region: c.Region,
 		Partition: awsscope.PartitionOf(c.RoleARN), Account: awsscope.AccountOf(c.RoleARN), Phase: PhaseWaiting, NotAfter: ca.NotAfter()}
 	if err := s.d.Audit(ActionStart, connection, actor, fmt.Sprintf("account %s, region %s, setup %s, certificate %x", st.Account, st.Region, st.ID, ca.cert.SerialNumber)); err != nil {
@@ -1067,8 +1075,11 @@ func (s *Setup) turnOff(connection, actor string) error {
 		}
 	}
 	for _, d := range damaged {
-		if err := s.drop(d.id); err != nil {
+		had, err := s.drop(d.id)
+		if err != nil {
 			errs, clear = append(errs, err), false
+		} else if !had {
+			s.setNoKey(connection, true)
 		}
 	}
 	if clear {
@@ -1105,12 +1116,28 @@ func (s *Setup) auditOff(connection, actor string, ids []string, finished bool) 
 	return nil
 }
 
-// drop deletes the key and all that is left of a damaged setup.
-func (s *Setup) drop(id string) error {
-	if err := s.d.Keys.Delete(id); err != nil && !errors.Is(err, ErrNoKey) {
-		return errors.Join(err, errors.New(unsureNote))
+// drop deletes the key and all that is left of a damaged setup. had is whether
+// there was a key.
+func (s *Setup) drop(id string) (had bool, err error) {
+	err = s.d.Keys.Delete(id)
+	if err != nil && !errors.Is(err, ErrNoKey) {
+		return false, errors.Join(err, errors.New(unsureNote))
 	}
-	return s.states.remove(id)
+	return err == nil, s.states.remove(id)
+}
+
+func (s *Setup) foundNoKey(connection string) bool {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	return s.noKey[connection]
+}
+
+func (s *Setup) setNoKey(connection string, yes bool) {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	if delete(s.noKey, connection); yes {
+		s.noKey[connection] = true
+	}
 }
 
 // SetupItem is a setup that no connection shows: it is damaged, or its
@@ -1196,7 +1223,7 @@ func (s *Setup) TurnOffSetup(id, actor string) error {
 	if name != "" && !slices.ContainsFunc(list, func(st State) bool { return st.Connection == name && st.Phase != PhaseOff }) {
 		return s.turnOff(name, actor) // its apps too
 	}
-	err = s.drop(id)
+	_, err = s.drop(id)
 	return errors.Join(err, s.auditOff(cmp.Or(name, "unknown"), actor, []string{id}, err == nil))
 }
 
