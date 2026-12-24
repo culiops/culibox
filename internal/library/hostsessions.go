@@ -219,13 +219,11 @@ func hostActs(b []byte, refuse *bundle.HostRefusals) string {
 	return refuse.Inline(b, names)
 }
 
-// argumentNames is the names the header key gives a skill's placeholders: words,
-// or a list of them. ok is false when they cannot be told for certain: the agent
-// takes any text as a name, a backtick too, and a name not known here can hide a
-// command. So the names are few plain words, in quotes only where YAML takes the
-// quotes off (around the whole value or a whole item), and nothing else is read.
-// A name that starts as a built-in placeholder does ($1, $ARGUMENTS) is refused
-// too: which of the two the agent fills in depends on what follows.
+// argumentNames is the names the header key gives a skill's placeholders. ok is
+// false when they cannot be told for certain: the agent takes any text as a name, a
+// backtick or a no-break space too, and a name not known here can hide a command. So
+// this does not read YAML. The value is, to the letter, one of the few shapes below,
+// which every reader takes the same way, and anything else is refused.
 func argumentNames(b []byte, fields map[string]string, key string) (names []string, ok bool) {
 	found := false
 	for k := range fields {
@@ -242,41 +240,18 @@ func argumentNames(b []byte, fields map[string]string, key string) (names []stri
 		if !headerKeyIs(bl.key, key) {
 			continue
 		}
-		var items []string
-		v := strings.TrimSpace(bl.val)
-		switch in, list := strings.CutPrefix(v, "["); {
-		case v == "":
-		case list:
-			if in, list = strings.CutSuffix(in, "]"); !list {
-				return nil, false
-			}
-			items = strings.Split(in, ",")
-			if last := len(items) - 1; strings.TrimSpace(items[last]) == "" { // "[]", "[a, ]"
-				items = items[:last]
-			}
-			for i, it := range items {
-				items[i] = plainWord(strings.TrimSpace(it))
-			}
-		case strings.HasPrefix(v, "- "):
-			// Every item at the first one's indent: YAML reads a deeper "- b" as
-			// more of the name above it.
-			first, lines, _ := strings.Cut(bl.val, "\n")
-			indent, _, _ := strings.Cut(lines, "-")
-			if strings.Trim(first, " \t") != "" || strings.Trim(indent, " ") != "" {
-				return nil, false
-			}
-			for l := range strings.SplitSeq(strings.TrimRight(lines, " \t\n"), "\n") {
-				item, dash := strings.CutPrefix(l, indent+"- ")
-				if !dash {
-					return nil, false
-				}
-				items = append(items, plainWord(strings.TrimSpace(item)))
-			}
-		default:
-			items = strings.Fields(plainWord(v))
+		v := strings.TrimRight(bl.val, "\n")
+		if !argumentsLineRe.MatchString(v) && !argumentsList(v) {
+			return nil, false
 		}
-		for _, n := range items {
-			if !argumentNameRe.MatchString(n) || strings.HasPrefix(n, "ARGUMENTS") {
+		for _, n := range argumentNameRe.FindAllString(v, -1) {
+			// The agent fills in $ARGUMENTS or the name, by what follows; and
+			// YAML does not read null, true and false as text.
+			switch strings.ToLower(n) {
+			case "null", "true", "false":
+				return nil, false
+			}
+			if strings.HasPrefix(n, "ARGUMENTS") {
 				return nil, false
 			}
 			names = append(names, n)
@@ -285,15 +260,38 @@ func argumentNames(b []byte, fields map[string]string, key string) (names []stri
 	return names, len(names) <= argumentNamesMax
 }
 
-// plainWord is s without the one pair of quotes around it.
-func plainWord(s string) string {
-	if n := len(s); n >= 2 && (s[0] == '"' || s[0] == '\'') && s[n-1] == s[0] {
-		return s[1 : n-1]
-	}
-	return s
-}
+const (
+	argumentName = `[A-Za-z_][A-Za-z0-9_-]{0,63}`
+	argumentItem = `(?:` + argumentName + `|"` + argumentName + `"|'` + argumentName + `')`
+	argumentText = argumentName + `(?: ` + argumentName + `)*`
+)
 
-var argumentNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
+var (
+	argumentNameRe = regexp.MustCompile(argumentName)
+	// a b, "a b", 'a b' or [a, "b", 'c'], and nothing before or after it.
+	argumentsLineRe = regexp.MustCompile(`^(?:` + argumentText + `|"` + argumentText + `"|'` + argumentText + `'|\[ *` + argumentItem + `(?: *, *` + argumentItem + `)* *\])$`)
+	// One line of a list; the indent is its first group.
+	argumentsItemRe = regexp.MustCompile(`^( *)- ` + argumentItem + `$`)
+)
+
+// argumentsList reports whether v, the value of a header key, is a list with one
+// name on each line, all at one indent: YAML reads a deeper "- b" as more of the
+// name above it.
+func argumentsList(v string) bool {
+	lines := strings.Split(v, "\n")
+	if lines[0] != "" || len(lines) == 1 {
+		return false
+	}
+	indent := ""
+	for i, l := range lines[1:] {
+		m := argumentsItemRe.FindStringSubmatch(l)
+		if m == nil || i > 0 && m[1] != indent {
+			return false
+		}
+		indent = m[1]
+	}
+	return true
+}
 
 // argumentNamesMax bounds what a header can make the search for hidden commands cost.
 const argumentNamesMax = 64

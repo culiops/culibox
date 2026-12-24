@@ -183,6 +183,22 @@ func TestHostSessionsLeavesOutWhatActsAlone(t *testing.T) {
 		{"SKILL.md", "---\nname: x\narguments:\n- a\n - b\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments:\n  - a\n\n    - b\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments:\n- a\n- where\n---\nNow: !$where`date`\n", "a placeholder that can complete an inline command"},
+		// Spaces YAML keeps in a name, and a list the agent reads as text when another line is not YAML.
+		{"SKILL.md", "---\nname: x\narguments:\n  - a\u00a0\n---\n``$a\u00a0`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments:\n  - \u00a0a\n---\n``$\u00a0a`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments:\n  - \u00a0\"a\"\n---\n``$\u00a0\"a\"`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a\u00a0]\n---\n``$a\u00a0`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments:\n  - a\u3000\n---\n``$a\u3000`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a\f]\n---\n``$a\f`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a,\n  \u00a0\n  b]\n---\n``$\u00a0 b`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a]\u00a0\n---\n``$[a]\u00a0`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a] \nwhen_to_use: x: y\n---\n``$[a]`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a]\t\nwhen_to_use: x: y\n---\n``$[a]`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a, b] \nwhen_to_use: x: y\n---\n``$[a,`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a, null]\n---\n``$null`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [a,\n  b]\n---\n``$b`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: a # b\n---\n``$a`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: a\t\n---\n``$a`!\ndate\n```\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments:" + strings.Repeat(" a", 65) + "\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: " + strings.Repeat("a", 65) + "\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: [a b]\n---\nGo.\n", "a header CuliBox cannot read"},
@@ -223,10 +239,13 @@ func TestHostSessionsLeavesOutWhatActsAlone(t *testing.T) {
 	if d := CheckHostSkill(sk, hostRefuses(t)); d != nil {
 		t.Fatalf("a plain skill is left out: %+v", d)
 	}
-	sk = hostSkill(t, "x", map[string]string{"SKILL.md": "---\nname: x\narguments: [issue, branch-name, ]\nargument-hint: \"[issue] [branch]\"\n---\n" +
-		"Fix $issue on `$branch-name`: run `gh issue view $issue`, then `git switch $branch-name`.\n"})
-	if d := CheckHostSkill(sk, hostRefuses(t)); d != nil {
-		t.Fatalf("a skill with placeholders in its text is left out: %+v", d)
+	for _, args := range []string{" issue branch-name", ` "issue branch-name"`, " 'issue branch-name'", " [issue, branch-name]", ` [ "issue" ,'branch-name' ]`,
+		"\n  - issue\n  - \"branch-name\"", "\n- issue\n- branch-name\n"} {
+		sk = hostSkill(t, "x", map[string]string{"SKILL.md": "---\nname: x\narguments:" + args + "\nargument-hint: \"[issue] [branch]\"\n---\n" +
+			"Fix $issue on `$branch-name`: run `gh issue view $issue`, then `git switch $branch-name`.\n"})
+		if d := CheckHostSkill(sk, hostRefuses(t)); d != nil {
+			t.Fatalf("a skill with placeholders in its text is left out, arguments:%s: %+v", args, d)
+		}
 	}
 	// Nothing says what is refused: nothing loads.
 	if d := CheckHostSkill(sk, nil); d == nil {
