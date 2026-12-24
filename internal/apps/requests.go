@@ -805,6 +805,44 @@ func (s *Service) pauseIfChanged(in store.Instance, drift bool) error {
 	return s.pauseLocked(in, latest, reason, void)
 }
 
+// BeforeStep says whether the next step of a run may start: the record the run
+// was claimed under (ap) must still allow it, never one that came since, and the
+// project must still give, and sign in as, what that record says. A change of
+// either pauses the app as Tick would, before a box starts. A way of signing that
+// cannot be read refuses the step and changes nothing. Every error is a *Refusal.
+func (s *Service) BeforeStep(ap broker.StepApproval) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := approvals{s}
+	r, err := a.request(ap.RequestID)
+	if err != nil {
+		return Refused(err, time.Time{})
+	}
+	in, err := s.cfg.Store.GetInstance(r.InstanceID)
+	if err != nil {
+		return Refused(err, r.EndsAt)
+	}
+	waited := in.Paused == PausedNeedReconfirm
+	perr := s.pauseIfChanged(in, true) // a pause holds beside its error
+	if r, err = a.request(ap.RequestID); err == nil {
+		err = a.inForce(r, ap, s.cfg.Now())
+	}
+	now, gerr := s.cfg.Store.GetInstance(in.ID)
+	if err = errors.Join(err, perr, gerr); now.Paused == PausedNeedReconfirm && (err != nil || !waited) {
+		if err == nil {
+			err = permission.ErrOtherPower
+		}
+		return &Refusal{Words: now.PauseReason, Err: err}
+	}
+	if err != nil {
+		return Refused(err, r.EndsAt)
+	}
+	if live, err := s.readLive(now, &r); err == nil && live.perr != nil {
+		return &Refusal{Words: ReasonSigningUnknown, Err: live.perr}
+	}
+	return nil // a project that cannot be read: the run says it in its own words
+}
+
 // ---- may this credential leave ----
 
 // Refusal is why an approval does not let a run, or a credential of it, go on:
@@ -861,10 +899,21 @@ func (a approvals) Check(ap broker.StepApproval, t permission.Target, now time.T
 	return Refused(err, r.EndsAt)
 }
 
-// check reads the instance after the record, with no transaction (one of this
-// store waits for every writer): a change in between, which is one write of
-// both, is then either refused or as if it came after.
 func (a approvals) check(r permission.Request, ap broker.StepApproval, t permission.Target, now time.Time) error {
+	if err := a.inForce(r, ap, now); err != nil {
+		return err
+	}
+	if ok, why := r.Power.CoversTarget(t); !ok {
+		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
+	}
+	return nil
+}
+
+// inForce says whether r lets the run of ap go on at now. It reads the instance
+// after the record, with no transaction (one of this store waits for every
+// writer): a change in between, which is one write of both, is then either
+// refused or as if it came after.
+func (a approvals) inForce(r permission.Request, ap broker.StepApproval, now time.Time) error {
 	err := closedWhy(r)
 	if err != nil {
 		return err
@@ -885,9 +934,6 @@ func (a approvals) check(r permission.Request, ap broker.StepApproval, t permiss
 		return fmt.Errorf("%w: the app is turned off", permission.ErrNotApproved)
 	case in.NeedsHash != r.NeedsHash || (!ap.Trial && !held(in, &r, now)):
 		return fmt.Errorf("%w: the app does not hold this approval any more", permission.ErrNotApproved)
-	}
-	if ok, why := r.Power.CoversTarget(t); !ok {
-		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
 	}
 	return nil
 }
