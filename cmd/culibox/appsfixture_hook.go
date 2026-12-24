@@ -32,6 +32,9 @@ type appsFixtureHooks struct {
 	// Apps block uses, for the data folder given; nil when the fixture does not
 	// engage there.
 	Catalog func(dataDir string) *catalog.Catalog
+	// Unattended swaps the AWS account that running without a sign-in is set up
+	// in for a made-up one; nil in the modes that do not show it.
+	Unattended func(d *unattendedDeps)
 }
 
 var appsFixture *appsFixtureHooks

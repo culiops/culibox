@@ -17,10 +17,12 @@ package main
 //	CULIBOX_APPS_FIXTURE=hosts    a small world whose app also reaches a website outside the default
 //	                              allow-list (the card's add_host problem)
 //	CULIBOX_APPS_FIXTURE=two      a small world whose app reads two AWS connections
+//	CULIBOX_APPS_FIXTURE=unattended  a small world for running without a sign-in, with a made-up AWS account
+//	                              (appsfixture_unattended.go), and for a limit AWS no longer gives
 //
 // The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
-// In the world, hosts and two modes the scheduler is built but never started, so nothing runs, no slot
+// In every mode but catalog the scheduler is built but never started, so nothing runs, no slot
 // fires and no AWS call is made (their rows are fake). The clock is a fixed Monday morning that
 // moves forward with real time, so "Sign in before Monday 07:00" is within the lead time. The
 // catalog mode does neither: it swaps the catalog and nothing else.
@@ -36,6 +38,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,7 +60,7 @@ const appsFixtureEnv = "CULIBOX_APPS_FIXTURE"
 
 func init() {
 	switch os.Getenv(appsFixtureEnv) {
-	case "1", "catalog", "hosts", "two":
+	case "1", "catalog", "hosts", "two", "unattended":
 		appsFixture = newAppsFixture(os.Getenv(appsFixtureEnv))
 	}
 }
@@ -109,7 +112,7 @@ const fxSignedInFile = "apps-fixture-signed-in"
 // changes afterwards is what the adapter reads.
 var fxCurrent map[string]*fxProject
 
-// newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem), "two" (the one of the app that reads two connections) or "catalog" (the fixture
+// newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem), "two" (the one of the app that reads two connections), "unattended" (the one that runs without a sign-in) or "catalog" (the fixture
 // catalog alone: it swaps only the catalog, so the engine starts and runs for real).
 func newAppsFixture(mode string) *appsFixtureHooks {
 	world := mode != "catalog"
@@ -119,6 +122,9 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 	}
 	if mode == "two" {
 		list, cat = fxTwoList, catalog.FixtureTwoCatalog
+	}
+	if mode == "unattended" {
+		list = fxUnattendedList
 	}
 	projects := list()
 	tbl := fxTable(projects)
@@ -200,6 +206,9 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			e.Store.SetClock(fxNow)
 			return true, fxSeed(e, projects)
 		},
+	}
+	if mode == "unattended" {
+		h.Unattended = fxUnattendedDeps
 	}
 	return h
 }
@@ -554,9 +563,16 @@ func (f *fx) seedKind(p *fxProject, in store.Instance) error {
 		if err := f.approve(in, f.trialRun(in, fxBase.Add(-9*24*time.Hour), "step-fxplain", false)); err != nil {
 			return err
 		}
-		const why = `the AWS sign-in of connection "ro-main" has expired: sign in again, then the next run will work`
+		why := fmt.Sprintf("the AWS sign-in of connection %q has expired: sign in again, then the next run will work", p.conns[0].name)
 		f.run(in, fxRun{trigger: "schedule", state: store.StateFailed, class: "auth", at: fxBase.Add(-7*24*time.Hour + 2*time.Hour), reason: why,
 			steps: []fxStep{{id: "collect", state: store.StateFailed, class: "auth", reason: why}}})
+	case "limit":
+		if err := f.approve(in, f.trialRun(in, fxBase.Add(-9*24*time.Hour), "step-fxfull", true)); err != nil {
+			return err
+		}
+		return f.lostLimit(p, in, "schedule")
+	case "limit-trial":
+		return f.lostLimit(p, in, store.TriggerTrial)
 	case "ceiling":
 		if err := f.approve(in, f.trialRun(in, fxBase.Add(-30*time.Hour), "step-fxplain", false)); err != nil {
 			return err
@@ -614,6 +630,7 @@ type fxStep struct {
 	paid                     int
 	notNarrowed              bool
 	principal                string
+	noLimit                  store.NoLimit
 }
 
 type fxRun struct {
@@ -666,7 +683,7 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 			row.EndedAt = r.at.Add(r.dur)
 		}
 	}
-	if r.trigger == store.TriggerTrial {
+	if r.trigger == store.TriggerTrial || slices.ContainsFunc(r.steps, func(s fxStep) bool { return s.noLimit != (store.NoLimit{}) }) {
 		if q, err := f.st.LatestRequest(in.ID); err == nil {
 			row.RequestID = q.ID // as its claim does
 		}
@@ -695,7 +712,7 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 			s.attempt = 1
 		}
 		st := store.Step{RunID: row.ID, Step: s.id, Attempt: s.attempt, State: s.state, Class: s.class, Reason: s.reason,
-			CostUSD: s.cost, PaidRequests: s.paid, NotNarrowed: s.notNarrowed, Principal: s.principal}
+			CostUSD: s.cost, PaidRequests: s.paid, NotNarrowed: s.notNarrowed, Principal: s.principal, NoLimit: s.noLimit}
 		if s.state != store.StateSkipped && s.state != store.StateNotRun {
 			st.StartedAt = r.at
 			if s.state != store.StateRunning {

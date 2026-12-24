@@ -87,6 +87,9 @@ var errNoAppsStore = errors.New("the apps store cannot be read: the CuliBox log 
 // signer and which finishes what the last stop cut off, and before the server
 // takes a request: a write window granted earlier would not have been checked.
 func startUnattended(d unattendedDeps) *unattendedWire {
+	if appsFixture != nil && appsFixture.Unattended != nil {
+		appsFixture.Unattended(&d) // nil in every normal build (appsfixture_hook.go)
+	}
 	if d.now == nil {
 		d.now = time.Now
 	}

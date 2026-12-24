@@ -21,6 +21,7 @@ import (
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -506,5 +507,69 @@ func TestAppsFixtureHostsModeHasAnAddHostProblem(t *testing.T) {
 	res, err := needs.Resolve(app.Manifest, needs.Project{EffectiveEgress: needs.Egress{Open: true}}, nil)
 	if err != nil || !slices.Contains(res.Hosts, host) {
 		t.Fatalf("the hosts app does not declare the host: %v %+v", err, res)
+	}
+}
+
+// The "unattended" mode sets the real thing up against a made-up account, and has two apps whose limit AWS no longer gives.
+func TestAppsFixtureUnattendedMode(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture("unattended")
+	defer func() { appsFixture = prev }()
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte(fxAWSConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
+	audit := &lazyAudit{path: filepath.Join(d.dataDir, "audit.db")}
+	defer audit.Close()
+	conn := roConn("ro-main", fxAcct).config()
+	conn.Elevate = &config.AWSElevate{RoleARN: fxRole("culibox-writer")}
+	d.unattended = startUnattended(unattendedDeps{cfg: config.Config{AppsUnattended: true}, dataDir: d.dataDir, audit: audit,
+		conns: func() []config.AWSConnection { return []config.AWSConnection{conn} }})
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+
+	v, err := d.unattended.Start("ro-main", "fixture")
+	if err != nil || v.File == "" || len(v.Apps) != 2 {
+		t.Fatalf("start: %v %+v", err, v)
+	}
+	check := func() unattended.Report {
+		t.Helper()
+		rep, err := d.unattended.Check(t.Context(), "ro-main", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := check(); rep.OK {
+		t.Fatalf("nothing is applied: %+v", rep)
+	}
+	for name, text := range map[string]string{"apps-fixture-applied.tf": v.File, fxOpenProfile: ""} {
+		if err := os.WriteFile(filepath.Join(d.dataDir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := check()
+	if !rep.OK || len(rep.Unpinned) != 1 {
+		t.Fatalf("applied: %+v", rep)
+	}
+	if err := d.unattended.TurnOn(t.Context(), "ro-main", rep.Digest, []string{rep.Unpinned[0].ARN}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err = d.unattended.View("ro-main"); err != nil || v.Phase != unattended.PhaseOn {
+		t.Fatalf("turned on: %v %+v", err, v)
+	}
+
+	for project, state := range map[string]permission.State{"fx-limit": permission.Approved, "fx-limit-trial": permission.Trial} {
+		in, err := eng.Store.FindInstance(project, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lv := eng.Svc.Live(in)
+		if l, ok, err := eng.Svc.LostLimit(in, lv); err != nil || !ok || !l.Offered || lv.Request.State != state {
+			t.Errorf("%s: %+v, %v, %v", project, l, ok, err)
+		}
 	}
 }
