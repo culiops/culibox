@@ -276,3 +276,257 @@ test("the second question says what it means, and for a trial that it runs again
   assert.ok(q.danger);
   for (const state of ["trial", "waiting_approval"]) assert.deepStrictEqual(A.appsWidenAsk(card({ state }), "sandbox").notes, ["The trial has to run again before you can approve it."]);
 });
+
+// ---- the page (unattended.js) ---------------------------------------------------------------------------------------------------------------
+
+const fs = require("node:fs");
+const vm = require("node:vm");
+const { EvNode, Text } = require("./fakedom.js");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const tick = async (n) => { for (let i = 0; i < (n || 5); i++) await new Promise((r) => setImmediate(r)); };
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+// One page: the two scripts as the browser runs them, the dialog's elements, and an api that the test answers: box.answer(method, path, body).
+function page(over) {
+  const dom = { activeElement: null };
+  const mk = (tag) => new EvNode(tag, dom);
+  const dlg = mk("dialog");
+  dlg.open = false;
+  dlg.showModal = () => { dlg.open = true; };
+  dlg.close = () => { if (dlg.open) { dlg.open = false; dlg.dispatchEvent({ type: "close" }); } };
+  const els = { "unatt-modal": dlg, "unatt-title": mk("span"), "unatt-x": mk("button"), "unatt-body": mk("div"), "unatt-foot": mk("div"), "creds-body": mk("div") };
+  dlg.append(els["unatt-title"], els["unatt-x"], els["unatt-body"], els["unatt-foot"]);
+  Object.assign(dom, { getElementById: (id) => els[id] || null, createElement: mk, createTextNode: (t) => new Text(String(t)) });
+  // A string that is appended is a text node, as in a browser.
+  const add = EvNode.prototype.append;
+  dom.createElement = (t) => { const n = mk(t); n.append = (...cs) => add.apply(n, cs.map((c) => (typeof c === "string" ? new Text(c) : c))); return n; };
+  const box = Object.assign({
+    document: dom, Promise, JSON, Map, Set, Object, Array, String, console, encodeURIComponent, setTimeout: () => 0,
+    calls: [], asked: [], say: true, copied: [], blobs: [], paints: 0, credPaints: 0, confirmOpen: false, credView: { aws: [] },
+    api: async (p, opt) => { const m = (opt && opt.method) || "GET"; const b = opt && opt.body ? JSON.parse(opt.body) : undefined; box.calls.push([m, p, b, opt]); return box.answer(m, p, b); },
+    answer: () => view(),
+    askConfirm: async (q) => { box.asked.push(q); return box.say; },
+    copyText: (t, done) => { box.copied.push(t); done(true); },
+    Blob: class { constructor(parts) { box.blobs.push(parts.join("")); } },
+    URL: { createObjectURL: () => "blob:x", revokeObjectURL: () => {} },
+    renderCredentials: () => { box.credPaints++; }, credWidthHold: () => box.confirmOpen, pfappRepaint: () => { box.paints++; },
+  }, over);
+  const ctx = vm.createContext(box);
+  for (const f of ["unattmodel.js", "unattended.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  return { box, els, dlg, dom, body: els["unatt-body"], foot: els["unatt-foot"], run: (c) => new vm.Script(c).runInContext(ctx) };
+}
+const all = (n, sel) => n.querySelectorAll(sel);
+const texts = (n, sel) => all(n, sel).map((x) => x.textContent);
+const press = (t, label) => { const b = [...all(t.dlg, "button")].find((x) => x.textContent === label); assert.ok(b, "a button " + label + " in " + texts(t.dlg, "button")); return b.disabled ? undefined : b.onclick({ target: b }); };
+const posts = (t) => t.box.calls.filter((c) => c[0] === "POST").map((c) => [c[1], c[2]]);
+const show = async (v, over) => { const t = page(over); t.box.answer = () => v; t.run("unattOpen")("sandbox"); await tick(); return t; };
+
+test("the dialog reads the state from this page's session and draws it: apps, file, Check, Turn off, and the sentence that is always there", async () => {
+  const t = await show(view());
+  assert.strictEqual(t.dlg.open, true);
+  assert.strictEqual(t.els["unatt-title"].textContent, 'Run apps on "sandbox" without a sign-in');
+  assert.deepStrictEqual(t.box.calls.map((c) => [c[0], c[1], c[3].credentials]), [["GET", "/api/unattended/sandbox", "same-origin"]]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-next"), ["Apply this file once in account 123456789012, then press Check."]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in web"]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-reads"), ["ce:GetCostAndUsage, ce:GetTags"]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-always"), [ALWAYS]);
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Turn off", "Check"]);
+  assert.strictEqual(all(t.body, ".unatt-paste").length, 0);
+});
+
+test("Copy and Download carry the file; its text is in no address", async () => {
+  const t = await show(view());
+  press(t, "Copy");
+  assert.deepStrictEqual(t.box.copied, ["terraform {}\n"]);
+  const before = t.box.calls.length;
+  press(t, "Download");
+  assert.deepStrictEqual(t.box.blobs, ["terraform {}\n"]);
+  assert.strictEqual(t.box.calls.length, before);
+  assert.strictEqual(all(t.dlg, "a").length, 0, "the anchor is gone again");
+});
+
+test("Check draws what it found; Turn on waits for every tick, posts what was on screen, and what it changed shows elsewhere too", async () => {
+  const t = await show(view());
+  t.box.answer = () => passed({ notes: ["The file allows a write window on another connection."], unpinned: [{ arn: "arn:aws:iam::123456789012:role/legacy", why: "Its trust does not name a certificate.", profiles: ["p1"] }] });
+  await press(t, "Check");
+  assert.deepStrictEqual(posts(t), [["/api/unattended/sandbox/check", { output: "" }]]);
+  assert.deepStrictEqual(all(t.body, ".unatt-steps")[0].children.map((li) => li.className), ["is-ok", "is-ok"]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-note"), ["The file allows a write window on another connection."]);
+  const on1 = [...all(t.foot, "button")].find((b) => b.textContent === "Turn on");
+  assert.strictEqual(on1.disabled, true);
+  assert.deepStrictEqual(texts(t.body, ".unatt-why"), ["Accept each role above first."]);
+  const tickBox = all(t.body, "input")[0];
+  assert.strictEqual(tickBox.checked, false);
+  tickBox.checked = true;
+  tickBox.onchange();
+  t.box.answer = () => on();
+  const paints = t.box.credPaints;
+  await press(t, "Turn on");
+  assert.deepStrictEqual(posts(t)[1], ["/api/unattended/sandbox/on", { digest: "d1", accept_unpinned: ["arn:aws:iam::123456789012:role/legacy"] }]);
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Turn off", "Check"]);
+  assert.strictEqual(all(t.body, ".unatt-steps").length, 0);
+  assert.ok(t.box.credPaints > paints && t.box.paints > 0, "Credentials and the cards are drawn again");
+  assert.strictEqual(t.run("unattRowNode")("sandbox").querySelector(".unatt-state").textContent, "Runs without you: on");
+});
+
+test("not_ready: the new list replaces the old one, nothing is posted by itself, and the next press posts the new list", async () => {
+  const t = await show(view());
+  t.box.answer = () => passed();
+  await press(t, "Check");
+  t.box.answer = () => { throw refusal(409, { error: "AWS changed since the check.", code: "not_ready", report: passed({ digest: "d2", steps: [{ name: "sign_in", ok: true, text: "A new line." }] }) }); };
+  await press(t, "Turn on");
+  assert.strictEqual(posts(t).length, 2);
+  assert.deepStrictEqual(texts(t.body, ".dlg-err"), ["AWS changed since the check."]);
+  assert.ok(texts(t.body, ".unatt-steps")[0].includes("A new line."));
+  t.box.answer = () => on();
+  await press(t, "Turn on");
+  assert.deepStrictEqual(posts(t)[2][1], { digest: "d2", accept_unpinned: [] });
+});
+
+test("the paste box comes with a check that could not find what the file made, and what is typed is sent and kept", async () => {
+  const t = await show(view());
+  t.box.answer = () => failed("anchor", "CuliBox could not find the trust anchor.");
+  await press(t, "Check");
+  assert.deepStrictEqual(all(t.body, ".unatt-steps")[0].children.map((li) => li.className), ["is-ok", "is-bad"]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-cmd"), ["terraform output culibox_unattended"]);
+  const ta = all(t.body, "textarea")[0];
+  ta.value = " { x } ";
+  ta.oninput();
+  await press(t, "Check");
+  assert.deepStrictEqual(posts(t)[1], ["/api/unattended/sandbox/check", { output: "{ x }" }]);
+  assert.strictEqual(all(t.body, "textarea")[0].value, " { x } ");
+});
+
+test("Turn off asks once, also while broken, and then says how it stands; not confirmed, it posts nothing", async () => {
+  const t = await show(broken());
+  t.box.say = false;
+  await press(t, "Turn off");
+  await tick();
+  assert.deepStrictEqual(posts(t), []);
+  t.box.say = true;
+  t.box.answer = () => off({ note: "The key is deleted." });
+  await press(t, "Turn off");
+  await tick();
+  assert.strictEqual(t.box.asked.length, 2);
+  assert.deepStrictEqual(posts(t), [["/api/unattended/sandbox/off", {}]]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-warn"), ["The key is deleted."]);
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Set up"]);
+});
+
+test("a Turn off that stopped half way shows what is left, and can be pressed again", async () => {
+  const t = await show(on());
+  t.box.answer = () => { throw refusal(500, { error: "The key could not be deleted.", code: "failed", view: broken({ broken: "turning it off did not finish" }) }); };
+  await press(t, "Turn off");
+  await tick();
+  assert.deepStrictEqual(texts(t.body, ".dlg-err"), ["The key could not be deleted."]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-broken"), ["Turning it off did not finish."]);
+  assert.ok(texts(t.foot, "button").includes("Turn off"));
+});
+
+test("while a press that changes something is out, the dialog cannot be closed; while a check is out it can", async () => {
+  const t = await show(view());
+  const esc = () => !t.dlg.dispatchEvent({ type: "cancel" });
+  let done;
+  t.box.answer = () => new Promise((r) => { done = r; });
+  const c = press(t, "Check");
+  await tick();
+  assert.strictEqual(esc(), false);
+  assert.strictEqual([...all(t.foot, "button")].find((b) => b.textContent === "Checking…").getAttribute("aria-busy"), "true");
+  done(passed());
+  await c;
+  const o = press(t, "Turn on");
+  await tick();
+  assert.strictEqual(esc(), true);
+  assert.strictEqual(t.els["unatt-x"].disabled, true);
+  done(on());
+  await o;
+  assert.strictEqual(esc(), false);
+  assert.strictEqual(t.els["unatt-x"].disabled, false);
+});
+
+test("an answer to a read that a press overtook does not bring the old state back", async () => {
+  const t = page();
+  let old;
+  t.box.answer = (m) => (m === "GET" ? new Promise((r) => { old = r; }) : off());
+  t.run("unattViews").set("sandbox", on());
+  t.run("unattOpen")("sandbox");
+  await press(t, "Turn off");
+  await tick();
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Set up"]);
+  old(on());
+  await tick();
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Set up"]);
+  assert.strictEqual(t.run("unattViews").get("sandbox").phase, "off");
+});
+
+test("the keyboard stays on the button that was pressed", async () => {
+  const t = await show(view());
+  [...all(t.foot, "button")].find((b) => b.textContent === "Check").focus();
+  t.box.answer = () => failed("roles", "A role is missing.");
+  await press(t, "Check");
+  assert.strictEqual(t.dom.activeElement.textContent, "Check");
+  assert.ok(t.foot.contains(t.dom.activeElement));
+});
+
+test("Credentials: each connection is asked, the setups that none shows too, and it is drawn once; nothing new draws nothing", async () => {
+  const t = page();
+  t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [{ id: "ab12", connection: "old", damaged: false, account: "123456789012", region: "eu-west-1", anchor_arn: "arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x", text: "Its connection is gone." }] } : on());
+  await t.run("unattLoadCreds")([{ name: "sandbox" }, { name: "prod" }]);
+  assert.deepStrictEqual(t.box.calls.map((c) => c[1]).sort(), ["/api/unattended", "/api/unattended/prod", "/api/unattended/sandbox"]);
+  assert.strictEqual(t.box.credPaints, 1);
+  await t.run("unattLoadCreds")([{ name: "sandbox" }, { name: "prod" }]);
+  assert.strictEqual(t.box.credPaints, 1);
+  const row = t.run("unattRowNode")("prod");
+  assert.deepStrictEqual(texts(row, "button"), ["Manage", "Turn off"]);
+  const node = t.run("unattSetupsNode")();
+  assert.deepStrictEqual(texts(node, ".unatt-setup-title"), ["Running without a sign-in: old"]);
+  assert.deepStrictEqual(texts(node, ".unatt-arn"), ["arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x"]);
+  // Its own Turn off, by its id; the answer is the list that is left.
+  t.box.answer = () => ({ setups: [] });
+  await all(node, "button")[0].onclick();
+  assert.strictEqual(t.box.asked.length, 1);
+  assert.deepStrictEqual(posts(t), [["/api/unattended/setups/ab12/off", {}]]);
+  assert.strictEqual(t.run("unattSetupsNode")(), null);
+});
+
+test("Credentials: a setup that could not be turned off says why and keeps its Turn off", async () => {
+  const t = page();
+  t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [{ id: "ab12", damaged: true, text: "Its file is damaged." }] } : off());
+  await t.run("unattLoadCreds")([]);
+  t.box.answer = () => { throw refusal(500, { error: "The key could not be deleted.", code: "failed" }); };
+  await all(t.run("unattSetupsNode")(), "button")[0].onclick();
+  const node = t.run("unattSetupsNode")();
+  assert.deepStrictEqual(texts(node, ".unatt-err"), ["The key could not be deleted."]);
+  assert.deepStrictEqual([texts(node, "button"), all(node, "button")[0].disabled], [["Turn off"], false]);
+});
+
+test("Credentials: a server without it, and the setting off, show nothing; a question being answered is not painted over", async () => {
+  const t = page();
+  t.box.answer = () => { throw Object.assign(new Error("not found"), { status: 404 }); };
+  await t.run("unattLoadCreds")([{ name: "sandbox" }]);
+  assert.strictEqual(t.run("unattRowNode")("sandbox"), null);
+  assert.strictEqual(t.run("unattSetupsNode")(), null);
+  t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [] } : off({ enabled: false }));
+  t.box.confirmOpen = true;
+  const n = t.box.credPaints;
+  await t.run("unattLoadCreds")([{ name: "sandbox" }]);
+  assert.strictEqual(t.box.credPaints, n);
+  assert.strictEqual(t.run("unattRowNode")("sandbox"), null);
+});
+
+test("every string of the server is drawn as text, and the scripts write no markup and no log", async () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const t = await show(broken({ broken: evil, note: evil, file: evil, apps: [{ project: evil, app: evil, actions: [evil], covered: false }] }));
+  assert.strictEqual(all(t.dlg, "img").length, 0);
+  assert.strictEqual(all(t.body, "pre")[0].textContent, evil);
+  for (const f of ["unattended.js", "unattmodel.js"]) assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write|console\./.test(read(f)), f);
+});
+
+test("index.html has the dialog and loads the two scripts before credentials.js and pfv-apps.js use them", () => {
+  const html = read("index.html");
+  const at = html.indexOf('<dialog id="unatt-modal"');
+  const d = html.slice(at, html.indexOf("</dialog>", at));
+  for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
+  assert.ok(html.indexOf('src="/unattended.js"') > html.indexOf('src="/unattmodel.js"') && html.indexOf('src="/unattmodel.js"') > 0);
+  assert.deepStrictEqual(plain(Object.keys(U)).includes("unattDialog"), true);
+});

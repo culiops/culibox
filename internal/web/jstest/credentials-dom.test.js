@@ -289,6 +289,37 @@ test("AWS table: Delete puts the confirmation in a row under the entry, naming t
   assert.match(x.querySelector(".confirm").textContent, /^Delete the connection sandbox-agent\?/);
 });
 
+// Running without a sign-in (unattended.js draws the line; here is only where it stands).
+test("an AWS connection has its line on running without a sign-in under its row, in its card, and on the phone; another kind has none", async () => {
+  const view = { store: { initialized: true, locked: false, platform: "linux" }, aws: [aws("sandbox-agent")], github_apps: [], tokens: [tok("sentry-prod")], values: [], legacy_secrets: [], invalid: [] };
+  for (const o of [{ width: 1200 }, { width: 500 }, { asPage: false, width: 390 }]) {
+    const p = page(o);
+    const asked = [];
+    const mk = (cls) => { const n = new Node("div"); n.className = cls; return n; };
+    p.box.unattRowNode = (name) => { asked.push(name); return mk("unatt-row"); };
+    p.box.unattSetupsNode = () => mk("unatt-setups");
+    p.box.renderCredentials(view);
+    const host = p.byId["creds-body"];
+    assert.strictEqual(host.querySelectorAll(".unatt-row").length, 1, JSON.stringify(o));
+    assert.ok(asked.every((n) => n === "sandbox-agent"), "asked for the AWS connection only");
+    // The setups that no connection shows come right after the AWS connections.
+    const at = host.children.findIndex((n) => n.className === "unatt-setups");
+    assert.strictEqual(host.children[at - 1].dataset.group, "aws", JSON.stringify(o));
+    // With no AWS connection left they are still there.
+    p.box.renderCredentials(Object.assign({}, view, { aws: [] }));
+    assert.strictEqual(host.querySelectorAll(".unatt-setups").length, 1);
+  }
+});
+
+test("reading Credentials asks how its AWS connections stand", async () => {
+  const p = page({ tab: true });
+  const got = [];
+  p.box.unattLoadCreds = (list) => got.push(list.map((e) => e.name));
+  p.box.reply = () => ({ store: { initialized: true, locked: false, platform: "linux" }, aws: [aws("sandbox-agent")], github_apps: [], tokens: [], values: [], legacy_secrets: [], invalid: [] });
+  await p.box.realLoadCredentials();
+  assert.deepStrictEqual(got, [["sandbox-agent"]]);
+});
+
 test("AWS table: Cancel removes the confirm box and the row that held it", () => {
   const p = page();
   const { tb, del } = entryTable(p, "aws", [aws("sandbox-agent")], "sandbox-agent");

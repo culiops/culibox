@@ -134,6 +134,7 @@ function page(over, o) {
     accountsCache: [], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
     withPending: PENDING.withPending, puts: [], toasts: [], calls, asked: [], answer: true, docs: { "infra-prod": doc() }, revN: 1,
     pfSchema: SCHEMA(), awscEntries: [], stEntries: [], ghApps: [], pfCredsView: { store: { initialized: true, locked: false }, aws: [] }, secretSources: [],
+    unattended: {}, // connection -> its view (GET /api/unattended/{connection})
     // The apps API as the server answers it.
     appsList: { apps: [], project_missing: false, vm_off_by_hand: false }, appsFail: null, catalog: [], posts: [], postFail: null, postReply: null, detail: DETAIL, detailFail: null, gets: [],
     refreshCredLists: async () => {},
@@ -143,6 +144,12 @@ function page(over, o) {
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) return { repo: "/r", base: "main", branches: [], on_base: [] };
       if (method === "GET" && p.startsWith("/api/workspace/check?")) return null;
+      if (method === "GET" && p.startsWith("/api/unattended/")) {
+        box.gets.push([p, opt]);
+        const v = box.unattended[decodeURIComponent(p.slice("/api/unattended/".length))];
+        if (!v) throw Object.assign(new Error("not found"), { status: 404 });
+        return v;
+      }
       if (method === "GET" && p === "/api/apps") { box.gets.push([p, opt]); return { apps: box.catalog }; }
       if (method === "GET" && /^\/api\/projects\/[^/]+\/apps$/.test(p)) {
         box.gets.push([p, opt]);
@@ -202,7 +209,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "appsenable.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsenable.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -993,6 +1000,65 @@ test("the Approve panel: See opens what this approval allows, in place; closed a
   btn(cardOf(t, "cost-watch"), "Approve").click();
   await tick();
   assert.strictEqual(byCls(panel(), "appsee").length, 0);
+});
+
+// ---- running without a sign-in, and a limit AWS no longer gives ------------------------------------------------------------------------------
+
+const MISSED = (over) => dated(Object.assign({ missed: { slot: "2026-12-21T07:00:00+07:00", connection: "sandbox" } }, over));
+const VIEW = (over) => Object.assign({ connection: "sandbox", enabled: true, right_kind: true, phase: "off", apps: [], next: "" }, over);
+const asksOf = (t) => t.box.gets.filter(([p]) => p.startsWith("/api/unattended/")).map(([p]) => p);
+
+test("a missed run offers to run without a sign-in, beside Run now; how the connection stands is read once", async () => {
+  const t = await show({ appsList: list(MISSED(), MISSED({ app: "tag-audit" })), unattended: { sandbox: VIEW() } });
+  const line = byCls(cardOf(t, "cost-watch"), "pfapp-k-missed")[0];
+  assert.deepStrictEqual(buttons(line).map((b) => b.textContent), ["Run now (3 left today)", "Let it run without me"]);
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.deepStrictEqual(asksOf(t), ["/api/unattended/sandbox"], "two cards and two reads of the list, one question");
+  const opened = [];
+  t.box.unattOpen = (c) => opened.push(c);
+  t.run("unattOpen = globalThis.unattOpen");
+  btn(cardOf(t, "cost-watch"), "Let it run without me").click();
+  assert.deepStrictEqual(opened, ["sandbox"]);
+});
+
+test("another kind of connection says what it needs; with the setting off, or a server without it, the card says nothing", async () => {
+  let t = await show({ appsList: list(MISSED()), unattended: { sandbox: VIEW({ right_kind: false }) } });
+  assert.ok(texts(cardOf(t, "cost-watch"), "pfapp-note").includes("This needs a connection that uses an agent role."));
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Let it run without me"), undefined);
+  for (const unattended of [{ sandbox: VIEW({ enabled: false }) }, {}]) {
+    t = await show({ appsList: list(MISSED()), unattended });
+    assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-note"), []);
+    assert.strictEqual(btn(cardOf(t, "cost-watch"), "Let it run without me"), undefined);
+  }
+  t = await show({ appsList: list(dated()), unattended: { sandbox: VIEW() } });
+  assert.deepStrictEqual(asksOf(t), [], "nothing was missed: nothing is asked");
+});
+
+const LOST = { kind: "narrowing_lost", text: "AWS no longer lets CuliBox limit the connection sandbox to this app's reads, so it got no access", fix: "accept-not-narrowed", connection: "sandbox", request_id: "0123456789abcdef", power_digest: "pd-wide" };
+
+test("a lost limit: the press asks once more, then posts the request, the hash and the power of the problem; Cancel posts nothing", async () => {
+  let release;
+  const t = await show({ appsList: list(dated({ problems: [LOST] })), answer: false, postHold: new Promise((r) => { release = r; }), postReply: { app: dated() } });
+  btn(cardOf(t, "cost-watch"), "Allow it without the limit").click();
+  await tick();
+  assert.strictEqual(t.box.asked[0].title, "Allow cost-watch without the limit?");
+  assert.deepStrictEqual(t.box.posts, []);
+  t.box.answer = true;
+  btn(cardOf(t, "cost-watch"), "Allow it without the limit").click();
+  await tick();
+  const b = btn(cardOf(t, "cost-watch"), "Allowing…");
+  assert.deepStrictEqual([b.disabled, b.getAttribute("aria-busy")], [true, "true"]);
+  release();
+  await tick();
+  assert.deepStrictEqual(postsOf(t).map((p) => [p[0], JSON.parse(p[4])]), [["/api/projects/infra-prod/apps/cost-watch/accept-not-narrowed", { request_id: "0123456789abcdef", needs_hash: "nh-1", power_digest: "pd-wide" }]]);
+  assert.ok(btn(cardOf(t, "cost-watch"), "Run now (3 left today)"), "the card it got back runs again");
+});
+
+test("a lost limit that cannot be accepted now has the server's words and no press", async () => {
+  const t = await show({ appsList: list(dated({ problems: [Object.assign({}, LOST, { fix: undefined, power_digest: undefined })] })) });
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-problem"), [LOST.text]);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Allow it without the limit"), undefined);
 });
 
 // ---- refresh -----------------------------------------------------------------------------------------------------------------------------

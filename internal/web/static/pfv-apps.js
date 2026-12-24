@@ -39,11 +39,12 @@ let pfappWatchUntil = 0;
 // What the person is doing on the cards: busy (app -> the POST in flight), errs (app -> the last refusal's words), approve (the open
 // Approve panel: {app, run, act, lines, see}, act the Approve action it was opened with, lines null while the trial is read, see whether its list is open), sso (profile -> the
 // sign-in flow's state for ssoFlowNodes), ssoRun (profile -> {off}, its watch; off ends it), warns (app -> what a change that worked could not
-// do), see (the apps whose list is open), waits (app -> the run or trial that waits for a sign-in, appsWaitNew).
+// do), see (the apps whose list is open), waits (app -> the run or trial that waits for a sign-in, appsWaitNew), unatt (the connections whose
+// running without a sign-in was read).
 // kept: the button that had the keyboard and is off while its POST is out (its data-k): it has it again when it is back.
-const pfappUI = { kept: "", busy: {}, errs: {}, warns: {}, approve: null, see: new Set(), waits: new Map(), sso: new Map(), ssoRun: new Map(), ssoStarting: new Set(), ssoTimers: new Set() };
+const pfappUI = { kept: "", busy: {}, errs: {}, warns: {}, approve: null, see: new Set(), waits: new Map(), sso: new Map(), ssoRun: new Map(), ssoStarting: new Set(), ssoTimers: new Set(), unatt: new Set() };
 // What a pressed button says while its POST is out: an AWS sign-in can be renewed first, which takes a while.
-const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…" };
+const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…", "accept-not-narrowed": "Allowing…" };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
 // renew(card, done) the renew dialog, runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
 const pfappHooks = {};
@@ -80,6 +81,7 @@ function pfappReset(name) {
   pfappUI.warns = {};
   pfappUI.approve = null;
   pfappUI.see.clear();
+  pfappUI.unatt.clear();
   pfappUI.waits.clear();
   pfappUI.sso.clear();
   pfappUI.ssoRun.clear();
@@ -129,6 +131,7 @@ async function pfappReload(name) {
   await pfappLoadCatalog();
   if (seq !== pfappSeq || pfappState.name !== name) return;
   pfappState.list = list && typeof list === "object" ? list : { apps: [] };
+  pfappAskUnattended();
   // The block may have come or gone (pfvRefresh draws the page again only then); the cards are painted in place.
   if (pfappDesk() && typeof pfvRefresh === "function") pfvRefresh();
   pfappRepaint();
@@ -151,6 +154,25 @@ function pfappLate(project, app, msg) {
 // pfappReadOnly: the project's apps can be looked at but not changed (the list's read_only), for the run page, whose card does not say it.
 function pfappReadOnly(project) {
   return pfappState.name === project && !!pfappState.list && pfappState.list.read_only === true;
+}
+
+// pfappAskUnattended: a card that tells of a run missed for a sign-in can offer to run without one: how its connection stands is read once
+// while this project is held (unattended.js keeps the answer).
+function pfappAskUnattended() {
+  if (typeof unattRead !== "function") return;
+  for (const c of pfappState.list && Array.isArray(pfappState.list.apps) ? pfappState.list.apps : []) {
+    const conn = c && c.missed && typeof c.missed.connection === "string" ? c.missed.connection : "";
+    if (conn === "" || pfappUI.unatt.has(conn)) continue;
+    pfappUI.unatt.add(conn);
+    unattRead(conn).then(pfappRepaint);
+  }
+}
+
+// pfappOffers: what the card's missed line offers, for the connections that are known by now.
+function pfappOffers(c) {
+  const conn = c && c.missed && typeof c.missed === "object" ? c.missed.connection : "";
+  const v = typeof unattViews !== "undefined" ? unattViews.get(conn) : null;
+  return v ? { [conn]: unattOffer(v) } : null;
 }
 
 // pfappOnScreen: the project's apps are on screen: its desktop page, or the editor of it (the phone's, and the desktop's legacy one), in a tab
@@ -287,7 +309,7 @@ function pfappNotOn(a) {
 // pfappCard: one app's card: name, state chip and version; its words; the lines; the sign-in line; a line per problem with its one fix;
 // the one run button of its state; the Approve panel when open; the last refusal.
 function pfappCard(c, m, phone) {
-  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now(), readOnly: m.readOnly });
+  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now(), readOnly: m.readOnly, unattended: pfappOffers(c) });
   const busy = !!pfappUI.busy[v.app];
   const el = pfvMk("div", "pfapp-app card-row");
   el.dataset.app = v.app;
@@ -297,7 +319,8 @@ function pfappCard(c, m, phone) {
   el.append(head);
   if (v.summary) el.append(pfvMk("p", "pfapp-sum t-sm muted", v.summary));
   if (v.stateText) el.append(pfvMk("p", "pfapp-state t-sm", v.stateText));
-  const waiting = pfappUI.waits.get(v.app) || null;
+  // An app that signs in as its own role waits for nobody's sign-in.
+  const waiting = v.own ? null : pfappUI.waits.get(v.app) || null;
   const flow = waiting ? pfappUI.sso.get(waiting.profile) || null : null;
   const wait = appsWaitView(waiting, flow);
   // While a run waits for its sign-in its button is not offered again, except where the page cannot follow the sign-in: there it is the way on.
@@ -406,7 +429,15 @@ function pfappLineNodes(c, v, l, busy, held) {
   const calm = ["next", "last", "findings", "budget"].includes(l.kind);
   const line = pfvMk("p", "pfapp-line pfapp-k-" + l.kind + " t-sm" + (calm ? " muted" : l.kind === "approval" ? "" : " pfapp-warn"), l.text);
   const out = [line];
+  // Beside a run that was missed: a way to need no sign-in at all.
+  if (l.offer && l.offer.text) out.push(pfvMk("p", "pfapp-note t-sm muted", l.offer.text));
   const a = l.button;
+  if (a && a.id === "run" && !held) line.append(" ", pfappActButton(c, a, busy));
+  if (l.offer && l.offer.button && typeof unattOpen === "function") {
+    const b = pfappBtn(l.offer.button.label, "btn btn-ghost btn-sm", () => unattOpen(l.offer.button.connection), "unattended");
+    b.setAttribute("aria-label", "Let " + v.app + " run without me");
+    line.append(" ", b);
+  }
   if (!a) return out;
   if (a.id === "see") {
     const open = pfappUI.see.has(v.app);
@@ -419,7 +450,7 @@ function pfappLineNodes(c, v, l, busy, held) {
     if (!a.off) b.disabled = busy;
     line.append(" ", b);
     if (a.off && a.why) out.push(pfvMk("p", "pfapp-note t-sm muted", a.why));
-  } else if (!held) line.append(" ", pfappActButton(c, a, busy));
+  }
   return out;
 }
 
@@ -520,9 +551,14 @@ function pfappFixButton(c, p, phone, busy) {
     case "raise":
       go = () => pfappRaise(c, f);
       break;
+    case "widen":
+      go = () => pfappWiden(c, f);
+      break;
   }
   if (!go) return null;
-  const b = pfappBtn(f.label, "btn btn-sm", go, "fix:" + p.kind);
+  const out = f.id === "widen" && pfappUI.busy[c.app] === "accept-not-narrowed";
+  const b = pfappBtn(out ? PFAPP_BUSY["accept-not-narrowed"] : f.label, "btn btn-sm", go, "fix:" + p.kind);
+  if (out) b.setAttribute("aria-busy", "true");
   b.disabled = busy;
   return b;
 }
@@ -738,6 +774,14 @@ async function pfappRaise(c, f) {
   });
   if (!ok) return;
   pfappPost(c, "ceiling", { month: f.month, usd: f.usd });
+}
+
+// pfappWiden: AWS no longer limits the connection to the app's reads: the app may go on without the limit, after a second question. It posts
+// the request, the hash and the power that the problem on screen names.
+async function pfappWiden(c, f) {
+  if (pfappUI.busy[c.app]) return;
+  if (!(await askConfirm(appsWidenAsk(c, f.connection)))) return;
+  pfappPost(c, "accept-not-narrowed", f.body);
 }
 
 // --- sign-in (credentials.js's SSO flow, as spawnpanel.js uses it) ----------------------------------------------------------------------
