@@ -336,6 +336,20 @@ test("policyRow: a hold says what the box holds back and why", () => {
   assert.ok(g.v.endsWith("project removed or no longer boxed: only the binding's own hosts apply"), g.v);
 });
 
+// #485: a Host session has no box that left things out, and its Library entries read in New session's words.
+test("a Host session's Library entries in the toast and the rail", () => {
+  const d = (kind, name, code, reason) => ({ kind, name, entry: name, code, reason: reason || "" });
+  const drops = [d("mcp", "grafana", "needs_box"), d("plugin", "deploy", "needs_box"), d("skill", "a", "acts_alone", "hooks"), d("skill", "b", "copy_changed")];
+  assert.strictEqual(toastDropsSuffix(drops, "host"), " \u00b7 not loaded 2: a, b");
+  assert.strictEqual(toastDropsSuffix(drops.slice(0, 2), "host"), "");
+  assert.strictEqual(toastDropsSuffix(drops.slice(2, 3), "box"), " \u00b7 box left out 1: a");
+  const own = { kind: "mcp", name: "jira", reason: "command jira was not found on this session's PATH" };
+  assert.deepStrictEqual(dropsRow({ id: "s1", runtime: "host", bundle_drops: [own, ...drops] }), { k: "left out", wrap: true, v:
+    "jira \u2014 command jira was not found on this session's PATH; " +
+    "a \u2014 it can run commands without the agent deciding to (hooks). Start in a box to use it; " +
+    "b \u2014 its stored copy changed. Remove it and add it again; Box sessions only: grafana, deploy" });
+});
+
 // bundle_drops: what the config bundle left out of a box. The toast is a glance,
 // so it names at most three; the rail has room, so it names all of them but
 // groups by reason rather than repeating one long reason per key.

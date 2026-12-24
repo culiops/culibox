@@ -1432,7 +1432,7 @@ func contains(ss []string, s string) bool {
 // sessionBaseEnv is baseEnv without the Claude session markers and the daemon's
 // secrets: what every session starts from.
 func (l *AgentLauncher) sessionBaseEnv(policy string) map[string]string {
-	env := l.baseEnv(policy)
+	env := baseEnv(policy)
 	l.mu.RLock()
 	daemonSecrets := l.daemonSecretEnv
 	l.mu.RUnlock()
@@ -1444,7 +1444,7 @@ func (l *AgentLauncher) sessionBaseEnv(policy string) map[string]string {
 	return env
 }
 
-func (l *AgentLauncher) baseEnv(policy string) map[string]string {
+func baseEnv(policy string) map[string]string {
 	if policy == config.BaseInherit {
 		out := map[string]string{}
 		for _, kv := range os.Environ() {

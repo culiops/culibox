@@ -9,7 +9,7 @@
 // Inputs, all optional so a half-loaded view still renders:
 //   session  the list entry (Info): runtime, cwd, created, account, aws /
 //            aws_connections, github, tokens, bundle_drops, clone, context_paths,
-//            clone_of
+//            clone_of, library_skills (Host only)
 //   aws      GET .../aws (null on 204: no binding), with `approvals` for a
 //            browser session; ABSENT approvals mean unavailable, not none
 //   egress   GET .../egress (an unbound box); the /aws reply carries its own
@@ -260,6 +260,16 @@ const ACC_TOOL_ARCH_LINE = "not available for this computer's processor";
 const ACC_TOOL_CAP_LINE = "a box can take at most 32 tool folders";
 const ACC_TOOL_SHADOW_LINE = "a program of the same name is used";
 
+// #485: why a Library entry is left out. `reason` is the server's: what lets a skill act alone, or where the skills are turned off.
+const ACC_COPY_CHANGED_LINE = "its stored copy changed. Remove it and add it again";
+const ACC_ACTS_ALONE_LINE = (why) => "it can run commands without the agent deciding to" + (why ? " (" + why + ")" : "") + ". Start in a box to use it";
+const ACC_NEEDS_BOX_LINE = "works in box sessions only";
+const ACC_AGENT_NO_SKILLS_LINE = "this agent cannot take Library skills";
+const ACC_TURNED_OFF_LINE = (where) => "turned off in " + (where || "the agent's settings");
+const ACC_COPY_FAILED_LINE = "CuliBox could not make its copy. Try again; the log has the cause";
+// Two or more entries that only a box takes are one line, not one each.
+const ACC_BOX_ONLY_LINE = (names) => "Box sessions only: " + names.join(", ");
+
 // accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
 const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
 
@@ -288,6 +298,12 @@ function mcpLineText(it, listed) {
     case "pipe_cap": return name + " \u2014 " + ACC_PIPE_CAP_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
+    case "copy_changed": return name + " \u2014 " + ACC_COPY_CHANGED_LINE;
+    case "acts_alone": return name + " \u2014 " + ACC_ACTS_ALONE_LINE(it.reason);
+    case "needs_box": return name + " \u2014 " + ACC_NEEDS_BOX_LINE;
+    case "agent_no_skills": return name + " \u2014 " + ACC_AGENT_NO_SKILLS_LINE;
+    case "turned_off": return name + " \u2014 " + ACC_TURNED_OFF_LINE(it.reason);
+    case "copy_failed": return name + " \u2014 " + ACC_COPY_FAILED_LINE;
     case "tool_missing": return name + " \u2014 " + ACC_TOOL_MISSING_LINE;
     case "tool_failed": return name + " \u2014 " + ACC_TOOL_FAILED_LINE;
     case "tool_arch": return name + " \u2014 " + ACC_TOOL_ARCH_LINE;
@@ -351,6 +367,28 @@ function mcpLeftOutLines(items, p, project) {
     note = qualifies ? String(project || "") + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
   }
   return { lines, note };
+}
+
+// accHostLibraryLeft: what a Host session does not get of the project's Library (#485), for New session and the Access tab alike.
+// items: the preview's left_out, or a session's Library drops. -> { lines, skills, entries }: lines as accMCPLines draws them, one per
+// item, except that two or more box-only entries share one; skills and entries count what the lines say, for the summary.
+function accHostLibraryLeft(items) {
+  const coded = (Array.isArray(items) ? items : []).filter((d) => d && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "");
+  const boxOnly = [...new Set(coded.filter((d) => d.code === "needs_box").map((d) => d.name))];
+  const rest = coded.filter((d) => d.code !== "needs_box");
+  const said = mcpLeftOutLines(rest.map((d) => Object.assign({}, d, { kind: undefined })), null, "");
+  const lines = said ? said.lines : [];
+  if (boxOnly.length) {
+    const text = boxOnly.length === 1 ? mcpLineText({ name: boxOnly[0], code: "needs_box" }, false) : ACC_BOX_ONLY_LINE(boxOnly);
+    lines.push({ name: "needs_box", code: "needs_box", text, allow: false });
+  }
+  const skills = rest.filter((d) => d.kind === "skill").length;
+  return { lines, skills, entries: rest.length - skills + boxOnly.length };
+}
+
+// entryLeftOutWord: the amber phrase for the N other Library entries a Host session left out, beside skillLeftOutWord's.
+function entryLeftOutWord(n) {
+  return n === 1 ? "1 library entry left out" : n + " library entries left out";
 }
 
 // accDep: a function defined by another page script (a global in the browser),
@@ -603,7 +641,16 @@ function accessModel(o) {
     : { mode: "", allowed: 0, denied: 0 };
   // A box session's coded MCP drops are lines of their own (#409); dropsRow keeps the rest as its text.
   const mcp = tier === "box" ? mcpLeftOutLines(s.bundle_drops, meta.profile, s.agent) : null;
-  const drops = accDep("dropsRow", "./steerrail.js")(s, { skipCoded: mcp !== null });
+  // #485: on Host, the Library's skills by their call names, and its drops (the ones that name their entry) as lines of their own,
+  // out of the box's left-out row.
+  const fromLibrary = (d) => tier === "host" && !!d && typeof d.entry === "string" && d.entry !== "" && typeof d.code === "string" && d.code !== "";
+  const allDrops = Array.isArray(s.bundle_drops) ? s.bundle_drops : [];
+  const calls = (tier === "host" && Array.isArray(s.library_skills) ? s.library_skills : [])
+    .map((k) => (k && (k.call || k.name) ? String(k.call || k.name) : "")).filter(Boolean);
+  const libLeft = accHostLibraryLeft(allDrops.filter(fromLibrary)).lines;
+  const library = calls.length || libLeft.length ? { skills: calls, lines: libLeft } : null;
+  const unsaid = libLeft.length ? Object.assign({}, s, { bundle_drops: allDrops.filter((d) => !fromLibrary(d)) }) : s;
+  const drops = accDep("dropsRow", "./steerrail.js")(unsaid, { skipCoded: mcp !== null });
   const shadowed = accDep("shadowRow", "./steerrail.js")(s);
   const locked = accDep("lockedRow", "./steerrail.js")(s);
   const guard = accDep("guardRow", "./steerrail.js")(s);
@@ -627,6 +674,7 @@ function accessModel(o) {
     // the model so the view's repaint key sees it); bringHome says the view may offer "Bring work home now" (the profile route, fast-forward only).
     clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
     mcp,
+    library,
     dropped: drops || null,
     shadowed: shadowed || null,
     hostDropped: hostDropped || null,
@@ -754,5 +802,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, notCarriedLines, notCarriedSum, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, accHostLibraryLeft, entryLeftOutWord, notCarriedLines, notCarriedSum, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }

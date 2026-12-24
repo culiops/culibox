@@ -33,6 +33,7 @@ type fakeLibrary struct {
 	entries    []library.Entry
 	versions   map[string]string // skill name -> version folder
 	sessions   library.Sessions
+	host       library.HostSessions
 	launchers  []string
 	bound      [][]config.StaticToken
 	brokers    []bool               // what each Resolve was told about the broker
@@ -67,6 +68,12 @@ func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, la
 }
 
 func (f *fakeLibrary) Sessions() library.Sessions { return f.sessions }
+
+func (f *fakeLibrary) HostSessions() library.HostSessions { return f.host }
+
+// Entries and TokenEntries make it say what an entry is, as the real hooks do.
+func (f *fakeLibrary) Entries() []library.Entry           { return slices.Clone(f.entries) }
+func (f *fakeLibrary) TokenEntries() []config.StaticToken { return slices.Clone(f.tokens) }
 
 // libLauncher is mcpLauncher with the profile's Library picks, and a Build
 // that ends the options with "--" before a first message, as the real one does.

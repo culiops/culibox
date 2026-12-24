@@ -222,15 +222,21 @@ function dropLabel(d) {
 // runs. It has a row of its own (shadowRow) and the toast does not count it.
 const dropIsShadow = (d) => !!d && d.code === "tool_shadow";
 
-// toastDropsSuffix: the spawn toast's tail for a boxed session whose config
-// bundle left things out (Info.bundle_drops). A toast is a glance, so it names
+// dropIsHostLibrary: a Library entry a Host session goes without (#485): it carries its entry and a code.
+const dropIsHostLibrary = (s, d) => !!s && s.runtime === "host" && !!d && typeof d.code === "string" && d.code !== "" && typeof d.entry === "string" && d.entry !== "";
+
+// toastDropsSuffix: the spawn toast's tail for a session that went without
+// things (Info.bundle_drops). A toast is a glance, so it names
 // at most three and then an ellipsis; the rail has the full list. Absent or
-// empty is "", so a clean spawn reads exactly as it did.
-function toastDropsSuffix(all) {
-  const drops = (all || []).filter((d) => !dropIsShadow(d));
+// empty is "", so a clean spawn reads exactly as it did. On Host no box left them
+// out, and the entries that only a box takes are the same at every start: New
+// session has just said them, so the toast does not.
+function toastDropsSuffix(all, runtime) {
+  const host = runtime === "host";
+  const drops = (all || []).filter((d) => !dropIsShadow(d) && !(host && d && d.code === "needs_box"));
   if (!drops.length) return "";
   const names = drops.slice(0, 3).map(dropLabel);
-  return " \u00b7 box left out " + drops.length + ": " + names.join(", ") + (drops.length > 3 ? ", \u2026" : "");
+  return (host ? " \u00b7 not loaded " : " \u00b7 box left out ") + drops.length + ": " + names.join(", ") + (drops.length > 3 ? ", \u2026" : "");
 }
 
 // dropsRow: the rail's "left out" row. Drops are grouped by kind + reason in
@@ -247,8 +253,11 @@ function dropsRow(s, opts) {
   // is no MCP server and has no Allow: skipCoded does not skip it, and it never opens the Access link below.
   const isEntryCoded = (d) => !!d && ["skill", "folder", "tool"].includes(d.kind) && typeof d.code === "string" && d.code !== "";
   const nameless = (d) => (isCoded(d) || isEntryCoded(d)) && (typeof d.name !== "string" || d.name === "");
-  const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
-  if (!drops.length) return null;
+  // A Host session's Library entries read as New session and the Access tab say them, one line for all that only a box takes.
+  const ofHost = all.filter((d) => dropIsHostLibrary(s, d));
+  const hostLines = ofHost.length ? (typeof accHostLibraryLeft === "function" ? accHostLibraryLeft : require("./accessmodel.js").accHostLibraryLeft)(ofHost).lines.map((l) => l.text) : [];
+  const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d) && !ofHost.includes(d));
+  if (!drops.length && !hostLines.length) return null;
   // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
   // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
   const am = typeof mcpLineText === "function" ? { mcpLineText, accListed, accPluginServer: typeof accPluginServer === "function" ? accPluginServer : () => "" } : require("./accessmodel.js");
@@ -274,7 +283,7 @@ function dropsRow(s, opts) {
     if (!groups.has(key)) groups.set(key, { reason: d.reason, labels: [] });
     groups.get(key).labels.push(dropLabel(d));
   }
-  const v = [...groups.values()].map((g) => (g.line !== undefined ? g.line : g.labels.join(", ") + " \u2014 " + g.reason)).join("; ");
+  const v = [...groups.values()].map((g) => (g.line !== undefined ? g.line : g.labels.join(", ") + " \u2014 " + g.reason)).concat(hostLines).join("; ");
   const row = { k: "left out", v, wrap: true };
   // The row ends with a link to the Access tab, where the same servers are lines with Allow (#424). Only when it draws coded lines.
   if (coded > 0 && s.id) row.home = { label: "Open Access", state: "mcp", ctx: { sid: s.id } };

@@ -264,7 +264,7 @@ test("View on a plugin row shows its plugin.json from the stored copy; Remove as
 
 test("the Library page lead line names plugins (P35)", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
-  assert.strictEqual(settingsHeadSpec("library", {}).desc, "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.");
+  assert.strictEqual(settingsHeadSpec("library", {}).desc, "MCP servers, skills, plugins and programs for your agent. Each project turns on the ones it needs. On Host, only skills load.");
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------

@@ -172,7 +172,9 @@ func TestSpawnHostTierIgnoresTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.m.Kill(s.ID) })
-	if asked, _, _ := st.counts(); asked != 0 || len(s.Info().BundleDrops) != 0 {
+	// It is not read, and the session says that it works in a box only (#485).
+	want := []bundle.Drop{hostDrop("tool", "tofu", bundle.CodeNeedsBox, "")}
+	if asked, _, _ := st.counts(); asked != 0 || !slices.Equal(s.Info().BundleDrops, want) {
 		t.Errorf("a host spawn asked %d times, says %v", asked, s.Info().BundleDrops)
 	}
 }

@@ -25,6 +25,9 @@ function pfvDep(name, file) {
 const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 // Q2: the Library block when nothing is turned on (rule R12: the one place this word lives).
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
+// #485: a Host project's Library block: the line it always shows, and what stands beside every kind but Skills.
+const PFV_LIB_HOST_RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+const PFV_LIB_BOX_SESSIONS = "box sessions only";
 // P1: the Library block's read-view row for plugins, after the MCP and Skills rows.
 const PFV_LIB_PLUGINS = "Plugins";
 // The Desk button block's help line (Desk's page only); its control is desk.js'.
@@ -637,7 +640,7 @@ function pfvLibDraft(view, doc, chosen) {
   };
 }
 
-// pfvLibraryBlock: the Library block (design section 5), a box project's only. x.library is {entries, tokens}: the library's
+// pfvLibraryBlock: the Library block (design section 5). x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
 // the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, Plugins, Program
 // folders, then Tools, a kind with none left out; on the MCP row (the Skills row when no MCP server is on) the count of MCP and skill picks
@@ -645,10 +648,13 @@ function pfvLibDraft(view, doc, chosen) {
 // tool's counts are their own, under their rows; a folder that is gone from this machine and a tool a box cannot
 // get (librarytools.js libtNeedsAttention) need attention.
 // Nothing on is one line, PFV_LIB_NOTHING_ON.
+// On Host (#485) only skills load: the block carries `risk` (PFV_LIB_HOST_RISK), every other row a `note` (PFV_LIB_BOX_SESSIONS) and no
+// count, as nothing of it is going to load.
 function pfvLibraryBlock(x, view, doc, edit) {
   const lib = x.library && typeof x.library === "object" ? x.library : null;
   if (!lib) return null;
   const picks = pfvLibPicks(doc.library);
+  const host = pfvTierOf(view, doc) === "host";
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
   const tokens = Array.isArray(lib.tokens) ? lib.tokens : [];
   const problems = pfvDep("libProblems", "./librarymodel.js");
@@ -656,6 +662,7 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const names = (kind) => picks.filter((p) => p.kind === kind).map((p) => p.name);
   // A pick counts when the library lacks its entry (entries known: a list not read yet counts nothing) or when libProblems says it cannot load.
   const needs = (p) => {
+    if (host && p.kind !== "skill") return false;
     const e = entries.find((q) => q && q.kind === p.kind && q.name === p.name);
     if (!e) return entries.length > 0;
     if (p.kind === "folder") return e.programs < 0;
@@ -667,14 +674,14 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const pluginAttn = picks.filter((p) => p.kind === "plugin" && needs(p)).length;
   const folderAttn = picks.filter((p) => p.kind === "folder" && needs(p)).length;
   const toolAttn = picks.filter((p) => p.kind === "tool" && needs(p)).length;
-  // The count sits under the MCP names, or under the Skills when no MCP server is on.
+  // The count sits under the MCP names, or under the Skills when no MCP server is on (on Host it is the Skills' own).
   const rows = [];
   // An MCP pick that chose tokens reads "sentry: sentry-prod (PROD), sentry-staging". Their commas are the names' own, so the picks are
   // told apart by "; " as soon as one of them lists tokens.
   const prod = new Set(tokens.filter((t) => t && t.prod === true).map((t) => t.name));
   const mcpWords = picks.filter((p) => p.kind === "mcp").map((p) => (p.tokens ? p.name + ": " + p.tokens.map((n) => n + (prod.has(n) ? " (PROD)" : "")).join(", ") : p.name));
-  if (names("mcp").length) rows.push({ kind: "MCP", line: mcpWords.join(picks.some((p) => p.kind === "mcp" && p.tokens) ? "; " : ", "), attn: attention(attn) });
-  if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length ? "" : attention(attn) });
+  if (names("mcp").length) rows.push({ kind: "MCP", line: mcpWords.join(picks.some((p) => p.kind === "mcp" && p.tokens) ? "; " : ", "), attn: host ? "" : attention(attn) });
+  if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length && !host ? "" : attention(attn) });
   if (names("plugin").length) rows.push({ kind: PFV_LIB_PLUGINS, line: names("plugin").join(", "), attn: attention(pluginAttn) });
   if (names("folder").length) {
     const title = typeof LIBF_KIND === "string" ? LIBF_KIND : require("./libraryfolders.js").LIBF_KIND;
@@ -684,7 +691,11 @@ function pfvLibraryBlock(x, view, doc, edit) {
     const title = typeof LIBT_KIND === "string" ? LIBT_KIND : require("./librarytools.js").LIBT_KIND;
     rows.push({ kind: title, line: names("tool").join(", "), attn: attention(toolAttn) });
   }
-  return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
+  const block = { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
+  if (!host) return block;
+  block.risk = PFV_LIB_HOST_RISK;
+  for (const r of rows) if (r.kind !== "Skills") r.note = PFV_LIB_BOX_SESSIONS;
+  return block;
 }
 
 // pfvReadView: the project page (spec §8), as data.
@@ -712,8 +723,8 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
-//   blocks  [folder, deskbtn, came, access, library, apps, saved, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
-//           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
+//   blocks  [folder, deskbtn, came, access, library, apps, saved, login, more], each {id, label, lines, rows, edit, add, count, note}; library only
+//           given x.library (pfvLibraryBlock: on Host with its risk line); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
 //     deskbtn only for Desk: what the Desk button starts (desk.js dkOneClickSlot draws the choice); lines: [its help]
@@ -776,7 +787,7 @@ function pfvReadView(o) {
     : { id: "login", label: "Claude login", edit: false, add: "", lines: ["Not used: " + (a.bin || "this agent") + " does not sign in to Claude"], rows: [], count: 0, note: "" };
 
   const moreRows = pfvMoreRows(view, doc, a, x);
-  const library = tier === "box" ? pfvLibraryBlock(x, view, doc, edit) : null;
+  const library = pfvLibraryBlock(x, view, doc, edit);
   // The Apps block (pfv-apps.js, apps phase 1): read-only here (R18), every project whatever its runtime (app steps always run in boxes),
   // and only when x.apps says there is something to show (an app of the project, a catalog app, or apps that cannot be read).
   const apps = x.apps && typeof x.apps === "object" && x.apps.show === true
@@ -806,6 +817,6 @@ function pfvReadView(o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
-    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
+    pfvRefusedWithoutBox, pfvDaemonRefuses, PFV_LIB_HOST_RISK, PFV_LIB_BOX_SESSIONS, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
   };
 }

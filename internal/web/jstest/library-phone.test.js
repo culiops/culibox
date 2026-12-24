@@ -113,7 +113,7 @@ const tickRow = (p, name, on) => {
 
 test("the Library block follows Websites in the phone editor's markup, with the label span and the list (the Apps block, F2, after it)", () => {
   const ped = HTML.slice(HTML.indexOf('<div class="ped">'), HTML.indexOf('<div class="dbd pad" id="settings"'));
-  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-apps-block" hidden>\s*<span class="flab">Apps<\/span>\s*<div id="pf-apps-list" class="pfapp-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
+  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<p class="tiny mut" id="pf-lib-host" hidden><\/p>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-apps-block" hidden>\s*<span class="flab">Apps<\/span>\s*<div id="pf-apps-list" class="pfapp-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
 });
 
 test("a saved project draws the P1 rows: MCP servers then Skills, the chip inline after the name, the problem line under it", async () => {
@@ -267,29 +267,69 @@ test("the problem lines follow the form: a token ticked in Tokens, or a website 
   assert.strictEqual(row(p, "grafana"), before);
 });
 
-test("a Host project keeps the block on, like Tokens and Websites; a tick saves it as Box, no picks stays Host", async () => {
+const RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+const hostNote = (p) => (p.$("pf-lib-host").hidden ? null : p.$("pf-lib-host").textContent);
+const seg = (p, value) => p.$("pf-runtime").querySelectorAll("button").find((b) => b.dataset.segvalue === value).click();
+const boxOf = (p, name) => row(p, name).querySelector("input");
+const heads = (p) => rows(p).filter((r) => r.startsWith("# "));
+
+test("a Host project keeps the block on: a skill is ticked and it stays Host (#485)", async () => {
   const p = page();
   p.open("host");
   await p.flush();
-  const boxes = () => p.$("pf-lib-list").querySelectorAll("input");
-  assert.ok(boxes().length > 0);
-  assert.ok(boxes().every((b) => !b.disabled), "on for a Host project");
-  // The stored pick is a library entry: readForm sends Box, as it does for a token or a website.
-  assert.strictEqual(p.run("readForm()").runtime, "box");
-  tickRow(p, "pre-flight", false);
+  assert.strictEqual(p.run("readForm()").runtime, "host", "a library entry is no reason for a box");
+  tickRow(p, "terraform-review", true);
+  assert.strictEqual(p.run("readForm()").runtime, "host");
+  assert.deepStrictEqual(lib(p), [{ kind: "skill", name: "pre-flight" }, { kind: "skill", name: "terraform-review" }]);
+  assert.strictEqual(p.run('pfMovedLine(pfBoxReasons(readForm()))'), "");
+});
+
+test("phone on Host: the risk line, box sessions only groups that cannot be newly ticked; Box has neither", async () => {
+  const p = page();
+  p.open("host");
+  await p.flush();
+  assert.strictEqual(hostNote(p), RISK);
+  assert.deepStrictEqual(heads(p), ["# MCP servers (box sessions only)", "# Skills"]);
+  assert.deepStrictEqual(["grafana", "atlassian", "terraform-review", "pre-flight"].map((n) => boxOf(p, n).disabled), [true, true, false, false]);
+  seg(p, "box");
+  assert.strictEqual(hostNote(p), null);
+  assert.deepStrictEqual(heads(p), ["# MCP servers", "# Skills"]);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, false);
+  seg(p, "host");
+  assert.strictEqual(hostNote(p), RISK);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, true);
+});
+
+test("phone: Box to Host and back returns the same list, token choices included, with no tick lost to a disabled box", async () => {
+  const p = page();
+  p.open("work");
+  await p.flush();
+  const before = lib(p);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-main"] });
+  seg(p, "host");
+  assert.deepStrictEqual(lib(p), before);
+  assert.deepStrictEqual([boxOf(p, "grafana").checked, boxOf(p, "grafana").disabled], [true, false], "on, and can be unticked");
+  // Nothing of it loads on Host: no problem line, no token ticks.
+  assert.deepStrictEqual(rows(p).slice(0, 3), ["# MCP servers (box sessions only)", "[x] grafana", "[x] sentry"]);
+  assert.strictEqual(p.$("pf-lib-list").querySelectorAll(".pf-lib-tok").length, 0);
+  tickRow(p, "terraform-review", false);
+  assert.deepStrictEqual(lib(p), before.filter((q) => q.name !== "terraform-review"), "another entry's edit leaves the box picks as they were");
+  tickRow(p, "terraform-review", true);
+  seg(p, "box");
+  assert.deepStrictEqual(lib(p), before);
+});
+
+test("phone on Host: a stored box pick unticked can be ticked again, with its tokens; one not stored cannot", async () => {
+  const stored = Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { library: [{ kind: "mcp", name: "grafana", tokens: ["grafana-alt"] }] }) });
+  const p = page({ stored });
+  p.open("host");
+  await p.flush();
+  tickRow(p, "grafana", false);
   assert.strictEqual(lib(p), undefined);
-  assert.strictEqual(p.run("readForm()").runtime, "host", "no picks: Host stays Host");
-  tickRow(p, "atlassian", true);
-  assert.strictEqual(p.run("readForm()").runtime, "box", "a tick moves a Host project to Box on save");
-  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "atlassian" }]);
-  // The same for a Host project that held nothing.
-  const q = page({ stored: Object.assign({}, STORED, { bare: Object.assign({}, STORED.bare, { runtime: "host" }) }) });
-  q.open("bare");
-  await q.flush();
-  assert.strictEqual(q.run("readForm()").runtime, "host");
-  tickRow(q, "pre-flight", true);
-  assert.strictEqual(q.run("readForm()").runtime, "box");
-  assert.match(q.run('pfMovedLine(pfBoxReasons(readForm()))'), /^New session now opens on Box, because this project has library entries\./);
+  assert.strictEqual(boxOf(p, "grafana").disabled, false);
+  tickRow(p, "grafana", true);
+  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "grafana", tokens: ["grafana-alt"] }]);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, true);
 });
 
 test("a locked project (a built-in template) has the block disabled, the picks kept", async () => {

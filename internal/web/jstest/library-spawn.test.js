@@ -811,3 +811,132 @@ test("N3 is drawn only while the box is closed: hidden when it opens, shown agai
   // The other parts are drawn as before, outside the span.
   assert.ok(open.btn.children.some((c) => c.textContent === "2 MCP servers left out"));
 });
+
+// ---- #485: Library skills on Host --------------------------------------------------------------------------------------------------
+// GET /api/profiles/<name>/library?tier=host answers {mcp: [], skills, skill_calls, left_out}. The page draws each skill by the call
+// name the server gives it, and every left-out entry with its words.
+const HOST_PICKS = [{ kind: "skill", name: "pdf" }, { kind: "mcp", name: "grafana" }, { kind: "tool", name: "kubectl" }];
+const HOST_PROJECT = Object.assign({}, PROFILE, { runtime: "host", runtime_asked: "host", library: HOST_PICKS });
+const HOST_REPLY = {
+  mcp: [], skills: ["pdf", "docx"], skill_calls: { pdf: "/lib-x:pdf", docx: "/lib-x:docx" },
+  left_out: [
+    { name: "x", entry: "x", kind: "skill", code: "acts_alone", reason: "hooks" },
+    { name: "grafana", entry: "grafana", kind: "mcp", code: "needs_box" },
+    { name: "deploy", entry: "deploy", kind: "plugin", code: "needs_box" },
+    { name: "kubectl", entry: "kubectl", kind: "tool", code: "needs_box" },
+  ],
+};
+const HOST_LINES = [
+  "x \u2014 it can run commands without the agent deciding to (hooks). Start in a box to use it",
+  "Box sessions only: grafana, deploy, kubectl",
+];
+const hostLib = (over) => Object.assign({ tier: "host" }, HOST_REPLY, over || {});
+const hostInput = (over) => input(Object.assign({ tier: "host", profile: HOST_PROJECT, mcpRows: null, library: hostLib() }, over || {}));
+const linesOf = (r) => JSON.parse(JSON.stringify(r.libLines.lines.map((l) => l.text)));
+
+test("#485: on Host the Library row lists each skill by its call name, then what was left out; box-only entries are one line", () => {
+  const rows = reachRows(hostInput());
+  const ids = rows.map((r) => r.id);
+  assert.strictEqual(ids[ids.indexOf("websites") + 1], "library");
+  const lib = row(rows, "library");
+  assert.strictEqual(lib.v, "Skills /lib-x:pdf, /lib-x:docx");
+  assert.deepStrictEqual(linesOf(lib), HOST_LINES);
+  assert.deepStrictEqual(lib.libLines.lines.map((l) => l.allow), [false, false]);
+  assert.strictEqual(row(rows, "mcp"), undefined, "Host has no MCP row: a left-out entry is said under Library");
+  const parts = reachSummary(hostInput());
+  assert.deepStrictEqual(parts.slice(-3).map((p) => [p.t, p.tone]), [["library: 2 skills", undefined], ["1 skill left out", "warn"], ["3 library entries left out", "warn"]]);
+});
+
+test("#485: a skill with no call name is shown by its name; only left-out entries still make the row", () => {
+  assert.strictEqual(row(reachRows(hostInput({ library: hostLib({ skill_calls: {}, left_out: [] }) })), "library").v, "Skills pdf, docx");
+  const only = hostInput({ library: hostLib({ skills: [], skill_calls: {}, left_out: [HOST_REPLY.left_out[1]] }) });
+  const lib = row(reachRows(only), "library");
+  assert.strictEqual(lib.v, "");
+  assert.deepStrictEqual(linesOf(lib), ["grafana \u2014 works in box sessions only"]);
+  assert.strictEqual(reachSummary(only).slice(-1)[0].t, "1 library entry left out");
+});
+
+test("#485: a Box answer is never drawn for Host, nor a Host answer for Box", () => {
+  const boxAnswerOnHost = hostInput({ library: LIB });
+  assert.strictEqual(row(reachRows(boxAnswerOnHost), "library"), undefined);
+  assert.ok(!text(reachSummary(boxAnswerOnHost)).includes("library"));
+  const hostAnswerOnBox = input({ mcpRows: null, library: hostLib() });
+  assert.strictEqual(row(reachRows(hostAnswerOnBox), "library"), undefined);
+  assert.strictEqual(row(reachRows(hostAnswerOnBox), "mcp"), undefined);
+  assert.ok(!text(reachSummary(hostAnswerOnBox)).includes("library"));
+});
+
+test("#485: a failed or slow Host read says so only for a project with Library entries", () => {
+  for (const libraryState of ["waiting", "failed"]) {
+    const x = hostInput({ library: null, libraryState });
+    assert.strictEqual(row(reachRows(x), "library").tone, "muted", libraryState);
+    assert.strictEqual(reachSummary(x).filter((p) => p.tone === "muted").length, 1);
+    for (const library of [undefined, []]) {
+      const none = hostInput({ library: null, libraryState, profile: Object.assign({}, HOST_PROJECT, { library }) });
+      assert.strictEqual(row(reachRows(none), "library"), undefined);
+      assert.strictEqual(reachSummary(none).filter((p) => p.tone === "muted").length, 0);
+    }
+  }
+});
+
+test("#485: renderSpawnReach reads a Host project's preview with tier=host and draws it", async () => {
+  const replies = [];
+  const p = page(replies, { tier: "host", profile: HOST_PROJECT, today: TODAY });
+  p.ctx.renderSpawnReach();
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.calls, ["/api/profiles/infra-prod/library?tier=host"]);
+  replies[0].resolve(HOST_REPLY);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").v, "Skills /lib-x:pdf, /lib-x:docx");
+  assert.deepStrictEqual(linesOf(row(p.last().rows, "library")), HOST_LINES);
+  assert.strictEqual(row(p.last().rows, "mcp"), undefined);
+  p.ctx.account = "a b";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[1], "/api/profiles/infra-prod/library?account=a%20b&tier=host");
+});
+
+test("#485: a Host project with no Library entry asks nothing and looks as before, whatever an earlier read left behind", async () => {
+  const replies = [];
+  const p = page(replies, { tier: "host", profile: Object.assign({}, HOST_PROJECT, { library: [] }) });
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.calls, []);
+  assert.strictEqual(p.armed(), 0);
+  assert.strictEqual(row(p.last().rows, "library"), undefined);
+  p.ctx.tier = "box";
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("x"));
+  await tick();
+  replies[1].reject(new Error("x"));
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").tone, "muted", "the Box read failed");
+  p.ctx.tier = "host";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(row(p.last().rows, "library"), undefined);
+  assert.ok(!partsText(p).includes("library"), partsText(p));
+});
+
+test("#485: a switch of tier asks again, and a late answer of the other tier is dropped", async () => {
+  const replies = [];
+  const p = page(replies, { profile: HOST_PROJECT });
+  p.ctx.renderSpawnReach(); // Box
+  p.ctx.tier = "host";
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.calls, ["/api/profiles/infra-prod/library", "/api/profiles/infra-prod/library?tier=host"]);
+  replies[0].resolve(LIB);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library"), undefined, "the late Box answer is not drawn for Host");
+  replies[1].resolve(HOST_REPLY);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").v, "Skills /lib-x:pdf, /lib-x:docx");
+  p.ctx.tier = "box";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(row(p.last().rows, "library"), undefined, "the Host answer is not drawn for Box");
+  p.ctx.tier = "host";
+  p.ctx.renderSpawnReach(); // back to Host before the Box answer
+  replies[2].resolve(LIB);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library"), undefined);
+  replies[3].resolve(HOST_REPLY);
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").v, "Skills /lib-x:pdf, /lib-x:docx");
+});

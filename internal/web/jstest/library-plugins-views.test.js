@@ -289,12 +289,10 @@ test("a library with no plugin draws no Plugins group", async () => {
   assert.deepStrictEqual(byCls(block(t, "library"), "lib-grp").map((n) => n.textContent), ["MCP servers", "Skills"]);
 });
 
-test("switching to Host lists the plugin picks in the confirm's removals", () => {
-  const { pfvHostRemovals } = require("../static/profileedit.js");
-  const out = pfvHostRemovals(doc());
-  const lib = out.find((r) => /librar/i.test(r.kind));
-  assert.ok(lib, JSON.stringify(out));
-  assert.deepStrictEqual(lib.names, ["grafana", "pre-flight", "deploy-tools"]);
+test("switching to Host keeps the plugin picks and lists none of them as removed (#485)", () => {
+  const { pfvHostRemovals, pfvToHost } = require("../static/profileedit.js");
+  assert.deepStrictEqual(pfvHostRemovals(doc()).filter((r) => /librar/i.test(r.kind)), []);
+  assert.deepStrictEqual(pfvToHost(doc()).library, doc().library);
 });
 
 // --- PL1: the phone's project form -------------------------------------------------------------------------------------------

@@ -42,6 +42,9 @@ type LibraryHooks interface {
 	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string, tools map[string]library.MCPTool) library.SessionSet
 	// Sessions is where the per-session folders live.
 	Sessions() library.Sessions
+	// HostSessions is where a Host session's skills live: a folder of their own,
+	// which no box mounts.
+	HostSessions() library.HostSessions
 }
 
 // SetLibrary installs the Library hooks. Call once at boot. Without them (nil,
@@ -772,11 +775,14 @@ func (m *Manager) endLibrary(boxName, id string) {
 // CuliBox reaches for the box with a token (a bearer entry's grant, in MCP
 // order): the name and the host only, for the line "<name> through CuliBox".
 type LibraryPreview struct {
-	MCP     []LibraryPreviewMCP
-	Skills  []string
-	Plugins []string
-	LeftOut []bundle.Drop
-	Remote  []config.LibraryGrant
+	MCP    []LibraryPreviewMCP
+	Skills []string
+	// SkillCalls is what to type for each of Skills, by its name; only in the
+	// preview of a Host session (PreviewHostLibrary).
+	SkillCalls map[string]string
+	Plugins    []string
+	LeftOut    []bundle.Drop
+	Remote     []config.LibraryGrant
 	// PluginServers maps the name of each server a loaded plugin brings to that
 	// plugin. A row of MCP or LeftOut whose name is a key and whose entry is the
 	// value is the plugin's, not a stand-alone entry's.

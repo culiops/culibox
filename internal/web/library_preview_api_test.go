@@ -33,6 +33,41 @@ func libraryPreviewServer(t *testing.T, pv session.LibraryPreview, calls *[]stri
 		}}
 }
 
+// ?tier=host asks the Host previewer, and nothing about boxes is in the answer.
+func TestProfileLibraryPreviewOnHost(t *testing.T) {
+	var calls []string
+	s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
+	s.LibraryNotCarried = func(string) (library.NotCarriedCounts, bool) { return library.NotCarriedCounts{Skills: 1}, true }
+	s.LibraryHostPreview = func(acct account.Resolved, p config.AgentConfig) session.LibraryPreview {
+		calls = append(calls, "host|"+acct.Name+"|"+p.Name)
+		return session.LibraryPreview{Skills: []string{"pre-flight"}, SkillCalls: map[string]string{"pre-flight": "/x:pre-flight"}, LeftOut: []bundle.Drop{
+			bundle.HostDrop("mcp", "grafana", bundle.CodeNeedsBox, ""), bundle.HostDrop("skill", "a", bundle.CodeActsAlone, "hooks"),
+			bundle.HostDrop("skill", "b", bundle.CodeTurnedOff, "your settings.json"), bundle.HostDrop("skill", "c", bundle.CodeNotInLibrary, "words")}}
+	}
+	rec := mcpLeftOutGet(s, "lib/library?tier=host")
+	want := `{"mcp":[],"skills":["pre-flight"],"skill_calls":{"pre-flight":"/x:pre-flight"},"left_out":[` +
+		`{"name":"grafana","entry":"grafana","kind":"mcp","code":"needs_box"},` +
+		`{"name":"a","entry":"a","kind":"skill","code":"acts_alone","reason":"hooks"},` +
+		`{"name":"b","entry":"b","kind":"skill","code":"turned_off","reason":"your settings.json"},` +
+		`{"name":"c","entry":"c","kind":"skill","code":"not_in_library"}]}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
+	}
+	if len(calls) != 1 || calls[0] != "host|own|lib" {
+		t.Fatalf("calls = %q", calls)
+	}
+	if rec := mcpLeftOutGet(s, "lib/library?tier=box"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not_carried") || calls[len(calls)-1] != "lib|own|grafana" {
+		t.Fatalf("tier=box: %d %s, calls %q", rec.Code, rec.Body, calls)
+	}
+	if rec := mcpLeftOutGet(s, "lib/library?tier=moon"); rec.Code != http.StatusBadRequest || len(calls) != 2 {
+		t.Fatalf("an unknown tier: %d, calls %q", rec.Code, calls)
+	}
+	s.LibraryHostPreview = nil
+	if rec := mcpLeftOutGet(s, "lib/library?tier=host"); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"mcp":[],"skills":[],"left_out":[]}` {
+		t.Fatalf("no previewer: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestProfileLibraryPreview(t *testing.T) {
 	t.Run("shape", func(t *testing.T) {
 		secret := "secret https://x/mcp?token=S3CRET"
