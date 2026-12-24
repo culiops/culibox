@@ -37,9 +37,21 @@ func TestAppRead(t *testing.T) {
 		"reads that change something": {"states:GetActivityTask", "cognito-identity:GetId"},
 		"reads that return a secret": {"quicksight:GetIdentityContext", "mobiletargeting:GetGcmChannel",
 			"iotwireless:GetWirelessDevice", "ec2:DescribeVpnConnections", "ec2:GetVpnConnectionDeviceSampleConfiguration",
-			"profile:GetUploadJobPath"},
+			"profile:GetUploadJobPath", "wickr:GetOidcInfo", "wickr:GetOpentdfConfig", "glue:GetJob", "glue:GetJobs",
+			"glue:BatchGetJobs", "ivs:GetChannel", "ivs:BatchGetChannel", "ivs:GetIngestConfiguration", "iot:GetTopicRule",
+			"dataexchange:GetAsset", "dataexchange:ListRevisionAssets", "thinclient:GetEnvironment",
+			"thinclient:ListEnvironments", "codebuild:BatchGetProjects"},
+		"reads that return a signed upload link": {"cognito-idp:DescribeUserImportJob", "cognito-idp:ListUserImportJobs",
+			"ses:GetAddressListImportJob", "ses:ListAddressListImportJobs", "devicefarm:GetUpload"},
+		"reads that return a signed download link": {"artifact:GetReport", "artifact:GetTermForReport", "invoicing:GetInvoicePDF",
+			"tax:GetTaxRegistrationDocument", "ses:GetArchiveMessage", "connect:GetAttachedFile", "bedrock:GetDocumentContent",
+			"qbusiness:GetDocumentContent", "bedrock-agentcore:GetDataset", "dataexchange:GetJob", "dataexchange:ListJobs",
+			"devicefarm:ListUploads", "devicefarm:ListArtifacts", "lex:GetExport", "lex:DescribeExport",
+			"quicksight:DescribeAssetBundleExportJob", "snowball:GetJobManifest", "gamelift:DescribeFleetEvents",
+			"emr-serverless:GetDashboardForJobRun", "emr-serverless:GetResourceDashboard"},
 		"stored data read another way": {"ebs:GetSnapshotBlock", "dax:GetItem", "dax:BatchGetItem", "dax:Query", "dax:Scan",
-			"dynamodb:ReadDataForReplication", "s3-outposts:GetObject"},
+			"dynamodb:ReadDataForReplication", "s3-outposts:GetObject", "s3:GetObjectAnnotation", "s3:GetObjectVersionAnnotation",
+			"s3:GetObjectVersionAnnotationForReplication"},
 	}
 	for class, actions := range refused {
 		for _, a := range actions {

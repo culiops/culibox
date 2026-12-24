@@ -8,7 +8,7 @@ import (
 
 // AppReadRule says, in plain words, what AppRead asks of an app's AWS action.
 // Every refusal of AppRead ends with it.
-const AppReadRule = "each AWS action of an app must be a harmless read: one exact action CuliBox knows, that changes nothing, returns no password, key, token or other secret, and does not read the stored data CuliBox keeps from apps"
+const AppReadRule = "each AWS action of an app must be a harmless read: one exact action CuliBox knows, that changes nothing, returns no password, key, token, signed link or other secret, and does not read the stored data CuliBox keeps from apps"
 
 // appReadRefused are actions named and listed like reads that are not harmless
 // ones (IAM action pattern -> why, worded to follow "it"). AppRead refuses each.
@@ -19,11 +19,13 @@ const AppReadRule = "each AWS action of an app must be a harmless read: one exac
 // reviewed. The secret rows rest on the reply fields AWS's API models document;
 // a reason that says "inferred" rests on the action's name.
 //
-// Known limits, not listed: replies that hold a signed link to one document or
-// file (artifact:GetReport, connect:GetAttachedFile, devicefarm:GetUpload,
-// invoicing:GetInvoicePDF, ...), replies that model a password AWS may mask
-// (see SecretReturning), and data reads the project's fences do not cover
-// either (kinesis:GetRecords, cassandra:Select, athena:GetQueryResults, ...).
+// A signed link counts as a secret, as in SecretReturning: it works for whoever
+// holds it, outside the box, with no check and no audit row of CuliBox. A reply
+// that repeats a signed link someone gave AWS counts too.
+//
+// Known limits, not listed: replies that model a password AWS may mask (see
+// SecretReturning), and data reads the project's fences do not cover either
+// (kinesis:GetRecords, cassandra:Select, athena:GetQueryResults, ...).
 var appReadRefused = map[string]string{
 	// Reads that change something.
 	"states:GetActivityTask":  "takes a waiting task away from the worker that should do it, and returns its task token",
@@ -45,25 +47,127 @@ var appReadRefused = map[string]string{
 	"invoicing:GetProcurementPortalPreference":      "returns the shared secret of the procurement portal",
 	"snowball:GetJobUnlockCode":                     "returns the code that unlocks the job's device",
 
+	"ivs:GetChannel":                  "returns the channel's SRT passphrase",
+	"ivs:BatchGetChannel":             "returns the channels' SRT passphrases",
+	"ivs:GetIngestConfiguration":      "returns the stream key",
+	"wickr:GetOidcInfo":               "returns the client secret and the tokens of the sign-in service",
+	"wickr:GetOpentdfConfig":          "returns the client secret of the OpenTDF provider",
+	"glue:GetJob":                     "returns the job's source control token",
+	"glue:GetJobs":                    "returns the jobs' source control tokens",
+	"glue:BatchGetJobs":               "returns the jobs' source control tokens",
+	"iot:GetTopicRule":                "returns the token of a rule that sends to Salesforce",
+	"dataexchange:GetAsset":           "returns an API key and a download link of the asset",
+	"dataexchange:ListRevisionAssets": "returns API keys and download links of the assets",
+	"thinclient:GetEnvironment":       "returns the code that registers a device",
+	"thinclient:ListEnvironments":     "returns the codes that register a device",
+	"codebuild:BatchGetProjects":      "can return the secret token of a project's webhook",
+
+	// Reads that return a signed link.
+	"cognito-idp:DescribeUserImportJob":                       whyUploadLink,
+	"cognito-idp:ListUserImportJobs":                          whyUploadLink,
+	"ses:GetAddressListImportJob":                             whyUploadLink,
+	"ses:ListAddressListImportJobs":                           whyUploadLink,
+	"devicefarm:GetUpload":                                    whyUploadLink,
+	"devicefarm:ListUploads":                                  whyUploadLink,
+	"artifact:GetReport":                                      whyDownloadLink,
+	"artifact:GetTermForReport":                               whyDownloadLink,
+	"bedrock:GetDocumentContent":                              whyDownloadLink,
+	"bedrock-agentcore:GetDataset":                            whyDownloadLink,
+	"connect:GetAttachedFile":                                 whyDownloadLink,
+	"connect:GetPromptFile":                                   whyDownloadLink,
+	"dataexchange:GetJob":                                     whyDownloadLink,
+	"dataexchange:ListJobs":                                   whyDownloadLink,
+	"devicefarm:ListArtifacts":                                whyDownloadLink,
+	"devicefarm:ListSamples":                                  whyDownloadLink,
+	"ec2:DescribeConversionTasks":                             whyDownloadLink,
+	"elasticloadbalancing:GetTrustStoreCaCertificatesBundle":  whyDownloadLink,
+	"elasticloadbalancing:GetTrustStoreRevocationContent":     whyDownloadLink,
+	"end-user-messaging:GetBrandProfileAttribute":             whyDownloadLink,
+	"gamelift:DescribeFleetEvents":                            whyDownloadLink,
+	"glue:GetJobUpgradeAnalysis":                              whyDownloadLink,
+	"greengrass:GetComponentVersionArtifact":                  whyDownloadLink,
+	"imagebuilder:GetMarketplaceResource":                     whyDownloadLink,
+	"invoicing:GetInvoicePDF":                                 whyDownloadLink,
+	"iotsitewise:DescribePortal":                              whyDownloadLink,
+	"lex:GetExport":                                           whyDownloadLink,
+	"lex:DescribeExport":                                      whyDownloadLink,
+	"lex:DescribeBotRecommendation":                           whyDownloadLink,
+	"lex:DescribeTestSetDiscrepancyReport":                    whyDownloadLink,
+	"notifications:GetManagedNotificationEvent":               whyDownloadLink,
+	"qbusiness:GetDocumentContent":                            whyDownloadLink,
+	"quicksight:DescribeAssetBundleExportJob":                 whyDownloadLink,
+	"quicksight:DescribeAssetBundleImportJob":                 whyDownloadLink,
+	"ses:GetArchiveMessage":                                   whyDownloadLink,
+	"ses:GetExportJob":                                        whyDownloadLink,
+	"ses:GetImportJob":                                        whyDownloadLink,
+	"snowball:DescribeJob":                                    whyDownloadLink,
+	"snowball:DescribeReturnShippingLabel":                    whyDownloadLink,
+	"snowball:GetJobManifest":                                 whyDownloadLink,
+	"snowball:GetSoftwareUpdates":                             whyDownloadLink,
+	"social-messaging:ListWhatsAppFlowAssets":                 whyDownloadLink,
+	"ssm:DescribeAutomationExecutions":                        whyDownloadLink,
+	"ssm:GetAutomationExecution":                              whyDownloadLink,
+	"ssm:GetDeployablePatchSnapshotForInstance":               whyDownloadLink,
+	"tax:GetTaxRegistrationDocument":                          whyDownloadLink,
+	"translate:GetParallelData":                               whyDownloadLink,
+	"translate:GetTerminology":                                whyDownloadLink,
+	"wisdom:GetContent":                                       whyDownloadLink,
+	"wisdom:GetImportJob":                                     whyDownloadLink,
+	"wisdom:GetMessageTemplate":                               whyDownloadLink,
+	"emr-serverless:GetDashboardForJobRun":                    whyPageLink,
+	"emr-serverless:GetResourceDashboard":                     whyPageLink,
+	"aws-marketplace:GetBuyerDashboard":                       whyPageLink,
+	"social-messaging:GetWhatsAppFlow":                        whyPageLink,
+	"social-messaging:GetWhatsAppFlowPreview":                 whyPageLink,
+	"amplifyuibuilder:GetCodegenJob":                          whyMaybeLink,
+	"appstream:DescribeApplications":                          whyMaybeLink,
+	"appstream:DescribeImages":                                whyMaybeLink,
+	"discovery:DescribeExportConfigurations":                  whyMaybeLink,
+	"discovery:DescribeExportTasks":                           whyMaybeLink,
+	"glue:GetSystemLogsForJobRun":                             whyMaybeLink,
+	"iotdeviceadvisor:GetSuiteRunReport":                      whyMaybeLink,
+	"securityagent:BatchGetFindings":                          whyMaybeLink,
+	"transcribe:GetCallAnalyticsJob":                          whyMaybeLink,
+	"transcribe:GetTranscriptionJob":                          whyMaybeLink,
+	"transcribe:GetMedicalVocabulary":                         whyMaybeLink,
+	"transcribe:GetVocabulary":                                whyMaybeLink,
+	"transcribe:GetVocabularyFilter":                          whyMaybeLink,
+	"aws-marketplace:GetSellerDashboard":                      whyInferredLink,
+	"partnercentral:GetPartnerDashboard":                      whyInferredLink,
+	"sagemaker-mlflow:GetDownloadURIForModelVersionArtifacts": whyInferredLink,
+
 	// Other ways to the data that the project's S3 and DynamoDB fences cover.
-	"ebs:GetSnapshotBlock":                       "reads the raw blocks of a disk snapshot",
-	"backup-storage:Get*":                        "reads the raw data of a backup (inferred)",
-	"dax:GetItem":                                "reads DynamoDB items through a DAX cache",
-	"dax:BatchGetItem":                           "reads DynamoDB items through a DAX cache",
-	"dax:Query":                                  "reads DynamoDB items through a DAX cache",
-	"dax:Scan":                                   "reads DynamoDB items through a DAX cache",
-	"dynamodb:ReadDataForReplication":            "reads DynamoDB items",
-	"dynamodb:SearchVectors":                     "reads DynamoDB items (inferred)",
-	"s3-outposts:GetObject":                      "reads stored S3 objects",
-	"s3-outposts:GetObjectVersion":               "reads stored S3 objects",
-	"s3-outposts:GetObjectVersionForReplication": "reads stored S3 objects",
-	"s3-object-lambda:GetObject":                 "reads stored S3 objects",
-	"s3-object-lambda:GetObjectVersion":          "reads stored S3 objects",
-	"s3:GetObjectTorrent":                        "gives a way to download a stored S3 object",
-	"s3:GetObjectVersionTorrent":                 "gives a way to download a stored S3 object",
-	"s3:GetObjectVersionForReplication":          "reads stored S3 objects",
-	"s3tables:GetTableData":                      "reads the rows of an S3 table",
+	"ebs:GetSnapshotBlock":                        "reads the raw blocks of a disk snapshot",
+	"backup-storage:Get*":                         "reads the raw data of a backup (inferred)",
+	"dax:GetItem":                                 "reads DynamoDB items through a DAX cache",
+	"dax:BatchGetItem":                            "reads DynamoDB items through a DAX cache",
+	"dax:Query":                                   "reads DynamoDB items through a DAX cache",
+	"dax:Scan":                                    "reads DynamoDB items through a DAX cache",
+	"dynamodb:ReadDataForReplication":             "reads DynamoDB items",
+	"dynamodb:SearchVectors":                      "reads DynamoDB items (inferred)",
+	"s3-outposts:GetObject":                       "reads stored S3 objects",
+	"s3-outposts:GetObjectVersion":                "reads stored S3 objects",
+	"s3-outposts:GetObjectVersionForReplication":  "reads stored S3 objects",
+	"s3-object-lambda:GetObject":                  "reads stored S3 objects",
+	"s3-object-lambda:GetObjectVersion":           "reads stored S3 objects",
+	"s3:GetObjectTorrent":                         "gives a way to download a stored S3 object",
+	"s3:GetObjectVersionTorrent":                  "gives a way to download a stored S3 object",
+	"s3:GetObjectVersionForReplication":           "reads stored S3 objects",
+	"s3:GetObjectAnnotation":                      "reads what is stored with an S3 object",
+	"s3:GetObjectVersionAnnotation":               "reads what is stored with an S3 object",
+	"s3:GetObjectVersionAnnotationForReplication": "reads what is stored with an S3 object",
+	"s3tables:GetTableData":                       "reads the rows of an S3 table",
 }
+
+// Reasons of the signed link rows of appReadRefused.
+const (
+	whyUploadLink   = "returns a signed link that uploads a file"
+	whyDownloadLink = "returns a signed link that opens a file"
+	whyPageLink     = "returns a link that opens a page with no sign-in"
+	// AWS documents a link and does not say what protects it, so it counts as signed.
+	whyMaybeLink    = "returns a link to a file, which may be a signed one"
+	whyInferredLink = "returns a link that needs no sign-in (inferred)"
+)
 
 // AppRead reports whether an app may have the AWS action: nil when it is a
 // harmless read, else an error that names the action, the reason and

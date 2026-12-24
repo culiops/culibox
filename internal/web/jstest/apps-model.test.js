@@ -167,7 +167,7 @@ test("F5: an approved card says the founder's exact line when the box VM is off 
 test("sign-in: the server's 'Sign in before <weekday> <time>' with the sign-in button and the token's end", () => {
   const sign = { text: "Sign in before Monday 07:00", fix: "sso_login", source_profile: "corp-sso", slot: "2026-12-21T07:00:00+07:00", until: "2026-12-18T20:00:00+07:00", connections: ["prod"] };
   const m = model(card({ state: "approved", approved: true, sign_in: sign }));
-  assert.deepStrictEqual(m.signIn, { text: "Sign in before Monday 07:00", until: "Your sign-in ends Fri 18 Dec 20:00", profile: "corp-sso", button: true });
+  assert.deepStrictEqual(m.signIn, { text: "Sign in before Monday 07:00", until: "Your sign-in ends Fri 18 Dec 20:00", profile: "corp-sso", button: true, here: true });
   const ended = model(card({ state: "approved", approved: true, sign_in: Object.assign({}, sign, { until: "2026-12-18T09:00:00+07:00" }) }));
   assert.strictEqual(ended.signIn.until, "Your sign-in ended Fri 18 Dec 09:00");
   assert.strictEqual(model(card({ sign_in: Object.assign({}, sign, { until: "" }) })).signIn.until, "");

@@ -1,0 +1,167 @@
+package unattended
+
+import (
+	"encoding/base32"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/culiops/culibox/internal/secretstore"
+)
+
+// Keys keeps the authority's key of each connection that runs without a
+// sign-in. It sits outside the encrypted store on purpose: the store locks
+// itself, and these runs happen when nobody is there to unlock it. Any program
+// that runs as the same user can read it, on Linux and on macOS alike.
+type Keys interface {
+	// Save keeps a new key. It never replaces one that is there: of several
+	// saves under one id, at most one succeeds, and its key is the one kept.
+	Save(id string, ca *CA) error
+	// Load returns ErrNoKey when nothing is kept under id. Any other error
+	// means there may be a key that could not be read safely.
+	Load(id string) (*CA, error)
+	// Delete removes the key; nil means it was here and is gone. ErrNoKey means
+	// it was not found here, which does not say that it is gone: on macOS the
+	// item's name follows from the data folder's path, so after that folder has
+	// moved the old item is still in the Keychain, where nothing looks for it.
+	// After any error, ErrNoKey too, only disabling the trust anchor in AWS
+	// makes sure that the key opens nothing, and the caller must say so.
+	Delete(id string) error
+}
+
+// ErrNoKey says that no key was found under this id for this data folder.
+var ErrNoKey = errors.New("there is no key for this connection")
+
+var errKeyExists = errors.New("there is a key for this connection already; delete it first")
+
+var idRE = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+func checkID(id string) error {
+	if !idRE.MatchString(id) {
+		return fmt.Errorf("%q is not the id of a key (8 hex digits)", id)
+	}
+	return nil
+}
+
+// The Keychain is reached through security(1), whose stdin is a command line of
+// at most 4096 bytes. PEM would need quoting there, so the certificate and the
+// key are written in base32, which is A-Z and 2-7, with "-" between the parts.
+const keychainVersion = "CULIBOX1"
+
+var keychainText = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+func encodeKeychain(ca *CA) (string, error) {
+	key, err := ca.keyDER()
+	if err != nil {
+		return "", err
+	}
+	return keychainVersion + "-" + keychainText.EncodeToString(ca.cert.Raw) + "-" + keychainText.EncodeToString(key), nil
+}
+
+func decodeKeychain(s string) (*CA, error) {
+	malformed := errors.New("the key in the Keychain is malformed")
+	part := strings.Split(s, "-")
+	if len(part) != 3 || part[0] != keychainVersion {
+		return nil, malformed
+	}
+	cert, err := keychainText.DecodeString(part[1])
+	if err != nil {
+		return nil, malformed
+	}
+	key, err := keychainText.DecodeString(part[2])
+	if err != nil {
+		return nil, malformed
+	}
+	return parseCA(cert, key)
+}
+
+// securityRun runs security(1) with args and stdin. err means it never ran.
+type securityRun func(stdin string, args ...string) (stdout string, exit int, err error)
+
+// security(1) exits with this when the item is not there.
+const keychainNotFound = 44
+
+// keychainKeys keeps the keys in the login Keychain. It is built on every
+// platform so that it can be tested on every platform; only macOS uses it.
+type keychainKeys struct {
+	// service is the item's name. It holds the data folder's hash, so two
+	// CuliBox instances of one user never share a key.
+	service string
+	run     securityRun
+}
+
+func newKeychainKeys(dataDir string, run securityRun) keychainKeys {
+	return keychainKeys{service: "culibox-unattended-" + secretstore.KeyHash(dataDir), run: run}
+}
+
+func (k keychainKeys) Save(id string, ca *CA) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	text, err := encodeKeychain(ca)
+	if err != nil {
+		return err
+	}
+	if _, err := k.find(id); err == nil {
+		return errKeyExists
+	} else if !errors.Is(err, ErrNoKey) {
+		return err
+	}
+	// On stdin, never as an argument, which every process can read. The exit
+	// status of "security -i" says little, so what counts is what comes back.
+	_, _, runErr := k.run(fmt.Sprintf("add-generic-password -s %s -a %s -w %s\n", k.service, id, text), "-i")
+	got, err := k.find(id)
+	if runErr == nil && err == nil && got != text {
+		// Another save came in between. Without -U security(1) does not
+		// replace an item, so that one's key is untouched.
+		return errKeyExists
+	}
+	if runErr != nil || err != nil {
+		return errors.New("the macOS Keychain did not keep the key: unlock the login keychain, then try again")
+	}
+	return nil
+}
+
+func (k keychainKeys) Load(id string) (*CA, error) {
+	if err := checkID(id); err != nil {
+		return nil, err
+	}
+	text, err := k.find(id)
+	if err != nil {
+		return nil, err
+	}
+	return decodeKeychain(text)
+}
+
+func (k keychainKeys) find(id string) (string, error) {
+	out, exit, err := k.run("", "find-generic-password", "-s", k.service, "-a", id, "-w")
+	switch {
+	case err == nil && exit == 0:
+		return strings.TrimSpace(out), nil
+	case err == nil && exit == keychainNotFound:
+		return "", ErrNoKey
+	}
+	return "", keychainError("read", exit, err)
+}
+
+func (k keychainKeys) Delete(id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	_, exit, err := k.run("", "delete-generic-password", "-s", k.service, "-a", id)
+	switch {
+	case err == nil && exit == 0:
+		return nil
+	case err == nil && exit == keychainNotFound:
+		return ErrNoKey
+	}
+	return keychainError("deleted", exit, err)
+}
+
+func keychainError(what string, exit int, err error) error {
+	if err != nil {
+		return fmt.Errorf("the key could not be %s: could not run security: %w", what, err)
+	}
+	return fmt.Errorf("the key could not be %s from the macOS Keychain (security exited %d): unlock the login keychain, or click Allow when macOS asks, then try again", what, exit)
+}

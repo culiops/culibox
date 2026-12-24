@@ -69,6 +69,11 @@ type AWSConn struct {
 	// AccountID is then "". A source that uses it is unmet
 	// (UnmetAccountUnread), so it fails closed with its own words.
 	AccountUnknown bool
+	// Identity is who a credential of this connection is, in AWS's words: the
+	// role ARN, or "AWSReservedSSO_<permission set>" for an sso_direct one; ""
+	// when it is not known. It is not in NeedsHash: the permission request
+	// compares it on its own, so an app confirmed before it existed keeps its hash.
+	Identity string
 }
 
 // Egress is the project's egress ceiling, by the proxy's own rule (R13): an
