@@ -152,6 +152,12 @@ test("rowSig changes on every field a row or card renders, and only those", () =
 
 // #405: the phone row's host-run line (and the flagged line beside it) read the last return, which no other field of the
 // row says: a return that brought home a branch must repaint the row, or the line stays unseen until something else moves.
+test("rowSig moves when the server gives up reattaching (#484), and not between trying and an older payload", () => {
+  const s = { id: "a", activity: "detached", status: "detached" };
+  assert.strictEqual(rowSig({ ...s, reattach: "trying" }, {}), rowSig(s, {}));
+  assert.notStrictEqual(rowSig({ ...s, reattach: "failed" }, {}), rowSig(s, {}));
+});
+
 test("rowSig moves with the session's last return, and not with a return that did not change", () => {
   const base = { id: "a", name: "n", agent: "claude", cwd: "/x", runtime: "box", activity: "idle" };
   const r1 = Object.assign({}, base, { return: { at: "2026-12-04T10:00:00Z", host_run: [{ branch: "a", count: 1 }] } });

@@ -429,6 +429,9 @@ class TerminalTab {
     this.retryAt = 0;        // wall-clock target, for the countdown
     this.troubleEl = null;
     this.troubleTimer = null;
+    this.detachedParked = false; // the server gave up attaching again: no retry, Reattach is offered (#484)
+    this.reattaching = false;    // the person's own attempt is running
+    this.reattachFailed = false; // ... and the last one did not work
     this.statusText = "…";
     this.activityState = ""; // server-computed activity (a separate axis from status)
     this.usageData = null;   // per-window transcript usage (claude only)
@@ -963,6 +966,8 @@ class TerminalTab {
     this.replay = rp;
     this.clearRetry();
     this.signedParked = false;
+    this.detachedParked = false;
+    this.reattachFailed = false;
     this.hideTrouble();
     this.setStatus("connecting…");
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -1009,6 +1014,7 @@ class TerminalTab {
 
   scheduleRetry() {
     this.clearRetry();
+    this.detachedParked = false;
     if (this.paneSignedOut()) { this.openedAt = 0; this.parkSignedOut(); return; }
     if (this.openedAt && Date.now() - this.openedAt > 3000) this.retries = 0; // a long-lived
     this.openedAt = 0;                                                        // link resets backoff
@@ -1035,6 +1041,7 @@ class TerminalTab {
   // rejected WebSocket. resumeAfterSignIn (called when the flag clears) reconnects the parked pane.
   parkSignedOut() {
     this.clearRetry();
+    this.detachedParked = false;
     this.signedParked = true;
     this.showTrouble("expired");
   }
@@ -1076,8 +1083,61 @@ class TerminalTab {
     const status = rec.status;
     if (this.closed || !this.retryTimer) return;
     if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited", rec.restartBlocked); return; }
+    if (rec.gaveUp) { this.parkDetached(); return; }
     if (status === "detached") { this.showTrouble("detached"); return; }
     this.showTrouble("offline"); // server is up, socket is not: keep retrying
+  }
+
+  // parkDetached: the server lost this session's terminal and stopped attaching it again by itself, while the agent runs
+  // (#484). A new socket would only replay the scrollback and close, so the loop stops here. The ways back are Reattach
+  // (reattach below) and the session poll (learnConn).
+  parkDetached() {
+    this.clearRetry();
+    this.probeFails = 0;
+    this.detachedParked = true;
+    this.reattachFailed = false;
+    this.setStatus("detached"); // the header and the phone's strip show this word: it must not stay "reconnecting…"
+    this.showTrouble("gave-up");
+  }
+
+  // learnConn: what every session poll says of this session (sessionConn, activity.js). A healthy pane ignores it: the list
+  // can be older than its socket. A pane still counting down is parked at once when the server gave up; a parked one goes
+  // on when the session is live again or being tried again, and ends when it has. A session that came back into another
+  // page's hands is said to be there, not taken from it: that is the page whose Reattach was just pressed.
+  learnConn(rec) {
+    if (this.closed || this.ended || this.reattaching || !rec) return;
+    if (this.retryTimer) { if (rec.gaveUp) this.parkDetached(); return; }
+    if (!this.detachedParked || rec.gaveUp) return;
+    if (rec.status === null || rec.status === "exited") { this.markEnded(rec.status === "exited", rec.restartBlocked); return; }
+    if (rec.status === "live" && rec.attached) { this.markTakenOver(); return; }
+    this.retryNow();
+  }
+
+  // reattach: the button of a detached pane, "Retry now" while the server still tries and "Reattach" once it gave up. It
+  // asks the server for one attempt (reattachSession, app.js, which has a deadline) and only then opens the socket. The
+  // loop waits meanwhile, or a retry would draw over the button and open a second socket.
+  async reattach() {
+    if (this.reattaching || this.closed || this.ended) return;
+    const parked = this.detachedParked;
+    this.clearRetry();
+    this.reattaching = true;
+    this.reattachFailed = false;
+    this.showTrouble(parked ? "gave-up" : "detached");
+    const got = await reattachSession(this.id);
+    // The list says which ended bar it is: Restart is offered only for a session that is still there and may.
+    const rec = got === "ended" || got === "gone" ? await sessionRecord(this.id) : null;
+    this.reattaching = false;
+    if (this.closed || this.ended) return;
+    if (rec && (rec.status === null || rec.status === "exited")) { this.markEnded(rec.status === "exited", rec.restartBlocked); return; }
+    if (got === "unauthorized") { this.parkSignedOut(); return; }
+    if (got === "unreachable" || rec) { // the usual loop finds out what is true
+      this.setStatus("reconnecting…");
+      this.scheduleRetry();
+      this.diagnose();
+      return;
+    }
+    if (got === "failed" && parked) { this.reattachFailed = true; this.showTrouble("gave-up"); return; }
+    this.retryNow();
   }
 
   // applyTheme gives this terminal the theme of the current width (a desktop's
@@ -1203,6 +1263,7 @@ class TerminalTab {
   showTrouble(kind) {
     if (this.ended || this.closed) return;
     if (this.paneBarDesk()) { this.paintPaneBar(kind === "expired" ? "signedout" : kind); return; }
+    if (this.barModel) this.hideTrouble(); // the desktop's bar, drawn before the window became this narrow
     if (!this.troubleEl) {
       this.troubleEl = document.createElement("div");
       this.troubleEl.className = "pane-trouble";
@@ -1220,14 +1281,19 @@ class TerminalTab {
     }
     const expired = kind === "expired";
     const taken = kind === "taken-over";
+    const gaveUp = kind === "gave-up";
+    // A detached session's button asks the server, on both widths; its label and state come from the desktop bar's model.
+    const model = gaveUp || kind === "detached" ? paneBarModel(kind, "", "", false, this.reattachState()) : null;
     this.troubleMsg.textContent =
       expired ? "Login session expired. The terminal cannot authenticate."
       : taken ? "Another tab or window took over this session."
+      : gaveUp ? model.base
       : kind === "detached" ? "Session detached from the daemon."
       : "Lost connection to the server.";
     this.troubleEl.classList.toggle("expired", expired);
     this.troubleBtn.textContent = expired ? "Reload page" : taken ? "Take back" : "Retry now";
-    this.troubleBtn.onclick = () => (expired ? location.reload() : this.retryNow());
+    this.troubleBtn.onclick = () => (expired ? location.reload() : model ? this.reattach() : this.retryNow());
+    this.paintReattachBtn(this.troubleBtn, model ? model.buttons[0] : null);
     // A timed-out probe cannot distinguish "server is down" from "the browser is
     // waiting on a login prompt this page can't see": both just never answer. So
     // after a few failures, offer the reload that fixes the second case too rather
@@ -1235,13 +1301,27 @@ class TerminalTab {
     // "stuck" is about not reaching the server. A takeover means we reached it
     // fine, so it must never inherit that message. markTakenOver already zeroes
     // the counter; !taken keeps that true no matter who else calls in here.
-    const stuck = !expired && !taken && (this.probeFails || 0) >= 3;
+    const stuck = !expired && !taken && !gaveUp && (this.probeFails || 0) >= 3;
     this.troubleAlt.hidden = !stuck;
     if (stuck) this.troubleMsg.textContent = "Still cannot reach the server. Your login may have expired.";
     this.tickTrouble();
     // The ticker exists to count a retry down. A parked pane (taken over) has no
     // retry, so arming it would spin at 2 Hz forever writing the same empty string.
     if (!this.troubleTimer && this.retryAt) this.troubleTimer = setInterval(() => this.tickTrouble(), 500);
+    if (this.troubleTimer && !this.retryAt) { clearInterval(this.troubleTimer); this.troubleTimer = null; }
+  }
+
+  // reattachState: what paneBarModel needs to know of the person's own attempt.
+  reattachState() { return { busy: !!this.reattaching, failed: !!this.reattachFailed }; }
+
+  // paintReattachBtn puts the model's reattach button (b; null = the button has another job now) on its node, in place, so
+  // any repaint while the request runs keeps the wait on it. The look is withPending's (.busy).
+  paintReattachBtn(btn, b) {
+    const busy = !!(b && b.busy);
+    if (b && btn.textContent !== b.label) btn.textContent = b.label;
+    btn.disabled = busy;
+    btn.classList.toggle("busy", busy);
+    if (busy) btn.setAttribute("aria-busy", "true"); else btn.removeAttribute("aria-busy");
   }
 
   // paneBarDesk: the desktop's neutral .pane-bar replaces the legacy bars; the phone keeps .pane-trouble and
@@ -1255,7 +1335,7 @@ class TerminalTab {
   // ticks in tickTrouble). A signed-out page shows the signed-out bar whatever the tab was told.
   paintPaneBar(kind) {
     const k = kind !== "ended" && this.paneSignedOut() ? "signedout" : kind;
-    let model = paneBarModel(k, this.activity(), k === "ended" ? this.endedStatus : "", k === "ended" && !!this.endedNoRestart);
+    let model = paneBarModel(k, this.activity(), k === "ended" ? this.endedStatus : "", k === "ended" && !!this.endedNoRestart, this.reattachState());
     if (!model) return;
     // Not designed (no frame words): after three failed probes today's line and its Reload page stay.
     if (k === "offline" && (this.probeFails || 0) >= 3) {
@@ -1282,6 +1362,7 @@ class TerminalTab {
         btn.className = "btn btn-sm" + (b.tone === "primary" ? " btn-primary" : b.tone === "ghost" ? " btn-ghost" : "");
         btn.textContent = b.label;
         btn.onclick = () => this.paneBarAct(b.id, btn);
+        if (b.id === "reattach") this.barReattach = btn;
         bar.appendChild(btn);
       }
       this.troubleEl = bar;
@@ -1291,6 +1372,9 @@ class TerminalTab {
       this.fit();
     }
     this.barModel = model;
+    // Only this button changes under one key; the ended bar's Restart shows its own wait (withPending) and is left alone.
+    const re = model.buttons.find((b) => b.id === "reattach");
+    if (re) this.paintReattachBtn(this.barReattach, re);
     this.tickTrouble();
     if (model.countdown && this.retryAt && !this.troubleTimer) this.troubleTimer = setInterval(() => this.tickTrouble(), 500);
     if (!model.countdown && this.troubleTimer) { clearInterval(this.troubleTimer); this.troubleTimer = null; }
@@ -1298,6 +1382,7 @@ class TerminalTab {
 
   paneBarAct(id, btn) {
     if (id === "retry" || id === "takeback") this.retryNow();
+    else if (id === "reattach") this.reattach();
     else if (id === "reload") location.reload();
     else if (id === "close") closeTabEverywhere(this);
     else if (id === "restart") restartSession({ id: this.id }, btn);
@@ -1329,6 +1414,7 @@ class TerminalTab {
   // which evicts that viewer in turn: it will say the same thing, not fight.
   markTakenOver() {
     this.clearRetry();
+    this.detachedParked = false;
     this.probeFails = 0;
     this.setStatus("taken over");
     this.showTrouble("taken-over");
@@ -1342,6 +1428,7 @@ class TerminalTab {
   markEnded(restartable, restartBlocked) {
     if (this.ended) return;
     this.ended = true;
+    this.detachedParked = false;
     this.clearRetry();
     this.hideTrouble();
     this.setStatus("ended");

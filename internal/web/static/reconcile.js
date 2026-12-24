@@ -99,7 +99,7 @@ function rowSig(s, local) {
   const l = local || {};
   return JSON.stringify([
     v.id, v.parent_id || "", l.shellLabel || "", v.name || "", v.agent || "", v.cwd || "", v.runtime || "",
-    v.activity || "", v.need || "", v.ask || "", v.ask_full || "", v.summary || "",
+    v.activity || "", v.reattach === "failed", v.need || "", v.ask || "", v.ask_full || "", v.summary || "",
     !!v.replyable, !!v.attached, !!v.claude, !!v.exited, !!v.background,
     // A session stopped by a restart: the word (stopped / reopening), the hover help or the failed-reopen text, and the
     // menu (restart_blocked drops Restart; the menu opens with the record captured at paint time).
