@@ -291,3 +291,57 @@ func TestWindowsDoNotNeedTheTrustDenies(t *testing.T) {
 		}
 	}
 }
+
+// With allow_iam a write role carries the guardrail and the trust policy, and
+// the boundary names only the first. Every policy that is good for the role
+// counts, so one pass is enough.
+func TestTrustPoliciesAndBoundary(t *testing.T) {
+	need := func(name string) TrustNeed {
+		return TrustNeed{Partition: "aws", Account: tfTestAcct, PolicyARN: "arn:aws:iam::" + tfTestAcct + ":policy/" + name}
+	}
+	guard, app := need("agentbox-write-guardrail"), need("agentbox-app-trust-"+tfTestID)
+	pol := func(n TrustNeed) awsprobe.RolePolicy {
+		return awsprobe.RolePolicy{ARN: n.PolicyARN, Doc: trustPolicyJSON(n)}
+	}
+	power := awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess", Doc: `{"Statement":{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}}`}
+	// The boundary holds the denies and protects the guardrail's attachment.
+	boundary := awsprobe.RolePolicy{ARN: "arn:aws:iam::" + tfTestAcct + ":policy/agentbox-workload-boundary", Doc: trustPolicyJSON(guard)}
+
+	both, missing, err := TrustPolicies([]awsprobe.RolePolicy{power, pol(app), pol(guard)}, "aws", tfTestAcct)
+	if err != nil || len(missing) != 0 || !slices.Equal(both, []string{app.PolicyARN, guard.PolicyARN}) {
+		t.Fatalf("both = %v, missing %v, %v", both, missing, err)
+	}
+	if missing, err := BoundaryKept(boundary, both, "aws", tfTestAcct); err != nil || len(missing) != 0 {
+		t.Errorf("the boundary passes with the guardrail: missing %v, %v", missing, err)
+	}
+	if missing, _ := BoundaryKept(boundary, []string{app.PolicyARN}, "aws", tfTestAcct); len(missing) == 0 {
+		t.Error("the boundary passed though it lets the role's only policy be detached")
+	}
+	if missing, _ := BoundaryKept(boundary, nil, "aws", tfTestAcct); len(missing) == 0 {
+		t.Error("the boundary passed with no good policy")
+	}
+	other := boundary
+	other.ARN = "arn:aws:iam::" + tfTestAcct + ":policy/team-boundary"
+	if missing, _ := BoundaryKept(other, both, "aws", tfTestAcct); len(missing) == 0 {
+		t.Error("a boundary that a window may rewrite passed")
+	}
+
+	inline := awsprobe.RolePolicy{Doc: trustPolicyJSON(app)}
+	unreadable := awsprobe.RolePolicy{ARN: app.PolicyARN, Doc: "{"}
+	for name, ps := range map[string][]awsprobe.RolePolicy{
+		"none": nil, "only power": {power}, "inline": {inline}, "unreadable": {unreadable},
+		"swapped ARN": {{ARN: guard.PolicyARN, Doc: trustPolicyJSON(app)}},
+	} {
+		good, missing, err := TrustPolicies(ps, "aws", tfTestAcct)
+		if len(good) != 0 || len(missing) == 0 {
+			t.Errorf("%s: good %v, missing %v", name, good, missing)
+		}
+		if (err != nil) != (name == "unreadable") {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+	// One that cannot be read does not spoil another that stands on its own.
+	if good, _, err := TrustPolicies([]awsprobe.RolePolicy{unreadable, pol(guard)}, "aws", tfTestAcct); err != nil || len(good) != 1 {
+		t.Errorf("good %v, %v", good, err)
+	}
+}
