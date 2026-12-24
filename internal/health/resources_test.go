@@ -258,13 +258,21 @@ func sessionByID(r Resources, id string) (SessionUsage, bool) {
 }
 
 func TestResourcesSkipsDockerWithoutBoxes(t *testing.T) {
-	b := newBoxRig(t, map[string]string{"h1": ""}, nil)
-	if r := b.resources(); !r.Measuring || r.Schema != Schema {
+	// The first call starts the sampler and does not wait for it, so the sample is
+	// held until that call has answered (#478).
+	answered := make(chan struct{})
+	b := newBoxRig(t, map[string]string{"h1": ""}, func(o *Options) {
+		procs := o.Procs
+		o.Procs = func() ([]procinfo.Proc, error) { <-answered; return procs() }
+	})
+	r := b.resources()
+	close(answered)
+	if !r.Measuring || r.Schema != Schema {
 		t.Fatalf("before a sample: %+v", r)
 	}
 	b.settle()
 	b.step(30 * time.Second)
-	r := b.resources()
+	r = b.resources()
 	if r.Measuring {
 		t.Fatalf("after a sample: %+v", r)
 	}
