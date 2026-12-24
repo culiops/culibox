@@ -257,8 +257,13 @@ func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) 
 
 // trustRefusal is why a window on connection conn ("" for the legacy binding) is
 // refused while its account lets apps run without a sign-in, in the words the
-// panel shows. It names where the AWS file is.
-func trustRefusal(conn string) string {
+// panel shows. It names the file that helps. With allow_iam that is always the
+// agent-role module: only its guardrail and boundary, both current, are enough
+// then, and the feature's own file holds neither.
+func trustRefusal(conn string, allowIAM bool) string {
+	if allowIAM {
+		return "This account lets apps run without a sign-in, and this connection's guardrail or boundary is an older one that can still change that. Run terraform apply in docs/aws/agent-role again, then open the window again."
+	}
 	where := "Credentials, Manage"
 	if conn != "" {
 		where = "Credentials, " + conn + ", Manage"
@@ -399,7 +404,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		log.Printf("broker: no write window on %s: its account lets apps run without a sign-in, and its policies lack: %s",
 			bnd.Elevate.RoleARN, strings.Join(trust.missing, "; "))
 		row.Guardrail = string(gres.State)
-		return refuse(trustRefusal(conn))
+		return refuse(trustRefusal(conn, bnd.Elevate.AllowIAM))
 	}
 	guarded := slimWindow(gres, bnd.Elevate)
 

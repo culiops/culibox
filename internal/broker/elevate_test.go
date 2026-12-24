@@ -1209,10 +1209,16 @@ func TestGrantNeedsTrustKept(t *testing.T) {
 			}
 			continue
 		}
-		if got := refusalOf(t, err); got != "This account lets apps run without a sign-in, and this write role can still change that. Apply the current AWS file first (Credentials, Manage)." {
+		// With allow_iam only the agent-role module helps: the file of the
+		// feature holds neither the guardrail nor the boundary.
+		want := "This account lets apps run without a sign-in, and this write role can still change that. Apply the current AWS file first (Credentials, Manage)."
+		if c.allowIAM {
+			want = "This account lets apps run without a sign-in, and this connection's guardrail or boundary is an older one that can still change that. Run terraform apply in docs/aws/agent-role again, then open the window again."
+		}
+		if got := refusalOf(t, err); got != want {
 			t.Errorf("%s: extend refused with %q", name, got)
 		}
-		if r := lastApproval(rec); r.Action != ActionRefused || r.Error != trustRefusal("") {
+		if r := lastApproval(rec); r.Action != ActionRefused || r.Error != want {
 			t.Errorf("%s: row %+v", name, r)
 		}
 		windowStillOpen(t, b, v)
@@ -1220,7 +1226,7 @@ func TestGrantNeedsTrustKept(t *testing.T) {
 		b.Drop("aws-1", CredCookie)
 		*now = now.Add(time.Minute)
 		fm.calls = nil
-		if _, err = b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+		if _, err = b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != want {
 			t.Errorf("%s: grant refused with %v", name, err)
 		}
 		noWriteMint(t, b, fm)
@@ -1277,7 +1283,7 @@ func TestWriteRoleAddedLater(t *testing.T) {
 		t.Fatal("a window without a write role")
 	}
 	sessions["aws-1"] = liveElev()
-	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false) {
 		t.Fatalf("the new role is bare: %v", err)
 	}
 	fr.attached = pols(guardPolicy(t, older), appTrustPolicy(t))
@@ -1287,7 +1293,7 @@ func TestWriteRoleAddedLater(t *testing.T) {
 	}
 	fr.attached = pols(guardPolicy(t, older))
 	*now = now.Add(5 * time.Minute)
-	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false) {
 		t.Fatalf("the policy was taken off: %v", err)
 	}
 	windowStillOpen(t, b, v)

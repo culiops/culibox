@@ -219,9 +219,10 @@ type appTrust struct {
 	reason  awsprobe.Reason // why there is no answer
 }
 
-// appTrust judges the role as the setup of that feature does, with
-// unattended.TrustPolicies. With allow_iam a window can also act through a role
-// it makes, so the boundary such a role must carry has to keep the trust too.
+// appTrust judges the role as the setup of that feature does, with the checks of
+// package unattended. With allow_iam a window can also act through a role it
+// makes, so such a role must carry a boundary that keeps the trust too, and
+// never lose it.
 func (w *roleRead) appTrust(ctx context.Context, t GuardrailTarget) appTrust {
 	partition, account := awsscope.PartitionOf(t.WriteRoleARN), awsscope.AccountOf(t.WriteRoleARN)
 	good, missing, err := unattended.TrustPolicies(w.policies, partition, account)
@@ -234,45 +235,28 @@ func (w *roleRead) appTrust(ctx context.Context, t GuardrailTarget) appTrust {
 	if !t.AllowIAM {
 		return appTrust{kept: true}
 	}
-	// One policy has to do it all: keep the trust, make a new role carry the
-	// boundary, and be the one the boundary leaves attached. The role may carry
-	// several good ones, and the boundary protects only those it names. A rule
-	// that stands in another policy could be taken off with that policy.
-	var out appTrust
-	for _, p := range w.policies {
-		if !slices.Contains(good, p.ARN) {
-			continue
-		}
-		missing, reason := []string{"a rule that a new role must carry the workload boundary"}, awsprobe.Reason("")
-		if arn, ok := awsprobe.BoundaryRequiredARN([]string{p.Doc}); ok {
-			missing, reason = w.boundaryMissing(ctx, arn, p.ARN, partition, account)
-		}
-		if reason == "" && len(missing) == 0 {
-			return appTrust{kept: true}
-		}
-		out.missing = append(out.missing, missing...)
-		if reason != "" {
-			out.reason = reason
-		}
+	arn, ok := awsprobe.BoundaryRequiredARN(docsOf(w.policies))
+	if !ok {
+		return appTrust{missing: []string{"a rule that a new role must carry the workload boundary"}}
 	}
-	return out
-}
-
-// boundaryMissing is what the workload boundary arn lacks to keep the trust and
-// the policy guard attached.
-func (w *roleRead) boundaryMissing(ctx context.Context, arn, guard, partition, account string) ([]string, awsprobe.Reason) {
+	if good, missing, err = unattended.BoundaryRequired(w.policies, good, arn); err != nil {
+		return appTrust{missing: missing, reason: awsprobe.ReasonError}
+	}
+	if len(good) == 0 {
+		return appTrust{missing: missing}
+	}
 	doc, err := w.boundary(ctx, arn)
 	if err != nil {
-		return nil, guardrailReadReason(ctx, err)
+		return appTrust{reason: guardrailReadReason(ctx, err)}
 	}
-	missing, err := unattended.BoundaryKept(awsprobe.RolePolicy{ARN: arn, Doc: doc}, []string{guard}, partition, account)
+	missing, err = unattended.BoundaryKept(awsprobe.RolePolicy{ARN: arn, Doc: doc}, good, partition, account)
 	if err != nil {
-		return nil, awsprobe.ReasonError
+		return appTrust{missing: missing, reason: awsprobe.ReasonError}
 	}
 	for i, m := range missing {
 		missing[i] = "in the workload boundary: " + m
 	}
-	return missing, ""
+	return appTrust{kept: len(missing) == 0, missing: missing}
 }
 
 // CheckAppTrust reports what a write window on t could still change of the trust

@@ -1399,7 +1399,8 @@ func agentRoleDoc(t *testing.T, name string, keep func(sid string) bool) string 
 
 func current(string) bool { return true }
 
-// older is a policy from before the denies for apps without a sign-in.
+// older is a policy from before the denies for apps without a sign-in: the two
+// statements are all that was added to either template for them.
 func older(sid string) bool { return sid != sidTrust && sid != sidRoles }
 
 func guardPolicy(t *testing.T, keep func(string) bool) awsprobe.RolePolicy {
@@ -1448,8 +1449,11 @@ func trustCases(t *testing.T) map[string]struct {
 		"allow_iam, both policies on the role":             {role: pols(app, guard), allowIAM: true, boundary: boundary},
 		"allow_iam, an older boundary":                     {role: pols(power, guard), allowIAM: true, boundary: oldBoundary, missing: "in the workload boundary: rolesanywhere:Update* on *"},
 		"allow_iam, a boundary with another name":          {role: pols(power, otherBoundary), allowIAM: true, boundary: boundary, missing: "a boundary named agentbox-*"},
-		"allow_iam, the file's policy is not enough":       {role: pols(oldGuard, app), allowIAM: true, boundary: boundary, missing: "the workload boundary"},
-		"allow_iam, the boundary rule in an inline policy": {role: pols(inline(oldGuard), guardPolicy(t, func(s string) bool { return s != "CuliBoxBoundaryRequired" })), allowIAM: true, boundary: boundary, missing: "a rule that a new role must carry"},
+		"allow_iam, the file's policy is not enough":       {role: pols(oldGuard, app), allowIAM: true, boundary: boundary, missing: "iam:CreateRole"},
+		"allow_iam, the boundary rule in an inline policy": {role: pols(inline(oldGuard), guardPolicy(t, func(s string) bool { return s != "CuliBoxBoundaryRequired" })), allowIAM: true, boundary: boundary, missing: "iam:CreateRole"},
+		"allow_iam, an older guardrail and boundary":       {role: pols(power, oldGuard, app), allowIAM: true, boundary: oldBoundary, missing: "iam:CreateRole"},
+		"allow_iam, a boundary that can be taken off":      {role: pols(power, guard), allowIAM: true, boundary: agentRoleDoc(t, "boundary", func(s string) bool { return s != "CuliBoxBoundaryKept" }), missing: "in the workload boundary: iam:DeleteRolePermissionsBoundary"},
+		"allow_iam, a guardrail that lets it be taken off": {role: pols(power, guardPolicy(t, func(s string) bool { return s != "CuliBoxBoundaryKept" })), allowIAM: true, boundary: boundary, missing: "iam:DeleteRolePermissionsBoundary"},
 		"no allow_iam, an older boundary":                  {role: pols(guard), boundary: oldBoundary},
 	}
 }
