@@ -142,6 +142,8 @@ function appsRunAction(id, label, left) {
 function appsActions(c) {
   switch (c.state) {
     case "trial":
+      // An approval that starts in the future (a wrong clock) is a trial with a renewal: the server refuses a trial there, and Renew is the way on.
+      if ((appsApproval(c) || {}).renew === true) return [];
       return [appsRunAction("trial", "Run trial", c.run_now_left)];
     case "approved":
       return [appsRunAction("run", "Run now", c.run_now_left)];
@@ -236,26 +238,32 @@ function appsTermField(value) {
 const appsIsTerm = (term) => APPS_TERMS.some((t) => t.value === term);
 
 // appsApprovalNotice: the one sentence about an approval that ends soon or has ended, with Renew, for the card and for the run page above the
-// report: {kind: "ends" | "ended", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
+// report: {kind: "ends" | "ended" | "future", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
 // on the card there is none: the problem is said first, and Renew comes when it is fixed. The same for a paused card (the server refuses to renew it).
 // Whether it may be renewed is the server's (approval.renew). The button needs the hash and the digest it posts. An ended
-// card with no Renew keeps the server's sentence, which says what to do. o.readOnly: no Renew, and the block says why.
+// card with no Renew keeps the server's sentence, which says what to do; so does one that was stopped, or whose end is still to come (o.now, ms):
+// its end did not happen. "future": it starts later (a wrong clock), in the server's words. o.readOnly: no Renew, and the block says why.
 function appsApprovalNotice(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const a = appsApproval(c);
   const readOnly = !!(o && o.readOnly === true);
   if (!a || appsOffOrGone(c) || appsHasProblem(c) || c.state === "paused" || appsStr(c.paused) !== "") return null;
+  const now = o && typeof o.now === "number" ? o.now : Date.now();
   const day = appsHostDay(a.ends);
+  const server = appsUp(appsStr(c.state_text));
   let button = null;
   if (!readOnly && a.renew === true && appsStr(c.needs_hash) !== "" && appsStr(a.power_digest) !== "") {
     const off = appsRunning(c);
     button = { id: "renew", label: "Renew", off, why: off ? APPS_RENEW_RUNNING_WHY : "" };
   }
-  if (day === "") return null;
+  if (c.state === "trial" && a.renew === true && server) return { kind: "future", text: server, button };
   if (c.state === "ended") {
-    const server = button || readOnly ? "" : appsUp(appsStr(c.state_text));
-    return { kind: "ended", text: server || "The approval ended on " + day + ", so it does not run.", button };
+    const past = day !== "" && a.state === "ended" && Date.parse(a.ends) <= now;
+    const own = past ? "The approval ended on " + day + ", so it does not run." : "";
+    const text = own && (button || readOnly) ? own : server || own;
+    return text ? { kind: "ended", text, button } : null;
   }
+  if (day === "") return null;
   if (a.state === "approved" && a.renew === true && !readOnly) return { kind: "ends", text: "This approval ends on " + day + ".", button };
   return null;
 }
@@ -427,7 +435,7 @@ function appsProblem(p, c, phone) {
 // appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
 //   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text, button?}], see, time, signIn, problems, actions, reportRun, power, del}
 // Lines about the approval carry their one button (null when there is none now): "approval" has See, which opens `see` (appsSeeList) in place;
-// "ends" and "ended" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
+// "ends", "ended" and "future" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
 // can open in this card, whatever the width (button is the desktop's only).
 // o.readOnly (the list's read_only): the apps store cannot be changed, so no run button, no time change and no Turn off/on is offered.
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
@@ -445,9 +453,10 @@ function appsCardModel(card, o) {
   // no next run either; the problem's line and its one fix are the card's way forward.
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
   const approval = appsApproval(c);
-  const mayRead = approval && !appsOffOrGone(c) && state !== "ended" ? appsMayRead(approval) : "";
-  if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   const notice = appsApprovalNotice(c, x);
+  // Only what it may read now: not after the end, and not before an approval that starts later.
+  const mayRead = approval && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
+  if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   if (notice) lines.push(notice);
   const actions = hasProblem || readOnly ? [] : appsActions(c);
   const last = c.last_run && typeof c.last_run === "object" ? c.last_run : null;
@@ -493,6 +502,7 @@ function appsCardModel(card, o) {
   if (state === "approved" && (problems.length || readOnly)) stateText = "";
   // An ended approval is said in one sentence: the notice's, or the problem's when there is one.
   if (state === "ended" && (notice || problems.some((p) => p.text))) stateText = "";
+  if (notice && notice.kind === "future") stateText = "";
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
     state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText,
