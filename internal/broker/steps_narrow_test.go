@@ -505,6 +505,11 @@ func TestStepNotLimitedSaysWhatLeft(t *testing.T) {
 	if w := r.ask(); !wide(w) || !r.b.StepNotLimited(stepID) {
 		t.Errorf("not limited: %d %s", w.Code, w.Body)
 	}
+	// The requester was gone before the first answer, so only the cached one leaves.
+	r.b.steps.steps[stepID].notLimited = false
+	if w := r.ask(); !wide(w) || r.fm.callCount() != 3 || !r.b.StepNotLimited(stepID) {
+		t.Errorf("not limited, from the cache: %d, %d mints", w.Code, r.fm.callCount())
+	}
 	r.set(permission.PerTask)
 	if w := r.ask(); !narrow(w) || !r.b.StepNotLimited(stepID) {
 		t.Errorf("one that left stays said: %d", w.Code)
