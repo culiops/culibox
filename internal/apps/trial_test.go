@@ -34,6 +34,9 @@ func (r *rig) trialRun(t *testing.T, in store.Instance, state, class string, row
 	t.Helper()
 	run := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: store.TriggerTrial, State: state, Class: class,
 		AppVersion: in.Version, NeedsHash: in.NeedsHash, CreatedAt: testNow, StartedAt: testNow, EndedAt: testNow}
+	if q, err := r.st.LatestRequest(in.ID); err == nil {
+		run.RequestID = q.ID // as its claim does
+	}
 	if err := r.st.InsertRun(run); err != nil {
 		t.Fatal(err)
 	}

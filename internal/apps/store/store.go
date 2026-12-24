@@ -138,12 +138,34 @@ func Open(path string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("apps schema (permission requests): %w", err)
 	}
+	if err := s.addRunRequest(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps schema (the approval of a run): %w", err)
+	}
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
 		return nil, err
 	}
 	tighten(path)
 	return s, nil
+}
+
+// addRunRequest adds runs.request_id to a store that lacks it: every file made
+// so far, and a new one, since schemaV1 stays as it shipped. An earlier CuliBox
+// names the columns it writes, so it goes on with the file, and its runs have
+// the default "". A file without the runs table is checkColumns' to refuse.
+func (s *Store) addRunRequest() error {
+	return s.tx(func(tx *sql.Tx) error {
+		var table, col int
+		if err := tx.QueryRow(`SELECT count(*), coalesce(sum(name = 'request_id'), 0) FROM pragma_table_info('runs')`).Scan(&table, &col); err != nil {
+			return err
+		}
+		if table == 0 || col > 0 {
+			return nil
+		}
+		_, err := tx.Exec(`ALTER TABLE runs ADD COLUMN request_id TEXT NOT NULL DEFAULT ''`)
+		return err
+	})
 }
 
 // wantColumns is every column of schemaV1, schemaFeedback and schemaRequests, by
@@ -613,6 +635,10 @@ type Run struct {
 	// NeedsHash is the instance's confirmed needs hash the run started under,
 	// set at insert and never updated: Approve binds a trial to it (E5).
 	NeedsHash string
+	// RequestID is the permission record the run was claimed under: only a trial
+	// of this very record can approve it. The claim sets it. "" for a run of an
+	// earlier CuliBox and a skipped slot.
+	RequestID string
 	CreatedAt time.Time
 	StartedAt time.Time
 	EndedAt   time.Time
@@ -620,7 +646,7 @@ type Run struct {
 }
 
 const runCols = `id, instance_id, trigger, slot, state, class, reason, app_version, prompt_versions, model,
-  agent_retries, check_result, cost_usd, paid_requests, tunnels, needs_hash, created_at, started_at, ended_at, kept`
+  agent_retries, check_result, cost_usd, paid_requests, tunnels, needs_hash, created_at, started_at, ended_at, kept, request_id`
 
 func scanRun(r scanner) (Run, error) {
 	var x Run
@@ -629,7 +655,7 @@ func scanRun(r scanner) (Run, error) {
 	var kept int
 	err := r.Scan(&x.ID, &x.InstanceID, &x.Trigger, &slot, &x.State, &x.Class, &x.Reason, &x.AppVersion,
 		&x.PromptVersions, &x.Model, &x.AgentRetries, &x.CheckResult, &x.CostUSD, &x.PaidRequests, &x.Tunnels,
-		&x.NeedsHash, &created, &started, &ended, &kept)
+		&x.NeedsHash, &created, &started, &ended, &kept, &x.RequestID)
 	x.Slot, x.StartedAt, x.EndedAt = fromUnix(slot), fromUnix(started), fromUnix(ended)
 	x.CreatedAt = time.Unix(created, 0)
 	x.Kept = kept != 0
@@ -705,12 +731,13 @@ func (s *Store) insertRun(r Run) (string, error) {
 			if requestID, err = s.claimRequest(tx, in, r); err != nil {
 				return err
 			}
+			r.RequestID = requestID
 		}
-		_, err = tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
 			orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult, r.CostUSD,
 			orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), r.NeedsHash, r.CreatedAt.Unix(),
-			toUnix(r.StartedAt), toUnix(r.EndedAt), b2i(r.Kept))
+			toUnix(r.StartedAt), toUnix(r.EndedAt), b2i(r.Kept), r.RequestID)
 		return err
 	})
 	if err != nil {
@@ -721,8 +748,8 @@ func (s *Store) insertRun(r Run) (string, error) {
 
 // UpdateRun rewrites the mutable fields of run r.ID: state, class, reason,
 // prompt versions, model, retries, check result, cost, paid requests, tunnels,
-// started, ended and kept. The instance, trigger, slot, app version, needs hash
-// and creation time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
+// started, ended and kept. The instance, trigger, slot, app version, needs hash,
+// permission record and creation time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
 // state running while another run of the instance is running. A caller must not
 // move an ended run back to running.
 func (s *Store) UpdateRun(r Run) error {

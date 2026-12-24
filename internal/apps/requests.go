@@ -52,6 +52,8 @@ const (
 	ReasonStopped        = "The approval was stopped: renew it to let the app run again"
 	// ReasonOtherPower: what is asked for is not what the approval allows.
 	ReasonOtherPower = "What this app may do is not what you approved: look at it and confirm it again"
+	// ReasonReplaced: the approval a run started under has a successor.
+	ReasonReplaced = "The approval was replaced while this run was going: the next run uses the new one"
 	// ReasonUnread: the store, or this record in it, cannot be read.
 	ReasonUnread = "The approval of this app could not be read, so nothing was allowed: the CuliBox log has the reason"
 	// ReasonSigningUnknown: the account or the identity cannot be read now.
@@ -78,8 +80,12 @@ var (
 	// read, so what the app would be allowed cannot be said.
 	ErrPowerUnknown = errors.New("how this app signs in cannot be read now: check its connection, then try again")
 
-	errStopped = fmt.Errorf("%w: it was stopped", permission.ErrNotApproved)
-	errVoid    = fmt.Errorf("%w: what it allowed is no longer what the app asks for", permission.ErrNotApproved)
+	// ErrOffNotRecorded: the app was turned off; only the audit row is missing.
+	ErrOffNotRecorded = errors.New("the app was turned off, but the audit log could not be written")
+
+	errReplaced = fmt.Errorf("%w: a newer approval took its place", permission.ErrNotApproved)
+	errStopped  = fmt.Errorf("%w: it was stopped", permission.ErrNotApproved)
+	errVoid     = fmt.Errorf("%w: what it allowed is no longer what the app asks for", permission.ErrNotApproved)
 )
 
 // Shown is what the person had on screen when they pressed: the needs hash of
@@ -94,6 +100,15 @@ func EndedWords(end time.Time) string {
 		return "The approval ended: renew it to let the app run again"
 	}
 	return "The approval ended on " + dayWords(end) + ": renew it to let the app run again"
+}
+
+// endedAt is the end of r for EndedWords: none when it is still to come, as for
+// one that was renewed early or ended before the clock went back.
+func endedAt(r permission.Request, now time.Time) time.Time {
+	if r.EndsAt.After(now) {
+		return time.Time{}
+	}
+	return r.EndsAt
 }
 
 func dayWords(t time.Time) string { return t.Local().Format("2 Jan 2006") }
@@ -463,16 +478,20 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 	if err := s.grant(in, r, actor, "after request "+old.ID); err != nil {
 		return err
 	}
-	return s.cfg.Store.ReplaceRequest(in.ID, old.ID, permission.Ended, r)
+	// A run may have started since the look above.
+	err = s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: in.ID, LatestID: old.ID, Old: permission.Ended, Request: r, Idle: true}})
+	if errors.Is(err, store.ErrBusy) {
+		return ErrRunning
+	}
+	return err
 }
 
 // Resign gives every app that uses connection a record of the same reads with
 // the way it signs in now, in one write for all of them: when one cannot be
-// written none changes, and the error names it. A trial stays a trial and a held
-// approval keeps its dates; every other record is left alone, and so is one
-// whose account changed, or whose identity changed while it is narrowed as
-// before: that is no new way of signing, and the next Tick asks the person. why
-// goes in the audit rows.
+// written none changes, and the error names it. A trial stays a trial, with the
+// trial runs it has, and a held approval keeps its dates; every other record is
+// left alone, and so is one whose account or identity changed by itself
+// (resigned): the next Tick asks the person. why goes in the audit rows.
 func (s *Service) Resign(connection, actor, why string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,7 +541,7 @@ func (s *Service) Resign(connection, actor, why string) error {
 		if !trial {
 			r.ApprovedAt, r.ApprovedBy, r.ApprovedWhere = now, actor, approvedHere
 		}
-		changes = append(changes, change{in, store.Replacement{InstanceID: in.ID, LatestID: old.ID, Old: permission.Void, Request: r}})
+		changes = append(changes, change{in, store.Replacement{InstanceID: in.ID, LatestID: old.ID, Old: permission.Void, Request: r, TakeTrials: trial}})
 	}
 	reps := make([]store.Replacement, len(changes))
 	for i, c := range changes {
@@ -548,7 +567,12 @@ func (s *Service) Resign(connection, actor, why string) error {
 	return err
 }
 
-// resigned is p with the target of connection as it signs in now.
+// resigned is p with the target of connection as it signs in now, and whether
+// that is another way of signing. It is only when the app starts to use the role
+// made for it, or goes back from it to who it signed in as before, or when what
+// is not narrowed becomes narrowed for the same identity. Another identity in
+// any other case, and per_task that would become not_narrowed, are no change: a
+// person has to look at those.
 func (s *Service) resigned(in store.Instance, p permission.Power, connection string) (permission.Power, bool, error) {
 	changed := false
 	p.Targets = slices.Clone(p.Targets)
@@ -566,6 +590,26 @@ func (s *Service) resigned(in store.Instance, p permission.Power, connection str
 		if t.NarrowedBy == old.NarrowedBy && (t.NarrowedBy != permission.PremadeRole || t.Identity == old.Identity) {
 			continue
 		}
+		if t.NarrowedBy != permission.PremadeRole {
+			was := &old
+			if old.NarrowedBy == permission.PremadeRole {
+				if was, err = s.beforePremade(in.ID, connection); err != nil {
+					return p, false, err
+				}
+				if was == nil {
+					return p, false, nil
+				}
+				// Asked again beside the target it goes back to: the signer keeps
+				// a narrowing it finds there.
+				if t, err = s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), was); err != nil {
+					return p, false, err
+				}
+			}
+			if t.NarrowedBy == permission.PremadeRole || t.Provider != was.Provider || t.Connection != was.Connection || t.Account != was.Account ||
+				t.Identity != was.Identity || (was.NarrowedBy == permission.PerTask && t.NarrowedBy != permission.PerTask) {
+				return p, false, nil
+			}
+		}
 		t.Actions = old.Actions
 		p.Targets[i], changed = t, true
 	}
@@ -573,6 +617,28 @@ func (s *Service) resigned(in store.Instance, p permission.Power, connection str
 		return p, false, fmt.Errorf("%w (%s)", ErrPowerUnknown, why)
 	}
 	return p, changed, nil
+}
+
+// beforePremade is how the app signed in to connection before the role made for
+// it: the target in its newest record that has another narrowing. nil when there
+// is none, or a record on the way there cannot be read.
+func (s *Service) beforePremade(instanceID, connection string) (*permission.Target, error) {
+	list, err := s.cfg.Store.ListRequests(instanceID, 0)
+	if err != nil && len(list) == 0 {
+		return nil, err
+	}
+	for _, r := range list {
+		if r.Mode != permission.Reusable {
+			continue
+		}
+		if damaged(&r) {
+			return nil, nil
+		}
+		if t := targetOf(&r.Power, connection); t != nil && t.NarrowedBy != permission.PremadeRole {
+			return t, nil
+		}
+	}
+	return nil, nil
 }
 
 // ---- time and older stores ----
@@ -667,7 +733,21 @@ func (s *Service) reconcileLocked(in store.Instance, now time.Time) error {
 		if latest.State == permission.Approved && latest.NeedsHash != in.NeedsHash && latest.Usable(false, now) == nil {
 			return s.followUpdate(in, latest, now)
 		}
-		return nil // ended stays ended
+		if latest.State != permission.Void {
+			return nil // ended stays ended
+		}
+		// Void here, and the same trial approved again in another CuliBox: what
+		// it showed is not what the app may do now, so it needs a new one. The
+		// instance is read again: a pause makes both void and not approved.
+		if in, err = s.cfg.Store.GetInstance(in.ID); err != nil || !approvedNow(in) {
+			return err
+		}
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
+		if err := s.recordRequest(ActionPermissionVoid, in, *latest, systemActor, "a new trial is needed"); err != nil {
+			return fmt.Errorf("apps: the approval is over, but the audit row could not be written: %w", err)
+		}
 	case isLive(latest):
 		if latest.State == permission.Trial && latest.NeedsHash == in.NeedsHash {
 			return nil
@@ -704,7 +784,12 @@ func (s *Service) startTrial(id string, term permission.Term, more string) error
 	if err := s.grant(in, r, systemActor, more); err != nil {
 		return err
 	}
-	return s.cfg.Store.ReplaceRequest(id, idOf(latest), permission.Void, r)
+	// The first record of an app takes the trial that waits for its approval over
+	// from the CuliBox that kept no records. Who that trial signed in as is not
+	// known, as for an approval of that CuliBox (adoptApproval); here a person
+	// still approves, with who it signs in as now on screen.
+	return s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: id, LatestID: idOf(latest), Old: permission.Void, Request: r,
+		TakeTrials: latest == nil}})
 }
 
 func idOf(r *permission.Request) string {
@@ -831,6 +916,8 @@ func Refused(err error, ends time.Time) error {
 		words = EndedWords(ends)
 	case errors.Is(err, permission.ErrNotYet):
 		words = ReasonNotYet
+	case errors.Is(err, errReplaced):
+		words = ReasonReplaced
 	case errors.Is(err, errStopped):
 		words = ReasonStopped
 	case errors.Is(err, errVoid), errors.Is(err, permission.ErrOtherPower):
@@ -858,14 +945,14 @@ func (a approvals) Check(ap broker.StepApproval, t permission.Target, now time.T
 	if err == nil {
 		err = a.check(r, ap, t, now)
 	}
-	return Refused(err, r.EndsAt)
+	return Refused(err, endedAt(r, now))
 }
 
 // check reads the instance after the record, with no transaction (one of this
 // store waits for every writer): a change in between, which is one write of
 // both, is then either refused or as if it came after.
 func (a approvals) check(r permission.Request, ap broker.StepApproval, t permission.Target, now time.Time) error {
-	err := closedWhy(r)
+	err := a.closedWhy(r, now)
 	if err != nil {
 		return err
 	}
@@ -890,6 +977,20 @@ func (a approvals) check(r permission.Request, ap broker.StepApproval, t permiss
 		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
 	}
 	return nil
+}
+
+// closedWhy is closedWhy, or errReplaced when the app holds a newer record that
+// lets the same kind of run go on.
+func (a approvals) closedWhy(r permission.Request, now time.Time) error {
+	why := closedWhy(r)
+	if why == nil || r.Mode != permission.Reusable {
+		return why
+	}
+	trial := r.TrialRun == "" // it was never approved
+	if next, err := a.s.cfg.Store.LatestRequest(r.InstanceID); err == nil && next.ID != r.ID && next.Usable(trial, now) == nil {
+		return errReplaced
+	}
+	return why
 }
 
 // closedWhy says how a record that allows nothing any more got there; nil for a
@@ -924,14 +1025,15 @@ func (a approvals) Narrowing(requestID, connection string) (permission.Narrowing
 	if err != nil {
 		return "", Refused(err, time.Time{})
 	}
+	if closedWhy(r) != nil {
+		now := a.s.cfg.Now()
+		return "", Refused(a.closedWhy(r, now), endedAt(r, now))
+	}
 	n, err := narrowingOf(r, connection)
-	return n, Refused(err, r.EndsAt)
+	return n, Refused(err, time.Time{})
 }
 
 func narrowingOf(r permission.Request, connection string) (permission.Narrowing, error) {
-	if err := closedWhy(r); err != nil {
-		return "", err
-	}
 	var n permission.Narrowing
 	for _, t := range r.Power.Targets {
 		switch {
