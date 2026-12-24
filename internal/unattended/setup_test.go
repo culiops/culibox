@@ -1,0 +1,817 @@
+package unattended
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
+)
+
+var bg = context.Background()
+
+// secrets are the key files in the data folder, to look for in what comes out.
+func (g *rig) secrets() (out []string) {
+	g.t.Helper()
+	files, _ := filepath.Glob(filepath.Join(g.dir, keysFolder, "*", keyFile))
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		_, key, ok := strings.Cut(string(b), "PRIVATE KEY-----\n")
+		if !ok {
+			g.t.Fatal("no key in the key file")
+		}
+		out = append(out, key[:40])
+	}
+	return out
+}
+
+func (g *rig) noKeyIn(what string, v any) {
+	g.t.Helper()
+	b, _ := json.Marshal(v)
+	text := string(b) + fmt.Sprintf("%+v", v)
+	for _, k := range g.secrets() {
+		if strings.Contains(text, k) || strings.Contains(text, "PRIVATE KEY") {
+			g.t.Errorf("%s holds the key", what)
+		}
+	}
+}
+
+func TestTheWholeWay(t *testing.T) {
+	g := newRig(t)
+	if v := g.view("sandbox"); v.Phase != PhaseOff || v.File != "" || !strings.Contains(v.Next, "Set up") {
+		t.Fatalf("%+v", v)
+	}
+	v := g.start("sandbox")
+	if v.Phase != PhaseWaiting || !strings.Contains(v.File, "BEGIN CERTIFICATE") || len(g.secrets()) != 1 {
+		t.Fatalf("%+v", v)
+	}
+	g.noKeyIn("the view", v)
+	if again := g.start("sandbox"); again.File != v.File || len(g.rows(ActionStart)) != 1 {
+		t.Error("a second Start made something new")
+	}
+	if who, err := g.step("web", "1cost"); who != "the person" || err != nil {
+		t.Errorf("only set up, and a step gets %q, %v", who, err)
+	}
+	if r := g.check("sandbox"); r.OK || g.resigns != 0 {
+		t.Errorf("nothing is applied: %+v", r)
+	}
+	g.aws.apply(v.File)
+	r := g.mustPass("sandbox")
+	g.noKeyIn("the report", r)
+	if g.resigns != 0 || g.view("sandbox").Phase != PhaseWaiting {
+		t.Error("a check approved something")
+	}
+	if err := g.s.TurnOn(bg, "sandbox", "", nil, "web"); err == nil {
+		t.Error("Turn on without a digest")
+	}
+	if err := g.s.TurnOn(bg, "sandbox", r.Digest, nil, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.view("sandbox"); g.resigns != 1 || v.Phase != PhaseOn || v.SmallerFile || v.Next != "" || !v.Apps[0].Covered {
+		t.Errorf("%d writes, %+v", g.resigns, v)
+	}
+	want, _ := appRoleOf(g, "1cost")
+	role, err := g.s.Role(g.records["web/1cost"].target, "1cost")
+	if err != nil || *role != (SignRole{"sandbox", g.aws.anchors[0].ARN, g.aws.profiles[0].ARN, want, rigRegion, "1cost"}) {
+		t.Errorf("%+v, %v", role, err)
+	}
+	if _, err := g.s.Role(g.records["web/1cost"].target, "idle"); !errors.Is(err, ErrNotCovered) {
+		t.Errorf("another app got the role: %v", err)
+	}
+	if on := g.rows(ActionOn); len(on) != 1 || on[0].actor != "web" || !strings.Contains(on[0].detail, "certificate ") {
+		t.Errorf("%+v", on)
+	}
+	g.noKeyIn("the audit log", g.audit)
+	if b, _ := os.ReadFile(filepath.Join(g.dir, keysFolder, g.state().ID, stateFile)); strings.Contains(string(b), "PRIVATE") {
+		t.Error("the state holds the key")
+	}
+	g.restart()
+	if who, err := g.step("web", "idle"); err != nil || !strings.Contains(who, "agentbox-app-idle-") {
+		t.Errorf("after a restart: %q, %v", who, err)
+	}
+}
+
+func TestDigestCoversWhatIsApproved(t *testing.T) {
+	for name, change := range map[string]func(g *rig){
+		"the same app in a second project": func(g *rig) { g.app("shop", "1cost", reads3, permission.Trial) },
+		"a role without a pin": func(g *rig) {
+			g.aws.profiles = append(g.aws.profiles, Profile{ARN: g.aws.arn("profile"), Name: "ci", Enabled: true, Roles: []string{iamARN + "role/ci"}})
+		},
+		"the connection": func(g *rig) { g.conns[0].Elevate = nil; g.aws.apply(g.view("sandbox").File) },
+		"the anchor":     func(g *rig) { g.aws.anchors[0].ARN = g.aws.arn("trust-anchor"); g.aws.apply(g.view("sandbox").File) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			shown := g.mustPass("sandbox")
+			change(g)
+			err := g.s.TurnOn(bg, "sandbox", shown.Digest, []string{iamARN + "role/ci"}, "web")
+			var not *NotReadyError
+			if !errors.As(err, &not) || !not.Report.OK || not.Report.Digest == shown.Digest || not.Report.Digest == "" {
+				t.Fatalf("want a refusal with the new list, got %v", err)
+			}
+			if g.resigns != 0 || g.view("sandbox").Phase != PhaseWaiting || len(g.rows(ActionOn)) != 0 {
+				t.Error("something was turned on")
+			}
+			if err := g.s.TurnOn(bg, "sandbox", not.Report.Digest, []string{iamARN + "role/ci"}, "web"); err != nil {
+				t.Errorf("the new list: %v", err)
+			}
+		})
+	}
+	// A change while the check runs: nothing in AWS differs, only the apps.
+	g := newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	shown := g.mustPass("sandbox")
+	n := 0
+	g.after = func(what string) {
+		if n++; what == "audit "+ActionTest && n == 2 {
+			g.app("shop", "1cost", reads3, permission.Trial)
+		}
+	}
+	var not *NotReadyError
+	if err := g.s.TurnOn(bg, "sandbox", shown.Digest, nil, "web"); !errors.As(err, &not) || g.resigns != 0 {
+		t.Errorf("an app came while it was checked: %v", err)
+	}
+}
+
+func TestTurnOnIsAnApprovalForEveryApp(t *testing.T) {
+	g := newRig(t)
+	g.app("shop", "1cost", reads3, permission.Trial)
+	g.app("shop", "idle", reads3, "revoked")
+	g.start("sandbox")
+	g.turnOn("sandbox")
+	for key, want := range map[string]permission.State{"web/1cost": permission.Approved, "web/idle": permission.Trial, "shop/1cost": permission.Trial} {
+		if r := g.records[key]; r.state != want || r.made != 1 || r.target.NarrowedBy != permission.PremadeRole {
+			t.Errorf("%s: %+v", key, r)
+		}
+	}
+	if r := g.records["shop/idle"]; r.made != 0 {
+		t.Errorf("an app without an approval got one: %+v", r)
+	}
+}
+
+func TestTurnOnAgain(t *testing.T) {
+	g := onRig(t)
+	r := g.mustPass("sandbox")
+	if err := g.s.TurnOn(bg, "sandbox", r.Digest, nil, "web"); err != nil || g.resigns != 1 || len(g.rows(ActionOn)) != 1 {
+		t.Errorf("the same press again: %v, %d writes", err, g.resigns)
+	}
+	// One app asks for more, and one is new.
+	g.apps[0].Actions = reads5
+	g.records["web/1cost"] = record{permission.Approved, g.s.RoleFor("sandbox", "1cost", reads5, &permission.Target{}), 0}
+	g.app("web", "newapp", reads3, permission.Trial)
+	g.records["web/newapp"] = record{permission.Trial, g.s.RoleFor("sandbox", "newapp", reads3, nil), 0}
+	for _, app := range []string{"1cost", "newapp"} {
+		if _, err := g.step("web", app); !errors.Is(err, ErrNotCovered) {
+			t.Errorf("%s has no role yet: %v", app, err)
+		}
+	}
+	if who, err := g.step("web", "idle"); err != nil || who == "the person" {
+		t.Errorf("the others go on: %q, %v", who, err)
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseOn || v.Apps[0].Covered || !v.Apps[1].Covered || !strings.Contains(v.Next, "Apply the current file") {
+		t.Errorf("%+v", v)
+	}
+	idle := g.records["web/idle"]
+	g.turnOn("sandbox")
+	if got := g.records["web/idle"]; got.made != idle.made {
+		t.Error("an app whose role stayed got a new record")
+	}
+	for _, app := range []string{"1cost", "newapp", "idle"} {
+		if who, err := g.step("web", app); err != nil || !strings.Contains(who, "agentbox-app-"+app+"-") {
+			t.Errorf("%s: %q, %v", app, who, err)
+		}
+	}
+}
+
+// outcome is what each live app's step gets: "person", "role", "refused" or a
+// mix.
+func (g *rig) outcome() string {
+	g.t.Helper()
+	got := map[string]bool{}
+	for _, a := range g.apps {
+		switch who, err := g.step(a.Project, a.App); {
+		case err != nil:
+			got["refused"] = true
+		case who == "the person":
+			got["person"] = true
+		default:
+			got["role"] = true
+		}
+	}
+	return strings.Join(sortedKeys(got), "+")
+}
+
+type crash struct{}
+
+// crashAt runs f and stops CuliBox at the given moment, as a power cut would.
+func (g *rig) crashAt(moment string, f func()) {
+	g.t.Helper()
+	hit := false
+	hook := func(prefix string) func(string) {
+		return func(what string) {
+			if prefix+what == moment {
+				hit = true
+				panic(crash{})
+			}
+		}
+	}
+	g.before, g.after = hook("before "), hook("after ")
+	func() {
+		defer func() {
+			if r := recover(); r != nil && r != any(crash{}) {
+				panic(r)
+			}
+		}()
+		f()
+	}()
+	if !hit {
+		g.t.Fatalf("it never came to %q", moment)
+	}
+	g.before, g.after = func(string) {}, func(string) {}
+	g.restart()
+}
+
+func TestStopAfterEachStep(t *testing.T) {
+	on := func(g *rig) func() {
+		g.aws.apply(g.view("sandbox").File)
+		digest := g.mustPass("sandbox").Digest
+		return func() { _ = g.s.TurnOn(bg, "sandbox", digest, nil, "web") }
+	}
+	off := func(g *rig) func() { return func() { _ = g.s.TurnOff("sandbox", "web") } }
+	first := func(t *testing.T) *rig { g := newRig(t); g.start("sandbox"); return g }
+	// again: it is on, and one app asks for more now.
+	again := func(t *testing.T) *rig {
+		g := onRig(t)
+		g.apps[0].Actions = reads5
+		return g
+	}
+	for name, c := range map[string]struct {
+		rig      func(*testing.T) *rig
+		do       func(*rig) func()
+		at       string
+		cut      string // what the steps get before Recover
+		phase    Phase  // after Recover
+		outcome  string
+		resigned bool
+	}{
+		"on, audited":        {first, on, "after audit " + ActionOn, "person", PhaseWaiting, "person", false},
+		"on, state written":  {first, on, "before resign", "refused", PhaseWaiting, "person", false},
+		"on, approved":       {first, on, "after resign", "role", PhaseOn, "role", true},
+		"again, audited":     {again, on, "after audit " + ActionOn, "role", PhaseOn, "role", false},
+		"again, state":       {again, on, "before resign", "refused+role", PhaseOn, "role", false},
+		"again, approved":    {again, on, "after resign", "role", PhaseOn, "role", true},
+		"off, state written": {onRig, off, "before resign", "refused", PhaseOff, "person", true},
+		"off, approved":      {onRig, off, "after resign", "person", PhaseOff, "person", true},
+		"off, before delete": {onRig, off, "before delete", "person", PhaseOff, "person", true},
+		"off, key deleted":   {onRig, off, "after delete", "person", PhaseOff, "person", true},
+		"off, all but audit": {onRig, off, "after audit " + ActionOff, "person", PhaseOff, "person", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := c.rig(t)
+			before := maps.Clone(g.records)
+			g.crashAt(c.at, c.do(g))
+			if got := g.outcome(); got != c.cut {
+				t.Errorf("before Recover the steps get %s, want %s", got, c.cut)
+			}
+			if err := g.s.Recover(); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.outcome(); got != c.outcome || g.view("sandbox").Phase != c.phase {
+				t.Errorf("after Recover: phase %s, the steps get %s; want %s, %s", g.view("sandbox").Phase, got, c.phase, c.outcome)
+			}
+			changed := fmt.Sprint(before) != fmt.Sprint(g.records)
+			if changed != c.resigned {
+				t.Errorf("records changed: %v, want %v", changed, c.resigned)
+			}
+			if gone := len(g.secrets()) == 0; gone != (c.phase == PhaseOff) {
+				t.Errorf("the key is gone: %v", gone)
+			}
+			// A stop right after the key was deleted: it is not known who did it.
+			if st := g.state(); st.Before != nil || st.TurningOff || (st.Note != "") != (c.at == "after delete") {
+				t.Errorf("left over: %+v", st)
+			}
+			// What was cut off can be done again.
+			if c.phase == PhaseOff {
+				g.start("sandbox")
+			}
+			if c.phase != PhaseOn || strings.HasPrefix(name, "again") {
+				g.turnOn("sandbox")
+			}
+			if got := g.outcome(); got != "role" {
+				t.Errorf("turned on again, the steps get %s", got)
+			}
+		})
+	}
+}
+
+// A stop between the two writes of Start leaves a setup without a key.
+func TestStopInStart(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	st := g.state()
+	if err := NewKeys(g.dir).Delete(st.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	if err := g.s.Recover(); err != nil || g.view("sandbox").Phase != PhaseOff {
+		t.Errorf("%v, %+v", err, g.view("sandbox"))
+	}
+	g.start("sandbox")
+	g.turnOn("sandbox")
+}
+
+func TestTurnOnFails(t *testing.T) {
+	ready := func(t *testing.T) (*rig, string) {
+		g := newRig(t)
+		g.start("sandbox")
+		g.aws.apply(g.view("sandbox").File)
+		return g, g.mustPass("sandbox").Digest
+	}
+	unchanged := func(t *testing.T, g *rig, err error) {
+		t.Helper()
+		if err == nil || g.resigns != 0 || g.state().Phase != PhaseWaiting || g.outcome() != "person" {
+			t.Errorf("%v; %d writes, phase %s, steps get %s", err, g.resigns, g.state().Phase, g.outcome())
+		}
+	}
+	t.Run("audit", func(t *testing.T) {
+		g, digest := ready(t)
+		n := 0
+		g.after = func(string) { // the tests of the sessions are written, then the disk is full
+			if n++; n == 2 {
+				g.auditErr = errors.New("disk full")
+			}
+		}
+		unchanged(t, g, g.s.TurnOn(bg, "sandbox", digest, nil, "web"))
+	})
+	t.Run("approvals", func(t *testing.T) {
+		g, digest := ready(t)
+		g.resErr = errors.New("the store is locked")
+		unchanged(t, g, g.s.TurnOn(bg, "sandbox", digest, nil, "web"))
+		if len(g.rows(ActionOnUndone)) != 1 {
+			t.Error("the audit log does not say that it was undone")
+		}
+	})
+	t.Run("state", func(t *testing.T) {
+		g, digest := ready(t)
+		g.blockState(true)
+		err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+		g.blockState(false)
+		unchanged(t, g, err)
+	})
+	t.Run("a window is open", func(t *testing.T) {
+		g, digest := ready(t)
+		g.window = true
+		err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+		unchanged(t, g, err)
+		if !errors.Is(err, ErrWindowOpen) || len(g.rows(ActionOn)) != 0 {
+			t.Errorf("%v", err)
+		}
+		g.window = false
+		if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("a window opens meanwhile", func(t *testing.T) {
+		g, digest := ready(t)
+		g.after = func(what string) { g.window = what == "audit "+ActionOn }
+		err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+		unchanged(t, g, err)
+		if !errors.Is(err, ErrWindowOpen) || len(g.rows(ActionOnUndone)) != 1 {
+			t.Errorf("%v", err)
+		}
+	})
+}
+
+// blockState makes writing the state fail, and nothing else.
+func (g *rig) blockState(yes bool) {
+	g.t.Helper()
+	files, _ := filepath.Glob(filepath.Join(g.dir, keysFolder, "*", stateFile))
+	for _, f := range files {
+		if err := os.RemoveAll(f + ".new"); err != nil {
+			g.t.Fatal(err)
+		}
+		if yes {
+			if err := os.MkdirAll(filepath.Join(f+".new", "x"), 0o700); err != nil {
+				g.t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestTurnOff(t *testing.T) {
+	g := onRig(t)
+	g.signedIn = false
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	v := g.view("sandbox")
+	if v.Phase != PhaseOff || v.Note != "" || len(g.secrets()) != 0 || g.outcome() != "person" || g.resigns != 2 || g.s.TrustNeeded(tfTestAcct) {
+		t.Errorf("%+v", v)
+	}
+	if g.records["web/idle"].state != permission.Trial {
+		t.Error("a trial became something else")
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.resigns != 2 {
+		t.Errorf("a second press: %v", err)
+	}
+	if err := g.s.TurnOff("nothing-here", "web"); err != nil {
+		t.Errorf("a connection without a setup: %v", err)
+	}
+	if _, err := g.s.Role(permission.Target{Provider: permission.ProviderAWS, Connection: "sandbox", NarrowedBy: permission.PremadeRole, Actions: reads3}, "1cost"); !errors.Is(err, ErrOff) {
+		t.Errorf("%v", err)
+	}
+	// A new setup has a new id and key.
+	old := g.state().ID
+	g.start("sandbox")
+	if g.state().ID == old {
+		t.Error("the id was used again")
+	}
+}
+
+// Each part of Turn off fails alone; the rest still happens, no app keeps a
+// role, and a second press finishes.
+func TestTurnOffWhateverFails(t *testing.T) {
+	boom := errors.New("no")
+	for name, c := range map[string]struct {
+		set, clear func(g *rig)
+		phase      Phase
+		outcome    string
+		key        int
+	}{
+		"audit":     {func(g *rig) { g.auditErr = boom }, func(g *rig) { g.auditErr = nil }, PhaseOff, "person", 0},
+		"key":       {func(g *rig) { g.keyErr = boom }, func(g *rig) { g.keyErr = nil }, PhaseBroken, "person", 1},
+		"approvals": {func(g *rig) { g.resErr = boom }, func(g *rig) { g.resErr = nil }, PhaseBroken, "refused", 0},
+		"state": {func(g *rig) {
+			g.blockState(true)
+			g.after = func(what string) {
+				if what == "delete" { // which clears the folder
+					g.blockState(true)
+				}
+			}
+		}, func(g *rig) { g.after = func(string) {}; g.blockState(false) }, PhaseBroken, "person", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			c.set(g)
+			if err := g.s.TurnOff("sandbox", "web"); err == nil {
+				t.Error("it says that all went well")
+			}
+			if v := g.view("sandbox"); v.Phase != c.phase || g.outcome() != c.outcome || len(g.secrets()) != c.key {
+				t.Errorf("phase %s (%s), the steps get %s, %d keys", v.Phase, v.Broken, g.outcome(), len(g.secrets()))
+			}
+			if name == "key" {
+				if v := g.view("sandbox"); !strings.Contains(v.Broken, "isable the trust anchor") || !g.s.TrustNeeded(tfTestAcct) {
+					t.Errorf("%+v", v)
+				}
+			}
+			c.clear(g)
+			if name != "audit" {
+				g.restart()
+				if err := g.s.Recover(); err != nil {
+					t.Error(err)
+				}
+			}
+			if err := g.s.TurnOff("sandbox", "web"); err != nil {
+				t.Errorf("the second press: %v", err)
+			}
+			if v := g.view("sandbox"); v.Phase != PhaseOff || g.outcome() != "person" || len(g.secrets()) != 0 {
+				t.Errorf("at the end: %+v, the steps get %s", v, g.outcome())
+			}
+		})
+	}
+}
+
+func TestTurnOffFindsNoKey(t *testing.T) {
+	g := onRig(t)
+	if err := NewKeys(g.dir).Delete(g.state().ID); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseBroken || g.outcome() != "refused" {
+		t.Errorf("without its key: %+v", v)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseOff || v.Note != noKeyNote || g.outcome() != "person" {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestRoleIsTheRecordsRole(t *testing.T) {
+	g := newRig(t)
+	g.app("shop", "1cost", reads5, permission.Approved)
+	g.start("sandbox")
+	g.turnOn("sandbox")
+	a, b := g.records["web/1cost"].target, g.records["shop/1cost"].target
+	if a.Identity == b.Identity {
+		t.Fatal("two lists, one role")
+	}
+	// The role of three reads is not applied, the one of five is.
+	st := g.state()
+	st.Applied = slices.DeleteFunc(st.Applied, func(r AppRole) bool { return st.roleARN(r) == a.Identity })
+	if err := g.s.states.write(st); err != nil {
+		t.Fatal(err)
+	}
+	if role, err := g.s.Role(a, "1cost"); !errors.Is(err, ErrNotCovered) {
+		t.Errorf("got %+v, %v", role, err)
+	}
+	if role, err := g.s.Role(b, "1cost"); err != nil || role.RoleARN != b.Identity {
+		t.Errorf("got %+v, %v", role, err)
+	}
+	if got := g.s.RoleFor("sandbox", "1cost", reads3, nil); got.Identity != a.Identity {
+		t.Errorf("a record for the role of another list: %s", got.Identity)
+	}
+	// A record that asks for more than its role holds, or is of another place.
+	wide, elsewhere := b, b
+	wide.Actions, elsewhere.Account = append(slices.Clone(b.Actions), "s3:ListAllMyBuckets"), "111122223333"
+	for _, bad := range []permission.Target{wide, elsewhere, {Provider: b.Provider, Connection: b.Connection, NarrowedBy: b.NarrowedBy, Identity: b.Identity, Account: b.Account}} {
+		if _, err := g.s.Role(bad, "1cost"); !errors.Is(err, ErrNotCovered) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+}
+
+func TestSmallerList(t *testing.T) {
+	g := newRig(t)
+	g.apps[0].Actions = reads5
+	g.start("sandbox")
+	g.turnOn("sandbox")
+	old := g.records["web/1cost"].target
+	g.apps[0].Actions = reads3
+	next := g.s.RoleFor("sandbox", "1cost", reads3, &old)
+	if next.Identity != old.Identity || !slices.Equal(next.Actions, reads3) {
+		t.Errorf("the applied role still holds every read: %+v", next)
+	}
+	g.records["web/1cost"] = record{permission.Approved, next, 0}
+	if who, err := g.step("web", "1cost"); err != nil || who != old.Identity {
+		t.Errorf("%q, %v", who, err)
+	}
+	if v := g.view("sandbox"); !v.SmallerFile || !v.Apps[0].Covered || strings.Contains(v.File, "ec2:DescribeInstances\",\n        \"ce:") || !strings.Contains(v.Next, "smaller file") {
+		t.Errorf("%+v", v)
+	}
+	g.turnOn("sandbox")
+	if who, err := g.step("web", "1cost"); err != nil || who == old.Identity {
+		t.Errorf("the smaller file is applied: %q, %v", who, err)
+	}
+}
+
+func TestConnectionChanged(t *testing.T) {
+	for name, change := range map[string]func(c *config.AWSConnection){
+		"account": func(c *config.AWSConnection) { c.RoleARN = "arn:aws:iam::111122223333:role/r" },
+		"region":  func(c *config.AWSConnection) { c.Region = "us-east-1" },
+		"role":    func(c *config.AWSConnection) { c.RoleARN = iamARN + "role/other" },
+		"kind":    func(c *config.AWSConnection) { c.Mode = "sso_direct" },
+		"writes":  func(c *config.AWSConnection) { c.Elevate = &config.AWSElevate{RoleARN: writeRole, AllowIAM: true} },
+		"removed": func(c *config.AWSConnection) { c.Name = "renamed" },
+	} {
+		g := onRig(t)
+		change(&g.conns[0])
+		if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if g.outcome() != "refused" || !g.s.TrustNeeded(tfTestAcct) {
+			t.Errorf("%s: the steps get %s", name, g.outcome())
+		}
+		if name == "account" || name == "region" {
+			if r, err := g.s.Check(bg, "sandbox", ""); !errors.Is(err, ErrMoved) {
+				t.Errorf("%s: %+v, %v", name, r, err)
+			}
+		}
+		if err := g.s.TurnOff("sandbox", "web"); err != nil || len(g.secrets()) != 0 {
+			t.Errorf("%s: turn off: %v", name, err)
+		}
+	}
+	g := onRig(t)
+	g.conns[0].Description = "the test account"
+	if g.outcome() != "role" {
+		t.Error("another description stopped the apps")
+	}
+	// What the check allows again is on again after a new Turn on.
+	g.conns[0].Elevate = nil
+	if g.outcome() != "refused" {
+		t.Error("the write role changed")
+	}
+	g.turnOn("sandbox")
+	if g.outcome() != "role" {
+		t.Error("turned on again")
+	}
+}
+
+func TestStateLost(t *testing.T) {
+	lose := map[string]func(g *rig, dir string) error{
+		"folder":      func(g *rig, dir string) error { return os.RemoveAll(filepath.Join(g.dir, keysFolder)) },
+		"state":       func(g *rig, dir string) error { return os.Remove(filepath.Join(dir, stateFile)) },
+		"damaged":     func(g *rig, dir string) error { return os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600) },
+		"readable":    func(g *rig, dir string) error { return os.Chmod(filepath.Join(dir, stateFile), 0o644) },
+		"open to all": func(g *rig, dir string) error { return os.Chmod(filepath.Join(g.dir, keysFolder), 0o777) },
+	}
+	for name, f := range lose {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			if err := f(g, filepath.Join(g.dir, keysFolder, g.state().ID)); err != nil {
+				t.Fatal(err)
+			}
+			g.restart()
+			if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) || g.outcome() != "refused" {
+				t.Errorf("%v; the steps get %s", err, g.outcome())
+			}
+			if name != "folder" && !g.s.TrustNeeded("111122223333") {
+				t.Error("which account it was is not known, and windows are not checked")
+			}
+			err := g.s.TurnOff("sandbox", "web")
+			if g.outcome() != "person" {
+				t.Errorf("turned off, and the steps get %s", g.outcome())
+			}
+			if name == "open to all" {
+				// Nothing in there is touched; the person is told what to do.
+				if err == nil || !strings.Contains(err.Error(), "isable the trust anchor") {
+					t.Errorf("%v", err)
+				}
+				if err := os.Chmod(filepath.Join(g.dir, keysFolder), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				err = g.s.TurnOff("sandbox", "web")
+			}
+			if err != nil || g.view("sandbox").Phase != PhaseOff || len(g.secrets()) != 0 {
+				t.Errorf("%v, %+v", err, g.view("sandbox"))
+			}
+		})
+	}
+}
+
+func TestRecheckFindsAChange(t *testing.T) {
+	week := 8 * 24 * time.Hour
+	g := onRig(t)
+	g.aws.anchors[0].Bundle += anotherCert(t)
+	recheck := func() error { t.Helper(); return g.s.Recheck(bg) }
+	if err := recheck(); err != nil || g.outcome() != "role" {
+		t.Errorf("checked an hour ago, and checked again: %v", err)
+	}
+	g.now = g.now.Add(week)
+	g.signedIn = false
+	if err := recheck(); err != nil || g.outcome() != "role" {
+		t.Errorf("nobody is signed in: %v", err)
+	}
+	g.signedIn, g.now = true, g.now.Add(2*time.Hour)
+	g.aws.deny["anchor"] = errDenied
+	if err := recheck(); err == nil || g.outcome() != "role" {
+		t.Errorf("a read that fails is no difference: %v", err)
+	}
+	g.aws.deny, g.now = map[string]error{}, g.now.Add(time.Minute)
+	if err := recheck(); err != nil || g.outcome() != "role" {
+		t.Errorf("a try a minute later: %v", err)
+	}
+	g.now = g.now.Add(2 * time.Hour)
+	if err := recheck(); err != nil || g.outcome() != "refused" || len(g.rows(ActionBroken)) != 1 {
+		t.Errorf("%v; the steps get %s", err, g.outcome())
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseBroken || !strings.Contains(v.Broken, "exactly one certificate") {
+		t.Errorf("%+v", v)
+	}
+	// It does not mend itself; a person looks and turns it on.
+	g.aws.anchors[0].Bundle = strings.SplitAfter(g.aws.anchors[0].Bundle, "-----END CERTIFICATE-----\n")[0]
+	g.now = g.now.Add(week)
+	if err := recheck(); err != nil || g.outcome() != "refused" {
+		t.Errorf("%v; the steps get %s", err, g.outcome())
+	}
+	g.turnOn("sandbox")
+	if g.outcome() != "role" || !g.state().CheckedAt.Equal(g.now) {
+		t.Errorf("the steps get %s", g.outcome())
+	}
+
+	for name, change := range map[string]func(g *rig){
+		"a role that carries the boundary": func(g *rig) { g.aws.managed[boundARN], g.aws.bounded[boundARN] = oldBoundary, true },
+		"a new role without a pin": func(g *rig) {
+			g.aws.profiles = append(g.aws.profiles, Profile{ARN: g.aws.arn("profile"), Name: "ci", Roles: []string{iamARN + "role/ci"}})
+		},
+		"a second connection": func(g *rig) {
+			c := sandbox("second")
+			c.Elevate.RoleARN = iamARN + "role/team-write"
+			g.conns, g.aws.policies["team-write"] = append(g.conns, c), []awsprobe.RolePolicy{}
+		},
+	} {
+		g := onRig(t)
+		change(g)
+		g.now = g.now.Add(week)
+		if err := g.s.Recheck(bg); err != nil || g.outcome() != "refused" {
+			t.Errorf("%s: %v; the steps get %s", name, err, g.outcome())
+		}
+	}
+	// An app that came since is no change in AWS, and a good account stays on.
+	g = onRig(t)
+	g.app("web", "newapp", reads3, "revoked")
+	g.now = g.now.Add(week)
+	if err := g.s.Recheck(bg); err != nil || !g.state().CheckedAt.Equal(g.now) || g.state().Phase != PhaseOn {
+		t.Errorf("%v, %+v", err, g.state())
+	}
+}
+
+func TestTwoConnectionsOneAccount(t *testing.T) {
+	g := newRig(t)
+	g.conns = append(g.conns, sandbox("second"))
+	g.app("shop", "1cost", reads3, permission.Approved)
+	g.records["shop/1cost"] = record{permission.Approved, ssoTarget("second", reads3), 0}
+	a, b := g.start("sandbox"), g.start("second")
+	names := func(file string) (out []string) {
+		for _, m := range rigTextRE.FindAllStringSubmatch(file, -1) {
+			if strings.HasPrefix(m[1], "agentbox-app") {
+				out = append(out, m[1])
+			}
+		}
+		return out
+	}
+	for _, n := range names(a.File) {
+		if slices.Contains(names(b.File), n) {
+			t.Errorf("both files make %s", n)
+		}
+	}
+	g.turnOn("sandbox")
+	g.turnOn("second")
+	if g.outcome() != "role" || g.records["web/1cost"].target.Identity == g.records["shop/1cost"].target.Identity {
+		t.Errorf("the steps get %s", g.outcome())
+	}
+	// The one's profile and roles are no opening for the other's certificate.
+	if r := g.mustPass("sandbox"); len(r.Unpinned) != 0 {
+		t.Errorf("%+v", r.Unpinned)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if who, err := g.step("shop", "1cost"); err != nil || who == "the person" || len(g.secrets()) != 1 {
+		t.Errorf("the other one stopped too: %q, %v", who, err)
+	}
+	if !g.s.TrustNeeded(tfTestAcct) || g.s.TrustNeeded("111122223333") {
+		t.Error("one is still on in this account, and none in another")
+	}
+}
+
+func TestSettingOff(t *testing.T) {
+	g := onRig(t)
+	g.enabled = false
+	_, startErr := g.s.Start("sandbox", "web")
+	_, checkErr := g.s.Check(bg, "sandbox", "")
+	for what, err := range map[string]error{"start": startErr, "check": checkErr, "on": g.s.TurnOn(bg, "sandbox", "x", nil, "web")} {
+		if !errors.Is(err, ErrSettingOff) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) || !strings.Contains(err.Error(), "apps_unattended") {
+		t.Errorf("%v", err)
+	}
+	if v := g.view("sandbox"); v.Enabled || v.Phase != PhaseBroken || g.outcome() != "refused" {
+		t.Errorf("%+v", v)
+	}
+	if !g.s.TrustNeeded(tfTestAcct) {
+		t.Error("the trust is still in AWS, and windows may change it")
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.outcome() != "person" || g.s.TrustNeeded(tfTestAcct) {
+		t.Errorf("%v; the steps get %s", err, g.outcome())
+	}
+	// Without a word about it the feature is off.
+	if _, err := New(Deps{Dir: t.TempDir()}).Start("sandbox", "web"); !errors.Is(err, ErrSettingOff) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestStartRefused(t *testing.T) {
+	g := newRig(t)
+	g.conns = append(g.conns, config.AWSConnection{Name: "person", AWSBinding: config.AWSBinding{Mode: "sso_direct", Region: rigRegion, RoleARN: iamARN + "role/r"}})
+	for conn, want := range map[string]error{"": ErrNoConnection, "nope": ErrNoConnection, "person": ErrWrongKind} {
+		if _, err := g.s.Start(conn, "web"); !errors.Is(err, want) {
+			t.Errorf("%q: %v", conn, err)
+		}
+	}
+	g.auditErr = errors.New("disk full")
+	if _, err := g.s.Start("sandbox", "web"); err == nil || len(g.secrets()) != 0 {
+		t.Errorf("no audit row, but a key: %v", err)
+	}
+}
+
+func TestCertificateEnds(t *testing.T) {
+	g := onRig(t)
+	end := g.state().NotAfter
+	g.now = end.Add(-30 * 24 * time.Hour)
+	if v := g.view("sandbox"); v.EndsSoon == "" || v.Phase != PhaseOn {
+		t.Errorf("%+v", v)
+	}
+	g.now = end
+	if v := g.view("sandbox"); v.Phase != PhaseBroken || g.outcome() != "refused" {
+		t.Errorf("%+v", v)
+	}
+}

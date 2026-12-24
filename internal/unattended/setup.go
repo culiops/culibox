@@ -215,7 +215,7 @@ func (st State) moved(c config.AWSConnection) bool {
 // unusable says in words why a setup that is on cannot be used now, "" when it
 // can.
 func (s *Setup) unusable(st State) string {
-	if st.TurningOff || s.isStopping(st.Connection) {
+	if s.isStopping(st.Connection) && !st.TurningOff {
 		return ErrStopping.Error()
 	}
 	if st.Phase == PhaseBroken {
@@ -336,7 +336,7 @@ func (s *Setup) View(connection string) (View, error) {
 // next is what the person does now.
 func (s *Setup) next(v View, st State, covered bool) string {
 	switch {
-	case v.Phase == PhaseBroken && (st.TurningOff || st.ID == ""):
+	case v.Phase == PhaseBroken && (st.TurningOff || st.ID == "" || s.isStopping(v.Connection)):
 		return "Press Turn off. The apps on this connection do not run until then."
 	case v.Phase == PhaseBroken:
 		return "The apps on this connection do not run. Press Check to see what is wrong and turn it on again, or Turn off."
@@ -856,10 +856,11 @@ func (s *Setup) turnOff(connection, actor string) error {
 		return errors.Join(errs...) // it is off
 	}
 	s.setStopping(connection, true)
+	var early []error // matter only when the end is not reached
 	for i := range active {
 		st := &active[i]
 		st.Phase, st.TurningOff, st.Before, st.Broken = PhaseBroken, true, nil, capital(ErrStopping.Error())+"."
-		errs = append(errs, s.states.write(*st))
+		early = append(early, s.states.write(*st))
 	}
 	resignErr := s.d.Resign(connection, actor, "the apps use your own sign-in again")
 	if resignErr != nil {
@@ -909,6 +910,8 @@ func (s *Setup) turnOff(connection, actor string) error {
 	}
 	if clear {
 		s.setStopping(connection, false)
+	} else {
+		errs = append(errs, early...)
 	}
 	var ids []string
 	for _, st := range active {
