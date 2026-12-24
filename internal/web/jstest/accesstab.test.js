@@ -2228,3 +2228,27 @@ test("a tool_shadow is a Tools line of its own, never under Left out of the box"
   assert.strictEqual(kvOf(both.host, "Tools").textContent, "terragrunt — the box's own kubectl is used");
   assert.strictEqual(kvOf((await mountMCP([LOCAL_STDIO])).host, "Tools"), null);
 });
+
+// ---- #485: Library skills of a Host session --------------------------------------------------------------------------------
+test("#485: the containment card of a Host session lists Library skills by call name, then what was left out", async () => {
+  const s = claudeBox({ runtime: "host", aws_connections: [], github: undefined,
+    library_skills: [{ name: "pdf", call: "/lib-x:pdf" }, { name: "b", call: "<b>bold</b>" }],
+    bundle_drops: [{ kind: "skill", name: "<i>x</i>", entry: "x", code: "copy_changed" }, { kind: "mcp", name: "grafana", entry: "grafana", code: "needs_box" }, { kind: "tool", name: "kubectl", entry: "kubectl", code: "needs_box" }] });
+  const { host } = await mount(s, null);
+  assert.strictEqual(kvOf(host, "Library skills").textContent, "/lib-x:pdf, <b>bold</b>", "a call name is text");
+  const left = kvOf(host, "Not loaded from the library");
+  assert.deepStrictEqual(left.querySelectorAll(".mcp-line").map((l) => l.textContent), [
+    "<i>x</i> \u2014 its stored copy changed. Remove it and add it again",
+    "Box sessions only: grafana, kubectl",
+  ]);
+  assert.strictEqual(buttons(left).length, 0);
+  assert.strictEqual(kvOf(host, "Left out of the box"), null, "a Host session has no box");
+});
+
+test("#485: a Host session with no Library says nothing of it, and a box session's card is unchanged", async () => {
+  const plain = await mount(claudeBox({ runtime: "host" }), null);
+  assert.strictEqual(kvOf(plain.host, "Library skills"), null);
+  assert.strictEqual(kvOf(plain.host, "Not loaded from the library"), null);
+  const box = await mount(claudeBox({ library_skills: [{ name: "pdf", call: "/lib-x:pdf" }] }), status());
+  assert.strictEqual(kvOf(box.host, "Library skills"), null);
+});
