@@ -1,0 +1,433 @@
+package unattended
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/awsscope"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// The steps of Check, in order.
+const (
+	StepSignIn   = "sign_in"
+	StepAnchor   = "anchor"
+	StepProfile  = "profile"
+	StepRoles    = "roles"
+	StepWindows  = "write_windows"
+	StepOthers   = "other_profiles"
+	StepSessions = "sessions"
+)
+
+// Step is one line of a check, in words: what holds, or what is wrong and what
+// to do about it.
+type Step struct {
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	Text string `json:"text"`
+}
+
+// UnpinnedRole is a role that CuliBox's certificate could open through a
+// profile that is not CuliBox's.
+type UnpinnedRole struct {
+	ARN      string   `json:"arn"`
+	Profiles []string `json:"profiles"`
+	Why      string   `json:"why"`
+}
+
+// Report is the answer of Check. The first step that fails is the last one.
+type Report struct {
+	OK       bool           `json:"ok"`
+	Steps    []Step         `json:"steps"`
+	Unpinned []UnpinnedRole `json:"unpinned,omitempty"` // each needs the person's yes
+	// Digest names everything a Turn on after this report approves; "" when the
+	// check failed.
+	Digest string `json:"digest,omitempty"`
+}
+
+// failure is a step that did not pass. unread says that AWS could not be asked,
+// which says nothing about what is there.
+type failure struct {
+	step, text string
+	unread     bool
+}
+
+func failed(step, format string, args ...any) *failure {
+	return &failure{step: step, text: fmt.Sprintf(format, args...)}
+}
+
+// unread puts a failed read into words. What AWS said is reduced to its code:
+// the text can name a person and paths of this computer.
+func unread(ctx context.Context, step, what string, err error) *failure {
+	f := &failure{step: step, unread: true}
+	code := awsCode(err)
+	switch {
+	case ctx.Err() != nil:
+		f.text = fmt.Sprintf("Reading %s from AWS took too long. Press Check again.", what)
+	case strings.HasPrefix(code, "AccessDenied") || code == "UnauthorizedOperation":
+		f.text = fmt.Sprintf("AWS does not let this connection read %s. Its read role needs AWS's ReadOnlyAccess policy; then press Check again.", what)
+	case strings.HasPrefix(code, "ExpiredToken"):
+		f.text = fmt.Sprintf("The AWS sign-in ended while reading %s. Sign in again, then press Check again.", what)
+	case code != "":
+		f.text = fmt.Sprintf("AWS could not give %s (%s). Press Check again.", what, printable(code))
+	default:
+		f.text = fmt.Sprintf("CuliBox could not read %s from AWS. Press Check again.", what)
+	}
+	return f
+}
+
+// expected is what the account should hold. anchor and profile are ARNs to look
+// at; "" finds them by the names the file gives them.
+type expected struct {
+	st              State // the setup: its id, account and region
+	conns           []config.AWSConnection
+	roles           []AppRole
+	certPEM         string
+	anchor, profile string
+}
+
+// found is what a check read, as far as a Turn on needs it.
+type found struct {
+	Anchor, Profile string
+	Unpinned        []UnpinnedRole
+}
+
+func (e expected) where() string { return "account " + e.st.Account + ", region " + e.st.Region }
+
+func (e expected) name() string { return "agentbox-apps-" + e.st.ID }
+
+const applyFile = "Apply the current file, then press Check again."
+
+// readOnly runs every step that only reads: 2 to 6. pass is called for each
+// that holds.
+func (e expected) readOnly(ctx context.Context, r AccountReader, pass func(step, text string)) (found, *failure) {
+	var f found
+	var fail *failure
+	if f.Anchor, fail = e.checkAnchor(ctx, r); fail != nil {
+		return f, fail
+	}
+	pass(StepAnchor, "The trust anchor holds CuliBox's certificate and no other.")
+	profiles, err := r.Profiles(ctx)
+	if err != nil {
+		return f, unread(ctx, StepProfile, "the Roles Anywhere profiles", err)
+	}
+	ours, fail := e.checkProfile(profiles)
+	if fail != nil {
+		return f, fail
+	}
+	f.Profile = ours.ARN
+	pass(StepProfile, "The profile gives 15 minutes and opens only the roles of the file.")
+	if fail := e.checkRoles(ctx, r, ours, f.Anchor); fail != nil {
+		return f, fail
+	}
+	pass(StepRoles, "Each app's role is exactly the one in the file.")
+	if fail := e.checkWindows(ctx, r); fail != nil {
+		return f, fail
+	}
+	pass(StepWindows, "No write window in this account can change any of this.")
+	if f.Unpinned, fail = e.checkOthers(ctx, r, profiles, ours.ARN, f.Anchor); fail != nil {
+		return f, fail
+	}
+	if len(f.Unpinned) == 0 {
+		pass(StepOthers, "No other profile in this region opens a role to CuliBox's certificate.")
+	} else {
+		pass(StepOthers, "Other profiles open roles to CuliBox's certificate. Pin them, or accept each one below.")
+	}
+	return f, nil
+}
+
+// inPlace reports whether a Roles Anywhere ARN is of this kind, and in the
+// setup's partition, region and account.
+func (st State) inPlace(arn, kind string) bool {
+	m := rolesAnywhereRE.FindStringSubmatch(arn)
+	return m != nil && m[1] == st.Partition && m[2] == st.Region && m[3] == st.Account && m[4] == kind
+}
+
+func (e expected) checkAnchor(ctx context.Context, r AccountReader) (string, *failure) {
+	var a TrustAnchor
+	if e.anchor != "" {
+		var err error
+		a, err = r.TrustAnchor(ctx, e.anchor)
+		if NotFound(err) {
+			return "", failed(StepAnchor, "AWS has no trust anchor %s in %s. %s", e.anchor, e.where(), applyFile)
+		} else if err != nil {
+			return "", unread(ctx, StepAnchor, "the trust anchor", err)
+		}
+	} else {
+		all, err := r.TrustAnchors(ctx)
+		if err != nil {
+			return "", unread(ctx, StepAnchor, "the trust anchors", err)
+		}
+		all = slices.DeleteFunc(all, func(a TrustAnchor) bool { return a.Name != e.name() })
+		if len(all) == 0 {
+			return "", failed(StepAnchor, "There is no trust anchor named %s in %s. Apply the file there, then press Check again.", e.name(), e.where())
+		}
+		if len(all) > 1 {
+			return "", failed(StepAnchor, "There are %d trust anchors named %s in %s. Delete the ones the file did not make, then press Check again.", len(all), e.name(), e.where())
+		}
+		a = all[0]
+	}
+	switch {
+	case !e.st.inPlace(a.ARN, "trust-anchor"):
+		return "", failed(StepAnchor, "The trust anchor is not in %s.", e.where())
+	case !a.Enabled:
+		return "", failed(StepAnchor, "The trust anchor %s is disabled in AWS. Enable it, then press Check again.", e.name())
+	case !oneCert(a.Bundle, e.certPEM):
+		return "", failed(StepAnchor, "The trust anchor %s does not hold exactly one certificate, CuliBox's own. Someone may have added another one: look at who changed it in CloudTrail. %s", e.name(), applyFile)
+	}
+	return a.ARN, nil
+}
+
+// oneCert reports whether an anchor's bundle is our certificate and not a byte
+// more. Only white space may differ.
+func oneCert(bundle, ours string) bool {
+	bare := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	return ours != "" && bare(bundle) == bare(ours)
+}
+
+func (e expected) checkProfile(all []Profile) (Profile, *failure) {
+	mine := slices.DeleteFunc(slices.Clone(all), func(p Profile) bool {
+		if e.profile != "" {
+			return p.ARN != e.profile
+		}
+		return p.Name != e.name()
+	})
+	if len(mine) == 0 {
+		return Profile{}, failed(StepProfile, "There is no profile named %s in %s: the file was not applied completely. %s", e.name(), e.where(), applyFile)
+	}
+	if len(mine) > 1 {
+		return Profile{}, failed(StepProfile, "There are %d profiles named %s in %s. Delete the ones the file did not make, then press Check again.", len(mine), e.name(), e.where())
+	}
+	p := mine[0]
+	switch {
+	case !e.st.inPlace(p.ARN, "profile"):
+		return Profile{}, failed(StepProfile, "The profile is not in %s.", e.where())
+	case !p.Enabled:
+		return Profile{}, failed(StepProfile, "The profile %s is disabled in AWS. Enable it, then press Check again.", e.name())
+	case p.Seconds != sessionSeconds:
+		return Profile{}, failed(StepProfile, "The profile %s gives sessions of %d seconds, not %d. %s", e.name(), p.Seconds, sessionSeconds, applyFile)
+	}
+	for _, arn := range p.Roles {
+		if !slices.ContainsFunc(e.roles, func(r AppRole) bool { return e.st.roleARN(r) == arn }) {
+			return Profile{}, failed(StepProfile, "The profile %s opens %s, which is not in the current file. %s", e.name(), arn, applyFile)
+		}
+	}
+	return p, nil
+}
+
+func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile, anchor string) *failure {
+	type answer struct {
+		missing bool
+		wrong   string
+		err     error
+	}
+	got := make([]answer, len(e.roles))
+	each(len(e.roles), func(i int) {
+		role, a := e.roles[i], &got[i]
+		name := role.Name(e.st.ID)
+		have, err := r.Role(ctx, name)
+		if NotFound(err) || err == nil && have.ARN != e.st.roleARN(role) || !slices.Contains(ours.Roles, e.st.roleARN(role)) {
+			a.missing = true
+			return
+		}
+		policies, polErr := r.RolePolicies(ctx, name)
+		if a.err = errors.Join(err, polErr); a.err != nil {
+			return
+		}
+		switch {
+		case !trustIs(have.Trust, anchor, role.App):
+			a.wrong = "another trust policy"
+		case slices.ContainsFunc(policies, func(p awsprobe.RolePolicy) bool { return p.ARN != "" }):
+			a.wrong = "a policy attached that the file does not have"
+		case len(policies) != 1:
+			a.wrong = fmt.Sprintf("%d policies, not one", len(policies))
+		case !readsAre(policies[0].Doc, role.Actions):
+			a.wrong = "another list of reads"
+		}
+	})
+	var missing []string
+	for i, a := range got {
+		if a.err != nil {
+			return unread(ctx, StepRoles, "the role "+e.roles[i].Name(e.st.ID), a.err)
+		}
+		if a.missing {
+			missing = append(missing, e.roles[i].App)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile)
+	}
+	for i, a := range got {
+		if a.wrong != "" {
+			return failed(StepRoles, "The role %s of the app %s has %s. Someone changed it after the file made it. %s", e.roles[i].Name(e.st.ID), e.roles[i].App, a.wrong, applyFile)
+		}
+	}
+	return nil
+}
+
+const (
+	guardrailPolicy = "agentbox-write-guardrail"
+	boundaryPolicy  = "agentbox-workload-boundary"
+	agentRoleFile   = "the current agent-role file (docs/aws/agent-role)"
+)
+
+// checkWindows asks whether a write window of any connection of this account,
+// or a workload one of them made, could change what lets the apps in. A role
+// that carries the workload boundary counts also when no connection has
+// allow_iam any more: a window may still change that workload's code.
+func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
+	type writer struct {
+		arn, conn string
+		allowIAM  bool
+		policies  []awsprobe.RolePolicy
+		err       error
+	}
+	var writers []writer
+	allowIAM := false
+	for _, c := range e.conns {
+		if c.Elevate == nil || awsscope.AccountOf(c.Elevate.RoleARN) != e.st.Account || awsscope.PartitionOf(c.Elevate.RoleARN) != e.st.Partition {
+			continue
+		}
+		conn := "the connection " + c.Name
+		if c.Name == "" {
+			conn = "a project with its own AWS settings"
+		}
+		allowIAM = allowIAM || c.Elevate.AllowIAM
+		if i := slices.IndexFunc(writers, func(w writer) bool { return w.arn == c.Elevate.RoleARN }); i >= 0 {
+			writers[i].allowIAM = writers[i].allowIAM || c.Elevate.AllowIAM
+		} else {
+			writers = append(writers, writer{arn: c.Elevate.RoleARN, conn: conn, allowIAM: c.Elevate.AllowIAM})
+		}
+	}
+	each(len(writers), func(i int) {
+		writers[i].policies, writers[i].err = r.RolePolicies(ctx, tfRoleName(writers[i].arn))
+	})
+
+	base := "arn:" + e.st.Partition + ":iam::" + e.st.Account + ":policy/"
+	boundaries := map[string]bool{base + boundaryPolicy: false} // the value: it has to exist
+	var goods [][]string
+	for _, w := range writers {
+		if NotFound(w.err) {
+			return failed(StepWindows, "%s names the write role %s, which AWS does not have. Create it with %s, or take it off the connection.", capital(w.conn), w.arn, agentRoleFile)
+		} else if w.err != nil {
+			return unread(ctx, StepWindows, "the policies of the write role "+w.arn, w.err)
+		}
+		good, _, _ := TrustPolicies(w.policies, e.st.Partition, e.st.Account)
+		if len(good) == 0 {
+			return failed(StepWindows, "A write window through %s can still change this: its write role %s has no policy that forbids it. Apply this file again if it is this connection's role, else %s for that connection.", w.conn, w.arn, agentRoleFile)
+		}
+		goods = append(goods, good)
+		docs := make([]string, len(w.policies))
+		for i, p := range w.policies {
+			docs[i] = p.Doc
+		}
+		if arn, ok := awsprobe.BoundaryRequiredARN(docs); ok {
+			boundaries[arn] = boundaries[arn] || w.allowIAM
+		} else if w.allowIAM {
+			return failed(StepWindows, "%s lets agents change IAM, but its write role %s does not limit the roles they make. Apply %s.", capital(w.conn), w.arn, agentRoleFile)
+		}
+	}
+	if len(goods) == 0 {
+		// Nothing can write, but an earlier workload may be left. The boundary
+		// has to keep the guardrail, the one policy it names.
+		goods = [][]string{{base + guardrailPolicy}}
+	}
+	for _, arn := range sortedKeys(boundaries) {
+		used, err := r.Bounded(ctx, arn)
+		if NotFound(err) && !boundaries[arn] {
+			continue
+		} else if NotFound(err) {
+			return failed(StepWindows, "Agents may change IAM in this account, but the policy %s, which limits the roles they make, does not exist. Apply %s.", arn, agentRoleFile)
+		} else if err != nil {
+			return unread(ctx, StepWindows, "who has the boundary "+arn, err)
+		}
+		if !used && !allowIAM {
+			continue
+		}
+		doc, err := r.ManagedPolicyDoc(ctx, arn)
+		if err != nil {
+			return unread(ctx, StepWindows, "the policy "+arn, err)
+		}
+		for _, good := range goods {
+			if missing, err := BoundaryKept(awsprobe.RolePolicy{ARN: arn, Doc: doc}, good, e.st.Partition, e.st.Account); err != nil || len(missing) > 0 {
+				return failed(StepWindows, "Roles that agents made in this account can still change this: the policy %s is an older one. Apply %s.", arn, agentRoleFile)
+			}
+		}
+	}
+	return nil
+}
+
+// checkOthers lists the roles that our certificate could open through another
+// profile. Only this region counts: a session needs a trust anchor and a
+// profile of one region, and our certificate is in the anchor of this one.
+//
+// A role that is on a list but does not exist counts: whoever makes a role of
+// that name later decides who opens it.
+func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profile, ours, anchor string) ([]UnpinnedRole, *failure) {
+	listed := map[string][]string{}
+	for _, p := range all {
+		if p.ARN == ours {
+			continue
+		}
+		for _, arn := range p.Roles {
+			listed[arn] = append(listed[arn], printable(p.Name))
+		}
+	}
+	arns := sortedKeys(listed)
+	why, errs := make([]string, len(arns)), make([]error, len(arns))
+	each(len(arns), func(i int) {
+		role, err := r.Role(ctx, tfRoleName(arns[i]))
+		switch {
+		case NotFound(err) || err == nil && role.ARN != arns[i]:
+			why[i] = "the role does not exist, and a new one with this name would be open"
+		case err != nil:
+			errs[i] = err
+		default:
+			why[i] = openTo(role.Trust, anchor)
+		}
+	})
+	var out []UnpinnedRole
+	for i, arn := range arns {
+		if errs[i] != nil {
+			return nil, unread(ctx, StepOthers, "the role "+arn, errs[i])
+		}
+		if why[i] != "" {
+			slices.Sort(listed[arn])
+			out = append(out, UnpinnedRole{ARN: arn, Profiles: slices.Compact(listed[arn]), Why: why[i]})
+		}
+	}
+	return out, nil
+}
+
+// each runs f for 0 to n-1, a few at a time: IAM answers from one region, so
+// one after another would take seconds for a handful of roles.
+func each(n int, f func(i int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i := range n {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			f(i)
+		}()
+	}
+	wg.Wait()
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func capital(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
