@@ -108,6 +108,12 @@ test("See: a price below a cent is said in full, never rounded away; an approval
   assert.strictEqual(l.groups.length, 2);
 });
 
+test("See: a price that floating point left a hair off is the price", () => {
+  const item = (usd_per_request, per_month_usd) => M.appsSeeList(approval({ targets: [], hosts: [], paid: [{ name: "X", usd_per_request, per_run_requests: 2, per_month_usd }] })).groups[0].items[0];
+  assert.strictEqual(item(0.1 + 0.2, 2.5000000000000004), "X: $0.30 a request, up to 2 requests a run, at most $2.50 a month");
+  assert.strictEqual(item(2.5000000000000004, 7.999), "X: $2.50 a request, up to 2 requests a run, at most $8.00 a month");
+});
+
 // ---- near its end, and after it ---------------------------------------------------------------------------------------------------------
 
 widths("from 14 days before the end (the server says so): when it ends, and Renew", (o) => {
@@ -179,6 +185,22 @@ test("the run page's notice is the card's: near the end, ended, nothing with a p
   for (const c of [card(), ended({ problems: [EGRESS] }), due({ state: "off", enabled: false }), due({ approval: undefined }), null]) assert.strictEqual(M.appsApprovalNotice(c), null);
 });
 
+test("ended with no Renew to offer: the server's sentence, which says what to do, stays the one sentence", () => {
+  const c = ended({ approval: approval({ state: "ended", renew: false }) });
+  assert.deepStrictEqual(M.appsApprovalNotice(c), { kind: "ended", text: ENDED_TEXT, button: null });
+  assert.deepStrictEqual(said(model(c)).filter((t) => /approval ended/i.test(t)), [ENDED_TEXT]);
+  // With no words from the server either, it still says that it ended.
+  assert.strictEqual(M.appsApprovalNotice(Object.assign({}, c, { state_text: "" })).text, "The approval ended on 24 Mar 2027, so it does not run.");
+});
+
+test("a paused card offers no Renew, whatever the server says of the renewal", () => {
+  for (const c of [due({ state: "paused", paused: "budget_ceiling", state_text: "Paused" }), due({ state: "paused", state_text: "Paused" }), ended({ paused: "need_reconfirm" })]) {
+    assert.ok(!model(c).lines.some((l) => l.button && l.button.id === "renew"));
+    assert.strictEqual(M.appsRenewNew(c), null);
+    assert.ok(model(c).stateText, "its own state line stays");
+  }
+});
+
 // ---- the renew dialog -------------------------------------------------------------------------------------------------------------------
 
 test("Renew: the same list and the same choice, 90 days preselected; it posts the hash and the digest that were on screen", () => {
@@ -233,6 +255,12 @@ test("Approve posts the run, the hash and the digest of the card it was opened o
   assert.deepStrictEqual(M.appsApproveBody(model(waiting({ approval: undefined })).actions[0]), { run: "fedcba9876543210", needs_hash: "h1" });
 });
 
+test("no Approve action, no body: a card with a problem has none to post", () => {
+  const a = model(waiting({ problems: [EGRESS] })).actions.find((x) => x.id === "approve");
+  assert.strictEqual(M.appsApproveBody(a), null);
+  assert.strictEqual(M.appsApproveBody(null), null);
+});
+
 // ---- a missed run ------------------------------------------------------------------------------------------------------------------------
 
 const MISSED_RUN = { id: "0123456789abcdef", trigger: "schedule", state: "failed", class: "auth", slot: "2026-12-21T07:00:00+07:00", created: "2026-12-21T07:00:01+07:00", ended: "2026-12-21T07:00:09+07:00" };
@@ -255,6 +283,25 @@ test("missed: another run since then keeps its own line; no Run now when the car
   const off = model(card({ state: "off", enabled: false, missed, last_run: MISSED_RUN }));
   assert.strictEqual(line(off, "missed"), null);
   assert.ok(line(off, "last"));
+});
+
+widths("a scheduled run that stopped for the agent account's sign-in is not told as an AWS one", (o) => {
+  const last_run = Object.assign({}, MISSED_RUN, { reason: "the agent account is not signed in" });
+  const m = model(card({ missed: { slot: MISSED_RUN.slot, connection: "sandbox" }, last_run }), o);
+  assert.strictEqual(line(m, "missed"), null);
+  assert.match(line(m, "last").text, /: stopped, the agent account is not signed in$/);
+  assert.deepStrictEqual(m.actions.map((a) => a.id), ["run"], "Run now stays on the card");
+  // The runner's own words for an AWS sign-in keep the AWS sentence.
+  const aws = Object.assign({}, MISSED_RUN, { reason: "the AWS sign-in of connection sandbox has expired: sign in again, then the next run will work" });
+  assert.ok(line(model(card({ missed: { slot: MISSED_RUN.slot, connection: "sandbox" }, last_run: aws }), o), "missed"));
+});
+
+test("missed with no connection named: no AWS sentence, and the last run keeps its line", () => {
+  for (const connection of ["", undefined]) {
+    const m = model(card({ missed: { slot: MISSED_RUN.slot, connection }, last_run: MISSED_RUN }));
+    assert.strictEqual(line(m, "missed"), null);
+    assert.ok(line(m, "last"));
+  }
 });
 
 // ---- Stop -------------------------------------------------------------------------------------------------------------------------------
@@ -314,6 +361,14 @@ test("a run or a trial refused for a sign-in starts the sign-in in the card and 
   assert.strictEqual(M.appsWaitView(w, { st: { state: "pending" } }).signIn, false, "the link is on screen");
   assert.strictEqual(M.appsWaitView(w, { state: "gone", msg: "Sign-in timed out." }).signIn, true);
   assert.match(M.appsWaitView(wait({ op: "trial" }), null).note, /^The trial starts by itself/);
+});
+
+test("a sign-in this page could not start is not followed: the note says to press again", () => {
+  const cmd = { state: "cmd", command: "aws sso login" };
+  const v = M.appsWaitView(wait(), cmd);
+  assert.strictEqual(v.note, "Sign in on the host, then press Run now again.");
+  assert.strictEqual(v.signIn, false);
+  assert.strictEqual(M.appsWaitView(wait({ op: "trial" }), cmd).note, "Sign in on the host, then press Run trial again.");
 });
 
 test("no wait for another refusal, another post, or a refusal that names no sign-in", () => {

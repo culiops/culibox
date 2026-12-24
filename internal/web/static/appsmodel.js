@@ -103,15 +103,20 @@ function appsHostDay(rfc) {
   return month ? Number(m[3]) + " " + month + " " + m[1] : "";
 }
 
+// appsOtherSignIn: a run that stopped for a sign-in names one that is not AWS's. An auth stop is not always the AWS sign-in: the runner also
+// writes "the agent account is not signed in" (runner/success.go). The run's own reason says which; an AWS reason (runner/broker.go) or none
+// counts as AWS.
+function appsOtherSignIn(run) {
+  const reason = appsStr(run.reason).trim();
+  return reason !== "" && !/\bAWS\b/.test(reason);
+}
+
 // appsRunWords: how a run ended ("finished", "skipped, the box VM was off"), "" for no run.
 function appsRunWords(run) {
   if (!run || typeof run !== "object") return "";
   const st = appsStr(run.state);
   if (st === "running") return APPS_STATE_WORDS.running;
-  // An auth stop is not always the AWS sign-in: the runner also writes "the agent account is not signed in" (runner/success.go). The
-  // run's own reason says which; the AWS words stay for an AWS reason (runner/broker.go) or none.
-  const reason = appsStr(run.reason).trim();
-  if (appsStr(run.class) === "auth" && reason !== "" && !/\bAWS\b/.test(reason)) return "stopped, " + reason;
+  if (appsStr(run.class) === "auth" && appsOtherSignIn(run)) return "stopped, " + appsStr(run.reason).trim();
   return APPS_CLASS_WORDS[appsStr(run.class)] || APPS_STATE_WORDS[st] || st;
 }
 
@@ -191,10 +196,11 @@ function appsMayRead(a) {
   return hosts ? "May reach " + appsCount(hosts, "website") + ", " + until : "";
 }
 
-// appsPrice: a price as it is: "$0.01", and "$0.0004" where cents would round it away.
+// appsPrice: the price of one request as it is: "$0.01", and "$0.0004" where cents would round it away. Rounded to 6 places first, so a
+// value floating point left a hair off its cents is still told in cents.
 function appsPrice(usd) {
-  const n = appsNum(usd);
-  return Number(n.toFixed(2)) === n ? "$" + n.toFixed(2) : "$" + String(Number(n.toFixed(6)) || n);
+  const n = Number(appsNum(usd).toFixed(6)) || appsNum(usd);
+  return "$" + (Number(n.toFixed(2)) === n ? n.toFixed(2) : String(n));
 }
 
 // appsSeeList: what stands behind See, and in the renew dialog.
@@ -215,7 +221,7 @@ function appsSeeList(approval) {
   const hosts = appsStrs(a.hosts);
   if (hosts.length) groups.push({ kind: "hosts", head: "Websites", items: hosts, limited: null, note: "" });
   const paid = appsObjs(a.paid).map((p) => appsStr(p.name) + ": " + appsPrice(p.usd_per_request) + " a request, up to " + appsCount(appsNum(p.per_run_requests), "request")
-    + " a run, at most " + appsPrice(p.per_month_usd) + " a month");
+    + " a run, at most " + appsMoney(p.per_month_usd) + " a month");
   if (paid.length) groups.push({ kind: "paid", head: "Paid APIs", items: paid, limited: null, note: "" });
   const day = appsHostDay(a.approved_at);
   const where = appsStr(a.approved_where);
@@ -231,13 +237,14 @@ const appsIsTerm = (term) => APPS_TERMS.some((t) => t.value === term);
 
 // appsApprovalNotice: the one sentence about an approval that ends soon or has ended, with Renew, for the card and for the run page above the
 // report: {kind: "ends" | "ended", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
-// on the card there is none: the problem is said first, and Renew comes when it is fixed (the server refuses to renew a paused app).
-// Whether it may be renewed is the server's (approval.renew). The button needs the hash and the digest it posts. o.readOnly: no Renew.
+// on the card there is none: the problem is said first, and Renew comes when it is fixed. The same for a paused card (the server refuses to renew it).
+// Whether it may be renewed is the server's (approval.renew). The button needs the hash and the digest it posts. An ended
+// card with no Renew keeps the server's sentence, which says what to do. o.readOnly: no Renew, and the block says why.
 function appsApprovalNotice(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const a = appsApproval(c);
   const readOnly = !!(o && o.readOnly === true);
-  if (!a || appsOffOrGone(c) || appsHasProblem(c)) return null;
+  if (!a || appsOffOrGone(c) || appsHasProblem(c) || c.state === "paused" || appsStr(c.paused) !== "") return null;
   const day = appsHostDay(a.ends);
   let button = null;
   if (!readOnly && a.renew === true && appsStr(c.needs_hash) !== "" && appsStr(a.power_digest) !== "") {
@@ -245,7 +252,10 @@ function appsApprovalNotice(card, o) {
     button = { id: "renew", label: "Renew", off, why: off ? APPS_RENEW_RUNNING_WHY : "" };
   }
   if (day === "") return null;
-  if (c.state === "ended") return { kind: "ended", text: "The approval ended on " + day + ", so it does not run.", button };
+  if (c.state === "ended") {
+    const server = button || readOnly ? "" : appsUp(appsStr(c.state_text));
+    return { kind: "ended", text: server || "The approval ended on " + day + ", so it does not run.", button };
+  }
   if (a.state === "approved" && a.renew === true && !readOnly) return { kind: "ends", text: "This approval ends on " + day + ".", button };
   return null;
 }
@@ -299,7 +309,9 @@ function appsHostOffset(times, now) {
 
 // appsApproveBody: what POST …/approve is sent: the run, the hash and the digest of the Approve action (appsActions) the panel was opened
 // with. An older server knows no digest and refuses a field it does not know, so there is none in its body.
+// null without an action: the card has nothing to approve now (a problem hides it).
 function appsApproveBody(action) {
+  if (!action) return null;
   const b = { run: action.run, needs_hash: action.hash };
   if (appsStr(action.digest) !== "") b.power_digest = action.digest;
   return b;
@@ -320,10 +332,14 @@ function appsWaitNew(o, prev) {
 
 // appsWaitView: what the card draws while it waits; null once it is over. flow: the sign-in as credentials.js holds it (its link and code are
 // drawn by ssoFlowNodes); with none, or one that is gone, signIn asks for the Sign in button.
+// A sign-in the page could not start here ("cmd": a command for the host) is not watched, so nothing would start by itself after it.
 function appsWaitView(w, flow) {
   if (!w || w.over) return null;
+  const trial = w.op === "trial";
+  const note = flow && flow.state === "cmd" ? "Sign in on the host, then press " + (trial ? "Run trial" : "Run now") + " again."
+    : (trial ? "The trial" : "The run") + " starts by itself when the sign-in is done.";
   return {
-    text: w.text, note: (w.op === "trial" ? "The trial" : "The run") + " starts by itself when the sign-in is done.", profile: w.profile,
+    text: w.text, note, profile: w.profile,
     signIn: !flow || flow.state === "gone", cancelLabel: "Cancel",
   };
 }
@@ -428,8 +444,6 @@ function appsCardModel(card, o) {
   // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
   // no next run either; the problem's line and its one fix are the card's way forward.
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
-  // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
-  // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
   const approval = appsApproval(c);
   const mayRead = approval && !appsOffOrGone(c) && state !== "ended" ? appsMayRead(approval) : "";
   if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
@@ -437,10 +451,16 @@ function appsCardModel(card, o) {
   if (notice) lines.push(notice);
   const actions = hasProblem || readOnly ? [] : appsActions(c);
   const last = c.last_run && typeof c.last_run === "object" ? c.last_run : null;
-  const missed = c.missed && typeof c.missed === "object" && !Array.isArray(c.missed) && !appsOffOrGone(c) ? c.missed : null;
+  const slot = c.missed && typeof c.missed === "object" ? appsStr(c.missed.slot) : "";
+  const lastMissed = !!last && slot !== "" && last.slot === slot;
+  // Only a run missed for an AWS connection's sign-in is told so. When the run itself names another reason (the agent account was signed
+  // out), or no connection is named, its own "Last run" line says what happened.
+  const missed = !!c.missed && appsStr(c.missed.connection) !== "" && !appsOffOrGone(c) && !(lastMissed && appsOtherSignIn(last));
   if (missed) lines.push({ kind: "missed", text: APPS_MISSED_TEXT, button: actions.find((a) => a.id === "run") || null });
   // The missed run is told once: its own "Last run" line goes, and a later run's stays.
-  const lastTold = missed && last && appsStr(missed.slot) !== "" && last.slot === missed.slot;
+  const lastTold = missed && lastMissed;
+  // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
+  // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
   if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {
     lines.push({ kind: "next", text: "Next run: " + appsHostTime(sch.next) + (appsStr(sch.zone) ? " (" + sch.zone + ")" : "") });
   }
