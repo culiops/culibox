@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -13,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/permission"
 )
 
@@ -172,13 +176,14 @@ const writeInstance = "00000000000000a1"
 
 type writeRig struct {
 	*rig
+	in  string // the instance that asks
 	run *replanner
 	now time.Time
 }
 
 func newWriteRig(t *testing.T) *writeRig {
 	t.Helper()
-	w := &writeRig{rig: newRig(t, fixtureCatalog(t, nil)), run: &replanner{}, now: testNow}
+	w := &writeRig{rig: newRig(t, fixtureCatalog(t, nil)), in: writeInstance, run: &replanner{}, now: testNow}
 	w.st.SetClock(func() time.Time { return w.now })
 	if err := w.st.InsertInstance(store.Instance{ID: writeInstance, Project: "proj", App: "fixture", Version: "1.0.0", Enabled: true,
 		ConfirmedNeeds: "{}", NeedsHash: "h1", ScheduleHHMM: "06:30"}); err != nil {
@@ -190,11 +195,43 @@ func newWriteRig(t *testing.T) *writeRig {
 	return w
 }
 
+// newAppWriteRig is a writeRig of an app that was turned on and approved. It has
+// the clock of its rig.
+func newAppWriteRig(t *testing.T) *writeRig {
+	t.Helper()
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	w := &writeRig{rig: r, in: in.ID, run: &replanner{}, now: testNow}
+	w.run.print = w.svc.Printer()
+	w.svc.RegisterRunner("fixture", w.run)
+	w.svc.RegisterPlace(place{name: permission.PlaceCuliBox})
+	return w
+}
+
+// writes are the write requests of the app, oldest first, and writeRows the
+// audit rows about them.
+func (w *writeRig) writes(t *testing.T) []permission.Request {
+	t.Helper()
+	list, _ := w.st.ListRequests(w.in, 0) // the error is about the damaged ones
+	list = slices.DeleteFunc(list, func(r permission.Request) bool { return r.Mode != permission.SingleUse })
+	slices.Reverse(list)
+	return list
+}
+
+func (w *writeRig) writeRows() (rows []broker.CredEvent) {
+	for _, e := range w.au.events {
+		if strings.HasPrefix(e.Action, "app_write_") {
+			rows = append(rows, e)
+		}
+	}
+	return rows
+}
+
 var change = permission.Binding{Repo: "example/infra", Change: "7", Commit: "c1", Stack: "net"}
 
 func (w *writeRig) ask(t *testing.T) permission.Request {
 	t.Helper()
-	r, err := w.svc.AskWrite(t.Context(), writeInstance, "resize", "it is too small", change)
+	r, err := w.svc.AskWrite(t.Context(), w.in, "resize", "it is too small", change)
 	if err != nil {
 		t.Fatalf("AskWrite: %v", err)
 	}
@@ -869,6 +906,237 @@ func TestWritesWithoutAnAuditRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.wantAudit(t, ActionWriteVoid, ActionWriteVoid)
+}
+
+// Every way the service turns an app off, pauses it or confirms it for something
+// else takes the open requests back, each with one row. Without the row it holds
+// too: the press says so, and the row comes with a later Tick.
+func TestTheServiceVoidsOpenWrites(t *testing.T) {
+	otherAccount := needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "111122223333", Region: "us-east-1"}
+	for name, c := range map[string]struct {
+		do  func(*testing.T, *writeRig) error
+		why string
+	}{
+		"turned off": {func(_ *testing.T, w *writeRig) error { return w.svc.Disable("proj", "fixture", "web") }, "the app was turned off"},
+		"an update asks for more": {func(t *testing.T, w *writeRig) error {
+			w.svc.SetCatalog(growing(t))
+			return w.svc.OnCatalogLoad()
+		}, "the approval of the app was cleared"},
+		"signs in as somebody else": {func(_ *testing.T, w *writeRig) error {
+			w.signsAs(otherRole)
+			return w.svc.Tick(w.clock())
+		}, "the approval of the app was cleared"},
+		"signs in as somebody else, before a trial": {func(t *testing.T, w *writeRig) error {
+			w.signsAs(otherRole)
+			return w.svc.BeforeTrial(w.get(t, w.in))
+		}, "the approval of the app was cleared"},
+		"confirmed for another account": {func(t *testing.T, w *writeRig) error {
+			w.setConns(otherAccount)
+			return w.svc.ReconfirmShown("proj", "fixture", nil, nil, nil, w.shown(t, nil, nil), "web")
+		}, "the approval of the app was cleared"},
+		"paused by the runner": {func(t *testing.T, w *writeRig) error {
+			if ok, err := w.st.SetPausedIfClear(w.in, PausedBudgetCeiling, "x"); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			return w.svc.Tick(w.clock())
+		}, "the app was paused"},
+		"turned off by an older CuliBox": {func(t *testing.T, w *writeRig) error {
+			w.exec(t, `UPDATE instances SET enabled = 0`)
+			return w.svc.Reconcile()
+		}, "the app was turned off"},
+	} {
+		for _, down := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, audit down %v", name, down), func(t *testing.T) {
+				w := newAppWriteRig(t)
+				used, approved, waiting := w.approved(t), w.approved(t), w.ask(t)
+				if err := w.svc.RunWrite(t.Context(), used.ID); err != nil {
+					t.Fatal(err)
+				}
+				w.au.events = nil
+				if down {
+					w.au.failOn = ActionWriteVoid
+				}
+				err := c.do(t, w)
+				if (err != nil) != down || (down && !strings.Contains(err.Error(), "audit")) {
+					t.Fatalf("the press: %v", err)
+				}
+				if off := errors.Is(err, ErrOffNotRecorded); off != (down && name == "turned off") {
+					t.Errorf("turned off, not recorded: %v", err)
+				}
+				w.wantState(t, used.ID, permission.Used)
+				w.wantState(t, approved.ID, permission.Void)
+				w.wantState(t, waiting.ID, permission.Void)
+				if down {
+					w.au.failOn, w.au.events = "", nil
+				}
+				w.tick(t)
+				w.tick(t)
+				rows := w.writeRows()
+				if len(rows) != 2 {
+					t.Fatalf("rows %+v", rows)
+				}
+				for i, r := range []permission.Request{approved, waiting} {
+					if e := rows[i]; e.Action != ActionWriteVoid || e.Name != "proj/fixture" || e.Actor != systemActor ||
+						e.Detail != "request "+r.ID+" · "+c.why {
+						t.Errorf("row %+v", e)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Deleting an app that is on takes its open requests along; its row says so.
+func TestDeleteSaysWhatWasOpen(t *testing.T) {
+	w := newAppWriteRig(t)
+	w.approved(t)
+	w.ask(t)
+	_, token, err := w.svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.Delete("proj", "fixture", token, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if e := w.au.events[len(w.au.events)-1]; e.Action != ActionDelete || !strings.HasSuffix(e.Detail, ", 2 open requests for a change") {
+		t.Errorf("row %+v", e)
+	}
+}
+
+// An approved change that nobody made in its day ends by itself. One that is
+// damaged ends too and does not keep the others.
+func TestTickEndsWrites(t *testing.T) {
+	w := newAppWriteRig(t)
+	damagedOne, second, waiting := w.approved(t), w.approved(t), w.ask(t)
+	w.exec(t, `UPDATE permission_requests SET power = '{', bound_to = 'x' WHERE id = ?`, damagedOne.ID)
+	w.at(testNow.Add(time.Hour))
+	later := w.ask(t)
+	d := w.yes(later)
+	d.At = w.clock()
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, d); err != nil {
+		t.Fatal(err)
+	}
+	w.au.events = nil
+	w.at(testNow.Add(24*time.Hour - time.Second))
+	w.tick(t)
+	if rows := w.writeRows(); len(rows) != 0 {
+		t.Fatalf("before the end: %+v", rows)
+	}
+	w.at(testNow.Add(24 * time.Hour))
+	if err := w.svc.Tick(w.clock()); err == nil || !strings.Contains(err.Error(), damagedOne.ID) {
+		t.Errorf("the damage is not told: %v", err)
+	}
+	w.tick(t) // and it is over
+	var got []permission.State
+	for _, r := range w.writes(t) {
+		got = append(got, r.State)
+	}
+	if want := []permission.State{permission.Ended, permission.Ended, permission.Waiting, permission.Approved}; !slices.Equal(got, want) {
+		t.Errorf("states %v, want %v", got, want)
+	}
+	rows := w.writeRows()
+	if len(rows) != 2 || len(w.au.events) != 2 {
+		t.Fatalf("rows %+v", w.au.events)
+	}
+	for i, r := range []permission.Request{damagedOne, second} {
+		if e := rows[i]; e.Action != ActionWriteEnded || e.Name != "proj/fixture" || e.Actor != systemActor || !strings.HasPrefix(e.Detail, "request "+r.ID+" · ") {
+			t.Errorf("row %+v", e)
+		}
+	}
+	w.wantState(t, waiting.ID, permission.Waiting)
+	if q := w.latest(t, w.in); q.State != permission.Approved {
+		t.Errorf("the app's own approval is %q", q.State)
+	}
+}
+
+// Tick ends one also when the audit row cannot be written.
+func TestTickEndsWritesWithoutAudit(t *testing.T) {
+	w := newAppWriteRig(t)
+	r := w.approved(t)
+	w.at(testNow.Add(24 * time.Hour))
+	w.au.failOn = ActionWriteEnded
+	if err := w.svc.Tick(w.clock()); err == nil || !strings.Contains(err.Error(), "audit") {
+		t.Errorf("Tick: %v", err)
+	}
+	w.wantState(t, r.ID, permission.Ended)
+}
+
+// The credentials of an app's runs come from the app's own approval. A request
+// for one change gives none, whatever it covers.
+func TestAWriteIsNoApprovalOfARun(t *testing.T) {
+	w := newAppWriteRig(t)
+	own := w.latest(t, w.in)
+	for _, r := range []permission.Request{w.ask(t), w.approved(t)} {
+		// Even with the very power of the approval, and dates to match.
+		w.exec(t, `UPDATE permission_requests SET (power, trial_run, term) = (SELECT power, trial_run, term FROM permission_requests WHERE id = ?) WHERE id = ?`, own.ID, r.ID)
+		target := firstTarget(own)
+		a := w.svc.Approvals()
+		for _, trial := range []bool{false, true} {
+			ap := broker.StepApproval{RequestID: r.ID, NeedsHash: r.NeedsHash, Trial: trial}
+			if err := a.Check(ap, target, w.clock()); !errors.Is(err, permission.ErrNotApproved) {
+				t.Errorf("Check of a %s write, trial %v: %v", r.State, trial, err)
+			}
+		}
+		if n, err := a.Narrowing(r.ID, target.Connection); n != "" || !errors.Is(err, permission.ErrNotApproved) {
+			t.Errorf("Narrowing of a %s write: %q, %v", r.State, n, err)
+		}
+		if err := a.Narrowed(r.ID, target.Connection); !errors.Is(err, permission.ErrNotApproved) {
+			t.Errorf("Narrowed of a %s write: %v", r.State, err)
+		}
+	}
+	if err := w.svc.Approvals().Check(broker.StepApproval{RequestID: own.ID, NeedsHash: own.NeedsHash}, firstTarget(own), w.clock()); err != nil {
+		t.Errorf("the app's own approval: %v", err)
+	}
+}
+
+// leavesWrites checks that do gives the app another approval and neither touches
+// nor copies its open requests for a change.
+func leavesWrites(t *testing.T, w *writeRig, do func() error) {
+	t.Helper()
+	w.ask(t)
+	d := w.yes(w.ask(t))
+	d.At = w.clock()
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, d); err != nil {
+		t.Fatal(err)
+	}
+	own, before := w.latest(t, w.in), w.writes(t)
+	w.au.events = nil
+	if err := do(); err != nil {
+		t.Fatal(err)
+	}
+	if q := w.latest(t, w.in); q.ID == own.ID || q.State != permission.Approved {
+		t.Fatalf("nothing happened: %+v", q)
+	}
+	if after := w.writes(t); len(before) != 2 || !reflect.DeepEqual(before, after) {
+		t.Errorf("before %+v\nafter %+v", before, after)
+	}
+	if rows := w.writeRows(); len(rows) != 0 {
+		t.Errorf("rows %+v", rows)
+	}
+}
+
+func TestRenewLeavesWrites(t *testing.T) {
+	w := newAppWriteRig(t)
+	w.at(ninety(testNow).Add(-time.Hour))
+	leavesWrites(t, w, func() error {
+		return w.svc.Renew("proj", "fixture", w.card(t, w.in), permission.Term90Days, "web")
+	})
+}
+
+func TestReconcileLeavesWrites(t *testing.T) {
+	w := newAppWriteRig(t)
+	leavesWrites(t, w, func() error {
+		w.approvedElsewhere(t, w.in)
+		return w.svc.Reconcile()
+	})
+}
+
+func TestResignLeavesWrites(t *testing.T) {
+	w := newAppWriteRig(t)
+	leavesWrites(t, w, func() error {
+		w.svc.cfg.Signer = w.premade()
+		return w.svc.Resign("prod", "web", "test")
+	})
 }
 
 func TestTheSlipIsGoodDuringItsApplyOnly(t *testing.T) {

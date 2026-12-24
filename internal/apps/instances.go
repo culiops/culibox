@@ -852,8 +852,8 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 	return s.cfg.Store.GetInstance(id)
 }
 
-// Disable turns the instance off and stops its approval at once. Its data, runs
-// and settings stay; Enable turns it on again where it stopped. An instance that
+// Disable turns the instance off and stops its approval and the changes it asked
+// for at once. Its data, runs and settings stay; Enable turns it on again where it stopped. An instance that
 // is already off, with no live record, is left alone and nothing is written. It
 // only takes power away, so it holds when its audit row cannot be written; the
 // answer is then ErrOffNotRecorded.
@@ -875,7 +875,7 @@ func (s *Service) Disable(project, app, actor string) error {
 	if isLive(latest) {
 		detail += " · stopped request " + latest.ID
 	}
-	if err := s.record(ActionDisable, project, app, actor, detail); err != nil {
+	if err := errors.Join(s.record(ActionDisable, project, app, actor, detail), s.tellVoided()); err != nil {
 		return fmt.Errorf("%w: %w", ErrOffNotRecorded, err)
 	}
 	return nil
@@ -1126,7 +1126,13 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 		}
 		c.Request = &req
 	}
-	return s.cfg.Store.SetConfirmed(in.ID, c)
+	if err := s.cfg.Store.SetConfirmed(in.ID, c); err != nil {
+		return err
+	}
+	if err := s.tellVoided(); err != nil {
+		return fmt.Errorf("apps: the app is confirmed, but an audit row could not be written: %w", err)
+	}
+	return nil
 }
 
 // RaiseCeiling raises the paid-API ceiling of this month to twice what the app
@@ -1384,6 +1390,21 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 		return err
 	}
 	detail := fmt.Sprintf("%d runs, %d reports, state %d bytes", f.Runs, f.Reports, f.StateBytes)
+	// The records go with the app: rows they still need come first, and this one
+	// speaks for the requests that are open.
+	if err := s.tellVoided(); err != nil {
+		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
+	}
+	reqs, _ := s.cfg.Store.ListRequests(in.ID, 0) // its error is about damaged ones, which are listed too
+	open := 0
+	for _, r := range reqs {
+		if r.Mode == permission.SingleUse && (r.State == permission.Waiting || r.State == permission.Approved) {
+			open++
+		}
+	}
+	if open > 0 {
+		detail += fmt.Sprintf(", %d open requests for a change", open)
+	}
 	if err := s.record(ActionDelete, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
 	}
@@ -1520,6 +1541,7 @@ func (s *Service) OnCatalogLoad() error {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", in.Project, in.App, err))
 		}
 	}
+	errs = append(errs, s.tellVoided())
 	return errors.Join(errs...)
 }
 
@@ -1715,6 +1737,7 @@ func (s *Service) pauseLocked(in store.Instance, latest *permission.Request, rea
 	if void != "" && isLive(latest) {
 		aerr = errors.Join(aerr, s.recordRequest(ActionPermissionVoid, in, *latest, systemActor, void))
 	}
+	aerr = errors.Join(aerr, s.tellVoided())
 	if aerr != nil {
 		return fmt.Errorf("the app waits for a confirm, but the audit row could not be written: %w", aerr)
 	}

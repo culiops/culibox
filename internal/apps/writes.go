@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/permission"
@@ -375,6 +376,17 @@ func (s *Service) tellVoided() error {
 		errs = append(errs, s.cfg.Store.VoidRecorded(v.ID))
 	}
 	return errors.Join(errs...)
+}
+
+// endWrite ends an approved request that nobody used in its time. in is its
+// instance: a damaged r does not say whose it is.
+func (s *Service) endWrite(in store.Instance, r permission.Request, now time.Time) error {
+	done, err := s.cfg.Store.MoveRequest(r.ID, permission.Approved, permission.Ended, now)
+	if err != nil || !done {
+		return err
+	}
+	r.Project, r.App, r.State = in.Project, in.App, permission.Ended
+	return s.recordClosed(r, systemActor, "approved, and not used in time")
 }
 
 var closedActions = map[permission.State]string{
