@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -47,14 +48,28 @@ func TestOnConnection(t *testing.T) {
 	is("the connection is gone", true, appRole)
 	r.pmu.Lock()
 	r.proj = had
+	r.perr = errors.New("disk")
+	r.pmu.Unlock()
+	is("the project cannot be read", true, appRole)
+	r.pmu.Lock()
+	r.perr = nil
 	r.pmu.Unlock()
 
 	r.exec(t, `UPDATE permission_requests SET state = 'ended' WHERE instance_id = ? AND state = 'approved'`, in.ID)
 	is("ended", false, "")
-	r.exec(t, `UPDATE instances SET confirmed_needs = '{' WHERE id = ?`, in.ID)
-	if got, err := r.svc.OnConnection("prod"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
-		t.Errorf("needs that cannot be read: %+v, %v", got, err)
+	named := func(what string) {
+		t.Helper()
+		if got, err := r.svc.OnConnection("prod"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
+			t.Errorf("%s: %+v, %v", what, got, err)
+		}
 	}
+	r.perr = errors.New("disk")
+	named("a project that cannot be read")
+	r.perr = nil
+	r.exec(t, `UPDATE instances SET picks = '{' WHERE id = ?`, in.ID)
+	named("choices that cannot be read")
+	r.exec(t, `UPDATE instances SET confirmed_needs = '{' WHERE id = ?`, in.ID)
+	named("needs that cannot be read")
 	r.stop(t)
 	if got := list(); len(got) != 0 {
 		t.Errorf("an app that is off: %+v", got)
