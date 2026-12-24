@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // the zone of TestDatesInAnotherZone, on every computer
 )
 
 // awsPower and otherPower are the same shape of approval for two unlike
@@ -382,8 +383,7 @@ func TestUsable(t *testing.T) {
 		{"90 days without an end", with(func(r *Request) { r.EndsAt = time.Time{} }), false, now, ErrNotApproved},
 		{"no start", with(func(r *Request) { r.StartsAt = time.Time{} }), false, now, ErrNotApproved},
 		{"until stopped, no start", with(func(r *Request) { r.Term, r.StartsAt, r.EndsAt = TermUntilStopped, time.Time{}, time.Time{} }), false, now, ErrNotApproved},
-		{"90 days and an hour", with(func(r *Request) { r.EndsAt = r.EndsAt.Add(time.Hour) }), false, now, nil},
-		{"longer than 90 days", with(func(r *Request) { r.EndsAt = r.EndsAt.Add(time.Hour + time.Second) }), false, now, ErrNotApproved},
+		{"longer than 90 days", with(func(r *Request) { r.EndsAt = r.EndsAt.Add(time.Second) }), false, now, ErrNotApproved},
 		{"unknown term", with(func(r *Request) { r.Term = "forever" }), false, now, ErrNotApproved},
 		{"no term", with(func(r *Request) { r.Term, r.EndsAt = "", time.Time{} }), false, now, ErrNotApproved},
 		{"single use", with(func(r *Request) { r.Mode = SingleUse }), false, now, ErrNotApproved},
@@ -440,6 +440,40 @@ func TestTermEnd(t *testing.T) {
 	}
 	if got := TermUntilStopped.End(now); !got.IsZero() {
 		t.Fatalf("until stopped ends at %v", got)
+	}
+}
+
+// TestDatesInAnotherZone: the store keeps seconds and reads them back in the
+// computer's zone. A clock change inside the 90 days, or a computer that moved,
+// must not change an answer.
+func TestDatesInAnotherZone(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []time.Time{
+		time.Date(2026, 2, 28, 9, 0, 0, 0, time.UTC), // the clocks go forward on 8 March
+		time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), // and back on 1 November
+	} {
+		want := start.AddDate(0, 0, ReadApprovalDays)
+		if got := Term90Days.End(start.In(zone)); !got.Equal(want) {
+			t.Errorf("start %v read back in %v ends at %v, want %v", start, zone, got.UTC(), want)
+		}
+		r := Request{Mode: Reusable, State: Approved, Term: Term90Days, StartsAt: start.In(zone), EndsAt: want.In(zone)}
+		if err := r.Usable(false, start); err != nil {
+			t.Errorf("start %v: Usable = %v", start, err)
+		}
+		r.EndsAt = r.EndsAt.Add(time.Second)
+		if err := r.Usable(false, start); !errors.Is(err, ErrNotApproved) {
+			t.Errorf("start %v, a second too long: Usable = %v", start, err)
+		}
+	}
+	// The clocks go forward between the two dates here.
+	end := time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)
+	due := end.AddDate(0, 0, -RenewDays)
+	r := Request{Term: Term90Days, StartsAt: Term90Days.End(end).AddDate(0, 0, -2*ReadApprovalDays), EndsAt: end.In(zone)}
+	if !r.RenewDue(due) || r.RenewDue(due.Add(-time.Second)) {
+		t.Error("the renewal day moved with the zone")
 	}
 }
 

@@ -417,10 +417,9 @@ func (r Request) Usable(trial bool, now time.Time) error {
 			return ErrNotApproved
 		case r.StartsAt.IsZero():
 			return ErrNotApproved
-		case r.Term == Term90Days && (r.EndsAt.IsZero() || r.EndsAt.After(r.Term.End(r.StartsAt).Add(time.Hour))):
+		case r.Term == Term90Days && (r.EndsAt.IsZero() || r.EndsAt.After(r.Term.End(r.StartsAt))):
 			// An end that got lost must not read as "until stopped", nor a wrong
-			// one as a longer approval. The hour: 90 days counted in local time
-			// move with daylight saving.
+			// one as a longer approval.
 			return ErrNotApproved
 		case now.Before(r.StartsAt):
 			return ErrNotYet
@@ -439,14 +438,16 @@ func (r Request) RenewDue(now time.Time) bool {
 	if now.Before(r.StartsAt) {
 		return true
 	}
-	return !r.EndsAt.IsZero() && !now.Before(r.EndsAt.AddDate(0, 0, -RenewDays))
+	return !r.EndsAt.IsZero() && !now.Before(r.EndsAt.UTC().AddDate(0, 0, -RenewDays))
 }
 
 // End is when an approval that starts at start ends; zero is no end. A term
-// that is not known gives zero too, and Usable refuses such a request.
+// that is not known gives zero too, and Usable refuses such a request. Days are
+// counted in UTC: in local time a clock change would move the end, and the same
+// start read back in another zone would have another one.
 func (t Term) End(start time.Time) time.Time {
 	if t == Term90Days {
-		return start.AddDate(0, 0, ReadApprovalDays)
+		return start.UTC().AddDate(0, 0, ReadApprovalDays)
 	}
 	return time.Time{}
 }
