@@ -66,6 +66,8 @@ const (
 
 	// approvedHere is Request.ApprovedWhere of a press in this CuliBox.
 	approvedHere = "CuliBox"
+	// approvedOlder is the same of an approval that was taken over.
+	approvedOlder = "an older CuliBox"
 )
 
 var (
@@ -273,7 +275,10 @@ func (s *Service) power(r *resolved, project, app string) (permission.Power, *pe
 // than in the app's record.
 type SigningChange struct {
 	Was, Now permission.Target
-	Approved bool // the record was approved, and was not only a trial
+	// Approved: a person approved the record as it is. Not so for a trial, nor for
+	// an approval of an older CuliBox: its record says who the app signed in as
+	// when it was taken over.
+	Approved bool
 }
 
 // SigningChanges compares the connections that both r and now name.
@@ -282,7 +287,7 @@ func SigningChanges(r *permission.Request, now permission.Power) []SigningChange
 	for _, t := range now.Targets {
 		was := targetOf(prevPower(r), t.Connection)
 		if was != nil && (was.Account != t.Account || was.Identity != t.Identity || was.NarrowedBy != t.NarrowedBy) {
-			out = append(out, SigningChange{Was: *was, Now: t, Approved: !r.ApprovedAt.IsZero()})
+			out = append(out, SigningChange{Was: *was, Now: t, Approved: !r.ApprovedAt.IsZero() && r.ApprovedWhere != approvedOlder})
 		}
 	}
 	return out
@@ -1079,12 +1084,11 @@ func (s *Service) adoptApproval(in store.Instance, latest *permission.Request, n
 	if err != nil || !live.same || live.perr != nil {
 		return nil
 	}
-	const where = "an older CuliBox"
-	r, err := s.newApproval(in, in.NeedsHash, live.power, permission.Term90Days, in.ApprovedTrialRun, "", where, now)
+	r, err := s.newApproval(in, in.NeedsHash, live.power, permission.Term90Days, in.ApprovedTrialRun, "", approvedOlder, now)
 	if err != nil {
 		return err
 	}
-	if err := s.grant(in, r, systemActor, "approved in "+where); err != nil {
+	if err := s.grant(in, r, systemActor, "approved in "+approvedOlder); err != nil {
 		return err
 	}
 	return s.cfg.Store.ReplaceRequest(in.ID, idOf(latest), permission.Ended, r)

@@ -481,10 +481,15 @@ function appsOffAsk(card) {
   const a = appsApproval(c);
   if (a) {
     const targets = appsObjs(a.targets);
-    const wide = targets.filter((t) => !appsLimited(t)).map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"');
-    const notes = [];
-    if (wide.length < targets.length) notes.push("Access a run already has" + (wide.length ? " on the other connections" : "") + " ends within 15 minutes.");
-    if (wide.length) notes.unshift("Access a run already has on " + wide.join(" and ") + " is not limited, and can last for hours after this.");
+    // Only a role's access is always short. AWS may limit a permission set only since the last run, and the record does not keep that.
+    const wide = targets.filter((t) => !appsLimited(t));
+    const either = targets.filter((t) => appsLimited(t) && !appsStr(t.identity).startsWith("arn:"));
+    const short = targets.length - wide.length - either.length;
+    const on = (list) => " on " + list.map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"').join(" and ");
+    const notes = [], has = "Access a run already has";
+    if (wide.length) notes.push(has + on(wide) + " is not limited, and can last for hours after this.");
+    if (either.length) notes.push(has + (either.length < targets.length ? on(either) : "") + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.");
+    if (short) notes.push(has + (short < targets.length ? " on the other connections" : "") + " ends within 15 minutes.");
     return {
       title: "Stop " + appsStr(c.app) + "?",
       body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",

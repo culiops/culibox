@@ -76,7 +76,7 @@ test("See: an approval that was taken over from an older CuliBox names the day i
   assert.strictEqual(said(), "Approved in an older CuliBox. Its 90 days count from 21 Dec 2026.");
   assert.strictEqual(said({ term: "until_stopped" }), "Approved in an older CuliBox.");
   // The very words of the server.
-  assert.match(fs.readFileSync(path.join(__dirname, "../../apps/requests.go"), "utf8"), /const where = "an older CuliBox"/);
+  assert.match(fs.readFileSync(path.join(__dirname, "../../apps/requests.go"), "utf8"), /approvedOlder = "an older CuliBox"/);
 });
 
 test("an app that reads websites only names those", () => {
@@ -452,14 +452,23 @@ test("Stop: the button and the dialog's words", () => {
 test("Stop always says how long access a run already has can last, for each kind of connection, whether a run is going or not", () => {
   const notes = (targets, over) => M.appsOffAsk(card(Object.assign({ approval: approval({ targets }) }, over))).notes;
   const own = (narrowed_by) => target({ connection: "own", narrowed_by });
+  const sso = (narrowed_by) => target({ connection: "sso", identity: "AWSReservedSSO_Reader", narrowed_by });
   const SHORT = "Access a run already has ends within 15 minutes.";
   const LONG = 'Access a run already has on "own" is not limited, and can last for hours after this.';
+  const OTHER = "Access a run already has on the other connections ends within 15 minutes.";
+  // AWS may limit a permission set only since the last run: the record does not keep that, so the line holds for both.
+  const EITHER = (on) => "Access a run already has" + on + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.";
   for (const over of [{}, RUNNING]) {
     assert.deepStrictEqual(notes([target()], over), [SHORT]);
     assert.deepStrictEqual(notes([own("premade_role")], over), [SHORT]);
     assert.deepStrictEqual(notes([own("not_narrowed")], over), [LONG]);
     assert.deepStrictEqual(notes([own("something_new")], over), [LONG], "a way of narrowing the page does not know is not called limited");
-    assert.deepStrictEqual(notes([target(), own("not_narrowed")], over), [LONG, "Access a run already has on the other connections ends within 15 minutes."]);
+    assert.deepStrictEqual(notes([target(), own("not_narrowed")], over), [LONG, OTHER]);
+    assert.deepStrictEqual(notes([sso("per_task")], over), [EITHER("")]);
+    assert.deepStrictEqual(notes([target(), sso("per_task")], over), [EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([target(), sso("per_task"), own("not_narrowed")], over), [LONG, EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([sso("not_narrowed")], over), [LONG.replace("own", "sso")]);
+    assert.deepStrictEqual(notes([target({ identity: "" })], over), [EITHER("")], "nobody is named, so it is not known to be a role");
   }
   assert.deepStrictEqual(notes([], {}), [], "an app with no AWS access has none to end");
 });
