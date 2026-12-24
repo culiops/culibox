@@ -230,6 +230,8 @@ async function unattSend(st, id) {
   if (st.busy !== "") return;
   const body = id === "check" ? unattCheckBody(st) : id === "on" ? unattOnBody(st) : {};
   if (!body) return;
+  const apps = () => JSON.stringify(unattDialog(st).apps.map((a) => [a.name, a.actions]));
+  const were = apps();
   st.busy = id;
   st.err = "";
   if (id === "check") unattTakeReport(st, null);
@@ -257,9 +259,10 @@ async function unattSend(st, id) {
   }
   if (st === unattSt) {
     unattPaint();
-    // On a phone the answer is below the part that shows: a refusal's words, or what a check found.
+    // On a phone the answer is below the part that shows: a refusal's words, or what a check found:
+    // from the apps on, when they are others than before.
     const body = document.getElementById("unatt-body");
-    const answer = body.querySelector(st.err !== "" ? ".dlg-err" : ".unatt-steps");
+    const answer = body.querySelector(st.err !== "" ? ".dlg-err" : id === "check" && apps() !== were ? ".unatt-apps" : ".unatt-steps");
     if (answer) answer.scrollIntoView({ block: st.err !== "" ? "nearest" : "start" });
   }
   if (id === "off") await unattAgain();

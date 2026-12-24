@@ -533,6 +533,7 @@ test("an app that was turned on elsewhere while the dialog was open is on screen
   t.box.answer = () => passed({ apps: [secret, web], file: "both {}\n" });
   await press(t, "Check");
   assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in secret", "1cost in web"]);
+  assert.deepStrictEqual(t.box.scrolled, ["unatt-apps"], "the new list is brought into view, before what the check found");
   assert.deepStrictEqual(texts(t.body, ".unatt-reads"), ["ce:GetTags, ec2:DescribeRegions", "ce:GetTags"]);
   assert.strictEqual(all(t.body, "pre")[0].textContent, "both {}\n");
   t.box.answer = () => on();
