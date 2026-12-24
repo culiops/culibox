@@ -140,8 +140,8 @@ func TestClaudeLayoutLibraryPluginFlags(t *testing.T) {
 	}
 }
 
-// Where a Host session reads the user's own skills, and how one is called, is the
-// agent's layout's to say (#485).
+// Where a Host session keeps the user's setup, and how a skill is called there, is
+// the agent's layout's to say (#485).
 func TestLayoutHostSkills(t *testing.T) {
 	l, ok := LayoutFor("/usr/local/bin/claude")
 	if !ok || l.HostSkills == nil {
@@ -155,17 +155,17 @@ func TestLayoutHostSkills(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{map[string]string{"HOME": "/home/u"}, "/home/u/.claude/skills"},
-		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": ""}, "/home/u/.claude/skills"},
-		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg/skills"},
-		{map[string]string{"CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg/skills"},
+		{map[string]string{"HOME": "/home/u"}, "/home/u/.claude"},
+		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": ""}, "/home/u/.claude"},
+		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg"},
+		{map[string]string{"CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg"},
 		// Nothing to tell: no folder is better than a wrong one.
 		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": "rel/cfg"}, ""},
 		{map[string]string{"HOME": "rel"}, ""},
 		{map[string]string{}, ""},
 	} {
-		if got := h.Folder(c.env); got != c.want {
-			t.Errorf("Folder(%v) = %q, want %q", c.env, got, c.want)
+		if got := h.ConfigDir(c.env); got != c.want {
+			t.Errorf("ConfigDir(%v) = %q, want %q", c.env, got, c.want)
 		}
 	}
 	if _, ok := LayoutFor("bash"); ok {

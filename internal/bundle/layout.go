@@ -39,8 +39,8 @@ type Layout struct {
 	// (a relative slash path). Both are the agent's own convention (design §18).
 	LibraryPluginFlags func(dir string) []string
 	LibraryPlugins     string
-	// HostSkills is where the agent reads the user's own skills in a Host
-	// session, whatever the Library gives it; nil for an agent that takes none.
+	// HostSkills is where the agent keeps the user's setup in a Host session, and
+	// how a skill is called there; nil for an agent that takes none.
 	HostSkills *HostSkills
 	// LibrarySkillsHostFlags points the agent of a Host session at the skills
 	// plugin's own folder (pluginDir, a host path), beside the user's own setup.
@@ -64,23 +64,11 @@ type HostRefusals struct {
 	Inline     func(text []byte) bool
 }
 
-// HostSkills is where an agent reads the user's own skills, and how one is
-// called. The agent keeps its setup in the folder the variable ConfigEnv names,
-// else in HomeDir under HOME; the skills are in Dir of that folder, one folder
-// per skill.
+// HostSkills says how a skill is called on Host, and where the agent keeps its
+// setup: in the folder the variable ConfigEnv names, else in HomeDir under HOME.
 type HostSkills struct {
-	ConfigEnv, HomeDir, Dir string
-	CallAs                  func(name string) string
-}
-
-// Folder is the skills folder of an agent started with env; "" when env does not
-// tell it (no absolute path).
-func (h HostSkills) Folder(env map[string]string) string {
-	cfg := h.ConfigDir(env)
-	if cfg == "" {
-		return ""
-	}
-	return filepath.Join(cfg, h.Dir)
+	ConfigEnv, HomeDir string
+	CallAs             func(name string) string
 }
 
 // ConfigDir is the folder an agent started with env keeps its setup in; "" when
@@ -165,7 +153,7 @@ var layouts = []Layout{
 		LibraryPluginFlags: func(dir string) []string { return []string{"--plugin-dir", dir} },
 		LibraryPlugins:     "plugins",
 		HostSkills: &HostSkills{
-			ConfigEnv: "CLAUDE_CONFIG_DIR", HomeDir: ".claude", Dir: "skills",
+			ConfigEnv: "CLAUDE_CONFIG_DIR", HomeDir: ".claude",
 			CallAs: func(name string) string { return "/" + name },
 		},
 		// Measured on claude 2.1.354 (#485): the plugin's own folder is read at the
