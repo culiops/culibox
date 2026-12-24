@@ -98,7 +98,7 @@ func writeChat(t *testing.T, root, folder, sid, cwd, title string, mtime time.Ti
 		b, _ := json.Marshal(v)
 		return string(b) + "\n"
 	}
-	body := line(map[string]any{"type": "user", "gitBranch": "feat/x", "message": map[string]any{"role": "user", "content": "first words of " + sid}})
+	body := line(map[string]any{"type": "user", "gitBranch": "feat/x", "message": map[string]any{"role": "user", "content": "first words of " + sid + "\n\nand a second line"}})
 	if title != "" {
 		body += line(map[string]any{"type": "ai-title", "aiTitle": title})
 	}
@@ -261,7 +261,7 @@ func TestPastOff(t *testing.T) {
 			}
 			r.st.Put(e)
 		}},
-		{"key changed", "The folder or project was renamed or moved, so its conversation cannot be continued", config.RuntimeBox, true, func(t *testing.T, r *listRig, p pastsessions.Place, id string) {
+		{"key changed", "The project does not keep its conversations there now, so this one cannot be continued", config.RuntimeBox, true, func(t *testing.T, r *listRig, p pastsessions.Place, id string) {
 			// The folder is a link now, to another one: a box would mount that.
 			remove(t, r.cwd)
 			if err := os.Symlink(realDir(t), r.cwd); err != nil {
@@ -498,11 +498,11 @@ func TestPastBoxWithoutAnEntry(t *testing.T) {
 	for i := range 3 {
 		writeChat(t, box.ConversationsDir(r.data, "0123456789ab"), "-x", fmt.Sprintf("bbbb-%d", i), "/home/user/x", "", time.Now())
 	}
-	w := r.wantState(t, "aaaa-1", PastForm, "From before CuliBox kept this list")
+	w := r.wantState(t, "aaaa-1", PastForm, "CuliBox has no record of how this was started, so check the settings first")
 	if w.Project != "claude" || w.Cwd != r.cwd || w.Tier != "box" || w.Account != account.Default || !w.LastActivity.IsZero() {
 		t.Fatalf("row %+v", w)
 	}
-	if w := r.wantState(t, "aaaa-2", PastForm, "From before CuliBox kept this list"); w.Account != "work" {
+	if w := r.wantState(t, "aaaa-2", PastForm, pastNoEntry); w.Account != "work" {
 		t.Fatalf("row %+v", w)
 	}
 	if p := r.page(t); p.Unmatched != 3 || p.Total != 2 {
@@ -543,12 +543,12 @@ func TestHostTimeAheadIsNow(t *testing.T) {
 func TestPastHostWithoutAnEntry(t *testing.T) {
 	r := newListRig(t, config.RuntimeHost)
 	r.file(t, "aaaa-1", r.cwd, "old one", time.Now())
-	w := r.wantState(t, "aaaa-1", PastForm, "From before CuliBox kept this list")
+	w := r.wantState(t, "aaaa-1", PastForm, "CuliBox has no record of how this was started, so check the settings first")
 	if w.Project != "" || w.Cwd != r.cwd || w.Tier != "host" || w.LastActivity.IsZero() {
 		t.Fatalf("row %+v", w)
 	}
 	d, err := r.m.PastItem(pastsessions.HostPlace(""), "aaaa-1")
-	if err != nil || d.Form.AgentLocked || d.Form.Agent != "" || d.Form.Cwd != r.cwd || d.Form.Runtime != config.RuntimeHost || d.FirstMessage != "first words of aaaa-1" {
+	if err != nil || d.Form.AgentLocked || d.Form.Agent != "" || d.Form.Cwd != r.cwd || d.Form.Runtime != config.RuntimeHost || d.FirstMessage != "first words of aaaa-1\n\nand a second line" {
 		t.Fatalf("detail %+v form %+v %v", d, d.Form, err)
 	}
 	if p := r.page(t); len(p.Projects) != 0 || p.Projects == nil {
@@ -576,20 +576,30 @@ func TestTwoFoldersSameSlug(t *testing.T) {
 		writeChat(t, root, slug, sid, cwd, "", time.Now())
 	}
 	for sid, cwd := range map[string]string{"aaaa-1": flat, "aaaa-2": deep} {
-		if w := r.wantState(t, sid, PastForm, noLaunchFacts); w.Cwd != cwd {
+		if w := r.wantState(t, sid, PastForm, pastNoEntry); w.Cwd != cwd {
 			t.Errorf("%s ran in %q, want %q", sid, w.Cwd, cwd)
 		}
 	}
-	for _, sid := range []string{"aaaa-3", "aaaa-4", "aaaa-5", "aaaa-6"} { // another folder, another, not clean, not there
-		if w := r.wantState(t, sid, PastOff, "CuliBox cannot tell which folder this ran in"); w.Cwd != "" || w.CanNew {
+	for sid, why := range map[string]string{
+		"aaaa-3": "CuliBox cannot tell which folder this ran in", // another folder
+		"aaaa-4": "CuliBox cannot tell which folder this ran in", // another
+		"aaaa-5": "CuliBox cannot tell which folder this ran in", // not clean
+		"aaaa-6": "The folder this ran in is gone",
+	} {
+		if w := r.wantState(t, sid, PastOff, why); w.Cwd != "" || w.CanNew {
 			t.Errorf("row %+v", w)
 		}
 	}
 	r.takes = func(p string) bool { return p != deep }
-	r.wantState(t, "aaaa-1", PastForm, noLaunchFacts)
-	r.wantState(t, "aaaa-2", PastOff, pastNoFolder)
+	r.wantState(t, "aaaa-1", PastForm, pastNoEntry)
+	r.wantState(t, "aaaa-2", PastOff, "New session does not take the folder this ran in")
 	r.m.SetPastFolder(nil)
 	r.wantState(t, "aaaa-1", PastOff, pastNoFolder)
+	hold := make(chan struct{})
+	defer close(hold)
+	r.m.past.wait = 100 * time.Millisecond
+	r.m.SetPastFolder(func(string) bool { <-hold; return true })
+	r.wantState(t, "aaaa-1", PastOff, "The folder this ran in cannot be read now")
 }
 
 // A box writes what it likes in its transcript. Its folder is the host's to say.
@@ -870,7 +880,7 @@ func TestCombinedAccountFound(t *testing.T) {
 		}
 		writeChat(t, filepath.Join(old, "projects"), projectDirName(r.cwd), "aaaa-1", r.cwd, "", time.Now())
 		r.wantState(t, id, PastReady, "")
-		r.wantState(t, "aaaa-1", PastForm, noLaunchFacts)
+		r.wantState(t, "aaaa-1", PastForm, pastNoEntry)
 	})
 	t.Run("box", func(t *testing.T) {
 		fx := newPersonalFx(t)
@@ -1114,6 +1124,7 @@ func TestPastSearchAndPages(t *testing.T) {
 		{PastQuery{Project: "gone"}, "", 0},
 		{PastQuery{Text: "the PAGER-3"}, "3", 1},               // title
 		{PastQuery{Text: "first words aaaa-2"}, "2", 1},        // first message
+		{PastQuery{Text: "second line aaaa-2"}, "2", 1},        // all of it
 		{PastQuery{Text: "infra", Limit: 1}, "1", 2},           // project
 		{PastQuery{Text: "~/work/repo4"}, "4", 1},              // folder, as the page shows it
 		{PastQuery{Text: "feat/x", Project: "infra"}, "13", 2}, // branch
@@ -1200,7 +1211,7 @@ func TestSlowPlace(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	if p := r.page(t); p.Total != 1 || p.Rows[0].ID != "aaaa-2" {
+	if p := r.page(t); p.Total != 1 || p.Rows[0].ID != "aaaa-2" || !p.Partial {
 		t.Fatalf("page %+v", p)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -1218,6 +1229,24 @@ func TestSlowPlace(t *testing.T) {
 			t.Fatal("it never came back")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if r.page(t).Partial {
+		t.Fatal("all of it was read")
+	}
+}
+
+// A list with something missing is looked at again soon, also when nothing else
+// says that there is more: a place whose turn did not come has it then.
+func TestPartialListDoesNotStay(t *testing.T) {
+	r := newListRig(t, config.RuntimeHost)
+	r.m.past.keep, r.m.past.keepPart = time.Hour, 30*time.Millisecond
+	r.m.past.last = &pastBuilt{sig: r.m.pastSignature(), at: time.Now(), partial: true}
+	if !r.page(t).Partial {
+		t.Fatal("not the list that was kept")
+	}
+	time.Sleep(40 * time.Millisecond)
+	if r.page(t).Partial {
+		t.Fatal("kept like a whole one")
 	}
 }
 

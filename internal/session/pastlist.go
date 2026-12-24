@@ -30,6 +30,7 @@ import (
 
 const (
 	pastKeep  = 5 * time.Second  // how long a list is shown without another look
+	pastPart  = time.Second      // and one that lacks a place
 	pastWait  = 2 * time.Second  // how long all places together, or the folders, may take
 	pastAgain = 10 * time.Second // between two looks that both miss a conversation
 )
@@ -67,12 +68,14 @@ type PastQuery struct {
 
 // PastPage is one page of the list. Projects are those of the whole list.
 // Unmatched counts the box conversations whose project cannot be told, which are
-// not listed. Unreadable: the record could not be read, so this is what is on disk.
+// not listed. Partial: a place was not read in time, so conversations are missing
+// that another look may have. Unreadable: the record could not be read, so this is what is on disk.
 type PastPage struct {
 	Rows       []PastRow `json:"rows"`
 	Total      int       `json:"total"`
 	Projects   []string  `json:"projects"`
 	Unmatched  int       `json:"unmatched"`
+	Partial    bool      `json:"partial"`
 	Unreadable bool      `json:"unreadable"`
 }
 
@@ -133,8 +136,8 @@ type pastLooks struct {
 	texts    pastTexts
 	missing  map[string]time.Time // recorded conversations no look finds, since when; the build's own
 
-	keep, wait, again time.Duration // tests; 0 is the const
-	onRead            func(dir string)
+	keep, keepPart, wait, again time.Duration // tests; 0 is the const
+	onRead                      func(dir string)
 }
 
 // pastBuilt is one built list.
@@ -145,6 +148,7 @@ type pastBuilt struct {
 	items      []pastItem
 	projects   []string
 	unmatched  int
+	partial    bool
 	unreadable bool
 }
 
@@ -154,7 +158,7 @@ func (m *Manager) PastSessions(ctx context.Context, q PastQuery) (PastPage, erro
 	if err != nil {
 		return PastPage{}, err
 	}
-	out := PastPage{Rows: []PastRow{}, Projects: append([]string{}, b.projects...), Unmatched: b.unmatched, Unreadable: b.unreadable}
+	out := PastPage{Rows: []PastRow{}, Projects: append([]string{}, b.projects...), Unmatched: b.unmatched, Partial: b.partial, Unreadable: b.unreadable}
 	words := strings.Fields(strings.ToLower(q.Text))
 	for _, it := range b.items {
 		if q.Project != "" && it.Project != q.Project ||
@@ -180,7 +184,7 @@ func (m *Manager) pastBuild(ctx context.Context) (*pastBuilt, error) {
 		if from < 0 {
 			from = l.builds // a build that began before may have missed what the caller just did
 		}
-		if b := l.last; b != nil && (b.n > from || b.sig == sig && time.Since(b.at) < cmp.Or(l.keep, pastKeep)) {
+		if b := l.last; b != nil && (b.n > from || b.sig == sig && time.Since(b.at) < l.keeps(b)) {
 			l.mu.Unlock()
 			return b, nil
 		}
@@ -198,6 +202,14 @@ func (m *Manager) pastBuild(ctx context.Context) (*pastBuilt, error) {
 		case <-done:
 		}
 	}
+}
+
+// keeps is how long b is shown without another look.
+func (l *pastLooks) keeps(b *pastBuilt) time.Duration {
+	if b.partial {
+		return cmp.Or(l.keepPart, pastPart)
+	}
+	return cmp.Or(l.keep, pastKeep)
 }
 
 func (m *Manager) pastRebuild(n int, sig string, done chan struct{}) {

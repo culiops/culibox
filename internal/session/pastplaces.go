@@ -196,6 +196,7 @@ func (l *pastLook) build() *pastBuilt {
 	for i, p := range places {
 		got := all[i]
 		if !done[i] {
+			b.partial = true
 			log.Printf("past sessions: %s is slow to read, so its conversations are left out for now", p.place)
 			continue
 		}

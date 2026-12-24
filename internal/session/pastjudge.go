@@ -36,8 +36,11 @@ const (
 	pastCopyGone   = "The private copy is gone"
 	pastFolderHung = "The folder this ran in cannot be read now"
 	pastMoved      = "The folder or project was renamed or moved, so its conversation cannot be continued"
+	pastKeptAway   = "The project does not keep its conversations there now, so this one cannot be continued"
 	pastNoFolder   = "CuliBox cannot tell which folder this ran in"
+	pastNotTaken   = "New session does not take the folder this ran in"
 	pastNotRead    = "CuliBox cannot read this conversation now"
+	pastNoEntry    = "CuliBox has no record of how this was started, so check the settings first"
 	pastReported   = "CuliBox did not start this one itself, so check the settings first"
 	pastNoReach    = "CuliBox cannot tell what this project can reach now, so check the settings first"
 	pastLocked     = "The credential store is locked"
@@ -49,9 +52,13 @@ const (
 // not known.
 type pastItem struct {
 	PastRow
-	entry   pastsessions.Entry
-	start   launcher.SpawnSpec // that goes on with it as it was (pastLook.spec); of pastFind only
-	inUse   error              // why no agent can start on it, when State is PastOpen
+	entry pastsessions.Entry
+	// start goes on with it as it was (pastLook.spec), places is where it can be:
+	// of pastFind only.
+	start   launcher.SpawnSpec
+	places  []pastsessions.Place
+	inUse   error  // why no agent can start on it, when State is PastOpen
+	noCwd   string // why its folder is not known, when its transcript names one
 	known   bool
 	facts   *LaunchFacts
 	text    pastText
@@ -106,6 +113,26 @@ func (l *pastLook) named(r pastRead) string {
 	return r.text.Cwd
 }
 
+// folderOf is the folder that nobody recorded for r, once suggest has looked, or why
+// it is not known.
+func (l *pastLook) folderOf(r pastRead) (cwd, why string) {
+	cwd = l.named(r)
+	if cwd == "" || l.folderOK == nil {
+		return "", pastNoFolder
+	}
+	takes, looked := l.takes[cwd]
+	d := l.dirs[cwd]
+	switch {
+	case takes:
+		return cwd, ""
+	case d.gone:
+		return "", pastFolderGone
+	case !looked || !d.there:
+		return "", pastFolderHung
+	}
+	return "", pastNotTaken
+}
+
 // judge makes r a row. false: it is none that is listed.
 func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 	e := r.entry
@@ -114,15 +141,14 @@ func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 	if r.found != pastThere && !(r.found == pastUnread && e.Seen) {
 		return pastItem{}, false
 	}
+	noCwd := ""
 	if !r.known && !boxed {
 		if l.stateDir != "" && within(r.text.Cwd, l.stateDir) {
 			return pastItem{}, false // a login's, or another of CuliBox's own
 		}
-		if cwd := l.named(r); l.takes[cwd] {
-			e.Cwd = cwd
-		}
+		e.Cwd, noCwd = l.folderOf(r)
 	}
-	it := pastItem{entry: e, known: r.known, text: r.text, PastRow: PastRow{
+	it := pastItem{entry: e, known: r.known, noCwd: noCwd, text: r.text, PastRow: PastRow{
 		Place: string(e.Place), ID: e.AgentSessionID, Project: e.Project, Tier: "box", Cwd: e.Cwd,
 		Title:   cmp.Or(pastOneLine(e.Name), r.text.Title, r.text.First),
 		Account: l.accountName(e.Account), Branch: r.text.Branch,
@@ -157,7 +183,7 @@ func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 	if rest, ok := strings.CutPrefix(e.Cwd, l.home); ok && l.home != "" {
 		short = "~" + rest
 	}
-	it.words = strings.ToLower(strings.Join([]string{it.Title, r.text.First, e.Project, e.Cwd, short, r.text.Branch}, "\n"))
+	it.words = strings.ToLower(strings.Join([]string{it.Title, r.text.First, r.text.Head, e.Project, e.Cwd, short, r.text.Branch}, "\n"))
 	l.decide(&it, r.found)
 	return it, true
 }
@@ -176,6 +202,9 @@ func (l *pastLook) decide(it *pastItem, found pastFound) {
 		return
 	}
 	if it.Reason, it.CanNew = l.off(e, found); it.Reason != "" {
+		if e.Cwd == "" {
+			it.Reason = cmp.Or(it.noCwd, it.Reason)
+		}
 		it.State = PastOff
 		return
 	}
@@ -249,7 +278,7 @@ func (l *pastLook) off(e pastsessions.Entry, found pastFound) (reason string, ca
 		return "The account " + acct + " is gone", true
 	}
 	if e.Runtime == config.RuntimeBox && l.boxes != nil && !slices.Contains(l.keysOf(e, d.real), e.Place) {
-		return pastMoved, !copied
+		return pastKeptAway, !copied
 	}
 	if copied {
 		if c, err := l.copyOf(e.Project); err == nil && (c == nil || c.Of != e.CloneOf || c.Dir != e.Cwd) {
@@ -269,6 +298,8 @@ func (l *pastLook) ask(it *pastItem) string {
 	switch {
 	case e.Reported:
 		return pastReported
+	case !it.known:
+		return pastNoEntry
 	case it.facts == nil:
 		return noLaunchFacts
 	}
@@ -415,7 +446,7 @@ func (m *Manager) pastFind(p pastsessions.Place, id string) (pastItem, error) {
 	if !ok {
 		return pastItem{}, ErrPastNotListed
 	}
-	it.start = l.spec(it.entry)
+	it.start, it.places = l.spec(it.entry), l.placesOfEntry(it.entry)
 	return it, nil
 }
 
