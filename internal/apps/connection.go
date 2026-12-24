@@ -41,13 +41,8 @@ func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 		bad := func(err error) error {
 			return fmt.Errorf("what the app %s in the project %s needs cannot be read: %w", in.App, in.Project, err)
 		}
-		p, projectErr := s.cfg.Project(in.Project)
-		has := slices.ContainsFunc(p.AWSConnections, func(c needs.AWSConn) bool { return c.Name == connection })
 		latest, err := s.latest(in.ID)
 		if err != nil {
-			if projectErr == nil && !has {
-				continue
-			}
 			return nil, bad(err)
 		}
 		a := ConnectionApp{Project: in.Project, App: in.App}
@@ -65,10 +60,13 @@ func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 				a.Role = had.Identity
 			}
 		}
-		if !approved && projectErr != nil {
-			return nil, bad(projectErr)
+		var p needs.Project
+		if !approved {
+			if p, err = s.cfg.Project(in.Project); err != nil {
+				return nil, bad(err)
+			}
 		}
-		if !approved && has {
+		if slices.ContainsFunc(p.AWSConnections, func(c needs.AWSConn) bool { return c.Name == connection }) {
 			m, err := ConfirmedManifest(in)
 			if err != nil {
 				return nil, bad(err)
