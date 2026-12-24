@@ -25,6 +25,8 @@ function pfvDep(name, file) {
 const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 // Q2: the Library block when nothing is turned on (rule R12: the one place this word lives).
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
+// #485: what a Host project is told of the Library (pfvHostLibraryLine).
+const PFV_LIB_BOX_ONLY = "Library entries reach box sessions only.";
 // P1: the Library block's read-view row for plugins, after the MCP and Skills rows.
 const PFV_LIB_PLUGINS = "Plugins";
 // The Desk button block's help line (Desk's page only); its control is desk.js'.
@@ -637,7 +639,28 @@ function pfvLibDraft(view, doc, chosen) {
   };
 }
 
-// pfvLibraryBlock: the Library block (design section 5), a box project's only. x.library is {entries, tokens}: the library's
+// pfvHostLibraryLine: the one line a project that runs on Host has of the Library (#485): its entries reach box sessions only,
+// and where a skill of the user's own goes and how it is called. view: the saved project's list row, whose host_skills is the agent's
+// layout's (absent: the agent takes no skills); null when there is no saved one to ask, which leaves the first sentence alone.
+// bin names the agent in the words. account: the one New session signs the project in with ("" for the default's); a named account
+// has a config folder of its own (accounts: GET /api/accounts), and a folder that is not known is not guessed: the list cuts a
+// folder outside HOME to its last two parts (accounts_api.go tildePath), so only a ~/ or / path is one.
+function pfvHostLibraryLine(view, bin, accounts, account) {
+  if (!view) return PFV_LIB_BOX_ONLY;
+  const h = view.host_skills;
+  if (!h) return PFV_LIB_BOX_ONLY + " " + (bin || "This agent") + " takes no skills.";
+  const name = pfvDep("acctCanonical", "./accounts.js")(pfvText(account), accounts);
+  let folder;
+  if (name && name !== "default") {
+    const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === name);
+    folder = a && /^(~\/|\/)/.test(a.config_dir) ? a.config_dir + "/" + h.sub : "the skills folder of the " + name + " account";
+  } else {
+    folder = h.dir ? pfvDep("shortPath", "./fsops.js")(h.dir) : "the agent's own skills folder";
+  }
+  return PFV_LIB_BOX_ONLY + " For Host, put a skill's folder in " + folder + " and call it as " + h.call + ".";
+}
+
+// pfvLibraryBlock: the Library block (design section 5) of a box project; a Host project's is pfvHostLibraryLine alone. x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
 // the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, Plugins, Program
 // folders, then Tools, a kind with none left out; on the MCP row (the Skills row when no MCP server is on) the count of MCP and skill picks
@@ -712,8 +735,8 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
-//   blocks  [folder, deskbtn, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
-//           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
+//   blocks  [folder, deskbtn, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only
+//           given x.library: a box project's entries (pfvLibraryBlock), a Host project's one line (pfvHostLibraryLine); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
 //     deskbtn only for Desk: what the Desk button starts (desk.js dkOneClickSlot draws the choice); lines: [its help]
@@ -775,7 +798,8 @@ function pfvReadView(o) {
     : { id: "login", label: "Claude login", edit: false, add: "", lines: ["Not used: " + (a.bin || "this agent") + " does not sign in to Claude"], rows: [], count: 0, note: "" };
 
   const moreRows = pfvMoreRows(view, doc, a, x);
-  const library = tier === "box" ? pfvLibraryBlock(x, view, doc, edit) : null;
+  const library = tier === "box" ? pfvLibraryBlock(x, view, doc, edit)
+    : x.library ? { id: "library", label: "Library", edit: false, add: "", lines: [pfvHostLibraryLine(view, a.bin, accounts, name)], rows: [], count: 0, note: "" } : null;
   // The Apps block (pfv-apps.js, apps phase 1): read-only here (R18), every project whatever its runtime (app steps always run in boxes),
   // and only when x.apps says there is something to show (an app of the project, a catalog app, or apps that cannot be read).
   const apps = x.apps && typeof x.apps === "object" && x.apps.show === true
@@ -801,6 +825,6 @@ function pfvReadView(o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
-    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
+    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvHostLibraryLine, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
   };
 }

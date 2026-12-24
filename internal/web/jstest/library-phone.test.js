@@ -113,7 +113,7 @@ const tickRow = (p, name, on) => {
 
 test("the Library block follows Websites in the phone editor's markup, with the label span and the list (the Apps block, F2, after it)", () => {
   const ped = HTML.slice(HTML.indexOf('<div class="ped">'), HTML.indexOf('<div class="dbd pad" id="settings"'));
-  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-apps-block" hidden>\s*<span class="flab">Apps<\/span>\s*<div id="pf-apps-list" class="pfapp-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
+  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<p class="tiny mut" id="pf-lib-host" hidden><\/p>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-apps-block" hidden>\s*<span class="flab">Apps<\/span>\s*<div id="pf-apps-list" class="pfapp-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
 });
 
 test("a saved project draws the P1 rows: MCP servers then Skills, the chip inline after the name, the problem line under it", async () => {
@@ -586,4 +586,63 @@ test("entry and skill ticks keep working in the browser's order", async () => {
   press(p, row(p, "grafana").querySelector("input"));
   assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" });
   assert.strictEqual(row(p, "grafana").querySelector("input").checked, true);
+});
+
+// #485: on the phone too, a project that runs on Host says Library entries reach box sessions only, and where a skill of its own goes.
+const HOST_LINE = "Library entries reach box sessions only.";
+const hostSkillsPage = (over, stored) => {
+  const p = page({ stored });
+  p.box.profiles = PROFILES.map((v) => Object.assign({ bin: "claude" }, v, over));
+  return p;
+};
+const hostNote = (p) => (p.$("pf-lib-host").hidden ? null : p.$("pf-lib-host").textContent);
+const seg = (p, value) => p.$("pf-runtime").querySelectorAll("button").find((b) => b.dataset.segvalue === value).click();
+
+test("phone: a Host project has the line above the ticks; on Box it is hidden", async () => {
+  const skills = { dir: "/home/u/.claude/skills", sub: "skills", call: "/<name>" };
+  const p = hostSkillsPage({ host_skills: skills });
+  p.open("host");
+  await p.flush();
+  assert.strictEqual(hostNote(p), HOST_LINE + " For Host, put a skill's folder in ~/.claude/skills and call it as /<name>.");
+  assert.ok(p.$("pf-lib-list").querySelectorAll("input").length > 0, "the ticks stay");
+  seg(p, "box");
+  assert.strictEqual(hostNote(p), null);
+  seg(p, "host");
+  assert.match(hostNote(p), /put a skill's folder in ~\/\.claude\/skills/);
+  // A pick of an account in the form names that account's folder.
+  p.run('accountsCache.push({ name: "work", provider: "claude", config_dir: "~/accounts/work/claude" })');
+  p.$("pf-account").value = "work";
+  p.run("syncPfMode()");
+  assert.match(hostNote(p), /put a skill's folder in ~\/accounts\/work\/claude\/skills /);
+  // A program typed over the saved one: nothing is known of it until it is saved.
+  p.$("pf-bin").value = "bash";
+  p.run("syncPfMode()");
+  assert.strictEqual(hostNote(p), HOST_LINE);
+  p.open("work");
+  await p.flush();
+  assert.strictEqual(hostNote(p), null, "a box project is as before");
+});
+
+test("phone: an agent whose layout takes no skills says so", async () => {
+  const p = hostSkillsPage({ bin: "bash" }, Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { bin: "bash", library: [] }) }));
+  p.open("host");
+  await p.flush();
+  assert.strictEqual(hostNote(p), HOST_LINE + " bash takes no skills.");
+});
+
+test("phone: the folder follows the account on the form, else the last one New session used", async () => {
+  const skills = { dir: "/home/u/.claude/skills", sub: "skills", call: "/<name>" };
+  const note = async (pinned, lastPick, picked) => {
+    const p = hostSkillsPage({ host_skills: skills, account: pinned });
+    p.box.boxLoginNow = (v) => ({ account: lastPick || v.account || "default", state: "" });
+    p.open("host");
+    await p.flush();
+    p.run('accountsCache.push({ name: "work", provider: "claude", config_dir: "~/accounts/work/claude" })');
+    p.$("pf-account").value = picked;
+    p.run("syncPfMode()");
+    return hostNote(p);
+  };
+  assert.match(await note("", "work", ""), /in ~\/accounts\/work\/claude\/skills /, "unpinned: the last pick");
+  assert.match(await note("work", "", "work"), /in ~\/accounts\/work\/claude\/skills /);
+  assert.match(await note("work", "", ""), /in ~\/\.claude\/skills /, "set back to default on the form, not saved yet");
 });

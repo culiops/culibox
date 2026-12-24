@@ -1190,6 +1190,8 @@ function pfvShowBlock(id) {
 function pfvOpenBlock(id) {
   const ed = PFV_EDITORS[id];
   if (!ed || !pfvOnPage() || !pfvState.doc || !pfvState.view || pfvState.view.editable === false || pfvState.saving) return false;
+  // A Host project's Library block is one line, with nothing to tick (#485): a "Choose tokens" that lands there opens no form.
+  if (id === "library" && pfvTierOf(pfvState.view, pfvState.doc) === "host") return false;
   if (pfvState.edits[id]) { pfvFocusBlock(id); return true; }
   if (pfvGuard({ openBlock: pfvState.openBlock, dirty: pfvAnyDirty(), action: "edit", target: id }) !== "go") {
     pfvNudge();

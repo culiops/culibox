@@ -223,9 +223,14 @@ test("D3a: nothing on says 'Nothing turned on' (Q2, R11), from one named constan
   assert.strictEqual(t.run("PFV_LIB_NOTHING_ON"), "Nothing turned on");
 });
 
-test("only a box project has the block; a config.json project shows it with no Edit", async () => {
+test("a Host project's block is one line with no Edit and no form; a config.json project shows its picks with no Edit", async () => {
   const host = await show({ profiles: [row({ runtime: "host" })], docs: { "infra-prod": doc({ runtime: "host", library: undefined }) } });
-  assert.deepStrictEqual(ids(host), ["folder", "access", "login", "more"]);
+  assert.deepStrictEqual(ids(host), ["folder", "access", "library", "login", "more"]);
+  assert.strictEqual(byCls(block(host, "library"), "pfv-act")[0].children.filter((n) => n.tag === "button").length, 0);
+  assert.strictEqual(byCls(block(host, "library"), "pfv-arow").length, 0);
+  // "Choose tokens" on a left-out row of an older box session: the block has no ticks, so no form opens (#485).
+  assert.strictEqual(host.box.pfvOpenBlock("library"), false);
+  assert.strictEqual(await host.box.pfvOpenLibrary("infra-prod"), "refused");
   const cfg = await show({ profiles: [row({ editable: false, source: "config" })] });
   const sec = block(cfg, "library");
   assert.ok(sec, "a read-only project still lists what is on");
@@ -731,7 +736,7 @@ test("desktop.css styles the block under #pfv, inside the desktop media block", 
 
 // --- the model on its own (node, with require: pfvDep falls back to librarymodel.js) ---------------------------------------
 
-test("pfvReadView: the block needs the library input and a box project; the rows and the count are data", () => {
+test("pfvReadView: the block needs the library input; a box project's rows and count are data", () => {
   const { pfvReadView } = require("../static/profileview.js");
   const input = (over) => Object.assign({ view: row(), doc: doc(), library: { entries: ENTRIES, tokens: META_TOKENS } }, over);
   const lib = pfvReadView(input()).blocks.find((b) => b.id === "library");
@@ -739,7 +744,7 @@ test("pfvReadView: the block needs the library input and a box project; the rows
   assert.deepStrictEqual(lib.rows, [{ kind: "MCP", line: "grafana, sentry, docs-kb", attn: "2 need attention" }, { kind: "Skills", line: "pre-flight, terraform-review", attn: "" }]);
   assert.strictEqual(lib.edit, true);
   assert.deepStrictEqual(pfvReadView(input({ library: undefined })).blocks.map((b) => b.id), ["folder", "access", "login", "more"]);
-  assert.ok(!pfvReadView(input({ view: row({ runtime: "host" }), doc: doc({ runtime: "host" }) })).blocks.some((b) => b.id === "library"));
+  assert.deepStrictEqual(pfvReadView(input({ view: row({ runtime: "host" }), doc: doc({ runtime: "host" }) })).blocks.find((b) => b.id === "library").rows, []);
   // Entries not known yet: the names are there and nothing is counted.
   assert.strictEqual(pfvReadView(input({ library: { entries: [], tokens: [] } })).blocks.find((b) => b.id === "library").rows[0].attn, "");
 });

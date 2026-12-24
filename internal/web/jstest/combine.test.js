@@ -900,7 +900,7 @@ test("the profile form's account select shows default for the old name", () => {
   const doc = { readyState: "loading", addEventListener() {} };
   doc.createElement = (t) => new Node(t, doc);
   const sel = new Node("select", doc);
-  const box = { console, document: doc, $: () => sel, syncPfAccountWarn: () => {}, paintPfImports: () => {} };
+  const box = { console, document: doc, $: () => sel, syncPfAccountWarn: () => {}, syncPfLibHost: () => {}, paintPfImports: () => {} };
   vm.createContext(box);
   vm.runInContext(read("accounts.js") + "\naccountsCache = " + JSON.stringify(LIST) + ";\n" + src + "\nthis.paintPfAccount = paintPfAccount;", box);
   box.paintPfAccount("claude-box");

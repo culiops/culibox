@@ -139,3 +139,36 @@ func TestClaudeLayoutLibraryPluginFlags(t *testing.T) {
 		t.Fatalf("a shell layout takes plugins: %+v", sh)
 	}
 }
+
+// Where a Host session reads the user's own skills, and how one is called, is the
+// agent's layout's to say (#485).
+func TestLayoutHostSkills(t *testing.T) {
+	l, ok := LayoutFor("/usr/local/bin/claude")
+	if !ok || l.HostSkills == nil {
+		t.Fatal("claude says nothing of Host skills")
+	}
+	h := *l.HostSkills
+	if got := h.CallAs("notes"); got != "/notes" {
+		t.Fatalf("call = %q", got)
+	}
+	for _, c := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"HOME": "/home/u"}, "/home/u/.claude/skills"},
+		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": ""}, "/home/u/.claude/skills"},
+		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg/skills"},
+		{map[string]string{"CLAUDE_CONFIG_DIR": "/srv/cfg"}, "/srv/cfg/skills"},
+		// Nothing to tell: no folder is better than a wrong one.
+		{map[string]string{"HOME": "/home/u", "CLAUDE_CONFIG_DIR": "rel/cfg"}, ""},
+		{map[string]string{"HOME": "rel"}, ""},
+		{map[string]string{}, ""},
+	} {
+		if got := h.Folder(c.env); got != c.want {
+			t.Errorf("Folder(%v) = %q, want %q", c.env, got, c.want)
+		}
+	}
+	if _, ok := LayoutFor("bash"); ok {
+		t.Fatal("bash has no layout, so it takes no skills")
+	}
+}

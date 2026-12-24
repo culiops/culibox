@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/desk"
@@ -117,6 +118,10 @@ type ProfileView struct {
 	// Library is the Library entries the project turns on; never nil, so the
 	// wire says [] for a project with none.
 	Library []config.LibraryPick `json:"library"`
+	// HostSkills says where a skill of the user's own goes for a Host session of
+	// this project, and how it is called: the agent's layout's. Absent when the
+	// agent takes no skills.
+	HostSkills *ProfileHostSkills `json:"host_skills,omitempty"`
 	// Secrets are the names of the profile's own secrets (never a value or a
 	// source), and EgressOpen its egress_open switch: with the bindings above
 	// they say a session can reach more than its folder, which the one-click
@@ -193,6 +198,26 @@ type ProfileView struct {
 	// Editable: its other fields are saved as an override.
 	Locked []string `json:"locked,omitempty"`
 	Desk   bool     `json:"desk,omitempty"`
+}
+
+// ProfileHostSkills is ProfileView.HostSkills.
+type ProfileHostSkills struct {
+	// Dir is the folder on the default account; "" when it cannot be told.
+	Dir string `json:"dir,omitempty"`
+	// Sub is the skills folder inside a named account's config folder.
+	Sub string `json:"sub"`
+	// Call is what to type for a skill, with "<name>" in place of its name.
+	Call string `json:"call"`
+}
+
+// hostSkills is p's ProfileView.HostSkills.
+func hostSkills(p config.AgentConfig) *ProfileHostSkills {
+	layout, ok := bundle.LayoutFor(p.Bin)
+	if !ok || layout.HostSkills == nil {
+		return nil
+	}
+	h := *layout.HostSkills
+	return &ProfileHostSkills{Dir: launcher.HostSkillsFolder(p, h), Sub: h.Dir, Call: h.CallAs("<name>")}
 }
 
 // ProfileGitHubRepos is one owner of a profile's GitHub binding and the repos it
@@ -1061,6 +1086,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
 			Library:         libraryPicks(a.Library),
+			HostSkills:      hostSkills(a),
 			Secrets:         slices.Clone(a.Secrets),
 			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory

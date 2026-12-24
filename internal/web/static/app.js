@@ -5304,6 +5304,7 @@ function paintPfAccount(value) {
   }));
   sel.value = acctPickerValue(value);
   syncPfAccountWarn();
+  syncPfLibHost(); // the accounts may have just landed: a named account's folder is in them
   paintPfImports();
 }
 // syncPfAccountWarn: a non-default account on the host tier is config kept
@@ -5890,10 +5891,26 @@ function drawLibTokens(r, g, off) {
     if (t.why) t.why.textContent = why;
   }
 }
+// syncPfLibHost: while the form's tier is Host, the project page's line (profileview.js pfvHostLibraryLine) above the ticks. It is read
+// from the saved project's list row, so a new project, or a program typed over the saved one, gets the first sentence only.
+function syncPfLibHost() {
+  const el = $("pf-lib-host");
+  el.hidden = segValue($("pf-runtime")) !== "host";
+  if (el.hidden) return;
+  const base = (p) => String(p || "").trim().split("/").filter(Boolean).pop() || "";
+  const view = profiles.find((x) => x.name === selectedProfileName()) || null;
+  const bin = base($("pf-bin").value);
+  const saved = view && base(view.bin) === bin ? view : null;
+  // The account New session signs it in with, as the project page's Claude login line has it: its pick here, else, for a project
+  // saved with none, the last one used. A pick set back to default on the form is not answered with the saved one.
+  const account = $("pf-account").value || (saved && !saved.account && typeof boxLoginNow === "function" ? boxLoginNow(saved).account : "");
+  el.textContent = pfvHostLibraryLine(saved, bin, accountsCache, account);
+}
 // syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template only, like Tokens and
 // Websites (a Host project is offered it: the save that ticks an entry moves the project to Box, readForm and pfAutoBox); each ticked
 // MCP row shows what stops it from loading as the form stands now, and its token ticks (drawLibTokens).
 function syncLibBlock() {
+  syncPfLibHost();
   const view = profiles.find((x) => x.name === selectedProfileName()) || null;
   const off = editorState(view).locked;
   const base = pfLibBase();

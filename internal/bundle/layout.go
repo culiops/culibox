@@ -39,6 +39,34 @@ type Layout struct {
 	// (a relative slash path). Both are the agent's own convention (design §18).
 	LibraryPluginFlags func(dir string) []string
 	LibraryPlugins     string
+	// HostSkills is where the agent reads the user's own skills in a Host
+	// session, which gets nothing from the Library; nil for an agent that takes
+	// none. The project page words its Host line from it.
+	HostSkills *HostSkills
+}
+
+// HostSkills is where an agent reads the user's own skills, and how one is
+// called. The agent keeps its setup in the folder the variable ConfigEnv names,
+// else in HomeDir under HOME; the skills are in Dir of that folder, one folder
+// per skill.
+type HostSkills struct {
+	ConfigEnv, HomeDir, Dir string
+	CallAs                  func(name string) string
+}
+
+// Folder is the skills folder of an agent started with env; "" when env does not
+// tell it (no absolute path).
+func (h HostSkills) Folder(env map[string]string) string {
+	cfg := env[h.ConfigEnv]
+	if cfg == "" {
+		if home := env["HOME"]; filepath.IsAbs(home) {
+			cfg = filepath.Join(home, h.HomeDir)
+		}
+	}
+	if !filepath.IsAbs(cfg) {
+		return ""
+	}
+	return filepath.Join(cfg, h.Dir)
 }
 
 // BoxBundleDir is where the bundle itself is mounted inside the box. The flags
@@ -107,6 +135,10 @@ var layouts = []Layout{
 		// never last before a positional: Build puts "--" first.
 		LibraryPluginFlags: func(dir string) []string { return []string{"--plugin-dir", dir} },
 		LibraryPlugins:     "plugins",
+		HostSkills: &HostSkills{
+			ConfigEnv: "CLAUDE_CONFIG_DIR", HomeDir: ".claude", Dir: "skills",
+			CallAs: func(name string) string { return "/" + name },
+		},
 	},
 }
 
