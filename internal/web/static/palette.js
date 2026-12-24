@@ -102,9 +102,13 @@ function palAgentKind(s, profile) {
 
 // palSessionDot: a session row's dot. Desktop draws deskDot, the sidebar's and the
 // pane header's dot, so a finished turn is neutral here too (F21-B: amber means
-// blocked on you); the phone keeps activityClass(s.activity) exactly as it was.
+// blocked on you); the phone keeps activityClass(s.activity), with detachedWhy for a session the server gave up on.
 function palSessionDot(s, mobile) {
-  if (mobile) return (typeof activityClass === "function" ? activityClass : require("./activity.js").activityClass)((s || {}).activity);
+  if (mobile) {
+    const cls = typeof activityClass === "function" ? activityClass : require("./activity.js").activityClass;
+    const why = typeof detachedWhy === "function" ? detachedWhy : require("./activity.js").detachedWhy;
+    return cls((s || {}).activity, why(s));
+  }
   return (typeof deskDot === "function" ? deskDot : require("./deskshell.js").deskDot)(s);
 }
 

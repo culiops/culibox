@@ -3,6 +3,7 @@ package abduco
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -290,4 +291,51 @@ func TestLiveSessionsEmptyDir(t *testing.T) {
 	if n, err := LiveSessions(sock, pids); err != nil || n != 0 {
 		t.Fatalf("empty dir: LiveSessions = %d, %v; want 0, nil", n, err)
 	}
+}
+
+// InnerGone says "ended" only for what it could read: InnerAlive is false also when
+// the pidfile or the process table cannot be read, and that ends no session (#484).
+func TestInnerGoneNeedsAnAnswer(t *testing.T) {
+	a := testAdapter(t)
+	id := "bash-1"
+	if err := a.Create(id, "", []string{"sh", "-c", "sleep 300"}, os.Environ()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Kill(id) })
+	table, no := a.procs, errors.New("too many open files")
+	check := func(what string, alive, gone bool) {
+		t.Helper()
+		if a.InnerAlive(id) != alive || a.InnerGone(id) != gone {
+			t.Errorf("%s: alive %v gone %v, want %v %v", what, a.InnerAlive(id), a.InnerGone(id), alive, gone)
+		}
+	}
+	check("running", true, false)
+	a.procs.ppid = func(int) (int, error) { return 0, no }
+	check("no parent readable", false, false)
+	a.procs = table
+	a.procs.args = func(int) ([]string, error) { return nil, no }
+	check("no arguments readable", false, false)
+	a.procs = table
+	pf, held := a.pidfile(id), a.pidfile(id)+".held"
+	if err := os.Rename(pf, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("a pidfile that cannot be read", false, false)
+	if err := errors.Join(os.Remove(pf), os.Rename(held, pf)); err != nil {
+		t.Fatal(err)
+	}
+	a.procs.ppid = func(int) (int, error) { return 1, nil }
+	check("another parent: the pid is another process's now", false, true)
+	a.procs = table
+	if err := a.Kill(id); err != nil {
+		t.Fatal(err)
+	}
+	check("ended, no pidfile", false, true)
+	if err := os.WriteFile(pf, fmt.Appendf(nil, "inner=%d srv=%d", 1<<30, 1<<30), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("a pid that no process has", false, true)
 }

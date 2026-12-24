@@ -1002,6 +1002,17 @@ test("rowSubline: a detached session reads 'detached · reconnecting', ahead of 
   assert.deepEqual(d.rowSubline({ id: "x", activity: "detached", summary: "fixing tests" }), { text: DETACHED, amber: false });
 });
 
+// #484: once the server stopped trying, nothing on the row says it is reconnecting.
+test("rowSubline and deskDot: a session the server gave up on reads 'detached · open it to reattach'", () => {
+  const s = { id: "x", activity: "detached", status: "detached", reattach: "failed", summary: "fixing tests" };
+  const word = "detached \u00b7 open it to reattach";
+  assert.deepEqual(d.rowSubline(s), { text: word, amber: false });
+  assert.deepEqual(d.deskDot(s), { cls: "dot detached", title: word });
+  assert.deepEqual(d.rowSubline({ ...s, reattach: "trying" }), { text: DETACHED, amber: false });
+  assert.deepEqual(d.deskDot({ ...s, reattach: "trying" }), { cls: "dot detached", title: DETACHED });
+  assert.equal(d.rowSubline(s, { takenOver: true }).text, "open in another tab", "the page's own fact still wins");
+});
+
 test("rowSubline: a session taken over by another tab reads 'open in another tab'", () => {
   assert.deepEqual(d.rowSubline(A.working, { takenOver: true }), { text: "open in another tab", amber: false });
   assert.deepEqual(d.rowSubline({ ...A.working, summary: "fixing tests" }, { takenOver: true }), { text: "open in another tab", amber: false });

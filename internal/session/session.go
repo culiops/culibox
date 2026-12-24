@@ -208,6 +208,9 @@ type Backend interface {
 	Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error)
 	Alive(id string) bool
 	InnerAlive(id string) bool
+	// InnerGone reports that the agent is known to have ended. Both are false when
+	// that cannot be read, and such a session is not over.
+	InnerGone(id string) bool
 	Kill(id string) error
 	List() ([]string, error)
 }
@@ -858,6 +861,11 @@ type Info struct {
 	// AppOpen marks an app's Open session (appopen.go): a prebuilt box with no
 	// folder of the user's, no Restart and no companion shell.
 	AppOpen bool `json:"app_open,omitempty"`
+	// Reattach says what becomes of a detached session: ReattachTrying while
+	// CuliBox attaches to it again by itself, ReattachFailed once it gave up (the
+	// agent still runs; POST .../reattach asks for one more attempt). "" for any
+	// other session.
+	Reattach string `json:"reattach,omitempty"`
 	// Reopening marks a stopped session queued by "Reopen all" that has not had
 	// its turn end yet. ReopenErr is why its last reopen failed (the row stays
 	// stopped): the raw spawn error, which can name a secret or a path, so it is
@@ -1325,15 +1333,21 @@ type Session struct {
 	appOpenEnd  func()
 	appOpenOnce sync.Once
 
-	cmd  *exec.Cmd
-	ptmx *os.File
-	// out is where pump reads the child's output: a reader started before the
-	// child (ptyrun, #415), or ptmx itself in tests that build a Session directly.
-	out io.Reader
-
-	// trim removes abduco's attach preamble; nil for an ephemeral session,
-	// which has no abduco in front of it. Only pump touches it.
-	trim *preambleTrimmer
+	// client is what the session is seen through now, or was last (reattach.go);
+	// cmd and ptmx are its process and PTY. ptmx is nil while there is none.
+	// trying is a client an attempt has started and not handed over yet; ending
+	// refuses any further one; reattach is Info.Reattach. All guarded by mu.
+	client, trying *client
+	cmd            *exec.Cmd
+	ptmx           *os.File
+	ending         bool
+	reattach       string
+	// lost hands watchRetention the client that ended under a running agent; asks
+	// is how Reattach reaches it.
+	lost chan *client
+	// lostAt is when that was, for markGap (guarded by mu).
+	lostAt time.Time
+	asks   chan askAttach
 
 	// sizeMu orders every PTY size change (Resize, ForceRedraw and its restore)
 	// with the size it records; taken before mu, never inside it. redrawSeq
@@ -1387,8 +1401,6 @@ type Session struct {
 	exitCodeKnown                    bool          // true only for ephemeral sessions (cmd IS the agent)
 	removed                          chan struct{}
 	removedOnce                      sync.Once
-	detachedCh                       chan struct{} // closed when the session goes detached (agent alive, pipe lost)
-	detachedOnce                     sync.Once
 
 	backend Backend       // nil for an ephemeral (daemon-owned-PTY) session
 	sub     *subscription // current subscriber (at most one)
@@ -1445,52 +1457,53 @@ func newSession(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, p
 
 // newSessionFrom is newSession with the pump reading out instead of ptmx.
 func newSessionFrom(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, ptmx *os.File, out io.Reader, ringCap int, backend Backend) *Session {
+	c := newClient(cmd, ptmx, out, backend != nil)
 	s := &Session{
 		ID: id, Agent: agent, Cwd: cwd, Created: created,
-		cmd: cmd, ptmx: ptmx, out: out,
-		rb:         newRing(ringCap),
-		done:       make(chan struct{}),
-		removed:    make(chan struct{}),
-		detachedCh: make(chan struct{}),
-		rows:       24, cols: 80,
+		client: c, cmd: cmd, ptmx: ptmx,
+		lost:    make(chan *client, 1),
+		asks:    make(chan askAttach),
+		rb:      newRing(ringCap),
+		done:    make(chan struct{}),
+		removed: make(chan struct{}),
+		rows:    24, cols: 80,
 		status:         statusLive,
 		name:           name,
 		backend:        backend,
 		lastActivityAt: created,
 	}
-	if backend != nil {
-		s.trim = &preambleTrimmer{}
-	}
 	s.cond = sync.NewCond(&s.mu)
-	go s.pump()
-	go s.reap()
+	go s.pump(c)
+	go s.reap(c)
 	return s
 }
 
-// pump: PTY -> ring. The sole appender. Never blocks on a subscriber, so the
-// child can never stall on a full PTY.
-func (s *Session) pump() {
+// pump: client c's PTY -> ring. The sole appender. Never blocks on a subscriber,
+// so the child can never stall on a full PTY.
+func (s *Session) pump(c *client) {
 	// On exit, mark the ring complete so delivery goroutines flush the child's
 	// final output before closing — not merely when the process is reaped
 	// (cmd.Wait can return before the last PTY bytes are read).
 	defer func() {
 		s.mu.Lock()
-		if s.trim != nil {
-			if rest := s.trim.flush(); len(rest) > 0 {
+		if c.trim != nil {
+			if rest := c.trim.flush(); len(rest) > 0 {
 				s.rb.append(rest)
 			}
 		}
-		s.pumpFinished = true
+		if s.client == c { // a later client's stream goes on
+			s.pumpFinished = true
+		}
 		s.cond.Broadcast()
 		s.mu.Unlock()
 	}()
 	buf := make([]byte, 4096)
 	for {
-		n, err := s.out.Read(buf)
+		n, err := c.out.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if s.trim != nil {
-				chunk = s.trim.filter(chunk)
+			if c.trim != nil {
+				chunk = c.trim.filter(chunk)
 			}
 			if len(chunk) > 0 {
 				s.mu.Lock()
@@ -1506,26 +1519,28 @@ func (s *Session) pump() {
 	}
 }
 
-// reap: waits on the process (the agent for an ephemeral session, or the abduco
+// reap: waits on client c (the agent for an ephemeral session, or the abduco
 // attach process for a persistent one) and classifies the exit. For a persistent
-// session the attach dying does NOT mean the agent died: if the agent (inner pid)
-// is still alive we mark the session `detached` and do NOT finalize — it survives
-// for the next-boot reconcile. Only a genuine agent exit finalizes.
-func (s *Session) reap() {
-	err := s.cmd.Wait()
-	detached := s.backend != nil && s.backend.InnerAlive(s.ID)
+// session the attach dying does NOT mean the agent died: unless the agent (inner pid)
+// is known to have ended we mark the session `detached` and do NOT finalize, and
+// watchRetention gets it another client (reconnect). Only a genuine agent exit
+// finalizes.
+func (s *Session) reap(c *client) {
+	<-c.gone
+	detached := s.backend != nil && !s.backend.InnerGone(s.ID)
 	s.mu.Lock()
 	if detached {
-		s.status = statusDetached
+		s.status, s.reattach, s.lostAt = statusDetached, ReattachTrying, time.Now()
+		s.ptmx = nil
 	} else {
 		s.status = statusExited
 		s.exited = true
 		s.exitAt = time.Now()
 		if s.backend == nil { // ephemeral: cmd IS the agent, so its code is real
 			s.exitCodeKnown = true
-			if err == nil {
+			if c.err == nil {
 				s.exitCode = 0
-			} else if ee, ok := err.(*exec.ExitError); ok {
+			} else if ee, ok := c.err.(*exec.ExitError); ok {
 				s.exitCode = ee.ExitCode()
 			} else {
 				s.exitCodeKnown = false
@@ -1535,11 +1550,8 @@ func (s *Session) reap() {
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	if detached {
-		// The attach pipe is dead but the agent lives on. Reclaim the (EOF'd)
-		// attach PTY fd now and release the retention goroutine — v1 recovers a
-		// detached session on the next daemon restart, not in-lifetime.
-		_ = s.ptmx.Close()
-		s.detachedOnce.Do(func() { close(s.detachedCh) })
+		_ = c.ptmx.Close() // the (EOF'd) attach PTY of a client that is gone
+		s.lost <- c        // room for one, and the next client comes only after it is taken
 		return
 	}
 	s.finalize()
@@ -1715,11 +1727,13 @@ func (s *Session) Write(p []byte) (int, error) { return s.write(p, false) }
 func (s *Session) writeAction(p []byte) (int, error) { return s.write(p, true) }
 
 func (s *Session) write(p []byte, action bool) (int, error) {
-	if s.ptmx == nil { // a restored session has no PTY: no input to note either
-		return 0, errNoPTY
-	}
 	var enter bool
 	s.mu.Lock()
+	ptmx := s.ptmx
+	if ptmx == nil { // a restored or detached session has no PTY: no input to note either
+		s.mu.Unlock()
+		return 0, errNoPTY
+	}
 	if action {
 		s.endInputMute()
 		enter, _ = s.paste.lineBreaks(time.Now(), p)
@@ -1728,7 +1742,7 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 	}
 	pasting := s.paste.in
 	s.mu.Unlock()
-	n, err := s.ptmx.Write(p)
+	n, err := ptmx.Write(p)
 	if pasting {
 		s.mu.Lock()
 		s.paste.wrote(time.Now())
@@ -1762,11 +1776,12 @@ func (s *Session) Resize(rows, cols uint16) error {
 	s.mu.Lock()
 	s.rows, s.cols = rows, cols
 	s.muteActivity(time.Now())
+	ptmx := s.ptmx
 	s.mu.Unlock()
-	if s.ptmx == nil {
+	if ptmx == nil {
 		return errNoPTY
 	}
-	return setPTYSize(s.ptmx, rows, cols)
+	return setPTYSize(ptmx, rows, cols)
 }
 
 // redrawGap is how long ForceRedraw holds its nudged size. MEASURED (#126):
@@ -1784,9 +1799,6 @@ var redrawGap = 100 * time.Millisecond
 // redraw restores: an earlier timer must not cut a later hold short. The one
 // activity mute covers both repaints (attachRepaintGrace > redrawGap).
 func (s *Session) ForceRedraw() {
-	if s.ptmx == nil { // a restored session has no PTY to repaint
-		return
-	}
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 	s.redrawLocked()
@@ -1802,9 +1814,6 @@ func (s *Session) ForceRedraw() {
 // a redraw arriving together after a stalled link), and an agent that read only
 // the final size saw a rows-only change. Reports whether it nudged now.
 func (s *Session) Redraw() bool {
-	if s.ptmx == nil {
-		return false
-	}
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 	if s.redrawHeld {
@@ -1816,10 +1825,15 @@ func (s *Session) Redraw() bool {
 
 // redrawLocked holds the PTY one column narrower for redrawGap, then restores
 // the size recorded when the timer fires. The caller holds sizeMu. Reports
-// whether it nudged (a PTY under 2 columns has no narrower size).
+// whether it nudged (a PTY under 2 columns has no narrower size, and a restored
+// or detached session has no PTY).
 func (s *Session) redrawLocked() bool {
 	s.mu.Lock()
-	r, c := s.rows, s.cols
+	ptmx, r, c := s.ptmx, s.rows, s.cols
+	if ptmx == nil {
+		s.mu.Unlock()
+		return false
+	}
 	s.muteActivity(time.Now())
 	s.mu.Unlock()
 	if c < 2 {
@@ -1829,7 +1843,7 @@ func (s *Session) redrawLocked() bool {
 	seq := s.redrawSeq
 	s.redrawHeld = true
 	s.redrawAgain = false // this hold starts at the latest size: it answers any request so far
-	_ = setPTYSize(s.ptmx, r, c-1)
+	_ = setPTYSize(ptmx, r, c-1)
 	time.AfterFunc(redrawGap, func() {
 		s.sizeMu.Lock()
 		defer s.sizeMu.Unlock()
@@ -1844,9 +1858,11 @@ func (s *Session) redrawLocked() bool {
 		}
 		s.redrawHeld = false
 		s.mu.Lock()
-		r, c := s.rows, s.cols
+		ptmx, r, c := s.ptmx, s.rows, s.cols
 		s.mu.Unlock()
-		_ = setPTYSize(s.ptmx, r, c)
+		if ptmx != nil { // a client that came during the hold is at the size already
+			_ = setPTYSize(ptmx, r, c)
+		}
 	})
 	return true
 }
@@ -1898,6 +1914,7 @@ func (s *Session) Info() Info {
 		in.StoppedAt = &t
 	}
 	in.Reopening, in.ReopenErr = s.reopening, s.reopenErr
+	in.Reattach = s.reattach
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	if s.appOpen != nil { // G4: its own step principal, the agent's hosts only (the apps layer's grant)
 		in.Egress = EgressMode(true, true)
@@ -2118,14 +2135,15 @@ func (m *Manager) submittedHook(id string) func() {
 	}
 }
 
-// signal sends sig to the child's whole process group (negative pid). creack/pty
-// forces Setsid, so the child leads its own group — this reaches its children
-// (e.g. claude's MCP subprocesses) without ever touching the daemon.
+// signal sends sig to the process group of the session's client (client.signal).
 func (s *Session) signal(sig syscall.Signal) error {
-	if s.cmd == nil || s.cmd.Process == nil { // a restored session has no process
+	s.mu.Lock()
+	c := s.client
+	s.mu.Unlock()
+	if c == nil { // a restored session has no process
 		return nil
 	}
-	return syscall.Kill(-s.cmd.Process.Pid, sig)
+	return c.signal(sig)
 }
 
 // Manager is the in-memory session registry.
@@ -2145,6 +2163,13 @@ type Manager struct {
 	// which no exit is recorded as ended (a reboot kills the agents).
 	endedSettle  time.Duration
 	shuttingDown atomic.Bool
+	// The clock of a lost attach client (reattach.go; tests set it directly).
+	reattachIn                             []time.Duration
+	clientSettle, clientStable, agentCheck time.Duration
+	// detaching is set by DetachAll; attachMu is read-held while an attempt starts
+	// a client, so DetachAll can wait for it.
+	detaching atomic.Bool
+	attachMu  sync.RWMutex
 	// seenOnce arms the retention of restored ended rows at the first browser
 	// list load (MarkSeen).
 	seenOnce  sync.Once
@@ -2529,6 +2554,11 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 		retention:   retention,
 		endedSettle: 60 * time.Second,
 		procStart:   procStartOf,
+
+		reattachIn:   reattachIn(),
+		clientSettle: clientSettle,
+		clientStable: clientStable,
+		agentCheck:   agentCheck,
 	}
 	m.autoRet = m.newAutoReturner()
 	return m
@@ -4600,20 +4630,14 @@ func (m *Manager) LiveSessionBoxes() map[string]string {
 }
 
 // releaseSessionBox releases a session's box exactly once, however the session
-// ended. Both the retention goroutine and Kill call this; a detached session is
-// only ever released by Kill, because the retention goroutine has already left.
+// ended. Both the retention goroutine and Kill call this.
 func (m *Manager) releaseSessionBox(s *Session) {
 	if s.Runtime != config.RuntimeBox {
 		return
 	}
 	s.releaseOnce.Do(func() {
-		// Announce the exit scan before the release (a box stop may follow at
-		// once). A detached session gets no exit scan, so nothing to announce.
-		select {
-		case <-s.detachedCh:
-		default:
-			s.setHandbackEnd(m.handbackBegin(s))
-		}
+		// Announce the exit scan before the release (a box stop may follow at once).
+		s.setHandbackEnd(m.handbackBegin(s))
 		m.sessionEndedInBox(s)
 		m.releaseBoxNamed(s.Box)
 		m.brokerReleaseBox(s)
@@ -4631,7 +4655,7 @@ func (m *Manager) releaseSessionBox(s *Session) {
 // releaseSessionHost gives back a HostBroker session's own broker socket and
 // removes its dir in CuliBox's data dir, exactly once, however the session
 // ended. Called next to releaseSessionBox, and like it never for a session that
-// merely detached: its agent still runs and is found again after a restart.
+// merely detached: its agent still runs and gets another client.
 // The id is never issued twice (nextIDLocked), so no later spawn can own this
 // dir while it is removed.
 func (m *Manager) releaseSessionHost(s *Session) {
@@ -4716,59 +4740,53 @@ func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []s
 	return cmd, ptmx, out, nil
 }
 
-// watchRetention retains an exited session (so the user can read why it died)
-// then prunes it. An explicit Kill closes `removed` to skip the wait. `Done()`
-// fires on finalize (agent exit OR kill), so a detached session never leaks here.
+// watchRetention gets a session that loses its client another one (reconnect),
+// until it ends. It then retains the exited session (so the user can read why it
+// died) and prunes it. An explicit Kill closes `removed` to skip the wait.
+// `Done()` fires on finalize (agent exit OR kill), detached or not.
 func (m *Manager) watchRetention(id string, sess *Session) {
 	go func() {
-		select {
-		case <-sess.Done(): // finalized (agent exited or killed) → retain then prune
-			// Release only on finalize. A DETACHED session's agent is still
-			// alive inside its box, so releasing there would arm the idle timer
-			// and stop the box under a session we intend to recover.
-			m.releaseSessionBox(sess) // announces the exit scan first (handbackBegin), whichever path releases
-			m.releaseSessionHost(sess)
-			m.releaseAppOpen(sess)
-			m.brokerRevoke(sess)
-			m.touchPast(sess)
-			// The box's meet no longer counts this session (#95): a widening
-			// it held back applies now, not after the retention.
-			go m.refreshEgressBox(sess)
-			go m.returnWork(sess, ReturnOnExit)
-			go m.endAgentAtExit(sess)
-			go func() {
-				defer sess.takeHandbackEnd()()
-				m.handbackWork(sess)
-			}()
-			// An exit that stands for endedSettle is recorded as the end, so a
-			// reboot can tell it from a session the machine took down. After
-			// the shutdown signal nothing is recorded: the reboot killed it.
-			sess.mu.Lock()
-			exitAt := sess.exitAt
-			sess.mu.Unlock()
-			time.AfterFunc(m.endedSettle, func() {
-				select {
-				case <-sess.removed:
-					return
-				default:
-				}
-				if m.shuttingDown.Load() {
-					return
-				}
-				m.mu.Lock()
-				sc := m.sidecar
-				m.mu.Unlock()
-				if sc != nil {
-					sc.setEndedAt(id, exitAt)
-				}
-			})
-		case <-sess.detachedCh: // agent alive, pipe lost → keep listed for restart recovery
-			sess.takeHandbackEnd()() // a Kill racing the detach may have announced a scan that will not run
-			if sess.appOpen != nil { // G6: a restart cannot recover an app's Open session, so it ends now
-				_ = m.KillAs(id, "culibox")
+		m.watchClient(sess)
+		// Finalized (agent exited or killed) → retain then prune.
+		// Release only on finalize. A DETACHED session's agent is still
+		// alive inside its box, so releasing there would arm the idle timer
+		// and stop the box under a session we intend to recover.
+		m.releaseSessionBox(sess) // announces the exit scan first (handbackBegin), whichever path releases
+		m.releaseSessionHost(sess)
+		m.releaseAppOpen(sess)
+		m.brokerRevoke(sess)
+		m.touchPast(sess)
+		// The box's meet no longer counts this session (#95): a widening
+		// it held back applies now, not after the retention.
+		go m.refreshEgressBox(sess)
+		go m.returnWork(sess, ReturnOnExit)
+		go m.endAgentAtExit(sess)
+		go func() {
+			defer sess.takeHandbackEnd()()
+			m.handbackWork(sess)
+		}()
+		// An exit that stands for endedSettle is recorded as the end, so a
+		// reboot can tell it from a session the machine took down. After
+		// the shutdown signal nothing is recorded: the reboot killed it.
+		sess.mu.Lock()
+		exitAt := sess.exitAt
+		sess.mu.Unlock()
+		time.AfterFunc(m.endedSettle, func() {
+			select {
+			case <-sess.removed:
+				return
+			default:
 			}
-			return
-		}
+			if m.shuttingDown.Load() {
+				return
+			}
+			m.mu.Lock()
+			sc := m.sidecar
+			m.mu.Unlock()
+			if sc != nil {
+				sc.setEndedAt(id, exitAt)
+			}
+		})
 		select {
 		case <-time.After(m.retention):
 		case <-sess.removed:
@@ -5109,6 +5127,11 @@ func (m *Manager) DetachAll() int {
 	if m.backend == nil {
 		return 0
 	}
+	// No lost client is replaced from here on, and an attempt that is starting one
+	// right now has recorded it once the lock is ours (startClient).
+	m.detaching.Store(true)
+	m.attachMu.Lock()
+	m.attachMu.Unlock() //nolint:staticcheck // taken only to wait
 	m.mu.Lock()
 	sessions := make([]*Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
@@ -5118,14 +5141,16 @@ func (m *Manager) DetachAll() int {
 
 	n := 0
 	for _, s := range sessions {
-		if s.cmd == nil || s.cmd.Process == nil {
-			continue
-		}
-		// SIGKILL, not SIGTERM: this runs on the way out with no time to wait,
-		// and an attach client has no state worth flushing — the agent's state
-		// lives in the backend, on the other side of the socket.
-		if err := s.signal(syscall.SIGKILL); err == nil {
-			n++
+		s.mu.Lock()
+		clients := [2]*client{s.client, s.trying}
+		s.mu.Unlock()
+		for _, c := range clients {
+			// SIGKILL, not SIGTERM: this runs on the way out with no time to wait,
+			// and an attach client has no state worth flushing — the agent's state
+			// lives in the backend, on the other side of the socket.
+			if c != nil && c.signal(syscall.SIGKILL) == nil {
+				n++
+			}
 		}
 	}
 	return n
@@ -5149,6 +5174,7 @@ func (m *Manager) KillAs(id, actor string) error {
 	if !ok {
 		return ErrNotFound
 	}
+	s.noMoreClients()
 	m.auditEndNotHome(s, actor)
 	// Signals do not cross `docker exec`: killing the host-side client leaves the
 	// agent running inside a box that other sessions keep alive. Reach the real
@@ -5181,8 +5207,9 @@ func (m *Manager) KillAs(id, actor string) error {
 // being replaced by Restart) from everything the daemon tracks. Shared so the
 // teardown list cannot drift between Kill and Restart.
 func (m *Manager) removeSession(id string, s *Session) {
-	if s.ptmx != nil { // a restored session has none
-		_ = s.ptmx.Close()
+	s.noMoreClients()
+	if ptmx := s.tty(); ptmx != nil { // a restored or detached session has none
+		_ = ptmx.Close()
 	}
 	m.mu.Lock()
 	delete(m.sessions, id)
@@ -5201,11 +5228,10 @@ func (m *Manager) removeSession(id string, s *Session) {
 	}
 	s.finalize()                                  // close done uniformly (live/exited/detached)
 	s.removedOnce.Do(func() { close(s.removed) }) // let the retention goroutine exit now
-	// Release here too, not only from the retention goroutine: that goroutine
-	// RETURNS when a session goes detached, so for a detached-then-killed
-	// session nothing else would ever release the box and it would outlive its
-	// idle TTL forever. releaseSessionBox is once-guarded, so the common path
-	// (both here and there) still counts exactly one release.
+	// Release here too, not only from the retention goroutine, which can still be
+	// busy with an attempt to attach again: an ended session holds nothing once
+	// this returns. releaseSessionBox is once-guarded, so both still count exactly
+	// one release.
 	m.releaseSessionBox(s)
 	m.releaseSessionHost(s)
 	m.releaseAppOpen(s)
@@ -5379,11 +5405,10 @@ func (m *Manager) restoreDead(id string, md sessionMeta, now time.Time) *Session
 	bin := m.binForMeta(md)
 	sess := &Session{
 		ID: id, Agent: md.Agent, Cwd: md.Cwd, Created: created,
-		rb:         newRing(m.ringCap),
-		done:       make(chan struct{}),
-		removed:    make(chan struct{}),
-		detachedCh: make(chan struct{}),
-		rows:       24, cols: 80,
+		rb:      newRing(m.ringCap),
+		done:    make(chan struct{}),
+		removed: make(chan struct{}),
+		rows:    24, cols: 80,
 		status:         statusExited,
 		exited:         true,
 		pumpFinished:   true, // nothing will ever write the ring: a viewer's stream ends at once

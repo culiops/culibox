@@ -414,6 +414,7 @@ func (aliveBackend) Attach(string, uint16, uint16) (*exec.Cmd, *os.File, io.Read
 }
 func (aliveBackend) Alive(string) bool       { return true }
 func (aliveBackend) InnerAlive(string) bool  { return true }
+func (aliveBackend) InnerGone(string) bool   { return false }
 func (aliveBackend) Kill(string) error       { return nil }
 func (aliveBackend) List() ([]string, error) { return []string{"p-1"}, nil }
 

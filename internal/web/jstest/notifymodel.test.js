@@ -769,6 +769,35 @@ test("paneBarModel: detached uses the row sub-line's wording (connStateLabel), c
   assert.deepStrictEqual(btns(b), ["Retry now:secondary"]);
 });
 
+test("paneBarModel: detached asks the server (reattach), and while it does there is no countdown and the button is busy", () => {
+  assert.strictEqual(m.paneBarModel("detached").buttons[0].id, "reattach");
+  assert.strictEqual(!!m.paneBarModel("detached").buttons[0].busy, false);
+  const b = m.paneBarModel("detached", "", "", false, { busy: true });
+  assert.strictEqual(b.text, "Detached \u00b7 reconnecting");
+  assert.strictEqual(b.countdown, false);
+  assert.deepStrictEqual(b.buttons.map((x) => [x.id, x.label, x.busy]), [["reattach", "Reattaching\u2026", true]]);
+});
+
+test("paneBarModel: gave-up says the agent still runs, no countdown, one Reattach; busy and failed keep the same bar (#484)", () => {
+  const { connStateLabel } = require("../static/activity.js");
+  const b = m.paneBarModel("gave-up", "detached", "detached");
+  assert.strictEqual(b.text, "Detached \u00b7 the agent is still running");
+  assert.strictEqual(b.text.toLowerCase(), connStateLabel("gave-up-pane"));
+  assert.strictEqual(b.base, b.text);
+  assert.strictEqual(b.dot, "detached");
+  assert.strictEqual(b.countdown, false);
+  assert.deepStrictEqual(btns(b), ["Reattach:secondary"]);
+  assert.strictEqual(b.buttons[0].id, "reattach");
+  const busy = m.paneBarModel("gave-up", "", "", false, { busy: true, failed: true });
+  assert.strictEqual(busy.text, b.text, "the last failure is not shown while a new attempt runs");
+  assert.deepStrictEqual(busy.buttons.map((x) => [x.id, x.label, x.busy]), [["reattach", "Reattaching\u2026", true]]);
+  const failed = m.paneBarModel("gave-up", "", "", false, { failed: true });
+  assert.strictEqual(failed.text, "Could not reattach \u00b7 the agent is still running");
+  assert.deepStrictEqual(btns(failed), ["Reattach:secondary"]);
+  assert.deepStrictEqual([busy.key, failed.key], [b.key, b.key], "one bar, updated in place");
+  for (const x of [b, busy, failed]) assert.ok(!/reconnect|retrying/i.test(JSON.stringify(x)), JSON.stringify(x));
+});
+
 test("paneBarModel: taken over has no dot and Take back", () => {
   const b = m.paneBarModel("taken-over", "idle", "running");
   assert.strictEqual(b.text, "Another tab or window took over this session.");

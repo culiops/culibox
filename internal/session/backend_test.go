@@ -28,6 +28,7 @@ type fakeBackend struct {
 	cwds     []string            // the cwd each Create was given
 	envs     map[string][]string // the env each Create was given, per id
 	killed   []string
+	unsure   bool // the process table cannot be read: neither InnerAlive nor InnerGone
 }
 
 func newFakeBackend() *fakeBackend {
@@ -64,7 +65,13 @@ func (f *fakeBackend) Alive(id string) bool { return f.InnerAlive(id) }
 func (f *fakeBackend) InnerAlive(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.alive[id]
+	return f.alive[id] && !f.unsure
+}
+
+func (f *fakeBackend) InnerGone(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.alive[id] && !f.unsure
 }
 
 func (f *fakeBackend) Kill(id string) error {

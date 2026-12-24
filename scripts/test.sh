@@ -11,6 +11,12 @@
 # after go test has finished and freed its own temp files. Every stage still must pass: a failing
 # stage does not stop the run (so one run reports every failure), its output is held back and
 # printed again, with its name, after the last stage, and the exit status is 1.
+#
+# Tests that end processes, and every run with a safety check taken out (a mutation test): only
+# in a box or a separate PID namespace (for example `unshare -Urpf --mount-proc`), never where a
+# running CuliBox can be seen. A broken check there has ended the terminals of every session of a
+# real install at once (#484). A test signals only processes it started itself; one that lists
+# processes gets its own table (abduco.processes), never the machine's.
 set -e
 cd "$(dirname "$0")/.."
 # First, because it is instant and a formatting diff buried under a test run is
