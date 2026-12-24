@@ -16,7 +16,8 @@ import (
 // rawRow is one row of the UNION in the shared shape. What the slots hold
 // depends on src (see the table definitions in auditlog.go):
 //
-//	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=sso_direct
+//	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=1 for sso_direct
+//	            an app's own role: n3=2, c=the serial number of its certificate
 //	approval:   a=action   b=entry c=account_id d=profile e=reason f=cred n1=minutes
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
 //	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
@@ -140,8 +141,13 @@ func credentialParts(r rawRow) []Part {
 	if r.n1 != 0 {
 		p = append(p, txt(" · elevated"))
 	}
-	if r.n3 != 0 {
+	switch r.n3 {
+	case 1:
 		p = append(p, txt(" · SSO role directly"))
+	case 2:
+		if p = append(p, txt(" · without a sign-in")); r.c != "" {
+			p = append(p, txt(" · certificate "), ident(r.c))
+		}
 	}
 	return p
 }

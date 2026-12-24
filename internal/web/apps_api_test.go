@@ -29,6 +29,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // appsFixture loads the fixture app of the catalog package's testdata.
@@ -83,6 +84,26 @@ type appsRig struct {
 	// is asked to renew it. The card's look ahead of a slot is off.
 	sign  broker.SignIn
 	renew func() error
+	// ownRole, when set, answers for the role made for an app: then every app signs
+	// in with one.
+	ownRole func(permission.Target, string) (*broker.UnattendedRole, error)
+}
+
+// signer is how the apps sign in: as the project's connection does, or ownRole.
+func (g *appsRig) signer(project func(string) (needs.Project, error)) apps.Signer {
+	return appsSigner(func(p, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+		t, err := apps.ProjectSigner(project).Target(p, connection, app, actions, prev)
+		if g.ownRole != nil {
+			t.Identity, t.NarrowedBy = "arn:aws:iam::123456789012:role/agentbox-app-"+app, permission.PremadeRole
+		}
+		return t, err
+	})
+}
+
+type appsSigner func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error)
+
+func (f appsSigner) Target(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+	return f(project, connection, app, actions, prev)
 }
 
 func newAppsRig(t *testing.T) *appsRig {
@@ -120,9 +141,10 @@ func newAppsRig(t *testing.T) *appsRig {
 	}
 	cat := appsFixture(t)
 	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project,
+		Signer: g.signer(project), AppRole: func(t permission.Target, app string) (*broker.UnattendedRole, error) { return g.ownRole(t, app) },
 		Now: func() time.Time { return g.now }})
 	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
-		Live: svc.Live, Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,
+		Live: svc.Live, Gate: apps.ApprovalDecision, OwnRole: svc.OwnRoleTrouble, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,
 		SignInConns: func(in store.Instance) ([]config.AWSConnection, error) {
 			p, err := project(in.Project)
 			var out []config.AWSConnection

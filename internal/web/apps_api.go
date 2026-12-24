@@ -546,7 +546,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 			writeAppsErr(w, err)
 			return
 		}
-		v := e.previewView(r.Context(), rt, res)
+		v := e.previewView(r.Context(), rt, res, pw)
 		v.PowerDigest = digest
 		if v.Existing && digest != "" {
 			if v.KeepsApproval, err = svc.KeepsApproval(rt.project, rt.app, req.Picks, req.Acked); err != nil {
@@ -889,6 +889,9 @@ type appCard struct {
 	// ReportRun is the newest ended run that kept a report.md (a plain file): the run the card's "Latest report" opens. None: absent.
 	ReportRun      string   `json:"report_run,omitempty"`
 	SSOConnections []string `json:"sso_connections"`
+	// Unattended are the connections its trial or approval, while it holds, opens with the app's own role, so
+	// that nobody has to sign in, and how each stands now. None: absent.
+	Unattended []apps.OwnRole `json:"unattended,omitempty"`
 }
 
 func rfc(t time.Time) string {
@@ -1018,7 +1021,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 	}
 	e.forgetAbsent(in.ID, runs)
-	c.Missed = missedRun(runs)
+	c.Missed = missedRun(runs, nil)
 	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
 	c.ReportRun = e.reportRun(in, runs)
 	if e.Sched != nil {
@@ -1045,6 +1048,14 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	// The live needs (R12: problems are derived on read, so they clear by
 	// themselves) and the E5 gate.
 	lv := e.Svc.Live(in)
+	var record *permission.Power
+	if lv.Request != nil {
+		record = &lv.Request.Power
+		if in.Enabled && recordLive(lv.Request, lv.Now) {
+			c.Unattended = e.Svc.OwnRoles(in.App, *record)
+		}
+	}
+	c.Missed = missedRun(runs, record)
 	if c.Approval = approvalView(in, lv); c.Approval != nil && c.Approval.Renew {
 		c.NeedsHash = in.NeedsHash
 	}
@@ -1077,7 +1088,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		if !confirm && apps.ReconfirmWaits(in, res, same) {
 			c.Problems = append(c.Problems, AppsProblem{Kind: "drifted", Text: appsDriftedText, Fix: "reconfirm"})
 		}
-		c.SSOConnections = e.ssoConns(ctx, in.Project, res)
+		c.SSOConnections = e.ssoConns(ctx, in.Project, res, record)
 	}
 	c.SignIn = e.signInView(ctx, in)
 	open, why := apps.ApprovalDecision(in, lv)
@@ -1156,15 +1167,15 @@ func pauseProblem(in store.Instance, b *appBudgetView) AppsProblem {
 }
 
 // ssoConns names the connections of res that sign in through IAM Identity
-// Center.
-func (e *AppsEngine) ssoConns(ctx context.Context, project string, res *needs.Resolution) []string {
+// Center; not those that pw opens with the app's own role.
+func (e *AppsEngine) ssoConns(ctx context.Context, project string, res *needs.Resolution, pw *permission.Power) []string {
 	out := []string{}
 	if e.SSOConns == nil || res == nil {
 		return out
 	}
 	var names []string
 	for _, st := range res.Sources {
-		if st.On && st.AWS && !slices.Contains(names, st.Connection) {
+		if st.On && st.AWS && !slices.Contains(names, st.Connection) && !apps.SignsAsOwnRole(pw, st.Connection) {
 			names = append(names, st.Connection)
 		}
 	}
@@ -2033,6 +2044,9 @@ type appPreview struct {
 	Params         []appParamView     `json:"params"`
 	Schedule       *appScheduleView   `json:"schedule,omitempty"`
 	SSOConnections []string           `json:"sso_connections"`
+	// Unattended: as on the card, for what would be turned on or confirmed. One that
+	// does not work is no reason against the press: its text says what comes after.
+	Unattended []apps.OwnRole `json:"unattended,omitempty"`
 	// Instance says whether the app is on or waiting in this project.
 	Enabled bool   `json:"enabled"`
 	Paused  string `json:"paused,omitempty"`
@@ -2043,8 +2057,8 @@ type appPreview struct {
 }
 
 // previewView is the preview reply. It reads (the instance's stored values),
-// never writes.
-func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.Resolution) appPreview {
+// never writes. pw is the power of res, empty when it is not known.
+func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.Resolution, pw permission.Power) appPreview {
 	v := appPreview{App: rt.app, NeedsHash: res.NeedsHash, Summary: res.Summary, Sources: []appPreviewSource{},
 		Picks: []appPick{}, Unmet: []AppsProblem{}, Actions: append([]string{}, res.Actions...),
 		Hosts: append([]string{}, res.Hosts...), Agent: res.Agent, Params: []appParamView{}}
@@ -2076,6 +2090,6 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
 		}
 	}
-	v.SSOConnections = e.ssoConns(ctx, rt.project, res)
+	v.SSOConnections, v.Unattended = e.ssoConns(ctx, rt.project, res, &pw), e.Svc.OwnRoles(rt.app, pw)
 	return v
 }

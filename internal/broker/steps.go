@@ -81,6 +81,11 @@ type Approvals interface {
 	// Narrowed records that a not-narrowed connection was narrowed for the
 	// first time.
 	Narrowed(requestID, connection string) error
+	// AppRole is the role made for the app that the request says connection signs in
+	// with; nil means the person's sign-in. It is asked before a step starts. The
+	// error is a refusal: that role cannot be used now (*AppRoleError), or the
+	// request allows nothing. Check says the same of a premade_role target.
+	AppRole(requestID, connection string) (*UnattendedRole, error)
 }
 
 // SetApprovals installs what every app credential is checked against. Call it
@@ -91,8 +96,19 @@ func (b *Broker) SetApprovals(a Approvals) { b.approvals = a }
 // UnattendedRole is the narrow role of one app that a certificate opens, so
 // that its steps on Connection need nobody signed in.
 type UnattendedRole struct {
+	Setup                                                   string // the id its key is kept under
 	Connection, AnchorARN, ProfileARN, RoleARN, Region, App string
 }
+
+// AppRoleError is why an app step got no credential of the role made for its
+// app. The person's sign-in is never used in its place.
+type AppRoleError struct {
+	Connection string
+	Err        error // an error of internal/unattended when it is one a person can do something about
+}
+
+func (e *AppRoleError) Error() string { return e.Err.Error() }
+func (e *AppRoleError) Unwrap() error { return e.Err }
 
 // StepConn is one connection a step may mint for, and its declared actions.
 type StepConn struct {
@@ -114,10 +130,11 @@ type StepConn struct {
 // after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
-	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
-	policy                map[string]string        // per connection, its allow-list policy; sso_direct: absent when it is too large
-	mayScope              map[string]bool          // the sso_direct connections AWS may be asked to narrow
-	acks                  map[string]*awsprobe.Ack // per sso_direct connection, the instance's acceptance (none: absent)
+	conns                 []config.AWSConnection    // as granted; a step never elevates (serveStep never reads Elevate)
+	roles                 map[string]UnattendedRole // the connections it signs in to with the app's own role
+	policy                map[string]string         // per connection, its allow-list policy; sso_direct: absent when it is too large
+	mayScope              map[string]bool           // the sso_direct connections AWS may be asked to narrow
+	acks                  map[string]*awsprobe.Ack  // per sso_direct connection, the instance's acceptance (none: absent)
 	expires               time.Time
 	approval              StepApproval        // the request every credential is checked against
 	actions               map[string][]string // per connection, the declared actions
@@ -128,7 +145,8 @@ type stepPrincipal struct {
 	noted   int   // refusals noted so far; stepRegistry.mu guards it
 	unread  error // why the approval could not be read, when that was the last answer; the same lock
 	// unnarrowed is, per connection, why the last credential could not be the
-	// narrowed one its request asks for; the same lock.
+	// narrowed one its request asks for, or not that of the app's own role; the
+	// same lock.
 	unnarrowed map[string]error
 	notLimited bool // a credential left that is not limited to the step's actions; the same lock
 }
@@ -217,11 +235,12 @@ func (b *Broker) noteUnnarrowed(sp *stepPrincipal, connection string, err error)
 
 // StepRefused is why the approval refused the live step id a credential, as the
 // check of the approval said it, or permission.ErrEnded when its end came; else
-// why a credential that must be narrowed was not (*NarrowingError); nil when it was
-// refused nothing that it did not get since. An approval that could not be read is
-// told only when that was the last answer: the step got over any other. It is for
-// the run, which says it to the person: the box is told nothing. Read it when the
-// box is gone and before RemoveStep, which forgets it.
+// why a credential that must be narrowed was not (*NarrowingError), or why
+// the app's own role gave none (*AppRoleError); nil when it was refused nothing
+// that it did not get since. An approval that could not be read is told only when that was the last
+// answer: the step got over any other. It is for the run, which says it to the
+// person: the box is told nothing. Read it when the box is gone and before
+// RemoveStep, which forgets it.
 func (b *Broker) StepRefused(id string) error {
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
@@ -302,8 +321,12 @@ func askApprovals[T any](b *Broker, sp *stepPrincipal, ask func(Approvals) (T, e
 }
 
 // approvalOutcome is the audit outcome of a refusal by allowed: denied_approval
-// only when the approval itself said no, unresolved when it could not be asked.
+// only when the approval itself said no, unresolved when it could not be asked. An
+// app's own role that cannot be used is a no: the approval is for it alone.
 func approvalOutcome(err error) Outcome {
+	if own := (*AppRoleError)(nil); errors.As(err, &own) {
+		return OutcomeDeniedApproval
+	}
 	for _, no := range []error{permission.ErrEnded, permission.ErrNotYet, permission.ErrNotApproved, permission.ErrTrialOnly, permission.ErrOtherPower} {
 		if errors.Is(err, no) {
 			return OutcomeDeniedApproval
@@ -345,6 +368,8 @@ const (
 	// whyApprovalMint follows the reason when a credential was made and the
 	// approval did not allow it any more, before or after its minted row.
 	whyApprovalMint = " (after the credential was made; it was not issued)"
+	// boxNoAppRole is what the box is told when the app's own role gave nothing.
+	boxNoAppRole = "CuliBox could not get this credential from AWS; the reason is in the CuliBox audit log on the host"
 )
 
 // StepActor is the audit actor of an app instance's step credentials.
@@ -354,9 +379,8 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
 // exact actions, a TTL, the permission request it runs under), an approval that
-// has ended, a connection to sign for with the app's own role (nothing here can),
-// an action the identity class rule refuses
-// (awsscope.IdentityActionAllowed) or that is no harmless read
+// has ended, an app's own role that is not in the connection's account, an
+// action the identity class rule refuses (awsscope.IdentityActionAllowed) or that is no harmless read
 // (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
 // be built (too large, a bad s3_read entry), and an id that is live. How an
 // sso_direct connection is narrowed is not settled here: the request says it at
@@ -388,7 +412,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 	case !ap.Ends.IsZero() && !now.Before(ap.Ends):
 		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
 	}
-	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{},
+	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{}, roles: map[string]UnattendedRole{},
 		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL)}
 	for _, sc := range g.Conns {
 		c := sc.Conn
@@ -398,8 +422,11 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		if slices.ContainsFunc(sp.conns, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
 			return "", fmt.Errorf("broker: step connection %q is granted twice", c.Name)
 		}
-		if sc.Unattended != nil {
-			return "", fmt.Errorf("broker: step connection %q signs in with the app's own role, which is not possible yet", c.Name)
+		if own := sc.Unattended; own != nil {
+			if acct := awsscope.AccountOf(own.RoleARN); c.SSODirect() || own.Connection != c.Name || acct == "" || acct != awsscope.AccountOf(c.RoleARN) {
+				return "", fmt.Errorf("broker: step connection %q: the app's own role is not one of this connection", c.Name)
+			}
+			sp.roles[c.Name] = *own
 		}
 		if len(sc.Actions) == 0 {
 			return "", fmt.Errorf("broker: step connection %q has no action", c.Name)
@@ -425,6 +452,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		switch {
 		case err == nil:
 			sp.policy[c.Name] = p
+		case sc.Unattended != nil: // that role allows the actions itself, and its session takes no policy
 		case !c.SSODirect(): // a request that is not narrowed needs none, and one that is gets nothing without it
 			return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 		}
@@ -590,19 +618,36 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, step, now)
 		return true
 	}
-	base.AccountID, base.RoleARN, base.SourceIdentity = awsscope.AccountOf(bnd.RoleARN), bnd.RoleARN, awsscope.SessionName(sid)
-	// Fail closed: outside sso_direct a step never mints without its allow-list.
-	policy := sp.policy[c.Name]
-	if policy == "" {
-		deny(OutcomeDeniedScope, whyStepNoPolicy)
-		return true
-	}
-	// What is asked of STS, and the same words for the permission request. The
+	// What is asked of AWS, and the same words for the permission request. The
 	// principal never changes, so a cached credential is this target too.
-	in := MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
-		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: policy, Duration: credTTL}
-	base.Narrowed = permission.PerTask
-	leaving := sp.target(c, awsscope.AccountOf(in.RoleARN), in.RoleARN, permission.PerTask)
+	var in MintInput
+	own, isOwn := sp.roles[c.Name]
+	if isOwn {
+		// Nothing of the person's sign-in is in it. Whether the request still says
+		// this way, and the role may still be used, is the check's to say.
+		in = MintInput{Region: own.Region, Duration: credTTL, Unattended: &own}
+		base.AccountID, base.RoleARN, base.Narrowed, base.Mode = awsscope.AccountOf(own.RoleARN), own.RoleARN, permission.PremadeRole, ModeUnattended
+	} else {
+		// Fail closed: outside sso_direct a step never mints without its allow-list.
+		policy := sp.policy[c.Name]
+		base.AccountID, base.RoleARN, base.SourceIdentity = awsscope.AccountOf(bnd.RoleARN), bnd.RoleARN, awsscope.SessionName(sid)
+		if policy == "" {
+			deny(OutcomeDeniedScope, whyStepNoPolicy)
+			return true
+		}
+		in = MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
+			RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: policy, Duration: credTTL}
+		base.Narrowed = permission.PerTask
+	}
+	// AWS gives an own role's session 15 minutes, no less; the box is told the end
+	// of the approval when that comes first.
+	handed := func(c Creds) Creds {
+		if ends := sp.approval.Ends; isOwn && !ends.IsZero() && c.Expiration.After(ends) {
+			c.Expiration = ends
+		}
+		return c
+	}
+	leaving := sp.target(c, base.AccountID, base.RoleARN, base.Narrowed)
 	if err := b.allowed(sp, leaving); err != nil {
 		deny(approvalOutcome(err), sanitize(err.Error()))
 		return true
@@ -612,7 +657,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	if hit, ok := b.cache[ck]; ok && hit.nonce == nonce && hit.scopeKey == scope && hit.creds.Expiration.Sub(now) > refreshMargin {
 		b.eachStatsLocked(ck, func(st *Stats) { st.CacheHits++ })
 		b.mu.Unlock()
-		writeCreds(w, hit.creds)
+		writeCreds(w, handed(hit.creds))
 		return true
 	}
 	if !b.allowMintLocked(ck, now) {
@@ -626,28 +671,40 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	b.mu.Unlock()
 
 	creds, err := b.minter.Mint(r.Context(), in)
+	awsEnds := creds.Expiration
+	if isOwn { // before the person's sign-in is thought of: nobody can sign in for this one
+		if err == nil {
+			err = checkOwnRole(&creds, own, b.now())
+		}
+		if err != nil {
+			b.noteUnnarrowed(sp, c.Name, &AppRoleError{Connection: c.Name, Err: err})
+			code, detail := mintFailure(err)
+			b.failSplit(w, base, OutcomeSTSError, http.StatusBadGateway, boxNoAppRole, "the app's own role: "+code+": "+sanitize(detail))
+			return true
+		}
+		b.noteUnnarrowed(sp, c.Name, nil)
+		base.SourceIdentity = creds.SessionName
+		leaving = sp.target(c, awsscope.AccountOf(creds.Principal), creds.Principal, permission.PremadeRole)
+	}
 	if errors.Is(err, ErrSSOExpired) {
 		b.failSSOExpired(w, base, ck, bnd.SourceProfile, err, now)
 		return true
 	}
 	if err != nil {
-		code, detail := "MintFailed", err.Error()
-		var me *MintError
-		if errors.As(err, &me) {
-			code, detail = me.Code, me.Detail
-		}
-		code = safeCode(code)
+		code, detail := mintFailure(err)
 		b.failSplit(w, base, OutcomeSTSError, http.StatusBadGateway,
 			fmt.Sprintf("STS AssumeRole failed: %s — %s", code, stsHint(code)),
 			"AssumeRole failed: "+code+": "+sanitize(detail))
 		return true
 	}
-	key := b.SourceKeyOf(bnd.SourceProfile)
-	b.mu.Lock()
-	if _, bad := b.ssoBad[key]; bad { // STS accepted this sign-in, so every session waiting on it can retry
-		b.clearSSOLocked(key)
+	if !isOwn { // an own role says nothing about the person's sign-in
+		key := b.SourceKeyOf(bnd.SourceProfile)
+		b.mu.Lock()
+		if _, bad := b.ssoBad[key]; bad { // STS accepted this sign-in, so every session waiting on it can retry
+			b.clearSSOLocked(key)
+		}
+		b.mu.Unlock()
 	}
-	b.mu.Unlock()
 	// Asked again: the approval may have ended, or been stopped, during the mint.
 	withheld := func() bool {
 		err := b.allowed(sp, leaving)
@@ -662,7 +719,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	// The minted row is written before the credential leaves, as for a
 	// session: a credential with no audit row is never handed out or cached.
 	row := base
-	row.Outcome, row.Expires = OutcomeMinted, creds.Expiration
+	row.Outcome, row.Expires = OutcomeMinted, awsEnds // also when the box is told an earlier end
 	if err := b.rec.Record(row); err != nil {
 		log.Printf("broker: audit write failed (%v); credential for %s withheld", err, sid) // identifiers only
 		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this credential, so it was not issued; retry shortly")
@@ -692,8 +749,36 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		st.LastMint, st.LastError = now, ""
 	})
 	b.mu.Unlock()
-	writeCreds(w, creds)
+	writeCreds(w, handed(creds))
 	return true
+}
+
+// checkOwnRole judges c, the answer to a mint for own, by who AWS says it is, and
+// holds its end to credTTL.
+func checkOwnRole(c *Creds, own UnattendedRole, now time.Time) error {
+	switch {
+	case c.Principal != own.RoleARN:
+		return errors.New("AWS answered for another role")
+	case c.SessionName == "":
+		return errors.New("the session names no certificate")
+	case !c.Expiration.After(now):
+		return errors.New("the session has ended already")
+	}
+	// Round: a time of day, as sp.approval.Ends is. The monotonic clock stops during a sleep.
+	if last := now.Add(credTTL).Round(0); c.Expiration.After(last) {
+		c.Expiration = last
+	}
+	return nil
+}
+
+// mintFailure is the code and the detail of a failed mint for its audit row; only
+// the code is fit for a box.
+func mintFailure(err error) (code, detail string) {
+	code, detail = "MintFailed", err.Error()
+	if me := (*MintError)(nil); errors.As(err, &me) {
+		code, detail = me.Code, me.Detail
+	}
+	return safeCode(code), detail
 }
 
 // stepTier is the tier of an audit row of a registered step: a step box.
@@ -737,6 +822,13 @@ func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err er
 
 // StepRefused is why the approval refused step id a credential (Broker.StepRefused).
 func (h Hooks) StepRefused(id string) error { return h.B.StepRefused(id) }
+
+// AppRole is the role made for the app that the approval of step id says
+// connection signs in with, nil for the person's sign-in (Approvals.AppRole).
+// An error, a late answer too, is a refusal.
+func (h Hooks) AppRole(id, requestID, connection string) (*UnattendedRole, error) {
+	return askApprovals(h.B, &stepPrincipal{id: id}, func(a Approvals) (*UnattendedRole, error) { return a.AppRole(requestID, connection) })
+}
 
 // StepNotLimited: step id got a credential that was not limited to its actions
 // (Broker.StepNotLimited).

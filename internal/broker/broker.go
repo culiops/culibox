@@ -89,6 +89,9 @@ type Creds struct {
 	// call that made them said so (STSScoper), else "". It can name the person's
 	// sign-in, so it stays on the host: never in a reply to a box.
 	Principal string `json:"-"`
+	// SessionName is what CloudTrail calls the session of an app's own role: the
+	// serial number of its certificate. "" for any other credential.
+	SessionName string `json:"-"`
 }
 
 // MintInput is one mint. Mode "" is AssumeRole into RoleARN with Policy for

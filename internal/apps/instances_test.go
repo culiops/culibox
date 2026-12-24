@@ -168,7 +168,8 @@ func newRig(t *testing.T, cat *catalog.Catalog) *rig {
 			}
 			return p, nil
 		},
-		Now: r.clock,
+		Now:     r.clock,
+		AppRole: roleOf,
 	})
 	st.SetClock(r.clock)
 	return r

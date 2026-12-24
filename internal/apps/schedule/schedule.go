@@ -151,6 +151,11 @@ type Config struct {
 	// Neither is called with the scheduler's lock held. nil: nothing is done.
 	Tick        func(now time.Time) error
 	BeforeTrial func(store.Instance) error
+	// OwnRole says why the role made for the app that its record p names cannot be
+	// used now, "" when it can or there is none (apps.Service.OwnRoleTrouble). It is
+	// asked before a Run now or a Run trial, not with the scheduler's lock held: it
+	// reads the setup. nil: not asked, and the run says it.
+	OwnRole func(app string, p permission.Power) string
 	// Clock nil = the real clock. Location nil = time.Local, the host's zone
 	// (D7). The store must count "today" on the same clock (store.SetClock).
 	Clock    Clock
@@ -782,7 +787,8 @@ const reasonApproved = "this app's trial is already approved: use Run now, or le
 // instance is turned off, paused, closed by the gate (in trial: "Waiting for
 // your trial and approval"), already running, or has used its allowance for
 // the host's day (Run now and Run trial share it), and with *SignInNeeded when an
-// AWS connection it uses is signed out (SignInNow). A started Run now is
+// AWS connection it uses is signed out (SignInNow). Neither that nor an own role that
+// cannot be used (Config.OwnRole) counts as one of the day's runs. A started Run now is
 // audited first; when that row cannot be written nothing starts.
 // store.ErrNotFound for an unknown instance.
 func (s *Scheduler) RunNow(instanceID, actor string) error {
@@ -813,9 +819,9 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 			log.Printf("apps: %s/%s: comparing the project with the confirm before a trial: %v", in.Project, in.App, err)
 		}
 	}
-	lv := s.cfg.Live(in)
+	lv, noRole := s.liveManual(in)
 	s.mu.Lock()
-	in, _, err = s.mayRunManual(instanceID, actor, trigger, lv)
+	in, _, err = s.mayRunManual(instanceID, actor, trigger, lv, noRole)
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -823,10 +829,10 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 	// Only now, so that AWS is asked nothing, and nobody signs in, for a run that
 	// is refused all the same. A renew can take a while: judge again after it.
 	need, signedOut := s.SignInNow(s.ctx, in.ID)
-	lv = s.cfg.Live(in)
+	lv, noRole = s.liveManual(in)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in, n, err := s.mayRunManual(instanceID, actor, trigger, lv)
+	in, n, err := s.mayRunManual(instanceID, actor, trigger, lv, noRole)
 	if err != nil {
 		return err
 	}
@@ -841,6 +847,15 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 	return nil
 }
 
+// liveManual is what a Run now or Run trial is judged by, read without s.mu: the live
+// half, and why an own role that its record names cannot be used (Config.OwnRole).
+func (s *Scheduler) liveManual(in store.Instance) (lv apps.Live, noRole string) {
+	if lv = s.cfg.Live(in); s.cfg.OwnRole != nil && lv.Request != nil {
+		noRole = s.cfg.OwnRole(in.App, lv.Request.Power)
+	}
+	return lv, noRole
+}
+
 // refuseManual writes the row of a refused Run now or Run trial; s.mu held.
 func (s *Scheduler) refuseManual(in store.Instance, trigger, actor, reason string) error {
 	if err := s.audit(in, manualAction(trigger), actor, "refused: "+reason); err != nil {
@@ -850,9 +865,9 @@ func (s *Scheduler) refuseManual(in store.Instance, trigger, actor, reason strin
 }
 
 // mayRunManual is every check of a Run now or Run trial but the sign-in, on the
-// instance as it is now and lv read for it: nil when it may start, with the runs
-// already asked for today. A refusal has its audit row. s.mu held.
-func (s *Scheduler) mayRunManual(instanceID, actor, trigger string, lv apps.Live) (in store.Instance, today int, err error) {
+// instance as it is now and what liveManual read for it: nil when it may start, with
+// the runs already asked for today. A refusal has its audit row. s.mu held.
+func (s *Scheduler) mayRunManual(instanceID, actor, trigger string, lv apps.Live, noRole string) (in store.Instance, today int, err error) {
 	if in, err = s.cfg.Store.GetInstance(instanceID); err != nil {
 		return in, 0, err
 	}
@@ -895,6 +910,9 @@ func (s *Scheduler) mayRunManual(instanceID, actor, trigger string, lv apps.Live
 			return refuse(fmt.Sprintf("a trial run counts toward the Run now limit of %d runs a day, and today's are used", limit))
 		}
 		return refuse(fmt.Sprintf("Run now is limited to %d runs a day, and today's are used; the schedule still runs", limit))
+	}
+	if noRole != "" { // the run would end at its first step, and be one of today's
+		return refuse(noRole)
 	}
 	return in, n, nil
 }

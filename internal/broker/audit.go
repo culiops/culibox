@@ -92,7 +92,7 @@ type Row struct {
 	Profile        string    `json:"profile"`
 	AccountID      string    `json:"account_id"`
 	RoleARN        string    `json:"role_arn"`
-	SourceIdentity string    `json:"source_identity"`
+	SourceIdentity string    `json:"source_identity"` // ModeUnattended: the serial number of the certificate
 	ScopeHash      string    `json:"scope_hash"`
 	Expires        time.Time `json:"expires"`
 	Outcome        Outcome   `json:"outcome"`
@@ -108,7 +108,8 @@ type Row struct {
 	// behind a GitHub owner); empty for rows that used none.
 	Entry string `json:"entry,omitempty"`
 	// Mode is the AWS binding's mode: "" for AssumeRole (and every non-AWS
-	// row), config.AWSModeSSODirect for the permission set's own credentials.
+	// row), config.AWSModeSSODirect for the permission set's own credentials,
+	// ModeUnattended for an app's own role.
 	Mode string `json:"mode,omitempty"`
 	// Tier is the kind of session the row belongs to: TierBox or TierHost; ""
 	// when unknown (a row written before the column existed, or a token that
@@ -125,6 +126,10 @@ type Row struct {
 	// request names; empty when the row is about no credential.
 	Narrowed permission.Narrowing `json:"narrowed,omitempty"`
 }
+
+// ModeUnattended is the Row.Mode of a credential of an app's own role, made with
+// CuliBox's certificate and nobody signed in.
+const ModeUnattended = "unattended"
 
 // Row.Tier values.
 const (

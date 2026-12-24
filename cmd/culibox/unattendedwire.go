@@ -207,7 +207,7 @@ func (s unattendedSigner) Target(project, connection, app string, actions []stri
 	}
 	t, isOwn, err := s.setup.SignIn(connection, app, actions, prev, s.resigning)
 	if err != nil {
-		return permission.Target{}, err
+		return permission.Target{}, &broker.AppRoleError{Connection: connection, Err: err}
 	}
 	if isOwn {
 		return own, nil

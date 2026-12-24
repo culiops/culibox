@@ -32,7 +32,9 @@ type approvalRig struct {
 	pj  *fakeAppsProjects
 	b   *broker.Broker
 	in  store.Instance
-	dir string // step.token appears when a step box runs; step.go lets it end
+	// step.token appears when a step box runs; step.go lets it end, as a success
+	// when output.json is there too.
+	dir string
 }
 
 type everyBox struct{}
@@ -53,12 +55,11 @@ func newApprovalRig(t *testing.T) *approvalRig {
 	return newApprovalRigWith(t, func(*appsDeps, *fakeAppsProjects) {})
 }
 
-// newApprovalRigWith is newApprovalRig with the config and the projects edited
-// before the engine starts.
+// newApprovalRigWith is newApprovalRig with the config, the projects and the broker
+// edited before the engine starts.
 func newApprovalRigWith(t *testing.T, edit func(d *appsDeps, pj *fakeAppsProjects)) *approvalRig {
 	t.Helper()
 	d, pj, _ := appsTestDeps(t)
-	edit(&d, pj)
 	net, dir := statefulEgressDocker(t)
 	bin := filepath.Join(dir, "docker-steps")
 	script := `#!/bin/sh
@@ -66,7 +67,9 @@ d=` + dir + `
 case "$1 $*" in
 "run "*"--name ab-step-"*) printf %s "$` + broker.TokenEnv + `" > "$d/tmp"; mv "$d/tmp" "$d/step.token"
 	n=0; until [ -f "$d/step.go" ] || [ $n -gt 400 ]; do n=$((n+1)); sleep 0.05; done
-	exit 1 ;;
+	[ -f "$d/output.json" ] || exit 1
+	for a; do case "$a" in type=bind,src=*,dst=/work/out) o=${a#type=bind,src=}; cp "$d/output.json" "${o%,dst=/work/out}/output.json" ;; esac; done
+	exit 0 ;;
 "info "*) echo 8589934592; exit 0 ;;
 esac
 exec ` + net + ` "$@"
@@ -87,6 +90,8 @@ exec ` + net + ` "$@"
 	r.b = broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, awsAnswers{}, noRows{})
 	r.b.SetBoxSource(everyBox{})
 	d.broker = &brokerService{Hooks: broker.Hooks{B: r.b, StateRoot: l.stateRoot, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}}
+	edit(&d, pj)
+	r.b = d.broker.Hooks.B
 	r.eng = startApps(d)
 	t.Cleanup(func() { r.eng.Begin(); r.eng.Wait(5 * time.Second) })
 	r.eng.Sched.Stop() // its own look at the approvals would come in between; the tests start the runs

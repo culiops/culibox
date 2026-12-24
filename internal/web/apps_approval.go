@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
@@ -94,6 +95,11 @@ func approvalOver(r *permission.Request, now time.Time) bool {
 		r.State == permission.Approved && errors.Is(r.Usable(false, now), permission.ErrEnded))
 }
 
+// recordLive says whether r still allows something: a trial, or a run.
+func recordLive(r *permission.Request, now time.Time) bool {
+	return r != nil && (r.State == permission.Trial || r.State == permission.Approved) && !approvalOver(r, now)
+}
+
 // appsAcceptOp is the POST, and the fix of the problem, that lets an app go on with
 // a connection AWS does not limit to the app's reads any more.
 const appsAcceptOp = "accept-not-narrowed"
@@ -116,8 +122,10 @@ func (e *AppsEngine) lostProblem(in store.Instance, lv apps.Live) *AppsProblem {
 }
 
 // missedRun is the newest slot when its run failed for a signed-out AWS
-// connection and no run succeeded since; nil otherwise. runs are newest first.
-func missedRun(runs []store.Run) *appMissedView {
+// connection and no run succeeded since; nil otherwise. runs are newest first. A
+// connection that record, the approval (nil: none), opens with the app's own role does
+// not count: a sign-in is not what the next run needs.
+func missedRun(runs []store.Run, record *permission.Power) *appMissedView {
 	for _, r := range runs {
 		if r.State == store.StateSucceeded {
 			return nil
@@ -125,7 +133,7 @@ func missedRun(runs []store.Run) *appMissedView {
 		if r.Trigger != schedule.TriggerSchedule && r.Trigger != schedule.TriggerCatchUp {
 			continue
 		}
-		conns := runner.SignedOutConnections(r.Reason)
+		conns := slices.DeleteFunc(runner.SignedOutConnections(r.Reason), func(c string) bool { return apps.SignsAsOwnRole(record, c) })
 		if r.State != store.StateFailed || r.Class != string(runner.ClassAuth) || len(conns) == 0 || conns[0] == "" {
 			return nil
 		}

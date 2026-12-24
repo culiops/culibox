@@ -708,9 +708,9 @@ func TestUnattendedSetting(t *testing.T) {
 	g.want("the setting is off", "own")
 }
 
-type unattendedMinter struct{}
+type plainMinter struct{}
 
-func (unattendedMinter) Mint(context.Context, broker.MintInput) (broker.Creds, error) {
+func (plainMinter) Mint(context.Context, broker.MintInput) (broker.Creds, error) {
 	return broker.Creds{AccessKeyID: "a", SecretAccessKey: "s", SessionToken: "t", Expiration: time.Now().Add(15 * time.Minute)}, nil
 }
 
@@ -761,7 +761,7 @@ func TestUnattendedGuardsWindows(t *testing.T) {
 	view := broker.SessionView{Agent: "a", Nonce: "n", Boxed: true, Live: true, Exclusive: true, Box: "b", AWSConns: []config.AWSConnection{g.pj.conns[0]}}
 	docs := olderGuardrail(t)
 	restart := func() {
-		b := broker.New(make([]byte, 32), func(string) (broker.SessionView, bool) { return view, true }, unattendedMinter{}, audit)
+		b := broker.New(make([]byte, 32), func(string) (broker.SessionView, bool) { return view, true }, plainMinter{}, audit)
 		b.SetPolicyReader(func(context.Context, aws.Credentials, string, string) (broker.PolicyDocsAPI, error) { return docs, nil })
 		g.d.broker = &brokerService{Hooks: broker.Hooks{B: b}, Minter: noMinter{}}
 		g.start()
@@ -824,8 +824,8 @@ func TestUnattendedWindowOpen(t *testing.T) {
 }
 
 func TestUnattendedRole(t *testing.T) {
-	got := unattendedRole(&unattended.SignRole{Connection: "c", AnchorARN: "a", ProfileARN: "p", RoleARN: "r", Region: "eu-west-1", App: "x"})
-	if *got != (broker.UnattendedRole{Connection: "c", AnchorARN: "a", ProfileARN: "p", RoleARN: "r", Region: "eu-west-1", App: "x"}) || unattendedRole(nil) != nil {
+	got := unattendedRole(&unattended.SignRole{Setup: "s", Connection: "c", AnchorARN: "a", ProfileARN: "p", RoleARN: "r", Region: "eu-west-1", App: "x"})
+	if *got != (broker.UnattendedRole{Setup: "s", Connection: "c", AnchorARN: "a", ProfileARN: "p", RoleARN: "r", Region: "eu-west-1", App: "x"}) || unattendedRole(nil) != nil {
 		t.Errorf("%+v", got)
 	}
 }

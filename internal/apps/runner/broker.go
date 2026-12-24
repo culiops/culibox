@@ -70,9 +70,9 @@ type StepBroker interface {
 	// Read it after the box is gone and before EndStep, which forgets it.
 	SignedOut(id string) []string
 	// Refused is why the approval refused this principal a credential, or why one
-	// could not be limited as the approval says (*broker.NarrowingError), and it got
-	// none since; nil when neither happened. The box is told nothing of it.
-	// Read it when SignedOut is read.
+	// could not be limited as the approval says (*broker.NarrowingError) or made for
+	// the app's own role (*broker.AppRoleError), and it got none since; nil when
+	// neither happened. The box is told nothing of it. Read it when SignedOut is read.
 	Refused(id string) error
 	// NotLimited says whether this principal got a credential that was not limited
 	// to the step's actions. Read it when SignedOut is read.
@@ -120,6 +120,13 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	scs, err := stepConns(all, g.AWS, s.accountOf)
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
+	}
+	// As the approval says now, and nothing else: one whose own role cannot be used
+	// does not start, and does not get the person's sign-in instead.
+	for i, sc := range scs {
+		if scs[i].Unattended, err = s.h.AppRole(g.ID, g.Approval.RequestID, sc.Conn.Name); err != nil {
+			return stepbox.BrokerAccess{}, approvalError(err, g.Approval.Ends)
+		}
 	}
 	if err := s.signedIn(scs); err != nil {
 		return stepbox.BrokerAccess{}, err
@@ -196,13 +203,17 @@ const signInReadTimeout = 2 * time.Second
 // signedIn refuses a grant for a connection whose sign-in is expired (cannot be
 // renewed) or was never made. A renewable one passes: the SDK refreshes it when
 // the mint asks. Anything it cannot tell (an unreadable cache, a profile the
-// config lacks) passes too, so the mint says what is wrong.
+// config lacks) passes too, so the mint says what is wrong. Nobody signs in to a
+// connection the step opens with the app's own role.
 func (s *serviceBroker) signedIn(scs []broker.StepConn) error {
 	read := s.signIn
 	if read == nil {
 		read = broker.SignInOfConn
 	}
 	for _, sc := range scs {
+		if sc.Unattended != nil {
+			continue
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), signInReadTimeout)
 		st := read(ctx, sc.Conn, time.Now())
 		cancel()

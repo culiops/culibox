@@ -106,6 +106,11 @@ func (f *fakeApprovals) Narrowing(_, connection string) (permission.Narrowing, e
 	return "", permission.ErrOtherPower
 }
 
+// AppRole is the role the test gave the grant: the broker is not to ask for it.
+func (f *fakeApprovals) AppRole(string, string) (*UnattendedRole, error) {
+	return nil, errors.New("not asked in this test")
+}
+
 // Narrowed makes the power per_task, as the record does, and then fails with
 // narrowedErr when that is set.
 func (f *fakeApprovals) Narrowed(_, connection string) error {
@@ -919,7 +924,7 @@ func TestStepSSODirectRowsCarryTheirOwnTier(t *testing.T) {
 }
 
 // appStep is a broker with one live app step on one connection, for the tests
-// that hold on both kinds of connection.
+// that hold on both kinds of connection, and for the app's own role on one.
 type appStep struct {
 	b    *Broker
 	fm   *fakeMinter
@@ -975,6 +980,15 @@ func onBothKinds(t *testing.T, f func(t *testing.T, s *appStep)) {
 		b.SetApprovals(s.ap)
 		f(t, s)
 	})
+	t.Run("the app's own role", func(t *testing.T) {
+		b, fm, rec, now := setup(t, nil)
+		s := &appStep{b: b, fm: fm, rec: rec, now: now, ap: &fakeApprovals{},
+			sc: StepConn{Conn: connA(), Actions: stepActions, Unattended: ownRole()},
+			want: permission.Target{Provider: permission.ProviderAWS, Connection: "a", Account: "111111111111", Identity: ownRoleARN,
+				Region: "ap-southeast-1", NarrowedBy: permission.PremadeRole, Actions: stepActions}}
+		b.SetApprovals(s.ap)
+		f(t, s)
+	})
 }
 
 // A step runs under a permission request, or not at all.
@@ -985,11 +999,6 @@ func TestStepNeedsAnApproval(t *testing.T) {
 			"no needs hash": func(g *StepGrant) { g.Approval.NeedsHash = "" },
 			"none at all":   func(g *StepGrant) { g.Approval = StepApproval{} },
 			"already ended": func(g *StepGrant) { g.Approval.Ends = *s.now },
-			// Nothing signs with the app's own role yet: refused, never signed with the person's sign-in.
-			"unattended": func(g *StepGrant) {
-				g.Conns = []StepConn{s.sc}
-				g.Conns[0].Unattended = &UnattendedRole{Connection: s.sc.Conn.Name}
-			},
 		} {
 			g := stepGrant(s.sc)
 			edit(&g)
@@ -1128,6 +1137,7 @@ type checkFunc func(t permission.Target) error
 func (f checkFunc) Check(_ StepApproval, t permission.Target, _ time.Time) error { return f(t) }
 func (checkFunc) Narrowing(string, string) (permission.Narrowing, error)         { return "", nil }
 func (checkFunc) Narrowed(string, string) error                                  { return nil }
+func (checkFunc) AppRole(string, string) (*UnattendedRole, error)                { return nil, nil }
 
 // answers registers a step and returns a check of it that starts now and ends,
 // with err, when finish is called.
@@ -1502,14 +1512,19 @@ func TestCheckSeesWhatLeaves(t *testing.T) {
 // use, gives nothing, and nothing is minted for it.
 func TestApprovalForOtherPowerMintsNothing(t *testing.T) {
 	onBothKinds(t, func(t *testing.T, s *appStep) {
-		other := map[permission.Narrowing]permission.Narrowing{permission.PerTask: permission.NotNarrowed, permission.NotNarrowed: permission.PerTask}
+		other := map[permission.Narrowing]permission.Narrowing{permission.PerTask: permission.NotNarrowed, permission.NotNarrowed: permission.PerTask,
+			permission.PremadeRole: permission.PerTask}
 		for name, edit := range map[string]func(p *permission.Target){
-			"account":      func(p *permission.Target) { p.Account = "111122223333" },
-			"identity":     func(p *permission.Target) { p.Identity += "2" },
-			"connection":   func(p *permission.Target) { p.Connection = "other" },
-			"one action":   func(p *permission.Target) { p.Actions = p.Actions[:1] },
-			"narrowing":    func(p *permission.Target) { p.NarrowedBy = other[p.NarrowedBy] },
-			"own app role": func(p *permission.Target) { p.NarrowedBy = permission.PremadeRole },
+			"account":    func(p *permission.Target) { p.Account = "111122223333" },
+			"identity":   func(p *permission.Target) { p.Identity += "2" },
+			"connection": func(p *permission.Target) { p.Connection = "other" },
+			"one action": func(p *permission.Target) { p.Actions = p.Actions[:1] },
+			"narrowing":  func(p *permission.Target) { p.NarrowedBy = other[p.NarrowedBy] },
+			"own app role": func(p *permission.Target) {
+				if p.NarrowedBy = permission.PremadeRole; s.want.NarrowedBy == permission.PremadeRole {
+					p.NarrowedBy = permission.NotNarrowed
+				}
+			},
 		} {
 			approved := s.want
 			edit(&approved)
