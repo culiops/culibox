@@ -2138,14 +2138,18 @@ func (s *Session) signal(sig syscall.Signal) error {
 
 // Manager is the in-memory session registry.
 type Manager struct {
-	mu        sync.Mutex
-	autoRet   *autoReturner // schedules idle returns of clone sessions; nil in bare test Managers
-	sessions  map[string]*Session
-	claims    []*claim // conversations reserved by a start that is not published yet (reserve.go)
-	launcher  launcher.Builder
-	backend   Backend  // nil = ephemeral (daemon-owned PTY); set = abduco persistence
-	sidecar   *sidecar // nil = no metadata persistence
-	counters  map[string]int
+	mu       sync.Mutex
+	autoRet  *autoReturner // schedules idle returns of clone sessions; nil in bare test Managers
+	sessions map[string]*Session
+	claims   []*claim // conversations reserved by a start that is not published yet (reserve.go)
+	launcher launcher.Builder
+	backend  Backend  // nil = ephemeral (daemon-owned PTY); set = abduco persistence
+	sidecar  *sidecar // nil = no metadata persistence
+	counters map[string]int
+
+	survived      map[string]bool // what Reconcile found running (SurvivingSessions)
+	survivedKnown bool
+
 	ringCap   int
 	retention time.Duration
 	// endedSettle is how long an exit must stand before ended_at is written
@@ -3455,7 +3459,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	started := false
 	var id string
 	var hostLib hostLibrary
-	if runtime != config.RuntimeBox {
+	if runtime != config.RuntimeBox && !spec.Login { // a login only signs an account in
 		hostLib = m.hostLibraryPlan(spec, bin)
 		if len(hostLib.copies) > 0 {
 			m.mu.Lock()
@@ -4638,6 +4642,16 @@ func (m *Manager) LiveSessionBoxes() map[string]string {
 	return out
 }
 
+// SurvivingSessions is every session whose agent Reconcile found running, also
+// one it could not reattach: that agent runs on, and is no session here. known is
+// false when Reconcile has not looked or could not tell. It is for a clean-up at
+// startup that must leave a running agent's files alone.
+func (m *Manager) SurvivingSessions() (ids map[string]bool, known bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.survived), m.survivedKnown
+}
+
 // releaseSessionBox releases a session's box exactly once, however the session
 // ended. Both the retention goroutine and Kill call this; a detached session is
 // only ever released by Kill, because the retention goroutine has already left.
@@ -5263,6 +5277,9 @@ func (m *Manager) removeSession(id string, s *Session) {
 // session survived a restart, so that sweep is all it does.
 func (m *Manager) Reconcile() error {
 	if m.backend == nil {
+		m.mu.Lock()
+		m.survivedKnown = true
+		m.mu.Unlock()
 		m.sweepHostDirs(nil)
 		m.toolsKnown()
 		return nil
@@ -5287,6 +5304,7 @@ func (m *Manager) Reconcile() error {
 	}
 
 	m.mu.Lock()
+	m.survived, m.survivedKnown = maps.Clone(aliveSet), true
 	sc := m.sidecar
 	m.mu.Unlock()
 

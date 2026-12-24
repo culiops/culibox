@@ -82,10 +82,13 @@ func TestLibrarySkillsOff(t *testing.T) {
 	l := claudeLayout(t)
 	const off, on = `{"enabledPlugins": {"culibox-library@inline": false}}`, `{"enabledPlugins": {"culibox-library@inline": true}}`
 	const user, project, local = "your settings.json", "this folder's .claude/settings.json", "this folder's .claude/settings.local.json"
+	const flag, safeEnv = "this project's arguments (--settings)", "the environment (CLAUDE_CODE_SAFE_MODE)"
+	safe := func(v string) string { return `{"env": {"CLAUDE_CODE_SAFE_MODE": "` + v + `"}}` }
 	for _, c := range []struct {
 		name                 string
 		user, project, local string
 		args                 []string
+		env                  string
 		where                string
 	}{
 		{name: "nothing said"},
@@ -101,6 +104,32 @@ func TestLibrarySkillsOff(t *testing.T) {
 		{name: "safe mode", args: []string{"-v", "--safe-mode"}, where: "this project's arguments (--safe-mode)"},
 		{name: "no slash commands", args: []string{"--disable-slash-commands"}, where: "this project's arguments (--disable-slash-commands)"},
 		{name: "the options end there", args: []string{"--", "hi"}, where: "this project's arguments (--)"},
+		// The agent's own order, measured on 2.1.354: only the last --settings counts, and it is nearer than any file.
+		{name: "--settings", args: []string{"--settings", off}, where: flag},
+		{name: "--settings=", args: []string{"--settings=" + off}, where: flag},
+		{name: "--settings, blanks first", args: []string{"--settings", "  " + off}, where: flag},
+		{name: "--settings, a file from the folder", args: []string{"--settings", ".claude/off.json"}, where: flag},
+		{name: "--settings twice, on last", args: []string{"--settings", off, "--settings", on}},
+		{name: "--settings twice, off last", args: []string{"--settings", on, "--settings", off}, where: flag},
+		{name: "--settings twice, the last says nothing", args: []string{"--settings", off, "--settings", "{}"}},
+		{name: "--settings on over a local off", local: off, args: []string{"--settings", on}},
+		{name: "--settings with no value", args: []string{"--settings"}},
+		{name: "sources without the user's", user: off, args: []string{"--setting-sources", "project"}},
+		{name: "sources without the folder's", project: off, local: off, args: []string{"--setting-sources=user"}},
+		{name: "sources with the folder's", project: off, args: []string{"--setting-sources", "user, project"}, where: project},
+		{name: "no sources", user: off, project: off, local: off, args: []string{"--setting-sources", ""}},
+		{name: "sources twice, the last counts", project: off, args: []string{"--setting-sources", "project", "--setting-sources", "user"}},
+		{name: "sources do not hold --settings", args: []string{"--setting-sources", "user", "--settings", off}, where: flag},
+		{name: "safe mode in the env", env: "1", where: safeEnv},
+		{name: "safe mode in the env, in words", env: " Yes ", where: safeEnv},
+		{name: "safe mode off in the env", env: "0"},
+		{name: "safe mode in the user's settings", user: safe("1"), where: user},
+		{name: "safe mode in the user's settings, not a string", user: `{"env": {"CLAUDE_CODE_SAFE_MODE": true}}`, where: user},
+		{name: "the user's settings over the env", env: "1", user: safe("0")},
+		{name: "safe mode in the folder's settings is not read", project: safe("1"), local: safe("1")},
+		{name: "safe mode in --settings", args: []string{"--settings", safe("on")}, where: flag},
+		{name: "--settings over the user's", user: safe("1"), args: []string{"--settings", safe("0")}},
+		{name: "safe mode in a source left out", user: safe("1"), args: []string{"--setting-sources", "project"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg, cwd := t.TempDir(), t.TempDir()
@@ -108,6 +137,7 @@ func TestLibrarySkillsOff(t *testing.T) {
 				filepath.Join(cfg, "settings.json"):                  c.user,
 				filepath.Join(cwd, ".claude", "settings.json"):       c.project,
 				filepath.Join(cwd, ".claude", "settings.local.json"): c.local,
+				filepath.Join(cwd, ".claude", "off.json"):            off,
 			} {
 				if body == "" {
 					continue
@@ -119,12 +149,18 @@ func TestLibrarySkillsOff(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if where, off := l.LibrarySkillsOff(cfg, cwd, c.args); where != c.where || off != (c.where != "") {
+			env := func(n string) string {
+				if n == "CLAUDE_CODE_SAFE_MODE" {
+					return c.env
+				}
+				return ""
+			}
+			if where, off := l.LibrarySkillsOff(HostRun{ConfigDir: cfg, Cwd: cwd, Args: c.args, Env: env}); where != c.where || off != (c.where != "") {
 				t.Fatalf("off = %q, %v, want %q", where, off, c.where)
 			}
 		})
 	}
-	if where, off := l.LibrarySkillsOff("", "", nil); off {
+	if where, off := l.LibrarySkillsOff(HostRun{}); off {
 		t.Fatalf("no folder known, and off: %q", where)
 	}
 }
@@ -135,7 +171,7 @@ func TestLibrarySkillsOffSkipsAPipe(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(cfg, "settings.json"), 0o600); err != nil {
 		t.Skip(err)
 	}
-	if where, off := claudeLayout(t).LibrarySkillsOff(cfg, "", nil); off {
+	if where, off := claudeLayout(t).LibrarySkillsOff(HostRun{ConfigDir: cfg}); off {
 		t.Fatalf("off: %q", where)
 	}
 }

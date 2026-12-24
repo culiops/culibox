@@ -984,8 +984,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if err := libSessions.Sweep(libraryLive(mgr.LiveSessionBoxes())); err != nil {
 			log.Printf("library sessions sweep: %v", err)
 		}
-		if err := libraryHostSessions(libSessions).Sweep(libraryHostLive(mgr.LiveSessionBoxes())); err != nil {
-			log.Printf("library host sessions sweep: %v", err)
+		// A Host agent that runs on without a session here (its reattach failed)
+		// still reads its folder; when nobody knows which run, nothing is removed.
+		if live, known := mgr.SurvivingSessions(); known {
+			if err := libraryHostSessions(libSessions).Sweep(live); err != nil {
+				log.Printf("library host sessions sweep: %v", err)
+			}
 		}
 	}
 	// Seed the boxed-workspace record from what exists now, until a seed

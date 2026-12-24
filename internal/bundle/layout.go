@@ -47,12 +47,21 @@ type Layout struct {
 	// The folder of plugins that holds it is never named on Host: an agent may
 	// watch such a folder and load whatever is dropped in it (#485).
 	// LibraryHostRefuses is what a skill may not hold there, and
-	// LibrarySkillsOff whether the agent would leave the plugin off, and where
-	// that is said ("" configDir or cwd: not known, not read). An agent takes
-	// Library skills on Host only with the first two (TakesHostLibrarySkills).
+	// LibrarySkillsOff whether the agent would leave the plugin off in a run, and
+	// where that is said. An agent takes Library skills on Host only with the
+	// first two (TakesHostLibrarySkills).
 	LibrarySkillsHostFlags func(pluginDir string) []string
 	LibraryHostRefuses     *HostRefusals
-	LibrarySkillsOff       func(configDir, cwd string, args []string) (where string, off bool)
+	LibrarySkillsOff       func(HostRun) (where string, off bool)
+}
+
+// HostRun is what is known of a Host run for LibrarySkillsOff. "" ConfigDir or
+// Cwd: not known, and nothing is read there. Env is the run's environment, by
+// name; nil: not known.
+type HostRun struct {
+	ConfigDir, Cwd string
+	Args           []string
+	Env            func(name string) string
 }
 
 // HostRefusals is what lets a skill act without the agent deciding to, in the

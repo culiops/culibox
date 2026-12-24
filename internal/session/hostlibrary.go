@@ -28,6 +28,7 @@ type hostLibrary struct {
 	layout   bundle.Layout
 	sessions library.HostSessions
 	copies   []library.SkillCopy // the skills to copy (hostSkillPicks)
+	args     []string            // the arguments the project gives the agent
 	flags    []string            // for the agent, once write has made the folder
 	skills   []LibrarySkill      // what the session has
 	drops    []bundle.Drop       // what it goes without
@@ -48,7 +49,7 @@ func hostSkillPicks(h LibraryHooks, bin string, picks []config.LibraryPick, args
 	}
 	where, off := "", false
 	if layout.TakesHostLibrarySkills() && layout.LibrarySkillsOff != nil {
-		where, off = layout.LibrarySkillsOff("", "", args)
+		where, off = layout.LibrarySkillsOff(bundle.HostRun{Args: args})
 	}
 	var skills []config.LibraryPick
 	for _, p := range picks {
@@ -100,9 +101,14 @@ func (m *Manager) hostLibraryPlan(spec launcher.SpawnSpec, bin string) hostLibra
 	if r, ok := m.launcher.(ReachResolver); ok {
 		if f, err := r.ReachFor(spec); err == nil {
 			args = f.Args
+			for _, o := range f.Options { // a launch option can be a flag too
+				if flag := o.Value[1]; flag != "" {
+					args = append(args, flag, o.Value[0])
+				}
+			}
 		}
 	}
-	var l hostLibrary
+	l := hostLibrary{args: args}
 	l.layout, l.copies, l.drops = hostSkillPicks(h, bin, picks, args)
 	if h != nil {
 		l.sessions = h.HostSessions()
@@ -138,15 +144,15 @@ func (l *hostLibrary) settings(env []string, cwd string) {
 	if len(l.skills) == 0 || l.layout.LibrarySkillsOff == nil {
 		return
 	}
-	dir := ""
+	run := bundle.HostRun{Cwd: cwd, Args: l.args, Env: func(n string) string { return envValue(env, n) }}
 	if l.layout.HostSkills != nil {
 		vars := map[string]string{}
 		for _, n := range []string{l.layout.HostSkills.ConfigEnv, "HOME"} {
 			vars[n] = envValue(env, n)
 		}
-		dir = l.layout.HostSkills.ConfigDir(vars)
+		run.ConfigDir = l.layout.HostSkills.ConfigDir(vars)
 	}
-	where, off := l.layout.LibrarySkillsOff(dir, cwd, nil)
+	where, off := l.layout.LibrarySkillsOff(run)
 	if !off {
 		return
 	}
@@ -201,18 +207,17 @@ func (m *Manager) hostSkillItems(spec launcher.SpawnSpec) []reach.Item {
 	return libraryItems(picks, h)
 }
 
-// PreviewHostLibrary is what a Host session of an agent bin with these arguments
-// would do with the project's Library entries: the skills that load, with what to
+// PreviewHostLibrary is what a Host session of an agent bin, as far as run is
+// known, would do with the project's Library entries: the skills that load, with what to
 // type for each, and one coded drop for every other entry. It reads the stored
-// versions and the settings files in configDir and cwd ("" for one that is not
-// known: not read), and writes nothing. A copy that then fails is known only to
+// versions and the settings files run names, and writes nothing. A copy that then fails is known only to
 // the start.
-func PreviewHostLibrary(h LibraryHooks, bin string, picks []config.LibraryPick, configDir, cwd string, args []string) LibraryPreview {
-	layout, copies, drops := hostSkillPicks(h, bin, picks, args)
+func PreviewHostLibrary(h LibraryHooks, bin string, picks []config.LibraryPick, run bundle.HostRun) LibraryPreview {
+	layout, copies, drops := hostSkillPicks(h, bin, picks, run.Args)
 	out := LibraryPreview{LeftOut: drops}
 	where, off := "", false
 	if len(copies) > 0 && layout.LibrarySkillsOff != nil {
-		where, off = layout.LibrarySkillsOff(configDir, cwd, nil)
+		where, off = layout.LibrarySkillsOff(run)
 	}
 	for _, sk := range copies {
 		d := library.CheckHostSkill(sk, layout.LibraryHostRefuses)

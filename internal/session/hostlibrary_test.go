@@ -2,7 +2,10 @@ package session
 
 import (
 	"errors"
+	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +44,9 @@ func newHostLibRig(t *testing.T, prof config.AgentConfig, skills ...string) *hos
 	if prof.Bin == "" {
 		prof.Bin = claude
 	}
-	prof.Env = map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": "", "SHELL": "/bin/sh"}
+	env := map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": "", "SHELL": "/bin/sh"}
+	maps.Copy(env, prof.Env)
+	prof.Env = env
 	lib := &fakeLibrary{entries: libEntries(t), versions: map[string]string{},
 		sessions: library.Sessions{Root: filepath.Join(base, "library-sessions")},
 		host:     library.HostSessions{Root: filepath.Join(base, "library-host-sessions")}}
@@ -186,7 +191,7 @@ func TestHostSaysWhatDoesNotLoad(t *testing.T) {
 		t.Fatalf("skills = %+v", in.LibrarySkills)
 	}
 	// The preview says the same.
-	pv := PreviewHostLibrary(r.lib, "claude", r.m.launcher.(*launcher.AgentLauncher).LibraryFor("p"), "", "", nil)
+	pv := PreviewHostLibrary(r.lib, "claude", r.m.launcher.(*launcher.AgentLauncher).LibraryFor("p"), bundle.HostRun{})
 	if !slices.Equal(pv.LeftOut, want) || !slices.Equal(pv.Skills, []string{"good"}) || pv.SkillCalls["good"] != "/culibox-library:good" || len(pv.SkillCalls) != 1 {
 		t.Fatalf("preview = %+v", pv)
 	}
@@ -220,16 +225,21 @@ func TestHostSkillsTurnedOff(t *testing.T) {
 	for _, c := range []struct {
 		name, where string
 		args        []string
+		mode        string // CLAUDE_CODE_SAFE_MODE in the project's env
 		in          func(home, cwd string) string
 	}{
 		{name: "user", where: "your settings.json", in: func(h, _ string) string { return filepath.Join(h, ".claude", "settings.json") }},
 		{name: "folder", where: "this folder's .claude/settings.json", in: func(_, c string) string { return filepath.Join(c, ".claude", "settings.json") }},
 		{name: "argument", where: "this project's arguments (--safe-mode)", args: []string{"--safe-mode"}},
+		{name: "settings argument", where: "this project's arguments (--settings)", args: []string{"--settings", off}},
+		{name: "settings argument, a file of the folder", where: "this project's arguments (--settings)", args: []string{"--settings", "off.json"},
+			in: func(_, c string) string { return filepath.Join(c, "off.json") }},
+		{name: "environment", where: "the environment (CLAUDE_CODE_SAFE_MODE)", mode: "1"},
 		// What follows "--" is the first message, so no flag can come after it.
 		{name: "options end", where: "this project's arguments (--)", args: []string{"--permission-mode", "default", "--", "hi"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newHostLibRig(t, config.AgentConfig{Args: c.args}, "notes")
+			r := newHostLibRig(t, config.AgentConfig{Args: c.args, Env: map[string]string{"CLAUDE_CODE_SAFE_MODE": c.mode}}, "notes")
 			cwd := t.TempDir()
 			if c.in != nil {
 				write(t, c.in(r.home, cwd))
@@ -239,11 +249,13 @@ func TestHostSkillsTurnedOff(t *testing.T) {
 			if in := s.Info(); len(in.LibrarySkills) != 0 || !slices.Equal(in.BundleDrops, want) {
 				t.Fatalf("info: %+v, %+v", in.LibrarySkills, in.BundleDrops)
 			}
-			if c.args != nil && slices.Contains(args, "--plugin-dir") {
+			// Known before the start: nothing is copied. A file needs the folder.
+			if c.args != nil && c.in == nil && slices.Contains(args, "--plugin-dir") {
 				t.Fatalf("args = %q", args)
 			}
 			picks := []config.LibraryPick{pick("skill", "notes")}
-			if pv := PreviewHostLibrary(r.lib, "claude", picks, filepath.Join(r.home, ".claude"), cwd, c.args); !slices.Equal(pv.LeftOut, want) || len(pv.Skills) != 0 {
+			if pv := PreviewHostLibrary(r.lib, "claude", picks, bundle.HostRun{ConfigDir: filepath.Join(r.home, ".claude"), Cwd: cwd, Args: c.args,
+				Env: func(n string) string { return map[string]string{"CLAUDE_CODE_SAFE_MODE": c.mode}[n] }}); !slices.Equal(pv.LeftOut, want) || len(pv.Skills) != 0 {
 				t.Fatalf("preview: %+v", pv)
 			}
 		})
@@ -254,15 +266,15 @@ func TestHostSkillsTurnedOff(t *testing.T) {
 func TestHostAgentThatTakesNoSkills(t *testing.T) {
 	picks := []config.LibraryPick{pick("skill", "notes"), pick("mcp", "docs-kb")}
 	r := newHostLibRig(t, config.AgentConfig{}, "notes")
-	pv := PreviewHostLibrary(r.lib, "/usr/bin/other-agent", picks, "", "", nil)
+	pv := PreviewHostLibrary(r.lib, "/usr/bin/other-agent", picks, bundle.HostRun{})
 	want := []bundle.Drop{hostDrop("skill", "notes", "agent_no_skills", ""), hostDrop("mcp", "docs-kb", "needs_box", "")}
 	if !slices.Equal(pv.LeftOut, want) || len(pv.Skills) != 0 {
 		t.Fatalf("preview: %+v", pv)
 	}
-	if pv := PreviewHostLibrary(nil, "claude", picks, "", "", nil); !slices.Equal(pv.LeftOut, []bundle.Drop{hostDrop("skill", "notes", "copy_failed", ""), hostDrop("mcp", "docs-kb", "needs_box", "")}) {
+	if pv := PreviewHostLibrary(nil, "claude", picks, bundle.HostRun{}); !slices.Equal(pv.LeftOut, []bundle.Drop{hostDrop("skill", "notes", "copy_failed", ""), hostDrop("mcp", "docs-kb", "needs_box", "")}) {
 		t.Fatalf("with the Library off: %+v", pv)
 	}
-	if pv := PreviewHostLibrary(r.lib, "claude", nil, "", "", nil); len(pv.LeftOut)+len(pv.Skills) != 0 {
+	if pv := PreviewHostLibrary(r.lib, "claude", nil, bundle.HostRun{}); len(pv.LeftOut)+len(pv.Skills) != 0 {
 		t.Fatalf("nothing turned on: %+v", pv)
 	}
 }
@@ -329,9 +341,9 @@ func TestHostSkillsLiveAsLongAsTheSession(t *testing.T) {
 	if !ok || !slices.Equal(got.Info().LibrarySkills, s.Info().LibrarySkills) || len(got.Info().LibrarySkills) != 1 {
 		t.Fatalf("restored: %v, %+v", ok, got)
 	}
-	live := map[string]bool{}
-	for id, boxName := range m2.LiveSessionBoxes() {
-		live[id] = boxName == ""
+	live, known := m2.SurvivingSessions()
+	if !known {
+		t.Fatal("the restart does not know what survived it")
 	}
 	if err := r.lib.host.Sweep(live); err != nil {
 		t.Fatal(err)
@@ -344,6 +356,79 @@ func TestHostSkillsLiveAsLongAsTheSession(t *testing.T) {
 	}
 	if got := r.folders(t); len(got) != 0 {
 		t.Fatalf("left after the session: %q", got)
+	}
+}
+
+// noAttachBackend's sessions run, and cannot be attached to.
+type noAttachBackend struct{ *fakeBackend }
+
+func (noAttachBackend) Attach(string, uint16, uint16) (*exec.Cmd, *os.File, io.Reader, error) {
+	return nil, nil, nil, errors.New("no pty left")
+}
+
+type noListBackend struct{ *fakeBackend }
+
+func (noListBackend) List() ([]string, error) { return nil, errors.New("no answer") }
+
+// An agent that runs on although CuliBox could not reattach it still reads its
+// files, and without a list nothing can be told to be over.
+func TestSurvivingSessionsHoldsWhatWasNotReattached(t *testing.T) {
+	fb := newFakeBackend()
+	fb.seedLive("p-1")
+	fb.seedLingering("p-2")
+	m := NewManager(&specLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sh"}, bin: "claude"}}, noAttachBackend{fb}, 1<<16, time.Minute)
+	if _, known := m.SurvivingSessions(); known {
+		t.Fatal("known before Reconcile looked")
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Get("p-1"); ok {
+		t.Fatal("reattached: this test needs one that is not")
+	}
+	if live, known := m.SurvivingSessions(); !known || !maps.Equal(live, map[string]bool{"p-1": true}) {
+		t.Fatalf("survivors = %v, %v", live, known)
+	}
+
+	m = NewManager(&specLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sh"}, bin: "claude"}}, noListBackend{fb}, 1<<16, time.Minute)
+	if err := m.Reconcile(); err == nil {
+		t.Fatal("listed")
+	}
+	if live, known := m.SurvivingSessions(); known {
+		t.Fatalf("known without a list: %v", live)
+	}
+
+	m = NewManager(&specLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sh"}, bin: "claude"}}, nil, 1<<16, time.Minute)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if live, known := m.SurvivingSessions(); !known || len(live) != 0 {
+		t.Fatalf("with no backend nothing survives: %v, %v", live, known)
+	}
+}
+
+type hostLibLoginLauncher struct {
+	*loginLauncher
+	lib *fakeLibrary
+}
+
+func (l hostLibLoginLauncher) LibraryFor(string) []config.LibraryPick { return l.lib.picks }
+
+// A login session only signs an account in: it gets no skills, and has none to miss.
+func TestHostLoginGetsNoSkills(t *testing.T) {
+	r := newHostLibRig(t, config.AgentConfig{}, "notes")
+	r.lib.picks = []config.LibraryPick{pick("skill", "notes")}
+	l := newLoginLauncher(t)
+	m := NewManager(hostLibLoginLauncher{l, r.lib}, newFakeBackend(), 1<<16, time.Minute)
+	m.SetSpawnAudit(&fakeSpawnAudit{})
+	m.SetLibrary(r.lib)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	if in := s.Info(); len(in.LibrarySkills)+len(in.BundleDrops) != 0 || len(r.folders(t)) != 0 || slices.Contains(l.last().ExtraArgs, "--plugin-dir") {
+		t.Fatalf("skills %v, drops %v, folders %v", in.LibrarySkills, in.BundleDrops, r.folders(t))
 	}
 }
 

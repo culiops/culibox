@@ -20,7 +20,15 @@ func HostConfigDir(cfg config.AgentConfig, options []config.OptionDef, h bundle.
 		slices.ContainsFunc(options, func(o config.OptionDef) bool { return names(o.Env) }) {
 		return ""
 	}
+	return h.ConfigDir(hostStartEnv(cfg))
+}
+
+// HostEnvValue is what a Host session of cfg would find in a variable, as far as
+// it can be told before the start: no secret, launch option or shell file is read.
+func HostEnvValue(cfg config.AgentConfig, name string) string { return hostStartEnv(cfg)[name] }
+
+func hostStartEnv(cfg config.AgentConfig) map[string]string {
 	env := baseEnv(cfg.BasePolicy())
 	maps.Copy(env, cfg.Env)
-	return h.ConfigDir(env)
+	return env
 }

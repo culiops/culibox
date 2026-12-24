@@ -661,10 +661,6 @@ func TestLibraryHostSessionsFolder(t *testing.T) {
 			t.Fatalf("the VM shares %s, which shows the Host copies", m.Location)
 		}
 	}
-	live := libraryHostLive(map[string]string{"a-1": "", "b-1": "ab-box-0123456789ab"})
-	if len(live) != 1 || !live["a-1"] {
-		t.Fatalf("live = %v", live)
-	}
 }
 
 func TestLibraryHostPreviewReadsTheRightFolders(t *testing.T) {
@@ -719,6 +715,11 @@ func TestLibraryHostPreviewReadsTheRightFolders(t *testing.T) {
 		t.Fatalf("a named account's settings: default %q, it %q", a, b)
 	}
 	undo()
+	safe := p
+	safe.Env = map[string]string{"CLAUDE_CODE_SAFE_MODE": "1"}
+	if got := ask(def, safe, cwd); got != "the environment (CLAUDE_CODE_SAFE_MODE)" {
+		t.Fatalf("safe mode in the project's env: %q", got)
+	}
 	off(filepath.Join(cwd, ".claude"))
 	own := p
 	own.DefaultCwd = other

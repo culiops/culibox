@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -293,18 +294,6 @@ func libraryLive(ids map[string]string) map[string]map[string]bool {
 	return out
 }
 
-// libraryHostLive is the live set HostSessions.Sweep takes: every live Host
-// session, from the same ids as libraryLive.
-func libraryHostLive(ids map[string]string) map[string]bool {
-	out := map[string]bool{}
-	for id, boxName := range ids {
-		if boxName == "" {
-			out[id] = true
-		}
-	}
-	return out
-}
-
 // bundleEntryCommands is what the bundle probes the image for: the token
 // entries' commands, and the Library's shipped servers' programs with the
 // launcher they run through. Always probed, so the bundle's hash does not
@@ -386,6 +375,8 @@ func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks se
 // are read in the account's config folder and in the project's folder: a
 // folder typed for one start is known only to that start.
 func libraryHostPreviewFunc(hooks session.LibraryHooks, options []config.OptionDef, defaultCwd string) func(account.Resolved, config.AgentConfig) session.LibraryPreview {
+	// One at a time: it reads every file of the skills, and a page can ask often.
+	var mu sync.Mutex
 	return func(acct account.Resolved, p config.AgentConfig) session.LibraryPreview {
 		dir := acct.ConfigDir
 		if acct.IsDefault {
@@ -401,7 +392,10 @@ func libraryHostPreviewFunc(hooks session.LibraryHooks, options []config.OptionD
 		if !filepath.IsAbs(cwd) {
 			cwd = ""
 		}
-		return session.PreviewHostLibrary(hooks, p.Bin, p.Library, dir, cwd, p.Args)
+		mu.Lock()
+		defer mu.Unlock()
+		return session.PreviewHostLibrary(hooks, p.Bin, p.Library, bundle.HostRun{ConfigDir: dir, Cwd: cwd, Args: p.Args,
+			Env: func(name string) string { return launcher.HostEnvValue(p, name) }})
 	}
 }
 
