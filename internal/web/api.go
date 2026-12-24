@@ -236,11 +236,11 @@ func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, a
 				body["main_repo"] = m // the page offers it as the folder (#425)
 			}
 		}
-	case "conversation_open":
+	case "conversation_open", "agent_left":
 		body = map[string]any{"error": msg, "code": code}
 		var open *session.OpenError
 		if errors.As(err, &open) && open.SessionID != "" {
-			body["session_id"] = open.SessionID // the session to go to
+			body["session_id"] = open.SessionID // the session to go to, or to end
 		}
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
@@ -306,7 +306,7 @@ func withReopenText(in session.Info) session.Info {
 	if in.ReopenErr != nil {
 		in.ReopenError = spawnErrText(in.ReopenErr)
 		var open *session.OpenError
-		if errors.As(in.ReopenErr, &open) {
+		if errors.As(in.ReopenErr, &open) && !open.Left { // that one has ended
 			in.ReopenSessionID = open.SessionID
 		}
 	}
@@ -328,8 +328,13 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	var open *session.OpenError
 	switch {
 	case errors.As(err, &open):
-		// An agent is on the conversation this start would continue.
-		return http.StatusConflict, open.Error(), "conversation_open"
+		// An agent is on the conversation this start would continue, or was and may
+		// still be: there is nothing to go to then, only a session to end.
+		code := "conversation_open"
+		if open.Left {
+			code = "agent_left"
+		}
+		return http.StatusConflict, open.Error(), code
 	case errors.Is(err, session.ErrConversationBusy):
 		return http.StatusConflict, session.ErrConversationBusy.Error(), "conversation_busy"
 	case errors.As(err, new(*session.NeedsFormError)):

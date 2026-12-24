@@ -22,6 +22,8 @@ let palTimer = null;
 let palAbort = null;
 let palPastAbort = null; // the past sessions' own request: neither search waits for the other
 let palPast = [];        // the past sessions' rows for what is typed now
+let palPastPart = false; // the server had not read them all
+let palNote = "";        // the note under the list, without that
 // Parallel to palItems: the actual <li> DOM node rendered for each row, in the
 // same order. palSelect and palRender read/write selection through this array
 // rather than `ul.children[i]` — the <ul> also holds non-selectable heading
@@ -419,6 +421,7 @@ function palRefresh() {
   palSel = 0;
   palStop();
   palPast = [];
+  palPastPart = false;
   // Computed once here and threaded into paletteSessions()/paletteCommands()
   // rather than each recomputing it.
   const mac = IS_MAC;
@@ -450,7 +453,7 @@ function palStop() {
 
 // palPs: pastmodel.js, a page global in the browser (loaded after this file, used only at run time).
 function palPs() {
-  return typeof psRows === "function" ? { psRows, psButton, psTitle, psAgo, psSearch, psListPath } : require("./pastmodel.js");
+  return typeof psRows === "function" ? { psRows, psButton, psTitle, psAgo, psSearch, psListPath, PS_PARTIAL } : require("./pastmodel.js");
 }
 
 // palPastItem: a past session's row. q: what was typed, for the page a row with nothing to resume opens instead.
@@ -464,7 +467,8 @@ function palPastItem(row, q) {
   };
 }
 
-// palSearchPast: the past sessions that match, added when they come. A slow, refused or broken answer changes nothing and says nothing.
+// palSearchPast: the past sessions that match, added when they come. A slow, refused or broken answer changes nothing and says nothing;
+// one that lacks some says so, since "No matches" may not be true then.
 // One with a session is under SESSIONS already. The rows go in above the files and commands, so the selected row is followed: Enter
 // runs what it ran before the answer.
 async function palSearchPast(q, seq) {
@@ -472,10 +476,14 @@ async function palSearchPast(q, seq) {
   const ac = new AbortController();
   palPastAbort = ac;
   const timer = setTimeout(() => ac.abort(), PAL_FETCH_MS);
-  let rows = [];
+  let rows = [], part = false;
   try {
     const res = await fetch(m.psListPath(m.psSearch(q), "", PAL_PAST_ROWS, 0), { signal: ac.signal });
-    if (res.ok) rows = m.psRows((await res.json()).rows);
+    if (res.ok) {
+      const d = await res.json();
+      rows = m.psRows(d.rows);
+      part = d.partial === true;
+    }
   } catch (_) {
     // the palette without them is the palette as it was
   } finally {
@@ -484,9 +492,10 @@ async function palSearchPast(q, seq) {
   if (seq !== palSeq || !paletteOpen()) return;
   palPastAbort = null;
   palPast = rows.filter((r) => r.state !== "open").map((r) => palPastItem(r, q));
-  if (!palPast.length) return;
+  palPastPart = part;
+  if (!palPast.length && !part) return;
   const on = palItems[palSel];
-  palRender(palItems.concat(palPast), document.getElementById("pal-note").textContent);
+  palRender(palItems.concat(palPast), palNote);
   if (on) palSelect(palItems.indexOf(on));
 }
 
@@ -730,8 +739,9 @@ function palRender(items, note) {
   ul.replaceChildren(...children);
   palRowEls = rowEls;
 
-  palPaintEmpty(document.getElementById("pal-empty"), palItems.length === 0, palMobile());
-  document.getElementById("pal-note").textContent = note || "";
+  palPaintEmpty(document.getElementById("pal-empty"), palItems.length === 0 && !palPastPart, palMobile());
+  palNote = note || "";
+  document.getElementById("pal-note").textContent = [palNote, palPastPart ? palPs().PS_PARTIAL : ""].filter(Boolean).join(" \u00B7 ");
   palPaintModHint();
 }
 

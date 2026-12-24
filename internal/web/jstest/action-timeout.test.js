@@ -411,6 +411,20 @@ test("Restart: a conversation that is open in another session of this CuliBox ha
   assert.deepStrictEqual(went, [["s2", "docs"]]);
 });
 
+test("Restart: an agent that may still run is said in the server's words, with a link when it is another session's", async () => {
+  const error = "The last session of this conversation has ended. End that session, then resume it from Past sessions.";
+  for (const [sid, label] of [["s2", "Show that session"], ["s1", undefined], ["", undefined]]) {
+    const went = [];
+    const t = restartRefusal({ error, code: "agent_left", session_id: sid || undefined },
+      { status: 409, spawnRefusedNotShared: () => false, dkRestartNamed: () => false, PS_LEFT_LINK: "Show that session", psGoTo: (id) => went.push(id) });
+    await t.run();
+    assert.strictEqual(t.toasts[0][0], "Restart failed: " + error);
+    const link = t.toasts[0][1].link;
+    assert.strictEqual(link && link.label, label, sid);
+    if (link) { link.run(); assert.deepStrictEqual(went, ["s2"]); }
+  }
+});
+
 // #424 host review: a refused folder that is already listed (shared read-only, or added and not applied) opens the VM folders list, never
 // an add card: the card would preselect a mode for a listed folder, and Add would switch that share with no note.
 test("Restart: a read-only or pending folder's link opens the VM folders list, never an add card", async () => {

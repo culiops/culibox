@@ -39,7 +39,7 @@ type OpenError struct {
 func (e *OpenError) Error() string {
 	switch {
 	case e.Left && e.SessionID != "":
-		return "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then try again."
+		return "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then resume it from Past sessions."
 	case e.Left:
 		return "CuliBox cannot tell whether the last agent of this conversation still runs in its box. Try again in a moment. If this stays, end the other sessions in that box: it stops when it is not used."
 	}

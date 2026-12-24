@@ -434,6 +434,19 @@ test("a conversation that is open already: the form closes and its session is sh
   assert.strictEqual(t.run("globalThis.spawnResume"), null);
 });
 
+test("an agent that may still run: the form stays with the sentence and a link to that session", async () => {
+  const say = "the last session of this conversation has ended";
+  const t = page({ api: (u) => { if (u === "/api/past-sessions/resume") throw err(409, "agent_left", say, { session_id: "s-9" }); } });
+  t.run('lastSessions = [{ id: "s-9", name: "old", exited: true }]');
+  await resume(t, FORM());
+  await t.submit();
+  assert.deepStrictEqual([t.dlg.open, t.box.opened, off(t)], [true, [], false]);
+  assert.ok(t.err().startsWith("The last session of this conversation has ended"), t.err());
+  t.el("spawn-err").querySelectorAll("button").find((b) => b.textContent === "Show that session").click();
+  await settle();
+  assert.deepStrictEqual([t.dlg.open, t.box.opened, t.run("globalThis.spawnResume")], [false, ["s-9"], null]);
+});
+
 test("closed while it starts: a plain form opened meanwhile is not touched by its answer", async () => {
   for (const ok of [true, false]) {
     let answer;

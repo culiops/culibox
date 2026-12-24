@@ -257,7 +257,7 @@ function spawnResumeSays(e) {
 }
 
 // spawnResumeRefused: a refused or failed start of this conversation (spawnResumeSays). The sentence
-// stays in the form; a conversation that is open now is gone to. The page behind reads its list again: a row is not what it said.
+// stays in the form; a conversation that is open now is gone to, and one whose agent may still run has a link to its session. The page behind reads its list again: a row is not what it said.
 function spawnResumeRefused(rs, e) {
   const no = psRefusal(e);
   if (psUp()) psRead();
@@ -267,7 +267,12 @@ function spawnResumeRefused(rs, e) {
     return;
   }
   // Closed meanwhile, or another New session is in the dialog: it is not that one's error.
-  if (globalThis.spawnResume !== rs) { showToast(no.text, { error: true }); return; }
+  if (globalThis.spawnResume !== rs) { psRefusedToast(no.text, no.session, rs); return; }
   spawnUnavailMsg = no.text;
   spawnShowRefusal(no.text, e.body);
+  if (!no.session) return;
+  const row = document.createElement("div");
+  row.className = "spawn-next";
+  row.appendChild(spawnNextButton({ label: PS_LEFT_LINK }, () => { closeDialog("spawn-modal"); psGoTo(no.session, rs); }));
+  $("spawn-err").appendChild(row);
 }

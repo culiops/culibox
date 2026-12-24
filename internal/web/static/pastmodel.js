@@ -9,6 +9,8 @@
 
 const PS_PAGE = 30; // rows in the first answer, and in each "Show more"
 const PS_LIMIT = 100; // the most rows one request may ask for
+const PS_PARTIAL = "Some conversations are still being read.";
+const PS_LEFT_LINK = "Show that session"; // the ended session whose agent may still run, to end it
 const PS_Q_BYTES = 200; // the longest search the server takes
 
 // psDep: a page global in the browser, the module under node.
@@ -135,7 +137,7 @@ const PS_FORM_CODES = ["needs_form", "store_locked", "store_unavailable", "accou
 // psRefusal: what a refused or failed resume means (the error api() throws): {act, text, session}.
 //   "open"  a session has the conversation: go to it (session)
 //   "form"  New session, filled in, with the server's sentence
-//   "say"   the sentence stays on the row
+//   "say"   the sentence stays on the row; with a session, beside a link to it: it has ended, its agent may still run (PS_LEFT_LINK)
 // `next` names the control New session shows for a refusal (#425), so it has a step for that one too. A bug report is no step: a start
 // that failed for a reason nothing classifies stays on the row.
 function psRefusal(e) {
@@ -145,9 +147,9 @@ function psRefusal(e) {
   const text = said ? said.charAt(0).toUpperCase() + said.slice(1) : "This session could not be resumed. Try again.";
   if (code === "conversation_open" && psText(body.session_id)) return { act: "open", text, session: body.session_id };
   const step = body.next && typeof body.next === "object" && body.next.kind !== "report";
-  return { act: PS_FORM_CODES.includes(code) || step ? "form" : "say", text, session: "" };
+  return { act: PS_FORM_CODES.includes(code) || step ? "form" : "say", text, session: code === "agent_left" ? psText(body.session_id) : "" };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PS_PAGE, PS_LIMIT, psKey, psRows, psAgo, psDaysAgo, psGroups, psButton, psTitle, psSub, psSearch, psListPath, psItemPath, psUnmatched, psFacts, psRefusal };
+  module.exports = { PS_PAGE, PS_LIMIT, PS_PARTIAL, PS_LEFT_LINK, psKey, psRows, psAgo, psDaysAgo, psGroups, psButton, psTitle, psSub, psSearch, psListPath, psItemPath, psUnmatched, psFacts, psRefusal };
 }

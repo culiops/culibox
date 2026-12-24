@@ -91,6 +91,8 @@ test("a refusal: go to the open session, New session where it has a step, else t
   const e = (status, code, more) => Object.assign(new Error("x"), { status, code, body: Object.assign({ error: "the reason", code }, more) });
   assert.deepStrictEqual(m.psRefusal(e(409, "conversation_open", { session_id: "s2" })), { act: "open", text: "The reason", session: "s2" });
   assert.strictEqual(m.psRefusal(e(409, "conversation_open")).act, "say", "open in a terminal: there is no session to go to");
+  assert.deepStrictEqual(m.psRefusal(e(409, "agent_left", { session_id: "s2" })), { act: "say", text: "The reason", session: "s2" }, "its pane is dead: the sentence says what to do");
+  assert.deepStrictEqual(m.psRefusal(e(409, "agent_left")), { act: "say", text: "The reason", session: "" });
   for (const c of ["needs_form", "store_locked", "store_unavailable", "account_no_token", "not_shared"]) assert.strictEqual(m.psRefusal(e(400, c)).act, "form", c);
   assert.strictEqual(m.psRefusal(e(400, "box_unavailable", { next: { kind: "setup" } })).act, "form");
   assert.strictEqual(m.psRefusal(e(400, "spawn_failed", { next: { kind: "report" } })).act, "say", "a bug report is no step");

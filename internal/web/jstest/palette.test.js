@@ -844,6 +844,27 @@ test("past sessions: a slow, refused, broken or empty answer leaves the palette 
   assert.deepStrictEqual(p.shown(), ["# FILES", "aa.go"], "files do not wait for the past sessions");
 });
 
+test("past sessions: while some are still being read the palette does not say that nothing matches", async () => {
+  const PART = "Some conversations are still being read.";
+  for (const pastFirst of [true, false]) {
+    const p = pastPal();
+    const past = async (n, body) => { p.past()[n].answer(body); await tick(); };
+    const files = async (n) => { p.files()[n].answer({ results: [] }); await tick(); };
+    p.type("zzzz"); p.debounce();
+    if (pastFirst) { await past(0, { rows: [], partial: true }); await files(0); } else { await files(0); await past(0, { rows: [], partial: true }); }
+    assert.deepStrictEqual([p.ids["pal-empty"].hidden, p.note()], [true, PART]);
+    p.type("zzzy"); p.debounce();
+    assert.strictEqual(p.note(), "searching files…");
+    if (pastFirst) { await past(1, { rows: [], partial: false }); await files(1); } else { await files(1); await past(1, { rows: [], partial: false }); }
+    assert.deepStrictEqual([p.ids["pal-empty"].hidden, p.note()], [false, ""]);
+    p.type("old"); p.debounce();
+    await past(2, { rows: [PAST(1)], partial: true });
+    assert.deepStrictEqual([p.shown(), p.note()], [["# PAST SESSIONS", "Old 1"], "searching files… \u00B7 " + PART]);
+    await files(2);
+    assert.strictEqual(p.note(), PART, "said once");
+  }
+});
+
 test("past sessions: one request in flight; the next query, or closing, drops it and its answer", async () => {
   const p = pastPal();
   p.type("aa"); p.debounce();

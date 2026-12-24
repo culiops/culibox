@@ -229,6 +229,8 @@ func TestPastResumeRefusals(t *testing.T) {
 		{&session.NeedsFormError{Reason: "Permission mode is now Bypass"}, 409, "needs_form", "Permission mode is now Bypass"},
 		{&session.OpenError{SessionID: "claude-3"}, 409, "conversation_open", (&session.OpenError{SessionID: "x"}).Error()},
 		{&session.OpenError{}, 409, "conversation_open", (&session.OpenError{}).Error()},
+		{&session.OpenError{SessionID: "claude-3", Left: true}, 409, "agent_left", "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then resume it from Past sessions."},
+		{&session.OpenError{Left: true}, 409, "agent_left", (&session.OpenError{Left: true}).Error()},
 		{session.ErrConversationBusy, 409, "conversation_busy", session.ErrConversationBusy.Error()},
 		{session.ErrResumeChanged, 409, "project_changed", "The project changed while the session started. Try again."},
 		{&session.PastOffError{Reason: "The private copy is gone"}, 410, "resume_gone", "The private copy is gone"},
@@ -362,7 +364,7 @@ func TestPastSessionsGolden(t *testing.T) {
 	rows := []session.PastRow{
 		row("aaaa-1", session.PastForm, func(r *session.PastRow) { r.Reason = full.Reason }),
 		row("aaaa-2", session.PastForm, func(r *session.PastRow) {
-			r.Place, r.Project, r.Tier, r.Reason = "host:default", "", "host", "From before CuliBox kept this list"
+			r.Place, r.Project, r.Tier, r.Reason = "host:default", "", "host", "CuliBox has no record of how this was started, so check the settings first"
 		}),
 		row("aaaa-3", session.PastReady, func(r *session.PastRow) { r.Tier, r.LastActivity = "box", time.Time{} }),
 		row("aaaa-4", session.PastOpen, func(r *session.PastRow) { r.SessionID = "web-7" }),
@@ -374,7 +376,7 @@ func TestPastSessionsGolden(t *testing.T) {
 		Account: "work", Started: at.Add(-time.Hour), Form: form}
 	picked := session.PastDetail{PastRow: rows[1], FirstMessage: "look at this", Account: "default", Started: at,
 		Form: &session.PastStart{Cwd: full.Cwd, Runtime: "host", Account: "default", Options: map[string]any{}, Reason: rows[1].Reason}}
-	page := session.PastPage{Rows: rows, Total: 12, Projects: []string{"web", "ops"}, Unmatched: 2, Unreadable: true}
+	page := session.PastPage{Rows: rows, Total: 12, Projects: []string{"web", "ops"}, Unmatched: 2, Partial: true, Unreadable: true}
 	filled(t, full, "Account", "Branch") // those two are not in a row's JSON
 	filled(t, detail, "PastRow")
 	filled(t, *form)
