@@ -248,6 +248,9 @@ func (f *fakeBroker) EndStep(id string) {
 	delete(f.live, id)
 }
 
+// Refused: the fake's principals are never refused.
+func (f *fakeBroker) Refused(string) error { return nil }
+
 // SignedOut: the fake's principals are never signed out.
 func (f *fakeBroker) SignedOut(string) []string { return nil }
 

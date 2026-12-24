@@ -173,8 +173,9 @@ func TestAppsSamePressTwice(t *testing.T) {
 		if app, ok := v["app"].(map[string]any); !ok || app["app"] != "fixture" {
 			t.Errorf("%s again: %v", op, v)
 		}
-		if _, ok := v["trial"]; ok {
-			t.Errorf("%s again says something about a trial: %v", op, v["trial"])
+		// Only the turn on asked for a trial, and this press started none.
+		if tr, _ := v["trial"].(map[string]any); (op == "enable") != (len(tr) == 3 && tr["started"] == false && tr["code"] == "already_on" && tr["error"] == appsTrialAgainMsg) {
+			t.Errorf("%s again says of its trial: %v", op, v["trial"])
 		}
 		var base map[string]any
 		if err := json.Unmarshal([]byte(body), &base); err != nil {
@@ -201,6 +202,13 @@ func TestAppsSamePressTwice(t *testing.T) {
 		map[string]any{"acked": map[string]string{"prod": "x"}}, map[string]any{"params": map[string]any{"window_days": 14}})...)
 	if g.started() != 1 {
 		t.Errorf("%d trials", g.started())
+	}
+	var quiet map[string]any
+	if err := json.Unmarshal([]byte(body), &quiet); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.post("enable", fields(quiet, map[string]any{"run_trial": false}), 200); v["trial"] != nil {
+		t.Errorf("no trial was asked for: %v", v["trial"])
 	}
 
 	in, _ := g.st.FindInstance("proj", "fixture")
@@ -266,6 +274,146 @@ func TestAppsPressNeedsTheDigestShown(t *testing.T) {
 			}
 			g.post(op, fields(body, map[string]any{"power_digest": good}), 200)
 		})
+	}
+}
+
+// A press from an old page, when the app has what the press asked for but signs
+// in as another role now, is not told as taken: whatever became of the record.
+func TestAppsPressNeedsTheDigestShownNow(t *testing.T) {
+	const other = "arn:aws:iam::123456789012:role/other"
+	type bodies map[string]string
+	approved := func(g *appsRig) bodies {
+		b := bodies{"enable": g.turnOnBody()}
+		g.post("enable", b["enable"], 200)
+		in, _ := g.st.FindInstance("proj", "fixture")
+		b["approve"] = g.approve(in)
+		pv := g.preview("proj")
+		b["renew"] = fields(map[string]any{"needs_hash": pv.NeedsHash, "power_digest": pv.PowerDigest})
+		return b
+	}
+	pause := func(g *appsRig, why string) {
+		in, _ := g.st.FindInstance("proj", "fixture")
+		if err := g.st.SetPaused(in.ID, why, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		setup func(g *appsRig) bodies
+		want  map[string]string // the code of each press
+	}{
+		"in trial": {func(g *appsRig) bodies {
+			b := g.turnOnBody()
+			g.post("enable", b, 200)
+			return bodies{"enable": b}
+		}, map[string]string{"enable": "needs_changed"}},
+		"approved": {approved, map[string]string{"enable": "needs_changed", "approve": "needs_changed", "renew": "needs_changed"}},
+		"due": {func(g *appsRig) bodies { b := approved(g); g.now = g.now.Add(80 * day); return b },
+			map[string]string{"enable": "needs_changed", "approve": "needs_changed", "renew": "needs_changed"}},
+		"paused": {func(g *appsRig) bodies { b := approved(g); pause(g, apps.PausedBudgetCeiling); return b },
+			map[string]string{"enable": "needs_changed", "approve": "needs_changed", "renew": "paused"}},
+		"to confirm": {func(g *appsRig) bodies { b := approved(g); pause(g, apps.PausedNeedReconfirm); return b },
+			map[string]string{"enable": "needs_changed", "approve": "reconfirm_first", "renew": "reconfirm_first"}},
+		"void": {func(g *appsRig) bodies {
+			b := approved(g)
+			if ok, err := g.st.MoveRequest(g.records()[0].ID, permission.Approved, permission.Void, g.now); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			return b
+		}, map[string]string{"enable": "needs_changed", "approve": "needs_changed", "renew": "not_approved"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newAppsRig(t)
+			b := c.setup(g)
+			g.signsAs(other)
+			before, rows := g.records(), len(g.auditActions())
+			for op, want := range c.want {
+				if w := g.call("POST", fixtureAPI+"/"+op, b[op]); w.Code != 409 || !strings.Contains(w.Body.String(), `"`+want+`"`) {
+					t.Errorf("%s: %d %s; want 409 %s", op, w.Code, w.Body, want)
+				}
+			}
+			if after := g.records(); len(after) != len(before) || after[0].State != before[0].State || len(g.auditActions()) != rows {
+				t.Errorf("records %+v", after)
+			}
+		})
+	}
+	// Nor when the way of signing cannot be read, nor while it waits for a confirm.
+	g := newAppsRig(t)
+	b := approved(g)
+	g.pmu.Lock()
+	was := g.projs["proj"]
+	delete(g.projs, "proj")
+	g.pmu.Unlock()
+	for op, body := range b {
+		if w := g.call("POST", fixtureAPI+"/"+op, body); w.Code/100 == 2 {
+			t.Errorf("%s with no project to read: %d %s", op, w.Code, w.Body)
+		}
+	}
+	g.pmu.Lock()
+	g.projs["proj"] = was
+	g.pmu.Unlock()
+	pause(g, apps.PausedNeedReconfirm)
+	if v := g.post("enable", b["enable"], 409); v["code"] != "already_on" {
+		t.Errorf("turn on while it waits for a confirm: %v", v)
+	}
+}
+
+func TestAppsSameChoices(t *testing.T) {
+	in := store.Instance{Picks: `{"demo":"prod"}`, Acks: `{"prod":"fp"}`, Params: `{"window_days":7}`}
+	type m = map[string]string
+	for name, c := range map[string]struct {
+		in   store.Instance
+		req  appsConfirmReq
+		want bool
+	}{
+		"the same":         {in, appsConfirmReq{Picks: m{"demo": "prod"}, Acked: m{"prod": "fp"}, Params: map[string]any{"window_days": 7.0}}, true},
+		"only the ticks":   {in, appsConfirmReq{Acked: m{"prod": "fp"}}, true},
+		"another pick":     {in, appsConfirmReq{Picks: m{"demo": "side"}, Acked: m{"prod": "fp"}}, false},
+		"one pick more":    {in, appsConfirmReq{Picks: m{"demo": "prod", "more": "prod"}, Acked: m{"prod": "fp"}}, false},
+		"no tick":          {in, appsConfirmReq{Picks: m{"demo": "prod"}}, false},
+		"another tick":     {in, appsConfirmReq{Acked: m{"prod": "old"}}, false},
+		"another setting":  {in, appsConfirmReq{Acked: m{"prod": "fp"}, Params: map[string]any{"window_days": 14.0}}, false},
+		"one setting more": {in, appsConfirmReq{Acked: m{"prod": "fp"}, Params: map[string]any{"more": 1.0}}, false},
+		"nothing held":     {store.Instance{}, appsConfirmReq{}, true},
+		"cannot be read":   {store.Instance{Picks: "{"}, appsConfirmReq{}, false},
+	} {
+		if got := sameChoices(c.in, c.req); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// The app is on: a trial that could not be started for a reason inside CuliBox
+// must not read as an app that was not changed.
+func TestAppsEnableTrialFailedInside(t *testing.T) {
+	g := newAppsRig(t)
+	body := g.turnOnBody()
+	g.rec.failDetail = "started"
+	v := g.post("enable", body, 200)
+	tr := v["trial"].(map[string]any)
+	if len(tr) != 3 || tr["started"] != false || tr["code"] != "failed" || tr["error"] != appsTrialFailedMsg {
+		t.Fatalf("trial %v", tr)
+	}
+	if v["app"].(map[string]any)["state"] != "trial" {
+		t.Fatalf("card %v", v["app"])
+	}
+}
+
+// An approval that starts in the future (the clock went back) is no trial: there
+// is nothing to run, and Renew is the way on.
+func TestAppsCardApprovalInTheFuture(t *testing.T) {
+	g := newAppsRig(t)
+	g.approve(g.enable("proj"))
+	g.now = g.now.Add(-2 * day)
+	c := g.card("proj")
+	if c.State != "held" || c.StateText != apps.ReasonNotYet || c.Approved || c.ApproveRun != "" || !c.Approval.Renew || c.NeedsHash == "" {
+		t.Fatalf("card %+v, approval %+v", c, c.Approval)
+	}
+	if v := g.post("trial", `{}`, 409); v["error"] != apps.ReasonNotYet {
+		t.Fatalf("trial: %v", v)
+	}
+	g.post("renew", fields(map[string]any{"needs_hash": c.NeedsHash, "power_digest": c.Approval.PowerDigest}), 200)
+	if c := g.card("proj"); c.State != "approved" {
+		t.Fatalf("after the renew: %+v", c)
 	}
 }
 

@@ -464,6 +464,10 @@ func TestClaimNeedsAUsableRequest(t *testing.T) {
 		t.Helper()
 		for i, start := range []func(Run) (string, error){s.ClaimRun, func(r Run) (string, error) { return wantID, s.InsertRun(r) }} {
 			r := Run{ID: "run-" + string(rune('a'+i)), InstanceID: instance, Trigger: trigger, State: StateRunning, AppVersion: "1", NeedsHash: hash}
+			// Asked ahead, the answer is the same.
+			if in, err := s.GetInstance(instance); err != nil || in.Enabled && in.Paused == "" && !errors.Is(s.ClaimRefusal(in, r), want) {
+				t.Errorf("%s: ClaimRefusal = %v, %v; want %v", name, s.ClaimRefusal(in, r), err, want)
+			}
 			id, err := start(r)
 			if !errors.Is(err, want) || (want == nil && id != wantID) || (want != nil && i == 0 && id != "") {
 				t.Errorf("%s (%d): %q, %v; want %q, %v", name, i, id, err, wantID, want)

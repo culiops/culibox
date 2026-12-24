@@ -84,6 +84,8 @@ type fakeCredRec struct {
 	mu     sync.Mutex
 	events []broker.CredEvent
 	err    error
+	// failDetail refuses only the rows whose detail starts with it.
+	failDetail string
 }
 
 func (f *fakeCredRec) RecordCred(e broker.CredEvent) error {
@@ -91,6 +93,9 @@ func (f *fakeCredRec) RecordCred(e broker.CredEvent) error {
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if f.failDetail != "" && strings.HasPrefix(e.Detail, f.failDetail) {
+		return errors.New("disk full: /srv/audit.db")
 	}
 	f.events = append(f.events, e)
 	return nil
