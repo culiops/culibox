@@ -1,6 +1,6 @@
 "use strict";
 
-// Settings > Library (design 2026-12-10 section 5): the MCP servers and skills an agent can use in a box, as the same
+// Settings > Library (design 2026-12-10 section 5): the MCP servers and skills an agent can use, as the same
 // two-table page Credentials draws. loadLibrary fetches GET /api/library and paints `section.sec.ctab-sec` per kind from the
 // rows librarymodel.js computes (libRowsFor: every cell's words live there, not here). The DOM is Credentials' own shape
 // (credSecHead, credCellNode, credTable) built here, so desktop.css's table skin reaches it; no Credentials function is called.

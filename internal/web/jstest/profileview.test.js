@@ -990,52 +990,38 @@ test("Folder: the server's next step replaces the 'can't start until' tail, and 
 });
 
 
-// #485: a Host project's Library block is one line. The words are typed here, not read from the code.
-const HOST_SKILLS = { dir: "/home/you/.claude/skills", sub: "skills", call: "/<name>" };
-const BOX_ONLY = "Library entries reach box sessions only.";
-const WORK_DIR = "~/.local/share/culibox/accounts/work/claude";
-const SKILL_ACCOUNTS = [{ name: "default", default: true, config_dir: "~/.claude" }, { name: "work", config_dir: WORK_DIR }];
-const hostLib = (over, view) => byId(pfvReadView(hostIn(Object.assign({ view: { ...hostView, host_skills: HOST_SKILLS, ...view }, library: { entries: [], tokens: [] } }, over))), "library");
-const hostLine = (folder) => BOX_ONLY + " For Host, put a skill's folder in " + folder + " and call it as /<name>.";
+// #485: on Host a project's Library skills load; the other kinds reach box sessions only. The words are typed here, not read from the code.
+const RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+const HOST_PICKS = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }, { kind: "plugin", name: "deploy-tools" },
+  { kind: "folder", name: "scripts" }, { kind: "tool", name: "jq" }];
+const hostLib = (over, view) => byId(pfvReadView(hostIn(Object.assign({ view: { ...hostView, ...view }, library: { entries: [], tokens: [] } }, over))), "library");
 
-test("a Host project's Library block is one line: box sessions only, and where a skill for Host goes", () => withHome(() => {
-  assert.deepStrictEqual(hostLib(), { id: "library", label: "Library", edit: false, add: "", lines: [hostLine("~/.claude/skills")], rows: [], count: 0, note: "" });
-  assert.deepStrictEqual(pfvReadView(hostIn({ library: { entries: [], tokens: [] } })).blocks.map((b) => b.id), ["folder", "access", "library", "login", "more"]);
+test("a Host project's Library block is the box block with an Edit, the risk line, and box sessions only beside every kind but Skills", () => withHome(() => {
+  const b = hostLib({ doc: { ...hostDoc, library: HOST_PICKS } });
+  assert.deepStrictEqual([b.id, b.label, b.edit, b.risk], ["library", "Library", true, RISK]);
+  assert.deepStrictEqual(b.rows.map((r) => [r.kind, r.line, r.note || ""]), [
+    ["MCP", "grafana: grafana", "box sessions only"],
+    ["Skills", "pre-flight", ""],
+    ["Plugins", "deploy-tools", "box sessions only"],
+    ["Program folders", "scripts", "box sessions only"],
+    ["Tools", "jq", "box sessions only"],
+  ]);
+  const none = hostLib();
+  assert.deepStrictEqual([none.lines, none.rows, none.risk], [["Nothing turned on"], [], RISK]);
   // Without the library's inputs there is no Library block, as on a box project.
   assert.ok(!hostLib({ library: undefined }));
-  // A saved pick (config.json) draws no rows: nothing of it reaches a Host session.
-  assert.deepStrictEqual(hostLib({ doc: { ...hostDoc, library: [{ kind: "skill", name: "pre-flight" }] } }).rows, []);
 }));
 
-test("Host skills: the folder is the one of the account the project signs in with", () => withHome(() => {
-  const want = [hostLine(WORK_DIR + "/skills")];
-  // Its pin, else the account New session would carry.
-  assert.deepStrictEqual(hostLib({ accounts: SKILL_ACCOUNTS }, { account: "work" }).lines, want);
-  assert.deepStrictEqual(hostLib({ accounts: SKILL_ACCOUNTS, boxLogin: { account: "work", state: "token" } }).lines, want);
-  assert.deepStrictEqual(hostLib({ accounts: SKILL_ACCOUNTS, boxLogin: { account: "default", state: "token" } }).lines, [hostLine("~/.claude/skills")]);
-  // A combined claude-box is the default account.
-  assert.deepStrictEqual(hostLib({ accounts: [{ ...SKILL_ACCOUNTS[0], aka: ["claude-box"] }] }, { account: "claude-box" }).lines, [hostLine("~/.claude/skills")]);
-  // The account list has not answered, or the account is gone: its folder is not guessed.
-  assert.deepStrictEqual(hostLib({ accounts: [] }, { account: "work" }).lines, [hostLine("the skills folder of the work account")]);
-  // A data folder outside HOME: the list cuts the path to its last two parts (accounts_api.go tildePath), which names no folder.
-  assert.deepStrictEqual(hostLib({ accounts: [{ name: "work", config_dir: "work/claude" }] }, { account: "work" }).lines, [hostLine("the skills folder of the work account")]);
-  // An absolute folder is a folder.
-  assert.deepStrictEqual(hostLib({ accounts: [{ name: "work", config_dir: "/srv/accounts/work/claude" }] }, { account: "work" }).lines, [hostLine("/srv/accounts/work/claude/skills")]);
-  // The server could not tell the default account's folder.
-  assert.deepStrictEqual(hostLib({}, { host_skills: { sub: "skills", call: "/<name>" } }).lines, [hostLine("the agent's own skills folder")]);
+test("on Host only a skill can need attention: nothing else is going to load", () => withHome(() => {
+  const entries = [{ name: "docs-kb", kind: "mcp", source: { type: "url", url: "https://mcp.example-kb.com/mcp", host: "mcp.example-kb.com" } }];
+  const picks = [{ kind: "mcp", name: "docs-kb" }, { kind: "mcp", name: "gone-server" }, { kind: "plugin", name: "gone-plugin" }, { kind: "skill", name: "gone-skill" }];
+  const b = hostLib({ doc: { ...hostDoc, library: picks }, library: { entries, tokens: [] } });
+  assert.deepStrictEqual(b.rows.map((r) => [r.kind, r.attn]), [["MCP", ""], ["Skills", "1 needs attention"], ["Plugins", ""]]);
 }));
 
-test("Host skills: a program with no skills folder that CuliBox knows says so and names none", () => withHome(() => {
-  const sh = byId(pfvReadView(hostIn({ view: { ...hostView, bin: "/bin/bash", claude: false }, doc: { ...hostDoc, bin: "/bin/bash" }, library: { entries: [], tokens: [] } })), "library");
-  assert.deepStrictEqual([sh.lines, sh.edit], [[BOX_ONLY + " CuliBox knows no skills folder for bash."], false]);
-  // The layout's answer decides, not the program's name.
-  const none = byId(pfvReadView(hostIn({ library: { entries: [], tokens: [] } })), "library");
-  assert.deepStrictEqual(none.lines, [BOX_ONLY + " CuliBox knows no skills folder for claude."]);
-}));
-
-test("Host skills: Desk on Host has the line; a box project's block is as before", () => withHome(() => {
-  const desk = { ...hostView, name: "desk", desk: true, source: "builtin", editable: true, host_skills: HOST_SKILLS };
-  assert.deepStrictEqual(byId(pfvReadView(hostIn({ view: desk, doc: { ...hostDoc, name: "desk" }, library: { entries: [], tokens: [] } })), "library").lines, [hostLine("~/.claude/skills")]);
-  const box = byId(pfvReadView(awsIn({ view: { ...awsOpsView, host_skills: HOST_SKILLS }, library: { entries: [], tokens: [] } })), "library");
-  assert.deepStrictEqual([box.lines, box.edit], [["Nothing turned on"], true]);
+test("a box project's block has no risk line and no box sessions only; Desk on Host has both", () => withHome(() => {
+  const desk = { ...hostView, name: "desk", desk: true, source: "builtin", editable: true };
+  assert.strictEqual(byId(pfvReadView(hostIn({ view: desk, doc: { ...hostDoc, name: "desk" }, library: { entries: [], tokens: [] } })), "library").risk, RISK);
+  const box = byId(pfvReadView(awsIn({ view: awsOpsView, library: { entries: [], tokens: [] } })), "library");
+  assert.deepStrictEqual([box.lines, box.edit, "risk" in box], [["Nothing turned on"], true, false]);
 }));

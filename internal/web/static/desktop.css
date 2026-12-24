@@ -4362,6 +4362,8 @@
   #page-host > #settings-modal.as-page #pfv .lib-need.lib-busy { color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link { font-size: var(--t-sm); padding: 0 2px; }
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }
+  #page-host > #settings-modal.as-page #pfv .lib-risk { margin: 0 0 8px; }
+  #page-host > #settings-modal.as-page #pfv .lib-only { margin: 0; }
   #page-host > #settings-modal.as-page #pfv .lib-attn { margin: 2px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--amber); }
   #page-host > #settings-modal.as-page #pfv .lib-chip { margin-left: 6px; vertical-align: 1px; font-family: var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .lib-tok { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 0 22px; }

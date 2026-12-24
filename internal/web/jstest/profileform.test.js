@@ -698,10 +698,14 @@ test("pfBoxReasons: each kind of box-only item gives its word, in the fixed orde
   assert.deepStrictEqual(pfBoxReasons({ egress_open: true }), ["websites"]);
   assert.deepStrictEqual(pfBoxReasons({ clone_of: "/srv/repo" }), ["a private copy"]);
   assert.deepStrictEqual(pfBoxReasons({ box_only: true }), ["box-only options"]);
-  // The Library block's picks (Task 22: the phone's Library block follows the Tokens pattern; the word comes last).
-  assert.deepStrictEqual(pfBoxReasons({ library: [{ kind: "skill", name: "pre-flight" }] }), ["library entries"]);
-  assert.deepStrictEqual(pfBoxReasons({ library: [] }), []);
-  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"], box_only: true, library: [{ kind: "mcp", name: "grafana" }] }), ["credentials", "box-only options", "library entries"]);
+  // Library picks are no reason for a box (#485): skills load on Host, and the other kinds wait for a box session.
+  assert.deepStrictEqual(pfBoxReasons({ library: [{ kind: "skill", name: "pre-flight" }, { kind: "mcp", name: "grafana" }] }), []);
+  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"], box_only: true, library: [{ kind: "mcp", name: "grafana" }] }), ["credentials", "box-only options"]);
+  for (const kind of ["mcp", "skill", "plugin", "folder", "tool"]) {
+    const d = { runtime: "host", library: [{ kind, name: "x" }] };
+    assert.deepStrictEqual(pfAutoBox(d), { doc: d, moved: false }, kind);
+    assert.deepStrictEqual(pfAutoBox({ library: [{ kind, name: "x" }] }), { doc: { library: [{ kind, name: "x" }] }, moved: false }, kind + ", tier unset");
+  }
   // Empty lists, false switches and blank strings hold nothing.
   assert.deepStrictEqual(pfBoxReasons({ aws_connections: [], tokens: [], context_paths: [], egress_allow: [], egress_open: false, clone_of: " ", box_only: false }), []);
   // Everything at once: one word per kind, once, in the spec's order whatever the key order is.
