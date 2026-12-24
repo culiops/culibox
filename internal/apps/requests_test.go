@@ -1437,6 +1437,53 @@ func TestResignBackAndForth(t *testing.T) {
 	}
 }
 
+// An approval of the role made for the app does not go back to a sign-in that
+// was only tried, or tried and dropped, and never approved.
+func TestResignBackOnlyToWhatWasApproved(t *testing.T) {
+	for name, before := range map[string]func(t *testing.T, r *rig){
+		"only ever a trial": func(t *testing.T, r *rig) { r.turnOn(t, permission.Term90Days) },
+		"approved, then another role only tried": func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			r.signsAs(otherRole)
+			r.tick(t)
+			r.confirm(t)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			before(t, r)
+			in, err := r.st.FindInstance("proj", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := r.svc.cfg.Signer
+			r.svc.cfg.Signer = r.premade()
+			if err := r.svc.Resign("prod", "web", "test"); err != nil {
+				t.Fatal(err)
+			}
+			r.approve(t, in)
+			role := r.latest(t, in.ID)
+			if role.State != permission.Approved || role.Power.Targets[0].Identity != appRole {
+				t.Fatalf("record %+v", role)
+			}
+			r.svc.cfg.Signer = own
+			if err := r.svc.Resign("prod", "web", "test"); err != nil {
+				t.Fatal(err)
+			}
+			if q := r.latest(t, in.ID); q.ID != role.ID {
+				t.Errorf("carried to %+v", q.Power.Targets[0])
+			}
+			if ok, _ := r.gate()(r.get(t, in.ID)); ok {
+				t.Error("the gate is open")
+			}
+			r.tick(t)
+			if q := r.latest(t, in.ID); q.State != permission.Void || r.get(t, in.ID).Paused != PausedNeedReconfirm {
+				t.Errorf("record %q, paused %q; want the person asked", q.State, r.get(t, in.ID).Paused)
+			}
+		})
+	}
+}
+
 // What AWS narrowed never goes back to the whole permission set by a new way of
 // signing, with this permission set or another.
 func TestResignNeverWidens(t *testing.T) {
