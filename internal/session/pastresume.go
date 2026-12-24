@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
@@ -105,7 +106,35 @@ func (m *Manager) resumeByForm(it pastItem, form PastChoice, actor string) (*Ses
 	if spec.Runtime == config.RuntimeHost {
 		spec.HostDropsAck, spec.HostOwnLogin = form.HostDropsAck, slices.Clone(form.HostOwnLogin)
 	}
-	return m.spawnResume(spec, resumePlan{Must: true, From: it.entry.Place})
+	s, err := m.spawnResume(spec, resumePlan{Must: true, From: it.entry.Place})
+	if err != nil {
+		return nil, err
+	}
+	for _, old := range m.endedRows(it, s) {
+		m.replaceRow(old, s, actor)
+	}
+	return s, nil
+}
+
+// endedRows is the rows of ended sessions that were on the conversation of it, which
+// s goes on with now: a Restart of one can only be refused. A box can name any
+// conversation of its place, so when the host knows whose it is, the rows that only
+// say so stay.
+func (m *Manager) endedRows(it pastItem, s *Session) []*Session {
+	hosts := it.known && !it.entry.Reported
+	var out []*Session
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, o := range m.sessions {
+		o.mu.Lock()
+		sid := o.lastConversationLocked()
+		if o != s && o.status == statusExited && !o.restarting && o.appOpen == nil && !o.Login && o.ParentID == "" &&
+			strings.EqualFold(sid, it.ID) && slices.Contains(it.places, o.place()) && (!hosts || o.vouched(sid)) {
+			out = append(out, o)
+		}
+		o.mu.Unlock()
+	}
+	return out
 }
 
 // pastProject reports whether name is a project now.

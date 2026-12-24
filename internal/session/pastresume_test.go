@@ -397,6 +397,66 @@ func TestHostFormProject(t *testing.T) {
 	}
 }
 
+// So it is from the form: the new session takes the place of its own ended row,
+// with what that one spent, and of no other.
+func TestFormReplacesTheRow(t *testing.T) {
+	tiers(t, func(t *testing.T, r *listRig) {
+		s := r.begin(t, "auto", givenID)
+		id := s.givenID
+		r.file(t, id, r.cwd, "", time.Now())
+		ends(t, s)
+		other := r.begin(t, "auto", givenID)
+		ends(t, other)
+		setSID(other, "cccc-1")             // it went on to another conversation
+		away := r.begin(t, "auto", givenID) // on the same id in another place
+		ends(t, away)
+		away.mu.Lock()
+		away.givenID, away.claudeSessionID, away.Account, away.transcriptKey = id, id, "work", "ba9876543210"
+		away.mu.Unlock()
+		s.mu.Lock()
+		s.claudeSessionIDs = []string{"dddd-1", id}
+		s.mu.Unlock()
+		r.l.fail = errors.New("no such program")
+		if _, err := r.again(t, s.place(), id, &PastChoice{HostDropsAck: true}); err == nil {
+			t.Fatal("started")
+		}
+		r.l.fail = nil
+		if got := r.m.List(); len(got) != 3 {
+			t.Fatalf("a refused start took a row: %+v", got)
+		}
+		ns := r.goesOn(t, s.place(), id, &PastChoice{HostDropsAck: true})
+		var ids []string
+		for _, i := range r.m.List() {
+			ids = append(ids, i.ID)
+		}
+		slices.Sort(ids)
+		want := []string{other.ID, away.ID, ns.ID}
+		slices.Sort(want)
+		if !slices.Equal(ids, want) {
+			t.Fatalf("listed %v, want %v", ids, want)
+		}
+		ns.mu.Lock()
+		defer ns.mu.Unlock()
+		if !slices.Contains(ns.claudeSessionIDs, "dddd-1") {
+			t.Fatalf("conversations %v", ns.claudeSessionIDs)
+		}
+	})
+}
+
+// A box can say that it is on any conversation of its place: its row stays when
+// the host knows whose that one is.
+func TestFormKeepsARowThatOnlySaysSo(t *testing.T) {
+	r := newListRig(t, config.RuntimeBox)
+	p, id := r.ran(t, "auto")
+	liar := r.begin(t, "auto", givenID)
+	ends(t, liar)
+	setSID(liar, id)
+	r.goesOn(t, p, id, &PastChoice{})
+	if _, there := r.m.Get(liar.ID); !there {
+		t.Fatal("its row is gone")
+	}
+}
+
 // Its row in the sidebar is restarted: one row, not two.
 func TestRowInSidebarRestarts(t *testing.T) {
 	tiers(t, func(t *testing.T, r *listRig) {

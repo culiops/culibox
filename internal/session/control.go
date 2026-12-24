@@ -187,7 +187,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	}
 	s.restarting = true
 	name, sid, nameAuto := s.name, s.lastConversationLocked(), !s.nameGiven
-	wasStopped, parent := s.stopped, s.ParentID
+	parent := s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
 	} else if unlink {
@@ -196,7 +196,6 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 		// (handbackEligible skips any session that has a parent).
 		parent = ""
 	}
-	oldIDs, oldComplete := slices.Clone(s.claudeSessionIDs), s.costComplete
 	s.mu.Unlock()
 
 	// Always explicit: "" would fall back to the profile's CURRENT account, and
@@ -268,6 +267,14 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 		s.mu.Unlock()
 		return nil, carried{}, err
 	}
+	return ns, m.replaceRow(s, ns, actor), nil
+}
+
+// replaceRow ends the row of ended session s, whose conversation ns goes on with.
+func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
+	s.mu.Lock()
+	oldIDs, oldComplete, wasStopped := slices.Clone(s.claudeSessionIDs), s.costComplete, s.stopped
+	s.mu.Unlock()
 	// The replacement is a new session that resumes the old conversation: its
 	// cost is everything the old one spent plus its own.
 	ns.inheritConversations(oldIDs, oldComplete)
@@ -281,20 +288,19 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	sc := m.sidecar
 	m.mu.Unlock()
 	if sc != nil {
-		sc.remove(id)
+		sc.remove(s.ID)
 	}
-	var kids carried
 	if wasStopped {
-		kids = m.carryShellsTo(id, ns.ID, actor)
+		kids = m.carryShellsTo(s.ID, ns.ID, actor)
 	}
 	m.mu.Lock()
 	backend := m.backend
 	m.mu.Unlock()
 	if backend != nil {
-		_ = backend.Kill(id) // idempotent: the pidfile + socket of an agent that already exited
+		_ = backend.Kill(s.ID) // idempotent: the pidfile + socket of an agent that already exited
 	}
-	m.removeSession(id, s)
-	return ns, kids, nil
+	m.removeSession(s.ID, s)
+	return kids
 }
 
 // restartBlockedLocked is ErrParentStopped's text when s is a stopped shell
