@@ -186,6 +186,31 @@ func TestDescribeMasksTokenShapedFreeText(t *testing.T) {
 	}
 }
 
+// A credential of an app's own role says that nobody signed in for it, and names the
+// certificate, which is what CloudTrail calls the session. No other row says so.
+func TestDescribeUnattended(t *testing.T) {
+	s := newSeeder(t)
+	const serial = "4a0b0c0d0e0f00112233445566778899"
+	for i, r := range []broker.Row{
+		{RoleARN: "arn:aws:iam::123456789012:role/agentbox-app-fixture-0a0a0a0a-01020304", Outcome: broker.OutcomeMinted, SourceIdentity: serial, Mode: broker.ModeUnattended},
+		{RoleARN: "arn:aws:iam::123456789012:role/agentbox-app-fixture-0a0a0a0a-01020304", Outcome: broker.OutcomeDeniedApproval, Mode: broker.ModeUnattended},
+		{RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted, SourceIdentity: "agentbox-s1"},
+	} {
+		r.Time, r.SessionID, r.AccountID, r.Entry = time.Unix(int64(1_800_000_001+i), 0), "s1", "123456789012", "main"
+		if err := s.b.Record(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != 3 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	const what = "aws main · role agentbox-app-fixture-0a0a0a0a-01020304 · without a sign-in"
+	if p.Events[2].What != what+" · certificate "+serial || p.Events[1].What != what || p.Events[0].What != "aws main · role reader" {
+		t.Fatalf("events %+v", p.Events)
+	}
+}
+
 // An sso_direct row says so; a refused one counts as refused.
 func TestDescribeSSODirect(t *testing.T) {
 	s := newSeeder(t)

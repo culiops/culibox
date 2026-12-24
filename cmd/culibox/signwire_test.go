@@ -427,7 +427,7 @@ func TestNoFallback(t *testing.T) {
 		}, []string{"The trust anchor is another one", "Press Fix or Turn off"}, 0},
 		"it is off, and the record is not changed": {func(o *ownRig) {
 			o.state(func(m map[string]any) { m["phase"] = "off" })
-		}, nil, 0},
+		}, []string{apps.ReasonSigningChanged}, 0}, // a confirm gives it the person's sign-in
 		"the app is not covered": {func(o *ownRig) {
 			o.state(func(m map[string]any) { m["applied"].([]any)[0].(map[string]any)["app"] = "other" })
 		}, []string{"does not cover this app", "apply the updated file", "Turn off"}, 0},
