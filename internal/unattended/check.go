@@ -331,22 +331,30 @@ func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 			return failed(StepWindows, "A write window through %s can still change this: its write role %s has no policy that forbids it. %s", w.conn, w.arn, fix)
 		}
 		goods = append(goods, good)
-		limited := false
-		for _, p := range w.policies {
-			arn, ok := awsprobe.BoundaryRequiredARN([]string{p.Doc})
-			if !ok {
-				continue
-			}
-			keep[arn] = slices.Clip(keep[arn]) // seen, if nothing more
-			// The policy that limits new roles has to be one that keeps itself
-			// attached, and the boundary has to keep that same one.
-			if w.allowIAM && slices.Contains(good, p.ARN) {
-				keep[arn], required[arn], limited = append(keep[arn], []string{p.ARN}), true, true
+		docs := make([]string, len(w.policies))
+		for i, p := range w.policies {
+			docs[i] = p.Doc
+			if arn, ok := awsprobe.BoundaryRequiredARN(docs[i : i+1]); ok {
+				if _, seen := keep[arn]; !seen {
+					keep[arn] = nil
+				}
 			}
 		}
-		if w.allowIAM && !limited {
+		if !w.allowIAM {
+			continue
+		}
+		// A window that makes roles acts through them too. One policy has to
+		// keep the trust and limit those roles, and the boundary has to keep
+		// that same policy.
+		var limit []string
+		arn, ok := awsprobe.BoundaryRequiredARN(docs)
+		if ok {
+			limit, _, _ = BoundaryRequired(w.policies, good, arn)
+		}
+		if len(limit) == 0 {
 			return failed(StepWindows, "%s lets agents change IAM, but no policy that stays on its write role %s limits the roles they make. %s", capital(w.conn), w.arn, applyAgentRole)
 		}
+		keep[arn], required[arn] = append(keep[arn], limit), true
 	}
 	if len(goods) == 0 {
 		// Nothing can write, but an earlier workload may be left. The boundary
