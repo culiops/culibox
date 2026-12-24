@@ -152,3 +152,35 @@ func TestStageRefusesBeforeGit(t *testing.T) {
 		})
 	}
 }
+
+// The same through a real git: a listing that is wrong on the first of many files
+// ends the read there, with nothing after it written.
+func TestStageStopsAtTheFirstWrongFile(t *testing.T) {
+	fx := newFixture(t, "main")
+	for i := range 40 {
+		fx.write(fmt.Sprintf("s/%02d.bin", i), strings.Repeat(string(rune('a'+i%26)), 200<<10), 0o644)
+	}
+	fx.commit("one")
+	r := &fetchRun{g: clone.ExecGit{Bin: "git", OwnGroup: true}, env: os.Environ(), repo: fx.dir, lim: DefaultLimits()}
+	tree, err := r.lsTree(context.Background(), "HEAD")
+	if err != nil || len(tree) != 40 {
+		t.Fatalf("lsTree = %d, %v", len(tree), err)
+	}
+	stage := func() (string, error) {
+		dir := t.TempDir()
+		return dir, r.stage(context.Background(), dir, []skillDir{{dir: "s", name: "s", files: tree}})
+	}
+	if dir, err := stage(); err != nil {
+		t.Fatal(err)
+	} else if got, _ := os.ReadDir(filepath.Join(dir, "s")); len(got) != 40 {
+		t.Fatalf("%d files, want 40", len(got))
+	}
+	tree[0].size--
+	dir, err := stage()
+	if err == nil || !strings.Contains(err.Error(), tree[0].path) {
+		t.Fatalf("stage = %v, want an error that names %s", err, tree[0].path)
+	}
+	if got, _ := os.ReadDir(filepath.Join(dir, "s")); len(got) != 0 {
+		t.Errorf("%d files were written after the wrong one", len(got))
+	}
+}

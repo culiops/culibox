@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -403,7 +404,7 @@ func TestCreateAttachedProgramThatEndsAtOnce(t *testing.T) {
 		says []string
 	}{
 		// 127 from dash and a newer bash, 126 from the bash 3.2 that is sh on macOS (CI, #478).
-		{"missing program", []string{"/nonexistent/culibox-no-such-shell"}, []string{"/nonexistent/culibox-no-such-shell", "exit status 12"}},
+		{"missing program", []string{"/nonexistent/culibox-no-such-shell"}, []string{"/nonexistent/culibox-no-such-shell", "exit status 12[67]"}},
 		{"ends at once", []string{"sh", "-c", "echo LAST WORDS; exit 3"}, []string{"LAST WORDS\r\n", "exit status 3"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -411,7 +412,10 @@ func TestCreateAttachedProgramThatEndsAtOnce(t *testing.T) {
 			for range 10 { // the program can end before or after the first look at it
 				s := createAttached(t, a, "sh-1", "", c.argv, os.Environ(), 24, 80)
 				for _, w := range c.says {
-					s.wants(w)
+					re := regexp.MustCompile(w)
+					if !s.until(10*time.Second, re.MatchString) {
+						t.Fatalf("no %q in the terminal's output %q", w, s.got)
+					}
 				}
 				s.clientEnds()
 				if a.InnerAlive("sh-1") {
