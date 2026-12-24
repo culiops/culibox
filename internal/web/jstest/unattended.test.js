@@ -73,7 +73,7 @@ test("a state that could not be read is said, and one that is not there is not",
 test("off: what it is for, Set up, and the sentence that is always there", () => {
   const v = U.unattDialog(open(off()));
   assert.strictEqual(v.title, 'Run apps on "sandbox" without a sign-in');
-  assert.strictEqual(v.next, "Press Set up to get the file for AWS.");
+  assert.strictEqual(v.next, "Press Set up to get the file for AWS. You get a Terraform file to apply once, with your own rights in that account.");
   assert.deepStrictEqual(v.apps, [{ name: "1cost in web", actions: "ce:GetCostAndUsage, ce:GetTags", note: "", isNew: false }]);
   assert.deepStrictEqual(v.buttons, [{ id: "start", label: "Set up", primary: true, off: false, why: "" }]);
   assert.strictEqual(v.file, null);
@@ -130,7 +130,7 @@ test("with the setting off there is no file: nothing can be checked, only turned
 });
 
 test("on, and what AWS has is not what was turned on: Turn on accepts it, and one line says why it is there", () => {
-  const LINE = "This differs from what you turned on. Press Turn on to accept it as it is now. Otherwise the weekly check may stop the apps.";
+  const LINE = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check stops the apps until you do.";
   const v = on({ apps: view().apps.map((a) => ({ ...a, covered: true })) });
   const st = open(v, { report: passed({ changed: true }) });
   assert.strictEqual(U.unattDialog(st).changed, LINE);
@@ -335,6 +335,33 @@ test("a Turn on that was not finished is not drawn as one to wait for: Check, th
   assert.ok(ready.buttons.every((b) => !b.off));
   assert.deepStrictEqual(U.unattOnBody(st), { digest: "d1", accept_unpinned: [] });
   assert.deepStrictEqual(U.unattRow(v).details, [next]);
+});
+
+test("a check that passed leaves one step, and the first line says it", () => {
+  const FINISH = "The check passed. Press Turn on to finish.";
+  const next = (v, report) => U.unattDialog(open(v, { report })).next;
+  assert.strictEqual(next(view(), passed()), FINISH);
+  assert.strictEqual(next(broken(), passed()), FINISH);
+  assert.strictEqual(next(view(), null), view().next);
+  assert.strictEqual(next(view(), failed("anchor", "There is no trust anchor.")), view().next);
+  assert.strictEqual(next(on({ next: "Apply the current file, then press Check and Turn on." }), passed({ changed: true })), FINISH);
+  assert.strictEqual(next(on(), passed({ changed: true })), "", "what differs has its own line");
+  assert.strictEqual(next(on(), passed({ changed: false })), "", "on, and as it was: nothing to press");
+});
+
+test("before Set up the dialog says what comes; not where it cannot be pressed", () => {
+  const FILE = "You get a Terraform file to apply once, with your own rights in that account.";
+  assert.strictEqual(U.unattDialog(open(off())).next, "Press Set up to get the file for AWS. " + FILE);
+  for (const v of [off({ apps: [] }), off({ enabled: false }), off({ right_kind: false }), view()]) assert.ok(!U.unattDialog(open(v)).next.includes(FILE));
+});
+
+test("a check that failed while it is on says what that means for the apps", () => {
+  const GO = "This check did not pass. The apps go on for now";
+  const doubt = (v, report) => U.unattDialog(open(v, { report })).doubt;
+  assert.strictEqual(doubt(on(), failed("anchor", "There is no trust anchor.")), GO + "; if it is still so at the weekly check, they stop.");
+  assert.strictEqual(doubt(on(), failed("sign_in", "CuliBox could not read AWS through this connection.")), GO + ".", "the weekly check could not read AWS either, and stops nothing for that");
+  assert.strictEqual(doubt(on({ next: "Apply the current file, then press Check and Turn on." }), failed("roles", "AWS has no role for 1cost.")), GO + ".", "the applied file is as good for the weekly check");
+  for (const [v, r] of [[on(), null], [on(), passed()], [view(), failed("anchor", "x")], [broken(), failed("anchor", "x")]]) assert.strictEqual(doubt(v, r), "");
 });
 
 test("apps that are left out because their project is gone are named", () => {

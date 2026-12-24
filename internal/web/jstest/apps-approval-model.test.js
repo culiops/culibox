@@ -59,6 +59,26 @@ test("the count is of different reads; one is a thing; two accounts are both nam
     'May read 2 things in accounts "sandbox" and "prod", until 24 Mar 2027');
 });
 
+widths("an app whose runs AWS does not limit says so beside what it may read", (o) => {
+  const text = (targets) => line(model(card({ approval: approval({ targets }) }), o), "approval").text;
+  for (const narrowed_by of ["not_narrowed", "", undefined, "something_new"]) {
+    assert.strictEqual(text([target({ connection: "sso-full", narrowed_by })]), 'May read 5 things in account "sso-full", but its runs are not limited to them, until 24 Mar 2027', String(narrowed_by));
+  }
+  assert.strictEqual(text([target(), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs on "own" are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "not_narrowed" }), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "premade_role" })]), 'May read 5 things in account "sandbox", until 24 Mar 2027');
+});
+
+test("See: an approval that was taken over from an older CuliBox names the day its days count from, not a day it was approved", () => {
+  const said = (over) => M.appsSeeList(approval(Object.assign({ approved_where: "an older CuliBox", approved_at: "2026-12-21T05:00:00+07:00" }, over))).approved;
+  assert.strictEqual(said(), "Approved in an older CuliBox. Its 90 days count from 21 Dec 2026.");
+  assert.strictEqual(said({ term: "until_stopped" }), "Approved in an older CuliBox.");
+  // The very words of the server.
+  assert.match(fs.readFileSync(path.join(__dirname, "../../apps/requests.go"), "utf8"), /const where = "an older CuliBox"/);
+});
+
 test("an app that reads websites only names those", () => {
   const l = line(model(card({ approval: approval({ targets: [], paid: [], hosts: ["api.example.net"] }) })), "approval");
   assert.strictEqual(l.text, "May reach 1 website, until 24 Mar 2027");

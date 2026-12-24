@@ -360,6 +360,7 @@ function unattKids(st, v) {
   const p = (cls, text) => { const e = unattMk("p", cls + " t-sm", text); kids.push(e); return e; };
   if (v.wait) p("unatt-wait muted", v.wait).setAttribute("role", "status");
   if (v.state) p("unatt-state" + (v.tone ? " is-" + v.tone : ""), v.state);
+  if (v.doubt) p("unatt-warn", v.doubt);
   if (v.broken) p("unatt-broken", v.broken);
   for (const w of v.warnings) p("unatt-warn", w);
   if (v.next) p("unatt-next", v.next);

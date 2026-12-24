@@ -63,6 +63,15 @@ test("the confirm names the sign-in of the record and the one of now, in the ser
   assert.deepStrictEqual(M.appsEnView(plain).changed, []);
 });
 
+test("the confirm says when a new trial follows", () => {
+  const note = (over, mode) => { const st = fresh({ mode: mode || "reconfirm" }); round(st, reply(Object.assign({ power_digest: "d1", existing: true, enabled: true, keeps_approval: false }, over))); return M.appsEnView(st).note; };
+  assert.strictEqual(note(), "It needs a new trial after this, and your approval of what it did.");
+  assert.strictEqual(note({ keeps_approval: true }), "");
+  assert.strictEqual(note({ power_digest: "" }), "", "not worked out");
+  assert.strictEqual(note({ keeps_approval: undefined }), "", "an older server does not say");
+  assert.notStrictEqual(note({}, "enable"), M.APPS_EN_NEW_TRIAL);
+});
+
 // ---- asking and binding ----------------------------------------------------------------------------------------------------------------
 
 test("the first preview asks with no pick and no tick: a full-access box is never pre-ticked", () => {
