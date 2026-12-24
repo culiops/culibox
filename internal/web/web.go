@@ -205,6 +205,12 @@ type Server struct {
 	// store, answers every apps endpoint with "apps unavailable".
 	Apps *AppsEngine
 
+	// Unattended sets up that a connection's apps run without a sign-in, behind
+	// /api/unattended/{connection}. The routes exist also while the setting is
+	// off: what is on must be visible and can be turned off. Nil → no routes.
+	// Never a typed nil.
+	Unattended UnattendedService
+
 	// Library is the CuliBox Library behind /api/library. Nil → no library
 	// routes. Never a typed nil.
 	Library LibraryService
@@ -468,6 +474,10 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/came-home", s.handleCameHomeCounts)
 	protected.HandleFunc("/api/apps", s.handleAppsCatalog)
 	protected.HandleFunc("/api/projects/", s.handleProjectApps)
+	if s.Unattended != nil {
+		protected.HandleFunc(unattendedPath, s.handleUnattended)
+		protected.HandleFunc(unattendedListPath, s.handleUnattendedList)
+	}
 	if s.Library != nil {
 		protected.HandleFunc("/api/library", s.handleLibrary)
 		protected.HandleFunc("/api/library/", s.handleLibrarySub)

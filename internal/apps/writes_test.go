@@ -1217,6 +1217,9 @@ func TestAWriteIsNoApprovalOfARun(t *testing.T) {
 			if err := a.Check(ap, target, w.clock()); !errors.Is(err, permission.ErrNotApproved) {
 				t.Errorf("Check of a %s write, trial %v: %v", r.State, trial, err)
 			}
+			if err := w.svc.BeforeStep(ap); !errors.Is(err, permission.ErrNotApproved) {
+				t.Errorf("BeforeStep for a %s write, trial %v: %v", r.State, trial, err)
+			}
 		}
 		if n, err := a.Narrowing(r.ID, target.Connection); n != "" || !errors.Is(err, permission.ErrNotApproved) {
 			t.Errorf("Narrowing of a %s write: %q, %v", r.State, n, err)

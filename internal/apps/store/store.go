@@ -138,9 +138,9 @@ func Open(path string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("apps schema (permission requests): %w", err)
 	}
-	if err := s.addRunRequest(); err != nil {
+	if err := s.addColumns(); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("apps schema (the approval of a run): %w", err)
+		return nil, fmt.Errorf("apps schema (added columns): %w", err)
 	}
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
@@ -150,21 +150,31 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// addRunRequest adds runs.request_id to a store that lacks it: every file made
-// so far, and a new one, since schemaV1 stays as it shipped. An earlier CuliBox
-// names the columns it writes, so it goes on with the file, and its runs have
-// the default "". A file without the runs table is checkColumns' to refuse.
-func (s *Store) addRunRequest() error {
+// addedColumns are the columns that came after schemaV1 shipped, which stays as it
+// was. An earlier CuliBox names the columns it writes, so it goes on with the
+// file, and its rows have the default "".
+var addedColumns = []struct{ table, column string }{
+	{"runs", "request_id"}, // the permission record the run was claimed under
+	{"steps", "no_limit"},  // JSON NoLimit; '' = none
+}
+
+// addColumns adds addedColumns to a store that lacks them: every file made so
+// far, and a new one. A file without the table is checkColumns' to refuse.
+func (s *Store) addColumns() error {
 	return s.tx(func(tx *sql.Tx) error {
-		var table, col int
-		if err := tx.QueryRow(`SELECT count(*), coalesce(sum(name = 'request_id'), 0) FROM pragma_table_info('runs')`).Scan(&table, &col); err != nil {
-			return err
+		for _, c := range addedColumns {
+			var table, col int
+			if err := tx.QueryRow(`SELECT count(*), coalesce(sum(name = ?), 0) FROM pragma_table_info(?)`, c.column, c.table).Scan(&table, &col); err != nil {
+				return err
+			}
+			if table == 0 || col > 0 {
+				continue
+			}
+			if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
 		}
-		if table == 0 || col > 0 {
-			return nil
-		}
-		_, err := tx.Exec(`ALTER TABLE runs ADD COLUMN request_id TEXT NOT NULL DEFAULT ''`)
-		return err
+		return nil
 	})
 }
 
@@ -1048,9 +1058,9 @@ func chargeOrphans(tx *sql.Tx, now time.Time) ([]string, error) {
 // ---- steps ----
 
 // Step is one attempt of one step of a run. NotNarrowed is true only when the
-// step had AWS credentials that could not be limited (sso_direct); steps with
-// narrowed credentials and steps without AWS leave it false. The zero value
-// matches the column default (narrowed = 1).
+// step got AWS credentials that were not limited to its actions (sso_direct), and
+// while it runs when it may get such; one that got limited credentials or none
+// leaves it false. The zero value matches the column default (narrowed = 1).
 type Step struct {
 	RunID, Step    string
 	Attempt        int
@@ -1060,6 +1070,7 @@ type Step struct {
 	CostUSD        float64
 	PaidRequests   int
 	NotNarrowed    bool
+	NoLimit        NoLimit
 	StartedAt      time.Time
 	EndedAt        time.Time
 	// PaidCaps is what the step may be charged (R14), written with the row
@@ -1073,6 +1084,32 @@ type Step struct {
 	// credentials are the broker rows of its steps' principals (F1 review
 	// m4). UpdateStep never writes it.
 	Principal string
+}
+
+// NoLimit is why a step got no credential of Connection: its approval says that
+// AWS limits it, and AWS did not. The broker's own words of it, never a text
+// of the step. The zero value is none.
+type NoLimit struct {
+	Connection string `json:"connection"`
+	Code       string `json:"code"`           // AWS's error code, or one of CuliBox
+	Lost       bool   `json:"lost,omitempty"` // AWS does not allow it
+}
+
+func noLimitText(n NoLimit) (string, error) {
+	if n == (NoLimit{}) {
+		return "", nil
+	}
+	b, err := json.Marshal(n)
+	return string(b), err
+}
+
+// noLimitOf reads none from a text that cannot be read (a hand edit).
+func noLimitOf(text string) NoLimit {
+	var n NoLimit
+	if text == "" || json.Unmarshal([]byte(text), &n) != nil {
+		return NoLimit{}
+	}
+	return n
 }
 
 // PaidCaps is what a code step started with of each paid source, and whether
@@ -1096,7 +1133,7 @@ type Charge struct {
 	USD      float64
 }
 
-const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps, principal`
+const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps, principal, no_limit`
 
 func capsText(c *PaidCaps) (string, error) {
 	if c == nil {
@@ -1123,10 +1160,14 @@ func (s *Store) InsertStep(st Step) error {
 	if err != nil {
 		return err
 	}
+	noLimit, err := noLimitText(st.NoLimit)
+	if err != nil {
+		return err
+	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
-			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps, st.Principal)
+			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps, st.Principal, noLimit)
 		return err
 	}))
 }
@@ -1168,13 +1209,17 @@ func (s *Store) ChargeStep(runID, step string, attempt int, instanceID, month st
 }
 
 // UpdateStep rewrites the mutable fields of the step attempt named by its key:
-// state, class, reason, session, cost, paid requests, started, ended. ErrNotFound
-// for an unknown key.
+// state, class, reason, session, cost, paid requests, NotNarrowed, NoLimit,
+// started, ended. ErrNotFound for an unknown key.
 func (s *Store) UpdateStep(st Step) error {
+	noLimit, err := noLimitText(st.NoLimit)
+	if err != nil {
+		return err
+	}
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE steps SET state=?, class=?, reason=?, agent_session_id=?, cost_usd=?, paid_requests=?,
-  started_at=?, ended_at=? WHERE run_id=? AND step=? AND attempt=?`,
-			st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD, st.PaidRequests,
+  narrowed=?, no_limit=?, started_at=?, ended_at=? WHERE run_id=? AND step=? AND attempt=?`,
+			st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD, st.PaidRequests, b2i(!st.NotNarrowed), noLimit,
 			toUnix(st.StartedAt), toUnix(st.EndedAt), st.RunID, st.Step, st.Attempt)
 		if err != nil {
 			return err
@@ -1195,18 +1240,44 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 		var st Step
 		var narrowed int
 		var started, ended sql.NullInt64
-		var caps string
+		var caps, noLimit string
 		if err := rows.Scan(&st.RunID, &st.Step, &st.Attempt, &st.State, &st.Class, &st.Reason, &st.AgentSessionID,
-			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps, &st.Principal); err != nil {
+			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps, &st.Principal, &noLimit); err != nil {
 			return nil, err
 		}
 		// Caps that cannot be read (a hand edit) are unknown, not an error:
 		// the run's other steps stay readable; the boot sweep reads the
 		// column itself.
 		st.PaidCaps, _ = capsOf(caps)
-		st.NotNarrowed = narrowed == 0
+		st.NotNarrowed, st.NoLimit = narrowed == 0, noLimitOf(noLimit)
 		st.StartedAt, st.EndedAt = fromUnix(started), fromUnix(ended)
 		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// NoLimits are the marks of the newest run that was claimed under permission
+// record requestID, in the order of its steps. A skipped slot is claimed under
+// none.
+func (s *Store) NoLimits(requestID string) ([]NoLimit, error) {
+	if requestID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT no_limit FROM steps WHERE no_limit <> '' AND
+  run_id = (SELECT id FROM runs WHERE request_id = ? ORDER BY rowid DESC LIMIT 1) ORDER BY rowid`, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NoLimit
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		if n := noLimitOf(text); n != (NoLimit{}) {
+			out = append(out, n)
+		}
 	}
 	return out, rows.Err()
 }

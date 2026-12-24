@@ -38,7 +38,7 @@ func TestAppsAckFingerprint(t *testing.T) {
 	}
 	// Credentials acknowledges again while the dialog is open.
 	set("dg2")
-	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+shown.NeedsHash+`","acked":{"sso":"dg1"}}`)
+	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"power_digest":"`+shown.PowerDigest+`","needs_hash":"`+shown.NeedsHash+`","acked":{"sso":"dg1"}}`)
 	if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
 		t.Fatalf("confirm of the dg1 preview: %d %s", w.Code, w.Body)
 	}
@@ -48,7 +48,7 @@ func TestAppsAckFingerprint(t *testing.T) {
 		t.Fatalf("the dg1 tick on dg2: %+v", s)
 	}
 	// A hand-made enable with the old fingerprint: confirmed unticked.
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+again.NeedsHash+`","acked":{"sso":"dg1"}}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"power_digest":"`+again.PowerDigest+`","needs_hash":"`+again.NeedsHash+`","acked":{"sso":"dg1"}}`); w.Code != 200 {
 		t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
 	in, _ := g.st.FindInstance("proj", "fixture")

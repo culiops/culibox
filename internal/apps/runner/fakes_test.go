@@ -248,6 +248,16 @@ func (f *fakeBroker) EndStep(id string) {
 	delete(f.live, id)
 }
 
+// Refused: the fake's principals are never refused.
+func (f *fakeBroker) Refused(string) error { return nil }
+
+// NotLimited: the fake's principals get what their connections give by themselves.
+func (f *fakeBroker) NotLimited(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.live[id].AWS, func(a StepAWS) bool { return !a.Narrowed })
+}
+
 // SignedOut: the fake's principals are never signed out.
 func (f *fakeBroker) SignedOut(string) []string { return nil }
 

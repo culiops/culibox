@@ -44,6 +44,9 @@ const (
 	// ActionPermissionNarrowed is AWS limiting an SSO connection to the app's
 	// reads for the first time.
 	ActionPermissionNarrowed = "app_permission_narrowed"
+	// ActionPermissionNotNarrowed is a person accepting that AWS does not limit
+	// that connection any more.
+	ActionPermissionNotNarrowed = "app_permission_not_narrowed"
 
 	// ReasonNotYet, ReasonSigningChanged and EndedWords are why an approval does
 	// not let the app run now.
@@ -56,6 +59,8 @@ const (
 	ReasonReplaced = "The approval was replaced while this run was going: the next run uses the new one"
 	// ReasonUnread: the store, or this record in it, cannot be read.
 	ReasonUnread = "The approval of this app could not be read, so nothing was allowed: the CuliBox log has the reason"
+	// ReasonRecordDamaged pauses an app whose record cannot be read.
+	ReasonRecordDamaged = "The approval of this app could not be read: look at what it may do and confirm it again"
 	// ReasonSigningUnknown: the account or the identity cannot be read now.
 	ReasonSigningUnknown = "How this app signs in to AWS cannot be read now: check its AWS connection"
 
@@ -214,6 +219,10 @@ func readLive(in store.Instance, project func(string) (needs.Project, error), sg
 	if err != nil {
 		return readNow{}, err
 	}
+	if ps, ok := sg.(projectSigner); ok { // the account and the identity of the same moment, and one read
+		ps.project = func(string) (needs.Project, error) { return p, nil }
+		sg = ps
+	}
 	r := readNow{res: res, same: same}
 	r.power, r.perr = PowerOf(m, res, sg, in.Project, in.App, prevPower(latest))
 	return r, nil
@@ -293,6 +302,11 @@ func isLive(r *permission.Request) bool {
 
 func isClosed(r *permission.Request) bool {
 	return r != nil && (r.State == permission.Ended || r.State == permission.Stopped)
+}
+
+// isTrialOf says whether the record is a trial of what the instance confirmed.
+func isTrialOf(in store.Instance, r *permission.Request) bool {
+	return r != nil && r.State == permission.Trial && r.NeedsHash == in.NeedsHash
 }
 
 // approvedNow says whether the instance holds an approval of what it confirmed.
@@ -427,26 +441,13 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 	if err != nil {
 		return err
 	}
-	switch in.Paused {
-	case "":
-	case PausedNeedReconfirm:
-		return ErrApproveReconfirm
-	default:
-		return ErrPaused
-	}
-	if !in.Enabled {
-		return ErrNoInstance
-	}
 	old, err := s.latest(in.ID)
 	if err != nil {
 		return err
 	}
 	now := s.cfg.Now()
-	switch {
-	case damaged(old) || old == nil || (old.State != permission.Approved && !isClosed(old)):
-		return permission.ErrNotApproved
-	case old.State == permission.Approved && !old.RenewDue(now):
-		return ErrRenewEarly
+	if err := renewable(in, old, now); err != nil {
+		return err
 	}
 	running, err := s.cfg.Store.RunningRuns()
 	if err != nil {
@@ -486,6 +487,233 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 	return err
 }
 
+// renewable is why the app, or its record, has nothing to renew now.
+func renewable(in store.Instance, old *permission.Request, now time.Time) error {
+	switch {
+	case in.Paused == PausedNeedReconfirm:
+		return ErrApproveReconfirm
+	case in.Paused != "":
+		return ErrPaused
+	case !in.Enabled:
+		return ErrNoInstance
+	case damaged(old) || old == nil || (old.State != permission.Approved && !isClosed(old)):
+		return permission.ErrNotApproved
+	case old.State == permission.Approved && !old.RenewDue(now):
+		return ErrRenewEarly
+	}
+	return nil
+}
+
+// RenewOffered says whether Renew would take a press on the card of in, with lv
+// read for it. It leaves out a run that is going (ErrRunning), which ends by
+// itself.
+func RenewOffered(in store.Instance, lv Live) bool {
+	old := lv.Request
+	if renewable(in, old, lv.Now) != nil || !approvedNow(in) || !sameTrial(in, old) || !sameText(lv.Hash, in.NeedsHash) || !lv.PowerKnown {
+		return false
+	}
+	ok, _ := covers(old, lv.Power)
+	return ok
+}
+
+// LostLimit is a connection that the app's record says AWS limits to the app's
+// reads, and that AWS did not limit in the last run, for a cause that stays until
+// a person does something (broker.NarrowingError.Lasting).
+type LostLimit struct {
+	Connection, Words string
+	RequestID         string // the record it was lost under
+	// Power is what the app would be allowed without that limit: its Digest,
+	// RequestID and the needs hash are what AcceptNotNarrowed must be called with.
+	// Offered is false when the press would be refused as the app is now (a run that
+	// is going left out, which ends by itself); there is no Power then.
+	Power   permission.Power
+	Offered bool
+}
+
+// LostLimit reads the lost limit of in, which has the live lv; ok is false when
+// there is none.
+func (s *Service) LostLimit(in store.Instance, lv Live) (l LostLimit, ok bool, err error) {
+	if r := lv.Request; r == nil || r.Usable(r.State == permission.Trial, lv.Now) != nil {
+		return LostLimit{}, false, nil // that is what is said then
+	}
+	lost, err := s.lostLimits(*lv.Request)
+	if err != nil || len(lost) == 0 {
+		return LostLimit{}, false, err
+	}
+	l = LostLimit{Connection: lost[0].Connection, Words: narrowingWords(lost[0]), RequestID: lv.Request.ID}
+	if !in.Enabled || in.Paused != "" || !letsRun(in, lv.Request, lv.Now) || !lv.PowerKnown || !sameText(lv.Hash, in.NeedsHash) {
+		return l, true, nil
+	}
+	if ok, _ := covers(lv.Request, lv.Power); ok {
+		l.Power, l.Offered = s.withoutLimit(in, lv.Power, l.Connection)
+	}
+	return l, true, nil
+}
+
+// lostLimits are the limits r counts on that its newest run did not get, for a
+// cause that stays. They come from the marks the broker's answer left on the steps,
+// never from a reason, which can hold any text of the app.
+func (s *Service) lostLimits(r permission.Request) ([]*broker.NarrowingError, error) {
+	marks, err := s.cfg.Store.NoLimits(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []*broker.NarrowingError
+	for _, m := range marks {
+		ne := &broker.NarrowingError{Connection: m.Connection, Code: m.Code, Lost: m.Lost}
+		if n, err := narrowingOf(r, m.Connection); err == nil && n == permission.PerTask && ne.Lasting() {
+			out = append(out, ne)
+		}
+	}
+	return out, nil
+}
+
+// letsRun says whether r lets the app run now: a held approval, or a trial of
+// what the instance confirmed.
+func letsRun(in store.Instance, r *permission.Request, now time.Time) bool {
+	return held(in, r, now) || r != nil && r.State == permission.Trial && r.NeedsHash == in.NeedsHash && r.Usable(true, now) == nil
+}
+
+// AcceptNotNarrowed gives the record requestID a successor that says of one
+// connection that AWS does not limit it to the app's reads any more: the only way
+// back from a narrowing (Approvals.Narrowed). What was on screen is a LostLimit,
+// and its digest says which connection. An approval keeps its trial, its dates and
+// all else. A trial starts anew: nothing is approved, and no trial run from before
+// the press can be. Refused: a record that is not in force
+// (permission.ErrNotApproved), anything else than what was on screen, also when the
+// newest run did not lose that limit (ErrRenewChanged), a run that is going
+// (ErrRunning), a pause (ErrPaused, ErrApproveReconfirm), an app that is off
+// (ErrNoInstance).
+func (s *Service) AcceptNotNarrowed(project, app, requestID string, shown Shown, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return err
+	}
+	switch {
+	case in.Paused == PausedNeedReconfirm:
+		return ErrApproveReconfirm
+	case in.Paused != "":
+		return ErrPaused
+	case !in.Enabled:
+		return ErrNoInstance
+	}
+	old, err := s.latest(in.ID)
+	if err != nil {
+		return err
+	}
+	now := s.cfg.Now()
+	if damaged(old) || !letsRun(in, old, now) {
+		return permission.ErrNotApproved
+	}
+	if !sameText(requestID, old.ID) || !sameText(shown.NeedsHash, in.NeedsHash) {
+		return ErrRenewChanged
+	}
+	running, err := s.cfg.Store.RunningRuns()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(running, func(r store.Run) bool { return r.InstanceID == in.ID }) {
+		return ErrRunning
+	}
+	lost, err := s.lostLimits(*old)
+	if err != nil {
+		return err
+	}
+	live, err := s.readLive(in, old)
+	if err != nil {
+		return err
+	}
+	if live.perr != nil {
+		return fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)
+	}
+	if ok, _ := covers(old, live.power); !ok || !live.same {
+		return ErrRenewChanged
+	}
+	for _, l := range lost {
+		pw, ok := s.withoutLimit(in, live.power, l.Connection)
+		if !ok || !sameText(shown.PowerDigest, pw.Digest()) {
+			continue
+		}
+		rep := store.Replacement{InstanceID: in.ID, LatestID: old.ID, Old: permission.Ended, Idle: true} // a run may have started since the look above
+		if old.State == permission.Trial {
+			rep.Old = permission.Void
+			if rep.Request, err = s.newTrial(in, in.NeedsHash, pw, old.Term); err != nil {
+				return err
+			}
+		} else {
+			rep.Request = *old
+			if rep.Request.ID, err = permission.NewID(); err != nil {
+				return err
+			}
+			rep.Request.Power, rep.Request.CreatedAt = pw, now
+			rep.Request.ApprovedAt, rep.Request.ApprovedBy, rep.Request.ApprovedWhere = now, actor, approvedHere
+		}
+		if err := s.recordRequest(ActionPermissionNotNarrowed, in, rep.Request, actor,
+			fmt.Sprintf("connection %q is not limited to the app's reads any more · after request %s", l.Connection, old.ID)); err != nil {
+			return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+		}
+		err = s.cfg.Store.ReplaceRequests([]store.Replacement{rep})
+		if errors.Is(err, store.ErrBusy) {
+			return ErrRunning
+		}
+		return err
+	}
+	return ErrRenewChanged
+}
+
+// AcceptedAfter says whether q is what AcceptNotNarrowed made of the record
+// requestID: the very next record, that allows the same, for the same sign-in, with
+// one limit less.
+func (s *Service) AcceptedAfter(q permission.Request, requestID string) bool {
+	list, err := s.cfg.Store.ListRequests(q.InstanceID, 0) // newest first
+	if err != nil {
+		return false
+	}
+	list = slices.DeleteFunc(list, func(r permission.Request) bool { return r.Mode != permission.Reusable })
+	at := slices.IndexFunc(list, func(r permission.Request) bool { return r.ID == q.ID })
+	if at < 0 || at+1 >= len(list) || !sameText(requestID, list[at+1].ID) {
+		return false
+	}
+	was := list[at+1]
+	if !(was.State == permission.Void && q.State == permission.Trial || was.State == permission.Ended && q.State == permission.Approved) {
+		return false
+	}
+	for i, t := range was.Power.Targets {
+		if t.NarrowedBy != permission.PerTask {
+			continue
+		}
+		pw := was.Power
+		pw.Targets = slices.Clone(pw.Targets)
+		pw.Targets[i].NarrowedBy = permission.NotNarrowed
+		if pw.Digest() == q.Power.Digest() {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutLimit is pw with connection not narrowed; false when pw does not say
+// that it is narrowed for each task, or when that is not something AWS did to a
+// credential that is not narrowed by itself: the signer, asked with no earlier
+// record, must name the same identity, not narrowed.
+func (s *Service) withoutLimit(in store.Instance, pw permission.Power, connection string) (permission.Power, bool) {
+	at := slices.IndexFunc(pw.Targets, func(t permission.Target) bool { return t.Connection == connection })
+	if at < 0 || pw.Targets[at].NarrowedBy != permission.PerTask {
+		return permission.Power{}, false
+	}
+	was := pw.Targets[at]
+	t, err := s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(was.Actions), nil)
+	if err != nil || t.NarrowedBy != permission.NotNarrowed || t.Provider != was.Provider || t.Connection != was.Connection ||
+		t.Account != was.Account || t.Identity != was.Identity {
+		return permission.Power{}, false
+	}
+	pw.Targets = slices.Clone(pw.Targets)
+	pw.Targets[at].NarrowedBy = permission.NotNarrowed
+	return pw, true
+}
+
 // Resign gives every app that uses connection a record of the same reads with
 // the way it signs in now, in one write for all of them: when one cannot be
 // written none changes, and the error names it. A trial stays a trial, with the
@@ -493,6 +721,14 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 // left alone, and so is one whose account or identity changed by itself
 // (resigned): the next Tick asks the person. why goes in the audit rows.
 func (s *Service) Resign(connection, actor, why string) error {
+	return s.ResignAs(s.cfg.Signer, connection, actor, why)
+}
+
+// ResignAs is Resign with the way of signing that sg says. While the way is
+// being changed the service's own signer has no answer, so that a Tick between
+// the change and this call does not take every approval for one of something
+// else and end it.
+func (s *Service) ResignAs(sg Signer, connection, actor, why string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list, err := s.cfg.Store.ListInstances()
@@ -519,11 +755,11 @@ func (s *Service) Resign(connection, actor, why string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		trial := old != nil && old.State == permission.Trial && old.NeedsHash == in.NeedsHash
+		trial := isTrialOf(in, old)
 		if damaged(old) || !(trial || held(in, old, now)) {
 			continue
 		}
-		pw, changed, err := s.resigned(in, old, connection)
+		pw, changed, err := s.resigned(sg, in, old, connection)
 		if errors.Is(err, ErrNoProject) {
 			continue // it cannot run, and nothing says how it signs in
 		}
@@ -567,13 +803,13 @@ func (s *Service) Resign(connection, actor, why string) error {
 	return err
 }
 
-// resigned is the power of r with the target of connection as it signs in now, and whether
+// resigned is the power of r with the target of connection as sg says it signs in now, and whether
 // that is another way of signing. It is only when the app starts to use the role
 // made for it, or goes back from it to who it signed in as before, or when what
 // is not narrowed becomes narrowed for the same identity. Another identity in
 // any other case, and per_task that would become not_narrowed, are no change: a
 // person has to look at those.
-func (s *Service) resigned(in store.Instance, r *permission.Request, connection string) (permission.Power, bool, error) {
+func (s *Service) resigned(sg Signer, in store.Instance, r *permission.Request, connection string) (permission.Power, bool, error) {
 	changed := false
 	p := r.Power
 	p.Targets = slices.Clone(p.Targets)
@@ -581,7 +817,7 @@ func (s *Service) resigned(in store.Instance, r *permission.Request, connection 
 		if old.Connection != connection {
 			continue
 		}
-		t, err := s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
+		t, err := sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
 		if err != nil {
 			return p, false, err
 		}
@@ -602,7 +838,7 @@ func (s *Service) resigned(in store.Instance, r *permission.Request, connection 
 				}
 				// Asked again beside the target it goes back to: the signer keeps
 				// a narrowing it finds there.
-				if t, err = s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), was); err != nil {
+				if t, err = sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), was); err != nil {
 					return p, false, err
 				}
 			}
@@ -682,7 +918,8 @@ func (s *Service) Tick(now time.Time) error {
 		if err != nil {
 			return err
 		}
-		return s.pauseIfChanged(in, false)
+		_, err = s.pauseIfChanged(in, false)
+		return err
 	}), s.tellWrites())
 	return errors.Join(errs...)
 }
@@ -726,14 +963,10 @@ func (s *Service) reconcileLocked(in store.Instance, now time.Time) error {
 			return s.closeRequest(in, *latest, permission.Stopped, "turned off in another CuliBox", now)
 		}
 		return nil
-	case damaged(latest) && (approved || isLive(latest)):
-		// Nothing says what was approved, so nothing is: the app is in trial.
-		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
-			return err
-		}
-		if err := s.recordRequest(ActionPermissionVoid, in, *latest, systemActor, "a new trial is needed"); err != nil {
-			return fmt.Errorf("apps: the approval is over, but the audit row could not be written: %w", err)
-		}
+	case damaged(latest):
+		// Nothing says what was approved, nor that AWS limited a credential, so a
+		// person has to look at what the app may do now.
+		return s.pauseLocked(in, latest, ReasonRecordDamaged, "its details cannot be read")
 	case in.Paused == PausedNeedReconfirm:
 		// The confirm makes the record. Only an approval that is gone is taken.
 		if isLive(latest) && latest.State == permission.Approved && !approved {
@@ -869,24 +1102,33 @@ func (s *Service) BeforeTrial(in store.Instance) error {
 	if in.Paused != "" {
 		return nil
 	}
-	return s.pauseIfChanged(in, true)
+	_, err = s.pauseIfChanged(in, true)
+	return err
 }
 
-// pauseIfChanged pauses an instance that is on, and not waiting for a confirm,
-// when its record does not cover what its confirmed choices reach now; the
-// record is then void. With drift it also pauses one whose project changed to
-// the same or less, and keeps its record. What cannot be read is no change.
-func (s *Service) pauseIfChanged(in store.Instance, drift bool) error {
-	if !in.Enabled || in.Paused == PausedNeedReconfirm {
-		return nil
+// projectNow is what a look at the project found: why the app has to be confirmed
+// again ("": it does not), and why the way it signs in cannot be read.
+type projectNow struct {
+	changed string
+	unread  error
+}
+
+// pauseIfChanged pauses an instance that is on when its record does not cover
+// what its confirmed choices reach now; the record is then void. One that waits
+// for a confirm already only loses its record: what it waits for says nothing
+// about how the app signs in. With drift it also pauses one whose project changed
+// to the same or less, and keeps its record. What cannot be read is no change.
+func (s *Service) pauseIfChanged(in store.Instance, drift bool) (projectNow, error) {
+	if !in.Enabled {
+		return projectNow{}, nil
 	}
 	latest, err := s.latest(in.ID)
 	if err != nil || damaged(latest) {
-		return err
+		return projectNow{}, err
 	}
 	live, err := s.readLive(in, latest)
 	if err != nil {
-		return nil // the run says it in its own words
+		return projectNow{}, nil // the run says it in its own words
 	}
 	reason, void := ReasonProjectChanged, ""
 	if live.same {
@@ -897,17 +1139,58 @@ func (s *Service) pauseIfChanged(in store.Instance, drift bool) error {
 			void = why
 		}
 	}
-	if void == "" && !(drift && ReconfirmWaits(in, live.res, live.same)) {
-		return nil
+	if void == "" && (in.Paused == PausedNeedReconfirm || !drift || !ReconfirmWaits(in, live.res, live.same)) {
+		return projectNow{unread: live.perr}, nil
 	}
-	return s.pauseLocked(in, latest, reason, void)
+	return projectNow{changed: reason, unread: live.perr}, s.pauseLocked(in, latest, reason, void)
+}
+
+// BeforeStep says whether the next step of a run may start: the record the run
+// was claimed under (ap) must still allow it, never one that came since, and the
+// project must still give, and sign in as, what that record says. A change of
+// either pauses the app as Tick would, before a box starts. A way of signing that
+// cannot be read refuses the step and changes nothing. Every error is a *Refusal.
+func (s *Service) BeforeStep(ap broker.StepApproval) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := approvals{s}
+	r, err := a.request(ap.RequestID)
+	if err != nil {
+		return Refused(err, time.Time{})
+	}
+	in, err := s.cfg.Store.GetInstance(r.InstanceID)
+	if err != nil {
+		return Refused(err, endedAt(r, s.cfg.Now()))
+	}
+	waited := in.Paused == PausedNeedReconfirm
+	project, perr := s.pauseIfChanged(in, true) // a pause holds beside its error
+	at := s.cfg.Now()                           // after the read, which can take long
+	if r, err = a.request(ap.RequestID); err == nil {
+		err = a.inForce(r, ap, at)
+	}
+	void := errors.Is(err, errVoid)
+	err = errors.Join(err, perr)
+	switch {
+	case project.changed != "" && (!waited || void || err == nil):
+		if err == nil {
+			err = permission.ErrOtherPower
+		}
+		return &Refusal{Words: project.changed, Err: err}
+	case waited && void: // the change was seen before, and is gone again
+		return &Refusal{Words: in.PauseReason, Err: err}
+	case err != nil:
+		return Refused(err, endedAt(r, at))
+	case project.unread != nil:
+		return &Refusal{Words: ReasonSigningUnknown, Err: project.unread}
+	}
+	return nil // a project that cannot be read: the run says it in its own words
 }
 
 // ---- may this credential leave ----
 
 // Refusal is why an approval does not let a run, or a credential of it, go on:
-// Words for the person, and Err for errors.Is (the permission errors,
-// store.ErrNoRequest, or a store failure).
+// Words for the person, and Err for errors.Is and errors.As (the permission
+// errors, store.ErrNoRequest, *broker.NarrowingError, or a store failure).
 type Refusal struct {
 	Words string
 	Err   error
@@ -924,7 +1207,10 @@ func Refused(err error, ends time.Time) error {
 		return err
 	}
 	words := ReasonUnread
+	var ne *broker.NarrowingError
 	switch {
+	case errors.As(err, &ne):
+		words = narrowingWords(ne)
 	case errors.Is(err, permission.ErrEnded):
 		words = EndedWords(ends)
 	case errors.Is(err, permission.ErrNotYet):
@@ -940,6 +1226,22 @@ func Refused(err error, ends time.Time) error {
 		words = ReasonWaitingApproval
 	}
 	return &Refusal{Words: words, Err: err}
+}
+
+// narrowingWords say why a credential that must be limited to the app's reads was
+// not made, and what helps.
+func narrowingWords(e *broker.NarrowingError) string {
+	switch {
+	case e.Lost:
+		return fmt.Sprintf("AWS no longer lets CuliBox limit the connection %q to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again", e.Connection)
+	case e.Code == broker.CodeSessionTooShort:
+		return fmt.Sprintf("The AWS sign-in of the connection %q ends too soon to limit it to this app's reads: sign in again, then run the app again", e.Connection)
+	case e.Code == broker.CodeScopeTooLarge || e.Code == broker.CodePackedTooLarge:
+		return fmt.Sprintf("This app reads too much for AWS to limit the connection %q to it, so it got no access", e.Connection)
+	case e.Code == broker.CodeScopeClock:
+		return fmt.Sprintf("The time AWS gave for the limited access to the connection %q does not fit this computer's clock, so it got no access: check the date and time here, then run the app again", e.Connection)
+	}
+	return fmt.Sprintf("AWS could not limit the connection %q to this app's reads just now (%s), so it got no access: run the app again", e.Connection, e.Code)
 }
 
 // Approvals is what the broker asks for every credential of an app's step. It
@@ -961,10 +1263,21 @@ func (a approvals) Check(ap broker.StepApproval, t permission.Target, now time.T
 	return Refused(err, endedAt(r, now))
 }
 
-// check reads the instance after the record, with no transaction (one of this
-// store waits for every writer): a change in between, which is one write of
-// both, is then either refused or as if it came after.
 func (a approvals) check(r permission.Request, ap broker.StepApproval, t permission.Target, now time.Time) error {
+	if err := a.inForce(r, ap, now); err != nil {
+		return err
+	}
+	if ok, why := r.Power.CoversTarget(t); !ok {
+		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
+	}
+	return nil
+}
+
+// inForce says whether r lets the run of ap go on at now. It reads the instance
+// after the record, with no transaction (one of this store waits for every
+// writer): a change in between, which is one write of both, is then either
+// refused or as if it came after.
+func (a approvals) inForce(r permission.Request, ap broker.StepApproval, now time.Time) error {
 	err := a.closedWhy(r, now)
 	if err != nil {
 		return err
@@ -985,9 +1298,6 @@ func (a approvals) check(r permission.Request, ap broker.StepApproval, t permiss
 		return fmt.Errorf("%w: the app is turned off", permission.ErrNotApproved)
 	case in.NeedsHash != r.NeedsHash || (!ap.Trial && !held(in, &r, now)):
 		return fmt.Errorf("%w: the app does not hold this approval any more", permission.ErrNotApproved)
-	}
-	if ok, why := r.Power.CoversTarget(t); !ok {
-		return fmt.Errorf("%w: %s", permission.ErrOtherPower, why)
 	}
 	return nil
 }

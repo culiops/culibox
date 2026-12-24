@@ -41,6 +41,8 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 		{"catalog", `\bcatalog:\s*catalog\.Default\(\),`},
 		{"dataDir", `\bdataDir:\s*dataDir,`},
 		{"cfg", `\bcfg:\s*cfg,`},
+		// Dropped, every app signs in as the person and Recover never runs.
+		{"unattended", `\bunattended:\s*unattendedSvc,`},
 	} {
 		if !regexp.MustCompile(f.re).MatchString(call) {
 			t.Errorf("main.go's startApps call lacks %s (%s)", f.name, f.re)
@@ -56,7 +58,7 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 	}
 	// The engine starts after the services it is handed: every assignment of
 	// each comes before the call (a later one would hand it nil).
-	for _, v := range []string{"layer", "egressSvc", "brokerSvc", "pm", "storeAudit", "lnch"} {
+	for _, v := range []string{"layer", "egressSvc", "brokerSvc", "pm", "storeAudit", "lnch", "unattendedSvc"} {
 		ks := regexp.MustCompile(`(?m)^\s*(?:`+v+`(?:, \w+)* :?= |var `+v+` )`).FindAllStringIndex(src, -1)
 		if len(ks) == 0 {
 			t.Errorf("%s is never set in main.go", v)

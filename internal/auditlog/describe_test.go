@@ -1110,6 +1110,7 @@ func TestDescribeAppRows(t *testing.T) {
 		{"app_write_used", "infra-prod/cost-watch", "request 0123456789abcdef · commit c1", "Started an approved change of app cost-watch in project infra-prod · request 0123456789abcdef · commit c1"},
 		{"app_write_void", "infra-prod/cost-watch", "request 0123456789abcdef · the app was turned off", "Took back an open change of app cost-watch in project infra-prod · request 0123456789abcdef · the app was turned off"},
 		{"app_write_ended", "infra-prod/cost-watch", "request 0123456789abcdef", "The approval ended for a change of app cost-watch in project infra-prod · request 0123456789abcdef"},
+		{"app_permission_not_narrowed", "infra-prod/cost-watch", "request 0123456789abcdef", "Accepted that AWS does not limit the sign-in to the reads of app cost-watch in project infra-prod · request 0123456789abcdef"},
 		{"app_run_trial", "infra-prod/cost-watch", "started · 1 of 3 today", "Run trial of app cost-watch in project infra-prod · started · 1 of 3 today"},
 		{"app_paid_uncounted", "infra-prod/cost-watch", "paused already (budget_ceiling)", "Paid requests not counted for app cost-watch in project infra-prod · paused already (budget_ceiling)"},
 		{"app_schedule", "infra-prod/cost-watch", "07:00 to 08:30", "Changed the run time of app cost-watch in project infra-prod · 07:00 to 08:30"},
@@ -1201,6 +1202,24 @@ func TestDescribeCloneDiscardBoxBranch(t *testing.T) {
 		ev := describe(rawRow{src: srcCred, a: c.action, b: "clone", c: "proj", d: "web", e: c.detail})
 		if ev.What != c.want || ev.Kind != KindSettings || ev.Actor != "you" {
 			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
+		}
+	}
+}
+
+func TestDescribeUnattendedRows(t *testing.T) {
+	for action, want := range map[string]string{
+		"unattended_start":     "Set up running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_test":      "Tried an app's role without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on":        "Turned on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on_undone": "Did not turn on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_off":       "Turned off running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_broken":    "Stopped running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_mended":    "Started again running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_recovered": "Cleared up after a stop while turning on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+	} {
+		got := describe(rawRow{src: srcCred, a: action, b: "unattended", c: "sandbox", d: "web", e: "setup 0a1b2c3d"})
+		if got.What != want || got.Kind != KindSettings {
+			t.Errorf("%s:\n got %q (%s)\nwant %q", action, got.What, got.Kind, want)
 		}
 	}
 }

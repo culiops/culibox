@@ -183,12 +183,12 @@ func appsEgress(l *boxLayer, eg *egressService) runner.StepEgress {
 }
 
 // appsBroker is the runner's broker seam, nil when the broker is not running:
-// then every step that uses AWS is refused.
-func appsBroker(b *brokerService, pj appsProjects) runner.StepBroker {
+// then every step that uses AWS is refused. scoped is the setting apps_scoped_sso.
+func appsBroker(b *brokerService, pj appsProjects, scoped bool) runner.StepBroker {
 	if b == nil {
 		return nil
 	}
-	return runner.NewServiceBroker(b.Hooks, appsConns(pj))
+	return runner.NewServiceBroker(b.Hooks, appsConns(pj), scoped)
 }
 
 // appsDeps are what serve hands the engine. layer, egress and broker are nil
@@ -217,6 +217,9 @@ type appsDeps struct {
 	// sessions starts and ends an Open session (*session.Manager); nil = the
 	// page cannot offer Open session.
 	sessions openSessions
+	// unattended is the apps' own sign-in (unattendedwire.go); nil = every app
+	// signs in as its project's connection does, and nothing is checked weekly.
+	unattended *unattendedWire
 	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
 	ticker func(time.Duration) (<-chan time.Time, func())
 }
@@ -236,14 +239,14 @@ func appsWiring(d appsDeps) appsParts {
 		return out, err
 	}
 	var p appsParts
-	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: apps.ProjectSigner(project), Now: d.now}
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: d.unattended.signer(project), Now: d.now}
 	if d.layer != nil {
 		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
 	}
 	p.run = runner.Config{
 		Auth:    d.auth,
 		Egress:  appsEgress(d.layer, d.egress),
-		Broker:  appsBroker(d.broker, d.projects),
+		Broker:  appsBroker(d.broker, d.projects, d.cfg.AppsScopedSSO),
 		App:     d.catalog.Get,
 		Project: project,
 		Audit:   d.audit,
@@ -267,12 +270,12 @@ func appsWiring(d appsDeps) appsParts {
 // (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
-func appsApprovalLive(pj appsProjects, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
+func appsApprovalLive(pj appsProjects, un *unattendedWire, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
 	project := appsProject(pj, nil)
 	if now == nil {
 		now = time.Now
 	}
-	return apps.LiveApproval(project, apps.ProjectSigner(project), latest, now)
+	return apps.LiveApproval(project, un.signer(project), latest, now)
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -284,7 +287,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Live:   appsApprovalLive(d.projects, st.LatestRequest, d.now),
+		Live:   appsApprovalLive(d.projects, d.unattended, st.LatestRequest, d.now),
 		Gate:   apps.ApprovalDecision,
 		// Once a minute the approvals whose end came are ended, and before a
 		// trial the project is compared with what the person confirmed.
@@ -489,6 +492,13 @@ func startApps(d appsDeps) *appsEngine {
 	parts := appsWiring(d)
 	parts.svc.Store = st
 	e.Svc = apps.New(parts.svc)
+	d.unattended.use(e.Svc, d.projects)
+	// What every credential of a step, and every start of one, is checked against:
+	// installed before anything can start a run. Without it both are refused.
+	if d.broker != nil {
+		d.broker.Hooks.B.SetApprovals(e.Svc.Approvals())
+	}
+	parts.run.BeforeStep = e.Svc.BeforeStep
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)
@@ -529,6 +539,9 @@ func startApps(d appsDeps) *appsEngine {
 			}
 		}
 	}
+	// A change of how the apps sign in that was cut off is finished or undone
+	// before anything compares the approvals with it.
+	d.unattended.recover(logf)
 	// The approval records first follow what an older CuliBox did on this store:
 	// a new app version is then judged by the record that is right.
 	if err := e.Svc.Reconcile(); err != nil {
@@ -613,6 +626,13 @@ func startApps(d appsDeps) *appsEngine {
 		defer e.bg.Done()
 		e.every(ctx, appsRetentionEvery, func() { e.retention(ctx, st, d.dataDir, days) })
 	}()
+	if d.unattended != nil {
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.every(ctx, unattendedRecheckEvery, func() { d.unattended.recheck(ctx, logf) })
+		}()
+	}
 	e.Sched.Start()
 	return e
 }
