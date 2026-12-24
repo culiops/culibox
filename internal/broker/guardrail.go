@@ -25,11 +25,11 @@ const guardrailGrantTimeout = 8 * time.Second // New's default for Broker.guardT
 // timed out or failed with an error (retryableGuardrail).
 const guardrailGrantAttempts = 2
 
-// PolicyDocsAPI is what the check needs from IAM: every policy document of a
-// role, and one managed policy's default document (the workload boundary).
+// PolicyDocsAPI is what the check needs from IAM: every policy of a role, and
+// one managed policy's default document (the workload boundary).
 // awsprobe.PolicyDocReader is the same set.
 type PolicyDocsAPI = interface {
-	PolicyDocs(ctx context.Context, roleName string) ([]string, error)
+	RolePolicies(ctx context.Context, roleName string) ([]awsprobe.RolePolicy, error)
 	ManagedPolicyDoc(ctx context.Context, arn string) (string, error)
 }
 
@@ -117,16 +117,26 @@ func CheckGuardrail(ctx context.Context, m Minter, read PolicyReader, t Guardrai
 	if err != nil || api == nil {
 		return fail(guardrailReadReason(ctx, err))
 	}
-	docs, err := api.PolicyDocs(ctx, roleName)
+	policies, err := api.RolePolicies(ctx, roleName)
 	if err != nil {
 		return fail(guardrailReadReason(ctx, err))
 	}
+	docs := docsOf(policies)
 	res := awsprobe.CheckGuardrailDocs(docs, guardrailSpec())
 	if t.AllowIAM && res.State.Current() {
 		res = checkBoundary(ctx, api, docs, res)
 	}
 	res.CheckedAt = now()
 	return res
+}
+
+// docsOf is the documents of a role's policies, inline and managed.
+func docsOf(ps []awsprobe.RolePolicy) []string {
+	docs := make([]string, len(ps))
+	for i, p := range ps {
+		docs[i] = p.Doc
+	}
+	return docs
 }
 
 // guardrailSpec is what the check looks for: the #331 denies, the irreversible

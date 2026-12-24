@@ -80,15 +80,16 @@ func iamTarget() GuardrailTarget { tg := guardTarget(); tg.AllowIAM = true; retu
 const powerUserDoc = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":["iam:*","organizations:*"],"Resource":"*"}]}`
 
 // fakeReader is a goroutine-safe PolicyReader. docs/buildErr/docsErr are
-// swappable between calls; block, when set, holds PolicyDocs until it is closed
-// or ctx ends.
+// swappable between calls; block, when set, holds RolePolicies until it is
+// closed or ctx ends. docs are inline policies, attached the managed ones.
 type fakeReader struct {
 	mu       sync.Mutex
 	docs     []string
+	attached []awsprobe.RolePolicy
 	buildErr error
 	docsErr  error
 	block    chan struct{}
-	errFirst int      // the first errFirst PolicyDocs calls fail with a plain error (a glitch)
+	errFirst int      // the first errFirst RolePolicies calls fail with a plain error (a glitch)
 	managed  []string // ARNs ManagedPolicyDoc was asked for
 	// boundaryDoc and boundaryErr answer ManagedPolicyDoc.
 	boundaryDoc string
@@ -120,10 +121,15 @@ func (f *fakeReader) reader() PolicyReader {
 	}
 }
 
-func (f *fakeReader) PolicyDocs(ctx context.Context, roleName string) ([]string, error) {
+func (f *fakeReader) RolePolicies(ctx context.Context, roleName string) ([]awsprobe.RolePolicy, error) {
 	f.mu.Lock()
 	f.names = append(f.names, roleName)
-	docs, err, block := f.docs, f.docsErr, f.block
+	var ps []awsprobe.RolePolicy
+	for _, d := range f.docs {
+		ps = append(ps, awsprobe.RolePolicy{Doc: d})
+	}
+	ps = append(ps, f.attached...)
+	err, block := f.docsErr, f.block
 	if f.errFirst > 0 {
 		f.errFirst--
 		err = errors.New("transient")
@@ -136,7 +142,7 @@ func (f *fakeReader) PolicyDocs(ctx context.Context, roleName string) ([]string,
 			return nil, ctx.Err()
 		}
 	}
-	return docs, err
+	return ps, err
 }
 
 func (f *fakeReader) ManagedPolicyDoc(_ context.Context, arn string) (string, error) {
