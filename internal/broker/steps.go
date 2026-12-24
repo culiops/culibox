@@ -671,6 +671,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	b.mu.Unlock()
 
 	creds, err := b.minter.Mint(r.Context(), in)
+	awsEnds := creds.Expiration
 	if isOwn { // before the person's sign-in is thought of: nobody can sign in for this one
 		if err == nil {
 			err = checkOwnRole(&creds, own, b.now())
@@ -718,7 +719,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	// The minted row is written before the credential leaves, as for a
 	// session: a credential with no audit row is never handed out or cached.
 	row := base
-	row.Outcome, row.Expires = OutcomeMinted, handed(creds).Expiration
+	row.Outcome, row.Expires = OutcomeMinted, awsEnds // also when the box is told an earlier end
 	if err := b.rec.Record(row); err != nil {
 		log.Printf("broker: audit write failed (%v); credential for %s withheld", err, sid) // identifiers only
 		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this credential, so it was not issued; retry shortly")
@@ -763,7 +764,8 @@ func checkOwnRole(c *Creds, own UnattendedRole, now time.Time) error {
 	case !c.Expiration.After(now):
 		return errors.New("the session has ended already")
 	}
-	if last := now.Add(credTTL); c.Expiration.After(last) {
+	// Round: a time of day, as sp.approval.Ends is. The monotonic clock stops during a sleep.
+	if last := now.Add(credTTL).Round(0); c.Expiration.After(last) {
 		c.Expiration = last
 	}
 	return nil

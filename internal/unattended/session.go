@@ -179,7 +179,7 @@ func (c Client) CreateSession(ctx context.Context, in SessionInput, now time.Tim
 	if err != nil {
 		return Session{}, err
 	}
-	s.ExpiresHere = now.Add(s.Expires.Sub(awsNow))
+	s.ExpiresHere = now.Add(s.Expires.Sub(awsNow)).Round(0) // a time of day: the monotonic clock stops while the computer sleeps
 	return s, nil
 }
 

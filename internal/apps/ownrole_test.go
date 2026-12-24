@@ -3,6 +3,7 @@ package apps
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,6 +140,17 @@ func TestOwnRoleIsTheRecords(t *testing.T) {
 		}
 	}
 	*role = roleOf
+	two := q // a damaged record: it names two roles for one connection
+	two.Power.Targets = append(slices.Clone(q.Power.Targets), firstTarget(q))
+	two.Power.Targets[1].Identity = otherRole
+	ap := approvals{r.svc}
+	step := broker.StepApproval{RequestID: q.ID, NeedsHash: q.NeedsHash}
+	if err := ap.check(two, step, two.Power.Targets[0], r.clock()); err != nil {
+		t.Errorf("the role a step signs in with: %v", err)
+	}
+	if err := ap.check(two, step, two.Power.Targets[1], r.clock()); !errors.Is(err, permission.ErrOtherPower) {
+		t.Errorf("the other role: %v", err)
+	}
 	if list := r.svc.OwnRoles("fixture", q.Power); len(list) != 1 || list[0] != (OwnRole{Connection: "prod", State: OwnRoleOn}) {
 		t.Errorf("%+v", list)
 	}

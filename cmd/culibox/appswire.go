@@ -294,6 +294,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		// trial the project is compared with what the person confirmed.
 		Tick:        svc.Tick,
 		BeforeTrial: svc.BeforeTrial,
+		OwnRole:     svc.OwnRoleTrouble,
 		// The sign-in ahead of a slot (E4): the lead time is the setting, the
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.

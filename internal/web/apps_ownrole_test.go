@@ -77,6 +77,13 @@ func TestAppsOwnRole(t *testing.T) {
 			}
 			var got struct{ App json.RawMessage }
 			g.decode(g.call("GET", fixtureAPI, ""), &got)
+			v := g.post("trial", `{}`, map[bool]int{true: 409, false: 202}[tc.text != ""])
+			if tc.text != "" && !strings.Contains(v["error"].(string), tc.text) {
+				t.Errorf("a trial: %v", v)
+			}
+			if n := g.started(); n != map[bool]int{true: 0, false: 1}[tc.text != ""] {
+				t.Errorf("%d trials", n)
+			}
 			if v := check("the card", got.App); (v.Missed != nil) != (tc.role == nil) {
 				t.Errorf("missed %+v", v.Missed)
 			}
@@ -89,5 +96,61 @@ func TestAppsOwnRole(t *testing.T) {
 				t.Errorf("turned off: %s", got.App)
 			}
 		})
+	}
+}
+
+// Turning on with a trial, for an app whose own role does not work yet: it is on, no
+// trial is started or counted, and the answer says why.
+func TestAppsTurnOnWithATrialNotCovered(t *testing.T) {
+	g := newAppsRig(t)
+	g.ownRole = func(permission.Target, string) (*broker.UnattendedRole, error) { return nil, unattended.ErrNotCovered }
+	v := g.post("enable", g.turnOnBody(), 200)
+	trial := v["trial"].(map[string]any)
+	if trial["started"] != false || trial["code"] != "refused" || !strings.Contains(trial["error"].(string), "apply the updated file") || g.started() != 0 {
+		t.Errorf("trial %v, %d started", trial, g.started())
+	}
+	if c := g.card("proj"); !c.Enabled || c.State != "trial" || c.RunNowLeft == nil || *c.RunNowLeft != schedule.DefaultRunNowPerDay {
+		t.Errorf("card %+v", c)
+	}
+}
+
+// A record that allows nothing any more names no role that could be made to work: its
+// app waits for a confirm or a renewal, and the card says that alone.
+func TestAppsOwnRoleOfAnOverRecord(t *testing.T) {
+	for _, state := range []permission.State{permission.Void, permission.Stopped, permission.Ended} {
+		g := newAppsRig(t)
+		g.ownRole = func(permission.Target, string) (*broker.UnattendedRole, error) { return nil, unattended.ErrOff }
+		g.approve(g.enable("proj"))
+		if c := g.card("proj"); len(c.Unattended) != 1 {
+			t.Fatalf("approved: %+v", c.Unattended)
+		}
+		if ok, err := g.st.MoveRequest(g.records()[0].ID, permission.Approved, state, g.now); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if c := g.card("proj"); len(c.Unattended) != 0 {
+			t.Errorf("%s: %+v", state, c.Unattended)
+		}
+	}
+}
+
+// Of several signed-out connections of one run, those with an own role now are left
+// out, and the note stays for the others.
+func TestAppsMissedOfSeveralConnections(t *testing.T) {
+	own := permission.Power{Targets: []permission.Target{{Connection: "a", NarrowedBy: permission.PremadeRole}, {Connection: "b", NarrowedBy: permission.PerTask}}}
+	run := func(conns string) []store.Run {
+		return []store.Run{{Trigger: schedule.TriggerSchedule, State: store.StateFailed, Class: "auth",
+			Reason: "step collect: the AWS sign-in of connection " + conns + " has expired: sign in again, then the next run will work"}}
+	}
+	for conns, want := range map[string]string{`"a", "b"`: "b", `"b", "a"`: "b", `"a"`: "", `"b"`: "b"} {
+		got := ""
+		if m := missedRun(run(conns), &own); m != nil {
+			got = m.Connection
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", conns, got, want)
+		}
+	}
+	if m := missedRun(run(`"a", "b"`), nil); m == nil || m.Connection != "a" {
+		t.Errorf("no record: %+v", m)
 	}
 }

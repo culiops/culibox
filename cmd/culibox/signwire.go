@@ -45,6 +45,17 @@ func (m unattendedMinter) Mint(ctx context.Context, in broker.MintInput) (broker
 		Expiration: s.ExpiresHere, Principal: s.RoleARN, SessionName: s.Serial}, nil
 }
 
+// What the broker asks a minter for besides Mint is Base's to answer. Each of these
+// is found by a type assertion, which fails without a word when it is missing here.
+var _ broker.SourceKeyer = unattendedMinter{}
+
+func (m unattendedMinter) SourceKey(ctx context.Context, profile string) (string, error) {
+	if kr, ok := m.Base.(broker.SourceKeyer); ok {
+		return kr.SourceKey(ctx, profile)
+	}
+	return profile, nil
+}
+
 // role is what a step of app signs in with for t, the target of its record
 // (apps.Config.AppRole).
 func (w *unattendedWire) role(t permission.Target, app string) (*broker.UnattendedRole, error) {

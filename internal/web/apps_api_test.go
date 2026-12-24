@@ -144,7 +144,7 @@ func newAppsRig(t *testing.T) *appsRig {
 		Signer: g.signer(project), AppRole: func(t permission.Target, app string) (*broker.UnattendedRole, error) { return g.ownRole(t, app) },
 		Now: func() time.Time { return g.now }})
 	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
-		Live: svc.Live, Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,
+		Live: svc.Live, Gate: apps.ApprovalDecision, OwnRole: svc.OwnRoleTrouble, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,
 		SignInConns: func(in store.Instance) ([]config.AWSConnection, error) {
 			p, err := project(in.Project)
 			var out []config.AWSConnection

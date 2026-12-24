@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -544,7 +546,12 @@ func TestTurnOnNotCovered(t *testing.T) {
 	if list := o.eng.Svc.OwnRoles("second", pw); len(list) != 1 || list[0].State != apps.OwnRoleNotCovered || !strings.Contains(list[0].Text, "apply the updated file") {
 		t.Errorf("%+v", list)
 	}
-	if in := o.second(); !in.Enabled || o.targetOf(in).NarrowedBy != permission.PremadeRole {
+	in := o.second()
+	if cfg := appsScheduleConfig(o.eng.Store, o.eng.runner, o.eng.Svc, o.eng.deps); !strings.Contains(cfg.OwnRole("second", permission.Power{Targets: []permission.Target{o.targetOf(in)}}), "apply the updated file") ||
+		cfg.OwnRole("fixture", permission.Power{Targets: []permission.Target{o.target()}}) != "" {
+		t.Error("the scheduler is not told which of the two cannot run")
+	}
+	if !in.Enabled || o.targetOf(in).NarrowedBy != permission.PremadeRole {
 		t.Errorf("turned on: %+v, %+v", in, o.targetOf(in))
 	}
 }
@@ -691,8 +698,66 @@ func TestUnattendedMinter(t *testing.T) {
 	}
 }
 
-// The broker that serve starts knows both ways: a step with a role and no key is
-// refused for the key, and AWS is not asked.
+// What the plain minter can do besides minting, the broker that serve starts can do
+// too: profiles of one SSO session share a sign-in, whatever apps_unattended says.
+func TestBrokerKeepsWhatItsMinterCanDo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, "none"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(home, "aws-config"))
+	if err := os.WriteFile(filepath.Join(home, "aws-config"), []byte("[profile a]\nsso_session = corp\nsso_account_id = 123456789012\nsso_role_name = R\n"+
+		"[profile b]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = R\n"+
+		"[sso-session corp]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := resolved(t, shortRoot(t))
+	svc, err := startBroker(root, root, "linux", 0, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Stop(context.Background()) })
+	page := &awsCredService{minter: svc.Minter}
+	for _, p := range []string{"a", "b"} {
+		if got := svc.Hooks.B.SourceKeyOf(p); got != "corp" || page.ssoKey(p) != got {
+			t.Errorf("profile %s: the broker says %q, the page %q", p, got, page.ssoKey(p))
+		}
+	}
+	if k, err := (unattendedMinter{Base: &personMinter{}}).SourceKey(t.Context(), "a"); k != "a" || err != nil {
+		t.Errorf("a base that does not say: %q, %v", k, err)
+	}
+}
+
+// A minter is asked by a type assertion what else it can do, and a wrapper that does
+// not pass that on fails without a word. A new assertion has to be passed on by
+// unattendedMinter, and then named here.
+func TestMinterAssertionsArePassedOn(t *testing.T) {
+	assertion := regexp.MustCompile(`(?i)\bminter\)?\.\(([^)]+)\)`)
+	found := 0
+	for _, dir := range []string{"../../internal", "../../cmd"} {
+		err := filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			for _, m := range assertion.FindAllStringSubmatch(string(b), -1) {
+				if found++; strings.TrimPrefix(m[1], "broker.") != "SourceKeyer" {
+					t.Errorf("%s asks a minter for %s: does unattendedMinter pass it on?", p, m[1])
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found != 2 {
+		t.Errorf("%d assertions on a minter, want the broker's and the page's", found)
+	}
+}
+
+// The broker that serve starts knows both ways, and keeps its keys where the setup
+// does: a step with a role and no key is refused for the key, and one with a key gets
+// past that. The role names no trust anchor, so AWS is never asked.
 func TestBrokerIsStartedWithBothWays(t *testing.T) {
 	root := resolved(t, shortRoot(t))
 	svc, err := startBroker(root, root, "linux", 0, nil, nil, nil, nil)
@@ -717,6 +782,20 @@ func TestBrokerIsStartedWithBothWays(t *testing.T) {
 	(&approvalRig{b: b}).ask(tok)
 	if err := b.StepRefused("step-00000000000000aa"); !errors.Is(err, unattended.ErrNoKey) {
 		t.Errorf("%v, want no key", err)
+	}
+	if runtime.GOOS == "darwin" {
+		return // the key would go to the login Keychain of whoever runs this
+	}
+	ca, err := unattended.NewCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unattended.NewKeys(root).Save("0a0a0a0a", ca); err != nil {
+		t.Fatal(err)
+	}
+	(&approvalRig{b: b}).ask(tok)
+	if err := b.StepRefused("step-00000000000000aa"); err == nil || errors.Is(err, unattended.ErrNoKey) || !strings.Contains(err.Error(), "ARN") {
+		t.Errorf("with a key: %v, want the missing trust anchor", err)
 	}
 }
 

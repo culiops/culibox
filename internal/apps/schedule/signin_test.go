@@ -12,6 +12,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 const signInID = "aaaaaaaaaaaaaaa1"
@@ -545,6 +546,57 @@ func TestManualRunNeedsTheSignIn(t *testing.T) {
 	g.set("sbx", signedUntil(mon7))
 	if err := r.sch.RunNow(signInID, "web"); err != nil {
 		t.Fatalf("Run now signed in: %v", err)
+	}
+	r.waitStarted()
+}
+
+// An own role that cannot be used refuses a Run now and a Run trial before it is
+// queued, in its words: it costs no run of the day, and nobody is asked to sign in
+// first. A closed gate still says its own words.
+func TestManualRunNeedsTheOwnRole(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInExpired})
+	why := "the file does not cover this app"
+	r.sch.cfg.OwnRole = func(app string, p permission.Power) string {
+		if app != r.app.Name || len(p.Hosts) != 1 || p.Hosts[0] != "of the record" {
+			t.Errorf("asked about %q, %+v", app, p)
+		}
+		return why
+	}
+	r.live = func(store.Instance) apps.Live {
+		return apps.Live{Request: &permission.Request{State: permission.Trial, Power: permission.Power{Hosts: []string{"of the record"}}}}
+	}
+	refused := func(run func(string, string) error, want string) {
+		t.Helper()
+		var ref *Refused
+		if err := run(signInID, "web"); !errors.As(err, &ref) || ref.Reason != want {
+			t.Fatalf("%v, want %q", err, want)
+		}
+	}
+	refused(r.sch.RunNow, why)
+	r.decide = func(store.Instance, apps.Live) (bool, string) { return false, "closed" }
+	refused(r.sch.RunTrial, why)
+	refused(r.sch.RunNow, "closed")
+	r.decide = nil
+	r.noStart()
+	if ev := r.audit.events(); len(ev) != 3 || ev[1].Action != apps.ActionRunTrial || ev[1].Detail != "refused: "+why {
+		t.Errorf("audit %+v", ev)
+	}
+	if n, _ := r.sch.RunNowLeft(signInID); n != DefaultRunNowPerDay {
+		t.Errorf("%d runs left", n)
+	}
+	g.set("sbx", signedUntil(mon7))
+	asked, role := 0, r.sch.cfg.OwnRole
+	r.sch.cfg.OwnRole = func(app string, p permission.Power) string { // turned off during the look at the sign-in
+		if asked++; asked == 1 {
+			return ""
+		}
+		return role(app, p)
+	}
+	refused(r.sch.RunNow, why)
+	r.noStart()
+	why = ""
+	if err := r.sch.RunNow(signInID, "web"); err != nil {
+		t.Fatal(err)
 	}
 	r.waitStarted()
 }

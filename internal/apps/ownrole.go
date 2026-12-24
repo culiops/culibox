@@ -60,6 +60,17 @@ func (s *Service) OwnRoles(app string, p permission.Power) []OwnRole {
 	return out
 }
 
+// OwnRoleTrouble is the first reason why an own role in p cannot be used by app now,
+// "" for none.
+func (s *Service) OwnRoleTrouble(app string, p permission.Power) string {
+	for _, o := range s.OwnRoles(app, p) {
+		if o.Text != "" {
+			return o.Text
+		}
+	}
+	return ""
+}
+
 // ownRole is what a step of app signs in with for t, the target of its record. Every
 // error is a *broker.AppRoleError.
 func (s *Service) ownRole(t permission.Target, app string) (*broker.UnattendedRole, error) {

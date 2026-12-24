@@ -889,7 +889,7 @@ type appCard struct {
 	// ReportRun is the newest ended run that kept a report.md (a plain file): the run the card's "Latest report" opens. None: absent.
 	ReportRun      string   `json:"report_run,omitempty"`
 	SSOConnections []string `json:"sso_connections"`
-	// Unattended are the connections its approval opens with the app's own role, so
+	// Unattended are the connections its trial or approval, while it holds, opens with the app's own role, so
 	// that nobody has to sign in, and how each stands now. None: absent.
 	Unattended []apps.OwnRole `json:"unattended,omitempty"`
 }
@@ -1021,7 +1021,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 	}
 	e.forgetAbsent(in.ID, runs)
-	c.Missed = missedRun(runs)
+	c.Missed = missedRun(runs, nil)
 	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
 	c.ReportRun = e.reportRun(in, runs)
 	if e.Sched != nil {
@@ -1051,13 +1051,11 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	var record *permission.Power
 	if lv.Request != nil {
 		record = &lv.Request.Power
-		if in.Enabled {
+		if in.Enabled && recordLive(lv.Request, lv.Now) {
 			c.Unattended = e.Svc.OwnRoles(in.App, *record)
 		}
 	}
-	if c.Missed != nil && apps.SignsAsOwnRole(record, c.Missed.Connection) {
-		c.Missed = nil // a sign-in is not what the next run needs
-	}
+	c.Missed = missedRun(runs, record)
 	if c.Approval = approvalView(in, lv); c.Approval != nil && c.Approval.Renew {
 		c.NeedsHash = in.NeedsHash
 	}

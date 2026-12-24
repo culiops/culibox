@@ -288,6 +288,21 @@ func TestCreateSessionWithAClockALittleOff(t *testing.T) {
 	}
 }
 
+// The end is a time of day: with a reading of the clock that stands still while the
+// computer sleeps, a session that ended during the sleep would still look good.
+func TestSessionEndCountsSleep(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now()
+	at := now.Add(t0.Sub(now)) // t0, with the reading that time.Now gives
+	if at == at.Round(0) {
+		t.Fatal("no monotonic reading to lose")
+	}
+	s, err := w.client.CreateSession(context.Background(), w.input(t), at)
+	if err != nil || s.ExpiresHere != s.ExpiresHere.Round(0) {
+		t.Errorf("%v, the end is %v", err, s.ExpiresHere)
+	}
+}
+
 func TestCreateSessionChecksItsInputFirst(t *testing.T) {
 	w := newWorld(t)
 	w.client.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {

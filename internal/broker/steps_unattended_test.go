@@ -69,12 +69,13 @@ func TestUnattendedStepMint(t *testing.T) {
 }
 
 // What the box is told is the end on this computer's clock, at most 15 minutes
-// away and never after the end of the approval, cached or not.
+// away and never after the end of the approval, cached or not. The row has the end that
+// AWS holds the credential to.
 func TestUnattendedCredentialEnds(t *testing.T) {
-	for name, tc := range map[string]struct{ session, approval, want time.Duration }{
-		"the session's own":           {14 * time.Minute, 0, 14 * time.Minute},
-		"a session longer than asked": {16 * time.Minute, time.Hour, credTTL},
-		"the approval ends first":     {credTTL, 10 * time.Minute, 10 * time.Minute},
+	for name, tc := range map[string]struct{ session, approval, want, row time.Duration }{
+		"the session's own":           {14 * time.Minute, 0, 14 * time.Minute, 14 * time.Minute},
+		"a session longer than asked": {16 * time.Minute, time.Hour, credTTL, 16 * time.Minute},
+		"the approval ends first":     {credTTL, 10 * time.Minute, 10 * time.Minute, credTTL},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, g := newOwnRoleStep(t)
@@ -91,10 +92,21 @@ func TestUnattendedCredentialEnds(t *testing.T) {
 					t.Errorf("answer %d ends at %v, want %v", i, got.Expiration, want)
 				}
 			}
-			if r := lastRow(s.rec); s.fm.callCount() != 1 || !r.Expires.Equal(want) {
-				t.Errorf("%d mints, the row ends at %v, want %v", s.fm.callCount(), r.Expires, want)
+			if r := lastRow(s.rec); s.fm.callCount() != 1 || !r.Expires.Equal(s.now.Add(tc.row)) {
+				t.Errorf("%d mints, the row ends at %v, want %v", s.fm.callCount(), r.Expires, s.now.Add(tc.row))
 			}
 		})
+	}
+}
+
+// The end that is kept in the cache is a time of day, also when it was cut to 15
+// minutes by a clock with a monotonic reading: awake time alone would hand out a dead
+// credential after a sleep.
+func TestOwnRoleEndCountsSleep(t *testing.T) {
+	now := time.Now()
+	c := Creds{Principal: ownRoleARN, SessionName: ownSerial, Expiration: now.Add(16 * time.Minute)}
+	if err := checkOwnRole(&c, *ownRole(), now); err != nil || c.Expiration != c.Expiration.Round(0) || c.Expiration.After(now.Add(credTTL)) {
+		t.Errorf("%v, the end is %v", err, c.Expiration)
 	}
 }
 
