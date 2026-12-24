@@ -1453,3 +1453,118 @@ func TestAChangedProjectPausesBeforeTheTrial(t *testing.T) {
 		t.Errorf("unread account: %v, paused %q", err, r.get(t, in.ID).Paused)
 	}
 }
+
+// What the dialog says about the approval is what the press does: turning on
+// again and confirming both decide by the same rule as KeepsApproval.
+func TestKeepsApprovalIsWhatThePressDoes(t *testing.T) {
+	pause := func(t *testing.T, r *rig) {
+		t.Helper()
+		in, _ := r.st.FindInstance("proj", "fixture")
+		if err := r.st.SetPaused(in.ID, PausedNeedReconfirm, ReasonProjectChanged); err != nil {
+			t.Fatal(err)
+		}
+	}
+	account := needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "111122223333", Region: "us-east-1"}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, r *rig)
+		want  bool
+	}{
+		{"never on", func(*testing.T, *rig) {}, false},
+		{"off, never approved", func(t *testing.T, r *rig) { r.into(t, permission.Trial); r.stop(t) }, false},
+		{"off, approved", func(t *testing.T, r *rig) { r.into(t, permission.Approved); r.stop(t) }, true},
+		{"off, its approval had ended", func(t *testing.T, r *rig) { r.into(t, permission.Ended); r.stop(t) }, true},
+		{"off, another role, the same needs", func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			r.stop(t)
+			r.signsAs(otherRole)
+		}, false},
+		{"off, another account", func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			r.stop(t)
+			r.setConns(account)
+		}, false},
+		{"off, the app asks for more", func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			r.stop(t)
+			r.svc.SetCatalog(growing(t))
+		}, false},
+		{"to confirm, the same power", func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			pause(t, r)
+			r.svc.SetCatalog(retold(t))
+		}, true},
+		{"to confirm, another role, the same needs", func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			pause(t, r)
+			r.signsAs(otherRole)
+		}, false},
+		{"to confirm, the approval ended", func(t *testing.T, r *rig) { r.into(t, permission.Ended); pause(t, r) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			tc.setup(t, r)
+			rows := r.grantCount()
+			got, err := r.svc.KeepsApproval("proj", "fixture", nil, nil)
+			if err != nil || got != tc.want || r.grantCount() != rows {
+				t.Fatalf("KeepsApproval = %v, %v (%d new rows); want %v", got, err, r.grantCount()-rows, tc.want)
+			}
+			if in, err := r.st.FindInstance("proj", "fixture"); err == nil && in.Enabled {
+				r.confirm(t)
+			} else {
+				r.turnOn(t, permission.Term90Days)
+			}
+			in, _ := r.st.FindInstance("proj", "fixture")
+			if s := r.latest(t, in.ID).State; (s == permission.Approved) != got {
+				t.Fatalf("said %v, and the press left the record %q", got, s)
+			}
+		})
+	}
+}
+
+// Renew is offered exactly when the press would be taken.
+func TestRenewOfferedIsWhatRenewTakes(t *testing.T) {
+	near := ninety(testNow).AddDate(0, 0, -permission.RenewDays)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, r *rig)
+		want  bool
+	}{
+		{"in trial", func(t *testing.T, r *rig) { r.into(t, permission.Trial) }, false},
+		{"just approved", func(t *testing.T, r *rig) { r.into(t, permission.Approved) }, false},
+		{"near its end", func(t *testing.T, r *rig) { r.into(t, permission.Approved); r.at(near) }, true},
+		{"ended", func(t *testing.T, r *rig) { r.into(t, permission.Ended) }, true},
+		{"stopped while on", func(t *testing.T, r *rig) { r.into(t, permission.Stopped) }, true},
+		{"void", func(t *testing.T, r *rig) { r.into(t, permission.Void) }, false},
+		{"ended and off", func(t *testing.T, r *rig) { r.into(t, permission.Ended); r.stop(t) }, false},
+		{"ended and paused", func(t *testing.T, r *rig) {
+			in, _ := r.into(t, permission.Ended)
+			if err := r.st.SetPaused(in.ID, PausedBudgetCeiling, ""); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"ended, another role", func(t *testing.T, r *rig) { r.into(t, permission.Ended); r.signsAs(otherRole) }, false},
+		{"ended, another account", func(t *testing.T, r *rig) {
+			r.into(t, permission.Ended)
+			r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "111122223333", Region: "us-east-1"})
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			tc.setup(t, r)
+			in, err := r.st.FindInstance("proj", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := RenewOffered(in, r.svc.Live(in)); got != tc.want {
+				t.Fatalf("RenewOffered = %v, want %v", got, tc.want)
+			}
+			if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); (err == nil) != tc.want {
+				t.Fatalf("Renew = %v, want taken %v", err, tc.want)
+			}
+		})
+	}
+	if RenewOffered(store.Instance{Enabled: true}, Live{}) {
+		t.Error("offered with no record")
+	}
+}
