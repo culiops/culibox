@@ -73,7 +73,7 @@ test("off: what it is for, Set up, and the sentence that is always there", () =>
   const v = U.unattDialog(open(off()));
   assert.strictEqual(v.title, 'Run apps on "sandbox" without a sign-in');
   assert.strictEqual(v.next, "Press Set up to get the file for AWS.");
-  assert.deepStrictEqual(v.apps, [{ name: "1cost in web", actions: "ce:GetCostAndUsage, ce:GetTags", note: "" }]);
+  assert.deepStrictEqual(v.apps, [{ name: "1cost in web", actions: "ce:GetCostAndUsage, ce:GetTags", note: "", isNew: false }]);
   assert.deepStrictEqual(v.buttons, [{ id: "start", label: "Set up", primary: true, off: false, why: "" }]);
   assert.strictEqual(v.file, null);
   assert.strictEqual(v.always, ALWAYS);
@@ -278,6 +278,23 @@ test("a report that does not name every app and the file of its digest cannot be
     assert.deepStrictEqual([ids(d), d.changed, d.said], [["check", "off"], "", ""]);
     assert.strictEqual(d.err, "This answer does not name the apps and the file it is for, so it cannot be turned on. Press Check again");
   }
+});
+
+test("a new list of a refused Turn on marks what was not on the list before: another project, app or read", () => {
+  const more = { ...web, actions: ["ce:GetTags", "ec2:DescribeRegions"] };
+  const marks = (st) => U.unattDialog(st).apps.map((a) => [a.name, a.isNew]);
+  const refuse = (st, report) => U.unattRefused(st, refusal(409, { error: "The list changed.", code: "not_ready", report }));
+  const st = open(view({ apps: [secret] }), { report: passed({ apps: [web] }) }); // the report's list was drawn, not the view's
+  refuse(st, passed({ apps: [secret, web] }));
+  assert.deepStrictEqual(marks(st), [["1cost in secret", true], ["1cost in web", false]]);
+  assert.strictEqual(U.unattDialog(st).errFirst, true);
+  refuse(st, passed({ apps: [secret, more] }));
+  assert.deepStrictEqual(marks(st), [["1cost in secret", false], ["1cost in web", true]], "the same app with another read");
+  U.unattTakeReport(st, passed({ apps: [web] }));
+  assert.deepStrictEqual([marks(st), U.unattDialog(st).errFirst], [[["1cost in web", false]], false], "a check starts anew");
+  // Any other refusal has no list, and stays at the end.
+  U.unattRefused(st, refusal(409, { error: "A write window is open.", code: "window_open" }));
+  assert.deepStrictEqual([marks(st), U.unattDialog(st).errFirst], [[["1cost in web", false]], false]);
 });
 
 test("the trust anchor to disable is named wherever it is known, also after Turn off", () => {
@@ -545,15 +562,53 @@ test("the same after a Turn on that is refused with a new list: the next press p
   const t = await show(view({ apps: [web] }));
   t.box.answer = () => passed({ apps: [web] });
   await press(t, "Check");
+  [...all(t.foot, "button")].find((b) => b.textContent === "Turn on").focus();
   t.box.answer = () => { throw refusal(409, { error: "The list changed.", code: "not_ready", report: passed({ digest: "d2", apps: [secret, web], file: "both {}\n" }) }); };
   await press(t, "Turn on");
   assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in secret", "1cost in web"]);
   assert.strictEqual(all(t.body, "pre")[0].textContent, "both {}\n");
+  // The refusal stands over the apps, is brought into view and has the keyboard: a second Enter does not take what was not read.
+  const kids = t.body.children, at = kids.findIndex((n) => n.className.startsWith("dlg-err"));
+  assert.deepStrictEqual([kids[at].textContent, kids[at + 1].className], ["The list changed.", "unatt-apps"]);
+  assert.strictEqual(all(t.body, ".dlg-err").length, 1);
+  assert.strictEqual(t.box.scrolled.pop(), kids[at].className);
+  assert.strictEqual(t.dom.activeElement, kids[at]);
+  assert.deepStrictEqual(all(t.body, "li").filter((li) => li.querySelector(".unatt-new")).map((li) => li.querySelector(".unatt-app").textContent), ["1cost in secret"]);
   // And one that does not say what it is about: there is nothing to press.
   t.box.answer = () => { throw refusal(409, { error: "The list changed.", code: "not_ready", report: passed({ digest: "d3", apps: undefined }) }); };
   await press(t, "Turn on");
   assert.deepStrictEqual(posts(t).pop()[1], { digest: "d2", accept_unpinned: [] });
   assert.deepStrictEqual(texts(t.foot, "button"), ["Turn off", "Check"]);
+});
+
+test("a setup that was turned off elsewhere takes what a check had found with it", async () => {
+  const t = await show(view());
+  t.box.answer = () => passed({ notes: ["An old note."], unpinned: [{ arn: "arn:aws:iam::123456789012:role/ci", why: "w", profiles: [] }] });
+  await press(t, "Check");
+  assert.strictEqual(all(t.body, "input").length, 1);
+  t.box.answer = () => off();
+  await t.run("unattReadInto(unattSt)");
+  assert.deepStrictEqual([texts(t.body, ".unatt-note"), all(t.body, "input").length, texts(t.foot, "button")], [[], 0, ["Set up"]]);
+  // Set up again elsewhere: what was found then is not back.
+  t.box.answer = () => view();
+  await t.run("unattReadInto(unattSt)");
+  assert.deepStrictEqual([texts(t.body, ".unatt-note"), texts(t.foot, "button")], [[], ["Turn off", "Check"]]);
+});
+
+test("a read that began before a Turn off in the list does not bring the old line back", async () => {
+  const t = page();
+  t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [{ id: "ab12", connection: "sandbox", damaged: true, text: "It is damaged." }] } : broken());
+  await t.run("unattLoadCreds")([{ name: "sandbox" }]);
+  const waits = [];
+  t.box.answer = (m, p) => (p === "/api/unattended/sandbox" ? new Promise((r) => waits.push(r)) : { setups: [] });
+  t.run("unattRead")("sandbox"); // slow, from before the press
+  const pressed = all(t.run("unattSetupsNode")(), "button")[0].onclick();
+  await tick();
+  waits[1](off()); // the read after the press
+  await pressed;
+  waits[0](broken());
+  await tick();
+  assert.strictEqual(t.run("unattViews").get("sandbox").phase, "off");
 });
 
 test("the outcome of a check is said once; the trust anchor and the accepted roles are drawn", async () => {

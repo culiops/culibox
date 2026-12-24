@@ -159,11 +159,13 @@ async function unattSetupOff(item) {
   unattList.busy = item.id;
   delete unattList.errs[item.id];
   unattRepaintCreds();
+  unattTurn(item.connection);
   try {
     unattList.reply = await unattPost("/api/unattended/setups/" + encodeURIComponent(item.id) + "/off");
   } catch (e) {
     unattList.errs[item.id] = { title: item.title, text: e && e.message ? String(e.message) : "It could not be turned off" };
   }
+  unattTurn(item.connection);
   unattList.busy = "";
   unattRepaintCreds();
   await unattAgain();
@@ -200,7 +202,7 @@ async function unattReadInto(st) {
   const v = await unattRead(st.connection);
   unattKeep(st.connection, v);
   if (st !== unattSt || st.busy !== "") return;
-  if (unattIsView(v)) st.view = v;
+  if (unattIsView(v)) unattTakeView(st, v);
   else {
     st.view = null;
     st.err = st.err || (v.error ? "This could not be read: " + v.error : "This connection is not there any more, or this CuliBox cannot run apps without a sign-in");
@@ -249,7 +251,7 @@ async function unattSend(st, id) {
     } else {
       unattTakeReport(st, null);
       if (id === "off") st.output = "";
-      if (unattIsView(r)) st.view = r;
+      if (unattIsView(r)) unattTakeView(st, r);
       unattKeep(st.connection, r);
     }
   } catch (e) {
@@ -263,7 +265,13 @@ async function unattSend(st, id) {
     // from the apps on, when they are others than before.
     const body = document.getElementById("unatt-body");
     const answer = body.querySelector(st.err !== "" ? ".dlg-err" : id === "check" && apps() !== were ? ".unatt-apps" : ".unatt-steps");
-    if (answer) answer.scrollIntoView({ block: st.err !== "" ? "nearest" : "start" });
+    const list = st.err !== "" && st.before !== null; // the refusal stands over another list
+    if (answer) answer.scrollIntoView({ block: st.err !== "" && !list ? "nearest" : "start" });
+    // Not on Turn on: a second Enter would take the new list unread.
+    if (answer && list) {
+      st.kept = "";
+      answer.focus({ preventScroll: true });
+    }
   }
   if (id === "off") await unattAgain();
   if (read) await unattReadInto(st);
@@ -356,13 +364,23 @@ function unattKids(st, v) {
   for (const w of v.warnings) p("unatt-warn", w);
   if (v.next) p("unatt-next", v.next);
   if (v.file) kids.push(unattFileNode(v.file));
+  const err = () => {
+    const e = p("dlg-err", v.err);
+    e.setAttribute("role", "alert");
+    e.setAttribute("tabindex", "-1");
+    e.dataset.k = "err";
+  };
+  if (v.err && v.errFirst) err();
   if (v.apps.length) {
     const box = unattMk("div", "unatt-apps");
     box.append(unattMk("p", "unatt-h t-sm", "The apps on this connection and what they read"));
     const ul = unattMk("ul", "t-sm");
     for (const a of v.apps) {
       const li = unattMk("li");
-      li.append(unattMk("span", "unatt-app", a.name), unattMk("span", "unatt-reads mono muted", a.actions));
+      const name = unattMk("span");
+      name.append(unattMk("span", "unatt-app", a.name));
+      if (a.isNew) name.append(" ", unattMk("span", "unatt-new", "New"));
+      li.append(name, unattMk("span", "unatt-reads mono muted", a.actions));
       if (a.note) li.append(unattMk("span", "unatt-uncovered", a.note));
       ul.append(li);
     }
@@ -375,7 +393,7 @@ function unattKids(st, v) {
   for (const n of v.notes) p("unatt-note", n);
   for (const u of v.unpinned) kids.push(unattUnpinnedNode(st, u));
   if (v.changed) p("unatt-warn", v.changed);
-  if (v.err) p("dlg-err", v.err).setAttribute("role", "alert");
+  if (v.err && !v.errFirst) err();
   return kids;
 }
 

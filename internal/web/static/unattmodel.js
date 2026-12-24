@@ -57,15 +57,23 @@ function unattOffer(v) {
 }
 
 // unattNew: the dialog of a connection. busy: the press that is out ("" for none); report: the last check, whole; ticks: the roles without a
-// pin that were accepted in it; output: what is in the paste box.
+// pin that were accepted in it; before: the apps that were drawn before a refusal brought another list, else null; output: what is in the
+// paste box.
 function unattNew(connection, view) {
-  return { connection, view: unattIsView(view) ? view : null, busy: "", err: "", report: null, ticks: {}, output: "" };
+  return { connection, view: unattIsView(view) ? view : null, busy: "", err: "", report: null, ticks: {}, before: null, output: "" };
 }
 
 function unattTakeReport(st, report) {
   st.report = report && typeof report === "object" ? report : null;
   st.ticks = {};
+  st.before = null;
   if (st.report && st.report.ok === true && !unattWhole(st.report)) st.err = st.err || "This answer does not name the apps and the file it is for, so it cannot be turned on. Press Check again";
+}
+
+// unattTakeView: a newly read state. One that is off, by a Turn off elsewhere, leaves nothing of a check to accept.
+function unattTakeView(st, view) {
+  st.view = view;
+  if (view && view.phase === "off") unattTakeReport(st, null);
 }
 
 function unattTick(st, arn, on) { st.ticks[arn] = on === true; }
@@ -98,10 +106,19 @@ function unattRefused(st, e) {
   const body = e && e.body && typeof e.body === "object" ? e.body : {};
   st.busy = "";
   st.err = (e && e.message ? String(e.message) : "") || "That did not work";
-  if (body.report && typeof body.report === "object") unattTakeReport(st, body.report);
-  if (unattIsView(body.view)) st.view = body.view;
+  const drawn = st.view ? unattDrawn(st).map(unattKey) : [];
+  st.before = null;
+  if (body.report && typeof body.report === "object") {
+    unattTakeReport(st, body.report);
+    st.before = drawn;
+  }
+  if (unattIsView(body.view)) unattTakeView(st, body.view);
   return unattIsView(body.view) || body.code === "not_ready" ? "" : "read";
 }
+
+// unattDrawn: the apps on screen: the held report's, which are what a Turn on approves; without one the view's.
+const unattDrawn = (st) => unattObjs(st.report && Array.isArray(st.report.apps) ? st.report.apps : st.view.apps);
+const unattKey = (a) => JSON.stringify([a.project, a.app, a.actions]);
 
 // unattApp: passed: the check found its role in AWS, so the file is applied and only the Turn on is missing.
 function unattApp(a, live, passed) {
@@ -151,7 +168,8 @@ function unattButtons(st, v) {
 }
 
 // unattDialog: the dialog as {title, wait, state, tone, next, broken, warnings, apps, anchor, file, paste, steps, unpinned, notes, changed, said, err,
-// always, buttons}. While a report is held, its apps and its file are drawn, not the view's: they are what a Turn on approves.
+// errFirst, always, buttons}. While a report is held, its apps and its file are drawn, not the view's: they are what a Turn on approves.
+// errFirst: the refusal brought another list: it stands over the apps, and those that were not drawn before are marked (isNew).
 // buttons: [{id, label, primary, off, why}]; Turn off is there in every state but off, also with a check or a fix under way.
 function unattDialog(st) {
   const v = st.view;
@@ -161,7 +179,7 @@ function unattDialog(st) {
     return { id, label: say[st.busy === id ? 1 : 0], primary: i === 0 && id !== "off", off: st.busy !== "" || why !== "", why };
   };
   const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", tone: "", next: "", broken: "", warnings: [], apps: [], anchor: "", file: null, paste: null,
-    steps: [], unpinned: [], notes: [], changed: "", said: unattSaid(st), err: st.err, always: UNATT_ALWAYS, buttons: [] };
+    steps: [], unpinned: [], notes: [], changed: "", said: unattSaid(st), err: st.err, errFirst: st.err !== "" && st.before !== null, always: UNATT_ALWAYS, buttons: [] };
   if (!v) {
     if (st.err !== "") out.buttons = ["read"].map(make);
     else out.wait = "Reading how this connection stands…";
@@ -172,10 +190,9 @@ function unattDialog(st) {
   out.next = unattStr(v.next);
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.apps_gone, v.note].map(unattStr).filter(Boolean);
-  const of = st.report || {};
-  out.apps = unattObjs(Array.isArray(of.apps) ? of.apps : v.apps).map((a) => unattApp(a, v.phase === "on", unattPassed(st)));
+  out.apps = unattDrawn(st).map((a) => ({ ...unattApp(a, v.phase === "on", unattPassed(st)), isNew: st.before !== null && !st.before.includes(unattKey(a)) }));
   out.anchor = unattStr(v.anchor_arn);
-  const file = unattStr(of.file) || unattStr(v.file);
+  const file = unattStr(st.report && st.report.file) || unattStr(v.file);
   if (file !== "" && unattMayCheck(v)) {
     out.file = { text: file, name: "culibox-" + (st.view.connection || st.connection).replace(/[^A-Za-z0-9_-]+/g, "-") + ".tf", note: UNATT_ADDS };
   }
@@ -226,5 +243,5 @@ function unattSetups(reply) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { unattRow, unattOffer, unattNew, unattTakeReport, unattTick, unattCheckBody, unattOnBody, unattRefused, unattDialog, unattOffAsk, unattSetupAsk, unattSetups, unattIsView };
+  module.exports = { unattRow, unattOffer, unattNew, unattTakeReport, unattTakeView, unattTick, unattCheckBody, unattOnBody, unattRefused, unattDialog, unattOffAsk, unattSetupAsk, unattSetups, unattIsView };
 }
