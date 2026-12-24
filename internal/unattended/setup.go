@@ -281,7 +281,7 @@ func (st State) moved(c config.AWSConnection) bool {
 
 // unusable says in words why a setup that is on cannot be used now, "" when it
 // can.
-func (s *Setup) unusable(st State) string {
+func (s *Setup) unusable(st State, key keyOf) string {
 	if s.isStopping(st.Connection) && !st.TurningOff {
 		return ErrStopping.Error()
 	}
@@ -303,11 +303,32 @@ func (s *Setup) unusable(st State) string {
 	case defHash(c) != st.DefHash:
 		return "the connection was changed: press Check, then Turn on again"
 	}
-	return s.keyTrouble(st)
+	return s.keyTrouble(st, key)
 }
 
-func (s *Setup) keyTrouble(st State) string {
-	_, err := s.d.Keys.Load(st.ID)
+// keyOf gives the key of a setup.
+type keyOf func(id string) (*CA, error)
+
+// key is Keys.Load for one question: it asks once for each key, because on macOS
+// that runs a program, which can take its time.
+func (s *Setup) key() keyOf {
+	type answer struct {
+		ca  *CA
+		err error
+	}
+	had := map[string]answer{}
+	return func(id string) (*CA, error) {
+		a, ok := had[id]
+		if !ok {
+			a.ca, a.err = s.d.Keys.Load(id)
+			had[id] = a
+		}
+		return a.ca, a.err
+	}
+}
+
+func (s *Setup) keyTrouble(st State, key keyOf) string {
+	_, err := key(st.ID)
 	switch {
 	case errors.Is(err, ErrNoKey):
 		return "CuliBox's key for this connection is not on this computer any more: turn this off, then set it up again. If a copy may exist, disable the trust anchor in AWS"
@@ -387,9 +408,9 @@ func (s *Setup) View(connection string) (View, error) {
 		}
 		v.Note = strings.TrimSpace(v.Note + " " + s.whoLeft(connection, apps))
 	}
-	running := v.Phase == PhaseOn || v.Phase == PhaseTurningOn
+	running, key := v.Phase == PhaseOn || v.Phase == PhaseTurningOn, s.key()
 	if ok && err == nil && (running || v.Phase == PhaseBroken) {
-		if why := s.unusable(st); why != "" {
+		if why := s.unusable(st, key); why != "" {
 			v.Phase, v.Broken, running = PhaseBroken, why, false
 		}
 	}
@@ -397,11 +418,11 @@ func (s *Setup) View(connection string) (View, error) {
 	covered := !slices.ContainsFunc(v.Apps, func(a AppView) bool { return !a.Covered })
 	needsNew := false // only a new setup helps: a check would be refused
 	if ok && (v.Phase == PhaseBroken || v.Phase == PhaseWaiting) {
-		_, keyErr := s.d.Keys.Load(st.ID)
+		_, keyErr := key(st.ID)
 		needsNew = st.moved(c) || errors.Is(keyErr, ErrNoKey) || !s.d.Now().Before(st.NotAfter)
 	}
 	// What a check would start from says whether it may be asked for.
-	p, planErr := s.plan(connection)
+	p, planErr := s.plan(connection, key)
 	v.File, v.MayCheck = p.file, planErr == nil && v.Enabled && v.Phase != PhaseTurningOn
 	if running && covered && len(apps) > 0 {
 		v.SmallerFile = !sameRoles(st, rolesOf(st.ID, apps))
@@ -656,7 +677,7 @@ type plan struct {
 	file  string
 }
 
-func (s *Setup) plan(connection string) (p plan, err error) {
+func (s *Setup) plan(connection string, key keyOf) (p plan, err error) {
 	var ok bool
 	if p.conn, ok = s.conn(connection); !ok {
 		return p, ErrNoConnection
@@ -679,10 +700,10 @@ func (s *Setup) plan(connection string) (p plan, err error) {
 	if len(apps) == 0 {
 		return p, ErrNoApps
 	}
-	if why := s.keyTrouble(p.st); why != "" {
+	if why := s.keyTrouble(p.st, key); why != "" {
 		return p, errors.New(why)
 	}
-	if p.ca, err = s.d.Keys.Load(p.st.ID); err != nil {
+	if p.ca, err = key(p.st.ID); err != nil {
 		return p, err
 	}
 	p.conns, p.apps, p.roles = s.d.Conns(), sortedApps(apps), rolesOf(p.st.ID, apps)
@@ -770,7 +791,7 @@ func (s *Setup) Check(ctx context.Context, connection, pasted string) (Report, e
 	if !s.d.Enabled() {
 		return Report{}, ErrSettingOff
 	}
-	p, err := s.plan(connection)
+	p, err := s.plan(connection, s.key())
 	if err != nil {
 		return Report{}, err
 	}
@@ -919,7 +940,7 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	if !s.d.Enabled() {
 		return ErrSettingOff
 	}
-	p, err := s.plan(connection)
+	p, err := s.plan(connection, s.key())
 	if err != nil {
 		return err
 	}
@@ -947,7 +968,7 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 		return err
 	}
 	// The check took a while. What it rests on here must still be the same.
-	now, err := s.plan(connection)
+	now, err := s.plan(connection, s.key())
 	if err != nil {
 		return err
 	}
@@ -1109,8 +1130,11 @@ func (s *Setup) turnOff(connection, actor string) error {
 	if connection == "" {
 		return ErrNoConnection
 	}
-	list, all, strayErr, loadErr := s.load()
-	mine := slices.DeleteFunc(list, func(st State) bool { return st.Connection != connection })
+	// The apps stop first. Nothing before that may ask the Keychain, which can be
+	// silent for a long time.
+	s.setStopping(connection, true)
+	list, all, loadErr := s.states.load()
+	mine := slices.DeleteFunc(slices.Clone(list), func(st State) bool { return st.Connection != connection })
 	active := slices.DeleteFunc(slices.Clone(mine), func(st State) bool { return st.Phase == PhaseOff })
 	var damaged []damagedSetup // of this connection, when it has no other
 	if len(active) == 0 {
@@ -1130,7 +1154,6 @@ func (s *Setup) turnOff(connection, actor string) error {
 	if loadErr != nil {
 		errs = append(errs, fmt.Errorf("the key was not deleted: %w", loadErr), errors.New(unsureNote))
 	}
-	s.setStopping(connection, true)
 	var early []error // matter only when the end is not reached
 	for i := range active {
 		st := &active[i]
@@ -1145,6 +1168,12 @@ func (s *Setup) turnOff(connection, actor string) error {
 		s.setLeft(connection, apps)
 	}
 
+	var stray []damagedSetup
+	var other bool
+	var strayErr error
+	if unknown && loadErr == nil { // whose key is where is not known
+		stray, other, strayErr = s.stray(list, all)
+	}
 	clear := loadErr == nil
 	for _, st := range active {
 		note := ""
@@ -1190,21 +1219,22 @@ func (s *Setup) turnOff(connection, actor string) error {
 	if !clear || resignErr != nil {
 		finished = "no"
 	}
-	if unknown && loadErr == nil && (len(all) > 0 || strayErr != nil) {
+	switch {
+	case !unknown || loadErr != nil:
+	case len(all)+len(stray) > 0:
 		// Whose key those hold is not known, and only a press that names one may
 		// delete it.
 		finished = "no"
-		if len(all) > 0 {
-			errs = append(errs, errors.New("the apps use your own sign-in again. The key may be in one of the damaged setups: turn that off too"))
-		} else {
-			s.setNoKey(connection, true)
-			errs = append(errs, fmt.Errorf("the apps use your own sign-in again. Whether a key is left is not known: %w", strayErr), errors.New(noKeyNote))
-		}
-	} else if unknown && loadErr == nil {
+		errs = append(errs, errors.New("the apps use your own sign-in again. The key may be in one of the damaged setups: turn that off too"))
+	case strayErr != nil:
+		finished = "no"
+		s.setNoKey(connection, true)
+		errs = append(errs, fmt.Errorf("the apps use your own sign-in again. Whether a key is left is not known: %w", strayErr), errors.New(noKeyNote))
+	default:
 		// There was a key, and nothing here says under which id.
 		finished = copyMayBeLeft
 		s.setNoKey(connection, true)
-		if _, err := s.d.Keys.Any(); err == nil { // that of another setup, which can hide this one's
+		if other { // it can hide this one's
 			errs = append(errs, errors.New("the apps use your own sign-in again. CuliBox lost this setup, and its key may still be in the Keychain"), errors.New(noKeyNote))
 		}
 	}
@@ -1262,25 +1292,36 @@ type SetupItem struct {
 	Text       string `json:"text"` // what is wrong, and what to do
 }
 
-// load is states.load, and a key whose folder is gone as one more damaged setup:
-// on macOS a key is in the Keychain and outlives the folder. The Keychain gives
-// one item only, so while other setups have a folder such a key can stay unseen,
-// until those are turned off. strayErr says that it could not be asked. It runs a
-// program on macOS, so what an app's step asks (lookup) does not come here: a
-// record without a setup is refused there anyway.
+// load is states.load, and a key whose folder is gone as one more damaged setup.
+// strayErr says that it could not be asked for such a key. It runs a program on
+// macOS, so what an app's step asks (lookup) does not come here: a record without
+// a setup is refused there anyway.
 func (s *Setup) load() (list []State, damaged []damagedSetup, strayErr, err error) {
-	if list, damaged, err = s.states.load(); err != nil || s.d.Keys == nil {
+	if list, damaged, err = s.states.load(); err != nil {
 		return nil, nil, nil, err
 	}
-	id, strayErr := s.d.Keys.Any()
-	if errors.Is(strayErr, ErrNoKey) {
-		return list, damaged, nil, nil
+	stray, _, strayErr := s.stray(list, damaged)
+	return list, append(damaged, stray...), strayErr, nil
+}
+
+// stray looks for a key whose folder is gone: on macOS a key is in the Keychain
+// and outlives the folder. The Keychain gives one item only, so while other setups
+// have a folder such a key can stay unseen, until those are turned off: other says
+// that it gave the key of one of these.
+func (s *Setup) stray(list []State, damaged []damagedSetup) (found []damagedSetup, other bool, err error) {
+	if s.d.Keys == nil {
+		return nil, false, nil
 	}
-	if strayErr == nil && !slices.ContainsFunc(list, func(st State) bool { return st.ID == id }) &&
-		!slices.ContainsFunc(damaged, func(d damagedSetup) bool { return d.id == id }) {
-		damaged = append(damaged, damagedSetup{id: id, why: "its folder is gone, and its key is still in the macOS Keychain"})
+	id, err := s.d.Keys.Any()
+	switch {
+	case errors.Is(err, ErrNoKey):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case slices.ContainsFunc(list, func(st State) bool { return st.ID == id }) || slices.ContainsFunc(damaged, func(d damagedSetup) bool { return d.id == id }):
+		return nil, true, nil
 	}
-	return list, damaged, strayErr, nil
+	return []damagedSetup{{id: id, why: "its folder is gone, and its key is still in the macOS Keychain"}}, false, nil
 }
 
 // Setups are the setups to clear up by their id (TurnOffSetup). Beside an error
@@ -1313,7 +1354,7 @@ func (s *Setup) Setups() ([]SetupItem, error) {
 func (s *Setup) TurnOffSetup(id, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list, damaged, strayErr, err := s.load()
+	list, damaged, err := s.states.load()
 	if err != nil {
 		return fmt.Errorf("nothing was turned off: %w", err)
 	}
@@ -1322,9 +1363,15 @@ func (s *Setup) TurnOffSetup(id, actor string) error {
 			return s.turnOff(st.Connection, actor)
 		}
 	}
-	i := slices.IndexFunc(damaged, func(d damagedSetup) bool { return d.id == id })
-	if i < 0 && strayErr != nil {
-		return fmt.Errorf("nothing was turned off: %w", strayErr)
+	at := func() int { return slices.IndexFunc(damaged, func(d damagedSetup) bool { return d.id == id }) }
+	i := at()
+	if i < 0 {
+		stray, _, err := s.stray(list, damaged)
+		if err != nil {
+			return fmt.Errorf("nothing was turned off: %w", err)
+		}
+		damaged = append(damaged, stray...)
+		i = at()
 	}
 	if i < 0 {
 		return ErrNoSetup
@@ -1428,7 +1475,7 @@ func (s *Setup) Recheck(ctx context.Context) error {
 		}
 		on := st
 		on.Phase = PhaseOn
-		if s.unusable(on) != "" {
+		if s.unusable(on, s.key()) != "" {
 			continue // refused already, with its own reason
 		}
 		errs = append(errs, s.recheck(ctx, st))
@@ -1682,7 +1729,7 @@ func (s *Setup) Role(t permission.Target, app string) (*SignRole, error) {
 	case st.Phase == PhaseOff || st.Phase == PhaseWaiting:
 		return nil, ErrOff
 	}
-	if why := s.unusable(st); why != "" {
+	if why := s.unusable(st, s.key()); why != "" {
 		return nil, fmt.Errorf("%w: %s", ErrBroken, why)
 	}
 	r, ok := st.applied(t.Identity)

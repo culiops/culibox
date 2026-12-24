@@ -1600,6 +1600,63 @@ func TestDigestHasNoOrder(t *testing.T) {
 	}
 }
 
+// The Keychain may take its time to answer, or never do it. The apps stop before
+// it is asked, and it is only asked where that can tell something.
+func TestTurnOffStopsBeforeTheKeychain(t *testing.T) {
+	for name, c := range map[string]struct {
+		press func(g *rig, id string) error
+		lost  bool
+	}{
+		"a connection":      {func(g *rig, _ string) error { return g.s.TurnOff("sandbox", "web") }, false},
+		"a setup":           {func(g *rig, id string) error { return g.s.TurnOffSetup(id, "web") }, false},
+		"a setup, no state": {func(g *rig, _ string) error { return g.s.TurnOff("sandbox", "web") }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			id := g.state().ID
+			if c.lost {
+				if err := os.RemoveAll(filepath.Join(g.dir, keysFolder, id)); err != nil {
+					t.Fatal(err)
+				}
+				g.restart()
+			}
+			asked := 0
+			g.before = func(what string) {
+				if what != "any" && what != "delete" {
+					return
+				}
+				if what == "any" {
+					asked++
+				}
+				if got := g.outcome(); got == "role" {
+					t.Errorf("%s: the apps still get their roles", what)
+				}
+				if !g.s.isStopping("sandbox") {
+					t.Errorf("%s: not stopping yet", what)
+				}
+			}
+			if err := c.press(g, id); err != nil {
+				t.Error(err)
+			}
+			if (asked > 0) != c.lost {
+				t.Errorf("the Keychain was asked for any key %d times", asked)
+			}
+		})
+	}
+	g := onRig(t)
+	stopped := g.state()
+	stopped.Phase, stopped.Broken = PhaseBroken, "why"
+	for _, what := range []string{"on", "stopped"} {
+		g.loads.Store(0)
+		if g.view("sandbox"); g.loads.Load() != 1 {
+			t.Errorf("%s: a view asks for the key %d times", what, g.loads.Load())
+		}
+		if err := g.s.states.write(stopped); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A report names the apps and the file that its digest is made of, so what the
 // page draws is what Turn on approves.
 func TestReportNamesWhatTheDigestCovers(t *testing.T) {
