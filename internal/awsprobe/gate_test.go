@@ -1208,3 +1208,99 @@ func TestGatePartialRunRecordsIncomplete(t *testing.T) {
 		t.Errorf("unverified run: state %s incomplete %q", r.State, r.Incomplete)
 	}
 }
+
+// listInCatalog makes the snapshot list service:name for one test, as a
+// refreshed catalog would.
+func listInCatalog(t *testing.T, service, name string) {
+	t.Helper()
+	loadCatalog()
+	k := service + ":" + strings.ToLower(name)
+	if known[k] {
+		return
+	}
+	before := cat[service]
+	cat[service] = append(slices.Clone(before), name)
+	known[k] = true
+	t.Cleanup(func() {
+		cat[service] = before
+		delete(known, k)
+	})
+}
+
+// TestGateScopedCredentials: a permission set may hold
+// sts:GetScopedCredentials, named exactly, and stay read-only. The answers are
+// the same when the snapshot does not list the action and when it does.
+func TestGateScopedCredentials(t *testing.T) {
+	const scoped = "sts:GetScopedCredentials"
+	allow := func(actions ...string) string {
+		b, _ := json.Marshal(map[string]any{"Statement": map[string]any{"Effect": "Allow", "Action": actions, "Resource": "*"}})
+		return string(b)
+	}
+	// What the snapshot screens under sts:Get*, apart from the action itself.
+	otherSTS := []string{"sts:GetAccessKeyInfo", "sts:GetDelegatedAccessToken", "sts:GetServiceBearerToken", "sts:GetWebIdentityToken"}
+	cases := []struct {
+		name    string
+		docs    []string
+		want    GateState
+		refused []string // nil: not compared
+	}{
+		{"exact action", []string{allow("ec2:DescribeInstances", scoped)}, GateReadOnly, nil},
+		{"exact action, other letter case", []string{allow("ec2:DescribeInstances", "STS:getscopedcredentials")}, GateReadOnly, nil},
+		{"another unlisted action next to it", []string{allow(scoped, "sts:GetSomethingNew2099")}, GateNotReadOnly, []string{"sts:getsomethingnew2099"}},
+		{"another minter next to it", []string{allow(scoped, "sts:AssumeRole")}, GateNotReadOnly, nil},
+		{"sts:Get* is refused for the others only", []string{allow("sts:Get*")}, GateNotReadOnly, lowerSorted(otherSTS)},
+		{"sts:Get* with the others denied", []string{allow("sts:Get*"), denyDoc(otherSTS...)}, GateReadOnly, nil},
+		{"a wildcard for this action alone", []string{allow("sts:GetScoped*")}, GateNotReadOnly, nil},
+		{"both wildcards", []string{allow("sts:Get*", "sts:GetScoped*"), denyDoc(otherSTS...)}, GateNotReadOnly, nil},
+	}
+	for _, listed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listed=%v", listed), func(t *testing.T) {
+			if listed {
+				listInCatalog(t, "sts", "GetScopedCredentials")
+			}
+			for _, c := range cases {
+				f := newFakeGate(t)
+				f.docs = c.docs
+				f.def = gateImplicit
+				f.set(gateAllowed, scoped)
+				if len(c.docs) > 1 {
+					f.set(SimDecision{Decision: "explicitDeny"}, otherSTS...)
+				}
+				r := Gate(context.Background(), f, gateAcct, time.Now())
+				if r.State != c.want {
+					t.Errorf("%s: state %s reason %s refused %v, want %s", c.name, r.State, r.Reason, r.Refused, c.want)
+				}
+				if got := refusedPatterns(r); c.refused != nil && !slices.Equal(got, c.refused) {
+					t.Errorf("%s: refused %v, want %v", c.name, got, c.refused)
+				}
+			}
+		})
+	}
+}
+
+// TestReviewedUnlistedIsForTheGateOnly: MintingScreen also judges an app's
+// action list, where these actions are not harmless reads.
+func TestReviewedUnlistedIsForTheGateOnly(t *testing.T) {
+	if len(ReviewedUnlisted) == 0 {
+		t.Fatal("no reviewed action")
+	}
+	screenedOut := func(a string) bool {
+		deny, unknown := MintingScreen([]string{a})
+		return len(deny)+len(unknown) > 0
+	}
+	for a, why := range ReviewedUnlisted {
+		if a != strings.ToLower(a) || strings.ContainsAny(a, "*?") || strings.TrimSpace(why) == "" {
+			t.Errorf("%q: want one exact lowercased action with a reason", a)
+		}
+		if HarmlessMinting[a] != "" {
+			t.Errorf("%s is in HarmlessMinting too", a)
+		}
+		if !screenedOut(a) {
+			t.Errorf("MintingScreen passes %s", a)
+		}
+	}
+	listInCatalog(t, "sts", "GetScopedCredentials")
+	if !screenedOut("sts:GetScopedCredentials") {
+		t.Error("MintingScreen passes sts:GetScopedCredentials once the snapshot lists it")
+	}
+}

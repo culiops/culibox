@@ -76,6 +76,10 @@ type Lookup func(id string) (SessionView, bool)
 type Creds struct {
 	AccessKeyID, SecretAccessKey, SessionToken string
 	Expiration                                 time.Time
+	// Principal is the ARN of the session these credentials act as, when the
+	// call that made them said so (STSScoper), else "". It can name the person's
+	// sign-in, so it stays on the host: never in a reply to a box.
+	Principal string `json:"-"`
 }
 
 // MintInput is one mint. Mode "" is AssumeRole into RoleARN with Policy for
@@ -228,6 +232,8 @@ type Broker struct {
 	onBase       func(sid, key string, r awsprobe.Result)
 	probeClosing bool           // StopProbes ran: no re-probe starts
 	probeWG      sync.WaitGroup // every re-probe and guardrail-check goroutine; StopProbes and tests Wait on it
+
+	scoper Scoper // narrows an sso_direct credential (scoped.go); set before serving, nil: none can be narrowed
 
 	// Write-role guardrail check (guardrail.go). polRead is set before the
 	// broker serves (SetPolicyReader); guard and guardFlight are guarded by mu.

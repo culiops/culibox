@@ -304,6 +304,24 @@ func MintingScreen(residual []string) (mustDeny []string, unknown []string) {
 	return mustDeny, unknown
 }
 
+// ReviewedUnlisted lists actions that a session's permission set may hold
+// although they return a credential, because that credential gives the session
+// nothing it does not have already (lowercased exact action -> reason). It was
+// reviewed before the snapshot listed the action, and it holds after too.
+//
+// It speaks only for Gate, which reads it through sessionScreen. MintingScreen
+// does not, so whatever else asks MintingScreen (an app's own action list) still
+// gets the action back: it is not a harmless read in general.
+var ReviewedUnlisted = map[string]string{
+	// The quotes are from the AWS STS API reference, GetScopedCredentials (read
+	// 2026-12-24): the Policy and DurationSeconds parameters and the
+	// InsufficientSessionLifetime error. The last is from the IAM User Guide,
+	// "Permissions for GetScopedCredentials", on revoking (read the same day).
+	"sts:getscopedcredentials": "the result has at most the caller's permissions and time: \"You cannot use this scope down policy to grant more permissions than the calling session already has\"; " +
+		"without a duration it \"will inherit the calling session's expiration time\"; and it \"cannot extend a session beyond its original expiration\"; " +
+		"and the result inherits aws:TokenIssueTime, so revoking the parent session ends it too: \"You can revoke scoped down credentials together with the parent session since they share the same creation time\"",
+}
+
 // HarmlessMinting lists screened actions reviewed as safe to leave allowed
 // (lowercased action -> reason). The bar is AWS documentation: the response is
 // metadata or configuration with no token, password, signed URL, temporary
