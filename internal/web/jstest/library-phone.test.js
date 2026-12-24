@@ -267,29 +267,69 @@ test("the problem lines follow the form: a token ticked in Tokens, or a website 
   assert.strictEqual(row(p, "grafana"), before);
 });
 
-test("a Host project keeps the block on, like Tokens and Websites; a tick saves it as Box, no picks stays Host", async () => {
+const RISK = "On Host nothing contains a skill: what it makes the agent run, runs as you.";
+const hostNote = (p) => (p.$("pf-lib-host").hidden ? null : p.$("pf-lib-host").textContent);
+const seg = (p, value) => p.$("pf-runtime").querySelectorAll("button").find((b) => b.dataset.segvalue === value).click();
+const boxOf = (p, name) => row(p, name).querySelector("input");
+const heads = (p) => rows(p).filter((r) => r.startsWith("# "));
+
+test("a Host project keeps the block on: a skill is ticked and it stays Host (#485)", async () => {
   const p = page();
   p.open("host");
   await p.flush();
-  const boxes = () => p.$("pf-lib-list").querySelectorAll("input");
-  assert.ok(boxes().length > 0);
-  assert.ok(boxes().every((b) => !b.disabled), "on for a Host project");
-  // The stored pick is a library entry: readForm sends Box, as it does for a token or a website.
-  assert.strictEqual(p.run("readForm()").runtime, "box");
-  tickRow(p, "pre-flight", false);
+  assert.strictEqual(p.run("readForm()").runtime, "host", "a library entry is no reason for a box");
+  tickRow(p, "terraform-review", true);
+  assert.strictEqual(p.run("readForm()").runtime, "host");
+  assert.deepStrictEqual(lib(p), [{ kind: "skill", name: "pre-flight" }, { kind: "skill", name: "terraform-review" }]);
+  assert.strictEqual(p.run('pfMovedLine(pfBoxReasons(readForm()))'), "");
+});
+
+test("phone on Host: the risk line, box sessions only groups that cannot be newly ticked; Box has neither", async () => {
+  const p = page();
+  p.open("host");
+  await p.flush();
+  assert.strictEqual(hostNote(p), RISK);
+  assert.deepStrictEqual(heads(p), ["# MCP servers (box sessions only)", "# Skills"]);
+  assert.deepStrictEqual(["grafana", "atlassian", "terraform-review", "pre-flight"].map((n) => boxOf(p, n).disabled), [true, true, false, false]);
+  seg(p, "box");
+  assert.strictEqual(hostNote(p), null);
+  assert.deepStrictEqual(heads(p), ["# MCP servers", "# Skills"]);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, false);
+  seg(p, "host");
+  assert.strictEqual(hostNote(p), RISK);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, true);
+});
+
+test("phone: Box to Host and back returns the same list, token choices included, with no tick lost to a disabled box", async () => {
+  const p = page();
+  p.open("work");
+  await p.flush();
+  const before = lib(p);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-main"] });
+  seg(p, "host");
+  assert.deepStrictEqual(lib(p), before);
+  assert.deepStrictEqual([boxOf(p, "grafana").checked, boxOf(p, "grafana").disabled], [true, false], "on, and can be unticked");
+  // Nothing of it loads on Host: no problem line, no token ticks.
+  assert.deepStrictEqual(rows(p).slice(0, 3), ["# MCP servers (box sessions only)", "[x] grafana", "[x] sentry"]);
+  assert.strictEqual(p.$("pf-lib-list").querySelectorAll(".pf-lib-tok").length, 0);
+  tickRow(p, "terraform-review", false);
+  assert.deepStrictEqual(lib(p), before.filter((q) => q.name !== "terraform-review"), "another entry's edit leaves the box picks as they were");
+  tickRow(p, "terraform-review", true);
+  seg(p, "box");
+  assert.deepStrictEqual(lib(p), before);
+});
+
+test("phone on Host: a stored box pick unticked can be ticked again, with its tokens; one not stored cannot", async () => {
+  const stored = Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { library: [{ kind: "mcp", name: "grafana", tokens: ["grafana-alt"] }] }) });
+  const p = page({ stored });
+  p.open("host");
+  await p.flush();
+  tickRow(p, "grafana", false);
   assert.strictEqual(lib(p), undefined);
-  assert.strictEqual(p.run("readForm()").runtime, "host", "no picks: Host stays Host");
-  tickRow(p, "atlassian", true);
-  assert.strictEqual(p.run("readForm()").runtime, "box", "a tick moves a Host project to Box on save");
-  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "atlassian" }]);
-  // The same for a Host project that held nothing.
-  const q = page({ stored: Object.assign({}, STORED, { bare: Object.assign({}, STORED.bare, { runtime: "host" }) }) });
-  q.open("bare");
-  await q.flush();
-  assert.strictEqual(q.run("readForm()").runtime, "host");
-  tickRow(q, "pre-flight", true);
-  assert.strictEqual(q.run("readForm()").runtime, "box");
-  assert.match(q.run('pfMovedLine(pfBoxReasons(readForm()))'), /^New session now opens on Box, because this project has library entries\./);
+  assert.strictEqual(boxOf(p, "grafana").disabled, false);
+  tickRow(p, "grafana", true);
+  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "grafana", tokens: ["grafana-alt"] }]);
+  assert.strictEqual(boxOf(p, "atlassian").disabled, true);
 });
 
 test("a locked project (a built-in template) has the block disabled, the picks kept", async () => {
@@ -586,63 +626,4 @@ test("entry and skill ticks keep working in the browser's order", async () => {
   press(p, row(p, "grafana").querySelector("input"));
   assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" });
   assert.strictEqual(row(p, "grafana").querySelector("input").checked, true);
-});
-
-// #485: on the phone too, a project that runs on Host says Library entries reach box sessions only, and where a skill of its own goes.
-const HOST_LINE = "Library entries reach box sessions only.";
-const hostSkillsPage = (over, stored) => {
-  const p = page({ stored });
-  p.box.profiles = PROFILES.map((v) => Object.assign({ bin: "claude" }, v, over));
-  return p;
-};
-const hostNote = (p) => (p.$("pf-lib-host").hidden ? null : p.$("pf-lib-host").textContent);
-const seg = (p, value) => p.$("pf-runtime").querySelectorAll("button").find((b) => b.dataset.segvalue === value).click();
-
-test("phone: a Host project has the line above the ticks; on Box it is hidden", async () => {
-  const skills = { dir: "/home/u/.claude/skills", sub: "skills", call: "/<name>" };
-  const p = hostSkillsPage({ host_skills: skills });
-  p.open("host");
-  await p.flush();
-  assert.strictEqual(hostNote(p), HOST_LINE + " For Host, put a skill's folder in ~/.claude/skills and call it as /<name>.");
-  assert.ok(p.$("pf-lib-list").querySelectorAll("input").length > 0, "the ticks stay");
-  seg(p, "box");
-  assert.strictEqual(hostNote(p), null);
-  seg(p, "host");
-  assert.match(hostNote(p), /put a skill's folder in ~\/\.claude\/skills/);
-  // A pick of an account in the form names that account's folder.
-  p.run('accountsCache.push({ name: "work", provider: "claude", config_dir: "~/accounts/work/claude" })');
-  p.$("pf-account").value = "work";
-  p.run("syncPfMode()");
-  assert.match(hostNote(p), /put a skill's folder in ~\/accounts\/work\/claude\/skills /);
-  // A program typed over the saved one: nothing is known of it until it is saved.
-  p.$("pf-bin").value = "bash";
-  p.run("syncPfMode()");
-  assert.strictEqual(hostNote(p), HOST_LINE);
-  p.open("work");
-  await p.flush();
-  assert.strictEqual(hostNote(p), null, "a box project is as before");
-});
-
-test("phone: a program with no skills folder that CuliBox knows says so", async () => {
-  const p = hostSkillsPage({ bin: "bash" }, Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { bin: "bash", library: [] }) }));
-  p.open("host");
-  await p.flush();
-  assert.strictEqual(hostNote(p), HOST_LINE + " CuliBox knows no skills folder for bash.");
-});
-
-test("phone: the folder follows the account on the form, else the last one New session used", async () => {
-  const skills = { dir: "/home/u/.claude/skills", sub: "skills", call: "/<name>" };
-  const note = async (pinned, lastPick, picked) => {
-    const p = hostSkillsPage({ host_skills: skills, account: pinned });
-    p.box.boxLoginNow = (v) => ({ account: lastPick || v.account || "default", state: "" });
-    p.open("host");
-    await p.flush();
-    p.run('accountsCache.push({ name: "work", provider: "claude", config_dir: "~/accounts/work/claude" })');
-    p.$("pf-account").value = picked;
-    p.run("syncPfMode()");
-    return hostNote(p);
-  };
-  assert.match(await note("", "work", ""), /in ~\/accounts\/work\/claude\/skills /, "unpinned: the last pick");
-  assert.match(await note("work", "", "work"), /in ~\/accounts\/work\/claude\/skills /);
-  assert.match(await note("work", "", ""), /in ~\/\.claude\/skills /, "set back to default on the form, not saved yet");
 });
