@@ -3,6 +3,8 @@ package store
 import (
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // E5 (plan §8 A2): an instance starts in trial. InsertInstance never writes an
@@ -122,9 +124,9 @@ func TestSetConfirmedCarriesApproval(t *testing.T) {
 // A run keeps the needs hash it ran under (set at the claim, never updated).
 func TestRunKeepsItsNeedsHash(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "proj", "app"))
+	insertTrial(t, s, inst("i1", "proj", "app"))
 	now := time.Unix(1_800_000_000, 0)
-	r := Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1.0.0", NeedsHash: "h", CreatedAt: now}
+	r := Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1.0.0", NeedsHash: "h1", CreatedAt: now}
 	if err := s.InsertRun(r); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +135,7 @@ func TestRunKeepsItsNeedsHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.GetRun("r1")
-	if err != nil || got.NeedsHash != "h" || got.Trigger != "trial" {
+	if err != nil || got.NeedsHash != "h1" || got.Trigger != "trial" {
 		t.Fatalf("run %+v, %v", got, err)
 	}
 }
@@ -172,7 +174,7 @@ func TestTrialLedgerKeepsTheBackfill(t *testing.T) {
 func TestClaimChecksTheApproval(t *testing.T) {
 	s, _ := openTemp(t)
 	in := inst("i1", "proj", "app") // needs hash h1
-	s.InsertInstance(in)
+	insertTrial(t, s, in)
 	n := 0
 	claim := func(trigger, hash string) error {
 		n++
@@ -187,15 +189,15 @@ func TestClaimChecksTheApproval(t *testing.T) {
 		return err
 	}
 	for _, trig := range []string{"now", "schedule", "catch_up"} {
-		if err := claim(trig, "h1"); err != ErrNotApproved {
-			t.Errorf("%s, never approved: %v; want ErrNotApproved", trig, err)
+		if err := claim(trig, "h1"); err != permission.ErrTrialOnly {
+			t.Errorf("%s, never approved: %v; want ErrTrialOnly", trig, err)
 		}
 	}
 	// A trial of an instance in trial is claimed.
 	if err := claim(TriggerTrial, "h1"); err != nil {
 		t.Fatalf("trial in trial: %v", err)
 	}
-	s.SetApproval("i1", "1.0.0", "h1", "rb")
+	approve(t, s, in)
 	if err := claim("now", "h1"); err != nil {
 		t.Fatalf("approved: %v", err)
 	}
@@ -218,7 +220,16 @@ func TestClaimChecksTheApproval(t *testing.T) {
 	if err := claim(TriggerTrial, "h2"); err != nil {
 		t.Errorf("trial after the confirm changed: %v", err)
 	}
-	s.SetApproval("i1", "1.0.0", "h2", "rx")
+	s.ClearApproval("i1")
+	h2 := in
+	h2.NeedsHash = "h2"
+	if err := s.ReplaceRequest("i1", "req-i1", "", trialReq("q2", h2)); err != nil {
+		t.Fatal(err)
+	}
+	approve(t, s, h2)
+	if err := claim("schedule", "h2"); err != nil {
+		t.Errorf("approved for the new hash: %v", err)
+	}
 	s.ClearApproval("i1")
 	if err := claim("schedule", "h2"); err != ErrNotApproved {
 		t.Errorf("approval cleared: %v", err)
@@ -233,12 +244,16 @@ func TestClaimChecksTheApproval(t *testing.T) {
 		t.Errorf("off: %v", err)
 	}
 
-	// An empty hash is never an approval, even when every hash is empty.
+	// An empty hash is never an approval, even when every hash is empty: no
+	// record is made for one.
 	bare := inst("i2", "proj", "bare")
 	bare.NeedsHash = ""
+	if err := s.InsertInstanceRequest(bare, trialReq("q3", bare)); err == nil {
+		t.Error("a record without a needs hash")
+	}
 	s.InsertInstance(bare)
-	if err := s.InsertRun(Run{ID: "e1", InstanceID: "i2", Trigger: "now", State: StateRunning, AppVersion: "1.0.0"}); err != ErrNotApproved {
-		t.Errorf("empty hashes: %v; want ErrNotApproved", err)
+	if err := s.InsertRun(Run{ID: "e1", InstanceID: "i2", Trigger: "now", State: StateRunning, AppVersion: "1.0.0"}); err != ErrNoRequest {
+		t.Errorf("empty hashes: %v; want ErrNoRequest", err)
 	}
 }
 
@@ -278,11 +293,9 @@ func TestLatestTrial(t *testing.T) {
 // unknown step key).
 func TestStepPrincipal(t *testing.T) {
 	s, _ := openTemp(t)
-	if err := s.InsertInstance(inst("i1", "proj", "app")); err != nil {
-		t.Fatal(err)
-	}
+	insertTrial(t, s, inst("i1", "proj", "app"))
 	t0 := time.Unix(1_800_000_000, 0)
-	if err := s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, CreatedAt: t0}); err != nil {
+	if err := s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, NeedsHash: "h1", CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.InsertStep(Step{RunID: "r1", Step: "collect", Attempt: 1, State: StateRunning, Principal: "step-1111111111111111"}); err != nil {
