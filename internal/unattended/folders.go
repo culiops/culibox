@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -13,7 +14,10 @@ const (
 	keysFolder = "unattended"
 	keyFile    = "ca.pem"
 	stateFile  = "state.json"
-	nameFile   = "connection" // the connection's name, kept beside the state for when that is lost
+	// usedFile lies beside keysFolder. The first Set up writes it, and nothing
+	// removes it: it says that there was one when that folder is lost.
+	usedFile = "unattended-used"
+	nameFile = "connection" // the connection's name, kept beside the state for when that is lost
 )
 
 // folders reaches <dataDir>/unattended/<id>, where a setup keeps its state and,
@@ -100,6 +104,34 @@ func (k folders) open(id string, create bool) (*os.Root, error) {
 		}
 	}
 	return dir, err
+}
+
+// markUsed leaves usedFile.
+func (k folders) markUsed() error {
+	data, err := os.OpenRoot(k.dataDir)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	f, err := data.OpenFile(usedFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Close(), syncFolder(data))
+}
+
+// used reports whether anything in the data folder says that there ever was a
+// setup. What cannot be looked at counts as a yes.
+func (k folders) used() bool {
+	for _, name := range []string{keysFolder, usedFile} {
+		if _, err := os.Lstat(filepath.Join(k.dataDir, name)); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // read returns a file of a setup, at most limit bytes of it.

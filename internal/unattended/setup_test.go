@@ -530,6 +530,41 @@ func TestTurnOffFindsNoKey(t *testing.T) {
 	if v := g.view("sandbox"); v.Phase != PhaseOff || v.Note != noKeyNote || g.outcome() != "person" {
 		t.Errorf("%+v", v)
 	}
+	if rows := g.rows(ActionOff); len(rows) != 1 || !strings.HasSuffix(rows[0].detail, "finished: "+copyMayBeLeft) {
+		t.Errorf("%+v", rows)
+	}
+}
+
+// A Keychain item is named by the data folder's path, so it stays under the old
+// name when that folder is moved. The audit log must not say that it is gone.
+func TestTurnOffAfterAMove(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	for name, failed := range map[string]bool{"one press": false, "the approvals fail first": true} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			moved := filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(g.dir, moved); err != nil {
+				t.Fatal(err)
+			}
+			g.dir = moved
+			g.restart()
+			if failed {
+				g.resErr = errors.New("no")
+				if err := g.s.TurnOff("sandbox", "web"); err == nil {
+					t.Error("it says that all went well")
+				}
+				g.resErr = nil
+			}
+			if err := g.s.TurnOff("sandbox", "web"); err != nil {
+				t.Error(err)
+			}
+			rows := g.rows(ActionOff)
+			if !strings.HasSuffix(rows[len(rows)-1].detail, "finished: "+copyMayBeLeft) || len(g.secrets()) != 1 || g.view("sandbox").Note != noKeyNote {
+				t.Errorf("%+v, %d keys, %q", rows, len(g.secrets()), g.view("sandbox").Note)
+			}
+		})
+	}
 }
 
 func TestRoleIsTheRecordsRole(t *testing.T) {
@@ -1050,6 +1085,197 @@ func TestOnTheKeychain(t *testing.T) {
 	}
 }
 
+// The setup is lost while it is on. AWS still lets the apps in, and their records
+// say so, so no write window may change that, whatever the setting says.
+func TestTrustNeededWhenTheSetupIsLost(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for _, marked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("setting %v, marker %v", on, marked), func(t *testing.T) {
+				g := onRig(t)
+				if err := os.RemoveAll(filepath.Join(g.dir, keysFolder)); err != nil {
+					t.Fatal(err)
+				}
+				if !marked {
+					if err := os.Remove(filepath.Join(g.dir, usedFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				g.enabled = on
+				g.restart()
+				if yes, why := g.s.TrustNeeded(tfTestAcct); !yes || !strings.Contains(why, "connection sandbox") || !strings.Contains(why, "Turn off") {
+					t.Errorf("%v, %q", yes, why)
+				}
+				if needed(g.s, "111122223333") {
+					t.Error("also for an account that has none")
+				}
+				if err := g.s.TurnOff("sandbox", "web"); err != nil {
+					t.Error(err)
+				}
+				if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+					t.Errorf("after Turn off: %q", why)
+				}
+			})
+		}
+	}
+	t.Run("turned off, and one app was left alone", func(t *testing.T) {
+		g := onRig(t)
+		g.alone = "idle"
+		if err := g.s.TurnOff("sandbox", "web"); err != nil || g.records["web/idle"].target.NarrowedBy != permission.PremadeRole {
+			t.Fatal(err)
+		}
+		if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+			t.Errorf("the key is deleted: %q", why)
+		}
+	})
+	t.Run("the apps store cannot be read", func(t *testing.T) {
+		g := newRig(t)
+		g.rolesErr = errors.New("no store")
+		if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+			t.Errorf("never used: %q", why)
+		}
+		if err := os.WriteFile(filepath.Join(g.dir, usedFile), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if yes, why := g.s.TrustNeeded(tfTestAcct); !yes || !strings.Contains(why, "no store") {
+			t.Errorf("with a trace: %v, %q", yes, why)
+		}
+	})
+}
+
+// Turn off could not read the folder, and the person deleted it. A new setup is
+// not the one that was to be turned off.
+func TestSetUpAfterAnUnfinishedTurnOff(t *testing.T) {
+	g := onRig(t)
+	folder := filepath.Join(g.dir, keysFolder)
+	if err := os.Chmod(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err == nil || g.outcome() != "person" {
+		t.Fatalf("%v, the apps get %s", err, g.outcome())
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.start("sandbox"); v.Phase != PhaseWaiting || !v.MayCheck {
+		t.Errorf("%s, may check %v, %q", v.Phase, v.MayCheck, v.Next)
+	}
+	id := g.state().ID
+	g.now = g.now.Add(time.Hour)
+	if err := g.s.Recheck(bg); err != nil {
+		t.Error(err)
+	}
+	if st := g.state(); st.ID != id || st.Phase != PhaseWaiting || len(g.secrets()) != 1 {
+		t.Errorf("%+v, %d keys", st, len(g.secrets()))
+	}
+	g.turnOn("sandbox")
+}
+
+// The key was deleted, and only writing that failed. That it is not there at the
+// next press is no doubt.
+func TestTurnOffAgainAfterTheKeyIsDeleted(t *testing.T) {
+	for name, damaged := range map[string]bool{"a setup": false, "a damaged one": true} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			id := g.state().ID
+			dir := filepath.Join(g.dir, keysFolder, id)
+			press := func() error { return g.s.TurnOff("sandbox", "web") }
+			if damaged {
+				press = func() error { return g.s.TurnOffSetup(id, "web") }
+				if err := os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.after = func(what string) {
+				if what == "delete" {
+					g.blockState(true)
+				}
+			}
+			err := press()
+			g.after = func(string) {}
+			if err == nil || len(g.secrets()) != 0 {
+				t.Fatalf("the case proves nothing: %v, %d keys", err, len(g.secrets()))
+			}
+			g.blockState(false)
+			if err := press(); err != nil {
+				t.Error(err)
+			}
+			rows := g.rows(ActionOff)
+			if !strings.HasSuffix(rows[len(rows)-1].detail, "finished: yes") || g.view("sandbox").Note != "" {
+				t.Errorf("%+v, %q", rows, g.view("sandbox").Note)
+			}
+		})
+	}
+}
+
+// Who never used this and has the setting off loses no write window to a Keychain
+// that fails or is silent: it is not asked. Any trace of a setup, and it is.
+func TestTrustNeededWithoutATrace(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	setUp := func(g *rig) { g.start("sandbox") }
+	turnedOff := func(g *rig) {
+		g.start("sandbox")
+		if err := g.s.TurnOff("sandbox", "web"); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		on     bool
+		before func(g *rig)
+		asked  bool
+		needed bool
+	}{
+		"off, no trace":       {false, func(*rig) {}, false, false},
+		"on, no trace":        {true, func(*rig) {}, true, true},
+		"off, a setup folder": {false, setUp, true, true},
+		"off, turned off":     {false, turnedOff, true, true},
+		"off, turned off, and then the folder is lost": {false, func(g *rig) {
+			turnedOff(g)
+			if err := os.RemoveAll(filepath.Join(g.dir, keysFolder)); err != nil {
+				g.t.Fatal(err)
+			}
+		}, true, true},
+		"off, a damaged folder": {false, func(g *rig) {
+			setUp(g)
+			if err := os.WriteFile(filepath.Join(g.dir, keysFolder, g.state().ID, stateFile), []byte("{"), 0o600); err != nil {
+				g.t.Fatal(err)
+			}
+		}, true, true},
+		"off, the folder is lost, and a record names a role": {false, func(g *rig) {
+			setUp(g)
+			for _, name := range []string{keysFolder, usedFile} {
+				if err := os.RemoveAll(filepath.Join(g.dir, name)); err != nil {
+					g.t.Fatal(err)
+				}
+			}
+			r := g.records["web/1cost"]
+			r.target.NarrowedBy = permission.PremadeRole
+			g.records["web/1cost"] = r
+		}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.enabled = true
+			c.before(g)
+			g.restart()
+			g.enabled = c.on
+			asked := false
+			g.s.d.Keys = newKeychainKeys(g.dir, func(string, ...string) (string, int, error) { asked = true; return "", 36, nil })
+			g.s.states.keys = g.s.d.Keys
+			if yes, why := g.s.TrustNeeded(tfTestAcct); yes != c.needed || yes != (why != "") {
+				t.Errorf("needed %v, %q", yes, why)
+			}
+			if asked != c.asked {
+				t.Errorf("the Keychain was asked: %v", asked)
+			}
+			asked = false
+			if _, err := g.s.Setups(); asked != c.asked || (err != nil) != c.needed {
+				t.Errorf("the list: asked %v, %v", asked, err)
+			}
+		})
+	}
+}
+
 // The Keychain cannot be asked: that is no "there is no key".
 func TestKeychainNotAsked(t *testing.T) {
 	onKeychain = true
@@ -1313,6 +1539,9 @@ func TestNoTestUsesTheKeychain(t *testing.T) {
 				t.Fatal(err)
 			}
 			n++
+			if strings.HasPrefix(string(b), "//go:build awslive\n") {
+				continue // never built with the tests: a person runs it, for a setup of their own
+			}
 			if strings.Contains(string(b), name) && filepath.Base(f) != "keys_other_test.go" || strings.Contains(string(b), "run"+"Security") {
 				t.Errorf("%s uses the platform's keys: take NewFileKeys, or the fake Keychain", f)
 			}
@@ -1647,6 +1876,208 @@ func TestTurnOnNotFinished(t *testing.T) {
 			t.Errorf("%v, %s, %q", err, g.state().Phase, g.state().Broken)
 		}
 	})
+}
+
+// Turn off while nothing can be written: the apps stay stopped, and it is
+// finished as soon as it can be. No Turn on from before comes back.
+func TestTurnOffThatCouldNotBeWritten(t *testing.T) {
+	no := errors.New("no space left")
+	for name, c := range map[string]struct {
+		cut  bool // the last write of the Turn on before it failed too
+		with func(g *rig)
+	}{
+		"on":                               {false, func(*rig) {}},
+		"turning on":                       {true, func(*rig) {}},
+		"turning on, the approvals stay":   {true, func(g *rig) { g.resErr = no }},
+		"turning on, and then the setting": {true, func(g *rig) { g.resErr, g.enabled = no, false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(c.cut)
+				}
+			}
+			digest := g.mustPass("sandbox").Digest
+			if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); (err != nil) != c.cut || g.outcome() != "role" {
+				t.Fatal(err, g.outcome())
+			}
+			g.after = func(string) {}
+			g.blockState(true)
+			g.keyErr = no
+			c.with(g)
+			if err := g.s.TurnOff("sandbox", "web"); err == nil || !strings.Contains(err.Error(), "after a restart") || !strings.Contains(err.Error(), "disable the trust anchor") {
+				t.Errorf("the person is not told what can happen: %v", err)
+			}
+			look := func(after time.Duration) error {
+				g.now = g.now.Add(after)
+				return g.s.Recheck(bg)
+			}
+			for range 3 { // nothing can be written yet
+				if err := look(time.Hour); err == nil {
+					t.Error("the look says nothing")
+				}
+				if got := g.outcome(); strings.Contains(got, "role") || len(g.rows(ActionRecovered)) != 0 {
+					t.Fatalf("the apps get %s, %+v", got, g.rows(ActionRecovered))
+				}
+			}
+			if n := len(g.rows(ActionOff)); n != 1 {
+				t.Errorf("%d rows for one press", n)
+			}
+			g.blockState(false)
+			if st, _, err := g.s.settled("sandbox"); err != nil || c.cut && st.Phase != PhaseTurningOn {
+				t.Errorf("a Turn on was finished or undone before the Turn off: %s, %v", st.Phase, err)
+			}
+			g.keyErr, g.resErr = nil, nil
+			if err := look(5 * time.Minute); err != nil {
+				t.Error(err)
+			}
+			g.enabled = true
+			for _, when := range []string{"after the look", "after a restart"} {
+				if v := g.view("sandbox"); v.Phase != PhaseOff || g.outcome() != "person" || len(g.secrets()) != 0 || len(g.rows(ActionRecovered)) != 0 {
+					t.Errorf("%s: %s, the apps get %s, %d keys, %+v", when, v.Phase, g.outcome(), len(g.secrets()), g.rows(ActionRecovered))
+				}
+				g.restart()
+				if err := g.s.Recover(); err != nil {
+					t.Error(err)
+				}
+			}
+			if rows := g.rows(ActionOff); !strings.HasSuffix(rows[len(rows)-1].detail, "finished: yes") {
+				t.Errorf("%+v", rows)
+			}
+		})
+	}
+}
+
+// It was on, and a Turn on that accepts something new was refused, or its last
+// write failed. The state in between is all that is on the disk.
+func TestRepeatedTurnOnNotWritten(t *testing.T) {
+	for name, c := range map[string]struct {
+		refused, restart, reads bool
+		accepted                bool // at the end
+	}{
+		"refused":                               {true, false, false, false},
+		"refused, a restart":                    {true, true, false, false},
+		"refused, an app has more reads":        {true, false, true, false},
+		"refused, more reads, a restart":        {true, true, true, false},
+		"the last write":                        {false, false, false, true},
+		"the last write, more reads":            {false, false, true, true},
+		"the last write, a restart":             {false, true, false, false},
+		"the last write, more reads, a restart": {false, true, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+			if c.reads { // confirmed by a person, so its record names the new role before the press
+				had := g.records["web/1cost"].target
+				g.apps[0].Actions = reads5
+				g.records["web/1cost"] = record{permission.Approved, g.s.RoleFor("sandbox", "1cost", reads5, &had), 0}
+				g.aws.apply(g.view("sandbox").File)
+			}
+			was, got := fmt.Sprintf("%+v", g.state()), g.outcome()
+			digest := g.mustPass("sandbox").Digest
+			if digest == g.state().Digest {
+				t.Fatal("nothing new to accept")
+			}
+			g.before = func(what string) {
+				if what == "window" && c.refused && g.state().Phase == PhaseTurningOn {
+					g.window = true
+					g.blockState(true)
+				}
+			}
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(true)
+				}
+			}
+			err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+			g.before, g.after, g.window = func(string) {}, func(string) {}, false
+			if err == nil || c.refused != errors.Is(err, ErrWindowOpen) || g.state().Phase != PhaseTurningOn {
+				t.Fatalf("the case proves nothing: %v, %s", err, g.state().Phase)
+			}
+			if c.refused && g.outcome() != "refused" {
+				t.Errorf("a refused Turn on, and the apps get %s", g.outcome())
+			}
+			if c.restart {
+				g.blockState(false)
+				g.restart()
+				if err := g.s.Recover(); err != nil {
+					t.Error(err)
+				}
+			} else {
+				g.now = g.now.Add(time.Hour)
+				if err := g.s.Recheck(bg); err == nil || g.state().Phase != PhaseTurningOn {
+					t.Errorf("nothing can be written: %v, %s", err, g.state().Phase)
+				}
+				g.blockState(false)
+				g.now = g.now.Add(time.Hour)
+				if err := g.s.Recheck(bg); err != nil {
+					t.Error(err)
+				}
+			}
+			st := g.state()
+			if c.accepted {
+				if st.Phase != PhaseOn || st.Digest != digest || g.outcome() != "role" {
+					t.Errorf("not finished: %s, the apps get %s", st.Phase, g.outcome())
+				}
+				return
+			}
+			if fmt.Sprintf("%+v", st) != was || g.outcome() != got {
+				t.Errorf("not as before: %+v\nwas %s\nthe apps get %s, before %s", st, was, g.outcome(), got)
+			}
+			if rows := g.rows(ActionRecovered); len(rows) != 1 || !strings.Contains(rows[0].detail, "undone") {
+				t.Errorf("%+v", rows)
+			}
+		})
+	}
+}
+
+// Turned off after a Turn on that was not finished, and restarted before any of
+// it could be written. The approvals, which are kept elsewhere, say that it is off.
+func TestTurnOffNotWrittenThenRestart(t *testing.T) {
+	for name, repeated := range map[string]bool{"the first Turn on": false, "a repeated one": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			if repeated {
+				g.turnOn("sandbox")
+				g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+			}
+			digest := g.mustPass("sandbox").Digest
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(true)
+				}
+			}
+			if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); err == nil {
+				t.Fatal("the last write went well")
+			}
+			g.after = func(string) {}
+			g.keyErr = errors.New("no")
+			if err := g.s.TurnOff("sandbox", "web"); err == nil || g.outcome() != "person" {
+				t.Fatalf("%v, the apps get %s", err, g.outcome())
+			}
+			g.keyErr = nil
+			g.blockState(false)
+			g.restart()
+			if err := g.s.Recover(); err != nil {
+				t.Error(err)
+			}
+			if err := g.s.Recheck(bg); err != nil {
+				t.Error(err)
+			}
+			want := PhaseWaiting // it was never on, and nothing is approved on it
+			if repeated {
+				want = PhaseOff
+			}
+			if v := g.view("sandbox"); v.Phase != want || g.outcome() != "person" {
+				t.Errorf("%s, the apps get %s", v.Phase, g.outcome())
+			}
+		})
+	}
 }
 
 // AWS may list the anchors in any order.
