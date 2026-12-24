@@ -56,6 +56,10 @@ const APPS_FIX = {
 };
 const APPS_LOST_TEXT = "AWS no longer lets CuliBox limit this connection, so the app does not run.";
 
+const APPS_OWN_ON = "Runs without you.";
+// What could not start, by what asked for the run.
+const APPS_NOT_STARTED = { trial: "The trial", schedule: "The scheduled run", catch_up: "The catch-up run" };
+
 // How a run ended, in plain words, by class (the runner's classes.go and the scheduler's skipped rows). A class not listed: the state's word.
 const APPS_CLASS_WORDS = {
   ok: "finished",
@@ -172,8 +176,32 @@ const appsList = (v) => (Array.isArray(v) ? v : []);
 const appsObjs = (v) => appsList(v).filter((x) => x && typeof x === "object");
 const appsStrs = (v) => appsList(v).filter((x) => typeof x === "string" && x !== "");
 const appsCount = (n, one) => n + " " + one + (n === 1 ? "" : "s");
-const appsHasProblem = (c) => appsObjs(c.problems).length > 0;
 const appsOffOrGone = (c) => c.state === "off" || c.state === "project_missing" || c.enabled === false;
+const appsHasProblem = (c) => appsObjs(c.problems).length > 0 || appsOwnProblems(c).length > 0;
+
+// appsOwnTroubles: of the connections that an app opens with its own role (`unattended` of the card or of the preview), those that do not work:
+// [{connection, text}], each named in its text. Only "on" works; a state this page does not know does not.
+function appsOwnTroubles(list) {
+  return appsObjs(list).filter((u) => u.state !== "on").map((u) => {
+    const connection = appsStr(u.connection);
+    const name = '"' + connection + '"';
+    const said = appsUp(appsStr(u.text));
+    return { connection, said, text: said === "" ? "This app cannot get into the connection " + name + " without you now" : said.includes(name) ? said : "The connection " + name + ": " + said };
+  });
+}
+
+// appsOwnProblems: the same as problems of the card, each with Fix (the dialog of that connection) and Turn off beside it. text is "" when it
+// is the card's state line.
+function appsOwnProblems(c, readOnly) {
+  if (appsOffOrGone(c)) return [];
+  return appsOwnTroubles(c.unattended).map((u) => {
+    const buttons = !readOnly && u.connection !== "";
+    return {
+      kind: "own_role", text: u.said !== "" && u.said === appsUp(appsStr(c.state_text)) ? "" : u.text,
+      fix: buttons ? { id: "own_role", label: "Fix", connection: u.connection } : null, off: buttons ? { label: "Turn off" } : null, note: "",
+    };
+  });
+}
 
 // appsUntil: "until 24 Mar 2027" or "until you stop it". "" when the end cannot be read: that is never told as an approval without an end.
 function appsUntil(a) {
@@ -559,6 +587,7 @@ function appsProblem(p, c, phone, readOnly) {
 // can open in this card, whatever the width (button is the desktop's only).
 // o.unattended: {connection: unattOffer(...)}: what the missed line offers beside Run now, as its offer: {button, text} or null.
 // own: every AWS connection of the approval is one where the app signs in as its own role, so it never waits for a person's sign-in.
+// Where such a role does not work, that is a problem of the card (kind "own_role"), which has a second button: off, Turn off for that connection.
 // o.readOnly (the list's read_only): the apps store cannot be changed, so no run button, no time change and no Turn off/on is offered.
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
 // run end need_unmet, pause for a reconfirm, or be refused, so the problem's fix is the card's one way forward. reportRun is the run the
@@ -573,7 +602,7 @@ function appsCardModel(card, o) {
   const sch = c.schedule && typeof c.schedule === "object" ? c.schedule : null;
   // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
   // no next run either; the problem's line and its one fix are the card's way forward.
-  const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
+  const hasProblem = appsHasProblem(c);
   const approval = appsApproval(c);
   const notice = appsApprovalNotice(c, x);
   // Only what it may read now: not after the end, not before an approval that starts later, and not while it waits for a confirm.
@@ -582,6 +611,9 @@ function appsCardModel(card, o) {
   for (const text of appsSigningLines(c.signing, appsObjs(approval && approval.targets).length > 1)) lines.push({ kind: "signing", text });
   if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   if (notice) lines.push(notice);
+  // A run that was taken and could not start left no run to look at. A slot's one also has a row, which says that CuliBox was off.
+  const lost = c.not_started && typeof c.not_started === "object" && !appsOffOrGone(c) && appsStr(c.not_started.text) !== "" ? c.not_started : null;
+  if (lost) lines.push({ kind: "notstarted", text: (APPS_NOT_STARTED[appsStr(lost.trigger)] || "The run") + " could not start: " + lost.text });
   const actions = hasProblem || readOnly ? [] : appsActions(c);
   const last = c.last_run && typeof c.last_run === "object" ? c.last_run : null;
   const slot = c.missed && typeof c.missed === "object" ? appsStr(c.missed.slot) : "";
@@ -595,8 +627,14 @@ function appsCardModel(card, o) {
   const missedOn = c.missed ? appsStr(c.missed.connection) : "";
   const missed = missedOn !== "" && !appsOffOrGone(c) && !(lastMissed && appsOtherSignIn(last)) && !targets.some((t) => t.connection === missedOn && signsItself(t));
   if (missed) lines.push({ kind: "missed", text: APPS_MISSED_TEXT, button: actions.find((a) => a.id === "run") || null, offer: (x.unattended && x.unattended[missedOn]) || null });
-  // The missed run is told once: its own "Last run" line goes, and a later run's stays.
-  const lastTold = missed && lastMissed;
+  // The missed run is told once: its own "Last run" line goes, and a later run's stays. So does the row of the slot that could not start.
+  const lostSlot = lost && lost.trigger === "schedule" ? appsStr(lost.slot) : "";
+  const lastTold = (missed && lastMissed) || (lostSlot !== "" && !!last && last.class === "skipped_missed" && last.slot === lostSlot);
+  // Said only when it is so on every connection, and only of an app that is approved and runs (its first trial is "running" too, and still waits
+  // for the person). Not beside a line that says its scheduled runs do not happen.
+  const slotsFail = x.vmOff === true || (!!lost && (lost.trigger === "schedule" || lost.trigger === "catch_up"));
+  const runs = !!approval && approval.state === "approved" && (state === "approved" || state === "running");
+  if (own && runs && appsObjs(c.unattended).length && !hasProblem && !readOnly && !slotsFail) lines.push({ kind: "own", text: APPS_OWN_ON });
   // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
   // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
   if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {
@@ -620,7 +658,7 @@ function appsCardModel(card, o) {
     const here = si.fix === "sso_login" && profile !== "";
     signIn = { text: si.text, until, profile, button: x.phone !== true && here, here };
   }
-  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone, readOnly));
+  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone, readOnly)).concat(appsOwnProblems(c, readOnly));
   // R16: the run time and its one control, when the app's schedule has a single time of day (schedule.time_editable); the server moves the
   // schedule (Scheduler.Retime). Not for an instance that is off or whose project is gone.
   let time = null;
@@ -710,7 +748,7 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
+    appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsOwnTroubles, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
     appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel, appsWaitMissed, appsWidenAsk,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };

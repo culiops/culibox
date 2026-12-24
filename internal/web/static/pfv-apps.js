@@ -156,6 +156,11 @@ function pfappReadOnly(project) {
   return pfappState.name === project && !!pfappState.list && pfappState.list.read_only === true;
 }
 
+// pfappVMOff: the box VM is off by hand (the list's vm_off_by_hand), for the run page too.
+function pfappVMOff(project) {
+  return pfappState.name === project && !!pfappState.list && pfappState.list.vm_off_by_hand === true;
+}
+
 // pfappAskUnattended: a card that tells of a run missed for a sign-in can offer to run without one: how its connection stands is read once
 // while this project is held (unattended.js keeps the answer).
 function pfappAskUnattended() {
@@ -364,6 +369,14 @@ function pfappCard(c, m, phone) {
   if (wait) el.append(pfappWaitBox(c, wait));
   else if (v.signIn) el.append(...pfappSignInNodes(c, v.signIn));
   for (const p of v.problems) {
+    if (p.kind === "own_role") {
+      const line = pfvMk("p", "pfapp-problem pfapp-warn t-sm", p.text);
+      const pair = pfvMk("span", "pfapp-pair");
+      for (const b of pfappOwnButtons(v.app, p)) pair.append(pair.children.length ? " " : "", b);
+      if (pair.children.length) line.append(p.text ? " " : "", pair);
+      if (p.text || p.fix) el.append(line);
+      continue;
+    }
     const fix = pfappFixButton(c, p, phone, busy);
     if (p.text || fix) {
       const line = pfvMk("p", "pfapp-problem pfapp-warn t-sm", p.text);
@@ -429,7 +442,7 @@ function pfappActButton(c, a, busy) {
 
 // pfappLineNodes: one line of the card, with the one button it carries at its end: See (opens the list under it), Renew, or Run now.
 function pfappLineNodes(c, v, l, busy, held) {
-  const calm = ["next", "last", "findings", "budget"].includes(l.kind);
+  const calm = ["next", "last", "findings", "budget", "own"].includes(l.kind);
   const line = pfvMk("p", "pfapp-line pfapp-k-" + l.kind + " t-sm" + (calm ? " muted" : l.kind === "approval" ? "" : " pfapp-warn"), l.text);
   const out = [line];
   // Beside a run that was missed: a way to need no sign-in at all.
@@ -570,6 +583,24 @@ function pfappFixButton(c, p, phone, busy) {
   if (out) b.setAttribute("aria-busy", "true");
   b.disabled = busy;
   return b;
+}
+
+// pfappOwnButtons: what helps where an app's own role does not work, for the card and for the run page (apprun.js): Fix opens the connection's
+// dialog (unattended.js), Turn off asks its one question. Both are about the connection, so about every app on it.
+function pfappOwnButtons(app, p) {
+  if (!p.fix || typeof unattOpen !== "function") return [];
+  const conn = p.fix.connection;
+  const of = (label, cls, go, key) => {
+    const b = pfappBtn(label, cls, go, key + ":" + conn);
+    b.setAttribute("aria-label", label + ' running without a sign-in on "' + conn + '"');
+    return b;
+  };
+  return [of(p.fix.label, "btn btn-sm", () => unattOpen(conn), "ownfix"), of(p.off.label, "btn btn-ghost btn-sm", () => unattTurnOffAsk(conn), "ownoff")];
+}
+
+// pfappOwnChanged: how a connection's apps sign in was changed (unattended.js): the cards on screen are read again.
+function pfappOwnChanged() {
+  return pfappAgain(pfappState.name);
 }
 
 // pfappAddHost: the editor takes the host as a new unsaved row (ask = pfvAllowHost on the page, pfPhoneAllowHost on the phone). A project that

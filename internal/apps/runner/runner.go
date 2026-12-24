@@ -119,6 +119,16 @@ var ErrNoApp = errors.New("runner: the app is not in the catalog")
 // starts the VM: the person pressed the button.
 var ErrVMOff = errors.New("box VM is off")
 
+// Unready is a run that cannot start on this computer now; no run is claimed. Words
+// say why and what to do, for the app's card. Err is for errors.Is.
+type Unready struct {
+	Words string
+	Err   error
+}
+
+func (u *Unready) Error() string { return u.Words }
+func (u *Unready) Unwrap() error { return u.Err }
+
 // systemActor is the actor of the audit rows CuliBox writes itself; auditKind
 // is the kind of an app's rows (as internal/apps writes them).
 const (

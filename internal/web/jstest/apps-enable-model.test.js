@@ -485,13 +485,13 @@ test("a preview without power_digest (an older server): today's button, note and
   assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1" });
 });
 
-test("a preview that could not read how the app signs in (an empty digest): the choice and the button stay, and the press gets the server's words", () => {
+test("a preview that could not read how the app signs in (an empty digest): the choice stays, no trial is promised, and the press gets the server's words", () => {
   const st = fresh();
   round(st, REPLY({ power_digest: "" }));
   const v = M.appsEnView(st);
   assert.strictEqual(v.term.value, "90d");
-  assert.strictEqual(v.confirmLabel, "Turn on and run a trial");
-  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "", term: "90d", run_trial: true });
+  assert.deepStrictEqual([v.confirmLabel, v.note], ["Turn on", "Nothing runs on its schedule until you run a trial and approve what it did."]);
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "", term: "90d" });
 });
 
 test("while the press is out the button says so, and cannot be pressed again", () => {

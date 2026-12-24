@@ -14,7 +14,7 @@
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
 // pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
-// appsWaitNew, appsSignsLine and appsSigningLines are read bare.
+// appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -28,6 +28,10 @@ const APPS_EN_RUNS_NOTE = "The trial runs once now. Nothing runs on its schedule
 const APPS_EN_AGAIN_RUNS_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_RUNS_NOTE;
 const APPS_EN_TICK_NOTE = "It starts with a trial, and a trial needs that tick first. Nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_AGAIN_TICK_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_TICK_NOTE;
+// Where the app's own role does not work yet: turned on, it waits for that, and only then for a trial.
+const APPS_EN_OWN_NOTE = "Nothing runs on its schedule until you run a trial and approve what it did.";
+const APPS_EN_AGAIN_OWN_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_OWN_NOTE;
+const APPS_EN_KEEPS_OWN_NOTE = "It continues where it stopped: its data and history are kept, and it keeps your approval.";
 // A confirm-again that does not go on with the approval (the server's rule too, preview.keeps_approval).
 const APPS_EN_NEW_TRIAL = "It needs a new trial after this, and your approval of what it did.";
 const APPS_EN_NO_TRIAL = "It is on, but its trial did not start";
@@ -154,8 +158,18 @@ const appsEnKeeps = (r) => r.existing === true && r.enabled !== true && r.keeps_
 // fail, and it would cost one of the day's runs.
 const appsEnUnticked = (st, r) => Object.keys(appsEnFps(r)).some((c) => !Object.prototype.hasOwnProperty.call(st.acked, c));
 
-// appsEnRunsTrial: the press turns the app on and runs its trial.
-const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDated(r) && !appsEnKeeps(r) && !appsEnUnticked(st, r);
+// appsEnNoRole: a connection that the app would open with its own role does not work: a trial would be refused.
+const appsEnNoRole = (r) => appsOwnTroubles(r.unattended).length > 0;
+
+// appsEnRunsTrial: the press turns the app on and runs its trial. Not when the server could not read how the app signs in (an empty digest).
+const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnStr(r.power_digest) !== "" && !appsEnKeeps(r) && !appsEnUnticked(st, r) && !appsEnNoRole(r);
+
+// appsEnOwn: a line for each connection the app gets no access to yet, though it can be turned on or confirmed.
+function appsEnOwn(st, r) {
+  const list = appsOwnTroubles(r.unattended);
+  const trial = st.mode === "enable" && !appsEnKeeps(r);
+  return list.map((u, i) => u.text.replace(/[.\s]+$/, "") + ". Until then this app gets no AWS access there" + (trial && i === list.length - 1 ? ", and no trial starts now." : "."));
+}
 
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
@@ -268,9 +282,9 @@ function appsEnTargets(r) {
 }
 
 // appsEnView: everything the dialog draws.
-//   -> {title, confirmLabel, lead, changed: [line], wait, summary: [line], signs: [{text, full}], actions, ack: [box], off: [line],
+//   -> {title, confirmLabel, lead, changed: [line], own: [line], wait, summary: [line], signs: [{text, full}], actions, ack: [box], off: [line],
 //       unmet: [line], sso, picks: [field], params: [field], term, note, ready: {ok, why}, err}
-// changed: what is another sign-in than in the app's record; signs: who it signs in as now.
+// changed: what is another sign-in than in the app's record; signs: who it signs in as now; own: where its own role does not work yet.
 // term is the choice of how long ({label, value, options: [{value, label}]}, below the summary); null where it is not asked: a confirm-again
 // keeps the approval's own end, and an older server has no end to choose.
 function appsEnView(st) {
@@ -278,7 +292,7 @@ function appsEnView(st) {
   const enable = st.mode === "enable";
   const v = {
     title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
-    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, changed: [], wait: r ? "" : st.err ? "" : APPS_EN_READING,
+    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, changed: [], own: [], wait: r ? "" : st.err ? "" : APPS_EN_READING,
     summary: [], signs: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
     ready: appsEnReady(st), err: st.err,
     // Try again: the last preview failed and none is out.
@@ -294,6 +308,10 @@ function appsEnView(st) {
     v.confirmLabel = "Turn on and run a trial";
     v.note = again ? APPS_EN_AGAIN_RUNS_NOTE : APPS_EN_RUNS_NOTE;
   } else if (enable && appsEnDated(r) && !appsEnKeeps(r)) v.note = again ? APPS_EN_AGAIN_TICK_NOTE : APPS_EN_TICK_NOTE;
+  v.own = appsEnOwn(st, r);
+  // The tick's note stays: it says more, and is as true.
+  const unread = appsEnDated(r) && r.power_digest === "";
+  if (enable && (v.own.length || unread) && !appsEnUnticked(st, r)) v.note = appsEnKeeps(r) ? APPS_EN_KEEPS_OWN_NOTE : again ? APPS_EN_AGAIN_OWN_NOTE : APPS_EN_OWN_NOTE;
   // The answer can take a while (an AWS sign-in is renewed first): the button itself says that the press was taken.
   if (st.posting) v.confirmLabel = enable ? "Turning on…" : "Confirming…";
   const shown = [];
@@ -361,8 +379,8 @@ function appsEnSeed(app, conn) {
 if (typeof module !== "undefined" && module.exports) {
   // Under node these are appsmodel.js's (the page reads them bare).
   if (typeof APPS_SSO_NOTE === "undefined") {
-    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines } = require("./appsmodel.js");
-    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines });
+    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles } = require("./appsmodel.js");
+    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles });
   }
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,

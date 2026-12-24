@@ -895,6 +895,16 @@ type appCard struct {
 	// Unattended are the connections its trial or approval, while it holds, opens with the app's own role, so
 	// that nobody has to sign in, and how each stands now. None: absent.
 	Unattended []apps.OwnRole `json:"unattended,omitempty"`
+	// NotStarted is the last run that was asked for, or due, and could not start, when
+	// none was since. None, or the app is off or paused: absent.
+	NotStarted *appNotStarted `json:"not_started,omitempty"`
+}
+
+type appNotStarted struct {
+	At      string `json:"at"`
+	Slot    string `json:"slot,omitempty"` // as in last_run
+	Trigger string `json:"trigger"`
+	Text    string `json:"text"`
 }
 
 func rfc(t time.Time) string {
@@ -1030,6 +1040,9 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	if e.Sched != nil {
 		if n, err := e.Sched.RunNowLeft(in.ID); err == nil {
 			c.RunNowLeft = &n
+		}
+		if n, ok := e.Sched.NotStarted(in.ID); ok && in.Enabled && in.Paused == "" {
+			c.NotStarted = &appNotStarted{At: rfc(n.At), Slot: rfc(n.Slot.Local()), Trigger: n.Trigger, Text: n.Text}
 		}
 	}
 	if b, err := e.Svc.Budget(in.Project, in.App); err == nil && b.HasCeiling {

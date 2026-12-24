@@ -65,8 +65,9 @@ const (
 	appsIdentityWait = 2 * time.Second
 )
 
-// errNoBoxLayer refuses every run when serve has no box layer.
-var errNoBoxLayer = errors.New("the box layer is not available, so app steps cannot run")
+// errNoBoxLayer refuses every run when serve has no box layer. The app's card
+// shows it.
+var errNoBoxLayer = &runner.Unready{Words: "apps run in boxes, and boxes do not work on this computer. Run `culibox doctor` to see why, then restart CuliBox"}
 
 // appsProjects is what the engine reads of the projects: the live merged
 // project (config seeds and the stored ones) with its bindings resolved
@@ -589,7 +590,7 @@ func startApps(d appsDeps) *appsEngine {
 		if err != nil {
 			// Only a config the box layer refused too (a bad tmp size).
 			logf("apps: step boxes cannot run: %v", err)
-			e.runner = refusingRunner{err: err}
+			e.runner = refusingRunner{err: fmt.Errorf("step boxes cannot run: %w", err)}
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
@@ -806,7 +807,7 @@ func (e *appsEngine) runningNames() []string {
 type refusingRunner struct{ err error }
 
 func (r refusingRunner) Run(context.Context, runner.Request) (store.Run, error) {
-	return store.Run{}, fmt.Errorf("apps: step boxes cannot run: %w", r.err)
+	return store.Run{}, r.err
 }
 
 // appsSocketListWait bounds the docker listing the socket dir sweep asks for.
@@ -1207,7 +1208,7 @@ func appsReady(prepare func(context.Context) (bool, error), offByHand func(conte
 		case err == nil:
 			return nil
 		case errors.Is(err, box.ErrVMRestarting):
-			return err
+			return &runner.Unready{Words: box.ErrVMRestarting.Error(), Err: err}
 		}
 		logf("apps: readying the box layer for a run of %s/%s: %v (its steps are refused until it is ready)", in.Project, in.App, err)
 		return nil

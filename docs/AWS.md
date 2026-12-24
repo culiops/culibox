@@ -145,7 +145,7 @@ Then run `terraform apply`, *Check* and *Turn on*. *Check* lists the addresses w
 
 **Write windows.** From *Turn on* to *Turn off*, a write window on any connection of that account opens only when its write role cannot change the above. The file does that for this connection's write role, and step 5 covers the others.
 
-**When something is wrong** the line reads "Runs without you: broken"; press *Fix* or *Manage* to see what to do. The apps on that connection do not run until it is mended. Some changes only take something away, for example a trust anchor that was disabled. CuliBox looks at those again about every hour while you are signed in, and when all is as it was, the apps go on without a press. They never go back to your sign-in by themselves; *Turn off* does that.
+**When something is wrong** the line reads "Runs without you: broken"; press *Fix* to see what to do. The card of each app on that connection says so too, with the same *Fix*, and *Turn off* beside it. The apps on that connection do not run until it is mended. Some changes only take something away, for example a trust anchor that was disabled. CuliBox looks at those again about every hour while you are signed in, and when all is as it was, the apps go on without a press. They never go back to your sign-in by themselves; *Turn off* does that.
 
 **A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, run `terraform apply` as in step 3, then *Check* and *Turn on*. Until then the apps need your AWS sign-in.
 

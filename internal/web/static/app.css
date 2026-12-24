@@ -3230,7 +3230,7 @@
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee p { margin: 0; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-head { font-weight: 500; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsigns-full { display: block; overflow-wrap: anywhere; }
-    #app-enable-modal :is(.appen-signs, .appen-changed) { overflow-wrap: anywhere; }
+    #app-enable-modal :is(.appen-signs, .appen-changed, .appen-own) { overflow-wrap: anywhere; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-list { margin: 0; padding-left: 18px; line-height: 1.5; }
     :is(#app-enable-modal, #app-runs-page) .appsee .pfapp-warn { color: var(--warn); }
     /* Run without a sign-in (unattended.js): the same chrome as Turn on, a little wider for the checks; the body scrolls. */
@@ -3366,6 +3366,8 @@
     #app-runs-page .apprun-panel { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     #app-runs-page .apprun-pre { margin: 0; max-height: 24em; overflow: auto; padding: 8px 10px; background: var(--bg); border-radius: var(--r-ctl); font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
     #app-runs-page .apprun-notice { color: var(--amber); }
+    /* Fix and Turn off of a connection stay on one line, so that Turn off never stands alone over the app's own Stop. */
+    .pfapp-pair { white-space: nowrap; }
     #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
     #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }

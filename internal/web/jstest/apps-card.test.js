@@ -1405,3 +1405,61 @@ test("B-m2: on the desktop, a project's page closed (the dialog's as-page gone, 
   assert.strictEqual(t.box.gets.length, n, "nothing read once the page is closed");
   assert.strictEqual(t.box.timers.length, 0);
 });
+
+// ---- an app that runs without a sign-in -----------------------------------------------------------------------------------------------------
+
+const ownCard = (unattended, over) => card(Object.assign({
+  state: "approved", approved: true, state_text: "Approved: it runs on its schedule, and Run now works", needs_hash: "h1", unattended,
+  approval: { id: "a1", state: "approved", term: "until_stopped", ends: "", renew: false, power_digest: "d1", hosts: [], paid: [],
+    targets: unattended.map((u) => ({ provider: "aws", connection: u.connection, account: "123456789012", identity: "x", narrowed_by: "premade_role", actions: ["ce:GetTags"] })) },
+}, over));
+
+for (const phone of [false, true]) {
+  test("an own role that does not work: its words with Fix and Turn off, and no run button" + (phone ? " (phone)" : ""), async () => {
+    const text = 'The key for the connection "sandbox" is gone: press Fix or Turn off';
+    const t = phone ? page({ appsList: list(ownCard([{ connection: "sandbox", state: "broken", text }])), selectedProfile: "infra-prod" }, { phone }) : await show({ appsList: list(ownCard([{ connection: "sandbox", state: "broken", text }])) });
+    if (phone) { await t.box.pfappReload("infra-prod"); await tick(); }
+    const c = byCls(phone ? t.els["pf-apps-list"] : apps(t), "pfapp-app")[0];
+    const line = byCls(c, "pfapp-problem");
+    assert.deepStrictEqual(line.map((p) => p.textContent), [text + " Fix Turn off"]);
+    assert.strictEqual(buttons(byCls(line[0], "pfapp-pair")[0]).length, 2, "kept on one line, away from the app's own Stop");
+    assert.deepStrictEqual(buttons(line[0]).map((b) => b.getAttribute("aria-label")), ['Fix running without a sign-in on "sandbox"', 'Turn off running without a sign-in on "sandbox"']);
+    assert.ok(!buttons(c).some((b) => /^Run (now|trial)/.test(b.textContent)));
+    assert.deepStrictEqual([texts(c, "pfapp-state"), texts(c, "pfapp-k-next"), texts(c, "pfapp-k-own")], [[], [], []]);
+    const seen = [];
+    t.box.unattOpen = (conn) => { seen.push("open " + conn); };
+    t.box.unattTurnOffAsk = (conn) => { seen.push("off " + conn); };
+    for (const b of buttons(line[0])) b.click();
+    assert.deepStrictEqual(seen, ["open sandbox", "off sandbox"]);
+  });
+}
+
+test("two of them: each has its own buttons with a key of its own, and one that works says so quietly", async () => {
+  const bad = (connection) => ({ connection, state: "off", text: 'It is off for "' + connection + '"' });
+  const t = await show({ appsList: list(ownCard([bad("a"), bad("b")]), ownCard([{ connection: "a", state: "on" }], { app: "idle" })) });
+  const keys = byCls(cardOf(t, "cost-watch"), "pfapp-problem").flatMap((p) => buttons(p).map((b) => b.dataset.k));
+  assert.strictEqual(new Set(keys).size, 4, keys.join(" "));
+  const line = byCls(cardOf(t, "idle"), "pfapp-k-own");
+  assert.deepStrictEqual(line.map((p) => p.textContent), ["Runs without you."]);
+  assert.ok(line[0].classList.contains("muted") && !line[0].classList.contains("pfapp-warn"));
+});
+
+test("a trial that could not start is told on the card after the poll", async () => {
+  const t = await show({ appsList: list(card()), postReply: { app: card() } });
+  btn(cardOf(t, "cost-watch"), "Run trial (3 left today)").click();
+  await tick();
+  t.box.appsList = list(card({ not_started: { at: "2026-12-24T14:00:00+07:00", trigger: "trial", text: "boxes do not work here" } }));
+  t.box.fire();
+  await tick();
+  const line = byCls(cardOf(t, "cost-watch"), "pfapp-k-notstarted");
+  assert.deepStrictEqual(line.map((p) => p.textContent), ["The trial could not start: boxes do not work here"]);
+  assert.ok(line[0].classList.contains("pfapp-warn"));
+});
+
+test("a change of how a connection signs in: the cards on screen are read again", async () => {
+  const t = await show({ appsList: list(ownCard([{ connection: "a", state: "broken", text: "x" }])) });
+  t.box.appsList = list(ownCard([{ connection: "a", state: "on" }]));
+  t.run("pfappOwnChanged")();
+  await tick();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-k-own"), ["Runs without you."]);
+});

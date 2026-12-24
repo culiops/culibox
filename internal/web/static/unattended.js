@@ -69,6 +69,13 @@ function unattKeep(connection, view) {
   if (typeof pfappRepaint === "function") pfappRepaint();
 }
 
+// unattAppsAgain: a press gave or took the apps' access, or came some of the way: the app's card and the run page say how that stands, so they
+// are read again.
+function unattAppsAgain() {
+  if (typeof pfappOwnChanged === "function") pfappOwnChanged();
+  if (typeof apprunOwnChanged === "function") apprunOwnChanged();
+}
+
 // unattRepaintCreds: Credentials drawn again from what it holds. Not over a question that is being answered there, or a typed passphrase.
 function unattRepaintCreds() {
   if (typeof credView === "undefined" || !credView || typeof renderCredentials !== "function") return;
@@ -168,6 +175,7 @@ async function unattSetupOff(item) {
   unattTurn(item.connection);
   unattList.busy = "";
   unattRepaintCreds();
+  unattAppsAgain();
   await unattAgain();
 }
 
@@ -273,6 +281,7 @@ async function unattSend(st, id) {
       answer.focus({ preventScroll: true });
     }
   }
+  if (id !== "check") unattAppsAgain();
   if (id === "off") await unattAgain();
   if (read) await unattReadInto(st);
 }

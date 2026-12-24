@@ -370,6 +370,8 @@ function pfappenPaint() {
   const v = appsEnView(st);
   const kids = [];
   if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
+  // On top: the body scrolls on a phone, and the button is always in view.
+  for (const line of v.own) kids.push(pfappenMk("p", "appen-own c-amber t-sm", line));
   for (const line of v.changed) kids.push(pfappenMk("p", "appen-changed c-amber t-sm", line));
   if (v.wait) kids.push(pfappenMk("p", "appen-wait muted t-sm", v.wait));
   if (v.summary.length) {
