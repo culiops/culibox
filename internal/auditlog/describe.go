@@ -212,6 +212,9 @@ func settingsParts(r rawRow) []Part {
 	if p := savedParts(r); p != nil {
 		return p
 	}
+	if p := unattendedParts(r); p != nil {
+		return p
+	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
 	}
@@ -1167,6 +1170,43 @@ func appParts(r rawRow) []Part {
 		p = append(p, txt(" in project "), ident(project))
 	}
 	p = append(p, txt(tail))
+	if r.e != "" {
+		p = append(p, txt(" · "+r.e))
+	}
+	return compact(p...)
+}
+
+// unattendedKind is the cred_audit kind of a connection whose apps run without a
+// sign-in (cmd/culibox/unattendedwire.go); name is the connection's. The detail
+// names the setup, the account and serial numbers, never a key.
+const unattendedKind = "unattended"
+
+// unattendedParts: "Turned on running apps without a sign-in on connection
+// sandbox · account ...". nil for any other row.
+func unattendedParts(r rawRow) []Part {
+	if r.b != unattendedKind {
+		return nil
+	}
+	var head string
+	switch r.a {
+	case "unattended_start":
+		head = "Set up running apps without a sign-in"
+	case "unattended_test":
+		head = "Tried an app's role without a sign-in"
+	case "unattended_on":
+		head = "Turned on running apps without a sign-in"
+	case "unattended_on_undone":
+		head = "Did not turn on running apps without a sign-in"
+	case "unattended_off":
+		head = "Turned off running apps without a sign-in" // the detail says if it is finished
+	case "unattended_broken":
+		head = "Stopped running apps without a sign-in"
+	case "unattended_recovered":
+		head = "Cleared up after a stop while turning on running apps without a sign-in" // the detail says which way
+	default:
+		return nil
+	}
+	p := []Part{txt(head + " on connection "), ident(r.c)}
 	if r.e != "" {
 		p = append(p, txt(" · "+r.e))
 	}

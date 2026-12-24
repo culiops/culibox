@@ -1304,6 +1304,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The apps API (slice F1): its routes always exist; an engine whose store
 	// did not open answers every apps endpoint with "apps unavailable".
 	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)
+	srv.Unattended = startUnattended(unattendedDeps{cfg: cfg, dataDir: dataDir, broker: brokerSvc, conns: pm.AWSBindings, audit: storeAudit,
+		list: mgr.List, get: mgr.Get, boot: time.Now()})
 	// The Library routes exist only with a store; nil leaves them unregistered.
 	if libStore != nil {
 		srv.Library = libraryService{st: libStore, svc: libSvc}

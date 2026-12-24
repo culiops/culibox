@@ -346,6 +346,8 @@ func (s *Setup) next(v View, st State, covered bool) string {
 		return "Running apps without a sign-in is switched off in this CuliBox's settings."
 	case len(v.Apps) == 0 && v.Phase != PhaseOn:
 		return "Turn on an app that uses this connection first."
+	case v.Phase == PhaseOff && v.AnchorARN != "":
+		return "What the last file made is still in AWS, and CuliBox's key for it is deleted. Remove it with terraform destroy, or press Set up for a new file."
 	case v.Phase == PhaseOff:
 		return "Press Set up to get the file for AWS."
 	case v.Phase == PhaseWaiting:

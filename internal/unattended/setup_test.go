@@ -421,7 +421,7 @@ func TestTurnOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := g.view("sandbox")
-	if v.Phase != PhaseOff || v.Note != "" || len(g.secrets()) != 0 || g.outcome() != "person" || g.resigns != 2 || g.s.TrustNeeded(tfTestAcct) {
+	if v.Phase != PhaseOff || v.Note != "" || !strings.Contains(v.Next, "terraform destroy") || len(g.secrets()) != 0 || g.outcome() != "person" || g.resigns != 2 || g.s.TrustNeeded(tfTestAcct) {
 		t.Errorf("%+v", v)
 	}
 	if g.records["web/idle"].state != permission.Trial {
