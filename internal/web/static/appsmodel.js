@@ -445,7 +445,7 @@ function appsProblem(p, c, phone) {
   return out;
 }
 
-// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
+// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the words of a fix the phone does not have), now (ms, for the token's end)}.
 //   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text, button?}], see, time, signIn, problems, actions, reportRun, power, del}
 // Lines about the approval carry their one button (null when there is none now): "approval" has See, which opens `see` (appsSeeList) in place;
 // "ends", "ended" and "future" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in

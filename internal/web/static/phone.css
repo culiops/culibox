@@ -359,13 +359,16 @@
   /* The Apps block (apps phase 1, F2; pfv-apps.js) follows Library, spaced like it: the desktop card's parts stacked at the editor's width, the
      buttons in a wrapping row (kit .banner-acts) at the tap height, amber lines in the Library's amber. */
   #pf-apps-block { margin-top: 14px; }
-  #app-enable-modal .appen-term label { align-items: center; min-height: var(--tap); padding: 0; }
-  #app-enable-modal .appen-term label input { margin: 0; }
+  #app-enable-modal .appen-term label { min-height: var(--tap); padding: 0; }
   #pf-apps-block > .flab { display: block; margin-bottom: 6px; }
   #pf-apps-block .pfapp-app { display: grid; gap: 4px; min-width: 0; padding: 10px 0; }
   #pf-apps-block .pfapp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   #pf-apps-block .pfapp-app p { margin: 0; overflow-wrap: anywhere; }
   #pf-apps-block .pfapp-warn { color: var(--warn); }
+  #pf-apps-block .pfv-ferr { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--danger); }
+  /* A line that carries a button: the button stands at its end and never falls under the words, whatever they wrap to. */
+  #pf-apps-block :is(.pfapp-line, .pfapp-signin):has(> .btn) { display: flex; align-items: center; gap: 8px; }
+  #pf-apps-block :is(.pfapp-line, .pfapp-signin) > .btn { flex: none; margin-left: auto; }
   #pf-apps-block .pfapp-acts { margin-top: 4px; }
   #pf-apps-block .pfapp-app p.pfapp-del { margin-top: 8px; }
   #pf-apps-block .pfapp-app .btn { min-height: var(--tap); }
@@ -397,4 +400,6 @@
   #app-runs-page .apprun-run { min-height: var(--tap); }
   #app-runs-page .apprun-finding-btns .btn { min-height: var(--tap); }
   #app-runs-page :is(.apprun-notice, .apprun-approve) .btn { min-height: var(--tap); }
+  #app-runs-page .apprun-notice:has(> .btn) { display: flex; align-items: center; gap: 8px; }
+  #app-runs-page .apprun-notice > .btn { flex: none; margin-left: auto; }
 }

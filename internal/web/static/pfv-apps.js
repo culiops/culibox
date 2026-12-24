@@ -4,7 +4,7 @@
 // (GET /api/projects/{p}/apps) through appsmodel.js. Read-only in the page's block draw (ruling R18): profileview.js lists the block when
 // pfappInput says there is something to show, profilepage.js's pfvDrawBlock draws its body with pfappDrawRead, and the cards are painted into
 // that body's host (#pfv-apps-host) here, so an answer or a click repaints the cards without drawing the page again. The phone's project
-// editor has its own host (#pf-apps-list in #pf-apps-block), painted the same way; there the sign-in is text only (as spawnpanel.js, #143).
+// editor has its own host (#pf-apps-list in #pf-apps-block), painted the same way, sign-in included.
 //
 // Every change is a POST from this page's signed-in session (credentials same-origin, JSON): Run trial (after a confirm that carries the
 // founder's SSO line), Run now, Approve (after the trial's measurements are shown; it posts the run and hash the server gave) and Raise
@@ -44,8 +44,7 @@ const pfappUI = { busy: {}, errs: {}, warns: {}, approve: null, see: new Set(), 
 // What a pressed button says while its POST is out: an AWS sign-in can be renewed first, which takes a while.
 const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…" };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
-// renew(card, done) the renew dialog,
-// runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
+// renew(card, done) the renew dialog, runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
 const pfappHooks = {};
 // The hooks already said to be missing on the console (once each, pfappNoHook).
 const pfappHookWarned = new Set();
@@ -396,11 +395,12 @@ function pfappRenewButton(c, a, done) {
 function pfappSeeBox(see) {
   const box = pfvMk("div", "appsee");
   for (const g of see.groups) {
-    box.append(pfvMk("p", "appsee-head t-sm", g.head));
+    const el = pfvMk("div", "appsee-group");
     const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" ? "" : " mono"));
     for (const item of g.items) ul.append(pfvMk("li", null, item));
-    box.append(ul);
-    if (g.note) box.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
+    el.append(pfvMk("p", "appsee-head t-sm", g.head), ul);
+    if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
+    box.append(el);
   }
   if (see.approved) box.append(pfvMk("p", "appsee-when t-sm muted", see.approved));
   return box;

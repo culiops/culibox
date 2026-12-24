@@ -669,8 +669,7 @@ function apprunDetailNodes(st) {
   out.push(apprunMeasures(d));
   const act = appRunCanApprove(st.card, st.run) ? apprunApproveAction(st.card) : null;
   if (act) out.push(apprunApproveBox(st, act));
-  const notice = apprunNotice(st);
-  if (notice) out.push(notice);
+  out.push(...apprunNotice(st));
   out.push(apprunReportSection(st, d));
   const fsec = apprunFindingsSection(st);
   if (fsec) out.push(fsec);
@@ -682,16 +681,15 @@ function apprunApproveAction(card) {
   return appsCardModel(card, {}).actions.find((a) => a.id === "approve") || null;
 }
 
-// apprunNotice: the approval ends soon or has ended, with Renew: the card's own sentence (appsApprovalNotice), above the report.
+// apprunNotice: the approval ends soon or has ended, with Renew: the card's own sentence (appsApprovalNotice), above the report. Why Renew
+// waits (a run is going) is a line of its own under it.
 function apprunNotice(st) {
   const n = appsApprovalNotice(st.card);
-  if (!n) return null;
+  if (!n) return [];
   const p = apprunMk("p", "apprun-notice t-sm", n.text);
-  if (n.button && typeof pfappRenewButton === "function") {
-    p.append(" ", pfappRenewButton(st.card, n.button, () => { if (st === apprunSt) apprunCardRead(st); }));
-    if (n.button.off && n.button.why) p.append(" ", apprunMk("span", "muted", n.button.why));
-  }
-  return p;
+  if (!n.button || typeof pfappRenewButton !== "function") return [p];
+  p.append(" ", pfappRenewButton(st.card, n.button, () => { if (st === apprunSt) apprunCardRead(st); }));
+  return n.button.off && n.button.why ? [p, apprunMk("p", "t-sm muted", n.button.why)] : [p];
 }
 
 function apprunApproveBox(st, act) {
