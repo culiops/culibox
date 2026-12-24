@@ -17,7 +17,8 @@ const UNATT_ID = "unatt-modal";
 const unattViews = new Map();
 // unattTurns: connection -> how many presses were sent and answered. An answer to a read that a press overtook is old: it is dropped.
 const unattTurns = new Map();
-// unattList: the setups that no connection shows: the last answer (null until read), the one whose Turn off is out, and the last refusal's words by id.
+// unattList: the setups that no connection shows: the last answer (null until read), the one whose Turn off is out, and
+// the last refusal's {title, text} by id.
 const unattList = { reply: null, busy: "", errs: {} };
 // unattSt: the open dialog's state (unattNew), null while it is closed.
 let unattSt = null;
@@ -75,14 +76,23 @@ function unattRepaintCreds() {
   if (host && !credWidthHold(host)) renderCredentials(credView);
 }
 
-// unattLoadCreds: Credentials was read: the state of each AWS connection, and the setups that none of them shows. Drawn once, when all have
-// answered, and only when something is new.
+// unattLoadCreds: Credentials was read: the state of each AWS connection, and the setups that none of them shows.
 async function unattLoadCreds(entries) {
+  const listed = unattObjs(unattList.reply && unattList.reply.setups).map((s) => s.id);
+  for (const id of Object.keys(unattList.errs)) if (!listed.includes(id)) delete unattList.errs[id];
+  await unattReadAll((Array.isArray(entries) ? entries : []).map((e) => e && e.name).filter((n) => typeof n === "string" && n !== ""));
+}
+
+// unattAgain: after a Turn off, on a connection's line or in the list: each can change what the other shows.
+const unattAgain = () => unattReadAll([...unattViews].filter(([, v]) => !(v && v.missing)).map(([name]) => name));
+
+// unattReadAll: these connections and the list are read. Drawn once, when all have answered, and only when something is new. A list that could
+// not be read keeps its setups, each with its Turn off.
+async function unattReadAll(names) {
   const seq = ++unattSeq;
   const was = JSON.stringify([[...unattViews], unattList.reply]);
-  const names = (Array.isArray(entries) ? entries : []).map((e) => e && e.name).filter((n) => typeof n === "string" && n !== "");
   const [reply] = await Promise.all([
-    unattGet("/api/unattended").catch((e) => (e && e.status === 404 ? null : { error: "The setups for running without a sign-in could not be read: " + (e && e.message ? e.message : "no answer") })),
+    unattGet("/api/unattended").catch((e) => (e && e.status === 404 ? null : { setups: unattList.reply && unattList.reply.setups, error: "The setups for running without a sign-in could not be read: " + (e && e.message ? e.message : "no answer") })),
     ...names.map(unattRead),
   ]);
   if (seq !== unattSeq) return;
@@ -111,17 +121,20 @@ function unattRowNode(connection) {
 
 // unattSetupsNode: the setups that no connection shows, each with its own Turn off; null when there are none.
 function unattSetupsNode() {
-  const s = unattSetups(unattList.reply);
-  if (!s) return null;
+  const s = unattSetups(unattList.reply) || { items: [], error: "" };
+  // One that is gone from the list after its Turn off, but not all went well: only these words say so.
+  const gone = Object.entries(unattList.errs).filter(([id]) => !s.items.some((i) => i.id === id)).map(([, e]) => e.title + ": " + e.text);
+  if (!s.items.length && !s.error && !gone.length) return null;
   const sec = unattMk("section", "sec unatt-setups");
   sec.dataset.group = "unattended";
   sec.setAttribute("aria-label", "Running without a sign-in");
   sec.append(unattMk("h2", "t-md w-600", "Running without a sign-in"));
-  if (s.error) {
-    const p = unattMk("p", "unatt-err t-sm", s.error);
+  const err = (el, text) => {
+    const p = unattMk("p", "unatt-err t-sm", text);
     p.setAttribute("role", "alert");
-    sec.append(p);
-  }
+    el.append(p);
+  };
+  for (const text of [s.error, ...gone].filter(Boolean)) err(sec, text);
   for (const i of s.items) {
     const el = unattMk("div", "unatt-setup");
     el.dataset.setup = i.id;
@@ -134,11 +147,7 @@ function unattSetupsNode() {
     if (out) b.setAttribute("aria-busy", "true");
     b.disabled = unattList.busy !== "";
     el.append(b);
-    if (unattList.errs[i.id]) {
-      const p = unattMk("p", "unatt-err t-sm", unattList.errs[i.id]);
-      p.setAttribute("role", "alert");
-      el.append(p);
-    }
+    if (unattList.errs[i.id]) err(el, unattList.errs[i.id].text);
     sec.append(el);
   }
   return sec;
@@ -146,17 +155,18 @@ function unattSetupsNode() {
 
 // unattSetupOff: Turn off of one of them, after the one question. The answer is the list that is left.
 async function unattSetupOff(item) {
-  if (unattList.busy !== "" || !(await askConfirm(unattOffAsk(item.connection)))) return;
+  if (unattList.busy !== "" || !(await askConfirm(unattSetupAsk(item, unattViews.get(item.connection))))) return;
   unattList.busy = item.id;
   delete unattList.errs[item.id];
   unattRepaintCreds();
   try {
     unattList.reply = await unattPost("/api/unattended/setups/" + encodeURIComponent(item.id) + "/off");
   } catch (e) {
-    unattList.errs[item.id] = e && e.message ? String(e.message) : "It could not be turned off";
+    unattList.errs[item.id] = { title: item.title, text: e && e.message ? String(e.message) : "It could not be turned off" };
   }
   unattList.busy = "";
   unattRepaintCreds();
+  await unattAgain();
 }
 
 // --- the dialog -------------------------------------------------------------------------------------------------------------------------
@@ -230,8 +240,11 @@ async function unattSend(st, id) {
     const r = await unattPost(unattPath(st.connection, id), body);
     unattTurn(st.connection);
     st.busy = "";
-    if (id === "check") unattTakeReport(st, r);
-    else {
+    if (id === "check") {
+      unattTakeReport(st, r);
+      // One that found all as it was approved counts as the weekly look.
+      read = !!st.view && unattStr(st.view.check_late) !== "" && !!st.report && st.report.ok === true;
+    } else {
       unattTakeReport(st, null);
       if (id === "off") st.output = "";
       if (unattIsView(r)) st.view = r;
@@ -249,6 +262,7 @@ async function unattSend(st, id) {
     const answer = body.querySelector(st.err !== "" ? ".dlg-err" : ".unatt-steps");
     if (answer) answer.scrollIntoView({ block: st.err !== "" ? "nearest" : "start" });
   }
+  if (id === "off") await unattAgain();
   if (read) await unattReadInto(st);
 }
 
@@ -313,7 +327,8 @@ function unattStepsNode(steps) {
 }
 
 function unattUnpinnedNode(st, u) {
-  const el = unattMk("div", "banner is-needs unatt-unpinned");
+  const el = unattMk("div", u.accepted ? "unatt-unpinned" : "banner is-needs unatt-unpinned");
+  if (u.accepted) el.append(unattMk("p", "unatt-accepted t-sm", u.label));
   const row = unattMk("label", "check unatt-tick");
   const cb = unattMk("input", "check-box");
   cb.type = "checkbox";
@@ -325,7 +340,7 @@ function unattUnpinnedNode(st, u) {
   el.append(unattMk("p", "unatt-arn mono t-sm", u.arn));
   if (u.why) el.append(unattMk("p", "t-sm", u.why));
   if (u.profiles) el.append(unattMk("p", "unatt-arn t-sm muted", u.profiles));
-  el.append(row);
+  if (!u.accepted) el.append(row);
   return el;
 }
 
@@ -333,7 +348,7 @@ function unattKids(st, v) {
   const kids = [];
   const p = (cls, text) => { const e = unattMk("p", cls + " t-sm", text); kids.push(e); return e; };
   if (v.wait) p("unatt-wait muted", v.wait).setAttribute("role", "status");
-  if (v.state) p("unatt-state is-ok", v.state);
+  if (v.state) p("unatt-state" + (v.tone ? " is-" + v.tone : ""), v.state);
   if (v.broken) p("unatt-broken", v.broken);
   for (const w of v.warnings) p("unatt-warn", w);
   if (v.next) p("unatt-next", v.next);
@@ -351,6 +366,7 @@ function unattKids(st, v) {
     box.append(ul);
     kids.push(box);
   }
+  if (v.anchor) p("unatt-anchor", "The trust anchor in AWS: ").append(unattMk("span", "unatt-arn mono", v.anchor));
   if (v.steps.length) kids.push(unattStepsNode(v.steps));
   if (v.paste) kids.push(unattPasteNode(st, v.paste));
   for (const n of v.notes) p("unatt-note", n);
@@ -395,6 +411,9 @@ function unattPaint() {
   const why = v.buttons.map((b) => b.why).filter(Boolean)[0];
   if (why) document.getElementById("unatt-body").append(unattMk("p", "unatt-why muted t-sm", why + "."));
   document.getElementById("unatt-always").textContent = v.always;
+  // Outside the body, which is drawn anew: a screen reader speaks only a change in a line that stays.
+  const said = document.getElementById("unatt-said");
+  if (said.textContent !== v.said) said.textContent = v.said;
   const foot = document.getElementById("unatt-foot");
   foot.hidden = v.buttons.length === 0;
   foot.replaceChildren(...unattFoot(st, v));

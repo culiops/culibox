@@ -1,16 +1,17 @@
 "use strict";
 
 // Running a connection's apps without a sign-in, as data: what the line on Credentials, the dialog and the app's card say, from the answers of
-// /api/unattended (internal/web/unattended_api.go). The server's sentences (next, broken, note, ends_soon, check_late, apps_error, a step's
-// text, a report's notes) are shown as they are; nothing here works out a state again. unattended.js draws it and sends the presses.
+// /api/unattended (internal/web/unattended_api.go). The server's sentences (next, broken, note, ends_soon, check_late, apps_error, apps_gone, a
+// step's text, a report's notes) are shown as they are; nothing here works out a state again. unattended.js draws it and sends the presses.
 // A view is one connection's answer. In its place: null (not read yet), {missing: true} (the server has none) or {error: "why"}.
 // Classic script: no require in the page; every top-level name starts with unatt/UNATT_.
 
 const UNATT_ALWAYS = "Removing someone's SSO access does not stop this. Turning it off here deletes the key on this computer. If the key may have been copied, disable the trust anchor in AWS too: only that ends it everywhere.";
 const UNATT_ANCHOR = "If the key may have been copied, disable the trust anchor in AWS too: only that ends it everywhere.";
 const UNATT_KIND = "This needs a connection that uses an agent role.";
-const UNATT_ADDS = "It adds roles that only read, and one policy that stops write windows from changing them.";
-const UNATT_CHANGED = "This is not what you turned on. Press Turn on to accept it as it is now; the weekly check stops the apps otherwise.";
+// True for every file: one for a connection that cannot write has no such policy.
+const UNATT_ADDS = "It adds roles that only read. If this connection can write, it also adds a policy that stops write windows from changing them.";
+const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. Otherwise the weekly check may stop the apps.";
 const UNATT_PHASE = { off: "off", waiting: "not on yet", turning_on: "turning on", on: "on", broken: "broken" };
 const UNATT_TONE = { on: "ok", broken: "bad" };
 // The buttons of the dialog: what each says, and what it says while its press is out (a check asks AWS many things).
@@ -29,18 +30,20 @@ function unattSay(text) {
   return t === "" ? "" : t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
 }
 
-const unattMayCheck = (v) => v.enabled === true && v.right_kind === true && (v.phase === "waiting" || v.phase === "on"
-  // Broken: a setup that only a Turn off can help has no file, and the server's next step does not speak of a check.
-  || (v.phase === "broken" && (unattStr(v.file) !== "" || /\bCheck\b/.test(unattStr(v.next)))));
+// unattMayCheck: the server says where a check can help; some broken setups only a Turn off can.
+const unattMayCheck = (v) => v.may_check === true;
 
 // unattRow: the connection's line on Credentials: {text, tone, details, buttons: [{id, label}]}, or null for none. With the setting off, or on
-// another kind of connection, there is one only for a setup that is left on.
+// another kind of connection, there is one only for a setup that still has its key here, and for one that is off with something left to say.
 function unattRow(v) {
   if (v && typeof v === "object" && unattStr(v.error) !== "") return { text: "Whether apps run without you could not be read: " + v.error, tone: "bad", details: [], buttons: [] };
   if (!unattIsView(v)) return null;
   const live = v.phase === "on" || v.phase === "broken" || v.phase === "turning_on";
-  if (!live && (v.enabled !== true || v.right_kind !== true)) return null;
-  const details = [unattSay(v.broken), unattStr(v.ends_soon), unattStr(v.check_late), live ? unattStr(v.apps_error) : "", unattStr(v.note), live ? unattStr(v.next) : ""].filter(Boolean);
+  const usable = v.enabled === true && v.right_kind === true;
+  if (v.phase === "off" && !usable && unattStr(v.note) === "") return null;
+  // Waiting: what to do next is the dialog's, but not why nothing can be done.
+  const next = live || (v.phase !== "off" && !usable);
+  const details = [unattSay(v.broken), unattStr(v.ends_soon), unattStr(v.check_late), live ? unattStr(v.apps_error) : "", live ? unattStr(v.apps_gone) : "", unattStr(v.note), next ? unattStr(v.next) : ""].filter(Boolean);
   const buttons = [{ id: "manage", label: v.phase === "broken" && unattMayCheck(v) ? "Fix" : "Manage" }];
   if (v.phase !== "off") buttons.push({ id: "off", label: "Turn off" });
   return { text: "Runs without you: " + (UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
@@ -62,21 +65,23 @@ function unattNew(connection, view) {
 function unattTakeReport(st, report) {
   st.report = report && typeof report === "object" ? report : null;
   st.ticks = {};
+  if (st.report && st.report.ok === true && !unattWhole(st.report)) st.err = st.err || "This answer does not name the apps and the file it is for, so it cannot be turned on. Press Check again";
 }
 
 function unattTick(st, arn, on) { st.ticks[arn] = on === true; }
 
-const unattUnpinned = (st) => unattObjs(st.report && st.report.unpinned).filter((u) => unattStr(u.arn) !== "");
-const unattPassed = (st) => !!st.report && st.report.ok === true && unattStr(st.report.digest) !== "";
-
-// unattChanged: it is on, and the check that passed found something else than what was accepted at Turn on (only_from, another trust anchor).
-const unattChanged = (st, v) => v.phase === "on" && unattPassed(st) && st.report.changed === true;
-
-// unattNeedsOn: a Turn on would change something: not on yet, broken, on with a file that does not fit the apps, or with other things in AWS
-// than were accepted.
-function unattNeedsOn(st, v) {
-  return v.phase !== "on" || unattChanged(st, v) || v.smaller_file === true || unattObjs(v.apps).some((a) => a.covered !== true);
+// unattWhole: the report names every app and the file that its digest is of, so that they can be on screen when Turn on is pressed.
+function unattWhole(r) {
+  const named = (a) => !!a && typeof a === "object" && unattStr(a.app) !== "" && unattStr(a.project) !== "" && Array.isArray(a.actions) && unattStrs(a.actions).length === a.actions.length;
+  return Array.isArray(r.apps) && r.apps.length > 0 && r.apps.every(named) && unattStr(r.file) !== "";
 }
+
+const unattUnpinned = (st) => unattObjs(st.report && st.report.unpinned).filter((u) => unattStr(u.arn) !== "");
+const unattPassed = (st) => !!st.report && st.report.ok === true && unattStr(st.report.digest) !== "" && unattWhole(st.report);
+
+// unattChanged: it is on, and the check that passed found something else than what was accepted at Turn on: other apps, a file that
+// was changed, another trust anchor.
+const unattChanged = (st, v) => v.phase === "on" && unattPassed(st) && st.report.changed === true;
 
 function unattCheckBody(st) { return { output: st.output.trim() }; }
 
@@ -98,9 +103,30 @@ function unattRefused(st, e) {
   return unattIsView(body.view) || body.code === "not_ready" ? "" : "read";
 }
 
-function unattApp(a, live) {
-  return { name: unattStr(a.app) + " in " + unattStr(a.project), actions: unattStrs(a.actions).join(", "),
-    note: live && a.covered !== true ? "Not in the applied file yet, so it is refused" : "" };
+// unattApp: passed: the check found its role in AWS, so the file is applied and only the Turn on is missing.
+function unattApp(a, live, passed) {
+  const waits = passed ? "Not turned on yet, so it is refused" : "Not in the applied file yet, so it is refused";
+  return { name: unattStr(a.app) + " in " + unattStr(a.project), actions: unattStrs(a.actions).join(", "), note: live && a.covered !== true ? waits : "" };
+}
+
+// unattRoles: the roles without a pin: the ones a check found, each with a tick; or, while it is on as it was turned on, those that were
+// accepted then, without one.
+function unattRoles(st, v) {
+  const accepted = v.phase === "on" && !unattChanged(st, v) ? unattStrs(v.accepted_unpinned) : [];
+  const list = unattPassed(st) ? unattUnpinned(st) : accepted.map((arn) => ({ arn }));
+  return list.map((u) => {
+    const was = accepted.includes(u.arn), role = "the role " + u.arn.split("/").pop();
+    return { arn: u.arn, label: (was ? "Accepted: " : "Accept ") + role, why: unattSay(u.why),
+      profiles: unattStrs(u.profiles).length ? "Opened by: " + unattStrs(u.profiles).join(", ") : "", accepted: was, ticked: st.ticks[u.arn] === true };
+  });
+}
+
+// unattSaid: what a check came to, in one line, for a screen reader. A refusal has its own words.
+function unattSaid(st) {
+  if (!st.report || st.busy !== "" || st.err !== "") return "";
+  if (st.report.ok === true) return "The check passed.";
+  const last = unattObjs(st.report.steps).slice(-1)[0];
+  return ("The check failed. " + unattStr(last && last.text)).trim();
 }
 
 // unattPaste: the box for the file's output, only when a check could not find by name what the file made.
@@ -116,7 +142,7 @@ function unattButtons(st, v) {
     if (v.enabled === true && v.right_kind === true && unattObjs(v.apps).length && unattStr(v.apps_error) === "") ids.push("start");
   } else {
     if (unattMayCheck(v)) {
-      if (unattPassed(st) && unattNeedsOn(st, v)) ids.push("on");
+      if (unattPassed(st) && (v.phase !== "on" || unattChanged(st, v))) ids.push("on");
       ids.push("check");
     }
     ids.push("off");
@@ -124,7 +150,8 @@ function unattButtons(st, v) {
   return ids;
 }
 
-// unattDialog: the dialog as {title, wait, state, next, broken, warnings, apps, file, paste, steps, unpinned, notes, changed, err, always, buttons}.
+// unattDialog: the dialog as {title, wait, state, tone, next, broken, warnings, apps, anchor, file, paste, steps, unpinned, notes, changed, said, err,
+// always, buttons}. While a report is held, its apps and its file are drawn, not the view's: they are what a Turn on approves.
 // buttons: [{id, label, primary, off, why}]; Turn off is there in every state but off, also with a check or a fix under way.
 function unattDialog(st) {
   const v = st.view;
@@ -133,40 +160,53 @@ function unattDialog(st) {
     const why = id === "on" && st.busy === "" && !unattOnBody(st) ? "Accept each role above first" : "";
     return { id, label: say[st.busy === id ? 1 : 0], primary: i === 0 && id !== "off", off: st.busy !== "" || why !== "", why };
   };
-  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", next: "", broken: "", warnings: [], apps: [], file: null, paste: null,
-    steps: [], unpinned: [], notes: [], changed: "", err: st.err, always: UNATT_ALWAYS, buttons: [] };
+  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", tone: "", next: "", broken: "", warnings: [], apps: [], anchor: "", file: null, paste: null,
+    steps: [], unpinned: [], notes: [], changed: "", said: unattSaid(st), err: st.err, always: UNATT_ALWAYS, buttons: [] };
   if (!v) {
     if (st.err !== "") out.buttons = ["read"].map(make);
     else out.wait = "Reading how this connection stands…";
     return out;
   }
-  if (v.phase === "on") out.state = unattRow(v).text;
+  if (v.phase === "on") { out.state = unattRow(v).text; out.tone = "ok"; }
+  if (v.phase === "turning_on") out.state = "Turning on…";
   out.next = unattStr(v.next);
   out.broken = unattSay(v.broken);
-  out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.note].map(unattStr).filter(Boolean);
-  out.apps = unattObjs(v.apps).map((a) => unattApp(a, v.phase === "on"));
-  if (unattStr(v.file) !== "" && unattMayCheck(v)) {
-    out.file = { text: v.file, name: "culibox-" + (st.view.connection || st.connection).replace(/[^A-Za-z0-9_-]+/g, "-") + ".tf", note: UNATT_ADDS };
+  out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.apps_gone, v.note].map(unattStr).filter(Boolean);
+  const of = st.report || {};
+  out.apps = unattObjs(Array.isArray(of.apps) ? of.apps : v.apps).map((a) => unattApp(a, v.phase === "on", unattPassed(st)));
+  out.anchor = unattStr(v.anchor_arn);
+  const file = unattStr(of.file) || unattStr(v.file);
+  if (file !== "" && unattMayCheck(v)) {
+    out.file = { text: file, name: "culibox-" + (st.view.connection || st.connection).replace(/[^A-Za-z0-9_-]+/g, "-") + ".tf", note: UNATT_ADDS };
   }
   if (unattMayCheck(v)) {
     out.steps = unattObjs(st.report && st.report.steps).map((s) => ({ ok: s.ok === true, text: unattStr(s.text) }));
     out.paste = unattPaste(st);
   }
   out.notes = unattStrs(st.report && st.report.notes);
-  out.unpinned = unattUnpinned(st).map((u) => ({
-    arn: u.arn, label: "Accept the role " + u.arn.split("/").pop(), why: unattSay(u.why),
-    profiles: unattStrs(u.profiles).length ? "Opened by: " + unattStrs(u.profiles).join(", ") : "", ticked: st.ticks[u.arn] === true,
-  }));
+  out.unpinned = unattRoles(st, v);
   if (unattChanged(st, v)) out.changed = UNATT_CHANGED;
   out.buttons = unattButtons(st, v).map(make);
   return out;
 }
 
-// unattOffAsk: the one question before Turn off (askConfirm's options). "" for a setup whose connection is not known.
+// unattOffAsk: the one question before Turn off (askConfirm's options).
 function unattOffAsk(connection) {
   return {
-    title: connection ? 'Turn off running without a sign-in on "' + connection + '"?' : "Turn off this setup?",
-    body: "CuliBox deletes its key on this computer, and the apps on this connection need your AWS sign-in again. What the file made stays in AWS.",
+    title: 'Turn off running without a sign-in on "' + connection + '"?',
+    body: "CuliBox deletes its key on this computer, and the apps on this connection need your AWS sign-in again. Access an app already has ends within 15 minutes. What the file made stays in AWS.",
+    notes: [UNATT_ANCHOR], confirmLabel: "Turn off", danger: true,
+  };
+}
+
+// unattSetupAsk: the same for a setup of the list (unattSetups); v is the view of its connection. A damaged one that no connection is known
+// for, or whose connection has another setup, is not what the apps use: only its key goes.
+function unattSetupAsk(item, v) {
+  const beside = unattIsView(v) && v.phase !== "off" && !(v.phase === "broken" && unattStr(v.not_after) === "");
+  if (item.connection !== "" && !(item.damaged && beside)) return unattOffAsk(item.connection);
+  return {
+    title: item.connection ? 'Turn off the damaged setup of "' + item.connection + '"?' : "Turn off this setup?",
+    body: "CuliBox deletes the key of this setup on this computer. How your apps sign in does not change. What its file made stays in AWS.",
     notes: [UNATT_ANCHOR], confirmLabel: "Turn off", danger: true,
   };
 }
@@ -177,7 +217,7 @@ function unattSetups(reply) {
   const items = unattObjs(r.setups).filter((s) => unattStr(s.id) !== "").map((s) => {
     const connection = unattStr(s.connection);
     return {
-      id: s.id, connection, title: connection || "A damaged setup", text: unattStr(s.text),
+      id: s.id, connection, damaged: s.damaged === true, title: connection || "A damaged setup", text: unattStr(s.text),
       where: unattStr(s.account) ? "Account " + s.account + (unattStr(s.region) ? ", " + s.region : "") : "", anchor: unattStr(s.anchor_arn),
     };
   });
@@ -186,5 +226,5 @@ function unattSetups(reply) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { unattRow, unattOffer, unattNew, unattTakeReport, unattTick, unattCheckBody, unattOnBody, unattRefused, unattDialog, unattOffAsk, unattSetups, unattIsView };
+  module.exports = { unattRow, unattOffer, unattNew, unattTakeReport, unattTick, unattCheckBody, unattOnBody, unattRefused, unattDialog, unattOffAsk, unattSetupAsk, unattSetups, unattIsView };
 }

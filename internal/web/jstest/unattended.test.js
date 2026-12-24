@@ -10,14 +10,14 @@ const U = require(path.join(STATIC, "unattmodel.js"));
 const A = require(path.join(STATIC, "appsmodel.js"));
 
 const view = (over) => Object.assign({
-  connection: "sandbox", enabled: true, right_kind: true, phase: "waiting", account: "123456789012", region: "eu-west-1",
+  connection: "sandbox", enabled: true, right_kind: true, may_check: true, phase: "waiting", account: "123456789012", region: "eu-west-1",
   apps: [{ project: "web", app: "1cost", actions: ["ce:GetCostAndUsage", "ce:GetTags"], covered: false }],
   file: "terraform {}\n", next: "Apply this file once in account 123456789012, then press Check.",
 }, over);
-const off = (over) => view(Object.assign({ phase: "off", file: undefined, next: "Press Set up to get the file for AWS." }, over));
+const off = (over) => view(Object.assign({ phase: "off", may_check: false, file: undefined, next: "Press Set up to get the file for AWS." }, over));
 const on = (over) => view(Object.assign({ phase: "on", next: "", apps: [{ project: "web", app: "1cost", actions: ["ce:GetTags"], covered: true }] }, over));
 const broken = (over) => view(Object.assign({ phase: "broken", broken: "The weekly check found a change in AWS.", next: "The apps on this connection do not run. Press Check to see what is wrong and turn it on again, or Turn off." }, over));
-const passed = (over) => Object.assign({ ok: true, steps: [{ name: "sign_in", ok: true, text: "CuliBox can read this account." }, { name: "sessions", ok: true, text: "Each app gets its own role." }], digest: "d1" }, over);
+const passed = (over) => Object.assign({ ok: true, steps: [{ name: "sign_in", ok: true, text: "CuliBox can read this account." }, { name: "sessions", ok: true, text: "Each app gets its own role." }], digest: "d1", apps: view().apps, file: view().file }, over);
 const failed = (name, text) => ({ ok: false, steps: [{ name: "sign_in", ok: true, text: "CuliBox can read this account." }, { name, ok: false, text }] });
 const open = (v, over) => Object.assign(U.unattNew("sandbox", v), over);
 const ids = (v) => v.buttons.map((b) => b.id);
@@ -44,14 +44,20 @@ test("the row carries the server's sentences whole", () => {
   assert.deepStrictEqual(U.unattRow(broken({ broken: "the connection was removed", next: "" })).details, ["The connection was removed."], "a reason of the server that is no sentence yet");
 });
 
-test("with the setting off there is a row only for a setup that is on or broken", () => {
-  for (const v of [off({ enabled: false }), view({ enabled: false }), off({ enabled: false, note: "x" })]) assert.strictEqual(U.unattRow(v), null);
-  assert.deepStrictEqual(U.unattRow(broken({ enabled: false })).buttons.map((b) => b.id), ["manage", "off"], "nothing here can fix a setting");
+test("with the setting off a setup keeps its row until it is off, and after that while there is something left to say", () => {
+  assert.strictEqual(U.unattRow(off({ enabled: false })), null);
+  const OFF = "Running apps without a sign-in is switched off in this CuliBox's settings.";
+  const row = U.unattRow(view({ enabled: false, may_check: false, next: OFF }));
+  assert.deepStrictEqual([row.text, row.details, row.buttons.map((b) => b.label)], ["Runs without you: not on yet", [OFF], ["Manage", "Turn off"]], "its key is still here, and AWS trusts it");
+  assert.deepStrictEqual(U.unattRow(broken({ enabled: false, may_check: false })).buttons.map((b) => b.label), ["Manage", "Turn off"], "nothing here can fix a setting");
   assert.ok(U.unattRow(on({ enabled: false })));
+  assert.ok(U.unattRow(view({ enabled: false, phase: "turning_on" })));
+  for (const o of [{ enabled: false }, { right_kind: false }]) assert.deepStrictEqual(U.unattRow(off({ ...o, note: "These apps do not run now." })).details, ["These apps do not run now."]);
 });
 
 test("another kind of connection has a row only while a setup is left on it", () => {
   assert.strictEqual(U.unattRow(off({ right_kind: false })), null);
+  assert.ok(U.unattRow(view({ right_kind: false })));
   assert.ok(U.unattRow(broken({ right_kind: false })));
 });
 
@@ -81,7 +87,7 @@ test("off without an app, with another kind of connection or with the setting of
 
 test("waiting: the file with what it adds, Check and Turn off; no paste box yet", () => {
   const v = U.unattDialog(open(view()));
-  assert.deepStrictEqual(v.file, { text: "terraform {}\n", name: "culibox-sandbox.tf", note: "It adds roles that only read, and one policy that stops write windows from changing them." });
+  assert.deepStrictEqual(v.file, { text: "terraform {}\n", name: "culibox-sandbox.tf", note: "It adds roles that only read. If this connection can write, it also adds a policy that stops write windows from changing them." });
   assert.deepStrictEqual(ids(v), ["check", "off"]);
   assert.strictEqual(v.paste, null);
   assert.strictEqual(v.always, ALWAYS);
@@ -106,7 +112,7 @@ test("a check that passed: every note before Turn on, one tick for each role wit
   const st = open(view(), { report: passed({ notes: ["Note one.", "Note two."], unpinned: [{ arn: "arn:aws:iam::123456789012:role/ci", profiles: ["ci", "old"], why: "Its trust names no anchor." }] }) });
   let v = U.unattDialog(st);
   assert.deepStrictEqual(v.notes, ["Note one.", "Note two."]);
-  assert.deepStrictEqual(v.unpinned, [{ arn: "arn:aws:iam::123456789012:role/ci", label: "Accept the role ci", why: "Its trust names no anchor.", profiles: "Opened by: ci, old", ticked: false }]);
+  assert.deepStrictEqual(v.unpinned, [{ arn: "arn:aws:iam::123456789012:role/ci", label: "Accept the role ci", why: "Its trust names no anchor.", profiles: "Opened by: ci, old", accepted: false, ticked: false }]);
   assert.deepStrictEqual(v.buttons[0], { id: "on", label: "Turn on", primary: true, off: true, why: "Accept each role above first" });
   assert.strictEqual(U.unattOnBody(st), null);
   U.unattTick(st, "arn:aws:iam::123456789012:role/ci", true);
@@ -117,13 +123,13 @@ test("a check that passed: every note before Turn on, one tick for each role wit
 });
 
 test("with the setting off there is no file: nothing can be checked, only turned off", () => {
-  const v = U.unattDialog(open(view({ phase: "broken", enabled: false, broken: "it is switched off", file: "terraform {}\n" })));
+  const v = U.unattDialog(open(view({ phase: "broken", enabled: false, may_check: false, broken: "it is switched off", file: "terraform {}\n" })));
   assert.strictEqual(v.file, null);
   assert.deepStrictEqual(v.buttons.map((b) => b.id), ["off"]);
 });
 
 test("on, and what AWS has is not what was turned on: Turn on accepts it, and one line says why it is there", () => {
-  const LINE = "This is not what you turned on. Press Turn on to accept it as it is now; the weekly check stops the apps otherwise.";
+  const LINE = "This differs from what you turned on. Press Turn on to accept it as it is now. Otherwise the weekly check may stop the apps.";
   const v = on({ apps: view().apps.map((a) => ({ ...a, covered: true })) });
   const st = open(v, { report: passed({ changed: true }) });
   assert.strictEqual(U.unattDialog(st).changed, LINE);
@@ -143,7 +149,7 @@ test("the line of a changed setup is drawn after a check, and Turn on posts what
   const t = await show(on({ apps: view().apps.map((a) => ({ ...a, covered: true })) }));
   t.box.answer = () => passed({ changed: true });
   await press(t, "Check");
-  assert.ok(texts(t.body, ".unatt-warn").some((x) => x.startsWith("This is not what you turned on.")));
+  assert.ok(texts(t.body, ".unatt-warn").some((x) => x.startsWith("This differs from what you turned on.")));
   t.box.answer = () => on();
   await press(t, "Turn on");
   assert.deepStrictEqual(posts(t)[1], ["/api/unattended/sandbox/on", { digest: "d1", accept_unpinned: [] }]);
@@ -210,11 +216,12 @@ test("on: every app covered needs nothing but Turn off and a look; a new or a sm
   assert.deepStrictEqual(ids(U.unattDialog(open(on(), { report: passed() }))), ["check", "off"], "there is nothing to turn on");
   const small = on({ smaller_file: true, next: "The apps ask for less than the applied file allows." });
   assert.strictEqual(U.unattDialog(open(small)).next, small.next);
-  assert.deepStrictEqual(ids(U.unattDialog(open(small, { report: passed() }))), ["on", "check", "off"]);
+  assert.deepStrictEqual(ids(U.unattDialog(open(small, { report: passed({ changed: true }) }))), ["on", "check", "off"]);
   const more = on({ next: "Apply the current file, then press Check and Turn on.", apps: [{ project: "web", app: "1cost", actions: [], covered: true }, { project: "shop", app: "1cost", actions: ["x:Get"], covered: false }] });
-  const v = U.unattDialog(open(more, { report: passed() }));
+  assert.deepStrictEqual(U.unattDialog(open(more)).apps.map((a) => a.note), ["", "Not in the applied file yet, so it is refused"]);
+  const v = U.unattDialog(open(more, { report: passed({ changed: true, apps: more.apps }) }));
   assert.deepStrictEqual(ids(v), ["on", "check", "off"]);
-  assert.deepStrictEqual(v.apps.map((a) => a.note), ["", "Not in the applied file yet, so it is refused"]);
+  assert.deepStrictEqual(v.apps.map((a) => a.note), ["", "Not turned on yet, so it is refused"], "the check found its role in AWS");
 });
 
 test("on: the certificate's end, a late look and a note are the server's words", () => {
@@ -222,14 +229,16 @@ test("on: the certificate's end, a late look and a note are the server's words",
   assert.deepStrictEqual(v.warnings, ["It ends on 1 Feb 2027.", "The last time that worked was 1 Dec 2026.", "E.", "N."]);
 });
 
-test("broken: Turn off is always there; Check only where the server speaks of it or gives the file", () => {
+test("broken: Turn off is always there; Check, the file and Fix only where the server says that a check can help", () => {
   assert.deepStrictEqual(ids(U.unattDialog(open(broken()))), ["check", "off"]);
   assert.deepStrictEqual(ids(U.unattDialog(open(broken(), { report: passed() }))), ["on", "check", "off"]);
-  assert.deepStrictEqual(ids(U.unattDialog(open(broken({ file: undefined, next: "Press Turn off. The apps on this connection do not run until then." })))), ["off"]);
-  assert.deepStrictEqual(ids(U.unattDialog(open(broken({ enabled: false })))), ["off"], "the server refuses a check then");
-  assert.deepStrictEqual(ids(U.unattDialog(open(broken({ right_kind: false, file: undefined, next: "" })))), ["off"]);
-  const v = U.unattDialog(open(broken()));
-  assert.strictEqual(v.broken, "The weekly check found a change in AWS.");
+  assert.strictEqual(U.unattDialog(open(broken())).broken, "The weekly check found a change in AWS.");
+  for (const may_check of [false, undefined, "true"]) {
+    const v = broken({ may_check }); // with a file, and a next step that names Check
+    const d = U.unattDialog(open(v, { report: passed() }));
+    assert.deepStrictEqual([ids(d), d.file, d.steps, d.paste], [["off"], null, [], null]);
+    assert.strictEqual(U.unattRow(v).buttons[0].label, "Manage");
+  }
 });
 
 test("before the view is there, and when it cannot be read", () => {
@@ -241,13 +250,94 @@ test("before the view is there, and when it cannot be read", () => {
   assert.deepStrictEqual(ids(v), ["read"]);
 });
 
+const web = { project: "web", app: "1cost", actions: ["ce:GetTags"], covered: false };
+const secret = { project: "secret", app: "1cost", actions: ["ce:GetTags", "ec2:DescribeRegions"], covered: false };
+
+test("a report is about its own apps and file: they are drawn in place of the view's, after a check and after a refusal", () => {
+  const st = open(view({ apps: [web] }), { report: passed({ apps: [secret, web], file: "new {}\n" }) });
+  const names = () => U.unattDialog(st).apps.map((a) => a.name);
+  assert.deepStrictEqual(names(), ["1cost in secret", "1cost in web"]);
+  assert.strictEqual(U.unattDialog(st).file.text, "new {}\n");
+  U.unattRefused(st, refusal(409, { error: "The list changed.", code: "not_ready", report: passed({ digest: "d2", apps: [secret], file: "third {}\n" }) }));
+  assert.deepStrictEqual([names(), U.unattDialog(st).file.text, U.unattOnBody(st).digest], [["1cost in secret"], "third {}\n", "d2"]);
+  // A check that failed is about its list too; without one the view's stays.
+  U.unattTakeReport(st, Object.assign(failed("roles", "x"), { apps: [secret, web] }));
+  assert.deepStrictEqual(names(), ["1cost in secret", "1cost in web"]);
+  U.unattTakeReport(st, failed("sign_in", "x"));
+  assert.deepStrictEqual(names(), ["1cost in web"]);
+});
+
+test("a report that does not name every app and the file of its digest cannot be turned on", () => {
+  const bad = [{ apps: undefined }, { apps: null }, { apps: [] }, { apps: "web" }, { apps: [web, null] }, { apps: [web, { ...secret, project: "" }] },
+    { apps: [web, { ...secret, app: 7 }] }, { apps: [web, { ...secret, actions: null }] }, { apps: [web, { ...secret, actions: ["a:Get", 7] }] }, { file: undefined }, { file: "" }];
+  for (const over of bad) for (const v of [view(), broken(), on()]) {
+    const st = open(v);
+    U.unattTakeReport(st, passed({ changed: true, ...over }));
+    assert.strictEqual(U.unattOnBody(st), null, JSON.stringify(over));
+    const d = U.unattDialog(st);
+    assert.deepStrictEqual([ids(d), d.changed, d.said], [["check", "off"], "", ""]);
+    assert.strictEqual(d.err, "This answer does not name the apps and the file it is for, so it cannot be turned on. Press Check again");
+  }
+});
+
+test("the trust anchor to disable is named wherever it is known, also after Turn off", () => {
+  const arn = "arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x";
+  for (const v of [on, broken, off, view]) {
+    assert.strictEqual(U.unattDialog(open(v({ anchor_arn: arn }))).anchor, arn);
+    assert.strictEqual(U.unattDialog(open(v())).anchor, "");
+  }
+});
+
+test("on as it was turned on: the accepted roles say so and have no tick; with a change each is accepted again", () => {
+  const arn = "arn:aws:iam::123456789012:role/ci";
+  const u = { arn, profiles: ["ci"], why: "Its trust names no anchor." };
+  const roles = (v, report) => U.unattDialog(open(v, { report })).unpinned.map((x) => [x.label, x.accepted, x.why]);
+  const v = on({ accepted_unpinned: [arn] });
+  assert.deepStrictEqual(roles(v, null), [["Accepted: the role ci", true, ""]]);
+  assert.deepStrictEqual(roles(v, passed({ changed: false, unpinned: [u] })), [["Accepted: the role ci", true, u.why]]);
+  assert.deepStrictEqual(roles(v, passed({ changed: true, unpinned: [u] })), [["Accept the role ci", false, u.why]]);
+  assert.deepStrictEqual(roles(broken({ accepted_unpinned: [arn] }), passed({ unpinned: [u] })), [["Accept the role ci", false, u.why]]);
+  assert.deepStrictEqual(roles(broken({ accepted_unpinned: [arn] }), null), []);
+});
+
+test("while it is being turned on elsewhere the dialog says so, with the server's next step", () => {
+  const v = U.unattDialog(open(view({ phase: "turning_on", may_check: false, next: "Wait for it." })));
+  assert.deepStrictEqual([v.state, v.tone, v.next, ids(v)], ["Turning on…", "", "Wait for it.", ["off"]]);
+});
+
+test("apps that are left out because their project is gone are named", () => {
+  const GONE = "These apps are left out, because their project does not exist any more: 1cost in the project old. Turn each one off.";
+  assert.deepStrictEqual(U.unattDialog(open(view({ apps_gone: GONE, note: "N." }))).warnings, [GONE, "N."]);
+  assert.deepStrictEqual(U.unattRow(on({ apps_gone: GONE })).details, [GONE]);
+});
+
+test("what a check came to is one line for a screen reader", () => {
+  const said = (over) => U.unattDialog(open(view(), over)).said;
+  assert.strictEqual(said({}), "");
+  assert.strictEqual(said({ report: passed() }), "The check passed.");
+  assert.strictEqual(said({ report: failed("roles", "AWS has no role for 1cost.") }), "The check failed. AWS has no role for 1cost.");
+  assert.strictEqual(said({ report: passed(), busy: "on" }), "");
+  assert.strictEqual(said({ report: passed(), err: "The list changed." }), "", "the refusal is an alert of its own");
+});
+
 test("Turn off asks once and says what it does", () => {
   const q = U.unattOffAsk("sandbox");
   assert.strictEqual(q.title, 'Turn off running without a sign-in on "sandbox"?');
-  assert.strictEqual(q.body, "CuliBox deletes its key on this computer, and the apps on this connection need your AWS sign-in again. What the file made stays in AWS.");
+  assert.strictEqual(q.body, "CuliBox deletes its key on this computer, and the apps on this connection need your AWS sign-in again. Access an app already has ends within 15 minutes. What the file made stays in AWS.");
   assert.deepStrictEqual(q.notes, ["If the key may have been copied, disable the trust anchor in AWS too: only that ends it everywhere."]);
   assert.strictEqual(q.confirmLabel, "Turn off");
-  assert.strictEqual(U.unattOffAsk("").title, "Turn off this setup?");
+});
+
+test("Turn off of a setup in the list: the same question where its apps change, another where only its key goes", () => {
+  const ask = (item, v) => { const q = U.unattSetupAsk(Object.assign({ connection: "", damaged: true }, item), v); return [q.title, q.body]; };
+  const KEY = "CuliBox deletes the key of this setup on this computer. How your apps sign in does not change. What its file made stays in AWS.";
+  const whole = [U.unattOffAsk("old").title, U.unattOffAsk("old").body];
+  assert.deepStrictEqual(ask({}), ["Turn off this setup?", KEY]);
+  for (const v of [on(), view(), broken({ not_after: "2027-03-01T00:00:00Z" })]) assert.deepStrictEqual(ask({ connection: "old" }, v), ['Turn off the damaged setup of "old"?', KEY], "another setup serves the apps");
+  // Its connection is gone, or the damaged one is all there is of it.
+  assert.deepStrictEqual(ask({ connection: "old", damaged: false }, undefined), whole);
+  for (const v of [undefined, { missing: true }, broken(), off()]) assert.deepStrictEqual(ask({ connection: "old" }, v), whole);
+  assert.deepStrictEqual(U.unattSetupAsk({ connection: "", damaged: true }).notes, U.unattOffAsk("old").notes);
 });
 
 // ---- setups that no connection shows ----
@@ -258,8 +348,8 @@ test("a damaged setup and one whose connection is gone are listed with their own
     { id: "0b0b0b0b", damaged: true, text: "It cannot be read." }, null, { text: "no id" }] });
   assert.strictEqual(v.error, "A part cannot be read.");
   assert.deepStrictEqual(v.items, [
-    { id: "0a0a0a0a", connection: "old", title: "old", text: "The connection old was removed.", where: "Account 123456789012, eu-west-1", anchor: "arn:aws:rolesanywhere:x" },
-    { id: "0b0b0b0b", connection: "", title: "A damaged setup", text: "It cannot be read.", where: "", anchor: "" },
+    { id: "0a0a0a0a", connection: "old", damaged: false, title: "old", text: "The connection old was removed.", where: "Account 123456789012, eu-west-1", anchor: "arn:aws:rolesanywhere:x" },
+    { id: "0b0b0b0b", connection: "", damaged: true, title: "A damaged setup", text: "It cannot be read.", where: "", anchor: "" },
   ]);
   assert.strictEqual(U.unattSetups({ setups: [] }), null);
   assert.strictEqual(U.unattSetups(null), null);
@@ -346,8 +436,8 @@ function page(over) {
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; };
   dlg.close = () => { if (dlg.open) { dlg.open = false; dlg.dispatchEvent({ type: "close" }); } };
-  const els = { "unatt-modal": dlg, "unatt-title": mk("span"), "unatt-x": mk("button"), "unatt-body": mk("div"), "unatt-always": mk("p"), "unatt-foot": mk("div"), "creds-body": mk("div") };
-  dlg.append(els["unatt-title"], els["unatt-x"], els["unatt-body"], els["unatt-always"], els["unatt-foot"]);
+  const els = { "unatt-modal": dlg, "unatt-title": mk("span"), "unatt-x": mk("button"), "unatt-body": mk("div"), "unatt-always": mk("p"), "unatt-said": mk("p"), "unatt-foot": mk("div"), "creds-body": mk("div") };
+  dlg.append(els["unatt-title"], els["unatt-x"], els["unatt-body"], els["unatt-always"], els["unatt-said"], els["unatt-foot"]);
   Object.assign(dom, { getElementById: (id) => els[id] || null, createElement: mk, createTextNode: (t) => new Text(String(t)) });
   // A string that is appended is a text node, as in a browser.
   const add = EvNode.prototype.append;
@@ -437,6 +527,88 @@ test("not_ready: the new list replaces the old one, nothing is posted by itself,
   assert.deepStrictEqual(posts(t)[2][1], { digest: "d2", accept_unpinned: [] });
 });
 
+test("an app that was turned on elsewhere while the dialog was open is on screen before Turn on can take it", async () => {
+  const t = await show(view({ apps: [web] }));
+  assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in web"]);
+  t.box.answer = () => passed({ apps: [secret, web], file: "both {}\n" });
+  await press(t, "Check");
+  assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in secret", "1cost in web"]);
+  assert.deepStrictEqual(texts(t.body, ".unatt-reads"), ["ce:GetTags, ec2:DescribeRegions", "ce:GetTags"]);
+  assert.strictEqual(all(t.body, "pre")[0].textContent, "both {}\n");
+  t.box.answer = () => on();
+  await press(t, "Turn on");
+  assert.deepStrictEqual(posts(t)[1][1], { digest: "d1", accept_unpinned: [] });
+});
+
+test("the same after a Turn on that is refused with a new list: the next press posts what is drawn", async () => {
+  const t = await show(view({ apps: [web] }));
+  t.box.answer = () => passed({ apps: [web] });
+  await press(t, "Check");
+  t.box.answer = () => { throw refusal(409, { error: "The list changed.", code: "not_ready", report: passed({ digest: "d2", apps: [secret, web], file: "both {}\n" }) }); };
+  await press(t, "Turn on");
+  assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in secret", "1cost in web"]);
+  assert.strictEqual(all(t.body, "pre")[0].textContent, "both {}\n");
+  // And one that does not say what it is about: there is nothing to press.
+  t.box.answer = () => { throw refusal(409, { error: "The list changed.", code: "not_ready", report: passed({ digest: "d3", apps: undefined }) }); };
+  await press(t, "Turn on");
+  assert.deepStrictEqual(posts(t).pop()[1], { digest: "d2", accept_unpinned: [] });
+  assert.deepStrictEqual(texts(t.foot, "button"), ["Turn off", "Check"]);
+});
+
+test("the outcome of a check is said once; the trust anchor and the accepted roles are drawn", async () => {
+  const arn = "arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x";
+  const t = await show(on({ anchor_arn: arn, accepted_unpinned: ["arn:aws:iam::123456789012:role/ci"] }));
+  assert.deepStrictEqual(texts(t.body, ".unatt-anchor"), ["The trust anchor in AWS: " + arn]);
+  assert.deepStrictEqual([texts(t.body, ".unatt-accepted"), all(t.body, "input").length], [["Accepted: the role ci"], 0]);
+  assert.strictEqual(t.els["unatt-said"].textContent, "");
+  t.box.answer = () => failed("roles", "A role is missing.");
+  const c = press(t, "Check");
+  assert.strictEqual(t.els["unatt-said"].textContent, "");
+  await c;
+  assert.strictEqual(t.els["unatt-said"].textContent, "The check failed. A role is missing.");
+});
+
+test("a check that counts as the weekly look takes the late line away", async () => {
+  const t = await show(on({ check_late: "The last time that worked was 1 Dec 2026." }));
+  t.box.answer = (m) => (m === "POST" ? passed({ changed: false }) : on());
+  await press(t, "Check");
+  assert.deepStrictEqual(texts(t.body, ".unatt-warn"), []);
+  assert.strictEqual(all(t.body, ".unatt-steps").length, 1);
+});
+
+test("either Turn off reads the other place again", async () => {
+  const t = page();
+  const list = { setups: [{ id: "ab12", connection: "sandbox", damaged: true, text: "It is damaged." }] };
+  const all0 = (m, p) => (p === "/api/unattended" ? list : broken());
+  t.box.answer = all0;
+  await t.run("unattLoadCreds")([{ name: "sandbox" }]);
+  // From the connection's line.
+  t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [] } : off());
+  await t.run("unattTurnOffAsk")("sandbox");
+  await tick();
+  assert.strictEqual(t.run("unattSetupsNode")(), null);
+  // From the list.
+  t.box.answer = all0;
+  await t.run("unattLoadCreds")([{ name: "sandbox" }]);
+  t.box.answer = (m, p) => (p === "/api/unattended/sandbox" ? off() : { setups: [] });
+  await all(t.run("unattSetupsNode")(), "button")[0].onclick();
+  await tick();
+  assert.strictEqual(t.run("unattViews").get("sandbox").phase, "off");
+  assert.strictEqual(t.run("unattRowNode")("sandbox").querySelector(".unatt-state").textContent, "Runs without you: off");
+});
+
+test("Credentials: a setup that is gone after its Turn off still says what went wrong, until Credentials is read again", async () => {
+  const t = page();
+  t.box.answer = () => ({ setups: [{ id: "ab12", damaged: true, text: "It is damaged." }] });
+  await t.run("unattLoadCreds")([]);
+  t.box.answer = (m) => { if (m === "POST") throw refusal(500, { error: "CuliBox found no key to delete here.", code: "failed" }); return { setups: [] }; };
+  await all(t.run("unattSetupsNode")(), "button")[0].onclick();
+  const node = t.run("unattSetupsNode")();
+  assert.deepStrictEqual([texts(node, ".unatt-err"), texts(node, "button")], [["A damaged setup: CuliBox found no key to delete here."], []]);
+  await t.run("unattLoadCreds")([]);
+  assert.strictEqual(t.run("unattSetupsNode")(), null);
+});
+
 test("the paste box comes with a check that could not find what the file made, and what is typed is sent and kept", async () => {
   const t = await show(view());
   t.box.answer = () => failed("anchor", "CuliBox could not find the trust anchor.");
@@ -501,7 +673,7 @@ test("while a press that changes something is out, the dialog cannot be closed; 
 test("an answer to a read that a press overtook does not bring the old state back", async () => {
   const t = page();
   let old;
-  t.box.answer = (m) => (m === "GET" ? new Promise((r) => { old = r; }) : off());
+  t.box.answer = (m) => (m === "GET" && !old ? new Promise((r) => { old = r; }) : off());
   t.run("unattViews").set("sandbox", on());
   t.run("unattOpen")("sandbox");
   await press(t, "Turn off");
@@ -536,7 +708,7 @@ test("Credentials: each connection is asked, the setups that none shows too, and
   assert.deepStrictEqual(texts(node, ".unatt-setup-title"), ["old"]);
   assert.deepStrictEqual(texts(node, ".unatt-arn"), ["arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x"]);
   // Its own Turn off, by its id; the answer is the list that is left.
-  t.box.answer = () => ({ setups: [] });
+  t.box.answer = (m, p) => (m === "POST" || p === "/api/unattended" ? { setups: [] } : on());
   await all(node, "button")[0].onclick();
   assert.strictEqual(t.box.asked.length, 1);
   assert.deepStrictEqual(posts(t), [["/api/unattended/setups/ab12/off", {}]]);
@@ -547,10 +719,11 @@ test("Credentials: a setup that could not be turned off says why and keeps its T
   const t = page();
   t.box.answer = (m, p) => (p === "/api/unattended" ? { setups: [{ id: "ab12", damaged: true, text: "Its file is damaged." }] } : off());
   await t.run("unattLoadCreds")([]);
-  t.box.answer = () => { throw refusal(500, { error: "The key could not be deleted.", code: "failed" }); };
+  // Nor can the list be read again: what was on it stays.
+  t.box.answer = (m) => { throw m === "POST" ? refusal(500, { error: "The key could not be deleted.", code: "failed" }) : new Error("Failed to fetch"); };
   await all(t.run("unattSetupsNode")(), "button")[0].onclick();
   const node = t.run("unattSetupsNode")();
-  assert.deepStrictEqual(texts(node, ".unatt-err"), ["The key could not be deleted."]);
+  assert.deepStrictEqual(texts(node, ".unatt-err"), ["The setups for running without a sign-in could not be read: Failed to fetch", "The key could not be deleted."]);
   assert.deepStrictEqual([texts(node, "button"), all(node, "button")[0].disabled], [["Turn off"], false]);
 });
 
@@ -580,7 +753,7 @@ test("index.html has the dialog and loads the two scripts before credentials.js 
   const html = read("index.html");
   const at = html.indexOf('<dialog id="unatt-modal"');
   const d = html.slice(at, html.indexOf("</dialog>", at));
-  for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-always"', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
+  for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-always"', '<p class="sr-only" id="unatt-said" role="status"></p>', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
   assert.ok(html.indexOf('src="/unattended.js"') > html.indexOf('src="/unattmodel.js"') && html.indexOf('src="/unattmodel.js"') > 0);
   assert.deepStrictEqual(plain(Object.keys(U)).includes("unattDialog"), true);
 });
