@@ -49,6 +49,9 @@ var pathEscapes = map[string]int{
 	// symlinks resolve to the whole home, and the home CLAUDE.md imports resolve
 	// against (read-only).
 	"internal/bundle/bundle.go os.UserHomeDir": 4,
+	// Names the folder an agent reads the user's own skills from in a Host session, for
+	// one line on the project page; CuliBox neither reads nor writes it (#485).
+	"internal/bundle/layout.go HomeDir": 1,
 	// homeCredentialPaths, the deny list of CLAUDE.md imports and of a copy from
 	// this machine (a deny, never a read or a write): ~/.config/gh, gcloud, op,
 	// doctl and seven browser profiles; ~/.local/share keyrings and kwalletd;
