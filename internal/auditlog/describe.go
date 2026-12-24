@@ -1149,7 +1149,7 @@ func appParts(r rawRow) []Part {
 	case "app_permission_renewed":
 		head = "Renewed the approval of app "
 	case "app_permission_ended":
-		head = "The approval ended of app "
+		head = "The approval ended for app "
 	case "app_permission_void":
 		head = "The approval no longer holds for app "
 	case "app_permission_narrowed":

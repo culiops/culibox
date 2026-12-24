@@ -845,7 +845,8 @@ func Refused(err error, ends time.Time) error {
 // Approvals is what the broker asks for every credential of an app's step. It
 // can be asked without a limit, so Check and Narrowing only read the store:
 // they never take s.mu, which a press holds while it reads the project and the
-// host's AWS files. Every refusal is a *Refusal.
+// host's AWS files. Every refusal is a *Refusal. It wraps a permission error when
+// the approval says no, and none when the store or the record cannot be read.
 func (s *Service) Approvals() broker.Approvals { return approvals{s} }
 
 type approvals struct{ s *Service }
@@ -876,6 +877,8 @@ func (a approvals) check(r permission.Request, ap broker.StepApproval, t permiss
 	}
 	in, err := a.s.cfg.Store.GetInstance(r.InstanceID)
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return fmt.Errorf("%w: the app was deleted", permission.ErrNotApproved)
 	case err != nil:
 		return err
 	case !in.Enabled:
@@ -910,7 +913,7 @@ func closedWhy(r permission.Request) error {
 func (a approvals) request(id string) (permission.Request, error) {
 	r, err := a.s.cfg.Store.GetRequest(id)
 	if errors.Is(err, store.ErrNotFound) {
-		return r, store.ErrNoRequest
+		return r, fmt.Errorf("%w: %w", permission.ErrNotApproved, store.ErrNoRequest)
 	}
 	return r, err
 }

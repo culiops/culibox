@@ -1187,6 +1187,11 @@ func TestApprovalsCheck(t *testing.T) {
 			case tc.want != nil && tc.want != errAny && !errors.Is(err, tc.want):
 				t.Errorf("%v, want %v", err, tc.want)
 			}
+			said := slices.ContainsFunc([]error{permission.ErrEnded, permission.ErrNotYet, permission.ErrNotApproved, permission.ErrTrialOnly,
+				permission.ErrOtherPower}, func(e error) bool { return errors.Is(err, e) })
+			if said != (tc.want != nil && tc.want != errAny) {
+				t.Errorf("a permission error: %v; %v", said, err)
+			}
 			var ref *Refusal
 			if tc.want != nil && (!errors.As(err, &ref) || ref.Words == "") {
 				t.Errorf("no words for the person: %v", err)

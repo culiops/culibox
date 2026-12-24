@@ -25,6 +25,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // fakeAppsProjects is the project store as the apps engine reads it: a fixed
@@ -93,9 +94,9 @@ func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []needs.AWSConn{
-		{Name: "main", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"},
-		{Name: "sso", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1"},
-		{Name: "sso-acked", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1", FullAccessAck: ack.Digest()},
+		{Name: "main", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1", Identity: "arn:aws:iam::123456789012:role/agentbox-agent"},
+		{Name: "sso", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1", Identity: "AWSReservedSSO_ReadOnly"},
+		{Name: "sso-acked", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1", Identity: "AWSReservedSSO_ReadOnly", FullAccessAck: ack.Digest()},
 	}
 	if !slices.Equal(p.AWSConnections, want) {
 		t.Fatalf("connections:\n got %+v\nwant %+v", p.AWSConnections, want)
@@ -119,7 +120,7 @@ func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
 	// marked so (needs makes it an unmet with its own words), not left as an
 	// empty account.
 	unread := config.AWSConnection{Name: "sso-gone", AWSBinding: config.AWSBinding{SourceProfile: "no-such-profile", Region: "eu-west-1", Mode: config.AWSModeSSODirect}}
-	if n := appsNeedsConn(unread); !n.AccountUnknown || n.AccountID != "" {
+	if n := appsNeedsConn(unread); !n.AccountUnknown || n.AccountID != "" || n.Identity != "" {
 		t.Fatalf("unreadable sso_direct account: %+v", n)
 	}
 	// An assume_role account comes from CuliBox's own role ARN, not the AWS
@@ -368,8 +369,8 @@ func enableFixtureIn(t *testing.T, svc *apps.Service, project string) store.Inst
 // (E5), so a run that is not a trial passes the claim.
 func approveFixture(t *testing.T, st *store.Store, in store.Instance) store.Instance {
 	t.Helper()
-	if done, err := st.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
-		t.Fatalf("SetApproval: %v, %v", done, err)
+	if done, err := st.ApproveTrial(in.ID, in.Version, in.NeedsHash, "0123456789abcdef", "web", "CuliBox", time.Now()); err != nil || !done {
+		t.Fatalf("ApproveTrial: %v, %v", done, err)
 	}
 	got, err := st.GetInstance(in.ID)
 	if err != nil {
@@ -396,8 +397,8 @@ func TestAppsScheduleConfig(t *testing.T) {
 	if a, ok := cfg.App("fixture"); !ok || a.Name != "fixture" {
 		t.Fatalf("App(fixture) = %v, %v", a, ok)
 	}
-	if cfg.Gate == nil || cfg.Live == nil {
-		t.Fatal("no gate hook")
+	if cfg.Gate == nil || cfg.Live == nil || cfg.Tick == nil || cfg.BeforeTrial == nil {
+		t.Fatal("no gate, tick or trial hook")
 	}
 	// E5: a new instance is in trial; approved for its hash, the gate opens.
 	// The live half reads the project without the headless token: the hash
@@ -409,8 +410,8 @@ func TestAppsScheduleConfig(t *testing.T) {
 	if ok, why := cfg.Gate(in, cfg.Live(in)); ok || why != apps.ReasonWaitingApproval {
 		t.Fatalf("gate of a new instance = %v %q; want closed, waiting for the trial", ok, why)
 	}
-	if done, err := eng.Store.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
-		t.Fatalf("SetApproval: %v %v", done, err)
+	if done, err := eng.Store.ApproveTrial(in.ID, in.Version, in.NeedsHash, "0123456789abcdef", "web", "CuliBox", time.Now()); err != nil || !done {
+		t.Fatalf("ApproveTrial: %v %v", done, err)
 	}
 	approved, _ := eng.Store.GetInstance(in.ID)
 	if ok, why := cfg.Gate(approved, cfg.Live(approved)); !ok {
@@ -852,6 +853,43 @@ func TestStartAppsRecordsUncountedSpendOfAPausedApp(t *testing.T) {
 		!logs.has("is not counted (the app was paused already)") || logs.has("no longer in apps.db") {
 		t.Fatalf("not logged as paused already:\n%s", strings.Join(logs.lines, "\n"))
 	}
+}
+
+// A store an older CuliBox used knows the app and its approval, but no approval
+// record: the start makes it, before the first slot. One that is there stays,
+// also when it ended.
+func TestStartAppsFollowsAnOlderStore(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	eng := startApps(d)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	restart := func(stmt string) permission.Request {
+		t.Helper()
+		eng.Begin()
+		eng.Wait(5 * time.Second)
+		db, err := sql.Open("sqlite", "file:"+filepath.Join(d.dataDir, "apps", "apps.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		eng = startApps(d)
+		r, err := eng.Svc.Request(in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := restart(`DELETE FROM permission_requests`)
+	if r.State != permission.Approved || r.NeedsHash != in.NeedsHash || r.TrialRun != in.ApprovedTrialRun || r.EndsAt.IsZero() {
+		t.Errorf("record %+v; want one approved with an end", r)
+	}
+	if got := restart(`UPDATE permission_requests SET state = 'ended'`); got.ID != r.ID || got.State != permission.Ended {
+		t.Errorf("record %+v; want the ended one", got)
+	}
+	eng.Begin()
+	eng.Wait(5 * time.Second)
 }
 
 // Slice E round 4: an unreadable cut-off step whose app instance row is gone
