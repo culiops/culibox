@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -219,6 +220,50 @@ func TestAppRoleErrorIsARefusal(t *testing.T) {
 	}
 	if err := s.b.StepRefused(stepID); !errors.Is(err, unattended.ErrBroken) {
 		t.Errorf("the run is told %v", err)
+	}
+}
+
+// Of two connections that got nothing, the run is told of the app's own role when what
+// is wrong with it stays, and not of the other one's hiccup; and the other way round.
+// It does not matter which is the first by name.
+func TestTheLastingCauseIsToldOfAnOwnRole(t *testing.T) {
+	hiccup := &NarrowingError{Connection: "x", Code: "Timeout"}
+	lost := &NarrowingError{Connection: "x", Code: "AccessDenied", Lost: true}
+	for name, tc := range map[string]struct {
+		err   error
+		stays bool
+	}{
+		"AWS refused it":           {fmt.Errorf("%w: AccessDenied: a reason", unattended.ErrRefused), true},
+		"refused, in a mint error": {&MintError{Code: "AppRole", cause: unattended.ErrRefused}, true},
+		"no key":                   {unattended.ErrNoKey, true},
+		"broken":                   {fmt.Errorf("%w: the connection was removed", unattended.ErrBroken), true},
+		"the setup is gone":        {unattended.ErrLost, true},
+		"not covered":              {fmt.Errorf("%w: apply the current file", unattended.ErrNotCovered), true},
+		"off":                      {unattended.ErrOff, true},
+		"half turned off":          {unattended.ErrStopping, true},
+		"the clock is wrong":       {fmt.Errorf("%w: it is 9 minutes ahead of AWS", unattended.ErrClock), true},
+		"being turned on":          {unattended.ErrTurningOn, false},
+		"no network":               {fmt.Errorf("reach IAM Roles Anywhere in eu-west-1: %w", context.DeadlineExceeded), false},
+		"AWS is in trouble":        {errors.New("IAM Roles Anywhere answered with HTTP 503"), false},
+	} {
+		own := &AppRoleError{Connection: "y", Err: tc.err}
+		var other, want error = lost, lost
+		if tc.stays {
+			other, want = hiccup, own
+		}
+		for _, first := range []bool{true, false} {
+			b, _ := answers(t)
+			sp := b.stepOf(stepID)
+			one, two := "a", "b"
+			if !first {
+				one, two = two, one
+			}
+			b.noteUnnarrowed(sp, one, own)
+			b.noteUnnarrowed(sp, two, other)
+			if err := b.StepRefused(stepID); err != want {
+				t.Errorf("%s, own role first %v: told %v, want %v", name, first, err, want)
+			}
+		}
 	}
 }
 

@@ -72,8 +72,8 @@ func (e *NarrowingError) Error() string {
 func worstUnnarrowed(why map[string]error) (worst error) {
 	lasting := false
 	for _, c := range slices.Sorted(maps.Keys(why)) {
-		var ne *NarrowingError
-		if stays := errors.As(why[c], &ne) && ne.Lasting(); stays || !lasting {
+		var e interface{ Lasting() bool } // *NarrowingError or *AppRoleError
+		if stays := errors.As(why[c], &e) && e.Lasting(); stays || !lasting {
 			worst, lasting = why[c], stays
 		}
 	}
