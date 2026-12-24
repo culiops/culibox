@@ -250,7 +250,7 @@ func TestAppsScheduledRunLeavesAHandStoppedVMOff(t *testing.T) {
 	d.logf = lr.logf
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	ctx := context.Background()
 	starts := func() int {
 		fc.mu.Lock()

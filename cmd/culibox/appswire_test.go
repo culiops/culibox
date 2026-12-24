@@ -366,17 +366,28 @@ func enableFixtureIn(t *testing.T, svc *apps.Service, project string) store.Inst
 }
 
 // approveFixture approves the instance's trial for its confirmed needs hash
-// (E5), so a run that is not a trial passes the claim.
-func approveFixture(t *testing.T, st *store.Store, in store.Instance) store.Instance {
+// (E5), so a run that is not a trial passes the claim. It writes past the
+// service, so the scheduler's first Tick can undo it on what it read before:
+// Reconcile waits for that Tick, and then the approval is looked at again.
+func approveFixture(t *testing.T, eng *appsEngine, in store.Instance) store.Instance {
 	t.Helper()
-	if done, err := st.ApproveTrial(in.ID, in.Version, in.NeedsHash, "0123456789abcdef", "web", "CuliBox", time.Now()); err != nil || !done {
-		t.Fatalf("ApproveTrial: %v, %v", done, err)
+	for range 3 {
+		if done, err := eng.Store.ApproveTrial(in.ID, in.Version, in.NeedsHash, "0123456789abcdef", "web", "CuliBox", time.Now()); err != nil || !done {
+			t.Fatalf("ApproveTrial: %v, %v", done, err)
+		}
+		if err := eng.Svc.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := eng.Svc.Request(in.ID); err == nil && r.State == permission.Approved {
+			got, err := eng.Store.GetInstance(in.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
 	}
-	got, err := st.GetInstance(in.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
+	t.Fatal("the approval did not stay")
+	return in
 }
 
 // The scheduler is wired with the engine's store, runner, catalog and audit,
@@ -410,10 +421,7 @@ func TestAppsScheduleConfig(t *testing.T) {
 	if ok, why := cfg.Gate(in, cfg.Live(in)); ok || why != apps.ReasonWaitingApproval {
 		t.Fatalf("gate of a new instance = %v %q; want closed, waiting for the trial", ok, why)
 	}
-	if done, err := eng.Store.ApproveTrial(in.ID, in.Version, in.NeedsHash, "0123456789abcdef", "web", "CuliBox", time.Now()); err != nil || !done {
-		t.Fatalf("ApproveTrial: %v %v", done, err)
-	}
-	approved, _ := eng.Store.GetInstance(in.ID)
+	approved := approveFixture(t, eng, in)
 	if ok, why := cfg.Gate(approved, cfg.Live(approved)); !ok {
 		t.Fatalf("gate of an approved instance closed: %s", why)
 	}
@@ -522,7 +530,7 @@ func TestStartAppsBoot(t *testing.T) {
 	d, pj, _ := appsTestDeps(t)
 	// A first start makes the store and an instance with two runs.
 	eng := startApps(d)
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	old := time.Now().AddDate(0, 0, -200)
 	for _, r := range []store.Run{
 		{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning, AppVersion: "1.0.0", NeedsHash: in.NeedsHash, CreatedAt: time.Now(), StartedAt: time.Now()},
@@ -770,7 +778,7 @@ func dropAppsColumn(t *testing.T, path, table, col string) {
 func TestStartAppsAuditsAnUnreadableCapsPause(t *testing.T) {
 	d, _, au := appsTestDeps(t)
 	eng := startApps(d)
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
 		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
 		t.Fatal(err)
@@ -820,7 +828,7 @@ func TestStartAppsRecordsUncountedSpendOfAPausedApp(t *testing.T) {
 	logs := &logRec{}
 	d.logf = logs.logf
 	eng := startApps(d)
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
 		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
 		t.Fatal(err)
@@ -861,7 +869,7 @@ func TestStartAppsRecordsUncountedSpendOfAPausedApp(t *testing.T) {
 func TestStartAppsFollowsAnOlderStore(t *testing.T) {
 	d, _, _ := appsTestDeps(t)
 	eng := startApps(d)
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	restart := func(stmt string) permission.Request {
 		t.Helper()
 		eng.Begin()
@@ -899,7 +907,7 @@ func TestStartAppsLogsUncountedSpendOfAGoneInstance(t *testing.T) {
 	logs := &logRec{}
 	d.logf = logs.logf
 	eng := startApps(d)
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
 		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
 		t.Fatal(err)

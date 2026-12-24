@@ -212,6 +212,8 @@ type appsDeps struct {
 	// live ones the sweep must not take, and the ending of them at a stop. nil
 	// = no session layer (tests): none is live, and none is ended.
 	opens appOpens
+	// now is the clock of the approvals; nil = time.Now (the fixture has its own).
+	now func() time.Time
 	// sessions starts and ends an Open session (*session.Manager); nil = the
 	// page cannot offer Open session.
 	sessions openSessions
@@ -234,7 +236,7 @@ func appsWiring(d appsDeps) appsParts {
 		return out, err
 	}
 	var p appsParts
-	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: apps.ProjectSigner(project)}
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: apps.ProjectSigner(project), Now: d.now}
 	if d.layer != nil {
 		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
 	}
@@ -265,9 +267,12 @@ func appsWiring(d appsDeps) appsParts {
 // (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
-func appsApprovalLive(pj appsProjects, latest func(instanceID string) (permission.Request, error)) func(store.Instance) apps.Live {
+func appsApprovalLive(pj appsProjects, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
 	project := appsProject(pj, nil)
-	return apps.LiveApproval(project, apps.ProjectSigner(project), latest, time.Now)
+	if now == nil {
+		now = time.Now
+	}
+	return apps.LiveApproval(project, apps.ProjectSigner(project), latest, now)
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -279,7 +284,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Live:   appsApprovalLive(d.projects, st.LatestRequest),
+		Live:   appsApprovalLive(d.projects, st.LatestRequest, d.now),
 		Gate:   apps.ApprovalDecision,
 		// Once a minute the approvals whose end came are ended, and before a
 		// trial the project is compared with what the person confirmed.

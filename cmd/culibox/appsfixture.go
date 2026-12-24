@@ -130,6 +130,7 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			if !world {
 				return
 			}
+			d.now = fxNow
 			real := d.projects
 			d.projects = &fxProjects{real: real, byName: tbl}
 			fxOpenProjects = real // the config's profile of the same name carries the default folder; the fixture's table does not
