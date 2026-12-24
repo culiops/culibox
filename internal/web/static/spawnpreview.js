@@ -628,10 +628,29 @@ const REACH_LIB_WAIT = {
   waiting: { part: "library: loading…", row: "Loading the library…" },
   failed: { part: "library: not read", row: "Could not read the library. Reopen to retry." },
 };
-const reachLibWait = (x) => (x.tier !== "host" && !x.library && REACH_LIB_WAIT[x.libraryState]) || null;
+const reachLibWait = (x) => ((x.tier !== "host" || reachHasLibrary(x.profile)) && !x.library && REACH_LIB_WAIT[x.libraryState]) || null;
 
-// reachLibrary: what the Library adds to a Box start, as the preview /api/profiles/<name>/library answered, or null: on Host
-// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, folders?,
+// reachHasLibrary: the project turns on a Library entry. On Host the Library is read and said of such a project only (#485).
+function reachHasLibrary(p) {
+  return !!p && Array.isArray(p.library) && p.library.length > 0;
+}
+
+// reachHostLibrary: reachLibrary for a Host start (#485), from the preview read with tier=host: the skills that load, each by the call
+// name the server gives it (skill_calls), then everything left out (accessmodel.js accHostLibraryLeft). A Host session takes no other
+// kind, so those lists are empty.
+function reachHostLibrary(l) {
+  const calls = l.skill_calls && typeof l.skill_calls === "object" ? l.skill_calls : {};
+  const skills = (Array.isArray(l.skills) ? l.skills : []).filter((n) => typeof n === "string" && n !== "")
+    .map((n) => (Object.prototype.hasOwnProperty.call(calls, n) && typeof calls[n] === "string" && calls[n] !== "" ? calls[n] : n));
+  const left = spawnDep("accHostLibraryLeft", "./accessmodel.js")(l.left_out);
+  if (!skills.length && !left.lines.length) return null;
+  return { mcp: [], skills, plugins: [], folders: [], tools: [], lines: left.lines.length ? { lines: left.lines, note: "" } : null,
+    skillLeft: left.skills, entryLeft: left.entries, pluginLeft: 0, folderLeft: 0, toolLeft: 0, notCarried: 0 };
+}
+
+// reachLibrary: what the Library adds to a start, as the preview /api/profiles/<name>/library answered, or null: no answer (not asked,
+// failed, or empty) says nothing. The answer of one tier is never drawn for the other: a Host one is marked tier "host" (spawnpanel.js).
+// x is reachInput's; x.library = {mcp, skills, plugins?, folders?,
 // tools?, left_out, remote?, not_carried?}. folders is [{name, programs}] and so is tools (programs a list); their left_out entries are
 // lines under the row too. A tool_shadow line is one program of a tool or folder that does load: it is never counted as left out.
 // R14: its skill-kind and plugin left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
@@ -641,7 +660,8 @@ const reachLibWait = (x) => (x.tier !== "host" && !x.library && REACH_LIB_WAIT[x
 // when x.desktop is not set; they alone make the row (notCarried: their lines, for the row's value and N3).
 function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
-  if (x.tier === "host" || !l) return null;
+  if (!l || (x.tier === "host") !== (l.tier === "host")) return null;
+  if (x.tier === "host") return reachHostLibrary(l);
   const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
   const mcp = (Array.isArray(l.mcp) ? l.mcp : []).filter((m) => m && typeof m === "object" && m.plugin !== true).map((m) => m.name).filter((n) => typeof n === "string" && n !== "");
   const skills = names(l.skills);
@@ -746,6 +766,7 @@ function reachSummary(o) {
     if (lib.pluginLeft) out.push({ t: spawnDep("pluginLeftOutWord", "./accessmodel.js")(lib.pluginLeft), tone: "warn" });
     if (lib.folderLeft) out.push({ t: spawnDep("libfLeftOutWord", "./libraryfolders.js")(lib.folderLeft), tone: "warn" });
     if (lib.toolLeft) out.push({ t: spawnDep("libtLeftOutWord", "./librarytools.js")(lib.toolLeft), tone: "warn" });
+    if (lib.entryLeft) out.push({ t: spawnDep("entryLeftOutWord", "./accessmodel.js")(lib.entryLeft), tone: "warn" });
   }
   const wait = reachLibWait(x);
   if (wait) out.push({ t: wait.part, tone: "muted" });
@@ -846,7 +867,7 @@ function reachRows(o) {
   else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
   else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
 
-  // What the Library adds to this Box start, right after Websites.
+  // What the Library adds to this start, right after Websites.
   const lib = reachLibrary(x);
   if (lib) {
     const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins, lib.folders, lib.tools) };
@@ -1117,5 +1138,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { reachLeftOut, OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profResumes, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { reachLeftOut, reachHasLibrary, OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profResumes, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }
