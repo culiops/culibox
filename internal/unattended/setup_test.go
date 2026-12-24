@@ -1580,11 +1580,23 @@ func TestMayCheck(t *testing.T) {
 			if b, _ := json.Marshal(v); !strings.Contains(string(b), fmt.Sprintf(`"may_check":%v`, c.may)) {
 				t.Errorf("the page does not get it: %s", b)
 			}
-			// While it is being turned on a check is answered, but helps nobody.
 			if _, err := g.s.Check(bg, "sandbox", ""); (err == nil) != c.may && c.phase != PhaseTurningOn {
 				t.Errorf("a check answers %v", err)
 			}
 		})
+	}
+}
+
+// AWS may list the anchors in any order.
+func TestDigestHasNoOrder(t *testing.T) {
+	g := onRig(t)
+	for _, name := range []string{"copy", "again"} {
+		g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: name, Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+	}
+	first := g.mustPass("sandbox")
+	slices.Reverse(g.aws.anchors)
+	if second := g.mustPass("sandbox"); second.Digest != first.Digest || !slices.Equal(second.Notes, first.Notes) || len(first.Notes) < 2 {
+		t.Errorf("%q\n%q", first.Notes, second.Notes)
 	}
 }
 
@@ -1771,6 +1783,8 @@ func TestRecheckComparesTheNotes(t *testing.T) {
 		"a third anchor":   {func(g *rig) { twin(g, "copy") }, func(g *rig) { twin(g, "again") }, []string{"000000000004 accepts CuliBox's certificate"}, false},
 		"an anchor enabled": {func(g *rig) { twin(g, "copy"); g.aws.anchors[1].Enabled = false }, func(g *rig) { g.aws.anchors[1].Enabled = true },
 			[]string{"000000000003 accepts CuliBox's certificate"}, false},
+		"an address, written another way": {func(g *rig) { from(g, `"203.0.113.7"`) }, func(g *rig) { from(g, `"203.0.113.7/32"`) }, nil, false},
+		"an address that its range holds": {func(g *rig) { from(g, a+`,"203.0.113.7/32"`) }, func(g *rig) { from(g, a) }, nil, false},
 		"an anchor gone":                  {func(g *rig) { twin(g, "copy") }, func(g *rig) { g.aws.anchors = g.aws.anchors[:1] }, nil, false},
 		"both, and the wider one is said": {func(g *rig) {}, func(g *rig) { from(g, a); twin(g, "copy") }, []string{"000000000003 accepts CuliBox's certificate"}, false},
 	} {

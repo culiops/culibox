@@ -2,6 +2,7 @@ package unattended
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -387,22 +388,23 @@ func (n Noted) changed(st State, now Noted) *failure {
 			return failed(StepOthers, "The trust anchor %s accepts CuliBox's certificate, and it did not when this was turned on. Find out who made or enabled it and delete it%s", arn, accept)
 		}
 	}
-	var less *failure
+	var narrower *failure
 	for _, r := range st.Applied {
 		arn := st.roleARN(r)
 		list, there := now.From[arn]
-		if !there || slices.Equal(list, n.From[arn]) {
-			continue
+		less := within(list, n.From[arn])
+		if !there || less && within(n.From[arn], list) {
+			continue // the same addresses, however they are written
 		}
 		f := failed(StepRoles, "The app %s could read from %s when this was turned on, and now from %s. Correct only_from in the file and apply it%s", r.App, addresses(n.From[arn]), addresses(list), accept)
-		if !within(list, n.From[arn]) {
+		if !less {
 			return f
 		}
-		if less == nil {
-			less = f.onlyLess()
+		if narrower == nil {
+			narrower = f.onlyLess()
 		}
 	}
-	return less
+	return narrower
 }
 
 func addresses(from []string) string {
@@ -615,12 +617,15 @@ func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profil
 	return out, nil
 }
 
-// twins are the enabled anchors beside ours that accept our certificate.
+// twins are the enabled anchors beside ours that accept our certificate, by ARN:
+// AWS lists them in no order that it promises, and the digest covers them.
 func (e expected) twins(all []TrustAnchor, ours string) []TrustAnchor {
-	return slices.DeleteFunc(slices.Clone(all), func(a TrustAnchor) bool {
+	out := slices.DeleteFunc(slices.Clone(all), func(a TrustAnchor) bool {
 		holds, _ := holdsCert(a.Bundle, e.certPEM)
 		return a.ARN == ours || !a.Enabled || !holds
 	})
+	slices.SortFunc(out, func(a, b TrustAnchor) int { return cmp.Compare(a.ARN, b.ARN) })
+	return out
 }
 
 // passes says why a trust policy that accepts this anchor may accept our
