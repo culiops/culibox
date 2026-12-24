@@ -34,12 +34,14 @@ type RateLimits struct {
 	// ByModel is the latest reading per model family, written by agent-box's own
 	// statusLine script (which also records model and model_family for diagnosis;
 	// nothing here reads those). The quota may be per model bucket, so the client
-	// treats every bucket as one more reading and shows the highest live one.
+	// treats every bucket as one more reading: the newest of those with one
+	// resets_at counts, and of these it shows the highest (#486).
 	ByModel map[string]BucketLimits `json:"by_model,omitempty"`
 	// Seen is filled by the daemon, never read from a file: the readings it has
 	// seen for each window that has not reset yet, one per bucket and resets_at
-	// (the newest), so the client can show the highest of them even when the file
-	// only ever holds the last writer's numbers (see remember for what is dropped).
+	// (the newest), so the client can choose among them as it does in ByModel even
+	// when the file only ever holds the last writer's numbers (see remember for
+	// what is dropped).
 	Seen *SeenLimits `json:"seen,omitempty"`
 }
 

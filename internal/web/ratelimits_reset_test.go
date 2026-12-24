@@ -323,7 +323,7 @@ func TestReadRateLimits_resetWithAWholeHourResetDropsTheSameBucketsReadingFromTh
 // Known limit (review I-2b): a reset that keeps resets_at does not reach a bucket
 // with another resets_at (another quota, #78): its pre-reset reading stays until
 // that bucket reports or its own window ends.
-func TestReadRateLimits_resetKeepingResetsAtShowsOnlyInBucketsThatReport(t *testing.T) {
+func TestReadRateLimits_aResetDoesNotReachABucketWithAnotherResetsAt(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	rH, rO := now.Add(2*24*time.Hour).Unix(), now.Add(3*24*time.Hour).Unix()
 	f := filepath.Join(t.TempDir(), "rl.json")

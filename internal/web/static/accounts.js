@@ -187,11 +187,11 @@ function acctBestLimits(limits, nowSec) {
 // acctCurrentReadings: of the live readings ({w, at, bucket}) of one window (key
 // "five_hour" or "seven_day"), those a usage reset has not outdated (#417). The
 // daemon's remember and predates (ratelimits.go) apply the same rules to
-// limits.seen, except the last one, and list the known limits. A bucket is a model family: a by_model
-// name, or the top level's model_family ("" when the writer named none). Usage
-// does not only rise within a window: a reset either zeroes the counters and
-// keeps resets_at, or starts a new window with a later resets_at. So a reading
-// taken before a newer reading's window began (its resets_at minus the window
+// limits.seen, except the last one, and list the known limits. A bucket is a
+// model family: a by_model name, or the top level's model_family ("" when the
+// writer named none). Usage does not only rise within a window: a reset either
+// zeroes the counters and keeps resets_at, or starts a new window with a later
+// resets_at. So a reading taken before a newer reading's window began (its resets_at minus the window
 // length) is dropped, judged against the newest of each bucket and resets_at.
 // Last, of the readings with one resets_at only the newest counts (the higher of
 // two equally new ones), whichever model wrote it: they are one quota, and a
