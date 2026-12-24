@@ -1684,6 +1684,29 @@ func TestAcceptNotNarrowedRefusals(t *testing.T) {
 			}
 		})
 	}
+	// A card that was read after the permission set changed shows the new one: the
+	// press gives up the limit, it does not also take that change in.
+	t.Run("another permission set, shown", func(t *testing.T) {
+		r, in, q := ssoApp(t, permission.Approved)
+		base := r.svc.cfg.Signer
+		r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+			tg, err := base.Target(project, connection, app, actions, prev)
+			tg.Identity = "AWSReservedSSO_Admin"
+			return tg, err
+		})
+		if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
+			t.Error("it is offered")
+		}
+		pw := q.Power
+		pw.Targets = slices.Clone(pw.Targets)
+		pw.Targets[0].Identity, pw.Targets[0].NarrowedBy = "AWSReservedSSO_Admin", permission.NotNarrowed
+		if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
+			t.Errorf("%v, want ErrRenewChanged", err)
+		}
+		if got := r.latest(t, in.ID); got.ID != q.ID {
+			t.Errorf("record %+v", got)
+		}
+	})
 	// A connection whose role narrows by itself has no such choice.
 	r := newRig(t, fixtureCatalog(t, nil))
 	in, _ := r.into(t, permission.Approved)

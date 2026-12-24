@@ -78,7 +78,8 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // instead of starting another, and which only the first request counts against
 // the mint rate. A flight is bounded by its own deadlines (ssoMintTimeout,
 // ssoGateTimeout and, for an app step, ssoMintTimeout again for the narrowing and
-// approvalTimeout for noting it and for each of two checks) plus the writes to the audit store, and leaves the flight table when it ends; a passing
+// approvalTimeout for noting it and for each of two checks) plus the writes to
+// the audit store, and leaves the flight table when it ends; a passing
 // credential is cached first, so a retry after a dropped request is served
 // from the cache.
 //
@@ -187,10 +188,10 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 // mintAndGate fetches the permission-set credentials and gates them, on
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
-// whose row cannot be written is withheld. An app step's credential is checked
-// narrowed after the gate, when its permission request says so or AWS may be
-// tried, and checked against that request again, as the role the gate read and
-// with the narrowing it has, and once more after its row was written.
+// whose row cannot be written is withheld. An app step's credential is narrowed
+// after the gate, when its permission request says so or AWS may be tried. It is
+// then checked against that request again, as the role the gate read and with the
+// narrowing it has, and once more after its row was written.
 func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) ssoOutcome {
 	row := ssoRow(ck, agent, scope, step, now)
 	// Read from the host file, so every row of a mint names the account; a

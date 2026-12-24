@@ -361,6 +361,23 @@ func TestScopedKeepsTheGate(t *testing.T) {
 	}
 }
 
+// A set that passes only by the app's acceptance is narrowed too, and the row does
+// not call the narrowed credential one with full access.
+func TestScopedUnderTheAppsAck(t *testing.T) {
+	r := newSSOStep(t, permission.PerTask, false)
+	res := wideResult("s3:Put*")
+	r.gate.results = []awsprobe.GateResult{res}
+	c, ack := wideSSOConn("ro", res)
+	r.b.RemoveStep(stepID)
+	r.tok = addStep(t, r.b, stepGrant(StepConn{Conn: c, Actions: stepActions, Ack: ack}))
+	if w := r.ask(); w.Code != 200 || !narrow(w) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if row := lastRow(r.rec); row.Narrowed != permission.PerTask || row.FullAccess != "" {
+		t.Fatalf("row %+v", row)
+	}
+}
+
 // The record says per_task before the narrowed credential leaves, or the
 // credential does not leave.
 func TestNarrowedMustBeWritten(t *testing.T) {
