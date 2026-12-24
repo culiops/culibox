@@ -15,9 +15,11 @@ import (
 // claudeInline are the two forms of a command Claude Code runs while it loads a
 // skill: !`command` in the text, and a fenced block opened with "!". Both are
 // matched more widely than the agent does, so a text that only writes about them
-// can be caught, and none that runs is let through.
+// can be caught, and none that runs is let through. A command that is still open at
+// the end of the text counts: the agent puts the arguments of a call there when the
+// skill has no placeholder for them, and a backtick in them closes it.
 var claudeInline = []*regexp.Regexp{
-	regexp.MustCompile("(?s)!`[^`]+`"),
+	regexp.MustCompile("(?s)!`(?:[^`]+`|[^`]*$)"),
 	regexp.MustCompile("(?m)(```|~~~)[ \t]*!"),
 }
 

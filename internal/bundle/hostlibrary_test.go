@@ -65,6 +65,8 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		"~~~!\nx\n~~~\n",
 		"> ```!\n> x\n> ```\n",
 		"````!bash\nx\n````\n",
+		"Now: !`x #\nmore\n", // the arguments of the call end up behind it
+		"wow!`",
 		"$ARGUMENTS!`x`",
 		"!`$ARGUMENTS`",
 	} {
@@ -87,7 +89,7 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		"$ARGUMENTS`x`", "$0`x`", "Now: $what`x`\n", "`a` and $0`x` or `b`", "`a $0`x`", "``a $0`x``", "text\n$what`two\nlines`\n",
 		"```$ARGUMENTS\nx\n```\n", "``` $0\nx\n```\n", "```bash $what\nx\n```\n", "> ```$0\r\n> x\r\n> ```\r\n", "```$0 x```",
 		// The value can be the backticks.
-		"Do $ARGUMENTS!\nx\n```\n", "Do ``$ARGUMENTS! x ```", "Do $0! x $0", "Now: !`x\ny $0\n", "Say $0! Then $what `x`.\n",
+		"Do $ARGUMENTS!\nx\n```\n", "Do ``$ARGUMENTS! x ```", "Do $0! x $0", "Say $0! Then $what `x`.\n",
 		// What only looks like a placeholder does not take a marker with it.
 		"${ !$ARGUMENTS`x` }", "${a !$0`x`}",
 		strings.Repeat("$", 40) + strings.Repeat("ARGUMENTS", 40), // it never settles: refused, not followed
@@ -97,7 +99,7 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		"", "Run `git status` first!\n", "Stop! Then `x`.\n", "```sh\n! true\n```\n", "```\n!x\n```\n", "wow!`", "a ! b `c`",
+		"", "Run `git status` first!\n", "Stop! Then `x`.\n", "```sh\n! true\n```\n", "```\n!x\n```\n", "a ! b `c`",
 		// Placeholders in ordinary text.
 		"Review $ARGUMENTS now!\n", "Look at `gh pr view $ARGUMENTS` and `gh pr diff $0`, then `$what`.\n", "Say $0. Then $what `x`!\n",
 		"```sh\ngh pr view $ARGUMENTS\necho \"${what}\" `date $0`\n```\nThen $0.\n", "Run ${CLAUDE_SKILL_DIR}/scripts/a.sh $0\n", "```gh pr view $0```\n",

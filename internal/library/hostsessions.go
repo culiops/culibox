@@ -258,11 +258,15 @@ func argumentNames(b []byte, fields map[string]string, key string) (names []stri
 				items[i] = plainWord(strings.TrimSpace(it))
 			}
 		case strings.HasPrefix(v, "- "):
-			for l := range strings.SplitSeq(v, "\n") {
-				if l = strings.TrimSpace(l); l == "" {
-					continue
-				}
-				item, dash := strings.CutPrefix(l, "- ")
+			// Every item at the first one's indent: YAML reads a deeper "- b" as
+			// more of the name above it.
+			first, lines, _ := strings.Cut(bl.val, "\n")
+			indent, _, _ := strings.Cut(lines, "-")
+			if strings.Trim(first, " \t") != "" || strings.Trim(indent, " ") != "" {
+				return nil, false
+			}
+			for l := range strings.SplitSeq(strings.TrimRight(lines, " \t\n"), "\n") {
+				item, dash := strings.CutPrefix(l, indent+"- ")
 				if !dash {
 					return nil, false
 				}
