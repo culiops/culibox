@@ -43,11 +43,13 @@ test("the list names who the app would sign in as, on each connection, from the 
   assert.deepStrictEqual(view({}).signs, [], "an older server says nothing of it");
 });
 
-test("how it signs in cannot be read now: each connection it uses says so, once", () => {
+test("how it signs in cannot be read now: one line for the whole app, also when only one of its connections cannot be read", () => {
   const src = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod" }, over);
-  const st = fresh();
-  round(st, reply({ power_digest: "", targets: [], sources: [src(), src({ name: "b" }), src({ name: "c", on: false, connection: "x" }), src({ name: "d", aws: false, connection: "" })] }));
-  assert.deepStrictEqual(M.appsEnView(st).signs, [{ text: "CuliBox cannot read who it signs in as", full: "" }]);
+  const signs = (sources) => { const st = fresh(); round(st, reply({ power_digest: "", targets: [], sources })); return M.appsEnView(st).signs; };
+  const LINE = [{ text: "CuliBox cannot read who it signs in as", full: "" }];
+  assert.deepStrictEqual(signs([src(), src({ name: "b" })]), LINE);
+  assert.deepStrictEqual(signs([src(), src({ name: "b", connection: "audit" })]), LINE);
+  assert.deepStrictEqual(signs([src({ on: false }), src({ name: "d", aws: false, connection: "" }), src({ name: "e", connection: "" })]), [], "no AWS connection is in use, or it is not picked yet");
 });
 
 test("the confirm names the sign-in of the record and the one of now, in the server's data", () => {

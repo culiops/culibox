@@ -259,13 +259,12 @@ function appsEnAck(st, r, shown) {
 }
 
 // appsEnTargets: who the app would sign in as, on each connection it uses: the server's targets, of the very power the press is bound to
-// (power_digest). Without one, each connection it uses, with nobody named. An older server has no targets: none.
+// (power_digest). Without one, a single target with nobody named: which connection cannot be read is not said. An older server has no targets: none.
 function appsEnTargets(r) {
   if (!Array.isArray(r.targets)) return [];
   const isObj = (x) => !!x && typeof x === "object";
   if (r.power_digest !== "") return r.targets.filter(isObj);
-  const conns = appsEnArr(r.sources).filter((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "").map((s) => s.connection);
-  return [...new Set(conns)].map((connection) => ({ connection, identity: "" }));
+  return appsEnArr(r.sources).some((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "") ? [{ connection: "", identity: "" }] : [];
 }
 
 // appsEnView: everything the dialog draws.
