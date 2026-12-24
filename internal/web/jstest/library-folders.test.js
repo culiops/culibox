@@ -546,7 +546,7 @@ test("both 'Add from this machine…' dialogs end with the way to the folder ste
 
 test("the Library page line names programs", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
-  assert.strictEqual(settingsHeadSpec("library", {}).desc, "MCP servers, skills, plugins and programs an agent can use in a box. Each project turns on the ones it needs.");
+  assert.strictEqual(settingsHeadSpec("library", {}).desc, "MCP servers, skills, plugins and programs for your agent. Each project turns on the ones it needs. On Host, only skills load.");
 });
 
 test("desktop.css: the folder table's columns are 19 / 35 / 15 / 17 / 14 %, Folder and Programs wrap, a gone folder is amber", () => {
