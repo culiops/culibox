@@ -98,6 +98,9 @@ const NEW_GLOBALS = {
   // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
   "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
     appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
+  // Running without a sign-in: credentials.js and pfv-apps.js call these bare.
+  "unattmodel.js": { unattRow: "function", unattOffer: "function", unattDialog: "function", unattSetups: "function", unattOffAsk: "function", unattIsView: "function" },
+  "unattended.js": { unattViews: "object", unattRead: "function", unattOpen: "function", unattLoadCreds: "function", unattRowNode: "function", unattSetupsNode: "function" },
   // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
   "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
   // F3: pfv-appsenable.js reads the dialog's model bare; librarypage.js calls pfappenLibraryOffer bare; pfv-apps.js's hooks open pfappenOpen.

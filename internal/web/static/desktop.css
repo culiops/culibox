@@ -3637,6 +3637,7 @@
     font-size: var(--t-lg); font-weight: 600; color: var(--fg);
   }
   dialog:not(.as-page):not([box-]):not(.sheet-dialog) > .dbd.pad { padding: 16px 20px; }
+  #unatt-modal #unatt-always { padding-inline: 20px; }
   dialog:not(.as-page):not([box-]):not(.sheet-dialog) > .dft {
     height: 56px; padding: 0 20px; gap: 10px; border-top: 1px solid var(--line); background: var(--panel);
   }

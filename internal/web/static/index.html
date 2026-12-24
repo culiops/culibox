@@ -834,14 +834,26 @@
   <dialog id="app-enable-modal" aria-labelledby="appen-title">
     <div class="dhd">
       <span class="grow" id="appen-title">Turn on</span>
-      <button type="button" class="btn gh" data-close="app-enable-modal" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
+      <button type="button" class="btn gh" id="appen-x" data-close="app-enable-modal" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
     </div>
     <div class="dbd pad" id="appen-body"></div>
     <div class="dft">
       <span class="grow"></span>
-      <button type="button" class="btn" data-close="app-enable-modal">Cancel</button>
+      <button type="button" class="btn" id="appen-cancel" data-close="app-enable-modal">Cancel</button>
       <button type="button" class="btn pri" id="appen-go" disabled>Turn on</button>
     </div>
+  </dialog>
+
+  <!-- Run a connection's apps without a sign-in (unattended.js draws the body and the buttons from the server's state). -->
+  <dialog id="unatt-modal" aria-labelledby="unatt-title">
+    <div class="dhd">
+      <span class="grow" id="unatt-title">Run without a sign-in</span>
+      <button type="button" class="btn gh" id="unatt-x" data-close="unatt-modal" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="dbd pad" id="unatt-body"></div>
+    <p class="muted t-sm" id="unatt-always"></p>
+    <p class="sr-only" id="unatt-said" role="status"></p>
+    <div class="dft" id="unatt-foot"></div>
   </dialog>
 
   <!-- Delete an app, after an export (apps phase 1, F5; pfv-appsdelete.js draws the body from the server's delete facts). -->
@@ -1244,6 +1256,8 @@
   <script src="/pfv-advanced.js"></script>
   <script src="/pfv-library.js"></script>
   <script src="/appsmodel.js"></script>
+  <script src="/unattmodel.js"></script>
+  <script src="/unattended.js"></script>
   <script src="/pfv-apps.js"></script>
   <script src="/pfv-new.js"></script>
   <script src="/appsenable.js"></script>

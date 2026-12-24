@@ -99,7 +99,7 @@ function apprunOpen(card, run, opts) {
   apprunStopPoll(apprunSt);
   apprunSt = {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
-    run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
+    run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "", see: false,
     pollTimer: null, polling: false, opening: "", openingRun: "", openErr: null, wantReport: !!(opts && opts.focus === "report"),
     findings: null,
   };
@@ -189,7 +189,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", openErr: null, findings: null });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", see: false, openErr: null, findings: null });
   apprunPaint();
   let d;
   try {
@@ -551,21 +551,23 @@ async function apprunOpenSession(step) {
 
 // apprunApprove: Approve from the run page: exactly the card's run and hash, from this page's signed-in session. Done: back to the card,
 // which the server now says is approved. A refusal's words stay here.
-async function apprunApprove() {
+// act is the card's Approve action as the box was drawn with it (appsmodel.js).
+async function apprunApprove(act) {
   const st = apprunSt;
-  if (!st || st.approving || !appRunCanApprove(st.card, st.run)) return;
+  const body = appsApproveBody(act);
+  if (!st || st.approving || !body || body.run !== st.run) return;
   st.approving = true;
   st.approveErr = "";
   apprunPaint();
   try {
     await api(appRunPath(st.project, st.app, "/approve"), {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run: st.run, needs_hash: st.card.needs_hash }),
+      body: JSON.stringify(body),
     });
   } catch (e) {
     if (st !== apprunSt) return;
     st.approving = false;
-    st.approveErr = apprunErr(e, "The trial could not be approved");
+    if (st.run === body.run) st.approveErr = apprunErr(e, "The trial could not be approved");
     apprunPaint();
     apprunCardRead(st);
     return;
@@ -665,22 +667,57 @@ function apprunDetailNodes(st) {
   // The evidence first (what ran, what it reached and spent), then Approve (plan section 8 A2), then the report a step wrote.
   out.push(apprunMapSection(st, d));
   out.push(apprunMeasures(d));
-  if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
+  const act = appRunCanApprove(st.card, st.run) ? apprunApproveAction(st) : null;
+  if (act) out.push(apprunApproveBox(st, act));
+  // Under the box, not in it: what was refused may have changed the card, and there is no box to approve in any more.
+  if (st.approveErr) out.push(apprunAlert(st.approveErr));
+  out.push(...apprunNotice(st));
   out.push(apprunReportSection(st, d));
   const fsec = apprunFindingsSection(st);
   if (fsec) out.push(fsec);
   return out;
 }
 
-function apprunApproveBox(st) {
+// apprunReadOnly: the apps store can only be read (the project's list says it, not the card): nothing here can be approved or renewed.
+const apprunReadOnly = (st) => typeof pfappReadOnly === "function" && pfappReadOnly(st.project);
+
+// apprunApproveAction: the card's Approve, none when the card has a problem to fix first.
+function apprunApproveAction(st) {
+  return appsCardModel(st.card, { readOnly: apprunReadOnly(st) }).actions.find((a) => a.id === "approve") || null;
+}
+
+// apprunNotice: the approval ends soon or has ended, with Renew: the card's own sentence (appsApprovalNotice), above the report. Why Renew
+// waits (a run is going) is a line of its own under it.
+function apprunNotice(st) {
+  const n = appsApprovalNotice(st.card, { readOnly: apprunReadOnly(st) });
+  if (!n) return [];
+  const p = apprunMk("p", "apprun-notice t-sm", n.text);
+  if (!n.button || typeof pfappRenewButton !== "function") return [p];
+  const renew = pfappRenewButton(st.card, n.button, () => { if (st === apprunSt) apprunCardRead(st); });
+  renew.dataset.apprunKey = "renew";
+  apprunKeyed.set("renew", renew);
+  p.append(" ", renew);
+  return n.button.off && n.button.why ? [p, apprunMk("p", "t-sm muted", n.button.why)] : [p];
+}
+
+function apprunApproveBox(st, act) {
   const box = apprunMk("div", "apprun-approve");
-  box.append(apprunMk("p", "t-sm", "This is the trial the app waits on. Approving lets it run on its schedule and with Run now, inside the same limits."));
+  const lead = apprunMk("p", "t-sm", "This is the trial the app waits on. " + appsApproveSentence(st.card, Date.now()));
+  box.append(lead);
+  // The press approves exactly this list; the same See as on the card (pfv-apps.js draws the list).
+  const see = typeof pfappSeeBox === "function" ? appsApproveSee(st.card) : null;
+  if (see) {
+    const b = apprunBtn(st.see ? "Hide" : "See", "btn btn-ghost btn-sm", () => { st.see = !st.see; apprunPaint(); }, "see");
+    b.setAttribute("aria-label", b.textContent + " what this approval lets " + st.app + " do");
+    b.setAttribute("aria-expanded", st.see ? "true" : "false");
+    lead.append(" ", b);
+    if (st.see) box.append(pfappSeeBox(see));
+  }
   const acts = apprunMk("div", "banner-acts");
-  const yes = apprunBtn("Approve this trial", "btn btn-sm btn-primary", () => apprunApprove());
+  const yes = apprunBtn(st.approving ? "Approving…" : "Approve this trial", "btn btn-sm btn-primary", () => apprunApprove(act));
   yes.disabled = st.approving;
   acts.append(yes);
   box.append(acts);
-  if (st.approveErr) box.append(apprunAlert(st.approveErr));
   return box;
 }
 

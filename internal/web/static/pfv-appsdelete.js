@@ -7,12 +7,12 @@
 //      into the page's memory (a failed export shows as a failed download, which this page cannot see: that is why the second way exists);
 //   2. Delete, which is off until Export has been pressed or "Delete without exporting" is ticked, and is guarded against a double press.
 // Delete posts the facts' token from this page's signed-in session (browserOnly on the server). Done: the dialog closes and the Apps block
-// is read again (pfappReload). A refusal (the app is running, the facts changed) shows the server's words in the dialog; there is no force
+// is read again (pfappAgain). A refusal (the app is running, the facts changed) shows the server's words in the dialog; there is no force
 // option. The facts changing (facts_changed) reads them again and the export or tick given for the old ones no longer counts.
 //
 // A modal of its own, not askConfirm: the dialog holds a download button and a tick whose state decides the confirm.
 // Every server string goes on the page as text (textContent). Classic script: every top-level name starts with pfappdel/PFAPPDEL_.
-// appsdelete.js (appsDel*) and appsmodel.js are read bare; so are, at call time, pfv-apps.js's pfappRegisterHook and pfappReload and
+// appsdelete.js (appsDel*) and appsmodel.js are read bare; so are, at call time, pfv-apps.js's pfappRegisterHook and pfappAgain and
 // app.js's api.
 
 const PFAPPDEL_ID = "app-delete-modal";
@@ -109,7 +109,7 @@ async function pfappdelGo() {
   }
   st.posting = false;
   // Deleted: the block is read again whether or not the dialog is still open, so the card goes.
-  if (typeof pfappReload === "function") pfappReload(st.project);
+  if (typeof pfappAgain === "function") pfappAgain(st.project);
   if (pfappdelSt === st) {
     const d = document.getElementById(PFAPPDEL_ID);
     if (d && d.open) d.close();
@@ -124,7 +124,7 @@ function pfappdelLate(st, e) {
     pfappUI.errs[st.app] = st.err;
     if (typeof pfappRepaint === "function") pfappRepaint();
   }
-  if (typeof pfappReload === "function") pfappReload(st.project);
+  if (typeof pfappAgain === "function") pfappAgain(st.project);
 }
 
 // --- drawing -----------------------------------------------------------------------------------------------------------------------------

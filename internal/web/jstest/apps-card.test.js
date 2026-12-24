@@ -105,7 +105,16 @@ function page(over, o) {
     // keptview.js finds its sections on the page by their class.
     querySelectorAll: (sel) => els["pfv-in"].all((n) => n.className.split(/\s+/).includes(sel.slice(1))),
     listeners: {}, addEventListener(ev, fn) { (dom.listeners[ev] = dom.listeners[ev] || []).push(fn); },
-    get activeElement() { return Node.focused || null; },
+    // As a browser does: a control that was taken off the page has lost the keyboard, and the body has it.
+    get activeElement() { return Node.focused && Object.values(els).some((e) => e.contains(Node.focused)) ? Node.focused : dom.body; },
+    body: new Node("body"),
+    // Only the attribute selector [name="value"] on dataset is asked here.
+    querySelector: (sel) => {
+      const m = /^\[data-([a-z]+)="([^"]*)"\]$/.exec(sel);
+      assert.ok(m, "a data attribute's selector: " + sel);
+      for (const e of Object.values(els)) { const hit = e.all((n) => n.dataset[m[1]] === m[2])[0]; if (hit) return hit; }
+      return null;
+    },
     hidden: false,
   };
   Node.focused = null;
@@ -125,6 +134,7 @@ function page(over, o) {
     accountsCache: [], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
     withPending: PENDING.withPending, puts: [], toasts: [], calls, asked: [], answer: true, docs: { "infra-prod": doc() }, revN: 1,
     pfSchema: SCHEMA(), awscEntries: [], stEntries: [], ghApps: [], pfCredsView: { store: { initialized: true, locked: false }, aws: [] }, secretSources: [],
+    unattended: {}, // connection -> its view (GET /api/unattended/{connection})
     // The apps API as the server answers it.
     appsList: { apps: [], project_missing: false, vm_off_by_hand: false }, appsFail: null, catalog: [], posts: [], postFail: null, postReply: null, detail: DETAIL, detailFail: null, gets: [],
     refreshCredLists: async () => {},
@@ -134,6 +144,12 @@ function page(over, o) {
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) return { repo: "/r", base: "main", branches: [], on_base: [] };
       if (method === "GET" && p.startsWith("/api/workspace/check?")) return null;
+      if (method === "GET" && p.startsWith("/api/unattended/")) {
+        box.gets.push([p, opt]);
+        const v = box.unattended[decodeURIComponent(p.slice("/api/unattended/".length))];
+        if (!v) throw Object.assign(new Error("not found"), { status: 404 });
+        return v;
+      }
       if (method === "GET" && p === "/api/apps") { box.gets.push([p, opt]); return { apps: box.catalog }; }
       if (method === "GET" && /^\/api\/projects\/[^/]+\/apps$/.test(p)) {
         box.gets.push([p, opt]);
@@ -176,7 +192,12 @@ function page(over, o) {
     ssoStarts: [], ssoWatch: null,
     ssoSourceStart: async (profile) => { box.ssoStarts.push(profile); return { st: { state: "pending", uri: "https://device.sso.example.com", code: "ABCD-EFGH" } }; },
     ssoSourceWatch: (profile, hooks) => { box.ssoWatch = { profile, hooks }; return 7; },
-    ssoFlowNodes: (sso, profile) => { const n = new Node("div"); n.className = "sso-flow"; n.textContent = profile + ":" + (sso && sso.st ? sso.st.state : sso && sso.state); return [n]; },
+    ssoFlowNodes: (sso, profile) => {
+      const n = new Node("div"); n.className = "sso-flow"; n.textContent = profile + ":" + (sso && sso.st ? sso.st.state : sso && sso.state);
+      if (!sso || !sso.st || !sso.st.uri) return [n];
+      const a = new Node("a"); a.className = "lnk"; a.textContent = sso.st.uri; a.setAttribute("tabindex", "0");
+      return [n, a];
+    },
     awsErrText: (e) => e.message,
     pfPhoneAllowHost: async (name, host) => { calls.push("pfPhoneAllowHost:" + name + ":" + host); return "added"; },
     editProfile: async (name) => { calls.push("editProfile:" + name); return true; },
@@ -188,7 +209,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsenable.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -271,6 +292,20 @@ test("a catalog app that is not on is listed; Turn on is F3's (no button until i
   assert.deepStrictEqual(seen, [["infra-prod", "tag-audit"]]);
 });
 
+test("a Turn on refused after its dialog was gone: the words stand on the row of the app that is not on", async () => {
+  const t = await show({ catalog: [{ app: "tag-audit", summary: "Find untagged resources", version: "1.0.0" }] });
+  t.run("pfappLate")("infra-prod", "tag-audit", "This app is paused");
+  const row = byCls(apps(t), "pfapp-noton")[0];
+  assert.deepStrictEqual(texts(row, "pfv-ferr"), ["This app is paused"]);
+  assert.strictEqual(byCls(row, "pfv-ferr")[0].getAttribute("role"), "alert");
+  // Asked for again: the old refusal is over.
+  t.run("pfappRegisterHook")("enable", () => {});
+  t.run("pfappRepaint")();
+  btn(apps(t), "Turn on").click();
+  t.run("pfappRepaint")();
+  assert.deepStrictEqual(texts(apps(t), "pfv-ferr"), []);
+});
+
 test("the hook registry refuses an unknown name and a second registration", () => {
   const t = page();
   const reg = t.run("pfappRegisterHook");
@@ -324,8 +359,10 @@ test("a run button is off while its POST is out: a second click sends nothing", 
   const b = btn(cardOf(t, "cost-watch"), "Run now (3 left today)");
   b.click();
   await tick();
-  const again = btn(cardOf(t, "cost-watch"), "Run now (3 left today)");
+  // An AWS sign-in can be renewed before the run starts, so the button says at once that it is on its way.
+  const again = btn(cardOf(t, "cost-watch"), "Starting…");
   assert.strictEqual(again.disabled, true);
+  assert.strictEqual(again.getAttribute("aria-busy"), "true");
   again.onclick();
   await tick();
   assert.strictEqual(t.box.posts.length, 1);
@@ -374,7 +411,7 @@ test("Approve this trial is off while its POST is out: a second click sends noth
   await tick();
   btn(cardOf(t, "cost-watch"), "Approve this trial").click();
   await tick();
-  const again = btn(cardOf(t, "cost-watch"), "Approve this trial");
+  const again = btn(cardOf(t, "cost-watch"), "Approving…");
   assert.strictEqual(again.disabled, true);
   again.onclick();
   await tick();
@@ -663,6 +700,395 @@ test("hostile text from the server is drawn as text", async () => {
   assert.strictEqual(c.all((n) => n.tag === "img" || n.tag === "b").length, 0);
 });
 
+// ---- the approval: what it may read and until when, its end and its renewal ----------------------------------------------------------------
+
+const APPROVAL = (over) => Object.assign({
+  id: "ap1", state: "approved", term: "90d", ends: "2099-03-24T07:00:00+07:00", renew: false, approved_at: "2026-12-24T07:00:00+07:00", approved_where: "CuliBox", power_digest: "pd-1",
+  targets: [{ provider: "aws", connection: "sandbox", account: "123456789012", narrowed_by: "per_task", actions: ["ce:GetCostAndUsage", "ce:GetTags"] }],
+  hosts: ["ce.us-east-1.amazonaws.com"], paid: [{ name: "Cost Explorer", usd_per_request: 0.01, per_run_requests: 50, per_month_usd: 5 }],
+}, over);
+const dated = (over, ap) => card(Object.assign({ state: "approved", approved: true, needs_hash: "nh-1", approval: APPROVAL(ap) }, over));
+const answer = (status, code, msg, more) => Object.assign(new Error(msg), { status, code, body: Object.assign({ code, error: msg }, more) });
+const SIGNIN = answer(409, "sign_in_needed", 'sign in to AWS for "sandbox": this app cannot run without it', { source_profile: "corp-sso", connections: ["sandbox"] });
+
+test("the card says what the app may read and until when; See opens the list in place, and Hide closes it", async () => {
+  const t = await show({ appsList: list(dated()) });
+  const line = byCls(cardOf(t, "cost-watch"), "pfapp-k-approval")[0];
+  assert.ok(line.textContent.startsWith('May read 2 things in account "sandbox", until 24 Mar 2099'));
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "appsee").length, 0);
+  assert.strictEqual(btn(line, "See").getAttribute("aria-expanded"), "false");
+  btn(line, "See").click();
+  const see = byCls(cardOf(t, "cost-watch"), "appsee")[0];
+  assert.deepStrictEqual(texts(see, "appsee-head"), ['Account "sandbox" (123456789012)', "Websites", "Paid APIs"]);
+  assert.deepStrictEqual(see.all((n) => n.tag === "li").map((n) => n.textContent),
+    ["ce:GetCostAndUsage", "ce:GetTags", "ce.us-east-1.amazonaws.com", "Cost Explorer: $0.01 a request, up to 50 requests a run, at most $5.00 a month"]);
+  assert.deepStrictEqual(texts(see, "appsee-note"), ["Limited to these reads"]);
+  assert.deepStrictEqual(texts(see, "appsee-when"), ["Approved 24 Dec 2026 in CuliBox"]);
+  // It stays open over a read of the cards.
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  const hide = btn(cardOf(t, "cost-watch"), "Hide");
+  assert.strictEqual(hide.getAttribute("aria-expanded"), "true");
+  hide.click();
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "appsee").length, 0);
+});
+
+test("an ended card says so once, with Renew through the renew hook, and has no run button", async () => {
+  const t = await show({ appsList: list(dated({ state: "ended", state_text: "server words", approved: false }, { state: "ended", ends: "2026-12-20T07:00:00+07:00", renew: true })) });
+  const seen = [];
+  t.run("pfappRegisterHook")("renew", (c) => seen.push(c.app));
+  t.run("pfappRepaint")();
+  const c = cardOf(t, "cost-watch");
+  assert.deepStrictEqual(texts(c, "chip"), ["Ended"]);
+  assert.deepStrictEqual(texts(c, "pfapp-state"), []);
+  assert.ok(byCls(c, "pfapp-k-ended")[0].textContent.startsWith("The approval ended on 20 Dec 2026, so it does not run."));
+  assert.deepStrictEqual(runBtns(c).map((b) => b.textContent), ["Renew", "Stop"]);
+  btn(c, "Renew").click();
+  assert.deepStrictEqual(seen, ["cost-watch"]);
+});
+
+test("a run missed for the sign-in: Run now stands on that line, once", async () => {
+  const t = await show({ appsList: list(dated({ missed: { slot: "2026-12-21T07:00:00+07:00", connection: "sandbox" } })), postReply: { app: dated() } });
+  const c = cardOf(t, "cost-watch");
+  assert.deepStrictEqual(buttons(c).filter((b) => /^Run now/.test(b.textContent)).length, 1);
+  btn(byCls(c, "pfapp-k-missed")[0], "Run now (3 left today)").click();
+  await tick();
+  assert.deepStrictEqual(t.box.posts.map((p) => p.path), ["/api/projects/infra-prod/apps/cost-watch/run"]);
+});
+
+test("Stop asks in its words, says Stopping, and a warning of the answer stays on the card in its words", async () => {
+  let release;
+  const t = await show({ appsList: list(dated()), postHold: new Promise((r) => { release = r; }), postReply: { app: card({ state: "off", enabled: false }), warning: "The app is off. CuliBox could not write this to the audit log: check the disk." } });
+  btn(cardOf(t, "cost-watch"), "Stop").click();
+  await tick();
+  assert.strictEqual(t.box.asked[0].title, "Stop cost-watch?");
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Stopping…").disabled, true);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Stopping…").getAttribute("aria-label"), "Stopping… cost-watch", "what is read out follows the words on the button");
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Stopping…").getAttribute("aria-busy"), "true");
+  release();
+  await tick();
+  const w = byCls(cardOf(t, "cost-watch"), "pfapp-warned")[0];
+  assert.strictEqual(w.textContent, "The app is off. CuliBox could not write this to the audit log: check the disk.");
+  assert.strictEqual(w.getAttribute("role"), "alert");
+});
+
+test("Approve posts the digest it was opened with; refused because it changed: the panel closes, the words stay and the cards are read again", async () => {
+  const waiting = dated({ state: "waiting_approval", approved: false, approve_run: RUN.id, last_trial: RUN }, { state: "trial", ends: "" });
+  const t = await show({ appsList: list(waiting), postFail: answer(409, "needs_changed", "What this app needs changed since you looked: look again, then approve") });
+  btn(cardOf(t, "cost-watch"), "Approve").click();
+  await tick();
+  const before = t.box.gets.length;
+  btn(cardOf(t, "cost-watch"), "Approve this trial").click();
+  await tick();
+  assert.deepStrictEqual(JSON.parse(t.box.posts[0].opt.body), { run: RUN.id, needs_hash: "nh-1", power_digest: "pd-1" });
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-approve").length, 0);
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["What this app needs changed since you looked: look again, then approve"]);
+  assert.ok(t.box.gets.length > before);
+});
+
+// ---- a run that waits for a sign-in ---------------------------------------------------------------------------------------------------------
+
+const waiting = async (o) => {
+  const t = await show({ appsList: list(dated()), postFail: SIGNIN }, o);
+  btn(cardOf(t, "cost-watch"), "Run now (3 left today)").click();
+  await tick();
+  return t;
+};
+
+test("Run now while signed out: the sign-in opens in the card, and the run starts by itself, once, when it is done", async () => {
+  const t = await waiting();
+  assert.deepStrictEqual(t.box.ssoStarts, ["corp-sso"]);
+  const box = byCls(cardOf(t, "cost-watch"), "pfapp-wait-in")[0];
+  assert.ok(box.textContent.includes("The run starts by itself when the sign-in is done."));
+  assert.deepStrictEqual(texts(box, "sso-flow"), ["corp-sso:pending"]);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Run now (3 left today)"), undefined, "not offered twice while it waits");
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), [], "it waits, it is not refused");
+  // The sign-in is in a tab of its own, so this one is hidden when it ends.
+  t.box.document.hidden = true;
+  t.box.postFail = null;
+  t.box.postReply = { app: dated({ state: "running", running: Object.assign({}, RUN, { state: "running" }) }) };
+  t.box.ssoWatch.hooks.onEnd("ok");
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 2, "one press, one run after the sign-in");
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in").length, 0);
+});
+
+test("Cancel ends the wait: the sign-in done later starts nothing, and the run button is back", async () => {
+  const t = await waiting();
+  btn(cardOf(t, "cost-watch"), "Cancel").click();
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in").length, 0);
+  assert.ok(btn(cardOf(t, "cost-watch"), "Run now (3 left today)"));
+  assert.strictEqual(t.box.ssoWatch.hooks.alive(), false);
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+});
+
+test("the project left while it waits: the sign-in done later starts nothing, there or here", async () => {
+  const t = await waiting();
+  const hooks = t.box.ssoWatch.hooks;
+  t.run("pfappReset")("infra-b");
+  t.run("pfappReset")("infra-prod");
+  await t.box.pfappReload("infra-prod");
+  hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+});
+
+test("a host that asks for the very same sign-in again: the page asks for a press, it does not go round", async () => {
+  const t = await waiting();
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 2);
+  assert.deepStrictEqual(t.box.ssoStarts, ["corp-sso"], "not started again by itself");
+  assert.ok(btn(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in")[0], "Sign in"));
+});
+
+test("turned on, and its trial waits for a sign-in, or did not start: the card says which", async () => {
+  const t = await show({ appsList: list(dated({ state: "trial", approved: false }, { state: "trial", ends: "" })) });
+  const st = { project: "infra-prod", app: "cost-watch" };
+  await t.run("pfappTurnedOn")(st, { trial: { started: false, code: "sign_in_needed", error: "sign in first", source_profile: "corp-sso", connections: ["sandbox"] } });
+  await tick();
+  assert.ok(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in")[0].textContent.includes("The trial starts by itself when the sign-in is done."));
+  await t.run("pfappTurnedOn")(st, { trial: { started: false, code: "busy", error: "this app is running now" } });
+  await tick();
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in").length, 0);
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["This app is running now"]);
+});
+
+test("the sign-in is asked every 2 s: with nothing new the card is not drawn again, so the link, a selected code and the keyboard stay", async () => {
+  const t = await waiting();
+  const link = byCls(cardOf(t, "cost-watch"), "lnk")[0];
+  link.focus();
+  t.box.ssoWatch.hooks.onState({ st: { state: "pending", uri: "https://device.sso.example.com", code: "ABCD-EFGH" } });
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "lnk")[0], link, "the very same link");
+  // Something new: drawn again, and the keyboard is on the new link.
+  t.box.ssoWatch.hooks.onState({ st: { state: "pending", uri: "https://device.sso.example.com", code: "WXYZ-EFGH" } });
+  const now = byCls(cardOf(t, "cost-watch"), "lnk")[0];
+  assert.notStrictEqual(now, link);
+  assert.strictEqual(t.box.document.activeElement, now);
+});
+
+test("the keyboard stays on the button it was on, whatever draws the cards again", async () => {
+  const t = await show({ appsList: list(dated(), dated({ app: "tag-audit" })) });
+  t.run("pfappRegisterHook")("runs", () => {});
+  t.run("pfappRegisterHook")("delete", () => {});
+  t.box.appsList = list(dated({ last_run: RUN }), dated({ app: "tag-audit", last_run: RUN }));
+  await t.box.pfappReload("infra-prod");
+  for (const label of ["Run history", "See", "Change time", "Run now (3 left today)", "Stop", "Delete…"]) {
+    const b = btn(cardOf(t, "tag-audit"), label);
+    b.focus();
+    t.run("pfappRepaint")();
+    const again = btn(cardOf(t, "tag-audit"), label);
+    assert.notStrictEqual(again, b);
+    assert.strictEqual(t.box.document.activeElement, again, label);
+  }
+  // Nothing of the cards had the keyboard: they do not take it.
+  t.els["pf-navlist"].setAttribute("tabindex", "0");
+  t.els["pf-navlist"].focus();
+  t.run("pfappRepaint")();
+  assert.strictEqual(t.box.document.activeElement, t.els["pf-navlist"]);
+});
+
+test("a pressed button is off while its POST is out, and has the keyboard again when it is back", async () => {
+  let release;
+  const t = await show({ appsList: list(dated()), postHold: new Promise((r) => { release = r; }), postReply: { app: dated({ run_now_left: 2 }) } });
+  const b = btn(cardOf(t, "cost-watch"), "Run now (3 left today)");
+  b.focus();
+  b.click();
+  await tick();
+  release();
+  await tick();
+  assert.strictEqual(t.box.document.activeElement, btn(cardOf(t, "cost-watch"), "Run now (2 left today)"));
+});
+
+test("after a Stop the keyboard is not on Turn on", async () => {
+  let release;
+  const t = await show({ appsList: list(dated()), postHold: new Promise((r) => { release = r; }), postReply: { app: card({ state: "off", enabled: false }) } });
+  t.run("pfappRegisterHook")("enable", () => {});
+  const b = btn(cardOf(t, "cost-watch"), "Stop");
+  b.focus();
+  b.click();
+  await tick();
+  release();
+  await tick();
+  assert.ok(btn(cardOf(t, "cost-watch"), "Turn on"));
+  assert.notStrictEqual(t.box.document.activeElement, btn(cardOf(t, "cost-watch"), "Turn on"));
+});
+
+test("two apps wait for one sign-in: Cancel on one keeps it for the other, and each starts once when it is done", async () => {
+  const two = list(dated(), dated({ app: "tag-audit" }));
+  const t = await show({ appsList: two, postFail: SIGNIN });
+  for (const app of ["cost-watch", "tag-audit"]) { btn(cardOf(t, app), "Run now (3 left today)").click(); await tick(); }
+  assert.deepStrictEqual(t.box.ssoStarts, ["corp-sso"], "one sign-in");
+  btn(cardOf(t, "cost-watch"), "Cancel").click();
+  assert.strictEqual(t.box.ssoWatch.hooks.alive(), true);
+  btn(cardOf(t, "cost-watch"), "Run now (3 left today)").click();
+  await tick();
+  t.box.postFail = null;
+  t.box.postReply = {};
+  const before = t.box.posts.length;
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.deepStrictEqual(t.box.posts.slice(before).map((p) => p.path).sort(), ["cost-watch", "tag-audit"].map((a) => "/api/projects/infra-prod/apps/" + a + "/run"));
+});
+
+test("the sign-in ends while another page of CuliBox is shown: nothing starts, and the card says what to press", async () => {
+  const t = await waiting();
+  t.els["settings-modal"].classList.remove("as-page");
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  t.els["settings-modal"].classList.add("as-page");
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["The run did not start: press Run now."]);
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in").length, 0);
+});
+
+test("a run refused for a sign-in after the project was left and opened again: its words are said, and no sign-in opens by itself", async () => {
+  let refuse;
+  const t = await show({ appsList: list(dated()) });
+  const api = t.box.api;
+  t.box.api = (p, opt) => (/\/run$/.test(p) ? new Promise((_, rej) => { refuse = rej; }) : api(p, opt));
+  btn(cardOf(t, "cost-watch"), "Run now (3 left today)").click();
+  await tick();
+  t.run("pfappReset")("infra-b");
+  t.run("pfappReset")("infra-prod");
+  await t.box.pfappReload("infra-prod");
+  refuse(SIGNIN);
+  await tick();
+  assert.deepStrictEqual(t.box.ssoStarts, []);
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ['sign in to AWS for "sandbox": this app cannot run without it']);
+});
+
+test("turned on, and the answer comes after the person moved to another project: that one keeps its cards, and no sign-in opens", async () => {
+  const t = await show({ appsList: list(dated()) });
+  const reads = t.box.gets.length;
+  await t.run("pfappTurnedOn")({ project: "infra-b", app: "cost-watch" }, { trial: { started: false, code: "sign_in_needed", error: "sign in first", source_profile: "corp-sso", connections: ["sandbox"] } });
+  await tick();
+  assert.strictEqual(t.box.gets.length, reads, "nothing is read for the project that was left");
+  assert.ok(cardOf(t, "cost-watch"), "the block is still there");
+  assert.deepStrictEqual(t.box.ssoStarts, []);
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-wait-in").length, 0);
+});
+
+test("turned on, and the project's page is closed when the answer comes: its card says what did not start once it is shown again", async () => {
+  const t = await show({ appsList: list(dated({ state: "trial", approved: false }, { state: "trial", ends: "" })) });
+  t.els["settings-modal"].classList.remove("as-page");
+  await t.run("pfappTurnedOn")({ project: "infra-prod", app: "cost-watch" }, { trial: { started: false, code: "sign_in_needed", error: "sign in first", source_profile: "corp-sso", connections: ["sandbox"] } });
+  await tick();
+  assert.deepStrictEqual(t.box.ssoStarts, []);
+  t.els["settings-modal"].classList.add("as-page");
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["The trial did not start: press Run trial."]);
+});
+
+test("phone: a run that waits for a sign-in shows it in the card, and starts when it is done", async () => {
+  const t = page({ appsList: list(dated()), selectedProfile: "infra-prod", postFail: SIGNIN }, { phone: true });
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  const host = t.els["pf-apps-list"];
+  btn(host, "Run now (3 left today)").click();
+  await tick();
+  assert.deepStrictEqual(t.box.ssoStarts, ["corp-sso"]);
+  assert.ok(byCls(host, "pfapp-wait-in")[0].textContent.includes("The run starts by itself when the sign-in is done."));
+  t.box.postFail = null;
+  t.box.postReply = {};
+  t.box.ssoWatch.hooks.onEnd("ok");
+  await tick();
+  assert.strictEqual(t.box.posts.length, 2);
+  assert.strictEqual(byCls(host, "pfapp-wait-in").length, 0);
+});
+
+test("the Approve panel: See opens what this approval allows, in place; closed at first", async () => {
+  const w = dated({ state: "waiting_approval", approved: false, approve_run: RUN.id, last_trial: RUN }, { state: "trial", ends: "", approved_at: "", approved_where: "" });
+  const t = await show({ appsList: list(w) });
+  btn(cardOf(t, "cost-watch"), "Approve").click();
+  await tick();
+  const panel = () => byCls(cardOf(t, "cost-watch"), "pfapp-approve")[0];
+  assert.strictEqual(byCls(panel(), "appsee").length, 0);
+  const see = btn(panel(), "See");
+  assert.strictEqual(see.getAttribute("aria-label"), "See what this approval lets cost-watch do");
+  assert.strictEqual(see.getAttribute("aria-expanded"), "false");
+  see.focus();
+  see.click();
+  assert.deepStrictEqual(texts(panel(), "appsee-head"), ['Account "sandbox" (123456789012)', "Websites", "Paid APIs"]);
+  assert.deepStrictEqual(texts(panel(), "appsee-note"), ["Limited to these reads"]);
+  assert.deepStrictEqual(texts(panel(), "appsee-when"), []);
+  const hide = btn(panel(), "Hide");
+  assert.strictEqual(t.box.document.activeElement, hide);
+  hide.click();
+  assert.strictEqual(byCls(panel(), "appsee").length, 0);
+  // Opened again on the card, it is closed again.
+  btn(panel(), "See").click();
+  btn(panel(), "Cancel").click();
+  btn(cardOf(t, "cost-watch"), "Approve").click();
+  await tick();
+  assert.strictEqual(byCls(panel(), "appsee").length, 0);
+});
+
+// ---- running without a sign-in, and a limit AWS no longer gives ------------------------------------------------------------------------------
+
+const MISSED = (over) => dated(Object.assign({ missed: { slot: "2026-12-21T07:00:00+07:00", connection: "sandbox" } }, over));
+const VIEW = (over) => Object.assign({ connection: "sandbox", enabled: true, right_kind: true, phase: "off", apps: [], next: "" }, over);
+const asksOf = (t) => t.box.gets.filter(([p]) => p.startsWith("/api/unattended/")).map(([p]) => p);
+
+test("a missed run offers to run without a sign-in, beside Run now; how the connection stands is read once", async () => {
+  const t = await show({ appsList: list(MISSED(), MISSED({ app: "tag-audit" })), unattended: { sandbox: VIEW() } });
+  const line = byCls(cardOf(t, "cost-watch"), "pfapp-k-missed")[0];
+  assert.deepStrictEqual(buttons(line).map((b) => b.textContent), ["Run now (3 left today)", "Let it run without me"]);
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.deepStrictEqual(asksOf(t), ["/api/unattended/sandbox"], "two cards and two reads of the list, one question");
+  const opened = [];
+  t.box.unattOpen = (c) => opened.push(c);
+  t.run("unattOpen = globalThis.unattOpen");
+  btn(cardOf(t, "cost-watch"), "Let it run without me").click();
+  assert.deepStrictEqual(opened, ["sandbox"]);
+});
+
+test("another kind of connection says what it needs; with the setting off, or a server without it, the card says nothing", async () => {
+  let t = await show({ appsList: list(MISSED()), unattended: { sandbox: VIEW({ right_kind: false }) } });
+  assert.ok(texts(cardOf(t, "cost-watch"), "pfapp-note").includes("This needs a connection that uses an agent role."));
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Let it run without me"), undefined);
+  for (const unattended of [{ sandbox: VIEW({ enabled: false }) }, {}]) {
+    t = await show({ appsList: list(MISSED()), unattended });
+    assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-note"), []);
+    assert.strictEqual(btn(cardOf(t, "cost-watch"), "Let it run without me"), undefined);
+  }
+  t = await show({ appsList: list(dated()), unattended: { sandbox: VIEW() } });
+  assert.deepStrictEqual(asksOf(t), [], "nothing was missed: nothing is asked");
+});
+
+const LOST = { kind: "narrowing_lost", text: "AWS no longer lets CuliBox limit the connection sandbox to this app's reads, so it got no access", fix: "accept-not-narrowed", connection: "sandbox", request_id: "0123456789abcdef", power_digest: "pd-wide" };
+
+test("a lost limit: the press asks once more, then posts the request, the hash and the power of the problem; Cancel posts nothing", async () => {
+  let release;
+  const t = await show({ appsList: list(dated({ problems: [LOST] })), answer: false, postHold: new Promise((r) => { release = r; }), postReply: { app: dated() } });
+  btn(cardOf(t, "cost-watch"), "Allow it without the limit").click();
+  await tick();
+  assert.strictEqual(t.box.asked[0].title, "Allow cost-watch without the limit?");
+  assert.deepStrictEqual(t.box.posts, []);
+  t.box.answer = true;
+  btn(cardOf(t, "cost-watch"), "Allow it without the limit").click();
+  await tick();
+  const b = btn(cardOf(t, "cost-watch"), "Allowing…");
+  assert.deepStrictEqual([b.disabled, b.getAttribute("aria-busy")], [true, "true"]);
+  release();
+  await tick();
+  assert.deepStrictEqual(postsOf(t).map((p) => [p[0], JSON.parse(p[4])]), [["/api/projects/infra-prod/apps/cost-watch/accept-not-narrowed", { request_id: "0123456789abcdef", needs_hash: "nh-1", power_digest: "pd-wide" }]]);
+  assert.ok(btn(cardOf(t, "cost-watch"), "Run now (3 left today)"), "the card it got back runs again");
+});
+
+test("a lost limit that cannot be accepted now has the server's words and no press", async () => {
+  const t = await show({ appsList: list(dated({ problems: [Object.assign({}, LOST, { fix: undefined, power_digest: undefined })] })) });
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-problem"), [LOST.text]);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Allow it without the limit"), undefined);
+});
+
 // ---- refresh -----------------------------------------------------------------------------------------------------------------------------
 
 test("a running card is read again until it ends; another project on screen stops the reads", async () => {
@@ -728,7 +1154,7 @@ test("after Run now the cards are read again for a while even before the run sho
 
 // ---- the phone and the Library ---------------------------------------------------------------------------------------------------------
 
-test("phone: the editor's Apps block is painted and shown; sign-in is text only; Add to Websites uses the phone's editor", async () => {
+test("phone: the editor's Apps block is painted and shown; the sign-in opens in the card; Add to Websites uses the phone's editor", async () => {
   const sign = { text: "Sign in before Monday 07:00", fix: "sso_login", source_profile: "corp-sso", until: "", connections: ["prod"] };
   const c = card({ sign_in: sign, problems: [{ kind: "egress", text: "x", fix: "add_host", host: "ce.us-east-1.amazonaws.com" }] });
   const t = page({ appsList: list(c) }, { phone: true });
@@ -737,7 +1163,10 @@ test("phone: the editor's Apps block is painted and shown; sign-in is text only;
   assert.strictEqual(t.els["pf-apps-block"].hidden, false);
   const host = t.els["pf-apps-list"];
   assert.deepStrictEqual(byCls(host, "pfapp-app").map((n) => n.dataset.app), ["cost-watch"]);
-  assert.strictEqual(btn(host, "Sign in"), undefined, "the sign-in flow is the desktop's (#143)");
+  btn(host, "Sign in").click();
+  await tick();
+  assert.deepStrictEqual(t.box.ssoStarts, ["corp-sso"]);
+  assert.deepStrictEqual(texts(host, "sso-flow"), ["corp-sso:pending"], "its link and code are in the card");
   assert.ok(byCls(host, "pfapp-signin")[0].textContent.startsWith("Sign in before Monday 07:00"));
   btn(host, "Add to Websites").click();
   await tick();

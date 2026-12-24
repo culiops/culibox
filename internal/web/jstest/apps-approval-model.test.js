@@ -20,7 +20,8 @@ const approval = (over) => Object.assign({
   paid: [{ name: "Cost Explorer", usd_per_request: 0.01, per_run_requests: 50, per_month_usd: 5 }],
 }, over);
 const APPROVED_TEXT = "Approved: it runs on its schedule, and Run now works";
-const ENDED_TEXT = "The approval ended on 24 Mar 2027: renew it to let the app run again";
+const ENDED_TEXT = "The approval ended on 20 Dec 2026: renew it to let the app run again";
+const ENDED_AT = "2026-12-20T10:00:00+07:00";
 const card = (over) => Object.assign({
   app: "1cost", project: "infra-prod", version: "1.0.0", in_catalog: true, summary: "Weekly cost findings", enabled: true,
   state: "approved", state_text: APPROVED_TEXT, approved: true, problems: [], run_now_left: 3, needs_hash: "h1",
@@ -29,7 +30,7 @@ const card = (over) => Object.assign({
   approval: approval(),
 }, over);
 const due = (over) => card(Object.assign({ approval: approval({ renew: true }) }, over));
-const ended = (over) => card(Object.assign({ state: "ended", state_text: ENDED_TEXT, approved: false, approval: approval({ state: "ended", renew: true }) }, over));
+const ended = (over) => card(Object.assign({ state: "ended", state_text: ENDED_TEXT, approved: false, approval: approval({ state: "ended", renew: true, ends: ENDED_AT }) }, over));
 const EGRESS = { kind: "egress", text: "this project does not allow ce.us-east-1.amazonaws.com", fix: "add_host", host: "ce.us-east-1.amazonaws.com" };
 const DRIFT = { kind: "drifted", text: "This project changed since you confirmed the app: confirm what it asks for now", fix: "reconfirm" };
 const NOW = Date.parse("2026-12-24T15:00:00+07:00");
@@ -127,7 +128,7 @@ widths("from 14 days before the end (the server says so): when it ends, and Rene
 widths("ended: the chip, one sentence, Renew, and no run button", (o) => {
   const m = model(ended(), o);
   assert.deepStrictEqual([m.chip, m.tone], ["Ended", "needs"]);
-  assert.deepStrictEqual(said(m).filter((t) => /approval|May read/i.test(t)), ["The approval ended on 24 Mar 2027, so it does not run."]);
+  assert.deepStrictEqual(said(m).filter((t) => /approval|May read/i.test(t)), ["The approval ended on 20 Dec 2026, so it does not run."]);
   assert.deepStrictEqual(line(m, "ended").button, { id: "renew", label: "Renew", off: false, why: "" });
   assert.deepStrictEqual(m.actions, []);
   assert.strictEqual(line(m, "next"), null);
@@ -151,7 +152,9 @@ test("ended, with a problem whose words only repeat the state line: one sentence
 });
 
 test("ended with an end that cannot be read, or with no approval: the server's own words stay", () => {
-  assert.strictEqual(model(ended({ approval: approval({ state: "ended", ends: "" }) })).stateText, ENDED_TEXT);
+  const m = model(ended({ approval: approval({ state: "ended", ends: "", renew: true }) }));
+  assert.deepStrictEqual(said(m).filter((t) => /approval ended/i.test(t)), [ENDED_TEXT]);
+  assert.strictEqual(line(m, "ended").button.id, "renew");
   assert.strictEqual(model(ended({ approval: undefined })).stateText, ENDED_TEXT);
 });
 
@@ -162,7 +165,7 @@ widths("a read-only store: no Renew, near the end or after it; the ended sentenc
     assert.ok(!m.lines.some((l) => l.button && l.button.id === "renew"));
     assert.strictEqual(M.appsRenewNew(c, ro), null);
   }
-  assert.strictEqual(line(model(ended(), ro), "ended").text, "The approval ended on 24 Mar 2027, so it does not run.");
+  assert.strictEqual(line(model(ended(), ro), "ended").text, "The approval ended on 20 Dec 2026, so it does not run.");
   assert.strictEqual(line(model(card(), ro), "approval").button.id, "see", "the list can still be read");
 });
 
@@ -174,23 +177,64 @@ test("Renew waits for a run to end, and says so", () => {
 test("Renew only when the server offers it, and only with the hash and the digest it posts", () => {
   const has = (c) => model(c).lines.some((l) => l.button && l.button.id === "renew");
   assert.ok(has(due()));
-  assert.ok(!has(ended({ approval: approval({ state: "ended", renew: false }) })));
+  assert.ok(!has(ended({ approval: approval({ state: "ended", renew: false, ends: ENDED_AT }) })));
   assert.ok(!has(due({ needs_hash: undefined })));
   assert.ok(!has(due({ approval: approval({ renew: true, power_digest: "" }) })));
 });
 
 test("the run page's notice is the card's: near the end, ended, nothing with a problem or without an approval", () => {
   assert.deepStrictEqual(M.appsApprovalNotice(due()), { kind: "ends", text: "This approval ends on 24 Mar 2027.", button: { id: "renew", label: "Renew", off: false, why: "" } });
-  assert.strictEqual(M.appsApprovalNotice(ended()).text, "The approval ended on 24 Mar 2027, so it does not run.");
+  assert.strictEqual(M.appsApprovalNotice(ended()).text, "The approval ended on 20 Dec 2026, so it does not run.");
   for (const c of [card(), ended({ problems: [EGRESS] }), due({ state: "off", enabled: false }), due({ approval: undefined }), null]) assert.strictEqual(M.appsApprovalNotice(c), null);
 });
 
 test("ended with no Renew to offer: the server's sentence, which says what to do, stays the one sentence", () => {
-  const c = ended({ approval: approval({ state: "ended", renew: false }) });
+  const c = ended({ approval: approval({ state: "ended", renew: false, ends: ENDED_AT }) });
   assert.deepStrictEqual(M.appsApprovalNotice(c), { kind: "ended", text: ENDED_TEXT, button: null });
   assert.deepStrictEqual(said(model(c)).filter((t) => /approval ended/i.test(t)), [ENDED_TEXT]);
   // With no words from the server either, it still says that it ended.
-  assert.strictEqual(M.appsApprovalNotice(Object.assign({}, c, { state_text: "" })).text, "The approval ended on 24 Mar 2027, so it does not run.");
+  assert.strictEqual(M.appsApprovalNotice(Object.assign({}, c, { state_text: "" })).text, "The approval ended on 20 Dec 2026, so it does not run.");
+});
+
+test("ended with an end that is still to come, or a stopped approval: the server's words, never an end that did not happen; Renew stays", () => {
+  const STOPPED = "The approval was stopped: renew it to let the app run again";
+  for (const c of [
+    ended({ state_text: STOPPED, approval: approval({ state: "stopped", renew: true, ends: "2027-03-24T10:00:00+07:00" }) }),
+    ended({ state_text: STOPPED, approval: approval({ state: "stopped", renew: true, ends: "2026-12-01T10:00:00+07:00" }) }),
+    ended({ state_text: STOPPED, approval: approval({ state: "ended", renew: true, ends: "2027-03-24T10:00:00+07:00" }) }),
+    ended({ state_text: STOPPED, approval: approval({ state: "stopped", renew: true, term: "until_stopped", ends: "" }) }),
+  ]) {
+    const m = model(c);
+    assert.strictEqual(line(m, "ended").text, STOPPED);
+    assert.strictEqual(line(m, "ended").button.id, "renew");
+    assert.strictEqual(m.stateText, "");
+  }
+});
+
+test("an approval that starts in the future: the server's words with Renew, no Run trial, and no line of what it may read", () => {
+  const CLOCK = "The approval starts in the future, so this computer's clock may be wrong: check the date";
+  const m = model(card({ state: "trial", state_text: CLOCK, approved: false, approval: approval({ renew: true }) }));
+  assert.deepStrictEqual(said(m).filter((t) => /approval|May read/i.test(t)), [CLOCK]);
+  assert.strictEqual(line(m, "future").button.id, "renew");
+  assert.deepStrictEqual(m.actions, []);
+  assert.ok(M.appsRenewNew(card({ state: "trial", state_text: CLOCK, approval: approval({ renew: true }) }), { now: NOW }));
+  // A plain trial keeps its button and its words.
+  const plain = model(card({ state: "trial", state_text: "Waiting for your trial and approval", approval: approval({ state: "trial", ends: "" }) }));
+  assert.deepStrictEqual(plain.actions.map((a) => a.id), ["trial"]);
+  assert.strictEqual(plain.stateText, "Waiting for your trial and approval");
+});
+
+test("an approval that starts in the future on a held card: the same words and Renew; another hold keeps its own words and no Renew", () => {
+  const CLOCK = "The approval starts in the future, so this computer's clock may be wrong: check the date";
+  const m = model(card({ state: "held", state_text: CLOCK, approved: false, approval: approval({ renew: true }) }));
+  assert.deepStrictEqual(said(m).filter((x) => x === CLOCK), [CLOCK], "once");
+  assert.strictEqual(line(m, "future").button.id, "renew");
+  assert.strictEqual(line(m, "approval"), null);
+  assert.deepStrictEqual(m.actions, []);
+  const unknown = "How this connection signs in could not be read";
+  const other = model(card({ state: "held", state_text: unknown, approved: false, approval: approval({ renew: false }) }));
+  assert.strictEqual(other.stateText, unknown);
+  assert.strictEqual(line(other, "future"), null);
 });
 
 test("a paused card offers no Renew, whatever the server says of the renewal", () => {
@@ -349,7 +393,7 @@ const wait = (over, prev) => M.appsWaitNew(Object.assign({ op: "run", project: "
 test("the sign-in button may open in the card on both widths", () => {
   const c = card({ sign_in: { text: "Sign in before Monday 07:00", fix: "sso_login", source_profile: "p" } });
   for (const phone of [false, true]) assert.strictEqual(model(c, { phone }).signIn.here, true);
-  assert.strictEqual(model(c, { phone: true }).signIn.button, false, "today's phone card, which has no place for the link yet, keeps its text");
+  assert.strictEqual(model(c, { phone: true }).signIn.button, false, "button is the desktop's only; the phone card draws its own from here");
   assert.strictEqual(model(card({ sign_in: { text: "x", fix: "", source_profile: "p" } })).signIn.here, false);
 });
 
@@ -410,6 +454,54 @@ test("refused again for the sign-in that was just done: it does not open by itse
 });
 
 // ---- the page ---------------------------------------------------------------------------------------------------------------------------
+
+test("a sign-in that ends while the page is elsewhere: the wait says that nothing started, and what to press", () => {
+  assert.strictEqual(M.appsWaitMissed(wait()), "The run did not start: press Run now.");
+  assert.strictEqual(M.appsWaitMissed(wait({ op: "trial" })), "The trial did not start: press Run trial.");
+});
+
+test("a paused app that waits for a confirm reads nothing until then, so it has no line of what it may read", () => {
+  const p = card({ state: "paused", state_text: DRIFT.text, paused: "need_reconfirm", problems: [DRIFT] });
+  assert.strictEqual(line(model(p), "approval"), null);
+  assert.strictEqual(model(p).see, null);
+  assert.strictEqual(line(model(Object.assign({}, p, { problems: [] })), "approval"), null, "the pause says it, with or without a problem");
+  // Paused for another reason: what it was allowed still stands.
+  assert.ok(line(model(card({ state: "paused", paused: "failing" })), "approval"));
+});
+
+test("Approve can show what it allows, before it is approved; nothing to show without an approval", () => {
+  const see = M.appsApproveSee(card({ state: "waiting_approval", approval: approval({ state: "trial", ends: "", approved_at: "", approved_where: "" }) }));
+  assert.deepStrictEqual(see.groups[0].items, ACTIONS);
+  assert.strictEqual(see.approved, "");
+  assert.strictEqual(M.appsApproveSee(card({ approval: null })), null);
+  assert.strictEqual(M.appsApproveSee(card({ approval: approval({ targets: [], hosts: [], paid: [] }) })), null);
+});
+
+test("Renew whose answer was lost: a new approval on the card is told as renewed, not as a refusal", () => {
+  const old = ended({ approval: approval({ id: "a1", state: "ended", renew: true, ends: ENDED_AT }) });
+  const st = M.appsRenewNew(old, { now: NOW });
+  const again = M.appsRenewAgain(st, card({ approval: approval({ id: "a2" }) }), "The approval could not be renewed: network", { now: NOW });
+  const v = M.appsRenewView(again);
+  assert.deepStrictEqual([v.said, v.err, v.ready], ["The approval is renewed, until 24 Mar 2027.", "", false]);
+  // The same approval still there: the words of the failure stay.
+  const same = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), old, "The approval could not be renewed: network", { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(same).said, M.appsRenewView(same).err], ["", "The approval could not be renewed: network"]);
+});
+
+test("Renew refused after the app was confirmed again elsewhere: a new record with the old end is not a renewal", () => {
+  const words = "What this app needs changed since you looked: look again, then renew";
+  const old = due();
+  const soon = old.approval.ends;
+  // The successor keeps the end: refused, as it is, and the renewal is still there to press on what the card shows now.
+  const again = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), due({ needs_hash: "h2", approval: approval({ id: "a2", renew: true, ends: soon }) }), words, { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(again).said, M.appsRenewView(again).err, M.appsRenewView(again).ready, again.hash], ["", words, true, "h2"]);
+  // The same end, and not due by the card: still no renewal.
+  const kept = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), card({ approval: approval({ id: "a2", ends: soon }) }), words, { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(kept).said, M.appsRenewView(kept).err], ["", words]);
+  // Renewed until it is stopped: no end is later than any.
+  const forever = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), card({ approval: approval({ id: "a2", term: "until_stopped", ends: "" }) }), words, { now: NOW });
+  assert.strictEqual(M.appsRenewView(forever).said, "The approval is renewed, until you stop it.");
+});
 
 test("the names are page globals, with no require", () => {
   const ctx = vm.createContext({});

@@ -411,12 +411,52 @@ test("turn on again: with its approval kept there is no trial to run; without it
   assert.strictEqual(M.appsEnConfirmBody(again, {}).run_trial, true);
 });
 
+test("a full-access box on screen and not ticked: the trial could only fail, so the press only turns the app on, and the note says why", () => {
+  const SRC = { name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false, ack_fp: "fp1" };
+  const st = fresh();
+  round(st, REPLY({ sources: [SRC] }));
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.confirmLabel, "Turn on");
+  assert.strictEqual(v.note, "It starts with a trial, and a trial needs that tick first. Nothing runs on its schedule until you run a trial and approve what it did.");
+  assert.ok(!("run_trial" in M.appsEnConfirmBody(st, {})));
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).term, "90d");
+  // Ticked, and asked again with the tick: the trial runs with the press.
+  M.appsEnTick(st, "prod-admin", true);
+  round(st, REPLY({ sources: [Object.assign({}, SRC, { acked: true })] }));
+  assert.strictEqual(M.appsEnView(st).confirmLabel, "Turn on and run a trial");
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).run_trial, true);
+  // Turned on again, unticked: the same, and its data is kept.
+  const again = fresh();
+  round(again, REPLY({ existing: true, enabled: false, keeps_approval: false, sources: [SRC] }));
+  assert.strictEqual(M.appsEnView(again).confirmLabel, "Turn on");
+  assert.ok(M.appsEnView(again).note.startsWith("It continues where it stopped: its data and history are kept. It starts with a trial, and a trial needs that tick first."));
+});
+
 test("a preview without power_digest (an older server): today's button, note and body", () => {
   const st = fresh();
   round(st, reply());
   const v = M.appsEnView(st);
   assert.deepStrictEqual([v.term, v.confirmLabel, v.note], [null, "Turn on", M.APPS_EN_TRIAL_NOTE]);
   assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1" });
+});
+
+test("a preview that could not read how the app signs in (an empty digest): the choice and the button stay, and the press gets the server's words", () => {
+  const st = fresh();
+  round(st, REPLY({ power_digest: "" }));
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.term.value, "90d");
+  assert.strictEqual(v.confirmLabel, "Turn on and run a trial");
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "", term: "90d", run_trial: true });
+});
+
+test("while the press is out the button says so, and cannot be pressed again", () => {
+  for (const [mode, label] of [["enable", "Turning on…"], ["reconfirm", "Confirming…"]]) {
+    const st = fresh({ mode });
+    round(st, REPLY());
+    st.posting = true;
+    const v = M.appsEnView(st);
+    assert.deepStrictEqual([v.confirmLabel, v.ready.ok], [label, false]);
+  }
 });
 
 test("turned on: the trial started, waits for a sign-in in the card, or did not start and says why", () => {
@@ -429,6 +469,8 @@ test("turned on: the trial started, waits for a sign-in in the card, or did not 
   assert.strictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "failed" } }, 2).err, "It is on, but its trial did not start");
   // No trial was asked for (an older server, or the approval was kept).
   assert.deepStrictEqual(M.appsEnResult(st, { app: {} }, 2), { started: false, wait: null, err: "" });
+  // The same press sent twice: the app is on from the first one, and nothing went wrong.
+  assert.deepStrictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "already_on", error: "words" } }, 2), { started: false, wait: null, err: "" });
 });
 
 // ---- settings ----------------------------------------------------------------------------------------------------------------------------

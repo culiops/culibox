@@ -31,7 +31,7 @@ function page(over) {
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; box.modals++; };
   dlg.close = () => { if (!dlg.open) return; dlg.open = false; dlg.dispatchEvent({ type: "close" }); };
-  const els = { "app-enable-modal": dlg, "appen-title": mk("span"), "appen-body": mk("div"), "appen-go": mk("button") };
+  const els = { "app-enable-modal": dlg, "appen-title": mk("span"), "appen-body": mk("div"), "appen-go": mk("button"), "appen-x": mk("button"), "appen-cancel": mk("button") };
   dom.getElementById = (id) => els[id] || null;
   dom.createElement = mk;
   dom.createTextNode = (t) => new Text(String(t));
@@ -48,7 +48,11 @@ function page(over) {
       return Promise.reject(new Error("unexpected " + p));
     },
     pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
+    // pfv-apps.js: the project on screen, its cards read again, and a refusal on the card of a dialog that is gone.
+    shown: "infra-prod", late: [],
     pfappReload: (name) => { box.reloads.push(name); },
+    pfappAgain: (name) => { if (box.shown === name) box.reloads.push(name); },
+    pfappLate: (project, app, msg) => { box.late.push([project, app, msg]); },
     openSettings: (tab, group) => { box.calls.push("openSettings:" + tab + (group ? ":" + group : "")); },
     pfvOnPage: () => true,
     pfvLeaveGuard: async () => true,
@@ -70,9 +74,9 @@ const answer = async (t, i, r) => { t.box.previews[i].res(r); await tick(); };
 const turnOn = async (t, r) => { t.box.hooks.enable("infra-prod", "cost-watch"); await tick(); if (r) await answer(t, 0, r); };
 const press = async (t) => { await go(t).onclick(); await tick(); };
 
-test("the dialog registers F2's Turn on and confirm hooks", () => {
+test("the dialog registers F2's Turn on, confirm and renew hooks", () => {
   const t = page();
-  assert.deepStrictEqual(Object.keys(t.box.hooks).sort(), ["confirm", "enable"]);
+  assert.deepStrictEqual(Object.keys(t.box.hooks).sort(), ["confirm", "enable", "renew"]);
 });
 
 test("Turn on: the dialog opens and asks the preview with no pick and no tick, from this page's session; Turn on waits for it", async () => {
@@ -471,6 +475,183 @@ test("Library: nothing is offered when the app is on in every project it fits, b
   assert.strictEqual(unread.run("pfappenLibraryOffer")(ENTRY), null);
   const other = page({ pfappCatalog: CAT });
   assert.strictEqual(other.run("pfappenLibraryOffer")({ name: "cost-watch", kind: "mcp", on_in: [] }), null);
+});
+
+// ---- how long, and renew ------------------------------------------------------------------------------------------------------------------
+
+const radios = (t) => body(t).all("input", []).filter((n) => n.type === "radio");
+const pickTerm = (t, v) => { for (const r of radios(t)) r.checked = r.value === v; const r = radios(t).find((x) => x.value === v); r.onchange({ target: r }); };
+
+test("Turn on: 90 days is preselected; the press posts the term, the digest and the trial, and its answer goes to the card", async () => {
+  const told = [];
+  const t = page({ pfappTurnedOn: (st, r) => { told.push([st.project, st.app, r]); } });
+  await turnOn(t, reply({ power_digest: "pd-1", approved: false }));
+  assert.deepStrictEqual(radios(t).map((r) => [r.value, r.checked]), [["90d", true], ["until_stopped", false]]);
+  assert.strictEqual(byCls(body(t), "appen-term")[0].all("legend", [])[0].textContent, "Allow this for");
+  assert.strictEqual(go(t).textContent, "Turn on and run a trial");
+  pickTerm(t, "until_stopped");
+  const done = go(t).onclick();
+  assert.strictEqual(go(t).textContent, "Turning on…");
+  assert.strictEqual(go(t).disabled, true);
+  assert.strictEqual(go(t).getAttribute("aria-busy"), "true");
+  assert.ok(radios(t).every((r) => r.disabled), "the choice that was posted is the one on screen");
+  await done;
+  await tick();
+  assert.deepStrictEqual(t.box.posts.map((p) => p.body), [{ picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "pd-1", term: "until_stopped", run_trial: true }]);
+  assert.strictEqual(t.dlg.open, false);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(told)), [["infra-prod", "cost-watch", { app: {} }]]);
+});
+
+test("a refusal of Turn on stays in the dialog, and the cards behind it are read again", async () => {
+  const t = page({ postFail: apiErr("This app is already on in this project", 409, "already_on") });
+  await turnOn(t, reply({ power_digest: "pd-1" }));
+  await press(t);
+  assert.strictEqual(t.dlg.open, true);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), ["This app is already on in this project"]);
+  assert.deepStrictEqual(t.box.reloads, ["infra-prod"]);
+});
+
+const ENDING = (over) => Object.assign({
+  app: "cost-watch", project: "infra-prod", state: "ended", state_text: "x", needs_hash: "nh-1", problems: [],
+  approval: { id: "a", state: "ended", term: "90d", ends: "2026-12-20T07:00:00+07:00", renew: true, power_digest: "pd-1", hosts: [], paid: [],
+    targets: [{ provider: "aws", connection: "sandbox", account: "123456789012", narrowed_by: "per_task", actions: ["ce:GetTags"] }] },
+}, over);
+// The renew POST and the read of the app after a refusal, answered by the test.
+const renewPage = (over) => {
+  const t = page(Object.assign({ renews: [], renewFail: null, now: ENDING(), pfappSeeBox: (see) => { const n = t.dom.createElement("div"); n.className = "appsee"; n.textContent = see.groups.map((g) => g.items.join(",")).join(";"); return n; } }, over));
+  t.box.api = async (p, opt) => {
+    if (/\/renew$/.test(p)) { t.box.renews.push([p, JSON.parse(opt.body)]); if (t.box.renewFail) throw t.box.renewFail; return { app: {} }; }
+    if (p === "/api/projects/infra-prod/apps/cost-watch") return { app: t.box.now };
+    throw new Error("unexpected " + p);
+  };
+  return t;
+};
+
+test("Renew: the same list and the same choice; one press posts the hash and digest of that card, then says it is done", async () => {
+  const t = renewPage();
+  let done = 0;
+  t.box.hooks.renew(ENDING(), () => { done++; });
+  assert.strictEqual(t.dlg.open, true);
+  assert.strictEqual(t.els["appen-title"].textContent, "Renew cost-watch in infra-prod");
+  assert.deepStrictEqual(texts(body(t), "appsee"), ["ce:GetTags"]);
+  assert.deepStrictEqual(radios(t).map((r) => [r.value, r.checked]), [["90d", true], ["until_stopped", false]]);
+  const first = go(t).onclick();
+  assert.strictEqual(go(t).textContent, "Renewing…");
+  go(t).onclick();
+  await first;
+  await tick();
+  assert.deepStrictEqual(t.box.renews, [["/api/projects/infra-prod/apps/cost-watch/renew", { needs_hash: "nh-1", power_digest: "pd-1", term: "90d" }]]);
+  assert.strictEqual(t.dlg.open, false);
+  assert.deepStrictEqual(t.box.reloads, ["infra-prod"]);
+  assert.strictEqual(done, 1);
+});
+
+test("Renew refused because it changed: the words, the list as it is now, the choice kept, and the next press posts the new hash", async () => {
+  const t = renewPage({ renewFail: apiErr("What this app needs changed since you looked: look again", 409, "needs_changed") });
+  const now = ENDING({ needs_hash: "nh-2" });
+  now.approval.power_digest = "pd-2";
+  now.approval.targets[0].actions = ["ce:GetTags", "ce:GetCostAndUsage"];
+  t.box.now = now;
+  t.box.hooks.renew(ENDING());
+  pickTerm(t, "until_stopped");
+  await press(t);
+  assert.strictEqual(t.dlg.open, true);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), ["What this app needs changed since you looked: look again"]);
+  assert.deepStrictEqual(texts(body(t), "appsee"), ["ce:GetTags,ce:GetCostAndUsage"]);
+  t.box.renewFail = null;
+  await press(t);
+  assert.deepStrictEqual(t.box.renews[1][1], { needs_hash: "nh-2", power_digest: "pd-2", term: "until_stopped" });
+});
+
+test("Renew refused and the app cannot be renewed any more: the words stay and there is nothing left to press", async () => {
+  const t = renewPage({ renewFail: apiErr("This app is paused", 409, "paused"), now: ENDING({ state: "paused", paused: "failing" }) });
+  t.box.hooks.renew(ENDING());
+  await press(t);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), ["This app is paused"]);
+  assert.strictEqual(go(t).disabled, true);
+  await press(t);
+  assert.strictEqual(t.box.renews.length, 1);
+});
+
+test("a dialog opened for Turn on after a renewal is the Turn on dialog again", async () => {
+  const t = renewPage();
+  t.box.hooks.renew(ENDING());
+  t.dlg.close();
+  t.box.api = (p, opt) => new Promise((res) => t.box.previews.push({ path: p, opt, res }));
+  await turnOn(t);
+  assert.strictEqual(t.els["appen-title"].textContent, "Turn on cost-watch in infra-prod");
+  assert.strictEqual(byCls(body(t), "appsee").length, 0);
+});
+
+// The dialog while a press is out. A press waits for its answer here: Esc, the x and Cancel are held, as in the Delete dialog.
+const heldEnable = async (t) => {
+  let done;
+  await turnOn(t, reply({ power_digest: "pd-1" }));
+  t.box.api = () => new Promise((res, rej) => { done = { res, rej }; });
+  const out = go(t).onclick();
+  await tick();
+  return { out, done };
+};
+const esc = (t) => { const e = { type: "cancel", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; t.dlg.dispatchEvent(e); return e.defaultPrevented; };
+
+test("while Turn on is out the dialog cannot be closed; it can again after the answer", async () => {
+  const t = page();
+  await turnOn(t, reply({ power_digest: "pd-1" }));
+  assert.strictEqual(esc(t), false);
+  t.dlg.close();
+  const { out, done } = await heldEnable(Object.assign(t, { again: t.box.previews.splice(0) }));
+  assert.strictEqual(esc(t), true);
+  assert.deepStrictEqual([t.els["appen-x"].disabled, t.els["appen-cancel"].disabled], [true, true]);
+  done.rej(apiErr("This app is already on in this project", 409, "already_on"));
+  await out;
+  assert.strictEqual(esc(t), false);
+  assert.deepStrictEqual([t.els["appen-x"].disabled, t.els["appen-cancel"].disabled], [false, false]);
+});
+
+test("a dialog closed anyway while its press is out: another project on screen is left as it is, and a refusal goes to the app's card", async () => {
+  const t = page();
+  const { out, done } = await heldEnable(t);
+  t.dlg.close();
+  t.box.shown = "infra-b";
+  done.rej(apiErr("This app is already on in this project", 409, "already_on"));
+  await out;
+  assert.deepStrictEqual(t.box.reloads, []);
+  assert.deepStrictEqual(t.box.late, [["infra-prod", "cost-watch", "This app is already on in this project"]]);
+});
+
+test("while Renew is out the dialog cannot be closed; its answer never reads the cards of another project", async () => {
+  const t = renewPage();
+  const real = t.box.api;
+  let go1;
+  t.box.api = (p, opt) => (/\/renew$/.test(p) ? new Promise((res) => { go1 = res; }) : real(p, opt));
+  t.box.hooks.renew(ENDING());
+  const out = go(t).onclick();
+  await tick();
+  assert.strictEqual(esc(t), true);
+  t.dlg.close();
+  t.box.shown = "infra-b";
+  go1({ app: {} });
+  await out;
+  assert.deepStrictEqual(t.box.reloads, []);
+});
+
+test("Renew refused: the page it was opened from reads its card again too", async () => {
+  const t = renewPage({ renewFail: apiErr("This app is paused", 409, "paused"), now: ENDING({ state: "paused", paused: "failing" }) });
+  let read = 0;
+  t.box.hooks.renew(ENDING(), () => { read++; });
+  await press(t);
+  assert.strictEqual(read, 1);
+});
+
+test("Renew whose answer was lost: a new approval on the card is told as renewed", async () => {
+  const now = ENDING({ state: "approved" });
+  Object.assign(now.approval, { id: "b", state: "approved", ends: "2027-03-24T07:00:00+07:00", renew: false });
+  const t = renewPage({ renewFail: new Error("Failed to fetch"), now });
+  t.box.hooks.renew(ENDING());
+  await press(t);
+  assert.deepStrictEqual(texts(body(t), "appen-said"), ["The approval is renewed, until 24 Mar 2027."]);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), []);
+  assert.strictEqual(go(t).disabled, true);
 });
 
 // ---- the page ------------------------------------------------------------------------------------------------------------------------------
