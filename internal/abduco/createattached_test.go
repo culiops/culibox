@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,8 +207,19 @@ func TestCreateAttachedLosesAndDoublesNothing(t *testing.T) {
 		fmt.Fprintf(&want, "line %d\r\n", i)
 	}
 	want.WriteString("END\r\n")
-	if s.got != want.String() {
-		t.Fatalf("got %d bytes, want %d; starts %q", len(s.got), want.Len(), s.got[:min(len(s.got), 80)])
+	got := s.got
+	if runtime.GOOS == "darwin" {
+		// The kernel writes a line end's "\r" again when its queue was full right after
+		// it (ttyoutput in xnu's bsd/kern/tty.c), before any byte reaches abduco.
+		got = regexp.MustCompile(`\r+\n`).ReplaceAllLiteralString(got, "\r\n")
+	}
+	if w := want.String(); got != w {
+		i := 0
+		for i < min(len(got), len(w)) && got[i] == w[i] {
+			i++
+		}
+		from := max(i-40, 0)
+		t.Fatalf("got %d bytes, want %d; they part at byte %d: %q, want %q", len(got), len(w), i, got[from:min(len(got), i+40)], w[from:min(len(w), i+40)])
 	}
 }
 
