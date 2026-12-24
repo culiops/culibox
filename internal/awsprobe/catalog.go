@@ -315,9 +315,11 @@ func MintingScreen(residual []string) (mustDeny []string, unknown []string) {
 var ReviewedUnlisted = map[string]string{
 	// The quotes are from the AWS STS API reference, GetScopedCredentials (read
 	// 2026-12-24): the Policy and DurationSeconds parameters and the
-	// InsufficientSessionLifetime error.
+	// InsufficientSessionLifetime error. The last is from the IAM User Guide,
+	// "Permissions for GetScopedCredentials", on revoking (read the same day).
 	"sts:getscopedcredentials": "the result has at most the caller's permissions and time: \"You cannot use this scope down policy to grant more permissions than the calling session already has\"; " +
-		"without a duration it \"will inherit the calling session's expiration time\"; and it \"cannot extend a session beyond its original expiration\"",
+		"without a duration it \"will inherit the calling session's expiration time\"; and it \"cannot extend a session beyond its original expiration\"; " +
+		"and the result inherits aws:TokenIssueTime, so revoking the parent session ends it too: \"You can revoke scoped down credentials together with the parent session since they share the same creation time\"",
 }
 
 // HarmlessMinting lists screened actions reviewed as safe to leave allowed

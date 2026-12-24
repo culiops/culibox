@@ -23,6 +23,7 @@ import (
 
 // Scoper narrows a credential: the result keeps the caller's identity, may do
 // only what both the caller and policy allow, and ends no later than the caller.
+// Its Principal is the ARN AWS gave for it, for the broker to compare.
 // note is a short description AWS writes to CloudTrail. An error means there is
 // no narrowed credential; the caller's own must not be used in its place.
 type Scoper interface {
@@ -32,9 +33,10 @@ type Scoper interface {
 // SetScoper installs the Scoper; call it before the broker serves.
 func (b *Broker) SetScoper(s Scoper) { b.scoper = s }
 
-// ErrScopeNotAllowed: AWS refused the call itself, because the permission set
-// does not allow sts:GetScopedCredentials.
-var ErrScopeNotAllowed = errors.New("the permission set does not allow sts:GetScopedCredentials")
+// ErrScopeNotAllowed: AWS answered the call with AccessDenied. Most often the
+// permission set does not allow sts:GetScopedCredentials, but an organisation
+// policy that denies it and a session that was revoked get the same answer.
+var ErrScopeNotAllowed = errors.New("AWS refused sts:GetScopedCredentials (the permission set, or a policy above it, does not allow it)")
 
 // Codes of a narrowing that failed on this side.
 const (
@@ -45,9 +47,14 @@ const (
 // Limits of sts:GetScopedCredentials (AWS STS API reference).
 const (
 	maxScopePolicyChars = 2048
+	maxScopePolicyChar  = '\u00FF'
 	minScopeNoteChars   = 2
 	maxScopeNoteChars   = 256
 )
+
+// scopeClockSkew is how far past the time asked for an answer may end, for a
+// host clock that is behind AWS's.
+const scopeClockSkew = 5 * time.Minute
 
 // STSScoper narrows with sts:GetScopedCredentials, on the region's own STS
 // endpoint: the global one does not have the call. It asks for credTTL, and AWS
@@ -81,7 +88,10 @@ func (STSScoper) Scope(ctx context.Context, c Creds, region, policy, note string
 		got = Creds{AccessKeyID: aws.ToString(k.AccessKeyId), SecretAccessKey: aws.ToString(k.SecretAccessKey),
 			SessionToken: aws.ToString(k.SessionToken), Expiration: aws.ToTime(k.Expiration)}
 	}
-	if why := scopeAnswerRefusal(got, c); why != "" {
+	if out.SessionInfo != nil {
+		got.Principal = aws.ToString(out.SessionInfo.Arn)
+	}
+	if why := scopeAnswerRefusal(got, c, aws.ToInt32(out.ScopedPoliciesCount), time.Now()); why != "" {
 		return Creds{}, &MintError{Code: codeScopeAnswer, Detail: "GetScopedCredentials returned " + why}
 	}
 	return got, nil
@@ -96,6 +106,8 @@ func scopeInputRefusal(c Creds, region, policy string) string {
 		return "no policy to narrow the credentials with"
 	case n > maxScopePolicyChars:
 		return fmt.Sprintf("the policy has %d characters, AWS takes at most %d", n, maxScopePolicyChars)
+	case strings.ContainsFunc(policy, func(r rune) bool { return r > maxScopePolicyChar }):
+		return "the policy has a character AWS does not take (above U+00FF)"
 	}
 	if err := awsscope.ValidRegion(region); err != nil {
 		return err.Error()
@@ -106,18 +118,29 @@ func scopeInputRefusal(c Creds, region, policy string) string {
 	return ""
 }
 
-// scopeAnswerRefusal says why got is not a credential narrowed from caller
-// ("" when it is one).
-func scopeAnswerRefusal(got, caller Creds) string {
+// scopeAnswerRefusal says why got does not show that it was narrowed from caller
+// ("" when it does). policies is how many scope-down policies AWS says apply to
+// it, 0 when AWS did not say.
+func scopeAnswerRefusal(got, caller Creds, policies int32, now time.Time) string {
 	switch {
 	case got.AccessKeyID == "" || got.SecretAccessKey == "":
 		return "incomplete credentials"
 	case got.SessionToken == "":
 		return "credentials without a session token"
+	case got.AccessKeyID == caller.AccessKeyID || got.SecretAccessKey == caller.SecretAccessKey || got.SessionToken == caller.SessionToken:
+		return "the caller's own key or token"
+	case policies < 1:
+		return "credentials that no policy narrows"
+	case got.Principal == "":
+		return "credentials without saying whose they are"
 	case got.Expiration.IsZero():
 		return "credentials without an expiry"
+	case !got.Expiration.After(now):
+		return "credentials that have already ended"
 	case got.Expiration.After(caller.Expiration):
 		return "credentials that end after the ones they were made from"
+	case got.Expiration.After(now.Add(credTTL + scopeClockSkew)):
+		return "credentials that last longer than asked"
 	}
 	return ""
 }

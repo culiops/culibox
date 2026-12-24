@@ -76,6 +76,10 @@ type Lookup func(id string) (SessionView, bool)
 type Creds struct {
 	AccessKeyID, SecretAccessKey, SessionToken string
 	Expiration                                 time.Time
+	// Principal is the ARN of the session these credentials act as, when the
+	// call that made them said so (STSScoper), else "". It can name the person's
+	// sign-in, so it stays on the host: never in a reply to a box.
+	Principal string `json:"-"`
 }
 
 // MintInput is one mint. Mode "" is AssumeRole into RoleARN with Policy for
