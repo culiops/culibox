@@ -3,6 +3,7 @@ package abduco
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -125,6 +126,40 @@ func swept(t *testing.T, a *Adapter, m machine) []int {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the sweep blocks, and CuliBox's start with it")
 		return nil
+	}
+}
+
+// A create that failed ends what it started and nothing that only names the same
+// pidfile: another user's process, or one of another CuliBox.
+func TestDiscardEndsOnlyThisAdaptersProcesses(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil func(p *fakeProc)
+		want  bool
+	}{
+		"its own":                    {func(*fakeProc) {}, true},
+		"another user's":             {func(p *fakeProc) { p.uid++ }, false},
+		"of another socket folder":   {func(p *fakeProc) { p.env = []string{"ABDUCO_SOCKET_DIR=/elsewhere"} }, false},
+		"with another session's id":  {func(p *fakeProc) { p.argv = creatorArgv("sh-2", "/elsewhere/sh-2.pid") }, false},
+		"with nothing in common yet": {func(p *fakeProc) { p.argv = []string{"bash"} }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, m := shellMachine(t)
+			_ = os.Remove(a.pidfile("sh-1")) // the server came up without one
+			c.spoil(m[srvPid])
+			m[clientPid].argv = []string{"gone"}
+			cmd := exec.Command("true")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Create(filepath.Join(t.TempDir(), "pty"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.discard("sh-1", cmd, f, strings.NewReader(""))
+			if m[srvPid].killed != c.want || m[clientPid].killed {
+				t.Errorf("server killed %v, want %v; other process killed %v", m[srvPid].killed, c.want, m[clientPid].killed)
+			}
+		})
 	}
 }
 

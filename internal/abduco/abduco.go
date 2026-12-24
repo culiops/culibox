@@ -232,6 +232,9 @@ func (a *Adapter) discard(id string, cmd *exec.Cmd, f *os.File, out io.Reader) s
 			if argv, err := a.procs.args(pid); err != nil || creatorPidfile(argv) != a.pidfile(id) {
 				continue
 			}
+			if !a.ownsClient(pid) {
+				continue
+			}
 			clean = 0
 			for _, p := range pids {
 				if p > 1 && a.ppidOf(p) == pid {
@@ -571,6 +574,16 @@ func inSocketDir(env []string, socketDir string) bool {
 	return slices.Contains(env, "ABDUCO_SOCKET_DIR="+socketDir)
 }
 
+// ownsClient reports whether pid is this user's and runs with this adapter's socket
+// folder. It is asked before a process found in the table is signalled.
+func (a *Adapter) ownsClient(pid int) bool {
+	if owner, err := a.procs.uid(pid); err != nil || owner != os.Geteuid() {
+		return false
+	}
+	env, err := a.procs.env(pid)
+	return err == nil && inSocketDir(env, a.SocketDir)
+}
+
 // SweepOrphanAttachers kills abduco attach clients left behind by a previous
 // daemon for THIS socket dir, and returns how many it killed.
 //
@@ -584,7 +597,7 @@ func (a *Adapter) SweepOrphanAttachers() int {
 	if err != nil {
 		return 0
 	}
-	self, uid := os.Getpid(), os.Geteuid()
+	self := os.Getpid()
 	killed := 0
 	for _, pid := range pids {
 		if pid <= 1 || pid == self {
@@ -594,11 +607,7 @@ func (a *Adapter) SweepOrphanAttachers() int {
 		if err != nil || !(attachArgv(argv) || creatorPidfile(argv) != "") {
 			continue // argv first: env is read only for abduco's
 		}
-		if owner, err := a.procs.uid(pid); err != nil || owner != uid {
-			continue
-		}
-		env, err := a.procs.env(pid)
-		if err != nil || !inSocketDir(env, a.SocketDir) {
+		if !a.ownsClient(pid) {
 			continue
 		}
 		// Last, because it reads a file whose name comes from that argv.
