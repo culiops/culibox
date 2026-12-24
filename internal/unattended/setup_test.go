@@ -1313,6 +1313,9 @@ func TestNoTestUsesTheKeychain(t *testing.T) {
 				t.Fatal(err)
 			}
 			n++
+			if strings.HasPrefix(string(b), "//go:build awslive\n") {
+				continue // never built with the tests: a person runs it, for a setup of their own
+			}
 			if strings.Contains(string(b), name) && filepath.Base(f) != "keys_other_test.go" || strings.Contains(string(b), "run"+"Security") {
 				t.Errorf("%s uses the platform's keys: take NewFileKeys, or the fake Keychain", f)
 			}
