@@ -201,6 +201,9 @@ func (g *appsRig) trialRun(in store.Instance, state, class string, rows map[stri
 	if state == store.StateRunning {
 		run.EndedAt = time.Time{}
 	}
+	if q, err := g.st.LatestRequest(in.ID); err == nil {
+		run.RequestID = q.ID // as its claim does
+	}
 	if err := g.st.InsertRun(run); err != nil {
 		g.t.Fatal(err)
 	}
