@@ -759,8 +759,11 @@ func TestAppsRunOwnership(t *testing.T) {
 		t.Fatalf("own run: %d %s", w.Code, w.Body)
 	}
 	// Paths that are not a run id or not this layout are not found.
-	for _, p := range []string{"/runs/../../other/apps/fixture", "/runs/" + mine.ID + "/state.db", "/runs/" + mine.ID + "/x/report.md",
-		"/runs/" + strings.ToUpper(mine.ID), "/nope"} {
+	paths := []string{"/runs/../../other/apps/fixture", "/runs/" + mine.ID + "/state.db", "/runs/" + mine.ID + "/x/report.md", "/nope"}
+	if up := strings.ToUpper(mine.ID); up != mine.ID { // the same id when it happens to have no letter
+		paths = append(paths, "/runs/"+up)
+	}
+	for _, p := range paths {
 		if w := g.call("GET", "/api/projects/proj/apps/fixture"+p, ""); w.Code != 404 {
 			t.Errorf("%s: %d", p, w.Code)
 		}
