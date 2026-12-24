@@ -698,6 +698,10 @@ func TestStateLost(t *testing.T) {
 				t.Errorf("trust needed %v, %q", yes, why)
 			}
 
+			// A new setup would hide that the apps do not run.
+			if _, err := g.s.Start("sandbox", "web"); err == nil || !strings.Contains(err.Error(), "press Turn off first") || len(g.secrets()) != keys {
+				t.Errorf("set up over a lost one: %v; %d keys of %d", err, len(g.secrets()), keys)
+			}
 			err = g.s.TurnOff("sandbox", "web")
 			rows := g.rows(ActionOff)
 			last := rows[len(rows)-1].detail
