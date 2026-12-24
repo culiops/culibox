@@ -28,9 +28,11 @@ func ValidAllowAction(a string) error {
 	return nil
 }
 
-// IdentityRule says, in plain words, what IdentityActionAllowed refuses. The
-// app manifest check and the broker word their refusal with it.
-const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions, none that hands out a credential, token or secret), and in sts only sts:GetCallerIdentity and sts:GetAccessKeyInfo: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
+// IdentityRule says, in plain words, what an app step may have in identity
+// services. The app manifest check and the broker word their refusal with it.
+// It promises less of sts than IdentityActionAllowed lets through:
+// sts:GetAccessKeyInfo passes there, and awsprobe.AppRead refuses it.
+const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions, none that hands out a credential, token or secret), and in sts only sts:GetCallerIdentity: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
 
 // identityServices are the IAM action prefixes of the services that hold
 // identities, credentials and permissions (sso-oauth is IAM Identity Center

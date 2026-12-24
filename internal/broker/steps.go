@@ -99,8 +99,9 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
 // exact actions, a TTL), an action the identity class rule refuses
-// (awsscope.IdentityActionAllowed), an assume_role connection whose allow-list
-// policy cannot be built (too large, a bad s3_read entry), and an id that is live.
+// (awsscope.IdentityActionAllowed) or that is no harmless read
+// (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
+// be built (too large, a bad s3_read entry), and an id that is live.
 func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if !stepIDRe.MatchString(g.ID) {
 		return "", fmt.Errorf("broker: %q is not a step principal id", g.ID)
@@ -137,6 +138,9 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 			// on every manifest having passed it.
 			if !awsscope.IdentityActionAllowed(a) {
 				return "", fmt.Errorf("broker: step connection %q: %q is refused: %s", c.Name, a, awsscope.IdentityRule)
+			}
+			if err := awsprobe.AppRead(a); err != nil {
+				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 			}
 		}
 		if !c.SSODirect() {

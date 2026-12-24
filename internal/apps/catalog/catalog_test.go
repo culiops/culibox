@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/awsprobe"
 )
 
 func TestCatalogShips1cost(t *testing.T) {
@@ -38,6 +39,31 @@ func TestCatalogShips1cost(t *testing.T) {
 	// Its agent step's schema is in the agent's dialect: Validate reads it.
 	if err := manifest.Validate(a.Manifest, a.Files()); err != nil {
 		t.Fatalf("1cost does not validate: %v", err)
+	}
+}
+
+// Every AWS action of every app CuliBox ships passes the read check.
+func TestShippedAppsPass(t *testing.T) {
+	apps, err := Default().List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, a := range apps {
+		for name, src := range a.Manifest.Sources {
+			if src.AWS == nil {
+				continue
+			}
+			for _, act := range src.AWS.Actions {
+				n++
+				if err := awsprobe.AppRead(act); err != nil {
+					t.Errorf("%s, source %s: %v", a.Name, name, err)
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no shipped app lists an AWS action, so nothing was checked")
 	}
 }
 
