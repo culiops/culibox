@@ -171,7 +171,7 @@ function unattSetups(reply) {
   const items = unattObjs(r.setups).filter((s) => unattStr(s.id) !== "").map((s) => {
     const connection = unattStr(s.connection);
     return {
-      id: s.id, connection, title: "Running without a sign-in: " + (connection || "a damaged setup"), text: unattStr(s.text),
+      id: s.id, connection, title: connection || "A damaged setup", text: unattStr(s.text),
       where: unattStr(s.account) ? "Account " + s.account + (unattStr(s.region) ? ", " + s.region : "") : "", anchor: unattStr(s.anchor_arn),
     };
   });

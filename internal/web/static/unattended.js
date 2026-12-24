@@ -242,7 +242,12 @@ async function unattSend(st, id) {
     read = unattRefused(st, e) === "read";
     if (!read && id !== "check") unattKeep(st.connection, st.view);
   }
-  if (st === unattSt) unattPaint();
+  if (st === unattSt) {
+    unattPaint();
+    // On a phone what a check found is below the part that shows.
+    const found = id !== "off" ? document.getElementById("unatt-body").querySelector(".unatt-steps") : null;
+    if (found) found.scrollIntoView({ block: "start" });
+  }
   if (read) await unattReadInto(st);
 }
 
@@ -350,11 +355,11 @@ function unattKids(st, v) {
   for (const n of v.notes) p("unatt-note", n);
   for (const u of v.unpinned) kids.push(unattUnpinnedNode(st, u));
   if (v.err) p("dlg-err", v.err).setAttribute("role", "alert");
-  p("unatt-always muted", v.always);
   return kids;
 }
 
-// unattFoot: Turn off by itself on the left; the state's own presses on the right. A press that waits for something says what under the body.
+// unattFoot: Turn off by itself on the left; the state's own presses on the right. A press that waits for something says what in the body's
+// last line.
 function unattFoot(st, v) {
   const foot = [];
   const mk = (b) => {
@@ -387,6 +392,7 @@ function unattPaint() {
   if (shown && shown.open === true && d.querySelector("details")) d.querySelector("details").open = true;
   const why = v.buttons.map((b) => b.why).filter(Boolean)[0];
   if (why) document.getElementById("unatt-body").append(unattMk("p", "unatt-why muted t-sm", why + "."));
+  document.getElementById("unatt-always").textContent = v.always;
   document.getElementById("unatt-foot").replaceChildren(...unattFoot(st, v));
   const again = key ? d.querySelector('[data-k="' + key + '"]') : null;
   if (again && again.disabled) st.kept = key;

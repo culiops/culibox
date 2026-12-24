@@ -217,8 +217,8 @@ test("a damaged setup and one whose connection is gone are listed with their own
     { id: "0b0b0b0b", damaged: true, text: "It cannot be read." }, null, { text: "no id" }] });
   assert.strictEqual(v.error, "A part cannot be read.");
   assert.deepStrictEqual(v.items, [
-    { id: "0a0a0a0a", connection: "old", title: "Running without a sign-in: old", text: "The connection old was removed.", where: "Account 123456789012, eu-west-1", anchor: "arn:aws:rolesanywhere:x" },
-    { id: "0b0b0b0b", connection: "", title: "Running without a sign-in: a damaged setup", text: "It cannot be read.", where: "", anchor: "" },
+    { id: "0a0a0a0a", connection: "old", title: "old", text: "The connection old was removed.", where: "Account 123456789012, eu-west-1", anchor: "arn:aws:rolesanywhere:x" },
+    { id: "0b0b0b0b", connection: "", title: "A damaged setup", text: "It cannot be read.", where: "", anchor: "" },
   ]);
   assert.strictEqual(U.unattSetups({ setups: [] }), null);
   assert.strictEqual(U.unattSetups(null), null);
@@ -296,18 +296,22 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 // One page: the two scripts as the browser runs them, the dialog's elements, and an api that the test answers: box.answer(method, path, body).
 function page(over) {
   const dom = { activeElement: null };
-  const mk = (tag) => new EvNode(tag, dom);
+  const mk = (tag) => {
+    const n = new EvNode(tag, dom);
+    n.scrollIntoView = () => box.scrolled.push(n.className);
+    return n;
+  };
   const dlg = mk("dialog");
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; };
   dlg.close = () => { if (dlg.open) { dlg.open = false; dlg.dispatchEvent({ type: "close" }); } };
-  const els = { "unatt-modal": dlg, "unatt-title": mk("span"), "unatt-x": mk("button"), "unatt-body": mk("div"), "unatt-foot": mk("div"), "creds-body": mk("div") };
-  dlg.append(els["unatt-title"], els["unatt-x"], els["unatt-body"], els["unatt-foot"]);
+  const els = { "unatt-modal": dlg, "unatt-title": mk("span"), "unatt-x": mk("button"), "unatt-body": mk("div"), "unatt-always": mk("p"), "unatt-foot": mk("div"), "creds-body": mk("div") };
+  dlg.append(els["unatt-title"], els["unatt-x"], els["unatt-body"], els["unatt-always"], els["unatt-foot"]);
   Object.assign(dom, { getElementById: (id) => els[id] || null, createElement: mk, createTextNode: (t) => new Text(String(t)) });
   // A string that is appended is a text node, as in a browser.
   const add = EvNode.prototype.append;
   dom.createElement = (t) => { const n = mk(t); n.append = (...cs) => add.apply(n, cs.map((c) => (typeof c === "string" ? new Text(c) : c))); return n; };
-  const box = Object.assign({
+  const box = Object.assign({ scrolled: [],
     document: dom, Promise, JSON, Map, Set, Object, Array, String, console, encodeURIComponent, setTimeout: () => 0,
     calls: [], asked: [], say: true, copied: [], blobs: [], paints: 0, credPaints: 0, confirmOpen: false, credView: { aws: [] },
     api: async (p, opt) => { const m = (opt && opt.method) || "GET"; const b = opt && opt.body ? JSON.parse(opt.body) : undefined; box.calls.push([m, p, b, opt]); return box.answer(m, p, b); },
@@ -336,7 +340,7 @@ test("the dialog reads the state from this page's session and draws it: apps, fi
   assert.deepStrictEqual(texts(t.body, ".unatt-next"), ["Apply this file once in account 123456789012, then press Check."]);
   assert.deepStrictEqual(texts(t.body, ".unatt-app"), ["1cost in web"]);
   assert.deepStrictEqual(texts(t.body, ".unatt-reads"), ["ce:GetCostAndUsage, ce:GetTags"]);
-  assert.deepStrictEqual(texts(t.body, ".unatt-always"), [ALWAYS]);
+  assert.strictEqual(t.els["unatt-always"].textContent, ALWAYS, "outside the part that scrolls");
   assert.deepStrictEqual(texts(t.foot, "button"), ["Turn off", "Check"]);
   assert.strictEqual(all(t.body, ".unatt-paste").length, 0);
 });
@@ -358,6 +362,7 @@ test("Check draws what it found; Turn on waits for every tick, posts what was on
   await press(t, "Check");
   assert.deepStrictEqual(posts(t), [["/api/unattended/sandbox/check", { output: "" }]]);
   assert.deepStrictEqual(all(t.body, ".unatt-steps")[0].children.map((li) => li.className), ["is-ok", "is-ok"]);
+  assert.deepStrictEqual(t.box.scrolled, ["unatt-steps t-sm"], "what was found is brought into view");
   assert.deepStrictEqual(texts(t.body, ".unatt-note"), ["The file allows a write window on another connection."]);
   const on1 = [...all(t.foot, "button")].find((b) => b.textContent === "Turn on");
   assert.strictEqual(on1.disabled, true);
@@ -486,7 +491,7 @@ test("Credentials: each connection is asked, the setups that none shows too, and
   const row = t.run("unattRowNode")("prod");
   assert.deepStrictEqual(texts(row, "button"), ["Manage", "Turn off"]);
   const node = t.run("unattSetupsNode")();
-  assert.deepStrictEqual(texts(node, ".unatt-setup-title"), ["Running without a sign-in: old"]);
+  assert.deepStrictEqual(texts(node, ".unatt-setup-title"), ["old"]);
   assert.deepStrictEqual(texts(node, ".unatt-arn"), ["arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/x"]);
   // Its own Turn off, by its id; the answer is the list that is left.
   t.box.answer = () => ({ setups: [] });
@@ -533,7 +538,7 @@ test("index.html has the dialog and loads the two scripts before credentials.js 
   const html = read("index.html");
   const at = html.indexOf('<dialog id="unatt-modal"');
   const d = html.slice(at, html.indexOf("</dialog>", at));
-  for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
+  for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-always"', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
   assert.ok(html.indexOf('src="/unattended.js"') > html.indexOf('src="/unattmodel.js"') && html.indexOf('src="/unattmodel.js"') > 0);
   assert.deepStrictEqual(plain(Object.keys(U)).includes("unattDialog"), true);
 });
