@@ -110,6 +110,9 @@ func equalAWS(a, b StepAWS) bool {
 func TestCodeStepSSODirectIsNotNarrowed(t *testing.T) {
 	r := newRig(t)
 	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if row := r.stepRow("collect"); !row.NotNarrowed { // what is left when CuliBox stops now
+			t.Errorf("while it runs %+v, want not narrowed", row)
+		}
 		writeDB(t, f.Dir()+"/state/state.db", "collect")
 		return stepbox.Result{}, nil
 	}
@@ -122,14 +125,14 @@ func TestCodeStepSSODirectIsNotNarrowed(t *testing.T) {
 	if row := r.stepRow("collect"); !row.NotNarrowed {
 		t.Fatalf("step row %+v, want not narrowed", row)
 	}
-	// A step that never ran keeps the flag too: the row says what it was granted.
+	// A step that never ran got nothing, and the row says what it got.
 	r2 := newNoEgressRig(t)
 	r2.exec.broker = r2.br
 	cs2 := r2.cs("collect")
 	cs2.AWS = cs.AWS
 	r2.runCS(cs2)
-	if row := r2.stepRow("collect"); !row.NotNarrowed {
-		t.Fatalf("refused step row %+v, want not narrowed", row)
+	if row := r2.stepRow("collect"); row.NotNarrowed {
+		t.Fatalf("refused step row %+v, want nothing said to be not narrowed", row)
 	}
 }
 
@@ -157,7 +160,7 @@ func TestAWSStepRefusedWithoutBroker(t *testing.T) {
 	for name, edit := range map[string]func(r *rig){
 		"no broker":      func(r *rig) { r.exec.broker = nil },
 		"grant refused":  func(r *rig) { r.br.accessErr = errors.New("broker: step connection \"main\": policy too large") },
-		"typed nil seam": func(r *rig) { r.exec.broker = NewServiceBroker(broker.Hooks{}, nil) },
+		"typed nil seam": func(r *rig) { r.exec.broker = NewServiceBroker(broker.Hooks{}, nil, false) },
 	} {
 		r := newRig(t)
 		edit(r)
@@ -272,7 +275,7 @@ func TestRunGivesOnlyTheAWSStepItsConnection(t *testing.T) {
 // refuses one that is gone or whose kind is not the one the needs saw, and
 // hands the box the broker's way to the step's principal.
 func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
-	if NewServiceBroker(broker.Hooks{}, func(string) ([]config.AWSConnection, error) { return nil, nil }) != nil {
+	if NewServiceBroker(broker.Hooks{}, func(string) ([]config.AWSConnection, error) { return nil, nil }, false) != nil {
 		t.Fatal("a seam with no broker must be nil")
 	}
 	root, err := os.MkdirTemp("/tmp", "d4")
@@ -288,7 +291,7 @@ func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
 	sb := NewServiceBroker(h, func(project string) ([]config.AWSConnection, error) {
 		asked = append(asked, project)
 		return []config.AWSConnection{main}, nil
-	})
+	}, false)
 	const name = "ab-step-cdef0123456789ab"
 	g := BrokerGrant{ID: "step-cdef0123456789ab", Box: name, Instance: testInst, Project: "demo", AWS: demoAWS, TTL: time.Minute}
 	// No approval, or nothing to ask about it: no way to AWS.
@@ -480,7 +483,7 @@ func TestStepRefusedWhenTheConnectionMovesBeforeTheGrant(t *testing.T) {
 			// rig's project) still say 123456789012.
 			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p",
 				RoleARN: "arn:aws:iam::" + account.Load().(string) + ":role/agentbox-agent", Region: "us-east-1"}}}, nil
-		})
+		}, false)
 		return sb, b
 	}
 	t.Run("first attempt", func(t *testing.T) {
@@ -556,7 +559,7 @@ func TestRunTimeExpiredIsAuthNoLoop(t *testing.T) {
 		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
 				RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}}, nil
-		}).(*serviceBroker)
+		}, false).(*serviceBroker)
 		sb.signIn = func(_ context.Context, c config.AWSConnection, _ time.Time) broker.SignIn {
 			if c.SourceProfile != "host-main" {
 				t.Errorf("sign-in read for profile %q, want the connection's source profile", c.SourceProfile)
@@ -655,7 +658,7 @@ func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
 		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
 				RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}}, nil
-		}).(*serviceBroker)
+		}, false).(*serviceBroker)
 		// The grant sees a token the SDK can refresh.
 		sb.signIn = func(context.Context, config.AWSConnection, time.Time) broker.SignIn {
 			return broker.SignIn{State: broker.SignInRenewable, Until: time.Now().Add(-time.Hour), Refreshable: true}

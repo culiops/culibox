@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -275,6 +276,11 @@ func TestGrantMapsReasonLabelAndCredIntoTheBrokerRequest(t *testing.T) {
 			return box.GrantBlock{Why: blockMsg}, nil
 		}}
 	svc.Hooks.B.SetClaimCheck(e.claimCheck)
+	// The real broker can ask AWS to limit an SSO credential, whatever
+	// apps_scoped_sso says: an app that was limited stays limited.
+	if sc := reflect.ValueOf(svc.Hooks.B).Elem().FieldByName("scoper"); sc.IsNil() || sc.Elem().Type() != reflect.TypeOf(broker.STSScoper{}) {
+		t.Error("the broker has no STSScoper")
+	}
 
 	refused := func(what, want string, err error) {
 		t.Helper()

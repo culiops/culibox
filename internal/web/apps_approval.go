@@ -1,7 +1,8 @@
 package web
 
 // An app's approval in the apps API: what the card says about it, and the
-// presses that give one (turn on, approve, renew). Each press carries what was on
+// presses that give one (turn on, approve, renew) or accept that AWS does not limit
+// a connection any more. Each press carries what was on
 // screen, the needs hash and the digest of the power, and is refused when the
 // app would get anything else.
 
@@ -9,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"reflect"
 	"time"
@@ -90,6 +92,27 @@ func approvalView(in store.Instance, lv apps.Live) *appApprovalView {
 func approvalOver(r *permission.Request, now time.Time) bool {
 	return r != nil && (r.State == permission.Stopped || r.State == permission.Ended ||
 		r.State == permission.Approved && errors.Is(r.Usable(false, now), permission.ErrEnded))
+}
+
+// appsAcceptOp is the POST, and the fix of the problem, that lets an app go on with
+// a connection AWS does not limit to the app's reads any more.
+const appsAcceptOp = "accept-not-narrowed"
+
+// lostProblem is the limit AWS did not set in the last run, for a cause that stays;
+// nil without one. It has the fix only when the press would be taken.
+func (e *AppsEngine) lostProblem(in store.Instance, lv apps.Live) *AppsProblem {
+	l, ok, err := e.Svc.LostLimit(in, lv)
+	if err != nil {
+		log.Printf("apps: %s/%s: reading whether AWS limited its last run: %v", in.Project, in.App, err)
+	}
+	if err != nil || !ok {
+		return nil
+	}
+	p := &AppsProblem{Kind: "narrowing_lost", Text: l.Words, Connection: l.Connection, RequestID: l.RequestID}
+	if l.Offered {
+		p.Fix, p.PowerDigest = appsAcceptOp, l.Power.Digest()
+	}
+	return p
 }
 
 // missedRun is the newest slot when its run failed for a signed-out AWS
@@ -267,6 +290,39 @@ func (e *AppsEngine) renew(w http.ResponseWriter, r *http.Request, rt appsRoute)
 	}
 	e.writeCard(w, r, rt, http.StatusOK)
 }
+
+// acceptNotNarrowed is the press of lostProblem.
+func (e *AppsEngine) acceptNotNarrowed(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	var req struct {
+		RequestID   string `json:"request_id"`
+		NeedsHash   string `json:"needs_hash"`
+		PowerDigest string `json:"power_digest"`
+	}
+	if !decodeAppsBody(w, r, &req) {
+		return
+	}
+	shown := apps.Shown{NeedsHash: req.NeedsHash, PowerDigest: req.PowerDigest}
+	err := e.Svc.AcceptNotNarrowed(rt.project, rt.app, req.RequestID, shown, appsActor)
+	if errors.Is(err, apps.ErrRenewChanged) {
+		if there, _ := e.alreadyThere(rt, shown, func(_ store.Instance, q permission.Request) bool {
+			return e.Svc.AcceptedAfter(q, req.RequestID)
+		}); there {
+			err = nil
+		}
+	}
+	if errors.Is(err, permission.ErrNotApproved) {
+		writeErrCode(w, http.StatusConflict, appsAcceptNotApprovedMsg, "not_approved")
+		return
+	}
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	e.writeCard(w, r, rt, http.StatusOK)
+}
+
+// appsAcceptNotApprovedMsg: the record is over, so there is nothing to go on with.
+const appsAcceptNotApprovedMsg = "this app has no approval or trial in force: renew it, or look at what it asks for, first"
 
 // alreadyThere says whether a refused press asked for the state the app is in, as
 // the second of two clicks does: the app is on and waits for no confirm, and its

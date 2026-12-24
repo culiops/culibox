@@ -110,12 +110,13 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. Only refused, noted and unread change
+// stepPrincipal is one registered step. Only what stepRegistry.mu guards changes
 // after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
-	policy                map[string]string        // per assume_role connection, its allow-list policy
+	policy                map[string]string        // per connection, its allow-list policy; sso_direct: absent when it is too large
+	mayScope              map[string]bool          // the sso_direct connections AWS may be asked to narrow
 	acks                  map[string]*awsprobe.Ack // per sso_direct connection, the instance's acceptance (none: absent)
 	expires               time.Time
 	approval              StepApproval        // the request every credential is checked against
@@ -126,6 +127,10 @@ type stepPrincipal struct {
 	refused map[string]refusal
 	noted   int   // refusals noted so far; stepRegistry.mu guards it
 	unread  error // why the approval could not be read, when that was the last answer; the same lock
+	// unnarrowed is, per connection, why the last credential could not be the
+	// narrowed one its request asks for; the same lock.
+	unnarrowed map[string]error
+	notLimited bool // a credential left that is not limited to the step's actions; the same lock
 }
 
 // refusal is a no of the approval, the n-th that was noted of its step.
@@ -162,19 +167,31 @@ func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
 	before := sp.noted
 	b.steps.mu.Unlock()
 	err := b.askApproval(sp, t)
-	if err != nil && approvalOutcome(err) == OutcomeDeniedApproval {
-		b.noteRefused(sp, t.Connection, err)
+	if err != nil {
+		b.noteNo(sp, t.Connection, err)
 		return err
 	}
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
 	// Requests overlap: this check may have read the approval before a refusal
 	// that came during it, so it takes back only what was refused before it.
-	if err == nil && sp.refused[t.Connection].n <= before {
+	if sp.refused[t.Connection].n <= before {
 		delete(sp.refused, t.Connection)
 	}
+	sp.unread = nil
+	return nil
+}
+
+// noteNo keeps err, an answer of the approvals about connection: that the approval
+// refused, or that it could not be read.
+func (b *Broker) noteNo(sp *stepPrincipal, connection string, err error) {
+	if approvalOutcome(err) == OutcomeDeniedApproval {
+		b.noteRefused(sp, connection, err)
+		return
+	}
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
 	sp.unread = err
-	return err
 }
 
 // noteRefused keeps why the approval refused sp a credential of connection. b.mu
@@ -186,53 +203,101 @@ func (b *Broker) noteRefused(sp *stepPrincipal, connection string, err error) {
 	sp.refused[connection] = refusal{err, sp.noted}
 }
 
+// noteUnnarrowed keeps why sp got no narrowed credential of connection; nil
+// forgets it.
+func (b *Broker) noteUnnarrowed(sp *stepPrincipal, connection string, err error) {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	if err == nil {
+		delete(sp.unnarrowed, connection)
+		return
+	}
+	sp.unnarrowed[connection] = err
+}
+
 // StepRefused is why the approval refused the live step id a credential, as the
-// check of the approval said it, or permission.ErrEnded when its end came; nil
-// when it refused nothing that it did not allow since. An approval that could not
-// be read is told only when that was the last answer: the step got over any other.
-// It is for the run, which says it to the person: the box is told nothing. Read it
-// when the box is gone and before RemoveStep, which forgets it.
+// check of the approval said it, or permission.ErrEnded when its end came; else
+// why a credential that must be narrowed was not (*NarrowingError); nil when it was
+// refused nothing that it did not get since. An approval that could not be read is
+// told only when that was the last answer: the step got over any other. It is for
+// the run, which says it to the person: the box is told nothing. Read it when the
+// box is gone and before RemoveStep, which forgets it.
 func (b *Broker) StepRefused(id string) error {
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
 	sp := b.steps.steps[id]
-	if sp == nil {
+	switch {
+	case sp == nil:
 		return nil
-	}
-	if len(sp.refused) == 0 {
+	case len(sp.refused) > 0: // "" is the lowest: what a check said goes before the end known here
+		return sp.refused[slices.Max(slices.Collect(maps.Keys(sp.refused)))].err
+	case sp.unread != nil:
 		return sp.unread
+	case len(sp.unnarrowed) > 0:
+		return sp.unnarrowed[slices.Max(slices.Collect(maps.Keys(sp.unnarrowed)))]
 	}
-	// "" is the lowest: what a check said goes before the end known here.
-	return sp.refused[slices.Max(slices.Collect(maps.Keys(sp.refused)))].err
+	return nil
 }
 
-// askApproval is the question of allowed. A check that panics, or does not answer
-// before approvalTimeout or the shutdown, is a refusal too.
-func (b *Broker) askApproval(sp *stepPrincipal, t permission.Target) error {
-	if b.approvals == nil {
-		return errNoApprovals
+// StepNotLimited reports whether the live step id got a credential that was not
+// limited to its actions. Read it when StepRefused is read.
+func (b *Broker) StepNotLimited(id string) bool {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp := b.steps.steps[id]
+	return sp != nil && sp.notLimited
+}
+
+// noteLeaves is called before a credential narrowed as n is handed to sp.
+func (b *Broker) noteLeaves(sp *stepPrincipal, n permission.Narrowing) {
+	if n != permission.NotNarrowed {
+		return
 	}
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp.notLimited = true
+}
+
+// askApproval is the question of allowed.
+func (b *Broker) askApproval(sp *stepPrincipal, t permission.Target) error {
 	now := b.now()
-	got := make(chan error, 1) // buffered: a late answer ends its goroutine and is dropped
+	_, err := askApprovals(b, sp, func(a Approvals) (struct{}, error) { return struct{}{}, a.Check(sp.approval, t, now) })
+	return err
+}
+
+// askApprovals is one question to the approvals. One that panics, or does not
+// answer before approvalTimeout or the shutdown, is a refusal too. Never call it
+// with a lock held.
+func askApprovals[T any](b *Broker, sp *stepPrincipal, ask func(Approvals) (T, error)) (T, error) {
+	type answer struct {
+		v   T
+		err error
+	}
+	var none T
+	if b.approvals == nil {
+		return none, errNoApprovals
+	}
+	got := make(chan answer, 1) // buffered: a late answer ends its goroutine and is dropped
 	go func() {
-		err := errCheckFailed // what stays when Check does not return
+		a := answer{err: errCheckFailed} // what stays when ask does not return
 		defer func() {
 			if p := recover(); p != nil {
-				log.Printf("broker: the approval check of %s panicked: %v\n%s", sp.id, p, debug.Stack())
+				log.Printf("broker: asking the approval of %s panicked: %v\n%s", sp.id, p, debug.Stack())
 			}
-			got <- err
+			got <- a
 		}()
-		err = b.approvals.Check(sp.approval, t, now)
+		v, err := ask(b.approvals)
+		a = answer{v, err}
 	}()
 	late := time.NewTimer(b.approvalTimeout)
 	defer late.Stop()
 	select {
-	case err := <-got:
-		return err
+	case a := <-got:
+		return a.v, a.err
 	case <-late.C:
-		return errCheckTimeout
+		return none, errCheckTimeout
 	case <-b.baseCtx.Done():
-		return errCheckClosing
+		return none, errCheckClosing
 	}
 }
 
@@ -293,7 +358,9 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // an action the identity class rule refuses
 // (awsscope.IdentityActionAllowed) or that is no harmless read
 // (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
-// be built (too large, a bad s3_read entry), and an id that is live.
+// be built (too large, a bad s3_read entry), and an id that is live. How an
+// sso_direct connection is narrowed is not settled here: the request says it at
+// every mint.
 func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if !stepIDRe.MatchString(g.ID) {
 		return "", fmt.Errorf("broker: %q is not a step principal id", g.ID)
@@ -322,7 +389,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
 	}
 	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{},
-		approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, expires: now.Add(g.TTL)}
+		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL)}
 	for _, sc := range g.Conns {
 		c := sc.Conn
 		if err := c.Validate(); err != nil {
@@ -350,12 +417,16 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 			}
 		}
-		if !c.SSODirect() {
-			p, err := awsscope.AllowListPolicy(awsscope.PartitionOf(c.RoleARN), sc.Actions, c.S3Read)
-			if err != nil {
-				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
-			}
+		partition := awsscope.PartitionOf(c.RoleARN)
+		if c.SSODirect() { // it names no role, and has no s3_read entry: the text is the same in every partition
+			partition, sp.mayScope[c.Name] = "aws", sc.MayScope
+		}
+		p, err := awsscope.AllowListPolicy(partition, sc.Actions, c.S3Read)
+		switch {
+		case err == nil:
 			sp.policy[c.Name] = p
+		case !c.SSODirect(): // a request that is not narrowed needs none, and one that is gets nothing without it
+			return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 		}
 		if sc.Ack != nil {
 			if !c.SSODirect() {
@@ -476,17 +547,36 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		return true
 	}
 	if bnd.SSODirect() {
-		base.Mode, base.Narrowed = config.AWSModeSSODirect, permission.NotNarrowed
+		base.Mode = config.AWSModeSSODirect
 		account, identity, err := ssoProfileIdentity(r.Context(), bnd.SourceProfile)
 		if err != nil {
 			deny(OutcomeUnresolved, "it cannot be read which account and permission set the connection uses: "+sanitize(err.Error()))
 			return true
 		}
 		base.AccountID = account
-		planned := sp.target(c, account, identity, permission.NotNarrowed)
+		// Read for this request, never kept from AddStep: a credential that AWS
+		// narrowed once in a step must be narrowed in the rest of it.
+		says, err := b.narrowingOf(sp, c.Name)
+		if err != nil {
+			deny(approvalOutcome(err), sanitize(err.Error()))
+			return true
+		}
+		// Any other word is refused by the check, which compares.
+		base.Narrowed = permission.NotNarrowed
+		if says == permission.PerTask {
+			base.Narrowed = permission.PerTask
+		}
+		planned := sp.target(c, account, identity, base.Narrowed)
 		if err := b.allowed(sp, planned); err != nil {
 			deny(approvalOutcome(err), sanitize(err.Error()))
 			return true
+		}
+		if planned.NarrowedBy == permission.PerTask {
+			if err := b.cannotNarrow(sp, c.Name); err != nil { // nothing is fetched that could not be handed out
+				b.noteUnnarrowed(sp, c.Name, err)
+				deny(OutcomeUnresolved, err.Error())
+				return true
+			}
 		}
 		// Only the instance's own acceptance (founder 2026-12-18, F3): the
 		// Credentials screen's acknowledgement covers interactive sessions, so
@@ -647,6 +737,10 @@ func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err er
 
 // StepRefused is why the approval refused step id a credential (Broker.StepRefused).
 func (h Hooks) StepRefused(id string) error { return h.B.StepRefused(id) }
+
+// StepNotLimited: step id got a credential that was not limited to its actions
+// (Broker.StepNotLimited).
+func (h Hooks) StepNotLimited(id string) bool { return h.B.StepNotLimited(id) }
 
 // EndStep removes step id's principal and releases its box's socket. Call it
 // once the box is gone.

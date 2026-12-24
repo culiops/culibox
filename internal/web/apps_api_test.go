@@ -295,7 +295,7 @@ func (g *appsRig) card(project string) appCard {
 func (g *appsRig) auditActions() []string { return g.rec.actions() }
 
 // appsPosts are every state-changing POST, with a body that would be valid.
-var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "renew", "ceiling", "schedule", "delete"}
+var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "renew", "accept-not-narrowed", "ceiling", "schedule", "delete"}
 
 // Controller resolution 1 (R17): every POST is browserOnly. A bearer
 // request is refused before it reaches the engine, and the refusal is
@@ -312,6 +312,9 @@ func TestAppsBearerRefusedOnEveryPost(t *testing.T) {
 				body = `{}`
 			case "enable", "reconfirm", "renew":
 				body = `{"needs_hash":"` + in.NeedsHash + `","power_digest":"` + g.card("proj").Approval.PowerDigest + `"}`
+			case "accept-not-narrowed":
+				a := g.card("proj").Approval
+				body = `{"request_id":"` + a.ID + `","needs_hash":"` + in.NeedsHash + `","power_digest":"` + a.PowerDigest + `"}`
 			case "approve":
 				body = `{"run":"0123456789abcdef","needs_hash":"` + in.NeedsHash + `","power_digest":"` + g.card("proj").Approval.PowerDigest + `"}`
 			case "ceiling":

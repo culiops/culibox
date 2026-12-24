@@ -77,8 +77,9 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // one flight per flight key, which concurrent and retried requests join
 // instead of starting another, and which only the first request counts against
 // the mint rate. A flight is bounded by its own deadlines (ssoMintTimeout,
-// ssoGateTimeout and, for an app step, approvalTimeout for each of two checks)
-// plus the writes to the audit store, and leaves the flight table when it ends; a passing
+// ssoGateTimeout and, for an app step, ssoMintTimeout again for the narrowing and
+// approvalTimeout for noting it and for each of two checks) plus the writes to
+// the audit store, and leaves the flight table when it ends; a passing
 // credential is cached first, so a retry after a dropped request is served
 // from the cache.
 //
@@ -95,6 +96,9 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == key && c.creds.Expiration.Sub(now) > refreshMargin {
 		b.eachStatsLocked(ck, func(st *Stats) { st.CacheHits++ })
 		b.mu.Unlock()
+		if step != nil {
+			b.noteLeaves(step.sp, step.planned.NarrowedBy) // what the key says
+		}
 		writeCreds(w, c.creds)
 		return
 	}
@@ -124,6 +128,9 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 	select {
 	case <-f.done:
 		if f.res.status == http.StatusOK {
+			if step != nil {
+				b.noteLeaves(step.sp, f.res.target.NarrowedBy)
+			}
 			writeCreds(w, f.res.creds)
 		} else {
 			replyErr(w, f.res.status, f.res.msg)
@@ -187,9 +194,10 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 // mintAndGate fetches the permission-set credentials and gates them, on
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
-// whose row cannot be written is withheld. An app step's credential is checked
-// against its permission request again after the gate, as the role the gate
-// read, and once more after its row was written.
+// whose row cannot be written is withheld. An app step's credential is narrowed
+// after the gate, when its permission request says so or AWS may be tried. It is
+// then checked against that request again, as the role the gate read and with the
+// narrowing it has, and once more after its row was written.
 func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) ssoOutcome {
 	row := ssoRow(ck, agent, scope, step, now)
 	// Read from the host file, so every row of a mint names the account; a
@@ -280,7 +288,18 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 			return b.refuse(row, OutcomeUnresolved, http.StatusForbidden, stepDeniedReply,
 				"the gate did not say which account and permission set the credential is for"+whyApprovalMint)
 		}
-		target = step.sp.target(step.conn, acct, identity, permission.NotNarrowed)
+		var err error
+		if c, row.Narrowed, err = b.narrowed(step, c, res); err != nil {
+			var ne *NarrowingError
+			switch {
+			case !errors.As(err, &ne): // it was narrowed, and the request could not take that in
+				return b.refuse(row, approvalOutcome(err), http.StatusForbidden, stepDeniedReply, sanitize(err.Error())+whyApprovalMint)
+			case ne.Lost:
+				return b.refuse(row, OutcomeSTSError, http.StatusForbidden, stepDeniedReply, ne.Error())
+			}
+			return b.refuse(row, OutcomeSTSError, http.StatusServiceUnavailable, boxNotNarrowed, ne.Error())
+		}
+		target = step.sp.target(step.conn, acct, identity, row.Narrowed)
 		bad := row
 		unapproved = func() (ssoOutcome, bool) {
 			err := b.allowed(step.sp, target)
@@ -293,7 +312,7 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 	if out, no := unapproved(); no {
 		return out
 	}
-	if adm.UnderAck {
+	if adm.UnderAck && row.Narrowed != permission.PerTask { // a narrowed one has not the set's access
 		row.FullAccess = step.note() + gateRefusal(res) // bounded by maxGateErrLen (the note fits the row's slack); the outcome stays minted
 	}
 
@@ -316,17 +335,19 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 func ssoRow(ck connKey, agent, scope string, step *ssoStep, now time.Time) Row {
 	row := Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
 	if step != nil {
-		row.Request, row.Narrowed = step.sp.approval.RequestID, permission.NotNarrowed
+		row.Request, row.Narrowed = step.sp.approval.RequestID, step.planned.NarrowedBy
 	}
 	return row
 }
 
-// stepSSOKey is scope plus who an app step's credential is. An sso_direct
+// stepSSOKey is scope plus who an app step's credential is and how it is
+// narrowed: a credential of the whole set is never served, or waited for, once
+// the request says it is narrowed. An sso_direct
 // connection names only a host profile, and the account and permission set
 // behind it can be edited while a step runs: a credential of the old ones is
 // not served to a request that was checked for the new ones.
 func stepSSOKey(scope string, t permission.Target) string {
-	return scope + "/" + t.Account + "/" + t.Identity
+	return scope + "/" + t.Account + "/" + t.Identity + "/" + string(t.NarrowedBy)
 }
 
 // ssoRoleOfSet starts the name of the role IAM Identity Center makes for a
@@ -349,21 +370,24 @@ func ssoProfileIdentity(ctx context.Context, profile string) (account, identity 
 }
 
 var gateIdentityRe = regexp.MustCompile(`^arn:[a-z0-9-]+:(?:iam::([0-9]{12}):role/(?:[^:]*/)?|sts::([0-9]{12}):assumed-role/)(` +
-	ssoRoleOfSet + `[A-Za-z0-9_+=,.@-]+)_[0-9a-f]{16}$`)
+	ssoRoleOfSet + `[A-Za-z0-9_+=,.@-]+)_([0-9a-f]{16})$`)
 
 // gateIdentity is ssoProfileIdentity of the credential itself: the account and
 // permission set of the role the gate read, or of its caller when the
 // permission set may not read its own role.
 func gateIdentity(res awsprobe.GateResult) (account, identity string, ok bool) {
-	arn := res.RoleARN
-	if arn == "" {
-		arn = res.Caller
-	}
-	m := gateIdentityRe.FindStringSubmatch(arn)
+	m := gateIdentityRe.FindStringSubmatch(gateARN(res))
 	if m == nil {
 		return "", "", false
 	}
 	return m[1] + m[2], m[3], true // one of the two accounts matched
+}
+
+func gateARN(res awsprobe.GateResult) string {
+	if res.RoleARN != "" {
+		return res.RoleARN
+	}
+	return res.Caller
 }
 
 // refuse audits a refused flight (Stats.LastError and the row carry hostMsg)

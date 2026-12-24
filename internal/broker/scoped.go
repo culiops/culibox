@@ -91,8 +91,8 @@ func (STSScoper) Scope(ctx context.Context, c Creds, region, policy, note string
 	if out.SessionInfo != nil {
 		got.Principal = aws.ToString(out.SessionInfo.Arn)
 	}
-	if why := scopeAnswerRefusal(got, c, aws.ToInt32(out.ScopedPoliciesCount), time.Now()); why != "" {
-		return Creds{}, &MintError{Code: codeScopeAnswer, Detail: "GetScopedCredentials returned " + why}
+	if code, why := scopeAnswerRefusal(got, c, aws.ToInt32(out.ScopedPoliciesCount), time.Now()); why != "" {
+		return Creds{}, &MintError{Code: code, Detail: "GetScopedCredentials returned " + why}
 	}
 	return got, nil
 }
@@ -119,30 +119,31 @@ func scopeInputRefusal(c Creds, region, policy string) string {
 }
 
 // scopeAnswerRefusal says why got does not show that it was narrowed from caller
-// ("" when it does). policies is how many scope-down policies AWS says apply to
-// it, 0 when AWS did not say.
-func scopeAnswerRefusal(got, caller Creds, policies int32, now time.Time) string {
+// ("" when it does), and the code of it: one of its own when it is a time that
+// does not fit this computer's clock. policies is how many scope-down policies
+// AWS says apply to it, 0 when AWS did not say.
+func scopeAnswerRefusal(got, caller Creds, policies int32, now time.Time) (code, why string) {
 	switch {
 	case got.AccessKeyID == "" || got.SecretAccessKey == "":
-		return "incomplete credentials"
+		return codeScopeAnswer, "incomplete credentials"
 	case got.SessionToken == "":
-		return "credentials without a session token"
+		return codeScopeAnswer, "credentials without a session token"
 	case got.AccessKeyID == caller.AccessKeyID || got.SecretAccessKey == caller.SecretAccessKey || got.SessionToken == caller.SessionToken:
-		return "the caller's own key or token"
+		return codeScopeAnswer, "the caller's own key or token"
 	case policies < 1:
-		return "credentials that no policy narrows"
+		return codeScopeAnswer, "credentials that no policy narrows"
 	case got.Principal == "":
-		return "credentials without saying whose they are"
+		return codeScopeAnswer, "credentials without saying whose they are"
 	case got.Expiration.IsZero():
-		return "credentials without an expiry"
+		return codeScopeAnswer, "credentials without an expiry"
 	case !got.Expiration.After(now):
-		return "credentials that have already ended"
+		return CodeScopeClock, "credentials that have already ended"
 	case got.Expiration.After(caller.Expiration):
-		return "credentials that end after the ones they were made from"
+		return codeScopeAnswer, "credentials that end after the ones they were made from"
 	case got.Expiration.After(now.Add(credTTL + scopeClockSkew)):
-		return "credentials that last longer than asked"
+		return CodeScopeClock, "credentials that last longer than asked"
 	}
-	return ""
+	return "", ""
 }
 
 // scopeConfig is an AWS config for one call signed with c. It reads the

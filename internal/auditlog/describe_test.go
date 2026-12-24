@@ -1104,6 +1104,7 @@ func TestDescribeAppRows(t *testing.T) {
 		{"app_permission_ended", "infra-prod/cost-watch", "request 0123456789abcdef · until 24 Mar 2027", "The approval ended for app cost-watch in project infra-prod · request 0123456789abcdef · until 24 Mar 2027"},
 		{"app_permission_void", "infra-prod/cost-watch", "request 0123456789abcdef", "The approval no longer holds for app cost-watch in project infra-prod · request 0123456789abcdef"},
 		{"app_permission_narrowed", "infra-prod/cost-watch", "request 0123456789abcdef", "AWS limits the sign-in to the reads of app cost-watch in project infra-prod · request 0123456789abcdef"},
+		{"app_permission_not_narrowed", "infra-prod/cost-watch", "request 0123456789abcdef", "Accepted that AWS does not limit the sign-in to the reads of app cost-watch in project infra-prod · request 0123456789abcdef"},
 		{"app_run_trial", "infra-prod/cost-watch", "started · 1 of 3 today", "Run trial of app cost-watch in project infra-prod · started · 1 of 3 today"},
 		{"app_paid_uncounted", "infra-prod/cost-watch", "paused already (budget_ceiling)", "Paid requests not counted for app cost-watch in project infra-prod · paused already (budget_ceiling)"},
 		{"app_schedule", "infra-prod/cost-watch", "07:00 to 08:30", "Changed the run time of app cost-watch in project infra-prod · 07:00 to 08:30"},

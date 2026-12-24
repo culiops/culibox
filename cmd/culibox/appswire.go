@@ -183,12 +183,12 @@ func appsEgress(l *boxLayer, eg *egressService) runner.StepEgress {
 }
 
 // appsBroker is the runner's broker seam, nil when the broker is not running:
-// then every step that uses AWS is refused.
-func appsBroker(b *brokerService, pj appsProjects) runner.StepBroker {
+// then every step that uses AWS is refused. scoped is the setting apps_scoped_sso.
+func appsBroker(b *brokerService, pj appsProjects, scoped bool) runner.StepBroker {
 	if b == nil {
 		return nil
 	}
-	return runner.NewServiceBroker(b.Hooks, appsConns(pj))
+	return runner.NewServiceBroker(b.Hooks, appsConns(pj), scoped)
 }
 
 // appsDeps are what serve hands the engine. layer, egress and broker are nil
@@ -243,7 +243,7 @@ func appsWiring(d appsDeps) appsParts {
 	p.run = runner.Config{
 		Auth:    d.auth,
 		Egress:  appsEgress(d.layer, d.egress),
-		Broker:  appsBroker(d.broker, d.projects),
+		Broker:  appsBroker(d.broker, d.projects, d.cfg.AppsScopedSSO),
 		App:     d.catalog.Get,
 		Project: project,
 		Audit:   d.audit,

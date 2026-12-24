@@ -792,3 +792,215 @@ func TestAppsCardOffersNoApproveForAnOlderTrial(t *testing.T) {
 	}
 	g.post("trial", `{}`, 202)
 }
+
+// ---- a limit AWS does not set any more ----
+
+// lostRig is the app on an SSO connection whose approval says that AWS limits it,
+// after a run that did not get that for the cause n.
+func lostRig(t *testing.T, approved bool, n store.NoLimit) (*appsRig, store.Instance) {
+	t.Helper()
+	g := newAppsRig(t)
+	g.setConns("proj", needs.AWSConn{Name: "prod", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1"})
+	in := g.enable("proj")
+	if approved {
+		g.approve(in)
+	}
+	if err := g.e.Svc.Approvals().Narrowed(g.records()[0].ID, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	g.lose(in, n)
+	return g, in
+}
+
+// lose is a run of the newest record whose step got no credential.
+func (g *appsRig) lose(in store.Instance, n store.NoLimit) {
+	g.t.Helper()
+	q := g.records()[0]
+	run := store.Run{ID: newAppsID(g.t), InstanceID: in.ID, Trigger: schedule.TriggerNow, State: store.StateFailed, Class: "need_unmet",
+		Reason: "step collect: " + lostWords, AppVersion: in.Version, NeedsHash: in.NeedsHash, RequestID: q.ID, CreatedAt: g.now}
+	if q.State == permission.Trial {
+		run.Trigger = store.TriggerTrial
+	}
+	if err := g.st.InsertRun(run); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := g.st.InsertStep(store.Step{RunID: run.ID, Step: "collect", Attempt: 1, State: store.StateFailed, Class: "need_unmet", Reason: lostWords, NoLimit: n}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+const lostWords = `AWS no longer lets CuliBox limit the connection "prod" to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again`
+
+var lostProd = store.NoLimit{Connection: "prod", Code: "AccessDenied", Lost: true}
+
+// lostProblem is the problem as the page reads it, nil without one.
+func (g *appsRig) lostProblem() map[string]any {
+	g.t.Helper()
+	var v struct {
+		App struct{ Problems []map[string]any }
+	}
+	g.decode(g.call("GET", fixtureAPI, ""), &v)
+	var out map[string]any
+	for _, p := range v.App.Problems {
+		if p["kind"] == "narrowing_lost" {
+			if out != nil {
+				g.t.Fatalf("said twice: %v", v.App.Problems)
+			}
+			out = p
+		}
+	}
+	return out
+}
+
+// lostBody is what the page posts for the problem p.
+func (g *appsRig) lostBody(p map[string]any) string {
+	return fields(map[string]any{"request_id": p["request_id"], "needs_hash": g.card("proj").NeedsHash, "power_digest": p["power_digest"]})
+}
+
+func TestAppsNarrowingLost(t *testing.T) {
+	for _, approved := range []bool{true, false} {
+		g, in := lostRig(t, approved, lostProd)
+		old := g.records()[0]
+		p := g.lostProblem()
+		if len(p) != 6 || p["text"] != lostWords || p["fix"] != "accept-not-narrowed" || p["connection"] != "prod" || p["request_id"] != old.ID ||
+			len(p["power_digest"].(string)) != 64 || p["power_digest"] == g.card("proj").Approval.PowerDigest {
+			t.Fatalf("problem %v", p)
+		}
+		body := g.lostBody(p)
+		var base map[string]any
+		if err := json.Unmarshal([]byte(body), &base); err != nil {
+			t.Fatal(err)
+		}
+		others := []map[string]any{{"request_id": nil}, {"request_id": newAppsID(t)}, {"needs_hash": nil}, {"needs_hash": strings.Repeat("0", 64)},
+			{"power_digest": nil}, {"power_digest": old.Power.Digest()}}
+		for _, c := range others {
+			if v := g.post("accept-not-narrowed", fields(base, c), 409); v["code"] != "needs_changed" {
+				t.Errorf("with %v: %v", c, v)
+			}
+		}
+		g.post("accept-not-narrowed", fields(base, map[string]any{"connection": "prod"}), 400) // no field it does not know
+		if got := g.records(); len(got) != 1 || got[0].Power.Targets[0].NarrowedBy != permission.PerTask {
+			t.Fatalf("a refused press changed the record: %+v", got)
+		}
+
+		g.now = g.now.Add(time.Hour)
+		v := g.post("accept-not-narrowed", body, 200)
+		app := v["app"].(map[string]any)
+		q := g.records()[0]
+		if a := app["approval"].(map[string]any); a["id"] != q.ID || a["power_digest"] != p["power_digest"] || a["state"] != string(old.State) || g.lostProblem() != nil {
+			t.Fatalf("card %v", app)
+		}
+		if q.ID == old.ID || q.State != old.State || !q.EndsAt.Equal(old.EndsAt) || q.Power.Targets[0].NarrowedBy != permission.NotNarrowed {
+			t.Fatalf("record %+v", q)
+		}
+
+		// The second of two clicks is told the same, and does nothing.
+		rows := len(g.auditActions())
+		g.post("accept-not-narrowed", body, 200)
+		for _, c := range others {
+			g.post("accept-not-narrowed", fields(base, c), 409)
+		}
+		if got := g.records(); len(got) != 2 || got[0].ID != q.ID || len(g.auditActions()) != rows {
+			t.Fatalf("the press again changed something: %+v", got)
+		}
+		// AWS limits it anew, so what the app may do is not what was accepted then.
+		if err := g.e.Svc.Approvals().Narrowed(q.ID, "prod"); err != nil {
+			t.Fatal(err)
+		}
+		g.post("accept-not-narrowed", body, 409)
+		g.lose(in, lostProd)
+		g.post("accept-not-narrowed", body, 409)
+		if got := g.records(); got[0].ID != q.ID || got[0].Power.Targets[0].NarrowedBy != permission.PerTask {
+			t.Fatalf("an old press was taken: %+v", got[0])
+		}
+	}
+}
+
+// A second click is told as taken only for what this press made: not for an
+// approval that has the same power by another way.
+func TestAppsAcceptAgainIsForItsOwnRecord(t *testing.T) {
+	g, _ := lostRig(t, true, lostProd)
+	body := g.lostBody(g.lostProblem())
+	g.post("accept-not-narrowed", body, 200)
+	g.now = g.now.Add(80 * day)
+	c := g.card("proj")
+	g.post("renew", fields(map[string]any{"needs_hash": c.NeedsHash, "power_digest": c.Approval.PowerDigest}), 200)
+	if v := g.post("accept-not-narrowed", body, 409); v["code"] != "needs_changed" {
+		t.Errorf("after a renewal: %v", v)
+	}
+	g.now = g.now.Add(91 * day)
+	if v := g.post("accept-not-narrowed", body, 409); v["code"] != "not_approved" || strings.Contains(v["error"].(string), "to renew:") {
+		t.Errorf("after the end: %v", v)
+	}
+}
+
+// What the card says and offers, by the cause and by what is in the way.
+func TestAppsNarrowingLostCard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mark          store.NoLimit
+		prep          func(g *appsRig, in store.Instance)
+		said, offered bool
+		code          string
+	}{
+		"too many reads":          {mark: store.NoLimit{Connection: "prod", Code: broker.CodeScopeTooLarge}, said: true, offered: true},
+		"only the words of a run": {code: "needs_changed"},
+		"a moment's trouble":      {mark: store.NoLimit{Connection: "prod", Code: "Timeout"}, code: "needs_changed"},
+		"a later run worked":      {mark: lostProd, prep: func(g *appsRig, in store.Instance) { g.lose(in, store.NoLimit{}) }, code: "needs_changed"},
+		"paused": {mark: lostProd, prep: func(g *appsRig, in store.Instance) { g.st.SetPaused(in.ID, apps.PausedBudgetCeiling, "") },
+			said: true, code: "paused"},
+		"waits for a confirm": {mark: lostProd, prep: func(g *appsRig, in store.Instance) { g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, "") },
+			said: true, code: "reconfirm_first"},
+		"ended": {mark: lostProd, prep: func(g *appsRig, _ store.Instance) { g.now = g.now.Add(91 * day) }, code: "not_approved"},
+		"off":   {mark: lostProd, prep: func(g *appsRig, _ store.Instance) { g.post("disable", `{}`, 200) }, code: "not_on"},
+		"running": {mark: lostProd, prep: func(g *appsRig, in store.Instance) {
+			if err := g.st.InsertRun(store.Run{ID: newAppsID(t), InstanceID: in.ID, Trigger: schedule.TriggerNow, State: store.StateRunning,
+				AppVersion: in.Version, NeedsHash: in.NeedsHash, CreatedAt: g.now}); err != nil {
+				t.Fatal(err)
+			}
+		}, code: "busy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, in := lostRig(t, true, tc.mark)
+			q := g.records()[0]
+			q.Power.Targets[0].NarrowedBy = permission.NotNarrowed
+			body := fields(map[string]any{"request_id": q.ID, "needs_hash": in.NeedsHash, "power_digest": q.Power.Digest()})
+			if tc.prep != nil {
+				tc.prep(g, in)
+			}
+			p := g.lostProblem()
+			_, fix := p["fix"]
+			_, digest := p["power_digest"]
+			if (p != nil) != tc.said || fix != tc.offered || digest != tc.offered || tc.said && (p["text"] == "" || p["connection"] != "prod") {
+				t.Fatalf("problem %v", p)
+			}
+			if tc.offered {
+				if body != g.lostBody(p) {
+					t.Errorf("the page posts %s, want %s", g.lostBody(p), body)
+				}
+				g.post("accept-not-narrowed", body, 200)
+				return
+			}
+			w := g.call("POST", fixtureAPI+"/accept-not-narrowed", body)
+			if code, msg := errCode(t, w); w.Code/100 != 4 || code != tc.code || msg == "" {
+				t.Errorf("the press: %d %s; want %s", w.Code, w.Body, tc.code)
+			}
+		})
+	}
+}
+
+func TestAppsAcceptNotNarrowedNeedsTheBrowser(t *testing.T) {
+	g, _ := lostRig(t, true, lostProd)
+	body := g.lostBody(g.lostProblem())
+	for _, c := range []struct {
+		kind   credKind
+		origin string
+	}{{credBearer, "http://" + host}, {credCookie, "https://evil.example"}, {credCookie, ""}} {
+		if w := g.callAs("POST", fixtureAPI+"/accept-not-narrowed", body, c.kind, c.origin); w.Code != 403 {
+			t.Errorf("%v from %q: %d %s", c.kind, c.origin, w.Code, w.Body)
+		}
+	}
+	if q := g.records(); len(q) != 1 || q[0].Power.Targets[0].NarrowedBy != permission.PerTask {
+		t.Errorf("a refused press wrote: %+v", q)
+	}
+	g.post("accept-not-narrowed", body, 200)
+}
