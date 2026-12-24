@@ -249,6 +249,7 @@ type Broker struct {
 	// baseCtx is cancelled by StopProbes, so a background check never outlives
 	// the broker.
 	polRead      PolicyReader
+	trustNeed    func(account string) bool             // the account lets apps run without a sign-in (SetTrustNeeded); guarded by mu, called without it
 	guard        map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
 	guardStart   map[guardKey]time.Time                // when the cached result's check started
 	guardFlight  map[guardKey]struct{}                 // keys with a spawn-time check in flight

@@ -60,11 +60,15 @@ func NewIAMGate(ctx context.Context, creds aws.Credentials, region, sourceProfil
 	return iamGate{iam: iam.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg)}, nil
 }
 
-// PolicyDocReader is what the guardrail check reads from IAM: every policy
-// document of a role, and one managed policy's default document (the workload
-// boundary, which is attached to no role the check reads).
+// RolePolicy is one policy of a role: its document and, for an attached managed
+// policy, its ARN. ARN is "" for an inline policy.
+type RolePolicy struct{ ARN, Doc string }
+
+// PolicyDocReader is what the guardrail check reads from IAM: every policy of a
+// role, and one managed policy's default document (the workload boundary, which
+// is attached to no role the check reads).
 type PolicyDocReader interface {
-	PolicyDocs(ctx context.Context, roleName string) ([]string, error)
+	RolePolicies(ctx context.Context, roleName string) ([]RolePolicy, error)
 	ManagedPolicyDoc(ctx context.Context, arn string) (string, error)
 }
 
@@ -113,7 +117,7 @@ func (g iamGate) RoleARN(ctx context.Context, roleName string) (string, error) {
 	return aws.ToString(out.Role.Arn), nil
 }
 
-// policyDocsParallel bounds the IAM reads PolicyDocs has in flight at once.
+// policyDocsParallel bounds the IAM reads RolePolicies has in flight at once.
 // IAM has one region, so each read is a round trip there: about 285 ms from
 // Singapore (measured 2026-12-05). Read one after another, a role with six
 // managed policies took about 4 s, which with the sign-in passed the guardrail
@@ -122,12 +126,25 @@ func (g iamGate) RoleARN(ctx context.Context, roleName string) (string, error) {
 // a grant mints the full policy.
 const policyDocsParallel = 8
 
-// PolicyDocs returns every inline policy and the default version of every
+// PolicyDocs is the documents of RolePolicies, in its order.
+func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, error) {
+	ps, err := g.RolePolicies(ctx, roleName)
+	if err != nil {
+		return nil, err
+	}
+	docs := make([]string, len(ps))
+	for i, p := range ps {
+		docs[i] = p.Doc
+	}
+	return docs, nil
+}
+
+// RolePolicies returns every inline policy and the default version of every
 // attached managed policy, reading every page. Any failure fails the whole
 // call: a dropped Allow document would make the gate laxer. The two lists are
 // read together, then the documents, at most policyDocsParallel at once; the
 // result keeps the order inline documents first, each list in its own order.
-func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, error) {
+func (g iamGate) RolePolicies(ctx context.Context, roleName string) ([]RolePolicy, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -163,9 +180,9 @@ func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, err
 	if first != nil {
 		return nil, first
 	}
-	docs := make([]string, len(names)+len(arns))
+	out := make([]RolePolicy, len(names)+len(arns))
 	sem := make(chan struct{}, policyDocsParallel)
-	read := func(i int, f func() (string, error)) {
+	read := func(i int, arn string, f func() (string, error)) {
 		defer wg.Done()
 		select {
 		case sem <- struct{}{}:
@@ -179,21 +196,21 @@ func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, err
 			fail(err)
 			return
 		}
-		docs[i] = d
+		out[i] = RolePolicy{ARN: arn, Doc: d}
 	}
 	for i, name := range names {
 		wg.Add(1)
-		go read(i, func() (string, error) { return g.inlineDoc(ctx, roleName, name) })
+		go read(i, "", func() (string, error) { return g.inlineDoc(ctx, roleName, name) })
 	}
 	for i, arn := range arns {
 		wg.Add(1)
-		go read(len(names)+i, func() (string, error) { return g.ManagedPolicyDoc(ctx, arn) })
+		go read(len(names)+i, arn, func() (string, error) { return g.ManagedPolicyDoc(ctx, arn) })
 	}
 	wg.Wait()
 	if first != nil {
 		return nil, first
 	}
-	return docs, nil
+	return out, nil
 }
 
 // inlineNames lists the role's inline policy names, every page.

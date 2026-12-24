@@ -342,6 +342,26 @@ func TestGuardrailStatePre392IsOutdated(t *testing.T) {
 	}
 }
 
+// A write role set up before the denies for apps without a sign-in existed
+// keeps its windows: the check does not ask for them.
+func TestGuardrailWithoutTheAppTrustDeniesIsCurrent(t *testing.T) {
+	for doc, want := range map[string]GuardrailState{curDoc(t): GuardrailAttached, optDoc(t): GuardrailDeletesAllowed} {
+		dropped := 0
+		old := editStatements(t, doc, func(s map[string]any) {
+			if s["Sid"] == "CuliBoxAppTrustKept" || s["Sid"] == "CuliBoxAppRolesKept" {
+				s["Action"] = []any{"s3:GetObject"}
+				dropped++
+			}
+		})
+		if dropped != 2 {
+			t.Fatalf("the guardrail holds %d of the two statements", dropped)
+		}
+		if res := CheckGuardrailDocs([]string{old}, spec()); res.State != want {
+			t.Errorf("without them: %+v, want %s", res, want)
+		}
+	}
+}
+
 func TestGuardrailStateClassAndMarkerIsCurrent(t *testing.T) {
 	// A marker next to a fully denied class is ignored: the denies win.
 	r := CheckGuardrailDocs([]string{curDoc(t), markerDoc()}, spec())
