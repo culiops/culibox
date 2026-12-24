@@ -539,7 +539,7 @@ func (s *Service) Resign(connection, actor, why string) error {
 		if damaged(old) || !(trial || held(in, old, now)) {
 			continue
 		}
-		pw, changed, err := s.resigned(in, old.Power, connection)
+		pw, changed, err := s.resigned(in, old, connection)
 		if errors.Is(err, ErrNoProject) {
 			continue // it cannot run, and nothing says how it signs in
 		}
@@ -583,14 +583,15 @@ func (s *Service) Resign(connection, actor, why string) error {
 	return err
 }
 
-// resigned is p with the target of connection as it signs in now, and whether
+// resigned is the power of r with the target of connection as it signs in now, and whether
 // that is another way of signing. It is only when the app starts to use the role
 // made for it, or goes back from it to who it signed in as before, or when what
 // is not narrowed becomes narrowed for the same identity. Another identity in
 // any other case, and per_task that would become not_narrowed, are no change: a
 // person has to look at those.
-func (s *Service) resigned(in store.Instance, p permission.Power, connection string) (permission.Power, bool, error) {
+func (s *Service) resigned(in store.Instance, r *permission.Request, connection string) (permission.Power, bool, error) {
 	changed := false
+	p := r.Power
 	p.Targets = slices.Clone(p.Targets)
 	for i, old := range p.Targets {
 		if old.Connection != connection {
@@ -609,7 +610,7 @@ func (s *Service) resigned(in store.Instance, p permission.Power, connection str
 		if t.NarrowedBy != permission.PremadeRole {
 			was := &old
 			if old.NarrowedBy == permission.PremadeRole {
-				if was, err = s.beforePremade(in.ID, connection); err != nil {
+				if was, err = s.beforePremade(in.ID, connection, r.State == permission.Approved); err != nil {
 					return p, false, err
 				}
 				if was == nil {
@@ -637,8 +638,10 @@ func (s *Service) resigned(in store.Instance, p permission.Power, connection str
 
 // beforePremade is how the app signed in to connection before the role made for
 // it: the target in its newest record that has another narrowing. nil when there
-// is none, or a record on the way there cannot be read.
-func (s *Service) beforePremade(instanceID, connection string) (*permission.Target, error) {
+// is none, or a record on the way there cannot be read. An approval goes back
+// only to what somebody approved: with approved, nil also when that record never
+// was. A trial may go back to a trial, since a person still approves it.
+func (s *Service) beforePremade(instanceID, connection string, approved bool) (*permission.Target, error) {
 	list, err := s.cfg.Store.ListRequests(instanceID, 0)
 	if err != nil && len(list) == 0 {
 		return nil, err
@@ -651,6 +654,9 @@ func (s *Service) beforePremade(instanceID, connection string) (*permission.Targ
 			return nil, nil
 		}
 		if t := targetOf(&r.Power, connection); t != nil && t.NarrowedBy != permission.PremadeRole {
+			if approved && (r.TrialRun == "" || r.ApprovedAt.IsZero()) {
+				return nil, nil
+			}
 			return t, nil
 		}
 	}
