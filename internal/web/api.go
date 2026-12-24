@@ -107,7 +107,8 @@ func sessionsInBox(list []session.Info, box string) []BoxSession {
 // API holds the HTTP handlers for sessions.
 type API struct {
 	Sessions   SessionService
-	DefaultCwd string // used when a spawn request omits cwd (e.g. $HOME)
+	Past       PastService // GET /api/past-sessions, .../item and POST .../resume; nil = 404
+	DefaultCwd string      // used when a spawn request omits cwd (e.g. $HOME)
 	// Home is the user's home directory; the default place of a private copy
 	// (<Home>/box-clones/<name>) in a needs_copy spawn refusal is under it.
 	Home string
@@ -235,11 +236,11 @@ func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, a
 				body["main_repo"] = m // the page offers it as the folder (#425)
 			}
 		}
-	case "conversation_open":
+	case "conversation_open", "agent_left":
 		body = map[string]any{"error": msg, "code": code}
 		var open *session.OpenError
 		if errors.As(err, &open) && open.SessionID != "" {
-			body["session_id"] = open.SessionID // the session to go to
+			body["session_id"] = open.SessionID // the session to go to, or to end
 		}
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
@@ -299,10 +300,15 @@ func spawnReason(err error) string {
 }
 
 // withReopenText fills the row's reopen_error with the display-safe sentence for
-// the spawn error its failed reopen kept. The error itself is never encoded.
+// the spawn error its failed reopen kept, and names the session to go to when
+// that one has the conversation. The error itself is never encoded.
 func withReopenText(in session.Info) session.Info {
 	if in.ReopenErr != nil {
 		in.ReopenError = spawnErrText(in.ReopenErr)
+		var open *session.OpenError
+		if errors.As(in.ReopenErr, &open) && !open.Left { // that one has ended
+			in.ReopenSessionID = open.SessionID
+		}
 	}
 	return in
 }
@@ -322,10 +328,31 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	var open *session.OpenError
 	switch {
 	case errors.As(err, &open):
-		// An agent is on the conversation this start would continue.
-		return http.StatusConflict, open.Error(), "conversation_open"
+		// An agent is on the conversation this start would continue, or was and may
+		// still be: there is nothing to go to then, only a session to end.
+		code := "conversation_open"
+		if open.Left {
+			code = "agent_left"
+		}
+		return http.StatusConflict, open.Error(), code
 	case errors.Is(err, session.ErrConversationBusy):
 		return http.StatusConflict, session.ErrConversationBusy.Error(), "conversation_busy"
+	case errors.As(err, new(*session.NeedsFormError)):
+		// The error is the reason of the row, in CuliBox's own words. New session opens, filled in.
+		return http.StatusConflict, err.Error(), "needs_form"
+	case errors.Is(err, session.ErrResumeChanged):
+		return http.StatusConflict, session.ErrResumeChanged.Error(), "project_changed"
+	case errors.As(err, new(*session.PastOffError)):
+		return http.StatusGone, err.Error(), "resume_gone"
+	case errors.Is(err, session.ErrResumeGone):
+		// The folder it was looked for in stays in the log.
+		return http.StatusGone, session.ErrResumeGone.Error(), "resume_gone"
+	case errors.Is(err, session.ErrPastNotListed):
+		return http.StatusNotFound, session.ErrPastNotListed.Error(), "not_listed"
+	case errors.Is(err, session.ErrPastSlow):
+		return http.StatusServiceUnavailable, session.ErrPastSlow.Error(), "past_slow"
+	case errors.Is(err, session.ErrPastProject):
+		return http.StatusBadRequest, session.ErrPastProject.Error(), ""
 	case errors.Is(err, launcher.ErrStoreLocked):
 		// The fixed text only: the wrapped error names the secret, which stays in the log.
 		return http.StatusLocked, launcher.ErrStoreLocked.Error(), "store_locked"
@@ -374,6 +401,9 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	case errors.Is(err, session.ErrHostLoginAudit):
 		// Nothing was started: the row that records a login on this machine could not be written (#427).
 		return http.StatusServiceUnavailable, session.ErrHostLoginAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrResumeAudit):
+		// Nothing was started: the row that says a past conversation goes on could not be written.
+		return http.StatusServiceUnavailable, session.ErrResumeAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"

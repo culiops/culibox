@@ -19,18 +19,18 @@ import (
 func TestKillSessionRunsAFixedShellWithAFixedPath(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
 	var got []string
-	f.runHook = func(args []string) (string, bool, error) {
+	f.stdoutHook = func(args []string) (string, bool, error) {
 		if len(args) > 0 && args[0] == "exec" {
 			got = append([]string(nil), args...)
-			return "", true, nil
+			return "ended", true, nil
 		}
 		return "", false, nil
 	}
 	if err := m.KillSession(context.Background(), "ab-box-x", "sid"); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 7 || got[1] != "ab-box-x" || got[2] != "/bin/sh" || got[3] != "-c" || got[5] != "sh" || got[6] != pidFile("sid") {
-		t.Fatalf("argv = %q, want exec ab-box-x /bin/sh -c <script> sh <pidfile>", got)
+	if len(got) != 8 || got[1] != "ab-box-x" || got[2] != "/bin/sh" || got[3] != "-c" || got[5] != "sh" || got[6] != pidFile("sid") || got[7] != homePidArg("sid") {
+		t.Fatalf("argv = %q, want exec ab-box-x /bin/sh -c <script> sh <pidfile> <home pidfile>", got)
 	}
 	if !strings.HasPrefix(got[4], "PATH=/usr/bin:/bin; ") {
 		t.Errorf("script does not start by fixing PATH: %q", got[4])

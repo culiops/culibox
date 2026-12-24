@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
@@ -18,27 +19,53 @@ import (
 // share this, since each goes through spawn.
 //
 // A box writes the conversation id CuliBox reads for it, so an id counts only in
-// the place its session works in, and only while that session runs.
+// the place its session works in, and only while that session runs. Ids are
+// compared without their case: a disk that ignores it has one transcript for both.
 
 // ErrConversationBusy refuses a start of a conversation that another start has
 // claimed and not published yet.
-var ErrConversationBusy = errors.New("this conversation is being started already")
+var ErrConversationBusy = errors.New("This conversation is being started already. Wait a moment, then try again.")
 
 // OpenError refuses a start of a conversation that an agent is on already.
 // SessionID is the session it is open in, "" when that is no session of this
-// CuliBox: a terminal, or another CuliBox.
-type OpenError struct{ SessionID string }
+// CuliBox: a terminal, or another CuliBox. The page links to the one it names.
+// Left: that session has ended, and its agent may still run in its box
+// (leftagent.go); SessionID is "" when its row is gone.
+type OpenError struct {
+	SessionID string
+	Left      bool
+}
 
 func (e *OpenError) Error() string {
+	switch {
+	case e.Left && e.SessionID != "":
+		return "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then resume it from Past sessions."
+	case e.Left:
+		return "CuliBox cannot tell whether the last agent of this conversation still runs in its box. Try again in a moment. If this stays, end the other sessions in that box: it stops when it is not used."
+	}
+	if e.SessionID != "" {
+		return "This conversation is open in another CuliBox session. End it there, then try again."
+	}
 	return "This conversation is open in another window or terminal. End it there, then try again."
 }
 
-// claim is one start's hold on conversation id at places. m.mu guards places and
-// membership in m.claims. A nil claim, a new conversation's, holds nothing.
+// claim is one start's hold on conversation id at places. m.mu guards places,
+// moving and membership in m.claims. A nil claim, a new conversation's, holds nothing.
 type claim struct {
 	m      *Manager
 	id     string
 	places []pastsessions.Place
+	moving bool // its chat is on the way to another folder, for this very start
+}
+
+// at reports whether the claim covers p.
+func (c *claim) at(p pastsessions.Place) bool {
+	if c == nil {
+		return false
+	}
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	return slices.Contains(c.places, p)
 }
 
 // placesOf is every place a conversation of project in cwd can be in under
@@ -103,7 +130,18 @@ func mountPlace(name, key string) pastsessions.Place {
 // agent's registry named last, and until it names one what the session was
 // started on. s.mu is held.
 func (s *Session) conversationLocked() string {
-	return cmp.Or(s.claudeSessionID, s.resumeAsked)
+	return cmp.Or(s.claudeSessionID, s.resumeAsked, s.givenID)
+}
+
+// lastConversationLocked is the conversation a Restart of the session goes on
+// with: the one its agent named last, or without one, as when it ended first, the
+// one the host started it on. s.mu is held.
+func (s *Session) lastConversationLocked() string { return cmp.Or(s.claudeSessionID, s.givenID) }
+
+func (s *Session) lastConversation() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastConversationLocked()
 }
 
 // claimConversation reserves conversation id at places for one start. An
@@ -133,6 +171,7 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 	if c == nil {
 		return nil
 	}
+	c.m.askAgents(places)
 	c.m.mu.Lock()
 	defer c.m.mu.Unlock()
 	if err := c.m.inUseLocked(places, c.id, c); err != nil {
@@ -145,6 +184,26 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 	return nil
 }
 
+// askAgents reads what the live sessions at places are on now: an agent moves to
+// another conversation by itself (its own /resume), which is otherwise seen at the
+// next poll only.
+func (m *Manager) askAgents(places []pastsessions.Place) {
+	var live []string
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		s.mu.Lock()
+		at := cmp.Or(s.place(), mountPlace(s.Box, ""))
+		if s.status != statusExited && slices.Contains(places, at) {
+			live = append(live, id)
+		}
+		s.mu.Unlock()
+	}
+	m.mu.Unlock()
+	for _, id := range live {
+		m.locate(id)
+	}
+}
+
 // inUseLocked is why conversation id cannot start at one of places: an OpenError
 // for a session that is on it, ErrConversationBusy for a claim other than self,
 // nil when it is free. m.mu is held. What Claude Code's registry says of Host is
@@ -152,7 +211,7 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 func (m *Manager) inUseLocked(places []pastsessions.Place, id string, self *claim) error {
 	for sid, s := range m.sessions {
 		s.mu.Lock()
-		has := s.status != statusExited && s.conversationLocked() == id
+		has := s.status != statusExited && strings.EqualFold(s.conversationLocked(), id)
 		at := s.place()
 		if at == "" {
 			at = mountPlace(s.Box, "")
@@ -163,7 +222,7 @@ func (m *Manager) inUseLocked(places []pastsessions.Place, id string, self *clai
 		}
 	}
 	for _, o := range m.claims {
-		if o != self && o.id == id && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
+		if o != self && strings.EqualFold(o.id, id) && slices.ContainsFunc(places, func(p pastsessions.Place) bool { return slices.Contains(o.places, p) }) {
 			return ErrConversationBusy
 		}
 	}
@@ -205,7 +264,7 @@ func (m *Manager) openElsewhere(id string, configDirs ...string) error {
 			log.Printf("session: Claude Code's list of open conversations in %q cannot be read in full: one open in a terminal may not be seen", dir)
 		}
 		for _, sid := range byPid {
-			if sid == id {
+			if strings.EqualFold(sid, id) {
 				return &OpenError{}
 			}
 		}

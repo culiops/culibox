@@ -1,0 +1,129 @@
+{
+  "item": {
+    "place": "box:0123456789ab",
+    "id": "aaaa-1",
+    "title": "Chat aaaa-1",
+    "project": "web",
+    "tier": "copy",
+    "cwd": "/home/user/web/api",
+    "last_activity": "2026-12-20T09:30:00Z",
+    "state": "form",
+    "reason": "Permission mode is now Bypass",
+    "first_message": "please fix\nthe login",
+    "branch": "fix/login",
+    "model": "claude-sonnet-5",
+    "permission": "plan",
+    "account": "work",
+    "started": "2026-12-20T08:30:00Z",
+    "form": {
+      "agent": "web",
+      "agent_locked": true,
+      "cwd": "/home/user/web/api",
+      "runtime": "box",
+      "clone": true,
+      "account": "work",
+      "options": {
+        "model": "sonnet",
+        "permission_mode": "plan"
+      },
+      "replyable": true,
+      "name": "Fix the login",
+      "reason": "Permission mode is now Bypass"
+    }
+  },
+  "list": {
+    "rows": [
+      {
+        "place": "box:0123456789ab",
+        "id": "aaaa-1",
+        "title": "Chat aaaa-1",
+        "project": "web",
+        "tier": "copy",
+        "cwd": "/home/user/web/api",
+        "last_activity": "2026-12-20T09:30:00Z",
+        "state": "form",
+        "reason": "Permission mode is now Bypass"
+      },
+      {
+        "place": "host:default",
+        "id": "aaaa-2",
+        "title": "Chat aaaa-2",
+        "project": "",
+        "tier": "host",
+        "cwd": "/home/user/web/api",
+        "last_activity": "2026-12-20T09:30:00Z",
+        "state": "form",
+        "reason": "CuliBox has no record of how this was started, so check the settings first"
+      },
+      {
+        "place": "box:0123456789ab",
+        "id": "aaaa-3",
+        "title": "Chat aaaa-3",
+        "project": "web",
+        "tier": "box",
+        "cwd": "/home/user/web/api",
+        "last_activity": "0001-01-01T00:00:00Z",
+        "state": "ready"
+      },
+      {
+        "place": "box:0123456789ab",
+        "id": "aaaa-4",
+        "title": "Chat aaaa-4",
+        "project": "web",
+        "tier": "copy",
+        "cwd": "/home/user/web/api",
+        "last_activity": "2026-12-20T09:30:00Z",
+        "state": "open",
+        "session_id": "web-7"
+      },
+      {
+        "place": "box:0123456789ab",
+        "id": "aaaa-5",
+        "title": "Chat aaaa-5",
+        "project": "web",
+        "tier": "copy",
+        "cwd": "/home/user/web/api",
+        "last_activity": "2026-12-20T09:30:00Z",
+        "state": "off",
+        "reason": "The project web is gone",
+        "can_new": true
+      }
+    ],
+    "total": 12,
+    "projects": [
+      "web",
+      "ops"
+    ],
+    "unmatched": 2,
+    "partial": true,
+    "unreadable": true
+  },
+  "picked": {
+    "place": "host:default",
+    "id": "aaaa-2",
+    "title": "Chat aaaa-2",
+    "project": "",
+    "tier": "host",
+    "cwd": "/home/user/web/api",
+    "last_activity": "2026-12-20T09:30:00Z",
+    "state": "form",
+    "reason": "CuliBox has no record of how this was started, so check the settings first",
+    "first_message": "look at this",
+    "branch": "",
+    "model": "",
+    "permission": "",
+    "account": "default",
+    "started": "2026-12-20T09:30:00Z",
+    "form": {
+      "agent": "",
+      "agent_locked": false,
+      "cwd": "/home/user/web/api",
+      "runtime": "host",
+      "clone": false,
+      "account": "default",
+      "options": {},
+      "name": "",
+      "reason": "CuliBox has no record of how this was started, so check the settings first"
+    }
+  }
+}

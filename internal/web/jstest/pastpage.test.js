@@ -378,6 +378,115 @@ test("open: goes to the session, from the row and when the server says so", asyn
   assert.strictEqual(t.box.opened.length, 3);
 });
 
+const LEFT = "The last session of this conversation has ended. End that session, then resume it from Past sessions.";
+
+test("an agent that may still run: the sentence and a link stay on the row, until that session is ended", async () => {
+  const t = make({ sessions: [{ id: "s2", name: "docs", exited: true }], rows: many(2), post: () => { throw err(409, "agent_left", LEFT, { session_id: "s2" }); } });
+  await t.open();
+  t.act("T1").click();
+  await settle();
+  assert.deepStrictEqual([t.box.opened, t.box.toasts, t.text("ps-why"), t.run("currentPage()")], [[], [], [LEFT], "past-page"]);
+  assert.strictEqual(t.btn("Show that session", t.row("T2")), undefined);
+  assert.ok(t.row("T1").querySelectorAll("button").every((b) => !b.querySelectorAll("button").length), "no button in a button");
+  t.btn("Show that session", t.row("T1")).click();
+  assert.deepStrictEqual(t.box.opened, [["s2", "docs"]]);
+  await t.open();
+  t.act("T1").click();
+  await settle();
+  t.box.now += 5000;
+  await t.poll([]);
+  assert.deepStrictEqual([t.text("ps-why"), t.btn("Show that session")], [[], undefined], "it is ended: the sentence is not true any more");
+});
+
+test("an agent that may still run, from the palette: a toast with the link", async () => {
+  const t = make({ sessions: [{ id: "s2", name: "docs", exited: true }], post: () => { throw err(409, "agent_left", LEFT, { session_id: "s2" }); } });
+  const links = [];
+  t.box.showToast = (m, x) => links.push([m, x.link]);
+  await t.box.pastResume(R(1));
+  assert.deepStrictEqual([links.length, links[0][0], links[0][1].label, t.box.opened], [1, LEFT, "Show that session", []]);
+  links[0][1].run();
+  assert.deepStrictEqual(t.box.opened, [["s2", "docs"]]);
+});
+
+// --- a list that lacks something -------------------------------------------------------------------------------
+
+const PART = "Some conversations are still being read.";
+const tick = async (t, ms) => { t.box.now += ms; return t.fire(ms); };
+
+test("a list that lacks a place says so instead of being empty, and is read again until it has all", async () => {
+  let rows = [], more = { partial: true };
+  const t = make({ list: () => LIST(rows, more) });
+  await t.open();
+  assert.deepStrictEqual([t.text("ps-msg"), t.btn("Try again")], [[PART], undefined]);
+  rows = [R(1)];
+  assert.strictEqual(await tick(t, 1500), true);
+  assert.deepStrictEqual([t.text("ps-title"), t.text("ps-msg"), t.text("ps-status")[0]], [["T1"], [], PART]);
+  t.fold("T1").focus();
+  rows = [R(1), R(2)];
+  more = {};
+  await tick(t, 1500);
+  assert.deepStrictEqual([t.text("ps-title"), t.text("ps-status").includes(PART), t.box.calls.length], [["T1", "T2"], false, 3]);
+  same(t.doc.activeElement, t.fold("T1"));
+  assert.strictEqual(await tick(t, 1500), false, "nothing more to ask");
+  rows = [];
+  t.type("zz");
+  more = { partial: true };
+  await t.fire(200);
+  assert.deepStrictEqual(t.text("ps-msg"), [PART], "nor does a search claim that nothing matches");
+});
+
+test("a list that lacks a place: one read at a time, none while nobody looks or once the page is closed", async () => {
+  let w = null;
+  const t = make({ list: () => w || LIST([], { partial: true }) });
+  await t.open();
+  t.doc.hidden = true;
+  await tick(t, 1500);
+  await tick(t, 1500);
+  assert.strictEqual(t.box.calls.length, 1);
+  t.doc.hidden = false;
+  w = later();
+  await tick(t, 1500);
+  assert.strictEqual(t.box.calls.length, 2);
+  assert.strictEqual(await tick(t, 1500), false, "the next one waits for the answer");
+  w.go(LIST([], { partial: true }));
+  await settle();
+  t.type("a"); // a search takes the place of the read to come
+  assert.strictEqual(await tick(t, 1500), false);
+  await t.fire(200);
+  assert.strictEqual(t.box.calls.length, 3);
+  t.box.closePage();
+  await settle();
+  await tick(t, 1500);
+  assert.strictEqual(t.box.calls.length, 3);
+});
+
+test("a list that lacks a place and then fails says that it failed, not that it is being read or empty", async () => {
+  let ans = LIST([], { partial: true });
+  const t = make({ list: () => { if (ans instanceof Error) throw ans; return ans; } });
+  await t.open();
+  ans = err(500, "", "x");
+  await tick(t, 1500);
+  assert.deepStrictEqual(t.text("ps-msg"), ["Past sessions could not be loaded.Try again"]);
+  ans = LIST([R(1)]);
+  t.btn("Try again").click();
+  await settle();
+  assert.deepStrictEqual([t.text("ps-title"), t.text("ps-msg")], [["T1"], []]);
+});
+
+test("a list that still lacks a place after a minute stops asking and offers Try again", async () => {
+  const t = make({ list: () => LIST(many(1), { partial: true }) });
+  await t.open();
+  let n = 0;
+  while (await tick(t, 1500)) assert.ok(++n < 100);
+  assert.strictEqual(n, 40);
+  const line = t.cls("ps-status")[0];
+  assert.ok(line.textContent.startsWith(PART));
+  t.btn("Try again").click();
+  await settle();
+  assert.deepStrictEqual([t.box.calls.length, t.btn("Try again")], [42, undefined]);
+  assert.strictEqual(await tick(t, 1500), true, "and it asks again for a while");
+});
+
 test("New session here opens New session on the folder, with the project only when there still is one", async () => {
   const t = make({ rows: [R(1, { state: "off", can_new: true }), R(2, { state: "off", can_new: true, project: "gone" })] });
   await t.open();

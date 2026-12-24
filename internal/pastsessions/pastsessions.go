@@ -3,7 +3,9 @@
 // no message text and no secret value.
 //
 // A box chooses the conversation id it reports, so an entry belongs to a place
-// (chosen by the host) plus the id: no id reaches an entry of another place.
+// (chosen by the host) plus the id: no id reaches an entry of another place. In
+// its own place a reported id never changes an entry that is there, and it is
+// the first to go: what boxes report costs no conversation the host gave its id.
 // Each place is bounded. Past the bound over all places the largest place
 // loses an entry, so a place never loses one to a place larger than itself.
 package pastsessions
@@ -81,20 +83,24 @@ type Entry struct {
 	CloneOf        string          `json:"clone_of,omitempty"`
 	Account        string          `json:"account"` // canonical name
 	Options        map[string]any  `json:"options,omitempty"`
-	Name           string          `json:"name,omitempty"` // only one the person gave
+	Replyable      *bool           `json:"replyable,omitempty"` // nil: not known
+	Name           string          `json:"name,omitempty"`      // only one the person gave
 	HostOwnLogin   []string        `json:"host_own_login,omitempty"`
 	HostOwnActor   string          `json:"host_own_actor,omitempty"`
 	Launch         json.RawMessage `json:"-"` // stored once per content, under "launches"
 	Started        time.Time       `json:"started"`
 	LastActivity   time.Time       `json:"last_activity"`
 	Seen           bool            `json:"seen,omitempty"` // its transcript was found once
+	// Reported: a boxed agent named the id, the host did not give it. It says
+	// nothing about how the conversation was started.
+	Reported bool `json:"reported,omitempty"`
 }
 
 const (
 	maxPerPlace = 300
 	maxEntries  = 2000
 	// Never-seen entries a full place keeps before the oldest of them goes: an
-	// id is known before its file exists, and an agent can mint ids.
+	// id is known before its file exists, and a session nobody used has none.
 	maxNeverSeen = 20
 
 	maxPath    = 4096 // Cwd, Workspace
@@ -136,6 +142,7 @@ type Store struct {
 	total   int
 	seq     uint64
 	dirty   bool
+	gen     uint64 // counts the changes
 	readErr error
 	newer   bool // a newer CuliBox wrote the file: never write over it
 	aside   bool // the file on disk is corrupt: keep it as .bad first
@@ -179,6 +186,7 @@ func (s *Store) load() error {
 	s.newer = errors.Is(err, ErrNewerVersion)
 	s.aside = err != nil && !s.unread && !s.newer
 	s.merge(entries)
+	s.gen++
 	if s.unread {
 		return err
 	}
@@ -286,12 +294,17 @@ func cloneMap(m map[string]any) map[string]any {
 // copyEntry shares nothing a caller could change.
 func copyEntry(e Entry) Entry {
 	e.Options = cloneMap(e.Options)
+	if e.Replyable != nil {
+		on := *e.Replyable
+		e.Replyable = &on
+	}
 	e.HostOwnLogin = slices.Clone(e.HostOwnLogin)
 	e.Launch = slices.Clone(e.Launch)
 	return e
 }
 
-// put merges e into its place without applying a bound.
+// put merges e into its place without applying a bound. A reported entry changes
+// nothing that is there.
 func (s *Store) put(e Entry) {
 	m := s.places[e.Place]
 	if m == nil {
@@ -303,6 +316,9 @@ func (s *Store) put(e Entry) {
 		s.seq++
 		m[e.AgentSessionID] = &record{Entry: e, seq: s.seq}
 		s.total++
+		return
+	}
+	if e.Reported {
 		return
 	}
 	if e.Started.IsZero() || (!old.Started.IsZero() && old.Started.Before(e.Started)) {
@@ -329,30 +345,37 @@ func older(a, b *record) int {
 	return cmp.Or(at(a).Compare(at(b)), cmp.Compare(a.seq, b.seq))
 }
 
-// dropOne removes one entry of p, never the one named keep: the oldest
+// dropOne removes one entry of p, never the one named keep if another can go: the
+// oldest reported one, whatever else is known of it. With none, the oldest
 // never-seen one when there are more than maxNeverSeen of them, else the oldest
 // seen one.
 func (s *Store) dropOne(p Place, keep string) {
-	var seen, unseen *record
+	var reported, seen, unseen *record
 	n := 0
 	for id, r := range s.places[p] {
-		if !r.Seen {
+		worst := &seen
+		switch {
+		case r.Reported:
+			worst = &reported
+		case !r.Seen:
+			worst = &unseen
 			n++
 		}
-		if id == keep {
-			continue
-		}
-		worst := &unseen
-		if r.Seen {
-			worst = &seen
-		}
-		if *worst == nil || older(r, *worst) < 0 {
+		if id != keep && (*worst == nil || older(r, *worst) < 0) {
 			*worst = r
 		}
 	}
 	worst := seen
-	if unseen != nil && (n > maxNeverSeen || seen == nil) {
+	kept := s.places[p][keep]
+	if reported != nil {
+		worst = reported
+	} else if kept != nil && kept.Reported {
+		worst = kept
+	} else if unseen != nil && (n > maxNeverSeen || seen == nil) {
 		worst = unseen
+	}
+	if worst == nil {
+		worst = kept
 	}
 	if worst != nil {
 		s.remove(p, worst.AgentSessionID)
@@ -365,18 +388,31 @@ func (s *Store) trim(p Place, keep string) {
 	}
 }
 
-// trimTotal takes from the largest place until the bound over all holds. put
-// and keep are the entry just recorded: on a tie its place pays.
+// trimTotal takes from the largest place until the bound over all holds: from the
+// one with the most reported entries while there are any. put and keep are the
+// entry just recorded: on a tie its place pays.
 func (s *Store) trimTotal(put Place, keep string) {
 	for s.total > maxEntries {
-		var largest Place
+		size, reported := map[Place]int{}, map[Place]int{}
 		for p, m := range s.places {
-			if n := len(s.places[largest]); len(m) > n || (len(m) == n && p < largest) {
+			size[p] = len(m)
+			for _, r := range m {
+				if r.Reported {
+					reported[p]++
+				}
+			}
+		}
+		if len(reported) > 0 {
+			size = reported
+		}
+		var largest Place
+		for p, n := range size {
+			if n > size[largest] || (n == size[largest] && p < largest) {
 				largest = p
 			}
 		}
 		id := ""
-		if len(s.places[put]) == len(s.places[largest]) {
+		if size[put] == size[largest] {
 			largest = put
 		}
 		if largest == put {
@@ -395,10 +431,11 @@ func (s *Store) remove(p Place, id string) {
 }
 
 // Put records e, merged with what its place already holds for the id: the
-// earliest Started, the given Name and Seen stay. Launch facts over 64 KiB are
-// dropped. false means nothing was recorded: the place, id or runtime is
-// malformed, or Cwd, Workspace, Name or Options is too large. That is a
-// caller's mistake to log, not a full record.
+// earliest Started, the given Name and Seen stay. A reported e leaves an entry
+// that is there as it is. Launch facts over 64 KiB are dropped. false means
+// nothing was recorded: the place, id or runtime is malformed, or Cwd, Workspace,
+// Name or Options is too large. That is a caller's mistake to log, not a full
+// record.
 func (s *Store) Put(e Entry) bool {
 	if !valid(e) {
 		return false
@@ -415,7 +452,7 @@ func (s *Store) Put(e Entry) bool {
 		s.trim(e.Place, e.AgentSessionID)
 		s.trimTotal(e.Place, e.AgentSessionID)
 	}
-	s.dirty = true
+	s.changedLocked()
 	return true
 }
 
@@ -452,7 +489,7 @@ func (s *Store) change(p Place, id string, f func(*record) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.places[p][id]; r != nil && f(r) {
-		s.dirty = true
+		s.changedLocked()
 	}
 }
 
@@ -489,19 +526,45 @@ func (s *Store) MarkSeen(p Place, id string) {
 	})
 }
 
+// SetReplyable records whether replies are on now. Of a reported entry nothing is
+// known of its start, this included.
+func (s *Store) SetReplyable(p Place, id string, on bool) {
+	s.change(p, id, func(r *record) bool {
+		if r.Reported || r.Replyable != nil && *r.Replyable == on {
+			return false
+		}
+		r.Replyable = &on
+		return true
+	})
+}
+
+// Generation is another number after each change of the record.
+func (s *Store) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
+}
+
+// changedLocked notes a change: there is something to write. mu is held.
+func (s *Store) changedLocked() {
+	s.dirty = true
+	s.gen++
+}
+
 // Remove drops the entry of id at p.
 func (s *Store) Remove(p Place, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.places[p][id] != nil {
 		s.remove(p, id)
-		s.dirty = true
+		s.changedLocked()
 	}
 }
 
 // Rekey moves the entries of one place to another of the same kind; an entry
-// already at to wins. A Host entry takes the account of to. A box key does not
-// name its account, so for box places Account stays and the caller maps it.
+// already at to wins, unless it is only reported and the other is not. A Host
+// entry takes the account of to. A box key does not name its account, so for box
+// places Account stays and the caller maps it.
 func (s *Store) Rekey(from, to Place) {
 	if from == to || to.runtime() == "" || from.runtime() != to.runtime() {
 		return
@@ -509,7 +572,7 @@ func (s *Store) Rekey(from, to Place) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, r := range s.places[from] {
-		if s.places[to][id] == nil {
+		if won := s.places[to][id]; won == nil || won.Reported {
 			e := r.Entry
 			e.Place = to
 			if name, ok := strings.CutPrefix(string(to), hostPrefix); ok {
@@ -518,7 +581,7 @@ func (s *Store) Rekey(from, to Place) {
 			s.put(e)
 		}
 		s.remove(from, id)
-		s.dirty = true
+		s.changedLocked()
 	}
 	s.trim(to, "")
 }

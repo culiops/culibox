@@ -123,6 +123,8 @@ CuliBox writes this file and only on an explicit action: making or repairing Des
 
 Links an agent shows open after a confirm dialog (see [Security](SECURITY.md#what-is-protected-and-how)). The hosts you chose to open without it are kept in `link-trust.json` in the data root: `{"version":1,"hosts":[{"actor":"web","host":"github.com","subdomains":false,"added":"2026-11-21T09:00:00Z"}]}`. CuliBox writes this file; it is not a `config.json` key. You add a host from the dialog's "Always open links to …" box (with "and its subdomains" when you want those too) and remove it in Settings › Trusted hosts. At most 200 hosts. A host is a lowercase name with at least one dot; an IP address, an `xn--` name, a port or a trailing dot is refused. If you edit the file by hand while CuliBox runs, CuliBox reads it again on the next request. A file CuliBox cannot parse, or one with an entry it would refuse, trusts nothing: every link asks, Settings says so, and the next change is refused until you fix or delete the file. A file written by a newer CuliBox is not damaged: Settings says so, and the fix is to update CuliBox, not to delete the file.
 
+How each conversation was started is kept in `past-sessions.json` in the data root, for [Past sessions](FEATURES.md#run-and-steer). There is nothing to edit in it. It holds up to 2,000 conversations, and 300 for one project, folder and account (on Host, for one account); a conversation past that is still listed while Claude Code keeps it, and opens the form.
+
 ## Older forms that still load
 
 Configs and profiles written by earlier builds may carry these. They are not the way to set things up now, and none belongs in a new config.

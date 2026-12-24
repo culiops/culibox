@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -306,12 +307,25 @@ func TestCombinedAccountSameClaim(t *testing.T) {
 		status: statusLive, claudeSessionID: mustSID}
 	_, err := fx.m.claimConversation(fx.m.placesOf(config.RuntimeHost, "", "", "claude"), mustSID, "")
 	isOpenIn(t, err, "s1")
-	// Another account has a folder of its own.
-	c, err := fx.m.claimConversation(fx.m.placesOf(config.RuntimeHost, "", "work", "claude"), mustSID, "")
-	if err != nil {
-		t.Fatal(err)
+	if got := fx.m.sessions["s1"].place(); got != pastsessions.HostPlace("") {
+		t.Errorf("place %q, want the combined account's %q", got, pastsessions.HostPlace(""))
 	}
-	c.release()
+	// Another account has a folder of its own: both can start.
+	delete(fx.m.sessions, "s1")
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		cwd := t.TempDir()
+		var held []*claim
+		for _, acct := range []string{"work", account.BoxAccount} {
+			c, err := fx.m.claimConversation(fx.m.placesOf(runtime, cwd, acct, "claude"), mustSID, "")
+			if err != nil {
+				t.Fatalf("%s: account %q: %v", runtime, acct, err)
+			}
+			held = append(held, c)
+		}
+		for _, c := range held {
+			c.release()
+		}
+	}
 }
 
 // A project that joins the live box of another works in that one's folder, which
@@ -561,7 +575,7 @@ func TestRestartRefusesAnOpenConversation(t *testing.T) {
 	}
 	_, err = r.m.Restart(old.ID, "")
 	isOpenIn(t, err, other.ID)
-	if want := "This conversation is open in another window or terminal. End it there, then try again."; err.Error() != want {
+	if want := "This conversation is open in another CuliBox session. End it there, then try again."; err.Error() != want {
 		t.Fatalf("text %q", err)
 	}
 	if _, ok := r.m.Get(old.ID); !ok {
@@ -593,4 +607,26 @@ func TestPlainStartTakesNoClaim(t *testing.T) {
 	if during != 0 || s.claudeSID() != "" {
 		t.Fatalf("%d reserved, conversation %q", during, s.claudeSID())
 	}
+}
+
+// A folder that does not tell cases apart has one file for both spellings.
+func TestOneConversationInEitherCase(t *testing.T) {
+	r := newMustRig(t, config.RuntimeHost)
+	at := []pastsessions.Place{pastsessions.HostPlace("")}
+	r.m.sessions["s1"] = &Session{ID: "s1", Agent: "claude", Runtime: config.RuntimeHost, status: statusLive, claudeSessionID: strings.ToUpper(mustSID)}
+	_, err := r.m.claimConversation(at, mustSID, "")
+	isOpenIn(t, err, "s1")
+	delete(r.m.sessions, "s1")
+	c, err := r.m.claimConversation(at, mustSID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.claimConversation(at, strings.ToUpper(mustSID), ""); !errors.Is(err, ErrConversationBusy) {
+		t.Fatalf("err %v", err)
+	}
+	c.release()
+	writeReg(t, r.home, os.Getpid(), regJSON(os.Getpid(), strings.ToUpper(mustSID), "0", "idle"))
+	r.m.procStart = nil
+	_, err = r.m.claimConversation(at, mustSID, filepath.Join(r.home, ".claude"))
+	isOpenIn(t, err, "")
 }

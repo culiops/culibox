@@ -74,13 +74,25 @@ type mustRig struct {
 	cwd      string
 }
 
+// shScript is a program that runs script, for an argv that flags follow. No
+// "sh -c": its -c reads as Claude Code's --continue, and a name first as a
+// subcommand.
+func shScript(t *testing.T, script string) []string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(f, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"sh", "-e", f}
+}
+
 func newMustRig(t *testing.T, runtime string) *mustRig {
 	t.Helper()
 	r := &mustRig{boxes: &fakeBoxes{}, brk: &fakeBrokerHooks{}, clone: &fakeCloneHooks{}, audit: &fakeSpawnAudit{},
 		home: t.TempDir(), data: t.TempDir(), cwd: t.TempDir(), argvFile: filepath.Join(t.TempDir(), "argv.txt")}
 	script := `printf '%s\n' "$@" > "` + r.argvFile + `.new" && mv "` + r.argvFile + `.new" "` + r.argvFile + `"
 case " $* " in *" --resume "*) sleep 30;; esac`
-	ctl := &ctlLauncher{argv: []string{"sh", "-c", script, "sh"}, bin: "/usr/bin/claude", runtime: runtime}
+	ctl := &ctlLauncher{argv: shScript(t, script), bin: "/usr/bin/claude", runtime: runtime}
 	r.l = &mustLauncher{ctlLauncher: ctl, acct: account.DefaultResolved(""), env: []string{"HOME=" + r.home}, early: filepath.Join(r.home, ".claude")}
 	r.m, r.sidecar = newCtlManager(t, ctl)
 	r.m.launcher = r.l
@@ -191,15 +203,52 @@ func TestMustResumeHostMissing(t *testing.T) {
 	if n := len(r.l.specs); n != 0 {
 		t.Fatalf("the launcher ran %d times for a chat that the early look misses", n)
 	}
-	// Another conversation of the folder, or this one in another folder.
 	writeTx(t, r.home, r.cwd, "other-1", "x", time.Now())
-	writeTx(t, r.home, filepath.Join(r.cwd, "elsewhere"), mustSID, "x", time.Now())
 	r.refuses(t)
 
 	writeTx(t, r.home, r.cwd, mustSID, "x", time.Now())
 	r.resumes(t)
 	if r.rows() == 0 {
 		t.Fatal("this start writes no audit row, so the check above proves nothing")
+	}
+}
+
+// The chat of a session that moved to a worktree is in that one's folder, where the
+// agent finds it. A link there is no chat, nor is one behind what is wrong with the
+// folder of the start itself.
+func TestMustResumeAnotherFolder(t *testing.T) {
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		projects := func(t *testing.T, r *mustRig) string {
+			if runtime == config.RuntimeBox {
+				return r.convDir(t)
+			}
+			return filepath.Join(r.home, ".claude", "projects")
+		}
+		t.Run(runtime+" there", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			writeConvTx(t, projects(t, r), "/home/user/worktree", mustSID, "x", time.Now())
+			r.resumes(t)
+		})
+		t.Run(runtime+" linked", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			root := projects(t, r)
+			real := writeConvTx(t, t.TempDir(), "/home/user/worktree", mustSID, "x", time.Now())
+			if err := errors.Join(os.MkdirAll(filepath.Join(root, "one"), 0o700), os.Symlink(real, filepath.Join(root, "one", mustSID+".jsonl")),
+				os.Symlink(filepath.Dir(real), filepath.Join(root, "two"))); err != nil {
+				t.Fatal(err)
+			}
+			r.refuses(t)
+		})
+		t.Run(runtime+" its own is a pipe", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			root := projects(t, r)
+			writeConvTx(t, root, "/home/user/worktree", mustSID, "x", time.Now())
+			own := filepath.Join(root, projectSlug(r.cwd))
+			if err := errors.Join(os.MkdirAll(own, 0o700), syscall.Mkfifo(filepath.Join(own, mustSID+".jsonl"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			r.refuses(t)
+		})
 	}
 }
 
@@ -365,7 +414,7 @@ func (r *mustRig) ended(t *testing.T) *Session {
 }
 
 // Restart asks for the conversation but never demands it: Host passes the id
-// without looking, a box starts a new one and says so.
+// without looking, a box starts a new one, with an id of its own, and says so.
 func TestRestartKeepsFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name, runtime string
@@ -374,8 +423,8 @@ func TestRestartKeepsFallback(t *testing.T) {
 		skipped       string
 	}{
 		{"host", config.RuntimeHost, nil, []string{"--resume", mustSID}, ""},
-		{"box", config.RuntimeBox, nil, []string{""}, resumeSkippedNote},
-		{"box that can open a write window", config.RuntimeBox, elevTestBinding(), []string{""}, resumeSkippedNote},
+		{"box", config.RuntimeBox, nil, nil, resumeSkippedNote},
+		{"box that can open a write window", config.RuntimeBox, elevTestBinding(), nil, resumeSkippedNote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMustRig(t, tc.runtime)
@@ -387,6 +436,9 @@ func TestRestartKeepsFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+			if tc.argv == nil {
+				tc.argv = []string{"--session-id", ns.givenID}
+			}
 			if argv := r.argv(t); !slices.Equal(argv, tc.argv) || ns.Info().ResumeSkipped != tc.skipped {
 				t.Fatalf("argv %q, skipped %q", argv, ns.Info().ResumeSkipped)
 			}

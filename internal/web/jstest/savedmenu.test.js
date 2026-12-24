@@ -282,6 +282,21 @@ test("the files' answer keeps the saved rows and the selected one", async () => 
   assert.strictEqual(r.selected(), "Review");
 });
 
+test("a saved list that comes while past sessions are still being read does not say so twice", async () => {
+  const r = pal({ items: [NOTE] });
+  r.p.ctx.fetch = async (url) => ({ ok: true, json: async () => (url.startsWith("/api/fs") ? { results: [] } : { rows: [], partial: true }) });
+  Object.assign(r.p.ctx, { shortPath: (x) => x, ftRootPath: "" });
+  r.find("review");
+  await r.pass(200);
+  await settle();
+  const note = () => r.p.els["pal-note"].textContent, was = note();
+  assert.strictEqual(was.split("still being read").length, 2, was);
+  r.p.ctx.svItems = ITEMS;
+  r.p.ctx.palSavedPaint();
+  assert.ok(r.row("Review"));
+  assert.strictEqual(note(), was);
+});
+
 test("a hostile name, text and session name are text; the whole text is the row's title", () => {
   const r = pal({ items: [IT("x", { name: HOSTILE, text: HOSTILE + "\nmore" })] });
   r.set("b", { name: HOSTILE });

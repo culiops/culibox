@@ -4456,6 +4456,7 @@
   #page-host > #past-page.as-page .ps-main > .btn { flex: none; }
   /* An open row's details, under its title. */
   #page-host > #past-page.as-page .ps-more { padding: 2px 16px 14px 54px; }
+  #page-host > #past-page.as-page .ps-left { margin: 0; padding: 0 16px 14px 54px; }
   #page-host > #past-page.as-page .ps-firsthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   #page-host > #past-page.as-page .ps-h { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 600; }
   #page-host > #past-page.as-page .ps-first { max-height: 240px; margin: 4px 0 12px; padding: 10px 12px; overflow-x: hidden; overflow-y: auto; border-radius: var(--r-ctl); background: var(--bg); font-size: var(--t-sm); line-height: var(--lh-sm); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }

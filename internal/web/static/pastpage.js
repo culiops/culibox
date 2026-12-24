@@ -14,14 +14,17 @@ const PS_TYPE_MS = 200; // after the last key of a search
 const PS_LATE_MS = 1000; // a wait says what it does after this
 const PS_AGAIN_MS = 5000; // the list is read again for a changed set of sessions at most this often
 const PS_READ_TIMEOUT_MS = 20000;
+const PS_PART_MS = 1500; // a list that lacks a place is read again after this
+const PS_PART_MAX_MS = 60000; // for this long, then when asked to
 const PS_KEEP_DOCS = "https://code.claude.com/docs/en/settings-reference#cleanupperioddays";
 
 // rows: what is on screen. shown: the search and the project it answers (null: nothing was read yet). want: how many rows to show.
-const psNew = () => ({ q: "", project: "", want: PS_PAGE, rows: [], total: 0, projects: [], unmatched: 0, unreadable: false, shown: null, failed: false });
+// partial: the server could not read every place in time. partUntil: when reading again for that ends (0: it has not begun); gaveUp: it did.
+const psNew = () => ({ q: "", project: "", want: PS_PAGE, rows: [], total: 0, projects: [], unmatched: 0, unreadable: false, partial: false, partUntil: 0, gaveUp: false, shown: null, failed: false });
 let psState = null; // from psReset, when the page opens
 let psOpened = new Set(); // the open rows, by psKey
 let psItems = new Map(); // psKey -> {data, failed, busy}: an open row's details
-let psNotes = new Map(); // psKey -> {text, from}: why the last Resume did not start, until the server says something new of the row
+let psNotes = new Map(); // psKey -> {text, from, session}: why the last Resume did not start, until the server says something new of the row
 const psBusy = new Map(); // what is being waited for (a psKey, "list") -> {late, done}
 let psGen = 0; // the newest read, or keystroke, wins
 let psTimer = 0;
@@ -145,11 +148,29 @@ async function psRead() {
   }
   const top = st.shown !== key; // another search: from its first row
   Object.assign(st, {
-    rows, total: typeof d.total === "number" ? d.total : rows.length, unmatched: d.unmatched, unreadable: d.unreadable === true,
+    rows, total: typeof d.total === "number" ? d.total : rows.length, unmatched: d.unmatched, unreadable: d.unreadable === true, partial: d.partial === true,
     projects: (Array.isArray(d.projects) ? d.projects : []).filter((p) => psText(p)), shown: key, failed: false,
   });
+  psPartNext(top);
   psPaint();
   if (top) psEl("past-body").scrollTop = 0;
+}
+
+// psPartNext: after an answer: a list that lacks a place is read again soon, for a minute. psTimer is the one timer of the list: any other
+// read, a key typed or closing the page takes its place.
+function psPartNext(fresh) {
+  const st = psState;
+  if (!st.partial) { st.partUntil = 0; st.gaveUp = false; return; }
+  if (fresh || !st.partUntil) st.partUntil = Date.now() + PS_PART_MAX_MS;
+  st.gaveUp = Date.now() >= st.partUntil;
+  if (!st.gaveUp) psTimer = setTimeout(psPartRead, PS_PART_MS);
+}
+
+function psPartRead() {
+  if (!psUp()) return;
+  if (!document.hidden) { psRead(); return; }
+  psState.partUntil = Date.now() + PS_PART_MAX_MS; // nobody looks: the minute starts when somebody does
+  psTimer = setTimeout(psPartRead, PS_PART_MS);
 }
 
 // psOnSessions: from the sessions poll. A session that started or ended changes what the list says. The ages are painted again each minute.
@@ -201,11 +222,26 @@ function psBody(now) {
       { id: "group " + g.label, key: "", make: () => cameHomeMk("h2", "ps-group", g.label) },
       ...g.rows.map((r) => psRowItem(r, now)),
     ]),
-    ...(!st.rows.length && empty ? [psLine("empty", "ps-msg", empty)] : []),
+    ...(st.partial ? (st.failed ? [] : [psPartial(st)]) : !st.rows.length && empty ? [psLine("empty", "ps-msg", empty)] : []),
     ...(st.rows.length < st.total && st.rows.length ? [{ id: "next", key: "", make: psMoreButton, update: (el) => psWaitPaint(el.querySelector("button"), "list", "Show more", "Reading…") }] : []),
     { id: "keep", key: "", make: psKeepLine },
     ...(unmatched ? [psLine("unmatched", "ps-status", unmatched)] : []),
   ];
+}
+
+// psPartial: in place of "No past session", or under the rows.
+function psPartial(st) {
+  const cls = st.rows.length ? "ps-status" : "ps-msg";
+  if (!st.gaveUp) return psLine("partial", cls, PS_PARTIAL);
+  return {
+    id: "partial", key: cls + "again",
+    make: () => {
+      const p = cameHomeMk("p", cls);
+      p.append(cameHomeMk("span", "", PS_PARTIAL), cameHomeBtn("Try again", "btn btn-sm ps-again", "Try again", () => { psState.partUntil = 0; psWait("list", psRead); }));
+      return p;
+    },
+    update: (el) => psWaitPaint(el.querySelector("button"), "list", "Try again", "Reading…"),
+  };
 }
 
 function psFailed() {
@@ -245,11 +281,13 @@ function psKeepLine() {
 function psRowItem(r, now) {
   const key = psKey(r);
   const open = psOpened.has(key);
+  const note = psNote(r);
   return {
     id: "row " + key, key: "", make: () => cameHomeMk("div", "ps-row"),
     update: (el) => {
       chSync(el, [
         { id: "main " + key, key: "", make: () => psMain(key), update: (m) => psMainPaint(m, r, open, now) },
+        ...(note && note.session ? [psLeftItem(key, note.session)] : []),
         ...(open ? [psDetailItem(key, r)] : []),
       ]);
     },
@@ -268,10 +306,26 @@ function psMain(key) {
   return main;
 }
 
-// psNote: why the last Resume did not start this row. It goes when the server's own words about the row are others.
+// psLeftItem: under a sentence about a session that is to be ended: the way to it. A line of its own: the sentence is in the fold's button.
+function psLeftItem(key, session) {
+  return {
+    id: "left " + key, key: session,
+    make: () => {
+      const p = cameHomeMk("p", "ps-left");
+      const b = cameHomeBtn(PS_LEFT_LINK, "btn btn-sm", PS_LEFT_LINK, () => { const r = psRowOf(key); if (r) psGoTo(session, r); });
+      b.dataset.ctl = "left";
+      p.append(b);
+      return p;
+    },
+  };
+}
+
+// psNote: why the last Resume did not start this row ({text, session}), null when there is nothing to say. It goes when the server's own
+// words about the row are others, and when the session it asks to end is gone.
 function psNote(r) {
   const n = psNotes.get(psKey(r));
-  return n && n.from === JSON.stringify([r.state, r.reason]) ? n.text : "";
+  if (!n || n.from !== JSON.stringify([r.state, r.reason])) return null;
+  return n.session && !(Array.isArray(lastSessions) ? lastSessions : []).some((s) => s.id === n.session) ? null : n;
 }
 
 function psMainPaint(main, r, open, now) {
@@ -284,7 +338,8 @@ function psMainPaint(main, r, open, now) {
   }
   set(text.children[0], psTitle(r));
   set(text.children[1], psSub(r, now));
-  const why = psNote(r) || psText(r.reason);
+  const note = psNote(r);
+  const why = note ? note.text : psText(r.reason);
   if (!why && text.children[2]) text.children[2].remove();
   if (why && !text.children[2]) text.append(cameHomeMk("span", "ps-why"));
   if (why) set(text.children[2], why);
@@ -408,7 +463,7 @@ function pastResume(row, trigger) {
       const no = psRefusal(e);
       if (no.act === "open") { psGoTo(no.session, row); return null; }
       if (no.act === "form") return await psForm(row, no.text);
-      psRefused(row, no.text);
+      psRefused(row, no.text, no.session);
       return null;
     } finally {
       if (done) done();
@@ -430,12 +485,17 @@ async function psForm(row, reason) {
 
 // psRefused: say why it did not start: on its row, else (the page is closed, or the row is not in it) as a toast. The list is read again:
 // something about the row is not what it said.
-function psRefused(row, text) {
+// session: the one the sentence asks to end, "" for none.
+function psRefused(row, text, session) {
   const now = psUp() && psRowOf(psKey(row));
-  if (!now) { showToast(text, { error: true }); return; }
-  psNotes.set(psKey(row), { text, from: JSON.stringify([now.state, now.reason]) });
+  if (!now) { psRefusedToast(text, session, row); return; }
+  psNotes.set(psKey(row), { text, session: session || "", from: JSON.stringify([now.state, now.reason]) });
   psSay(text);
   psRead();
+}
+
+function psRefusedToast(text, session, row) {
+  showToast(text, session ? { error: true, link: { label: PS_LEFT_LINK, run: () => psGoTo(session, row) } } : { error: true });
 }
 
 // psSay: for a screen reader: the sentence a sighted person sees appear on the row.

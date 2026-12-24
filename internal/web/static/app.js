@@ -2551,8 +2551,8 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     // Desk (#397): not ready (desk_not_ready) or its guides could not be made (desk_guides): the server's sentence says which.
-    // conversation_open, conversation_busy: an agent is on its conversation already.
-    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || dkRestartNamed(res.status, code)) && msg;
+    // conversation_open, conversation_busy: an agent is on its conversation already; agent_left: one may still be.
+    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || code === "agent_left" || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     const toastOpts = { error: true };
@@ -2564,6 +2564,9 @@ async function restartSessionRun(s) {
       const listed = body.read_only === true || body.pending === true;
       toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", listed ? { path: "" } : { path: body.path || "", mode: spawnShareMode(body) }) };
     }
+    // Its conversation runs in another session here: the link goes there, in the word Past sessions uses.
+    if (code === "conversation_open" && body.session_id) toastOpts.link = { label: "Open", run: () => psGoTo(body.session_id, { title: s.name }) };
+    if (code === "agent_left" && body.session_id && body.session_id !== s.id) toastOpts.link = { label: PS_LEFT_LINK, run: () => psGoTo(body.session_id, { title: s.name }) };
     // The server's next step (#425), desktop: the toast's one link (Try again, End N sessions…, Set up box…, How to turn it back on, Copy,
     // Report it…). restart_serve has no link: the config banner's restart words end the sentence. An existing link (Share this folder…) wins.
     let toastMsg = shown;
@@ -3153,6 +3156,16 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
     // sign-in line opens the session's Access view instead, where sign-in lives.
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
+  }
+  // Reopen all found its conversation open in another session: the way there (desktop).
+  if (!phone && s.stopped && !s.reopening && s.reopen_session_id) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn-ghost btn-sm sub nh-line";
+    go.textContent = "Open";
+    go.title = "Open the session that has this conversation";
+    go.onclick = (e) => { e.stopPropagation(); psGoTo(s.reopen_session_id, { title: s.name }); };
+    grow.appendChild(go);
   }
   // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the home of that state (safetyhome.js).
   if (nhl) grow.appendChild(nhl);
@@ -8098,7 +8111,7 @@ function syncSpawnExtras(resetReplies) {
   const p = currentProfile();
   $("spawn-prompt-row").hidden = !promptFieldVisible(p) || !!globalThis.spawnResume;
   $("spawn-replies-row").hidden = !repliesFieldVisible(p);
-  if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
+  if (resetReplies) $("spawn-replyable").checked = spawnResumeReplies(p);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
   syncCritRmRow();
   if (typeof syncSpawnGate === "function") syncSpawnGate(); // a value put on the controls (carry, duplicate) may hold Start
@@ -8772,7 +8785,10 @@ function initSpawnControl() {
   // the sidebar top's button: the same flow as "+ new"
   $("side-new").onclick = () => withPending($("side-new"), "Opening…", () => openSpawnDialog());
   dkInit(); // the Desk buttons (#397): sidebar, phone, the notice; the rail, Welcome and the palette read it
-  $("spawn-replyable").onchange = () => syncSpawnExtras(false);
+  $("spawn-replyable").onchange = () => {
+    if (globalThis.spawnResume) globalThis.spawnResume.replies = $("spawn-replyable").checked;
+    syncSpawnExtras(false);
+  };
   $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
   initSpawnOpts();

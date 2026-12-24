@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -889,4 +890,182 @@ func TestConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func reported(p Place, id string, n int) Entry {
+	e := entry(p, id, n)
+	e.Reported = true
+	return e
+}
+
+func TestReportedNeverChangesAnEntry(t *testing.T) {
+	s := Open(path(t))
+	p := BoxPlace(convA)
+	given := entry(p, "a", 5)
+	given.Launch, given.Options, given.Name = json.RawMessage(`{"a":1}`), map[string]any{"m": "plan"}, "mine"
+	s.Put(given)
+	want, _ := s.Get(p, "a")
+	r := reported(p, "a", 9)
+	r.Name, r.Seen, r.Launch = "other", true, json.RawMessage(`{"a":2}`)
+	if !s.Put(r) {
+		t.Error("Put said refused")
+	}
+	if got, _ := s.Get(p, "a"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// The host's own word replaces an agent's.
+	s.Put(reported(p, "b", 1))
+	given.AgentSessionID = "b"
+	s.Put(given)
+	if got, _ := s.Get(p, "b"); got.Reported || string(got.Launch) != `{"a":1}` || got.Options["m"] != "plan" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// What an agent reports never costs a conversation the host gave its id, in its
+// own place or another, however old, unseen or recent.
+func TestReportedGoFirst(t *testing.T) {
+	t.Run("a full place", func(t *testing.T) {
+		s := Open(path(t))
+		p := BoxPlace(convA)
+		fill(s, p, "given", maxPerPlace-10, 0) // never seen
+		for i := range 1000 {
+			id := fmt.Sprintf("minted-%d", i)
+			s.Put(reported(p, id, 5000+i))
+			s.MarkSeen(p, id)
+		}
+		if count(s, p) != maxPerPlace || !has(s, p, "given-0") || !has(s, p, "minted-999") || has(s, p, "minted-0") {
+			t.Fatalf("n=%d", count(s, p))
+		}
+		fill(s, p, "late", 10, 0)
+		if count(s, p) != maxPerPlace || !has(s, p, "given-0") || !has(s, p, "late-0") || has(s, p, "minted-999") {
+			t.Fatalf("n=%d", count(s, p))
+		}
+		s.Put(reported(p, "one-more", 9000))
+		if has(s, p, "one-more") || !has(s, p, "given-0") {
+			t.Fatal("a reported id took the place of a given one")
+		}
+	})
+	t.Run("a full record", func(t *testing.T) {
+		s := Open(path(t))
+		place := func(i int) Place { return BoxPlace(fmt.Sprintf("%012x", i)) }
+		for i := range maxEntries / 200 {
+			fill(s, place(i), "given", 200, 0)
+		}
+		for i := range 50 {
+			s.Put(reported(place(100+i), "r", 5000))
+		}
+		if n := len(s.List()); n != maxEntries {
+			t.Fatalf("n=%d", n)
+		}
+		for i := range maxEntries / 200 {
+			if count(s, place(i)) != 200 {
+				t.Fatalf("place %d has %d", i, count(s, place(i)))
+			}
+		}
+	})
+}
+
+func TestReportedAcrossRekeyAndLoad(t *testing.T) {
+	file := path(t)
+	s := Open(file)
+	a, b := BoxPlace(convA), BoxPlace("ffffffffffff")
+	given := func(p Place, id string) Entry {
+		e := entry(p, id, 1)
+		e.Launch = json.RawMessage(`{"a":1}`)
+		return e
+	}
+	s.Put(given(a, "x"))
+	s.Put(reported(b, "x", 2))
+	s.Put(reported(a, "y", 2))
+	s.Put(given(b, "y"))
+	s.Rekey(a, b)
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(file)
+	for _, id := range []string{"x", "y"} {
+		if e, ok := s.Get(b, id); !ok || e.Reported || e.Launch == nil {
+			t.Errorf("%s: %+v", id, e)
+		}
+	}
+	// Reported while the file could not be read, given in the file.
+	late := Open(path(t))
+	late.Put(reported(b, "z", 3))
+	late.merge([]Entry{given(b, "z")})
+	if e, _ := late.Get(b, "z"); e.Reported || e.Launch == nil {
+		t.Errorf("merged: %+v", e)
+	}
+}
+
+// More places than entries fit, one entry each: the new one is the only one its
+// place can give.
+func TestTotalBoundEnds(t *testing.T) {
+	s := Open(path(t))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range maxEntries + 2 {
+			s.Put(entry(BoxPlace(fmt.Sprintf("%012x", i)), "a", i))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Put does not come back")
+	}
+	if n := len(s.List()); n != maxEntries {
+		t.Errorf("n=%d", n)
+	}
+}
+
+// Whoever shows the record asks for Generation to know that it is as they read it.
+func TestGenerationCountsChanges(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "past-sessions.json"))
+	now := time.Now()
+	e := Entry{Place: HostPlace(""), AgentSessionID: "aaaa-1", Runtime: "host", Started: now, LastActivity: now}
+	last := s.Generation()
+	step := func(what string, changes bool, f func()) {
+		t.Helper()
+		f()
+		if got := s.Generation(); (got != last) != changes {
+			t.Errorf("%s: generation %d, was %d", what, got, last)
+		}
+		last = s.Generation()
+	}
+	on := true
+	step("put", true, func() { s.Put(e) })
+	step("refused", false, func() { s.Put(Entry{}) })
+	step("touch", true, func() { s.Touch(e.Place, "aaaa-1", now.Add(time.Hour)) })
+	step("touch again", false, func() { s.Touch(e.Place, "aaaa-1", now.Add(time.Hour)) })
+	step("name", true, func() { s.SetName(e.Place, "aaaa-1", "n") })
+	step("same name", false, func() { s.SetName(e.Place, "aaaa-1", "n") })
+	step("replies", true, func() { s.SetReplyable(e.Place, "aaaa-1", on) })
+	step("same replies", false, func() { s.SetReplyable(e.Place, "aaaa-1", on) })
+	step("seen", true, func() { s.MarkSeen(e.Place, "aaaa-1") })
+	step("read", false, func() { s.List(); s.Get(e.Place, "aaaa-1"); _ = s.Flush() })
+	step("nothing to rekey", false, func() { s.Rekey(HostPlace("work"), HostPlace("")) })
+	step("rekey", true, func() { s.Rekey(HostPlace(""), HostPlace("work")) })
+	step("remove", true, func() { s.Remove(HostPlace("work"), "aaaa-1") })
+	step("nothing to remove", false, func() { s.Remove(HostPlace("work"), "aaaa-1") })
+}
+
+// The replies choice is one of the start: nothing is known of it for a reported id.
+func TestSetReplyable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "past-sessions.json")
+	s := Open(path)
+	for _, id := range []string{"aaaa-1", "aaaa-2"} {
+		s.Put(Entry{Place: BoxPlace("0123456789ab"), AgentSessionID: id, Runtime: "box", Reported: id == "aaaa-2"})
+		s.SetReplyable(BoxPlace("0123456789ab"), id, true)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(path)
+	if e, _ := s.Get(BoxPlace("0123456789ab"), "aaaa-1"); e.Replyable == nil || !*e.Replyable {
+		t.Errorf("replies are %v", e.Replyable)
+	}
+	if e, _ := s.Get(BoxPlace("0123456789ab"), "aaaa-2"); e.Replyable != nil {
+		t.Error("a reported conversation has a replies choice")
+	}
 }

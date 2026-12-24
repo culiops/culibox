@@ -382,6 +382,9 @@ type shutdownSteps struct {
 	// StopLibrary cancels the Library's timed sweep of expired checks and waits
 	// for it. Nil when the Library did not open.
 	StopLibrary func()
+	// StopPastSessions writes the record of past conversations a last time and
+	// waits (bounded) for it. Nil in tests that do not care.
+	StopPastSessions func()
 	// StopEgress stops the egress proxy (waiting for every tunnel to be audited)
 	// and closes its audit store. Nil when egress control is not running. It runs
 	// before the broker: a tunnel in flight is not worth keeping once we drain.
@@ -475,6 +478,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.WaitApps != nil {
 		s.WaitApps()
+	}
+	if s.StopPastSessions != nil {
+		s.StopPastSessions()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

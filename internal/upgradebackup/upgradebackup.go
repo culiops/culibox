@@ -49,7 +49,7 @@ var topFiles = []string{
 	"vm-shares.json", "inplace-locks.json", "clone-dirs",
 	"login.token", "cookie.secret", "broker.secret", "egress.secret",
 	"relay2.secret", "relay.secret", "desk.json", "default-account.json",
-	"personal-account.json", "saved-prompts.json",
+	"personal-account.json", "saved-prompts.json", "past-sessions.json",
 }
 
 // Run backs up the data root when the running version differs from the stamp,
