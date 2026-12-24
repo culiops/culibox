@@ -178,7 +178,8 @@ func (b *Broker) StepRefused(id string) error {
 	if sp == nil || len(sp.refused) == 0 {
 		return nil
 	}
-	return sp.refused[slices.Min(slices.Collect(maps.Keys(sp.refused)))]
+	// "" is the lowest: what a check said goes before the end known here.
+	return sp.refused[slices.Max(slices.Collect(maps.Keys(sp.refused)))]
 }
 
 // askApproval is the question of allowed. A check that panics, or does not answer

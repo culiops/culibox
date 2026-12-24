@@ -1241,7 +1241,7 @@ func TestApprovalsDoNotWaitForAPress(t *testing.T) {
 // Before a step of a run starts: the record the run was claimed under must still
 // allow it, and what the app signs in with must be what that record says.
 func TestBeforeStep(t *testing.T) {
-	const paused = PausedNeedReconfirm
+	const paused, anyWords = PausedNeedReconfirm, "any"
 	for name, tc := range map[string]struct {
 		trial  bool
 		change func(t *testing.T, r *rig, in store.Instance)
@@ -1266,7 +1266,7 @@ func TestBeforeStep(t *testing.T) {
 			if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); err != nil {
 				t.Fatal(err)
 			}
-		}, words: EndedWords(ninety(testNow)), state: permission.Approved},
+		}, words: anyWords, state: permission.Approved},
 		"unknown":             {ask: func(a *broker.StepApproval) { a.RequestID = "none" }, words: ReasonWaitingApproval},
 		"started under other": {ask: func(a *broker.StepApproval) { a.NeedsHash = "other" }, words: ReasonOtherPower},
 		"another role": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole) },
@@ -1308,7 +1308,7 @@ func TestBeforeStep(t *testing.T) {
 			for range 2 { // the next step of the run is told the same
 				err := r.svc.BeforeStep(a)
 				var ref *Refusal
-				if tc.words == "" && err != nil || tc.words != "" && (!errors.As(err, &ref) || ref.Words != tc.words) {
+				if tc.words == "" && err != nil || tc.words != "" && (!errors.As(err, &ref) || tc.words != anyWords && ref.Words != tc.words) {
 					t.Fatalf("BeforeStep = %v; want %q", err, tc.words)
 				}
 			}

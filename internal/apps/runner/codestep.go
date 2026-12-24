@@ -28,6 +28,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
 )
 
 // StepBox is what a code step needs of internal/apps/stepbox. *stepbox.Runner
@@ -135,6 +136,9 @@ type CodeStep struct {
 	// connection(s) its sources resolved to and their declared actions. None
 	// = no broker principal, no AWS credentials.
 	AWS []StepAWS
+	// Approval is what the run was claimed under: the broker checks every
+	// credential of the step against it.
+	Approval broker.StepApproval
 }
 
 // CodeResult is how one code step ended.
@@ -476,7 +480,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
 		Broker: ba, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
-	signedOut := e.closeBroker(brokerID)
+	signedOut, notAllowed := e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
@@ -523,9 +527,9 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
 		// A step CuliBox itself stopped (res.Stopped, or the run's context
 		// cancelled) is not a refused answer (R19): it keeps its own class even
-		// with a connection signed out.
+		// with a connection signed out, or a credential the approval refused.
 		if ledgerErr == nil && !res.Stopped && ctx.Err() == nil {
-			result.Outcome = signedOutOutcome(result.Outcome, signedOut)
+			result.Outcome = signedOutOutcome(refusedOutcome(result.Outcome, notAllowed, cs.Approval.Ends), signedOut)
 		}
 	}
 	if ledgerErr != nil {

@@ -1048,7 +1048,9 @@ func TestStoppedApprovalMakesNoCredential(t *testing.T) {
 func TestStepRefusedSaysWhatTheApprovalSaid(t *testing.T) {
 	onBothKinds(t, func(t *testing.T, s *appStep) {
 		stop := fmt.Errorf("%w: it was stopped", permission.ErrNotApproved)
-		tok := addStep(t, s.b, stepGrant(s.sc))
+		g := stepGrant(s.sc)
+		g.TTL, g.Approval.Ends = 2*time.Hour, s.now.Add(time.Hour)
+		tok := addStep(t, s.b, g)
 		if s.call(tok).Code != 200 || s.b.StepRefused(stepID) != nil {
 			t.Fatalf("an allowed step: refused = %v", s.b.StepRefused(stepID))
 		}
@@ -1073,6 +1075,12 @@ func TestStepRefusedSaysWhatTheApprovalSaid(t *testing.T) {
 		s.ap.refuse = func(int) error { return stop }
 		s.ap.mu.Unlock()
 		refusedPlainly(t, s.call(tok))
+		// The end that comes after it does not take its words.
+		*s.now = s.now.Add(time.Hour)
+		refusedPlainly(t, s.call(tok))
+		if err := s.b.StepRefused(stepID); err != stop {
+			t.Fatalf("after the end: refused = %v; want the check's own error", err)
+		}
 		s.b.RemoveStep(stepID)
 		if err := s.b.StepRefused(stepID); err != nil {
 			t.Fatalf("a step that is gone: %v", err)

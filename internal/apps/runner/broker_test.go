@@ -291,6 +291,14 @@ func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
 	})
 	const name = "ab-step-cdef0123456789ab"
 	g := BrokerGrant{ID: "step-cdef0123456789ab", Box: name, Instance: testInst, Project: "demo", AWS: demoAWS, TTL: time.Minute}
+	// No approval, or nothing to ask about it: no way to AWS.
+	for name, on := range map[string]func(){"nothing to ask": func() {}, "no approval": func() { b.SetApprovals(allowAll{}) }} {
+		on()
+		if ba, err := sb.StepAccess(g); err == nil || len(ba.Env) != 0 {
+			t.Fatalf("%s: StepAccess = %+v, %v; want refused", name, ba, err)
+		}
+	}
+	g.Approval, asked = broker.StepApproval{RequestID: "q", NeedsHash: "h"}, nil
 	ba, err := sb.StepAccess(g)
 	if err != nil {
 		t.Fatal(err)
@@ -465,6 +473,7 @@ func TestStepRefusedWhenTheConnectionMovesBeforeTheGrant(t *testing.T) {
 		}
 		t.Cleanup(func() { os.RemoveAll(root) })
 		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+		b.SetApprovals(allowAll{})
 		h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
 		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
 			// The project's config as the grant reads it: the needs (the
@@ -542,6 +551,7 @@ func TestRunTimeExpiredIsAuthNoLoop(t *testing.T) {
 		}
 		t.Cleanup(func() { os.RemoveAll(root) })
 		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+		b.SetApprovals(allowAll{})
 		h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
 		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
@@ -639,6 +649,7 @@ func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(root) })
 		m = &failMinter{err: mintErr}
 		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, m, nopRec{})
+		b.SetApprovals(allowAll{})
 		b.SetBoxSource(anyBox{})
 		h = broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
 		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
