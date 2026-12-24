@@ -280,6 +280,11 @@ func isClosed(r *permission.Request) bool {
 	return r != nil && (r.State == permission.Ended || r.State == permission.Stopped)
 }
 
+// isTrialOf says whether the record is a trial of what the instance confirmed.
+func isTrialOf(in store.Instance, r *permission.Request) bool {
+	return r != nil && r.State == permission.Trial && r.NeedsHash == in.NeedsHash
+}
+
 // approvedNow says whether the instance holds an approval of what it confirmed.
 func approvedNow(in store.Instance) bool {
 	return in.ApprovedTrialRun != "" && sameText(in.ApprovedHash, in.NeedsHash)
@@ -508,7 +513,7 @@ func (s *Service) ResignAs(sg Signer, connection, actor, why string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		trial := old != nil && old.State == permission.Trial && old.NeedsHash == in.NeedsHash
+		trial := isTrialOf(in, old)
 		if damaged(old) || !(trial || held(in, old, now)) {
 			continue
 		}
