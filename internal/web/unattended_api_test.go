@@ -40,8 +40,12 @@ func (f *fakeUnattended) Start(c, actor string) (unattended.View, error) {
 	return unattended.View{}, f.note("start", c, actor)
 }
 
+var apiApps = []unattended.AppView{{Project: "web", App: "1cost", Actions: []string{"ce:GetCostAndUsage"}, Covered: true}}
+
+const apiAppsJSON = `"apps":[{"project":"web","app":"1cost","actions":["ce:GetCostAndUsage"],"covered":true}],"file":"the file"`
+
 func (f *fakeUnattended) Check(_ context.Context, c, pasted string) (unattended.Report, error) {
-	return unattended.Report{OK: true, Digest: "d", Changed: true}, f.note("check", c, pasted)
+	return unattended.Report{OK: true, Digest: "d", Changed: true, Apps: apiApps, File: "the file"}, f.note("check", c, pasted)
 }
 
 func (f *fakeUnattended) TurnOn(_ context.Context, c, digest string, accept []string, actor string) error {
@@ -119,7 +123,7 @@ func TestUnattendedAPI(t *testing.T) {
 	}{
 		{"GET", "sandbox", "", "view sandbox", `"phase":"on"`},
 		{"POST", "sandbox/start", "", "start sandbox " + storeActor, `"phase":"on"`},
-		{"POST", "sandbox/check", "", "check sandbox ", `"digest":"d"`},
+		{"POST", "sandbox/check", "", "check sandbox ", apiAppsJSON},
 		{"POST", "sandbox/check", `{"output":"x"}`, "check sandbox x", `"digest":"d","changed":true`},
 		{"POST", "a%20b/on", `{"digest":"d","accept_unpinned":["r1","r2"]}`, "on a b d r1,r2 " + storeActor, `"phase":"on"`},
 		{"POST", "sandbox/off", "{}", "off sandbox " + storeActor, `"phase":"on"`},
@@ -167,7 +171,7 @@ func TestUnattendedAPIBrowserOnly(t *testing.T) {
 }
 
 func TestUnattendedAPIErrors(t *testing.T) {
-	not := &unattended.NotReadyError{Report: unattended.Report{OK: true, Digest: "new"}, Why: "the list changed"}
+	not := &unattended.NotReadyError{Report: unattended.Report{OK: true, Digest: "new", Apps: apiApps, File: "the file"}, Why: "the list changed"}
 	for _, c := range []struct {
 		act    string
 		err    error
@@ -179,7 +183,7 @@ func TestUnattendedAPIErrors(t *testing.T) {
 		{"on", unattended.ErrSettingOff, 404, []string{"setting_off"}},
 		{"start", unattended.ErrNoConnection, 404, []string{"no_connection"}},
 		{"off", unattended.ErrNoConnection, 404, []string{"no_connection"}},
-		{"on", not, 409, []string{"not_ready", `"digest":"new"`, "The list changed."}},
+		{"on", not, 409, []string{"not_ready", `"digest":"new"`, apiAppsJSON, "The list changed."}},
 		{"on", unattended.ErrWindowOpen, 409, []string{"window_open", "A write window is open in this account: wait until it ends, or end it, then turn this on."}},
 		{"check", unattended.ErrNoApps, 409, []string{"refused"}},
 		{"off", errors.Join(errors.New("no such key"), errors.New("Disable the trust anchor in AWS.")), 500,

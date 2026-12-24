@@ -52,6 +52,10 @@ type Report struct {
 	// Notes are sentences to show with a check that passed: what it cannot test,
 	// and who else can change what it found. The digest covers them.
 	Notes []string `json:"notes,omitempty"`
+	// Apps and File are what was checked, and what Digest is made of. The page
+	// draws these and not the ones of a View, which is of another moment.
+	Apps []AppView `json:"apps"`
+	File string    `json:"file"`
 	// Digest names everything a Turn on after this report approves; "" when the
 	// check failed.
 	Digest string `json:"digest,omitempty"`

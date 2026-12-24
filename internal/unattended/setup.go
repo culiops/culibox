@@ -55,6 +55,7 @@ var (
 	ErrMoved        = errors.New("the connection now points at another account or region: turn this off, then set it up again")
 	ErrStopping     = errors.New("turning off is not finished: press Turn off again")
 	ErrNoSetup      = errors.New("there is no such setup")
+	errNoFile       = errors.New("there is no file for these apps")
 	ErrLost         = errors.New("the apps of this connection are approved for their own AWS roles, but CuliBox has no setup for it any more")
 	ErrTurningOn    = errors.New("running without a sign-in is being turned on for this connection: try again in a moment")
 	ErrWindowOpen   = errors.New("a write window is open in this account: wait until it ends, or end it, then turn this on")
@@ -338,6 +339,7 @@ type View struct {
 	Apps             []AppView `json:"apps"`
 	File             string    `json:"file,omitempty"`
 	Next             string    `json:"next"`                   // what to do now, in words
+	MayCheck         bool      `json:"may_check"`              // Check would look, and can help
 	SmallerFile      bool      `json:"smaller_file,omitempty"` // the applied roles allow more than the apps ask for now
 	EndsSoon         string    `json:"ends_soon,omitempty"`
 	Broken           string    `json:"broken,omitempty"`
@@ -391,26 +393,16 @@ func (s *Setup) View(connection string) (View, error) {
 			v.Phase, v.Broken, running = PhaseBroken, why, false
 		}
 	}
-	covered := true
-	for _, a := range sortedApps(apps) {
-		role, applied := st.applied(a.Role)
-		if !applied || role.App != a.App || !holds(role.Actions, a.Actions) {
-			_, applied = st.applied(st.roleARN(AppRole{App: a.App, Actions: a.Actions}))
-		}
-		covered = covered && applied
-		v.Apps = append(v.Apps, AppView{Project: a.Project, App: a.App, Actions: a.Actions, Covered: applied})
-	}
+	v.Apps = st.appViews(sortedApps(apps))
+	covered := !slices.ContainsFunc(v.Apps, func(a AppView) bool { return !a.Covered })
 	needsNew := false // only a new setup helps: a check would be refused
-	if ok && v.Phase == PhaseBroken {
+	if ok && (v.Phase == PhaseBroken || v.Phase == PhaseWaiting) {
 		_, keyErr := s.d.Keys.Load(st.ID)
 		needsNew = st.moved(c) || errors.Is(keyErr, ErrNoKey) || !s.d.Now().Before(st.NotAfter)
 	}
-	fileErr := error(nil)
-	if ok && v.Phase != PhaseOff && !st.TurningOff && !st.moved(c) {
-		if ca, err := s.d.Keys.Load(st.ID); err == nil && len(apps) > 0 {
-			v.File, fileErr = st.file(c, apps, ca)
-		}
-	}
+	// What a check would start from says whether it may be asked for.
+	p, planErr := s.plan(connection)
+	v.File, v.MayCheck = p.file, planErr == nil && v.Enabled && v.Phase != PhaseTurningOn
 	if running && covered && len(apps) > 0 {
 		v.SmallerFile = !sameRoles(st, rolesOf(st.ID, apps))
 	}
@@ -420,21 +412,35 @@ func (s *Setup) View(connection string) (View, error) {
 	if running && s.d.Now().Sub(st.CheckedAt) > recheckAfter {
 		v.CheckLate = fmt.Sprintf("CuliBox looks once a week whether AWS still has what you approved. The last time that worked was %s. %s", st.CheckedAt.Format("2 Jan 2006"), s.whyLate(st.ID))
 	}
-	v.Next = s.next(v, st, covered, needsNew)
+	v.Next = s.next(v, st, covered, needsNew, planErr)
 	if errors.Is(err, errFolder) {
 		v.Next = "Correct that first. The apps on this connection do not run until then."
 	}
 	if v.AppsError != "" && v.Phase != PhaseBroken {
 		v.Next = "The apps of this connection cannot be read. Until then the file cannot be made and nothing can be turned on; Turn off works."
 	}
-	if fileErr != nil {
-		v.Next = "There is no file for these apps: " + fileErr.Error() + "."
+	if errors.Is(planErr, errNoFile) {
+		v.Next = capital(planErr.Error()) + "."
 	}
 	return v, nil
 }
 
-// next is what the person does now.
-func (s *Setup) next(v View, st State, covered, needsNew bool) string {
+// appViews are the apps as the page shows them.
+func (st State) appViews(apps []AppsOn) []AppView {
+	out := []AppView{}
+	for _, a := range apps {
+		role, applied := st.applied(a.Role)
+		if !applied || role.App != a.App || !holds(role.Actions, a.Actions) {
+			_, applied = st.applied(st.roleARN(AppRole{App: a.App, Actions: a.Actions}))
+		}
+		out = append(out, AppView{Project: a.Project, App: a.App, Actions: a.Actions, Covered: applied})
+	}
+	return out
+}
+
+// next is what the person does now. It asks for a check only where v.MayCheck
+// says that one can help; planErr is why it cannot.
+func (s *Setup) next(v View, st State, covered, needsNew bool, planErr error) string {
 	switch {
 	case v.Phase == PhaseBroken && (st.TurningOff || st.ID == "" || s.isStopping(v.Connection)):
 		return "Press Turn off. The apps on this connection do not run until then."
@@ -442,6 +448,10 @@ func (s *Setup) next(v View, st State, covered, needsNew bool) string {
 		return "The apps on this connection do not run, and a check cannot change that. Press Turn off, then Set up to get a new file."
 	case v.Phase == PhaseBroken && !v.Enabled:
 		return "The apps on this connection do not run. Turn the setting apps_unattended on again, or press Turn off."
+	case v.Phase == PhaseBroken && errors.Is(planErr, ErrNoApps):
+		return "The apps on this connection do not run. Turn on an app that uses this connection first, or press Turn off."
+	case v.Phase == PhaseBroken && !v.MayCheck:
+		return fmt.Sprintf("The apps on this connection do not run, and a check cannot be made now: %v. Correct that first, or press Turn off.", planErr)
 	case v.Phase == PhaseBroken && st.MayPass:
 		return "The apps on this connection do not run. CuliBox looks again every hour, and they go on when this is over. Or press Check and Turn on, or Turn off."
 	case v.Phase == PhaseBroken:
@@ -456,6 +466,12 @@ func (s *Setup) next(v View, st State, covered, needsNew bool) string {
 		return "What the last file made is still in AWS, and CuliBox's key for it is deleted. Remove it with terraform destroy, or press Set up for a new file."
 	case v.Phase == PhaseOff:
 		return "Press Set up to get the file for AWS."
+	case v.Phase == PhaseTurningOn:
+		return "This is being turned on. Wait a moment, then look again."
+	case v.Phase == PhaseWaiting && needsNew:
+		return "This setup cannot be used any more. Press Turn off, then Set up to get a new file."
+	case v.Phase == PhaseWaiting && !v.MayCheck:
+		return fmt.Sprintf("A check cannot be made now: %v. Correct that first, or press Turn off.", planErr)
 	case v.Phase == PhaseWaiting:
 		return "Apply this file once in account " + v.Account + ", then press Check."
 	case !covered:
@@ -671,8 +687,10 @@ func (s *Setup) plan(connection string) (p plan, err error) {
 	}
 	p.conns, p.apps, p.roles = s.d.Conns(), sortedApps(apps), rolesOf(p.st.ID, apps)
 	p.full = s.fullAccess(p.st.Account, p.conns)
-	p.file, err = p.st.file(p.conn, p.apps, p.ca)
-	return p, err
+	if p.file, err = p.st.file(p.conn, p.apps, p.ca); err != nil {
+		return p, fmt.Errorf("%w: %w", errNoFile, err)
+	}
+	return p, nil
 }
 
 // fullAccess names the connections that sign in with a person's own full
@@ -694,6 +712,12 @@ func (s *Setup) fullAccess(account string, conns []config.AWSConnection) []strin
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// report is a report on p, still without a step. It holds what the digest is
+// made of.
+func (p plan) report() Report {
+	return Report{Steps: []Step{}, Apps: p.st.appViews(p.apps), File: p.file}
 }
 
 func (p plan) expected() expected {
@@ -753,7 +777,9 @@ func (s *Setup) Check(ctx context.Context, connection, pasted string) (Report, e
 	if strings.TrimSpace(pasted) != "" {
 		arns, err := readPasted(pasted, p.st)
 		if err != nil {
-			return Report{Steps: []Step{{Name: StepAnchor, Text: capital(err.Error()) + "."}}}, nil
+			rep := p.report()
+			rep.Steps = append(rep.Steps, Step{Name: StepAnchor, Text: capital(err.Error()) + "."})
+			return rep, nil
 		}
 		s.memo.Lock()
 		s.pasted[p.st.ID] = arns
@@ -786,7 +812,7 @@ func (s *Setup) checked(st State) {
 func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 	ctx, cancel := context.WithTimeout(ctx, checkTime)
 	defer cancel()
-	rep := Report{Steps: []Step{}}
+	rep := p.report()
 	pass := func(step, text string) { rep.Steps = append(rep.Steps, Step{step, true, text}) }
 	fail := func(f *failure) (Report, found) {
 		rep.Steps = append(rep.Steps, Step{f.step, false, f.text})
