@@ -64,8 +64,10 @@ func prepareHomePidAt(dir, rel string) error {
 	if err := root.MkdirAll(HomePidDir, 0o700); err != nil {
 		return err
 	}
-	if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	for _, f := range []string{rel, rel + startFile} {
+		if err := root.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }

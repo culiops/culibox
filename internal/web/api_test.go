@@ -1775,7 +1775,7 @@ func TestAPI_SpawnActorFromCredential(t *testing.T) {
 
 // #427: the Host confirmation and login rows have their own sentences, the same 503.
 func TestWriteSpawnErrHostAckAndLoginAuditHaveOwnWords(t *testing.T) {
-	for _, want := range []error{session.ErrHostAckAudit, session.ErrHostLoginAudit} {
+	for _, want := range []error{session.ErrHostAckAudit, session.ErrHostLoginAudit, session.ErrResumeAudit} {
 		rec := httptest.NewRecorder()
 		writeSpawnErr(rec, cookieReq(), nil, "p", "", fmt.Errorf("x: %w", want))
 		var body map[string]string

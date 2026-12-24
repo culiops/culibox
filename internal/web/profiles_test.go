@@ -1102,6 +1102,25 @@ func TestViewsSourceTellsBuiltinFromConfigFromRuntime(t *testing.T) {
 	}
 }
 
+// Reverts tells the page that deleting the project brings back the one from
+// config.json (or the built-in one) under it: nothing of the project goes.
+func TestViewsRevertsOnlyForAStoredOverrideOfASeed(t *testing.T) {
+	fs := newFakeStore()
+	fs.m["mine"] = config.AgentConfig{Name: "mine", Bin: "bash"}
+	fs.m["ops"] = config.AgentConfig{Name: "ops", Bin: "claude", Args: []string{"--x"}}
+	m := NewProfileManager([]config.AgentConfig{{Name: "plain", Bin: "bash"}, {Name: "ops", Bin: "claude"}}, nil, "", nil, fs, func([]config.AgentConfig) {})
+	want := map[string]bool{"plain": false, "ops": true, "mine": false}
+	for _, v := range m.Views() {
+		if w, ok := want[v.Name]; !ok || v.Reverts != w {
+			t.Errorf("%s: reverts=%v, want %v", v.Name, v.Reverts, w)
+		}
+		delete(want, v.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("no view of %v", want)
+	}
+}
+
 // A manager nobody called SetBuiltin on has no built-in profile: a seed is the
 // user's own (config).
 func TestViewsSourceWithoutSetBuiltinIsConfig(t *testing.T) {

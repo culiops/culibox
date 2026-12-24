@@ -19,7 +19,8 @@ func (noResolver) Resolve(string) (string, bool, error) { return "", false, nil 
 
 func liveFixture(t *testing.T) *credLive {
 	t.Helper()
-	agents := []config.AgentConfig{{Name: "sh", Bin: "bash", Base: config.BaseInherit, Runtime: config.RuntimeHost, Tokens: []string{"b"}}}
+	agents := []config.AgentConfig{{Name: "sh", Bin: "bash", Base: config.BaseInherit, Runtime: config.RuntimeHost, Tokens: []string{"b"}},
+		{Name: "gh", Bin: "bash", Runtime: config.RuntimeBox, GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "gh1", Repos: []string{"web"}}}}}}
 	lnch := launcher.New(agents, noResolver{}, nil)
 	st, err := store.Open(filepath.Join(t.TempDir(), "profiles.json"))
 	if err != nil {
@@ -133,6 +134,9 @@ func TestApplyPushesLauncherProfilesAndMinter(t *testing.T) {
 	})
 	if toks, _, err := c.lnch.TokensFor("sh"); err != nil || len(toks) != 1 || toks[0].Name != "b" {
 		t.Fatalf("launcher tokens: %v %v", toks, err)
+	}
+	if apps := c.lnch.GitHubAppsFor("gh"); len(apps) != 1 || apps[0].ClientID != "Iv1.x" {
+		t.Fatalf("launcher apps: %+v", apps)
 	}
 	if names := c.pm.GitHubAppNames(); len(names) != 1 || names[0] != "gh1" {
 		t.Fatalf("profile manager apps: %v", names)

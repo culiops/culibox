@@ -94,6 +94,7 @@ const THIN_ALLOW = [
   [".dock-add:focus-visible", INSET + "the dock bar's tabs row is overflow: hidden"],
   [".dock-ic:focus-visible", INSET + "the dock bar's icon buttons sit at the bar's edge"],
   [".vt-mi:focus-visible", INSET + "a menu row: the menu is a popover with 4px padding"],
+  [".menu-item.sv-item:focus-visible", INSET + "a saved item's row fills a list that scrolls (overflow-y: auto clips both axes)"],
   [".dk-tab:focus-visible", INSET + "the dock's tab strip scrolls sideways (overflow-x: auto clips both axes)"],
   [".dk-md:focus-visible", INSET + "the markdown Preview fills the editor's body, which is overflow: hidden, so an outside ring would be clipped"],
   [".dk-imgd-tab:focus-visible", INSET + "an image's Changes view fills the tab and its body scrolls, which clips an outside ring"],
@@ -166,6 +167,9 @@ test("app.css's thin rings are overridden inside the desktop block", () => {
 const isNone = (rule) => rule.decls.some(([p, v]) => (p === "outline" && /^(none|0)$/.test(v)) || (p === "outline-style" && v === "none"));
 const REPLACED_ELSEWHERE = [
   [".dk-ed:focus", "the tab's box, focused by code (tabindex=-1) only while its file loads; the editor takes the keyboard, and shows its caret, when it is up"],
+  ["#saved-title:focus", "the dialog's heading, focused by code (tabindex=-1) when the dialog opens so a screen reader starts there; Tab goes to the first button"],
+  [".sv-menu:focus", "New session's Saved menu, focused by code (tabindex=-1) only while it has no row to press; its rows and its button take the ring"],
+  [".menu.sv-panel:focus", "the panel of saved items under a pane's ⋯, focused by code (tabindex=-1) only while it has no row to press; its rows and buttons take the ring"],
   [".cell.focus:not(.drop-hot)", "the pane ring (.cell.focus::before, shown with 2+ panes, D26) is the replacement"],
   [".pane-view:focus", "a pane view is a tabindex=-1 container the app focuses; the pane ring (D26) marks the pane and its controls take the ring"],
   ["#page-host > #settings-modal.as-page > #cred-drawer:focus", "a dialog container focused by code (tabindex=-1) so Tab starts inside it; it is not a control and its controls take the ring"],

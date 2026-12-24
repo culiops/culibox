@@ -54,6 +54,24 @@ func TestValidatePrompt(t *testing.T) {
 	}
 }
 
+// A saved prompt may be one word: it is pasted into a running session, never
+// put in argv. Everything else ValidatePrompt refuses, CheckPromptText refuses.
+func TestCheckPromptText(t *testing.T) {
+	for _, p := range []string{"continue", "doctor", "fix the build", "a\n\tb", exactLenPrompt(maxPromptBytes)} {
+		if err := CheckPromptText(p); err != nil {
+			t.Errorf("CheckPromptText(%.30q) = %v, want nil", p, err)
+		}
+	}
+	for _, p := range []string{"", " \n ", "esc \x1b[31m", "a\rb", "zero\u200bwidth", "bad \xff", exactLenPrompt(maxPromptBytes + 1)} {
+		if err := CheckPromptText(p); !errors.Is(err, ErrBadPrompt) {
+			t.Errorf("CheckPromptText(%.30q) = %v, want ErrBadPrompt", p, err)
+		}
+	}
+	if err := ValidatePrompt("continue"); !errors.Is(err, ErrBadPrompt) {
+		t.Errorf("ValidatePrompt(continue) = %v, want ErrBadPrompt", err)
+	}
+}
+
 // exactLenPrompt builds a multi-word, no-leading/trailing-whitespace prompt of
 // exactly n bytes, so the maxPromptBytes boundary can be pinned exactly
 // without the one-bare-word rule or TrimSpace shifting the count.
@@ -399,6 +417,41 @@ func TestValidResumeID(t *testing.T) {
 	for _, bad := range []string{"", "-p", "--dangerously-skip-permissions", "a b", "a/b", "a;b", strings.Repeat("a", 129)} {
 		if ValidResumeID(bad) {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestAcceptsCommand(t *testing.T) {
+	for _, bin := range []string{"/opt/homebrew/bin/zsh", "/bin/bash", "bash", "zsh", "fish", "sh"} {
+		if !AcceptsCommand(bin) {
+			t.Errorf("AcceptsCommand(%q) = false, want true", bin)
+		}
+	}
+	// "Not an agent" is not "a shell", and only the exact name counts.
+	for _, bin := range []string{"", ".", "/", "claude", "/usr/local/bin/claude", "codex", "python3", "bash-agent", "/opt/bash/run", "BASH", " bash"} {
+		if AcceptsCommand(bin) {
+			t.Errorf("AcceptsCommand(%q) = true, want false", bin)
+		}
+	}
+}
+
+// A saved prompt goes only to an agent and a saved command only to a shell: a
+// program that is both would take either.
+func TestNeverBothPrompts(t *testing.T) {
+	names := []string{"", "claude", "codex", "opencode", "python3", "vim"}
+	for n := range boxShells {
+		names = append(names, n)
+	}
+	for _, n := range names {
+		for _, bin := range []string{n, "/usr/bin/" + n} {
+			if AcceptsPrompt(bin) && AcceptsCommand(bin) {
+				t.Errorf("%q takes both a message and a command", bin)
+			}
+		}
+	}
+	for n := range boxShells {
+		if !AcceptsCommand(n) {
+			t.Errorf("the known shell %q takes no command", n)
 		}
 	}
 }

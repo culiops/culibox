@@ -52,6 +52,14 @@ func (a spawnAudit) RecordHostLogin(r session.HostLoginRecord) error {
 	})
 }
 
+// RecordResume writes session_resume: "<session id> · <conversation id> · <place>".
+func (a spawnAudit) RecordResume(r session.ResumeRecord) error {
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredSessionResume, Kind: "session", Name: r.Profile, Actor: r.Actor,
+		Detail: spawnEnvID(r.SessionID) + " · " + spawnEnvID(r.AgentSessionID) + " · " + spawnEnvID(r.Place),
+	})
+}
+
 // RecordSessionEndNotHome writes session_end_not_home: "<session id> · <N>
 // branches not home[, <M> files not committed]". A count cut at a floor is
 // written "M+".

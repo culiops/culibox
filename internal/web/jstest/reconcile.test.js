@@ -217,6 +217,7 @@ test("rowSig changes on stopped, reopening, reopen_error and restart_blocked, so
   assert.notStrictEqual(rowSig(stopped), s0, "ended -> stopped");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopening: true }), s0, "stopped -> reopening");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "folder is gone" }), s0, "reopen failed");
+  assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopen_session_id: "s2" }), s0, "where its conversation is open");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, restart_blocked: "parent stopped" }), s0, "restart blocked");
   assert.strictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "", restart_blocked: "" }), s0, "empty equals absent");
 });

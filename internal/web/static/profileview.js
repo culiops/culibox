@@ -735,7 +735,7 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home block and Kept from boxes is on the Came home page
-//   blocks  [folder, deskbtn, came, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only
+//   blocks  [folder, deskbtn, came, access, library, apps, saved, login, more], each {id, label, lines, rows, edit, add, count, note}; library only
 //           given x.library: a box project's entries (pfvLibraryBlock), a Host project's one line (pfvHostLibraryLine); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Merge row of a private copy, flagged {text, sel} or null
@@ -743,6 +743,7 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //     came    only for a private copy: name, and notHome {label, title} or null
 //     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
 //             reachable (reachModel's), which the editor draws
+//     saved   only given x.saved: name; the row is drawn and painted by savedlist.js (svRowBlock)
 //     login   lines: [the one line]; tokenAction: the line ends with the token paste
 //     more    lines: [the values in use, the names of the rest]; rows: what it holds, for when it is shown
 // A read-only profile (config.json or built in) has edit false and no add action anywhere. Never an ARN, a token value or a
@@ -805,6 +806,10 @@ function pfvReadView(o) {
   const apps = x.apps && typeof x.apps === "object" && x.apps.show === true
     ? { id: "apps", label: "Apps", edit: false, add: "", lines: [], rows: [], count: 0, note: "" } : null;
 
+  // The project's saved prompts and commands (savedlist.js draws the row and reads them): every project, also one from config.json,
+  // whose file does not hold them.
+  const saved = x.saved === true ? { id: "saved", label: "Saved", edit: false, add: "", lines: [], rows: [], count: 0, note: "", name: view.name || doc.name || "" } : null;
+
   const came = cloneOf !== "" ? { id: "came", label: "Came home", edit: false, add: "", lines: [], rows: [], count: 0, note: "", name: view.name || doc.name || "", notHome: ws.notHome } : null;
 
   const deskbtn = view.desk === true ? { id: "deskbtn", label: "Desk button", edit: false, add: "", lines: [PFV_DESK_BTN_HELP], rows: [], count: 0, note: "" } : null;
@@ -818,7 +823,7 @@ function pfvReadView(o) {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, ...(deskbtn ? [deskbtn] : []), ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
+    blocks: [folderBlock, ...(deskbtn ? [deskbtn] : []), ...(came ? [came] : []), access, ...(library ? [library] : []), ...(apps ? [apps] : []), ...(saved ? [saved] : []), login, more],
   };
 }
 

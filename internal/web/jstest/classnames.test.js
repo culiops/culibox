@@ -41,7 +41,7 @@ const HOOKS = new Set([
   // pagehost.js openPage: body.classList.add("page-" + id), the S4 contract's
   // per-page body hook for later page CSS; built by concatenation, so the
   // extractor above cannot see it.
-  "page-settings-modal", "page-analytics-modal", "page-audit-page", "page-app-runs-page", "page-camehome-page",
+  "page-settings-modal", "page-analytics-modal", "page-audit-page", "page-app-runs-page", "page-camehome-page", "page-past-page",
   // settingshead.js settingsEscButton: marks the "Esc ✕" close button, which every Settings page head wears (the profile page's
   // too: profilepage.js pfvDrawHeader calls the same builder), so the tests (settings-shell.test.js, profilepage.test.js) can find
   // it again; its whole look is the kit's .btn.btn-ghost.btn-sm, so no rule names it.

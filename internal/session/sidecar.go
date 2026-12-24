@@ -24,6 +24,9 @@ type sessionMeta struct {
 	Name    string    `json:"name,omitempty"` // mutable display label
 	Cwd     string    `json:"cwd,omitempty"`
 	Created time.Time `json:"created"`
+	// Bin is the program the session was started with. Its project may name
+	// another one since. Records from before lack it (binForMeta).
+	Bin string `json:"bin,omitempty"`
 	// Workspace is the boxed workspace's real path when the box was made (see
 	// Session.workspace); "" for a host session or a record from before it.
 	Workspace string `json:"workspace,omitempty"`
@@ -193,6 +196,18 @@ type sessionMeta struct {
 	// machine, not ended by the user or by itself). Set by Reconcile, so it says
 	// when that was noticed, never when the agent really stopped.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+	// Launch is Session.launch: what is recorded after a daemon restart, a lost
+	// entry or a Host /clear, is recorded with it. Records from before lack it.
+	Launch *LaunchFacts `json:"launch,omitempty"`
+	// GivenSessionID is the agent conversation the host itself started the session
+	// on (Session.givenID): the only one of a box that Launch speaks for.
+	GivenSessionID string `json:"given_session_id,omitempty"`
+	// NameGiven says a person typed Name. Records from before lack it and read false.
+	NameGiven bool `json:"name_given,omitempty"`
+	// Left marks a boxed session whose row is gone while its agent may still run
+	// (Manager.left): it comes back without a row. EndAsked: the user ended it.
+	Left     bool `json:"left,omitempty"`
+	EndAsked bool `json:"end_asked,omitempty"`
 	// AppOpen marks an app's Open session (appopen.go). Such a record is never
 	// restartable: Reconcile ends the session and drops the record.
 	AppOpen *AppOpenRecord `json:"app_open,omitempty"`
@@ -249,7 +264,7 @@ func (sc *sidecar) remove(id string) {
 	_ = sc.flushLocked()
 }
 
-// rename updates an entry's label. No-op if the id is absent, so a concurrent
+// rename updates an entry's label with one a person gave. No-op if the id is absent, so a concurrent
 // retention-prune can never be resurrected into a stale entry (TOCTOU-safe).
 func (sc *sidecar) rename(id, name string) {
 	sc.mu.Lock()
@@ -258,7 +273,7 @@ func (sc *sidecar) rename(id, name string) {
 	if !ok {
 		return
 	}
-	md.Name = name
+	md.Name, md.NameGiven = name, true
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }
@@ -314,6 +329,19 @@ func (sc *sidecar) setEndedAt(id string, t time.Time) {
 		return
 	}
 	md.EndedAt = &t
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setLeft keeps the entry of a session whose row is gone. No-op if the id is absent.
+func (sc *sidecar) setLeft(id string, asked bool) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.Left, md.EndAsked = true, asked
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

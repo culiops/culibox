@@ -66,11 +66,15 @@ function containmentConfirm(tier, name) {
 }
 
 // deleteProfileAsk: the one "Delete profile" question, for the profile page (pfvDelete) and the
-// Settings form (deleteProfile) alike. Resolves true only when Delete is chosen.
-function deleteProfileAsk(name) {
+// Settings form (deleteProfile) alike. Resolves true only when Delete is chosen. saved: how many saved prompts and commands go with the
+// project (savedlist.js svGoesWith), null when the list could not be read.
+function deleteProfileAsk(name, saved) {
+  const goes = saved === null ? "Its saved prompts and commands go with it. "
+    : saved === 1 ? "Its 1 saved prompt or command goes with it. "
+      : saved > 1 ? "Its " + saved + " saved prompts and commands go with it. " : "";
   return askConfirm({
     title: "Delete project",
-    body: 'Delete the project "' + name + '"? Running sessions are unaffected. The project\'s saved folder and environment allowlist will be lost. This cannot be undone.',
+    body: 'Delete the project "' + name + '"? Running sessions are unaffected. The project\'s saved folder and environment allowlist will be lost. ' + goes + "This cannot be undone.",
     confirmLabel: "Delete",
     danger: true,
   });

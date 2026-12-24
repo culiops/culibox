@@ -77,6 +77,7 @@ func (c *credLive) Apply(cfg config.Config) {
 		c.lnch.SetDaemonSecretEnv(c.scrubNames(cfg)...)
 		c.lnch.SetStaticTokens(cfg.StaticTokens)
 		c.lnch.SetAWSConnections(cfg.AWSConnections)
+		c.lnch.SetGitHubApps(cfg.GitHubApps)
 	}
 	if c.pm != nil {
 		c.pm.SetGitHubApps(cfg.GitHubApps)

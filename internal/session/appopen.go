@@ -81,7 +81,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	id := m.nextIDLocked(spec.Project)
 	m.mu.Unlock()
 	env := slices.Concat(launcher.CuratedEnv(), spec.Env)
-	cmd, ptmx, out, err := m.startProcess(id, launcher.SpawnSpec{}, spec.Argv, env)
+	cmd, ptmx, out, err := m.startProcess(id, launcher.SpawnSpec{}, spec.Argv, env, false)
 	if err != nil {
 		return nil, err
 	}

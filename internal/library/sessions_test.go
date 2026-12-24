@@ -1263,3 +1263,31 @@ func TestWithoutServers(t *testing.T) {
 		t.Fatal("bad doc")
 	}
 }
+
+// Entries and TokenEntries read what the Library and the token entries are now;
+// hooks without either have none.
+func TestSpawnHooksEntries(t *testing.T) {
+	st, err := Open(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := SpawnHooks{Store: st, Tokens: func() []config.StaticToken { return []config.StaticToken{{Name: "a"}} }}
+	has := func() bool {
+		return slices.ContainsFunc(h.Entries(), func(e Entry) bool { return e.Name == "docs-kb" })
+	}
+	if has() {
+		t.Error("an entry nobody added is there")
+	}
+	if err := st.Add(kbBearerEntry(), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Error("an entry added since is missing")
+	}
+	if got := h.TokenEntries(); len(got) != 1 || got[0].Name != "a" {
+		t.Errorf("TokenEntries = %+v", got)
+	}
+	if e, tk := (SpawnHooks{}).Entries(), (SpawnHooks{}).TokenEntries(); e != nil || tk != nil {
+		t.Errorf("empty hooks: %+v, %+v", e, tk)
+	}
+}

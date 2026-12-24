@@ -39,6 +39,9 @@ type fakeSpawnAudit struct {
 	loginErr error
 	ends     []SessionEndRecord
 	endErr   error
+	resumes  []ResumeRecord
+	resErr   error
+	onResume func()
 	onEnd    func(SessionEndRecord) // runs at each end write (outside the lock), before the row is kept
 }
 
@@ -76,6 +79,28 @@ func (f *fakeSpawnAudit) RecordSessionEndNotHome(r SessionEndRecord) error {
 	}
 	f.ends = append(f.ends, r)
 	return nil
+}
+
+func (f *fakeSpawnAudit) RecordResume(r ResumeRecord) error {
+	f.mu.Lock()
+	hook := f.onResume
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resErr != nil {
+		return f.resErr
+	}
+	f.resumes = append(f.resumes, r)
+	return nil
+}
+
+func (f *fakeSpawnAudit) resumeRecords() []ResumeRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.resumes)
 }
 
 func (f *fakeSpawnAudit) ackRecords() []HostAckRecord {

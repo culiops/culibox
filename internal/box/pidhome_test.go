@@ -116,8 +116,8 @@ func TestPrepareHomePidRemovesStale(t *testing.T) {
 	if err := os.MkdirAll(pids, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stale, other := filepath.Join(pids, "s1.pid"), filepath.Join(pids, "s2.pid")
-	for _, p := range []string{stale, other} {
+	stale, start, other := filepath.Join(pids, "s1.pid"), filepath.Join(pids, "s1.pid.start"), filepath.Join(pids, "s2.pid")
+	for _, p := range []string{stale, start, other} {
 		if err := os.WriteFile(p, []byte("99\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -125,6 +125,9 @@ func TestPrepareHomePidRemovesStale(t *testing.T) {
 	m.prepareHomePid("ab-box-x", "s1")
 	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
 		t.Fatalf("stale pidfile survived: %v", err)
+	}
+	if _, err := os.Lstat(start); !os.IsNotExist(err) {
+		t.Fatalf("its start time survived: %v", err)
 	}
 	if _, err := os.Lstat(other); err != nil {
 		t.Fatalf("another session's pidfile was removed: %v", err)

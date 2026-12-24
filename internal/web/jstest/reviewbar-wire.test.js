@@ -39,14 +39,14 @@ test("reviewbar.js has no sendKey, no sendText, no insertTextAtPrompt, no carria
   assert.doesNotMatch(src, /\.ws\b[^;]*\.send|WebSocket\(/, "nothing reaches the socket but through xterm's paste");
 });
 
-test("term.paste is called in exactly one place in the whole page, and only after the state gate, the visibility decision and composeMessage, in one function", () => {
+test("term.paste is called in two places in the whole page, here and for a saved item (insert-callers.test.js), and here only after the state gate, the visibility decision and composeMessage, in one function", () => {
   const sites = [];
   for (const f of fs.readdirSync(STATIC).filter((n) => /\.js$/.test(n))) {
     const text = stripComments(read(f));
     const n = (text.match(/\.paste\(/g) || []).length;
     if (n) sites.push(f + ":" + n);
   }
-  assert.deepStrictEqual(sites, ["reviewbar.js:1"], "xterm's paste is the review bar's alone (the terminal's own paste goes through its DOM paste event)");
+  assert.deepStrictEqual(sites, ["reviewbar.js:1", "savedtype.js:1"], "xterm's paste is the review bar's and a saved item's (the terminal's own paste goes through its DOM paste event)");
   const now = fn(js(), "reviewBarPasteNow");
   const at = (re) => now.search(re);
   const gate = at(/reviewBarLive\(/), see = at(/insertRefused\(/), msg = at(/composeMessage\(/), paste = at(/\.term\.paste\(/);

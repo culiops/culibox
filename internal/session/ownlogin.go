@@ -132,6 +132,13 @@ type HostLoginRecord struct {
 	SessionID, Profile, Account, Actor string
 }
 
+// ResumeRecord is what a start that goes on with a conversation a person picked in
+// the list of past ones asks to have audited: which one, and where it is kept.
+type ResumeRecord struct {
+	SessionID, Profile, Actor string
+	Place, AgentSessionID     string
+}
+
 // SessionEndRecord is what ending a clone session with work not home asks to
 // have audited (#427): how many branches are not home, and how many files in
 // the work tree no commit has (UncommittedCut: the count is a floor).
@@ -142,7 +149,7 @@ type SessionEndRecord struct {
 }
 
 // SpawnAudit writes the audit rows of a spawn: host_bindings_ack, host_login,
-// host_own_login and spawn_env. All four are called before the process starts;
+// host_own_login, spawn_env and session_resume. All five are called before the process starts;
 // an error refuses the spawn, except a spawn_env row of env names only
 // (auditSpawnEnv). RecordSessionEndNotHome is called by Kill from its own goroutine
 // and is best-effort: an error is logged and the end never waits on it.
@@ -151,6 +158,7 @@ type SpawnAudit interface {
 	RecordHostLogin(HostLoginRecord) error
 	RecordHostOwnLogin(HostOwnLoginRecord) error
 	RecordSpawnEnv(SpawnEnvRecord) error
+	RecordResume(ResumeRecord) error
 	RecordSessionEndNotHome(SessionEndRecord) error
 }
 
@@ -180,6 +188,13 @@ var ErrHostAckAudit error = &spawnAuditError{
 // be written (or no auditor is wired): nothing is started.
 var ErrHostLoginAudit error = &spawnAuditError{
 	msg:  "CuliBox could not record this login on this machine, so it was not started; retry shortly",
+	base: ErrSpawnAudit,
+}
+
+// ErrResumeAudit refuses to go on with a picked conversation whose session_resume
+// row cannot be written (or no auditor is wired): nothing is started.
+var ErrResumeAudit error = &spawnAuditError{
+	msg:  "CuliBox could not record that this conversation goes on, so it was not started; retry shortly",
 	base: ErrSpawnAudit,
 }
 
@@ -244,6 +259,21 @@ func (m *Manager) auditHostLogin(r HostLoginRecord) error {
 	if err := a.RecordHostLogin(r); err != nil {
 		log.Printf("session %s: host_login audit: %v", r.SessionID, err)
 		return ErrHostLoginAudit
+	}
+	return nil
+}
+
+// auditResume writes the session_resume row. Fail closed.
+func (m *Manager) auditResume(r ResumeRecord) error {
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	if a == nil {
+		return ErrResumeAudit
+	}
+	if err := a.RecordResume(r); err != nil {
+		log.Printf("session %s: session_resume audit: %v", r.SessionID, err)
+		return ErrResumeAudit
 	}
 	return nil
 }

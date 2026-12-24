@@ -1,0 +1,5 @@
+{
+  "locked": {"place": "box:0123456789ab", "id": "aaaa-1", "form": {"name": "Fix the login", "options": {"model": "sonnet", "permission_mode": "plan"}, "replyable": true}},
+  "picked": {"place": "host:default", "id": "aaaa-2", "form": {"agent": "ops", "name": "", "options": {"model": "opus", "permission_mode": "manual"}, "replyable": false, "host_drops_bindings": true, "host_own_login": ["github"]}},
+  "click": {"place": "box:0123456789ab", "id": "aaaa-1"}
+}

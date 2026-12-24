@@ -41,6 +41,10 @@ type SpawnSpec struct {
 	// Resume continues a claude conversation (`--resume <id>`). Set only by
 	// the session layer's Restart; must look like a session id.
 	Resume string
+	// ConversationID is the id the session layer gives a new conversation. Build
+	// passes it when the program takes one and nothing in its arguments picks a
+	// conversation (ConversationIDFlags); else it leaves it out, never refusing.
+	ConversationID string
 	// Account overrides the profile's agent account; "" = the profile's (default
 	// when that is unset too). Resolved by AccountFor, never trusted as a path.
 	Account string
@@ -98,6 +102,9 @@ type SpawnSpec struct {
 	// the web layer's shell endpoint, never from a spawn request body. Build
 	// ignores it; it is never put in an agent's env.
 	ParentID string
+	// NameAuto: CuliBox made Name up. Set only by a Restart of a session that
+	// nobody named. Build ignores it.
+	NameAuto bool
 }
 
 // The credential kinds a host run can take from this machine's own login.
@@ -183,12 +190,23 @@ var resumeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
 // SpawnSpec.Resume, so a caller can refuse before it prepares anything.
 func ValidResumeID(s string) bool { return resumeIDRe.MatchString(s) }
 
-// ValidatePrompt accepts a first message: non-empty once trimmed, at most
-// maxPromptBytes, valid UTF-8, no control characters except newline and tab,
-// no Unicode format characters (bidi overrides, zero-width joiners, …,
-// consistent with the transcript display sanitising in commit 9900d74), and
+// ValidatePrompt accepts a first message: what CheckPromptText accepts, and
 // more than one bare word.
 func ValidatePrompt(p string) error {
+	if err := CheckPromptText(p); err != nil {
+		return err
+	}
+	if oneWordRe.MatchString(strings.TrimSpace(p)) {
+		return fmt.Errorf("%w: a single word can be read as a claude subcommand — add a few more words", ErrBadPrompt)
+	}
+	return nil
+}
+
+// CheckPromptText accepts prompt text: non-empty once trimmed, at most
+// maxPromptBytes, valid UTF-8, no control characters except newline and tab,
+// and no Unicode format characters (bidi overrides, zero-width joiners, …,
+// consistent with the transcript display sanitising in commit 9900d74).
+func CheckPromptText(p string) error {
 	t := strings.TrimSpace(p)
 	switch {
 	case t == "":
@@ -206,9 +224,6 @@ func ValidatePrompt(p string) error {
 			return fmt.Errorf("%w: it contains a Unicode format character", ErrBadPrompt)
 		}
 	}
-	if oneWordRe.MatchString(t) {
-		return fmt.Errorf("%w: a single word can be read as a claude subcommand — add a few more words", ErrBadPrompt)
-	}
 	return nil
 }
 
@@ -222,6 +237,12 @@ func IsClaudeBin(bin string) bool { return bin != "" && filepath.Base(bin) == "c
 // could not be measured (not installed), and a refusal is the safe answer for
 // an unmeasured CLI.
 func AcceptsPrompt(bin string) bool { return IsClaudeBin(bin) }
+
+// AcceptsCommand reports whether a session's binary is a shell, whose prompt
+// runs a typed line as a command: a saved command is gated on it (session
+// Info.ShellPrompt). It is a list of known shells (boxShells) and never "not an
+// agent": codex or python would take the command as something else.
+func AcceptsCommand(bin string) bool { return boxShells[filepath.Base(bin)] }
 
 // claudeSessionEnvBlocklist: Claude Code session-identity vars that make a
 // spawned `claude` behave as a nested child session. Stripped from every base.
@@ -266,6 +287,8 @@ type AgentLauncher struct {
 	tokens []config.StaticToken
 	// awsConns are the instance's named AWS connections, read once at boot.
 	awsConns []config.AWSConnection
+	// ghApps are the instance's GitHub App connections (reachfacts.go).
+	ghApps []config.GitHubApp
 	// boxGate, when set, can refuse a boxed spawn (nil = never).
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
@@ -1173,6 +1196,9 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		cmd = append(cmd, "--resume", spec.Resume)
 	}
 	cmd = append(cmd, spec.ExtraArgs...)
+	if spec.Resume == "" { // first, so nothing in the arguments ends the options before it
+		cmd = slices.Insert(cmd, 1, ConversationIDFlags(cfg.Bin, cmd[1:], spec.ConversationID)...)
+	}
 	// "--" then the prompt, LAST: options end here, so the prompt is one
 	// operand whatever it starts with (see ValidatePrompt for the one case
 	// "--" cannot cover).
@@ -1504,7 +1530,9 @@ func (l *AgentLauncher) argv(cfg config.AgentConfig, cmd []string, pathv string,
 
 // boxShells are the interactive shells a boxed profile may name by a host path
 // the image lacks: the quick shell is the host's $SHELL, /opt/homebrew/bin/zsh
-// on a Mac. An agent binary is never in this set: a missing agent must fail.
+// on a Mac. They are also the shells a saved command may be typed into
+// (AcceptsCommand). An agent binary is never in this set: a missing agent must
+// fail, and a command must not reach an agent.
 var boxShells = map[string]bool{
 	"bash": true, "zsh": true, "fish": true, "sh": true, "dash": true,
 	"ksh": true, "mksh": true, "tcsh": true, "csh": true,

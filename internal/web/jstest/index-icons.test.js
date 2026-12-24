@@ -18,6 +18,7 @@ const CHROME = [
   ["side-audit", "scroll-text", true],
   ["side-analytics", "chart-no-axes-column", true],
   ["side-settings", "settings", true],
+  ["side-past", "message-square", true],
   ["drawer-x", "x", false],
   ["drawer-pin", "pin", false],
   ["drawer-max", "maximize", true],
@@ -80,9 +81,10 @@ test("a placeholder carries only what paintStaticIcons keeps", () => {
 // glyph at chip size 12 after the "Esc" hint, not the ✕ text. They keep their label. settingshead.js builds Settings' own (settings-shell.test.js).
 test("page Esc buttons", () => {
   const escs = [...html.matchAll(/<button\b[^>]*\bpage-esc\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  assert.equal(escs.length, 4, "Analytics, Audit, Came home and an app's runs");
+  assert.equal(escs.length, 5, "Analytics, Audit, Came home, Past sessions and an app's runs");
   assert.ok(escs.some((b) => b.includes('data-close="app-runs-page"')));
   assert.ok(escs.some((b) => b.includes('data-close="camehome-page"')));
+  assert.ok(escs.some((b) => b.includes('data-close="past-page"')));
   assert.ok(escs.some((b) => b.includes('id="au-esc"')));
   for (const b of escs) {
     assert.match(b, /aria-label="Close \(Esc\)"/);

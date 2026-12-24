@@ -11,6 +11,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 )
 
 // One personal account: once the box token's old account is combined into the
@@ -271,6 +272,9 @@ func (m *Manager) foldPersonal(sb stateBoxes, ws, alias, profile, oldBox string)
 	if stateDir != "" {
 		m.rekeyEnded(stateDir, from, to, oldBox, done)
 	}
+	if done {
+		m.withPast(func(st *pastsessions.Store) { st.Rekey(pastsessions.BoxPlace(from), pastsessions.BoxPlace(to)) })
+	}
 }
 
 // rekeyEnded points the ended sessions whose chat went into conversations folder
@@ -295,7 +299,7 @@ func (m *Manager) rekeyEnded(stateDir, from, to, oldBox string, done bool) {
 	sc := m.sidecar
 	m.mu.Unlock()
 	in := func(key string, s *Session) bool {
-		_, ok := transcriptPathIn([]transcriptRoot{{box.ConversationsDir(stateDir, key), "."}}, s.cwdForms(), s.claudeSID())
+		_, ok := transcriptPathIn([]transcriptRoot{{box.ConversationsDir(stateDir, key), "."}}, s.cwdForms(), s.lastConversation())
 		return ok
 	}
 	for _, r := range ended {

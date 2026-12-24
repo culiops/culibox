@@ -40,8 +40,9 @@ const usageWideTailBytes = 4 << 20
 // stayed blank. Existing "-" chars are non-alnum too and map to themselves.
 var slugNonAlnum = regexp.MustCompile(`[^a-zA-Z0-9]`)
 
-// projectSlug mirrors Claude Code's ~/.claude/projects/<slug> naming.
-func projectSlug(cwd string) string { return slugNonAlnum.ReplaceAllString(cwd, "-") }
+// projectSlug mirrors Claude Code's ~/.claude/projects/<slug> naming, long names
+// included.
+func projectSlug(cwd string) string { return projectDirName(cwd) }
 
 // isClaudeBin reports whether a resolved agent binary is Claude Code — the only
 // agent that writes the ~/.claude/projects transcripts this reads. Gating on it
@@ -260,6 +261,7 @@ func (m *Manager) ResolveBins() {
 	if !ok {
 		return
 	}
+	defer m.recordRestored() // which conversations a program has is known now
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {

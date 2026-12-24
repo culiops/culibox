@@ -2414,6 +2414,7 @@ async function refreshProfilesQuiet() {
   if (seq !== quietProfilesSeq || !Array.isArray(got)) return;
   profiles = got;
   profilesLoaded = true;
+  if (globalThis.spawnResume) syncSpawnGate(); // its project may be gone, or not run there any more
   notHomeToasts();
   renderProfileList();
   renderSpawnPlist(); // the desktop dialog's profile list only: keeps its search box
@@ -2550,7 +2551,8 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     // Desk (#397): not ready (desk_not_ready) or its guides could not be made (desk_guides): the server's sentence says which.
-    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || dkRestartNamed(res.status, code)) && msg;
+    // conversation_open, conversation_busy: an agent is on its conversation already; agent_left: one may still be.
+    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || code === "agent_left" || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     const toastOpts = { error: true };
@@ -2562,6 +2564,9 @@ async function restartSessionRun(s) {
       const listed = body.read_only === true || body.pending === true;
       toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", listed ? { path: "" } : { path: body.path || "", mode: spawnShareMode(body) }) };
     }
+    // Its conversation runs in another session here: the link goes there, in the word Past sessions uses.
+    if (code === "conversation_open" && body.session_id) toastOpts.link = { label: "Open", run: () => psGoTo(body.session_id, { title: s.name }) };
+    if (code === "agent_left" && body.session_id && body.session_id !== s.id) toastOpts.link = { label: PS_LEFT_LINK, run: () => psGoTo(body.session_id, { title: s.name }) };
     // The server's next step (#425), desktop: the toast's one link (Try again, End N sessions…, Set up box…, How to turn it back on, Copy,
     // Report it…). restart_serve has no link: the config banner's restart words end the sentence. An existing link (Share this folder…) wins.
     let toastMsg = shown;
@@ -3151,6 +3156,16 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
     // sign-in line opens the session's Access view instead, where sign-in lives.
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
+  }
+  // Reopen all found its conversation open in another session: the way there (desktop).
+  if (!phone && s.stopped && !s.reopening && s.reopen_session_id) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn-ghost btn-sm sub nh-line";
+    go.textContent = "Open";
+    go.title = "Open the session that has this conversation";
+    go.onclick = (e) => { e.stopPropagation(); psGoTo(s.reopen_session_id, { title: s.name }); };
+    grow.appendChild(go);
   }
   // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the home of that state (safetyhome.js).
   if (nhl) grow.appendChild(nhl);
@@ -4173,6 +4188,8 @@ window.addEventListener("focus", () => seenLooked());
 if (typeof diskBannerStart === "function") diskBannerStart();
 // The Came home count (camehomepage.js): /api/came-home at load, when a return ends, and every 5 minutes.
 if (typeof chStart === "function") chStart();
+// The sidebar's Past sessions row (pastpage.js). The page itself asks the server for nothing until it is opened.
+if (typeof psStart === "function") psStart();
 // The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
 if (typeof configBannerStart === "function") configBannerStart();
 // The upgrade banner: a newer release exists; Upgrade… installs it and the page reconnects (upgradebanner.js, /api/upgrade at load and every 30 min).
@@ -4591,6 +4608,7 @@ async function refreshSessionsRun() {
   sessionsLoaded = true;
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
+  if (typeof psOnSessions === "function") psOnSessions(); // a session that ended is a past one
   if (tabsLearnWhere(lastSessions)) dockTreeResync();
   if (typeof seenSync === "function") seenSync(true); // before the list is painted, and while it is held too
   // The stored review marks are read once, from the first real list: a mark of a session the list does not name is dropped.
@@ -4747,6 +4765,7 @@ async function loadProfiles(retry = true) {
       return og;
     }));
     if (profiles.some((p) => p.name === prev)) $("agent").value = prev;
+    if (globalThis.spawnResume) spawnResumeHold();
     renderProfileSeg();
     renderOptions();
     renderProfileList();
@@ -4838,7 +4857,8 @@ function isEffortOptionKey(key) {
 // group) — getOptions() below reads both by [data-key], not by container, so
 // nothing is lost by living in a different slot.
 function renderOptions(src) {
-  const p = src || currentProfile();
+  let p = src || currentProfile();
+  if (globalThis.spawnResume) p = spawnResumeOptions(p);
   spawnValuesOf = p ? p.name : ""; // R29: the controls now hold this project's values
   const opts = (p && p.options) || [];
   const effortRows = [], advRows = [];
@@ -5048,6 +5068,7 @@ function syncCritRmRow() {
 // tier it runs under. Leaving the tier behind would show the previous profile's
 // containment while naming this one.
 $("agent").addEventListener("change", () => {
+  if (globalThis.spawnResume && !spawnResumePicked()) return;
   spawnAcctTouched = false; // another profile: an account picked for the previous one is not this one's
   renderOptions();
   const carried = applySpawnCarry();
@@ -6954,11 +6975,13 @@ async function deleteProfile(name) {
   }
   // The sibling destructive action (kill session) has always confirmed; this one
   // used to delete on the first click.
-  const ok = await deleteProfileAsk(name);
+  const ok = await deleteProfileAsk(name, await svGoesWith(view));
   if (!ok) return;
   setDialogError("settings-modal", "");
-  try { await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
+  let left;
+  try { left = await api(deletePath(name, pfLoaded), { method: "DELETE" }); }
   catch (e) { setDialogError("settings-modal", "Delete failed: " + e.message); return; }
+  if (left && left.warning) setDialogError("settings-modal", left.warning); // the project is gone, something of it is not
   await loadProfiles();
 }
 // The list shows every profile, built-ins included: a built-in is a thing you
@@ -7151,6 +7174,7 @@ function initSpawnWsPicker() {
     // Desktop (#343 slice 4): each folder's path under its name, the added workspace roots, and the Recent group first.
     paths: drawerDesktop,
     recents: () => (drawerDesktop() ? loadRecentWorkspaces() : []),
+    locked: () => !!globalThis.spawnResume,
     idleText: spawnWsCaption,
     // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only. The
     // phone asks too (R2), but only its box line, its reach box and its start line read the answer (spawnPhoneGitRepo, tierPhoneConvertNow).
@@ -7199,7 +7223,7 @@ let spawnWsCheck = null;
 // spawnAddsRoot: whether a Start from the New session form may add its folder as a workspace root. Desktop only: the phone
 // shows no line saying what Start would open (#340 freeze), and a reach must never be granted without one.
 function spawnAddsRoot() {
-  return drawerDesktop();
+  return drawerDesktop() && !globalThis.spawnResume;
 }
 function spawnWsCheckOn() { return drawerDesktop() && !!spawnWsCheck && !spawnWhere().clone; }
 // spawnWsCheckBlock: why Start waits (syncSpawnGate reads it), "" when it need not.
@@ -7207,10 +7231,11 @@ function spawnWsCheckOn() { return drawerDesktop() && !!spawnWsCheck && !spawnWh
 function spawnWsCheckBlock() { return spawnWsCheckOn() && wsCheckBlock(spawnWsCheck, spawnCurrentTier()) !== "" ? spawnFolderLine().text : ""; }
 // spawnFolderLine: the desktop's one line under Folder, from the server's answer and the page's own check (wspicker.js wsFolderLine).
 function spawnFolderLine() {
-  const own = spawnLocalRefusal();
+  const own = spawnLocalRefusal(), c = spawnWsCheck;
+  if (c && !c.exists && dkFolderToMake(dkDesk, c.path)) return { kind: "none", text: "", share: false };
   return wsFolderLine({
     check: spawnWsCheck, on: spawnWsCheckOn(), tier: own ? "box" : spawnCurrentTier(), local: own ? own.reason : "",
-    home: window.HOME_DIR || "", cwd: getCwd(),
+    home: window.HOME_DIR || "", cwd: getCwd(), copy: tierStartLineShown() !== "", locked: !!globalThis.spawnResume,
   });
 }
 function setSpawnWsCheck(check) {
@@ -7371,7 +7396,7 @@ function spawnNextDeps(o) {
     setupImage: async () => {
       await imageBannerSetup();
       if (inDialog && typeof imageBannerJob !== "undefined" && imageBannerJob && imageBannerJob.state === "running") {
-        spawnPromptDraft = $("spawn-prompt").value;
+        if (!globalThis.spawnResume) spawnPromptKeep($("spawn-prompt").value);
         closeDialog("spawn-modal");
       }
     },
@@ -7459,6 +7484,7 @@ function spawnShowRefusal(line, body) {
 // spawnWsCaption: the steady-state line under the field: the plain "N project roots · type to filter · ↵ to pick", with
 // where the value came from in front of it while the field holds that value, on the desktop only.
 function spawnWsCaption(count) {
+  if (globalThis.spawnResume) return SPAWN_RESUME_TIED;
   const named = drawerDesktop() && spawnWsSource !== "" && spawnWsPicker && spawnWsPicker.value() === spawnWsPrefill;
   return spawnWsNoteFor(named ? spawnWsSource : "", count, spawnWsPrefill);
 }
@@ -7468,12 +7494,16 @@ function spawnWsCaption(count) {
 // fallback. It does not call onSpawnCwdChanged: its callers do. `source` is
 // where a prefilled value came from (spawnCwdChoice); no source claims nothing.
 function setSpawnCwd(path, source) {
+  if (globalThis.spawnResume) return; // a past conversation's folder is spawnResumeBegin's alone
   spawnWsSource = source || "";
   spawnWsPrefill = path || "";
   if (spawnWsPicker) spawnWsPicker.set(path);
 }
 // getCwd is the picker's value: the resolved directory, never the half-typed query.
-function getCwd() { return spawnWsPicker ? spawnWsPicker.value() : ""; }
+function getCwd() {
+  if (globalThis.spawnResume) return globalThis.spawnResume.cwd;
+  return spawnWsPicker ? spawnWsPicker.value() : "";
+}
 // Called on every cwd change (typing an absolute path, a pick, a resolve, a
 // profile default, the last-spawn fallback) so the box/host copy and the
 // unboxable-workspace warning never lag behind what will actually be spawned.
@@ -7633,21 +7663,26 @@ function loadLastSpawn() {
 // workspace is the box's only writable mount, so choosing it IS choosing what the agent can reach. The Desk button (desk.js
 // deskClick) starts without the form only when the form would show nothing beyond its normal preview for that start: a box
 // profile, a folder that is already a workspace root, not a git folder, no permission warning, no locked store, a box layer
-// ready (oneclick.js has the whole list). Every other start, and every other button, goes through the form and its confirmations.
+// ready (oneclick.js has the whole list). Start on a saved prompt (savedspawn.js svStart) asks the same plan. Every other start, and
+// every other button, goes through the form and its confirmations.
 
 // spawnSession is the single POST path for every agent spawn, so "last used"
 // and the undo toast are recorded in exactly one place. spawnShellIn
 // deliberately does NOT route through here: a quick shell must never become
 // what "+ New session" does.
+//
+// opts.resume: the start continues a past conversation: req is {place, id, form?} for /api/past-sessions/resume, and it leaves no "last
+// used" choice. opts.stay: the page that is open has nothing to ask and stays up until the session is there (a refused resume is said on
+// its row); openTerminal closes it then.
 async function spawnSession(req, opts) {
-  opts = opts || {};
+  opts = Object.assign({}, opts, opts && opts.resume === true ? { record: false } : {});
   // The new session's pane must be on screen, not behind a page. A page that asks about unsaved changes is answered
   // BEFORE anything starts: Keep editing spawns nothing (null; onCreated does not run, so the spawn dialog stays open
   // with its form) and the question is never asked a second time when openTerminal closes the page again. With nothing
   // to ask closePage answers true and the POST goes out in this same tick.
-  const left = closePage();
+  const left = opts.stay === true || closePage();
   if (left !== true && (left === false || !(await left))) return null;
-  const s = await api("/api/sessions", {
+  const s = await api(opts.resume === true ? "/api/past-sessions/resume" : "/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
@@ -7708,7 +7743,7 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    showToast((mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
+    showToast((opts.resume === true ? "Resumed" : mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
       { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }
@@ -7729,7 +7764,7 @@ async function spawnSession(req, opts) {
 function syncRuntimeField() {
   const row = $("runtime-row"), seg = $("runtime-seg");
   if (!row || !seg) return;
-  const shown = boxRuntime ? "" : "none";
+  const shown = boxRuntime || globalThis.spawnResume ? "" : "none"; // where a past conversation runs is always said
   row.style.display = shown;
   // The box/host explainer only makes sense alongside an actual choice —
   // with no box layer every session is host tier anyway (see the comment
@@ -7773,6 +7808,12 @@ function syncSpawnAccount(prefillAccount) {
 // paintSpawnAccount: the account select for src (the project the form's values are for, spawnSyncValues), else the picked profile.
 function paintSpawnAccount(prefillAccount, src) {
   const row = $("spawn-account-row"), sel = $("spawn-account");
+  if (globalThis.spawnResume) {
+    spawnResumeAccount();
+    syncSpawnPreview();
+    paintSpawnAcctHint();
+    return;
+  }
   const prof = src || currentProfile();
   const pick = acctSpawnPick(prefillAccount, prof && prof.account);
   const names = acctChoices(accountsCache, pick);
@@ -7809,6 +7850,7 @@ function paintSpawnAccount(prefillAccount, src) {
 // that project (spawnTouchedPlan): a touched value that would widen its own settings falls back to its saved value, and the carry
 // note names it. A redraw of the same project keeps every touched value: those are choices made for it.
 function spawnSyncValues(again) {
+  if (globalThis.spawnResume) return; // it runs its own project, with the account of the conversation
   const planned = tierPlannedProfile();
   const src = planned ? planned.profile : currentProfile();
   if (!src || (src.name === spawnValuesOf && !(again === true && planned))) return;
@@ -8052,7 +8094,9 @@ function paintSpawnAcctHint() {
     b.onclick = fn;
     return b;
   };
-  for (const name of h.uses) {
+  // A past conversation keeps its account: no other is offered, and the token goes on that one.
+  const tied = !!globalThis.spawnResume;
+  for (const name of tied ? [] : h.uses) {
     el.append(btn("Use: " + name, () => {
       $("spawn-account").value = name;
       syncSpawnPreview();
@@ -8067,7 +8111,7 @@ function paintSpawnAcctHint() {
     paste.hidden = false;
     paste.dataset.openedFor = forWhom;
     boxLoginMount(paste, {
-      forAccount: h.account,
+      [tied ? "account" : "forAccount"]: h.account,
       onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
       onCancel: closePaste,
     });
@@ -8082,9 +8126,9 @@ function paintSpawnAcctHint() {
 // so it calls this itself (memory profile-default-cwd-built).
 function syncSpawnExtras(resetReplies) {
   const p = currentProfile();
-  $("spawn-prompt-row").hidden = !promptFieldVisible(p);
+  $("spawn-prompt-row").hidden = !promptFieldVisible(p) || !!globalThis.spawnResume;
   $("spawn-replies-row").hidden = !repliesFieldVisible(p);
-  if (resetReplies) $("spawn-replyable").checked = !!(p && p.replyable);
+  if (resetReplies) $("spawn-replyable").checked = spawnResumeReplies(p);
   $("spawn-bypass-warn").hidden = !bypassWarningShown(p, dialogOptions(), $("spawn-replyable").checked);
   syncCritRmRow();
   if (typeof syncSpawnGate === "function") syncSpawnGate(); // a value put on the controls (carry, duplicate) may hold Start
@@ -8136,6 +8180,10 @@ function spawnCarryNoteSet(text, top) {
 function applySpawnCarry(src) {
   if (!drawerDesktop()) return undefined;
   const p = src || currentProfile();
+  if (globalThis.spawnResume) { // its values are the server's, never the last start's
+    spawnCarryNoteSet(spawnResumeNote(p));
+    return undefined;
+  }
   let raw = null;
   try { raw = localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) {}
   const store = spawnChoicesRead(raw);
@@ -8157,14 +8205,34 @@ function applySpawnCarry(src) {
 }
 
 // spawnPromptDraft keeps a first message whose spawn failed, so reopening the
-// dialog does not make the operator retype it.
+// dialog does not make the operator retype it. A form opened with a saved prompt (openSpawnDialog's {prompt}) does not take it: it can
+// fail while an older message is kept.
 let spawnPromptDraft = "";
+const spawnPromptOlder = []; // the ones under it, the newest last: a plain open takes one at a time
+let spawnPromptSaved = null; // the saved prompt this form opened with, as its field held it; null for every other open
+
+// spawnPromptKeep: keep this first message; true when it is the one the next plain open shows. A saved prompt nobody changed is still in
+// its list, so it never takes the place of an older message; anything else goes on top of it.
+function spawnPromptKeep(text) {
+  if (spawnPromptDraft.trim() !== "" && text !== spawnPromptDraft) {
+    if (text === spawnPromptSaved || text.trim() === "") return false;
+    spawnPromptOlder.push(spawnPromptDraft);
+  }
+  spawnPromptDraft = text;
+  return true;
+}
+function spawnPromptTake() {
+  const text = spawnPromptDraft;
+  spawnPromptDraft = spawnPromptOlder.pop() || "";
+  return text;
+}
 
 // The share draft (#387): "Share this folder…" (the refusal's button and the line under the Workspace field's) saves the form
 // here, because the detour through Settings > VM folders and the Apply's restart takes minutes. The pure half is spawnform.js's
 // (spawnShareDraftBuild / Parse / Prefill); this half reads the form and sessionStorage, and storage can be off (then nothing is
 // kept and the dialog opens as it always did).
 function spawnShareDraftSave() {
+  if (globalThis.spawnResume) return; // a draft comes back as a plain New session, which would start something else
   try {
     const d = spawnShareDraftBuild({ agent: $("agent").value, cwd: getCwd(), name: $("sess-name").value, prompt: $("spawn-prompt").value, tier: tierPicked }, Date.now());
     sessionStorage.setItem(SPAWN_SHARE_DRAFT_KEY, JSON.stringify(d));
@@ -8183,10 +8251,11 @@ function spawnShareDraftTake() {
 
 // spawnShareApplyDone: the VM folder Apply moved from running to done (vmapply.js, vmaChanged). With a fresh draft, New session
 // opens filled in, nothing submitted: openSpawnDialog fills the dialog in place when it is already open. A failed Apply keeps the
-// draft (the next successful Apply, or the next plain New session, restores it). An open or a start already in flight leaves it where it is:
+// draft (the next successful Apply, or the next plain New session, restores it). An open or a start already in flight, or a past
+// conversation in the form, leaves it where it is:
 // a start's success would clear the form, and the draft with it.
 function spawnShareApplyDone(prev, job) {
-  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening || spawnBusy) return;
+  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening || spawnBusy || globalThis.spawnResume) return;
   const d = spawnShareDraftTake();
   if (!d) return;
   openSpawnDialog(d.agent, spawnShareDraftPrefill(d, true, tierWhere(d.tier)));
@@ -8200,7 +8269,7 @@ function updateSpawnBoxOwned() {
   if (!el) return;
   const host = (metaLoaded && !boxRuntime) || spawnWhere().runtime === "host";
   const hit = spawnBoxOwnedHit(getCwd(), host ? "host" : "box", profiles);
-  el.textContent = hit ? spawnBoxOwnedLine(hit) : "";
+  el.textContent = hit ? spawnBoxOwnedLine(hit, !!globalThis.spawnResume) : "";
   el.hidden = !hit;
 }
 
@@ -8300,7 +8369,17 @@ async function refreshBoxMeta() {
     applyBoxMeta(meta);
   } catch (_) { /* the values the page already holds */ }
 }
+// prefill.resume ({place, id, title, reason, form}): the dialog continues a past conversation (spawnresume.js). false when it did not
+// open for it: the phone has no such form, and a start under way still reads and writes the controls.
+// prefill.prompt (a string): the dialog opens with this saved prompt as its first message (savedspawn.js), otherwise as a plain New
+// session of that project. A kept first message stays kept. false when it did not open: as for a resume, or the dialog is open already
+// and may hold a message being written.
 async function openSpawnDialog(preselectAgent, prefill) {
+  const resume = (prefill && prefill.resume) || null;
+  // A share draft carries its own message, with the rest of its form.
+  const prompt = prefill && prefill.draft !== true && typeof prefill.prompt === "string" ? prefill.prompt : null;
+  if ((resume || prompt !== null) && (spawnOpening || spawnBusy || !drawerDesktop())) return false;
+  if (prompt !== null && $("spawn-modal").open) return false;
   if (spawnOpening) return;
   spawnOpening = true;
   let fresh;
@@ -8312,6 +8391,9 @@ async function openSpawnDialog(preselectAgent, prefill) {
   } finally {
     spawnOpening = false;
   }
+  if ((resume || prompt !== null) && (spawnBusy || !drawerDesktop())) return false; // either may have changed while the projects were read
+  if (globalThis.spawnResume) spawnResumeEnd(); // its close event may still be queued
+  if (resume) spawnResumeBegin(resume);
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
   spawnShareReset(); // the repo may have changed since the last open
   spawnCarryNoteSet(""); // the phone never writes it otherwise: a note from the last open must not stay
@@ -8337,7 +8419,10 @@ async function openSpawnDialog(preselectAgent, prefill) {
   const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent && prefill.draft !== true);
   let carried;
   spawnAcctTouched = false; // a fresh open: no account was picked in it yet
-  if (want) {
+  if (resume) {
+    renderOptions();
+    applySpawnCarry();
+  } else if (want) {
     $("agent").value = want;
     renderOptions();
     if (!prefillApplies) carried = applySpawnCarry();
@@ -8354,8 +8439,12 @@ async function openSpawnDialog(preselectAgent, prefill) {
   loadSpawnVMFilter(); // not awaited: the picker reads the filter when it draws
   // A Duplicate's account applies only where its prefill does (same profile).
   syncSpawnAccount(prefillApplies ? prefill.account : carried);
-  $("spawn-prompt").value = spawnPromptDraft;
-  spawnPromptDraft = "";
+  if (!resume) {
+    // A share draft's own message goes in below, over what is in the field: the kept one stays kept then too.
+    const drafted = prefill && prefill.draft === true && want === prefill.agent && !!prefill.prompt;
+    $("spawn-prompt").value = prompt !== null ? prompt : drafted ? "" : spawnPromptTake();
+    spawnPromptSaved = prompt !== null ? $("spawn-prompt").value : null;
+  }
   syncSpawnExtras(true);
   // Fresh open: don't carry a stale pick across dialog sessions. In priority
   // order (spawnCwdChoice): the profile's default_cwd, the last spawn's directory
@@ -8366,8 +8455,8 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // names why, so choosing box vs. host stays the user's call, not a silent discard.
   // The source rides along: the help line under the field names it.
   const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd });
-  setSpawnCwd(choice.cwd, choice.source);
-  if (prefill) {
+  setSpawnCwd(choice.cwd, choice.source); // no effect on a past conversation's folder
+  if (prefill && !resume) {
     // A group's + names a workspace and no profile: that is not a profile gone missing, so no toast.
     // With no path either there is nothing to apply: the workspace spawnCwdChoice chose stays.
     if (!prefill.agent) {
@@ -8713,7 +8802,10 @@ function initSpawnControl() {
   // the sidebar top's button: the same flow as "+ new"
   $("side-new").onclick = () => withPending($("side-new"), "Opening…", () => openSpawnDialog());
   dkInit(); // the Desk buttons (#397): sidebar, phone, the notice; the rail, Welcome and the palette read it
-  $("spawn-replyable").onchange = () => syncSpawnExtras(false);
+  $("spawn-replyable").onchange = () => {
+    if (globalThis.spawnResume) globalThis.spawnResume.replies = $("spawn-replyable").checked;
+    syncSpawnExtras(false);
+  };
   $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
   initSpawnOpts();
@@ -8886,9 +8978,10 @@ async function spawnUndoMade(made, from) {
 $("spawn").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (spawnBusy) return;
+  const rs = globalThis.spawnResume; // the past conversation this start is for, null for a new session
   // The workspace field may show text that is not the directory in use: settle
   // it first, never spawn in the previously resolved one (#20).
-  if (spawnHotkeyAction({ text: $("spawn-ws-input").value, cwd: getCwd(), listOpen: spawnWsPicker.isOpen(), highlighted: spawnWsPicker.highlighted() }) === "pick") {
+  if (!rs && spawnHotkeyAction({ text: $("spawn-ws-input").value, cwd: getCwd(), listOpen: spawnWsPicker.isOpen(), highlighted: spawnWsPicker.highlighted() }) === "pick") {
     spawnWsPicker.settle();
     return;
   }
@@ -8901,6 +8994,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     // refusing, or the user is stuck until the dialog is reopened. Held busy meanwhile so a second press cannot start a second read.
     spawnBusy = true;
     try { await refreshBoxMeta(); } finally { spawnBusy = false; }
+    if (globalThis.spawnResume !== rs) return; // closed meanwhile: what the dialog holds now is not what was pressed
     gate = syncSpawnGate();
   }
   if (gate.blocked) {
@@ -8947,7 +9041,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     if (copied.created) made = { name: copied.profile, rev: copied.rev };
   }
   spawnBusy = true;
-  btnBusy("Starting…");
+  btnBusy(rs ? "Resuming…" : "Starting…");
   const req = spawnPayload({
     agent: $("agent").value, name: $("sess-name").value, cwd: spawnCwdFor(w), options: getOptions(),
     runtime: w.runtime || "", clone: w.clone, prompt: $("spawn-prompt").value,
@@ -8956,6 +9050,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     hostDropsBindings: hostDrops.length > 0 || hostGuardrail.length > 0,
     // #375, #414 D8, R30: on Host, the list the Host lines show ([] included), the default until Change was used; null on Box.
     hostOwnLogin: spawnOwnLoginToSend(),
+    resume: rs,
   });
   // Only this form asks: a folder outside every root becomes one when the session starts (the server decides, and only for
   // this signed-in browser). Duplicate, the bearer API and scripts never send it, nor does the phone (spawnAddsRoot).
@@ -8985,9 +9080,9 @@ $("spawn").addEventListener("submit", async (ev) => {
   spawnUnavailMsg = "";
   // The POST returns only once the session exists (#36): say it is working.
   const prog = $("spawn-progress");
-  const rt = req.runtime || (currentProfile() || {}).runtime || "";
+  const rt = rs ? w.runtime : req.runtime || (currentProfile() || {}).runtime || "";
   const t0 = Date.now();
-  const paintProg = () => { prog.textContent = spawnProgressText((Date.now() - t0) / 1000, rt); };
+  const paintProg = () => { prog.textContent = spawnProgressText((Date.now() - t0) / 1000, rt, !!rs); };
   paintProg();
   prog.hidden = false;
   let progTimer = setInterval(paintProg, 1000);
@@ -9011,9 +9106,11 @@ $("spawn").addEventListener("submit", async (ev) => {
     for (let again = true, asked = false; again;) {
       again = false;
       try {
-        await spawnSession(toSend, { onCreated: spawnStarted, remember: true });
+        // Past sessions stays up behind the dialog until the session is there; it has nothing to ask.
+        if (rs) await spawnSession(req, { onCreated: () => spawnResumeStarted(rs), resume: true, stay: psUp() });
+        else await spawnSession(toSend, { onCreated: spawnStarted, remember: true });
       } catch (e) {
-        if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
+        if (rs || asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
         spawnPreparing();
         spawnBusy = true; // as on the card path: no second Start while the copy is measured and the project saved
@@ -9039,10 +9136,12 @@ $("spawn").addEventListener("submit", async (ev) => {
     // own try: a full storage must not cost the error handling.
     const undone = !!made && !started && cdRollbackOK(e) && (await spawnUndoMade(made, from));
     if (made && !undone && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: made.name })); } catch (_) {}
-    if (dkSpawnErrKind(e) === "notice") {
+    if (rs && (globalThis.spawnResume !== rs || spawnResumeSays(e))) {
+      spawnResumeRefused(rs, e);
+    } else if (dkSpawnErrKind(e) === "notice") {
       // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
       closeSpawn();
-      spawnPromptDraft = draft; // reopening New session restores the typed first message
+      spawnPromptKeep(draft); // reopening New session restores the typed first message
       await dkRefresh();
       const kind = dkNoticeKind(dkDesk);
       if (kind) dkOpenNotice(kind);
@@ -9080,10 +9179,10 @@ $("spawn").addEventListener("submit", async (ev) => {
       spawnShowRefusal(spawnUnavailMsg, e.body); // a tagged one (a context-mount change) carries its step too (#425)
     } else {
       closeSpawn();
-      spawnPromptDraft = draft; // reopening New session restores it
+      const keeps = spawnPromptKeep(draft); // reopening New session restores it
       // The desktop sentence drops toastFailText's closing period for the note, and
       // only when there is a note.
-      const kept = draft.trim() ? " — your first message is kept" : "";
+      const kept = keeps && draft.trim() ? " — your first message is kept" : "";
       const f = toastFailText("start the session", e);
       showToast("Spawn failed: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
     }
@@ -9129,7 +9228,7 @@ function syncRowMenuExpanded() {
 function closeSessionMenu(restoreFocus) {
   const menu = $("session-menu");
   if (menu) menu.classList.remove("open");
-  const a = sessionMenuAnchor;
+  const a = (typeof svPanelDrop === "function" && svPanelDrop()) || sessionMenuAnchor; // the saved panel's ⋯ is the one drawn last
   sessionMenuSid = null;
   sessionMenuAnchor = null;
   sessionMenuRowSid = null;
@@ -9584,7 +9683,7 @@ function kitMenuNodes(own, items, s) {
   const mine = [[]];
   for (const it of own) {
     if (it.sep) { mine.push([]); continue; }
-    const b = kitMenuButton(it.label, it.icon || "", false, () => { closeSessionMenu(false); it.run(); });
+    const b = kitMenuButton(it.label, it.icon || "", false, (e) => { closeSessionMenu(false); it.run(e); });
     if (it.note) {
       const n = document.createElement("span");
       n.className = "menu-kbd";
@@ -9644,6 +9743,7 @@ function openSessionMenu(anchor, s, extra) {
       return b;
     }));
   }
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...nodes);
   sessionMenuSid = s ? s.id : null;
   placeSessionMenu(menu, anchor);
@@ -9761,6 +9861,7 @@ function openTabSwitcher(anchor, cell) {
     row.append(b, x);
     return row;
   });
+  if (typeof svPanelDrop === "function") svPanelDrop(); // the saved panel may be in it
   menu.replaceChildren(...rows);
   sessionMenuSid = null; // not about one session: the list poll must not close it
   placeSessionMenu(menu, anchor);
@@ -9927,9 +10028,11 @@ const shellSpawning = new WeakSet();
 // label: the text the trigger shows while pending. Icon-sized buttons (the dock
 // "+", the "+sh" chip) pass "…" so they do not grow into a sentence; if a re-render
 // detaches the trigger, the wait is a toast, which always reads "Starting shell…".
+//
+// It answers the new session once it is shown, or null when there is none (refused, already starting, or a question is on screen).
 async function spawnShellIn(cell, placement = "dock", trigger, label = "Starting shell…") {
-  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return;
-  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return;
+  if (!window.shellProfile || !cell || shellSpawning.has(cell)) return null;
+  if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return null;
   if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false), "Starting shell…");
   return spawnShellRun(cell, placement, true);
 }
@@ -9943,14 +10046,14 @@ async function spawnShellRun(cell, placement, toastWait) {
     // withholds it once a stored profile takes over the seed's name, and profiles
     // can be created after this page loaded.
     const profile = await currentShellProfile();
-    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return; }
+    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return null; }
     const neighbour = await resolveCellNeighbour(cell);
     const plan = shellSpawnPlan(neighbour);
     if (plan.mode === "form") {
       // Nothing to sit beside: there is no context to inherit, so let the user
       // choose one rather than guessing a directory that may not be containable.
       openSpawnDialog(profile);
-      return;
+      return null;
     }
     const done = toastWait ? pendingToast("Starting shell…") : () => {};
     let s;
@@ -9970,7 +10073,7 @@ async function spawnShellRun(cell, placement, toastWait) {
     if (route === "tab" || route === "own") {
       if (alive) setFocusedCell(cell);
       openTerminal(s.id, s.name, route === "own" ? { newPane: true } : undefined);
-      return;
+      return s;
     }
     // "dock" names no side: the session's dock keeps its own (#431). Only a
     // named side (+ Shell right) sets it.
@@ -9979,16 +10082,18 @@ async function spawnShellRun(cell, placement, toastWait) {
     // flattened to its parent). No pane holds it (e.g. "+ Shell" in a shell's
     // own pane whose agent is closed): open the parent and dock beside it, as a
     // sidebar click does, so a dock's host is always the shell's parent.
-    if (dockShellBesideParent(s, side)) return;
+    if (dockShellBesideParent(s, side)) return s;
     revealShell(s.id);
     const host = dockHolding(s.id);
     if (host && side) host.setDockPlacement(side);
     else if (!terminalTabFor(s.id)) openTerminal(s.id, s.name); // not in the list yet: never leave it unshown
+    return s;
   } catch (e) {
     // 403 / 404 / 409 carry the server's sentence ("no shell profile").
     const f = toastFailText("start a shell", e);
     showToast("Shell failed: " + e.message, { error: true, human: f.text, detail: f.detail });
     if (spawnRefusedLocked(e.status, e.code)) refreshStore();
+    return null;
   } finally {
     shellSpawning.delete(cell);
   }
