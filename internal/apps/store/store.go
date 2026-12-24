@@ -63,6 +63,9 @@ var (
 	// ErrBusy: the instance already has a running run, or has one and cannot be
 	// deleted.
 	ErrBusy = errors.New("apps store: the instance already has a running run")
+	// ErrRowDue: an instance cannot be deleted while the audit row of one of its
+	// write requests is not written (UnrecordedWrites).
+	ErrRowDue = errors.New("apps store: a request for a change has no audit row yet")
 	// ErrNotRunnable: a run cannot start because the instance is turned off or
 	// paused.
 	ErrNotRunnable = errors.New("apps store: the instance is turned off or paused")
@@ -340,8 +343,26 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) writable() error { return s.newerErr }
 
-// tx runs fn in one write transaction.
+// tx runs fn in one write transaction. Every write of the store goes through
+// here, or through durableTx when it is about a write request itself.
+//
+// An open write request whose instance is off, paused or confirmed for something
+// else after fn is voided in the same transaction (keepWrites). That has to wait
+// for the disk, and only then: whether it is so is known after fn, so such a
+// transaction is taken back and runs once more in durableTx. fn may therefore run
+// twice, and sets what it gives out each time.
 func (s *Store) tx(fn func(*sql.Tx) error) error {
+	err := s.plainTx(func(tx *sql.Tx) error { return keepWrites(tx, false, fn) })
+	if errors.Is(err, errWaitForDisk) {
+		// Nothing of the first time counts. A request that was asked for or
+		// approved since is found by this one, which looks again itself.
+		err = s.durableTx(func(tx *sql.Tx) error { return keepWrites(tx, true, fn) })
+	}
+	return err
+}
+
+// plainTx runs fn in one write transaction, once. Only tx uses it.
+func (s *Store) plainTx(fn func(*sql.Tx) error) error {
 	if err := s.writable(); err != nil {
 		return err
 	}
@@ -563,7 +584,8 @@ func needOne(res sql.Result) error {
 // key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
 // deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
 // rows (a trial row stays a trial row). The older months go, the instance's own and the kept ones of this app. month "" keeps nothing
-// (the take-back of an instance just made). ErrBusy while it has a running run, ErrNotFound for an unknown id.
+// (the take-back of an instance just made). ErrBusy while it has a running run, ErrNotFound for an unknown id. ErrRowDue while an audit
+// row of its write requests is not written, since nothing could write it afterwards: WriteRecorded clears that.
 func (s *Store) DeleteInstance(id, month string) error {
 	return s.tx(func(tx *sql.Tx) error {
 		var project, app string
@@ -579,6 +601,13 @@ func (s *Store) DeleteInstance(id, month string) error {
 		}
 		if running > 0 {
 			return ErrBusy
+		}
+		var due int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM permission_requests WHERE instance_id = ? AND `+rowIsDue, id).Scan(&due); err != nil {
+			return err
+		}
+		if due > 0 {
+			return ErrRowDue
 		}
 		if _, err := tx.Exec(`DELETE FROM steps WHERE run_id IN (SELECT id FROM runs WHERE instance_id = ?)`, id); err != nil {
 			return err
@@ -1238,15 +1267,17 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 	return out, rows.Err()
 }
 
-// NoLimits are the marks of the newest run that was claimed under permission
-// record requestID, in the order of its steps. A skipped slot is claimed under
-// none.
+// NoLimits are the marks of the app's newest run, in the order of its steps, when
+// that run was claimed under permission record requestID. After any newer run,
+// also one of an earlier CuliBox, which names no record, they say nothing any
+// more. A skipped slot is no run.
 func (s *Store) NoLimits(requestID string) ([]NoLimit, error) {
 	if requestID == "" {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`SELECT no_limit FROM steps WHERE no_limit <> '' AND
-  run_id = (SELECT id FROM runs WHERE request_id = ? ORDER BY rowid DESC LIMIT 1) ORDER BY rowid`, requestID)
+  run_id = (SELECT r.id FROM runs r WHERE r.request_id = ? AND NOT EXISTS (SELECT 1 FROM runs n
+    WHERE n.instance_id = r.instance_id AND n.rowid > r.rowid AND n.state <> 'skipped')) ORDER BY rowid`, requestID)
 	if err != nil {
 		return nil, err
 	}

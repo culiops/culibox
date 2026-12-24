@@ -1120,8 +1120,8 @@ const appKind = "app"
 
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
 // the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
-// Run now, Run trial, the approval of a trial and how that approval goes on, a
-// changed run time and a change
+// Run now, Run trial, the approval of a trial and how that approval goes on, the
+// life of a request for one change, a changed run time and a change
 // the API refused.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
@@ -1163,6 +1163,18 @@ func appParts(r rawRow) []Part {
 		head = "The approval no longer holds for app "
 	case "app_permission_narrowed":
 		head = "AWS limits the sign-in to the reads of app "
+	case "app_write_asked":
+		head = "Asked to make a change with app " // of all six the detail names the request
+	case "app_write_approved":
+		head = "Approved a change of app "
+	case "app_write_refused":
+		head = "Said no to a change of app "
+	case "app_write_used":
+		head = "Started an approved change of app " // the right to make it was given; it may still fail
+	case "app_write_void":
+		head = "Took back an open change of app "
+	case "app_write_ended":
+		head = "The approval ended for a change of app "
 	case "app_permission_not_narrowed":
 		head = "Accepted that AWS does not limit the sign-in to the reads of app "
 	case "app_sign_in_needed":

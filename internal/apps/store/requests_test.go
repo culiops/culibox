@@ -202,7 +202,19 @@ func TestNoLimitsOfTheNewestRun(t *testing.T) {
 	}
 	want("req-i1") // what cannot be read says nothing
 	run("r2", lost)
-	run("r3", NoLimit{})
+	// A run of an earlier CuliBox names no record.
+	if _, err := s.db.Exec(`INSERT INTO runs (id, instance_id, trigger, state, app_version, needs_hash, created_at) VALUES ('older', 'i1', 'now', 'succeeded', '1', 'h1', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1")
+	run("r3", lost)
+	want("req-i1", lost)
+	insertTrial(t, s, inst("i2", "p", "b"))
+	if err := s.InsertRun(Run{ID: "other", InstanceID: "i2", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1", lost) // another app's run
+	run("r4", NoLimit{})
 	want("req-i1")
 	if err := s.ReplaceRequest("i1", "req-i1", permission.Void, trialReq("q2", in)); err != nil {
 		t.Fatal(err)
@@ -504,6 +516,24 @@ func TestMoveRequest(t *testing.T) {
 		}
 	}
 	wantState(t, s, "req-i1", permission.Stopped)
+}
+
+// A request for one change is closed and used only by the functions that mark it
+// for its audit row.
+func TestMoveRequestLeavesWrites(t *testing.T) {
+	s, in, _ := writeStore(t)
+	for _, id := range []string{"w1", "w2"} {
+		ask(t, s, writeReq(id, in))
+	}
+	say(t, s, yes("w2", reqT0))
+	for id, from := range map[string]permission.State{"w1": permission.Waiting, "w2": permission.Approved} {
+		for _, to := range []permission.State{permission.Approved, permission.Used, permission.Void, permission.Ended, permission.Stopped, permission.Refused} {
+			if ok, err := s.MoveRequest(id, from, to, reqT0); ok || err == nil {
+				t.Errorf("from %s to %s: %v, %v", from, to, ok, err)
+			}
+		}
+		wantState(t, s, id, from)
+	}
 }
 
 func TestDueRequests(t *testing.T) {

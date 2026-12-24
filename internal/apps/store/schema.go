@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS feedback (
 // lacks a column, so a column added later would lock out every store there is.
 //
 // The unique index is the promise of one live record per app: the claim and
-// every write that replaces a record rely on it.
+// every write that replaces a record rely on it. The one of the open write
+// requests keeps every other write of the store cheap: each asks for them.
 const schemaRequests = `
 CREATE TABLE IF NOT EXISTS permission_requests (
   id TEXT PRIMARY KEY,
@@ -153,4 +154,6 @@ CREATE TABLE IF NOT EXISTS permission_requests (
 CREATE INDEX IF NOT EXISTS permission_requests_by_instance ON permission_requests(instance_id);
 CREATE UNIQUE INDEX IF NOT EXISTS permission_requests_one_live ON permission_requests(instance_id)
   WHERE mode = 'reusable' AND state IN ('trial', 'approved');
+CREATE INDEX IF NOT EXISTS permission_requests_open_writes ON permission_requests(instance_id)
+  WHERE mode = 'single_use' AND state IN ('waiting', 'approved');
 `

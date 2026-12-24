@@ -108,6 +108,7 @@ func TestCopiesAllowlistByteIdentical(t *testing.T) {
 		skip(base+".credentials.json", "SECRET-OAUTH")
 		skip(base+"projects/x.jsonl", "transcript")
 	}
+	skip("permission.key", "PRINT-KEY")
 	skip("boxstate/b/f", "big")
 	skip("analytics.db", "derived")
 	skip("bundle/x", "b")

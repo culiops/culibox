@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1463,6 +1464,69 @@ func TestTickEndsTheOthersBesideADamagedRecord(t *testing.T) {
 	if ok, _ := r.gate()(r.get(t, in.ID)); ok {
 		t.Error("the damaged one is open")
 	}
+}
+
+// An app that waits for a confirm stays as it is while its project, or how it
+// signs in, cannot be read: nothing starts, it waits for the same thing, and its
+// record stays.
+// The first look that can be made judges it again.
+func TestTickOnAWaitingAppThatCannotBeRead(t *testing.T) {
+	const why = "a paid step was not counted"
+	for name, breaks := range map[string]func(*rig){
+		"the project":       func(r *rig) { r.perr = errors.New("disk") },
+		"a project gone":    func(r *rig) { r.known = map[string]bool{} },
+		"how it signs in":   func(r *rig) { r.svc.cfg.Signer = signerFunc(noTarget) },
+		"the account of it": func(r *rig) { r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, Region: "us-east-1"}) },
+	} {
+		for _, state := range []permission.State{permission.Trial, permission.Approved, permission.Ended, permission.Void} {
+			t.Run(name+", "+string(state), func(t *testing.T) {
+				r := newRig(t, fixtureCatalog(t, nil))
+				in, _ := r.into(t, state)
+				if err := r.st.SetPaused(in.ID, PausedNeedReconfirm, why); err != nil {
+					t.Fatal(err)
+				}
+				before, record, rows := r.get(t, in.ID), r.latest(t, in.ID), r.grantCount()
+				signer, conns := r.svc.cfg.Signer, r.proj.AWSConnections
+				breaks(r)
+				openWas, _ := r.gate()(before)
+				for range 2 {
+					r.tick(t)
+				}
+				if got := r.get(t, in.ID); got != before {
+					t.Errorf("the app changed from %+v to %+v", before, got)
+				}
+				if got := r.records(t, in.ID); len(got) != 1 || !reflect.DeepEqual(got[0], record) {
+					t.Errorf("the record %+v became %+v", record, got)
+				}
+				if n := r.grantCount(); n != rows {
+					t.Errorf("%d new audit rows", n-rows)
+				}
+				// The gate judges the approval alone; the pause is what holds the app.
+				if ok, _ := r.gate()(r.get(t, in.ID)); ok != openWas {
+					t.Errorf("the gate is open: %v, before %v", ok, openWas)
+				}
+				if _, err := r.st.ClaimRun(store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateRunning, NeedsHash: in.NeedsHash}); !errors.Is(err, store.ErrNotRunnable) {
+					t.Errorf("a run: %v", err)
+				}
+				// It can be read again, and signs in as somebody else.
+				r.perr, r.known, r.svc.cfg.Signer = nil, map[string]bool{"proj": true}, signer
+				r.setConns(conns...)
+				r.signsAs(otherRole)
+				r.tick(t)
+				want := state
+				if isLive(&record) {
+					want = permission.Void
+				}
+				if got, q := r.get(t, in.ID), r.latest(t, in.ID); got.Paused != PausedNeedReconfirm || q.State != want {
+					t.Errorf("read again: paused %q, record %q; want %q", got.Paused, q.State, want)
+				}
+			})
+		}
+	}
+}
+
+func noTarget(string, string, string, []string, *permission.Target) (permission.Target, error) {
+	return permission.Target{}, errors.New("unreadable")
 }
 
 func TestResignChangesAllOrNothing(t *testing.T) {
