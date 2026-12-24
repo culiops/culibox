@@ -113,3 +113,44 @@ CREATE TABLE IF NOT EXISTS feedback (
   PRIMARY KEY(instance_id, finding_id)
 );
 `
+
+// schemaRequests is the permission_requests table: what each app (reusable) or
+// each single change (single_use) was allowed, by whom and until when. It is
+// kept beside instances.approved_hash, and a run needs both to agree. Like
+// schemaFeedback it is no part of schemaV1 and the version stays 1, so an
+// earlier CuliBox still opens the file and works by approved_hash alone.
+// Times are unix seconds, 0 = none; power and bound_to are JSON.
+//
+// extra is a JSON object for fields to come: checkColumns refuses a file that
+// lacks a column, so a column added later would lock out every store there is.
+//
+// The unique index is the promise of one live record per app: the claim and
+// every write that replaces a record rely on it.
+const schemaRequests = `
+CREATE TABLE IF NOT EXISTS permission_requests (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  project TEXT NOT NULL,
+  app TEXT NOT NULL,
+  mode TEXT NOT NULL,                         -- reusable | single_use
+  state TEXT NOT NULL,                        -- trial | waiting | approved | used | void | ended | stopped | refused
+  term TEXT NOT NULL,                         -- 90d | until_stopped
+  needs_hash TEXT NOT NULL,                   -- the needs the person was shown
+  trial_run TEXT NOT NULL,                    -- the trial run the approval rests on
+  power TEXT NOT NULL,
+  bound_to TEXT NOT NULL,                     -- '' = nothing (reusable)
+  task TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  approved_by TEXT NOT NULL,
+  approved_where TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  approved_at INTEGER NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  used_at INTEGER NOT NULL,
+  extra TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS permission_requests_by_instance ON permission_requests(instance_id);
+CREATE UNIQUE INDEX IF NOT EXISTS permission_requests_one_live ON permission_requests(instance_id)
+  WHERE mode = 'reusable' AND state IN ('trial', 'approved');
+`
