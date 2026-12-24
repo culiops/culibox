@@ -340,8 +340,26 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) writable() error { return s.newerErr }
 
-// tx runs fn in one write transaction.
+// tx runs fn in one write transaction. Every write of the store goes through
+// here, or through durableTx when it is about a write request itself.
+//
+// An open write request whose instance is off, paused or confirmed for something
+// else after fn is voided in the same transaction (keepWrites). That has to wait
+// for the disk, and only then: whether it is so is known after fn, so such a
+// transaction is taken back and runs once more in durableTx. fn may therefore run
+// twice, and sets what it gives out each time.
 func (s *Store) tx(fn func(*sql.Tx) error) error {
+	err := s.plainTx(func(tx *sql.Tx) error { return keepWrites(tx, false, fn) })
+	if errors.Is(err, errWaitForDisk) {
+		// Nothing of the first time counts. A request that was asked for or
+		// approved since is found by this one, which looks again itself.
+		err = s.durableTx(func(tx *sql.Tx) error { return keepWrites(tx, true, fn) })
+	}
+	return err
+}
+
+// plainTx runs fn in one write transaction, once. Only tx uses it.
+func (s *Store) plainTx(fn func(*sql.Tx) error) error {
 	if err := s.writable(); err != nil {
 		return err
 	}
