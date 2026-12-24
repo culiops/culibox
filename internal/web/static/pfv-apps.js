@@ -481,7 +481,13 @@ function pfappSeeBox(see) {
     const el = pfvMk("div", "appsee-group");
     const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" ? "" : " mono"));
     for (const item of g.items) ul.append(pfvMk("li", null, item));
-    el.append(pfvMk("p", "appsee-head t-sm", g.head), ul);
+    el.append(pfvMk("p", "appsee-head t-sm", g.head));
+    if (g.signs) {
+      const p = pfvMk("p", "appsee-signs t-sm", g.signs.text);
+      if (g.signs.full) p.append(pfvMk("span", "appsigns-full mono muted", g.signs.full));
+      el.append(p);
+    }
+    el.append(ul);
     if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
     box.append(el);
   }

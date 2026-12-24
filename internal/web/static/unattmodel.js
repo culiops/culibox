@@ -33,6 +33,9 @@ function unattSay(text) {
 // unattMayCheck: the server says where a check can help; some broken setups only a Turn off can.
 const unattMayCheck = (v) => v.may_check === true;
 
+// unattUnfinished: a Turn on that did not get to its end and does not run any more; one that still runs has nothing to check.
+const unattUnfinished = (v) => v.phase === "turning_on" && unattMayCheck(v);
+
 // unattRow: the connection's line on Credentials: {text, tone, details, buttons: [{id, label}]}, or null for none. With the setting off, or on
 // another kind of connection, there is one only for a setup that still has its key here, and for one that is off with something left to say.
 function unattRow(v) {
@@ -46,7 +49,7 @@ function unattRow(v) {
   const details = [unattSay(v.broken), unattStr(v.ends_soon), unattStr(v.check_late), live ? unattStr(v.apps_error) : "", live ? unattStr(v.apps_gone) : "", unattStr(v.note), next ? unattStr(v.next) : ""].filter(Boolean);
   const buttons = [{ id: "manage", label: v.phase === "broken" && unattMayCheck(v) ? "Fix" : "Manage" }];
   if (v.phase !== "off") buttons.push({ id: "off", label: "Turn off" });
-  return { text: "Runs without you: " + (UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
+  return { text: "Runs without you: " + (unattUnfinished(v) ? "not finished" : UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
 }
 
 // unattOffer: what the app's card adds to a run that was missed: {button, text}, or null (the setting is off, or the state is not known).
@@ -186,7 +189,7 @@ function unattDialog(st) {
     return out;
   }
   if (v.phase === "on") { out.state = unattRow(v).text; out.tone = "ok"; }
-  if (v.phase === "turning_on") out.state = "Turning on…";
+  if (v.phase === "turning_on") out.state = unattUnfinished(v) ? "Not finished" : "Turning on…";
   out.next = unattStr(v.next);
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.apps_gone, v.note].map(unattStr).filter(Boolean);

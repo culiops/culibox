@@ -97,7 +97,8 @@ const NEW_GLOBALS = {
   "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function", shHomeWord: "function", shHomeTitle: "function" },
   // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
   "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
-    appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
+    appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", appsSignsLine: "function", appsSigningLines: "function",
+    APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
   // Running without a sign-in: credentials.js and pfv-apps.js call these bare.
   "unattmodel.js": { unattRow: "function", unattOffer: "function", unattDialog: "function", unattSetups: "function", unattOffAsk: "function", unattIsView: "function" },
   "unattended.js": { unattViews: "object", unattRead: "function", unattOpen: "function", unattLoadCreds: "function", unattRowNode: "function", unattSetupsNode: "function" },

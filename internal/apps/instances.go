@@ -763,7 +763,7 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 	if err != nil {
 		return store.Instance{}, err
 	}
-	pw, err := s.power(r, project, app)
+	pw, _, err := s.power(r, project, app)
 	if err != nil {
 		return store.Instance{}, err
 	}
@@ -1048,7 +1048,7 @@ func (s *Service) KeepsApproval(project, app string, picks, acked map[string]str
 	if err != nil || r.existing == nil {
 		return false, err
 	}
-	pw, err := s.power(r, project, app)
+	pw, _, err := s.power(r, project, app)
 	if err != nil {
 		return false, err
 	}
@@ -1115,7 +1115,7 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 	if err != nil {
 		return err
 	}
-	pw, err := s.power(r, project, app)
+	pw, _, err := s.power(r, project, app)
 	if err != nil {
 		return err
 	}

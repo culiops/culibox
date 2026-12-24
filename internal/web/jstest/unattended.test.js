@@ -32,7 +32,8 @@ test("the row says whether apps run without a sign-in, and what to press", () =>
   assert.deepStrictEqual(row(on()), ["Runs without you: on", "ok", ["Manage", "Turn off"]]);
   assert.deepStrictEqual(row(view()), ["Runs without you: not on yet", "", ["Manage", "Turn off"]]);
   assert.deepStrictEqual(row(off()), ["Runs without you: off", "", ["Manage"]]);
-  assert.deepStrictEqual(row(view({ phase: "turning_on" })), ["Runs without you: turning on", "", ["Manage", "Turn off"]]);
+  assert.deepStrictEqual(row(view({ phase: "turning_on", may_check: false })), ["Runs without you: turning on", "", ["Manage", "Turn off"]]);
+  assert.deepStrictEqual(row(view({ phase: "turning_on" })), ["Runs without you: not finished", "", ["Manage", "Turn off"]]);
   assert.deepStrictEqual(row(broken()), ["Runs without you: broken", "bad", ["Fix", "Turn off"]]);
 });
 
@@ -320,6 +321,20 @@ test("on as it was turned on: the accepted roles say so and have no tick; with a
 test("while it is being turned on elsewhere the dialog says so, with the server's next step", () => {
   const v = U.unattDialog(open(view({ phase: "turning_on", may_check: false, next: "Wait for it." })));
   assert.deepStrictEqual([v.state, v.tone, v.next, ids(v)], ["Turning on…", "", "Wait for it.", ["off"]]);
+});
+
+test("a Turn on that was not finished is not drawn as one to wait for: Check, then Turn on, and Turn off always", () => {
+  const next = "Turning this on was not finished. CuliBox tries that again by itself. Or press Check and Turn on, or Turn off.";
+  const v = view({ phase: "turning_on", next });
+  const first = U.unattDialog(open(v));
+  assert.deepStrictEqual([first.state, first.tone, first.next, ids(first)], ["Not finished", "", next, ["check", "off"]]);
+  assert.deepStrictEqual(ids(U.unattDialog(open(v, { report: failed("roles", "AWS has no role for 1cost.") }))), ["check", "off"]);
+  const st = open(v, { report: passed() });
+  const ready = U.unattDialog(st);
+  assert.deepStrictEqual(ids(ready), ["on", "check", "off"]);
+  assert.ok(ready.buttons.every((b) => !b.off));
+  assert.deepStrictEqual(U.unattOnBody(st), { digest: "d1", accept_unpinned: [] });
+  assert.deepStrictEqual(U.unattRow(v).details, [next]);
 });
 
 test("apps that are left out because their project is gone are named", () => {

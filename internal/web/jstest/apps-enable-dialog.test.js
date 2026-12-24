@@ -122,6 +122,25 @@ test("Turn on: the summary, the AWS actions and the trial line; one confirm post
   assert.deepStrictEqual(t.box.reloads, ["infra-prod"], "the card is read again: it shows the trial state the server gives");
 });
 
+test("Turn on and the confirm say who the app signs in as, and the confirm who it was, as text", async () => {
+  const arn = (role) => "arn:aws:iam::123456789012:role/" + role;
+  const targets = [{ provider: "aws", connection: "prod", account: "123456789012", identity: arn("other"), narrowed_by: "per_task", actions: ["ce:GetTags"] }];
+  const t = page();
+  await turnOn(t, reply({ power_digest: "d1", targets }));
+  assert.deepStrictEqual(texts(body(t), "appen-signs"), ["Signs in as the role other" + arn("other")]);
+  assert.deepStrictEqual(texts(body(t), "appsigns-full"), [arn("other")]);
+  assert.deepStrictEqual(texts(body(t), "appen-changed"), []);
+  const r = page();
+  r.box.hooks.confirm({ project: "infra-prod", app: "cost-watch", state_text: "Paused" }, { text: "How this app signs in to AWS changed since you approved it: confirm it again" });
+  await tick();
+  const side = (identity) => ({ account: "123456789012", identity, narrowed_by: "per_task" });
+  await answer(r, 0, reply({ power_digest: "d1", targets, signing: [{ connection: "prod", approved: true, was: side("<b>x</b>"), now: side(arn("other")) }] }));
+  assert.deepStrictEqual(texts(body(r), "appen-changed"), ["It signed in as <b>x</b> when you approved it, and signs in as the role other now."]);
+  assert.strictEqual(body(r).all("b", []).length, 0);
+  await press(r);
+  assert.strictEqual(r.box.posts[0].body.power_digest, "d1");
+});
+
 test("A4: a full-access connection: the warning, the risk, an unticked box, and the source refused until it is ticked", async () => {
   const t = page();
   await turnOn(t, reply({ sources: [ssoSource()], summary: "Reads Cost Explorer of account 1234… · writes nothing · " + WARN }));
