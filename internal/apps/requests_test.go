@@ -1540,3 +1540,215 @@ func TestAChangedProjectPausesBeforeTheTrial(t *testing.T) {
 		t.Errorf("unread account: %v, paused %q", err, r.get(t, in.ID).Paused)
 	}
 }
+
+// ---- a connection AWS limited, and does not limit any more ----
+
+const ssoIdentity = "AWSReservedSSO_ReadOnly"
+
+// ssoApp is the app on an sso_direct connection, in state s, whose record says
+// that AWS limits it.
+func ssoApp(t *testing.T, s permission.State) (*rig, store.Instance, permission.Request) {
+	t.Helper()
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindSSODirect, AccountID: "123456789012", Identity: ssoIdentity, Region: "us-east-1"})
+	start := s
+	if s != permission.Trial {
+		start = permission.Approved
+	}
+	in, _ := r.into(t, start)
+	if err := r.svc.Approvals().Narrowed(r.latest(t, in.ID).ID, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	switch s {
+	case permission.Ended:
+		r.at(ninety(testNow))
+		r.tick(t)
+	case permission.Stopped:
+		r.stop(t)
+		r.exec(t, `UPDATE instances SET enabled = 1 WHERE id = ?`, in.ID)
+	}
+	q := r.latest(t, in.ID)
+	if q.State != s || firstTarget(q).NarrowedBy != permission.PerTask {
+		t.Fatalf("record %+v", q)
+	}
+	return r, r.get(t, in.ID), q
+}
+
+// offer is what the card has on screen beside "allow it without the limit".
+func (r *rig) offer(t *testing.T, in store.Instance) Shown {
+	t.Helper()
+	pw, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod")
+	if !ok || firstTarget(permission.Request{Power: pw}).NarrowedBy != permission.NotNarrowed {
+		t.Fatalf("WithoutLimit = %+v, %v", pw, ok)
+	}
+	return Shown{NeedsHash: in.NeedsHash, PowerDigest: pw.Digest()}
+}
+
+func TestAcceptNotNarrowed(t *testing.T) {
+	r, in, old := ssoApp(t, permission.Approved)
+	r.at(testNow.Add(24 * time.Hour))
+	rows := r.grantCount()
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", r.offer(t, in), "web"); err != nil {
+		t.Fatal(err)
+	}
+	q := r.want(t, in.ID, is{state: permission.Approved, start: testNow, end: ninety(testNow), trialRun: old.TrialRun, approved: true, open: true})
+	if q.ID == old.ID || firstTarget(q).NarrowedBy != permission.NotNarrowed || firstTarget(q).Identity != ssoIdentity || q.Term != old.Term ||
+		!q.ApprovedAt.Equal(r.clock()) || q.ApprovedBy != "web" || q.ApprovedWhere != approvedHere {
+		t.Fatalf("record %+v", q)
+	}
+	if was, err := r.st.GetRequest(old.ID); err != nil || was.State != permission.Ended {
+		t.Fatalf("the old record: %+v, %v", was, err)
+	}
+	if n := r.grantCount(); n != rows+1 {
+		t.Fatalf("%d audit rows, want 1", n-rows)
+	}
+	r.au.mu.Lock()
+	row := r.au.events[len(r.au.events)-1]
+	r.au.mu.Unlock()
+	if row.Action != ActionPermissionNotNarrowed || !strings.Contains(row.Detail, q.ID) || !strings.Contains(row.Detail, old.ID) ||
+		!strings.Contains(row.Detail, `"prod"`) {
+		t.Fatalf("row %+v", row)
+	}
+	// Nobody is asked again for it, and a run under the old record gets nothing.
+	r.tick(t)
+	if got := r.latest(t, in.ID); got.ID != q.ID || r.get(t, in.ID).Paused != "" {
+		t.Fatalf("after a tick: %+v", got)
+	}
+	if err := r.svc.Approvals().Check(broker.StepApproval{RequestID: old.ID, NeedsHash: in.NeedsHash}, firstTarget(q), r.clock()); err == nil {
+		t.Error("the old record allows a credential")
+	}
+	// A second press: there is no limit left to give up.
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, q.Power.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
+		t.Errorf("a second press: %v", err)
+	}
+}
+
+// Only a held approval, and only what was on screen.
+func TestAcceptNotNarrowedRefusals(t *testing.T) {
+	for _, s := range []permission.State{permission.Trial, permission.Ended, permission.Stopped} {
+		t.Run(string(s), func(t *testing.T) {
+			r, in, q := ssoApp(t, s)
+			if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
+				t.Error("it is offered")
+			}
+			pw := q.Power
+			pw.Targets = slices.Clone(pw.Targets)
+			pw.Targets[0].NarrowedBy = permission.NotNarrowed
+			if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, permission.ErrNotApproved) {
+				t.Errorf("%v, want ErrNotApproved", err)
+			}
+			if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+				t.Errorf("record %+v", got)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, r *rig, in store.Instance, s *Shown)
+		want   error
+	}{
+		"past the end, not noted yet": {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.at(ninety(testNow)) }, permission.ErrNotApproved},
+		"the clock went back":         {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.at(testNow.Add(-time.Hour)) }, permission.ErrNotApproved},
+		"off":                         {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.stop(t) }, ErrNoInstance},
+		"no digest":                   {func(_ *testing.T, _ *rig, _ store.Instance, s *Shown) { s.PowerDigest = "" }, ErrRenewChanged},
+		"the digest with the limit": {func(t *testing.T, r *rig, in store.Instance, s *Shown) {
+			s.PowerDigest = r.latest(t, in.ID).Power.Digest()
+		}, ErrRenewChanged},
+		"other needs": {func(_ *testing.T, _ *rig, _ store.Instance, s *Shown) { s.NeedsHash = "other" }, ErrRenewChanged},
+		"another permission set": {func(_ *testing.T, r *rig, _ store.Instance, _ *Shown) {
+			r.signsAs("AWSReservedSSO_Admin")
+		}, ErrRenewChanged},
+		"waits for a confirm": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
+			r.exec(t, `UPDATE instances SET paused = ? WHERE id = ?`, PausedNeedReconfirm, in.ID)
+		}, ErrApproveReconfirm},
+		"a budget pause": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
+			r.st.SetPaused(in.ID, PausedBudgetCeiling, "x")
+		}, ErrPaused},
+		"a run is going": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
+			if err := r.st.InsertRun(store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: in.Version,
+				NeedsHash: in.NeedsHash}); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrRunning},
+		"no audit log": {func(_ *testing.T, r *rig, _ store.Instance, _ *Shown) { r.au.failOn = "*" }, errAny},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, in, q := ssoApp(t, permission.Approved)
+			s := r.offer(t, in)
+			tc.change(t, r, in, &s)
+			err := r.svc.AcceptNotNarrowed("proj", "fixture", s, "web")
+			if err == nil || tc.want != errAny && !errors.Is(err, tc.want) {
+				t.Errorf("%v, want %v", err, tc.want)
+			}
+			if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+				t.Errorf("record %+v", got)
+			}
+		})
+	}
+	// A connection whose role narrows by itself has no such choice.
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
+		t.Error("a role that is assumed is offered without its limit")
+	}
+	pw := r.latest(t, in.ID).Power
+	pw.Targets[0].NarrowedBy = permission.NotNarrowed
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
+		t.Errorf("a role that is assumed: %v", err)
+	}
+}
+
+// Nothing but that press takes the limit back: not a renewal, not off and on.
+func TestRenewKeepsPerTask(t *testing.T) {
+	r, in, _ := ssoApp(t, permission.Approved)
+	r.at(ninety(testNow).Add(-time.Hour))
+	if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); err != nil {
+		t.Fatal(err)
+	}
+	kept := func(when string) {
+		t.Helper()
+		if tg := firstTarget(r.latest(t, in.ID)); tg.NarrowedBy != permission.PerTask {
+			t.Errorf("%s: %+v", when, tg)
+		}
+	}
+	kept("renewed")
+	r.stop(t)
+	r.turnOn(t, permission.Term90Days)
+	kept("off and on")
+	if err := r.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(t)
+	kept("re-signed")
+}
+
+func TestNarrowingWords(t *testing.T) {
+	for _, c := range []struct {
+		err  *broker.NarrowingError
+		want string
+		lost bool
+	}{
+		{&broker.NarrowingError{Connection: `a "b"`, Code: "AccessDenied", Lost: true},
+			`AWS no longer lets CuliBox limit the connection "a \"b\"" to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again`, true},
+		{&broker.NarrowingError{Connection: "prod", Code: broker.CodeSessionTooShort},
+			`The AWS sign-in of the connection "prod" ends too soon to limit it to this app's reads: sign in again, then run the app again`, false},
+		{&broker.NarrowingError{Connection: "prod", Code: broker.CodeScopeTooLarge},
+			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`, false},
+		{&broker.NarrowingError{Connection: "prod", Code: broker.CodePackedTooLarge},
+			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`, false},
+		{&broker.NarrowingError{Connection: "prod", Code: "Timeout"},
+			`AWS could not limit the connection "prod" to this app's reads just now (Timeout), so it got no access: run the app again`, false},
+	} {
+		var ref *Refusal
+		if err := Refused(c.err, time.Time{}); !errors.As(err, &ref) || ref.Words != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%+v:\n%v\nwant %q", c.err, err, c.want)
+			continue
+		}
+		conn, lost := NarrowingLost("step collect: " + ref.Words)
+		if lost != c.lost || lost && conn != c.err.Connection {
+			t.Errorf("NarrowingLost(%q) = %q, %v", ref.Words, conn, lost)
+		}
+	}
+	if _, lost := NarrowingLost("the step exited with code 1"); lost {
+		t.Error("a crash reads as a lost limit")
+	}
+}

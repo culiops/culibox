@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
@@ -44,6 +46,9 @@ const (
 	// ActionPermissionNarrowed is AWS limiting an SSO connection to the app's
 	// reads for the first time.
 	ActionPermissionNarrowed = "app_permission_narrowed"
+	// ActionPermissionNotNarrowed is a person accepting that AWS does not limit
+	// that connection any more.
+	ActionPermissionNotNarrowed = "app_permission_not_narrowed"
 
 	// ReasonNotYet, ReasonSigningChanged and EndedWords are why an approval does
 	// not let the app run now.
@@ -466,6 +471,108 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 	return s.cfg.Store.ReplaceRequest(in.ID, old.ID, permission.Ended, r)
 }
 
+// AcceptNotNarrowed gives a held approval a successor that says of one
+// connection that AWS does not limit it to the app's reads any more: the only way
+// back from a narrowing (Approvals.Narrowed). Which connection is said by the
+// digest in shown, which is the one of WithoutLimit. The trial, the dates and all
+// else stay. Refused: an approval that is not in force (permission.ErrNotApproved),
+// anything else than what was on screen (ErrRenewChanged), a run that is going
+// (ErrRunning), a pause (ErrPaused, ErrApproveReconfirm), an app that is off
+// (ErrNoInstance).
+func (s *Service) AcceptNotNarrowed(project, app string, shown Shown, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return err
+	}
+	switch {
+	case in.Paused == PausedNeedReconfirm:
+		return ErrApproveReconfirm
+	case in.Paused != "":
+		return ErrPaused
+	case !in.Enabled:
+		return ErrNoInstance
+	}
+	old, err := s.latest(in.ID)
+	if err != nil {
+		return err
+	}
+	now := s.cfg.Now()
+	if damaged(old) || !held(in, old, now) {
+		return permission.ErrNotApproved
+	}
+	running, err := s.cfg.Store.RunningRuns()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(running, func(r store.Run) bool { return r.InstanceID == in.ID }) {
+		return ErrRunning
+	}
+	live, err := s.readLive(in, old)
+	if err != nil {
+		return err
+	}
+	if live.perr != nil {
+		return fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)
+	}
+	if ok, _ := covers(old, live.power); !ok || !live.same || !sameText(shown.NeedsHash, in.NeedsHash) {
+		return ErrRenewChanged
+	}
+	for _, t := range live.power.Targets {
+		pw, ok := s.withoutLimit(in, live.power, t.Connection)
+		if !ok || !sameText(shown.PowerDigest, pw.Digest()) {
+			continue
+		}
+		r := *old
+		if r.ID, err = permission.NewID(); err != nil {
+			return err
+		}
+		r.Power, r.CreatedAt = pw, now
+		r.ApprovedAt, r.ApprovedBy, r.ApprovedWhere = now, actor, approvedHere
+		if err := s.recordRequest(ActionPermissionNotNarrowed, in, r, actor,
+			fmt.Sprintf("connection %q is not limited to the app's reads any more · after request %s", t.Connection, old.ID)); err != nil {
+			return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+		}
+		return s.cfg.Store.ReplaceRequest(in.ID, old.ID, permission.Ended, r)
+	}
+	return ErrRenewChanged
+}
+
+// WithoutLimit is what AcceptNotNarrowed would approve for connection, for the
+// card of in with lv read for it; its Digest and the needs hash are the Shown of
+// the press. ok is false when the press would be refused (a run that is going
+// left out, which ends by itself).
+func (s *Service) WithoutLimit(in store.Instance, lv Live, connection string) (pw permission.Power, ok bool) {
+	if !in.Enabled || in.Paused != "" || damaged(lv.Request) || !held(in, lv.Request, lv.Now) || !lv.PowerKnown || !sameText(lv.Hash, in.NeedsHash) {
+		return permission.Power{}, false
+	}
+	if ok, _ := covers(lv.Request, lv.Power); !ok {
+		return permission.Power{}, false
+	}
+	return s.withoutLimit(in, lv.Power, connection)
+}
+
+// withoutLimit is pw with connection not narrowed; false when pw does not say
+// that it is narrowed for each task, or when that is not something AWS did to a
+// credential that is not narrowed by itself: the signer, asked with no earlier
+// record, must name the same identity, not narrowed.
+func (s *Service) withoutLimit(in store.Instance, pw permission.Power, connection string) (permission.Power, bool) {
+	at := slices.IndexFunc(pw.Targets, func(t permission.Target) bool { return t.Connection == connection })
+	if at < 0 || pw.Targets[at].NarrowedBy != permission.PerTask {
+		return permission.Power{}, false
+	}
+	was := pw.Targets[at]
+	t, err := s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(was.Actions), nil)
+	if err != nil || t.NarrowedBy != permission.NotNarrowed || t.Provider != was.Provider || t.Connection != was.Connection ||
+		t.Account != was.Account || t.Identity != was.Identity {
+		return permission.Power{}, false
+	}
+	pw.Targets = slices.Clone(pw.Targets)
+	pw.Targets[at].NarrowedBy = permission.NotNarrowed
+	return pw, true
+}
+
 // Resign gives every app that uses connection a record of the same reads with
 // the way it signs in now, in one write for all of them: when one cannot be
 // written none changes, and the error names it. A trial stays a trial and a held
@@ -846,8 +953,8 @@ func (s *Service) BeforeStep(ap broker.StepApproval) error {
 // ---- may this credential leave ----
 
 // Refusal is why an approval does not let a run, or a credential of it, go on:
-// Words for the person, and Err for errors.Is (the permission errors,
-// store.ErrNoRequest, or a store failure).
+// Words for the person, and Err for errors.Is and errors.As (the permission
+// errors, store.ErrNoRequest, *broker.NarrowingError, or a store failure).
 type Refusal struct {
 	Words string
 	Err   error
@@ -864,7 +971,10 @@ func Refused(err error, ends time.Time) error {
 		return err
 	}
 	words := ReasonUnread
+	var ne *broker.NarrowingError
 	switch {
+	case errors.As(err, &ne):
+		words = narrowingWords(ne)
 	case errors.Is(err, permission.ErrEnded):
 		words = EndedWords(ends)
 	case errors.Is(err, permission.ErrNotYet):
@@ -878,6 +988,39 @@ func Refused(err error, ends time.Time) error {
 		words = ReasonWaitingApproval
 	}
 	return &Refusal{Words: words, Err: err}
+}
+
+// lostLimit starts the words of a limit AWS does not set any more; NarrowingLost
+// reads the connection back from them.
+const lostLimit = "AWS no longer lets CuliBox limit the connection "
+
+// narrowingWords say why a credential that must be limited to the app's reads was
+// not made, and what helps.
+func narrowingWords(e *broker.NarrowingError) string {
+	switch {
+	case e.Lost:
+		return fmt.Sprintf("%s%q to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again", lostLimit, e.Connection)
+	case e.Code == broker.CodeSessionTooShort:
+		return fmt.Sprintf("The AWS sign-in of the connection %q ends too soon to limit it to this app's reads: sign in again, then run the app again", e.Connection)
+	case e.Code == broker.CodeScopeTooLarge || e.Code == broker.CodePackedTooLarge:
+		return fmt.Sprintf("This app reads too much for AWS to limit the connection %q to it, so it got no access", e.Connection)
+	}
+	return fmt.Sprintf("AWS could not limit the connection %q to this app's reads just now (%s), so it got no access: run the app again", e.Connection, e.Code)
+}
+
+// NarrowingLost is the connection whose limit AWS does not set any more, when
+// that is what the reason of a step or a run says.
+func NarrowingLost(reason string) (connection string, lost bool) {
+	_, rest, ok := strings.Cut(reason, lostLimit)
+	if !ok {
+		return "", false
+	}
+	q, err := strconv.QuotedPrefix(rest)
+	if err != nil {
+		return "", false
+	}
+	connection, err = strconv.Unquote(q)
+	return connection, err == nil
 }
 
 // Approvals is what the broker asks for every credential of an app's step. It

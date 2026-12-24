@@ -1154,6 +1154,8 @@ func appParts(r rawRow) []Part {
 		head = "The approval no longer holds for app "
 	case "app_permission_narrowed":
 		head = "AWS limits the sign-in to the reads of app "
+	case "app_permission_not_narrowed":
+		head = "Accepted that AWS does not limit the sign-in to the reads of app "
 	case "app_sign_in_needed":
 		head = "Sign-in needed for app " // the scheduler, once per slot
 	case "app_paid_uncounted":
