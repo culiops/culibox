@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { activityClass, connStateLabel } = require("../static/activity.js");
+const { activityClass, connStateLabel, reattachGaveUp, detachedWhy, sessionConn } = require("../static/activity.js");
 
 test("known states map to their class + human title", () => {
   assert.deepEqual(activityClass("working"), { cls: "dot working", title: "working" });
@@ -49,4 +49,38 @@ test("connStateLabel: ended and crashed are the row sub-line words the pane bars
 test("connStateLabel: stopped and reopening are the row words of a session stopped by a restart", () => {
   assert.strictEqual(connStateLabel("stopped"), "stopped");
   assert.strictEqual(connStateLabel("reopening"), "reopening…");
+});
+
+// #484: the server attaches a lost terminal again by itself and says when it stopped trying (reattach: "failed").
+test("reattachGaveUp: only a detached session whose reattach failed; a missing or unknown value is still trying", () => {
+  assert.strictEqual(reattachGaveUp({ activity: "detached", status: "detached", reattach: "failed" }), true);
+  assert.strictEqual(reattachGaveUp({ activity: "waiting", status: "detached", reattach: "failed" }), true, "the status alone says detached");
+  for (const s of [null, undefined, {}, { activity: "detached" }, { activity: "detached", reattach: "trying" },
+    { activity: "detached", reattach: "later" }, { activity: "working", status: "live", reattach: "failed" }]) {
+    assert.strictEqual(reattachGaveUp(s), false, JSON.stringify(s));
+  }
+});
+
+test("connStateLabel: a session the server gave up on never reads reconnecting, on the row or in the pane", () => {
+  assert.strictEqual(connStateLabel("gave-up"), "detached \u00b7 open it to reattach");
+  assert.strictEqual(connStateLabel("gave-up-pane"), "detached \u00b7 the agent is still running");
+  assert.strictEqual(connStateLabel("reattach-failed"), "could not reattach \u00b7 the agent is still running");
+});
+
+test("the phone's dot: detachedWhy turns 'reconnecting' into 'detached' once the server gave up, and touches nothing else", () => {
+  const failed = { activity: "detached", status: "detached", reattach: "failed" };
+  assert.strictEqual(detachedWhy(failed), "gave-up");
+  assert.deepEqual(activityClass("detached", detachedWhy(failed)), { cls: "dot detached", title: "detached" });
+  const trying = { activity: "detached", status: "detached", reattach: "trying" };
+  assert.strictEqual(detachedWhy(trying), "");
+  assert.strictEqual(activityClass("detached", detachedWhy(trying)).title, "reconnecting");
+  assert.strictEqual(activityClass("waiting", "gave-up").title, "waiting for input");
+});
+
+test("sessionConn: what a terminal needs from its record; no record is a session that is gone", () => {
+  assert.deepEqual(sessionConn(undefined), { status: null, restartBlocked: false, gaveUp: false, attached: false });
+  assert.deepEqual(sessionConn({ status: "live", attached: true }), { status: "live", restartBlocked: false, gaveUp: false, attached: true });
+  assert.deepEqual(sessionConn({ status: "exited", restart_blocked: true }), { status: "exited", restartBlocked: true, gaveUp: false, attached: false });
+  assert.deepEqual(sessionConn({ status: "detached", activity: "detached", reattach: "failed" }),
+    { status: "detached", restartBlocked: false, gaveUp: true, attached: false });
 });

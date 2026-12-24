@@ -389,7 +389,6 @@ func TestWatchTurnsFiresOnWorkingToIdle(t *testing.T) {
 	f := newFakeAuto(t)
 	s := autoSess("/c")
 	s.done = make(chan struct{})
-	s.detachedCh = make(chan struct{})
 	runWatch(t, f, s, []bool{true, true, false, false})
 	// turnEnded takes one fingerprint per call and a second call would keep the
 	// armed timer, so the timer count alone cannot see a double fire.
@@ -409,7 +408,6 @@ func TestWatchTurnsNoFireWhenNeverWorking(t *testing.T) {
 	f := newFakeAuto(t)
 	s := autoSess("/c")
 	s.done = make(chan struct{})
-	s.detachedCh = make(chan struct{})
 	runWatch(t, f, s, []bool{false, false, false})
 	if len(f.timers) != 0 {
 		t.Fatalf("timers = %d, want 0", len(f.timers))
@@ -420,7 +418,6 @@ func TestWatchTurnsNoFireWhenExited(t *testing.T) {
 	f := newFakeAuto(t)
 	s := autoSess("/c")
 	s.done = make(chan struct{})
-	s.detachedCh = make(chan struct{})
 	tick := make(chan time.Time)
 	seq := []bool{true, false}
 	i := 0
@@ -447,22 +444,45 @@ func TestWatchTurnsNoFireWhenExited(t *testing.T) {
 	}
 }
 
-func TestWatchTurnsExitsOnDetach(t *testing.T) {
+// A detach is not the end of a turn (#484): the turn the watcher saw is judged
+// once the session is attached again.
+func TestWatchTurnsKeepsATurnAcrossADetach(t *testing.T) {
 	f := newFakeAuto(t)
 	s := autoSess("/c")
 	s.done = make(chan struct{})
-	s.detachedCh = make(chan struct{})
+	tick := make(chan time.Time)
 	exited := make(chan struct{})
+	working := true
 	go func() {
-		watchTurnsWith(f.a, s, make(chan time.Time), func() bool { return false })
+		watchTurnsWith(f.a, s, tick, func() bool { return working })
 		close(exited)
 	}()
-	close(s.detachedCh)
-	select {
-	case <-exited:
-	case <-time.After(2 * time.Second):
-		t.Fatal("watcher did not exit on detach")
+	setStatus := func(st string) {
+		s.mu.Lock()
+		s.status = st
+		s.mu.Unlock()
 	}
+	fired := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.fpN
+	}
+	tick <- time.Time{} // working
+	setStatus(statusDetached)
+	tick <- time.Time{}
+	tick <- time.Time{}
+	if n := fired(); n != 0 {
+		t.Fatalf("a detach ended the turn (%d)", n)
+	}
+	working = false // read by the watcher only after the next tick
+	setStatus(statusLive)
+	tick <- time.Time{}
+	tick <- time.Time{} // the watcher is past the one before
+	if n := fired(); n != 1 {
+		t.Fatalf("the turn ended %d times after the reattach, want 1", n)
+	}
+	close(s.done)
+	<-exited
 }
 
 func TestSessionWorkingFollowsPTYWithoutRegistry(t *testing.T) {

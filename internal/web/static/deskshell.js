@@ -27,6 +27,7 @@ function deskDep(name) {
     shellChildren: typeof shellChildren === "function" ? shellChildren : null,
     shortModel: typeof shortModel === "function" ? shortModel : null,
     connStateLabel: typeof connStateLabel === "function" ? connStateLabel : null,
+    reattachGaveUp: typeof reattachGaveUp === "function" ? reattachGaveUp : null,
     spawnIsShellProfile: typeof spawnIsShellProfile === "function" ? spawnIsShellProfile : null,
     claudeKindOf: typeof claudeKindOf === "function" ? claudeKindOf : null,
     hostOwnLoginRow: typeof hostOwnLoginRow === "function" ? hostOwnLoginRow : null,
@@ -37,7 +38,7 @@ function deskDep(name) {
   const mod = { needsYou: "./attention.js", attentionClass: "./attention.js", activityClass: "./activity.js", cardContent: "./attention.js", plainSummary: "./attention.js",
     needLabel: "./attention.js", connSSOSources: "./attention.js", sessionDot: "./attention.js", tierBadge: "./tier.js",
     isElevated: "./sessionrow.js", minutesLeft: "./sessionrow.js", awsBadgeParts: "./sessionrow.js",
-    isNestedShell: "./shellnest.js", shellChildren: "./shellnest.js", shortModel: "./analytics.js", connStateLabel: "./activity.js",
+    isNestedShell: "./shellnest.js", shellChildren: "./shellnest.js", shortModel: "./analytics.js", connStateLabel: "./activity.js", reattachGaveUp: "./activity.js",
     spawnIsShellProfile: "./spawnpreview.js", claudeKindOf: "./claudemark.js", hostOwnLoginRow: "./steerrail.js",
     boxLoginNextAccount: "./boxlogin.js", boxLoginState: "./boxlogin.js" }[name];
   return require(mod)[name];
@@ -337,7 +338,8 @@ function bashCommand(ask) {
 // deskConnState: the connection state a row reads, as a connStateLabel key.
 // "taken-over" is the page's own fact (the terminal tab here is parked because
 // another tab took the session; the session record cannot say so), so the
-// caller passes it as opts.takenOver; "detached" is the record's activity.
+// caller passes it as opts.takenOver; "detached" is the record's activity, "gave-up" once the server stopped
+// attaching it again by itself (#484).
 //
 // A session stopped while CuliBox was off (machine restart or logout) is "stopped", or "reopening" while a
 // Reopen-all run restarts it. They are checked first: a restored record has no live activity, and its "done"
@@ -347,7 +349,7 @@ function deskConnState(s, opts) {
   if (!s) return "";
   if (s.reopening) return "reopening";
   if (s.stopped) return "stopped";
-  if (s.activity === "detached") return "detached";
+  if (s.activity === "detached") return deskDep("reattachGaveUp")(s) ? "gave-up" : "detached";
   // M8.6c: the row says what the pane bar says. "crashed" only when the server says so (host-tier exit).
   if (s.activity === "crashed") return "crashed";
   return s.exited ? "ended" : "";

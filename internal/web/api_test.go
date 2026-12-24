@@ -54,6 +54,8 @@ type mockSvc struct {
 	spawnedParentID  string
 	spawnedSpec      launcher.SpawnSpec
 	interruptID      string
+	reattachID       string
+	reattachErr      error
 	interruptErr     error
 	answerID         string
 	answerChoice     string
@@ -220,6 +222,7 @@ func (m *mockSvc) SendMessage(id, text string) error {
 	return m.sendMessageErr
 }
 func (m *mockSvc) Interrupt(id string) error { m.interruptID = id; return m.interruptErr }
+func (m *mockSvc) Reattach(id string) error  { m.reattachID = id; return m.reattachErr }
 func (m *mockSvc) Answer(id, choice, sha string) error {
 	m.answerID, m.answerChoice, m.answerSHA = id, choice, sha
 	return m.answerErr
@@ -1141,6 +1144,43 @@ func TestInterruptEndpoint(t *testing.T) {
 	(&API{Sessions: &mockSvc{}}).handleSession(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/x-1/interrupt", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET: %d want 405", rec.Code)
+	}
+}
+
+// POST .../reattach (#484): the page tells its answers apart by the code.
+func TestReattachEndpoint(t *testing.T) {
+	cases := []struct {
+		err  error
+		code int
+		word string
+	}{
+		{nil, http.StatusNoContent, ""},
+		{session.ErrNoSession, http.StatusNotFound, ""},
+		{session.ErrNotLive, http.StatusConflict, `"code":"ended"`},
+		{session.ErrReattachFailed, http.StatusServiceUnavailable, `"code":"reattach_failed"`},
+		{errors.New("abduco attach /run/x: no"), http.StatusServiceUnavailable, `"code":"reattach_failed"`},
+	}
+	for _, c := range cases {
+		svc := &mockSvc{reattachErr: c.err}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, postReq("/api/sessions/x-1/reattach", ""))
+		if rec.Code != c.code || svc.reattachID != "x-1" || !strings.Contains(rec.Body.String(), c.word) {
+			t.Errorf("err %v: %d %s (id %q), want %d with %s", c.err, rec.Code, rec.Body, svc.reattachID, c.code, c.word)
+		}
+		if strings.Contains(rec.Body.String(), "/run/x") {
+			t.Errorf("err %v: the raw error reaches the page: %s", c.err, rec.Body)
+		}
+	}
+	for want, req := range map[int]*http.Request{
+		http.StatusForbidden:        crossSiteReq("/api/sessions/x-1/reattach", ""),
+		http.StatusMethodNotAllowed: httptest.NewRequest(http.MethodGet, "/api/sessions/x-1/reattach", nil),
+	} {
+		svc := &mockSvc{}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, req)
+		if rec.Code != want || svc.reattachID != "" {
+			t.Errorf("%s %s: %d (id %q), want %d and no attempt", req.Method, req.Header.Get("Sec-Fetch-Site"), rec.Code, svc.reattachID, want)
+		}
 	}
 }
 

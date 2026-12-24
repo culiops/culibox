@@ -81,6 +81,8 @@ func (a ManagerService) SendMessage(id, text string) error { return a.M.SendMess
 
 func (a ManagerService) Interrupt(id string) error { return a.M.Interrupt(id) }
 
+func (a ManagerService) Reattach(id string) error { return a.M.Reattach(id) }
+
 func (a ManagerService) Answer(id, choice, askSHA256 string) error {
 	return a.M.Answer(id, choice, askSHA256)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,6 +215,7 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 	loginTimes(t, 400*time.Millisecond, 1200*time.Millisecond)
 	f := newFake(t, "claude", `echo '{"loggedIn": false}'; sleep 30 & echo $! > "$D/child"; echo $$ > "$D/leader"; wait`)
 	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	endChecks(t, l)
 	type result struct {
 		env []string
 		err error
@@ -262,6 +264,24 @@ func loginTimes(t *testing.T, wait, limit time.Duration) {
 	t.Cleanup(func() { loginStatusTimeout, loginCheckLimit = w, l })
 }
 
+// endChecks makes a test that leaves a check behind wait for it before loginTimes
+// puts the times back, which that check reads. Call it after loginTimes.
+func endChecks(t *testing.T, l *AgentLauncher) {
+	t.Helper()
+	t.Cleanup(func() {
+		l.recent.mu.Lock()
+		runs := slices.Collect(maps.Values(l.recent.running))
+		l.recent.mu.Unlock()
+		for _, c := range runs {
+			select {
+			case <-c.done:
+			case <-time.After(20 * time.Second):
+				t.Error("a check is still running")
+			}
+		}
+	})
+}
+
 // The first check after a reboot can take longer than a start waits. That start
 // goes on without the token, and the next one, at once, gets the real answer of
 // the same check.
@@ -292,6 +312,7 @@ func TestBuildHostDefaultHangingCheckHoldsTwoBuildsOnce(t *testing.T) {
 	loginTimes(t, 600*time.Millisecond, 3*time.Second)
 	f := newFake(t, "claude", `sleep 30`)
 	l := personalLauncher(claudeCfg(f.bin), nil, savedToken())
+	endChecks(t, l)
 	start := time.Now()
 	for range 2 {
 		if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" {

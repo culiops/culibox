@@ -287,6 +287,12 @@ test("palSessionDot: the phone's dot is activityClass(s.activity), unchanged", (
   }
 });
 
+test("palSessionDot: neither width says reconnecting once the server gave up (#484)", () => {
+  const s = { id: "x", activity: "detached", status: "detached", reattach: "failed" };
+  assert.deepStrictEqual(palSessionDot(s, true), { cls: "dot detached", title: "detached" });
+  assert.deepStrictEqual(palSessionDot(s, false), { cls: "dot detached", title: "detached \u00b7 open it to reattach" });
+});
+
 test("paletteSessions draws its dot through palSessionDot", () => {
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "static", "palette.js"), "utf8");
   assert.match(src, /const act = palSessionDot\(s, mobile\);/);

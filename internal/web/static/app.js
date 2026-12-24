@@ -87,7 +87,7 @@ function timedFetch(path, ms) {
   return fetch(path, { signal: deadlineSignal(ms) });
 }
 
-// sessionRecord asks the server once for this session's state: { status, restartBlocked }. status is "live" |
+// sessionRecord asks the server once for this session's state (sessionConn, activity.js). status is "live" |
 // "exited" | "detached", null if it is no longer listed (gone), or "unknown" when the server could not be asked.
 // "unknown" must NOT be confused with null: only a definite "this session is not listed" may end a terminal.
 // restartBlocked: the server refuses this session's Restart because it is a stopped shell whose parent is stopped
@@ -98,10 +98,31 @@ async function sessionRecord(id) {
     const res = await timedFetch("/api/sessions", PROBE_MS);
     if (!res.ok) return { status: "unknown", restartBlocked: false };
     const list = await res.json();
-    const s = (list || []).find((x) => x.id === id);
-    return { status: s ? s.status : null, restartBlocked: !!(s && s.restart_blocked) };
+    return sessionConn((list || []).find((x) => x.id === id));
   } catch (_) {
     return { status: "unknown", restartBlocked: false };
+  }
+}
+
+// reattachSession asks the server to attach a detached session's terminal again, once (#484). It answers when the attempt
+// is over (up to about 5 s) and never rejects:
+//   "attached"      it works (also when it already did)
+//   "ended"/"gone"  the agent has ended / the session is not listed
+//   "failed"        it did not work; the agent still runs
+//   "unauthorized"  signed out (api() has told the page)
+//   "unreachable"   no answer from CuliBox: a network failure, the deadline, or a proxy's own 502/503/504. Nothing is
+//                   known about the agent then.
+const REATTACH_MS = 10000;
+async function reattachSession(id) {
+  try {
+    await api("/api/sessions/" + encodeURIComponent(id) + "/reattach", { method: "POST", timeoutMs: REATTACH_MS });
+    return "attached";
+  } catch (e) {
+    const st = e && e.status;
+    if (!st || st === 502 || st === 504 || (st === 503 && e.code !== "reattach_failed")) return "unreachable";
+    if (st === 401) return "unauthorized";
+    if (st === 404) return "gone";
+    return st === 409 && e.code === "ended" ? "ended" : "failed";
   }
 }
 
@@ -4659,7 +4680,8 @@ async function refreshSessionsRun() {
   // The tab also carries tabNeedWhy so its dot says "AWS sign-in needed", not
   // "waiting for input", for an agent that is still working.
   const actById = new Map(lastSessions.map((s) => [s.id, needsYou(s) ? "waiting" : s.activity]));
-  const whyById = new Map(lastSessions.map((s) => [s.id, tabNeedWhy(s)]));
+  // detachedWhy: the same dot must not say "reconnecting" once the server gave up on a detached session (#484).
+  const whyById = new Map(lastSessions.map((s) => [s.id, tabNeedWhy(s) || (typeof detachedWhy === "function" ? detachedWhy(s) : "")]));
   // A tab whose session has left the list (killed/pruned) would otherwise keep
   // its last dot — a stale green "working" on a dead agent. Fall back to "done".
   eachTerminal((t) => { t.setActivity(actById.has(t.id) ? actById.get(t.id) : "done", whyById.get(t.id) || ""); });
@@ -4667,6 +4689,8 @@ async function refreshSessionsRun() {
   // grant, a drop or a lapsed window changes what it draws.
   const sessById = new Map(lastSessions.map((s) => [s.id, s]));
   eachTerminal((t) => { if (typeof t.setAwsSig === "function") t.setAwsSig(awsSig(sessById.get(t.id))); });
+  // A pane parked on Reattach opens no socket of its own: this list is how it learns the session is back, or over (#484).
+  eachTerminal((t) => { if (typeof t.learnConn === "function") t.learnConn(sessionConn(sessById.get(t.id))); });
   // Repaint every open pane's answer-strip control state (disabled/.off/title)
   // against the session list this poll just refreshed. setActivity above is a
   // no-op when activity is unchanged, so a pane whose replyable flag was

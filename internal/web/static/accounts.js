@@ -140,13 +140,14 @@ function acctWinText(label, win, nowSec) {
 }
 
 // acctBestLimits: the one reading of an account's quota that every meter shows
-// (header, mobile/side band, rail bars, spawn picker, Settings). Whether the
-// quota is per account or per model bucket is not known, and the snapshot's top
+// (header, mobile/side band, rail bars, spawn picker, Settings). Models that
+// report the same resets_at share one quota in every file measured (#486), but
+// two models have also reported different resets_at (#78), and the snapshot's top
 // level is only whichever session wrote last, so two sessions on one token made
 // the meters flip. Each window therefore shows the HIGHEST used_percentage among
-// the current readings (acctCurrentReadings) of the top level and every
-// limits.by_model bucket whose window has not reset yet, with that reading's own
-// resets_at: per model it is the most constraining limit. updated_at is the
+// the current readings (acctCurrentReadings: one per resets_at) of the top level
+// and every limits.by_model bucket whose window has not reset yet, with that
+// reading's own resets_at: it is the most constraining limit. updated_at is the
 // oldest reading shown. A window no reading of which is live is returned as the
 // top level has it (or the freshest bucket's), so meterModel renders it as reset.
 //
@@ -186,30 +187,36 @@ function acctBestLimits(limits, nowSec) {
 // acctCurrentReadings: of the live readings ({w, at, bucket}) of one window (key
 // "five_hour" or "seven_day"), those a usage reset has not outdated (#417). The
 // daemon's remember and predates (ratelimits.go) apply the same rules to
-// limits.seen and list the known limits. A bucket is a model family: a by_model
-// name, or the top level's model_family ("" when the writer named none). Usage
-// does not only rise within a window: a reset either zeroes the counters and
-// keeps resets_at, or starts a new window with a later resets_at. So per bucket
-// and resets_at only the newest reading counts (the higher of two equally new
-// ones); readings of different buckets are different quotas even with one
-// resets_at (#78). And a reading taken before a newer reading's window began
-// (its resets_at minus the window length) is dropped, judged against the same
-// set. resets_at is a whole hour and may be rounded down, so within one bucket
+// limits.seen, except the last one, and list the known limits. A bucket is a
+// model family: a by_model name, or the top level's model_family ("" when the
+// writer named none). Usage does not only rise within a window: a reset either
+// zeroes the counters and keeps resets_at, or starts a new window with a later
+// resets_at. So a reading taken before a newer reading's window began (its resets_at minus the window
+// length) is dropped, judged against the newest of each bucket and resets_at.
+// Last, of the readings with one resets_at only the newest counts (the higher of
+// two equally new ones), whichever model wrote it: they are one quota, and a
+// model not used since a reset kept its old number for days (#486). Readings with
+// different resets_at are different quotas (#78). This step is the last one
+// because the slack below needs every bucket's own newest reading.
+// resets_at is a whole hour and may be rounded down, so within one bucket
 // the start is an hour later: for a named bucket on both windows, for unnamed
 // readings on the weekly window only (founder 2026-12-09). Across buckets, and
 // for unnamed five-hour readings, it is exact, or another bucket's reading from
 // the first hour of a window would flip in and out with each write.
 function acctCurrentReadings(cands, key) {
   const spanSec = key === "five_hour" ? 5 * 3600 : 7 * 86400;
-  const byKey = new Map();
-  for (const c of cands) {
-    const k = c.bucket + "\u0000" + c.w.resets_at;
-    const cur = byKey.get(k);
-    if (!cur || c.at > cur.at || (c.at === cur.at && c.w.used_percentage > cur.w.used_percentage)) byKey.set(k, c);
-  }
-  const kept = [...byKey.values()];
+  const newestPer = (list, keyOf) => {
+    const m = new Map();
+    for (const c of list) {
+      const cur = m.get(keyOf(c));
+      if (!cur || c.at > cur.at || (c.at === cur.at && c.w.used_percentage > cur.w.used_percentage)) m.set(keyOf(c), c);
+    }
+    return [...m.values()];
+  };
+  const kept = newestPer(cands, (c) => c.bucket + "\u0000" + c.w.resets_at);
   const slack = (a, b) => (a.bucket === b.bucket && (a.bucket !== "" || key === "seven_day") ? 3600 : 0);
-  return kept.filter((a) => !kept.some((b) => b.at > a.at && a.at < b.w.resets_at - spanSec + slack(a, b)));
+  const current = kept.filter((a) => !kept.some((b) => b.at > a.at && a.at < b.w.resets_at - spanSec + slack(a, b)));
+  return newestPer(current, (c) => c.w.resets_at);
 }
 
 // acctChoices: the names an account <select> offers, default first. `keep` is

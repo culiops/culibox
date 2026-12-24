@@ -9,6 +9,12 @@ import "bytes"
 // keys, typing `^[[B` into whatever is reading (a terraform prompt, say).
 const attachPreamble = "\x1b[?1049h"
 
+// attachHome is what abduco writes right after attachPreamble: the cursor goes to
+// the top left. Nothing is there yet for a session's first client. For a later one
+// (#484) the page still shows the screen, and the program would draw its next line
+// over the top of it.
+const attachHome = "\x1b[H"
+
 // preambleTrimmer removes one attachPreamble from the start of a stream and
 // then gets out of the way. Anchoring at offset 0 is what keeps an inner
 // program's own alternate-screen switch (vim, less) working: that one arrives
@@ -16,6 +22,8 @@ const attachPreamble = "\x1b[?1049h"
 //
 // The zero value is ready to use. Only the pump goroutine touches it.
 type preambleTrimmer struct {
+	// home takes attachHome too: set for a client that joins a drawn screen.
+	home bool
 	done bool
 	held []byte
 }
@@ -29,17 +37,22 @@ func (t *preambleTrimmer) filter(p []byte) []byte {
 		return p
 	}
 	t.held = append(t.held, p...)
-	if len(t.held) < len(attachPreamble) {
-		if bytes.HasPrefix([]byte(attachPreamble), t.held) {
-			return nil
-		}
-		return t.take() // diverged early: this stream has no preamble
+	want := attachPreamble
+	if t.home {
+		want += attachHome
+	}
+	if len(t.held) < len(want) && bytes.HasPrefix([]byte(want), t.held) {
+		return nil
 	}
 	out := t.take()
-	if bytes.HasPrefix(out, []byte(attachPreamble)) {
-		return out[len(attachPreamble):]
+	rest, ok := bytes.CutPrefix(out, []byte(attachPreamble))
+	if !ok {
+		return out // diverged: this stream has no preamble
 	}
-	return out
+	if t.home {
+		rest = bytes.TrimPrefix(rest, []byte(attachHome))
+	}
+	return rest
 }
 
 // flush returns the bytes still held when the stream ends, so a session that

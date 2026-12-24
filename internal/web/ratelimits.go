@@ -34,12 +34,14 @@ type RateLimits struct {
 	// ByModel is the latest reading per model family, written by agent-box's own
 	// statusLine script (which also records model and model_family for diagnosis;
 	// nothing here reads those). The quota may be per model bucket, so the client
-	// treats every bucket as one more reading and shows the highest live one.
+	// treats every bucket as one more reading: the newest of those with one
+	// resets_at counts, and of these it shows the highest (#486).
 	ByModel map[string]BucketLimits `json:"by_model,omitempty"`
 	// Seen is filled by the daemon, never read from a file: the readings it has
 	// seen for each window that has not reset yet, one per bucket and resets_at
-	// (the newest), so the client can show the highest of them even when the file
-	// only ever holds the last writer's numbers (see remember for what is dropped).
+	// (the newest), so the client can choose among them as it does in ByModel even
+	// when the file only ever holds the last writer's numbers (see remember for
+	// what is dropped).
 	Seen *SeenLimits `json:"seen,omitempty"`
 }
 
@@ -272,18 +274,24 @@ func (s *Server) storeValueChanged(id string) {
 // highest reading showed the pre-reset number until its old reset time (#417).
 // So per bucket and resets_at only the newest reading is kept (the higher of two
 // equally new ones), and prune drops a reading taken before a newer reading's
-// window began (predates). Readings of different buckets are different quotas,
-// even with one resets_at, and the client shows the highest (#78).
+// window began (predates).
 //
-// Known limits (#417): a reset that keeps resets_at is seen only in the buckets
-// that report after it, so another bucket's pre-reset reading stays until that
-// bucket reports or its window ends; a writer that names no bucket (the host's
+// Every bucket keeps its own reading, because the slack in predates works within
+// one bucket. What the meter shows of them is the page's choice
+// (acctCurrentReadings, accounts.js): of the buckets with one resets_at the newest
+// (#486), of different resets_at the highest (#78).
+//
+// Known limits (#417, #486): a reset that keeps resets_at does not reach a bucket
+// with another resets_at, whose pre-reset reading stays until it reports or its
+// window ends; if two models ever have different quotas with one resets_at, the
+// meter shows whichever reported last; a writer that names no bucket (the host's
 // own statusLine script) cannot tell two models' readings of one resets_at
 // apart, so the newest of them wins, and its five-hour readings get no rounding
 // slack (predates), so if a five-hour resets_at is rounded down, a reset in the
 // same clock hour as the last pre-reset reading can leave that reading until the
 // old five-hour window ends; a session that re-renders its statusLine without an
-// API call re-stamps its old numbers as new (#105); a reading with no
+// API call re-stamps its old numbers as new (#105), and they then show until
+// another session with that resets_at reports; a reading with no
 // updated_at counts as the oldest; a boxed agent can write a reading that looks
 // like a fresh reset and so lower its own account's meter, and a box clock
 // running behind (a colima VM after sleep) makes its readings look older. All of

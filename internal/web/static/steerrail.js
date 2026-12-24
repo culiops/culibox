@@ -675,7 +675,7 @@ function renderSteerFacts(s) {
   const extraRows = [...egressRows, policyRow(s), dropsRow(s), shadowRow(s), lockedRow(s), guardRow(s), cloneRow(s)];
   const meta = railMeta(s, usage, s.cwd ? shortPath(s.cwd) : "", Date.now(), badge, extraRows);
   const f = ctxFill(usage);
-  const key = [s.id, meta.name, meta.activity,
+  const key = [s.id, meta.name, meta.activity, detachedWhy(s),
     meta.tier ? meta.tier.label + ":" + meta.tier.cls + ":" + meta.tier.title : "",
     meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "") + (r.end ? "!" + r.end.box : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
     (s.aws && s.aws.elevated_until) || "", JSON.stringify(s.aws || null), JSON.stringify(s.github || null),
@@ -686,7 +686,7 @@ function renderSteerFacts(s) {
   // 1 — who this is.
   const hrow = document.createElement("div");
   hrow.className = "rttl";
-  const act = activityClass(s.activity);
+  const act = activityClass(s.activity, detachedWhy(s));
   const dot = document.createElement("span");
   dot.className = act.cls;
   // A coloured square with no accessible name is announced as nothing at all,

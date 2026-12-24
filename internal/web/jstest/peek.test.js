@@ -89,7 +89,7 @@ test("sheetGateInput: the poll's live copy wins over the copy the sheet opened w
 test("sheetGateInput: before the list has ever loaded, the opened copy decides", () => {
   const opened = { id: "a", replyable: true, activity: "waiting", need: "turn", reply_ready: false };
   assert.deepEqual(sheetGateInput([], opened, false, false),
-    { replyable: true, activity: "waiting", pending: false, need: "turn", reply_ready: false });
+    { replyable: true, activity: "waiting", reattach: undefined, pending: false, need: "turn", reply_ready: false });
 });
 
 test("sheetGateInput: a loaded list without the session closes the gate as ended", () => {
@@ -156,24 +156,41 @@ test("sendState: without reply_ready (an older server) the activity decides, as 
 });
 
 test("notWaitingReason does not tell a dead session to keep working", () => {
-  assert.match(notWaitingReason("working"), /wait until it stops/);
+  assert.match(notWaitingReason({ activity: "working" }), /wait until it stops/);
   // "wait until it stops" used to be shown for all four: an agent that has
   // exited or crashed being told to wait until it stops is wrong in a way an
   // operator notices immediately.
-  assert.match(notWaitingReason("done"), /ended/);
-  assert.match(notWaitingReason("crashed"), /crashed/);
-  assert.match(notWaitingReason("detached"), /detached/);
+  assert.match(notWaitingReason({ activity: "done" }), /ended/);
+  assert.match(notWaitingReason({ activity: "crashed" }), /crashed/);
+  assert.match(notWaitingReason({ activity: "detached" }), /detached/);
   for (const a of ["done", "crashed", "detached"]) {
-    assert.doesNotMatch(notWaitingReason(a), /wait until it stops/);
+    assert.doesNotMatch(notWaitingReason({ activity: a }), /wait until it stops/);
   }
   // An activity value this client does not know about still gets a sentence,
   // never an empty reason next to a disabled button.
-  assert.equal(notWaitingReason("something-new"), "Session is not ready for a message.");
+  assert.equal(notWaitingReason({ activity: "something-new" }), "Session is not ready for a message.");
 });
 
 test("notWaitingReason tells an idle session to be prompted in its terminal", () => {
-  assert.match(notWaitingReason("idle"), /terminal/);
-  assert.doesNotMatch(notWaitingReason("idle"), /wait until it stops/);
+  assert.match(notWaitingReason({ activity: "idle" }), /terminal/);
+  assert.doesNotMatch(notWaitingReason({ activity: "idle" }), /wait until it stops/);
+});
+
+// #484: true in both states: the server is still trying, or it gave up and a person has to press Reattach.
+test("notWaitingReason: a detached session says what is happening to it", () => {
+  const trying = "Session is detached \u2014 CuliBox is reattaching it. Try again in a moment.";
+  assert.equal(notWaitingReason({ activity: "detached" }), trying);
+  assert.equal(notWaitingReason({ activity: "detached", reattach: "trying" }), trying);
+  assert.equal(notWaitingReason({ activity: "detached", reattach: "failed" }), "Session is detached \u2014 open it and press Reattach first.");
+  assert.equal(notWaitingReason(null), "Session is not ready for a message.");
+});
+
+test("sendState through sheetGateInput: the reply sheet follows the poll from reattaching to gave up", () => {
+  const opened = { id: "a", replyable: true, activity: "detached", status: "detached", reattach: "trying" };
+  const reason = (live) => sendState(sheetGateInput([live], opened, false, true)).reason;
+  assert.match(reason(opened), /is reattaching it/);
+  assert.match(reason({ ...opened, reattach: "failed" }), /press Reattach first/);
+  assert.match(reason({ ...opened, reattach: "failed", reply_ready: false }), /press Reattach first/);
 });
 
 test("offerEnableReplies: a live claude that has not opted in", () => {
