@@ -146,6 +146,7 @@ func TestSocketPathMatchesAbduco(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.procs = under(t, dir)
 	if err := a.Create("probe-1", dir, []string{"sleep", "30"}, os.Environ()); err != nil {
 		t.Fatal(err)
 	}

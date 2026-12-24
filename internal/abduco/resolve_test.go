@@ -460,6 +460,7 @@ func TestBundledAdapterAdoptsPathAbducoSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.procs = old.procs
 	if ls, _ := a.List(); len(ls) != 1 || ls[0] != id {
 		t.Fatalf("List = %v, want [%s]", ls, id)
 	}

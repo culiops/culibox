@@ -79,7 +79,13 @@
      use, so the rule is scoped to #sidebar and never hides it in #drawer). The
      ids out-rank app.css's .sessions-collapsed / .files-collapsed selectors. */
   #sidebar #sessions-pane { flex: 1 1 auto; min-height: 0; }
-  #sidebar #sessions-pane > #sessions { display: block; }
+  /* The list is as tall as its rows, up to what is there; then it scrolls, with Past sessions still under it. */
+  #sidebar #sessions-pane > #sessions { display: block; flex: 0 1 auto; }
+  #sidebar #sessions-pane > #side-past { display: flex; flex: none; align-items: center; gap: 8px; min-height: 30px; margin: 4px 8px 8px; padding: 0 8px; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); font: var(--t-sm) var(--font-ui); text-align: left; cursor: pointer; }
+  #sidebar #sessions-pane > #side-past[hidden] { display: none; }
+  #sidebar #sessions-pane > #side-past > .ui-icon { flex: none; color: var(--muted); }
+  #sidebar #sessions-pane > #side-past:hover { background: var(--hover); }
+  #sidebar #sessions-pane > #side-past.on { background: var(--raise); }
   #sidebar #split-h, #sidebar #files-pane { display: none; }
   /* Its caret, count, + new and pip are the group headers, the New session button
      and the rail dots now; a caret that no longer collapses anything goes too. */
@@ -668,12 +674,12 @@
   /* The row's ⋯ menu (F12, M5.1) and the pane header's tab switcher are the kit menu, placed by script.
      Their look is the kit's `.menu:has(> .menu-item, > .menu-row)` (panel, hairline, card radius, popover
      shadow, 30px rows, a separator between groups only); the kit rule renders in flow, so this puts back
-     what a script-placed popover needs: fixed (placeSessionMenu sets left and top), above the panes,
-     closed until .open. 240px is the frame's width, wider only for a label that needs it (the narrow pane
+     what a script-placed popover needs: fixed (placeSessionMenu sets left and top), above the panes
+     and the toasts (60: one that lies under the pointer stays, over the menu's first rows), closed until .open. 240px is the frame's width, wider only for a label that needs it (the narrow pane
      header's "Close pane (the session keeps running)"). A row is one 30px line, so a long label is clipped
      rather than wrapped. */
   #session-menu:has(> .menu-item, > .menu-row) {
-    position: fixed; z-index: 40; display: none;
+    position: fixed; z-index: 61; display: none;
     width: max-content; min-width: 240px; max-width: calc(100vw - 16px);
   }
   #session-menu.open:has(> .menu-item, > .menu-row) { display: flex; }
@@ -2174,6 +2180,21 @@
   #spawn > #spawn-unlock { order: 15; }
   #spawn > #spawn-err { order: -1; }
   #spawn > .spawn-actions { order: 16; }
+  /* A past conversation (spawnresume.js): what it continues and why it asks, above the fields. What cannot change keeps its value and
+     loses what says "press me": the pointer, the select's arrow, the field's own ground, the accent of a pick. */
+  #spawn > #spawn-resume { order: 0; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+  #spawn-resume b { font-weight: var(--w-semibold); }
+  /* A resumed conversation's folder is shown, not asked: no field border that invites typing (its account beside it is disabled). */
+  #spawn input[type=text][readonly]:not(:focus-visible) { border-color: var(--border); color: var(--muted); }
+  #spawn-resume .resume-why { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #spawn #spawn-ws-input:read-only { background: transparent; cursor: default; }
+  #spawn #spawn-account:disabled { appearance: none; -webkit-appearance: none; background: transparent; }
+  #spawn .tierpick .tp.locked { cursor: default; border-color: var(--line); border-radius: var(--r-ctl); background: transparent; }
+  #spawn .tierpick .tp.locked.tp-joined { border-radius: var(--r-ctl) var(--r-ctl) 0 0; }
+  #spawn .tierpick .tp.locked .tp-rb { box-shadow: inset 0 0 0 4px var(--muted); }
+  #spawn #runtime-row > .tierpick:has(> .tp.locked) + .tierpick-host:not([hidden]) { border-color: var(--line); background: transparent; }
+  #spawn-plist .sp-item.locked { cursor: default; }
+  #spawn-reach:empty { display: none; }
   /* The options line (spawnopts.js; UI simplify, slice D): the values, then Change. While #spawn has no .opts-open the option rows
      are not drawn; they stay in the form, so what is sent does not depend on the fold. The warning about replies without
      permission checks is in the replies row and stays when its checkbox goes. */
@@ -3983,6 +4004,8 @@
   #pal-list li.pal-row.sel { background: var(--raise); border-left-color: var(--accent); }
   #pal-list .pal-hint { font-family: var(--font-mono); color: var(--muted); }
   #pal-list li.pal-row.sel .pal-hint { color: var(--muted); }
+  /* A saved row that may not be typed now: its hint says why, in the text colour. */
+  #pal-list li.pal-row[aria-disabled="true"] .pal-hint { color: var(--fg); }
   #pal-list .pal-copy { border-radius: var(--r-chip); }
   #pal-list .pal-copy:hover { background: var(--line); }
   /* The row's type icon (#168 G4 70-76): muted, full colour on the selected row; the copy button holds only its glyph. */
@@ -4406,6 +4429,120 @@
   #page-host > #camehome-page.as-page .pfv-kept .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #camehome-page.as-page .pfv-kept .pfv-link { padding: 0 2px; border: 0; border-radius: var(--r-chip); background: none; color: var(--accent); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
   #page-host > #camehome-page.as-page .pfv-kept .pfv-link:hover { text-decoration: underline; }
+
+  /* --- Past sessions page (pastpage.js) ----- */
+  /* The Came home page's head, body and widths; a card per conversation. Titles and first messages come from files a box can write and may
+     be one word of any length: they wrap anywhere. No amber and no red: nothing here needs the person. */
+  #page-host > #past-page.as-page { line-height: var(--lh-md); }
+  #page-host > #past-page.as-page > .page-head { position: relative; flex: none; flex-wrap: wrap; max-width: calc(980px + 2 * var(--sp-8)); padding: var(--sp-6) var(--sp-8) var(--sp-3); }
+  #page-host > #past-page.as-page > .page-head .page-head-text { flex-basis: 260px; }
+  #page-host > #past-page.as-page > .page-head .page-actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  #page-host > #past-page.as-page #past-q { flex: 0 1 220px; width: 220px; min-width: 120px; }
+  #page-host > #past-page.as-page #past-project { width: auto; max-width: 220px; }
+  #page-host > #past-page.as-page > #past-body { position: relative; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: var(--sp-1) var(--sp-8) var(--sp-6); }
+  #page-host > #past-page.as-page > #past-body > * { max-width: 980px; }
+  #page-host > #past-page.as-page .ps-group { margin: 20px 4px 10px; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #page-host > #past-page.as-page .ps-group:first-child { margin-top: 8px; }
+  #page-host > #past-page.as-page .ps-row { margin-bottom: 6px; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #past-page.as-page .ps-main { display: flex; align-items: center; gap: 12px; padding-right: 16px; }
+  #page-host > #past-page.as-page .ps-fold { display: flex; flex: 1 1 auto; align-items: center; gap: 20px; min-width: 0; min-height: 60px; padding: 10px 0 10px 20px; border: 0; border-radius: var(--r-card); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  #page-host > #past-page.as-page .ps-main:has(> .ps-fold:hover) { background: var(--hover); border-radius: var(--r-card); }
+  #page-host > #past-page.as-page .ps-arrow { display: flex; flex: none; color: var(--muted); }
+  #page-host > #past-page.as-page .ps-text { display: block; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #past-page.as-page :is(.ps-title, .ps-sub, .ps-why) { display: block; unicode-bidi: isolate; }
+  #page-host > #past-page.as-page .ps-title { font-size: var(--t-md); line-height: var(--lh-md); }
+  #page-host > #past-page.as-page :is(.ps-sub, .ps-why) { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-why { margin-top: 2px; }
+  #page-host > #past-page.as-page .ps-main > .btn { flex: none; }
+  /* An open row's details, under its title. */
+  #page-host > #past-page.as-page .ps-more { padding: 2px 16px 14px 54px; }
+  #page-host > #past-page.as-page .ps-left { margin: 0; padding: 0 16px 14px 54px; }
+  #page-host > #past-page.as-page .ps-firsthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #page-host > #past-page.as-page .ps-h { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 600; }
+  #page-host > #past-page.as-page .ps-first { max-height: 240px; margin: 4px 0 12px; padding: 10px 12px; overflow-x: hidden; overflow-y: auto; border-radius: var(--r-ctl); background: var(--bg); font-size: var(--t-sm); line-height: var(--lh-sm); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+  #page-host > #past-page.as-page .ps-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #page-host > #past-page.as-page .ps-facts > dt { color: var(--muted); }
+  #page-host > #past-page.as-page .ps-facts > dd { margin: 0; overflow-wrap: anywhere; }
+  #page-host > #past-page.as-page .ps-quiet { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-msg { margin: 0; padding: 12px 4px; font-size: var(--t-md); }
+  #page-host > #past-page.as-page .ps-status { margin: 12px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #past-page.as-page .ps-status + .ps-group { margin-top: 12px; }
+  #page-host > #past-page.as-page .ps-next { margin: 12px 0 0; }
+  #page-host > #past-page.as-page .ps-again { margin-left: 8px; }
+
+  /* --- Saved prompts and commands (savedlist.js) ----- */
+  /* The project page's row: the names on one line, the rest in its title. */
+  #page-host > #settings-modal.as-page #pfv .pfv-sub.svl-one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #page-host > #settings-modal.as-page #pfv .pfv-block[data-block="saved"] .pfv-sub { overflow-wrap: anywhere; }
+  /* The dialog: the head and the foot stay, the list and the form scroll. 100 items are 100 rows. */
+  #saved-modal { width: 640px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px); }
+  #saved-modal[open] { display: flex; flex-direction: column; }
+  #saved-title:focus { outline: none; } /* holds the focus when the dialog opens; not a control */
+  #saved-modal .svl-head { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0 0 4px; }
+  #saved-modal .svl-row + .svl-head, #saved-modal .svl-head + .svl-head, #saved-modal .svl-msg + .svl-head { margin-top: 16px; }
+  #saved-modal .svl-h { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; }
+  #saved-modal .svl-none { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #saved-modal .svl-row { display: flex; align-items: center; gap: 4px; padding: 8px 0; border-top: 1px solid var(--line); }
+  #saved-modal .svl-text { flex: 1 1 auto; min-width: 0; margin-right: 8px; }
+  #saved-modal .svl-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  #saved-modal .svl-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; unicode-bidi: isolate; }
+  #saved-modal .svl-tag { min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; unicode-bidi: isolate; }
+  #saved-modal .svl-top > .svl-tag { flex: 0 0 auto; max-width: 50%; }
+  #saved-modal .svl-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); unicode-bidi: isolate; }
+  #saved-modal .svl-note { margin-top: 2px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); overflow-wrap: anywhere; }
+  #saved-modal .svl-row > .btn-ghost, #saved-modal .svl-head > .btn-ghost { flex: none; height: var(--h-sm); padding: 0 8px; background: transparent; color: var(--muted); }
+  #saved-modal .svl-row > .btn-ghost:hover, #saved-modal .svl-head > .btn-ghost:hover { background: var(--hover); color: var(--fg); }
+  #saved-modal .svl-msg { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); }
+  #saved-modal .svl-why { display: block; margin-top: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #saved-modal .svl-again { margin-left: 8px; }
+  /* The form: Name, Text, For, 16px apart, each with what is wrong with it under it. */
+  #saved-modal #saved-form > .field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
+  #saved-modal #saved-form .input { width: 100%; box-sizing: border-box; }
+  #saved-modal #saved-form textarea.input { height: auto; min-height: 96px; max-height: 45vh; padding: 8px 10px; resize: vertical; line-height: var(--lh-md); }
+  #saved-modal #saved-form :is(.field-help, .field-error) { margin: 0; overflow-wrap: anywhere; }
+  #saved-modal #saved-form :is(.field-help[hidden], .field-error:empty) { display: none; }
+  #saved-modal #saved-form .field-error.svl-warn { color: var(--warn-fg); }
+  #saved-modal .svl-for { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-md); line-height: var(--lh-md); cursor: pointer; }
+  #saved-modal .svl-for > input { flex: none; width: 14px; height: 14px; margin: 0; }
+  /* New session (savedspawn.js): Saved and Save as prompt on First message's own line, as links, and the menu of prompts. */
+  #spawn #spawn-prompt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  #spawn #spawn-prompt-row > :not(label, .spawn-saved-acts) { grid-column: 1 / -1; }
+  .spawn-saved-acts { display: flex; gap: 12px; }
+  .spawn-saved-acts > .btn-ghost { height: var(--lh-sm); min-height: 0; padding: 0; background: transparent; color: var(--accent); }
+  .spawn-saved-acts > .btn-ghost:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+  /* In the dialog but fixed: the dialog and the form both clip what is in them. The script gives it its place and its size. */
+  .sv-menu {
+    position: fixed; z-index: 50; box-sizing: border-box; display: flex; flex-direction: column; align-items: stretch; overflow-y: auto; padding: 4px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop);
+  }
+  .sv-menu:focus { outline: none; } /* holds the focus while there is no row to put it on */
+  .sv-menu > .btn { align-self: flex-start; margin: 0 10px 8px; }
+  .sv-menu > .sv-msg { margin: 0; padding: 8px 10px; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); }
+  .menu-item.sv-item { flex: none; flex-direction: column; align-items: stretch; gap: 0; height: auto; padding: 7px 10px; }
+  .menu-item.sv-item:focus-visible { background: var(--raise); outline: var(--focus); outline-offset: -2px; } /* inside: the scrolling list would cut it */
+  .sv-item > .sv-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: var(--lh-md); }
+  .sv-item .sv-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; unicode-bidi: isolate; }
+  .sv-item .sv-tag { flex: none; font-size: var(--t-sm); color: var(--muted); }
+  .sv-item > .sv-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); unicode-bidi: isolate; }
+  /* Off (the kit's one disabled look): its line says why, in the text colour so that it can still be read. */
+  .menu-item.sv-item[aria-disabled="true"]:hover { background: transparent; }
+  .sv-item[aria-disabled="true"] > .sv-line { color: var(--fg); }
+  /* A pane's saved items (savedmenu.js): #session-menu with other children. The rows scroll, the foot stays. */
+  .menu.sv-panel {
+    z-index: 61; box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 8px;
+    border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop);
+  }
+  .menu.sv-panel.open { display: flex; flex-direction: column; }
+  .menu.sv-panel:focus { outline: none; } /* holds the focus while there is no row to put it on */
+  .sv-panel > .sv-scroll { max-height: 60vh; overflow-y: auto; }
+  .sv-panel .sv-group { display: flex; flex-direction: column; }
+  .sv-panel .sv-head { padding: 4px 10px; }
+  .sv-panel .sv-group + .sv-group > .sv-head { padding-top: 10px; }
+  .sv-panel > .sv-foot { display: flex; align-items: center; margin-top: 6px; padding: 8px 2px 0 10px; border-top: 1px solid var(--line); }
+  .sv-panel .sv-how { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  .sv-panel .menu-item.sv-act { flex: none; width: auto; height: var(--h-sm); padding: 0 8px; font-size: var(--t-sm); color: var(--accent); }
+  .sv-panel > .sv-say { display: flex; align-items: center; gap: 8px; padding: 4px 2px 4px 10px; }
+  .sv-panel .sv-msg { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); }
 
   /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
      Audit and Analytics heads'), the body keeps app.css's. */

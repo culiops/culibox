@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"syscall"
 )
 
 func stat(pid int) (string, error) {
@@ -24,6 +25,20 @@ func Ppid(pid int) (int, error) {
 		return 0, fmt.Errorf("procinfo: malformed stat for pid %d", pid)
 	}
 	return strconv.Atoi(f)
+}
+
+// Uid is the owner of /proc/<pid>: the process's effective uid, or root when its
+// owner may not look into it.
+func Uid(pid int) (int, error) {
+	fi, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	if err != nil {
+		return 0, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("procinfo: no owner for pid %d", pid)
+	}
+	return int(st.Uid), nil
 }
 
 // StartTime is /proc/<pid>/stat field 22 (starttime, clock ticks since boot).

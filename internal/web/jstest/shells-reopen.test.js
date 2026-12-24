@@ -53,6 +53,7 @@ function world(opts) {
   p.ctx.uiIcon = (name, o) => { const n = uiIcon(); n.setAttribute("data-icon", name); if (o && o.cls) n.setAttribute("class", o.cls); return n; };
   for (const f of ["tier.js", "fsops.js", "spawnpreview.js", "claudemark.js", "attention.js", "activity.js", "usage.js", "analytics.js", "shortcuts.js", "deskshell.js", "elevation.js", "sessionrow.js", "kitmenu.js"]) p.run(read(f));
   for (const n of ["renderBar", "renderHeader"]) p.run(methodSource(n));
+  p.ctx.svMenuRow = () => null; // savedmenu.test.js's
   for (const n of ["revealShell", "closeSessionMenu", "openSessionMenu", "placeSessionMenu", "toggleSessionMenuAt", "kitMenuNodes"]) p.run(fnSource("app.js", n));
   p.run("Cell.prototype._renderDockBar = function () {};"); // the dock's own bar is not under test
   const menu = new p.DNode("div");

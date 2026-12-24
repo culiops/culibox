@@ -300,8 +300,10 @@ func TestAppOpenEndRunsOnceOnExitAndKill(t *testing.T) {
 		if n := c.n.Load(); n != 1 {
 			t.Fatalf("End ran %d times", n)
 		}
-		if len(readSidecarJSON(t, path)) != 0 {
-			t.Fatal("the pruned session's record is still there")
+		for deadline = time.Now().Add(3 * time.Second); len(readSidecarJSON(t, path)) != 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) { // the row goes first, its record a moment later
+				t.Fatal("the pruned session's record is still there")
+			}
 		}
 	})
 	t.Run("exit ends it at once, not at the retention's end", func(t *testing.T) {
@@ -677,6 +679,10 @@ func (b tripBoxes) ReleaseBox(string) { b.w.note("Boxes.ReleaseBox") }
 func (b tripBoxes) KillSession(_ context.Context, name, _ string) error {
 	b.w.note("Boxes.KillSession(%q)", name)
 	return nil
+}
+func (b tripBoxes) EndSession(_ context.Context, name, _ string) (bool, error) {
+	b.w.note("Boxes.EndSession(%q)", name)
+	return true, nil
 }
 func (b tripBoxes) Runtime() string { b.w.note("Boxes.Runtime"); return "runc" }
 

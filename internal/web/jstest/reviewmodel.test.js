@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  REVIEWED_KEY, reviewFp, reviewMarkFor, reviewedState, reviewedCount, nextChange, pasteGate, dirtyNotedNames, pasteBarState, saveReviewed, loadReviewed,
+  REVIEWED_KEY, reviewFp, reviewMarkFor, reviewedState, reviewedCount, nextChange, pasteGate, agentPromptGate, dirtyNotedNames, pasteBarState, saveReviewed, loadReviewed,
   reviewRows, reviewNeighbour, reviewFirstOpen, reviewLineOf, reviewChangePos, notesPendingByPath, swipeClip, onionOpacity,
 } = require("../static/reviewmodel.js");
 
@@ -192,6 +192,28 @@ test("pasteGate refuses a session with no agent prompt (#352): a plain shell wit
   // The bar carries the gate's sentence.
   const bar = pasteBarState({ session: { name: "sh", activity: "idle" }, term: term(true), connected: true, list: [{ id: "1", path: "/a.go", status: "pending" }], tabs: [] });
   assert.deepStrictEqual([bar.ok, bar.why], [false, "This session has no agent prompt"]);
+});
+
+test("agentPromptGate is pasteGate's rule without the words about notes", () => {
+  const s = (o) => Object.assign({ name: "api", activity: "idle", agent_prompt: true }, o);
+  assert.deepStrictEqual(agentPromptGate(s(), term(true)), { ok: true, busy: false, why: "" });
+  assert.deepStrictEqual(agentPromptGate(s({ activity: "waiting", need: "turn" }), term(true)), { ok: true, busy: false, why: "" });
+  assert.deepStrictEqual(agentPromptGate(s({ activity: "working" }), term(true)), { ok: false, busy: true, why: "api is working; wait until it finishes" });
+  assert.deepStrictEqual(agentPromptGate(s({ need: "ask" }), term(true)), { ok: false, busy: false, why: "api is waiting on you; answer it first" });
+  assert.deepStrictEqual(agentPromptGate(null, term(true)), { ok: false, busy: false, why: "Not connected" });
+  assert.deepStrictEqual(agentPromptGate(s({ agent_prompt: undefined }), term(true)), { ok: false, busy: false, why: "This session has no agent prompt" });
+  // The two agree on every state; only the working sentence differs.
+  for (const activity of ["idle", "working", "waiting", "detached", "done", "crashed", undefined]) {
+    for (const need of ["", undefined, "turn", "ask", "sso", "store_locked", "other"]) {
+      for (const agent_prompt of [true, false, undefined]) {
+        for (const t of [term(true), term(false), { term: {} }, {}, null]) {
+          const row = s({ activity, need, agent_prompt }), g = agentPromptGate(row, t), p = pasteGate(row, t);
+          assert.strictEqual(p.ok, g.ok);
+          assert.strictEqual(p.why, g.busy ? "api is working; notes wait here" : g.why);
+        }
+      }
+    }
+  }
 });
 
 const pn = (path, status) => ({ id: path + status, path, status });

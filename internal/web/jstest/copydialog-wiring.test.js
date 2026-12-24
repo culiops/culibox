@@ -727,7 +727,7 @@ function submitPage(o) {
   const box = {
     console, JSON, Object, Array, Date, Promise, encodeURIComponent, setInterval: () => 1, clearInterval() {},
     $: (id) => els[id] || null, log, store,
-    spawnBusy: false, spawnGateErr: "", spawnUnavailMsg: "", spawnPromptDraft: "", metaLoaded: true, boxRuntime: "runc",
+    spawnBusy: false, spawnGateErr: "", spawnUnavailMsg: "", spawnPromptKeep: () => true, metaLoaded: true, boxRuntime: "runc",
     boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", SPAWN_TRIED_KEY: "agent-box:spawnTried",
     profiles: [{ name: "claude" }, { name: "culilab-assets", clone_of: "/home/u/code/culilab-assets" }],
     localStorage: { setItem: (k, v) => { store[k] = v; }, getItem: (k) => store[k] || null, removeItem: (k) => { delete store[k]; } },

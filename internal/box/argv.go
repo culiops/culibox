@@ -239,7 +239,10 @@ func (m *Manager) execArgv(boxName, cwd, sessionID string, argv, env []string) [
 // to find the agent's live registry file; the box owns it, so the host treats it
 // as untrusted. Its write is best effort and silent: a missing directory, a
 // read-only mount or the /dev/null a refused id gets must not stop the agent.
-// Only shell builtins, so it works in a minimal image.
+// Only shell builtins, so it works in a minimal image. Then the process's start
+// time, best effort too, goes beside each (startFile): exec keeps it, and with it
+// EndSession can tell the agent from a later process with its pid. That runs in a
+// subshell, so nothing of it reaches the agent.
 //
 // In between it adds the folders of CULIBOX_TOOL_PATH (config.ToolPathEnv, set
 // by CuliBox alone) to the end of the PATH the image gave the box: after it, so
@@ -249,7 +252,9 @@ func (m *Manager) execArgv(boxName, cwd, sessionID string, argv, env []string) [
 // agent works in: an entry that is empty, not absolute or has a . or .. part is
 // skipped without a word, and at most 32 are taken (config.MaxToolPathEntries).
 // set -f keeps an entry such as /* from being expanded to file names.
-const inContainerWrap = `echo $$ > "$0"; { echo $$ > "$1"; } 2>/dev/null; shift
+const inContainerWrap = `echo $$ > "$0"; { echo $$ > "$1"; } 2>/dev/null
+(h=$1; read -r l < /proc/$$/stat; set -- ${l##*") "}; shift 19; echo "$1" > "$0.start"; [ -f "$h" ] && echo "$1" > "$h.start") 2>/dev/null
+shift
 if [ -n "${CULIBOX_TOOL_PATH-}" ]; then
 	set -f
 	IFS=:

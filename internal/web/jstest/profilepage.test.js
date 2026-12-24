@@ -992,6 +992,71 @@ test("a declined confirm deletes nothing, and a failed delete keeps the profile 
   assert.deepStrictEqual(texts(f.els["pfv-in"], "pfv-err"), ["Delete failed: boom"]);
 });
 
+// The saved list (savedlist.js) on the project page, with the list the test gives as GET /api/saved's answer.
+function savedPage(items, over) {
+  const t = page(Object.assign({ mobileActive: () => false, innerWidth: 1440 }, over));
+  const real = t.box.api;
+  t.savedGets = 0;
+  t.box.api = async (p, o) => {
+    if (p === "/api/saved") { t.savedGets++; if (items === null) throw new Error("no answer"); return { items: typeof items === "function" ? items() : items }; }
+    const got = await real(p, o);
+    return o && o.method === "DELETE" && t.warning ? { warning: t.warning } : got;
+  };
+  for (const f of ["shellnest.js", "shelldock.js", "reviewmodel.js", "savedmodel.js", "savedlist.js"]) t.run(fs.readFileSync(path.join(STATIC, f), "utf8"));
+  return t;
+}
+const savedItem = (id, project, more) => Object.assign({ id, kind: "prompt", name: "N" + id, project, text: "a b", rev: 1, starts: true, gone: false }, more);
+
+test("the Saved row is on every project's page, before Claude login, read on each show and painted in place", async () => {
+  let items = [savedItem("1", "aws-ops"), savedItem("2", "aws-ops", { kind: "command" }), savedItem("3", "")];
+  const t = savedPage(() => items);
+  await t.box.pfvShow("aws-ops");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepStrictEqual(labelNames(t.els["pfv-in"]).slice(-3), ["Saved", "Claude login", "More settings"]);
+  const row = blockOf(t, "saved"), btn = byText(row, "button", "Edit")[0];
+  assert.deepStrictEqual([texts(row, "pfv-main"), texts(row, "pfv-sub")], [["1 prompt, 1 command"], ["N1, N2"]]);
+  btn.focus();
+  items = [];
+  await t.box.svLoad();
+  assert.strictEqual(blockOf(t, "saved"), row, "not drawn again");
+  assert.deepStrictEqual([texts(row, "pfv-main"), btn.textContent], [["Nothing saved yet"], "Add"]);
+  assert.strictEqual(t.doc.activeElement, btn);
+  const n = t.savedGets;
+  await t.box.pfvShow("claude"); // defined in config.json: its items are not in that file
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(t.savedGets, n + 1);
+  assert.deepStrictEqual(texts(blockOf(t, "saved"), "pfv-main"), ["Nothing saved yet"]);
+});
+
+test("pfvDelete says how many saved items go with the project, and shows the server's warning when they could not be removed", async () => {
+  const goes = async (items, over) => { const t = savedPage(items, Object.assign({ confirmAnswer: false }, over)); await t.box.pfvShow("aws-ops"); await t.box.pfvDelete(); return /Its [^.]*\./.exec(t.box.asked[0].body); };
+  const three = ["1", "2", "3"].map((i) => savedItem(i, "aws-ops"));
+  assert.strictEqual((await goes([...three, savedItem("4", "")]))[0], "Its 3 saved prompts and commands go with it.");
+  assert.strictEqual(await goes([savedItem("4", "")]), null);
+  assert.strictEqual((await goes(null))[0], "Its saved prompts and commands go with it.");
+  assert.strictEqual(await goes(three, { profiles: PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { reverts: true }) : p)) }), null, "it goes back to config.json's");
+
+  const t = savedPage(three);
+  t.warning = "The project was deleted, but its items are still in the saved list.";
+  await t.box.pfvShow("aws-ops");
+  t.box.gone = "aws-ops";
+  await t.box.pfvDelete();
+  assert.strictEqual(t.run("pfvState").name, "infra-terraform");
+  assert.deepStrictEqual(t.box.toasts, [[t.warning, "error"]]);
+});
+
+test("pfvDelete asks about the project it was pressed on: one that was left while the count was read is not asked about", async () => {
+  let go;
+  const t = savedPage(() => []);
+  await t.box.pfvShow("aws-ops");
+  t.box.svGoesWith = () => new Promise((r) => { go = r; });
+  const done = t.box.pfvDelete();
+  await t.box.pfvShow("runbook-host");
+  go(0);
+  await done;
+  assert.deepStrictEqual([t.box.asked, t.calls.filter((c) => c.startsWith("DELETE"))], [[], []]);
+});
+
 test("the menu's Delete… runs pfvDelete", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");

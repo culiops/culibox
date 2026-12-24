@@ -2,7 +2,7 @@ package session
 
 import "bytes"
 
-// attachPreamble is the alternate-screen switch `abduco -a` writes as the very
+// attachPreamble is the alternate-screen switch an abduco client writes as the very
 // first bytes of an attach stream. It is abduco's, not the agent's: it leaves
 // every session in xterm.js's alternate buffer, which has no scrollback — and a
 // buffer with no scrollback makes xterm translate the mouse wheel into cursor

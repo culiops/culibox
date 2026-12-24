@@ -90,6 +90,8 @@
         </div>
         <div id="limits-mobile" hidden></div>
         <ul id="sessions"><li class="empty">Loading…</li></ul>
+        <!-- Desktop only (pastpage.js shows it): opens the Past sessions page. -->
+        <button id="side-past" type="button" hidden><svg data-uicon="message-square" width="14" height="14" aria-hidden="true"></svg>Past sessions</button>
         <div id="spawn-row-mobile">
           <button id="spawn-go-mobile" type="button" class="btn pri">+ New session</button>
           <button id="desk-go-mobile" type="button" class="btn" hidden>Desk</button>
@@ -287,6 +289,8 @@
       <div id="spawn-plist" role="group" aria-label="Projects and templates"></div>
       <form id="spawn">
         <div class="dlg-err span2" id="spawn-err" role="alert"></div>
+        <!-- Desktop (spawnresume.js): the past conversation this form continues, and why it asks. -->
+        <div class="span2" id="spawn-resume" tabindex="-1" hidden></div>
         <div id="spawn-agent-row">
           <label for="agent">Start from</label>
           <div class="seg" id="agent-seg" data-value="" role="group" aria-label="Start from" hidden></div>
@@ -808,6 +812,23 @@
     </div>
   </dialog>
 
+  <!-- Saved prompts and commands (desktop only; savedlist.js fills it): the list, or its form. The close button asks first when text would be lost. -->
+  <dialog id="saved-modal" aria-labelledby="saved-title">
+    <div class="dhd">
+      <span class="grow" id="saved-title" tabindex="-1">Saved prompts and commands</span>
+      <button type="button" class="btn gh" id="saved-x" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
+    </div>
+    <div class="dbd pad">
+      <div id="saved-list"></div>
+      <div id="saved-form" hidden></div>
+    </div>
+    <div class="dft" id="saved-foot" hidden>
+      <span class="grow"></span>
+      <button type="button" class="btn" id="saved-cancel">Cancel</button>
+      <button type="button" class="btn pri" id="saved-go">Save</button>
+    </div>
+  </dialog>
+
   <!-- Turn on an app, or confirm it again (apps phase 1, F3; pfv-appsenable.js draws the body from the server's preview). -->
   <dialog id="app-enable-modal" aria-labelledby="appen-title">
     <div class="dhd">
@@ -995,6 +1016,19 @@
     <div id="camehome-body"></div>
   </dialog>
 
+  <!-- Desktop only (pagehost.js; pastpage.js fills it): the conversations whose session is gone, each with its way back. -->
+  <dialog id="past-page" aria-labelledby="past-title">
+    <div class="page-head">
+      <div class="page-head-text"><h1 class="page-title" id="past-title">Past sessions</h1>
+        <p class="page-desc">Conversations you closed. Resume continues one where it was.</p>
+        <span class="sr-only" id="past-say" role="status"></span></div>
+      <div class="page-actions"><input class="input" id="past-q" type="search" placeholder="Find by title, message, folder" aria-label="Find by title, message, folder" autocomplete="off" spellcheck="false">
+        <select class="input" id="past-project" aria-label="Project"><option value="">All projects</option></select>
+        <button class="btn btn-ghost page-esc" type="button" data-close="past-page" aria-label="Close (Esc)" title="Close (Esc)"><span class="kbd-hint">Esc</span><svg data-uicon="x" width="12" height="12" aria-hidden="true"></svg></button></div>
+    </div>
+    <div id="past-body"></div>
+  </dialog>
+
   <!-- An app's runs (apps phase 1, F4; apprun.js fills it): its history, and one run with its step map, what it really did next to what
        the app declares, and its report. A page of pagehost.js on the desktop; on the phone a modal over the project editor. Esc ✕ is a
        [data-close] button, which initDialogs wires; Back to the app goes to the app's card. -->
@@ -1174,6 +1208,8 @@
   <script src="/editorfollow.js"></script>
   <script src="/notesmodel.js"></script>
   <script src="/reviewmodel.js"></script>
+  <script src="/savedmodel.js"></script>
+  <script src="/savedtype.js"></script>
   <script src="/editorreview.js"></script>
   <script src="/editornotes.js"></script>
   <script src="/editorblame.js"></script>
@@ -1188,12 +1224,18 @@
   <script src="/dockwatch.js"></script>
   <script src="/spawnpreview.js"></script>
   <script src="/spawnopts.js"></script>
+  <script src="/spawnresume.js"></script>
   <script src="/handbackmodel.js"></script>
   <script src="/workhome.js"></script>
   <script src="/profileview.js"></script>
   <script src="/camehome.js"></script>
   <script src="/keptview.js"></script>
   <script src="/camehomepage.js"></script>
+  <script src="/pastmodel.js"></script>
+  <script src="/pastpage.js"></script>
+  <script src="/savedlist.js"></script>
+  <script src="/savedspawn.js"></script>
+  <script src="/savedmenu.js"></script>
   <script src="/profileedit.js"></script>
   <script src="/profilepage.js"></script>
   <script src="/pfv-workspace.js"></script>

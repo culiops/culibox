@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 )
 
 // Operator control actions: restart an exited session, interrupt a running
@@ -41,37 +42,84 @@ var (
 	// while its parent is stopped too: a shell reopened alone would run with no
 	// parent to attach to (or, worse, under whatever later takes the old id).
 	ErrParentStopped = errors.New("this shell comes back with its parent session: restart the parent")
+	// ErrResumeGone refuses a start that must resume (resumePlan.Must) when the
+	// conversation cannot be found where the agent would read it. The log has the
+	// folder and the cause (resumeGone).
+	ErrResumeGone = errors.New("CuliBox could not find this conversation where the agent would read it, so no agent was started.")
 )
 
-// resumeFor is the conversation a restart continues: a claude with a known id,
-// on the host or in a box that is not exclusive. An exclusive (elevate-bound)
-// box's key includes the session id, so a restart lands in a new box and the
-// conversation is not there; codex has no equivalent. Both restart fresh. For a
-// boxed claude this only says resume may be tried: spawn still checks that the
-// transcript is in the target box before the flag is passed.
-func resumeFor(runtime, bin, sid string, exclusive bool) string {
-	if runtime != config.RuntimeHost && (runtime != config.RuntimeBox || exclusive) {
-		return ""
-	}
-	if !isClaudeBin(bin) || !sessionIDRe.MatchString(sid) {
+// resumeFor is the conversation a restart continues, or "" for a fresh start: an
+// agent that resumes by id, with a known id. An exclusive (elevate-bound) session
+// restarts in a new box, which still mounts the project's one conversations
+// folder (#330). It gets the conversation and never a write window: a window
+// belongs to the id of the session it was granted to. For a boxed session this
+// only says resume may be tried: spawn still checks that the transcript is in the
+// target box before the flag is passed.
+func resumeFor(bin, sid string) string {
+	if !resumesConversation(bin) || !sessionIDRe.MatchString(sid) {
 		return ""
 	}
 	return sid
 }
 
-// dropResume is argv without the first adjacent `--resume <sid>` pair that comes
-// before any "--" token (what follows "--" is the prompt, never a flag). The
+// restartResume is the conversation Restart asks for: resumeFor, and only when
+// the program it will start can continue one too. A restart runs what the
+// project runs now, which an edit since may have changed; the launcher refuses
+// a conversation for a program that has none. A project that is unknown (deleted,
+// or not registered yet) leaves the answer to the program the session had. m.mu
+// is held, as for ResolveBins.
+func (m *Manager) restartResume(agent, bin, sid string) string {
+	sid = resumeFor(bin, sid)
+	if sid == "" {
+		return ""
+	}
+	if br, ok := m.launcher.(BinResolver); ok {
+		if now, err := br.BinFor(launcher.SpawnSpec{Agent: agent}); err == nil {
+			return resumeFor(now, sid)
+		}
+	}
+	return sid
+}
+
+// resumePlan is what a start demands of the conversation in spec.Resume. The
+// zero value demands nothing: every caller of Spawn has it, so no request can
+// ask for or switch off a demand.
+type resumePlan struct {
+	// Must: no transcript, no start (ErrResumeGone). Without it a box starts a
+	// new conversation instead (resumeSkippedNote), and Host starts all the same:
+	// its agent says itself that the conversation is gone.
+	Must bool
+	// Expect is what the person saw the conversation could reach: a start that
+	// reaches anything else is refused (ErrResumeChanged). nil: nobody compared.
+	Expect *LaunchFacts
+	// Reported: a boxed agent named the conversation, and no person picked it. The
+	// start goes on with it, but the host does not vouch for it (Session.givenID).
+	Reported bool
+	// From is the place of a conversation a person picked in the list of past ones
+	// (ResumePast): the start writes a row that says so.
+	From pastsessions.Place
+	// Unseen: nobody ever saw a transcript of the conversation. With none in the
+	// folder the agent will read either, a Host start begins a new one.
+	Unseen bool
+}
+
+// demands reports whether a person picked the conversation to resume: such a
+// start keeps to what they were shown, or does not happen.
+func (p resumePlan) demands() bool { return p.Must || p.Expect != nil }
+
+// dropResume is argv with instead's flags in place of the first adjacent
+// `--resume <sid>` pair that comes before any "--" token (what follows "--" is the
+// prompt, never a flag). instead is asked with the arguments that are left. The
 // result is always a fresh slice; the input is not touched. ok is false, and the
 // result an unchanged copy, when there was no such pair.
-func dropResume(argv []string, sid string) ([]string, bool) {
+func dropResume(argv []string, sid string, instead func(args []string) []string) ([]string, bool) {
 	for i := 0; i+1 < len(argv); i++ {
 		if argv[i] == "--" {
 			break
 		}
 		if argv[i] == "--resume" && argv[i+1] == sid {
-			out := make([]string, 0, len(argv)-2)
-			out = append(out, argv[:i]...)
-			return append(out, argv[i+2:]...), true
+			rest := slices.Concat(argv[:i], argv[i+2:])
+			return slices.Insert(rest, i, instead(rest[1:])...), true
 		}
 	}
 	return slices.Clone(argv), false
@@ -82,7 +130,7 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 
 // Restart replaces an exited session (still in retention) with a new one
 // spawned from the same profile, cwd, runtime, options and name — resuming the
-// same conversation where resumeFor allows — then drops the old one from the
+// same conversation where restartResume allows — then drops the old one from the
 // list. Replies start at the profile default, never inherited: an opt-in was
 // given to that run.
 //
@@ -99,12 +147,24 @@ func (m *Manager) Restart(id, actor string) (*Session, error) {
 	return m.restart(id, "", actor)
 }
 
+// restartPick is a Restart that a person asked for by picking a past conversation:
+// it goes on with conversation id under plan, or not at all, and replies are as
+// they were in it.
+type restartPick struct {
+	id      string
+	plan    resumePlan
+	replies *bool
+}
+
+// errRowMoved refuses a restartPick whose row goes on with another conversation.
+var errRowMoved = errors.New("session: the row is on another conversation")
+
 // restart is Restart; a non-empty parentOverride replaces the session's
 // ParentID in the new session's spec (a shell coming back under its restarted
 // parent) and lifts the ErrParentStopped refusal, which only guards a shell
 // restarted by itself.
 func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
-	ns, _, err := m.restartCounted(id, parentOverride, actor)
+	ns, _, err := m.restartCounted(id, parentOverride, actor, nil)
 	return ns, err
 }
 
@@ -113,7 +173,8 @@ func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
 type carried struct{ reopened, failed int }
 
 // restartCounted is restart, also answering for the stopped shells it brought back.
-func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, carried, error) {
+// pick is nil for a plain Restart.
+func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restartPick) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
@@ -144,8 +205,8 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
-	name, sid := s.name, s.claudeSessionID
-	wasStopped, parent := s.stopped, s.ParentID
+	name, sid, nameAuto := s.name, s.lastConversationLocked(), !s.nameGiven
+	parent := s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
 	} else if unlink {
@@ -154,7 +215,6 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		// (handbackEligible skips any session that has a parent).
 		parent = ""
 	}
-	oldIDs, oldComplete := slices.Clone(s.claudeSessionIDs), s.costComplete
 	s.mu.Unlock()
 
 	// Always explicit: "" would fall back to the profile's CURRENT account, and
@@ -188,9 +248,23 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 			ownActor = s.hostOwnActor
 		}
 	}
-	ns, err := m.Spawn(launcher.SpawnSpec{
-		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resumeFor(s.Runtime, bin, sid, s.Exclusive), ParentID: parent, Clone: clone,
+	m.mu.Lock()
+	resume := m.restartResume(s.Agent, bin, sid)
+	m.mu.Unlock()
+	plan := resumePlan{Reported: resume != "" && !s.vouched(resume), Unseen: m.unseen(s, resume)}
+	var replies *bool // nil: the project's default
+	if pick != nil {
+		if !strings.EqualFold(resume, pick.id) || !s.vouched(resume) {
+			s.mu.Lock()
+			s.restarting = false
+			s.mu.Unlock()
+			return nil, carried{}, errRowMoved
+		}
+		plan, replies = pick.plan, pick.replies
+	}
+	ns, err := m.spawnResume(launcher.SpawnSpec{
+		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
+		Resume: resume, ParentID: parent, Clone: clone, Replyable: replies,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
@@ -207,13 +281,22 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
-	})
+	}, plan)
 	if err != nil {
 		s.mu.Lock()
 		s.restarting = false
 		s.mu.Unlock()
 		return nil, carried{}, err
 	}
+	return ns, m.replaceRow(s, ns, actor), nil
+}
+
+// replaceRow ends the row of ended session s, whose conversation ns goes on with.
+func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
+	s.mu.Lock()
+	oldIDs, oldComplete, wasStopped := slices.Clone(s.claudeSessionIDs), s.costComplete, s.stopped
+	mayRun := s.Runtime == config.RuntimeBox && s.agentKind && !s.agentGone
+	s.mu.Unlock()
 	// The replacement is a new session that resumes the old conversation: its
 	// cost is everything the old one spent plus its own.
 	ns.inheritConversations(oldIDs, oldComplete)
@@ -223,24 +306,28 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 	// record (stopped or ended) next to its replacement, and reopening it would
 	// run a second agent on the same conversation. The in-memory row stays until
 	// removeSession: a shell stays blocked until its parent's replacement exists.
+	// The record of an agent that may still run in its box stays, as one that never
+	// comes back as a row: removeSession decides about it.
 	m.mu.Lock()
 	sc := m.sidecar
 	m.mu.Unlock()
-	if sc != nil {
-		sc.remove(id)
+	switch {
+	case sc != nil && mayRun:
+		sc.setLeft(s.ID, false)
+	case sc != nil:
+		sc.remove(s.ID)
 	}
-	var kids carried
 	if wasStopped {
-		kids = m.carryShellsTo(id, ns.ID, actor)
+		kids = m.carryShellsTo(s.ID, ns.ID, actor)
 	}
 	m.mu.Lock()
 	backend := m.backend
 	m.mu.Unlock()
 	if backend != nil {
-		_ = backend.Kill(id) // idempotent: the pidfile + socket of an agent that already exited
+		_ = backend.Kill(s.ID) // idempotent: the pidfile + socket of an agent that already exited
 	}
-	m.removeSession(id, s)
-	return ns, kids, nil
+	m.removeSession(s.ID, s)
+	return kids
 }
 
 // restartBlockedLocked is ErrParentStopped's text when s is a stopped shell

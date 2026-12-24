@@ -162,7 +162,7 @@ func (m *Manager) reopenOne(it reopenItem) {
 		m.reopenSkip(it)
 		return
 	}
-	_, kids, err := m.restartCounted(it.id, "", it.actor)
+	_, kids, err := m.restartCounted(it.id, "", it.actor, nil)
 	if err == nil {
 		// The old row is gone; its flags went with it.
 		m.reopenCount(func(st *ReopenStatus) {

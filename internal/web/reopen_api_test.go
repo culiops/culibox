@@ -138,7 +138,7 @@ func TestSessionsListReopenErrorIsDisplaySafe(t *testing.T) {
 func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 	for _, err := range []error{
 		launcher.ErrStoreLocked, launcher.ErrUnknownAgent, launcher.ErrBinNotFound, launcher.ErrProfilesNewer,
-		launcher.ErrAccountNoToken, session.ErrSpawnAudit,
+		launcher.ErrAccountNoToken, session.ErrSpawnAudit, &session.OpenError{}, session.ErrConversationBusy,
 	} {
 		rec := httptest.NewRecorder()
 		writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("ctx: %w", err))
@@ -148,6 +148,44 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 		}
 		if got := spawnErrText(fmt.Errorf("ctx: %w", err)); got != body["error"] {
 			t.Errorf("%v: row text %q, HTTP message %q", err, got, body["error"])
+		}
+	}
+}
+
+// A Restart of a conversation an agent is on already says so, and where when
+// CuliBox knows.
+func TestRestartOfAnOpenConversation(t *testing.T) {
+	const (
+		here     = "This conversation is open in another CuliBox session. End it there, then try again."
+		other    = "This conversation is open in another window or terminal. End it there, then try again."
+		busy     = "This conversation is being started already. Wait a moment, then try again."
+		left     = "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then resume it from Past sessions."
+		leftGone = "CuliBox cannot tell whether the last agent of this conversation still runs in its box. Try again in a moment. If this stays, end the other sessions in that box: it stops when it is not used."
+	)
+	for _, c := range []struct {
+		err             error
+		text, code, sid string
+	}{
+		{&session.OpenError{SessionID: "claude-7"}, here, "conversation_open", "claude-7"},
+		{&session.OpenError{}, other, "conversation_open", ""},
+		{&session.OpenError{SessionID: "claude-7", Left: true}, left, "agent_left", "claude-7"},
+		{&session.OpenError{Left: true}, leftGone, "agent_left", ""},
+		{session.ErrConversationBusy, busy, "conversation_busy", ""},
+	} {
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, cookieReq(), nil, "claude", "", c.err)
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		sid, _ := body["session_id"].(string)
+		if rec.Code != http.StatusConflict || body["error"] != c.text || body["code"] != c.code || sid != c.sid || body["next"] != nil {
+			t.Errorf("%v: %d %v", c.err, rec.Code, body)
+		}
+		// The row of a failed Reopen all says the same and names the session too.
+		row := withReopenText(session.Info{ReopenErr: fmt.Errorf("ctx: %w", c.err)})
+		if row.ReopenError != c.text || row.ReopenSessionID != map[bool]string{true: c.sid}[c.code == "conversation_open"] {
+			t.Errorf("%v: row %q in %q", c.err, row.ReopenError, row.ReopenSessionID)
 		}
 	}
 }

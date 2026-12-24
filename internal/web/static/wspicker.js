@@ -127,9 +127,12 @@ function wsCheckBlock(check, tier) {
 //   o.check  the /api/workspace/check answer (null: none yet, or it failed); o.on: whether its line applies (not on the clone card)
 //   o.local  the page's own reason for the folder in the field ("" for none), known before and without the server's answer
 //   o.tier, o.home, o.cwd: the tier on screen, the home folder, the folder in the field
+//   o.locked  a past conversation's folder: no other can be picked, and a resume adds no root, so neither is spoken of
+//   o.copy  the start line on screen names a private copy: the box gets that copy, so why this folder cannot be mounted says nothing
 // A folder the box VM does not share is not that error: its step is the Share button, so it stays amber with it.
 function wsFolderLine(o) {
-  const c = o.check && typeof o.check === "object" ? o.check : null;
+  const asked = o.check && typeof o.check === "object" ? o.check : null;
+  const c = asked && o.locked ? Object.assign({}, asked, { would_add: false, refused: "" }) : asked;
   const line = wsCheckLine(o.on ? c : null, o.tier);
   const local = String(o.local || "").trim();
   if (line.kind === "error" || (o.tier !== "box" && local === "")) return line;
@@ -143,11 +146,12 @@ function wsFolderLine(o) {
   if (!(o.on && boxBad) && local === "") return line;
   const bare = (p) => String(p || "").replace(/\/+$/, "");
   const at = o.on && boxBad ? c.path : o.cwd;
+  if (o.copy && !o.on && !(o.home && bare(at) === bare(o.home))) return line;
   if (o.home && bare(at) === bare(o.home)) {
-    return { kind: "error", text: "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets. Pick a project folder.", share: false };
+    return { kind: "error", text: "Your whole home folder cannot go in a box: it holds ~/.ssh and your secrets." + (o.locked ? "" : " Pick a project folder."), share: false };
   }
   const why = (o.on && boxBad ? String(c.box.reason || "").trim() || local : local).replace(/\.$/, "");
-  return { kind: "error", text: "This folder cannot go in a box" + (why ? ": " + why : "") + ". Pick another folder.", share: false };
+  return { kind: "error", text: "This folder cannot go in a box" + (why ? ": " + why : "") + "." + (o.locked ? "" : " Pick another folder."), share: false };
 }
 // wsShownPath: how a row shows a folder's path (#343 slice 4): "~/rest" under home, otherwise the absolute path. Home itself is
 // spelled out, under its "~ (home)" name. A sibling sharing home's prefix (/home/meX) is not under it.
@@ -297,6 +301,9 @@ function createWsPicker(opts) {
   const renderIdle = (rows) => render(rows, footText(), "wsp-foot");
   const note = (text, idle) => onNote(text || "", idle === true);
   const idleNote = (count) => note(typeof o.idleText === "function" ? o.idleText(count) : spawnWsIdleNote(count), true);
+
+  // o.locked(): the field shows a folder that must not change (set() still writes it): no list, no key, no late answer moves it.
+  const locked = () => typeof o.locked === "function" && o.locked() === true;
 
   function value() { return cwd; }
   // set is the ONE place that writes the canonical value and the field's displayed text together (a
@@ -453,6 +460,7 @@ function createWsPicker(opts) {
   // open: what focusing or clicking the field does, derived from the text that is in there RIGHT NOW
   // (pickerReopenMode), so the list and the text never describe different searches.
   function open() {
+    if (locked()) return;
     const mode = pickerReopenMode(input.value, !list.hidden);
     if (mode === "empty") {
       const was = list.hidden;
@@ -551,6 +559,10 @@ function createWsPicker(opts) {
   }
 
   function onKeydown(e) {
+    if (locked()) {
+      if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); // as below: Enter here submits nothing
+      return;
+    }
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); return; }
     if (e.key === "ArrowUp") { e.preventDefault(); move(-1); return; }
     if (e.key === "Escape") {
@@ -601,11 +613,11 @@ function createWsPicker(opts) {
       showToast("Could not reach the server", { error: true });
       return;
     }
-    if (gone) return;
+    if (gone || locked()) return;
     if (res.ok) {
       let data = null;
       try { data = await res.json(); } catch (_) {}
-      if (gone) return;
+      if (gone || locked()) return;
       close();
       set((data && data.path) || path);
       idleNote(rootCount(idleRows()));
@@ -674,6 +686,7 @@ function createWsPicker(opts) {
   }
 
   on(input, "input", () => {
+    if (locked()) return;
     // A typed absolute path is a valid folder candidate immediately: no pick or Enter required, exactly
     // like the old #cwd-custom field it replaces. A fuzzy query is NOT: a live search string must never
     // itself become the folder, so the value is left at whatever was last resolved or picked.

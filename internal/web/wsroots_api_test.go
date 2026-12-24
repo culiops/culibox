@@ -850,3 +850,27 @@ func TestMainRepoOnlyToTheBrowser(t *testing.T) {
 		}
 	}
 }
+
+// SessionFolder says of a folder what the check of New session says.
+func TestSessionFolder(t *testing.T) {
+	g := newRootsAPIRig(t)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(outside, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		g.home: true, outside: true, file: false, filepath.Join(outside, "gone"): false,
+		"/etc": false, g.dir: false, "rel": false, "": false, "/a\x00b": false,
+	} {
+		if got := g.s.SessionFolder(path); got != want {
+			t.Errorf("%q: %v, want %v", path, got, want)
+		}
+	}
+	if (&Server{Home: g.home}).SessionFolder(g.home) {
+		t.Error("a server without folders to check takes one")
+	}
+}

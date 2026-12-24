@@ -124,14 +124,16 @@ function lineWorld(state) {
   const wsp = fs.readFileSync(path.join(STATIC, "wspicker.js"), "utf8");
   const box = world([
     ["app.js", "spawnWsCheckOn"], ["app.js", "spawnWsCheckBlock"], ["app.js", "setSpawnWsCheck"], ["app.js", "paintSpawnWsCheck"], ["app.js", "spawnFolderLine"],
+    ["desk.js", "dkNoticeKind"], ["desk.js", "dkFolderToMake"],
   ], Object.assign({
+    dkDesk: null, dkText: (v) => (typeof v === "string" ? v.trim() : ""),
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
     drawerDesktop: () => true,
     renderTierPick: () => {}, paintRuntimeWarn: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
-    spawnLocalRefusal: () => null, getCwd: () => "/srv/x", window: { HOME_DIR: "/home/u" },
+    spawnLocalRefusal: () => null, tierStartLineShown: () => "", getCwd: () => "/srv/x", window: { HOME_DIR: "/home/u" },
     syncSpawnGate: () => calls.push("gate"),
     spawnShareDraftSave: () => calls.push("draft"), // the form is kept before the dialog closes (#387)
     closeDialog: (id) => calls.push(["close", id]),
@@ -202,6 +204,42 @@ test("a folder a box cannot take is one red line under Folder, and Start waits w
   own.box.setSpawnWsCheck(null);
   assert.deepStrictEqual([own.el.className, text(own.el)], ["spawn-ws-check ck-error", says]);
   assert.strictEqual(own.box.spawnWsCheckBlock(), "", "what blocks Start did not change");
+});
+
+// DEV verify 2026-12-23: the start line said "Starting uses the project x (its private copy)" under a red "This folder cannot go in a box".
+// The box gets the copy, never the folder in the field, so the folder's own refusal is not about this start.
+test("a start that runs a private copy is not refused for the folder it is copied from", () => {
+  const local = () => ({ reason: "it is CuliBox's config directory (/srv/x)" });
+  const git = chk({ git_repo: true, box: { ok: false, reason: "it is CuliBox's config directory (/srv/x)", code: "unboxable" } });
+  const clone = { spawnWhere: () => ({ runtime: "box", clone: true }), spawnLocalRefusal: local };
+  const t = lineWorld(Object.assign({ tierStartLineShown: () => "Starting uses the project x (its private copy)." }, clone));
+  t.box.setSpawnWsCheck(git);
+  assert.strictEqual(t.el.hidden, true, "nothing red under Folder: " + text(t.el));
+  // No plan on screen: the refusal stays. So it does for the home folder, and for a folder the box VM cannot see.
+  const none = lineWorld(clone);
+  none.box.setSpawnWsCheck(git);
+  assert.strictEqual(none.el.className, "spawn-ws-check ck-error");
+  const home = lineWorld(Object.assign({ tierStartLineShown: () => "Starting makes the project x." }, clone, { getCwd: () => "/home/u" }));
+  home.box.setSpawnWsCheck(chk({ path: "/home/u", git_repo: true, box: { ok: false, reason: "r", code: "unboxable" } }));
+  assert.strictEqual(home.el.className, "spawn-ws-check ck-error");
+  const unseen = lineWorld(Object.assign({ tierStartLineShown: () => "Starting makes the project x." }, clone));
+  unseen.box.setSpawnWsCheck(chk({ vm_shared: false, git_repo: true, box: { ok: false, reason: "not shared", code: "not_shared" } }));
+  assert.strictEqual(unseen.el.className, "spawn-ws-check ck-warn");
+});
+
+// Start on a Desk not made yet opens the Create Desk notice (dkNoticeKind "create"): its missing folder is not an error.
+test("a Desk folder CuliBox has not made yet draws no line; any other missing folder still does", () => {
+  const says = (dkDesk, over) => {
+    const t = lineWorld({ dkDesk });
+    t.box.setSpawnWsCheck(chk(Object.assign({ path: "/home/u/culibox-1", exists: false, is_dir: false, would_add: false }, over)));
+    return text(t.el);
+  };
+  const missing = "No such file or directory: /home/u/culibox-1";
+  assert.strictEqual(says({ state: "absent", path: "/home/u/culibox-1" }), "");
+  assert.strictEqual(says({ state: "absent", path: "/home/u/culibox-2" }), missing);
+  assert.strictEqual(says({ state: "ours", path: "/home/u/culibox-1" }), missing, "made once, then deleted");
+  assert.strictEqual(says({ state: "absent", path: "" }, { path: "" }), "No such file or directory: ");
+  assert.strictEqual(says(null), missing);
 });
 
 // #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens

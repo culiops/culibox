@@ -1340,3 +1340,51 @@ func (l storeLauncher) AccountFor(spec launcher.SpawnSpec) (account.Resolved, er
 	}
 	return l.st.Resolve(name)
 }
+
+// A session that ended before its agent reported anything has its chat under the
+// id CuliBox gave it, and that one moves along.
+func TestUnreportedHostChatMovesFirst(t *testing.T) {
+	fx := newPersonalFx(t)
+	old, p := fx.host(t, realDir(t), "aaaa-1")
+	other, copied := fx.host(t, realDir(t), "aaaa-1") // ended too, on the same one
+	if err := os.Remove(copied); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Session{old, other} {
+		setSID(s, "")
+		s.claudeSessionIDs, s.givenID = nil, "aaaa-1"
+	}
+	old.mu.Lock()
+	old.restarting = true
+	old.mu.Unlock()
+	if u, err := fx.m.ChatsInUse(fx.old); err != nil || !u.IDs["aaaa-1"] {
+		t.Errorf("a chat that is being restarted is not in use: %+v %v", u, err)
+	}
+	old.mu.Lock()
+	old.restarting = false
+	old.mu.Unlock()
+	fx.combined = true
+	calls := 0
+	fx.moveNow = func(_ context.Context, sid string) error { calls++; fx.move(t, p); return nil }
+	ns, err := fx.m.Restart(old.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || fx.l.last().Resume != "aaaa-1" || ns.ConfigDir != "" || other.ConfigDir != "" {
+		t.Fatalf("moves %d, resume %q, ConfigDir %q and %q", calls, fx.l.last().Resume, ns.ConfigDir, other.ConfigDir)
+	}
+}
+
+// The same for a box chat that came over although not every one did.
+func TestUnreportedBoxChatIsFollowed(t *testing.T) {
+	fx := newPersonalFx(t)
+	cwd := realDir(t)
+	s := fx.boxed(t, cwd, account.Default)
+	s.givenID = "aaaa-1"
+	from, to := s.transcriptKey, fx.boxes.ConversationsKeyFor(cwd, account.BoxAccount, "claude")
+	fx.convTx(t, cwd, account.BoxAccount, "aaaa-1")
+	fx.m.rekeyEnded(fx.data, from, to, "", false)
+	if s.transcriptKey != to {
+		t.Fatalf("key %q, its chat is in %q", s.transcriptKey, to)
+	}
+}

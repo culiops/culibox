@@ -167,4 +167,4 @@ function find(root, pred, out) {
   return got;
 }
 
-module.exports = { chPage, settle, PNode };
+module.exports = { chPage, settle, PNode, parse, find };

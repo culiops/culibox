@@ -1,8 +1,9 @@
 "use strict";
 
 // Command palette. Sessions and commands are filtered locally from state the app
-// already polls; files come from /api/fs/search. Loaded before app.js, so this
-// file only DEFINES things: initPalette() is called from app.js boot.
+// already polls; files come from /api/fs/search, past sessions from
+// /api/past-sessions. Loaded before app.js, so this file only DEFINES things:
+// initPalette() is called from app.js boot.
 
 const PAL_DEBOUNCE_MS = 150;
 // Deadline as well as the supersede-abort: this page's fetches can wedge behind
@@ -10,6 +11,8 @@ const PAL_DEBOUNCE_MS = 150;
 // and a palette that hangs forever on stale results is worse than one that says
 // the search is unavailable.
 const PAL_FETCH_MS = 4000;
+const PAL_PAST_MIN = 2; // characters typed before past sessions are asked for
+const PAL_PAST_ROWS = 5;
 
 let palItems = [];
 let palSel = 0;
@@ -17,6 +20,12 @@ let palOrder = null; // the empty query's session order, fixed when the palette 
 let palSeq = 0;   // guards against an older file response overwriting a newer one
 let palTimer = null;
 let palAbort = null;
+let palPastAbort = null; // the past sessions' own request: neither search waits for the other
+let palPast = [];        // the past sessions' rows for what is typed now
+let palSaved = [];       // the saved items' rows for what is typed now (savedmenu.js svPaletteRows)
+let palFront = null;     // the session that was in front when the palette opened: the one a saved item is typed into, whatever happens meanwhile
+let palPastPart = false; // the server had not read them all
+let palNote = "";        // the note under the list, without that
 // Parallel to palItems: the actual <li> DOM node rendered for each row, in the
 // same order. palSelect and palRender read/write selection through this array
 // rather than `ul.children[i]` — the <ul> also holds non-selectable heading
@@ -43,10 +52,12 @@ function openPalette() {
   if (!d || d.open) return;
   const inp = document.getElementById("pal-input");
   inp.value = "";
+  palFront = palFocusedSession();
   d.showModal();
   inp.focus();
   palOrderFix();
   palRefresh();
+  if (!palMobile() && typeof svLoad === "function") svLoad().then(palSavedPaint);
 }
 
 function closePalette() {
@@ -104,11 +115,13 @@ function palReg() {
 }
 
 // palModHint: what ⌘↵ / Ctrl+↵ does on the selected row. A session opens in a
-// new pane; a file keeps inserting its path (the shipped behaviour).
-function palModHint(kind, mac) {
+// new pane; a file keeps inserting its path (the shipped behaviour); a saved prompt
+// that would be typed starts a new session instead (startsNew).
+function palModHint(kind, mac, startsNew) {
   const k = palReg().shortcutHint("palette.insert", mac);
   if (kind === "session") return k + " open in new pane";
   if (kind === "file") return k + " insert path";
+  if (kind === "saved" && startsNew) return k + " start a new session";
   return "";
 }
 
@@ -119,7 +132,7 @@ function palPaintModHint() {
   const sep = document.getElementById("pal-mod-sep");
   if (!hint) return;
   const it = palItems[palSel];
-  hint.textContent = it ? palModHint(it.kind, IS_MAC) : "";
+  hint.textContent = it ? palModHint(it.kind, IS_MAC, it.types && !!it.runNew) : "";
   hint.hidden = hint.textContent === "";
   if (sep) sep.hidden = hint.hidden;
 }
@@ -132,6 +145,7 @@ function palPaintModHint() {
 // throw escape as an unhandled rejection instead of reaching the toast.
 async function runItem(item) {
   if (!item) return;
+  if (item.kind === "saved" && !palSavedReady(item)) return;
   closePalette();
   try { await Promise.resolve(item.run()); }
   catch (e) {
@@ -295,11 +309,12 @@ function paletteDeskCommand(m, run) {
 // server has them (`flags` mirrors /api/meta's audit/analytics, as their
 // sidebar links do). Mobile keeps exactly the two v0.4.0 Settings entries.
 // flags.camehome: some project has a private copy.
-// h = { audit(), analytics(), camehome(), settings(tab) }; the tab ids are the panel ids.
+// h = { past(), audit(), analytics(), camehome(), settings(tab) }; the tab ids are the panel ids.
 function palettePageCommands(desktop, flags, h) {
   const settings = (label, tab) => ({ kind: "settings", label: "Settings · " + label, hint: "", run: () => h.settings(tab) });
   if (!desktop) return [settings("Projects", "manage"), settings("Font sizes", "settings")];
   const out = [];
+  out.push({ kind: "view", label: "Past sessions", hint: "", run: () => h.past() });
   if (flags && flags.camehome) out.push({ kind: "view", label: "Came home", hint: "", run: () => h.camehome() });
   if (flags && flags.audit) out.push({ kind: "view", label: "Audit", hint: "", run: () => h.audit() });
   if (flags && flags.analytics) out.push({ kind: "view", label: "Analytics", hint: "", run: () => h.analytics() });
@@ -353,7 +368,7 @@ function paletteCommands(mac) {
     const linkShown = (id) => { const b = document.getElementById(id); return !!b && !b.hidden; };
     cmds.push(...palettePageCommands(deskPages, { audit: linkShown("side-audit"), analytics: linkShown("side-analytics"), vm_folders: globalThis.vmFoldersOn === true,
         camehome: profiles.some((p) => p && !!p.clone_of) },
-      { audit: () => openAudit(), camehome: () => openCameHome(), analytics: openAnalytics, settings: (tab) => openSettings(tab) }));
+      { past: () => openPastSessions(), audit: () => openAudit(), camehome: () => openCameHome(), analytics: openAnalytics, settings: (tab) => openSettings(tab) }));
   }
   // toggleSidebar is a no-op on mobile, so don't offer it there.
   if (!(typeof mobileActive === "function" && mobileActive(window.innerWidth))) {
@@ -411,8 +426,10 @@ function palRefresh() {
   const raw = document.getElementById("pal-input").value;
   const seq = ++palSeq;
   palSel = 0;
-  clearTimeout(palTimer);
-  if (palAbort) { palAbort.abort(); palAbort = null; }
+  palStop();
+  palPast = [];
+  palSaved = [];
+  palPastPart = false;
   // Computed once here and threaded into paletteSessions()/paletteCommands()
   // rather than each recomputing it.
   const mac = IS_MAC;
@@ -428,8 +445,113 @@ function palRefresh() {
   }
   const lq = q.toLowerCase();
   const local = palFilter(paletteSessions(mac).concat(paletteShells()), lq).concat(palFilter(paletteCommands(mac), lq));
-  palRender(local, "searching files…");
-  palTimer = setTimeout(() => palSearchFiles(q, seq, local), PAL_DEBOUNCE_MS);
+  palSaved = palSavedRows(lq);
+  palRender(local.concat(palSaved), "searching files…");
+  palTimer = setTimeout(() => {
+    palSearchFiles(q, seq, local);
+    if (!palMobile() && [...q].length >= PAL_PAST_MIN) palSearchPast(q, seq);
+  }, PAL_DEBOUNCE_MS);
+}
+
+// palSavedRows: the saved items for what is typed, by name, then by first line. As typed, not scattered letters: the first row of the list
+// is what a quick Enter takes, and this one goes into a terminal. None on a phone.
+function palSavedRows(q) {
+  if (palMobile() || typeof svPaletteRows !== "function" || svItems === null) return [];
+  const score = (it) => {
+    const n = it.label.toLowerCase().indexOf(q), l = it.sub.toLowerCase().indexOf(q);
+    return n >= 0 ? 200 - Math.min(n, 90) : l >= 0 ? 100 - Math.min(l, 90) : -1;
+  };
+  return svPaletteRows(svItems, palFront, profiles).map((it) => ({ it, s: score(it) })).filter((x) => x.s >= 0)
+    .sort((a, b) => b.s - a.s).map((x) => x.it);
+}
+
+// palSavedPaint: the saved rows as they are now, when they are not what is on screen: the list was read, or a session changed. The
+// selected row is followed; when it is gone nothing is selected, so that Enter does not take another.
+function palSavedPaint() {
+  const raw = document.getElementById("pal-input").value, q = raw.trim().toLowerCase();
+  if (!paletteOpen() || !q || raw.charAt(0) === ">") return;
+  const rows = palSavedRows(q), key = (list) => JSON.stringify(list.map((it) => [it.item, it.hint, it.off, !!it.runNew]));
+  if (key(rows) === key(palSaved)) return;
+  palSaved = rows;
+  const on = palItems[palSel];
+  palRender(palItems.filter((it) => it.kind !== "saved").concat(rows), palNote);
+  const at = on ? palItems.findIndex((it) => it === on || (it.kind === "saved" && on.kind === "saved" && it.item.id === on.item.id)) : -1;
+  if (at >= 0) { palSelect(at); return; }
+  palSel = -1;
+  for (const el of palRowEls) el.classList.toggle("sel", false);
+  palPaintModHint();
+}
+
+// palSavedReady: may a saved row do what it says? Not when the answer has changed since it was drawn: then it is drawn again, and the next
+// Enter takes it. A prompt that may not be typed stays where it is; a command goes on, to be offered as Copy.
+function palSavedReady(it) {
+  if (it.why() !== it.off) { palSavedPaint(); return false; }
+  return !it.off || (it.types && it.item.kind === "command");
+}
+
+// palStop: the searches still to run or running are not wanted any more.
+function palStop() {
+  clearTimeout(palTimer);
+  if (palAbort) { palAbort.abort(); palAbort = null; }
+  if (palPastAbort) { palPastAbort.abort(); palPastAbort = null; }
+}
+
+// palPs: pastmodel.js, a page global in the browser (loaded after this file, used only at run time).
+function palPs() {
+  return typeof psRows === "function" ? { psRows, psButton, psTitle, psAgo, psSearch, psListPath, PS_PARTIAL } : require("./pastmodel.js");
+}
+
+// palPastItem: a past session's row. q: what was typed, for the page a row with nothing to resume opens instead.
+function palPastItem(row, q) {
+  const m = palPs();
+  const b = m.psButton(row);
+  const project = typeof row.project === "string" ? row.project : "";
+  return {
+    kind: "past", label: m.psTitle(row), hint: [project, m.psAgo(row.last_activity, Date.now())].filter(Boolean).join(" \u00B7 "),
+    run: b && b.act !== "new" ? () => pastResume(row) : () => openPastSessions({ q, project: "" }),
+  };
+}
+
+// palSearchPast: the past sessions that match, added when they come. A slow, refused or broken answer changes nothing and says nothing;
+// one that lacks some says so, since "No matches" may not be true then.
+// One with a session is under SESSIONS already. The rows go in above the files and commands, so the selected row is followed: Enter
+// runs what it ran before the answer.
+async function palSearchPast(q, seq) {
+  const m = palPs();
+  const ac = new AbortController();
+  palPastAbort = ac;
+  const timer = setTimeout(() => ac.abort(), PAL_FETCH_MS);
+  let rows = [], part = false;
+  try {
+    const res = await fetch(m.psListPath(m.psSearch(q), "", PAL_PAST_ROWS, 0), { signal: ac.signal });
+    if (res.ok) {
+      const d = await res.json();
+      rows = m.psRows(d.rows);
+      part = d.partial === true;
+    }
+  } catch (_) {
+    // the palette without them is the palette as it was
+  } finally {
+    clearTimeout(timer);
+  }
+  if (seq !== palSeq || !paletteOpen()) return;
+  palPastAbort = null;
+  palPast = rows.filter((r) => r.state !== "open").map((r) => palPastItem(r, q));
+  palPastPart = part;
+  if (!palPast.length && !part) return;
+  const on = palItems[palSel];
+  palRender(palItems.concat(palPast), palNote);
+  if (on) palSelect(palItems.indexOf(on));
+}
+
+// palPaintFiles: the list once the file search has ended. A selected past row stays selected; otherwise the selection is the one the
+// list would have with no past rows in it.
+function palPaintFiles(items, note) {
+  const own = (list) => list.filter((it) => it.kind !== "past");
+  const on = palItems[palSel];
+  const at = own(palItems).indexOf(on);
+  palRender(items, note);
+  if (on && palPast.length) palSelect(palItems.indexOf(at < 0 ? on : own(palItems)[at]));
 }
 
 async function palSearchFiles(q, seq, local) {
@@ -451,7 +573,7 @@ async function palSearchFiles(q, seq, local) {
   if (seq !== palSeq) return;   // a newer query already won
   if (!paletteOpen()) return;   // closed while in flight: nothing to render into
   palAbort = null;
-  if (failed || !data) { palRender(local, "file search unavailable"); return; }
+  if (failed || !data) { palPaintFiles(local.concat(palSaved, palPast), "file search unavailable"); return; }
   // Basename in the label column, directory in the hint column. Showing the
   // whole relative path in both truncated the part that identifies the file.
   const files = (data.results || []).map((r) => {
@@ -468,7 +590,7 @@ async function palSearchFiles(q, seq, local) {
       run: () => openFile(r.path),
     };
   });
-  palRender(local.concat(files),
+  palPaintFiles(local.concat(palSaved, palPast, files),
     data.truncated ? "index truncated: some files are not listed" : "");
 }
 
@@ -482,26 +604,28 @@ function tailDirs(dir, keep) {
 }
 
 // --- rendering ---------------------------------------------------------------
-// palSection maps an item's kind to the heading it renders under. Sessions and
-// files each get their own named section; every other kind (the "new"/"kill"/
+// palSection maps an item's kind to the heading it renders under. Sessions,
+// saved items, past sessions and files each get their own named section; every other kind (the "new"/"kill"/
 // "layout"/"settings"/"view" commands) shares one COMMANDS section — that chip
 // text is gone from the row, so the heading is the only thing that used to say
 // what a command row was.
-const PAL_SECTIONS = ["SESSIONS", "FILES", "COMMANDS"];
+const PAL_SECTIONS = ["SESSIONS", "SAVED", "PAST SESSIONS", "FILES", "COMMANDS"];
 function palSection(kind) {
   if (kind === "session") return "SESSIONS";
+  if (kind === "saved") return "SAVED";
+  if (kind === "past") return "PAST SESSIONS";
   if (kind === "file") return "FILES";
   return "COMMANDS";
 }
 
 // palGroup buckets items by section, preserving each item's relative order
 // within its bucket, then concatenates the buckets in the fixed section order
-// above. The caller's own order (sessions/commands interleaved, files appended
-// once the async search returns) does not need to already match — this is
-// what makes SESSIONS/FILES/COMMANDS render in that order regardless of when
+// above. The caller's own order (sessions/commands interleaved, past sessions and
+// files appended once their searches return) does not need to already match —
+// this is what makes the sections render in that order regardless of when
 // each list was produced.
 function palGroup(items) {
-  const buckets = { SESSIONS: [], FILES: [], COMMANDS: [] };
+  const buckets = Object.fromEntries(PAL_SECTIONS.map((s) => [s, []]));
   for (const it of items) buckets[palSection(it.kind)].push(it);
   return PAL_SECTIONS.flatMap((s) => buckets[s].map((it) => ({ it, section: s })));
 }
@@ -554,6 +678,7 @@ function palRowLabel(it, mobile) {
 function palBuildRow(it, idx, selected) {
   const li = document.createElement("li");
   li.className = "pal-row" + (selected ? " sel" : "");
+  if (it.off) li.setAttribute("aria-disabled", "true");
   const mobile = palMobile();
   li.append(palGlyph(it, mobile));
   const typeIcon = mobile ? "" : palTypeIconName(it);
@@ -595,10 +720,11 @@ function palBuildRow(it, idx, selected) {
     const h = document.createElement("span");
     h.className = "pal-hint";
     h.textContent = it.hint;
+    if (it.kind === "saved") h.title = it.hint; // it says where the text goes, or why it cannot: never only in part
     li.append(h);
   }
   if (it.path) {
-    // Only on the selected row. li.onmouseenter already selects the row under
+    // Only on the selected row. li.onmousemove already selects the row under
     // the pointer, so this needs no separate hover state — the button appears
     // wherever the mouse is.
     const cp = document.createElement("button");
@@ -618,7 +744,8 @@ function palBuildRow(it, idx, selected) {
     };
     li.append(cp);
   }
-  li.onmouseenter = () => palSelect(idx);
+  // Not mouseenter: that fires too when a repaint puts another row under a still pointer, and would move the selection under Enter.
+  li.onmousemove = () => { if (palSel !== idx) palSelect(idx); };
   li.onclick = () => runItem(it);
   return li;
 }
@@ -660,8 +787,9 @@ function palRender(items, note) {
   ul.replaceChildren(...children);
   palRowEls = rowEls;
 
-  palPaintEmpty(document.getElementById("pal-empty"), palItems.length === 0, palMobile());
-  document.getElementById("pal-note").textContent = note || "";
+  palPaintEmpty(document.getElementById("pal-empty"), palItems.length === 0 && !palPastPart, palMobile());
+  palNote = note || "";
+  document.getElementById("pal-note").textContent = [palNote, palPastPart ? palPs().PS_PARTIAL : ""].filter(Boolean).join(" \u00B7 ");
   palPaintModHint();
 }
 
@@ -712,6 +840,14 @@ function initPalette() {
   inp.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); palSelect(palSel + 1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); palSelect(palSel - 1); }
+    // Before the others: an Enter that is held, or that ends a composition, types nothing, and ⌘↵ never means the plain one.
+    else if (e.key === "Enter" && palItems[palSel] && palItems[palSel].kind === "saved") {
+      e.preventDefault();
+      if (e.repeat || e.isComposing) return;
+      const it = palItems[palSel];
+      if (!isInsertHotkey(e, IS_MAC)) runItem(it);
+      else if (it.runNew) runItem({ label: it.label, run: it.runNew });
+    }
     else if (isInsertHotkey(e, IS_MAC) && palItems[palSel] && palItems[palSel].runNewPane) {
       e.preventDefault();
       const it = palItems[palSel];
@@ -728,10 +864,7 @@ function initPalette() {
   });
   // Esc, backdrop click and programmatic close all land here: drop any in-flight
   // search so a late response cannot render into a closed palette.
-  d.addEventListener("close", () => {
-    clearTimeout(palTimer);
-    if (palAbort) { palAbort.abort(); palAbort = null; }
-  });
+  d.addEventListener("close", palStop);
 
   // Hotkeys: the chords and why they are what they are (Ctrl+K is readline's
   // kill-line, so non-mac needs Shift; Ctrl+Shift+Space is the fallback when

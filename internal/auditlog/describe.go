@@ -209,6 +209,9 @@ func settingsParts(r rawRow) []Part {
 	if p := appParts(r); p != nil {
 		return p
 	}
+	if p := savedParts(r); p != nil {
+		return p
+	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
 	}
@@ -781,6 +784,7 @@ const (
 	hostBindingsAckAction   = "host_bindings_ack"
 	hostLoginAction         = "host_login"
 	sessionEndNotHomeAction = "session_end_not_home"
+	sessionResumeAction     = "session_resume"
 	linkKind                = "link"
 	linkAnswerAction        = "link_answer"
 	linkAnswerCutAction     = "link_answer_cut"
@@ -804,6 +808,8 @@ func answerParts(r rawRow) []Part {
 			return hostLoginParts(r)
 		case sessionEndNotHomeAction:
 			return sessionEndParts(r)
+		case sessionResumeAction:
+			return sessionResumeParts(r)
 		}
 	case r.b == linkKind:
 		switch r.a {
@@ -928,6 +934,17 @@ func hostAckParts(r rawRow) []Part {
 		p = append(p, txt("; dropped "+strings.ReplaceAll(drops, ",", ", ")))
 	}
 	return mergeText(p)
+}
+
+// sessionResumeParts: "Resumed a past conversation (<conversation id>) in
+// <project>", from "<id> · <conversation id> · <place>".
+func sessionResumeParts(r rawRow) []Part {
+	_, rest, ok := sessionIDAndRest(r.e)
+	conv, _, placed := strings.Cut(rest, " · ")
+	if !ok || !placed || conv == "" || r.c == "" {
+		return nil
+	}
+	return []Part{txt("Resumed a past conversation ("), ident(conv), txt(") in "), ident(r.c)}
 }
 
 // joinWords is "a", "a and b" or "a, b and c".
@@ -1154,4 +1171,33 @@ func appParts(r rawRow) []Part {
 		p = append(p, txt(" · "+r.e))
 	}
 	return compact(p...)
+}
+
+// savedKind is the cred_audit kind of a saved prompt or command (web/saved_api.go);
+// name is the item's, detail "<prompt|command> · <project or "all projects">", with
+// "secret warning accepted · " before the project when the person saved it past
+// the warning. The row of a deleted project has the project as name and the items' names as
+// detail. The text of an item is in no row.
+const savedKind = "saved"
+
+// savedParts: `Saved prompt "Review my changes" added · all projects`. A quote
+// in the name is shown as an apostrophe, so a name cannot end the quoted part.
+// nil for any other row.
+func savedParts(r rawRow) []Part {
+	if r.b != savedKind || r.c == "" {
+		return nil
+	}
+	if r.a == "project_deleted" {
+		p := []Part{txt("Saved prompts and commands of "), ident(r.c), txt(" deleted with the project")}
+		if r.e != "" {
+			p = append(p, txt(" · "+r.e))
+		}
+		return p
+	}
+	verb := map[string]string{"created": "added", "updated": "changed", "deleted": "deleted"}[r.a]
+	kind, place, ok := strings.Cut(r.e, " · ")
+	if verb == "" || !ok || (kind != "prompt" && kind != "command") {
+		return nil
+	}
+	return []Part{txt("Saved " + kind + ` "`), ident(strings.ReplaceAll(r.c, `"`, "'")), txt(`" ` + verb + " · " + place)}
 }
