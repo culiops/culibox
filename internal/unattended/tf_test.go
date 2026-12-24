@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/culiops/culibox/internal/awsprobe"
 )
 
 const (
@@ -81,6 +83,7 @@ func TestFileHolds(t *testing.T) {
 		`region              = "ap-southeast-1"`,
 		"duration_seconds = 900\n  role_arns        = [for role in aws_iam_role.app : role.arn]\n",
 		`variable "only_from"`,
+		"precondition {\n      condition     = length(local.app_reads[each.key]) <= 10240\n",
 		`output "culibox_unattended"`,
 		`name        = "agentbox-app-trust-0a1b2c3d"`,
 		`role       = "agentbox-agent-write"`,
@@ -284,5 +287,56 @@ func TestRoleName(t *testing.T) {
 	}
 	if got := (AppRole{App: "1cost", Actions: []string{acts[1], acts[0], acts[1]}}).Name(tfTestID); got != base.Name(tfTestID) {
 		t.Errorf("the order of the actions changes the name: %s", got)
+	}
+}
+
+// IAM takes 10,240 characters of inline policy on a role. File keeps 1,000 of
+// them free for only_from.
+func TestFileRefusesAListTooLongForARole(t *testing.T) {
+	size := func(actions []string) int {
+		return len(`{"Statement":[{"Action":["` + strings.Join(actions, `","`) + `"],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}`)
+	}
+	const limit = 10240 - 1000
+	var reads []string
+	for _, service := range []string{"ec2", "rds", "ce", "cloudwatch", "elasticache", "redshift", "sagemaker", "ssm", "glue"} {
+		for _, a := range awsprobe.Expand(service + ":Describe*") {
+			if awsprobe.AppRead(a) == nil {
+				reads = append(reads, a)
+			}
+		}
+	}
+	fits := 0
+	for fits < len(reads) && size(reads[:fits+1]) <= limit {
+		fits++
+	}
+	if fits == len(reads) {
+		t.Fatalf("%d reads are only %d characters; the test needs more", len(reads), size(reads))
+	}
+	in := tfOneApp(t)
+	in.Roles = append(in.Roles, AppRole{App: "greedy", Actions: reads[:fits]})
+	tfMustFile(t, in)
+	in.Roles[1].Actions = append(slices.Clone(reads[:fits]), reads[0]) // named twice, written once
+	tfMustFile(t, in)
+	in.Roles[1].Actions = reads[:fits+1]
+	if s, err := File(in); err == nil || s != "" || !strings.Contains(err.Error(), "greedy") {
+		t.Errorf("a list of %d characters: err %v, want a refusal that names the app", size(reads[:fits+1]), err)
+	}
+}
+
+func TestFileRefusesARegionOfAnotherPartition(t *testing.T) {
+	for _, c := range []struct {
+		partition, region string
+		ok                bool
+	}{
+		{"aws", "ap-southeast-1", true}, {"aws-cn", "cn-north-1", true}, {"aws-us-gov", "us-gov-west-1", true},
+		{"aws", "cn-north-1", false}, {"aws", "us-gov-west-1", false}, {"aws", "us-iso-east-1", false}, {"aws", "us-isob-east-1", false}, {"aws", "eu-isoe-west-1", false},
+		{"aws-cn", "us-east-1", false}, {"aws-cn", "us-gov-east-1", false}, {"aws-us-gov", "us-east-1", false}, {"aws-us-gov", "cn-northwest-1", false},
+	} {
+		in := tfOneApp(t)
+		in.Partition, in.Region = c.partition, c.region
+		in.WriteRole = "arn:" + c.partition + ":iam::123456789012:role/agentbox-agent-write"
+		if _, err := File(in); (err == nil) != c.ok {
+			t.Errorf("%s with %s: err %v, want ok %v", c.partition, c.region, err, c.ok)
+		}
 	}
 }

@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	trustBoundaryARN = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"
+
 	trustGuardARN = "arn:aws:iam::123456789012:policy/agentbox-write-guardrail"
 	trustAppARN   = "arn:aws:iam::123456789012:policy/agentbox-app-trust-0a1b2c3d"
 )
@@ -39,7 +41,7 @@ func trustTemplate(t *testing.T, name string, deletesAllowed bool) string {
 		branch = "$1"
 	}
 	return strings.NewReplacer("${guardrail_arn}", trustGuardARN, "${partition}", "aws", "${account}", tfTestAcct,
-		"${boundary_arn}", "arn:aws:iam::123456789012:policy/agentbox-workload-boundary",
+		"${boundary_arn}", trustBoundaryARN,
 	).Replace(trustOptOutRE.ReplaceAllString(string(b), branch))
 }
 
@@ -163,6 +165,20 @@ func TestTrustKept(t *testing.T) {
 	other = appNeed
 	other.Partition = "aws-cn"
 	missing("another partition's ARNs", other, 2*len(trustRoleDenies)+1, "arn:aws-cn:", app)
+
+	// Both policies are on the write role and both are good for it. The current
+	// boundary keeps only the guardrail on its role, so only that ARN is good
+	// for the boundary: a caller must try each.
+	boundary := trustTemplate(t, "boundary", false)
+	for _, arn := range []string{trustGuardARN, trustAppARN} {
+		if got, err := TrustKept([]string{guard, app}, trustNeedOf(arn)); err != nil || len(got) != 0 {
+			t.Errorf("both policies, asked for %s: missing %v, err %v", arn, got, err)
+		}
+	}
+	if got, err := TrustKept([]string{boundary}, trustNeedOf(trustGuardARN)); err != nil || len(got) != 0 {
+		t.Errorf("the boundary, for the guardrail: missing %v, err %v", got, err)
+	}
+	missing("the boundary, for the app trust policy", appNeed, 1, "iam:DetachRolePolicy of "+trustAppARN, boundary)
 
 	// Each half in a policy of its own: the one without the detach deny can be
 	// taken off the role, so together they keep nothing.
@@ -305,7 +321,7 @@ func TestTrustPoliciesAndBoundary(t *testing.T) {
 	}
 	power := awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess", Doc: `{"Statement":{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}}`}
 	// The boundary holds the denies and protects the guardrail's attachment.
-	boundary := awsprobe.RolePolicy{ARN: "arn:aws:iam::" + tfTestAcct + ":policy/agentbox-workload-boundary", Doc: trustPolicyJSON(guard)}
+	boundary := awsprobe.RolePolicy{ARN: trustBoundaryARN, Doc: trustTemplate(t, "boundary", false)}
 
 	both, missing, err := TrustPolicies([]awsprobe.RolePolicy{power, pol(app), pol(guard)}, "aws", tfTestAcct)
 	if err != nil || len(missing) != 0 || !slices.Equal(both, []string{app.PolicyARN, guard.PolicyARN}) {
@@ -343,5 +359,78 @@ func TestTrustPoliciesAndBoundary(t *testing.T) {
 	// One that cannot be read does not spoil another that stands on its own.
 	if good, _, err := TrustPolicies([]awsprobe.RolePolicy{unreadable, pol(guard)}, "aws", tfTestAcct); err != nil || len(good) != 1 {
 		t.Errorf("good %v, %v", good, err)
+	}
+}
+
+// A boundary counts only while a role that carries it cannot lose it: both the
+// policy on the write role and the boundary itself have to say so.
+func TestBoundaryHasToBeKept(t *testing.T) {
+	judge := func(guard, boundary string) (policies, onRole, inBoundary []string) {
+		t.Helper()
+		ps := []awsprobe.RolePolicy{{ARN: trustAppARN, Doc: trustFromFile(t, tfOneApp(t).WriteRole)}, {ARN: trustGuardARN, Doc: guard}, {Doc: trustTemplate(t, "guardrail", false)}}
+		good, missing, err := TrustPolicies(ps, "aws", tfTestAcct)
+		if err != nil || !slices.Equal(good, []string{trustAppARN, trustGuardARN}) {
+			t.Fatalf("good %v, missing %v, %v", good, missing, err)
+		}
+		policies, onRole, err = BoundaryRequired(ps, good, trustBoundaryARN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBoundary, err = BoundaryKept(awsprobe.RolePolicy{ARN: trustBoundaryARN, Doc: boundary}, good, "aws", tfTestAcct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policies, onRole, inBoundary
+	}
+	for _, deletes := range []bool{false, true} {
+		policies, onRole, inBoundary := judge(trustTemplate(t, "guardrail", deletes), trustTemplate(t, "boundary", deletes))
+		if !slices.Equal(policies, []string{trustGuardARN}) || len(onRole)+len(inBoundary) != 0 {
+			t.Errorf("deletes allowed %v: policies %v, missing on the role %v, in the boundary %v", deletes, policies, onRole, inBoundary)
+		}
+	}
+
+	const required, kept = "CuliBoxBoundaryRequired", "CuliBoxBoundaryKept"
+	without := func(action string) func(map[string]any) {
+		return func(s map[string]any) {
+			s["Action"] = slices.DeleteFunc(slices.Clone(s["Action"].([]any)), func(a any) bool { return a == action })
+		}
+	}
+	set := func(key string, v any) func(map[string]any) { return func(s map[string]any) { s[key] = v } }
+	carries := func(arn any) map[string]any { return map[string]any{"iam:PermissionsBoundary": arn} }
+	for _, c := range []struct {
+		name, sid string
+		change    func(map[string]any)
+		want      string // named among what is missing
+	}{
+		{"a role may lose it", kept, without("iam:DeleteRolePermissionsBoundary"), "iam:DeleteRolePermissionsBoundary"},
+		{"a user may lose it", kept, without("iam:DeleteUserPermissionsBoundary"), "iam:DeleteUserPermissionsBoundary"},
+		{"kept on some roles only", kept, set("Resource", "arn:aws:iam::123456789012:role/team-*"), "iam:DeleteRolePermissionsBoundary"},
+		{"kept under a condition", kept, set("Condition", map[string]any{"Bool": map[string]any{"aws:ViaAWSService": "false"}}), "iam:DeleteRolePermissionsBoundary"},
+		{"a role made without it", required, without("iam:CreateRole"), "iam:CreateRole"},
+		{"a user made without it", required, without("iam:CreateUser"), "iam:CreateUser"},
+		{"another one put on a role", required, without("iam:PutRolePermissionsBoundary"), "iam:PutRolePermissionsBoundary"},
+		{"another one put on a user", required, without("iam:PutUserPermissionsBoundary"), "iam:PutUserPermissionsBoundary"},
+		{"required on some roles only", required, set("Resource", "arn:aws:iam::123456789012:role/team-*"), "iam:CreateRole"},
+		{"required under a second condition", required, set("Condition", map[string]any{"StringNotEquals": carries(trustBoundaryARN), "Bool": map[string]any{"aws:ViaAWSService": "false"}}), "iam:CreateRole"},
+		{"a second key in the condition", required, set("Condition", map[string]any{"StringNotEquals": map[string]any{"iam:PermissionsBoundary": trustBoundaryARN, "aws:username": "x"}}), "iam:CreateRole"},
+		{"another boundary required", required, set("Condition", map[string]any{"StringNotEquals": carries("arn:aws:iam::123456789012:policy/agentbox-other")}), "iam:CreateRole"},
+		{"one of two allowed", required, set("Condition", map[string]any{"StringNotEquals": carries([]any{trustBoundaryARN, "arn:aws:iam::123456789012:policy/agentbox-other"})}), "iam:CreateRole"},
+		{"another operator", required, set("Condition", map[string]any{"StringNotLike": carries(trustBoundaryARN)}), "iam:CreateRole"},
+	} {
+		guard, boundary := trustTemplate(t, "guardrail", false), trustTemplate(t, "boundary", false)
+		names := func(missing []string) bool { return strings.Contains(strings.Join(missing, "\n"), c.want) }
+		if policies, onRole, inBoundary := judge(trustEdit(t, guard, c.sid, c.change), boundary); len(policies) != 0 || !names(onRole) || len(inBoundary) != 0 {
+			t.Errorf("%s, in the guardrail: policies %v, missing on the role %v, in the boundary %v", c.name, policies, onRole, inBoundary)
+		}
+		if policies, onRole, inBoundary := judge(guard, trustEdit(t, boundary, c.sid, c.change)); len(policies) != 1 || len(onRole) != 0 || !names(inBoundary) {
+			t.Errorf("%s, in the boundary: policies %v, missing on the role %v, in the boundary %v", c.name, policies, onRole, inBoundary)
+		}
+	}
+
+	if left, missing, err := BoundaryRequired(nil, []string{trustGuardARN}, trustBoundaryARN); len(left) != 0 || len(missing) == 0 || err != nil {
+		t.Errorf("no policies: %v, missing %v, %v", left, missing, err)
+	}
+	if left, _, err := BoundaryRequired([]awsprobe.RolePolicy{{ARN: trustGuardARN, Doc: "{"}}, []string{trustGuardARN}, trustBoundaryARN); len(left) != 0 || err == nil {
+		t.Errorf("a policy that cannot be read: %v, %v", left, err)
 	}
 }

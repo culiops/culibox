@@ -1,6 +1,7 @@
 package awsprobe
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,15 +121,26 @@ func parseDoc(doc string) ([]statement, error) {
 	return out, nil
 }
 
-// lowerObject unmarshals a JSON object with lowercased keys. Two keys that
-// differ only in case are an error.
+// lowerObject unmarshals a JSON object with lowercased keys. Two keys that are
+// equal, or differ only in case, are an error: encoding/json would keep the last
+// one without a word, and AWS may go by the other.
 func lowerObject(b []byte) (map[string]json.RawMessage, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(b, &m); err != nil || m == nil {
-		return nil, errors.New("not a JSON object")
+	errNot := errors.New("not a JSON object")
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') || !json.Valid(b) {
+		return nil, errNot
 	}
-	out := make(map[string]json.RawMessage, len(m))
-	for k, v := range m {
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return nil, errNot
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, errNot
+		}
 		lk := strings.ToLower(k)
 		if _, dup := out[lk]; dup {
 			return nil, fmt.Errorf("duplicate key %q", k)
@@ -161,28 +173,36 @@ func (s statement) unconditionalAll() bool {
 	return !s.hasCondn && !s.hasNotResource && slices.Contains(s.resource, "*")
 }
 
-// keptPolicies is every policy ARN a Deny keeps on its role: the Deny holds
-// iam:DetachRolePolicy on every resource, and its Condition is StringEquals on
-// iam:PolicyARN and nothing else. Another operator or a second key narrows the
-// Deny or means something this code does not read, so it keeps nothing.
-func (s statement) keptPolicies() []string {
-	if !s.hasCondn || s.hasNotResource || !slices.Contains(s.resource, "*") ||
-		!slices.ContainsFunc(s.action, func(p string) bool { return MatchAction(p, detachRolePolicy) }) {
+// onlyCondition is the values of a statement whose whole Condition is operator op
+// on the one key, both given in lower case, on every resource. Another operator or
+// a second key narrows a Deny or means something this code does not read: none.
+func (s statement) onlyCondition(op, key string) []string {
+	if !s.hasCondn || s.hasNotResource || !slices.Contains(s.resource, "*") {
 		return nil
 	}
 	ops, err := lowerObject(s.condition)
 	if err != nil || len(ops) != 1 {
 		return nil
 	}
-	keys, err := lowerObject(ops["stringequals"])
+	keys, err := lowerObject(ops[op])
 	if err != nil || len(keys) != 1 {
 		return nil
 	}
-	arns, _, err := stringOrList(keys, "iam:policyarn")
+	vals, _, err := stringOrList(keys, key)
 	if err != nil {
 		return nil
 	}
-	return arns
+	return vals
+}
+
+// keptPolicies is every policy ARN a Deny keeps on its role: the Deny holds
+// iam:DetachRolePolicy on every resource, and its Condition is StringEquals on
+// iam:PolicyARN and nothing else.
+func (s statement) keptPolicies() []string {
+	if !slices.ContainsFunc(s.action, func(p string) bool { return MatchAction(p, detachRolePolicy) }) {
+		return nil
+	}
+	return s.onlyCondition("stringequals", "iam:policyarn")
 }
 
 // denyCovers reports whether Deny pattern d provably covers every action Allow
@@ -261,11 +281,20 @@ type DenySet struct {
 	// kept is every policy ARN that a Deny of iam:DetachRolePolicy on every
 	// resource names in its only condition: what DeniesDetach reads.
 	kept []string
+	// bounded is every Deny with Action on every resource whose only condition
+	// is that a permissions boundary other than the one named is asked for: what
+	// DeniesWithoutBoundary reads.
+	bounded []boundedDeny
 }
 
 const detachRolePolicy = "iam:DetachRolePolicy"
 
 type scopedDeny struct{ actions, resources []string }
+
+type boundedDeny struct {
+	actions  []string
+	boundary string
+}
 
 // HasSid reports whether a Deny statement of the documents carries Sid sid,
 // whatever its Action, Resource or Condition (the opted-out marker is a
@@ -343,6 +372,17 @@ func (d DenySet) CoversOn(action, resource string) bool {
 // or with the one condition StringEquals iam:PolicyARN naming policyARN.
 func (d DenySet) DeniesDetach(policyARN string) bool {
 	return policyARN != "" && (d.Denies(detachRolePolicy) || slices.Contains(d.kept, policyARN))
+}
+
+// DeniesWithoutBoundary reports whether the set denies the concrete action on
+// every resource unless it names boundaryARN as the permissions boundary: denied
+// always, or with the one condition StringNotEquals iam:PermissionsBoundary and
+// that one ARN. AWS counts a missing key as not equal, so asking for no boundary
+// is denied too.
+func (d DenySet) DeniesWithoutBoundary(action, boundaryARN string) bool {
+	return boundaryARN != "" && (d.Denies(action) || slices.ContainsFunc(d.bounded, func(b boundedDeny) bool {
+		return b.boundary == boundaryARN && slices.ContainsFunc(b.actions, func(p string) bool { return MatchAction(p, action) })
+	}))
 }
 
 // Denies reports whether a statement in the set denies the concrete action:
@@ -487,6 +527,9 @@ func analyse(docs []string, strictAllow bool) (allows []string, ds DenySet, err 
 					ds.scoped = append(ds.scoped, scopedDeny{actions: s.action, resources: s.resource})
 				}
 				ds.kept = append(ds.kept, s.keptPolicies()...)
+				if arns := s.onlyCondition("stringnotequals", "iam:permissionsboundary"); s.hasAction && len(arns) == 1 {
+					ds.bounded = append(ds.bounded, boundedDeny{actions: s.action, boundary: arns[0]})
+				}
 				if !s.unconditionalAll() {
 					continue
 				}

@@ -115,23 +115,35 @@ resource "aws_iam_role" "app" {
 
 # The one policy of each role: its list of reads. With only_from set, the list
 # works only from those addresses.
+locals {
+  app_reads = {
+    for name, role in local.app_roles : name => jsonencode({
+      Version = "2012-10-17"
+      Statement = [merge(
+        {
+          Effect   = "Allow"
+          Action   = role.actions
+          Resource = "*"
+        },
+        { for key, value in { Condition = { IpAddress = { "aws:SourceIp" = var.only_from } } } : key => value if length(var.only_from) > 0 },
+      )]
+    })
+  }
+}
+
 resource "aws_iam_role_policy" "app" {
   for_each = local.app_roles
 
-  name = "reads"
-  role = aws_iam_role.app[each.key].name
+  name   = "reads"
+  role   = aws_iam_role.app[each.key].name
+  policy = local.app_reads[each.key]
 
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [merge(
-      {
-        Effect   = "Allow"
-        Action   = each.value.actions
-        Resource = "*"
-      },
-      { for key, value in { Condition = { IpAddress = { "aws:SourceIp" = var.only_from } } } : key => value if length(var.only_from) > 0 },
-    )]
-  })
+  lifecycle {
+    precondition {
+      condition     = length(local.app_reads[each.key]) <= 10240
+      error_message = "only_from is too long: with it, the policy of ${each.key} passes the 10240 characters AWS takes. Use fewer or wider address ranges."
+    }
+  }
 }
 
 # 3. The profile. A certificate opens a role only through a profile that lists it.
