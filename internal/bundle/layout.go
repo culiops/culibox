@@ -71,9 +71,10 @@ type HostRun struct {
 type HostRefusals struct {
 	HeaderKeys []string
 	// ArgumentNames is the header key that names a skill's own placeholders, and
-	// Inline gets those names: a placeholder can hide a command.
+	// Inline gets those names, plain words only: a placeholder can hide a command.
+	// It says what lets the text act (HostActs…), "" for nothing.
 	ArgumentNames string
-	Inline        func(text []byte, names []string) bool
+	Inline        func(text []byte, names []string) string
 }
 
 // HostSkills says how a skill is called on Host, and where the agent keeps its

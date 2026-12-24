@@ -216,16 +216,16 @@ func hostActs(b []byte, refuse *bundle.HostRefusals) string {
 	if !ok {
 		return bundle.HostActsHeader
 	}
-	if refuse.Inline(b, names) {
-		return bundle.HostActsInline
-	}
-	return ""
+	return refuse.Inline(b, names)
 }
 
 // argumentNames is the names the header key gives a skill's placeholders: words,
 // or a list of them. ok is false when they cannot be told for certain: the agent
 // takes any text as a name, a backtick too, and a name not known here can hide a
-// command. So a name is one plain word, quoted or not, and nothing else is read.
+// command. So the names are few plain words, in quotes only where YAML takes the
+// quotes off (around the whole value or a whole item), and nothing else is read.
+// A name that starts as a built-in placeholder does ($1, $ARGUMENTS) is refused
+// too: which of the two the agent fills in depends on what follows.
 func argumentNames(b []byte, fields map[string]string, key string) (names []string, ok bool) {
 	found := false
 	for k := range fields {
@@ -254,6 +254,9 @@ func argumentNames(b []byte, fields map[string]string, key string) (names []stri
 			if last := len(items) - 1; strings.TrimSpace(items[last]) == "" { // "[]", "[a, ]"
 				items = items[:last]
 			}
+			for i, it := range items {
+				items[i] = plainWord(strings.TrimSpace(it))
+			}
 		case strings.HasPrefix(v, "- "):
 			for l := range strings.SplitSeq(v, "\n") {
 				if l = strings.TrimSpace(l); l == "" {
@@ -263,20 +266,19 @@ func argumentNames(b []byte, fields map[string]string, key string) (names []stri
 				if !dash {
 					return nil, false
 				}
-				items = append(items, item)
+				items = append(items, plainWord(strings.TrimSpace(item)))
 			}
 		default:
 			items = strings.Fields(plainWord(v))
 		}
-		for _, it := range items {
-			w := plainWord(strings.TrimSpace(it))
-			if !argumentNameRe.MatchString(w) {
+		for _, n := range items {
+			if !argumentNameRe.MatchString(n) || strings.HasPrefix(n, "ARGUMENTS") {
 				return nil, false
 			}
-			names = append(names, w)
+			names = append(names, n)
 		}
 	}
-	return names, true
+	return names, len(names) <= argumentNamesMax
 }
 
 // plainWord is s without the one pair of quotes around it.
@@ -287,7 +289,10 @@ func plainWord(s string) string {
 	return s
 }
 
-var argumentNameRe = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{N}_-]*$`)
+var argumentNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
+
+// argumentNamesMax bounds what a header can make the search for hidden commands cost.
+const argumentNamesMax = 64
 
 // readOnly takes the right to write from everything under rel (folders 0500,
 // files 0400, or 0500 for a program), and from rel itself with self.

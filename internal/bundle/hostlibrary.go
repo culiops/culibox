@@ -21,54 +21,78 @@ var claudeInline = []*regexp.Regexp{
 	regexp.MustCompile("(?m)(```|~~~)[ \t]*!"),
 }
 
-// claudeFilled are the forms only a filled-in placeholder makes, in a text where
-// each placeholder is a NUL: one between the characters of a marker, and one just
-// after the backticks of a fence, whose value can be the "!".
-var claudeFilled = []*regexp.Regexp{
-	regexp.MustCompile("!\x00"),
-	regexp.MustCompile("`\x00*`\x00*`[ \t]*[\x00!]"),
-}
+// claudeTouched is a placeholder beside the characters of a marker, in a text where
+// each placeholder is a NUL. Filled in with nothing or with backticks it completes
+// one: next to the "!" (backticks may stand between them), after a command that is
+// open and has no end, or just after the backticks of a fence, where it can be the
+// "!" too.
+var claudeTouched = regexp.MustCompile("!`[^`]*\x00|!\x00|\x00[`\x00]*[ \t]*!|`\x00*`\x00*`[ \t]*\x00")
+
+// claudeNested is how often a placeholder may appear only because another one is
+// gone. Nobody writes that, so a text that goes on is refused, not followed.
+const claudeNested = 3
 
 // claudeInlineCommand is claude's HostRefusals.Inline. The agent looks for a
 // command after it filled its placeholders in, and versions up to at least
 // 2.1.330 run one that only then is there. A Host session runs the version the
-// user has, so the text is read as written, with every placeholder gone, and with
-// a value where a "!" would make a command. names are the arguments the header
-// names; $other is plain text to the agent.
-func claudeInlineCommand(text []byte, names []string) bool {
+// user has, so the text is read as written, with every placeholder gone, and for a
+// placeholder whose value could complete a command. names are the arguments the
+// header names; $other is plain text to the agent.
+//
+// What is taken for a placeholder may be more than the agent fills in, but it
+// never holds a "!" or a backtick: taking those out would hide a command.
+func claudeInlineCommand(text []byte, names []string) string {
 	placeholder := claudePlaceholder(names)
-	gone := text
-	for n := 0; ; n++ {
-		for _, re := range claudeInline {
-			if re.Match(gone) {
-				return true
-			}
+	if why := claudeCommandIn(text, placeholder); why != "" {
+		return why
+	}
+	// A session value that is empty can join a placeholder's two halves.
+	if joined := claudeSessionValue.ReplaceAll(text, nil); len(joined) < len(text) {
+		return claudeCommandIn(joined, placeholder)
+	}
+	return ""
+}
+
+func claudeCommandIn(text []byte, placeholder *regexp.Regexp) string {
+	for _, re := range claudeInline {
+		if re.Match(text) {
+			return HostActsInline
 		}
+	}
+	for n, gone := 0, text; ; n++ {
 		next := placeholder.ReplaceAll(gone, nil)
 		if len(next) == len(gone) {
 			break
 		}
-		if n == 8 { // placeholders made of placeholders: nobody writes that
-			return true
+		if n == claudeNested {
+			return HostActsPlaceholder
 		}
 		gone = next
+		for _, re := range claudeInline {
+			if re.Match(gone) {
+				return HostActsPlaceholder
+			}
+		}
 	}
 	marked := placeholder.ReplaceAll(text, []byte{0})
-	for _, re := range claudeFilled {
-		if re.Match(marked) {
-			return true
-		}
+	if claudeTouched.Match(marked) {
+		return HostActsPlaceholder
 	}
 	for line := range bytes.Lines(marked) {
 		if bytes.IndexByte(line, 0) >= 0 && claudeValueOpens(line) {
-			return true
+			return HostActsPlaceholder
 		}
 	}
-	return false
+	return ""
 }
 
-// claudePlaceholder matches what the agent fills in, and the two characters it
-// marks its work with and takes out at the end.
+// claudeSessionValue matches the placeholders that take no argument, and the two
+// characters the agent marks its work with and takes out at the end.
+var claudeSessionValue = regexp.MustCompile(sessionValue)
+
+const sessionValue = `\$\{(?:CLAUDE_|user_config)[\w.-]*\}|[\x{FFFE}\x{FFFF}\x00]`
+
+// claudePlaceholder matches everything the agent fills in.
 func claudePlaceholder(names []string) *regexp.Regexp {
 	names = slices.Clone(names)
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) }) // the longest that fits, as the agent does
@@ -76,7 +100,7 @@ func claudePlaceholder(names []string) *regexp.Regexp {
 	for _, n := range names {
 		p += "|" + regexp.QuoteMeta(n)
 	}
-	return regexp.MustCompile(`\$(?:` + p + `)|\$\{[^}\n]*\}|[\x{FFFE}\x{FFFF}\x00]`)
+	return regexp.MustCompile(`\$(?:` + p + `)|` + sessionValue)
 }
 
 // claudeValueOpens reports whether a line, its placeholders NULs, has one where a

@@ -54,7 +54,9 @@ const (
 // What a skill of CodeActsAlone holds, when it is not a header key by name.
 const (
 	HostActsInline = "an inline command"
-	HostActsHeader = "a header CuliBox cannot read"
+	// HostActsPlaceholder: a command that is there once a placeholder is filled in.
+	HostActsPlaceholder = "a placeholder that can complete an inline command"
+	HostActsHeader      = "a header CuliBox cannot read"
 )
 
 // HostDrop is the drop of a Library entry a Host session does not get; reason

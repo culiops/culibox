@@ -165,14 +165,21 @@ func TestHostSessionsLeavesOutWhatActsAlone(t *testing.T) {
 		{"inner/SKILL.md", "---\nname: y\nhooks: {}\n---\nGo.\n", "hooks"},
 		{"inner/skill.md", "Now: !`date`\n", "an inline command"},
 		// A placeholder can hide the command, and its name comes from the header.
-		{"SKILL.md", "---\nname: x\narguments: what where\n---\nNow: !$where`date`\n", "an inline command"},
-		{"SKILL.md", "---\nname: x\narguments: \"what where\"\n---\nNow: !$where`date`\n", "an inline command"},
-		{"SKILL.md", "---\nname: x\narguments: [what, 'where']\n---\nNow: !$where`date`\n", "an inline command"},
-		{"SKILL.md", "---\nname: x\narguments:\n  - what\n  - \"where\"\n---\n```$where!\ndate\n```\n", "an inline command"},
-		{"SKILL.md", "---\nname: x\n---\nNow: !$ARGUMENTS`date`\n", "an inline command"},
+		{"SKILL.md", "---\nname: x\narguments: what where\n---\nNow: !$where`date`\n", "a placeholder that can complete an inline command"},
+		{"SKILL.md", "---\nname: x\narguments: \"what where\"\n---\nNow: !$where`date`\n", "a placeholder that can complete an inline command"},
+		{"SKILL.md", "---\nname: x\narguments: [what, 'where']\n---\nNow: !$where`date`\n", "a placeholder that can complete an inline command"},
+		{"SKILL.md", "---\nname: x\narguments:\n  - what\n  - \"where\"\n---\n```$where!\ndate\n```\n", "a placeholder that can complete an inline command"},
+		{"SKILL.md", "---\nname: x\n---\nNow: !$ARGUMENTS`date`\n", "a placeholder that can complete an inline command"},
 		// A name that is not one plain word is not guessed at.
 		{"SKILL.md", "---\nname: x\narguments: [\"a`\"]\n---\n!$a``date`\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: [\"\\x61\"]\n---\n!$a`date`\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: a \"b\"\n---\n!$\"b\"`date`\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: a\n  'b'\n---\n!$'b'`date`\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: 1x\n---\n``$1x`!\ndate\n```\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: [ARGUMENTSx]\n---\nGo.\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: \u00e9\n---\nGo.\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments:" + strings.Repeat(" a", 65) + "\n---\nGo.\n", "a header CuliBox cannot read"},
+		{"SKILL.md", "---\nname: x\narguments: " + strings.Repeat("a", 65) + "\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: [a b]\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: a, b\n---\nGo.\n", "a header CuliBox cannot read"},
 		{"SKILL.md", "---\nname: x\narguments: ['a''b']\n---\nGo.\n", "a header CuliBox cannot read"},
@@ -212,7 +219,7 @@ func TestHostSessionsLeavesOutWhatActsAlone(t *testing.T) {
 		t.Fatalf("a plain skill is left out: %+v", d)
 	}
 	sk = hostSkill(t, "x", map[string]string{"SKILL.md": "---\nname: x\narguments: [issue, branch-name, ]\nargument-hint: \"[issue] [branch]\"\n---\n" +
-		"Fix $issue on `$branch-name`: run `gh issue view $issue`, then `git switch $branch-name`!\n"})
+		"Fix $issue on `$branch-name`: run `gh issue view $issue`, then `git switch $branch-name`.\n"})
 	if d := CheckHostSkill(sk, hostRefuses(t)); d != nil {
 		t.Fatalf("a skill with placeholders in its text is left out: %+v", d)
 	}
