@@ -1,6 +1,8 @@
 package launcher
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,13 +50,17 @@ func TestHostConfigDirIsTheOneBuildUses(t *testing.T) {
 	t.Setenv("HOME", "/home/u")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/srv/daemon")
 	layout, _ := bundle.LayoutFor("claude")
+	bin := filepath.Join(t.TempDir(), "claude") // the machine may have no claude, as a CI runner has none
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for name, cfg := range map[string]config.AgentConfig{
 		"inherit":  {},
 		"clean":    {Base: config.BaseClean},
 		"own env":  {Env: map[string]string{"CLAUDE_CONFIG_DIR": "/srv/own"}},
 		"own HOME": {Base: config.BaseClean, Env: map[string]string{"HOME": "/srv/home"}},
 	} {
-		cfg.Name, cfg.Bin, cfg.Runtime = "p", "claude", config.RuntimeHost
+		cfg.Name, cfg.Bin, cfg.Runtime = "p", bin, config.RuntimeHost
 		_, environ, err := New([]config.AgentConfig{cfg}, fakeResolver{}, nil).Build(SpawnSpec{Agent: "p", Cwd: t.TempDir()})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
