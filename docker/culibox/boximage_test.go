@@ -1983,22 +1983,23 @@ func TestZshrcPromptStaysFastOnHugeValues(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, ".terraform"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".terraform", "environment"), bytes.Repeat([]byte("a"), 1<<20), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".terraform", "environment"), bytes.Repeat([]byte("a"), 8<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	c := exec.Command(zsh, "-f", "-c", `source "$1"; _ab_precmd; print -rP -- "$PROMPT"`, "zsh", rc)
 	c.Dir = repo
 	c.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "AWS_PROFILE=" + strings.Repeat("b", 100000)}
-	start := time.Now()
 	out, err := c.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("one prompt took %v with a 1 MB workspace file and a 100 KB AWS_PROFILE", d)
+	// The processor time of the shell and its children, not the clock: a busy
+	// machine made this red with nothing wrong (#478).
+	if d := c.ProcessState.UserTime() + c.ProcessState.SystemTime(); d > 2*time.Second {
+		t.Fatalf("one prompt used %v of processor time with an 8 MB workspace file and a 100 KB AWS_PROFILE", d)
 	}
 	if strings.Contains(string(out), "tf:") {
-		t.Error("a 1 MB workspace file was rendered")
+		t.Error("an 8 MB workspace file was rendered")
 	}
 	if strings.Contains(string(out), strings.Repeat("b", 129)) {
 		t.Error("a long value was not cut to 128 characters")
