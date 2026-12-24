@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -54,30 +53,20 @@ func (a *account) arn(kind string) string {
 	return fmt.Sprintf("arn:aws:rolesanywhere:%s:%s:%s/00000000-0000-4000-8000-%012d", a.region, tfTestAcct, kind, a.made)
 }
 
-var (
-	rigRoleRE = regexp.MustCompile(`(?s)"(agentbox-app-[^"]+)" = \{\s+app = "([^"]+)"\s+actions = \[(.*?)\]`)
-	rigTextRE = regexp.MustCompile(`"([^"]+)"`)
-)
-
 // apply does what terraform apply does with the file: it reads the file's text
 // and nothing of the code that made it. Applied again under the same id it
 // changes the roles and keeps the anchor and the profile.
-func (a *account) apply(file string) {
+func (a *account) apply(text string) {
 	a.t.Helper()
-	id := regexp.MustCompile(`agentbox-apps-([0-9a-f]{8})`).FindStringSubmatch(file)
-	from, to := strings.Index(file, "-----BEGIN"), strings.Index(file, "-----END CERTIFICATE-----")
-	if id == nil || from < 0 || to < 0 {
-		a.t.Fatalf("this is not the file:\n%s", file)
+	file, err := rafake.ReadFile(text)
+	if err != nil {
+		a.t.Fatalf("%v:\n%s", err, text)
 	}
-	cert := ""
-	for l := range strings.Lines(file[from:to] + "-----END CERTIFICATE-----\n") {
-		cert += strings.TrimLeft(l, " ")
-	}
-	name := "agentbox-apps-" + id[1]
+	name := "agentbox-apps-" + file.ID
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !slices.ContainsFunc(a.anchors, func(x TrustAnchor) bool { return x.Name == name }) {
-		a.anchors = append(a.anchors, TrustAnchor{ARN: a.arn("trust-anchor"), Name: name, Bundle: cert, Enabled: true})
+		a.anchors = append(a.anchors, TrustAnchor{ARN: a.arn("trust-anchor"), Name: name, Bundle: file.CertPEM, Enabled: true})
 		a.profiles = append(a.profiles, Profile{ARN: a.arn("profile"), Name: name, Enabled: true, Seconds: 900,
 			Mappings: []string{"x509Subject/*", "x509Issuer/*", "x509SAN/DNS", "x509SAN/URI", "x509SAN/Name/*"}})
 	}
@@ -88,24 +77,17 @@ func (a *account) apply(file string) {
 		delete(a.policies, tfRoleName(arn))
 	}
 	profile.Roles = nil
-	for _, m := range rigRoleRE.FindAllStringSubmatch(file, -1) {
-		arn := iamARN + "role/" + m[1]
+	for _, r := range file.Roles {
+		arn := iamARN + "role/" + r.Name
 		profile.Roles = append(profile.Roles, arn)
-		a.trust[arn] = tfRoleTrust(a.t, file, anchor.ARN, m[2])
-		var actions []string
-		for _, s := range rigTextRE.FindAllStringSubmatch(m[3], -1) {
-			actions = append(actions, `"`+s[1]+`"`)
+		if a.trust[arn], err = file.Trust(anchor.ARN, r.App); err != nil {
+			a.t.Fatal(err)
 		}
-		a.policies[m[1]] = []awsprobe.RolePolicy{{Doc: `{"Statement":[{"Action":[` + strings.Join(actions, ",") + `],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}`}}
+		a.policies[r.Name] = []awsprobe.RolePolicy{{Doc: r.Policy}}
 	}
-	if len(profile.Roles) == 0 {
-		a.t.Fatal("no role in the file")
-	}
-	if _, rest, ok := strings.Cut(file, "policy      = <<-JSON\n"); ok {
-		doc, _, _ := strings.Cut(rest, "\n  JSON\n")
-		role := regexp.MustCompile(`role       = "([^"]+)"`).FindStringSubmatch(file)[1]
-		p := awsprobe.RolePolicy{ARN: iamARN + "policy/agentbox-app-trust-" + id[1], Doc: doc}
-		a.policies[role] = append(slices.DeleteFunc(a.policies[role], func(o awsprobe.RolePolicy) bool { return o.ARN == p.ARN }), p)
+	if file.WriteRole != "" {
+		p := awsprobe.RolePolicy{ARN: file.WritePolicyARN, Doc: file.WritePolicy}
+		a.policies[file.WriteRole] = append(slices.DeleteFunc(a.policies[file.WriteRole], func(o awsprobe.RolePolicy) bool { return o.ARN == p.ARN }), p)
 	}
 }
 

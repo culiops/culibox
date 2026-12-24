@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -924,7 +925,7 @@ func TestTwoConnectionsOneAccount(t *testing.T) {
 	g.records["shop/1cost"] = record{permission.Approved, ssoTarget("second", reads3), 0}
 	a, b := g.start("sandbox"), g.start("second")
 	names := func(file string) (out []string) {
-		for _, m := range rigTextRE.FindAllStringSubmatch(file, -1) {
+		for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(file, -1) {
 			if strings.HasPrefix(m[1], "agentbox-app") {
 				out = append(out, m[1])
 			}
