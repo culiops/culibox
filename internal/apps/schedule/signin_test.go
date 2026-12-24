@@ -439,3 +439,112 @@ func TestReadSignInDefaultUsesTheDirectReadForSSODirect(t *testing.T) {
 		t.Fatalf("sso_direct on the SSO profile: %v; want expired", st)
 	}
 }
+
+// ---- the sign-in now ----
+
+// SignInNow looks at the sign-in as it is, however far the next slot is and
+// with the look ahead of a slot turned off: what is signed out is the problem,
+// with no slot. A connection it cannot tell about is left to the run, which
+// says what is wrong with it.
+func TestSignInNow(t *testing.T) {
+	until := mon7.Add(-30 * time.Hour)
+	for _, c := range []struct {
+		st   broker.SignIn
+		want bool
+	}{
+		{broker.SignIn{State: broker.SignInExpired, Until: until}, true},
+		{broker.SignIn{State: broker.SignInNever}, true},
+		{broker.SignIn{State: broker.SignInNotSSO}, false},
+		{signedUntil(mon7.Add(-9 * time.Hour)), false}, // good now, not at the slot
+		{broker.SignIn{State: broker.SignInNoProfile}, false},
+		{broker.SignIn{State: broker.SignInUnknown}, false},
+	} {
+		r, g := signRig(t, c.st)
+		cfg := g.config(r)
+		cfg.SignInLead = -1
+		r.sch = r.newScheduler(cfg)
+		p, ok := r.sch.SignInNow(context.Background(), signInID)
+		if ok != c.want {
+			t.Errorf("%v: problem %+v, %v", c.st, p, ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if p.Fix != FixSSOLogin || p.SignInProfile != "host-sbx" || !p.Slot.IsZero() || !p.Until.Equal(c.st.Until) ||
+			len(p.Connections) != 1 || p.Connections[0] != "sbx" || !strings.Contains(p.Text, `"sbx"`) {
+			t.Errorf("%v: problem %+v", c.st, p)
+		}
+		if again, ok := r.sch.SignedOut(context.Background(), signInID); !ok || again.Text != p.Text {
+			t.Errorf("%v: the card reads %+v, %v", c.st, again, ok)
+		}
+	}
+}
+
+// A renewable sign-in is renewed by the press; the card's read never renews.
+// One whose renew fails is signed out for both, until the token is another one.
+func TestSignInNowRenewsFirst(t *testing.T) {
+	ctx := context.Background()
+	old := broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour), Refreshable: true}
+	r, g := signRig(t, old)
+	g.conns = append(g.conns, conn("two", "host-sbx")) // the same sign-in
+	g.state["two"] = old
+	if p, ok := r.sch.SignedOut(ctx, signInID); ok || len(g.renewals()) != 0 {
+		t.Fatalf("a read: %+v, renewed %v", p, g.renewals())
+	}
+	if p, ok := r.sch.SignInNow(ctx, signInID); ok || len(g.renewals()) == 0 {
+		t.Fatalf("renewed %v, problem %+v", g.renewals(), p)
+	}
+	g.mu.Lock()
+	g.renewed, g.renewErr = nil, errors.New("invalid_grant")
+	g.mu.Unlock()
+	p, ok := r.sch.SignInNow(ctx, signInID)
+	if !ok || len(p.Connections) != 2 {
+		t.Fatalf("a renew that failed: %+v, %v", p, ok)
+	}
+	if got := g.renewals(); len(got) != 1 {
+		t.Fatalf("one sign-in was asked for %d times: %v", len(got), got)
+	}
+	if _, ok := r.sch.SignedOut(ctx, signInID); !ok {
+		t.Fatal("the card does not say what the press said")
+	}
+	for _, n := range []string{"sbx", "two"} {
+		g.set(n, broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-time.Hour), Refreshable: true})
+	}
+	if p, ok := r.sch.SignedOut(ctx, signInID); ok {
+		t.Fatalf("after another sign-in: %+v", p)
+	}
+}
+
+// Run now and Run trial start nothing while signed out: the refusal has the
+// problem, is audited, and costs no run of the day. An app that may not run for
+// another reason is told that reason.
+func TestManualRunNeedsTheSignIn(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInExpired})
+	var need *SignInNeeded
+	if err := r.sch.RunNow(signInID, "web"); !errors.As(err, &need) || need.SignInProfile != "host-sbx" {
+		t.Fatalf("Run now signed out: %v", err)
+	}
+	r.noStart()
+	ev := r.audit.events()
+	if len(ev) != 1 || ev[0].Action != apps.ActionRunNow || !strings.HasPrefix(ev[0].Detail, "refused: ") {
+		t.Fatalf("audit %+v", ev)
+	}
+	if n, _ := r.sch.RunNowLeft(signInID); n != DefaultRunNowPerDay {
+		t.Fatalf("%d runs left", n)
+	}
+	r.decide = func(store.Instance, apps.Live) (bool, string) { return false, "closed" }
+	var ref *Refused
+	if err := r.sch.RunNow(signInID, "web"); !errors.As(err, &ref) || ref.Reason != "closed" {
+		t.Fatalf("a closed gate: %v", err)
+	}
+	if err := r.sch.RunTrial(signInID, "web"); !errors.As(err, &need) {
+		t.Fatalf("Run trial signed out: %v", err)
+	}
+	r.decide = nil
+	g.set("sbx", signedUntil(mon7))
+	if err := r.sch.RunNow(signInID, "web"); err != nil {
+		t.Fatalf("Run now signed in: %v", err)
+	}
+	r.waitStarted()
+}

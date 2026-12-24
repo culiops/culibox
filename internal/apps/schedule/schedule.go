@@ -199,8 +199,10 @@ type Scheduler struct {
 	queue   []*job               // waiting for a free place, oldest first
 	active  int                  // runs started and not returned
 	signIns map[string]signInRec // by instance, what the sign-in pre-check did for its next slot
-	started bool                 // Start was called
-	stopped bool
+	// renewFailed is, by source profile, the end of the token a press could not renew (SignInNow).
+	renewFailed map[string]time.Time
+	started     bool // Start was called
+	stopped     bool
 
 	loopWG sync.WaitGroup
 	runWG  sync.WaitGroup
@@ -230,7 +232,8 @@ func New(cfg Config) *Scheduler {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{cfg: cfg, loc: loc, ctx: ctx, cancel: cancel,
-		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{}}
+		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{},
+		renewFailed: map[string]time.Time{}}
 }
 
 // ---- slots ----
@@ -778,7 +781,8 @@ const reasonApproved = "this app's trial is already approved: use Run now, or le
 // It is refused up front, with an audited app_run_now row, when the
 // instance is turned off, paused, closed by the gate (in trial: "Waiting for
 // your trial and approval"), already running, or has used its allowance for
-// the host's day (Run now and Run trial share it). A started Run now is
+// the host's day (Run now and Run trial share it), and with *SignInNeeded when an
+// AWS connection it uses is signed out (SignInNow). A started Run now is
 // audited first; when that row cannot be written nothing starts.
 // store.ErrNotFound for an unknown instance.
 func (s *Scheduler) RunNow(instanceID, actor string) error {
@@ -799,7 +803,7 @@ func (s *Scheduler) RunTrial(instanceID, actor string) error {
 }
 
 func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
-	// These read the host's AWS files: before the lock.
+	// These read the host's AWS files, and a renew asks AWS: before the lock.
 	in, err := s.cfg.Store.GetInstance(instanceID)
 	if err != nil {
 		return err
@@ -810,6 +814,11 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 		}
 	}
 	lv := s.cfg.Live(in)
+	var need Problem
+	signedOut := false
+	if in.Enabled {
+		need, signedOut = s.SignInNow(s.ctx, in.ID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in, err = s.cfg.Store.GetInstance(instanceID); err != nil {
@@ -858,6 +867,11 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 			return refuse(fmt.Sprintf("a trial run counts toward the Run now limit of %d runs a day, and today's are used", limit))
 		}
 		return refuse(fmt.Sprintf("Run now is limited to %d runs a day, and today's are used; the schedule still runs", limit))
+	}
+	// Last, so that nobody signs in for a run that is refused all the same.
+	if signedOut {
+		_ = refuse(need.Text)
+		return &SignInNeeded{need}
 	}
 	if err := s.audit(in, manualAction(trigger), actor, fmt.Sprintf("started · %d of %d today", n+1, limit)); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so the run was not started: %w", err)
