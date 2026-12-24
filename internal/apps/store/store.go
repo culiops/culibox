@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/datacompat"
+	"github.com/culiops/culibox/internal/permission"
 	"modernc.org/sqlite"
 )
 
@@ -130,6 +131,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apps schema (feedback): %w", err)
 	}
+	if _, err := db.Exec(schemaRequests); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps schema (permission requests): %w", err)
+	}
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
 		return nil, err
@@ -138,8 +143,9 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// wantColumns is every column of schemaV1 and schemaFeedback, by table, read once from an
-// in-memory database made from it: the schema text is the one list.
+// wantColumns is every column of schemaV1, schemaFeedback and schemaRequests, by
+// table, read once from an in-memory database made from them: the schema text is
+// the one list.
 var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -147,7 +153,7 @@ var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1) // one in-memory database
-	if _, err := db.Exec(schemaV1 + schemaFeedback); err != nil {
+	if _, err := db.Exec(schemaV1 + schemaFeedback + schemaRequests); err != nil {
 		return nil, err
 	}
 	return columnsOf(db)
@@ -331,12 +337,16 @@ func uniqueViolation(err error) (string, bool) {
 	return "", false
 }
 
-// mapWrite turns a unique failure into ErrExists, or ErrBusy when it is the
-// one-running-run index.
+// mapWrite turns a unique failure into ErrExists, ErrBusy when it is the
+// one-running-run index, or ErrRequestChanged when it is the one-live-record
+// index.
 func mapWrite(err error) error {
 	if msg, ok := uniqueViolation(err); ok {
 		if strings.Contains(msg, "runs.instance_id") {
 			return ErrBusy
+		}
+		if requestConflict(msg) {
+			return ErrRequestChanged
 		}
 		return ErrExists
 	}
@@ -393,8 +403,9 @@ type Instance struct {
 	// ApprovedHash is the needs hash a person approved a trial run under (E5,
 	// plan §8 A2), and ApprovedTrialRun that run's id; both "" while the
 	// instance is in trial. Read-only here: InsertInstance and UpdateInstance
-	// never write them (a new instance always starts in trial); SetApproval,
-	// ClearApproval, SetPausedClearingApproval and Confirmed.CarryApproval do.
+	// never write them (a new instance always starts in trial). ApproveTrial
+	// gives the approval and Confirmed.CarryApproval moves it; every write that
+	// voids the instance's permission record clears it (requests.go).
 	ApprovedHash     string
 	ApprovedTrialRun string
 }
@@ -429,21 +440,26 @@ func (in Instance) args() []any {
 		orDefault(in.SourcesOn, "[]"), orDefault(in.Acks, "{}"), in.ScheduleHHMM, orDefault(in.CeilingOverride, "{}"), created.Unix()}
 }
 
-// InsertInstance adds an instance. ErrExists when the id or the (project, app)
+// InsertInstance adds an instance with no permission record, so nothing of it
+// can run (InsertInstanceRequest adds both). ErrExists when the id or the (project, app)
 // pair is taken. A zero CreatedAt is the current time.
 func (s *Store) InsertInstance(in Instance) error {
+	return mapWrite(s.tx(func(tx *sql.Tx) error { return s.insertInstance(tx, in) }))
+}
+
+func (s *Store) insertInstance(tx *sql.Tx, in Instance) error {
 	if in.CreatedAt.IsZero() {
 		in.CreatedAt = s.now()
 	}
-	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO instances (`+instanceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.args()...)
-		return err
-	}))
+	_, err := tx.Exec(`INSERT INTO instances (`+instanceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.args()...)
+	return err
 }
 
 // GetInstance returns the instance with this id, or ErrNotFound.
-func (s *Store) GetInstance(id string) (Instance, error) {
-	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceRead+` FROM instances WHERE id = ?`, id))
+func (s *Store) GetInstance(id string) (Instance, error) { return getInstance(s.db, id) }
+
+func getInstance(q querier, id string) (Instance, error) {
+	in, err := scanInstance(q.QueryRow(`SELECT `+instanceRead+` FROM instances WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Instance{}, ErrNotFound
 	}
@@ -478,7 +494,8 @@ func (s *Store) ListInstances() ([]Instance, error) {
 }
 
 // UpdateInstance rewrites every field of the instance with in.ID except its
-// creation time and its approval. ErrNotFound for an unknown id, ErrExists if the new (project,
+// creation time and its approval. Turning it off stops its permission record.
+// ErrNotFound for an unknown id, ErrExists if the new (project,
 // app) belongs to another instance.
 func (s *Store) UpdateInstance(in Instance) error {
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
@@ -490,7 +507,10 @@ func (s *Store) UpdateInstance(in Instance) error {
 		if err != nil {
 			return err
 		}
-		return needOne(res)
+		if err := needOne(res); err != nil || in.Enabled {
+			return err
+		}
+		return closeLive(tx, in.ID, permission.Stopped)
 	}))
 }
 
@@ -503,7 +523,7 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs, steps and feedback. Its ledger is the person's money limit, so it is not simply dropped:
+// DeleteInstance removes the instance with its runs, steps, feedback and permission records. Its ledger is the person's money limit, so it is not simply dropped:
 // the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
 // key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
 // deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
@@ -532,6 +552,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM feedback WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM permission_requests WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
 		gone := goneKey(project, app)
@@ -614,8 +637,9 @@ func scanRun(r scanner) (Run, error) {
 // and needs hash runHash, on an instance with these approved_hash and
 // needs_hash: a run that is not a trial needs the instance approved for
 // exactly runHash (ErrNotApproved); a trial is refused when it is
-// (ErrAlreadyApproved). InsertRun applies it in the claim; the runner asks it
-// first so a refused run never readies the box layer.
+// (ErrAlreadyApproved). The claim applies it beside the permission record's own
+// rule (ClaimRun); the runner asks it first so a refused run never readies the
+// box layer.
 func ApprovalRefusal(trigger, runHash, approved, needsHash string) error {
 	approvedFor := approved != "" && approved == needsHash && needsHash == runHash
 	if trigger == TriggerTrial && approvedFor {
@@ -628,47 +652,68 @@ func ApprovalRefusal(trigger, runHash, approved, needsHash string) error {
 }
 
 // InsertRun adds a run. The instance must exist (ErrNotFound). With State
-// running it is the claim: ErrNotRunnable if the instance is turned off or
-// paused; ErrNotApproved for a run that is not a trial unless the instance is
-// approved for its needs hash (approved_hash = needs_hash = r.NeedsHash, E5);
-// ErrAlreadyApproved for a trial when it is; ErrBusy if the instance already
-// has a running run (one run at a time per instance, spec §8 layer 6). Rows in any other state, such as a skipped slot, never claim.
-// ErrExists for a duplicate id.
+// running it is the claim of ClaimRun, with the same refusals. Rows in any
+// other state, such as a skipped slot, never claim. ErrExists for a duplicate
+// id.
 func (s *Store) InsertRun(r Run) error {
+	_, err := s.insertRun(r)
+	return err
+}
+
+// ClaimRun adds a run in state running and returns the id of the permission
+// record it was claimed under, read in the same write. It refuses:
+//   - ErrNotFound: no such instance;
+//   - ErrNotRunnable: the instance is turned off or paused;
+//   - ErrNoRequest: it has no permission record;
+//   - permission.ErrTrialOnly, ErrEnded, ErrNotYet: what its newest record says
+//     now, by the store's clock (a trial needs one in trial);
+//   - ErrNotApproved: a run that is not a trial needs the record and the
+//     instance (approved_hash = needs_hash) approved for r.NeedsHash on the
+//     same trial run, and a trial a record in trial for r.NeedsHash (E5);
+//   - ErrAlreadyApproved: a trial of what is approved. A trial under other
+//     needs than the approved ones is claimed: the project changed since;
+//   - ErrBusy: the instance already has a running run (one run at a time per
+//     instance, spec §8 layer 6).
+func (s *Store) ClaimRun(r Run) (requestID string, err error) {
+	if r.State != StateRunning {
+		return "", fmt.Errorf("apps store: a run in state %q claims nothing", r.State)
+	}
+	return s.insertRun(r)
+}
+
+func (s *Store) insertRun(r Run) (string, error) {
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = s.now()
 	}
-	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		// The instance is read in the same write transaction (it holds the write
-		// lock from BEGIN), so a delete, a turn-off or a pause that already
-		// happened is seen, and one that comes next waits for this insert.
-		var enabled int
-		var paused, approved, needsHash string
-		switch err := tx.QueryRow(`SELECT enabled, paused, approved_hash, needs_hash FROM instances WHERE id = ?`, r.InstanceID).
-			Scan(&enabled, &paused, &approved, &needsHash); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrNotFound
-		case err != nil:
+	var requestID string
+	err := s.tx(func(tx *sql.Tx) error {
+		// The instance and its record are read in the same write transaction (it
+		// holds the write lock from BEGIN), so a delete, a turn-off, a pause or
+		// a new record that already happened is seen, and one that comes next
+		// waits for this insert.
+		in, err := getInstance(tx, r.InstanceID)
+		if err != nil {
 			return err
 		}
 		if r.State == StateRunning {
-			if enabled == 0 || paused != "" {
+			if !in.Enabled || in.Paused != "" {
 				return ErrNotRunnable
 			}
-			// E5: read in the claim's own transaction, so a run queued while
-			// the instance was approved is refused once the approval is gone or
-			// the confirm changed.
-			if err := ApprovalRefusal(r.Trigger, r.NeedsHash, approved, needsHash); err != nil {
+			if requestID, err = s.claimRequest(tx, in, r); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
 			orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult, r.CostUSD,
 			orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), r.NeedsHash, r.CreatedAt.Unix(),
 			toUnix(r.StartedAt), toUnix(r.EndedAt), b2i(r.Kept))
 		return err
-	}))
+	})
+	if err != nil {
+		return "", mapWrite(err)
+	}
+	return requestID, nil
 }
 
 // UpdateRun rewrites the mutable fields of run r.ID: state, class, reason,
@@ -1168,19 +1213,27 @@ func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
 // pauses an instance and a person who turns it off from the UI cannot undo each
 // other the way a read-modify-write through UpdateInstance can.
 
-// SetEnabled turns the instance on or off. ErrNotFound for an unknown id.
+// SetEnabled turns the instance on or off. Turning it off stops its live
+// permission record in the same write (the approval stays, so turning it on
+// again for the same needs may go without a trial); turning it on brings no
+// record back. ErrNotFound for an unknown id.
 func (s *Store) SetEnabled(id string, enabled bool) error {
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE instances SET enabled = ? WHERE id = ?`, b2i(enabled), id)
 		if err != nil {
 			return err
 		}
-		return needOne(res)
+		if err := needOne(res); err != nil || enabled {
+			return err
+		}
+		return closeLive(tx, id, permission.Stopped)
 	})
 }
 
-// SetPaused sets the pause ("" clears it) and its reason. ErrNotFound for an
-// unknown id.
+// SetPaused sets the pause ("" clears it) and its reason. The permission record
+// and the approval stay: it is for a pause that ends with nothing more asked
+// (SetPausedClearingApproval is for the other kind). ErrNotFound for an unknown
+// id.
 func (s *Store) SetPaused(id, paused, reason string) error {
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ?`, paused, reason, id)
@@ -1218,7 +1271,9 @@ func (s *Store) SetStateVersion(id, version string) error {
 // SetPausedIfClear sets the pause and its reason only while the instance is
 // not paused, and reports whether it did. A pause that is already there stays
 // (the runner's budget_ceiling must never replace need_reconfirm, or raising
-// the ceiling would skip the confirm); an unknown id is (false, nil).
+// the ceiling would skip the confirm); an unknown id is (false, nil). Like
+// SetPaused it leaves the permission record; SetPausedIfClearClearingApproval
+// voids it.
 func (s *Store) SetPausedIfClear(id, paused, reason string) (bool, error) {
 	var done bool
 	err := s.tx(func(tx *sql.Tx) error {
@@ -1270,15 +1325,45 @@ type Confirmed struct {
 	// in the same write; any other approval stays as it is. Without it the
 	// approval is never touched, so a new hash no longer matches it.
 	CarryApproval bool
+
+	// Request, when set, becomes the live permission record in the same write:
+	// one in trial clears the approval, an approved one needs the instance to be
+	// approved for it once this confirm is stored (ErrRequestChanged).
+	Request *permission.Request
+	// OldRequest is the state a record that is still live gets (void, ended or
+	// stopped); needed when Request is set and there is one. Void without a new
+	// approved record clears the approval.
+	OldRequest permission.State
+	// MoveReads, for an app update that asks for the same or less, keeps the
+	// approved record and moves it to NeedsHash and this power, which the record
+	// must cover (permission.ErrOtherPower). It goes with CarryApproval.
+	MoveReads *permission.Power
 }
 
 // SetConfirmed rewrites the confirmed columns (version, confirmed_needs,
 // needs_hash, params, picks, sources_on, acks), the pause it is told to clear,
-// if Enabled is set the switch, and with CarryApproval the approval of the
-// replaced hash, and nothing else. ErrNotFound for an
-// unknown id.
+// if Enabled is set the switch, with CarryApproval the approval of the
+// replaced hash, and the permission record as Request, OldRequest and MoveReads
+// say, and nothing else. Turning the instance off stops its live record. With
+// none of those the record stays for the replaced hash, so it lets nothing of
+// the new one run. ErrNotFound for an unknown id.
 func (s *Store) SetConfirmed(id string, c Confirmed) error {
-	return s.tx(func(tx *sql.Tx) error {
+	switch {
+	case c.MoveReads != nil && (c.Request != nil || c.OldRequest != "" || !c.CarryApproval):
+		return errors.New("apps store: an approval record is kept only with its approval, and not replaced too")
+	case c.Request != nil && c.Request.NeedsHash != c.NeedsHash:
+		return errors.New("apps store: the approval record is for other needs than the confirmed ones")
+	}
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		in, err := getInstance(tx, id)
+		if err != nil {
+			return err
+		}
+		if c.MoveReads != nil {
+			if err := s.moveReads(tx, in, c.NeedsHash, *c.MoveReads); err != nil {
+				return err
+			}
+		}
 		var enabled any // NULL keeps the switch as it is
 		if c.Enabled != nil {
 			enabled = b2i(*c.Enabled)
@@ -1296,8 +1381,28 @@ func (s *Store) SetConfirmed(id string, c Confirmed) error {
 		if err != nil {
 			return err
 		}
-		return needOne(res)
-	})
+		if err := needOne(res); err != nil {
+			return err
+		}
+		if c.OldRequest != "" {
+			if err := closeLive(tx, id, c.OldRequest); err != nil {
+				return err
+			}
+		}
+		if c.Request != nil {
+			// A record that is still live is refused here, by the index.
+			if err := s.insertLive(tx, in, *c.Request); err != nil {
+				return err
+			}
+		}
+		if err := settleApproval(tx, id, c.OldRequest, c.Request); err != nil {
+			return err
+		}
+		if c.Enabled != nil && !*c.Enabled {
+			return closeLive(tx, id, permission.Stopped)
+		}
+		return nil
+	}))
 }
 
 // SetCeilingOverride raises the paid-API ceiling of one month ("2026-12") to
@@ -1401,49 +1506,86 @@ func (s *Store) RunningRuns() ([]Run, error) {
 // SetApproval stores the approval of a trial: approvedHash and trialRun, only
 // while the instance is still at version with needs hash approvedHash and is
 // not waiting for a reconfirm, and reports whether it did. Anything else
-// changed since the caller checked is (false, nil), as is an unknown id.
+// changed since the caller checked is (false, nil), as is an unknown id. It
+// does not touch the permission record, as an earlier CuliBox approves, so it
+// lets nothing run by itself: ApproveTrial approves both.
 func (s *Store) SetApproval(id, version, approvedHash, trialRun string) (bool, error) {
 	if approvedHash == "" || trialRun == "" {
 		return false, nil
 	}
 	var done bool
 	err := s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE instances SET approved_hash = ?, approved_trial_run = ?
+		var err error
+		done, err = setApproval(tx, id, version, approvedHash, trialRun)
+		return err
+	})
+	return done && err == nil, err
+}
+
+func setApproval(tx *sql.Tx, id, version, approvedHash, trialRun string) (bool, error) {
+	res, err := tx.Exec(`UPDATE instances SET approved_hash = ?, approved_trial_run = ?
   WHERE id = ? AND version = ? AND needs_hash = ? AND paused <> 'need_reconfirm'`, approvedHash, trialRun, id, version, approvedHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ClearApproval sends the instance back to trial and voids its live permission
+// record: a new trial needs a new record. ErrNotFound for an unknown id.
+func (s *Store) ClearApproval(id string) error {
+	return s.tx(func(tx *sql.Tx) error { return voidApproval(tx, id) })
+}
+
+// voidApproval clears the approval and voids the live record, whichever of the
+// two there is. ErrNotFound for an unknown id.
+func voidApproval(tx *sql.Tx, id string) error {
+	res, err := clearApproval(tx, id)
+	if err != nil {
+		return err
+	}
+	if err := needOne(res); err != nil {
+		return err
+	}
+	return closeLive(tx, id, permission.Void)
+}
+
+// SetPausedClearingApproval sets the pause and its reason, clears the approval
+// and voids the live permission record in one write: a growth sends the
+// instance back to trial (plan §8 A3). ErrNotFound for an unknown id.
+func (s *Store) SetPausedClearingApproval(id, paused, reason string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ?`, paused, reason, id); err != nil {
+			return err
+		}
+		return voidApproval(tx, id)
+	})
+}
+
+// SetPausedIfClearClearingApproval clears the approval and voids the live
+// permission record, and in the same write sets the pause and its reason if the
+// instance is not paused; it reports whether it paused. A pause that is already
+// there stays, as in SetPausedIfClear. An unknown id is (false, nil).
+func (s *Store) SetPausedIfClearClearingApproval(id, paused, reason string) (bool, error) {
+	var done bool
+	err := s.tx(func(tx *sql.Tx) error {
+		done = false
+		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ? AND paused = ''`, paused, reason, id)
 		if err != nil {
 			return err
 		}
 		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
 		done = n > 0
-		return err
-	})
-	return done, err
-}
-
-// ClearApproval sends the instance back to trial. ErrNotFound for an unknown
-// id.
-func (s *Store) ClearApproval(id string) error {
-	return s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE instances SET approved_hash = '', approved_trial_run = NULL WHERE id = ?`, id)
-		if err != nil {
+		if err := voidApproval(tx, id); !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		return needOne(res)
+		return nil
 	})
-}
-
-// SetPausedClearingApproval sets the pause and its reason and clears the
-// approval in one write: a growth sends the instance back to trial (plan §8
-// A3). ErrNotFound for an unknown id.
-func (s *Store) SetPausedClearingApproval(id, paused, reason string) error {
-	return s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ?, approved_hash = '', approved_trial_run = NULL
-  WHERE id = ?`, paused, reason, id)
-		if err != nil {
-			return err
-		}
-		return needOne(res)
-	})
+	return done && err == nil, err
 }
 
 // AddTrialLedger is AddLedger for a charge of a trial run: it counts toward
