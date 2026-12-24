@@ -313,7 +313,7 @@ func fxHostsList() []*fxProject {
 // fxTwoList is the world of the "two" mode: the app on two accounts, approved, ending soon, and never turned on.
 func fxTwoList() []*fxProject {
 	conns := func() []fxConn {
-		tags := roConn("ro-tags", "210987654321")
+		tags := roConn("ro-tags", "111122223333")
 		tags.hosts = []string{"tagging.us-east-1.amazonaws.com"}
 		return []fxConn{roConn("ro-main", "123456789012"), tags}
 	}

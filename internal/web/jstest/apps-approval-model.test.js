@@ -393,7 +393,7 @@ const wait = (over, prev) => M.appsWaitNew(Object.assign({ op: "run", project: "
 test("the sign-in button may open in the card on both widths", () => {
   const c = card({ sign_in: { text: "Sign in before Monday 07:00", fix: "sso_login", source_profile: "p" } });
   for (const phone of [false, true]) assert.strictEqual(model(c, { phone }).signIn.here, true);
-  assert.strictEqual(model(c, { phone: true }).signIn.button, false, "today's phone card, which has no place for the link yet, keeps its text");
+  assert.strictEqual(model(c, { phone: true }).signIn.button, false, "button is the desktop's only; the phone card draws its own from here");
   assert.strictEqual(model(card({ sign_in: { text: "x", fix: "", source_profile: "p" } })).signIn.here, false);
 });
 

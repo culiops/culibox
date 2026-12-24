@@ -282,7 +282,7 @@ func TestAppsFixtureTwoModeReadsTwoConnections(t *testing.T) {
 	for _, x := range lv.Request.Power.Targets {
 		got[x.Connection] = x.Account
 	}
-	if len(got) != 2 || got["ro-main"] != "123456789012" || got["ro-tags"] != "210987654321" {
+	if len(got) != 2 || got["ro-main"] != "123456789012" || got["ro-tags"] != "111122223333" {
 		t.Errorf("the approval reads %v", got)
 	}
 	if _, err := eng.Store.FindInstance("fx-two-new", "fixture"); !errors.Is(err, store.ErrNotFound) {
