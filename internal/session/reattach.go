@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -144,6 +145,7 @@ func (s *Session) adopt(c *client) bool {
 		s.mu.Unlock()
 		return false
 	}
+	s.markGap(c)
 	s.client, s.cmd, s.ptmx = c, c.cmd, c.ptmx
 	s.status, s.reattach = statusLive, ""
 	s.pumpFinished = false
@@ -156,6 +158,45 @@ func (s *Session) adopt(c *client) bool {
 	go s.pump(c)
 	go s.reap(c)
 	return true
+}
+
+// markGap ends the scrollback of the last client and says what is missing before
+// c's: abduco keeps nothing of what the agent prints with no client on it. CAN
+// ends a sequence that the loss cut in half. The caller holds mu.
+func (s *Session) markGap(c *client) {
+	s.rb.append([]byte("\x18\x1b[0m\r\n[CuliBox lost this terminal for " + lostFor(c.since.Sub(s.lostAt)) +
+		". Anything printed in that time is not shown.]\r\n"))
+}
+
+// lostFor is a duration for a person, at least "1 s".
+func lostFor(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", max(1, int(d.Seconds())))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Minutes()))
+	case d%time.Hour < time.Minute:
+		return fmt.Sprintf("%d h", int(d.Hours()))
+	}
+	return fmt.Sprintf("%d h %d min", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// lastWords keeps what c read of an agent that ended before c was the session's.
+// A client that never reached the session has only its own error to say.
+func (s *Session) lastWords(c *client) {
+	defer c.ptmx.Close()
+	late := time.AfterFunc(time.Second, func() { _ = c.ptmx.Close() })
+	defer late.Stop()
+	b, _ := io.ReadAll(c.out) // ends at once: c has
+	rest, ok := bytes.CutPrefix(b, []byte(attachPreamble))
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.markGap(c)
+	s.rb.append(bytes.TrimPrefix(rest, []byte(attachHome)))
+	s.cond.Broadcast()
+	s.mu.Unlock()
 }
 
 // askAttach is one request for an attempt (Manager.Reattach); reply has room for
@@ -203,13 +244,18 @@ func (m *Manager) stopping() bool { return m.shuttingDown.Load() || m.detaching.
 // Done is closed.
 func (m *Manager) watchClient(s *Session) {
 	tries := 0
+	var logged *client // whose end the log has
 	for {
 		select {
 		case <-s.done:
 			s.mu.Lock()
 			c := s.client
 			s.mu.Unlock()
-			if m.backend != nil && c != nil && c.ended() {
+			switch {
+			case m.backend == nil || c == nil || !c.ended() || !m.unexpected(s):
+			case c == logged:
+				log.Printf("session %s: its agent has ended while no terminal client was attached", s.ID)
+			default:
 				m.logLost(s, c, "the agent has ended")
 			}
 			return
@@ -220,21 +266,25 @@ func (m *Manager) watchClient(s *Session) {
 				_ = m.KillAs(s.ID, "culibox")
 				continue
 			}
-			m.logLost(s, c, "the agent is still running")
+			if m.unexpected(s) {
+				m.logLost(s, c, "the agent is still running")
+				logged = c
+			}
 			m.reconnect(s, c, &tries)
 		}
 	}
 }
 
-// logLost says that client c ended, unless CuliBox ended it: with the session, or
-// on its own way out.
-func (m *Manager) logLost(s *Session, c *client, agent string) {
+// unexpected reports that CuliBox itself did not end the session or its client:
+// with an End, or on its own way out.
+func (m *Manager) unexpected(s *Session) bool {
 	s.mu.Lock()
-	ending := s.ending
-	s.mu.Unlock()
-	if !ending && !m.stopping() {
-		log.Printf("session %s: its terminal client ended (%s); %s", s.ID, c.cmd.ProcessState, agent)
-	}
+	defer s.mu.Unlock()
+	return !s.ending && !m.stopping()
+}
+
+func (m *Manager) logLost(s *Session, c *client, agent string) {
+	log.Printf("session %s: its terminal client ended (%s); %s", s.ID, c.cmd.ProcessState, agent)
 }
 
 // reconnect gives a session that lost client c a new one. It returns when the
@@ -268,7 +318,7 @@ func (m *Manager) reconnect(s *Session, c *client, tries *int) {
 		case <-s.done:
 			return
 		case <-check:
-			if !m.backend.InnerAlive(s.ID) {
+			if m.backend.InnerGone(s.ID) {
 				s.agentEnded()
 				return
 			}
@@ -319,14 +369,17 @@ func (m *Manager) attachAgain(s *Session) error {
 		c.drop()
 		return ErrNotLive
 	case <-c.gone:
+	}
+	if c.ended() { // also when both were ready
 		s.mu.Lock()
 		s.trying = nil
 		s.mu.Unlock()
-		c.drop()
-		if !m.backend.InnerAlive(s.ID) {
+		if m.backend.InnerGone(s.ID) {
+			s.lastWords(c)
 			s.agentEnded()
 			return ErrNotLive
 		}
+		c.drop()
 		return fmt.Errorf("the client ended at once (%s)", c.cmd.ProcessState)
 	}
 	if !s.adopt(c) {
@@ -352,7 +405,7 @@ func (m *Manager) startClient(s *Session) (*client, error) {
 	if ending {
 		return nil, ErrNotLive
 	}
-	if !m.backend.InnerAlive(s.ID) {
+	if m.backend.InnerGone(s.ID) {
 		s.agentEnded()
 		return nil, ErrNotLive
 	}

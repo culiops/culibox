@@ -1047,7 +1047,10 @@ class TerminalTab {
   }
 
   resumeAfterSignIn() {
-    if (!this.signedParked || this.closed || this.ended) return;
+    if (this.closed || this.ended) return;
+    // Parked on Reattach, and its bar was drawn while the page was signed out: that one has no button.
+    if (this.detachedParked) { this.showTrouble("gave-up"); return; }
+    if (!this.signedParked) return;
     this.signedParked = false;
     this.retryNow();
   }

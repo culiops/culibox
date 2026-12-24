@@ -208,6 +208,9 @@ type Backend interface {
 	Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error)
 	Alive(id string) bool
 	InnerAlive(id string) bool
+	// InnerGone reports that the agent is known to have ended. Both are false when
+	// that cannot be read, and such a session is not over.
+	InnerGone(id string) bool
 	Kill(id string) error
 	List() ([]string, error)
 }
@@ -1342,7 +1345,9 @@ type Session struct {
 	// lost hands watchRetention the client that ended under a running agent; asks
 	// is how Reattach reaches it.
 	lost chan *client
-	asks chan askAttach
+	// lostAt is when that was, for markGap (guarded by mu).
+	lostAt time.Time
+	asks   chan askAttach
 
 	// sizeMu orders every PTY size change (Resize, ForceRedraw and its restore)
 	// with the size it records; taken before mu, never inside it. redrawSeq
@@ -1516,16 +1521,16 @@ func (s *Session) pump(c *client) {
 
 // reap: waits on client c (the agent for an ephemeral session, or the abduco
 // attach process for a persistent one) and classifies the exit. For a persistent
-// session the attach dying does NOT mean the agent died: if the agent (inner pid)
-// is still alive we mark the session `detached` and do NOT finalize, and
+// session the attach dying does NOT mean the agent died: unless the agent (inner pid)
+// is known to have ended we mark the session `detached` and do NOT finalize, and
 // watchRetention gets it another client (reconnect). Only a genuine agent exit
 // finalizes.
 func (s *Session) reap(c *client) {
 	<-c.gone
-	detached := s.backend != nil && s.backend.InnerAlive(s.ID)
+	detached := s.backend != nil && !s.backend.InnerGone(s.ID)
 	s.mu.Lock()
 	if detached {
-		s.status, s.reattach = statusDetached, ReattachTrying
+		s.status, s.reattach, s.lostAt = statusDetached, ReattachTrying, time.Now()
 		s.ptmx = nil
 	} else {
 		s.status = statusExited

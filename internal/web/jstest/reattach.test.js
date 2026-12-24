@@ -74,6 +74,22 @@ function setup(t, over) {
 const settle = () => new Promise((r) => setImmediate(r));
 async function answer(p, got) { p.posts[p.posts.length - 1].answer(got); await settle(); await settle(); }
 
+test("signed in again elsewhere before Reattach fails: the bar is Reattach again once the page knows (#484 review)", async (t) => {
+  for (const phone of [false, true]) {
+    const p = setup(t, { rec: REC.failed, phone });
+    await p.lose();
+    global.sys.signedOut = true; // another call's 401
+    p.tab.reattach();
+    await answer(p, "failed");
+    global.sys.signedOut = false; // the next good poll
+    p.tab.resumeAfterSignIn();
+    p.tab.learnConn(sessionConn(REC.failed));
+    if (!phone) assert.deepStrictEqual([p.msg(), p.labels()], [FAILED, ["Reattach"]]);
+    assert.strictEqual(p.connects, 0, "a parked pane opens no socket");
+    assert.strictEqual(p.tab.detachedParked, true);
+  }
+});
+
 test("trying: the pane keeps its loop, its countdown and Retry now", async (t) => {
   const p = setup(t, { rec: REC.trying });
   await p.lose();

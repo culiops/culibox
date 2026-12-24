@@ -382,6 +382,28 @@ func (a *Adapter) InnerAlive(id string) bool {
 	return inner > 1 && a.ppidOf(inner) == srv && a.srvIsOurs(srv, id)
 }
 
+// InnerGone reports that the agent is known to have ended. It is not the opposite
+// of InnerAlive: with a pidfile or a process table that cannot be read (no file
+// descriptor left, say) both are false, and nobody may call the agent ended.
+func (a *Adapter) InnerGone(id string) bool {
+	inner, srv, err := a.readPids(id)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) // Kill removes it last
+	}
+	if errors.Is(a.procs.kill(inner, 0), syscall.ESRCH) {
+		return true
+	}
+	parent, err := a.procs.ppid(inner)
+	if err != nil {
+		return false
+	}
+	if parent != srv {
+		return true // the pid is another process's now, or the server is gone
+	}
+	args, err := a.procs.args(srv)
+	return err == nil && len(args) > 0 && !isServer(args, id)
+}
+
 // InnerPid returns the agent's own pid from the session's pidfile (`inner=`).
 // The wrapper execs the agent, so this is the agent process itself — the key
 // Claude Code's live registry (~/.claude/sessions/<pid>.json) is filed under.
@@ -448,9 +470,11 @@ func (a *Adapter) Kill(id string) error {
 
 // srvIsOurs confirms pid is an abduco server for exactly this id (exact-token
 // match on id so "bash-1" doesn't match "bash-10").
-func (a *Adapter) srvIsOurs(pid int, id string) bool {
+func (a *Adapter) srvIsOurs(pid int, id string) bool { return isServer(a.cmdlineArgs(pid), id) }
+
+func isServer(argv []string, id string) bool {
 	hasAbduco, hasID := false, false
-	for _, arg := range a.cmdlineArgs(pid) {
+	for _, arg := range argv {
 		if strings.Contains(arg, "abduco") {
 			hasAbduco = true
 		}

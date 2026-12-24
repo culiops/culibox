@@ -475,12 +475,12 @@ func TestDetachAllReleasesTheClientOfAnAttemptUnderWay(t *testing.T) {
 // goes too, in any split; what the program itself writes stays.
 func TestAReattachedClientsCursorHomeIsTrimmed(t *testing.T) {
 	for in, want := range map[string]string{
-		"\x1b[?1049h\x1b[Hprompt":        "prompt",
-		"\x1b[?1049h\x1b[H\x1b[Hprompt":  "\x1b[Hprompt",
-		"\x1b[?1049hprompt":              "prompt",
-		"\x1b[?1049h\x1b[2Jx":            "\x1b[2Jx",
-		"prompt":                         "prompt",
-		"\x1b[Hprompt":                   "\x1b[Hprompt",
+		"\x1b[?1049h\x1b[Hprompt":         "prompt",
+		"\x1b[?1049h\x1b[H\x1b[Hprompt":   "\x1b[Hprompt",
+		"\x1b[?1049hprompt":               "prompt",
+		"\x1b[?1049h\x1b[2Jx":             "\x1b[2Jx",
+		"prompt":                          "prompt",
+		"\x1b[Hprompt":                    "\x1b[Hprompt",
 		"\x1b[?1049h\x1b[H\x1b[?1049hvim": "\x1b[?1049hvim",
 	} {
 		for size := 1; size <= len(in); size++ {
@@ -561,5 +561,95 @@ func TestARealShellIsAttachedAgain(t *testing.T) {
 	// have the shell draw its prompt over the top of what is on the page.
 	if n := strings.Count(got, "\x1b[H"); n > 1 {
 		t.Errorf("a reattach moves the cursor home (%d times): %q", n-1, got)
+	}
+}
+
+// "Cannot tell" is not "ended": with no file descriptor left, say, nobody can read
+// whether the agent runs. The session stays, and so does its box.
+func TestALossWithAnUnreadableAgentKeepsTheSession(t *testing.T) {
+	b := newCountingBackend()
+	boxes := &fakeBoxes{}
+	_, s := reattachSession(t, b, tieredLauncher{argv: []string{"sleep", "300"}, runtime: config.RuntimeBox},
+		launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox}, func(m *Manager) { m.SetBoxes(boxes) })
+	unsure := func(v bool) {
+		b.fakeBackend.mu.Lock()
+		b.unsure = v
+		b.fakeBackend.mu.Unlock()
+	}
+	b.set(func(b *countingBackend) { b.argv = []string{"false"} })
+	unsure(true)
+	b.crashAttach(s.ID)
+	until(t, "giving up", 5*time.Second, func() bool { return s.Info().Reattach == ReattachFailed })
+	time.Sleep(4 * 50 * time.Millisecond) // several agentChecks
+	if in := s.Info(); in.Exited || in.Status != statusDetached {
+		t.Fatalf("the session of a running agent is over: %q exited=%v", in.Status, in.Exited)
+	}
+	if _, releases, _ := boxes.counts(); releases != 0 {
+		t.Fatal("its box was released")
+	}
+	unsure(false)
+	b.fakeBackend.mu.Lock()
+	b.alive[s.ID] = false
+	b.fakeBackend.mu.Unlock()
+	waitStatus(t, s, statusExited, 3*time.Second)
+}
+
+func ringOf(s *Session) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(s.rb.bytesFrom(s.rb.start))
+}
+
+// What the agent wrote with no client on it is lost (abduco keeps nothing), so
+// the scrollback says where, after ending a sequence the loss cut in half.
+func TestTheScrollbackMarksTheGap(t *testing.T) {
+	b := newCountingBackend()
+	_, s := reattachSession(t, b, fakeLauncher{}, launcher.SpawnSpec{Agent: "bash"})
+	s.mu.Lock()
+	s.rb.append([]byte("before\x1b[3"))
+	s.mu.Unlock()
+	b.set(func(b *countingBackend) { b.argv = []string{"sh", "-c", "printf after; exec sleep 300"} })
+	b.crashAttach(s.ID)
+	want := "before\x1b[3\x18\x1b[0m\r\n[CuliBox lost this terminal for 1 s. Anything printed in that time is not shown.]\r\nafter"
+	until(t, "the new client's output", 5*time.Second, func() bool { return strings.Contains(ringOf(s), "after") })
+	if got := ringOf(s); !strings.Contains(got, want) {
+		t.Fatalf("scrollback %q, want %q in it", got, want)
+	}
+}
+
+func TestLostForInWords(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0: "1 s", 1400 * time.Millisecond: "1 s", 59 * time.Second: "59 s", 60 * time.Second: "1 min", 61 * time.Minute: "1 h 1 min", 25 * time.Hour: "25 h",
+	} {
+		if got := lostFor(d); got != want {
+			t.Errorf("lostFor(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// An agent that ends while a new client is looked at: what that client read of it
+// is the end of the scrollback, and the log says once that it ended.
+func TestTheLastWordsReadByANewClientAreKept(t *testing.T) {
+	b := newCountingBackend()
+	logs := logged(t)
+	_, s := reattachSession(t, b, fakeLauncher{}, launcher.SpawnSpec{Agent: "bash"}, func(m *Manager) { m.clientSettle = 10 * time.Second })
+	b.set(func(b *countingBackend) {
+		b.argv = []string{"sh", "-c", `printf '\033[?1049h\033[Hwhy it died'; sleep 0.3`}
+	})
+	b.crashAttach(s.ID)
+	until(t, "the new client", 3*time.Second, func() bool { return b.running() == 1 && b.attaches() == 2 })
+	b.fakeBackend.mu.Lock()
+	b.alive[s.ID] = false
+	b.fakeBackend.mu.Unlock()
+	waitStatus(t, s, statusExited, 3*time.Second)
+	if got := ringOf(s); !strings.HasSuffix(got, "is not shown.]\r\nwhy it died") {
+		t.Fatalf("the scrollback ends with %q", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := strings.Count(logs(), "session "+s.ID+": its terminal client ended"); n != 1 {
+		t.Errorf("one lost client is logged %d times:\n%s", n, logs())
+	}
+	if !strings.Contains(logs(), "session "+s.ID+": its agent has ended while no terminal client was attached") {
+		t.Errorf("nothing says the agent ended:\n%s", logs())
 	}
 }
