@@ -1242,6 +1242,146 @@ func TestApprovalsDoNotWaitForAPress(t *testing.T) {
 	}
 }
 
+// Before a step of a run starts: the record the run was claimed under must still
+// allow it, and what the app signs in with must be what that record says.
+func TestBeforeStep(t *testing.T) {
+	const paused, unpaid = PausedNeedReconfirm, "a paid step was not counted"
+	// What the runner does to its own app, whose other steps go on.
+	waits := func(r *rig, in store.Instance) { r.st.SetPaused(in.ID, paused, unpaid) }
+	for name, tc := range map[string]struct {
+		trial  bool
+		change func(t *testing.T, r *rig, in store.Instance)
+		ask    func(*broker.StepApproval)
+		words  string // "": the step may start
+		paused string
+		state  permission.State // "": as it was
+	}{
+		"allowed":    {},
+		"in a trial": {trial: true},
+		"paused for its budget by this run": {change: func(t *testing.T, r *rig, in store.Instance) {
+			r.st.SetPaused(in.ID, PausedBudgetCeiling, "x")
+		}, paused: PausedBudgetCeiling},
+		"stopped": {change: func(t *testing.T, r *rig, _ store.Instance) { r.stop(t) }, words: ReasonStopped, state: permission.Stopped},
+		"ended": {change: func(t *testing.T, r *rig, _ store.Instance) { r.at(ninety(testNow)) },
+			words: EndedWords(ninety(testNow))},
+		"ended, and noted": {change: func(t *testing.T, r *rig, _ store.Instance) { r.at(ninety(testNow)); r.tick(t) },
+			words: EndedWords(ninety(testNow)), state: permission.Ended},
+		"the clock went back": {change: func(t *testing.T, r *rig, _ store.Instance) { r.at(testNow.Add(-time.Hour)) }, words: ReasonNotYet},
+		"replaced by a new one": {change: func(t *testing.T, r *rig, in store.Instance) {
+			r.at(ninety(testNow).Add(-time.Hour))
+			if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); err != nil {
+				t.Fatal(err)
+			}
+		}, words: ReasonReplaced, state: permission.Approved},
+		"unknown":             {ask: func(a *broker.StepApproval) { a.RequestID = "none" }, words: ReasonWaitingApproval},
+		"started under other": {ask: func(a *broker.StepApproval) { a.NeedsHash = "other" }, words: ReasonOtherPower},
+		"another role": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole) },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role in a trial": {trial: true, change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole) },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role, seen a minute ago": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole); r.tick(t) },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role, and no audit log": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole); r.au.failOn = "*" },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		// The app waits for a confirm already, for something else.
+		"waiting, and allowed": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in) }, paused: paused},
+		"another role while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.signsAs(otherRole) },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role while it waits, seen a minute ago": {change: func(t *testing.T, r *rig, in store.Instance) {
+			waits(r, in)
+			r.signsAs(otherRole)
+			r.tick(t)
+			if q := r.latest(t, in.ID); q.State != permission.Void {
+				t.Errorf("after the tick: record %q, want void", q.State)
+			}
+		}, words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role for a moment while it waits": {change: func(t *testing.T, r *rig, in store.Instance) {
+			own := r.proj.AWSConnections[0].Identity
+			waits(r, in)
+			r.signsAs(otherRole)
+			r.tick(t)
+			r.signsAs(own)
+		}, words: unpaid, paused: paused, state: permission.Void},
+		"stopped while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.stop(t) },
+			words: ReasonStopped, paused: paused, state: permission.Stopped},
+		"ended while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.at(ninety(testNow)) },
+			words: EndedWords(ninety(testNow)), paused: paused},
+		"ended while it waits, and then another role": {change: func(t *testing.T, r *rig, in store.Instance) {
+			waits(r, in)
+			r.at(ninety(testNow))
+			r.tick(t)
+			r.signsAs(otherRole)
+		}, words: EndedWords(ninety(testNow)), paused: paused, state: permission.Ended},
+		"ended while the project was read": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			project := r.svc.cfg.Project
+			r.svc.cfg.Project = func(name string) (needs.Project, error) { defer r.at(ninety(testNow)); return project(name) }
+		}, words: EndedWords(ninety(testNow))},
+		"ended before the clock went back": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			r.at(ninety(testNow))
+			r.tick(t)
+			r.at(testNow)
+		}, words: EndedWords(time.Time{}), state: permission.Ended},
+		"another account": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"})
+		}, words: ReasonProjectChanged, paused: paused, state: permission.Void},
+		// Nothing is taken for what cannot be read, and nothing starts on it.
+		"an identity that cannot be read": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			r.svc.cfg.Signer = signerFunc(func(string, string, string, []string, *permission.Target) (permission.Target, error) {
+				return permission.Target{}, errAny
+			})
+		}, words: ReasonSigningUnknown},
+		"a store error": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			r.exec(t, `UPDATE permission_requests SET power = '{'`)
+		}, words: ReasonUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			state := permission.Approved
+			if tc.trial {
+				state = permission.Trial
+			}
+			in, _ := r.into(t, state)
+			q := r.latest(t, in.ID)
+			a := broker.StepApproval{RequestID: q.ID, NeedsHash: in.NeedsHash, Trial: tc.trial}
+			if tc.change != nil {
+				tc.change(t, r, in)
+			}
+			if tc.ask != nil {
+				tc.ask(&a)
+			}
+			for range 2 { // the next step of the run is told the same
+				err := r.svc.BeforeStep(a)
+				var ref *Refusal
+				if tc.words == "" && err != nil || tc.words != "" && (!errors.As(err, &ref) || ref.Words != tc.words) {
+					t.Fatalf("BeforeStep = %v; want %q", err, tc.words)
+				}
+			}
+			if got := r.get(t, in.ID); got.Paused != tc.paused || tc.state == permission.Void && got.ApprovedHash != "" {
+				t.Errorf("paused %q, approved %q; want paused %q", got.Paused, got.ApprovedHash, tc.paused)
+			}
+			if tc.state != "" {
+				state = tc.state
+			}
+			if list, _ := r.st.ListRequests(in.ID, 0); list[0].State != state { // its error is the damaged record
+				t.Errorf("record %q, want %q", list[0].State, state)
+			}
+		})
+	}
+}
+
+// The project is read once for a look at it, the account and the identity
+// included: they are of the same moment, and a slow disk is waited for once.
+func TestBeforeStepReadsTheProjectOnce(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	reads, project := 0, r.svc.cfg.Project
+	r.svc.cfg.Project = func(name string) (needs.Project, error) { reads++; return project(name) }
+	r.svc.cfg.Signer = ProjectSigner(r.svc.cfg.Project)
+	if err := r.svc.BeforeStep(broker.StepApproval{RequestID: r.latest(t, in.ID).ID, NeedsHash: in.NeedsHash}); err != nil || reads != 1 {
+		t.Fatalf("BeforeStep = %v, %d reads; want one", err, reads)
+	}
+}
+
 func TestRefusalWords(t *testing.T) {
 	end := time.Date(2027, 3, 24, 9, 0, 0, 0, time.Local)
 	for _, c := range []struct {

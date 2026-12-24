@@ -493,6 +493,12 @@ func startApps(d appsDeps) *appsEngine {
 	parts.svc.Store = st
 	e.Svc = apps.New(parts.svc)
 	d.unattended.use(e.Svc, d.projects)
+	// What every credential of a step, and every start of one, is checked against:
+	// installed before anything can start a run. Without it both are refused.
+	if d.broker != nil {
+		d.broker.Hooks.B.SetApprovals(e.Svc.Approvals())
+	}
+	parts.run.BeforeStep = e.Svc.BeforeStep
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)
