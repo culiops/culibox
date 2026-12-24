@@ -11,7 +11,7 @@ import (
 
 // gate is the rig's approval gate, on the rig's project reader.
 func (r *rig) gate() func(store.Instance) (bool, string) {
-	return ApprovalGate(r.svc.cfg.Project)
+	return ApprovalGate(r.svc.Live)
 }
 
 func (r *rig) get(t *testing.T, id string) store.Instance {

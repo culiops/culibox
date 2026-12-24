@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +112,20 @@ type rig struct {
 	proj  needs.Project
 	pmu   sync.Mutex
 	known map[string]bool
+	now   time.Time // the clock of the service and of the store
+	perr  error     // what reading a project fails with
+}
+
+// fixtureIdentity is who a connection of a test project signs in as when the
+// test does not say it.
+func fixtureIdentity(c needs.AWSConn) string {
+	switch {
+	case c.Identity != "" || c.AccountID == "":
+		return c.Identity
+	case c.Kind == needs.KindSSODirect:
+		return "AWSReservedSSO_ReadOnly"
+	}
+	return "arn:aws:iam::" + c.AccountID + ":role/reader"
 }
 
 func newRig(t *testing.T, cat *catalog.Catalog) *rig {
@@ -121,7 +136,7 @@ func newRig(t *testing.T, cat *catalog.Catalog) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	r := &rig{st: st, au: &fakeAudit{}, data: data, known: map[string]bool{"proj": true, "other": true}}
+	r := &rig{st: st, au: &fakeAudit{}, data: data, known: map[string]bool{"proj": true, "other": true}, now: testNow}
 	r.proj = needs.Project{
 		AWSConnections:  []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}},
 		Account:         "work",
@@ -136,11 +151,32 @@ func newRig(t *testing.T, cat *catalog.Catalog) *rig {
 			if !r.known[name] {
 				return needs.Project{}, ErrNoProject
 			}
-			return r.proj, nil
+			if r.perr != nil {
+				return needs.Project{}, r.perr
+			}
+			p := r.proj
+			p.AWSConnections = slices.Clone(p.AWSConnections)
+			for i, c := range p.AWSConnections {
+				p.AWSConnections[i].Identity = fixtureIdentity(c)
+			}
+			return p, nil
 		},
-		Now: func() time.Time { return testNow },
+		Now: r.clock,
 	})
+	st.SetClock(r.clock)
 	return r
+}
+
+func (r *rig) clock() time.Time {
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	return r.now
+}
+
+func (r *rig) at(now time.Time) {
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	r.now = now
 }
 
 func (r *rig) enable(t *testing.T, project string) store.Instance {
