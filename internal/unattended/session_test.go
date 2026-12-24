@@ -47,12 +47,12 @@ func newWorld(t *testing.T) *world {
 	svc := &rafake.Service{
 		Region:   "eu-west-1",
 		Now:      func() time.Time { return t0 },
-		Anchors:  map[string]string{testAnchor: ca.CertPEM(), otherAnchor: ca.CertPEM()},
+		Anchors:  map[string]rafake.Anchor{testAnchor: {CertPEM: ca.CertPEM()}, otherAnchor: {CertPEM: ca.CertPEM()}},
 		Profiles: map[string]rafake.Profile{testProfile: {Roles: []string{demoRole, otherRole}, Seconds: 900}},
-		Roles: map[string]rafake.Trust{
-			demoRole:  {CN: "culibox-app-demo", AnchorARN: testAnchor},
-			otherRole: {CN: "culibox-app-other", AnchorARN: testAnchor},
-			unlisted:  {CN: "culibox-app-demo", AnchorARN: testAnchor},
+		Roles: map[string]string{
+			demoRole:  rafake.TrustPolicy("culibox-app-demo", testAnchor),
+			otherRole: rafake.TrustPolicy("culibox-app-other", testAnchor),
+			unlisted:  rafake.TrustPolicy("culibox-app-demo", testAnchor),
 		},
 	}
 	srv := httptest.NewServer(svc)
@@ -71,7 +71,7 @@ func TestCreateSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.AccessKeyID == "" || s.SecretAccessKey == "" || s.SessionToken == "" {
+	if s.AccessKeyID == "" || s.SecretAccessKey.Reveal() == "" || s.SessionToken.Reveal() == "" {
 		t.Errorf("a part of the credential is missing: %v", s)
 	}
 	if !s.Expires.Equal(t0.Add(15*time.Minute)) || s.RoleARN != demoRole || s.Serial != in.Leaf.Serial() {
@@ -129,8 +129,17 @@ func TestCreateSessionRefused(t *testing.T) {
 		"unknown profile": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
 			in.ProfileARN = strings.Replace(testProfile, "0003", "0009", 1)
 		}, ErrRefused, "profile"},
+		"disabled anchor": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
+			w.svc.Anchors[testAnchor] = rafake.Anchor{CertPEM: w.ca.CertPEM(), Disabled: true}
+		}, ErrRefused, "anchor is disabled"},
+		"disabled profile": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
+			w.svc.Profiles[testProfile] = rafake.Profile{Roles: []string{demoRole}, Disabled: true}
+		}, ErrRefused, "profile is disabled"},
+		"role whose trust lacks an action": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
+			w.svc.Roles[demoRole] = strings.Replace(w.svc.Roles[demoRole], `"sts:TagSession",`, "", 1)
+		}, ErrRefused, "sts:TagSession"},
 		"changed query": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
-			w.svc.Roles[otherRole] = rafake.Trust{}
+			w.svc.Roles[otherRole] = rafake.TrustPolicy("culibox-app-demo", testAnchor)
 			onWire(w, func(r *http.Request) {
 				q := r.URL.Query()
 				q.Set("roleArn", otherRole)
@@ -163,7 +172,7 @@ func TestCreateSessionRefused(t *testing.T) {
 		}, ErrRefused, "CA"},
 		"anchor that is no authority": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) {
 			l := madeLeaf(t, w.ca, func(*x509.Certificate) {})
-			w.svc.Anchors[testAnchor] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: l.cert.Raw}))
+			w.svc.Anchors[testAnchor] = rafake.Anchor{CertPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: l.cert.Raw}))}
 		}, ErrRefused, "anchor"},
 		"clock 20 minutes behind": {func(t *testing.T, w *world, in *SessionInput, now *time.Time) { *now = t0.Add(-20 * time.Minute) }, ErrClock, "20 minutes behind"},
 		"clock 20 minutes ahead":  {func(t *testing.T, w *world, in *SessionInput, now *time.Time) { *now = t0.Add(20 * time.Minute) }, ErrClock, "20 minutes ahead"},
@@ -273,8 +282,8 @@ func TestCreateSessionWithAClockALittleOff(t *testing.T) {
 		s, err := w.client.CreateSession(context.Background(), w.input(t), t0.Add(off))
 		if err != nil {
 			t.Errorf("off by %v: %v", off, err)
-		} else if !s.Expires.Equal(t0.Add(15 * time.Minute)) {
-			t.Errorf("off by %v: ends %v", off, s.Expires)
+		} else if !s.Expires.Equal(t0.Add(15*time.Minute)) || !s.ExpiresHere.Equal(t0.Add(off+15*time.Minute)) {
+			t.Errorf("off by %v: ends %v on AWS's clock, %v here", off, s.Expires, s.ExpiresHere)
 		}
 	}
 }
@@ -325,6 +334,24 @@ func TestEndpointOfEachPartition(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "123456789012") {
 			t.Errorf("the error repeats the whole address: %v", err)
+		}
+	}
+}
+
+func TestPlainHTTPOnlyToThisComputer(t *testing.T) {
+	w := newWorld(t)
+	for endpoint, ok := range map[string]bool{
+		"https://rolesanywhere.example.com": true, "http://127.0.0.1:8080": true, "http://127.9.9.9": true, "http://[::1]:8080": true, "http://localhost:8080": true,
+		"http://rolesanywhere.eu-west-1.amazonaws.com": false, "http://127.0.0.1.example.com": false, "http://localhost.example.com": false,
+		"http://10.0.0.1": false, "http://0.0.0.0": false, "http://user@example.com": false, "ftp://127.0.0.1": false, "//127.0.0.1": false, "127.0.0.1:80": false, "http://": false,
+	} {
+		sent := false
+		cl := Client{Endpoint: endpoint, HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			sent = true
+			return nil, errors.New("stopped here")
+		})}}
+		if _, err := cl.CreateSession(context.Background(), w.input(t), t0); err == nil || sent != ok {
+			t.Errorf("%s: a request went out: %v (%v), want %v", endpoint, sent, err, ok)
 		}
 	}
 }

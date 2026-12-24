@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/upgradebackup"
 )
@@ -55,28 +56,85 @@ func TestFileKeysSaveLoadDelete(t *testing.T) {
 	if _, err := k.Load(testID); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Load after Delete: %v", err)
 	}
-	if err := k.Delete(testID); err != nil {
-		t.Errorf("deleting what is gone: %v", err)
+	if err := k.Delete(testID); !errors.Is(err, ErrNoKey) {
+		t.Errorf("deleting what was not found: %v, want ErrNoKey", err)
 	}
-	if err := NewKeys(t.TempDir()).Delete(testID); err != nil {
-		t.Errorf("deleting where nothing was ever saved: %v", err)
+	if err := NewKeys(t.TempDir()).Delete(testID); !errors.Is(err, ErrNoKey) {
+		t.Errorf("deleting where nothing was ever saved: %v, want ErrNoKey", err)
 	}
 }
 
-// A save that was cut off leaves a folder without a key; the next one finishes.
-func TestFileKeysSaveAfterACutOffSave(t *testing.T) {
+func TestFileKeysSavesAtOnce(t *testing.T) {
+	for range 40 {
+		dir := t.TempDir()
+		saveAtOnce(t, NewKeys(dir))
+		ents, err := os.ReadDir(filepath.Join(dir, "unattended", testID))
+		if err != nil || len(ents) != 1 {
+			t.Fatalf("the folder holds %v (%v), want the key alone", ents, err)
+		}
+	}
+}
+
+// A save that was cut off leaves a file with a key in it. The next one removes
+// it, but not the file of a save that may still be running.
+func TestFileKeysSaveSweepsWhatACutOffSaveLeft(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "unattended", testID), 0o700); err != nil {
+	item := filepath.Join(dir, "unattended", testID)
+	if err := os.MkdirAll(item, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "unattended", testID, "ca.pem.new"), []byte("half"), 0o600); err != nil {
-		t.Fatal(err)
+	put := func(name string, age time.Duration) string {
+		p, at := filepath.Join(item, name), time.Now().Add(-age)
+		if err := errors.Join(os.WriteFile(p, []byte("half"), 0o600), os.Chtimes(p, at, at)); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	if _, err := NewKeys(dir).Load(testID); !errors.Is(err, ErrNoKey) {
+	old, running, other := put("ca.pem.new1", 5*time.Minute), put("ca.pem.new2", 0), put("notes", time.Hour)
+	k := NewKeys(dir)
+	if _, err := k.Load(testID); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Load: %v", err)
 	}
-	if err := NewKeys(dir).Save(testID, newCA(t)); err != nil {
-		t.Error(err)
+	if err := k.Save(testID, newCA(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old left-over is still there (%v)", err)
+	}
+	for _, p := range []string{running, other} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("Save removed %s: %v", filepath.Base(p), err)
+		}
+	}
+	// A save that finds a key already there sweeps too.
+	old = put("ca.pem.new3", 5*time.Minute)
+	if err := k.Save(testID, newCA(t)); !errors.Is(err, errKeyExists) {
+		t.Errorf("Save over a key: %v", err)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the second left-over is still there (%v)", err)
+	}
+}
+
+// What is behind a link is not in this folder, so removing the link would not
+// remove the key.
+func TestFileKeysDeleteDoesNotCallALinkedKeyGone(t *testing.T) {
+	for _, rel := range []string{"unattended/" + testID, "unattended/" + testID + "/ca.pem"} {
+		dir, _ := savedKey(t)
+		p := filepath.Join(dir, rel)
+		elsewhere := filepath.Join(t.TempDir(), "moved")
+		if err := errors.Join(os.Rename(p, elsewhere), os.Symlink(elsewhere, p)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // asking again must not turn it into a success
+			err := NewKeys(dir).Delete(testID)
+			if err == nil || errors.Is(err, ErrNoKey) || !strings.Contains(err.Error(), "may still exist") {
+				t.Errorf("%s is a link: Delete = %v", rel, err)
+			}
+		}
+		if _, err := os.Stat(elsewhere); err != nil {
+			t.Errorf("Delete reached through the link: %v", err)
+		}
 	}
 }
 

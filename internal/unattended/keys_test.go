@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -48,12 +49,15 @@ func TestKeychainTextRoundTrips(t *testing.T) {
 
 // fakeSecurity answers as security(1) does for the three commands used.
 type fakeSecurity struct {
+	mu    sync.Mutex
 	items map[string]string
 	mute  bool // drops every write, still exits 0
 	argv  []string
 }
 
 func (f *fakeSecurity) run(stdin string, args ...string) (string, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.argv = append(f.argv, args...)
 	if len(args) == 1 && args[0] == "-i" {
 		args = strings.Fields(stdin)
@@ -123,8 +127,76 @@ func TestKeychainKeys(t *testing.T) {
 	if len(sec.items) != 0 {
 		t.Error("Delete left the item")
 	}
-	if err := k.Delete(testID); err != nil {
-		t.Errorf("deleting what is gone: %v", err)
+	// The item of a data folder that has moved has another name, so "not
+	// found" must never read as "gone".
+	if err := k.Delete(testID); !errors.Is(err, ErrNoKey) {
+		t.Errorf("deleting what was not found: %v, want ErrNoKey", err)
+	}
+}
+
+// Another CuliBox process can add the item between the look and the write.
+func TestKeychainSaveLosesToAnotherSave(t *testing.T) {
+	sec := &fakeSecurity{items: map[string]string{}}
+	dir, first, second := t.TempDir(), newCA(t), newCA(t)
+	raced := false
+	k := newKeychainKeys(dir, func(stdin string, args ...string) (string, int, error) {
+		if args[0] == "-i" && !raced {
+			raced = true
+			if err := newKeychainKeys(dir, sec.run).Save(testID, first); err != nil {
+				t.Error(err)
+			}
+		}
+		return sec.run(stdin, args...)
+	})
+	if err := k.Save(testID, second); !errors.Is(err, errKeyExists) {
+		t.Errorf("the second Save = %v, want %v", err, errKeyExists)
+	}
+	if got, err := k.Load(testID); err != nil || !sameCA(got, first) {
+		t.Errorf("the first key was replaced: %v", err)
+	}
+}
+
+// saveAtOnce saves many keys under one id at the same moment, and wants one
+// success, the others told that a key exists, and the winner's key kept.
+func saveAtOnce(t *testing.T, k Keys) {
+	t.Helper()
+	const n = 8
+	cas, errs := make([]*CA, n), make([]error, n)
+	for i := range cas {
+		cas[i] = newCA(t)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range cas {
+		wg.Go(func() {
+			<-start
+			errs[i] = k.Save(testID, cas[i])
+		})
+	}
+	close(start)
+	wg.Wait()
+	winner := -1
+	for i, err := range errs {
+		switch {
+		case err == nil && winner < 0:
+			winner = i
+		case err == nil:
+			t.Fatalf("saves %d and %d both succeeded", winner, i)
+		case !errors.Is(err, errKeyExists):
+			t.Errorf("save %d: %v, want %v", i, err, errKeyExists)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no save succeeded")
+	}
+	if got, err := k.Load(testID); err != nil || !sameCA(got, cas[winner]) {
+		t.Fatalf("the key that is kept is not the winner's (%v)", err)
+	}
+}
+
+func TestKeychainSavesAtOnce(t *testing.T) {
+	for range 20 {
+		saveAtOnce(t, newKeychainKeys(t.TempDir(), (&fakeSecurity{items: map[string]string{}}).run))
 	}
 }
 
@@ -181,13 +253,14 @@ func noSecret(t *testing.T, where, text string, ca *CA) {
 func TestNothingPrintsAKey(t *testing.T) {
 	ca := newCA(t)
 	leaf := newLeaf(t, ca, "demo", t0)
-	s := Session{AccessKeyID: "FAKEID", SecretAccessKey: "the-secret-part", SessionToken: "the-token-part", RoleARN: "arn:x", Serial: "ab", Expires: t0}
+	s := Session{AccessKeyID: "FAKEID", SecretAccessKey: NewSecret("the-secret-part"), SessionToken: NewSecret("the-token-part"), RoleARN: "arn:x", Serial: "ab", Expires: t0}
 	in := SessionInput{Region: "eu-west-1", Leaf: leaf}
 	values := []any{ca, *ca, leaf, &leaf, in, &in, s, &s, Client{}, &Client{}, NewKeys(t.TempDir()),
-		struct{ C *CA }{ca}, struct{ L Leaf }{leaf}, struct{ l Leaf }{leaf}, []Session{s}, map[string]Leaf{"a": leaf}}
+		struct{ C *CA }{ca}, struct{ L Leaf }{leaf}, struct{ l Leaf }{leaf}, struct{ c CA }{*ca}, struct{ s Session }{s}, struct{ s *Session }{&s},
+		s.SecretAccessKey, struct{ s Secret }{s.SessionToken}, []Session{s}, map[string]Leaf{"a": leaf}}
 	for _, v := range values {
-		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
-			text := fmt.Sprintf(verb, v)
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%p", "%w", "%c", "%U", "%t"} {
+			text := fmt.Sprintf(verb, v) + fmt.Errorf(verb, v).Error()
 			where := fmt.Sprintf("%T with %s", v, verb)
 			noKey(t, where, text, ca.key)
 			noKey(t, where, text, leaf.key)
@@ -198,6 +271,9 @@ func TestNothingPrintsAKey(t *testing.T) {
 			}
 		}
 		noJSONSecret(t, v)
+	}
+	if s.SecretAccessKey.Reveal() != "the-secret-part" || (Secret{}).Reveal() != "" {
+		t.Error("Reveal does not give the secret back")
 	}
 	if !strings.Contains(ca.String(), "CuliBox") || !strings.Contains(leaf.String(), "culibox-app-demo") || !strings.Contains(s.String(), "arn:x") {
 		t.Errorf("String() says too little: %s, %s, %s", ca, leaf, s)

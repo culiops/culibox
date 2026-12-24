@@ -15,16 +15,22 @@ import (
 // itself, and these runs happen when nobody is there to unlock it. Any program
 // that runs as the same user can read it, on Linux and on macOS alike.
 type Keys interface {
-	// Save keeps a new key. It never replaces one that is there.
+	// Save keeps a new key. It never replaces one that is there: of several
+	// saves under one id, at most one succeeds, and its key is the one kept.
 	Save(id string, ca *CA) error
 	// Load returns ErrNoKey when nothing is kept under id. Any other error
 	// means there may be a key that could not be read safely.
 	Load(id string) (*CA, error)
-	// Delete removes the key; one that is already gone is no error.
+	// Delete removes the key; nil means it was here and is gone. ErrNoKey means
+	// it was not found here, which does not say that it is gone: on macOS the
+	// item's name follows from the data folder's path, so after that folder has
+	// moved the old item is still in the Keychain, where nothing looks for it.
+	// After any error, ErrNoKey too, only disabling the trust anchor in AWS
+	// makes sure that the key opens nothing, and the caller must say so.
 	Delete(id string) error
 }
 
-// ErrNoKey says that no key is kept under this id.
+// ErrNoKey says that no key was found under this id for this data folder.
 var ErrNoKey = errors.New("there is no key for this connection")
 
 var errKeyExists = errors.New("there is a key for this connection already; delete it first")
@@ -106,7 +112,12 @@ func (k keychainKeys) Save(id string, ca *CA) error {
 	// status of "security -i" says little, so what counts is what comes back.
 	_, _, runErr := k.run(fmt.Sprintf("add-generic-password -s %s -a %s -w %s\n", k.service, id, text), "-i")
 	got, err := k.find(id)
-	if runErr != nil || err != nil || got != text {
+	if runErr == nil && err == nil && got != text {
+		// Another save came in between. Without -U security(1) does not
+		// replace an item, so that one's key is untouched.
+		return errKeyExists
+	}
+	if runErr != nil || err != nil {
 		return errors.New("the macOS Keychain did not keep the key: unlock the login keychain, then try again")
 	}
 	return nil
@@ -139,8 +150,11 @@ func (k keychainKeys) Delete(id string) error {
 		return err
 	}
 	_, exit, err := k.run("", "delete-generic-password", "-s", k.service, "-a", id)
-	if err == nil && (exit == 0 || exit == keychainNotFound) {
+	switch {
+	case err == nil && exit == 0:
 		return nil
+	case err == nil && exit == keychainNotFound:
+		return ErrNoKey
 	}
 	return keychainError("deleted", exit, err)
 }

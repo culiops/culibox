@@ -3,19 +3,24 @@
 package unattended
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
+	"time"
 )
 
 const (
 	keysFolder = "unattended"
 	keyFile    = "ca.pem"
-	keyFileNew = "ca.pem.new" // while it is being written
+	keyFileNew = "ca.pem.new" // and a random part, while it is being written
 	maxKeyFile = 16 << 10
+	saveTakes  = time.Minute // far longer than any save runs
 )
 
 // NewKeys keeps the keys in <dataDir>/unattended/<id>/ca.pem.
@@ -103,36 +108,74 @@ func (k fileKeys) Save(id string, ca *CA) error {
 		return fmt.Errorf("keep the key: %w", err)
 	}
 	defer dir.Close()
-	if _, err := dir.Lstat(keyFile); err == nil {
-		return errKeyExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("keep the key: %w", err)
+	if err := sweep(dir, time.Now()); err != nil {
+		return fmt.Errorf("remove what an earlier save left: %w", err)
 	}
 	if err := writeKey(dir, text); err != nil {
-		dir.Remove(keyFileNew)
+		if errors.Is(err, errKeyExists) {
+			return err
+		}
 		return fmt.Errorf("keep the key: %w", err)
 	}
 	return nil
 }
 
-// writeKey writes the whole file under another name first, so that ca.pem is
-// either complete or not there.
+// writeKey writes the whole key under a name of its own, then links it to
+// ca.pem. The link fails when ca.pem is there, so of several saves at once one
+// wins, and ca.pem is either complete or missing.
 func writeKey(dir *os.Root, text []byte) error {
-	if err := dir.Remove(keyFileNew); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
 		return err
 	}
-	f, err := dir.OpenFile(keyFileNew, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	name := keyFileNew + hex.EncodeToString(b)
+	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
+	// Should this fail, the next save sweeps the file.
+	defer dir.Remove(name)
 	_, err = f.Write(text)
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := dir.Rename(keyFileNew, keyFile); err != nil {
+	if err := dir.Link(name, keyFile); errors.Is(err, fs.ErrExist) {
+		return errKeyExists
+	} else if err != nil {
 		return err
 	}
-	return syncFolder(dir)
+	err = dir.Remove(name)
+	if errors.Is(err, fs.ErrNotExist) { // swept, on a computer that slept in between
+		err = nil
+	}
+	if err := errors.Join(err, syncFolder(dir)); err != nil {
+		// A save that reports an error must not leave a key in place. This
+		// one put it there, so this one may take it away.
+		return errors.Join(err, dir.Remove(keyFile))
+	}
+	return nil
+}
+
+// sweep removes the files that a save left when it was cut off: they hold a
+// key. A young one may belong to a save that is running now, and stays.
+func sweep(dir *os.Root, now time.Time) error {
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), keyFileNew) {
+			continue
+		}
+		fi, err := e.Info()
+		if err == nil && now.Sub(fi.ModTime()) > saveTakes {
+			err = dir.Remove(e.Name())
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) { // another save swept it
+			return err
+		}
+	}
+	return nil
 }
 
 func syncFolder(dir *os.Root) error {
@@ -189,36 +232,66 @@ func (k fileKeys) read(dir *os.Root) ([]byte, error) {
 }
 
 // Delete does not ask whether the place is safe to read from: getting rid of a
-// key must work there most of all. It only refuses to follow a link.
+// key must work there most of all. It only refuses to follow a link, and leaves
+// the link in place, so that asking again does not get a better answer.
 func (k fileKeys) Delete(id string) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
 	data, err := os.OpenRoot(k.dataDir)
 	if err != nil {
-		return fmt.Errorf("delete the key: %w", err)
+		return deleteError(err)
 	}
 	defer data.Close()
 	fi, err := data.Lstat(keysFolder)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return ErrNoKey
 	}
 	if err != nil {
-		return fmt.Errorf("delete the key: %w", err)
+		return deleteError(err)
 	}
 	if !fi.IsDir() {
-		return fmt.Errorf("delete the key: %s is not a folder (a link is refused)", keysFolder)
+		return elsewhere(keysFolder)
 	}
 	all, err := data.OpenRoot(keysFolder)
 	if err != nil {
-		return fmt.Errorf("delete the key: %w", err)
+		return deleteError(err)
 	}
 	defer all.Close()
 	if now, err := all.Stat("."); err != nil || !os.SameFile(fi, now) {
-		return fmt.Errorf("delete the key: %s changed while it was opened", keysFolder)
+		return deleteError(fmt.Errorf("%s changed while it was opened", keysFolder))
 	}
+
+	fi, err = all.Lstat(id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNoKey
+	}
+	if err != nil {
+		return deleteError(err)
+	}
+	if !fi.IsDir() {
+		return elsewhere(id)
+	}
+	file, fileErr := all.Lstat(id + "/" + keyFile)
+	if fileErr == nil && !file.Mode().IsRegular() {
+		return elsewhere(keyFile)
+	}
+	// The folder goes also when no key was seen in it: a save that was cut off
+	// may have left one under another name.
 	if err := errors.Join(all.RemoveAll(id), syncFolder(all)); err != nil {
-		return fmt.Errorf("delete the key: %w", err)
+		return deleteError(err)
+	}
+	if errors.Is(fileErr, fs.ErrNotExist) {
+		return ErrNoKey
+	}
+	if fileErr != nil {
+		return deleteError(fileErr)
 	}
 	return nil
+}
+
+func deleteError(err error) error { return fmt.Errorf("delete the key: %w", err) }
+
+func elsewhere(name string) error {
+	return fmt.Errorf("the key was not deleted and may still exist elsewhere: %s is not what CuliBox put there (a link is not followed)", name)
 }

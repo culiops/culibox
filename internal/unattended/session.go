@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -40,7 +41,9 @@ const (
 
 var (
 	// ErrRefused is AWS saying no: the certificate, the role, the profile or
-	// the anchor is not what it accepts. Trying again changes nothing.
+	// the anchor is not what it accepts. Right after a change in AWS it can
+	// also mean that the change has not spread yet, which takes from seconds to
+	// minutes; whoever just made one may ask again later. This package does not.
 	ErrRefused = errors.New("AWS refused the certificate sign-in")
 	// ErrClock is a refusal while this computer's time is too far from AWS's.
 	ErrClock = errors.New("this computer's clock is wrong")
@@ -56,26 +59,53 @@ type SessionInput struct {
 // never shows the secret parts.
 type Session struct {
 	AccessKeyID     string
-	SecretAccessKey string    `json:"-"`
-	SessionToken    string    `json:"-"`
-	Expires         time.Time // on AWS's clock
-	RoleARN         string
-	Serial          string // the certificate's serial number in hex: the session's name in CloudTrail
+	SecretAccessKey Secret `json:"-"`
+	SessionToken    Secret `json:"-"`
+	// ExpiresHere is the end on this computer's clock: compare this one with
+	// time.Now. Expires is the same moment on AWS's clock, as AWS gave it: hand
+	// that one on with the credential. They differ by how far the clocks are
+	// apart, at most five minutes.
+	ExpiresHere time.Time
+	Expires     time.Time
+	RoleARN     string
+	Serial      string // the certificate's serial number in hex: the session's name in CloudTrail
 }
+
+// Secret is one secret part of a credential. The text is behind a pointer
+// because fmt does not always ask a type how to print itself: not for a value
+// in an unexported field, and not for a verb that does not fit. What it then
+// prints is an address.
+type Secret struct{ p *string }
+
+// NewSecret wraps s.
+func NewSecret(s string) Secret { return Secret{&s} }
+
+// Reveal returns the text, "" for the zero Secret.
+func (s Secret) Reveal() string {
+	if s.p == nil {
+		return ""
+	}
+	return *s.p
+}
+
+// String says that there is a secret, not which.
+func (s Secret) String() string { return "[secret]" }
+
+// Format makes every fmt verb print String.
+func (s Secret) Format(f fmt.State, _ rune) { io.WriteString(f, s.String()) }
 
 // String names the session without its credential.
 func (s Session) String() string {
 	return fmt.Sprintf("session %s of %s, until %s", s.Serial, s.RoleARN, s.Expires.UTC().Format(time.RFC3339))
 }
 
-// Format makes every fmt verb print String. fmt cannot call it on a Session
-// kept by value in an unexported field, so keep a pointer there.
+// Format makes every fmt verb print String.
 func (s Session) Format(f fmt.State, _ rune) { io.WriteString(f, s.String()) }
 
 // Client calls IAM Roles Anywhere. The zero value reaches AWS itself.
 type Client struct {
 	HTTP     *http.Client // nil = http.DefaultClient's transport
-	Endpoint string       // "" = https://rolesanywhere.<region>.<dns suffix>
+	Endpoint string       // "" = https://rolesanywhere.<region>.<dns suffix>; plain http only to this computer
 }
 
 // CreateSession trades the leaf for a session of 15 minutes, in one request
@@ -89,6 +119,9 @@ func (c Client) CreateSession(ctx context.Context, in SessionInput, now time.Tim
 	base := c.Endpoint
 	if base == "" {
 		base = "https://rolesanywhere." + in.Region + "." + suffix
+	}
+	if err := checkEndpoint(base); err != nil {
+		return Session{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -142,7 +175,25 @@ func (c Client) CreateSession(ctx context.Context, in SessionInput, now time.Tim
 	if !skewKnown || now.Sub(awsNow).Abs() > maxClockSkew {
 		awsNow = now
 	}
-	return readSession(body, in, awsNow)
+	s, err := readSession(body, in, awsNow)
+	if err != nil {
+		return Session{}, err
+	}
+	s.ExpiresHere = now.Add(s.Expires.Sub(awsNow))
+	return s, nil
+}
+
+// checkEndpoint keeps the answer, which is a credential, off the network in
+// plain text.
+func checkEndpoint(base string) error {
+	u, err := url.Parse(base)
+	if err == nil && u.Hostname() != "" {
+		ip := net.ParseIP(u.Hostname())
+		if u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return errors.New("the address of IAM Roles Anywhere must start with https://")
 }
 
 var rolesAnywhereRE = regexp.MustCompile(`^arn:([a-z-]+):rolesanywhere:([a-z0-9-]+):(\d{12}):(trust-anchor|profile)/[0-9a-f-]{36}$`)
@@ -298,7 +349,7 @@ func readSession(body []byte, in SessionInput, now time.Time) (Session, error) {
 		return Session{}, fmt.Errorf("IAM Roles Anywhere gave a credential that lasts %s, not 15 minutes", life.Round(time.Second))
 	}
 	return Session{
-		AccessKeyID: cr.AccessKeyID, SecretAccessKey: cr.SecretAccessKey, SessionToken: cr.SessionToken,
+		AccessKeyID: cr.AccessKeyID, SecretAccessKey: NewSecret(cr.SecretAccessKey), SessionToken: NewSecret(cr.SessionToken),
 		Expires: expires, RoleARN: got.RoleARN, Serial: in.Leaf.Serial(),
 	}, nil
 }

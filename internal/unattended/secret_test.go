@@ -33,7 +33,7 @@ func noJSONSecret(t *testing.T, v any) {
 	t.Helper()
 	b, err := json.Marshal(v)
 	if err != nil {
-		return // a type that cannot be written as JSON cannot leak through it
+		b = []byte(err.Error())
 	}
 	if s := string(b); strings.Contains(s, "the-secret-part") || strings.Contains(s, "the-token-part") {
 		t.Errorf("%T as JSON holds a credential", v)

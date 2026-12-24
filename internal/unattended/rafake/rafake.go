@@ -1,7 +1,7 @@
 // Package rafake stands in for AWS IAM Roles Anywhere in tests. It answers
 // CreateSession only, and checks what AWS checks before it does: the signature
 // over the request as it arrived, the certificate's chain, dates and uses, the
-// profile's list of roles, and the role's trust conditions. It shares no code
+// profile's list of roles, and the role's trust policy. It shares no code
 // with the client it tests, so that one mistake cannot hide in both.
 package rafake
 
@@ -32,18 +32,19 @@ const (
 	maxSkew    = 5 * time.Minute
 )
 
+// Anchor is a trust anchor: an authority's certificate, and whether the anchor
+// was switched off.
+type Anchor struct {
+	CertPEM  string
+	Disabled bool
+}
+
 // Profile is a Roles Anywhere profile: the roles it opens, and the longest
 // session it gives (0 = one hour, the default in AWS).
 type Profile struct {
-	Roles   []string
-	Seconds int
-}
-
-// Trust is the condition part of a role's trust policy. An empty field is a
-// condition the policy does not have.
-type Trust struct {
-	CN        string // aws:PrincipalTag/x509Subject/CN
-	AnchorARN string // aws:SourceArn
+	Roles    []string
+	Seconds  int
+	Disabled bool
 }
 
 // Issued is one session the service gave.
@@ -58,10 +59,10 @@ type Issued struct {
 // first request.
 type Service struct {
 	Region   string
-	Now      func() time.Time  // nil = time.Now
-	Anchors  map[string]string // the anchor's certificate, PEM
+	Now      func() time.Time // nil = time.Now
+	Anchors  map[string]Anchor
 	Profiles map[string]Profile
-	Roles    map[string]Trust
+	Roles    map[string]string // the role's trust policy, JSON
 
 	mu     sync.Mutex
 	issued []Issued
@@ -125,24 +126,31 @@ func (s *Service) createSession(r *http.Request, now time.Time) (any, *refusal) 
 	}
 	q := r.URL.Query()
 	anchorARN, profileARN, roleARN := q.Get("trustAnchorArn"), q.Get("profileArn"), q.Get("roleArn")
-	anchorPEM, ok := s.Anchors[anchorARN]
+	anchor, ok := s.Anchors[anchorARN]
 	if !ok {
 		return nil, notFound("trust anchor")
 	}
-	if no := checkChain(leaf, anchorPEM, now); no != nil {
+	// AWS documents that a disabled anchor or profile gives no session, not
+	// the words it says so with.
+	if anchor.Disabled {
+		return nil, denied("the trust anchor is disabled")
+	}
+	if no := checkChain(leaf, anchor.CertPEM, now); no != nil {
 		return nil, no
 	}
 	profile, ok := s.Profiles[profileARN]
 	if !ok {
 		return nil, notFound("profile")
 	}
+	if profile.Disabled {
+		return nil, denied("the profile is disabled")
+	}
 	if !slices.Contains(profile.Roles, roleARN) {
 		return nil, denied("the role is not on the profile's list")
 	}
-	trust, ok := s.Roles[roleARN]
 	cn := leaf.Subject.CommonName
-	if !ok || trust.CN != "" && trust.CN != cn || trust.AnchorARN != "" && trust.AnchorARN != anchorARN {
-		return nil, denied("the role's trust policy does not allow this certificate and anchor")
+	if err := allows(s.Roles[roleARN], cn, anchorARN); err != nil {
+		return nil, denied("%v", err)
 	}
 
 	var in struct {
