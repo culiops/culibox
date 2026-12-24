@@ -107,6 +107,10 @@ func TestTheWholeWay(t *testing.T) {
 func TestDigestCoversWhatIsApproved(t *testing.T) {
 	for name, change := range map[string]func(g *rig){
 		"the same app in a second project": func(g *rig) { g.app("shop", "1cost", reads3, permission.Trial) },
+		"the same app in another project instead": func(g *rig) {
+			g.apps[0].Project = "shop"
+			g.records["shop/1cost"] = g.records["web/1cost"]
+		},
 		"a role without a pin": func(g *rig) {
 			g.aws.profiles = append(g.aws.profiles, Profile{ARN: g.aws.arn("profile"), Name: "ci", Enabled: true, Roles: []string{iamARN + "role/ci"}})
 		},
@@ -172,8 +176,12 @@ func TestTurnOnAgain(t *testing.T) {
 		t.Errorf("the same press again: %v, %d writes", err, g.resigns)
 	}
 	// One app asks for more, and one is new.
+	had := g.records["web/1cost"].target
+	if more := g.s.RoleFor("sandbox", "1cost", reads5, &had); more.Identity == had.Identity || !slices.Equal(more.Actions, AppRole{Actions: reads5}.sorted().Actions) {
+		t.Errorf("a record for more reads names the old role: %+v", more)
+	}
 	g.apps[0].Actions = reads5
-	g.records["web/1cost"] = record{permission.Approved, g.s.RoleFor("sandbox", "1cost", reads5, &permission.Target{}), 0}
+	g.records["web/1cost"] = record{permission.Approved, g.s.RoleFor("sandbox", "1cost", reads5, &had), 0}
 	g.app("web", "newapp", reads3, permission.Trial)
 	g.records["web/newapp"] = record{permission.Trial, g.s.RoleFor("sandbox", "newapp", reads3, nil), 0}
 	for _, app := range []string{"1cost", "newapp"} {
