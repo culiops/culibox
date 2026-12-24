@@ -180,8 +180,9 @@ func TestCreateAttachedKeepsBashsFirstPrompt(t *testing.T) {
 	bash := needPromptBash(t)
 	home := t.TempDir()
 	env := []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color", "HOME=" + home, "INPUTRC=/dev/null", "PS1=first-prompt> "}
-	for range 10 { // one shell in three was quick enough to pass the old way
-		s := createAttached(t, a, "bash-1", home, []string{bash, "--noprofile", "--norc", "-i"}, env, 24, 80)
+	for i := range 10 { // one shell in three was quick enough to pass the old way
+		// An id each: the server of a client that has ended can still be on its way out.
+		s := createAttached(t, a, fmt.Sprintf("bash-%d", i), home, []string{bash, "--noprofile", "--norc", "-i"}, env, 24, 80)
 		s.wants("\x1b[?2004h")
 		s.wants("first-prompt> ")
 		if _, err := s.f.WriteString("exit\r"); err != nil {

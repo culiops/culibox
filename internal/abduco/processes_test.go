@@ -80,6 +80,11 @@ func guardedKill(t reporter, ours func(pid int) bool) func(int, syscall.Signal) 
 		case leader > 1 && syscall.Kill(leader, 0) == syscall.ESRCH:
 			return syscall.ESRCH
 		}
+		// One that is ending has no argv any more, so nobody can say whose it was. It
+		// gets no signal either.
+		if args, err := procinfo.Args(leader); leader > 1 && (err != nil || len(strings.Join(args, "")) == 0) {
+			return syscall.ESRCH
+		}
 		t.Errorf("signal %v for %d, which this test did not start", sig, pid)
 		return syscall.EPERM
 	}
