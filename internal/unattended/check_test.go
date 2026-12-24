@@ -68,7 +68,19 @@ func TestCheckRefuses(t *testing.T) {
 		"profile with another role": {func(g *rig) {
 			g.aws.profiles[0].Roles = append(g.aws.profiles[0].Roles, iamARN+"role/admin")
 		}, StepProfile, "role/admin"},
-		"profiles not readable": {func(g *rig) { g.aws.deny["profiles"] = errDenied }, StepProfile, "ReadOnlyAccess"},
+		"two profiles of that name": {func(g *rig) {
+			p := g.aws.profiles[0]
+			p.ARN = g.aws.arn("profile")
+			g.aws.profiles = append(g.aws.profiles, p)
+		}, StepProfile, "2 profiles"},
+		"profile in another region": {func(g *rig) {
+			g.aws.profiles[0].ARN = strings.Replace(g.aws.profiles[0].ARN, rigRegion, "us-east-1", 1)
+		}, StepProfile, "eu-west-1"},
+		"session policy":           {func(g *rig) { g.aws.profiles[0].SessionPolicy = "{}" }, StepProfile, "a session policy"},
+		"managed session policies": {func(g *rig) { g.aws.profiles[0].Policies = []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"} }, StepProfile, "managed session policies"},
+		"another mapping":          {func(g *rig) { g.aws.profiles[0].Mappings[0] = "x509Subject/CN" }, StepProfile, "becomes a tag"},
+		"own session names":        {func(g *rig) { g.aws.profiles[0].OwnNames = true }, StepProfile, "name its session"},
+		"profiles not readable":    {func(g *rig) { g.aws.deny["profiles"] = errDenied }, StepProfile, "ReadOnlyAccess"},
 
 		"an older list": {func(g *rig) { g.apps[0].Actions = reads5 }, StepProfile, "not in the current file"},
 		"a new app":     {func(g *rig) { g.app("web", "newapp", reads3, "trial") }, StepRoles, "newapp"},
@@ -96,6 +108,16 @@ func TestCheckRefuses(t *testing.T) {
 			arn, _ := appRoleOf(g, "1cost")
 			g.aws.trust[arn] = strings.Replace(g.aws.trust[arn], `"Statement": [`, `"Statement": [{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"sts:AssumeRole"},`, 1)
 		}, StepRoles, "another trust"},
+		"role with a boundary": {func(g *rig) {
+			_, n := appRoleOf(g, "1cost")
+			g.aws.bounds[n] = boundARN
+		}, StepRoles, "permissions boundary"},
+		"role with a path": {func(g *rig) {
+			arn, n := appRoleOf(g, "1cost")
+			g.aws.trust[iamARN+"role/team/"+n] = g.aws.trust[arn]
+			delete(g.aws.trust, arn)
+		}, StepRoles, "1cost"},
+		"only_from of a private network": {func(g *rig) { onlyFromIs(g, `"10.1.0.0/16","192.168.1.4/32"`) }, StepRoles, "No address there is"},
 		"role not readable": {func(g *rig) {
 			_, n := appRoleOf(g, "1cost")
 			g.aws.deny["policies of "+n] = errDenied
@@ -221,10 +243,7 @@ func TestCheckTriesAnotherAppsCertificate(t *testing.T) {
 // What must not stop a good account.
 func TestCheckAccepts(t *testing.T) {
 	for name, change := range map[string]func(g *rig){
-		"only_from": func(g *rig) {
-			_, n := appRoleOf(g, "1cost")
-			g.aws.policies[n][0].Doc = strings.Replace(g.aws.policies[n][0].Doc, `"Resource":"*"`, `"Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":["203.0.113.7/32"]}}`, 1)
-		},
+		"only_from":            func(g *rig) { onlyFromIs(g, `"203.0.113.7/32","10.0.0.0/8"`) },
 		"no write role at all": func(g *rig) { g.conns[0].Elevate = nil },
 		"a connection of another account": func(g *rig) {
 			c := sandbox("prod")
@@ -251,6 +270,120 @@ func TestCheckAccepts(t *testing.T) {
 	}
 }
 
+func onlyFromIs(g *rig, list string) {
+	_, n := appRoleOf(g, "1cost")
+	g.aws.policies[n][0].Doc = strings.Replace(g.aws.policies[n][0].Doc, `"Resource":"*"`, `"Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":[`+list+`]}}`, 1)
+}
+
+// Sentences beside a check that passed. They are part of what is approved.
+func TestNotes(t *testing.T) {
+	const elsewhere = "111122223333"
+	full := func(name, account string) config.AWSConnection {
+		return config.AWSConnection{Name: name, AWSBinding: config.AWSBinding{Mode: config.AWSModeSSODirect, SourceProfile: account, Region: rigRegion}, FullAccessAck: &awsprobe.Ack{}}
+	}
+	for name, c := range map[string]struct {
+		change func(g *rig)
+		words  []string
+	}{
+		"only_from": {func(g *rig) { onlyFromIs(g, `"203.0.113.7/32"`) }, []string{"203.0.113.7/32", "not tested"}},
+		"full access here": {func(g *rig) {
+			g.conns = append(g.conns, full("admin", tfTestAcct), full("far", elsewhere), config.AWSConnection{Name: "asks", AWSBinding: config.AWSBinding{Mode: config.AWSModeSSODirect, SourceProfile: tfTestAcct}})
+		}, []string{"The connection admin signs in with your full access to this account"}},
+		"full access, unknown": {func(g *rig) { g.conns = append(g.conns, full("admin", "")) }, []string{"admin", "cannot read to which account"}},
+		"a second anchor": {func(g *rig) {
+			g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: anotherCert(t) + g.aws.anchors[0].Bundle})
+		}, []string{"The trust anchor copy", "also accepts CuliBox's certificate"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			plain := g.mustPass("sandbox")
+			c.change(g)
+			r := g.mustPass("sandbox")
+			if len(plain.Notes) != 0 || len(r.Notes) != 1 {
+				t.Fatalf("%q, then %q", plain.Notes, r.Notes)
+			}
+			for _, w := range c.words {
+				if !strings.Contains(r.Notes[0], w) {
+					t.Errorf("%q does not say %q", r.Notes[0], w)
+				}
+			}
+			var not *NotReadyError
+			if r.Digest == plain.Digest || !errors.As(g.s.TurnOn(bg, "sandbox", plain.Digest, nil, "web"), &not) {
+				t.Error("the approval does not cover it")
+			}
+			if err := g.s.TurnOn(bg, "sandbox", r.Digest, nil, "web"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// A pin counts only when the anchor it names is there, can be read and does not
+// hold our certificate.
+func TestPinsToOtherAnchors(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	ours := g.aws.anchors[0].Bundle
+	var listed []string
+	add := func(name string, a TrustAnchor) {
+		if a.ARN == "" {
+			a.ARN = g.aws.arn("trust-anchor")
+			a.Name = "anchor-" + name
+			g.aws.anchors = append(g.aws.anchors, a)
+		}
+		arn := iamARN + "role/" + name
+		listed = append(listed, arn)
+		g.aws.trust[arn] = `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Service":"rolesanywhere.amazonaws.com"},"Action":["sts:AssumeRole","sts:TagSession","sts:SetSourceIdentity"],"Condition":{"ArnEquals":{"aws:SourceArn":"` + a.ARN + `"}}}}`
+	}
+	add("copy", TrustAnchor{Enabled: true, Bundle: ours})
+	add("copy-behind-another", TrustAnchor{Enabled: true, Bundle: anotherCert(t) + ours})
+	add("copy-switched-off", TrustAnchor{Bundle: ours})
+	add("unreadable", TrustAnchor{Enabled: true, Bundle: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n"})
+	add("unknown-kind", TrustAnchor{Enabled: true})
+	add("missing", TrustAnchor{ARN: otherAnchor[:len(otherAnchor)-4] + "0999"})
+	add("theirs", TrustAnchor{Enabled: true, Bundle: anotherCert(t) + anotherCert(t)})
+	add("private-ca", TrustAnchor{Enabled: true, PrivateCA: true})
+	add("another-region", TrustAnchor{ARN: strings.Replace(otherAnchor, rigRegion, "us-east-1", 1)})
+	g.aws.profiles = append(g.aws.profiles, Profile{ARN: g.aws.arn("profile"), Name: "ci", Enabled: true, Seconds: 3600, Roles: listed})
+	r := g.mustPass("sandbox")
+	var got []string
+	for _, u := range r.Unpinned {
+		got = append(got, tfRoleName(u.ARN))
+	}
+	want := []string{"copy", "copy-behind-another", "copy-switched-off", "missing", "unknown-kind", "unreadable"}
+	if !slices.Equal(got, want) {
+		t.Errorf("open to us %v, want %v", got, want)
+	}
+	if len(r.Notes) != 2 { // the two that are on
+		t.Errorf("%q", r.Notes)
+	}
+	// AWS agrees about the first one.
+	in := SessionInput{Region: rigRegion, AnchorARN: g.aws.anchors[1].ARN, ProfileARN: g.aws.profiles[1].ARN, RoleARN: listed[0]}
+	ca, err := g.s.d.Keys.Load(g.state().ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Leaf, err = ca.Leaf("1cost", g.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.d.Client.CreateSession(bg, in, g.now); err != nil {
+		t.Errorf("the case proves nothing: %v", err)
+	}
+
+	g = newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	g.check("sandbox")
+	b, _ := json.Marshal(map[string]any{"id": g.state().ID, "account": tfTestAcct, "region": rigRegion, "trust_anchor_arn": g.aws.anchors[0].ARN, "profile_arn": g.aws.profiles[0].ARN})
+	g.aws.deny["anchors"] = errDenied
+	if r, err := g.s.Check(bg, "sandbox", string(b)); err != nil || r.OK || r.Steps[len(r.Steps)-1].Name != StepOthers {
+		t.Errorf("the other anchors are not known, and it passed: %v, %+v", err, r.Steps)
+	}
+}
+
 // Roles that other profiles open are listed, each with its reason, and Turn on
 // needs a yes for each.
 func TestUnpinnedRoles(t *testing.T) {
@@ -261,13 +394,15 @@ func TestUnpinnedRoles(t *testing.T) {
 		return `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Service":"rolesanywhere.amazonaws.com"},"Action":"sts:AssumeRole"` + cond + `}}`
 	}
 	mine, _ := appRoleOf(g, "1cost")
+	theirs := g.aws.arn("trust-anchor")
+	g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: theirs, Name: "team", Enabled: true, Bundle: anotherCert(t)})
 	for name, trust := range map[string]string{
 		"plain":     open(""),
 		"account":   open(`,"Condition":{"StringEquals":{"aws:SourceAccount":"` + tfTestAcct + `"}}`),
 		"subject":   open(`,"Condition":{"StringEquals":{"aws:PrincipalTag/x509Subject/CN":"w"}}`),
 		"wildcard":  open(`,"Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:rolesanywhere:*:*:trust-anchor/*"}}`),
 		"ifexists":  open(`,"Condition":{"ArnEqualsIfExists":{"aws:SourceArn":"` + otherAnchor + `"}}`),
-		"pinned":    open(`,"Condition":{"ArnEquals":{"aws:SourceArn":"` + strings.Replace(otherAnchor, "0002", "0999", 1) + `"}}`),
+		"pinned":    open(`,"Condition":{"ArnEquals":{"aws:SourceArn":"` + theirs + `"}}`),
 		"unrelated": `{"Statement":{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}}`,
 	} {
 		g.aws.trust[iamARN+"role/"+name] = trust
@@ -358,7 +493,7 @@ func TestPaste(t *testing.T) {
 		}
 	}
 	// The names cannot be found, the paste can; and Turn on looks there too.
-	g.aws.deny["anchors"] = errDenied
+	g.aws.anchors[0].Name, g.aws.profiles[0].Name = "mine", "mine"
 	r := check(good)
 	if !r.OK {
 		t.Fatalf("%+v", r.Steps)
@@ -377,5 +512,27 @@ func TestPaste(t *testing.T) {
 	g.aws.deny["profiles"] = errDenied
 	if check(good).OK {
 		t.Error("a paste passed though the other profiles are not known")
+	}
+
+	// Destroyed and applied again: the paste is of what is gone, so the next check
+	// finds the new ones by name.
+	for _, gone := range []string{"anchor", "profile"} {
+		g := newRig(t)
+		g.start("sandbox")
+		g.aws.apply(g.view("sandbox").File)
+		b, _ := json.Marshal(map[string]any{"id": g.state().ID, "account": tfTestAcct, "region": rigRegion, "trust_anchor_arn": g.aws.anchors[0].ARN, "profile_arn": g.aws.profiles[0].ARN})
+		if r, err := g.s.Check(context.Background(), "sandbox", string(b)); err != nil || !r.OK {
+			t.Fatalf("%v, %+v", err, r)
+		}
+		if gone == "anchor" {
+			g.aws.anchors, g.aws.profiles = nil, nil
+			g.aws.apply(g.view("sandbox").File)
+		} else {
+			g.aws.profiles[0].ARN = g.aws.arn("profile")
+		}
+		if g.check("sandbox").OK {
+			t.Error("the case changes nothing")
+		}
+		g.mustPass("sandbox")
 	}
 }

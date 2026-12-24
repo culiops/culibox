@@ -129,31 +129,46 @@ func trustIs(text, anchorARN, app string) bool {
 }
 
 // readsAre reports whether a role's policy is the file's: one statement that
-// allows exactly these actions. The file's only_from may narrow it to addresses.
-func readsAre(text string, actions []string) bool {
+// allows exactly these actions. The file's only_from may narrow it to addresses,
+// which are from.
+func readsAre(text string, actions []string) (from []string, same bool) {
 	got, err := readPolicy(text)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	want, err := readPolicy(tfJSON([]tfStatement{{Effect: "Allow", Action: actions, Resource: "*"}}))
 	if err != nil {
-		return false
+		return nil, false
 	}
 	if list, ok := canonical(got).(map[string]any)["Statement"].([]any); ok && len(list) == 1 {
-		if st, ok := list[0].(map[string]any); ok && onlyFrom(st["Condition"]) {
-			delete(st, "Condition")
-			got["Statement"] = st
+		if st, ok := list[0].(map[string]any); ok {
+			if from = onlyFrom(st["Condition"]); from != nil {
+				delete(st, "Condition")
+				got["Statement"] = st
+			}
 		}
 	}
-	return samePolicy(got, want)
+	return from, samePolicy(got, want)
 }
 
-// onlyFrom reports whether a condition (canonical) is the one only_from makes.
-func onlyFrom(cond any) bool {
+// onlyFrom is the addresses of a condition (canonical) that only_from makes; nil
+// for any other.
+func onlyFrom(cond any) []string {
 	op, _ := cond.(map[string]any)
 	key, _ := op["IpAddress"].(map[string]any)
-	from, _ := key["aws:SourceIp"].([]any)
-	return len(op) == 1 && len(key) == 1 && len(from) > 0
+	list, _ := key["aws:SourceIp"].([]any)
+	if len(op) != 1 || len(key) != 1 {
+		return nil
+	}
+	var from []string
+	for _, v := range list {
+		s, ok := v.(string)
+		if !ok {
+			return nil
+		}
+		from = append(from, printable(s))
+	}
+	return from
 }
 
 // openTo says why a certificate of our anchor could open a role with this trust
@@ -162,10 +177,11 @@ func onlyFrom(cond any) bool {
 //
 // A role is closed to us when it does not accept Roles Anywhere at all, or when
 // every statement that does is pinned: aws:SourceArn names exact trust anchors,
-// none of them ours. Nothing else is a pin. aws:SourceAccount is no pin because
+// and passes ("" = our certificate does not) has nothing against any of them.
+// Nothing else is a pin. aws:SourceAccount is no pin because
 // our anchor is in the same account; a subject or issuer name is none because
 // whoever holds our key chooses it; a pattern and an IfExists let others pass.
-func openTo(trust, ourAnchor string) string {
+func openTo(trust string, passes func(anchorARN string) string) string {
 	doc, err := readPolicy(trust)
 	if err != nil {
 		return "its trust policy cannot be read"
@@ -181,12 +197,14 @@ func openTo(trust, ourAnchor string) string {
 		if !acceptsAnywhere(st) {
 			continue
 		}
-		switch pinned, ours := pin(field(st, "Condition")); {
-		case pinned && !ours(ourAnchor):
-		case pinned:
-			return "it accepts CuliBox's own trust anchor"
-		default:
+		anchors, pinned := pin(field(st, "Condition"))
+		if !pinned {
 			return "it accepts certificates of any trust anchor in the account"
+		}
+		for _, arn := range anchors {
+			if why := passes(arn); why != "" {
+				return why
+			}
 		}
 	}
 	return ""
@@ -229,28 +247,31 @@ func acceptsAnywhere(st any) bool {
 	return true // "*", or a form that is not known
 }
 
-// pin reads a statement's condition. It is pinned when one operator that needs
-// the key to be there compares aws:SourceArn with exact trust anchor ARNs; ours
-// says whether every such comparison lets the given anchor pass.
-func pin(cond any) (pinned bool, ours func(string) bool) {
-	var lists [][]any
+// pin reads a statement's condition. It is pinned when an operator that needs
+// the key to be there compares aws:SourceArn with exact trust anchor ARNs.
+// anchors are those that pass every such comparison.
+func pin(cond any) (anchors []string, pinned bool) {
 	ops, _ := cond.(map[string]any)
 	for op, keys := range ops {
 		if !slices.Contains([]string{"stringequals", "stringlike", "arnequals", "arnlike"}, strings.ToLower(op)) {
 			continue
 		}
 		values, _ := field(keys, "aws:SourceArn").([]any)
-		exact := len(values) > 0
+		var exact []string
 		for _, v := range values {
 			s, _ := v.(string)
-			m := rolesAnywhereRE.FindStringSubmatch(s)
-			exact = exact && m != nil && m[4] == "trust-anchor"
+			if m := rolesAnywhereRE.FindStringSubmatch(s); m != nil && m[4] == "trust-anchor" {
+				exact = append(exact, s)
+			}
 		}
-		if exact {
-			lists = append(lists, values)
+		if len(exact) == 0 || len(exact) != len(values) {
+			continue
 		}
+		if !pinned {
+			anchors, pinned = exact, true
+			continue
+		}
+		anchors = slices.DeleteFunc(anchors, func(a string) bool { return !slices.Contains(exact, a) })
 	}
-	return len(lists) > 0, func(anchor string) bool {
-		return !slices.ContainsFunc(lists, func(l []any) bool { return !slices.Contains(l, any(anchor)) })
-	}
+	return anchors, pinned
 }

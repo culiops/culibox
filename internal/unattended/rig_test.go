@@ -39,13 +39,14 @@ type account struct {
 	policies map[string][]awsprobe.RolePolicy // role name -> its policies
 	managed  map[string]string                // policy ARN -> document
 	bounded  map[string]bool                  // policy ARN -> somebody carries it
+	bounds   map[string]string                // role name -> its permissions boundary
 	deny     map[string]error                 // what a read of this name answers
 	made     int
 }
 
 func newAccount(t *testing.T) *account {
 	return &account{t: t, region: rigRegion, trust: map[string]string{}, policies: map[string][]awsprobe.RolePolicy{},
-		managed: map[string]string{}, bounded: map[string]bool{}, deny: map[string]error{}}
+		managed: map[string]string{}, bounded: map[string]bool{}, bounds: map[string]string{}, deny: map[string]error{}}
 }
 
 func (a *account) arn(kind string) string {
@@ -77,7 +78,8 @@ func (a *account) apply(file string) {
 	defer a.mu.Unlock()
 	if !slices.ContainsFunc(a.anchors, func(x TrustAnchor) bool { return x.Name == name }) {
 		a.anchors = append(a.anchors, TrustAnchor{ARN: a.arn("trust-anchor"), Name: name, Bundle: cert, Enabled: true})
-		a.profiles = append(a.profiles, Profile{ARN: a.arn("profile"), Name: name, Enabled: true, Seconds: 900})
+		a.profiles = append(a.profiles, Profile{ARN: a.arn("profile"), Name: name, Enabled: true, Seconds: 900,
+			Mappings: []string{"x509Subject/*", "x509Issuer/*", "x509SAN/DNS", "x509SAN/URI", "x509SAN/Name/*"}})
 	}
 	anchor := a.anchors[slices.IndexFunc(a.anchors, func(x TrustAnchor) bool { return x.Name == name })]
 	profile := &a.profiles[slices.IndexFunc(a.profiles, func(x Profile) bool { return x.Name == name })]
@@ -136,7 +138,7 @@ func (a *account) Role(_ context.Context, name string) (Role, error) {
 	}
 	for arn, trust := range a.trust {
 		if tfRoleName(arn) == name {
-			return Role{ARN: arn, Trust: trust}, nil
+			return Role{ARN: arn, Trust: trust, Boundary: a.bounds[name]}, nil
 		}
 	}
 	return Role{}, ErrNotFound
@@ -208,6 +210,8 @@ type rig struct {
 	audit    []row
 	auditErr error
 	resErr   error
+	alone    string // an app that Resign leaves alone
+	appsErr  error
 	// before and after are called around each write that is not the state's.
 	before, after func(what string)
 	keyErr        error // what deleting a key answers
@@ -262,7 +266,14 @@ func (g *rig) restart() {
 		WindowOpen: func(account string) bool { return g.window && account == tfTestAcct },
 		Client:     Client{HTTP: g.client, Endpoint: g.endpoint},
 		Caller:     func(_ context.Context, _ config.AWSConnection, s Session) (string, error) { return g.who(s), nil },
-		Audit:      g.record, Now: func() time.Time { return g.now }})
+		// For a connection without a role the tests write the account in its place.
+		AccountOf: func(c config.AWSConnection) string {
+			if c.SSODirect() {
+				return c.SourceProfile
+			}
+			return tfTestAcct
+		},
+		Audit: g.record, Now: func() time.Time { return g.now }})
 }
 
 type rigKeys struct {
@@ -317,13 +328,17 @@ func (g *rig) app(project, app string, actions []string, st permission.State) {
 }
 
 func (g *rig) appsOn(connection string) ([]AppsOn, error) {
+	if g.appsErr != nil {
+		return nil, g.appsErr
+	}
 	var out []AppsOn
 	for _, a := range g.apps {
 		r := g.records[a.Project+"/"+a.App]
 		if r.target.Connection != connection {
 			continue
 		}
-		if live(r) && r.target.NarrowedBy == permission.PremadeRole {
+		a.Live = live(r)
+		if a.Live && r.target.NarrowedBy == permission.PremadeRole {
 			a.Role = r.target.Identity
 		}
 		out = append(out, a)
@@ -344,9 +359,15 @@ func (g *rig) resign(connection, actor, why string) error {
 		if r.target.Connection != connection || !live(r) {
 			continue
 		}
-		t := ssoTarget(connection, a.Actions)
-		if g.s.Signs(connection) {
-			t = g.s.RoleFor(connection, a.App, a.Actions, &r.target)
+		if g.alone == a.App {
+			continue
+		}
+		t, own, err := g.s.SignIn(connection, a.App, a.Actions, &r.target, true)
+		if err != nil {
+			return err
+		}
+		if own {
+			t = ssoTarget(connection, a.Actions)
 		}
 		if t.Identity != r.target.Identity || t.NarrowedBy != r.target.NarrowedBy || !slices.Equal(t.Actions, r.target.Actions) {
 			next[a.Project+"/"+a.App] = record{state: r.state, target: t, made: g.resigns + 1}
@@ -371,8 +392,8 @@ func (g *rig) step(project, app string) (string, error) {
 		}
 		return role.RoleARN, nil
 	}
-	if g.s.Signs(r.target.Connection) {
-		return "", errors.New("how this app signs in changed")
+	if signs, err := g.s.Signs(r.target.Connection); err != nil || signs {
+		return "", errors.New("how this app signs in changed, or is not known")
 	}
 	return "the person", nil
 }

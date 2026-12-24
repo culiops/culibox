@@ -168,6 +168,7 @@ type Broker struct {
 	// which are set before the broker serves.
 	elev    map[string]*elevation
 	dropped map[string]droppedWin // sid -> the connection and latest Expiration still valid after a drop
+	past    []droppedWin          // leftovers of another account that a new window of the session replaced, until they expire
 	// granting counts, per session, the Elevate calls past their first conflict
 	// check and not yet returned: WriteHold holds the folder for them from before
 	// the claim check (#325).
@@ -240,7 +241,7 @@ type Broker struct {
 	// baseCtx is cancelled by StopProbes, so a background check never outlives
 	// the broker.
 	polRead      PolicyReader
-	trustNeed    func(account string) bool             // the account lets apps run without a sign-in (SetTrustNeeded); guarded by mu, called without it
+	trustNeed    func(account string) (bool, string)   // the account lets apps run without a sign-in (SetTrustNeeded); guarded by mu, called without it
 	guard        map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
 	guardStart   map[guardKey]time.Time                // when the cached result's check started
 	guardFlight  map[guardKey]struct{}                 // keys with a spawn-time check in flight

@@ -13,6 +13,7 @@ const (
 	keysFolder = "unattended"
 	keyFile    = "ca.pem"
 	stateFile  = "state.json"
+	nameFile   = "connection" // the connection's name, kept beside the state for when that is lost
 )
 
 // folders reaches <dataDir>/unattended/<id>, where a setup keeps its state and,
@@ -32,7 +33,11 @@ func (k folders) check(name string, fi fs.FileInfo) error {
 		return fmt.Errorf("%s belongs to another user", name)
 	}
 	if p := fi.Mode().Perm(); p&0o077 != 0 {
-		return fmt.Errorf("%s has mode %04o, which lets other users in", name, p)
+		want := 0o600
+		if fi.IsDir() {
+			want = 0o700
+		}
+		return fmt.Errorf("%s has mode %04o, which lets other users in: see who could change it, then set it to %04o", name, p, want)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package unattended
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -66,7 +67,8 @@ func (p *pagedAWS) ListProfiles(_ context.Context, in *rolesanywhere.ListProfile
 		return &rolesanywhere.ListProfilesOutput{NextToken: aws.String("2"), Profiles: []ratypes.ProfileDetail{{ProfileArn: aws.String("first")}}}, nil
 	}
 	return &rolesanywhere.ListProfilesOutput{Profiles: []ratypes.ProfileDetail{{ProfileArn: aws.String(testProfile), Enabled: aws.Bool(true),
-		DurationSeconds: aws.Int32(900), RoleArns: []string{demoRole}}}}, nil
+		DurationSeconds: aws.Int32(900), RoleArns: []string{demoRole}, SessionPolicy: aws.String("{}"), ManagedPolicyArns: []string{"m"}, AcceptRoleSessionName: aws.Bool(true),
+		AttributeMappings: []ratypes.AttributeMapping{{CertificateField: ratypes.CertificateFieldX509Subject, MappingRules: []ratypes.MappingRule{{Specifier: aws.String("CN")}}}}}}}, nil
 }
 
 func (p *pagedAWS) ListEntitiesForPolicy(_ context.Context, in *iam.ListEntitiesForPolicyInput, _ ...func(*iam.Options)) (*iam.ListEntitiesForPolicyOutput, error) {
@@ -81,7 +83,11 @@ func (p *pagedAWS) ListEntitiesForPolicy(_ context.Context, in *iam.ListEntities
 	return &iam.ListEntitiesForPolicyOutput{PolicyUsers: []iamtypes.PolicyUser{{UserName: aws.String("u")}}}, nil
 }
 
-func (p *pagedAWS) GetRole(context.Context, *iam.GetRoleInput, ...func(*iam.Options)) (*iam.GetRoleOutput, error) {
+func (p *pagedAWS) GetRole(_ context.Context, in *iam.GetRoleInput, _ ...func(*iam.Options)) (*iam.GetRoleOutput, error) {
+	if in.RoleName != nil && *in.RoleName == "bounded" {
+		return &iam.GetRoleOutput{Role: &iamtypes.Role{Arn: aws.String("r"), AssumeRolePolicyDocument: aws.String("{}"),
+			PermissionsBoundary: &iamtypes.AttachedPermissionsBoundary{PermissionsBoundaryArn: aws.String("b")}}}, nil
+	}
 	return nil, &iamtypes.NoSuchEntityException{}
 }
 
@@ -96,6 +102,12 @@ func TestAccountReadsEveryPage(t *testing.T) {
 	profiles, err := a.Profiles(ctx)
 	if err != nil || len(profiles) != 2 || profiles[0].Seconds != 3600 || profiles[1].Seconds != 900 || !profiles[1].Enabled || len(profiles[1].Roles) != 1 {
 		t.Errorf("profiles %+v, %v", profiles, err)
+	}
+	if p := profiles[1]; p.SessionPolicy != "{}" || len(p.Policies) != 1 || !p.OwnNames || !slices.Equal(p.Mappings, []string{"x509Subject/CN"}) {
+		t.Errorf("profile %+v", p)
+	}
+	if r, err := a.Role(ctx, "bounded"); err != nil || r.Boundary != "b" {
+		t.Errorf("%+v, %v", r, err)
 	}
 	if yes, err := a.Bounded(ctx, "p"); err != nil || !yes || fake.usage != iamtypes.PolicyUsageTypePermissionsBoundary {
 		t.Errorf("Bounded = %v, %v with filter %q", yes, err, fake.usage)

@@ -429,7 +429,7 @@ func TestTurnOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := g.view("sandbox")
-	if v.Phase != PhaseOff || v.Note != "" || !strings.Contains(v.Next, "terraform destroy") || len(g.secrets()) != 0 || g.outcome() != "person" || g.resigns != 2 || g.s.TrustNeeded(tfTestAcct) {
+	if v.Phase != PhaseOff || v.Note != "" || !strings.Contains(v.Next, "terraform destroy") || len(g.secrets()) != 0 || g.outcome() != "person" || g.resigns != 2 || needed(g.s, tfTestAcct) {
 		t.Errorf("%+v", v)
 	}
 	if g.records["web/idle"].state != permission.Trial {
@@ -438,7 +438,8 @@ func TestTurnOff(t *testing.T) {
 	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.resigns != 2 {
 		t.Errorf("a second press: %v", err)
 	}
-	if err := g.s.TurnOff("nothing-here", "web"); err != nil {
+	g.conns = append(g.conns, sandbox("never"))
+	if err := g.s.TurnOff("never", "web"); err != nil || g.resigns != 2 {
 		t.Errorf("a connection without a setup: %v", err)
 	}
 	if _, err := g.s.Role(permission.Target{Provider: permission.ProviderAWS, Connection: "sandbox", NarrowedBy: permission.PremadeRole, Actions: reads3}, "1cost"); !errors.Is(err, ErrOff) {
@@ -484,7 +485,7 @@ func TestTurnOffWhateverFails(t *testing.T) {
 				t.Errorf("phase %s (%s), the steps get %s, %d keys", v.Phase, v.Broken, g.outcome(), len(g.secrets()))
 			}
 			if name == "key" {
-				if v := g.view("sandbox"); !strings.Contains(v.Broken, "isable the trust anchor") || !g.s.TrustNeeded(tfTestAcct) {
+				if v := g.view("sandbox"); !strings.Contains(v.Broken, "isable the trust anchor") || !needed(g.s, tfTestAcct) {
 					t.Errorf("%+v", v)
 				}
 			}
@@ -593,7 +594,7 @@ func TestConnectionChanged(t *testing.T) {
 		if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if g.outcome() != "refused" || !g.s.TrustNeeded(tfTestAcct) {
+		if g.outcome() != "refused" || !needed(g.s, tfTestAcct) {
 			t.Errorf("%s: the steps get %s", name, g.outcome())
 		}
 		if name == "account" || name == "region" {
@@ -621,45 +622,225 @@ func TestConnectionChanged(t *testing.T) {
 	}
 }
 
+// needed is TrustNeeded without the words.
+func needed(s *Setup, account string) bool { yes, _ := s.TrustNeeded(account); return yes }
+
 func TestStateLost(t *testing.T) {
-	lose := map[string]func(g *rig, dir string) error{
-		"folder":      func(g *rig, dir string) error { return os.RemoveAll(filepath.Join(g.dir, keysFolder)) },
-		"state":       func(g *rig, dir string) error { return os.Remove(filepath.Join(dir, stateFile)) },
-		"damaged":     func(g *rig, dir string) error { return os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600) },
-		"readable":    func(g *rig, dir string) error { return os.Chmod(filepath.Join(dir, stateFile), 0o644) },
-		"open to all": func(g *rig, dir string) error { return os.Chmod(filepath.Join(g.dir, keysFolder), 0o777) },
+	both := func(dir string) error {
+		return errors.Join(os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600), os.Remove(filepath.Join(dir, nameFile)))
 	}
-	for name, f := range lose {
+	for name, c := range map[string]struct {
+		lose  func(g *rig, dir string) error
+		words string // on the page
+		item  bool   // listed as a damaged setup
+		named bool   // the setup still has its connection's name
+	}{
+		"folder":      {func(g *rig, dir string) error { return os.RemoveAll(filepath.Join(g.dir, keysFolder)) }, "no setup for it any more", false, false},
+		"state":       {func(g *rig, dir string) error { return os.Remove(filepath.Join(dir, stateFile)) }, "cannot be used", true, true},
+		"damaged":     {func(g *rig, dir string) error { return os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600) }, "cannot be read", true, true},
+		"readable":    {func(g *rig, dir string) error { return os.Chmod(filepath.Join(dir, stateFile), 0o644) }, "set it to 0600", true, true},
+		"its folder":  {func(g *rig, dir string) error { return os.Chmod(dir, 0o755) }, "set it to 0700", true, true},
+		"no name":     {func(g *rig, dir string) error { return both(dir) }, "no setup for it any more", true, false},
+		"open to all": {func(g *rig, dir string) error { return os.Chmod(filepath.Join(g.dir, keysFolder), 0o755) }, "set it to 0700", false, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			g := onRig(t)
-			if err := f(g, filepath.Join(g.dir, keysFolder, g.state().ID)); err != nil {
+			g.conns = append(g.conns, sandbox("other"))
+			g.app("web", "2nd", reads3, permission.Approved)
+			g.records["web/2nd"] = record{state: permission.Approved, target: ssoTarget("other", reads3)}
+			id := g.state().ID
+			if err := c.lose(g, filepath.Join(g.dir, keysFolder, id)); err != nil {
 				t.Fatal(err)
 			}
 			g.restart()
-			if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) || g.outcome() != "refused" {
-				t.Errorf("%v; the steps get %s", err, g.outcome())
+			if _, err := g.s.Role(g.records["web/1cost"].target, "1cost"); !errors.Is(err, ErrBroken) {
+				t.Errorf("%v", err)
 			}
-			if name != "folder" && !g.s.TrustNeeded("111122223333") {
-				t.Error("which account it was is not known, and windows are not checked")
+			v := g.view("sandbox")
+			if v.Phase != PhaseBroken || !strings.Contains(v.Broken, c.words) || v.Next == "" {
+				t.Errorf("the page shows %s, %q, %q", v.Phase, v.Broken, v.Next)
 			}
-			err := g.s.TurnOff("sandbox", "web")
-			if g.outcome() != "person" {
-				t.Errorf("turned off, and the steps get %s", g.outcome())
+			// No signer may read this as the person's sign-in, whatever the record.
+			had := g.records["web/1cost"].target
+			for _, again := range []bool{false, true} {
+				if _, own, err := g.s.SignIn("sandbox", "1cost", reads3, &had, again); own || err == nil {
+					t.Errorf("resigning %v: own %v, %v", again, own, err)
+				}
+			}
+			if signs, err := g.s.Signs("sandbox"); c.named && (signs || err == nil) {
+				t.Errorf("Signs = %v, %v: a damaged state is read as no", signs, err)
 			}
 			if name == "open to all" {
-				// Nothing in there is touched; the person is told what to do.
-				if err == nil || !strings.Contains(err.Error(), "isable the trust anchor") {
-					t.Errorf("%v", err)
-				}
-				if err := os.Chmod(filepath.Join(g.dir, keysFolder), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				err = g.s.TurnOff("sandbox", "web")
+				openToAll(t, g)
+				return
 			}
-			if err != nil || g.view("sandbox").Phase != PhaseOff || len(g.secrets()) != 0 {
-				t.Errorf("%v, %+v", err, g.view("sandbox"))
+
+			// The other connection has nothing to do with it.
+			if v := g.view("other"); v.Phase != PhaseOff || v.Broken != "" {
+				t.Errorf("the other connection shows %s, %q", v.Phase, v.Broken)
 			}
+			keys := len(g.secrets())
+			if err := g.s.TurnOff("other", "web"); err != nil || len(g.secrets()) != keys || g.records["web/2nd"].made != 0 {
+				t.Errorf("Turn off on another connection: %v; %d keys of %d", err, len(g.secrets()), keys)
+			}
+			if _, own, err := g.s.SignIn("other", "2nd", reads3, nil, false); !own || err != nil {
+				t.Errorf("the other connection: own %v, %v", own, err)
+			}
+			items, err := g.s.Setups()
+			if want := map[bool]int{true: 1}[c.item]; err != nil || len(items) != want {
+				t.Fatalf("%v, %+v", err, items)
+			}
+			if c.item && (items[0].ID != id || !items[0].Damaged || (items[0].Connection == "sandbox") != c.named || items[0].Text == "") {
+				t.Errorf("%+v", items[0])
+			}
+			if yes, why := g.s.TrustNeeded("111122223333"); yes != c.item || c.item && !strings.Contains(why, id) {
+				t.Errorf("trust needed %v, %q", yes, why)
+			}
+
+			err = g.s.TurnOff("sandbox", "web")
+			rows := g.rows(ActionOff)
+			last := rows[len(rows)-1].detail
+			if c.item && !c.named {
+				// The key of the damaged setup stays until a press names it.
+				if err == nil || !strings.Contains(err.Error(), "damaged") || !strings.HasSuffix(last, "finished: no") || len(g.secrets()) != keys || g.view("sandbox").Phase != PhaseOff {
+					t.Errorf("%v; %q; %+v", err, last, g.view("sandbox"))
+				}
+				err = g.s.TurnOffSetup(id, "web")
+				rows = g.rows(ActionOff)
+				last = rows[len(rows)-1].detail
+			}
+			if err != nil || !strings.HasSuffix(last, "finished: yes") || g.view("sandbox").Phase != PhaseOff || len(g.secrets()) != 0 || g.outcome() != "person" {
+				t.Errorf("%v, %q, %+v; the steps get %s", err, last, g.view("sandbox"), g.outcome())
+			}
+			if items, err := g.s.Setups(); err != nil || len(items) != 0 {
+				t.Errorf("left over: %v, %+v", err, items)
+			}
+			g.start("sandbox")
+			g.turnOn("sandbox")
 		})
+	}
+}
+
+// openToAll: the folder of all setups has a wrong mode, so nothing in it is
+// touched. The person is told what to do, and nothing says that it is done.
+func openToAll(t *testing.T, g *rig) {
+	keys := len(g.secrets())
+	if _, err := g.s.Setups(); err == nil || !strings.Contains(err.Error(), "0700") {
+		t.Errorf("%v", err)
+	}
+	if yes, why := g.s.TrustNeeded("111122223333"); !yes || !strings.Contains(why, "0700") {
+		t.Errorf("trust needed %v, %q", yes, why)
+	}
+	if v := g.view("sandbox"); !strings.Contains(v.Next, "Correct that first") {
+		t.Errorf("%q", v.Next)
+	}
+	err := g.s.TurnOff("sandbox", "web")
+	if err == nil || !strings.Contains(err.Error(), "disable the trust anchor") || !strings.Contains(err.Error(), "0700") {
+		t.Errorf("%v", err)
+	}
+	if rows := g.rows(ActionOff); len(rows) != 1 || !strings.HasSuffix(rows[0].detail, "finished: no") || len(g.secrets()) != keys {
+		t.Errorf("%+v", rows)
+	}
+	if g.records["web/1cost"].target.NarrowedBy == permission.PremadeRole {
+		t.Error("the apps still name their roles")
+	}
+	if err := os.Chmod(filepath.Join(g.dir, keysFolder), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.view("sandbox").Phase != PhaseOff || len(g.secrets()) != 0 || g.outcome() != "person" {
+		t.Errorf("%v, %+v", err, g.view("sandbox"))
+	}
+}
+
+// A connection that was removed or renamed leaves a setup with a live key.
+func TestConnectionGone(t *testing.T) {
+	for _, by := range []string{"name", "id"} {
+		g := onRig(t)
+		id := g.state().ID
+		g.conns[0].Name = "renamed"
+		items, err := g.s.Setups()
+		if err != nil || len(items) != 1 || items[0].ID != id || items[0].Connection != "sandbox" || items[0].Damaged || items[0].Account != tfTestAcct || !strings.Contains(items[0].Text, "removed or renamed") {
+			t.Fatalf("%v, %+v", err, items)
+		}
+		if err := g.s.TurnOff("renamed", "web"); err != nil || len(g.secrets()) == 0 {
+			t.Errorf("the new name turned the old setup off: %v", err)
+		}
+		if by == "name" {
+			err = g.s.TurnOff("sandbox", "web")
+		} else {
+			err = g.s.TurnOffSetup(id, "web")
+		}
+		if err != nil || len(g.secrets()) != 0 || needed(g.s, tfTestAcct) || g.records["web/1cost"].target.NarrowedBy == permission.PremadeRole {
+			t.Errorf("by %s: %v", by, err)
+		}
+		if items, err := g.s.Setups(); err != nil || len(items) != 0 {
+			t.Errorf("%v, %+v", err, items)
+		}
+		if err := g.s.TurnOff("nonsense", "web"); !errors.Is(err, ErrNoConnection) {
+			t.Errorf("%v", err)
+		}
+		if err := g.s.TurnOffSetup("0a0a0a0a", "web"); !errors.Is(err, ErrNoSetup) {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// A setup whose name file says another connection than its good neighbour: only
+// a press on its own id deletes it.
+func TestDamagedBesideAGoodOne(t *testing.T) {
+	g := onRig(t)
+	good := g.state()
+	bad := good
+	bad.ID = "0a0a0a0a"
+	if err := errors.Join(g.s.states.create(bad), g.s.d.Keys.Save(bad.ID, newCA(t)), os.Chmod(filepath.Join(g.dir, keysFolder, bad.ID, stateFile), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseOn {
+		t.Errorf("the good setup shows %s, %q", v.Phase, v.Broken)
+	}
+	if err := g.s.TurnOffSetup(bad.ID, "web"); err != nil || g.view("sandbox").Phase != PhaseOn || g.outcome() != "role" || g.state().ID != good.ID {
+		t.Errorf("%v; %+v", err, g.view("sandbox"))
+	}
+	if items, _ := g.s.Setups(); len(items) != 0 {
+		t.Errorf("%+v", items)
+	}
+}
+
+// "on" has to be true for every app: one that Resign leaves alone puts all back.
+func TestTurnOnNamesEveryApp(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	digest := g.mustPass("sandbox").Digest
+	g.alone = "idle"
+	err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+	if err == nil || !strings.Contains(err.Error(), "idle in the project web") || g.view("sandbox").Phase != PhaseWaiting || g.outcome() != "person" || len(g.rows(ActionOnUndone)) != 1 {
+		t.Errorf("%v; %s; the steps get %s", err, g.view("sandbox").Phase, g.outcome())
+	}
+	// The same, stopped right after the approvals.
+	g.crashAt("after resign", func() { _ = g.s.TurnOn(bg, "sandbox", digest, nil, "web") })
+	if err := g.s.Recover(); err != nil || g.view("sandbox").Phase != PhaseWaiting || g.outcome() != "person" {
+		t.Errorf("%v; %s; the steps get %s", err, g.view("sandbox").Phase, g.outcome())
+	}
+	g.alone = ""
+	g.turnOn("sandbox")
+}
+
+// The apps cannot be read: the page says which, and Turn off still works.
+func TestAppsUnreadable(t *testing.T) {
+	g := onRig(t)
+	g.appsErr = errors.New("the needs of web/1cost cannot be read")
+	if v := g.view("sandbox"); v.Phase != PhaseOn || !strings.Contains(v.AppsError, "web/1cost") || v.File != "" || !strings.Contains(v.Next, "Turn off works") {
+		t.Errorf("%+v", v)
+	}
+	if _, err := g.s.Check(bg, "sandbox", ""); err == nil || !strings.Contains(err.Error(), "web/1cost") {
+		t.Errorf("%v", err)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.state().Phase != PhaseOff || len(g.secrets()) != 0 {
+		t.Errorf("%v", err)
+	}
+	if _, err := g.s.Start("other", "web"); err == nil {
+		t.Error("set up without knowing the apps")
 	}
 }
 
@@ -676,10 +857,16 @@ func TestRecheckFindsAChange(t *testing.T) {
 	if err := recheck(); err != nil || g.outcome() != "role" {
 		t.Errorf("nobody is signed in: %v", err)
 	}
+	if v := g.view("sandbox"); v.Phase != PhaseOn || !strings.Contains(v.CheckLate, "Nobody was signed in") {
+		t.Errorf("the page does not say that the check is late: %q", v.CheckLate)
+	}
 	g.signedIn, g.now = true, g.now.Add(2*time.Hour)
 	g.aws.deny["anchor"] = errDenied
 	if err := recheck(); err == nil || g.outcome() != "role" {
 		t.Errorf("a read that fails is no difference: %v", err)
+	}
+	if v := g.view("sandbox"); !strings.Contains(v.CheckLate, "ReadOnlyAccess") {
+		t.Errorf("the page does not say what is denied: %q", v.CheckLate)
 	}
 	g.aws.deny, g.now = map[string]error{}, g.now.Add(time.Minute)
 	if err := recheck(); err != nil || g.outcome() != "role" {
@@ -725,7 +912,7 @@ func TestRecheckFindsAChange(t *testing.T) {
 	g = onRig(t)
 	g.app("web", "newapp", reads3, "revoked")
 	g.now = g.now.Add(week)
-	if err := g.s.Recheck(bg); err != nil || !g.state().CheckedAt.Equal(g.now) || g.state().Phase != PhaseOn {
+	if err := g.s.Recheck(bg); err != nil || !g.state().CheckedAt.Equal(g.now) || g.state().Phase != PhaseOn || g.view("sandbox").CheckLate != "" {
 		t.Errorf("%v, %+v", err, g.state())
 	}
 }
@@ -764,7 +951,7 @@ func TestTwoConnectionsOneAccount(t *testing.T) {
 	if who, err := g.step("shop", "1cost"); err != nil || who == "the person" || len(g.secrets()) != 1 {
 		t.Errorf("the other one stopped too: %q, %v", who, err)
 	}
-	if !g.s.TrustNeeded(tfTestAcct) || g.s.TrustNeeded("111122223333") {
+	if !needed(g.s, tfTestAcct) || needed(g.s, "111122223333") {
 		t.Error("one is still on in this account, and none in another")
 	}
 }
@@ -785,10 +972,10 @@ func TestSettingOff(t *testing.T) {
 	if v := g.view("sandbox"); v.Enabled || v.Phase != PhaseBroken || g.outcome() != "refused" {
 		t.Errorf("%+v", v)
 	}
-	if !g.s.TrustNeeded(tfTestAcct) {
+	if !needed(g.s, tfTestAcct) {
 		t.Error("the trust is still in AWS, and windows may change it")
 	}
-	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.outcome() != "person" || g.s.TrustNeeded(tfTestAcct) {
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.outcome() != "person" || needed(g.s, tfTestAcct) {
 		t.Errorf("%v; the steps get %s", err, g.outcome())
 	}
 	// Without a word about it the feature is off.

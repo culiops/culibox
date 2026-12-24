@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/config"
 )
 
 // #325: WriteHold is what the box layer asks before letting another box into
@@ -314,7 +316,7 @@ func TestWriteOpenIn(t *testing.T) {
 	// In the order of turning the feature on: the answer becomes yes, then it
 	// asks here. The grant that did not see the yes has to be seen.
 	seen := false
-	b.SetTrustNeeded(func(string) bool { seen = b.WriteOpenIn(testAccount); return false })
+	b.SetTrustNeeded(func(string) (bool, string) { seen = b.WriteOpenIn(testAccount); return false, "" })
 	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
 		t.Fatal(err)
 	}
@@ -337,5 +339,40 @@ func TestWriteOpenIn(t *testing.T) {
 	}
 	if _, err := b.Elevate("aws-1", ElevateRequest{Minutes: 7}); err == nil || b.WriteOpenIn(testAccount) {
 		t.Errorf("a refused grant stays open: %v", err)
+	}
+}
+
+// The last minute of a dropped window, kept for clocks that differ, stays with
+// its own account when the session opens a window in another one.
+func TestWriteOpenInKeepsTheOldAccount(t *testing.T) {
+	conn := func(name, account string) config.AWSConnection {
+		return config.AWSConnection{Name: name, AWSBinding: config.AWSBinding{SourceProfile: "p",
+			RoleARN: "arn:aws:iam::" + account + ":role/agentbox-" + name, Region: "us-east-1",
+			Elevate: &config.AWSElevate{RoleARN: "arn:aws:iam::" + account + ":role/agentbox-" + name + "-write"}}}
+	}
+	sv := liveConns()
+	sv.AWSConns = []config.AWSConnection{conn("first", testAccount), conn("next", otherAccount)}
+	b, _, _, now := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	if _, err := b.Elevate("aws-1", connReq("first", 60)); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	b.noteElevatedExp("aws-1", now.Add(10*time.Minute))
+	b.mu.Unlock()
+	b.Drop("aws-1", CredCookie)
+	*now = now.Add(10*time.Minute + dropHoldSkew/2)
+	if _, err := b.Elevate("aws-1", connReq("next", 60)); err != nil {
+		t.Fatal(err)
+	}
+	if !b.WriteOpenIn(testAccount) || !b.WriteOpenIn(otherAccount) {
+		t.Errorf("first %v, next %v; both are open", b.WriteOpenIn(testAccount), b.WriteOpenIn(otherAccount))
+	}
+	if b.WriteHold("aws-1", time.Time{}) == "" {
+		t.Error("the folder is not held")
+	}
+	*now = now.Add(dropHoldSkew)
+	if b.WriteOpenIn(testAccount) {
+		t.Error("the old account is still counted after the minute")
 	}
 }

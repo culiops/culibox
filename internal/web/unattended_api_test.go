@@ -19,6 +19,7 @@ import (
 type fakeUnattended struct {
 	calls []string
 	err   error
+	gone  bool // the connection was removed
 }
 
 func (f *fakeUnattended) note(s ...string) error {
@@ -28,8 +29,8 @@ func (f *fakeUnattended) note(s ...string) error {
 
 func (f *fakeUnattended) View(c string) (unattended.View, error) {
 	f.calls = append(f.calls, "view "+c)
-	if errors.Is(f.err, unattended.ErrNoConnection) {
-		return unattended.View{}, f.err
+	if f.gone || errors.Is(f.err, unattended.ErrNoConnection) {
+		return unattended.View{}, unattended.ErrNoConnection
 	}
 	return unattended.View{Connection: c, Phase: unattended.PhaseOn}, nil
 }
@@ -47,6 +48,64 @@ func (f *fakeUnattended) TurnOn(_ context.Context, c, digest string, accept []st
 }
 
 func (f *fakeUnattended) TurnOff(c, actor string) error { return f.note("off", c, actor) }
+
+func (f *fakeUnattended) Setups() ([]unattended.SetupItem, error) {
+	f.calls = append(f.calls, "setups")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []unattended.SetupItem{{ID: "0a0a0a0a", Damaged: true, Text: "why"}}, nil
+}
+
+func (f *fakeUnattended) TurnOffSetup(id, actor string) error { return f.note("off setup", id, actor) }
+
+// Setups that no connection shows are listed and turned off by their id.
+func TestUnattendedAPISetups(t *testing.T) {
+	origin := "http://" + host
+	f := &fakeUnattended{}
+	srv := &Server{Unattended: f}
+	w := do(srv.handleUnattendedList, storeReq("GET", unattendedListPath, "", "", credCookie))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `{"setups":[{"id":"0a0a0a0a","damaged":true,"text":"why"}]}`) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	w = do(srv.handleUnattended, storeReq("POST", unattendedPath+"setups/0a0a0a0a/off", "", origin, credCookie))
+	if w.Code != 200 || !slices.Contains(f.calls, "off setup 0a0a0a0a "+storeActor) || !strings.Contains(w.Body.String(), `"setups":[`) {
+		t.Errorf("%d %s, calls %q", w.Code, w.Body, f.calls)
+	}
+	// A connection of that name keeps its own path.
+	f.calls = nil
+	if w = do(srv.handleUnattended, storeReq("POST", unattendedPath+"setups/off", "", origin, credCookie)); w.Code != 200 || f.calls[0] != "off setups "+storeActor {
+		t.Errorf("%d, calls %q", w.Code, f.calls)
+	}
+	// What cannot be listed is said, not hidden behind an empty list.
+	f.err = errors.New("the folder has mode 0755")
+	if w = do(srv.handleUnattendedList, storeReq("GET", unattendedListPath, "", "", credCookie)); w.Code != 200 || !strings.Contains(w.Body.String(), `"error":"The folder has mode 0755."`) || !strings.Contains(w.Body.String(), `"setups":[]`) {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	f.err = unattended.ErrNoSetup
+	if w = do(srv.handleUnattended, storeReq("POST", unattendedPath+"setups/0b0b0b0b/off", "", origin, credCookie)); w.Code != 404 || !strings.Contains(w.Body.String(), "no_setup") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	for name, r := range map[string][2]any{"token": {origin, credBearer}, "other origin": {"http://evil.example", credCookie}} {
+		f := &fakeUnattended{}
+		srv := &Server{Unattended: f}
+		get := do(srv.handleUnattendedList, storeReq("GET", unattendedListPath, "", r[0].(string), r[1].(credKind)))
+		off := do(srv.handleUnattended, storeReq("POST", unattendedPath+"setups/0a0a0a0a/off", "", r[0].(string), r[1].(credKind)))
+		if get.Code != 403 || off.Code != 403 || len(f.calls) != 0 {
+			t.Errorf("%s: %d, %d, calls %q", name, get.Code, off.Code, f.calls)
+		}
+	}
+}
+
+// The old name of a connection that is gone turns its setup off, and the answer
+// says so.
+func TestUnattendedAPIOldName(t *testing.T) {
+	f := &fakeUnattended{gone: true}
+	w := do((&Server{Unattended: f}).handleUnattended, storeReq("POST", unattendedPath+"old/off", "", "http://"+host, credCookie))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"connection":"old"`) || !strings.Contains(w.Body.String(), `"phase":"off"`) {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
 
 func TestUnattendedAPI(t *testing.T) {
 	for _, c := range []struct {

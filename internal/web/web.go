@@ -476,6 +476,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/projects/", s.handleProjectApps)
 	if s.Unattended != nil {
 		protected.HandleFunc(unattendedPath, s.handleUnattended)
+		protected.HandleFunc(unattendedListPath, s.handleUnattendedList)
 	}
 	if s.Library != nil {
 		protected.HandleFunc("/api/library", s.handleLibrary)

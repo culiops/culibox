@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	unattendedListPath       = "/api/unattended"
 	unattendedPath           = "/api/unattended/"
 	unattendedBodyMax        = 80 << 10 // the file's output, pasted
 	unattendedBrowserOnlyMsg = "running apps without a sign-in needs this page's signed-in browser session"
@@ -29,10 +30,40 @@ type UnattendedService interface {
 	Check(ctx context.Context, connection, pasted string) (unattended.Report, error)
 	TurnOn(ctx context.Context, connection, shownDigest string, acceptUnpinned []string, actor string) error
 	TurnOff(connection, actor string) error
+	Setups() ([]unattended.SetupItem, error)
+	TurnOffSetup(id, actor string) error
+}
+
+// handleUnattendedList serves GET /api/unattended: the setups that no connection
+// shows, because they are damaged or their connection is gone.
+func (s *Server) handleUnattendedList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, unattendedBrowserOnlyMsg)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.writeUnattendedSetups(w)
+}
+
+// writeUnattendedSetups answers with the list. One that cannot be read is an
+// answer too: "error" then says what to correct.
+func (s *Server) writeUnattendedSetups(w http.ResponseWriter) {
+	list, err := s.Unattended.Setups()
+	body := map[string]any{"setups": list}
+	if err != nil {
+		body = map[string]any{"setups": []unattended.SetupItem{}, "error": sentences(err)}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleUnattended serves GET /api/unattended/{connection} and POST
-// .../{connection}/start, /check, /on and /off.
+// .../{connection}/start, /check, /on and /off, and POST
+// /api/unattended/setups/{id}/off, which answers with the list. A connection
+// named "setups" keeps its own paths: they have one part less.
 func (s *Server) handleUnattended(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodGet {
@@ -51,6 +82,14 @@ func (s *Server) handleUnattended(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := s.Unattended
+	if id, ok := strings.CutSuffix(act, "/off"); ok && conn == "setups" && r.Method == http.MethodPost {
+		if err := u.TurnOffSetup(id, storeActor); err != nil {
+			writeUnattendedErr(w, id, act, err, nil)
+			return
+		}
+		s.writeUnattendedSetups(w)
+		return
+	}
 	var body struct {
 		Output         string   `json:"output"`
 		Digest         string   `json:"digest"`
@@ -88,6 +127,10 @@ func (s *Server) handleUnattended(w http.ResponseWriter, r *http.Request) {
 	var v unattended.View
 	if err == nil {
 		v, err = u.View(conn)
+		if act == "off" && errors.Is(err, unattended.ErrNoConnection) {
+			// It was removed or renamed; its setup is off all the same.
+			v, err = unattended.View{Connection: conn, Phase: unattended.PhaseOff, Apps: []unattended.AppView{}}, nil
+		}
 	}
 	if err != nil {
 		writeUnattendedErr(w, conn, act, err, nil)
@@ -106,27 +149,35 @@ func writeUnattendedErr(w http.ResponseWriter, conn, act string, err error, more
 		status, code = http.StatusNotFound, "setting_off"
 	case errors.Is(err, unattended.ErrNoConnection):
 		status, code = http.StatusNotFound, "no_connection"
+	case errors.Is(err, unattended.ErrNoSetup):
+		status, code = http.StatusNotFound, "no_setup"
 	case errors.As(err, &not):
 		status, code = http.StatusConflict, "not_ready"
 		more = map[string]any{"report": not.Report} // the new list, to look at again
 	case errors.Is(err, unattended.ErrWindowOpen):
 		status, code = http.StatusConflict, "window_open"
 	case errors.Is(err, unattended.ErrWrongKind), errors.Is(err, unattended.ErrNotSetUp), errors.Is(err, unattended.ErrNoApps),
-		errors.Is(err, unattended.ErrMoved), errors.Is(err, unattended.ErrStopping):
+		errors.Is(err, unattended.ErrMoved), errors.Is(err, unattended.ErrStopping),
+		errors.Is(err, unattended.ErrLost):
 		status, code = http.StatusConflict, "refused"
 	default:
 		log.Printf("running without a sign-in: %q on %q: %v", act, conn, err)
 	}
-	// Several things can fail in one press: each is a sentence of its own.
+	body := map[string]any{"error": sentences(err), "code": code}
+	for k, v := range more {
+		body[k] = v
+	}
+	writeJSON(w, status, body)
+}
+
+// sentences puts an error into words for the page. Several things can fail in one
+// press: each is a sentence of its own.
+func sentences(err error) string {
 	var text []string
 	for l := range strings.Lines(err.Error()) {
 		if l = strings.TrimRight(l, ".\n"); l != "" {
 			text = append(text, strings.ToUpper(l[:1])+l[1:]+".")
 		}
 	}
-	body := map[string]any{"error": strings.Join(text, " "), "code": code}
-	for k, v := range more {
-		body[k] = v
-	}
-	writeJSON(w, status, body)
+	return strings.Join(text, " ")
 }

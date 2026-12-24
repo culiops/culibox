@@ -16,10 +16,10 @@ import (
 )
 
 // TrustAnchor is a trust anchor as AWS has it. Bundle is empty when its source
-// is not a certificate bundle.
+// is not a certificate bundle; PrivateCA says that it is an AWS Private CA.
 type TrustAnchor struct {
-	ARN, Name, Bundle string
-	Enabled           bool
+	ARN, Name, Bundle  string
+	Enabled, PrivateCA bool
 }
 
 // Profile is a Roles Anywhere profile as AWS has it.
@@ -28,10 +28,16 @@ type Profile struct {
 	Enabled   bool
 	Seconds   int // how long its sessions last at most
 	Roles     []string
+	// What the file does not set. SessionPolicy and Policies limit the sessions,
+	// Mappings are the parts of a certificate that become tags ("x509Subject/*"),
+	// OwnNames lets the caller name its session.
+	SessionPolicy      string
+	Policies, Mappings []string
+	OwnNames           bool
 }
 
-// Role is a role's ARN and trust policy.
-type Role struct{ ARN, Trust string }
+// Role is a role's ARN, trust policy and permissions boundary ("" = none).
+type Role struct{ ARN, Trust, Boundary string }
 
 // AccountReader reads one AWS account in one region through a connection's read
 // role. Every list is complete, or an error. An object that is not there is an
@@ -140,6 +146,7 @@ func anchorOf(d ratypes.TrustAnchorDetail) TrustAnchor {
 			t.Bundle = x.Value
 		}
 	}
+	t.PrivateCA = d.Source != nil && d.Source.SourceType == ratypes.TrustAnchorTypeAwsAcmPca
 	return t
 }
 
@@ -156,8 +163,15 @@ func (a awsAccount) Profiles(ctx context.Context) ([]Profile, error) {
 			if d.DurationSeconds != nil {
 				seconds = int(*d.DurationSeconds)
 			}
+			var mappings []string
+			for _, m := range d.AttributeMappings {
+				for _, r := range m.MappingRules {
+					mappings = append(mappings, string(m.CertificateField)+"/"+aws.ToString(r.Specifier))
+				}
+			}
 			out = append(out, Profile{ARN: aws.ToString(d.ProfileArn), Name: aws.ToString(d.Name), Enabled: aws.ToBool(d.Enabled),
-				Seconds: seconds, Roles: d.RoleArns})
+				Seconds: seconds, Roles: d.RoleArns, SessionPolicy: aws.ToString(d.SessionPolicy), Policies: d.ManagedPolicyArns,
+				Mappings: mappings, OwnNames: aws.ToBool(d.AcceptRoleSessionName)})
 		}
 	}
 	return out, nil
@@ -171,7 +185,11 @@ func (a awsAccount) Role(ctx context.Context, name string) (Role, error) {
 	if out.Role == nil || aws.ToString(out.Role.Arn) == "" || aws.ToString(out.Role.AssumeRolePolicyDocument) == "" {
 		return Role{}, fmt.Errorf("iam:GetRole %s: the answer has no ARN or no trust policy", name)
 	}
-	return Role{ARN: *out.Role.Arn, Trust: *out.Role.AssumeRolePolicyDocument}, nil
+	role := Role{ARN: *out.Role.Arn, Trust: *out.Role.AssumeRolePolicyDocument}
+	if b := out.Role.PermissionsBoundary; b != nil {
+		role.Boundary = aws.ToString(b.PermissionsBoundaryArn)
+	}
+	return role, nil
 }
 
 func (a awsAccount) Bounded(ctx context.Context, policyARN string) (bool, error) {

@@ -1,9 +1,13 @@
 package unattended
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +49,9 @@ type Report struct {
 	OK       bool           `json:"ok"`
 	Steps    []Step         `json:"steps"`
 	Unpinned []UnpinnedRole `json:"unpinned,omitempty"` // each needs the person's yes
+	// Notes are sentences to show with a check that passed: what it cannot test,
+	// and who else can change what it found. The digest covers them.
+	Notes []string `json:"notes,omitempty"`
 	// Digest names everything a Turn on after this report approves; "" when the
 	// check failed.
 	Digest string `json:"digest,omitempty"`
@@ -55,6 +62,7 @@ type Report struct {
 type failure struct {
 	step, text string
 	unread     bool
+	gone       bool // an ARN that was asked for is not there
 }
 
 func failed(step, format string, args ...any) *failure {
@@ -95,6 +103,7 @@ type expected struct {
 type found struct {
 	Anchor, Profile string
 	Unpinned        []UnpinnedRole
+	Notes           []string
 }
 
 func (e expected) where() string { return "account " + e.st.Account + ", region " + e.st.Region }
@@ -122,19 +131,35 @@ func (e expected) readOnly(ctx context.Context, r AccountReader, pass func(step,
 	}
 	f.Profile = ours.ARN
 	pass(StepProfile, "The profile gives 15 minutes and opens only the roles of the file.")
-	if fail := e.checkRoles(ctx, r, ours, f.Anchor); fail != nil {
+	from, fail := e.checkRoles(ctx, r, ours, f.Anchor)
+	if fail != nil {
 		return f, fail
+	}
+	if len(from) > 0 {
+		f.Notes = append(f.Notes, "The file's only_from lets the apps read only from "+strings.Join(from, ", ")+". CuliBox cannot see which address AWS sees, so this is not tested: if it is wrong, AWS refuses the apps' reads.")
 	}
 	pass(StepRoles, "Each app's role is exactly the one in the file.")
 	if fail := e.checkWindows(ctx, r); fail != nil {
 		return f, fail
 	}
 	pass(StepWindows, "No write window in this account can change any of this.")
-	if f.Unpinned, fail = e.checkOthers(ctx, r, profiles, ours.ARN, f.Anchor); fail != nil {
+	// Every anchor, not only ours: another one with our certificate opens what is
+	// pinned to it.
+	anchors, err := r.TrustAnchors(ctx)
+	if err != nil {
+		return f, unread(ctx, StepOthers, "the trust anchors", err)
+	}
+	twins := e.twins(anchors, f.Anchor)
+	if f.Unpinned, fail = e.checkOthers(ctx, r, profiles, ours.ARN, func(arn string) string { return e.passes(arn, f.Anchor, anchors) }); fail != nil {
 		return f, fail
 	}
-	if len(f.Unpinned) == 0 {
+	for _, a := range twins {
+		f.Notes = append(f.Notes, "The trust anchor "+printable(a.Name)+" ("+a.ARN+") also accepts CuliBox's certificate, and the file did not make it. Find out who did, and delete it if nobody needs it.")
+	}
+	if len(f.Unpinned) == 0 && len(twins) == 0 {
 		pass(StepOthers, "No other profile in this region opens a role to CuliBox's certificate.")
+	} else if len(f.Unpinned) == 0 {
+		pass(StepOthers, "Another trust anchor accepts CuliBox's certificate, but no other profile opens a role to it.")
 	} else {
 		pass(StepOthers, "Other profiles open roles to CuliBox's certificate. Pin them, or accept each one below.")
 	}
@@ -154,7 +179,9 @@ func (e expected) checkAnchor(ctx context.Context, r AccountReader) (string, *fa
 		var err error
 		a, err = r.TrustAnchor(ctx, e.anchor)
 		if NotFound(err) {
-			return "", failed(StepAnchor, "AWS has no trust anchor %s in %s. %s", e.anchor, e.where(), applyFile)
+			f := failed(StepAnchor, "AWS has no trust anchor %s in %s. %s", e.anchor, e.where(), applyFile)
+			f.gone = true
+			return "", f
 		} else if err != nil {
 			return "", unread(ctx, StepAnchor, "the trust anchor", err)
 		}
@@ -198,7 +225,9 @@ func (e expected) checkProfile(all []Profile) (Profile, *failure) {
 		return p.Name != e.name()
 	})
 	if len(mine) == 0 {
-		return Profile{}, failed(StepProfile, "There is no profile named %s in %s: the file was not applied completely. %s", e.name(), e.where(), applyFile)
+		f := failed(StepProfile, "There is no profile named %s in %s: the file was not applied completely. %s", e.name(), e.where(), applyFile)
+		f.gone = e.profile != ""
+		return Profile{}, f
 	}
 	if len(mine) > 1 {
 		return Profile{}, failed(StepProfile, "There are %d profiles named %s in %s. Delete the ones the file did not make, then press Check again.", len(mine), e.name(), e.where())
@@ -212,6 +241,9 @@ func (e expected) checkProfile(all []Profile) (Profile, *failure) {
 	case p.Seconds != sessionSeconds:
 		return Profile{}, failed(StepProfile, "The profile %s gives sessions of %d seconds, not %d. %s", e.name(), p.Seconds, sessionSeconds, applyFile)
 	}
+	if what := p.extra(); what != "" {
+		return Profile{}, failed(StepProfile, "The profile %s has %s, which the file does not set. Someone changed it after the file made it. %s", e.name(), what, applyFile)
+	}
 	for _, arn := range p.Roles {
 		if !slices.ContainsFunc(e.roles, func(r AppRole) bool { return e.st.roleARN(r) == arn }) {
 			return Profile{}, failed(StepProfile, "The profile %s opens %s, which is not in the current file. %s", e.name(), arn, applyFile)
@@ -220,8 +252,33 @@ func (e expected) checkProfile(all []Profile) (Profile, *failure) {
 	return p, nil
 }
 
-func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile, anchor string) *failure {
+// defaultMappings is what AWS gives a new profile (the AWS guide, "Default
+// mapping behavior").
+var defaultMappings = []string{"x509Issuer/*", "x509SAN/DNS", "x509SAN/Name/*", "x509SAN/URI", "x509Subject/*"}
+
+// extra is what a profile has and the file did not make, "" for nothing. No
+// mapping at all is left to the sessions step: without the app's name in the
+// tags AWS refuses every one.
+func (p Profile) extra() string {
+	mappings := slices.Sorted(slices.Values(p.Mappings))
+	switch {
+	case p.SessionPolicy != "":
+		return "a session policy"
+	case len(p.Policies) > 0:
+		return "managed session policies"
+	case len(mappings) > 0 && !slices.Equal(mappings, defaultMappings):
+		return "other rules for what of a certificate becomes a tag"
+	case p.OwnNames:
+		return "the setting that lets a caller name its session"
+	}
+	return ""
+}
+
+// checkRoles compares every app's role with the file. from are the addresses
+// that only_from holds the roles to.
+func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile, anchor string) (from []string, _ *failure) {
 	type answer struct {
+		from    []string
 		missing bool
 		wrong   string
 		err     error
@@ -242,18 +299,23 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 		switch {
 		case !trustIs(have.Trust, anchor, role.App):
 			a.wrong = "another trust policy"
+		case have.Boundary != "":
+			a.wrong = "a permissions boundary, which the file does not set"
 		case slices.ContainsFunc(policies, func(p awsprobe.RolePolicy) bool { return p.ARN != "" }):
 			a.wrong = "a policy attached that the file does not have"
 		case len(policies) != 1:
 			a.wrong = fmt.Sprintf("%d policies, not one", len(policies))
-		case !readsAre(policies[0].Doc, role.Actions):
-			a.wrong = "another list of reads"
+		default:
+			var same bool
+			if a.from, same = readsAre(policies[0].Doc, role.Actions); !same {
+				a.wrong = "another list of reads"
+			}
 		}
 	})
 	var missing []string
 	for i, a := range got {
 		if a.err != nil {
-			return unread(ctx, StepRoles, "the role "+e.roles[i].Name(e.st.ID), a.err)
+			return nil, unread(ctx, StepRoles, "the role "+e.roles[i].Name(e.st.ID), a.err)
 		}
 		if a.missing {
 			missing = append(missing, e.roles[i].App)
@@ -261,14 +323,39 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile)
+		return nil, failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile)
 	}
 	for i, a := range got {
 		if a.wrong != "" {
-			return failed(StepRoles, "The role %s of the app %s has %s. Someone changed it after the file made it. %s", e.roles[i].Name(e.st.ID), e.roles[i].App, a.wrong, applyFile)
+			return nil, failed(StepRoles, "The role %s of the app %s has %s. Someone changed it after the file made it. %s", e.roles[i].Name(e.st.ID), e.roles[i].App, a.wrong, applyFile)
+		}
+		if len(a.from) > 0 && !slices.ContainsFunc(a.from, public) {
+			return nil, failed(StepRoles, "The file's only_from holds the app %s to %s. No address there is one that AWS can see, so AWS would refuse every read. Correct only_from in the file. %s", e.roles[i].App, strings.Join(a.from, ", "), applyFile)
+		}
+		from = append(from, a.from...)
+	}
+	slices.Sort(from)
+	return slices.Compact(from), nil
+}
+
+// public reports whether an address range can hold an address of the internet:
+// the calls come over it, so a range of a private network never matches.
+func public(from string) bool {
+	p, err := netip.ParsePrefix(from)
+	if err != nil {
+		a, err := netip.ParseAddr(from)
+		if err != nil {
+			return true // not understood: the note says that it is not tested
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"} {
+		n := netip.MustParsePrefix(private)
+		if p.Bits() >= n.Bits() && n.Contains(p.Addr()) {
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 const (
@@ -389,10 +476,11 @@ func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 // checkOthers lists the roles that our certificate could open through another
 // profile. Only this region counts: a session needs a trust anchor and a
 // profile of one region, and our certificate is in the anchor of this one.
+// passes says why a pin to an anchor does not keep our certificate out.
 //
 // A role that is on a list but does not exist counts: whoever makes a role of
 // that name later decides who opens it.
-func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profile, ours, anchor string) ([]UnpinnedRole, *failure) {
+func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profile, ours string, passes func(string) string) ([]UnpinnedRole, *failure) {
 	listed := map[string][]string{}
 	for _, p := range all {
 		if p.ARN == ours {
@@ -412,7 +500,7 @@ func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profil
 		case err != nil:
 			errs[i] = err
 		default:
-			why[i] = openTo(role.Trust, anchor)
+			why[i] = openTo(role.Trust, passes)
 		}
 	})
 	var out []UnpinnedRole
@@ -426,6 +514,67 @@ func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profil
 		}
 	}
 	return out, nil
+}
+
+// twins are the enabled anchors beside ours that accept our certificate.
+func (e expected) twins(all []TrustAnchor, ours string) []TrustAnchor {
+	return slices.DeleteFunc(slices.Clone(all), func(a TrustAnchor) bool {
+		holds, _ := holdsCert(a.Bundle, e.certPEM)
+		return a.ARN == ours || !a.Enabled || !holds
+	})
+}
+
+// passes says why a trust policy that accepts this anchor may accept our
+// certificate, "" when it does not. An anchor that is off counts as if it were
+// on: whoever turns it on asks nobody here.
+func (e expected) passes(arn, ours string, all []TrustAnchor) string {
+	if arn == ours {
+		return "it accepts CuliBox's own trust anchor"
+	}
+	if !e.st.inPlace(arn, "trust-anchor") {
+		return "" // of another region or account, which no profile here can be used with
+	}
+	i := slices.IndexFunc(all, func(a TrustAnchor) bool { return a.ARN == arn })
+	if i < 0 {
+		return "it accepts a trust anchor that does not exist"
+	}
+	if all[i].PrivateCA {
+		return "" // it accepts what that CA signs, and ours is no part of it
+	}
+	switch holds, readable := holdsCert(all[i].Bundle, e.certPEM); {
+	case !readable:
+		return "it accepts the trust anchor " + printable(all[i].Name) + ", whose certificates cannot be read"
+	case holds:
+		return "it accepts the trust anchor " + printable(all[i].Name) + ", which also holds CuliBox's certificate"
+	}
+	return ""
+}
+
+// holdsCert reports whether a bundle has our certificate, or another one for our
+// key. readable is false when anything in it is not a certificate.
+func holdsCert(bundle, ours string) (holds, readable bool) {
+	block, _ := pem.Decode([]byte(ours))
+	if block == nil {
+		return false, false
+	}
+	mine, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false, false
+	}
+	n := 0
+	for rest := strings.TrimSpace(bundle); rest != ""; n++ {
+		block, next := pem.Decode([]byte(rest))
+		if block == nil || block.Type != certBlock || !strings.HasPrefix(rest, "-----BEGIN") {
+			return holds, false
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return holds, false
+		}
+		holds = holds || bytes.Equal(c.RawSubjectPublicKeyInfo, mine.RawSubjectPublicKeyInfo)
+		rest = strings.TrimSpace(string(next))
+	}
+	return holds, n > 0
 }
 
 // each runs f for 0 to n-1, a few at a time: IAM answers from one region, so

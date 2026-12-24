@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/awsscope"
@@ -57,7 +60,7 @@ type State struct {
 }
 
 const (
-	stateFileNew = "state.json.new"
+	newSuffix    = ".new" // of a file while it is written
 	maxStateFile = 1 << 20
 )
 
@@ -99,20 +102,25 @@ func (st State) applied(arn string) (AppRole, bool) {
 // read as carefully as a key: who can write it can say which role an app gets.
 type states struct{ folders }
 
-// load returns every state, by id. damaged are the setups whose state is lost
-// or cannot be trusted; err means that not even their list can be read.
-func (s states) load() (list []State, damaged []string, err error) {
+// damagedSetup is a setup whose state is lost or cannot be trusted. connection is
+// what its name file says, "" when that is lost too. That name is good enough to
+// refuse, to show and to turn off, and never makes anything run.
+type damagedSetup struct{ id, connection, why string }
+
+// load returns every state, by id, and the damaged ones; err means that not even
+// their list can be read.
+func (s states) load() (list []State, damaged []damagedSetup, err error) {
 	all, err := s.all()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the setups: %w", err)
+		return nil, nil, fmt.Errorf("%w: %w", errFolder, err)
 	}
 	defer all.Close()
 	entries, err := fs.ReadDir(all.FS(), ".")
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the setups: %w", err)
+		return nil, nil, fmt.Errorf("%w: %w", errFolder, err)
 	}
 	for _, e := range entries {
 		id := e.Name()
@@ -125,11 +133,14 @@ func (s states) load() (list []State, damaged []string, err error) {
 			list = append(list, st)
 		case errors.Is(err, errNoSetup):
 		default:
-			damaged = append(damaged, id)
+			damaged = append(damaged, damagedSetup{id, s.name(all, id), printable(err.Error())})
 		}
 	}
 	return list, damaged, nil
 }
+
+// errFolder: no setup can be read at all.
+var errFolder = errors.New("the folder of the setups, in CuliBox's data folder, cannot be used")
 
 var errNoSetup = errors.New("there is no setup here")
 
@@ -157,6 +168,42 @@ func (s states) one(all *os.Root, id string) (State, error) {
 	return st, st.valid(id)
 }
 
+// name reads a setup's name file as it is, whoever could have written it. It
+// follows no link and waits for no pipe.
+func (s states) name(all *os.Root, id string) string {
+	file := id + "/" + nameFile
+	for _, p := range []struct {
+		name string
+		ok   func(fs.FileMode) bool
+	}{{id, fs.FileMode.IsDir}, {file, fs.FileMode.IsRegular}} {
+		if fi, err := all.Lstat(p.name); err != nil || !p.ok(fi.Mode()) {
+			return ""
+		}
+	}
+	f, err := all.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxReason+1))
+	if err != nil || len(b) > maxReason {
+		return ""
+	}
+	name := strings.TrimSuffix(string(b), "\n")
+	if printable(name) != name {
+		return ""
+	}
+	return name
+}
+
+// create keeps a new setup: its name first, so that no state is without one.
+func (s states) create(st State) error {
+	if err := s.replace(st.ID, nameFile, []byte(st.Connection+"\n")); err != nil {
+		return fmt.Errorf("keep the setup's name: %w", err)
+	}
+	return s.write(st)
+}
+
 // write replaces the state whole: after a stop at any moment there is the old
 // one or the new one. Writers take turns (Setup.mu).
 func (s states) write(st State) error {
@@ -167,22 +214,22 @@ func (s states) write(st State) error {
 	if err != nil {
 		return err
 	}
-	if err := s.replace(st.ID, append(b, '\n')); err != nil {
+	if err := s.replace(st.ID, stateFile, append(b, '\n')); err != nil {
 		return fmt.Errorf("keep the state: %w", err)
 	}
 	return nil
 }
 
-func (s states) replace(id string, text []byte) error {
+func (s states) replace(id, name string, text []byte) error {
 	dir, err := s.open(id, true)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	if err := dir.Remove(stateFileNew); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dir.Remove(name + newSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := dir.OpenFile(stateFileNew, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := dir.OpenFile(name+newSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -190,7 +237,7 @@ func (s states) replace(id string, text []byte) error {
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := dir.Rename(stateFileNew, stateFile); err != nil {
+	if err := dir.Rename(name+newSuffix, name); err != nil {
 		return err
 	}
 	return syncFolder(dir)
@@ -206,7 +253,7 @@ func (s states) remove(id string) error {
 		return err
 	}
 	defer all.Close()
-	for _, name := range []string{id + "/" + stateFileNew, id + "/" + stateFile, id} {
+	for _, name := range []string{id + "/" + stateFile + newSuffix, id + "/" + stateFile, id + "/" + nameFile + newSuffix, id + "/" + nameFile, id} {
 		if err := all.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("forget the setup: %w", err)
 		}

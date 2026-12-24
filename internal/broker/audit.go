@@ -573,6 +573,19 @@ func (a *Audit) EndOpenWindows(now time.Time) (int, error) {
 	return written, firstErr
 }
 
+// WriteCredentialValid reports whether a write credential of an AWS account that
+// was handed out may still be good, clock-skew margin included. The row of each is
+// written before it leaves, so this also knows of those from before a restart, and
+// of sessions that are gone. The account is that of the role, whatever the row's
+// binding says.
+func (a *Audit) WriteCredentialValid(account string, now time.Time) (bool, error) {
+	var yes bool
+	err := a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM credential_audit
+		WHERE ts > ? AND elevated = 1 AND outcome = ? AND expires > ? AND role_arn LIKE 'arn:%:iam::' || ? || ':%')`,
+		now.Add(-24*time.Hour).Unix(), string(OutcomeMinted), now.Add(-dropHoldSkew).Unix(), account).Scan(&yes)
+	return yes, err
+}
+
 func b2i(b bool) int {
 	if b {
 		return 1

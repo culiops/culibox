@@ -2,6 +2,7 @@ package unattended
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,8 +46,9 @@ func TestReadsAre(t *testing.T) {
 		"encoded":   url.PathEscape(policy(`{"Effect":"Allow",` + list + `,"Resource":["*"]}`)),
 		"only_from": policy(`[{"Effect":"Allow",` + list + `,"Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":["203.0.113.7/32"]}}}]`),
 	} {
-		if !readsAre(text, actions) {
-			t.Errorf("%s: refused", name)
+		from, ok := readsAre(text, actions)
+		if !ok || name == "only_from" != slices.Equal(from, []string{"203.0.113.7/32"}) {
+			t.Errorf("%s: %v, from %v", name, ok, from)
 		}
 	}
 	for name, text := range map[string]string{
@@ -58,7 +60,7 @@ func TestReadsAre(t *testing.T) {
 		"another condition": policy(`[{"Effect":"Allow",` + list + `,"Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]`),
 		"a deny":            policy(`[{"Effect":"Deny",` + list + `,"Resource":"*"}]`),
 	} {
-		if readsAre(text, actions) {
+		if _, ok := readsAre(text, actions); ok {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -73,6 +75,12 @@ func TestOpenTo(t *testing.T) {
 		return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow",` + principal + `,"Action":["sts:AssumeRole","sts:TagSession"]` + cond + `}]}`
 	}
 	third := strings.Replace(otherAnchor, "0002", "0009", 1)
+	passes := func(arn string) string {
+		if arn == testAnchor {
+			return "ours"
+		}
+		return ""
+	}
 	for name, trust := range map[string]string{
 		"another service":       st(`"Principal":{"Service":["ec2.amazonaws.com","lambda.amazonaws.com"]}`, ""),
 		"an account":            st(`"Principal":{"AWS":"arn:aws:iam::123456789012:root"}`, ""),
@@ -82,7 +90,7 @@ func TestOpenTo(t *testing.T) {
 		"a deny":                `{"Statement":{"Effect":"Deny",` + service + `,"Action":"*"}}`,
 		"ours and a narrower":   st(service, `{"ArnEquals":{"aws:SourceArn":["`+testAnchor+`","`+otherAnchor+`"]},"StringEquals":{"aws:SourceArn":"`+otherAnchor+`"}}`),
 	} {
-		if why := openTo(trust, testAnchor); why != "" {
+		if why := openTo(trust, passes); why != "" {
 			t.Errorf("%s: %s", name, why)
 		}
 	}
@@ -109,7 +117,7 @@ func TestOpenTo(t *testing.T) {
 		"unreadable":         "%zz",
 		"no statement":       `{"Version":"2012-10-17"}`,
 	} {
-		if openTo(trust, testAnchor) == "" {
+		if openTo(trust, passes) == "" {
 			t.Errorf("%s: called closed", name)
 		}
 	}
