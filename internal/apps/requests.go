@@ -474,6 +474,14 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 // before: that is no new way of signing, and the next Tick asks the person. why
 // goes in the audit rows.
 func (s *Service) Resign(connection, actor, why string) error {
+	return s.ResignAs(s.cfg.Signer, connection, actor, why)
+}
+
+// ResignAs is Resign with the way of signing that sg says. While the way is
+// being changed the service's own signer has no answer, so that a Tick between
+// the change and this call does not take every approval for one of something
+// else and end it.
+func (s *Service) ResignAs(sg Signer, connection, actor, why string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list, err := s.cfg.Store.ListInstances()
@@ -504,7 +512,7 @@ func (s *Service) Resign(connection, actor, why string) error {
 		if damaged(old) || !(trial || held(in, old, now)) {
 			continue
 		}
-		pw, changed, err := s.resigned(in, old.Power, connection)
+		pw, changed, err := s.resigned(sg, in, old.Power, connection)
 		if errors.Is(err, ErrNoProject) {
 			continue // it cannot run, and nothing says how it signs in
 		}
@@ -549,14 +557,14 @@ func (s *Service) Resign(connection, actor, why string) error {
 }
 
 // resigned is p with the target of connection as it signs in now.
-func (s *Service) resigned(in store.Instance, p permission.Power, connection string) (permission.Power, bool, error) {
+func (s *Service) resigned(sg Signer, in store.Instance, p permission.Power, connection string) (permission.Power, bool, error) {
 	changed := false
 	p.Targets = slices.Clone(p.Targets)
 	for i, old := range p.Targets {
 		if old.Connection != connection {
 			continue
 		}
-		t, err := s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
+		t, err := sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
 		if err != nil {
 			return p, false, err
 		}
