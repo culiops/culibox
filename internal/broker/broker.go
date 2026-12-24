@@ -226,6 +226,8 @@ type Broker struct {
 	probeClosing bool           // StopProbes ran: no re-probe starts
 	probeWG      sync.WaitGroup // every re-probe and guardrail-check goroutine; StopProbes and tests Wait on it
 
+	scoper Scoper // narrows an sso_direct credential (scoped.go); set before serving, nil: none can be narrowed
+
 	// Write-role guardrail check (guardrail.go). polRead is set before the
 	// broker serves (SetPolicyReader); guard and guardFlight are guarded by mu.
 	// baseCtx is cancelled by StopProbes, so a background check never outlives
