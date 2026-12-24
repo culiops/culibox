@@ -34,10 +34,9 @@ func claudeInlineCommand(text []byte) bool {
 // arguments turn every plugin or every skill off. Managed settings are not read.
 func claudeSkillsPluginOff(configDir, cwd string, args []string) (string, bool) {
 	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "--safe-mode" || a == "--disable-slash-commands" {
+		// "--" ends the options: the flag that follows it would be a word of the
+		// first message.
+		if a == "--" || a == "--safe-mode" || a == "--disable-slash-commands" {
 			return "this project's arguments (" + a + ")", true
 		}
 	}

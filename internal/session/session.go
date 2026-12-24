@@ -1005,11 +1005,15 @@ type Info struct {
 	EgressChange *EgressChangeInfo `json:"egress_change,omitempty"`
 	// BundleDrops is what the box's config bundle left out and why (a config
 	// key, an MCP server, the plugin set, or the whole bundle). Boxed sessions
-	// whose bundle was consulted only; absent otherwise, so a host session's
+	// whose bundle was consulted, and a host session whose project turns Library
+	// entries on; absent otherwise, so any other host session's
 	// wire shape is unchanged. Reasons are fixed strings, never an error text.
 	// A remote MCP server the box's websites list refuses (#409) is a coded
 	// row: Code, Host, Port and Allowable set, never its url.
 	BundleDrops []bundle.Drop `json:"bundle_drops,omitempty"`
+	// LibrarySkills is the Library skills a Host session was given at its start
+	// (#485). What was left out is in BundleDrops, coded.
+	LibrarySkills []LibrarySkill `json:"library_skills,omitempty"`
 	// HostDropped is what this host session runs without because the host has
 	// no box layer: the profile's context paths and box-only settings
 	// (config.HostDrops), and its bindings when node was not on the session's
@@ -1158,6 +1162,8 @@ type Session struct {
 	// (see Info.BundleDrops). Immutable after publication, read without the
 	// lock; Info hands out a copy.
 	BundleDrops []bundle.Drop
+	// LibrarySkills is Info.LibrarySkills; the same rules.
+	LibrarySkills []LibrarySkill
 	// HostDropped is Info.HostDropped; immutable after publication, read
 	// without the lock; Info hands out a copy.
 	HostDropped []string
@@ -1318,6 +1324,7 @@ type Session struct {
 	releaseOnce sync.Once
 	// hostReleaseOnce is releaseOnce for a HostBroker session's socket and dir.
 	hostReleaseOnce sync.Once
+	hostLibraryOnce sync.Once // its Library folder (endHostLibrary)
 	// appOpen marks an app's Open session (appopen.go); nil for every other
 	// session. appOpenEnd is its End, run once through appOpenOnce
 	// (releaseAppOpen). Set before publication and never mutated.
@@ -1905,6 +1912,7 @@ func (s *Session) Info() Info {
 	in.AppOpen = s.appOpen != nil
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
+	in.LibrarySkills = slices.Clone(s.LibrarySkills)
 	in.HostDropped = slices.Clone(s.HostDropped)
 	in.HostOwnLogin = slices.Clone(s.HostOwnLogin)
 	in.HostBroker = s.HostBroker
@@ -3440,6 +3448,29 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
+	// The Library's skills on Host (#485): copied before the launcher runs, so the
+	// command names the session's real folder in every shape it takes (a login
+	// shell runs the agent as one quoted string). The id is taken here for that,
+	// and every way out before publication removes the folder.
+	started := false
+	var id string
+	var hostLib hostLibrary
+	if runtime != config.RuntimeBox {
+		hostLib = m.hostLibraryPlan(spec, bin)
+		if len(hostLib.copies) > 0 {
+			m.mu.Lock()
+			id = m.nextIDLocked(spec.Agent)
+			m.mu.Unlock()
+			defer func() {
+				if !started {
+					m.endHostLibrary(id)
+				}
+			}()
+			hostLib.write(id)
+			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), hostLib.flags...)
+		}
+	}
+
 	if spec.Resume == "" {
 		spec.ConversationID = launcher.NewConversationID()
 	}
@@ -3462,9 +3493,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		env = []string{}
 	}
 
-	m.mu.Lock()
-	id := m.nextIDLocked(spec.Agent)
-	m.mu.Unlock()
+	if id == "" {
+		m.mu.Lock()
+		id = m.nextIDLocked(spec.Agent)
+		m.mu.Unlock()
+	}
 	st.setID(id)
 
 	// baseAccess is the base-role probe's results (AWS-bound sessions only). A key
@@ -3474,7 +3507,6 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	var baseAccess map[string]awsprobe.Result
 	var ssoInfo map[string]ssoSpawnInfo // the sso_direct gate's per-key info
 	watched := false
-	started := false
 	// heldBrokerBox is the box whose broker socket this spawn took a reference
 	// on. Until the session is published every way out gives it back (the defer
 	// below); after that the session owns it and gives it back when it ends.
@@ -3958,6 +3990,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		}
 	}
 
+	if runtime != config.RuntimeBox {
+		// After the last build: its env says which settings the agent reads.
+		hostLib.settings(env, spec.Cwd)
+		bundleDrops = slices.Concat(bundleDrops, hostLib.drops)
+		hostLib.log(id, spec.Agent)
+	}
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
 	}
@@ -4157,6 +4195,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	sess.brokerBox = heldBrokerBox // published: the session now owns the reference
 	sess.Library = libGrants
 	sess.BundleDrops = bundleDrops
+	sess.LibrarySkills = hostLib.skills
 	sess.Clone = cloneInfo
 	sess.HostReturn = hostReturn
 	sess.KeptNew = keptNew
@@ -4208,7 +4247,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven})
 	}
@@ -4628,13 +4667,16 @@ func (m *Manager) releaseSessionBox(s *Session) {
 	}
 }
 
-// releaseSessionHost gives back a HostBroker session's own broker socket and
-// removes its dir in CuliBox's data dir, exactly once, however the session
+// releaseSessionHost removes a Host session's Library folder, and gives back a
+// HostBroker session's own broker socket and removes its dir in CuliBox's data dir, exactly once, however the session
 // ended. Called next to releaseSessionBox, and like it never for a session that
 // merely detached: its agent still runs and is found again after a restart.
 // The id is never issued twice (nextIDLocked), so no later spawn can own this
 // dir while it is removed.
 func (m *Manager) releaseSessionHost(s *Session) {
+	if s.Runtime != config.RuntimeBox {
+		s.hostLibraryOnce.Do(func() { m.endHostLibrary(s.ID) })
+	}
 	if !s.HostBroker {
 		return
 	}
@@ -5547,6 +5589,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 		sess.EgressNonce = md.BrokerNonce
 	}
 	sess.BundleDrops = md.BundleDrops
+	sess.LibrarySkills = md.LibrarySkills
 	sess.HostDropped = slices.Clone(md.HostDropped)
 	if runtime == config.RuntimeHost {
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)

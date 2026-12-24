@@ -707,6 +707,10 @@ func (l tripLibrary) Sessions() library.Sessions {
 	l.w.note("library.Sessions")
 	return library.Sessions{}
 }
+func (l tripLibrary) HostSessions() library.HostSessions {
+	l.w.note("library.HostSessions")
+	return library.HostSessions{}
+}
 
 // Desk
 type tripDesk struct{ w *tripwire }

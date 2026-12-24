@@ -100,7 +100,7 @@ func TestLibrarySkillsOff(t *testing.T) {
 		{name: "odd shapes", user: `{"enabledPlugins": ["culibox-library@inline"]}`, project: `[]`, local: `{"enabledPlugins": {"culibox-library@inline": "false"}}`},
 		{name: "safe mode", args: []string{"-v", "--safe-mode"}, where: "this project's arguments (--safe-mode)"},
 		{name: "no slash commands", args: []string{"--disable-slash-commands"}, where: "this project's arguments (--disable-slash-commands)"},
-		{name: "after the end of the options", args: []string{"--", "--safe-mode"}},
+		{name: "the options end there", args: []string{"--", "hi"}, where: "this project's arguments (--)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg, cwd := t.TempDir(), t.TempDir()

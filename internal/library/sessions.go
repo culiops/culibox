@@ -69,6 +69,7 @@ var ErrNotShared = errors.New("the box VM does not share the Library folder yet;
 type SpawnHooks struct {
 	Store       *Store
 	Folders     Sessions
+	HostFolders HostSessions // the Host sessions' own
 	Tokens      func() []config.StaticToken
 	StoreLocked func() bool
 }
@@ -106,6 +107,9 @@ func (h SpawnHooks) TokenEntries() []config.StaticToken {
 
 // Sessions is where the per-session folders live.
 func (h SpawnHooks) Sessions() Sessions { return h.Folders }
+
+// HostSessions is where the Host sessions' folders live.
+func (h SpawnHooks) HostSessions() HostSessions { return h.HostFolders }
 
 // BoxMount ensures the box's folder (0700) and returns its mount. It is
 // Optional: a live box started without it keeps running its sessions, and the

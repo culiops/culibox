@@ -362,7 +362,8 @@ func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ str
 	f.picks, f.bs, f.broker, f.pluginsAt, f.tools = p, bs, broker, pluginsAt, tools
 	return f.set
 }
-func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
+func (f *fakeLibHooks) Sessions() library.Sessions         { return library.Sessions{} }
+func (f *fakeLibHooks) HostSessions() library.HostSessions { return library.HostSessions{} }
 
 // The preview resolves the project's picks with its draft bindings and whether
 // the broker runs; with the bundle off its source is a nil interface.
