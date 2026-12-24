@@ -756,6 +756,7 @@ function pfvDrawBlock(b, known) {
   sec.dataset.block = b.id;
   const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : b.id === "came" ? pfvDrawCame(b) : b.id === "deskbtn" ? pfvDrawDeskButton(b) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
+  if (b.id === "library") pfvRefs.library = sec; // pfvOpenLibrary brings it into view
   return sec;
 }
 
@@ -1413,7 +1414,10 @@ async function pfvOpenLibrary(name) {
   const rec = await pfvOpenAccessFor(name, "library");
   if (typeof rec !== "string") return "opened";
   // The project runs on Host now: its page is on screen, and the block's one line (#485) is the answer.
-  return rec === "refused" && pfvState.name === name && pfvState.doc && pfvTierOf(pfvState.view, pfvState.doc) === "host" ? "opened" : rec;
+  if (rec !== "refused" || pfvState.name !== name || !pfvState.doc || pfvTierOf(pfvState.view, pfvState.doc) !== "host") return rec;
+  const sec = pfvRefs.library;
+  if (sec && typeof sec.scrollIntoView === "function") sec.scrollIntoView({ block: "nearest" });
+  return "opened";
 }
 
 // pfvOpenAccessFor: Settings on `name`'s Access block (or the block `id` names: the Library's, pfvOpenLibrary), open for a new row (the part

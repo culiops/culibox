@@ -623,7 +623,7 @@ test("phone: a Host project has the line above the ticks; on Box it is hidden", 
   assert.strictEqual(hostNote(p), null, "a box project is as before");
 });
 
-test("phone: an agent whose layout takes no skills says so", async () => {
+test("phone: a program with no skills folder that CuliBox knows says so", async () => {
   const p = hostSkillsPage({ bin: "bash" }, Object.assign({}, STORED, { host: Object.assign({}, STORED.host, { bin: "bash", library: [] }) }));
   p.open("host");
   await p.flush();

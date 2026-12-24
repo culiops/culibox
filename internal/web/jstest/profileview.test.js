@@ -1025,7 +1025,7 @@ test("Host skills: the folder is the one of the account the project signs in wit
   assert.deepStrictEqual(hostLib({}, { host_skills: { sub: "skills", call: "/<name>" } }).lines, [hostLine("the agent's own skills folder")]);
 }));
 
-test("Host skills: an agent whose layout takes no skills says so and names no folder", () => withHome(() => {
+test("Host skills: a program with no skills folder that CuliBox knows says so and names none", () => withHome(() => {
   const sh = byId(pfvReadView(hostIn({ view: { ...hostView, bin: "/bin/bash", claude: false }, doc: { ...hostDoc, bin: "/bin/bash" }, library: { entries: [], tokens: [] } })), "library");
   assert.deepStrictEqual([sh.lines, sh.edit], [[BOX_ONLY + " CuliBox knows no skills folder for bash."], false]);
   // The layout's answer decides, not the program's name.
