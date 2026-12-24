@@ -1049,7 +1049,7 @@ func TestKeychainNotAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.s.d.Keys = newKeychainKeys(g.dir, func(string, ...string) (string, int, error) { return "", 36, nil })
-	if yes, why := g.s.TrustNeeded("111122223333"); !yes || !strings.Contains(why, "unlock the login keychain") {
+	if yes, why := g.s.TrustNeeded("111122223333"); !yes || !strings.Contains(why, "Keychain Access") {
 		t.Errorf("%v, %q", yes, why)
 	}
 	if items, err := g.s.Setups(); err == nil || len(items) != 0 {
