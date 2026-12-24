@@ -209,6 +209,42 @@
       "Condition": {
         "StringEquals": { "iam:PolicyARN": "${guardrail_arn}" }
       }
+    },
+    {
+      "Sid": "CuliBoxAppTrustKept",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": [
+        "rolesanywhere:Create*",
+        "rolesanywhere:Delete*",
+        "rolesanywhere:Disable*",
+        "rolesanywhere:Enable*",
+        "rolesanywhere:Import*",
+        "rolesanywhere:Put*",
+        "rolesanywhere:Reset*",
+        "rolesanywhere:Tag*",
+        "rolesanywhere:Untag*",
+        "rolesanywhere:Update*"
+      ]
+    },
+    {
+      "Sid": "CuliBoxAppRolesKept",
+      "Effect": "Deny",
+      "Action": [
+        "iam:Attach*",
+        "iam:Create*",
+        "iam:Delete*",
+        "iam:Detach*",
+        "iam:Put*",
+        "iam:Set*",
+        "iam:Tag*",
+        "iam:Untag*",
+        "iam:Update*"
+      ],
+      "Resource": [
+        "arn:${partition}:iam::${account}:role/agentbox-*",
+        "arn:${partition}:iam::${account}:policy/agentbox-*"
+      ]
     }
   ]
 }

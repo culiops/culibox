@@ -173,6 +173,14 @@ var guardrailAdds = func() map[string]string {
 		"kms:schedulekeydeletion", "kms:deleteimportedkeymaterial", "backup:deletebackupvault",
 		"backup:deleterecoverypoint", "backup:deletebackupvaultlockconfiguration",
 		"backup:updaterecoverypointlifecycle")
+	add("IAM Roles Anywhere: what lets apps run without a sign-in",
+		"rolesanywhere:createprofile", "rolesanywhere:createtrustanchor", "rolesanywhere:deleteattributemapping",
+		"rolesanywhere:deletecrl", "rolesanywhere:deleteprofile", "rolesanywhere:deletetrustanchor",
+		"rolesanywhere:disablecrl", "rolesanywhere:disableprofile", "rolesanywhere:disabletrustanchor",
+		"rolesanywhere:enablecrl", "rolesanywhere:enableprofile", "rolesanywhere:enabletrustanchor",
+		"rolesanywhere:importcrl", "rolesanywhere:putattributemapping", "rolesanywhere:putnotificationsettings",
+		"rolesanywhere:resetnotificationsettings", "rolesanywhere:tagresource", "rolesanywhere:untagresource",
+		"rolesanywhere:updatecrl", "rolesanywhere:updateprofile", "rolesanywhere:updatetrustanchor")
 	return m
 }()
 
@@ -205,7 +213,10 @@ func TestGuardedWithGuardrailKeepsEveryDeny(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			guardrail := forEval(t, renderTemplate(t, "guardrail", c.partition, testAccount))
+			rendered := renderTemplate(t, "guardrail", c.partition, testAccount)
+			guardrail := forEval(t, rendered)
+			_, bySid := renderedStatements(t, rendered)
+			ownKept := strs(bySid["CuliBoxAppRolesKept"]["Action"]) // denied on agentbox-* names only
 			pol := "arn:" + c.partition + ":iam::" + testAccount + ":policy/"
 			grARN, bdARN := pol+"agentbox-write-guardrail", pol+"agentbox-workload-boundary"
 
@@ -248,6 +259,9 @@ func TestGuardedWithGuardrailKeepsEveryDeny(t *testing.T) {
 						if _, ok := guardrailAdds[la]; ok && was == "allow" && now == "deny" {
 							seen.Store(la, true)
 							continue
+						}
+						if (r == grARN || r == bdARN) && was == "allow" && now == "deny" && anyGlob(ownKept, a, true) {
+							continue // an IAM change on CuliBox's own names
 						}
 						t.Errorf("%s %v %+v: %s on %s (ctx %v): full %s, guarded+guardrail %s", c.partition, c.s3Read, c.el, a, r, ctx, was, now)
 					}
