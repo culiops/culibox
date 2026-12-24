@@ -110,6 +110,9 @@ func equalAWS(a, b StepAWS) bool {
 func TestCodeStepSSODirectIsNotNarrowed(t *testing.T) {
 	r := newRig(t)
 	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if row := r.stepRow("collect"); !row.NotNarrowed { // what is left when CuliBox stops now
+			t.Errorf("while it runs %+v, want not narrowed", row)
+		}
 		writeDB(t, f.Dir()+"/state/state.db", "collect")
 		return stepbox.Result{}, nil
 	}
@@ -122,14 +125,14 @@ func TestCodeStepSSODirectIsNotNarrowed(t *testing.T) {
 	if row := r.stepRow("collect"); !row.NotNarrowed {
 		t.Fatalf("step row %+v, want not narrowed", row)
 	}
-	// A step that never ran keeps the flag too: the row says what it was granted.
+	// A step that never ran got nothing, and the row says what it got.
 	r2 := newNoEgressRig(t)
 	r2.exec.broker = r2.br
 	cs2 := r2.cs("collect")
 	cs2.AWS = cs.AWS
 	r2.runCS(cs2)
-	if row := r2.stepRow("collect"); !row.NotNarrowed {
-		t.Fatalf("refused step row %+v, want not narrowed", row)
+	if row := r2.stepRow("collect"); row.NotNarrowed {
+		t.Fatalf("refused step row %+v, want nothing said to be not narrowed", row)
 	}
 }
 

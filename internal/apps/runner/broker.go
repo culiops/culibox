@@ -74,6 +74,9 @@ type StepBroker interface {
 	// none since; nil when neither happened. The box is told nothing of it.
 	// Read it when SignedOut is read.
 	Refused(id string) error
+	// NotLimited says whether this principal got a credential that was not limited
+	// to the step's actions. Read it when SignedOut is read.
+	NotLimited(id string) bool
 }
 
 // reasonNoBroker is the need_unmet reason of an AWS step refused because no
@@ -143,6 +146,8 @@ func (s *serviceBroker) SignedOut(id string) []string {
 }
 
 func (s *serviceBroker) Refused(id string) error { return s.h.StepRefused(id) }
+
+func (s *serviceBroker) NotLimited(id string) bool { return s.h.StepNotLimited(id) }
 
 // SignedOutError: a connection the step needs has a host sign-in that has
 // lapsed (E4). The run ends auth at this step, with no retry: another attempt
@@ -318,16 +323,16 @@ func signedOutReason(conns ...string) string {
 }
 
 // closeBroker ends a step's broker principal once its box is gone, and returns
-// the connections the broker found signed out while the step ran, and why the
-// approval refused it a credential, if it did (both read before the principal is
-// forgotten).
-func (e *CodeExecutor) closeBroker(id string) (signedOut []string, refused error) {
+// the connections the broker found signed out while the step ran, why the approval
+// refused it a credential, if it did, and whether it got one that was not limited
+// (all read before the principal is forgotten).
+func (e *CodeExecutor) closeBroker(id string) (signedOut []string, refused error, notLimited bool) {
 	if id == "" {
-		return nil, nil
+		return nil, nil, false
 	}
-	signedOut, refused = e.broker.SignedOut(id), e.broker.Refused(id)
+	signedOut, refused, notLimited = e.broker.SignedOut(id), e.broker.Refused(id), e.broker.NotLimited(id)
 	e.broker.EndStep(id)
-	return signedOut, refused
+	return signedOut, refused, notLimited
 }
 
 // refusedOutcome turns the failure of a step into need_unmet, in words, when the
@@ -363,8 +368,9 @@ func signedOutOutcome(o Outcome, signedOut []string) Outcome {
 	return Outcome{Class: ClassAuth, Reason: signedOutReason(signedOut...), Err: o.Err}
 }
 
-// notNarrowed: some connection the step may mint for cannot be limited to its
-// actions (the step row's narrowed = 0).
+// notNarrowed: some connection the step may mint for does not limit its
+// credentials to the step's actions by itself (the step row's narrowed = 0 while
+// it runs).
 func notNarrowed(aws []StepAWS) bool {
 	return slices.ContainsFunc(aws, func(a StepAWS) bool { return !a.Narrowed })
 }

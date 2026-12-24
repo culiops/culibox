@@ -587,17 +587,12 @@ func TestReconcileRows(t *testing.T) {
 			r.signsAs(otherRole)
 			return in
 		}},
-		{name: "a damaged record gives no approval", want: is{state: permission.Trial}, prep: func(t *testing.T, r *rig) store.Instance {
-			in, _ := r.into(t, permission.Ended)
-			r.exec(t, `UPDATE permission_requests SET power = '{'`)
-			return in
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, fixtureCatalog(t, nil))
 			in := tc.prep(t, r)
 			r.at(later)
-			if tc.want.state == permission.Ended || strings.HasPrefix(tc.name, "ended") || strings.HasPrefix(tc.name, "a damaged") {
+			if tc.want.state == permission.Ended || strings.HasPrefix(tc.name, "ended") {
 				r.at(ninety(testNow).Add(time.Hour))
 				tc.want.start, tc.want.end = r.clock(), ninety(r.clock())
 				if tc.want.state == permission.Trial {
@@ -2095,21 +2090,71 @@ func ssoApp(t *testing.T, s permission.State) (*rig, store.Instance, permission.
 	return r, r.get(t, in.ID), q
 }
 
-// offer is what the card has on screen beside "allow it without the limit".
-func (r *rig) offer(t *testing.T, in store.Instance) Shown {
+// lastRun is a run of the app's newest record that ended, with marks on its first
+// step.
+func (r *rig) lastRun(t *testing.T, in store.Instance, reason string, n store.NoLimit) store.Run {
 	t.Helper()
-	pw, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod")
-	if !ok || firstTarget(permission.Request{Power: pw}).NarrowedBy != permission.NotNarrowed {
-		t.Fatalf("WithoutLimit = %+v, %v", pw, ok)
+	in, q := r.get(t, in.ID), r.latest(t, in.ID)
+	run := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateFailed, Class: "need_unmet", Reason: "step collect: " + reason,
+		AppVersion: in.Version, NeedsHash: in.NeedsHash, RequestID: q.ID, CreatedAt: r.clock()}
+	if q.State == permission.Trial {
+		run.Trigger = store.TriggerTrial
 	}
-	return Shown{NeedsHash: in.NeedsHash, PowerDigest: pw.Digest()}
+	if err := r.st.InsertRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.InsertStep(store.Step{RunID: run.ID, Step: "collect", Attempt: 1, State: store.StateFailed, Class: "need_unmet", Reason: reason, NoLimit: n}); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+var lostProd = store.NoLimit{Connection: "prod", Code: "AccessDenied", Lost: true}
+
+func (r *rig) lostLimit(t *testing.T, in store.Instance) (LostLimit, bool) {
+	t.Helper()
+	l, ok, err := r.svc.LostLimit(in, r.svc.Live(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l, ok
+}
+
+// offer is what the card has on screen beside "allow it without the limit",
+// after a run that did not get it.
+func (r *rig) offer(t *testing.T, in store.Instance) (requestID string, s Shown) {
+	t.Helper()
+	r.lastRun(t, in, "words", lostProd)
+	l, ok := r.lostLimit(t, in)
+	if !ok || !l.Offered || l.Connection != "prod" || l.RequestID != r.latest(t, in.ID).ID ||
+		firstTarget(permission.Request{Power: l.Power}).NarrowedBy != permission.NotNarrowed {
+		t.Fatalf("LostLimit = %+v, %v", l, ok)
+	}
+	return l.RequestID, Shown{NeedsHash: in.NeedsHash, PowerDigest: l.Power.Digest()}
+}
+
+// without is the digest of q without its limit, whatever is offered.
+func without(q permission.Request) string {
+	pw := q.Power
+	pw.Targets = slices.Clone(pw.Targets)
+	pw.Targets[0].NarrowedBy = permission.NotNarrowed
+	return pw.Digest()
+}
+
+func (r *rig) lastRow(t *testing.T) string {
+	t.Helper()
+	r.au.mu.Lock()
+	defer r.au.mu.Unlock()
+	e := r.au.events[len(r.au.events)-1]
+	return e.Action + " " + e.Detail
 }
 
 func TestAcceptNotNarrowed(t *testing.T) {
 	r, in, old := ssoApp(t, permission.Approved)
 	r.at(testNow.Add(24 * time.Hour))
+	id, s := r.offer(t, in)
 	rows := r.grantCount()
-	if err := r.svc.AcceptNotNarrowed("proj", "fixture", r.offer(t, in), "web"); err != nil {
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", id, s, "web"); err != nil {
 		t.Fatal(err)
 	}
 	q := r.want(t, in.ID, is{state: permission.Approved, start: testNow, end: ninety(testNow), trialRun: old.TrialRun, approved: true, open: true})
@@ -2123,39 +2168,86 @@ func TestAcceptNotNarrowed(t *testing.T) {
 	if n := r.grantCount(); n != rows+1 {
 		t.Fatalf("%d audit rows, want 1", n-rows)
 	}
-	r.au.mu.Lock()
-	row := r.au.events[len(r.au.events)-1]
-	r.au.mu.Unlock()
-	if row.Action != ActionPermissionNotNarrowed || !strings.Contains(row.Detail, q.ID) || !strings.Contains(row.Detail, old.ID) ||
-		!strings.Contains(row.Detail, `"prod"`) {
-		t.Fatalf("row %+v", row)
+	if row := r.lastRow(t); !strings.HasPrefix(row, ActionPermissionNotNarrowed) || !strings.Contains(row, q.ID) || !strings.Contains(row, old.ID) ||
+		!strings.Contains(row, `"prod"`) {
+		t.Fatalf("row %s", row)
 	}
 	// Nobody is asked again for it, and a run under the old record gets nothing.
 	r.tick(t)
 	if got := r.latest(t, in.ID); got.ID != q.ID || r.get(t, in.ID).Paused != "" {
 		t.Fatalf("after a tick: %+v", got)
 	}
+	if _, ok := r.lostLimit(t, in); ok {
+		t.Error("it is still said to be lost")
+	}
 	if err := r.svc.Approvals().Check(broker.StepApproval{RequestID: old.ID, NeedsHash: in.NeedsHash}, firstTarget(q), r.clock()); err == nil {
 		t.Error("the old record allows a credential")
 	}
-	// A second press: there is no limit left to give up.
-	if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, q.Power.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
-		t.Errorf("a second press: %v", err)
+	// The same press again, also when AWS limits the connection anew: it was for
+	// the record on screen then.
+	again := func(when string) {
+		t.Helper()
+		if err := r.svc.AcceptNotNarrowed("proj", "fixture", id, s, "web"); !errors.Is(err, ErrRenewChanged) {
+			t.Errorf("%s: %v, want ErrRenewChanged", when, err)
+		}
+	}
+	again("a second press")
+	if err := r.svc.Approvals().Narrowed(q.ID, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	again("limited anew")
+	r.lastRun(t, in, "words", lostProd)
+	again("lost anew")
+	if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+		t.Errorf("record %+v", got)
 	}
 }
 
-// Only a held approval, and only what was on screen.
+// In trial the press starts the trial anew without the limit: nothing is approved
+// by it, and no trial from before it can be.
+func TestAcceptNotNarrowedInTrial(t *testing.T) {
+	r, in, old := ssoApp(t, permission.Trial)
+	r.exec(t, `UPDATE permission_requests SET term = ?`, permission.TermUntilStopped)
+	good := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	id, s := r.offer(t, in)
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", id, s, "web"); err != nil {
+		t.Fatal(err)
+	}
+	q := r.want(t, in.ID, is{state: permission.Trial})
+	if q.ID == old.ID || q.Term != permission.TermUntilStopped || firstTarget(q).NarrowedBy != permission.NotNarrowed || q.ApprovedBy != "" || !q.ApprovedAt.IsZero() {
+		t.Fatalf("record %+v", q)
+	}
+	if was, err := r.st.GetRequest(old.ID); err != nil || was.State != permission.Void {
+		t.Fatalf("the old record: %+v, %v", was, err)
+	}
+	if row := r.lastRow(t); !strings.HasPrefix(row, ActionPermissionNotNarrowed) {
+		t.Fatalf("row %s", row)
+	}
+	if err := r.svc.Approve("proj", "fixture", good.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
+		t.Errorf("a trial from before the press: %v, want ErrTrialOutdated", err)
+	}
+	r.tick(t)
+	r.want(t, in.ID, is{state: permission.Trial})
+	r.approve(t, r.get(t, in.ID)) // a new trial can be
+}
+
+// Only a record in force, and only what was on screen.
 func TestAcceptNotNarrowedRefusals(t *testing.T) {
-	for _, s := range []permission.State{permission.Trial, permission.Ended, permission.Stopped} {
+	for _, s := range []permission.State{permission.Ended, permission.Stopped, permission.Void} {
 		t.Run(string(s), func(t *testing.T) {
-			r, in, q := ssoApp(t, s)
-			if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
-				t.Error("it is offered")
+			from := s
+			if s == permission.Void {
+				from = permission.Trial
 			}
-			pw := q.Power
-			pw.Targets = slices.Clone(pw.Targets)
-			pw.Targets[0].NarrowedBy = permission.NotNarrowed
-			if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, permission.ErrNotApproved) {
+			r, in, q := ssoApp(t, from)
+			r.lastRun(t, in, "words", lostProd)
+			if s == permission.Void {
+				r.exec(t, `UPDATE permission_requests SET state = 'void'`)
+			}
+			if l, ok := r.lostLimit(t, in); ok {
+				t.Errorf("it is said: %+v", l)
+			}
+			if err := r.svc.AcceptNotNarrowed("proj", "fixture", q.ID, Shown{in.NeedsHash, without(q)}, "web"); !errors.Is(err, permission.ErrNotApproved) {
 				t.Errorf("%v, want ErrNotApproved", err)
 			}
 			if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
@@ -2163,44 +2255,73 @@ func TestAcceptNotNarrowedRefusals(t *testing.T) {
 			}
 		})
 	}
+	type press struct {
+		id string
+		Shown
+	}
 	for name, tc := range map[string]struct {
-		change func(t *testing.T, r *rig, in store.Instance, s *Shown)
+		change func(t *testing.T, r *rig, in store.Instance, p *press)
 		want   error
 	}{
-		"past the end, not noted yet": {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.at(ninety(testNow)) }, permission.ErrNotApproved},
-		"the clock went back":         {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.at(testNow.Add(-time.Hour)) }, permission.ErrNotApproved},
-		"off":                         {func(t *testing.T, r *rig, _ store.Instance, _ *Shown) { r.stop(t) }, ErrNoInstance},
-		"no digest":                   {func(_ *testing.T, _ *rig, _ store.Instance, s *Shown) { s.PowerDigest = "" }, ErrRenewChanged},
-		"the digest with the limit": {func(t *testing.T, r *rig, in store.Instance, s *Shown) {
-			s.PowerDigest = r.latest(t, in.ID).Power.Digest()
+		"off":                  {func(t *testing.T, r *rig, _ store.Instance, _ *press) { r.stop(t) }, ErrNoInstance},
+		"no digest":            {func(_ *testing.T, _ *rig, _ store.Instance, p *press) { p.PowerDigest = "" }, ErrRenewChanged},
+		"no record named":      {func(_ *testing.T, _ *rig, _ store.Instance, p *press) { p.id = "" }, ErrRenewChanged},
+		"another record named": {func(t *testing.T, _ *rig, _ store.Instance, p *press) { p.id = newHex(t) }, ErrRenewChanged},
+		"other needs":          {func(_ *testing.T, _ *rig, _ store.Instance, p *press) { p.NeedsHash = "other" }, ErrRenewChanged},
+		"a later run got it":   {func(t *testing.T, r *rig, in store.Instance, _ *press) { r.lastRun(t, in, "words", store.NoLimit{}) }, ErrRenewChanged},
+		"the digest with it": {func(t *testing.T, r *rig, in store.Instance, p *press) {
+			p.PowerDigest = r.latest(t, in.ID).Power.Digest()
 		}, ErrRenewChanged},
-		"other needs": {func(_ *testing.T, _ *rig, _ store.Instance, s *Shown) { s.NeedsHash = "other" }, ErrRenewChanged},
-		"another permission set": {func(_ *testing.T, r *rig, _ store.Instance, _ *Shown) {
+		"the runs were removed": {func(t *testing.T, r *rig, _ store.Instance, _ *press) { r.exec(t, `DELETE FROM runs`) }, ErrRenewChanged},
+		"a later run had a hiccup": {func(t *testing.T, r *rig, in store.Instance, _ *press) {
+			r.lastRun(t, in, "words", store.NoLimit{Connection: "prod", Code: "Timeout"})
+		}, ErrRenewChanged},
+		"it was another connection": {func(t *testing.T, r *rig, in store.Instance, _ *press) {
+			r.lastRun(t, in, "words", store.NoLimit{Connection: "other", Code: "AccessDenied", Lost: true})
+		}, ErrRenewChanged},
+		"another permission set": {func(_ *testing.T, r *rig, _ store.Instance, _ *press) {
 			r.signsAs("AWSReservedSSO_Admin")
 		}, ErrRenewChanged},
-		"waits for a confirm": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
+		"waits for a confirm": {func(t *testing.T, r *rig, in store.Instance, _ *press) {
 			r.exec(t, `UPDATE instances SET paused = ? WHERE id = ?`, PausedNeedReconfirm, in.ID)
 		}, ErrApproveReconfirm},
-		"a budget pause": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
+		"a budget pause": {func(t *testing.T, r *rig, in store.Instance, _ *press) {
 			r.st.SetPaused(in.ID, PausedBudgetCeiling, "x")
 		}, ErrPaused},
-		"a run is going": {func(t *testing.T, r *rig, in store.Instance, _ *Shown) {
-			if err := r.st.InsertRun(store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: in.Version,
-				NeedsHash: in.NeedsHash}); err != nil {
-				t.Fatal(err)
-			}
-		}, ErrRunning},
-		"no audit log": {func(_ *testing.T, r *rig, _ store.Instance, _ *Shown) { r.au.failOn = "*" }, errAny},
+		"a run is going": {func(t *testing.T, r *rig, in store.Instance, _ *press) { r.startRun(t, in) }, ErrRunning},
+		"no audit log":   {func(_ *testing.T, r *rig, _ store.Instance, _ *press) { r.au.failOn = "*" }, errAny},
 	} {
+		for _, state := range []permission.State{permission.Approved, permission.Trial} {
+			t.Run(name+", "+string(state), func(t *testing.T) {
+				r, in, q := ssoApp(t, state)
+				id, s := r.offer(t, in)
+				p := press{id, s}
+				tc.change(t, r, in, &p)
+				if l, ok := r.lostLimit(t, r.get(t, in.ID)); ok && l.Offered && p == (press{id, s}) && name != "no audit log" {
+					t.Error("it is offered still")
+				}
+				err := r.svc.AcceptNotNarrowed("proj", "fixture", p.id, p.Shown, "web")
+				if err == nil || tc.want != errAny && !errors.Is(err, tc.want) {
+					t.Errorf("%v, want %v", err, tc.want)
+				}
+				if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+					t.Errorf("record %+v", got)
+				}
+			})
+		}
+	}
+	for name, at := range map[string]time.Time{"past the end, not noted yet": ninety(testNow), "the clock went back": testNow.Add(-time.Hour)} {
 		t.Run(name, func(t *testing.T) {
 			r, in, q := ssoApp(t, permission.Approved)
-			s := r.offer(t, in)
-			tc.change(t, r, in, &s)
-			err := r.svc.AcceptNotNarrowed("proj", "fixture", s, "web")
-			if err == nil || tc.want != errAny && !errors.Is(err, tc.want) {
-				t.Errorf("%v, want %v", err, tc.want)
+			id, s := r.offer(t, in)
+			r.at(at)
+			if l, ok := r.lostLimit(t, in); ok && l.Offered {
+				t.Error("it is offered")
 			}
-			if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+			if err := r.svc.AcceptNotNarrowed("proj", "fixture", id, s, "web"); !errors.Is(err, permission.ErrNotApproved) {
+				t.Errorf("%v, want ErrNotApproved", err)
+			}
+			if got := r.latest(t, in.ID); got.ID != q.ID {
 				t.Errorf("record %+v", got)
 			}
 		})
@@ -2209,19 +2330,20 @@ func TestAcceptNotNarrowedRefusals(t *testing.T) {
 	// press gives up the limit, it does not also take that change in.
 	t.Run("another permission set, shown", func(t *testing.T) {
 		r, in, q := ssoApp(t, permission.Approved)
+		r.lastRun(t, in, "words", lostProd)
 		base := r.svc.cfg.Signer
 		r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
 			tg, err := base.Target(project, connection, app, actions, prev)
 			tg.Identity = "AWSReservedSSO_Admin"
 			return tg, err
 		})
-		if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
-			t.Error("it is offered")
+		if l, ok := r.lostLimit(t, in); !ok || l.Offered {
+			t.Errorf("LostLimit = %+v, %v; want it said and not offered", l, ok)
 		}
 		pw := q.Power
 		pw.Targets = slices.Clone(pw.Targets)
 		pw.Targets[0].Identity, pw.Targets[0].NarrowedBy = "AWSReservedSSO_Admin", permission.NotNarrowed
-		if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
+		if err := r.svc.AcceptNotNarrowed("proj", "fixture", q.ID, Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
 			t.Errorf("%v, want ErrRenewChanged", err)
 		}
 		if got := r.latest(t, in.ID); got.ID != q.ID {
@@ -2231,13 +2353,128 @@ func TestAcceptNotNarrowedRefusals(t *testing.T) {
 	// A connection whose role narrows by itself has no such choice.
 	r := newRig(t, fixtureCatalog(t, nil))
 	in, _ := r.into(t, permission.Approved)
-	if _, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "prod"); ok {
+	r.lastRun(t, in, "words", lostProd)
+	if l, ok := r.lostLimit(t, in); ok && l.Offered {
 		t.Error("a role that is assumed is offered without its limit")
 	}
-	pw := r.latest(t, in.ID).Power
-	pw.Targets[0].NarrowedBy = permission.NotNarrowed
-	if err := r.svc.AcceptNotNarrowed("proj", "fixture", Shown{in.NeedsHash, pw.Digest()}, "web"); !errors.Is(err, ErrRenewChanged) {
+	q := r.latest(t, in.ID)
+	if err := r.svc.AcceptNotNarrowed("proj", "fixture", q.ID, Shown{in.NeedsHash, without(q)}, "web"); !errors.Is(err, ErrRenewChanged) {
 		t.Errorf("a role that is assumed: %v", err)
+	}
+}
+
+// startRun claims a run that goes on, as the runner does.
+func (r *rig) startRun(t *testing.T, in store.Instance) {
+	t.Helper()
+	run := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: in.Version, NeedsHash: in.NeedsHash}
+	if r.latest(t, in.ID).State == permission.Trial {
+		run.Trigger = store.TriggerTrial
+	}
+	if err := r.st.InsertRun(run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The words of a reason are read by nobody: an app can put any text in one, and
+// must not be able to say that AWS does not limit it any more.
+func TestReasonSaysNothingAboutTheLimit(t *testing.T) {
+	r, in, q := ssoApp(t, permission.Approved)
+	var ref *Refusal
+	errors.As(Refused(&broker.NarrowingError{Connection: "prod", Code: "AccessDenied", Lost: true}, time.Time{}), &ref)
+	for name, reason := range map[string]string{
+		"an answer with a wrong name": "the answer did not match: additional properties '" + ref.Words + "' not allowed",
+		"the end of its errors":       "the step exited with code 1: " + ref.Words,
+		"the words alone":             ref.Words,
+	} {
+		r.lastRun(t, in, reason, store.NoLimit{})
+		if l, ok := r.lostLimit(t, in); ok {
+			t.Errorf("%s: LostLimit = %+v", name, l)
+		}
+		if err := r.svc.AcceptNotNarrowed("proj", "fixture", q.ID, Shown{in.NeedsHash, without(q)}, "web"); !errors.Is(err, ErrRenewChanged) {
+			t.Errorf("%s: %v, want ErrRenewChanged", name, err)
+		}
+	}
+	if got := r.latest(t, in.ID); got.ID != q.ID || firstTarget(got).NarrowedBy != permission.PerTask {
+		t.Errorf("record %+v", got)
+	}
+}
+
+// What the card says and offers, by why AWS did not limit the connection.
+func TestLostLimitByCause(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		lost  bool
+		words string // "": the next run may work, so nothing is said
+	}{
+		{"AccessDenied", true, "AWS no longer lets CuliBox limit"},
+		{broker.CodeScopeTooLarge, false, "This app reads too much"},
+		{broker.CodePackedTooLarge, false, "This app reads too much"},
+		{broker.CodeSessionTooShort, false, ""},
+		{broker.CodeScopeClock, false, ""},
+		{"Timeout", false, ""},
+	} {
+		r, in, q := ssoApp(t, permission.Approved)
+		r.lastRun(t, in, "words", store.NoLimit{Connection: "prod", Code: tc.code, Lost: tc.lost})
+		l, ok := r.lostLimit(t, in)
+		if ok != (tc.words != "") || l.Offered != ok || !strings.HasPrefix(l.Words, tc.words) {
+			t.Errorf("%s: LostLimit = %+v, %v", tc.code, l, ok)
+		}
+		err := r.svc.AcceptNotNarrowed("proj", "fixture", q.ID, Shown{in.NeedsHash, without(q)}, "web")
+		if (err == nil) != ok {
+			t.Errorf("%s: the press: %v", tc.code, err)
+		}
+	}
+	// Said and not offered while a pause is in the way.
+	r, in, _ := ssoApp(t, permission.Approved)
+	r.lastRun(t, in, "words", lostProd)
+	r.st.SetPaused(in.ID, PausedBudgetCeiling, "x")
+	if l, ok := r.lostLimit(t, r.get(t, in.ID)); !ok || l.Offered || l.Words == "" {
+		t.Errorf("paused: %+v, %v", l, ok)
+	}
+}
+
+// A record that cannot be read does not say that its credentials were limited, so
+// no new one is made from it before a person looked.
+func TestDamagedRecordWaitsForAConfirm(t *testing.T) {
+	for _, s := range []permission.State{permission.Trial, permission.Approved, permission.Ended} {
+		for name, run := range map[string]func(*rig) error{
+			"at the start": func(r *rig) error { return r.svc.Reconcile() },
+			"by the tick":  func(r *rig) error { r.svc.Tick(r.clock()); return nil }, // it reports the damaged one too
+		} {
+			t.Run(string(s)+", "+name, func(t *testing.T) {
+				r, in, _ := ssoApp(t, s)
+				r.exec(t, `UPDATE permission_requests SET power = '{'`)
+				n := len(allRecords(r, in.ID))
+				if err := run(r); err != nil {
+					t.Fatal(err)
+				}
+				rows := r.grantCount()
+				if err := run(r); err != nil {
+					t.Fatal(err)
+				}
+				got := r.get(t, in.ID)
+				if got.Paused != PausedNeedReconfirm || got.PauseReason != ReasonRecordDamaged || got.ApprovedHash != "" {
+					t.Fatalf("instance %+v", got)
+				}
+				if list := allRecords(r, in.ID); len(list) != n || isLive(&list[0]) {
+					t.Fatalf("records %+v", list)
+				}
+				if r.grantCount() != rows {
+					t.Error("the second time wrote rows")
+				}
+				if ok, _ := r.gate()(got); ok {
+					t.Error("the gate is open")
+				}
+				// The person sees that it is not limited, and confirms it.
+				if _, pw, err := r.svc.PreviewPower("proj", "fixture", nil, nil); err != nil || pw.Targets[0].NarrowedBy != permission.NotNarrowed {
+					t.Fatalf("the list to confirm: %+v, %v", pw, err)
+				}
+				r.confirm(t)
+				if q := r.latest(t, in.ID); q.State != permission.Trial || r.get(t, in.ID).Paused != "" {
+					t.Errorf("after the confirm: %+v", q)
+				}
+			})
+		}
 	}
 }
 
@@ -2269,30 +2506,24 @@ func TestNarrowingWords(t *testing.T) {
 	for _, c := range []struct {
 		err  *broker.NarrowingError
 		want string
-		lost bool
 	}{
 		{&broker.NarrowingError{Connection: `a "b"`, Code: "AccessDenied", Lost: true},
-			`AWS no longer lets CuliBox limit the connection "a \"b\"" to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again`, true},
+			`AWS no longer lets CuliBox limit the connection "a \"b\"" to this app's reads, so it got no access: allow sts:GetScopedCredentials in its permission set again`},
 		{&broker.NarrowingError{Connection: "prod", Code: broker.CodeSessionTooShort},
-			`The AWS sign-in of the connection "prod" ends too soon to limit it to this app's reads: sign in again, then run the app again`, false},
+			`The AWS sign-in of the connection "prod" ends too soon to limit it to this app's reads: sign in again, then run the app again`},
 		{&broker.NarrowingError{Connection: "prod", Code: broker.CodeScopeTooLarge},
-			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`, false},
+			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`},
 		{&broker.NarrowingError{Connection: "prod", Code: broker.CodePackedTooLarge},
-			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`, false},
+			`This app reads too much for AWS to limit the connection "prod" to it, so it got no access`},
+		{&broker.NarrowingError{Connection: "prod", Code: broker.CodeScopeClock},
+			`The time AWS gave for the limited access to the connection "prod" does not fit this computer's clock, so it got no access: check the date and time here, then run the app again`},
 		{&broker.NarrowingError{Connection: "prod", Code: "Timeout"},
-			`AWS could not limit the connection "prod" to this app's reads just now (Timeout), so it got no access: run the app again`, false},
+			`AWS could not limit the connection "prod" to this app's reads just now (Timeout), so it got no access: run the app again`},
 	} {
 		var ref *Refusal
 		if err := Refused(c.err, time.Time{}); !errors.As(err, &ref) || ref.Words != c.want || !errors.Is(err, c.err) {
 			t.Errorf("%+v:\n%v\nwant %q", c.err, err, c.want)
 			continue
 		}
-		conn, lost := NarrowingLost("step collect: " + ref.Words)
-		if lost != c.lost || lost && conn != c.err.Connection {
-			t.Errorf("NarrowingLost(%q) = %q, %v", ref.Words, conn, lost)
-		}
-	}
-	if _, lost := NarrowingLost("the step exited with code 1"); lost {
-		t.Error("a crash reads as a lost limit")
 	}
 }

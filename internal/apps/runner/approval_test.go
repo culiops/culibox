@@ -554,7 +554,7 @@ func TestRunsWhileAWSLimitsAndStops(t *testing.T) {
 		}))
 	})
 	collect, got, fails := r.play["collect"], "", false
-	r.play["collect"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+	asks := func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
 		w := ask(s)
 		got = w.Body.String()
 		if w.Code != http.StatusOK || fails {
@@ -562,6 +562,8 @@ func TestRunsWhileAWSLimitsAndStops(t *testing.T) {
 		}
 		return collect(f, s)
 	}
+	r.play["collect"] = asks
+	// A limited credential, or none, is not one without the limit.
 	run := func(key string) []store.Step {
 		t.Helper()
 		got = ""
@@ -569,7 +571,19 @@ func TestRunsWhileAWSLimitsAndStops(t *testing.T) {
 		if has := strings.Contains(got, key); !has || strings.Contains(got, `"id"`) != (key == `"id"`) {
 			t.Fatalf("the box got %s, want %s", got, key)
 		}
-		return r.steps(row.ID)["collect"]
+		steps := r.steps(row.ID)["collect"]
+		if steps[0].NotNarrowed != (key == `"id"`) {
+			t.Fatalf("it got %s, and the row says not narrowed %v", key, steps[0].NotNarrowed)
+		}
+		return steps
+	}
+	offered := func() (apps.LostLimit, bool) {
+		t.Helper()
+		l, ok, err := r.svc.LostLimit(r.instance(), r.svc.Live(r.instance()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l, ok && l.Offered
 	}
 
 	wantStep(t, run(`"limited"`), store.StateSucceeded, ClassOK, "")
@@ -581,18 +595,31 @@ func TestRunsWhileAWSLimitsAndStops(t *testing.T) {
 	fails = true
 	wantStep(t, run(`"limited"`), store.StateFailed, ClassCrash, "the step exited with code 1")
 	fails = false
+	// The step says itself that the limit is lost. It is not believed.
+	var words *apps.Refusal
+	errors.As(apps.Refused(&broker.NarrowingError{Connection: "main", Code: "AccessDenied", Lost: true}, time.Time{}), &words)
+	r.play["collect"] = func(_ *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		got = ask(s).Body.String()
+		return stepbox.Result{ExitCode: 1, Fail: stepbox.FailCrash, Reason: "the step exited with code 1: " + words.Words}, nil
+	}
+	if st := run(`"limited"`)[0]; !strings.Contains(st.Reason, words.Words) || st.NoLimit != (store.NoLimit{}) {
+		t.Fatalf("step %+v", st)
+	}
+	if l, ok := offered(); ok {
+		t.Fatalf("offered on the word of the step: %+v", l)
+	}
+	r.play["collect"] = asks
 
 	lost = true
 	st := run(`no live AWS access`)[0]
-	if c, ok := apps.NarrowingLost(st.Reason); st.Class != string(ClassNeedUnmet) || !ok || c != "main" {
-		t.Fatalf("step %s (%s)", st.Class, st.Reason)
+	if want := (store.NoLimit{Connection: "main", Code: "MintFailed", Lost: true}); st.Class != string(ClassNeedUnmet) || st.Reason != words.Words || st.NoLimit != want {
+		t.Fatalf("step %+v", st)
 	}
-	in := r.instance()
-	pw, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "main")
-	if !ok {
-		t.Fatal("it is not offered")
+	l, ok := offered()
+	if !ok || l.Connection != "main" || l.Words != words.Words {
+		t.Fatalf("offered %+v, %v", l, ok)
 	}
-	if err := r.svc.AcceptNotNarrowed("demo", "fixture", apps.Shown{NeedsHash: in.NeedsHash, PowerDigest: pw.Digest()}, "web"); err != nil {
+	if err := r.svc.AcceptNotNarrowed("demo", "fixture", l.RequestID, apps.Shown{NeedsHash: r.instance().NeedsHash, PowerDigest: l.Power.Digest()}, "web"); err != nil {
 		t.Fatal(err)
 	}
 	wantStep(t, run(`"id"`), store.StateSucceeded, ClassOK, "")
