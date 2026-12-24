@@ -17,9 +17,10 @@ import (
 // matched more widely than the agent does, so a text that only writes about them
 // can be caught, and none that runs is let through. A command that is still open at
 // the end of the text counts: the agent puts the arguments of a call there when the
-// skill has no placeholder for them, and a backtick in them closes it.
+// skill has no placeholder for them, and a backtick in them closes it. Only a letter,
+// a digit or "_" right before the "!" makes the first form plain text (`println!`).
 var claudeInline = []*regexp.Regexp{
-	regexp.MustCompile("(?s)!`(?:[^`]+`|[^`]*$)"),
+	regexp.MustCompile("(?s)(?:^|[^0-9A-Za-z_])!`(?:[^`]+`|[^`]*$)"),
 	regexp.MustCompile("(?m)(```|~~~)[ \t]*!"),
 }
 
@@ -28,7 +29,14 @@ var claudeInline = []*regexp.Regexp{
 // one: next to the "!" (backticks may stand between them), after a command that is
 // open and has no end, or just after the backticks of a fence, where it can be the
 // "!" too.
-var claudeTouched = regexp.MustCompile("!`[^`]*\x00|!\x00|\x00[`\x00]*[ \t]*!|`\x00*`\x00*`[ \t]*\x00")
+var claudeTouched = regexp.MustCompile("(?:^|[^0-9A-Za-z_])!`[^`]*\x00|!\x00|\x00[`\x00]*[ \t]*!|`\x00*`\x00*`[ \t]*\x00")
+
+// claudeJoined is a placeholder, a NUL, that stands in a word begun by an earlier "$"
+// or placeholder. Versions up to at least 2.1.220 fill one name in after the other,
+// each where it fits, so of $q$long-names the name "long" can go first and leave
+// $q-names, which is the next one. What such a word leaves is not followed: all of it
+// may go.
+var claudeJoined = regexp.MustCompile(`[$\x00][\w$\[\]{}.\-]*\x00[\w$\[\]{}.\-\x00]*`)
 
 // claudeNested is how often a placeholder may appear only because another one is
 // gone. Nobody writes that, so a text that goes on is refused, not followed.
@@ -76,7 +84,7 @@ func claudeCommandIn(text []byte, placeholder *regexp.Regexp) string {
 			}
 		}
 	}
-	marked := placeholder.ReplaceAll(text, []byte{0})
+	marked := claudeJoined.ReplaceAll(placeholder.ReplaceAll(text, []byte{0}), []byte{0})
 	if claudeTouched.Match(marked) {
 		return HostActsPlaceholder
 	}

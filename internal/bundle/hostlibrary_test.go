@@ -58,7 +58,8 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 	for _, s := range []string{
 		"Status: !`git status`\n",
 		"!`x`",
-		"a!`x`",
+		"(!`x`)",
+		"é!`x`",
 		"!`two\nlines`",
 		"```!\ngit status\n```\n",
 		"  ``` !\nx\n```\n",
@@ -66,8 +67,7 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		"> ```!\n> x\n> ```\n",
 		"````!bash\nx\n````\n",
 		"Now: !`x #\nmore\n", // the arguments of the call end up behind it
-		"wow!`",
-		"$ARGUMENTS!`x`",
+		"wow !`",
 		"!`$ARGUMENTS`",
 	} {
 		if r.Inline([]byte(s), nil) != "an inline command" {
@@ -78,7 +78,7 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 	// on 2.1.300 and 2.1.330; the pinned version breaks such a marker itself).
 	for _, s := range []string{
 		// Filled in with nothing, the marker is there: before, inside, between.
-		"!$ARGUMENTS`x`", "!$ARGUMENTS[0]`x`", "!$0`x`", "!$12`x`", "!$what`x`", "!$a-b`x`", "!$what$0$ARGUMENTS`x`",
+		"$ARGUMENTS!`x`", "!$ARGUMENTS`x`", "!$ARGUMENTS[0]`x`", "!$0`x`", "!$12`x`", "!$what`x`", "!$a-b`x`", "!$what$0$ARGUMENTS`x`",
 		"!${CLAUDE_EFFORT}`x`", "Now: ${CLAUDE_SKILL_DIR}`x`", "!${user_config.a}`x`", "!\uFFFE`x`", "!\uFFFF`x`",
 		"!$0`$ARGUMENTS`", "!$what`x", "awk '!$0'", "Do $0${CLAUDE_EFFORT}0! x $0",
 		"```$ARGUMENTS!\nx\n```\n", "```$what!\nx\n```\n", "```$0 !\nx\n```\n", "``$what`!\nx\n```\n", "`$what``!\nx\n```\n",
@@ -90,11 +90,15 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		"```$ARGUMENTS\nx\n```\n", "``` $0\nx\n```\n", "```bash $what\nx\n```\n", "> ```$0\r\n> x\r\n> ```\r\n", "```$0 x```",
 		// The value can be the backticks.
 		"Do $ARGUMENTS!\nx\n```\n", "Do ``$ARGUMENTS! x ```", "Do $0! x $0", "Say $0! Then $what `x`.\n",
+		// Older versions fill the names in one after the other, so what one leaves of a
+		// longer name can join the text before it to another (measured on 2.1.150 and 2.1.220).
+		"!$q$aaaaaa-bz`x`", "```$q$aaaaaa-bz!\nx\n```\n", "``$q$aaaaaa-bz`!\nx\n```\n", "$q$aaaaaa-bz`x`", "$q$aaaaaa-bz!`x`",
+		"```$q$aaaaaa-bz\nx\n```\n", "$0$what0!`x`", "!$ARGU$whatMENTS`x`", "!$$what0`x`",
 		// What only looks like a placeholder does not take a marker with it.
 		"${ !$ARGUMENTS`x` }", "${a !$0`x`}",
 		strings.Repeat("$", 40) + strings.Repeat("ARGUMENTS", 40), // it never settles: refused, not followed
 	} {
-		if r.Inline([]byte(s), []string{"what", "a-b", "n"}) != "a placeholder that can complete an inline command" {
+		if r.Inline([]byte(s), []string{"what", "a-b", "n", "aaaaaa", "aaaaaa-b", "q-bz"}) != "a placeholder that can complete an inline command" {
 			t.Errorf("%q is let through", s)
 		}
 	}
@@ -103,10 +107,13 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		// Placeholders in ordinary text.
 		"Review $ARGUMENTS now!\n", "Look at `gh pr view $ARGUMENTS` and `gh pr diff $0`, then `$what`.\n", "Say $0. Then $what `x`!\n",
 		"```sh\ngh pr view $ARGUMENTS\necho \"${what}\" `date $0`\n```\nThen $0.\n", "Run ${CLAUDE_SKILL_DIR}/scripts/a.sh $0\n", "```gh pr view $0```\n",
+		// The agent wants no letter, digit or "_" right before the "!" (measured on five
+		// versions from 2.1.150 to 2.1.354).
+		"Use `println!` and then `dbg!(x)`.\n", "Call `save!`.\n", "wow!`x` $0\n", "`vec!` takes $0\n",
 		// Not a placeholder: no such name in the header.
 		"if (!$user) { x(); }\n", "$HOME`x`", "!$other `x`", "costs $5.", "const s = `a\n${cols}`;\n", "`a!${x}`",
 	} {
-		if r.Inline([]byte(s), []string{"what", "a-b", "n"}) != "" {
+		if r.Inline([]byte(s), []string{"what", "a-b", "n", "aaaaaa", "aaaaaa-b", "q-bz"}) != "" {
 			t.Errorf("%q is refused", s)
 		}
 	}
