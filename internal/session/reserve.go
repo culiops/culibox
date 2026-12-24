@@ -29,9 +29,20 @@ var ErrConversationBusy = errors.New("This conversation is being started already
 // OpenError refuses a start of a conversation that an agent is on already.
 // SessionID is the session it is open in, "" when that is no session of this
 // CuliBox: a terminal, or another CuliBox. The page links to the one it names.
-type OpenError struct{ SessionID string }
+// Left: that session has ended, and its agent may still run in its box
+// (leftagent.go); SessionID is "" when its row is gone.
+type OpenError struct {
+	SessionID string
+	Left      bool
+}
 
 func (e *OpenError) Error() string {
+	switch {
+	case e.Left && e.SessionID != "":
+		return "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then try again."
+	case e.Left:
+		return "CuliBox cannot tell whether the last agent of this conversation still runs in its box. Try again in a moment. If this stays, end the other sessions in that box: it stops when it is not used."
+	}
 	if e.SessionID != "" {
 		return "This conversation is open in another CuliBox session. End it there, then try again."
 	}

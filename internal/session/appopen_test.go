@@ -678,6 +678,10 @@ func (b tripBoxes) KillSession(_ context.Context, name, _ string) error {
 	b.w.note("Boxes.KillSession(%q)", name)
 	return nil
 }
+func (b tripBoxes) EndSession(_ context.Context, name, _ string) (bool, error) {
+	b.w.note("Boxes.EndSession(%q)", name)
+	return true, nil
+}
 func (b tripBoxes) Runtime() string { b.w.note("Boxes.Runtime"); return "runc" }
 
 // Egress
