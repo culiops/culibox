@@ -591,6 +591,7 @@ func TestNarrowingErrorCauses(t *testing.T) {
 // next run ends on it too.
 func TestTheLastingCauseIsTold(t *testing.T) {
 	lasting := &NarrowingError{Connection: "x", Code: "AccessDenied", Lost: true}
+	other := &NarrowingError{Connection: "z", Code: "AccessDenied", Lost: true}
 	passing := &NarrowingError{Connection: "y", Code: "Timeout"}
 	for name, c := range map[string]struct {
 		a, b error
@@ -600,6 +601,7 @@ func TestTheLastingCauseIsTold(t *testing.T) {
 		"the second one":  {passing, lasting, lasting},
 		"only a passing":  {passing, nil, passing},
 		"neither lasting": {errScopeBroken, passing, passing},
+		"both lasting":    {lasting, other, other},
 	} {
 		b, _ := answers(t)
 		sp := b.stepOf(stepID)
