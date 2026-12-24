@@ -1033,7 +1033,7 @@ func TestOnTheKeychain(t *testing.T) {
 	defer func() { onKeychain = false }()
 	for name, test := range map[string]func(*testing.T){
 		"the whole way": TestTheWholeWay, "a stop after each step": TestStopAfterEachStep, "a stop in start": TestStopInStart,
-		"turn off": TestTurnOff, "turn off whatever fails": TestTurnOffWhateverFails, "no key": TestTurnOffFindsNoKey,
+		"turn off": TestTurnOff, "turn off whatever fails": TestTurnOffWhateverFails, "no key": TestTurnOffFindsNoKey, "state and key lost": TestStateAndKeyLost,
 		"state lost": TestStateLost, "connection gone": TestConnectionGone, "damaged beside a good one": TestDamagedBesideAGoodOne,
 	} {
 		t.Run(name, test)
@@ -1310,5 +1310,32 @@ func TestNoTestUsesTheKeychain(t *testing.T) {
 	}
 	if n < 20 {
 		t.Errorf("only %d files were read", n)
+	}
+}
+
+// The state is lost and there is no key: on macOS the data folder may have moved,
+// and the key is under its old name. So it is no "never set up", and Turn off
+// says that a copy may be left.
+func TestStateAndKeyLost(t *testing.T) {
+	g := onRig(t)
+	id := g.state().ID
+	if err := errors.Join(g.keys().Delete(id), os.Remove(filepath.Join(g.dir, keysFolder, id, stateFile))); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	if items, err := g.s.Setups(); err != nil || len(items) != 1 || items[0].Connection != "sandbox" || !needed(g.s, tfTestAcct) {
+		t.Errorf("%v, %+v", err, items)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.view("sandbox"); v.Phase != PhaseOff || v.Note != noKeyNote || g.outcome() != "person" {
+		t.Errorf("%+v", v)
+	}
+	if v := g.start("sandbox"); v.Note != "" {
+		t.Errorf("%q", v.Note)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.view("sandbox").Note != "" {
+		t.Errorf("%v, %q", err, g.view("sandbox").Note)
 	}
 }

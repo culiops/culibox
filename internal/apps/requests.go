@@ -533,8 +533,8 @@ type LostLimit struct {
 // LostLimit reads the lost limit of in, which has the live lv; ok is false when
 // there is none.
 func (s *Service) LostLimit(in store.Instance, lv Live) (l LostLimit, ok bool, err error) {
-	if !isLive(lv.Request) {
-		return LostLimit{}, false, nil
+	if r := lv.Request; r == nil || r.Usable(r.State == permission.Trial, lv.Now) != nil {
+		return LostLimit{}, false, nil // that is what is said then
 	}
 	lost, err := s.lostLimits(*lv.Request)
 	if err != nil || len(lost) == 0 {
@@ -661,6 +661,37 @@ func (s *Service) AcceptNotNarrowed(project, app, requestID string, shown Shown,
 		return err
 	}
 	return ErrRenewChanged
+}
+
+// AcceptedAfter says whether q is what AcceptNotNarrowed made of the record
+// requestID: the very next record, that allows the same, for the same sign-in, with
+// one limit less.
+func (s *Service) AcceptedAfter(q permission.Request, requestID string) bool {
+	list, err := s.cfg.Store.ListRequests(q.InstanceID, 0) // newest first
+	if err != nil {
+		return false
+	}
+	list = slices.DeleteFunc(list, func(r permission.Request) bool { return r.Mode != permission.Reusable })
+	at := slices.IndexFunc(list, func(r permission.Request) bool { return r.ID == q.ID })
+	if at < 0 || at+1 >= len(list) || !sameText(requestID, list[at+1].ID) {
+		return false
+	}
+	was := list[at+1]
+	if !(was.State == permission.Void && q.State == permission.Trial || was.State == permission.Ended && q.State == permission.Approved) {
+		return false
+	}
+	for i, t := range was.Power.Targets {
+		if t.NarrowedBy != permission.PerTask {
+			continue
+		}
+		pw := was.Power
+		pw.Targets = slices.Clone(pw.Targets)
+		pw.Targets[i].NarrowedBy = permission.NotNarrowed
+		if pw.Digest() == q.Power.Digest() {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutLimit is pw with connection not narrowed; false when pw does not say
