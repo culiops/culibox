@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -64,20 +65,21 @@ func (goodMinter) Mint(context.Context, broker.MintInput) (broker.Creds, error) 
 	return broker.Creds{AccessKeyID: "id", SecretAccessKey: "secret", SessionToken: "token", Expiration: time.Now().Add(time.Hour)}, nil
 }
 
-// rigApprovals are the service's, until the rig says that asking them fails.
+// rigApprovals are the service's with the rig's clock, until the rig says that
+// asking them fails.
 type rigApprovals struct {
 	broker.Approvals
 	r *runRig
 }
 
-func (a rigApprovals) Check(ap broker.StepApproval, t permission.Target, now time.Time) error {
+func (a rigApprovals) Check(ap broker.StepApproval, t permission.Target, _ time.Time) error {
 	a.r.mu.Lock()
 	err := a.r.askErr
 	a.r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	return a.Approvals.Check(ap, t, now)
+	return a.Approvals.Check(ap, t, a.r.clock())
 }
 
 // realBroker gives the rig a real broker that asks the rig's service, and
@@ -160,9 +162,32 @@ func TestRunEndsInWordsWhenApprovalEnds(t *testing.T) {
 				t.Fatalf("think ran %d times, rows %+v", r.callsOf("think"), think)
 			}
 		})
+		// The checker refused the first answer. With no second one it is not left
+		// as the answer of the step, which the page serves and an export takes.
+		t.Run(name+" before the second try a checker asked for", func(t *testing.T) {
+			r := newRunRig(t)
+			q := r.approve90()
+			retry := r.verdicts(`{"check":"retry","message":"again"}`)
+			r.play["check"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				defer tc.change(r)
+				return retry(f, s)
+			}
+			row := r.runNow()
+			wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+			if think := r.steps(row.ID)["think"]; len(think) != 2 || think[1].Reason != tc.words(q) || r.callsOf("think") != 1 {
+				t.Fatalf("think ran %d times, rows %+v", r.callsOf("think"), think)
+			}
+			if b, ok := r.kept(row.ID, "think", "output.json"); ok {
+				t.Fatalf("the refused answer is still the step's: %s", b)
+			}
+			if _, ok := r.kept(row.ID, "think", "a1/output.json"); !ok {
+				t.Fatal("the refused answer is not in the folder of its attempt")
+			}
+		})
 	}
 
 	note := func(r *runRig) { // as Tick does it
+		end(r)
 		if ok, err := r.st.MoveRequest(r.record().ID, permission.Approved, permission.Ended, r.clock()); !ok || err != nil {
 			r.t.Fatalf("MoveRequest = %v %v", ok, err)
 		}
@@ -420,6 +445,45 @@ func TestEndedNeverStartsTheBoxLayer(t *testing.T) {
 			}
 			if rows, _ := r.st.ListRuns(testInst, 0); len(rows) != 0 || len(r.calls) != 0 {
 				t.Fatalf("rows %+v, boxes %v", rows, r.calls)
+			}
+		})
+	}
+}
+
+// Asking about the approval reads the project, which can hang on a dead disk, and
+// is code that can fail: no step starts without its answer, and the run ends.
+func TestNoStepWithoutAnAnswerAboutTheApproval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ask    func(stop func(), release chan struct{})
+		class  Class
+		reason string
+	}{
+		"it hangs":                    {func(_ func(), release chan struct{}) { <-release }, ClassNeedUnmet, apps.ReasonUnread},
+		"it panics":                   {func(func(), chan struct{}) { panic("a bug") }, ClassNeedUnmet, apps.ReasonUnread},
+		"it ends its own":             {func(func(), chan struct{}) { runtime.Goexit() }, ClassNeedUnmet, apps.ReasonUnread},
+		"CuliBox stops while it asks": {func(stop func(), release chan struct{}) { stop(); <-release }, ClassCrash, "CuliBox stopped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			release := make(chan struct{})
+			defer close(release)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cfg := r.runner.cfg
+			cfg.BeforeStep = func(broker.StepApproval) error { tc.ask(cancel, release); return nil }
+			r.runner = New(cfg)
+			r.runner.askTimeout = 50 * time.Millisecond
+			if tc.class == ClassCrash {
+				r.runner.askTimeout = time.Hour
+			}
+			row, err := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRun(t, row, store.StateFailed, tc.class)
+			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, tc.class, tc.reason)
+			if len(r.calls) != 0 {
+				t.Fatalf("boxes %v", r.calls)
 			}
 		})
 	}

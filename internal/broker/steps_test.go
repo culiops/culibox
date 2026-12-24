@@ -1088,6 +1088,94 @@ func TestStepRefusedSaysWhatTheApprovalSaid(t *testing.T) {
 	})
 }
 
+// checkFunc is an approval that answers a check itself.
+type checkFunc func(t permission.Target) error
+
+func (f checkFunc) Check(_ StepApproval, t permission.Target, _ time.Time) error { return f(t) }
+func (checkFunc) Narrowing(string, string) (permission.Narrowing, error)         { return "", nil }
+func (checkFunc) Narrowed(string, string) error                                  { return nil }
+
+// answers registers a step and returns a check of it that starts now and ends,
+// with err, when finish is called.
+func answers(t *testing.T) (b *Broker, begin func(connection string, err error) (finish func())) {
+	b, _, _, _ = setup(t, nil)
+	in, out := make(chan struct{}), map[string]chan error{}
+	b.SetApprovals(checkFunc(func(tg permission.Target) error {
+		answer := out[tg.Region]
+		in <- struct{}{}
+		return <-answer
+	}))
+	addStep(t, b, stepGrant(StepConn{Conn: connA(), Actions: stepActions}))
+	sp := b.stepOf(stepID)
+	return b, func(connection string, err error) func() {
+		id, answer, done := fmt.Sprint(len(out)), make(chan error), make(chan struct{})
+		out[id] = answer
+		go func() { defer close(done); b.allowed(sp, permission.Target{Connection: connection, Region: id}) }()
+		<-in
+		return func() { answer <- err; <-done }
+	}
+}
+
+// Requests of one step overlap: an answer that was read before a refusal does not
+// take the refusal away, whichever of the two was asked first.
+func TestAnOlderCheckDoesNotClearARefusal(t *testing.T) {
+	stop := fmt.Errorf("%w: it was stopped", permission.ErrNotApproved)
+	for name, refusedFirst := range map[string]bool{"asked before the refused one": false, "asked after it": true} {
+		t.Run(name, func(t *testing.T) {
+			b, begin := answers(t)
+			var allow, refuse func()
+			if refusedFirst {
+				refuse = begin("a", stop)
+				allow = begin("a", nil)
+			} else {
+				allow = begin("a", nil)
+				refuse = begin("a", stop)
+			}
+			refuse()
+			allow()
+			if err := b.StepRefused(stepID); err != stop {
+				t.Fatalf("refused = %v; want %v", err, stop)
+			}
+			begin("a", nil)() // asked after the refusal: it is allowed again
+			if err := b.StepRefused(stepID); err != nil {
+				t.Fatalf("allowed again: refused = %v", err)
+			}
+		})
+	}
+}
+
+// A check that failed itself is what stopped the step only when nothing was
+// answered after it, on any connection. It never takes the place of a real no.
+func TestAnUnreadApprovalCountsOnlyAsTheLastAnswer(t *testing.T) {
+	stop, unread := fmt.Errorf("%w: it was stopped", permission.ErrNotApproved), errors.New("disk I/O error")
+	type said struct {
+		connection string
+		err        error
+	}
+	for name, tc := range map[string]struct {
+		said []said
+		want error
+	}{
+		"the last answer":         {[]said{{"a", nil}, {"a", unread}}, unread},
+		"then allowed":            {[]said{{"a", unread}, {"a", nil}}, nil},
+		"then another connection": {[]said{{"a", unread}, {"b", nil}}, nil},
+		"after a no":              {[]said{{"a", stop}, {"a", unread}}, stop},
+		"before a no":             {[]said{{"b", unread}, {"a", stop}}, stop},
+		"a no, and then allowed":  {[]said{{"b", unread}, {"a", stop}, {"a", nil}}, nil},
+		"a no elsewhere stands":   {[]said{{"a", stop}, {"b", nil}}, stop},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, begin := answers(t)
+			for _, s := range tc.said {
+				begin(s.connection, s.err)()
+			}
+			if err := b.StepRefused(stepID); err != tc.want {
+				t.Fatalf("refused = %v; want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // A step whose approval ended is told apart from one whose lifetime is over,
 // also when another step starts in between.
 func TestStepRefusedByTheEndOfTheApproval(t *testing.T) {

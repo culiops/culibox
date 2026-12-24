@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -129,10 +130,16 @@ const (
 // store's claim (ClaimRun); the steps of a run run one after the other, so
 // the state calls of one instance never overlap.
 type Runner struct {
-	cfg   Config
-	code  *CodeExecutor
-	agent *AgentExecutor
+	cfg        Config
+	code       *CodeExecutor
+	agent      *AgentExecutor
+	askTimeout time.Duration // per question to BeforeStep; New sets askTimeout, tests shrink it
 }
+
+// askTimeout bounds one question to BeforeStep. It reads the project, with the
+// host's AWS files, and can write a pause: each write waits up to 5 s for the
+// store, and another change of an app goes first.
+const askTimeout = 30 * time.Second
 
 // New returns a Runner.
 func New(cfg Config) *Runner {
@@ -141,7 +148,7 @@ func New(cfg Config) *Runner {
 	}
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	code.broker = cfg.Broker
-	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
+	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth), askTimeout: askTimeout}
 }
 
 // PrepareOpen readies an Open session over a copy of an agent step's kept
@@ -512,20 +519,60 @@ func (x *run) endCode(st manifest.Step, o Outcome) {
 // claimed under still lets it start (Config.BeforeStep). When not, the attempt is
 // recorded as refused and o says why; nothing was started for it.
 func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
-	no := errNothingToAsk
-	if x.r.cfg.BeforeStep != nil {
-		no = x.r.cfg.BeforeStep(x.approval)
-	}
-	if no == nil {
+	no := x.askApproval()
+	switch {
+	case no == nil:
 		return Outcome{}, true, nil
+	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
+		o = Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}
+	default:
+		o = approvalError(no, x.approval.Ends).outcome()
 	}
-	o = approvalError(no, x.approval.Ends).outcome()
+	if st.Kind == "agent" && x.attempts[st.ID] > 0 {
+		// The answer before this attempt was refused, and none takes its place.
+		x.setAsideAnswer(st)
+	}
 	log.Printf("apps: run %s: step %s was not started: %v", x.row.ID, st.ID, o.Err)
 	return o, false, x.record(st, store.StateFailed, o.Class, o.Reason)
 }
 
-// errNothingToAsk: the runner was given no way to ask about the approval.
-var errNothingToAsk = errors.New("there is nothing to check the approval with")
+// askApproval is the question of mayStart. No answer is a refusal: BeforeStep
+// panicked, or did not return before askTimeout or the end of the run's context.
+func (x *run) askApproval() error {
+	if x.r.cfg.BeforeStep == nil {
+		return errNothingToAsk
+	}
+	got := make(chan error, 1) // buffered: a late answer ends its goroutine and is dropped
+	go func() {
+		err := errAskFailed // what stays when BeforeStep does not return
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("apps: run %s: asking about the approval panicked: %v\n%s", x.row.ID, p, debug.Stack())
+			}
+			got <- err
+		}()
+		err = x.r.cfg.BeforeStep(x.approval)
+	}()
+	late := time.NewTimer(x.r.askTimeout)
+	defer late.Stop()
+	select {
+	case err := <-got:
+		return err
+	case <-late.C:
+		return errAskTimeout
+	case <-x.ctx.Done():
+		return errAskClosing
+	}
+}
+
+// Why there is no answer about the approval. None of them says anything about
+// the approval itself.
+var (
+	errNothingToAsk = errors.New("there is nothing to check the approval with")
+	errAskFailed    = errors.New("checking the approval failed")
+	errAskTimeout   = errors.New("checking the approval took too long")
+	errAskClosing   = errors.New("CuliBox is shutting down, so the approval was not checked")
+)
 
 // runCode runs one attempt of a code step with the run's paid state.
 func (x *run) runCode(st manifest.Step) (CodeResult, error) {
@@ -614,14 +661,20 @@ func (x *run) stopped(step string) error {
 func (x *run) checkFailed(step, reason string) {
 	for _, st := range x.app.Manifest.Steps {
 		if st.ID == step && st.Kind == "agent" {
-			as := AgentStep{Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[step]}
-			if err := setAsideRefused(x.instDir, as); err != nil {
-				log.Printf("apps: run %s: setting aside the refused answer of %s: %v", x.row.ID, step, err)
-			}
+			x.setAsideAnswer(st)
 		}
 	}
 	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCheckFailed, reason: reason}
 	x.fail(step, ClassCheckFailed, reason)
+}
+
+// setAsideAnswer moves the refused answer of an agent step's last attempt into
+// the folder of that attempt.
+func (x *run) setAsideAnswer(st manifest.Step) {
+	as := AgentStep{Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID]}
+	if err := setAsideRefused(x.instDir, as); err != nil {
+		log.Printf("apps: run %s: setting aside the refused answer of %s: %v", x.row.ID, st.ID, err)
+	}
 }
 
 // runAgent runs one attempt of an agent step.

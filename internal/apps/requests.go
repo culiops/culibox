@@ -214,6 +214,10 @@ func readLive(in store.Instance, project func(string) (needs.Project, error), sg
 	if err != nil {
 		return readNow{}, err
 	}
+	if ps, ok := sg.(projectSigner); ok { // the account and the identity of the same moment, and one read
+		ps.project = func(string) (needs.Project, error) { return p, nil }
+		sg = ps
+	}
 	r := readNow{res: res, same: same}
 	r.power, r.perr = PowerOf(m, res, sg, in.Project, in.App, prevPower(latest))
 	return r, nil
@@ -670,7 +674,8 @@ func (s *Service) Tick(now time.Time) error {
 		if err != nil {
 			return err
 		}
-		return s.pauseIfChanged(in, false)
+		_, err = s.pauseIfChanged(in, false)
+		return err
 	}))
 	return errors.Join(errs...)
 }
@@ -856,24 +861,33 @@ func (s *Service) BeforeTrial(in store.Instance) error {
 	if in.Paused != "" {
 		return nil
 	}
-	return s.pauseIfChanged(in, true)
+	_, err = s.pauseIfChanged(in, true)
+	return err
 }
 
-// pauseIfChanged pauses an instance that is on, and not waiting for a confirm,
-// when its record does not cover what its confirmed choices reach now; the
-// record is then void. With drift it also pauses one whose project changed to
-// the same or less, and keeps its record. What cannot be read is no change.
-func (s *Service) pauseIfChanged(in store.Instance, drift bool) error {
-	if !in.Enabled || in.Paused == PausedNeedReconfirm {
-		return nil
+// projectNow is what a look at the project found: why the app has to be confirmed
+// again ("": it does not), and why the way it signs in cannot be read.
+type projectNow struct {
+	changed string
+	unread  error
+}
+
+// pauseIfChanged pauses an instance that is on when its record does not cover
+// what its confirmed choices reach now; the record is then void. One that waits
+// for a confirm already only loses its record: what it waits for says nothing
+// about how the app signs in. With drift it also pauses one whose project changed
+// to the same or less, and keeps its record. What cannot be read is no change.
+func (s *Service) pauseIfChanged(in store.Instance, drift bool) (projectNow, error) {
+	if !in.Enabled {
+		return projectNow{}, nil
 	}
 	latest, err := s.latest(in.ID)
 	if err != nil || damaged(latest) {
-		return err
+		return projectNow{}, err
 	}
 	live, err := s.readLive(in, latest)
 	if err != nil {
-		return nil // the run says it in its own words
+		return projectNow{}, nil // the run says it in its own words
 	}
 	reason, void := ReasonProjectChanged, ""
 	if live.same {
@@ -884,10 +898,10 @@ func (s *Service) pauseIfChanged(in store.Instance, drift bool) error {
 			void = why
 		}
 	}
-	if void == "" && !(drift && ReconfirmWaits(in, live.res, live.same)) {
-		return nil
+	if void == "" && (in.Paused == PausedNeedReconfirm || !drift || !ReconfirmWaits(in, live.res, live.same)) {
+		return projectNow{unread: live.perr}, nil
 	}
-	return s.pauseLocked(in, latest, reason, void)
+	return projectNow{changed: reason, unread: live.perr}, s.pauseLocked(in, latest, reason, void)
 }
 
 // BeforeStep says whether the next step of a run may start: the record the run
@@ -905,25 +919,28 @@ func (s *Service) BeforeStep(ap broker.StepApproval) error {
 	}
 	in, err := s.cfg.Store.GetInstance(r.InstanceID)
 	if err != nil {
-		return Refused(err, r.EndsAt)
+		return Refused(err, endedAt(r, s.cfg.Now()))
 	}
 	waited := in.Paused == PausedNeedReconfirm
-	perr := s.pauseIfChanged(in, true) // a pause holds beside its error
+	project, perr := s.pauseIfChanged(in, true) // a pause holds beside its error
+	at := s.cfg.Now()                           // after the read, which can take long
 	if r, err = a.request(ap.RequestID); err == nil {
-		err = a.inForce(r, ap, s.cfg.Now())
+		err = a.inForce(r, ap, at)
 	}
-	now, gerr := s.cfg.Store.GetInstance(in.ID)
-	if err = errors.Join(err, perr, gerr); now.Paused == PausedNeedReconfirm && (err != nil || !waited) {
+	void := errors.Is(err, errVoid)
+	err = errors.Join(err, perr)
+	switch {
+	case project.changed != "" && (!waited || void || err == nil):
 		if err == nil {
 			err = permission.ErrOtherPower
 		}
-		return &Refusal{Words: now.PauseReason, Err: err}
-	}
-	if err != nil {
-		return Refused(err, r.EndsAt)
-	}
-	if live, err := s.readLive(now, &r); err == nil && live.perr != nil {
-		return &Refusal{Words: ReasonSigningUnknown, Err: live.perr}
+		return &Refusal{Words: project.changed, Err: err}
+	case waited && void: // the change was seen before, and is gone again
+		return &Refusal{Words: in.PauseReason, Err: err}
+	case err != nil:
+		return Refused(err, endedAt(r, at))
+	case project.unread != nil:
+		return &Refusal{Words: ReasonSigningUnknown, Err: project.unread}
 	}
 	return nil // a project that cannot be read: the run says it in its own words
 }

@@ -135,7 +135,8 @@ func TestStoppedApprovalStopsARunInProgress(t *testing.T) {
 		"stopped": {func(r *approvalRig, _ permission.Request) error { return r.eng.Svc.Disable("proj", "fixture", "web") },
 			func(permission.Request) string { return apps.ReasonStopped }},
 		"ended": {func(r *approvalRig, q permission.Request) error { return r.eng.Svc.Tick(q.EndsAt) },
-			func(q permission.Request) string { return apps.EndedWords(q.EndsAt) }},
+			// By the broker's clock that end is still to come: no date is said.
+			func(permission.Request) string { return apps.EndedWords(time.Time{}) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newApprovalRig(t)
