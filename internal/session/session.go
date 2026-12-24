@@ -5146,14 +5146,17 @@ func (m *Manager) removeSession(id string, s *Session) {
 	}
 	m.mu.Lock()
 	delete(m.sessions, id)
-	m.keepLeftLocked(s)
+	left := m.keepLeftLocked(s)
 	sc := m.sidecar
 	m.mu.Unlock()
 	m.peekForget(id) // the cached transcript parse dies with the session
 	m.timelineForget(id)
 	m.brokerForget(s)
 	m.egressForget(s)
-	if sc != nil {
+	switch {
+	case sc != nil && left:
+		sc.recordLeft(s)
+	case sc != nil:
 		sc.remove(id)
 	}
 	s.finalize()                                  // close done uniformly (live/exited/detached)
@@ -5210,6 +5213,7 @@ func (m *Manager) Reconcile() error {
 		// A record with no genuinely-alive session behind it is NOT dropped: it
 		// comes back below as a stopped or ended row (a reboot killed its agent).
 		meta = sc.all()
+		m.restoreLeft(sc, meta, aliveSet, time.Now())
 	}
 	aliveIDs = m.endAppOpenRecords(sc, meta, aliveSet, aliveIDs) // G5: an app's Open session never comes back
 
@@ -5670,6 +5674,9 @@ func (m *Manager) nextIDLocked(agent string) string {
 		id := fmt.Sprintf("%s-%d", agent, m.counters[agent])
 		if _, exists := m.sessions[id]; exists {
 			continue
+		}
+		if slices.ContainsFunc(m.left, func(s *Session) bool { return s.ID == id }) {
+			continue // its agent is still to be ended, by this id
 		}
 		if m.backend != nil && m.backend.Alive(id) {
 			continue

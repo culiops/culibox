@@ -201,6 +201,10 @@ type sessionMeta struct {
 	GivenSessionID string `json:"given_session_id,omitempty"`
 	// NameGiven says a person typed Name. Records from before lack it and read false.
 	NameGiven bool `json:"name_given,omitempty"`
+	// Left marks a boxed session whose row is gone while its agent may still run
+	// (Manager.left): it comes back without a row. EndAsked: the user ended it.
+	Left     bool `json:"left,omitempty"`
+	EndAsked bool `json:"end_asked,omitempty"`
 	// AppOpen marks an app's Open session (appopen.go). Such a record is never
 	// restartable: Reconcile ends the session and drops the record.
 	AppOpen *AppOpenRecord `json:"app_open,omitempty"`
@@ -322,6 +326,19 @@ func (sc *sidecar) setEndedAt(id string, t time.Time) {
 		return
 	}
 	md.EndedAt = &t
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setLeft keeps the entry of a session whose row is gone. No-op if the id is absent.
+func (sc *sidecar) setLeft(id string, asked bool) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.Left, md.EndAsked = true, asked
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

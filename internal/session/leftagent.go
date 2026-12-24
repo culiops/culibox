@@ -22,6 +22,9 @@ import (
 // 3 seconds for an agent that listens to no signal.
 const endAgentLimit = 10 * time.Second
 
+// leftMax is how many sessions without a row are kept over a restart of CuliBox.
+const leftMax = 100
+
 // endAgent ends the agent of boxed session s and reports whether it is known to
 // have ended. asked: the user ends the session, so an agent that cannot be proven
 // to be this session's is ended too, now and at every later try. Tries for one
@@ -62,8 +65,13 @@ func (m *Manager) endAgent(s *Session, asked bool) bool {
 	s.agentGone = true
 	s.mu.Unlock()
 	m.mu.Lock()
+	n, sc := len(m.left), m.sidecar
 	m.left = slices.DeleteFunc(m.left, func(o *Session) bool { return o == s })
+	n -= len(m.left)
 	m.mu.Unlock()
+	if n > 0 && sc != nil {
+		sc.remove(s.ID)
+	}
 	return true
 }
 
@@ -92,12 +100,65 @@ func (s *Session) leftOnLocked(places []pastsessions.Place, id string) bool {
 }
 
 // keepLeftLocked keeps s, which has just gone from m.sessions, while its agent may
-// still run on a conversation. m.mu is held.
-func (m *Manager) keepLeftLocked(s *Session) {
+// still run on a conversation, and reports whether it did. m.mu is held.
+func (m *Manager) keepLeftLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.boxes != nil && s.Runtime == config.RuntimeBox && s.agentKind && !s.agentGone && s.conversationLocked() != "" {
 		m.left = append(m.left, s)
+		return true
+	}
+	return false
+}
+
+// recordLeft keeps the record of s, which is in m.left, for the next CuliBox. Its
+// agent can be known to have ended meanwhile.
+func (sc *sidecar) recordLeft(s *Session) {
+	s.mu.Lock()
+	asked := s.endAsked
+	s.mu.Unlock()
+	sc.setLeft(s.ID, asked)
+	s.mu.Lock()
+	gone := s.agentGone
+	s.mu.Unlock()
+	if gone {
+		sc.remove(s.ID)
+	}
+}
+
+// restoreLeft takes out of meta the records of sessions that have no row any more
+// and puts them back in m.left: the newest leftMax, the others are dropped. One
+// that runs after all is a session like any other.
+func (m *Manager) restoreLeft(sc *sidecar, meta map[string]sessionMeta, alive map[string]bool, now time.Time) {
+	var ids []string
+	for id, md := range meta {
+		if !md.Left {
+			continue
+		}
+		if alive[id] {
+			md.Left, md.EndAsked = false, false
+			meta[id] = md
+			sc.put(id, md)
+			continue
+		}
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int { return meta[b].Created.Compare(meta[a].Created) })
+	for i, id := range ids {
+		md := meta[id]
+		delete(meta, id)
+		if i >= leftMax {
+			sc.remove(id)
+			continue
+		}
+		s := m.restoreDead(id, md, now)
+		m.mu.Lock()
+		delete(m.sessions, id)
+		s.mu.Lock()
+		s.agentKind, s.endAsked = true, md.EndAsked // it was one, whatever its project is now
+		s.mu.Unlock()
+		m.left = append(m.left, s)
+		m.mu.Unlock()
 	}
 }
 

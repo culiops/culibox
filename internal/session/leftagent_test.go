@@ -3,6 +3,8 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -237,6 +239,105 @@ func TestRestoredRowAsksBeforeResume(t *testing.T) {
 	r.boxes.endAnswers(true, nil)
 	if _, err := r.start(t, r.spec()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// That the agent may still run outlives a restart of CuliBox, without a row and as
+// the user left it; once it is known to have ended nothing of it is kept.
+func TestUnknownAgentOutlivesARestart(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprint("ended by the user ", ended), func(t *testing.T) {
+			r := newMustRig(t, config.RuntimeBox)
+			path := filepath.Join(t.TempDir(), "sessions.json")
+			if err := r.m.SetSidecarPath(path); err != nil {
+				t.Fatal(err)
+			}
+			r.chat(t)
+			r.boxes.endAnswers(false, errors.New("no docker"))
+			first, err := r.start(t, r.spec())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ended {
+				err = r.m.Kill(first.ID)
+			} else {
+				clientDies(t, first)
+				r.m.pruneExited(first.ID, first)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// The next CuliBox: its own session record, no session that runs.
+			next := newMustRig(t, config.RuntimeBox)
+			next.cwd, next.home = r.cwd, r.home
+			next.m.SetPaths(r.home, r.data)
+			next.boxes.conv = r.boxes.conv
+			next.m.backend = newFakeBackend()
+			if err := next.m.SetSidecarPath(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := next.m.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if got := next.m.List(); len(got) != 0 || nLeft(next.m) != 1 {
+				t.Fatalf("%d rows, %d left", len(got), nLeft(next.m))
+			}
+			next.m.backend = nil // what starts now needs a real process
+			next.boxes.endAnswers(false, errors.New("no docker"))
+			_, err = next.start(t, next.spec())
+			isLeftIn(t, err, "")
+			if got := next.boxes.killCount() > 0; got != ended {
+				t.Errorf("ended as the user asked: %v, want %v", got, ended)
+			}
+			next.boxes.endAnswers(true, nil)
+			if _, err := next.start(t, next.spec()); err != nil {
+				t.Fatal(err)
+			}
+			sc, err := openSidecar(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, kept := sc.all()[first.ID]; kept || nLeft(next.m) != 0 {
+				t.Fatal("an ended agent is kept")
+			}
+		})
+	}
+}
+
+// Many of them do not pile up.
+func TestLeftAgentsBounded(t *testing.T) {
+	recs := map[string]sessionMeta{}
+	for i := range leftMax + 5 {
+		recs[fmt.Sprintf("claude-%d", i+1)] = sessionMeta{Agent: "claude", Runtime: config.RuntimeBox, Box: "ab-x", TranscriptKey: testConvFolder,
+			ClaudeSessionID: mustSID, Created: time.Now().Add(-time.Duration(i) * time.Hour), Left: true}
+	}
+	path := writeSidecar(t, t.TempDir(), recs)
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := openSidecar(path)
+	_, newest := sc.all()["claude-1"]
+	if nLeft(m) != leftMax || len(sc.all()) != leftMax || !newest || len(m.List()) != 0 {
+		t.Fatalf("%d left, %d recorded, the newest %v, %d rows", nLeft(m), len(sc.all()), newest, len(m.List()))
+	}
+}
+
+// An agent is ended by its session's id, so no new session gets the id of one that
+// is left, also when the file with the last ids is lost.
+func TestLeftAgentKeepsItsID(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{"claude-1": {Agent: "claude", Runtime: config.RuntimeBox, Box: "ab-x",
+		TranscriptKey: testConvFolder, ClaudeSessionID: mustSID, Created: time.Now(), Left: true}})
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	id := m.nextIDLocked("claude")
+	m.mu.Unlock()
+	if id != "claude-2" {
+		t.Fatalf("the next session is %s", id)
 	}
 }
 
