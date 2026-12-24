@@ -261,9 +261,12 @@ func (g *rig) restart() {
 			}
 			return g.aws, nil
 		},
-		WindowOpen: func(account string) bool { return g.window && account == tfTestAcct },
-		Client:     Client{HTTP: g.client, Endpoint: g.endpoint},
-		Caller:     func(_ context.Context, _ config.AWSConnection, s Session) (string, error) { return g.who(s), nil },
+		WindowOpen: func(account string) bool {
+			g.before("window")
+			return g.window && account == tfTestAcct
+		},
+		Client: Client{HTTP: g.client, Endpoint: g.endpoint},
+		Caller: func(_ context.Context, _ config.AWSConnection, s Session) (string, error) { return g.who(s), nil },
 		// For a connection without a role the tests write the account in its place.
 		AccountOf: func(c config.AWSConnection) string {
 			if c.SSODirect() {

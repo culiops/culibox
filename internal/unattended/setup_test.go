@@ -1652,6 +1652,205 @@ func TestTurnOnNotFinished(t *testing.T) {
 	})
 }
 
+// Turn off while nothing can be written: the apps stay stopped, and it is
+// finished as soon as it can be. No Turn on from before comes back.
+func TestTurnOffThatCouldNotBeWritten(t *testing.T) {
+	no := errors.New("no space left")
+	for name, c := range map[string]struct {
+		cut  bool // the last write of the Turn on before it failed too
+		with func(g *rig)
+	}{
+		"on":                               {false, func(*rig) {}},
+		"turning on":                       {true, func(*rig) {}},
+		"turning on, the approvals stay":   {true, func(g *rig) { g.resErr = no }},
+		"turning on, and then the setting": {true, func(g *rig) { g.resErr, g.enabled = no, false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(c.cut)
+				}
+			}
+			digest := g.mustPass("sandbox").Digest
+			if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); (err != nil) != c.cut || g.outcome() != "role" {
+				t.Fatal(err, g.outcome())
+			}
+			g.after = func(string) {}
+			g.blockState(true)
+			g.keyErr = no
+			c.with(g)
+			if err := g.s.TurnOff("sandbox", "web"); err == nil || !strings.Contains(err.Error(), "after a restart") || !strings.Contains(err.Error(), "disable the trust anchor") {
+				t.Errorf("the person is not told what can happen: %v", err)
+			}
+			look := func(after time.Duration) error {
+				g.now = g.now.Add(after)
+				return g.s.Recheck(bg)
+			}
+			for range 3 { // nothing can be written yet
+				if err := look(time.Hour); err == nil {
+					t.Error("the look says nothing")
+				}
+				if got := g.outcome(); strings.Contains(got, "role") || len(g.rows(ActionRecovered)) != 0 {
+					t.Fatalf("the apps get %s, %+v", got, g.rows(ActionRecovered))
+				}
+			}
+			if n := len(g.rows(ActionOff)); n != 1 {
+				t.Errorf("%d rows for one press", n)
+			}
+			g.blockState(false)
+			g.keyErr, g.resErr = nil, nil
+			if err := look(5 * time.Minute); err != nil {
+				t.Error(err)
+			}
+			g.enabled = true
+			for _, when := range []string{"after the look", "after a restart"} {
+				if v := g.view("sandbox"); v.Phase != PhaseOff || g.outcome() != "person" || len(g.secrets()) != 0 || len(g.rows(ActionRecovered)) != 0 {
+					t.Errorf("%s: %s, the apps get %s, %d keys, %+v", when, v.Phase, g.outcome(), len(g.secrets()), g.rows(ActionRecovered))
+				}
+				g.restart()
+				if err := g.s.Recover(); err != nil {
+					t.Error(err)
+				}
+			}
+			if rows := g.rows(ActionOff); !strings.HasSuffix(rows[len(rows)-1].detail, "finished: yes") {
+				t.Errorf("%+v", rows)
+			}
+		})
+	}
+}
+
+// It was on, and a Turn on that accepts something new was refused, or its last
+// write failed. The state in between is all that is on the disk.
+func TestRepeatedTurnOnNotWritten(t *testing.T) {
+	for name, c := range map[string]struct {
+		refused, restart, reads bool
+		accepted                bool // at the end
+	}{
+		"refused":                               {true, false, false, false},
+		"refused, a restart":                    {true, true, false, false},
+		"refused, an app has more reads":        {true, false, true, false},
+		"refused, more reads, a restart":        {true, true, true, false},
+		"the last write":                        {false, false, false, true},
+		"the last write, more reads":            {false, false, true, true},
+		"the last write, a restart":             {false, true, false, false},
+		"the last write, more reads, a restart": {false, true, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+			if c.reads { // confirmed by a person, so its record names the new role before the press
+				had := g.records["web/1cost"].target
+				g.apps[0].Actions = reads5
+				g.records["web/1cost"] = record{permission.Approved, g.s.RoleFor("sandbox", "1cost", reads5, &had), 0}
+				g.aws.apply(g.view("sandbox").File)
+			}
+			was, got := fmt.Sprintf("%+v", g.state()), g.outcome()
+			digest := g.mustPass("sandbox").Digest
+			if digest == g.state().Digest {
+				t.Fatal("nothing new to accept")
+			}
+			g.before = func(what string) {
+				if what == "window" && c.refused && g.state().Phase == PhaseTurningOn {
+					g.window = true
+					g.blockState(true)
+				}
+			}
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(true)
+				}
+			}
+			err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+			g.before, g.after, g.window = func(string) {}, func(string) {}, false
+			if err == nil || c.refused != errors.Is(err, ErrWindowOpen) || g.state().Phase != PhaseTurningOn {
+				t.Fatalf("the case proves nothing: %v, %s", err, g.state().Phase)
+			}
+			if c.refused && g.outcome() != "refused" {
+				t.Errorf("a refused Turn on, and the apps get %s", g.outcome())
+			}
+			if c.restart {
+				g.blockState(false)
+				g.restart()
+				if err := g.s.Recover(); err != nil {
+					t.Error(err)
+				}
+			} else {
+				g.now = g.now.Add(time.Hour)
+				if err := g.s.Recheck(bg); err == nil || g.state().Phase != PhaseTurningOn {
+					t.Errorf("nothing can be written: %v, %s", err, g.state().Phase)
+				}
+				g.blockState(false)
+				g.now = g.now.Add(time.Hour)
+				if err := g.s.Recheck(bg); err != nil {
+					t.Error(err)
+				}
+			}
+			st := g.state()
+			if c.accepted {
+				if st.Phase != PhaseOn || st.Digest != digest || g.outcome() != "role" {
+					t.Errorf("not finished: %s, the apps get %s", st.Phase, g.outcome())
+				}
+				return
+			}
+			if fmt.Sprintf("%+v", st) != was || g.outcome() != got {
+				t.Errorf("not as before: %+v\nwas %s\nthe apps get %s, before %s", st, was, g.outcome(), got)
+			}
+			if rows := g.rows(ActionRecovered); len(rows) != 1 || !strings.Contains(rows[0].detail, "undone") {
+				t.Errorf("%+v", rows)
+			}
+		})
+	}
+}
+
+// Turned off after a Turn on that was not finished, and restarted before any of
+// it could be written. The approvals, which are kept elsewhere, say that it is off.
+func TestTurnOffNotWrittenThenRestart(t *testing.T) {
+	for name, repeated := range map[string]bool{"the first Turn on": false, "a repeated one": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			if repeated {
+				g.turnOn("sandbox")
+				g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+			}
+			digest := g.mustPass("sandbox").Digest
+			g.after = func(what string) {
+				if what == "resign" {
+					g.blockState(true)
+				}
+			}
+			if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); err == nil {
+				t.Fatal("the last write went well")
+			}
+			g.after = func(string) {}
+			g.keyErr = errors.New("no")
+			if err := g.s.TurnOff("sandbox", "web"); err == nil || g.outcome() != "person" {
+				t.Fatalf("%v, the apps get %s", err, g.outcome())
+			}
+			g.keyErr = nil
+			g.blockState(false)
+			g.restart()
+			if err := g.s.Recover(); err != nil {
+				t.Error(err)
+			}
+			if err := g.s.Recheck(bg); err != nil {
+				t.Error(err)
+			}
+			want := PhaseWaiting // it was never on, and nothing is approved on it
+			if repeated {
+				want = PhaseOff
+			}
+			if v := g.view("sandbox"); v.Phase != want || g.outcome() != "person" {
+				t.Errorf("%s, the apps get %s", v.Phase, g.outcome())
+			}
+		})
+	}
+}
+
 // AWS may list the anchors in any order.
 func TestDigestHasNoOrder(t *testing.T) {
 	g := onRig(t)

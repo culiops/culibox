@@ -147,6 +147,9 @@ type Setup struct {
 	// pressing are the connections whose Turn on is writing now. A state "turning
 	// on" without one is what a write that failed left; settle finishes it.
 	pressing map[string]bool
+	// ends say how the last Turn on of a setup ended, by its id, for when that
+	// could not be written. They are gone after a restart.
+	ends map[string]turnOnEnd
 	// left are the apps that the last Turn off of a connection could not give
 	// another sign-in. It is gone after a restart; the apps then say themselves
 	// that they wait.
@@ -180,7 +183,7 @@ func New(d Deps) *Setup {
 	if d.Caller == nil {
 		d.Caller = callerARN
 	}
-	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
+	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, ends: map[string]turnOnEnd{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
 		doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
 		tried: map[string]time.Time{}, late: map[string]string{}}
 }
@@ -220,6 +223,9 @@ func (s *Setup) lookup(connection string) (st State, ok bool, err error) {
 				return State{}, false, d.err()
 			}
 		}
+	}
+	if st.Phase == PhaseTurningOn && s.endOf(st.ID) == endRefused {
+		st.Undoing = true // which could not be written
 	}
 	return st, ok, nil
 }
@@ -265,6 +271,26 @@ func (s *Setup) isStopping(connection string) bool {
 	s.memo.Lock()
 	defer s.memo.Unlock()
 	return s.stopping[connection]
+}
+
+type turnOnEnd int
+
+const (
+	endUnknown turnOnEnd = iota
+	endOn                // all approvals name the new roles, only the state is old
+	endRefused           // the person was told no
+)
+
+func (s *Setup) endOf(id string) turnOnEnd {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	return s.ends[id]
+}
+
+func (s *Setup) setEnd(id string, end turnOnEnd) {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	s.ends[id] = end
 }
 
 func (s *Setup) isPressing(connection string) bool {
@@ -1009,10 +1035,17 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	}
 	next := State{ID: before.ID, Connection: connection, DefHash: defHash(now.conn), Region: before.Region, Partition: before.Partition, Account: before.Account,
 		Phase: PhaseTurningOn, AnchorARN: f.Anchor, ProfileARN: f.Profile, Applied: now.roles, NotAfter: before.NotAfter, CheckedAt: s.d.Now(),
-		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before}
+		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before, Records: map[string]string{}}
+	for _, a := range now.apps {
+		if a.Live {
+			next.Records[recordOf(a)] = a.Role
+		}
+	}
 	s.setPressing(connection, true)
 	defer s.setPressing(connection, false)
+	s.setEnd(before.ID, endUnknown)
 	undone := func(err error, left string) error {
+		s.setEnd(before.ID, endRefused)
 		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", "+left))
 	}
 	const asBefore = "the approvals are as they were"
@@ -1030,7 +1063,7 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	if err != nil {
 		left, writeErr := asBefore, s.states.write(before)
 		if writeErr != nil {
-			left = "not finished: " + asBefore + ", and the state still says that it is being turned on. The next start corrects that"
+			left = "not finished: " + asBefore + ", and the state still says that it is being turned on. CuliBox tries again by itself"
 		}
 		return undone(errors.Join(err, writeErr), left)
 	}
@@ -1041,9 +1074,9 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 		}
 		return undone(errors.Join(fmt.Errorf("nothing was turned on: %w", err), undoErr), left)
 	}
-	next.Phase, next.Before = PhaseOn, nil
-	if err := s.states.write(next); err != nil {
-		return fmt.Errorf("it is on, but CuliBox could not finish writing that down and will do so at its next start: %w", err)
+	if err := s.states.write(next.isOn()); err != nil {
+		s.setEnd(next.ID, endOn)
+		return fmt.Errorf("it is on, but CuliBox could not write that down. It tries again by itself. If it is restarted before that, look here whether this is still on: %w", err)
 	}
 	s.setDoubt(next.ID, false)
 	return nil
@@ -1057,11 +1090,9 @@ const notUndone = "not finished: some approvals may still name the apps' own rol
 // roles would, after a stop, be taken for a change that nobody approved, and end
 // them. s.mu is held.
 func (s *Setup) undo(st State, actor string) error {
-	if !st.Undoing {
-		st.Undoing = true
-		if err := s.states.write(st); err != nil {
-			return err
-		}
+	st.Undoing = true // lookup may say so of one that the disk does not have
+	if err := s.states.write(st); err != nil {
+		return err
 	}
 	if err := s.d.Resign(st.Connection, actor, "turning on is undone"); err != nil {
 		return err
@@ -1085,55 +1116,67 @@ func (s *Setup) allNamed(st State) error {
 	return nil
 }
 
-// settle finishes or undoes a Turn on that was cut off. The approvals decide:
-// they were all written, or none. s.mu is held.
+// settle finishes or undoes a Turn on that was cut off. This process knows how it
+// ended (ends). After a restart the approvals say it: they were all written, or
+// none, and State.Records has how they were. When none of them had to change, they
+// cannot say whether that Turn on was refused, so what was accepted before it comes
+// back. Nothing is finished while a Turn off is not. s.mu is held.
 func (s *Setup) settle(connection string) error {
 	st, ok, err := s.lookup(connection)
-	if err != nil || !ok || st.Phase != PhaseTurningOn {
+	if err != nil || !ok || st.Phase != PhaseTurningOn || s.isStopping(connection) {
 		return nil // plan says what is wrong with it
 	}
-	const undone = "turning on was cut off and is undone"
-	failed := func(err error) error {
-		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, recoverActor, "setup "+st.ID+", "+notUndone))
-	}
-	if st.Undoing {
-		if err := s.undo(st, recoverActor); err != nil {
-			return failed(err)
+	recovered := func(err error, what string) error {
+		if err != nil {
+			return err
 		}
-		return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+undone)
+		return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", turning on was cut off and is "+what)
+	}
+	undo := func() error {
+		if err := s.undo(st, recoverActor); err != nil {
+			return errors.Join(err, s.d.Audit(ActionOnUndone, connection, recoverActor, "setup "+st.ID+", "+notUndone))
+		}
+		return recovered(nil, "undone")
+	}
+	switch {
+	case st.Undoing:
+		return undo()
+	case s.endOf(st.ID) == endOn:
+		return recovered(s.states.write(st.isOn()), "finished")
 	}
 	apps, err := s.apps(connection)
 	if err != nil {
 		return fmt.Errorf("read the apps of this connection: %w", err)
 	}
-	old := State{ID: st.ID, Account: st.Account, Partition: st.Partition}
-	if st.Before.Phase == PhaseOn || st.Before.Phase == PhaseBroken {
-		old.Applied = st.Before.Applied
-	}
-	// An approval that names a role only the old list has was not rewritten. One
-	// that names a role of the new list was, or did not need to be.
-	// One that is neither was left alone, and the others have to go back.
-	stale, named, mixed := false, false, false
+	written, off, other := false, false, false
 	for _, a := range apps {
-		_, isNew := st.applied(a.Role)
-		_, isOld := old.applied(a.Role)
-		stale, named, mixed = stale || a.Live && !isNew, named || isNew, mixed || a.Live && !isNew && !isOld
-	}
-	done := named && !stale
-	next, detail := *st.Before, undone
-	if done {
-		next, detail = st, "turning on was cut off and is finished"
-		next.Phase, next.Before = PhaseOn, nil
-	}
-	if named && mixed {
-		if err := s.undo(st, recoverActor); err != nil {
-			return failed(err)
+		if !a.Live {
+			continue
 		}
-	} else if err := s.states.write(next); err != nil {
-		return err
+		_, isNew := st.applied(a.Role)
+		was, had := st.Records[recordOf(a)]
+		written = written || isNew && had && was != a.Role
+		off = off || a.Role == "" && was != ""
+		other = other || !isNew
 	}
-	return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+detail)
+	switch {
+	case off: // only a Turn off does that, and it could not write its state
+		return s.turnOff(connection, recoverActor)
+	case written && other: // some were left alone, so the others have to go back
+		return undo()
+	case written:
+		return recovered(s.states.write(st.isOn()), "finished")
+	}
+	return recovered(s.states.write(*st.Before), "undone")
 }
+
+// isOn is a state "turning on" once that is finished.
+func (st State) isOn() State {
+	st.Phase, st.Before, st.Records = PhaseOn, nil, nil
+	return st
+}
+
+func recordOf(a AppsOn) string { return a.Project + "/" + a.App }
 
 // settled is the setup of a connection after settle.
 func (s *Setup) settled(connection string) (State, bool, error) {
@@ -1148,6 +1191,7 @@ func (s *Setup) settled(connection string) (State, bool, error) {
 const (
 	noKeyNote     = "CuliBox found no key to delete here. If a copy may exist, disable the trust anchor in AWS."
 	copyMayBeLeft = "no, a copy of the key may be left" // for the audit row
+	unwrittenNote = "CuliBox could not write down that this is turned off. The apps are stopped and it tries again by itself, but after a restart before that they may run again. To be sure, disable the trust anchor in AWS."
 	unsureNote    = "The key may still exist. To be sure, disable the trust anchor in AWS. Correct what is wrong here, then press Turn off again."
 )
 
@@ -1193,9 +1237,10 @@ func (s *Setup) turnOff(connection, actor string) error {
 	var early []error // matter only when the end is not reached
 	for i := range active {
 		st := &active[i]
-		st.Phase, st.TurningOff, st.Before, st.Broken = PhaseBroken, true, nil, capital(ErrStopping.Error())+"."
-		st.Undoing, st.MayPass = false, false
-		early = append(early, s.states.write(*st))
+		st.stop()
+		if err := s.states.write(*st); err != nil {
+			early = append(early, err, errors.New(unwrittenNote))
+		}
 	}
 	resignErr := s.d.Resign(connection, actor, "the apps use your own sign-in again")
 	if resignErr != nil {
@@ -1283,6 +1328,53 @@ func (s *Setup) turnOff(connection, actor string) error {
 	}
 	errs = append(errs, s.auditOff(connection, actor, ids, finished))
 	return errors.Join(errs...)
+}
+
+// stop makes st the state of a Turn off that is not finished.
+func (st *State) stop() {
+	st.Phase, st.TurningOff, st.Before, st.Broken = PhaseBroken, true, nil, capital(ErrStopping.Error())+"."
+	st.Undoing, st.MayPass, st.Records = false, false, nil
+}
+
+// stopAgain goes on with the Turn offs whose state could not be written: only the
+// memory of this process stops those apps. Once the state can be written, that is
+// one more press; until then nothing is done, and no row is written.
+func (s *Setup) stopAgain() error {
+	s.memo.Lock()
+	names := sortedKeys(s.stopping)
+	s.memo.Unlock()
+	var errs []error
+	for _, name := range names {
+		errs = append(errs, s.stopOne(name))
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Setup) stopOne(connection string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isStopping(connection) {
+		return nil // the press was still running, and finished it
+	}
+	list, _, err := s.states.load()
+	written := false
+	for _, st := range list {
+		if st.Connection != connection || st.Phase == PhaseOff || st.TurningOff {
+			continue
+		}
+		st.stop()
+		if err = s.states.write(st); err != nil {
+			break
+		}
+		written = true
+	}
+	if err != nil {
+		return fmt.Errorf("the Turn off of the connection %s is not finished: %w", connection, err)
+	}
+	if !written {
+		return nil // the state says it already, and the page what to do
+	}
+	return s.turnOff(connection, recoverActor)
 }
 
 func (s *Setup) auditOff(connection, actor string, ids []string, finished string) error {
@@ -1499,12 +1591,16 @@ func (s *Setup) Recover() error {
 // broken at once, until a person looks. One that only takes something away has to
 // be there at a second look some minutes later, and once it is over the apps go
 // on: it may be one odd answer of AWS.
+//
+// Before that, and whatever the setting says, it goes on with a Turn off that
+// could not be written.
 func (s *Setup) Recheck(ctx context.Context) error {
+	errs := []error{s.stopAgain()}
 	if !s.d.Enabled() {
-		return nil
+		return errors.Join(errs...)
 	}
 	list, _, err := s.states.load()
-	errs := []error{err}
+	errs = append(errs, err)
 	for _, st := range list {
 		tried := false
 		if st.Phase == PhaseTurningOn {
