@@ -131,10 +131,65 @@ INSERT INTO instances (id, project, app, version, enabled, confirmed_needs, need
 		t.Fatalf("a first record for an instance that had none: %v", err)
 	}
 	wantState(t, s, "q1", permission.Trial)
+	// The column of runs came too, once.
+	if err := s.addRunRequest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetRun("r1"); err != nil || r.RequestID != "q1" {
+		t.Errorf("run %+v, %v; want it under q1", r, err)
+	}
 }
 
-// A CuliBox that does not know the table finds every column it reads in a file
-// this one made.
+// The trials of a record go over to its successor only when both are in trial
+// for the same needs, and a replacement that waits for idle sees a run that
+// started after the caller looked.
+func TestReplaceTakesTrialsAndWaitsForIdle(t *testing.T) {
+	s, _ := openTemp(t)
+	clockAt(s, reqT0)
+	in := inst("i1", "p", "a")
+	insertTrial(t, s, in)
+	run := func(id, trigger string) {
+		t.Helper()
+		if err := s.InsertRun(Run{ID: id, InstanceID: "i1", Trigger: trigger, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	under := func(id, want string) {
+		t.Helper()
+		if r, err := s.GetRun(id); err != nil || r.RequestID != want {
+			t.Errorf("run %s under %q, %v; want %q", id, r.RequestID, err, want)
+		}
+	}
+	run("t1", TriggerTrial)
+	idle := Replacement{InstanceID: "i1", LatestID: "req-i1", Old: permission.Void, Request: trialReq("q2", in), Idle: true}
+	if err := s.ReplaceRequests([]Replacement{idle}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("with a run going: %v; want ErrBusy", err)
+	}
+	wantState(t, s, "req-i1", permission.Trial)
+	take := Replacement{InstanceID: "i1", LatestID: "req-i1", Old: permission.Void, Request: trialReq("q2", in), TakeTrials: true}
+	if err := s.ReplaceRequests([]Replacement{take}); err != nil {
+		t.Fatal(err)
+	}
+	under("t1", "q2")
+	if err := s.ReplaceRequest("i1", "q2", permission.Void, trialReq("q3", in)); err != nil {
+		t.Fatal(err)
+	}
+	under("t1", "q2")
+	// q3 is void: nothing carries its trials on.
+	if ok, err := s.MoveRequest("q3", permission.Trial, permission.Void, reqT0); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	take.LatestID, take.Request = "q3", trialReq("q4", in)
+	if err := s.ReplaceRequests([]Replacement{take}); !errors.Is(err, ErrRequestChanged) {
+		t.Errorf("trials of a void record: %v; want ErrRequestChanged", err)
+	}
+}
+
+// A CuliBox that does not know the table, nor runs.request_id, finds every
+// column it reads in a file this one made, and can still add a run.
 func TestOldBinaryStillReadsTheStore(t *testing.T) {
 	s, _ := openTemp(t)
 	old, err := sql.Open("sqlite", ":memory:")
@@ -155,9 +210,21 @@ func TestOldBinaryStillReadsTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for table, cols := range want {
-		if !reflect.DeepEqual(have[table], cols) {
+		got := have[table]
+		if table == "runs" {
+			got = slices.DeleteFunc(slices.Clone(got), func(c string) bool { return c == "request_id" })
+		}
+		if !reflect.DeepEqual(got, cols) {
 			t.Errorf("table %s has %v, an older CuliBox wants %v", table, have[table], cols)
 		}
+	}
+	insertTrial(t, s, inst("i1", "p", "a"))
+	if _, err := s.db.Exec(`INSERT INTO runs (id, instance_id, trigger, state, app_version, needs_hash, created_at)
+  VALUES ('old', 'i1', 'trial', 'succeeded', '1', 'h1', 1700000000)`); err != nil {
+		t.Errorf("an older CuliBox cannot add a run: %v", err)
+	}
+	if r, err := s.GetRun("old"); err != nil || r.RequestID != "" {
+		t.Errorf("run %+v, %v; want one without a record", r, err)
 	}
 	if !slices.Contains(have["permission_requests"], "extra") {
 		t.Errorf("permission_requests has no extra column: %v", have["permission_requests"])
