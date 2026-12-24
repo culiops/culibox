@@ -548,3 +548,72 @@ func TestManualRunNeedsTheSignIn(t *testing.T) {
 	}
 	r.waitStarted()
 }
+
+// AWS is asked for a new sign-in only for a run that may start, and what may
+// start is judged again after it: a renew can take half a minute.
+func TestManualRunIsJudgedBeforeAndAfterTheRenew(t *testing.T) {
+	old := broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour), Refreshable: true}
+	// The gate's words are the live half's Hold, so a stale read shows.
+	decide := func(_ store.Instance, lv apps.Live) (bool, string) { return lv.Hold == "", lv.Hold }
+	refused := func(t *testing.T, r *rig, want string) {
+		t.Helper()
+		var ref *Refused
+		if err := r.sch.RunNow(signInID, "web"); !errors.As(err, &ref) || ref.Reason != want {
+			t.Fatalf("%v; want refused with %q", err, want)
+		}
+		r.noStart()
+		if ev := r.audit.events(); len(ev) != 1 || ev[0].Detail != "refused: "+want {
+			t.Fatalf("audit %+v", ev)
+		}
+	}
+	t.Run("ended", func(t *testing.T) {
+		r, g := signRig(t, old)
+		r.decide, r.live = decide, func(store.Instance) apps.Live { return apps.Live{Hold: "ended"} }
+		refused(t, r, "ended")
+		if got := g.renewals(); len(got) != 0 {
+			t.Fatalf("renewed %v for a run that is refused", got)
+		}
+	})
+	t.Run("ends during the renew", func(t *testing.T) {
+		r, g := signRig(t, old)
+		r.decide, r.live = decide, func(store.Instance) apps.Live {
+			if len(g.renewals()) > 0 {
+				return apps.Live{Hold: "ended"}
+			}
+			return apps.Live{}
+		}
+		refused(t, r, "ended")
+		if got := g.renewals(); len(got) != 1 {
+			t.Fatalf("renewed %v", got)
+		}
+	})
+	t.Run("turned off during the renew", func(t *testing.T) {
+		r, g := signRig(t, old)
+		g.hold, g.inRenew = make(chan struct{}), make(chan struct{}, 1)
+		go func() {
+			<-g.inRenew
+			r.st.SetEnabled(signInID, false) //nolint:errcheck // the refusal shows it
+			close(g.hold)
+		}()
+		refused(t, r, "this app is turned off in this project")
+	})
+}
+
+// Of two presses at once one renews the token and the other is refused by AWS,
+// for a token that was used. It is signed in all the same.
+func TestSignInNowAfterAnotherRenewWon(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour), Refreshable: true})
+	g.hold, g.inRenew = make(chan struct{}), make(chan struct{}, 1)
+	g.renewErr = errors.New("invalid_grant")
+	go func() {
+		<-g.inRenew
+		g.set("sbx", signedUntil(mon7)) // the other press's
+		close(g.hold)
+	}()
+	if p, ok := r.sch.SignInNow(context.Background(), signInID); ok {
+		t.Fatalf("problem %+v", p)
+	}
+	if p, ok := r.sch.SignedOut(context.Background(), signInID); ok {
+		t.Fatalf("the card: %+v", p)
+	}
+}

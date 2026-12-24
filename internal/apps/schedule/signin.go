@@ -269,13 +269,17 @@ func (s *Scheduler) signedOut(ctx context.Context, instanceID string, renew bool
 }
 
 // renewNow renews the sign-in of c, whose token ended at until, and remembers a
-// renew that failed for that token.
+// renew that failed for that token. One that failed because another press or a
+// run used the token first left a new sign-in behind, which is as good.
 func (s *Scheduler) renewNow(ctx context.Context, in store.Instance, c config.AWSConnection, until time.Time) bool {
 	rctx, cancel := context.WithTimeout(ctx, renewTimeout)
 	err := s.cfg.SignInRenew(rctx, c)
 	cancel()
 	if err != nil {
 		log.Printf("apps: renewing the sign-in of connection %s for %s/%s: %v", c.Name, in.Project, in.App, err)
+		if ctx.Err() == nil && s.readSignIn(ctx, c, s.cfg.Clock.Now()).State == broker.SignedIn {
+			err = nil
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
