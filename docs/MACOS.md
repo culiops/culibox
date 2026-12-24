@@ -244,7 +244,9 @@ visible to the VM, so the config file, credentials and the VM's own
 
 The Library store itself, with its pinned skills and plugins, stays on the Mac.
 Only the per-session copies, plugins included, reach the VM through
-`library-sessions`, the way the skill copies do. A plugin's scripts are
+`library-sessions`, the way the skill copies do. The skill copies of Host
+sessions are in `library-host-sessions`, which stays on the Mac too: the VM
+does not share it. A plugin's scripts are
 expected to keep their run permission through the VM share; this has not been
 run on a Mac yet. A plugin whose paths differ only in letter case
 is refused when you add it, because a Mac folder usually does not tell such

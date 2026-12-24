@@ -54,6 +54,7 @@ Every row is a file or folder CuliBox writes. "Backup" says whether the automati
 | `bundle/`, `broker/`, `ca/`, `clone-fetch/` | Caches and per-session files | Rebuilt as needed | Not read across versions | No: they are recreated | Yes (see below) |
 | `vm/`, `docker/` (macOS) | The box VM's disk and the Docker client config for it | colima | Reset by `culibox box setup -recreate` | No | Only by `-recreate` |
 | `library-sessions/` | Per-session copies of the Library skills, plugins and MCP configs a box sees (on macOS under the VM's data root) | Not data | None | No | Yes: a session's folder goes when it ends, and the start removes what no live session uses |
+| `library-host-sessions/` | Per-session copies of the Library skills a Host session sees. The box VM on macOS does not share it | Not data | An older build ignores the folder; it can be deleted when no Host session runs | No | Yes: as `library-sessions/` |
 | `tools/` | The [tools](FEATURES.md#tools) CuliBox installed: the unpacked versions under `store/`, `state.json` (the version in use and the last failed install), `logs/` and `tmp/` | `state.json`: JSON, `version` 1 | A build without the tool store ignores the folder. A `state.json` that is damaged or from a newer CuliBox is left as it is, and CuliBox then says it cannot read which tools are installed | No | Yes: `tmp/` is emptied at start, a version that is no longer in use goes once no running session has it, and so do the files of an added tool that is not in the Library |
 | `serve.lock`, `desk.lock`, `sessions/pids/`, `abduco/`, `.culibox-move` | Runtime state, and the journal of a data root move | Not data | None | No | Yes |
 
@@ -224,6 +225,10 @@ Swapping only the binary back (the `.prev` rollback line) runs the older CuliBox
 | `boxed-workspaces.json` | Refuses to start. |
 | `vm-shares.json` (macOS) | Leaves `vm-shares.json` as it is; the folder list cannot be changed. |
 | `inplace-locks.json` (macOS) | Refuses in-place boxes that need a file lock. |
+
+### Library entries of a Host project
+
+From this version a project on Host can keep Library entries, and its Host sessions load the [skills](FEATURES.md#library-skills-on-host). An older build reads such a project from `profiles.json` and starts its Host sessions without the skills, but it does not save the project again until you set it to Box or take the entries out. In `config.json` it is stricter: an older build does not start while an agent there has `library` with a runtime other than `box` (`library requires runtime: box`). Take `library` out of that agent before you go back.
 
 ### Kept box folders
 
