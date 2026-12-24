@@ -28,8 +28,9 @@ const (
 	// unverified): the credential was fetched on the host and never left it.
 	OutcomeDeniedNotReadOnly Outcome = "denied_not_read_only"
 
-	// An app step's credential its permission request does not allow now; Error
-	// has the reason. Nothing was made, or what was made never left the host.
+	// An app step's credential its permission request does not allow now, said by
+	// the request itself; Error has the reason. Nothing was made, or what was made
+	// never left the host.
 	OutcomeDeniedApproval Outcome = "denied_approval"
 
 	// A valid token presented from a box other than its session's (or from a
@@ -51,7 +52,8 @@ const (
 	OutcomeRevokeFailed Outcome = "revoke_failed"
 
 	// Static-token outcomes: a value handed out, or an entry whose file or env
-	// reference could not be read.
+	// reference could not be read. An app step's request is unresolved too when
+	// its approval could not be asked, or who its credential is could not be read.
 	OutcomeFetched    Outcome = "fetched"
 	OutcomeUnresolved Outcome = "unresolved"
 

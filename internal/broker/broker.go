@@ -36,6 +36,15 @@ const (
 // bucket: a PAT has no cache, so every git or gh call fetches.
 const staticFetchesPerMinute = 60
 
+// stepRequestsPerMinute bounds the credential requests of one app step, cached
+// ones included: each reads the step's approval from the store. An AWS CLI call
+// asks once, so it is far above what a step that works needs.
+const stepRequestsPerMinute = 1200
+
+// approvalTimeout bounds one check of an app step's approval: as long as the
+// store waits for its own lock.
+const approvalTimeout = 5 * time.Second
+
 // SessionView is what the broker needs to know about a session. Nonce is the
 // per-spawn secret the session's token was issued with (see Token).
 type SessionView struct {
@@ -248,8 +257,9 @@ type Broker struct {
 	guardTimeout time.Duration // bound of the grant/extend check; New sets guardrailGrantTimeout, tests shrink it
 
 	// App step principals (steps.go), under their own lock.
-	steps     stepRegistry
-	approvals Approvals // what every app credential is checked against; set before serving, nil refuses every step
+	steps           stepRegistry
+	approvals       Approvals     // what every app credential is checked against; set before serving, nil refuses every step
+	approvalTimeout time.Duration // per check; New sets approvalTimeout, tests shrink it
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
@@ -285,7 +295,8 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
-		guardTimeout: guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardStart: map[guardKey]time.Time{}, guardFlight: map[guardKey]struct{}{},
+		approvalTimeout: approvalTimeout,
+		guardTimeout:    guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardStart: map[guardKey]time.Time{}, guardFlight: map[guardKey]struct{}{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.started = b.now()
@@ -765,6 +776,8 @@ const (
 	// name); a connection's burst never starves another's. Legacy mints stay in
 	// bucketMint, shared with GitHub App tokens.
 	bucketAWSConn
+	// bucketStep counts every credential request of an app step, minted or not.
+	bucketStep
 )
 
 type bucketKey struct {
@@ -788,8 +801,11 @@ func (b *Broker) allowLocked(sid string, k bucket, now time.Time) bool {
 
 func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Time) bool {
 	limit := mintsPerMinute
-	if k == bucketStatic {
+	switch k {
+	case bucketStatic:
 		limit = staticFetchesPerMinute
+	case bucketStep:
+		limit = stepRequestsPerMinute
 	}
 	key := bucketKey{sid, k, name}
 	kept := b.mintTimes[key][:0]

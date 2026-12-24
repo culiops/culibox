@@ -69,7 +69,8 @@ type memRec struct {
 	rows    []Row
 	appr    []ApprovalRow
 	apprErr error
-	recErr  error // fails every Record while set
+	recErr  error     // fails every Record while set
+	onRow   func(Row) // runs inside Record, without mu held
 	mcp     []MCPRow
 	mcpErr  error // fails every RecordMCP while set
 }
@@ -110,6 +111,9 @@ func (m *memRec) RecordApproval(r ApprovalRow) error {
 }
 
 func (m *memRec) Record(r Row) error {
+	if m.onRow != nil {
+		m.onRow(r)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.recErr != nil {

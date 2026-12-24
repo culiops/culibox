@@ -77,7 +77,8 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // one flight per flight key, which concurrent and retried requests join
 // instead of starting another, and which only the first request counts against
 // the mint rate. A flight is bounded by its own deadlines (ssoMintTimeout,
-// then ssoGateTimeout) and leaves the flight table when it ends; a passing
+// ssoGateTimeout and, for an app step, approvalTimeout for each of two checks)
+// plus the writes to the audit store, and leaves the flight table when it ends; a passing
 // credential is cached first, so a retry after a dropped request is served
 // from the cache.
 //
@@ -184,8 +185,8 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
 // whose row cannot be written is withheld. An app step's credential is checked
-// against its permission request once more after the gate, as the role the gate
-// read.
+// against its permission request again after the gate, as the role the gate
+// read, and once more after its row was written.
 func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) ssoOutcome {
 	row := ssoRow(ck, agent, scope, step, now)
 	// Read from the host file, so every row of a mint names the account; a
@@ -269,18 +270,25 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return b.refuse(row, OutcomeDeniedNotReadOnly, status, boxMsg, hostMsg)
 	}
 	var target permission.Target
+	unapproved := func() (ssoOutcome, bool) { return ssoOutcome{}, false } // a session has no approval
 	if step != nil {
 		acct, identity, ok := gateIdentity(res)
-		why := "the gate did not say which account and permission set the credential is for"
-		if ok {
-			target, why = step.sp.target(step.conn, acct, identity, permission.NotNarrowed), ""
-			if err := b.allowed(step.sp, target); err != nil {
-				why = sanitize(err.Error())
+		if !ok {
+			return b.refuse(row, OutcomeUnresolved, http.StatusForbidden, stepDeniedReply,
+				"the gate did not say which account and permission set the credential is for"+whyApprovalMint)
+		}
+		target = step.sp.target(step.conn, acct, identity, permission.NotNarrowed)
+		bad := row
+		unapproved = func() (ssoOutcome, bool) {
+			err := b.allowed(step.sp, target)
+			if err == nil {
+				return ssoOutcome{}, false
 			}
+			return b.refuse(bad, approvalOutcome(err), http.StatusForbidden, stepDeniedReply, sanitize(err.Error())+whyApprovalMint), true
 		}
-		if why != "" {
-			return b.refuse(row, OutcomeDeniedApproval, http.StatusForbidden, stepDeniedReply, why+whyApprovalMint)
-		}
+	}
+	if out, no := unapproved(); no {
+		return out
 	}
 	if adm.UnderAck {
 		row.FullAccess = step.note() + gateRefusal(res) // bounded by maxGateErrLen (the note fits the row's slack); the outcome stays minted
@@ -294,6 +302,9 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		b.mu.Unlock()
 		return ssoOutcome{status: http.StatusServiceUnavailable,
 			msg: "CuliBox could not audit this credential, so it was not issued; retry shortly"}
+	}
+	if out, no := unapproved(); no { // once more: that write can wait seconds for the store
+		return out
 	}
 	return ssoOutcome{status: http.StatusOK, creds: c, row: row, target: target} // no base-role re-probe: there is no agent role to probe
 }

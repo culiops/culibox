@@ -12,9 +12,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -711,7 +713,7 @@ func TestOtherRoutesLeaveALiveStepsStateAlone(t *testing.T) {
 	b.mu.Lock()
 	n := 0
 	for k, ts := range b.mintTimes {
-		if k.sid == stepID {
+		if k.sid == stepID && k.kind == bucketAWSConn {
 			n += len(ts)
 		}
 	}
@@ -1006,11 +1008,18 @@ func TestStepEndsWithTheApproval(t *testing.T) {
 // An approval that stops being usable while the step runs: the next request is
 // refused, the cached credential included, whatever the error is.
 func TestStoppedApprovalMakesNoCredential(t *testing.T) {
-	for name, stop := range map[string]error{
-		"ended":            permission.ErrEnded,
-		"stopped":          permission.ErrNotApproved,
-		"an unknown error": errors.New("the store cannot be read"),
+	for name, tc := range map[string]struct {
+		stop error
+		want Outcome
+	}{
+		"ended":            {permission.ErrEnded, OutcomeDeniedApproval},
+		"not started":      {permission.ErrNotYet, OutcomeDeniedApproval},
+		"stopped":          {fmt.Errorf("%w: it was stopped", permission.ErrNotApproved), OutcomeDeniedApproval},
+		"a trial only":     {permission.ErrTrialOnly, OutcomeDeniedApproval},
+		"other power":      {permission.ErrOtherPower, OutcomeDeniedApproval},
+		"an unknown error": {errors.New("the store cannot be read"), OutcomeUnresolved}, // the approval said nothing
 	} {
+		stop := tc.stop
 		t.Run(name, func(t *testing.T) {
 			onBothKinds(t, func(t *testing.T, s *appStep) {
 				tok := addStep(t, s.b, stepGrant(s.sc))
@@ -1023,7 +1032,7 @@ func TestStoppedApprovalMakesNoCredential(t *testing.T) {
 				before := len(s.rec.snapshot())
 				refusedPlainly(t, s.call(tok))
 				rows := s.rec.snapshot()[before:]
-				if len(rows) != 1 || rows[0].Outcome != OutcomeDeniedApproval || rows[0].Error != stop.Error() || rows[0].Entry != s.sc.Conn.Name {
+				if len(rows) != 1 || rows[0].Outcome != tc.want || rows[0].Error != stop.Error() || rows[0].Entry != s.sc.Conn.Name {
 					t.Fatalf("rows %+v; want one refusal that says %q", rows, stop)
 				}
 				if s.fm.callCount() != 1 {
@@ -1055,6 +1064,176 @@ func TestStopDuringTheMint(t *testing.T) {
 		if s.fm.callCount() != 1 || len(rows) != 1 || rows[0].Outcome != OutcomeDeniedApproval || !rows[0].Expires.IsZero() ||
 			!strings.HasPrefix(rows[0].Error, permission.ErrNotApproved.Error()) {
 			t.Fatalf("%d mints, rows %+v", s.fm.callCount(), rows)
+		}
+	})
+}
+
+// The approval stops while the audit row is being written, which can wait for the
+// store: the credential is withheld, and a second row says so.
+func TestStopDuringTheAuditWrite(t *testing.T) {
+	onBothKinds(t, func(t *testing.T, s *appStep) {
+		var stopped atomic.Bool
+		s.rec.onRow = func(r Row) {
+			if r.Outcome == OutcomeMinted {
+				stopped.Store(true)
+			}
+		}
+		s.ap.refuse = func(int) error {
+			if stopped.Load() {
+				return permission.ErrNotApproved
+			}
+			return nil
+		}
+		tok := addStep(t, s.b, stepGrant(s.sc))
+		refusedPlainly(t, s.call(tok))
+		if s.isCached() {
+			t.Fatal("the credential was cached")
+		}
+		rows := s.rec.snapshot()
+		if len(rows) != 2 || rows[0].Outcome != OutcomeMinted || rows[1].Outcome != OutcomeDeniedApproval || !rows[1].Expires.IsZero() ||
+			rows[1].Error != permission.ErrNotApproved.Error()+whyApprovalMint || rows[1].Request != stepReq {
+			t.Fatalf("rows %+v", rows)
+		}
+	})
+}
+
+// A check that panics, or does not answer, is a refusal at every point it is
+// asked: the daemon goes on, and nothing leaves.
+func TestCheckThatPanicsOrHangs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		broken func(release chan struct{})
+		want   error
+	}{
+		"panics":          {func(chan struct{}) { panic("a bug in the check") }, errCheckFailed},
+		"ends its own":    {func(chan struct{}) { runtime.Goexit() }, errCheckFailed},
+		"does not answer": {func(release chan struct{}) { <-release }, errCheckTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for at := 1; at <= 3; at++ { // before the mint, after it, and after its row
+				onBothKinds(t, func(t *testing.T, s *appStep) {
+					release := make(chan struct{})
+					defer close(release)
+					s.b.approvalTimeout = 50 * time.Millisecond
+					var calls atomic.Int32
+					s.ap.hook = func() {
+						if int(calls.Add(1)) == at {
+							tc.broken(release)
+						}
+					}
+					tok := addStep(t, s.b, stepGrant(s.sc))
+					refusedPlainly(t, s.call(tok))
+					if s.isCached() {
+						t.Fatal("the credential was cached")
+					}
+					if r := lastRow(s.rec); r.Outcome != OutcomeUnresolved || !strings.HasPrefix(r.Error, tc.want.Error()) {
+						t.Fatalf("check %d: row %+v; want %q", at, r, tc.want)
+					}
+					if w := s.call(tok); w.Code != 200 { // the next request is judged on its own
+						t.Fatalf("check %d: the request after it: %d %s", at, w.Code, w.Body)
+					}
+				})
+			}
+		})
+	}
+}
+
+// A shutdown does not wait for a check that does not answer.
+func TestShutdownEndsAHangingCheck(t *testing.T) {
+	onBothKinds(t, func(t *testing.T, s *appStep) {
+		release, asked := make(chan struct{}), make(chan struct{}, 3)
+		defer close(release)
+		s.b.approvalTimeout = time.Hour
+		var calls atomic.Int32
+		s.ap.hook = func() {
+			if calls.Add(1) == 2 {
+				asked <- struct{}{}
+				<-release
+			}
+		}
+		tok := addStep(t, s.b, stepGrant(s.sc))
+		got := make(chan *httptest.ResponseRecorder, 1)
+		go func() { got <- s.call(tok) }()
+		<-asked
+		s.b.StopProbes(10 * time.Millisecond)
+		select {
+		case w := <-got:
+			refusedPlainly(t, w)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the request still waits for the check")
+		}
+	})
+}
+
+// Two requests on one flight, and the approval stops before the gate is done:
+// neither gets the credential, and it is refused once.
+func TestStopRefusesEveryRequestOnOneFlight(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, rec, now := setup(t, nil)
+	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+	g := &fakeGate{results: []awsprobe.GateResult{readOnly()}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	b.SetGate(g.fn)
+	var stopped atomic.Bool
+	ap := &fakeApprovals{refuse: func(int) error {
+		if stopped.Load() {
+			return permission.ErrNotApproved
+		}
+		return nil
+	}}
+	b.SetApprovals(ap)
+	tok := addStep(t, b, stepGrant(StepConn{Conn: config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}, Actions: stepActions}))
+	got := make(chan *httptest.ResponseRecorder, 2)
+	go func() { got <- stepCall(b, tok, "ro") }()
+	<-g.entered
+	go func() { got <- stepCall(b, tok, "ro") }()
+	waiting := func() (n int) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, f := range b.ssoFlights {
+			n += f.waiters
+		}
+		return n
+	}
+	for end := time.Now().Add(5 * time.Second); waiting() != 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d requests on the flight, want 2", waiting())
+		}
+	}
+	stopped.Store(true)
+	close(g.release)
+	for range 2 {
+		refusedPlainly(t, <-got)
+	}
+	b.mu.Lock()
+	n := len(b.cache)
+	b.mu.Unlock()
+	rows := rec.snapshot()
+	if n != 0 || fm.callCount() != 1 || len(rows) != 1 || rows[0].Outcome != OutcomeDeniedApproval {
+		t.Fatalf("%d cached, %d mints, rows %+v", n, fm.callCount(), rows)
+	}
+}
+
+// A box that asks in a loop is slowed down before the approval is read again.
+func TestStepRequestsAreLimited(t *testing.T) {
+	onBothKinds(t, func(t *testing.T, s *appStep) {
+		tok := addStep(t, s.b, stepGrant(s.sc))
+		for i := range stepRequestsPerMinute {
+			if w := s.call(tok); w.Code != 200 {
+				t.Fatalf("request %d: %d %s", i, w.Code, w.Body)
+			}
+		}
+		asked := len(s.ap.asked())
+		if w := s.call(tok); w.Code != http.StatusTooManyRequests || strings.Contains(w.Body.String(), "ASIA") {
+			t.Fatalf("one more: %d %s", w.Code, w.Body)
+		}
+		if n := len(s.ap.asked()); n != asked {
+			t.Fatal("the approval was read for a request over the limit")
+		}
+		if r := lastRow(s.rec); r.Outcome != OutcomeRateLimited || r.Request != stepReq || r.Entry != s.sc.Conn.Name {
+			t.Fatalf("row %+v", r)
+		}
+		*s.now = s.now.Add(time.Minute)
+		if w := s.call(tok); w.Code != 200 {
+			t.Fatalf("a minute later: %d %s", w.Code, w.Body)
 		}
 	})
 }
@@ -1103,8 +1282,8 @@ func TestCheckSeesWhatLeaves(t *testing.T) {
 			}
 		}
 		asks := s.ap.asked()
-		if len(asks) != 3 || s.fm.callCount() != 1 {
-			t.Fatalf("%d checks, %d mints; want 2 for the mint, 1 for the cached credential", len(asks), s.fm.callCount())
+		if len(asks) != 4 || s.fm.callCount() != 1 {
+			t.Fatalf("%d checks, %d mints; want 3 for the mint, 1 for the cached credential", len(asks), s.fm.callCount())
 		}
 		p := permission.Power{Targets: []permission.Target{s.want}}
 		for i, a := range asks {
@@ -1174,7 +1353,11 @@ func TestStepSSODirectChecksTheRoleTheGateRead(t *testing.T) {
 			if n := len(b.cache); n != 0 || fm.callCount() != 1 {
 				t.Fatalf("%d cached, %d mints", n, fm.callCount())
 			}
-			if r := lastRow(rec); r.Outcome != OutcomeDeniedApproval || r.RoleARN != tc.role {
+			want := OutcomeDeniedApproval
+			if tc.identity == "" { // the approval was not asked, so it refused nothing
+				want = OutcomeUnresolved
+			}
+			if r := lastRow(rec); r.Outcome != want || r.RoleARN != tc.role {
 				t.Fatalf("row %+v", r)
 			}
 			asks := ap.asked()
@@ -1206,7 +1389,7 @@ func TestStepSSODirectChecksTheCallerWithoutARole(t *testing.T) {
 	if w := stepCall(b, tok, "ro"); w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	if asks := ap.asked(); len(asks) != 2 || asks[1].t.Identity != "AWSReservedSSO_Admin" || asks[1].t.Account != "123456789012" {
+	if asks := ap.asked(); len(asks) != 3 || asks[1].t.Identity != "AWSReservedSSO_Admin" || asks[1].t.Account != "123456789012" {
 		t.Fatalf("checks %+v", asks)
 	}
 }
@@ -1216,7 +1399,7 @@ func TestStepSSODirectChecksTheCallerWithoutARole(t *testing.T) {
 // served under it.
 func TestStepSSODirectProfileEditedWhileCached(t *testing.T) {
 	dir := ssoDirectFiles(t)
-	b, fm, _, now := setup(t, nil)
+	b, fm, rec, now := setup(t, nil)
 	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
 	billing := readOnly()
 	billing.RoleARN = strings.Replace(ssoRoleARN, "_ReadOnly_", "_Billing_", 1)
@@ -1238,7 +1421,7 @@ func TestStepSSODirectProfileEditedWhileCached(t *testing.T) {
 	if w := stepCall(b, tok, "ro"); w.Code != 200 || fm.callCount() != 2 {
 		t.Fatalf("status %d, %d mints; want a new credential for the new set", w.Code, fm.callCount())
 	}
-	if asks := ap.asked(); len(asks) != 4 || asks[2].t.Identity != "AWSReservedSSO_Billing" || asks[3].t.Identity != "AWSReservedSSO_Billing" {
+	if asks := ap.asked(); len(asks) != 6 || asks[3].t.Identity != "AWSReservedSSO_Billing" || asks[4].t.Identity != "AWSReservedSSO_Billing" {
 		t.Fatalf("checks %+v", asks)
 	}
 	// A profile that cannot be read says nothing about the credential: refused.
@@ -1246,17 +1429,20 @@ func TestStepSSODirectProfileEditedWhileCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusedPlainly(t, stepCall(b, tok, "ro"))
-	if n := len(ap.asked()); n != 4 {
+	if n := len(ap.asked()); n != 6 {
 		t.Fatalf("%d checks, want none for an unknown identity", n)
+	}
+	if r := lastRow(rec); r.Outcome != OutcomeUnresolved || r.Request != stepReq {
+		t.Fatalf("row %+v; the approval refused nothing here", r)
 	}
 }
 
 // The box is told the same static text whatever the approval says.
 func TestApprovalRefusalTellsTheBoxNothing(t *testing.T) {
 	onBothKinds(t, func(t *testing.T, s *appStep) {
-		secretWhy := errors.New("the approval ended on 24 Mar 2027, request " + stepReq)
+		secretWhy := fmt.Errorf("%w on 24 Mar 2027, request %s", permission.ErrEnded, stepReq)
 		tok := addStep(t, s.b, stepGrant(s.sc))
-		for _, from := range []int{1, 2} { // before the mint, and after it
+		for _, from := range []int{1, 2, 3} { // before the mint, after it, and after its row
 			s.ap.mu.Lock()
 			s.ap.asks = nil
 			s.ap.refuse = func(call int) error {

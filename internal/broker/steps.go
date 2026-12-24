@@ -9,8 +9,8 @@ package broker
 // connection cannot carry a session policy: it mints the permission set's own
 // credentials through the same read-only gate a session gets, and the step
 // row says it was not narrowed. Every credential is checked against the step's
-// permission request twice: before the cache is read, and once more when it was
-// just made (Approvals). An agent step never has a principal, so no
+// permission request (Approvals) before the cache is read, and a new one twice
+// more: when it was made, and when its audit row was written. An agent step never has a principal, so no
 // token of a step id mints anything without one. The principal is removed
 // when the step ends (RemoveStep); its TTL and the end of the approval are the
 // backstop.
@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -71,7 +72,10 @@ type Approvals interface {
 	// read at every mint.
 	Narrowing(requestID, connection string) (permission.Narrowing, error)
 	// Check says whether t, the credential about to leave, is allowed now. It is
-	// asked before the cache is read, and again before a credential leaves.
+	// asked before the cache is read, and again before a credential leaves. A
+	// refusal wraps one of the errors of internal/permission; any other error
+	// refuses too, and is audited as an approval that could not be asked. It runs
+	// on a goroutine of its own, and an answer after approvalTimeout is not used.
 	Check(a StepApproval, t permission.Target, now time.Time) error
 	// Narrowed records that a not-narrowed connection was narrowed for the
 	// first time.
@@ -130,16 +134,56 @@ func (sp *stepPrincipal) target(c config.AWSConnection, account, identity string
 		Region: c.Region, NarrowedBy: n, Actions: slices.Clone(sp.actions[c.Name])}
 }
 
-// allowed asks sp's permission request about t, now; any error is a refusal.
-// Never call it with a lock held: it reads a store.
+// allowed asks sp's permission request about t, now; any error is a refusal, and
+// so is a check that panics, or does not answer before approvalTimeout or the
+// shutdown. Never call it with a lock held: it reads a store.
 func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
 	if b.approvals == nil {
 		return errNoApprovals
 	}
-	return b.approvals.Check(sp.approval, t, b.now())
+	now := b.now()
+	got := make(chan error, 1) // buffered: a late answer ends its goroutine and is dropped
+	go func() {
+		err := errCheckFailed // what stays when Check does not return
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("broker: the approval check of %s panicked: %v\n%s", sp.id, p, debug.Stack())
+			}
+			got <- err
+		}()
+		err = b.approvals.Check(sp.approval, t, now)
+	}()
+	late := time.NewTimer(b.approvalTimeout)
+	defer late.Stop()
+	select {
+	case err := <-got:
+		return err
+	case <-late.C:
+		return errCheckTimeout
+	case <-b.baseCtx.Done():
+		return errCheckClosing
+	}
 }
 
-var errNoApprovals = errors.New("there is nothing to check the approval with")
+// approvalOutcome is the audit outcome of a refusal by allowed: denied_approval
+// only when the approval itself said no, unresolved when it could not be asked.
+func approvalOutcome(err error) Outcome {
+	for _, no := range []error{permission.ErrEnded, permission.ErrNotYet, permission.ErrNotApproved, permission.ErrTrialOnly, permission.ErrOtherPower} {
+		if errors.Is(err, no) {
+			return OutcomeDeniedApproval
+		}
+	}
+	return OutcomeUnresolved
+}
+
+// Why the permission request could not be asked. None of them says anything
+// about the approval itself.
+var (
+	errNoApprovals  = errors.New("there is nothing to check the approval with")
+	errCheckFailed  = errors.New("checking the approval failed")
+	errCheckTimeout = errors.New("checking the approval took too long")
+	errCheckClosing = errors.New("CuliBox is shutting down, so the approval was not checked")
+)
 
 // stepRegistry holds the live step principals under its own lock (never held
 // while b.mu is taken; b.mu may be held while it is taken).
@@ -162,8 +206,8 @@ const (
 	// whyStepNoPolicy: a narrowed connection of a step has no allow-list (never
 	// expected; AddStep builds one for each). Refused rather than minted without.
 	whyStepNoPolicy = "the app step has no session policy for this connection; no credential was issued"
-	// whyApprovalMint follows the reason when the approval stopped allowing a
-	// credential while it was being made.
+	// whyApprovalMint follows the reason when a credential was made and the
+	// approval did not allow it any more, before or after its minted row.
 	whyApprovalMint = " (after the credential was made; it was not issued)"
 )
 
@@ -304,10 +348,10 @@ func (b *Broker) stepOf(id string) *stepPrincipal {
 // serveStep answers /v1/credentials for a registered step principal; handled
 // is false when sid is none (the session path answers, and refuses a step id
 // it does not know). The step is judged first (live, this grant's nonce, its
-// own box), then the connection (one of its own), then the step's permission
-// request (it must allow this very credential now, cached or not), then it mints
-// like a session's base role, with the step's allow-list policy, and the request
-// is asked again before the new credential leaves.
+// own box), then the connection (one of its own), then how often it asks, then
+// the step's permission request (it must allow this very credential now, cached
+// or not), then it mints like a session's base role, with the step's allow-list
+// policy, and the request is asked again before the new credential leaves.
 func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce string, now time.Time) (handled bool) {
 	sp := b.stepOf(sid)
 	if sp == nil {
@@ -347,17 +391,27 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	bnd, scope, ck := c.AWSBinding, c.DefHash(), connKey{sid, c.Name}
 	base.ScopeHash, base.Entry = scope, c.Name
+	b.mu.Lock()
+	ok = b.allowLocked(sid, bucketStep, now)
+	b.mu.Unlock()
+	if !ok { // before the approval and the host's files are read
+		row := base
+		row.Outcome = OutcomeRateLimited
+		b.recordDenied(row)
+		replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("more than %d credential requests in a minute; slow down", stepRequestsPerMinute))
+		return true
+	}
 	if bnd.SSODirect() {
 		base.Mode, base.Narrowed = config.AWSModeSSODirect, permission.NotNarrowed
 		account, identity, err := ssoProfileIdentity(r.Context(), bnd.SourceProfile)
 		if err != nil {
-			deny(OutcomeDeniedApproval, "it cannot be read which account and permission set the connection uses: "+sanitize(err.Error()))
+			deny(OutcomeUnresolved, "it cannot be read which account and permission set the connection uses: "+sanitize(err.Error()))
 			return true
 		}
 		base.AccountID = account
 		planned := sp.target(c, account, identity, permission.NotNarrowed)
 		if err := b.allowed(sp, planned); err != nil {
-			deny(OutcomeDeniedApproval, sanitize(err.Error()))
+			deny(approvalOutcome(err), sanitize(err.Error()))
 			return true
 		}
 		// Only the instance's own acceptance (founder 2026-12-18, F3): the
@@ -386,7 +440,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	base.Narrowed = permission.PerTask
 	leaving := sp.target(c, awsscope.AccountOf(in.RoleARN), in.RoleARN, permission.PerTask)
 	if err := b.allowed(sp, leaving); err != nil {
-		deny(OutcomeDeniedApproval, sanitize(err.Error()))
+		deny(approvalOutcome(err), sanitize(err.Error()))
 		return true
 	}
 
@@ -431,8 +485,14 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	b.mu.Unlock()
 	// Asked again: the approval may have ended, or been stopped, during the mint.
-	if err := b.allowed(sp, leaving); err != nil {
-		b.failSplit(w, base, OutcomeDeniedApproval, http.StatusForbidden, stepDeniedReply, sanitize(err.Error())+whyApprovalMint)
+	withheld := func() bool {
+		err := b.allowed(sp, leaving)
+		if err != nil {
+			b.failSplit(w, base, approvalOutcome(err), http.StatusForbidden, stepDeniedReply, sanitize(err.Error())+whyApprovalMint)
+		}
+		return err != nil
+	}
+	if withheld() {
 		return true
 	}
 	// The minted row is written before the credential leaves, as for a
@@ -442,6 +502,9 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	if err := b.rec.Record(row); err != nil {
 		log.Printf("broker: audit write failed (%v); credential for %s withheld", err, sid) // identifiers only
 		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this credential, so it was not issued; retry shortly")
+		return true
+	}
+	if withheld() { // once more: that write can wait seconds for the store
 		return true
 	}
 	b.mu.Lock()
