@@ -7,6 +7,7 @@ import (
 
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 )
 
 // ConnectionApp is an app that is on and uses an AWS connection.
@@ -21,6 +22,35 @@ type ConnectionApp struct {
 	// Gone: its project does not exist any more. It cannot run, and nothing else
 	// is said about it.
 	Gone bool
+}
+
+// LiveRoles are the apps whose newest record is live and names a role of its own.
+// Beside an error there can be some: those that could be read.
+//
+// It takes no lock of the service. A write window asks this, and whoever holds
+// that lock may be reading a project from a folder that hangs. The store answers
+// by itself: it waits at most 5 seconds for another writer (busy_timeout), and it
+// lies in the data folder, where a window writes its audit row anyway.
+func (s *Service) LiveRoles() ([]unattended.LiveRole, error) {
+	list, err := s.cfg.Store.ListInstances()
+	errs := []error{err}
+	var out []unattended.LiveRole
+	for _, in := range list {
+		r, err := s.latest(in.ID)
+		if err != nil || isLive(r) && damaged(r) {
+			errs = append(errs, fmt.Errorf("the record of the app %s in the project %s cannot be read", in.App, in.Project))
+			continue
+		}
+		if !isLive(r) {
+			continue
+		}
+		for _, t := range r.Power.Targets {
+			if t.NarrowedBy == permission.PremadeRole {
+				out = append(out, unattended.LiveRole{Project: in.Project, App: in.App, Connection: t.Connection, Account: t.Account})
+			}
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 // OnConnection returns the apps that are on and use an AWS connection. An
