@@ -92,5 +92,5 @@ jobs:
           if [ -n "$open" ]; then
             gh issue edit "$open" --title "$title" --body "$body"
           else
-            gh issue create --title "$title" --body "$body" --label work:host
+            gh issue create --title "$title" --body "$body" --label work:host --label priority:medium
           fi

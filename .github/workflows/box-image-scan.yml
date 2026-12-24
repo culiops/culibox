@@ -242,5 +242,5 @@ jobs:
           if [ -n "$open" ]; then
             gh issue edit "$open" --title "$title" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md" --label work:host
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md" --label work:host --label priority:high
           fi
