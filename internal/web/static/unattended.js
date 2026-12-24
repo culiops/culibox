@@ -355,6 +355,7 @@ function unattKids(st, v) {
   if (v.paste) kids.push(unattPasteNode(st, v.paste));
   for (const n of v.notes) p("unatt-note", n);
   for (const u of v.unpinned) kids.push(unattUnpinnedNode(st, u));
+  if (v.changed) p("unatt-warn", v.changed);
   if (v.err) p("dlg-err", v.err).setAttribute("role", "alert");
   return kids;
 }

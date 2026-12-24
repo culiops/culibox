@@ -10,6 +10,7 @@ const UNATT_ALWAYS = "Removing someone's SSO access does not stop this. Turning 
 const UNATT_ANCHOR = "If the key may have been copied, disable the trust anchor in AWS too: only that ends it everywhere.";
 const UNATT_KIND = "This needs a connection that uses an agent role.";
 const UNATT_ADDS = "It adds roles that only read, and one policy that stops write windows from changing them.";
+const UNATT_CHANGED = "This is not what you turned on. Press Turn on to accept it as it is now; the weekly check stops the apps otherwise.";
 const UNATT_PHASE = { off: "off", waiting: "not on yet", turning_on: "turning on", on: "on", broken: "broken" };
 const UNATT_TONE = { on: "ok", broken: "bad" };
 // The buttons of the dialog: what each says, and what it says while its press is out (a check asks AWS many things).
@@ -68,9 +69,13 @@ function unattTick(st, arn, on) { st.ticks[arn] = on === true; }
 const unattUnpinned = (st) => unattObjs(st.report && st.report.unpinned).filter((u) => unattStr(u.arn) !== "");
 const unattPassed = (st) => !!st.report && st.report.ok === true && unattStr(st.report.digest) !== "";
 
-// unattNeedsOn: a Turn on would change something: not on yet, broken, or on with a file that does not fit the apps.
-function unattNeedsOn(v) {
-  return v.phase !== "on" || v.smaller_file === true || unattObjs(v.apps).some((a) => a.covered !== true);
+// unattChanged: it is on, and the check that passed found something else than what was accepted at Turn on (only_from, another trust anchor).
+const unattChanged = (st, v) => v.phase === "on" && unattPassed(st) && st.report.changed === true;
+
+// unattNeedsOn: a Turn on would change something: not on yet, broken, on with a file that does not fit the apps, or with other things in AWS
+// than were accepted.
+function unattNeedsOn(st, v) {
+  return v.phase !== "on" || unattChanged(st, v) || v.smaller_file === true || unattObjs(v.apps).some((a) => a.covered !== true);
 }
 
 function unattCheckBody(st) { return { output: st.output.trim() }; }
@@ -111,7 +116,7 @@ function unattButtons(st, v) {
     if (v.enabled === true && v.right_kind === true && unattObjs(v.apps).length && unattStr(v.apps_error) === "") ids.push("start");
   } else {
     if (unattMayCheck(v)) {
-      if (unattPassed(st) && unattNeedsOn(v)) ids.push("on");
+      if (unattPassed(st) && unattNeedsOn(st, v)) ids.push("on");
       ids.push("check");
     }
     ids.push("off");
@@ -119,7 +124,7 @@ function unattButtons(st, v) {
   return ids;
 }
 
-// unattDialog: the dialog as {title, wait, state, next, broken, warnings, apps, file, paste, steps, unpinned, notes, err, always, buttons}.
+// unattDialog: the dialog as {title, wait, state, next, broken, warnings, apps, file, paste, steps, unpinned, notes, changed, err, always, buttons}.
 // buttons: [{id, label, primary, off, why}]; Turn off is there in every state but off, also with a check or a fix under way.
 function unattDialog(st) {
   const v = st.view;
@@ -129,7 +134,7 @@ function unattDialog(st) {
     return { id, label: say[st.busy === id ? 1 : 0], primary: i === 0 && id !== "off", off: st.busy !== "" || why !== "", why };
   };
   const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", next: "", broken: "", warnings: [], apps: [], file: null, paste: null,
-    steps: [], unpinned: [], notes: [], err: st.err, always: UNATT_ALWAYS, buttons: [] };
+    steps: [], unpinned: [], notes: [], changed: "", err: st.err, always: UNATT_ALWAYS, buttons: [] };
   if (!v) {
     if (st.err !== "") out.buttons = ["read"].map(make);
     else out.wait = "Reading how this connection stands…";
@@ -152,6 +157,7 @@ function unattDialog(st) {
     arn: u.arn, label: "Accept the role " + u.arn.split("/").pop(), why: unattSay(u.why),
     profiles: unattStrs(u.profiles).length ? "Opened by: " + unattStrs(u.profiles).join(", ") : "", ticked: st.ticks[u.arn] === true,
   }));
+  if (unattChanged(st, v)) out.changed = UNATT_CHANGED;
   out.buttons = unattButtons(st, v).map(make);
   return out;
 }

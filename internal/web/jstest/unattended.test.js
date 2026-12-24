@@ -122,6 +122,33 @@ test("with the setting off there is no file: nothing can be checked, only turned
   assert.deepStrictEqual(v.buttons.map((b) => b.id), ["off"]);
 });
 
+test("on, and what AWS has is not what was turned on: Turn on accepts it, and one line says why it is there", () => {
+  const LINE = "This is not what you turned on. Press Turn on to accept it as it is now; the weekly check stops the apps otherwise.";
+  const v = on({ apps: view().apps.map((a) => ({ ...a, covered: true })) });
+  const st = open(v, { report: passed({ changed: true }) });
+  assert.strictEqual(U.unattDialog(st).changed, LINE);
+  assert.deepStrictEqual(U.unattDialog(st).buttons.map((b) => b.id), ["on", "check", "off"]);
+  assert.deepStrictEqual(U.unattOnBody(st), { digest: "d1", accept_unpinned: [] });
+  // As it was turned on, an older server, and not a yes: nothing to turn on.
+  for (const over of [{ changed: false }, {}, { changed: "true" }]) {
+    const d = U.unattDialog(open(v, { report: passed(over) }));
+    assert.deepStrictEqual([d.changed, d.buttons.map((b) => b.id)], ["", ["check", "off"]]);
+  }
+  // A check that failed offers nothing to accept.
+  const bad = U.unattDialog(open(v, { report: { ok: false, changed: true, steps: [] } }));
+  assert.deepStrictEqual([bad.changed, bad.buttons.map((b) => b.id)], ["", ["check", "off"]]);
+});
+
+test("the line of a changed setup is drawn after a check, and Turn on posts what was found", async () => {
+  const t = await show(on({ apps: view().apps.map((a) => ({ ...a, covered: true })) }));
+  t.box.answer = () => passed({ changed: true });
+  await press(t, "Check");
+  assert.ok(texts(t.body, ".unatt-warn").some((x) => x.startsWith("This is not what you turned on.")));
+  t.box.answer = () => on();
+  await press(t, "Turn on");
+  assert.deepStrictEqual(posts(t)[1], ["/api/unattended/sandbox/on", { digest: "d1", accept_unpinned: [] }]);
+});
+
 test("a state with nothing to press has no row of buttons", async () => {
   const t = await show(view({ phase: "off", enabled: false, next: "Switched off." }));
   assert.strictEqual(t.foot.hidden, true);
