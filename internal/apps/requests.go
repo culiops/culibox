@@ -236,30 +236,56 @@ func (s *Service) readLive(in store.Instance, latest *permission.Request) (readN
 // NeedsHash are the Shown a turn on or a confirm must be posted with. The
 // resolution is returned beside ErrPowerUnknown too.
 func (s *Service) PreviewPower(project, app string, picks, acked map[string]string) (*needs.Resolution, permission.Power, error) {
+	res, pw, _, err := s.PreviewSigning(project, app, picks, acked)
+	return res, pw, err
+}
+
+// PreviewSigning is PreviewPower with what is another sign-in in that very power
+// than in the app's newest record.
+func (s *Service) PreviewSigning(project, app string, picks, acked map[string]string) (*needs.Resolution, permission.Power, []SigningChange, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
-		return nil, permission.Power{}, err
+		return nil, permission.Power{}, nil, err
 	}
-	pw, err := s.power(r, project, app)
-	return r.res, pw, err
+	pw, latest, err := s.power(r, project, app)
+	return r.res, pw, SigningChanges(latest, pw), err
 }
 
-// power is the power of a turn on or a confirm.
-func (s *Service) power(r *resolved, project, app string) (permission.Power, error) {
+// power is the power of a turn on or a confirm, and the app's newest record.
+func (s *Service) power(r *resolved, project, app string) (permission.Power, *permission.Request, error) {
 	var latest *permission.Request
 	if r.existing != nil {
 		var err error
 		if latest, err = s.latest(r.existing.ID); err != nil {
-			return permission.Power{}, err
+			return permission.Power{}, nil, err
 		}
 	}
 	pw, err := PowerOf(r.app.Manifest, r.res, s.cfg.Signer, project, app, prevPower(latest))
 	if err != nil {
-		return permission.Power{}, fmt.Errorf("%w (%w)", ErrPowerUnknown, err)
+		return permission.Power{}, latest, fmt.Errorf("%w (%w)", ErrPowerUnknown, err)
 	}
-	return pw, nil
+	return pw, latest, nil
+}
+
+// SigningChange is a connection whose account, identity or limit is another one now
+// than in the app's record.
+type SigningChange struct {
+	Was, Now permission.Target
+	Approved bool // the record was approved, and was not only a trial
+}
+
+// SigningChanges compares the connections that both r and now name.
+func SigningChanges(r *permission.Request, now permission.Power) []SigningChange {
+	var out []SigningChange
+	for _, t := range now.Targets {
+		was := targetOf(prevPower(r), t.Connection)
+		if was != nil && (was.Account != t.Account || was.Identity != t.Identity || was.NarrowedBy != t.NarrowedBy) {
+			out = append(out, SigningChange{Was: *was, Now: t, Approved: !r.ApprovedAt.IsZero()})
+		}
+	}
+	return out
 }
 
 func sameText(a, b string) bool {

@@ -537,7 +537,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		}
 		// A power that cannot be read now has no digest, and the list still says
 		// what is in the way; the confirm is then refused with those words.
-		res, pw, err := svc.PreviewPower(rt.project, rt.app, req.Picks, req.Acked)
+		res, pw, signing, err := svc.PreviewSigning(rt.project, rt.app, req.Picks, req.Acked)
 		digest := ""
 		switch {
 		case err == nil:
@@ -547,7 +547,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 			return
 		}
 		v := e.previewView(r.Context(), rt, res, pw)
-		v.PowerDigest = digest
+		v.PowerDigest, v.Targets, v.Signing = digest, targetViews(pw.Targets), signingViews(signing)
 		if v.Existing && digest != "" {
 			if v.KeepsApproval, err = svc.KeepsApproval(rt.project, rt.app, req.Picks, req.Acked); err != nil {
 				writeAppsErr(w, err)
@@ -871,7 +871,10 @@ type appCard struct {
 	Approved    bool   `json:"approved"`
 	// Approval is the app's approval record; none: absent.
 	Approval *appApprovalView `json:"approval,omitempty"`
-	Missed   *appMissedView   `json:"missed,omitempty"`
+	// Signing are the connections that the app signs in to another way now than
+	// Approval says; it waits for a confirm then, or soon. None, and off: absent.
+	Signing []appSigningView `json:"signing,omitempty"`
+	Missed  *appMissedView   `json:"missed,omitempty"`
 	// ApproveRun and NeedsHash are what Approve posts (waiting_approval); Renew
 	// posts NeedsHash too (approval.renew).
 	ApproveRun   string           `json:"approve_run,omitempty"`
@@ -1053,6 +1056,9 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		record = &lv.Request.Power
 		if in.Enabled && recordLive(lv.Request, lv.Now) {
 			c.Unattended = e.Svc.OwnRoles(in.App, *record)
+		}
+		if in.Enabled && lv.PowerKnown {
+			c.Signing = signingViews(apps.SigningChanges(lv.Request, lv.Power))
 		}
 	}
 	c.Missed = missedRun(runs, record)
@@ -2030,10 +2036,14 @@ type appPick struct {
 // PowerDigest are what enable or reconfirm posts back, with the same acked
 // ticks. PowerDigest is "" when how the app would sign in cannot be read now.
 type appPreview struct {
-	App            string             `json:"app"`
-	Version        string             `json:"version"`
-	NeedsHash      string             `json:"needs_hash"`
-	PowerDigest    string             `json:"power_digest"`
+	App         string `json:"app"`
+	Version     string `json:"version"`
+	NeedsHash   string `json:"needs_hash"`
+	PowerDigest string `json:"power_digest"`
+	// Targets are who the app would sign in as, on each connection: those of the
+	// power PowerDigest is of, and none without it. Signing: as on the card.
+	Targets        []appTargetView    `json:"targets"`
+	Signing        []appSigningView   `json:"signing,omitempty"`
 	Summary        string             `json:"summary"`
 	Sources        []appPreviewSource `json:"sources"`
 	Picks          []appPick          `json:"picks"`
