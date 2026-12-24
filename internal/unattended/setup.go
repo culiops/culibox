@@ -906,6 +906,12 @@ func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 		rep.Unpinned = nil
 		return rep, found{}
 	}
+	// This check asks for more than the weekly one does, so that one's own look
+	// says what a failure means for the apps.
+	failOn := func(reader AccountReader, f *failure) (Report, found) {
+		rep.Stops = p.st.Phase == PhaseOn && s.weeklyLook(ctx, p.st, reader, p.ca, p.apps).stops()
+		return fail(f)
+	}
 	reader, err := s.d.Account(ctx, p.conn)
 	if err != nil {
 		return fail(failed(StepSignIn, "CuliBox could not read AWS through this connection. Sign in to AWS, then press Check again."))
@@ -923,10 +929,10 @@ func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 			delete(s.pasted, p.st.ID)
 			s.memo.Unlock()
 		}
-		return fail(bad)
+		return failOn(reader, bad)
 	}
 	if bad := s.trySessions(ctx, p, f); bad != nil {
-		return fail(bad)
+		return failOn(reader, bad)
 	}
 	pass(StepSessions, "Each app gets its own role, and another app's certificate is refused.")
 	rep.OK, rep.Unpinned, rep.Notes, rep.Digest = true, f.Unpinned, p.notes(f), p.digest(f)
@@ -1733,39 +1739,8 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 		s.setLate(st.ID, capital(err.Error())+".")
 		return fmt.Errorf("the weekly check of the connection %s: read its apps: %w", st.Connection, err)
 	}
-	// Two files are right: the one that was approved, and the current one, which a
-	// person may have applied without pressing Turn on yet. So a role that only one
-	// of them has may be there or not.
-	e := expected{st: st, conns: s.d.Conns(), certPEM: ca.CertPEM(), anchor: st.AnchorARN, profile: st.ProfileARN}
-	current := rolesOf(st.ID, apps)
-	in := func(list []AppRole, r AppRole) bool {
-		return slices.ContainsFunc(list, func(o AppRole) bool { return st.roleARN(o) == st.roleARN(r) })
-	}
-	for _, r := range st.Applied {
-		if in(current, r) {
-			e.roles = append(e.roles, r)
-		} else {
-			e.also = append(e.also, r)
-		}
-	}
-	for _, r := range current {
-		if !in(st.Applied, r) {
-			e.also = append(e.also, r)
-		}
-	}
-	f, bad := e.readOnly(ctx, reader, func(string, string) {})
-	if bad == nil {
-		for _, u := range f.Unpinned {
-			if !slices.Contains(st.AcceptedUnpinned, u.ARN) {
-				bad = failed(StepOthers, "Another profile now opens the role %s to CuliBox's certificate: %s.", u.ARN, u.Why)
-				break
-			}
-		}
-	}
-	if bad == nil {
-		bad = st.Noted.changed(st, f.Noted)
-	}
-	if bad != nil && bad.unread {
+	bad := s.weeklyLook(ctx, st, reader, ca, apps)
+	if bad != nil && !bad.stops() {
 		s.setLate(st.ID, bad.text)
 		return fmt.Errorf("the weekly check of the connection %s: %s", st.Connection, bad.text)
 	}
@@ -1801,6 +1776,41 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 	now.Phase, now.Broken, now.MayPass = PhaseBroken, "The weekly check found a change in AWS. "+bad.text, bad.less
 	err = s.states.write(now)
 	return errors.Join(err, s.d.Audit(ActionBroken, st.Connection, recoverActor, "setup "+st.ID+", "+bad.step+" differs from what was approved"))
+}
+
+// weeklyLook compares AWS with what was approved in st, as the weekly check
+// does. It changes nothing and opens no session. nil: all is as approved.
+func (s *Setup) weeklyLook(ctx context.Context, st State, reader AccountReader, ca *CA, apps []AppsOn) *failure {
+	// Two files are right: the one that was approved, and the current one, which a
+	// person may have applied without pressing Turn on yet. So a role that only one
+	// of them has may be there or not.
+	e := expected{st: st, conns: s.d.Conns(), certPEM: ca.CertPEM(), anchor: st.AnchorARN, profile: st.ProfileARN}
+	current := rolesOf(st.ID, apps)
+	in := func(list []AppRole, r AppRole) bool {
+		return slices.ContainsFunc(list, func(o AppRole) bool { return st.roleARN(o) == st.roleARN(r) })
+	}
+	for _, r := range st.Applied {
+		if in(current, r) {
+			e.roles = append(e.roles, r)
+		} else {
+			e.also = append(e.also, r)
+		}
+	}
+	for _, r := range current {
+		if !in(st.Applied, r) {
+			e.also = append(e.also, r)
+		}
+	}
+	f, bad := e.readOnly(ctx, reader, func(string, string) {})
+	if bad != nil {
+		return bad
+	}
+	for _, u := range f.Unpinned {
+		if !slices.Contains(st.AcceptedUnpinned, u.ARN) {
+			return failed(StepOthers, "Another profile now opens the role %s to CuliBox's certificate: %s.", u.ARN, u.Why)
+		}
+	}
+	return st.Noted.changed(st, f.Noted)
 }
 
 // SignIn is how an app signs in on a connection now: with t, or own, the

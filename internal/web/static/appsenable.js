@@ -13,8 +13,8 @@
 // server's: it knows neither, and the dialog is then as it was.
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
-// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm and
-// appsWaitNew are read bare.
+// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
+// appsWaitNew, appsSignsLine and appsSigningLines are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -28,6 +28,8 @@ const APPS_EN_RUNS_NOTE = "The trial runs once now. Nothing runs on its schedule
 const APPS_EN_AGAIN_RUNS_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_RUNS_NOTE;
 const APPS_EN_TICK_NOTE = "It starts with a trial, and a trial needs that tick first. Nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_AGAIN_TICK_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_TICK_NOTE;
+// A confirm-again that does not go on with the approval (the server's rule too, preview.keeps_approval).
+const APPS_EN_NEW_TRIAL = "It needs a new trial after this, and your approval of what it did.";
 const APPS_EN_NO_TRIAL = "It is on, but its trial did not start";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
@@ -256,9 +258,19 @@ function appsEnAck(st, r, shown) {
   return out;
 }
 
+// appsEnTargets: who the app would sign in as, on each connection it uses: the server's targets, of the very power the press is bound to
+// (power_digest). Without one, a single target with nobody named: which connection cannot be read is not said. An older server has no targets: none.
+function appsEnTargets(r) {
+  if (!Array.isArray(r.targets)) return [];
+  const isObj = (x) => !!x && typeof x === "object";
+  if (r.power_digest !== "") return r.targets.filter(isObj);
+  return appsEnArr(r.sources).some((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "") ? [{ connection: "", identity: "" }] : [];
+}
+
 // appsEnView: everything the dialog draws.
-//   -> {title, confirmLabel, lead, wait, summary: [line], actions, ack: [box], off: [line], unmet: [line], sso, picks: [field], params: [field],
-//       term, note, ready: {ok, why}, err}
+//   -> {title, confirmLabel, lead, changed: [line], wait, summary: [line], signs: [{text, full}], actions, ack: [box], off: [line],
+//       unmet: [line], sso, picks: [field], params: [field], term, note, ready: {ok, why}, err}
+// changed: what is another sign-in than in the app's record; signs: who it signs in as now.
 // term is the choice of how long ({label, value, options: [{value, label}]}, below the summary); null where it is not asked: a confirm-again
 // keeps the approval's own end, and an older server has no end to choose.
 function appsEnView(st) {
@@ -266,8 +278,8 @@ function appsEnView(st) {
   const enable = st.mode === "enable";
   const v = {
     title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
-    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
-    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
+    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, changed: [], wait: r ? "" : st.err ? "" : APPS_EN_READING,
+    summary: [], signs: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
     ready: appsEnReady(st), err: st.err,
     // Try again: the last preview failed and none is out.
     retry: !r && !st.inflight && st.err !== "",
@@ -275,6 +287,8 @@ function appsEnView(st) {
   if (!r) return v;
   const again = r.existing === true && r.enabled !== true;
   if (enable) v.note = again ? (appsEnKeeps(r) ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
+  // Without a digest the server did not work out whether the approval goes on.
+  else if (r.existing === true && r.keeps_approval === false && appsEnStr(r.power_digest) !== "") v.note = APPS_EN_NEW_TRIAL;
   if (enable && appsEnDated(r)) v.term = appsTermField(st.term);
   if (appsEnRunsTrial(st, r)) {
     v.confirmLabel = "Turn on and run a trial";
@@ -289,6 +303,9 @@ function appsEnView(st) {
   for (const w of shown) text = text.replace(w, "");
   const segs = text.split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
   v.summary = segs.map(appsEnCap);
+  const targets = appsEnTargets(r);
+  v.signs = targets.map((t) => appsSignsLine(t, targets.length > 1));
+  v.changed = appsSigningLines(r.signing, targets.length > 1);
   const actions = appsEnArr(r.actions).filter((a) => typeof a === "string" && a !== "");
   if (actions.length) v.actions = "AWS actions: " + actions.join(", ");
   const labelOf = {};
@@ -344,12 +361,12 @@ function appsEnSeed(app, conn) {
 if (typeof module !== "undefined" && module.exports) {
   // Under node these are appsmodel.js's (the page reads them bare).
   if (typeof APPS_SSO_NOTE === "undefined") {
-    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew } = require("./appsmodel.js");
-    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew });
+    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines } = require("./appsmodel.js");
+    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines });
   }
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
     appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText, appsEnTerm, appsEnResult,
-    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
+    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_NEW_TRIAL, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }

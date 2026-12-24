@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2299,6 +2300,86 @@ func TestReportChanged(t *testing.T) {
 	g.aws.apply(g.view("sandbox").File)
 	if g.mustPass("sandbox").Changed {
 		t.Error("changed, and it is off")
+	}
+}
+
+// A check that fails says whether the weekly look would stop the apps for it.
+// Each case is held against what that look then does.
+func TestReportStops(t *testing.T) {
+	down := func(w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	for name, c := range map[string]struct {
+		change func(g *rig)
+		pasted string
+		step   string
+		stops  bool
+	}{
+		"nobody is signed in":      {change: func(g *rig) { g.signedIn = false }, step: StepSignIn},
+		"what was pasted is wrong": {change: func(*rig) {}, pasted: "x", step: StepAnchor},
+		"the anchor is gone":       {change: func(g *rig) { g.aws.anchors = nil }, step: StepAnchor, stops: true},
+		"the anchor is disabled":   {change: func(g *rig) { g.aws.anchors[0].Enabled = false }, step: StepAnchor, stops: true},
+		"a second certificate":     {change: func(g *rig) { g.aws.anchors[0].Bundle += anotherCert(g.t) }, step: StepAnchor, stops: true},
+		"the anchors are refused":  {change: func(g *rig) { g.aws.deny["anchors"], g.aws.deny["anchor"] = errDenied, errDenied }, step: StepAnchor},
+		"a read took too long":     {change: func(g *rig) { g.aws.deny["profiles"] = context.DeadlineExceeded }, step: StepProfile},
+		"another role in the profile": {change: func(g *rig) {
+			g.aws.profiles[0].Roles = append(g.aws.profiles[0].Roles, iamARN+"role/more")
+		}, step: StepProfile, stops: true},
+		"a role with more reads": {change: func(g *rig) {
+			_, n := appRoleOf(g, "1cost")
+			g.aws.policies[n] = append(g.aws.policies[n], awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess"})
+		}, step: StepRoles, stops: true},
+		"a role is refused": {change: func(g *rig) {
+			_, n := appRoleOf(g, "1cost")
+			g.aws.deny[n] = errDenied
+		}, step: StepRoles},
+		"a role that carries the boundary": {change: func(g *rig) { g.aws.managed[boundARN], g.aws.bounded[boundARN] = oldBoundary, true }, step: StepWindows, stops: true},
+		// The weekly look takes the applied file and the current one.
+		"a new file that is not applied": {change: func(g *rig) { g.app("web", "newapp", reads3, "revoked") }, step: StepRoles},
+		"a new file, and the anchor is disabled": {change: func(g *rig) {
+			g.app("web", "newapp", reads3, "revoked")
+			g.aws.anchors[0].Enabled = false
+		}, step: StepAnchor, stops: true},
+		// It opens no session.
+		"no audit row for the sessions": {change: func(g *rig) { g.auditErr = errors.New("disk full") }, step: StepSessions},
+		"no session can be opened":      {change: func(g *rig) { g.served = down }, step: StepSessions},
+		"a session, and a role without a pin": {change: func(g *rig) {
+			g.served = down
+			g.aws.profiles = append(g.aws.profiles, Profile{ARN: g.aws.arn("profile"), Name: "ci", Roles: []string{iamARN + "role/ci"}})
+		}, step: StepSessions, stops: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			c.change(g)
+			rep, err := g.s.Check(bg, "sandbox", c.pasted)
+			if err != nil || rep.OK || rep.Steps[len(rep.Steps)-1].Name != c.step {
+				t.Fatalf("%v, %+v: the case proves nothing", err, rep.Steps)
+			}
+			if b, err := json.Marshal(rep); rep.Stops != c.stops || err != nil || !strings.Contains(string(b), fmt.Sprintf(`"stops":%v`, c.stops)) {
+				t.Errorf("%s, %v", b, err)
+			}
+			if g.state().Phase != PhaseOn {
+				t.Error("the check itself stopped the apps")
+			}
+			g.auditErr = nil // only the sessions' row is the case
+			for _, after := range []time.Duration{8 * 24 * time.Hour, 5 * time.Minute} {
+				g.now = g.now.Add(after)
+				_ = g.s.Recheck(bg) // a read that fails is an error too
+			}
+			if stopped := g.state().Phase == PhaseBroken; stopped != c.stops {
+				t.Errorf("the weekly look: stopped %v, %q", stopped, g.state().Broken)
+			}
+		})
+	}
+	// Nothing runs yet, or it passed: there is nothing to stop.
+	g := newRig(t)
+	g.start("sandbox")
+	if r := g.check("sandbox"); r.OK || r.Stops {
+		t.Errorf("not on: %+v", r)
+	}
+	if onRig(t).mustPass("sandbox").Stops {
+		t.Error("it passed")
 	}
 }
 

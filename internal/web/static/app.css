@@ -3229,6 +3229,8 @@
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee-group { display: grid; gap: 2px; min-width: 0; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee p { margin: 0; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-head { font-weight: 500; }
+    :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsigns-full { display: block; overflow-wrap: anywhere; }
+    #app-enable-modal :is(.appen-signs, .appen-changed) { overflow-wrap: anywhere; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-list { margin: 0; padding-left: 18px; line-height: 1.5; }
     :is(#app-enable-modal, #app-runs-page) .appsee .pfapp-warn { color: var(--warn); }
     /* Run without a sign-in (unattended.js): the same chrome as Turn on, a little wider for the checks; the body scrolls. */

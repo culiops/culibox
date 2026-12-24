@@ -34,6 +34,40 @@ type appTargetView struct {
 	Actions    []string `json:"actions"`
 }
 
+func targetViews(ts []permission.Target) []appTargetView {
+	out := []appTargetView{}
+	for _, t := range ts {
+		out = append(out, appTargetView{Provider: t.Provider, Connection: t.Connection, Account: t.Account,
+			Identity: t.Identity, NarrowedBy: string(t.NarrowedBy), Actions: append([]string{}, t.Actions...)})
+	}
+	return out
+}
+
+// appSigningView is a connection that the app signs in to another way now than its
+// newest record says (apps.SigningChange).
+type appSigningView struct {
+	Connection string      `json:"connection"`
+	Approved   bool        `json:"approved"`
+	Was        appSignInAs `json:"was"`
+	Now        appSignInAs `json:"now"`
+}
+
+type appSignInAs struct {
+	Account    string `json:"account"`
+	Identity   string `json:"identity"`
+	NarrowedBy string `json:"narrowed_by"`
+}
+
+func signingViews(changes []apps.SigningChange) []appSigningView {
+	var out []appSigningView
+	for _, c := range changes {
+		out = append(out, appSigningView{Connection: c.Now.Connection, Approved: c.Approved,
+			Was: appSignInAs{Account: c.Was.Account, Identity: c.Was.Identity, NarrowedBy: string(c.Was.NarrowedBy)},
+			Now: appSignInAs{Account: c.Now.Account, Identity: c.Now.Identity, NarrowedBy: string(c.Now.NarrowedBy)}})
+	}
+	return out
+}
+
 type appApprovalPaid struct {
 	Name           string  `json:"name"`
 	USDPerRequest  float64 `json:"usd_per_request"`
@@ -70,17 +104,13 @@ func approvalView(in store.Instance, lv apps.Live) *appApprovalView {
 		return nil
 	}
 	v := &appApprovalView{ID: r.ID, State: string(r.State), Term: string(r.Term), Ends: rfc(r.EndsAt), Renew: apps.RenewOffered(in, lv),
-		ApprovedAt: rfc(r.ApprovedAt), ApprovedWhere: r.ApprovedWhere, Targets: []appTargetView{},
+		ApprovedAt: rfc(r.ApprovedAt), ApprovedWhere: r.ApprovedWhere, Targets: targetViews(r.Power.Targets),
 		Hosts: append([]string{}, r.Power.Hosts...), Paid: []appApprovalPaid{}}
 	if r.State == permission.Approved && approvalOver(r, lv.Now) {
 		v.State = string(permission.Ended)
 	}
 	if lv.PowerKnown {
 		v.PowerDigest = lv.Power.Digest()
-	}
-	for _, t := range r.Power.Targets {
-		v.Targets = append(v.Targets, appTargetView{Provider: t.Provider, Connection: t.Connection, Account: t.Account,
-			Identity: t.Identity, NarrowedBy: string(t.NarrowedBy), Actions: append([]string{}, t.Actions...)})
 	}
 	for _, p := range r.Power.PaidAPIs {
 		v.Paid = append(v.Paid, appApprovalPaid{Name: p.Name, USDPerRequest: p.USDPerRequest, PerRunRequests: p.PerRunRequests, PerMonthUSD: p.PerMonthUSD})

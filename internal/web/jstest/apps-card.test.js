@@ -704,12 +704,24 @@ test("hostile text from the server is drawn as text", async () => {
 
 const APPROVAL = (over) => Object.assign({
   id: "ap1", state: "approved", term: "90d", ends: "2099-03-24T07:00:00+07:00", renew: false, approved_at: "2026-12-24T07:00:00+07:00", approved_where: "CuliBox", power_digest: "pd-1",
-  targets: [{ provider: "aws", connection: "sandbox", account: "123456789012", narrowed_by: "per_task", actions: ["ce:GetCostAndUsage", "ce:GetTags"] }],
+  targets: [{ provider: "aws", connection: "sandbox", account: "123456789012", identity: "arn:aws:iam::123456789012:role/reader", narrowed_by: "per_task", actions: ["ce:GetCostAndUsage", "ce:GetTags"] }],
   hosts: ["ce.us-east-1.amazonaws.com"], paid: [{ name: "Cost Explorer", usd_per_request: 0.01, per_run_requests: 50, per_month_usd: 5 }],
 }, over);
 const dated = (over, ap) => card(Object.assign({ state: "approved", approved: true, needs_hash: "nh-1", approval: APPROVAL(ap) }, over));
 const answer = (status, code, msg, more) => Object.assign(new Error(msg), { status, code, body: Object.assign({ code, error: msg }, more) });
 const SIGNIN = answer(409, "sign_in_needed", 'sign in to AWS for "sandbox": this app cannot run without it', { source_profile: "corp-sso", connections: ["sandbox"] });
+
+test("who the app signs in as is text, whatever it says", async () => {
+  const bad = "<img src=x onerror=1>";
+  const targets = [{ provider: "aws", connection: "sandbox", account: "123456789012", identity: bad, narrowed_by: "per_task", actions: ["ce:GetTags"] }];
+  const signing = [{ connection: "sandbox", approved: true, was: { account: "1", identity: bad, narrowed_by: "per_task" }, now: { account: "1", identity: "", narrowed_by: "per_task" } }];
+  const t = await show({ appsList: list(dated({ signing }, { targets })) });
+  btn(byCls(cardOf(t, "cost-watch"), "pfapp-k-approval")[0], "See").click();
+  const c = cardOf(t, "cost-watch");
+  assert.deepStrictEqual(texts(c, "appsee-signs"), ["Signs in as " + bad]);
+  assert.deepStrictEqual(texts(c, "pfapp-k-signing"), ["It signed in as " + bad + " when you approved it, and signs in as someone CuliBox cannot read now."]);
+  assert.strictEqual(c.all((n) => n.tag === "img").length, 0);
+});
 
 test("the card says what the app may read and until when; See opens the list in place, and Hide closes it", async () => {
   const t = await show({ appsList: list(dated()) });
@@ -722,6 +734,8 @@ test("the card says what the app may read and until when; See opens the list in 
   assert.deepStrictEqual(texts(see, "appsee-head"), ['Account "sandbox" (123456789012)', "Websites", "Paid APIs"]);
   assert.deepStrictEqual(see.all((n) => n.tag === "li").map((n) => n.textContent),
     ["ce:GetCostAndUsage", "ce:GetTags", "ce.us-east-1.amazonaws.com", "Cost Explorer: $0.01 a request, up to 50 requests a run, at most $5.00 a month"]);
+  assert.deepStrictEqual(texts(see, "appsee-signs"), ["Signs in as the role readerarn:aws:iam::123456789012:role/reader"]);
+  assert.deepStrictEqual(texts(see, "appsigns-full"), ["arn:aws:iam::123456789012:role/reader"]);
   assert.deepStrictEqual(texts(see, "appsee-note"), ["Limited to these reads"]);
   assert.deepStrictEqual(texts(see, "appsee-when"), ["Approved 24 Dec 2026 in CuliBox"]);
   // It stays open over a read of the cards.
@@ -1016,6 +1030,7 @@ test("the Approve panel: See opens what this approval allows, in place; closed a
   see.focus();
   see.click();
   assert.deepStrictEqual(texts(panel(), "appsee-head"), ['Account "sandbox" (123456789012)', "Websites", "Paid APIs"]);
+  assert.deepStrictEqual(texts(panel(), "appsee-signs"), ["Signs in as the role readerarn:aws:iam::123456789012:role/reader"]);
   assert.deepStrictEqual(texts(panel(), "appsee-note"), ["Limited to these reads"]);
   assert.deepStrictEqual(texts(panel(), "appsee-when"), []);
   const hide = btn(panel(), "Hide");

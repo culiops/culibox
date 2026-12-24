@@ -30,6 +30,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 )
 
 // appsFixture loads the fixture app of the catalog package's testdata.
@@ -141,7 +142,12 @@ func newAppsRig(t *testing.T) *appsRig {
 	}
 	cat := appsFixture(t)
 	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project,
-		Signer: g.signer(project), AppRole: func(t permission.Target, app string) (*broker.UnattendedRole, error) { return g.ownRole(t, app) },
+		Signer: g.signer(project), AppRole: func(t permission.Target, app string) (*broker.UnattendedRole, error) {
+			if g.ownRole == nil {
+				return nil, unattended.ErrOff
+			}
+			return g.ownRole(t, app)
+		},
 		Now: func() time.Time { return g.now }})
 	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
 		Live: svc.Live, Gate: apps.ApprovalDecision, OwnRole: svc.OwnRoleTrouble, Resume: svc.ResumeIfNewMonth, BeforeTrial: svc.BeforeTrial, SignInLead: -1,

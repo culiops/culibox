@@ -29,6 +29,51 @@ function round(st, r) {
   return a;
 }
 
+// ---- who it signs in as ------------------------------------------------------------------------------------------------------------------
+
+const READER = "arn:aws:iam::123456789012:role/reader";
+const tgt = (over) => Object.assign({ provider: "aws", connection: "prod", account: "123456789012", identity: READER, narrowed_by: "per_task", actions: ["ce:GetTags"] }, over);
+
+test("the list names who the app would sign in as, on each connection, from the server's targets", () => {
+  const view = (over) => { const st = fresh(); round(st, reply(Object.assign({ power_digest: "d1" }, over))); return M.appsEnView(st); };
+  assert.deepStrictEqual(view({ targets: [tgt()] }).signs, [{ text: "Signs in as the role reader", full: READER }]);
+  assert.deepStrictEqual(view({ targets: [tgt(), tgt({ connection: "own", identity: "AWSReservedSSO_ReadOnly" })] }).signs.map((s) => s.text),
+    ['On "prod" it signs in as the role reader', 'On "own" it signs in with the permission set ReadOnly']);
+  assert.deepStrictEqual(view({ targets: [] }).signs, [], "an app with no AWS connection");
+  assert.deepStrictEqual(view({}).signs, [], "an older server says nothing of it");
+});
+
+test("how it signs in cannot be read now: one line for the whole app, also when only one of its connections cannot be read", () => {
+  const src = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod" }, over);
+  const signs = (sources) => { const st = fresh(); round(st, reply({ power_digest: "", targets: [], sources })); return M.appsEnView(st).signs; };
+  const LINE = [{ text: "CuliBox cannot read who it signs in as", full: "" }];
+  assert.deepStrictEqual(signs([src(), src({ name: "b" })]), LINE);
+  assert.deepStrictEqual(signs([src(), src({ name: "b", connection: "audit" })]), LINE);
+  assert.deepStrictEqual(signs([src({ on: false }), src({ name: "d", aws: false, connection: "" }), src({ name: "e", connection: "" })]), [], "no AWS connection is in use, or it is not picked yet");
+});
+
+test("the confirm names the sign-in of the record and the one of now, in the server's data", () => {
+  const signing = [{ connection: "prod", approved: true, was: { account: "123456789012", identity: READER, narrowed_by: "per_task" },
+    now: { account: "123456789012", identity: "arn:aws:iam::123456789012:role/other", narrowed_by: "per_task" } }];
+  const st = fresh({ mode: "reconfirm", lead: "Paused" });
+  round(st, reply({ power_digest: "d1", targets: [tgt({ identity: "arn:aws:iam::123456789012:role/other" })], signing }));
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual(v.changed, ["It signed in as the role reader when you approved it, and signs in as the role other now."]);
+  assert.strictEqual(v.signs[0].text, "Signs in as the role other");
+  const plain = fresh();
+  round(plain, reply({ power_digest: "d1", targets: [tgt()] }));
+  assert.deepStrictEqual(M.appsEnView(plain).changed, []);
+});
+
+test("the confirm says when a new trial follows", () => {
+  const note = (over, mode) => { const st = fresh({ mode: mode || "reconfirm" }); round(st, reply(Object.assign({ power_digest: "d1", existing: true, enabled: true, keeps_approval: false }, over))); return M.appsEnView(st).note; };
+  assert.strictEqual(note(), "It needs a new trial after this, and your approval of what it did.");
+  assert.strictEqual(note({ keeps_approval: true }), "");
+  assert.strictEqual(note({ power_digest: "" }), "", "not worked out");
+  assert.strictEqual(note({ keeps_approval: undefined }), "", "an older server does not say");
+  assert.notStrictEqual(note({}, "enable"), M.APPS_EN_NEW_TRIAL);
+});
+
 // ---- asking and binding ----------------------------------------------------------------------------------------------------------------
 
 test("the first preview asks with no pick and no tick: a full-access box is never pre-ticked", () => {

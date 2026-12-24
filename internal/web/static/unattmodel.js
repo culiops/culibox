@@ -11,7 +11,11 @@ const UNATT_ANCHOR = "If the key may have been copied, disable the trust anchor 
 const UNATT_KIND = "This needs a connection that uses an agent role.";
 // True for every file: one for a connection that cannot write has no such policy.
 const UNATT_ADDS = "It adds roles that only read. If this connection can write, it also adds a policy that stops write windows from changing them.";
-const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. Otherwise the weekly check may stop the apps.";
+const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check may stop the apps until you do.";
+const UNATT_FINISH = "The check passed. Press Turn on to finish.";
+const UNATT_FINISH_ACCEPT = "The check passed. Accept each role below, then press Turn on to finish.";
+const UNATT_FILE = "You get a Terraform file to apply once, with your own rights in that account.";
+const UNATT_GO_ON = "This check did not pass. The apps go on for now";
 const UNATT_PHASE = { off: "off", waiting: "not on yet", turning_on: "turning on", on: "on", broken: "broken" };
 const UNATT_TONE = { on: "ok", broken: "bad" };
 // The buttons of the dialog: what each says, and what it says while its press is out (a check asks AWS many things).
@@ -33,6 +37,9 @@ function unattSay(text) {
 // unattMayCheck: the server says where a check can help; some broken setups only a Turn off can.
 const unattMayCheck = (v) => v.may_check === true;
 
+// unattUnfinished: a Turn on that did not get to its end and does not run any more; one that still runs has nothing to check.
+const unattUnfinished = (v) => v.phase === "turning_on" && unattMayCheck(v);
+
 // unattRow: the connection's line on Credentials: {text, tone, details, buttons: [{id, label}]}, or null for none. With the setting off, or on
 // another kind of connection, there is one only for a setup that still has its key here, and for one that is off with something left to say.
 function unattRow(v) {
@@ -46,7 +53,7 @@ function unattRow(v) {
   const details = [unattSay(v.broken), unattStr(v.ends_soon), unattStr(v.check_late), live ? unattStr(v.apps_error) : "", live ? unattStr(v.apps_gone) : "", unattStr(v.note), next ? unattStr(v.next) : ""].filter(Boolean);
   const buttons = [{ id: "manage", label: v.phase === "broken" && unattMayCheck(v) ? "Fix" : "Manage" }];
   if (v.phase !== "off") buttons.push({ id: "off", label: "Turn off" });
-  return { text: "Runs without you: " + (UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
+  return { text: "Runs without you: " + (unattUnfinished(v) ? "not finished" : UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
 }
 
 // unattOffer: what the app's card adds to a run that was missed: {button, text}, or null (the setting is off, or the state is not known).
@@ -146,6 +153,12 @@ function unattSaid(st) {
   return ("The check failed. " + unattStr(last && last.text)).trim();
 }
 
+// unattDoubt: a check that failed while the apps run without a sign-in. Whether the weekly check would stop them for it, the report says.
+function unattDoubt(st, v) {
+  if (v.phase !== "on" || !st.report || st.report.ok === true) return "";
+  return UNATT_GO_ON + (st.report.stops === true ? "; if it is still so at the weekly check, they stop." : ".");
+}
+
 // unattPaste: the box for the file's output, only when a check could not find by name what the file made.
 function unattPaste(st) {
   const last = st.report && st.report.ok !== true ? unattObjs(st.report.steps).slice(-1)[0] : null;
@@ -167,7 +180,7 @@ function unattButtons(st, v) {
   return ids;
 }
 
-// unattDialog: the dialog as {title, wait, state, tone, next, broken, warnings, apps, anchor, file, paste, steps, unpinned, notes, changed, said, err,
+// unattDialog: the dialog as {title, wait, state, tone, doubt, next, broken, warnings, apps, anchor, file, paste, steps, unpinned, notes, changed, said, err,
 // errFirst, always, buttons}. While a report is held, its apps and its file are drawn, not the view's: they are what a Turn on approves.
 // errFirst: the refusal brought another list: it stands over the apps, and those that were not drawn before are marked (isNew).
 // buttons: [{id, label, primary, off, why}]; Turn off is there in every state but off, also with a check or a fix under way.
@@ -178,7 +191,7 @@ function unattDialog(st) {
     const why = id === "on" && st.busy === "" && !unattOnBody(st) ? "Accept each role above first" : "";
     return { id, label: say[st.busy === id ? 1 : 0], primary: i === 0 && id !== "off", off: st.busy !== "" || why !== "", why };
   };
-  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", tone: "", next: "", broken: "", warnings: [], apps: [], anchor: "", file: null, paste: null,
+  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", tone: "", doubt: "", next: "", broken: "", warnings: [], apps: [], anchor: "", file: null, paste: null,
     steps: [], unpinned: [], notes: [], changed: "", said: unattSaid(st), err: st.err, errFirst: st.err !== "" && st.before !== null, always: UNATT_ALWAYS, buttons: [] };
   if (!v) {
     if (st.err !== "") out.buttons = ["read"].map(make);
@@ -186,8 +199,13 @@ function unattDialog(st) {
     return out;
   }
   if (v.phase === "on") { out.state = unattRow(v).text; out.tone = "ok"; }
-  if (v.phase === "turning_on") out.state = "Turning on…";
+  if (v.phase === "turning_on") out.state = unattUnfinished(v) ? "Not finished" : "Turning on…";
+  const ids = unattButtons(st, v);
+  out.doubt = unattDoubt(st, v);
   out.next = unattStr(v.next);
+  // The server's step is the one before the check: with that passed, only the press is left.
+  if (ids.includes("on") && (v.phase !== "on" || out.next !== "")) out.next = unattUnpinned(st).some((u) => st.ticks[u.arn] !== true) ? UNATT_FINISH_ACCEPT : UNATT_FINISH;
+  if (ids.includes("start")) out.next = (out.next + " " + UNATT_FILE).trim();
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.apps_gone, v.note].map(unattStr).filter(Boolean);
   out.apps = unattDrawn(st).map((a) => ({ ...unattApp(a, v.phase === "on", unattPassed(st)), isNew: st.before !== null && !st.before.includes(unattKey(a)) }));
@@ -203,7 +221,7 @@ function unattDialog(st) {
   out.notes = unattStrs(st.report && st.report.notes);
   out.unpinned = unattRoles(st, v);
   if (unattChanged(st, v)) out.changed = UNATT_CHANGED;
-  out.buttons = unattButtons(st, v).map(make);
+  out.buttons = ids.map(make);
   return out;
 }
 

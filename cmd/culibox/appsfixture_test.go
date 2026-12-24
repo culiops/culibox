@@ -144,8 +144,8 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 			t.Errorf("%s is not approved: %+v", p, in)
 		}
 	}
-	// The three pauses and the off one.
-	for p, paused := range map[string]string{"fx-ceiling": apps.PausedBudgetCeiling, "fx-reconfirm": apps.PausedNeedReconfirm, "fx-migration": apps.PausedMigrationFailed} {
+	// The pauses and the off one.
+	for p, paused := range map[string]string{"fx-ceiling": apps.PausedBudgetCeiling, "fx-reconfirm": apps.PausedNeedReconfirm, "fx-role": apps.PausedNeedReconfirm, "fx-migration": apps.PausedMigrationFailed} {
 		if in := byProject(p); in.Paused != paused {
 			t.Errorf("%s paused %q, want %q", p, in.Paused, paused)
 		}
@@ -189,6 +189,13 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 	// The world moves on after the seed: gone, drifted.
 	if _, _, ok := (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-gone"); ok {
 		t.Error("fx-gone still reads as a project")
+	}
+	// The role that was approved is still in the record, and the live one is another.
+	if lv := eng.Svc.Live(byProject("fx-role")); lv.Request == nil || lv.Request.State != permission.Void {
+		t.Errorf("fx-role: record %+v", lv.Request)
+	} else if got := apps.SigningChanges(lv.Request, lv.Power); len(got) != 1 || !got[0].Approved ||
+		!strings.HasSuffix(got[0].Was.Identity, "/culibox-reader") || !strings.HasSuffix(got[0].Now.Identity, "/culibox-auditor") {
+		t.Errorf("fx-role: %+v", got)
 	}
 	var live config.Bindings
 	_, live, _ = (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-drift")

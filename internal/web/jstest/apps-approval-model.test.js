@@ -59,6 +59,26 @@ test("the count is of different reads; one is a thing; two accounts are both nam
     'May read 2 things in accounts "sandbox" and "prod", until 24 Mar 2027');
 });
 
+widths("an app whose runs AWS does not limit says so beside what it may read", (o) => {
+  const text = (targets) => line(model(card({ approval: approval({ targets }) }), o), "approval").text;
+  for (const narrowed_by of ["not_narrowed", "", undefined, "something_new"]) {
+    assert.strictEqual(text([target({ connection: "sso-full", narrowed_by })]), 'May read 5 things in account "sso-full", but its runs are not limited to them, until 24 Mar 2027', String(narrowed_by));
+  }
+  assert.strictEqual(text([target(), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs on "own" are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "not_narrowed" }), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "premade_role" })]), 'May read 5 things in account "sandbox", until 24 Mar 2027');
+});
+
+test("See: an approval that was taken over from an older CuliBox names the day its days count from, not a day it was approved", () => {
+  const said = (over) => M.appsSeeList(approval(Object.assign({ approved_where: "an older CuliBox", approved_at: "2026-12-21T05:00:00+07:00" }, over))).approved;
+  assert.strictEqual(said(), "Approved in an older CuliBox. Its 90 days count from 21 Dec 2026.");
+  assert.strictEqual(said({ term: "until_stopped" }), "Approved in an older CuliBox.");
+  // The very words of the server.
+  assert.match(fs.readFileSync(path.join(__dirname, "../../apps/requests.go"), "utf8"), /approvedOlder = "an older CuliBox"/);
+});
+
 test("an app that reads websites only names those", () => {
   const l = line(model(card({ approval: approval({ targets: [], paid: [], hosts: ["api.example.net"] }) })), "approval");
   assert.strictEqual(l.text, "May reach 1 website, until 24 Mar 2027");
@@ -87,9 +107,9 @@ test("the dates are the host's days, never moved to the browser's zone", () => {
 test("See: the actions of each account and whether they are limited, the websites, the paid APIs with their price, and where it was approved", () => {
   assert.deepStrictEqual(model(card()).see, {
     groups: [
-      { kind: "actions", head: 'Account "sandbox" (123456789012)', items: ACTIONS, limited: true, note: "Limited to these reads" },
-      { kind: "hosts", head: "Websites", items: ["ce.us-east-1.amazonaws.com", "api.anthropic.com"], limited: null, note: "" },
-      { kind: "paid", head: "Paid APIs", items: ["Cost Explorer: $0.01 a request, up to 50 requests a run, at most $5.00 a month"], limited: null, note: "" },
+      { kind: "actions", head: 'Account "sandbox" (123456789012)', signs: { text: "Signs in as the role reader", full: "arn:aws:iam::123456789012:role/reader" }, items: ACTIONS, limited: true, note: "Limited to these reads" },
+      { kind: "hosts", head: "Websites", signs: null, items: ["ce.us-east-1.amazonaws.com", "api.anthropic.com"], limited: null, note: "" },
+      { kind: "paid", head: "Paid APIs", signs: null, items: ["Cost Explorer: $0.01 a request, up to 50 requests a run, at most $5.00 a month"], limited: null, note: "" },
     ],
     approved: "Approved 24 Dec 2026 in CuliBox",
   });
@@ -100,6 +120,74 @@ test("See: only a way of narrowing the page knows counts as limited", () => {
   assert.strictEqual(note("per_task"), "Limited to these reads");
   assert.strictEqual(note("premade_role"), "Limited to these reads");
   for (const n of ["not_narrowed", "", undefined, "something_new"]) assert.strictEqual(note(n), "Not limited to these reads", String(n));
+});
+
+// ---- who it signs in as -----------------------------------------------------------------------------------------------------------------
+
+const ROLE = (name, account) => "arn:aws:iam::" + (account || "123456789012") + ":role/" + name;
+
+test("See names who the app signs in as on each account, and the same list with another identity reads otherwise", () => {
+  const signs = (over) => M.appsSeeList(approval({ targets: [target(over)] })).groups[0].signs;
+  assert.deepStrictEqual(signs({ identity: ROLE("culibox-reader") }), { text: "Signs in as the role culibox-reader", full: ROLE("culibox-reader") });
+  assert.deepStrictEqual(signs({ identity: ROLE("team/ops/other-reader") }), { text: "Signs in as the role other-reader", full: ROLE("team/ops/other-reader") });
+  assert.deepStrictEqual(signs({ identity: "AWSReservedSSO_ReadOnly", narrowed_by: "not_narrowed" }), { text: "Signs in with the permission set ReadOnly", full: "" });
+  assert.deepStrictEqual(signs({ identity: ROLE("agentbox-app-1cost"), narrowed_by: "premade_role" }), { text: "Signs in as its own role agentbox-app-1cost, without you", full: ROLE("agentbox-app-1cost") });
+  assert.deepStrictEqual(signs({ identity: "arn:aws:iam::123456789012:user/someone" }), { text: "Signs in as arn:aws:iam::123456789012:user/someone", full: "" }, "what the page does not know is shown as it is");
+});
+
+test("an identity that is empty says so", () => {
+  for (const identity of ["", undefined, null, 7]) {
+    assert.deepStrictEqual(M.appsSeeList(approval({ targets: [target({ identity })] })).groups[0].signs, { text: "CuliBox cannot read who it signs in as", full: "" }, String(identity));
+  }
+});
+
+test("two accounts: each says its own", () => {
+  const groups = M.appsSeeList(approval({ targets: [target(), target({ connection: "prod", account: "111122223333", identity: ROLE("audit", "111122223333") })] })).groups;
+  assert.deepStrictEqual(groups.slice(0, 2).map((g) => g.head + ": " + g.signs.text), ['Account "sandbox" (123456789012): Signs in as the role reader', 'Account "prod" (111122223333): Signs in as the role audit']);
+  assert.deepStrictEqual([groups[2].signs, groups[3].signs], [null, null], "websites and paid APIs have none");
+});
+
+const as = (identity, over) => Object.assign({ account: "123456789012", identity, narrowed_by: "per_task" }, over);
+const change = (was, now, over) => Object.assign({ connection: "sandbox", approved: true, was, now }, over);
+const OWN = as(ROLE("agentbox-app-1cost"), { narrowed_by: "premade_role" });
+const SET = (name) => as("AWSReservedSSO_" + name, { narrowed_by: "not_narrowed" });
+
+test("a sign-in that changed: what it was when it was approved, and what it is now", () => {
+  for (const [name, c, want] of [
+    ["another role", change(as(ROLE("X")), as(ROLE("Y"))), "It signed in as the role X when you approved it, and signs in as the role Y now."],
+    ["another permission set", change(SET("ReadOnly"), SET("Admin")), "It signed in with the permission set ReadOnly when you approved it, and signs in with the permission set Admin now."],
+    ["its own role on", change(as(ROLE("X")), OWN), "It signed in as the role X when you approved it, and signs in as its own role agentbox-app-1cost now."],
+    ["its own role off", change(OWN, as(ROLE("X"))), "It signed in as its own role agentbox-app-1cost when you approved it, and signs in as the role X now."],
+    ["a trial", change(as(ROLE("X")), as(ROLE("Y")), { approved: false }), "It signed in as the role X before, and signs in as the role Y now."],
+    ["another account", change(as(ROLE("X")), as(ROLE("X", "111122223333"), { account: "111122223333" })),
+      "It signed in as the role X in account 123456789012 when you approved it, and signs in as the role X in account 111122223333 now."],
+    ["two roles with one short name", change(as(ROLE("a/X")), as(ROLE("b/X"))),
+      "It signed in as the role " + ROLE("a/X") + " when you approved it, and signs in as the role " + ROLE("b/X") + " now."],
+    ["no name now", change(as(ROLE("X")), as("")), "It signed in as the role X when you approved it, and signs in as someone CuliBox cannot read now."],
+    ["and not limited any more", change(as(ROLE("X")), SET("Admin")),
+      "It signed in as the role X when you approved it, and signs in with the permission set Admin now. AWS limited it to this app's reads then, and does not now."],
+    ["only the limit", change(as("AWSReservedSSO_ReadOnly"), SET("ReadOnly")), "AWS limited it to this app's reads then, and does not now."],
+  ]) assert.deepStrictEqual(M.appsSigningLines([c], false), [want], name);
+});
+
+test("two connections that changed: a line for each, with its name", () => {
+  assert.deepStrictEqual(M.appsSigningLines([change(as(ROLE("X")), as(ROLE("Y"))), change(SET("A"), SET("B"), { connection: "prod" })], true), [
+    'On "sandbox" it signed in as the role X when you approved it, and signs in as the role Y now.',
+    'On "prod" it signed in with the permission set A when you approved it, and signs in with the permission set B now.',
+  ]);
+  assert.deepStrictEqual(M.appsSigningLines(undefined, false), []);
+  assert.deepStrictEqual(M.appsSigningLines([null, "x"], false), []);
+});
+
+widths("the card of an app that waits because its sign-in changed names both; it has no See of what is not in force", (o) => {
+  const m = model(card({
+    state: "paused", paused: "need_reconfirm", state_text: "Paused: How this app signs in to AWS changed since you approved it: confirm it again", approved: false,
+    problems: [{ kind: "need_reconfirm", text: "Paused: How this app signs in to AWS changed since you approved it: confirm it again", fix: "reconfirm" }],
+    approval: approval({ state: "void" }), signing: [change(as(ROLE("X")), as(ROLE("Y")))],
+  }), o);
+  assert.strictEqual(line(m, "signing").text, "It signed in as the role X when you approved it, and signs in as the role Y now.");
+  assert.strictEqual(line(m, "approval"), null);
+  assert.strictEqual(line(model(card(), o), "signing"), null);
 });
 
 test("See: a price below a cent is said in full, never rounded away; an approval not given yet has no approved line", () => {
@@ -357,17 +445,32 @@ test("Stop: the button and the dialog's words", () => {
   assert.deepStrictEqual(M.appsOffAsk(card()), {
     title: "Stop 1cost?",
     body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",
-    notes: [], confirmLabel: "Stop",
+    notes: ["Access a run already has ends within 15 minutes."], confirmLabel: "Stop",
   });
 });
 
-test("Stop says that a running step keeps its access for hours, only for a run on a connection that is not limited", () => {
-  const LONG = "The AWS access that run already has ends by itself, within hours.";
-  const notes = (narrowed_by, over) => M.appsOffAsk(card(Object.assign({ approval: approval({ targets: [target(), target({ connection: "own", narrowed_by })] }) }, over))).notes;
-  assert.deepStrictEqual(notes("not_narrowed", RUNNING), [LONG]);
-  assert.deepStrictEqual(notes("something_new", RUNNING), [LONG], "a way of narrowing the page does not know is not called limited");
-  assert.deepStrictEqual(notes("per_task", RUNNING), []);
-  assert.deepStrictEqual(notes("not_narrowed", {}), [], "no run, nothing to warn of");
+test("Stop always says how long access a run already has can last, for each kind of connection, whether a run is going or not", () => {
+  const notes = (targets, over) => M.appsOffAsk(card(Object.assign({ approval: approval({ targets }) }, over))).notes;
+  const own = (narrowed_by) => target({ connection: "own", narrowed_by });
+  const sso = (narrowed_by) => target({ connection: "sso", identity: "AWSReservedSSO_Reader", narrowed_by });
+  const SHORT = "Access a run already has ends within 15 minutes.";
+  const LONG = 'Access a run already has on "own" is not limited, and can last for hours after this.';
+  const OTHER = "Access a run already has on the other connections ends within 15 minutes.";
+  // AWS may limit a permission set only since the last run: the record does not keep that, so the line holds for both.
+  const EITHER = (on) => "Access a run already has" + on + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.";
+  for (const over of [{}, RUNNING]) {
+    assert.deepStrictEqual(notes([target()], over), [SHORT]);
+    assert.deepStrictEqual(notes([own("premade_role")], over), [SHORT]);
+    assert.deepStrictEqual(notes([own("not_narrowed")], over), [LONG]);
+    assert.deepStrictEqual(notes([own("something_new")], over), [LONG], "a way of narrowing the page does not know is not called limited");
+    assert.deepStrictEqual(notes([target(), own("not_narrowed")], over), [LONG, OTHER]);
+    assert.deepStrictEqual(notes([sso("per_task")], over), [EITHER("")]);
+    assert.deepStrictEqual(notes([target(), sso("per_task")], over), [EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([target(), sso("per_task"), own("not_narrowed")], over), [LONG, EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([sso("not_narrowed")], over), [LONG.replace("own", "sso")]);
+    assert.deepStrictEqual(notes([target({ identity: "" })], over), [EITHER("")], "nobody is named, so it is not known to be a role");
+  }
+  assert.deepStrictEqual(notes([], {}), [], "an app with no AWS access has none to end");
 });
 
 // ---- an older server ---------------------------------------------------------------------------------------------------------------------
@@ -506,6 +609,6 @@ test("Renew refused after the app was confirmed again elsewhere: a new record wi
 test("the names are page globals, with no require", () => {
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(__dirname, "../static/appsmodel.js"), "utf8")).runInContext(ctx);
-  for (const n of ["appsHostDay", "appsSeeList", "appsTermField", "appsApprovalNotice", "appsRenewNew", "appsRenewTerm", "appsRenewView", "appsRenewBody", "appsApproveSentence",
+  for (const n of ["appsHostDay", "appsSeeList", "appsSignsLine", "appsSigningLines", "appsTermField", "appsApprovalNotice", "appsRenewNew", "appsRenewTerm", "appsRenewView", "appsRenewBody", "appsApproveSentence",
     "appsApproveBody", "appsWaitNew", "appsWaitView", "appsWaitDone", "appsWaitCancel"]) assert.strictEqual(vm.runInContext("typeof " + n, ctx), "function", n);
 });
