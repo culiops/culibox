@@ -234,7 +234,7 @@ func (b *Broker) StepRefused(id string) error {
 	case sp.unread != nil:
 		return sp.unread
 	case len(sp.unnarrowed) > 0:
-		return sp.unnarrowed[slices.Max(slices.Collect(maps.Keys(sp.unnarrowed)))]
+		return worstUnnarrowed(sp.unnarrowed)
 	}
 	return nil
 }

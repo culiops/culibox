@@ -1016,6 +1016,60 @@ func TestDeleteSaysWhatWasOpen(t *testing.T) {
 	}
 }
 
+// A no that comes while the app is deleted keeps its row. Delete writes it and
+// tries once more, and stops when that is not enough.
+func TestDeleteBesideANo(t *testing.T) {
+	for name, c := range map[string]struct {
+		nos  int
+		down bool
+		rows []string
+		left int // requests, when the app stays
+	}{
+		"one":                     {nos: 1, rows: []string{ActionDelete, ActionWriteRefused}},
+		"one more after that":     {nos: 2, rows: []string{ActionDelete, ActionWriteRefused}, left: 2},
+		"its row is not possible": {nos: 1, down: true, rows: []string{ActionDelete}, left: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newAppWriteRig(t)
+			ids := []string{w.ask(t).ID, w.ask(t).ID}
+			_, token, err := w.svc.DeleteFacts("proj", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.au.events = nil
+			if c.down {
+				w.au.failOn = ActionWriteRefused
+			}
+			said := 0
+			w.au.onRecord = func(e broker.CredEvent) { // each row leaves time for the next no
+				if said < c.nos {
+					if ok, err := w.st.RefuseWrite(ids[said], "web", "a no in culibox"); !ok || err != nil {
+						t.Error(ok, err)
+					}
+					said++
+				}
+			}
+			err = w.svc.Delete("proj", "fixture", token, "web")
+			w.wantAudit(t, c.rows...)
+			if c.left == 0 {
+				if _, gerr := w.st.GetInstance(w.in); err != nil || !errors.Is(gerr, store.ErrNotFound) {
+					t.Fatalf("Delete: %v, the app: %v", err, gerr)
+				}
+				return
+			}
+			if err == nil || len(w.writes(t)) != c.left {
+				t.Fatalf("Delete: %v, %d requests", err, len(w.writes(t)))
+			}
+			w.get(t, w.in)
+			w.au.failOn = ""
+			w.tick(t)
+			if rows := w.writeRows(); len(rows) != c.nos {
+				t.Errorf("rows %+v, want %d", rows, c.nos)
+			}
+		})
+	}
+}
+
 // Requests that cannot be read are not taken for none.
 func TestDeleteNeedsToReadTheRequests(t *testing.T) {
 	w := newAppWriteRig(t)

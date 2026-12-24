@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/awsprobe"
@@ -62,6 +64,20 @@ func (e *NarrowingError) Error() string {
 		why = "AWS does not allow CuliBox to limit the credential to the app's reads any more"
 	}
 	return fmt.Sprintf("%s (%s); it was not issued", why, e.Code)
+}
+
+// worstUnnarrowed is the one of the causes, by connection, that the person is
+// told: one that stays (Lasting) before one the next run may not meet. Of equals
+// it is the last by the name of the connection.
+func worstUnnarrowed(why map[string]error) (worst error) {
+	lasting := false
+	for _, c := range slices.Sorted(maps.Keys(why)) {
+		var ne *NarrowingError
+		if stays := errors.As(why[c], &ne) && ne.Lasting(); stays || !lasting {
+			worst, lasting = why[c], stays
+		}
+	}
+	return worst
 }
 
 // boxNotNarrowed is what the box is told when it may ask again.

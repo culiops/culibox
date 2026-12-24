@@ -415,24 +415,22 @@ func (s *Store) replaceRequest(tx *sql.Tx, p Replacement) error {
 }
 
 // moves are the states MoveRequest may bring a record to. None of them gives
-// power: a trial is approved by ApproveTrial, and a closed record stays closed.
+// power: a trial is approved by ApproveTrial, and a closed record stays closed. A
+// single-use record is not here: what closes or uses one also marks it for its
+// audit row (closeOpen, spendWrite).
 var moves = map[permission.Mode]map[permission.State][]permission.State{
 	permission.Reusable: {
 		permission.Trial:    {permission.Void, permission.Ended, permission.Stopped},
 		permission.Approved: {permission.Void, permission.Ended, permission.Stopped},
 	},
-	permission.SingleUse: {
-		permission.Waiting:  {permission.Void, permission.Ended, permission.Stopped, permission.Refused},
-		permission.Approved: {permission.Used, permission.Void, permission.Ended, permission.Stopped},
-	},
 }
 
 // MoveRequest brings the record from one state to another, only while it is
 // still in from, and reports whether it did; an unknown id is (false, nil). A
-// move that is not in moves is an error. A reusable record that becomes void
-// clears the instance's approval in the same write. at is kept as the time of
-// use of a single-use record; for every other move the audit row has the time.
-func (s *Store) MoveRequest(id string, from, to permission.State, at time.Time) (bool, error) {
+// move that is not in moves is an error. A record that becomes void clears the
+// instance's approval in the same write. The time of the move is not kept, its
+// audit row has it.
+func (s *Store) MoveRequest(id string, from, to permission.State, _ time.Time) (bool, error) {
 	var done bool
 	err := s.tx(func(tx *sql.Tx) error {
 		done = false
@@ -451,17 +449,11 @@ func (s *Store) MoveRequest(id string, from, to permission.State, at time.Time) 
 		if state != from {
 			return nil
 		}
-		used := int64(0)
-		if to == permission.Used {
-			used = toSec(at)
-		}
-		if _, err := tx.Exec(`UPDATE permission_requests SET state = ?, used_at = ? WHERE id = ?`, to, used, id); err != nil {
+		if _, err := tx.Exec(`UPDATE permission_requests SET state = ? WHERE id = ?`, to, id); err != nil {
 			return err
 		}
-		if mode == permission.Reusable {
-			if err := settleApproval(tx, instance, to, nil); err != nil {
-				return err
-			}
+		if err := settleApproval(tx, instance, to, nil); err != nil {
+			return err
 		}
 		done = true
 		return nil
@@ -746,6 +738,10 @@ func rowDue(actor, why string) string {
   '$.row_due', json_object('actor', ` + actor + `, 'why', ` + why + `))`
 }
 
+// rowIsDue is the condition of a write request with that mark.
+const rowIsDue = `mode = 'single_use' AND state NOT IN ('waiting', 'approved')
+    AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.row_due') END IS NOT NULL`
+
 // UnrecordedWrite is a write request that is closed or used and may have no
 // audit row about that.
 type UnrecordedWrite struct {
@@ -770,8 +766,7 @@ func (s *Store) UnrecordedWrites() ([]UnrecordedWrite, error) {
 	}
 	rows, err := s.db.Query(`SELECT id, project, app, instance_id, mode, state,
     COALESCE(json_extract(extra, '$.row_due.actor'), ''), COALESCE(json_extract(extra, '$.row_due.why'), '')
-  FROM permission_requests WHERE mode = 'single_use' AND state NOT IN ('waiting', 'approved')
-    AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.row_due') END IS NOT NULL ORDER BY rowid`)
+  FROM permission_requests WHERE ` + rowIsDue + ` ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
