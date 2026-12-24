@@ -134,11 +134,11 @@ The file has a variable, `only_from`. Set it to your public address ranges and t
 
 **When the apps change.** A new app, or one that asks for more reads, needs the new file: apply it in the same folder, then press *Check* and *Turn on*. Until then what the applied file does not cover is refused, and the other apps go on.
 
-**Write windows.** While apps run this way in an account, a write window on any connection of that account opens only when its write role cannot change the above. Apply the current file. For a connection with `elevate.allow_iam`, also run `terraform apply` again in [docs/aws/agent-role](aws/agent-role/README.md) with its current files.
+**Write windows.** While apps run this way in an account, a write window on any connection of that account opens only when its write role cannot change the above. The current file does that for this connection's write role. For another write role in the account, and for a connection with `elevate.allow_iam`, run `terraform apply` again in [docs/aws/agent-role](aws/agent-role/README.md) with its current files.
 
-**When something is wrong** the line reads "Runs without you: broken" and *Fix* says what to do. The apps on that connection do not run until then. They never go back to your sign-in by themselves; *Turn off* does that.
+**When something is wrong** the line reads "Runs without you: broken"; press *Fix* or *Manage* to see what to do. The apps on that connection do not run until then. They never go back to your sign-in by themselves; *Turn off* does that.
 
-**A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, `terraform apply`, then *Check* and *Turn on*.
+**A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, `terraform apply`, then *Check* and *Turn on*. Until then the apps need your AWS sign-in.
 
 **Removing it all.**
 
