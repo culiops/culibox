@@ -86,6 +86,111 @@ func TrustKept(docs []string, need TrustNeed) (missing []string, err error) {
 	return closest, nil
 }
 
+// TrustPolicies are the ARNs of the managed policies on a write role that keep
+// the trust, each on its own, in the order given. With none, missing is what
+// the closest one lacks, and err names a policy that could have been one but
+// cannot be read. An inline policy (no ARN) never counts.
+func TrustPolicies(policies []awsprobe.RolePolicy, partition, account string) (good, missing []string, err error) {
+	need := TrustNeed{Partition: partition, Account: account}
+	if missing, err = TrustKept(nil, need); err != nil {
+		return nil, missing, err
+	}
+	for _, p := range policies {
+		if !strings.HasPrefix(p.ARN, need.arn()+"policy/agentbox-") {
+			continue
+		}
+		need.PolicyARN = p.ARN
+		m, readErr := TrustKept([]string{p.Doc}, need)
+		if readErr != nil {
+			err = fmt.Errorf("%s: %w", p.ARN, readErr)
+			continue
+		}
+		if len(m) == 0 {
+			good = append(good, p.ARN)
+		} else if len(m) < len(missing) {
+			missing = m
+		}
+	}
+	if len(good) > 0 {
+		return good, nil, nil
+	}
+	return nil, missing, err
+}
+
+// BoundaryRequired narrows good, the policies that keep the trust on a write
+// role (TrustPolicies), to those that also make every role and user a window
+// creates carry the boundary, and keep it there. Where a window may change IAM
+// only these count, because the same policy has to do both: a rule in another
+// one could be taken off the write role. With none left, missing is what they
+// lack, and err names one that cannot be read.
+func BoundaryRequired(policies []awsprobe.RolePolicy, good []string, boundaryARN string) (left, missing []string, err error) {
+	missing = boundaryRulesMissing(awsprobe.DenySet{}, boundaryARN)
+	for _, p := range policies {
+		if p.ARN == "" || !slices.Contains(good, p.ARN) {
+			continue
+		}
+		ds, readErr := awsprobe.DenyStatements([]string{p.Doc})
+		if readErr != nil {
+			err = fmt.Errorf("%s: %w", p.ARN, readErr)
+			continue
+		}
+		if m := boundaryRulesMissing(ds, boundaryARN); len(m) == 0 {
+			left = append(left, p.ARN)
+		} else if len(m) < len(missing) {
+			missing = m
+		}
+	}
+	if len(left) > 0 {
+		return left, nil, nil
+	}
+	return nil, missing, err
+}
+
+// BoundaryKept reports what a workload that carries the boundary could still
+// change: nothing missing means the trust is kept from it too. good are the
+// policies that keep it on a write role (TrustPolicies, and BoundaryRequired
+// where a window may change IAM). The boundary has to keep one of them attached;
+// the template names the guardrail and no other. It has to keep itself as well,
+// on the workload and on every role the workload makes. And it must be named
+// agentbox-*, or a window could rewrite it.
+func BoundaryKept(boundary awsprobe.RolePolicy, good []string, partition, account string) (missing []string, err error) {
+	need := TrustNeed{Partition: partition, Account: account}
+	if missing, err = TrustKept(nil, need); err != nil {
+		return missing, err
+	}
+	if !strings.HasPrefix(boundary.ARN, need.arn()+"policy/agentbox-") {
+		return append(missing, "a boundary named agentbox-*"), nil
+	}
+	ds, err := awsprobe.DenyStatements([]string{boundary.Doc})
+	if err != nil {
+		return missing, fmt.Errorf("%s: %w", boundary.ARN, err)
+	}
+	for _, arn := range good {
+		need.PolicyARN = arn
+		if m := trustMissing(ds, need); len(m) < len(missing) {
+			missing = m
+		}
+	}
+	return append(missing, boundaryRulesMissing(ds, boundary.ARN)...), nil
+}
+
+// boundaryRulesMissing names what ds lacks to keep the boundary on every role and
+// user: nobody takes it off, and none is made without it or given another.
+func boundaryRulesMissing(ds awsprobe.DenySet, boundaryARN string) []string {
+	var out []string
+	for _, a := range []string{"iam:DeleteRolePermissionsBoundary", "iam:DeleteUserPermissionsBoundary"} {
+		if !ds.Denies(a) {
+			out = append(out, a+" on *")
+		}
+	}
+	for _, a := range []string{"iam:CreateRole", "iam:CreateUser", "iam:PutRolePermissionsBoundary", "iam:PutUserPermissionsBoundary"} {
+		if !ds.DeniesWithoutBoundary(a, boundaryARN) {
+			out = append(out, a+" without the boundary "+boundaryARN)
+		}
+	}
+	return out
+}
+
 // trustMissing names every deny that ds does not provably hold.
 func trustMissing(ds awsprobe.DenySet, need TrustNeed) []string {
 	var out []string
