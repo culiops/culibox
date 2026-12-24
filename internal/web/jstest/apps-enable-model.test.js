@@ -448,6 +448,8 @@ test("turned on: the trial started, waits for a sign-in in the card, or did not 
   assert.strictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "failed" } }, 2).err, "It is on, but its trial did not start");
   // No trial was asked for (an older server, or the approval was kept).
   assert.deepStrictEqual(M.appsEnResult(st, { app: {} }, 2), { started: false, wait: null, err: "" });
+  // The same press sent twice: the app is on from the first one, and nothing went wrong.
+  assert.deepStrictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "already_on", error: "words" } }, 2), { started: false, wait: null, err: "" });
 });
 
 // ---- settings ----------------------------------------------------------------------------------------------------------------------------

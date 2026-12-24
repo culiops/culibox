@@ -721,6 +721,36 @@ test("no Approve for a run the card is not waiting on", async () => {
   assert.ok(!btn(t.body, "Approve this trial"));
 });
 
+test("approving here says until when, and posts the digest of the card on screen", async () => {
+  const approval = { id: "a", state: "trial", term: "until_stopped", ends: "", renew: false, power_digest: "pd-1", targets: [], hosts: [], paid: [] };
+  const card = CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1", approval });
+  const t = await openDetail({ card });
+  assert.ok(byCls(t.body, "apprun-approve")[0].textContent.includes("Approving lets it run on its schedule and with Run now until you stop it."));
+  btn(t.body, "Approve this trial").click();
+  assert.strictEqual(btn(t.body, "Approving…").disabled, true);
+  await tick();
+  assert.deepStrictEqual(JSON.parse(t.box.posts[0].opt.body), { run: "fedcba9876543210", needs_hash: "h1", power_digest: "pd-1" });
+});
+
+test("no Approve here either while the card has a problem to fix first", async () => {
+  const t = await openDetail({ card: CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1", problems: [{ kind: "egress", text: "x", fix: "add_host", host: "h.example" }] }) });
+  assert.ok(!btn(t.body, "Approve this trial"));
+});
+
+test("an approval that ended is said above the report, with Renew; once renewed the card is read again", async () => {
+  const card = CARD({ state: "ended", needs_hash: "h1", approval: { id: "a", state: "ended", term: "90d", ends: "2026-12-20T07:00:00+07:00", renew: true, power_digest: "pd-1", targets: [], hosts: [], paid: [] } });
+  const asked = [];
+  const t = await openDetail({ card, pfappRenewButton: (c, a, done) => { asked.push([c.app, a.label, done]); const b = new Node("button", {}); b.append(a.label); return b; } });
+  const kids = t.body.children.map((n) => n.className);
+  const at = kids.findIndex((c) => /apprun-notice/.test(c));
+  assert.ok(t.body.children[at].textContent.startsWith("The approval ended on 20 Dec 2026, so it does not run. Renew"));
+  assert.ok(at >= 0 && at < kids.findIndex((c) => /apprun-report/.test(c)), kids.join(" | "));
+  const n = t.box.gets.filter(([p]) => p === P).length;
+  asked[asked.length - 1][2]();
+  await tick();
+  assert.strictEqual(t.box.gets.filter(([p]) => p === P).length, n + 1);
+});
+
 test("Back to the app: the desktop opens the project's Apps block; the phone closes the run page", async () => {
   let t = await openRuns();
   t.els["apprun-back"].click();

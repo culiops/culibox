@@ -224,6 +224,19 @@ test("an approval that starts in the future: the server's words with Renew, no R
   assert.strictEqual(plain.stateText, "Waiting for your trial and approval");
 });
 
+test("an approval that starts in the future on a held card: the same words and Renew; another hold keeps its own words and no Renew", () => {
+  const CLOCK = "The approval starts in the future, so this computer's clock may be wrong: check the date";
+  const m = model(card({ state: "held", state_text: CLOCK, approved: false, approval: approval({ renew: true }) }));
+  assert.deepStrictEqual(said(m).filter((x) => x === CLOCK), [CLOCK], "once");
+  assert.strictEqual(line(m, "future").button.id, "renew");
+  assert.strictEqual(line(m, "approval"), null);
+  assert.deepStrictEqual(m.actions, []);
+  const unknown = "How this connection signs in could not be read";
+  const other = model(card({ state: "held", state_text: unknown, approved: false, approval: approval({ renew: false }) }));
+  assert.strictEqual(other.stateText, unknown);
+  assert.strictEqual(line(other, "future"), null);
+});
+
 test("a paused card offers no Renew, whatever the server says of the renewal", () => {
   for (const c of [due({ state: "paused", paused: "budget_ceiling", state_text: "Paused" }), due({ state: "paused", state_text: "Paused" }), ended({ paused: "need_reconfirm" })]) {
     assert.ok(!model(c).lines.some((l) => l.button && l.button.id === "renew"));

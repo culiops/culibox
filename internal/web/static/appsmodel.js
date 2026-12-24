@@ -256,7 +256,8 @@ function appsApprovalNotice(card, o) {
     const off = appsRunning(c);
     button = { id: "renew", label: "Renew", off, why: off ? APPS_RENEW_RUNNING_WHY : "" };
   }
-  if (c.state === "trial" && a.renew === true && server) return { kind: "future", text: server, button };
+  // A card held for another reason has a problem of its own, or no renewal.
+  if ((c.state === "held" || c.state === "trial") && a.renew === true && server) return { kind: "future", text: server, button };
   if (c.state === "ended") {
     const past = day !== "" && a.state === "ended" && Date.parse(a.ends) <= now;
     const own = past ? "The approval ended on " + day + ", so it does not run." : "";
@@ -274,7 +275,19 @@ function appsRenewNew(card, o) {
   const n = appsApprovalNotice(card, o);
   if (!n || !n.button || n.button.off) return null;
   const a = appsApproval(card);
-  return { project: appsStr(card.project), app: appsStr(card.app), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest, term: APPS_TERMS[0].value };
+  return { project: appsStr(card.project), app: appsStr(card.app), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest, term: APPS_TERMS[0].value, posting: false, err: "", gone: false };
+}
+
+// appsRenewAgain: the renewal was refused with `msg`, and this is the card as it is now: the dialog shows its list, and keeps the choice and the
+// words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing.
+function appsRenewAgain(st, card, msg, o) {
+  st.posting = false;
+  st.err = appsStr(msg);
+  if (!card) return st;
+  const now = appsRenewNew(card, o);
+  if (now) return Object.assign(now, { term: st.term, err: st.err });
+  st.gone = true;
+  return st;
 }
 
 function appsRenewTerm(st, term) {
@@ -282,7 +295,7 @@ function appsRenewTerm(st, term) {
 }
 
 function appsRenewView(st) {
-  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: "Renew" };
+  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: st.posting ? "Renewing…" : "Renew", ready: !st.posting && !st.gone, err: st.err };
 }
 
 // appsRenewBody: what POST …/renew is sent.
@@ -581,7 +594,7 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody,
+    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody,
     appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };

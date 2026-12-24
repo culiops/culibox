@@ -178,6 +178,8 @@ function appsEnConfirmBody(st, params) {
 function appsEnResult(st, reply, gen) {
   const t = reply && typeof reply === "object" && reply.trial && typeof reply.trial === "object" ? reply.trial : null;
   if (!t || t.started === true) return { started: !!t, wait: null, err: "" };
+  // The same press sent twice: the app is on from the first one, and its card says how it is.
+  if (t.code === "already_on") return { started: false, wait: null, err: "" };
   const wait = appsWaitNew({ op: "trial", project: st.project, app: st.app, gen, reply: t });
   return { started: false, wait, err: wait ? "" : appsEnCap(appsEnStr(t.error)) || APPS_EN_NO_TRIAL };
 }
