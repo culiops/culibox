@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,8 +42,9 @@ var (
 )
 
 // Proposal is what a runner would do for a request: the power it needs, the
-// change it planned with the prints of it, and the words for the person.
-// Bound.Prints.Summary is the print of Summary.
+// change it planned with the prints of it, and the words for the person. The
+// core checks two of the prints: Summary is of Proposal.Summary, and Policy is
+// of PolicyContent(Power), so nobody approves another power than the one given.
 type Proposal struct {
 	Power   Power
 	Bound   Binding
@@ -49,7 +53,9 @@ type Proposal struct {
 
 // Decision is what a person decided, as the place where they did brings it.
 // Prints and Commit are of what they were shown. The place itself is not in
-// it: the core knows which one brought it.
+// it. At is the person's own time there, never ahead of the clock of this
+// machine: a place whose clock runs ahead must not pass on such a time, since a
+// decision from the future is refused. A no needs only RequestID and By.
 type Decision struct {
 	RequestID string
 	Approve   bool
@@ -62,10 +68,18 @@ type Decision struct {
 // Slip is the right to carry out one approved request. Redeem compares the
 // prints of what is about to be done with the approved ones, marks the request
 // used and only then gives the grant. It works once, and only during the Apply
-// it was handed to.
+// it was handed to; the grant ends with that Apply too, or as soon as the run is
+// cancelled.
+//
+// Used says that the power was given. It does not say whether the change was
+// finished, or made at all.
 type Slip interface {
 	Redeem(ctx context.Context, live Fingerprints) (WriteGrant, error)
 }
+
+// Printer makes the prints of a request (Print) with the core's key. It is all a
+// runner or a place gets of the core: neither the key nor the service.
+type Printer func(requestID, kind string, content []byte) (string, error)
 
 // Runner carries out changes with one tool. The request it gets never has the
 // approved prints: a runner works out its own, from what it is about to do and
@@ -74,14 +88,22 @@ type Runner interface {
 	Name() string
 	// Propose works out what the change would do. It changes nothing.
 	Propose(ctx context.Context, r Request) (Proposal, error)
-	// Apply carries the change out, with the power s gives and no other.
+	// Apply carries the change out, with the power s gives and no other. Right
+	// before Redeem it checks that the change is still at the commit of r: the
+	// place was asked when the person decided, which may be a day ago.
 	Apply(ctx context.Context, r Request, s Slip) error
-	// Stop ends the Apply of the request with this id.
+	// Stop ends the Apply of the request with this id. The core does not call
+	// it, also not when the app is turned off: whether a change may be
+	// interrupted half way is for the first app that makes one to decide.
 	Stop(ctx context.Context, id string) error
 }
 
-// Place is where a person decides. Check says whether this decision of theirs
-// may count for r: who may decide there, and whatever else that place knows.
+// Place is where a person decides. Check says whether a yes of theirs may count
+// for r: who may decide there, and whatever else that place knows. It is asked
+// once, when the decision arrives, and not again before the change is made.
+//
+// It is not asked about a no, which always counts: a place brings one only from
+// somebody who may decide there.
 type Place interface {
 	Name() string
 	Check(d Decision, r Request) error
@@ -110,6 +132,33 @@ func Print(key []byte, requestID, kind string, content []byte) string {
 		h.Write(part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// PolicyContent is what the policy's print is of: all of the power, with the
+// regions, which Digest leaves out. The order in p does not matter.
+func PolicyContent(p Power) []byte {
+	regions := make([][2]string, 0, len(p.Targets))
+	for _, t := range p.Targets {
+		regions = append(regions, [2]string{t.Connection, t.Region})
+	}
+	slices.SortFunc(regions, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+	out := []byte(p.Digest())
+	for _, r := range slices.Compact(regions) {
+		out = strconv.AppendQuote(append(out, '\n'), r[0])
+		out = strconv.AppendQuote(append(out, ' '), r[1])
+	}
+	return out
+}
+
+// PowerPrinted is nil when the power of r is the one its policy's print is of.
+func (r Request) PowerPrinted(key []byte) error {
+	if r.Bound == nil || !isPrint(r.Bound.Prints.Policy) {
+		return fmt.Errorf("%w: the print of its power is missing or malformed", ErrBadBinding)
+	}
+	if !hmac.Equal([]byte(r.Bound.Prints.Policy), []byte(Print(key, r.ID, PrintPolicy, PolicyContent(r.Power)))) {
+		return fmt.Errorf("%w: its power is not the one the policy's print is of", ErrOtherPlan)
+	}
+	return nil
 }
 
 // Valid reports whether every print is one that Print makes.
@@ -167,10 +216,12 @@ func (b Binding) SameChange(other Binding) error {
 	return nil
 }
 
-// Fits is nil when d is a decision of a named person about exactly r, made
-// after r was asked and not after now. It does not look at the state of r.
+// Fits is nil when d is the yes of a named person to exactly r, given after r
+// was asked and not after now. It does not look at the state of r.
 func (d Decision) Fits(r Request, now time.Time) error {
 	switch {
+	case !d.Approve:
+		return fmt.Errorf("%w: it is a no", ErrBadDecision)
 	case r.Bound == nil:
 		return fmt.Errorf("%w: the request is bound to nothing", ErrBadBinding)
 	case d.RequestID != r.ID:
@@ -216,14 +267,15 @@ func (r Request) Redeemable(now time.Time) error {
 	case !now.Before(r.EndsAt):
 		return ErrEnded
 	}
-	return nil
+	return r.Bound.Named()
 }
 
 // WriteGrant is write power that was given: the only thing a call that makes a
 // write credential accepts. Nothing can be read from it; the mint that made it
-// opens it.
+// opens it, as long as the run it was made for goes on.
 type WriteGrant struct {
 	mint      *Mint
+	run       context.Context // not for passing on: its end is the end of the grant and of every copy
 	requestID string
 	power     Power
 }
@@ -235,14 +287,16 @@ type Mint struct{ _ byte } // not empty: two empty ones could share an address
 // NewMint is a mint no other one shares grants with.
 func NewMint() *Mint { return new(Mint) }
 
-// Grant is the power of the request with this id.
-func (m *Mint) Grant(requestID string, p Power) WriteGrant {
-	return WriteGrant{mint: m, requestID: requestID, power: p}
+// Grant is the power of the request with this id, until run ends.
+func (m *Mint) Grant(run context.Context, requestID string, p Power) WriteGrant {
+	return WriteGrant{mint: m, run: run, requestID: requestID, power: p}
 }
 
-// Open gives what g grants, and ok false for a grant this mint did not make.
+// Open gives what g grants, and ok false for a grant this mint did not make or
+// whose run is over. Whoever makes a credential asks it each time, and gives the
+// credential an end of its own: one that is out cannot be called back.
 func (m *Mint) Open(g WriteGrant) (requestID string, p Power, ok bool) {
-	if m == nil || g.mint != m {
+	if m == nil || g.mint != m || g.run.Err() != nil {
 		return "", Power{}, false
 	}
 	return g.requestID, g.power, true

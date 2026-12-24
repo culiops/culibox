@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -33,6 +35,7 @@ const (
 	ActionWriteRefused  = "app_write_refused" // the person said no
 	ActionWriteUsed     = "app_write_used"    // the power was given to the runner
 	ActionWriteVoid     = "app_write_void"
+	ActionWriteEnded    = "app_write_ended" // approved, and not used within its day
 )
 
 var (
@@ -142,7 +145,8 @@ func (s *Service) recordWrite(action string, r permission.Request, actor, more s
 // AskWrite asks for one change of an app: its runner works out what change b
 // would do, and that plan then waits for a decision. b says which change it is;
 // prints in it are ignored, they come from the runner. The runner's proposal
-// must be for that same change, its summary the one it made the print of.
+// must be for that same change, and the prints of its summary and its power must
+// be of the summary and the power it proposes.
 func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string, b permission.Binding) (permission.Request, error) {
 	none := permission.Request{}
 	in, err := s.cfg.Store.GetInstance(instanceID)
@@ -175,7 +179,11 @@ func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string,
 	if err := b.SameChange(p.Bound); err != nil {
 		return none, err
 	}
-	summary, err := s.Print(id, permission.PrintSummary, []byte(p.Summary))
+	key, err := writeKey(s.cfg.DataDir)
+	if err != nil {
+		return none, err
+	}
+	summary, err := printWith(key, id, permission.PrintSummary, []byte(p.Summary))
 	if err != nil {
 		return none, err
 	}
@@ -183,7 +191,7 @@ func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string,
 		return none, fmt.Errorf("%w: the summary is not the one its print is of", permission.ErrBadBinding)
 	}
 	r.Power, r.Bound = p.Power, &p.Bound
-	err = s.cfg.Store.InsertWrite(r, func() error {
+	err = s.cfg.Store.InsertWrite(key, r, func() error {
 		return s.recordWrite(ActionWriteAsked, r, systemActor, "commit "+b.Commit+" · planned by "+run.Name()+" · "+task)
 	})
 	if errors.Is(err, store.ErrNotFound) { // turned off and deleted meanwhile
@@ -195,13 +203,23 @@ func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string,
 	return s.cfg.Store.GetRequest(id)
 }
 
-// DecideWrite takes a person's decision, brought by the place with this name. A
-// yes lets the change be made once, within a day of it. Which place it was is
-// what the caller is registered as, never what the decision says.
+// DecideWrite takes a person's decision. place is the word of the caller, and
+// nothing here can prove it: only the code of a place, which knows who the person
+// is, may call this, and never a runner or an app.
+//
+// A yes lets the change be made once, within a day of it. A no needs only a
+// place that counts and a name: it refuses a request that waits and voids one
+// that is approved and not used, whatever else it says.
 func (s *Service) DecideWrite(place string, d permission.Decision) error {
 	p, err := s.place(place)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(d.By) == "" {
+		return fmt.Errorf("%w: it does not say who decided", permission.ErrBadDecision)
+	}
+	if !d.Approve {
+		return s.refuseWrite(place, d)
 	}
 	r, err := s.cfg.Store.GetRequest(d.RequestID)
 	if err != nil {
@@ -217,31 +235,48 @@ func (s *Service) DecideWrite(place string, d permission.Decision) error {
 	if err := p.Check(d, r); err != nil {
 		return fmt.Errorf("%s does not accept this decision: %w", place, err)
 	}
-	r, err = s.cfg.Store.DecideWrite(d, place, func(r permission.Request) error {
+	key, err := writeKey(s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	_, err = s.cfg.Store.ApproveWrite(key, d, place, func(r permission.Request) error {
 		return s.recordWrite(ActionWriteApproved, r, d.By, "commit "+r.Bound.Commit+" · in "+place+" · once, within a day")
 	})
+	return writeErr(err)
+}
+
+func (s *Service) refuseWrite(place string, d permission.Decision) error {
+	closed, err := s.cfg.Store.RefuseWrite(d.RequestID)
 	if err != nil {
 		return writeErr(err)
 	}
-	if r.State == permission.Refused {
-		return s.recordClosed(ActionWriteRefused, r, d.By, "in "+place)
+	if len(closed) == 0 {
+		return ErrWriteDecided
 	}
-	return nil
+	return s.recordClosed(closed[0], d.By, "a no in "+place)
 }
 
 // RunWrite has the app's runner carry out an approved change. It returns when
 // the runner does. An error does not say that nothing changed: once the runner
 // had the power, the request is used, also when the change failed half way.
+//
+// It does not ask who starts the change and does not record it: the audit rows
+// name who approved it. A caller with a person at the button writes that row.
 func (s *Service) RunWrite(ctx context.Context, requestID string) error {
-	r, err := s.cfg.Store.WriteReady(requestID)
+	key, err := writeKey(s.cfg.DataDir)
 	if err != nil {
-		return writeErr(err)
+		return err
+	}
+	r, err := s.cfg.Store.WriteReady(key, requestID)
+	if err != nil {
+		return s.closedErr(r, err)
 	}
 	run, err := s.runner(r.App)
 	if err != nil {
 		return err
 	}
-	sl := &slip{s: s, id: r.ID}
+	ctx, cancel := context.WithCancel(ctx)
+	sl := &slip{s: s, id: r.ID, run: ctx, cancel: cancel}
 	defer sl.end() // also when the runner panics
 	if err := run.Apply(ctx, forRunner(r), sl); err != nil {
 		return fmt.Errorf("apps: %s did not finish the change: %w", run.Name(), err)
@@ -252,20 +287,36 @@ func (s *Service) RunWrite(ctx context.Context, requestID string) error {
 	return nil
 }
 
+// closedErr is the words for err, with the audit row of r when the store closed
+// it for that reason.
+func (s *Service) closedErr(r permission.Request, err error) error {
+	err = writeErr(err)
+	if r.State == permission.Void || r.State == permission.Ended {
+		return errors.Join(err, s.recordClosed(r, systemActor, err.Error()))
+	}
+	return err
+}
+
 // slip is the permission.Slip of one RunWrite.
 type slip struct {
 	s  *Service
 	id string
+	// run is the context of this RunWrite. It ends with the Apply or when the
+	// caller cancels, and the slip and its grant end with it, whatever context
+	// the runner has.
+	run    context.Context
+	cancel context.CancelFunc
 
 	mu         sync.Mutex
 	over, used bool
 }
 
-// end makes the slip worthless and reports whether it was used.
+// end makes the slip and its grant worthless and reports whether it was used.
 func (p *slip) end() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.over = true
+	p.cancel()
 	return p.used
 }
 
@@ -276,21 +327,21 @@ func (p *slip) Redeem(ctx context.Context, live permission.Fingerprints) (permis
 	if p.over {
 		return none, ErrSlipOver
 	}
-	if err := ctx.Err(); err != nil {
+	if err := cmp.Or(p.run.Err(), ctx.Err()); err != nil {
 		return none, err
 	}
-	r, err := p.s.cfg.Store.RedeemWrite(p.id, live, func(r permission.Request) error {
+	key, err := writeKey(p.s.cfg.DataDir)
+	if err != nil {
+		return none, err
+	}
+	r, err := p.s.cfg.Store.RedeemWrite(key, p.id, live, func(r permission.Request) error {
 		return p.s.recordWrite(ActionWriteUsed, r, systemActor, "commit "+r.Bound.Commit+" · approved by "+r.ApprovedBy)
 	})
 	if err != nil {
-		err = writeErr(err)
-		if r.State == permission.Void {
-			err = errors.Join(err, p.s.recordClosed(ActionWriteVoid, r, systemActor, err.Error()))
-		}
-		return none, err
+		return none, p.s.closedErr(r, err)
 	}
 	p.used = true
-	return p.s.writeCore().mint.Grant(r.ID, r.Power), nil
+	return p.s.writeCore().mint.Grant(p.run, r.ID, r.Power), nil
 }
 
 // VoidWrite takes back a request that waits or is approved and not used; why is
@@ -319,14 +370,22 @@ func (s *Service) voidWrites(instanceID, why string) error {
 func (s *Service) recordVoided(voided []permission.Request, why string) error {
 	var errs []error
 	for _, r := range voided {
-		errs = append(errs, s.recordClosed(ActionWriteVoid, r, systemActor, why))
+		errs = append(errs, s.recordClosed(r, systemActor, why))
 	}
 	return errors.Join(errs...)
 }
 
-// recordClosed writes the row of a request that was closed. Closing one never
-// waits for its row, so a row that cannot be written is only told.
-func (s *Service) recordClosed(action string, r permission.Request, actor, why string) error {
+var closedActions = map[permission.State]string{
+	permission.Refused: ActionWriteRefused,
+	permission.Void:    ActionWriteVoid,
+	permission.Ended:   ActionWriteEnded,
+}
+
+// recordClosed writes the row of a request that was closed in the state r says.
+// Closing one never waits for its row, so a row that cannot be written is only
+// told.
+func (s *Service) recordClosed(r permission.Request, actor, why string) error {
+	action := closedActions[r.State]
 	if err := s.recordWrite(action, r, actor, why); err != nil {
 		log.Printf("apps: %s of request %s has no audit row: %v", action, r.ID, err)
 		return fmt.Errorf("the request %s was closed, but the audit row could not be written: %w", r.ID, err)
@@ -334,13 +393,20 @@ func (s *Service) recordClosed(action string, r permission.Request, actor, why s
 	return nil
 }
 
-// Print is the print of one part of a request (permission.Print), for runners
-// and places. They get prints from here and never see the key.
-func (s *Service) Print(requestID, kind string, content []byte) (string, error) {
-	key, err := writeKey(s.cfg.DataDir)
-	if err != nil {
-		return "", err
+// Printer makes the prints of requests with the key. A runner or a place gets
+// this function and never the Service, which can decide and carry out.
+func (s *Service) Printer() permission.Printer {
+	dir := s.cfg.DataDir
+	return func(requestID, kind string, content []byte) (string, error) {
+		key, err := writeKey(dir)
+		if err != nil {
+			return "", err
+		}
+		return printWith(key, requestID, kind, content)
 	}
+}
+
+func printWith(key []byte, requestID, kind string, content []byte) (string, error) {
 	p := permission.Print(key, requestID, kind, content)
 	if p == "" {
 		return "", fmt.Errorf("%w: there is no %s to make a print of", permission.ErrBadBinding, kind)

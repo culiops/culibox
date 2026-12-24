@@ -32,6 +32,9 @@ var (
 	// ErrRequestChanged: the record or the approval is not what the caller
 	// saw any more, so nothing was written. Read it again.
 	ErrRequestChanged = errors.New("apps store: the approval changed in the meantime")
+	// ErrOtherNeeds: a write request was asked for while the app was confirmed
+	// for other needs than now.
+	ErrOtherNeeds = errors.New("the app was confirmed for something else since this change was asked for")
 )
 
 const requestCols = `id, instance_id, project, app, mode, state, term, needs_hash, trial_run, power, bound_to, task, reason,
@@ -559,7 +562,13 @@ func requestConflict(msg string) bool {
 // record, where a function takes one, writes the audit row. It runs as the last
 // step of the write: when it fails nothing changes, and what is refused never
 // gets there. Should the commit fail after it, there is a row too many and
-// nothing was given. It must not write to this store.
+// nothing was given. It must not write to this store. key is the key of the
+// prints (permission.Print).
+//
+// A limit: an earlier CuliBox knows no write requests. When one of them turns
+// the app off and on again between the approval and its use, no column of the
+// instance tells, and the approval is still good, for at most the 24 hours it
+// had. No released CuliBox has an app that makes changes.
 
 // durableTx is tx for what must still be so after a power cut: the commit is on
 // disk when it returns. The store's other writes may lose the last ones then,
@@ -602,23 +611,29 @@ func getWrite(q querier, id string) (permission.Request, error) {
 	return oneRequest(q.QueryRow(`SELECT `+requestCols+` FROM permission_requests WHERE id = ? AND mode = 'single_use'`, id))
 }
 
-// runnable is ErrNotRunnable while the instance is off or paused, for any reason.
-func runnable(q querier, instanceID string) error {
-	in, err := getInstance(q, instanceID)
+// appAllows is nil while the instance of r is on, not paused for any reason
+// (ErrNotRunnable), and confirmed for the needs r was asked under
+// (ErrOtherNeeds).
+func appAllows(q querier, r permission.Request) error {
+	in, err := getInstance(q, r.InstanceID)
 	if err != nil {
 		return err
 	}
 	if !in.Enabled || in.Paused != "" {
 		return ErrNotRunnable
 	}
+	if r.NeedsHash == "" || r.NeedsHash != in.NeedsHash {
+		return ErrOtherNeeds
+	}
 	return nil
 }
 
 // InsertWrite adds r, a request for one change that waits for a decision. It
-// names the change with valid prints, and has no term, dates or approver: the
-// store sets the time it was asked, and only DecideWrite the rest.
-// ErrNotRunnable while its instance is off or paused.
-func (s *Store) InsertWrite(r permission.Request, record func() error) error {
+// names the change with valid prints, one of them of its power, and has no term,
+// dates or approver: the store sets the time it was asked, and only ApproveWrite
+// the rest. ErrNotRunnable while its instance is off or paused, ErrOtherNeeds
+// when that is confirmed for other needs than r says.
+func (s *Store) InsertWrite(key []byte, r permission.Request, record func() error) error {
 	switch {
 	case r.ID == "" || r.Mode != permission.SingleUse || r.State != permission.Waiting:
 		return errors.New("apps store: a write request starts waiting, with an id, and is used once")
@@ -634,6 +649,9 @@ func (s *Store) InsertWrite(r permission.Request, record func() error) error {
 	if err := r.Bound.Matches(r.Bound.Prints); err != nil {
 		return err
 	}
+	if err := r.PowerPrinted(key); err != nil {
+		return err
+	}
 	// A power that does not even cover itself names something unknown.
 	if ok, why := permission.Covers(r.Power, r.Power); !ok {
 		return fmt.Errorf("apps store: the power of the write request could never be given: %s", why)
@@ -646,7 +664,7 @@ func (s *Store) InsertWrite(r permission.Request, record func() error) error {
 		if r.Project != in.Project || r.App != in.App {
 			return errors.New("apps store: the write request is for another app")
 		}
-		if err := runnable(tx, in.ID); err != nil {
+		if err := appAllows(tx, r); err != nil {
 			return err
 		}
 		r.CreatedAt = s.now()
@@ -657,14 +675,12 @@ func (s *Store) InsertWrite(r permission.Request, record func() error) error {
 	}))
 }
 
-// DecideWrite stores a person's decision about a request that waits
-// (ErrRequestChanged when it does not any more), made at the place where. The
-// decision must be about exactly that change and dated between the request and
-// now. A yes is good for one use within a day of it, needs the instance on and
-// not paused (ErrNotRunnable), and is stored only with its audit row; for a no
-// record is not called, the caller writes that row after it. It returns the
-// record as it is now.
-func (s *Store) DecideWrite(d permission.Decision, where string, record func(permission.Request) error) (permission.Request, error) {
+// ApproveWrite stores the yes d to a request that waits (ErrRequestChanged when
+// it does not any more), given at the place where. It must be about exactly that
+// change and dated between the request and now. It is good for one use within a
+// day of it, and is stored only with its audit row, while the instance is as
+// InsertWrite wants it and the power is the one that was asked for.
+func (s *Store) ApproveWrite(key []byte, d permission.Decision, where string, record func(permission.Request) error) (permission.Request, error) {
 	var out permission.Request
 	err := s.durableTx(func(tx *sql.Tx) error {
 		r, err := getWrite(tx, d.RequestID)
@@ -678,13 +694,10 @@ func (s *Store) DecideWrite(d permission.Decision, where string, record func(per
 		if err := d.Fits(r, now); err != nil {
 			return err
 		}
-		if !d.Approve {
-			r.State = permission.Refused
-			out = r
-			_, err := tx.Exec(`UPDATE permission_requests SET state = ? WHERE id = ?`, r.State, r.ID)
+		if err := r.PowerPrinted(key); err != nil {
 			return err
 		}
-		if err := runnable(tx, r.InstanceID); err != nil {
+		if err := appAllows(tx, r); err != nil {
 			return err
 		}
 		// In whole seconds, as they are stored.
@@ -710,30 +723,28 @@ func (s *Store) DecideWrite(d permission.Decision, where string, record func(per
 
 // WriteReady is the write request with this id when it could be carried out
 // now, or why it could not. It promises nothing for later: RedeemWrite asks
-// everything again.
-func (s *Store) WriteReady(id string) (permission.Request, error) {
-	r, err := getWrite(s.db, id)
-	if err != nil {
-		return permission.Request{}, err
-	}
-	if err := r.Redeemable(s.now()); err != nil {
-		return permission.Request{}, err
-	}
-	if err := runnable(s.db, r.InstanceID); err != nil {
-		return permission.Request{}, err
-	}
-	return r, nil
+// everything again. It closes a request as RedeemWrite does.
+func (s *Store) WriteReady(key []byte, id string) (permission.Request, error) {
+	return s.spendWrite(key, id, nil, nil)
 }
 
 // RedeemWrite spends the one use of an approved write request. In one write it
-// reads the state, the dates, the instance and the prints, compares them with
-// live, the prints of what is about to be done, and marks the request used. Only
-// a nil error gives the request back with its power.
+// reads the state, the dates, the instance, the power and the prints, compares
+// the prints with live, those of what is about to be done, and marks the request
+// used. Only a nil error gives the request back with its power.
 //
-// When the instance is off or paused, or live is another plan, the request
-// becomes void: it returns that error and the record in state void, without a
-// power, and the caller writes the audit row of that.
-func (s *Store) RedeemWrite(id string, live permission.Fingerprints, record func(permission.Request) error) (permission.Request, error) {
+// A request that can never be good again is closed at once, or it would come
+// back when the clock is set back or the app turned on again: ended when its
+// time is over, void when the instance is off, paused or confirmed for other
+// needs, and when the power or live is not what was approved. Then it returns
+// the reason, and the record in that state without a power; the caller writes
+// the audit row of it.
+func (s *Store) RedeemWrite(key []byte, id string, live permission.Fingerprints, record func(permission.Request) error) (permission.Request, error) {
+	return s.spendWrite(key, id, &live, record)
+}
+
+// spendWrite is RedeemWrite, and with live nil WriteReady.
+func (s *Store) spendWrite(key []byte, id string, live *permission.Fingerprints, record func(permission.Request) error) (permission.Request, error) {
 	var out permission.Request
 	var refused error
 	err := s.durableTx(func(tx *sql.Tx) error {
@@ -742,20 +753,35 @@ func (s *Store) RedeemWrite(id string, live permission.Fingerprints, record func
 			return err
 		}
 		now := s.now()
-		if err := r.Redeemable(now); err != nil {
+		refused = r.Redeemable(now)
+		if refused == nil {
+			refused = appAllows(tx, r)
+		}
+		if refused == nil {
+			refused = r.PowerPrinted(key)
+		}
+		if refused == nil && live != nil {
+			refused = r.Bound.Matches(*live)
+		}
+		if refused != nil {
+			to := permission.State("")
+			switch {
+			case r.State != permission.Approved: // closed already, or not decided
+			case errors.Is(refused, permission.ErrEnded):
+				to = permission.Ended
+			case errors.Is(refused, ErrNotRunnable), errors.Is(refused, ErrOtherNeeds), errors.Is(refused, permission.ErrOtherPlan):
+				to = permission.Void
+			}
+			if to == "" {
+				return refused
+			}
+			out = permission.Request{ID: r.ID, Project: r.Project, App: r.App, InstanceID: r.InstanceID, Mode: r.Mode, State: to}
+			_, err := tx.Exec(`UPDATE permission_requests SET state = ? WHERE id = ?`, to, r.ID)
 			return err
 		}
-		if refused = runnable(tx, r.InstanceID); refused == nil {
-			refused = r.Bound.Matches(live)
-		}
-		switch {
-		case refused == nil:
-		case errors.Is(refused, ErrNotRunnable), errors.Is(refused, permission.ErrOtherPlan):
-			out = permission.Request{ID: r.ID, Project: r.Project, App: r.App, InstanceID: r.InstanceID, Mode: r.Mode, State: permission.Void}
-			_, err := tx.Exec(`UPDATE permission_requests SET state = 'void' WHERE id = ?`, r.ID)
-			return err
-		default:
-			return refused
+		if live == nil {
+			out = r
+			return nil
 		}
 		r.State, r.UsedAt = permission.Used, now
 		if _, err := tx.Exec(`UPDATE permission_requests SET state = ?, used_at = ? WHERE id = ?`, r.State, toSec(r.UsedAt), r.ID); err != nil {
@@ -774,9 +800,19 @@ func (s *Store) RedeemWrite(id string, live permission.Fingerprints, record func
 // returns it: as VoidWrites, in a list of one. One that is closed already stays
 // as it is and gives none, with permission.ErrUsed when it was used: that change
 // was let go. ErrNotFound for an unknown id.
-func (s *Store) VoidWrite(id string) (voided []permission.Request, err error) {
+func (s *Store) VoidWrite(id string) ([]permission.Request, error) {
+	return s.closeWrite(id, `'void'`)
+}
+
+// RefuseWrite is a person's no: VoidWrite, but a request that still waits
+// becomes refused.
+func (s *Store) RefuseWrite(id string) ([]permission.Request, error) {
+	return s.closeWrite(id, `CASE state WHEN 'waiting' THEN 'refused' ELSE 'void' END`)
+}
+
+func (s *Store) closeWrite(id, to string) (closed []permission.Request, err error) {
 	err = s.durableTx(func(tx *sql.Tx) error {
-		if voided, err = voidWrites(tx, `id = ?`, id); err != nil || len(voided) > 0 {
+		if closed, err = closeWrites(tx, to, `id = ?`, id); err != nil || len(closed) > 0 {
 			return err
 		}
 		var state permission.State
@@ -793,14 +829,14 @@ func (s *Store) VoidWrite(id string) (voided []permission.Request, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return voided, nil
+	return closed, nil
 }
 
 // VoidWrites voids every write request of the instance that waits or is
 // approved and not used. What it returns names them, without their power.
 func (s *Store) VoidWrites(instanceID string) (voided []permission.Request, err error) {
 	err = s.durableTx(func(tx *sql.Tx) error {
-		voided, err = voidWrites(tx, `instance_id = ?`, instanceID)
+		voided, err = closeWrites(tx, `'void'`, `instance_id = ?`, instanceID)
 		return err
 	})
 	if err != nil {
@@ -809,9 +845,10 @@ func (s *Store) VoidWrites(instanceID string) (voided []permission.Request, err 
 	return voided, nil
 }
 
-// voidWrites reads no JSON and no dates, so a damaged record is voided too.
-func voidWrites(tx *sql.Tx, where, arg string) ([]permission.Request, error) {
-	rows, err := tx.Query(`UPDATE permission_requests SET state = 'void'
+// closeWrites reads no JSON and no dates, so a damaged record is closed too. to
+// and where are SQL.
+func closeWrites(tx *sql.Tx, to, where, arg string) ([]permission.Request, error) {
+	rows, err := tx.Query(`UPDATE permission_requests SET state = `+to+`
   WHERE mode = 'single_use' AND state IN ('waiting', 'approved') AND `+where+`
   RETURNING id, project, app, instance_id, mode, state`, arg)
 	if err != nil {

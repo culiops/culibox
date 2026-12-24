@@ -22,26 +22,32 @@ import (
 // tool is what both runners share: a cloud that is changed only with a grant,
 // and what the runner was shown.
 type tool struct {
-	svc    *Service
+	print  permission.Printer
 	mu     sync.Mutex
 	seen   []permission.Request
 	grants []permission.WriteGrant
 	cloud  string
 	// Steps of a test: edit changes the prints of an Apply, before runs in it
 	// before the slip is redeemed, fail is what it ends with after it.
-	edit     func(*permission.Fingerprints)
-	before   func(permission.Slip)
-	fail     error
+	edit   func(*permission.Fingerprints)
+	before func(permission.Slip)
+	fail   error
+	// open is what a call that makes a credential would ask; opened is the id
+	// it gave during the change.
+	open     func(permission.WriteGrant) (string, permission.Power, bool)
+	opened   string
 	proposal func(*permission.Proposal)
 	broken   error // what Propose ends with
 }
 
-func (c *tool) prints(id, plan, summary, policy string) (f permission.Fingerprints, err error) {
+func (c *tool) prints(id, plan, summary string) (f permission.Fingerprints, err error) {
 	for _, p := range []struct {
-		to            *string
-		kind, content string
-	}{{&f.Plan, permission.PrintPlan, plan}, {&f.Summary, permission.PrintSummary, summary}, {&f.Policy, permission.PrintPolicy, policy}} {
-		if *p.to, err = c.svc.Print(id, p.kind, []byte(p.content)); err != nil {
+		to      *string
+		kind    string
+		content []byte
+	}{{&f.Plan, permission.PrintPlan, []byte(plan)}, {&f.Summary, permission.PrintSummary, []byte(summary)},
+		{&f.Policy, permission.PrintPolicy, permission.PolicyContent(writePower())}} {
+		if *p.to, err = c.print(id, p.kind, p.content); err != nil {
 			return f, err
 		}
 	}
@@ -64,7 +70,7 @@ func (c *tool) propose(r permission.Request, plan, summary string) (permission.P
 	if c.broken != nil {
 		return permission.Proposal{}, c.broken
 	}
-	f, err := c.prints(r.ID, plan, summary, "policy")
+	f, err := c.prints(r.ID, plan, summary)
 	if err != nil {
 		return permission.Proposal{}, err
 	}
@@ -79,7 +85,7 @@ func (c *tool) propose(r permission.Request, plan, summary string) (permission.P
 
 func (c *tool) apply(ctx context.Context, r permission.Request, s permission.Slip, plan, summary string) error {
 	c.see(r)
-	f, err := c.prints(r.ID, plan, summary, "policy")
+	f, err := c.prints(r.ID, plan, summary)
 	if err != nil {
 		return err
 	}
@@ -96,6 +102,11 @@ func (c *tool) apply(ctx context.Context, r permission.Request, s permission.Sli
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.grants = append(c.grants, g)
+	if c.open != nil {
+		if id, p, ok := c.open(g); ok && p.Digest() == writePower().Digest() {
+			c.opened = id
+		}
+	}
 	if c.fail != nil {
 		return c.fail
 	}
@@ -173,7 +184,7 @@ func newWriteRig(t *testing.T) *writeRig {
 		ConfirmedNeeds: "{}", NeedsHash: "h1", ScheduleHHMM: "06:30"}); err != nil {
 		t.Fatal(err)
 	}
-	w.run.svc = w.svc
+	w.run.print = w.svc.Printer()
 	w.svc.RegisterRunner("fixture", w.run)
 	w.svc.RegisterPlace(place{name: permission.PlaceCuliBox})
 	return w
@@ -230,7 +241,7 @@ func (w *writeRig) wantNothingGiven(t *testing.T) {
 
 func TestNoRunnerNoWrite(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
-	if err := r.st.InsertInstance(store.Instance{ID: writeInstance, Project: "proj", App: "fixture", Version: "1.0.0", Enabled: true}); err != nil {
+	if err := r.st.InsertInstance(store.Instance{ID: writeInstance, Project: "proj", App: "fixture", Version: "1.0.0", Enabled: true, NeedsHash: "h1"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.svc.AskWrite(t.Context(), writeInstance, "resize", "", change); !errors.Is(err, ErrNoRunner) {
@@ -249,7 +260,7 @@ func TestAWriteFromAskToUsed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newRig(t, fixtureCatalog(t, nil))
 			w.st.SetClock(func() time.Time { return testNow })
-			if err := w.st.InsertInstance(store.Instance{ID: writeInstance, Project: "proj", App: "fixture", Version: "1.0.0", Enabled: true}); err != nil {
+			if err := w.st.InsertInstance(store.Instance{ID: writeInstance, Project: "proj", App: "fixture", Version: "1.0.0", Enabled: true, NeedsHash: "h1"}); err != nil {
 				t.Fatal(err)
 			}
 			plans, sets := &replanner{}, &changeSets{stored: map[string][2]string{}}
@@ -258,7 +269,7 @@ func TestAWriteFromAskToUsed(t *testing.T) {
 			if name == "change sets" {
 				run, c = sets, &sets.tool
 			}
-			c.svc = w.svc
+			c.print, c.open = w.svc.Printer(), w.svc.writeCore().mint.Open
 			w.svc.RegisterRunner("fixture", run)
 			w.svc.RegisterPlace(place{name: permission.PlaceCuliBox})
 
@@ -290,8 +301,11 @@ func TestAWriteFromAskToUsed(t *testing.T) {
 			if got, _ := w.st.GetRequest(r.ID); got.State != permission.Used || c.cloud == "" || len(c.grants) != 1 {
 				t.Fatalf("state %s, cloud %q, %d grants", got.State, c.cloud, len(c.grants))
 			}
-			if id, p, ok := w.svc.writeCore().mint.Open(c.grants[0]); !ok || id != r.ID || p.Digest() != writePower().Digest() {
-				t.Errorf("the grant opens as %q %+v %v", id, p, ok)
+			if c.opened != r.ID {
+				t.Errorf("during the change the grant opened as %q", c.opened)
+			}
+			if id, p, ok := w.svc.writeCore().mint.Open(c.grants[0]); ok {
+				t.Errorf("after the change a kept grant opens as %q %+v", id, p)
 			}
 			if len(c.seen) != 2 {
 				t.Fatalf("the runner was called %d times", len(c.seen))
@@ -323,7 +337,7 @@ func TestWriteIsUsedOnce(t *testing.T) {
 		var mu sync.Mutex
 		given := 0
 		redeem := func(s permission.Slip) {
-			f, err := w.run.prints(r.ID, w.run.plan(r), "it changes", "policy")
+			f, err := w.run.prints(r.ID, w.run.plan(r), "it changes")
 			if err != nil {
 				t.Error(err)
 			}
@@ -379,7 +393,7 @@ func TestWriteIsUsedOnce(t *testing.T) {
 		func() {
 			defer func() { recover() }() //nolint:errcheck // the runner dies with its process
 			w.run.before = func(s permission.Slip) {
-				f, _ := w.run.prints(r.ID, w.run.plan(r), "it changes", "policy")
+				f, _ := w.run.prints(r.ID, w.run.plan(r), "it changes")
 				if _, err := s.Redeem(t.Context(), f); err != nil {
 					t.Error(err)
 				}
@@ -399,7 +413,7 @@ func TestWriteIsUsedOnce(t *testing.T) {
 		cfg := w.svc.cfg
 		cfg.Store = st
 		again, run := New(cfg), &replanner{}
-		run.svc = again
+		run.print = again.Printer()
 		again.RegisterRunner("fixture", run)
 		if err := again.RunWrite(t.Context(), r.ID); !errors.Is(err, permission.ErrUsed) || len(run.seen) != 0 {
 			t.Fatalf("after the restart: %v, %d calls", err, len(run.seen))
@@ -483,11 +497,18 @@ func TestAskWriteRefused(t *testing.T) {
 		"another stack":      {func(p *permission.Proposal) { p.Bound.Stack = "dns" }, permission.ErrOtherPlan},
 		"another summary":    {func(p *permission.Proposal) { p.Summary = "nothing changes" }, permission.ErrBadBinding},
 		"no summary":         {func(p *permission.Proposal) { p.Summary = "" }, permission.ErrBadBinding},
+		"another power":      {func(p *permission.Proposal) { p.Power.Body = json.RawMessage(`{"allow":["*"]}`) }, permission.ErrOtherPlan},
+		"another policy":     {func(p *permission.Proposal) { p.Bound.Prints.Policy = p.Bound.Prints.Plan }, permission.ErrOtherPlan},
 		"no format":          {func(p *permission.Proposal) { p.Power.Format = "" }, nil},
 		"an unknown account": {func(p *permission.Proposal) { p.Power.Targets[0].Account = "" }, nil},
 	} {
 		w := newWriteRig(t)
-		w.run.proposal = c.edit
+		w.run.proposal = func(p *permission.Proposal) {
+			c.edit(p)
+			if c.want == nil { // so that only what the power says is wrong
+				p.Bound.Prints.Policy, _ = w.run.print(w.run.seen[len(w.run.seen)-1].ID, permission.PrintPolicy, permission.PolicyContent(p.Power))
+			}
+		}
 		if _, err := w.svc.AskWrite(t.Context(), writeInstance, "resize", "", change); err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 			t.Errorf("a proposal with %s: %v", what, err)
 		}
@@ -501,6 +522,15 @@ func TestAskWriteRefused(t *testing.T) {
 		t.Errorf("a runner that cannot plan: %v", err)
 	}
 	w.run.broken = nil
+	w.run.proposal = func(*permission.Proposal) {
+		if err := w.st.SetConfirmed(writeInstance, store.Confirmed{Version: "1.0.1", ConfirmedNeeds: "{}", NeedsHash: "h2"}); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := w.svc.AskWrite(t.Context(), writeInstance, "resize", "", change); !errors.Is(err, store.ErrOtherNeeds) {
+		t.Errorf("confirmed for other needs while the runner planned: %v", err)
+	}
+	w.run.proposal = nil
 	calls := len(w.run.seen)
 	if _, err := w.svc.AskWrite(t.Context(), writeInstance, "resize", "", permission.Binding{Repo: "example/infra"}); !errors.Is(err, permission.ErrBadBinding) {
 		t.Errorf("no commit: %v", err)
@@ -563,17 +593,59 @@ func TestDecisionsThatDoNotCount(t *testing.T) {
 	w.wantState(t, r.ID, permission.Waiting)
 	w.wantAudit(t, ActionWriteAsked, ActionWriteAsked)
 
-	// A no counts, once, and no yes comes after it.
-	d := w.yes(r)
-	d.Approve = false
-	if err := w.svc.DecideWrite(permission.PlaceCuliBox, d); err != nil {
+}
+
+// Taking power away needs a place that counts and a name, and nothing else to
+// be right.
+func TestANoAlwaysCounts(t *testing.T) {
+	no := func(id string) permission.Decision { return permission.Decision{RequestID: id, By: "web"} }
+	w := newWriteRig(t)
+	w.svc.RegisterPlace(place{name: "chat"})
+	waiting, approved, used := w.ask(t), w.approved(t), w.approved(t)
+	if err := w.svc.RunWrite(t.Context(), used.ID); err != nil {
 		t.Fatal(err)
 	}
-	w.wantState(t, r.ID, permission.Refused)
-	if err := w.svc.DecideWrite(permission.PlaceCuliBox, w.yes(r)); !errors.Is(err, ErrWriteDecided) {
+	w.au.events = nil
+	nobody := no(waiting.ID)
+	nobody.By = " "
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, nobody); !errors.Is(err, permission.ErrBadDecision) {
+		t.Errorf("a no of nobody: %v", err)
+	}
+	if err := w.svc.DecideWrite("chat", no(waiting.ID)); !errors.Is(err, ErrNoPlace) {
+		t.Errorf("a no from a place that was not chosen: %v", err)
+	}
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, no("nope")); !errors.Is(err, ErrNoWrite) {
+		t.Errorf("a no to nothing: %v", err)
+	}
+	w.wantState(t, waiting.ID, permission.Waiting)
+
+	strange := no(approved.ID)
+	strange.Commit, strange.At, strange.Prints.Plan = "c9", testNow.Add(-time.Hour), "abc"
+	for _, d := range []permission.Decision{no(waiting.ID), strange} {
+		if err := w.svc.DecideWrite(permission.PlaceCuliBox, d); err != nil {
+			t.Errorf("a no: %v", err)
+		}
+		if err := w.svc.DecideWrite(permission.PlaceCuliBox, d); !errors.Is(err, ErrWriteDecided) {
+			t.Errorf("a second no: %v", err)
+		}
+	}
+	w.wantState(t, waiting.ID, permission.Refused)
+	w.wantState(t, approved.ID, permission.Void)
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, w.yes(waiting)); !errors.Is(err, ErrWriteDecided) {
 		t.Errorf("a yes after the no: %v", err)
 	}
-	w.wantAudit(t, ActionWriteAsked, ActionWriteAsked, ActionWriteRefused)
+	if err := w.svc.RunWrite(t.Context(), approved.ID); !errors.Is(err, permission.ErrNotApproved) {
+		t.Errorf("RunWrite after the no: %v", err)
+	}
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, no(used.ID)); !errors.Is(err, permission.ErrUsed) {
+		t.Errorf("a no that comes too late: %v", err)
+	}
+	w.wantAudit(t, ActionWriteRefused, ActionWriteVoid)
+	for _, e := range w.au.events {
+		if e.Actor != "web" {
+			t.Errorf("audit row %+v", e)
+		}
+	}
 }
 
 // An app's own approval is no write request: it is not carried out, decided or
@@ -599,7 +671,10 @@ func TestAReusableRequestIsNoWrite(t *testing.T) {
 		t.Errorf("VoidWrite: %v", err)
 	}
 	if err := w.svc.DecideWrite(permission.PlaceCuliBox, permission.Decision{RequestID: "own", By: "web", At: testNow}); !errors.Is(err, ErrNoWrite) {
-		t.Errorf("DecideWrite: %v", err)
+		t.Errorf("DecideWrite, a no: %v", err)
+	}
+	if err := w.svc.DecideWrite(permission.PlaceCuliBox, permission.Decision{RequestID: "own", Approve: true, By: "web", At: testNow}); !errors.Is(err, ErrNoWrite) {
+		t.Errorf("DecideWrite, a yes: %v", err)
 	}
 	r := w.approved(t)
 	if err := w.svc.voidWrites(in.ID, "x"); err != nil {
@@ -616,12 +691,21 @@ func TestAnApprovedWriteLastsADay(t *testing.T) {
 	if err := w.svc.RunWrite(t.Context(), r.ID); !errors.Is(err, permission.ErrEnded) || len(w.run.seen) != 1 {
 		t.Fatalf("after a day: %v, %d calls", err, len(w.run.seen))
 	}
+	w.now = testNow.Add(time.Hour)
+	if err := w.svc.RunWrite(t.Context(), r.ID); !errors.Is(err, permission.ErrEnded) {
+		t.Fatalf("with the clock set back after it: %v", err)
+	}
+	w.wantAudit(t, ActionWriteAsked, ActionWriteApproved, ActionWriteEnded)
 	// It ends while the runner is still planning.
+	w = newWriteRig(t)
+	r = w.approved(t)
 	w.now = testNow.Add(24*time.Hour - time.Second)
 	w.run.before = func(permission.Slip) { w.now = testNow.Add(24 * time.Hour) }
 	if err := w.svc.RunWrite(t.Context(), r.ID); !errors.Is(err, permission.ErrEnded) {
 		t.Fatalf("it ended during the run: %v", err)
 	}
+	w.wantState(t, r.ID, permission.Ended)
+	w.wantAudit(t, ActionWriteAsked, ActionWriteApproved, ActionWriteEnded)
 	w.wantNothingGiven(t)
 }
 
@@ -632,11 +716,17 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 		stop func(*writeRig, string) error
 		want error
 	}{
-		"off":     {func(w *writeRig, _ string) error { return w.st.SetEnabled(writeInstance, false) }, ErrWriteOff},
-		"paused":  {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedNeedReconfirm, "x") }, ErrWriteOff},
-		"budget":  {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedBudgetCeiling, "x") }, ErrWriteOff},
-		"voided":  {func(w *writeRig, id string) error { return w.svc.VoidWrite(id, "the person stopped it") }, permission.ErrNotApproved},
-		"all":     {func(w *writeRig, _ string) error { return w.svc.voidWrites(writeInstance, "the app was turned off") }, permission.ErrNotApproved},
+		"off":    {func(w *writeRig, _ string) error { return w.st.SetEnabled(writeInstance, false) }, ErrWriteOff},
+		"paused": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedNeedReconfirm, "x") }, ErrWriteOff},
+		"budget": {func(w *writeRig, _ string) error { return w.st.SetPaused(writeInstance, PausedBudgetCeiling, "x") }, ErrWriteOff},
+		"voided": {func(w *writeRig, id string) error { return w.svc.VoidWrite(id, "the person stopped it") }, permission.ErrNotApproved},
+		"all":    {func(w *writeRig, _ string) error { return w.svc.voidWrites(writeInstance, "the app was turned off") }, permission.ErrNotApproved},
+		"confirmed again": {func(w *writeRig, _ string) error {
+			return w.st.SetConfirmed(writeInstance, store.Confirmed{Version: "1.0.1", ConfirmedNeeds: "{}", NeedsHash: "h2"})
+		}, store.ErrOtherNeeds},
+		"a no": {func(w *writeRig, id string) error {
+			return w.svc.DecideWrite(permission.PlaceCuliBox, permission.Decision{RequestID: id, By: "web"})
+		}, permission.ErrNotApproved},
 		"deleted": {func(w *writeRig, _ string) error { return w.st.DeleteInstance(writeInstance, "2026-12") }, ErrNoWrite},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -667,12 +757,19 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 		if err := w.svc.RunWrite(t.Context(), r.ID); !errors.Is(err, ErrWriteOff) || len(w.run.seen) != 1 {
 			t.Fatalf("RunWrite: %v", err)
 		}
+		w.wantState(t, r.ID, permission.Void)
 	})
-	t.Run("the request was cancelled", func(t *testing.T) {
+	t.Run("the run was cancelled", func(t *testing.T) {
 		w := newWriteRig(t)
 		r := w.approved(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		w.run.before = func(permission.Slip) { cancel() }
+		w.run.before = func(s permission.Slip) {
+			cancel()
+			// Whatever context the runner has at hand.
+			if _, err := s.Redeem(context.Background(), r.Bound.Prints); !errors.Is(err, context.Canceled) {
+				t.Errorf("Redeem with a context of its own: %v", err)
+			}
+		}
 		if err := w.svc.RunWrite(ctx, r.ID); !errors.Is(err, context.Canceled) {
 			t.Fatalf("RunWrite: %v", err)
 		}

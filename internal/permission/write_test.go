@@ -1,9 +1,11 @@
 package permission
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -15,14 +17,19 @@ var (
 	printKey = []byte(strings.Repeat("k", PrintKeyBytes))
 )
 
+func writePower() Power {
+	return Power{Format: "example.write/1", Body: json.RawMessage(`{"allow":["db:Resize"]}`), Targets: []Target{{Provider: "example",
+		Connection: "prod", Account: "a1", Identity: "writer", Region: "north", NarrowedBy: PerTask, Actions: []string{"db:Resize", "db:Read"}}}}
+}
+
 func prints(id string) Fingerprints {
 	return Fingerprints{Plan: Print(printKey, id, PrintPlan, []byte("x")), Summary: Print(printKey, id, PrintSummary, []byte("x")),
-		Policy: Print(printKey, id, PrintPolicy, []byte("x"))}
+		Policy: Print(printKey, id, PrintPolicy, PolicyContent(writePower()))}
 }
 
 // approvedWrite is a write request that can be carried out at writeT0.
 func approvedWrite() Request {
-	return Request{ID: "r1", Mode: SingleUse, State: Approved, Power: Power{Format: "example.write/1"},
+	return Request{ID: "r1", Mode: SingleUse, State: Approved, Power: writePower(),
 		Bound: &Binding{Commit: "c1", Prints: prints("r1")}, ApprovedBy: "you", ApprovedWhere: "culibox",
 		CreatedAt: writeT0, ApprovedAt: writeT0, StartsAt: writeT0, EndsAt: WriteEnd(writeT0)}
 }
@@ -142,6 +149,7 @@ func TestRedeemable(t *testing.T) {
 		{"nobody approved", func(r *Request) { r.ApprovedBy = "" }, writeT0, ErrNotApproved},
 		{"approved nowhere", func(r *Request) { r.ApprovedWhere = "" }, writeT0, ErrNotApproved},
 		{"bound to nothing", func(r *Request) { r.Bound = nil }, writeT0, ErrNotApproved},
+		{"no commit", func(r *Request) { r.Bound.Commit = "" }, writeT0, ErrBadBinding},
 		{"no format", func(r *Request) { r.Power.Format = "" }, writeT0, ErrNotApproved},
 		{"waiting", func(r *Request) { r.State = Waiting }, writeT0, ErrNotApproved},
 		{"trial", func(r *Request) { r.State = Trial }, writeT0, ErrNotApproved},
@@ -180,18 +188,16 @@ func TestDecisionFits(t *testing.T) {
 		"no commit":          {func(d *Decision) { d.Commit = "" }, ErrBadBinding},
 		"another plan":       {func(d *Decision) { d.Prints.Plan = d.Prints.Policy }, ErrOtherPlan},
 		"no print":           {func(d *Decision) { d.Prints.Summary = "" }, ErrBadBinding},
+		"a no":               {func(d *Decision) { d.Approve = false }, ErrBadDecision},
 		"nobody":             {func(d *Decision) { d.By = " " }, ErrBadDecision},
 		"no time":            {func(d *Decision) { d.At = time.Time{} }, ErrBadDecision},
 		"before the request": {func(d *Decision) { d.At = writeT0.Add(-time.Second) }, ErrBadDecision},
 		"in the future":      {func(d *Decision) { d.At = now.Add(time.Second) }, ErrBadDecision},
 	} {
-		for _, approve := range []bool{true, false} {
-			d := good
-			d.Approve = approve
-			c.edit(&d)
-			if err := d.Fits(r, now); !errors.Is(err, c.want) {
-				t.Errorf("%s (approve %v): %v, want %v", what, approve, err, c.want)
-			}
+		d := good
+		c.edit(&d)
+		if err := d.Fits(r, now); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", what, err, c.want)
 		}
 	}
 	r.Bound = nil
@@ -200,23 +206,70 @@ func TestDecisionFits(t *testing.T) {
 	}
 }
 
-// Only the mint that made a grant opens it, so a grant somebody else puts
-// together opens nothing.
+// The policy's print is of the power itself: nothing in it can change under it.
+func TestThePolicyPrintIsOfThePower(t *testing.T) {
+	r := approvedWrite()
+	if err := r.PowerPrinted(printKey); err != nil {
+		t.Fatalf("the approved power: %v", err)
+	}
+	r.Power.Targets[0].Actions = []string{"db:Read", "db:Resize"}
+	if err := r.PowerPrinted(printKey); err != nil {
+		t.Errorf("the same power in another order: %v", err)
+	}
+	for what, edit := range map[string]func(*Power){
+		"body":     func(p *Power) { p.Body = json.RawMessage(`{"allow":["*"]}`) },
+		"no body":  func(p *Power) { p.Body = nil },
+		"format":   func(p *Power) { p.Format = "example.write/2" },
+		"action":   func(p *Power) { p.Targets[0].Actions = append(p.Targets[0].Actions, "db:Delete") },
+		"account":  func(p *Power) { p.Targets[0].Account = "a2" },
+		"identity": func(p *Power) { p.Targets[0].Identity = "admin" },
+		"region":   func(p *Power) { p.Targets[0].Region = "south" },
+		"host":     func(p *Power) { p.Hosts = []string{"example.com"} },
+		"target":   func(p *Power) { p.Targets = append(p.Targets, Target{Connection: "other"}) },
+	} {
+		r := approvedWrite()
+		edit(&r.Power)
+		if err := r.PowerPrinted(printKey); !errors.Is(err, ErrOtherPlan) {
+			t.Errorf("another %s: %v", what, err)
+		}
+	}
+	for what, key := range map[string][]byte{"no key": nil, "another key": []byte(strings.Repeat("j", PrintKeyBytes))} {
+		r := approvedWrite()
+		if err := r.PowerPrinted(key); err == nil {
+			t.Errorf("%s: accepted", what)
+		}
+		r.Bound.Prints.Policy = ""
+		if err := r.PowerPrinted(key); err == nil {
+			t.Errorf("%s and no print: accepted", what)
+		}
+	}
+	r.Bound = nil
+	if err := r.PowerPrinted(printKey); err == nil {
+		t.Error("bound to nothing: accepted")
+	}
+}
+
+// Only the mint that made a grant opens it, and only while its run goes on.
 func TestOnlyItsMintOpensAGrant(t *testing.T) {
 	a, b := NewMint(), NewMint()
-	p := Power{Format: "example.write/1"}
-	g := a.Grant("r1", p)
+	p := writePower()
+	run, end := context.WithCancel(t.Context())
+	g := a.Grant(run, "r1", p)
+	kept := g
 	if id, got, ok := a.Open(g); !ok || id != "r1" || got.Digest() != p.Digest() {
 		t.Fatalf("Open = %q %v %v", id, got, ok)
 	}
-	for what, open := range map[string]func() (string, Power, bool){
-		"another mint":         func() (string, Power, bool) { return b.Open(g) },
-		"an empty grant":       func() (string, Power, bool) { return a.Open(WriteGrant{}) },
-		"no mint":              func() (string, Power, bool) { return (*Mint)(nil).Open(g) },
-		"no mint, empty grant": func() (string, Power, bool) { return (*Mint)(nil).Open(WriteGrant{}) },
-	} {
-		if id, got, ok := open(); ok || id != "" || got.Format != "" {
+	none := func(what string, m *Mint, g WriteGrant) {
+		t.Helper()
+		if id, got, ok := m.Open(g); ok || id != "" || got.Format != "" {
 			t.Errorf("%s: %q %v %v", what, id, got, ok)
 		}
 	}
+	none("another mint", b, g)
+	none("an empty grant", a, WriteGrant{})
+	none("no mint", nil, g)
+	none("no mint, empty grant", nil, WriteGrant{})
+	end()
+	none("after the run", a, g)
+	none("a copy after the run", a, kept)
 }
