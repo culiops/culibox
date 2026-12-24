@@ -553,6 +553,41 @@ func requestConflict(msg string) bool {
 	return strings.Contains(msg, "permission_requests.instance_id")
 }
 
+// NarrowRequest notes that the credentials of connection are limited to the
+// actions of the task from now on, in the live reusable record id: its
+// not_narrowed target becomes per_task. Everything else of the record stays, so
+// the run it was claimed for goes on. It reports whether it changed something;
+// an unknown id, a closed record and a connection that is narrowed already are
+// (false, nil).
+func (s *Store) NarrowRequest(id, connection string) (bool, error) {
+	var done bool
+	err := s.tx(func(tx *sql.Tx) error {
+		done = false
+		r, err := oneRequest(tx.QueryRow(`SELECT `+requestCols+` FROM permission_requests WHERE id = ? AND `+liveRequest, id))
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for i := range r.Power.Targets {
+			if t := &r.Power.Targets[i]; t.Connection == connection && t.NarrowedBy == permission.NotNarrowed {
+				t.NarrowedBy, done = permission.PerTask, true
+			}
+		}
+		if !done {
+			return nil
+		}
+		power, err := powerText(r.Power)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE permission_requests SET power = ? WHERE id = ?`, power, r.ID)
+		return err
+	})
+	return done && err == nil, err
+}
+
 // ---- write requests ----
 //
 // A single-use record is one change of an app, not its approval: an instance

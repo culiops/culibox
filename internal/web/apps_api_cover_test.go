@@ -39,9 +39,8 @@ func TestAppsCardSignIn(t *testing.T) {
 	if c := g.card("proj"); c.SignIn != nil {
 		t.Fatalf("sign-in without a check: %+v", c.SignIn)
 	}
-	project := g.e.Project
 	sch := schedule.New(schedule.Config{Store: g.st, Runner: &appsRunner{}, App: g.e.Svc.Catalog().Get, Audit: g.rec,
-		Live: apps.LiveApproval(project), Gate: apps.ApprovalDecision, Resume: g.e.Svc.ResumeIfNewMonth,
+		Live: g.e.Svc.Live, Gate: apps.ApprovalDecision, Resume: g.e.Svc.ResumeIfNewMonth,
 		SignInLead: 8 * 24 * time.Hour, // the fixture runs weekly: its next slot is always within it
 		SignInConns: func(store.Instance) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "prod", AWSBinding: config.AWSBinding{SourceProfile: "host-prod"}}}, nil

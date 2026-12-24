@@ -107,7 +107,7 @@ func TestReconfirmDriftedGrowthClearsApproval(t *testing.T) {
 	if ok, why := r.gate()(got); ok || why != ReasonWaitingApproval {
 		t.Fatalf("gate %v %q", ok, why)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != ActionReconfirm || !strings.Contains(r.au.events[0].Detail, "back to trial") {
+	if a := r.au.appActions(); len(a) != 1 || a[0] != ActionReconfirm || !strings.Contains(r.au.events[0].Detail, "back to trial") {
 		t.Fatalf("audit %+v", r.au.events)
 	}
 	// The approval is cleared before the confirm is stored: with the audit
@@ -217,7 +217,7 @@ func (r *rig) backToTrial(t *testing.T, got store.Instance, want string) {
 	if ok, why := r.gate()(got); ok || why != ReasonWaitingApproval {
 		t.Fatalf("gate %v %q", ok, why)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != ActionReconfirm || !strings.Contains(r.au.events[0].Detail, "back to trial") ||
+	if a := r.au.appActions(); len(a) != 1 || a[0] != ActionReconfirm || !strings.Contains(r.au.events[0].Detail, "back to trial") ||
 		!strings.Contains(r.au.events[0].Detail, want) {
 		t.Fatalf("audit %+v", r.au.events)
 	}

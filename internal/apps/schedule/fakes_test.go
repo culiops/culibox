@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // ict is the host zone of the tests: UTC+7, no daylight saving.
@@ -281,9 +283,7 @@ func (r *rig) addInstance(id, project string, created time.Time) store.Instance 
 	}
 	// Approved after its trial (E5), so its runs pass the claim; the rig's
 	// gate is open unless a test sets one.
-	if ok, err := r.st.SetApproval(id, in.Version, in.NeedsHash, "0123456789abcdef"); !ok || err != nil {
-		r.t.Fatalf("SetApproval = %v %v", ok, err)
-	}
+	approveInStore(r.t, r.st, id, permission.Power{Format: permission.ReadFormat}, "0123456789abcdef")
 	in, _ = r.st.GetInstance(id)
 	return in
 }
@@ -340,5 +340,41 @@ func (r *rig) noStart() {
 	case req := <-r.run.started:
 		r.t.Fatalf("unexpected run %+v", req)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// putInTrial gives the instance a new approval record in trial, for the needs
+// it is confirmed with, as a confirm does.
+func putInTrial(t *testing.T, st *store.Store, id string, p permission.Power) store.Instance {
+	t.Helper()
+	in, err := st.GetInstance(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := st.LatestRequest(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rid, err := permission.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceRequest(id, last.ID, permission.Void, permission.Request{ID: rid, InstanceID: id, Project: in.Project, App: in.App,
+		Mode: permission.Reusable, State: permission.Trial, NeedsHash: in.NeedsHash, Term: permission.TermUntilStopped,
+		Power: p, CreatedAt: approvedAt}); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// approvedAt is before every clock of the tests.
+var approvedAt = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+// approveInStore puts it in trial and approves that trial until it is stopped.
+func approveInStore(t *testing.T, st *store.Store, id string, p permission.Power, trialRun string) {
+	t.Helper()
+	in := putInTrial(t, st, id, p)
+	if ok, err := st.ApproveTrial(id, in.Version, in.NeedsHash, trialRun, "web", "CuliBox", approvedAt); !ok || err != nil {
+		t.Fatalf("ApproveTrial = %v %v", ok, err)
 	}
 }

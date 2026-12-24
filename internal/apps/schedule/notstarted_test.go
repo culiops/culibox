@@ -10,6 +10,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // Slice E review m7: the "not started" row of an accepted Run now or Run
@@ -29,6 +30,10 @@ func TestNotStartedAuditUsesThePersonsWords(t *testing.T) {
 			r.st.SetPaused(in.ID, apps.PausedBudgetCeiling, ceilingReason)
 		}, "this app is paused: " + ceilingReason},
 		{"back in trial", store.ErrNotApproved, nil, apps.ReasonWaitingApproval},
+		{"no record", store.ErrNoRequest, nil, apps.ReasonWaitingApproval},
+		{"in trial", permission.ErrTrialOnly, nil, apps.ReasonWaitingApproval},
+		{"ended since", fmt.Errorf("claim: %w", permission.ErrEnded), nil, "The approval ended: renew it to let the app run again"},
+		{"the clock went back", permission.ErrNotYet, nil, apps.ReasonNotYet},
 		{"trial approved since", store.ErrAlreadyApproved, nil, reasonApproved},
 		{"already running", store.ErrBusy, nil, "this app is already running"},
 		{"not in the catalog", runner.ErrNoApp, nil, "the app is no longer in the catalog"},
@@ -92,6 +97,21 @@ func TestScheduledMissedRowHasNoInternalPrefix(t *testing.T) {
 		missed := byClass(r.runs(in.ID), store.ClassSkippedMissed)
 		if len(missed) != 1 || missed[0].Reason != c.want {
 			t.Fatalf("%v: rows %+v; want one skipped_missed %q", c.err, r.runs(in.ID), c.want)
+		}
+	}
+}
+
+// A slot that finds no approval in force at its claim stays quiet, as the
+// closed gate would have left it.
+func TestSlotWithoutAnApprovalInForceIsQuiet(t *testing.T) {
+	for _, err := range []error{store.ErrNotApproved, store.ErrNoRequest, permission.ErrTrialOnly, permission.ErrEnded, permission.ErrNotYet} {
+		r := newRig(t, "catch_up_once", mon7)
+		in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+		r.run.err = err
+		r.sch.tick()
+		r.sch.runWG.Wait()
+		if rows := r.runs(in.ID); len(rows) != 0 {
+			t.Errorf("%v: rows %+v", err, rows)
 		}
 	}
 }

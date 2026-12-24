@@ -24,10 +24,7 @@ func TestEnableTakeBackAuditsOnlyADoneDelete(t *testing.T) {
 			return r.proj, nil
 		}
 		// A run of the new instance holds it, so the take-back cannot delete it.
-		if ok, err := r.st.SetApproval(in.ID, in.Version, in.NeedsHash, "trial"); !ok || err != nil {
-			t.Fatalf("SetApproval = %v %v", ok, err)
-		}
-		if err := r.st.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "now", State: store.StateRunning,
+		if err := r.st.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: store.TriggerTrial, State: store.StateRunning,
 			AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +34,7 @@ func TestEnableTakeBackAuditsOnlyADoneDelete(t *testing.T) {
 	if err == nil || !errors.Is(err, store.ErrBusy) {
 		t.Fatalf("Enable = %v; want the failed take-back", err)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != ActionEnable {
+	if a := r.au.appActions(); len(a) != 1 || a[0] != ActionEnable {
 		t.Fatalf("audit %v; want only app_enable (no delete happened)", a)
 	}
 }

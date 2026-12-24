@@ -1111,7 +1111,8 @@ const appKind = "app"
 
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
 // the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
-// Run now, Run trial, the approval of a trial, a changed run time and a change
+// Run now, Run trial, the approval of a trial and how that approval goes on, a
+// changed run time and a change
 // the API refused.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
@@ -1143,6 +1144,16 @@ func appParts(r rawRow) []Part {
 		head = "Run trial of app " // the detail says started or refused
 	case "app_approved":
 		head = "Approved the trial of app " // the detail names the trial run and the needs hash
+	case "app_permission_asked":
+		head = "Asked for the approval of app " // the detail names the request and how long it lasts
+	case "app_permission_renewed":
+		head = "Renewed the approval of app "
+	case "app_permission_ended":
+		head = "The approval ended for app "
+	case "app_permission_void":
+		head = "The approval no longer holds for app "
+	case "app_permission_narrowed":
+		head = "AWS limits the sign-in to the reads of app "
 	case "app_sign_in_needed":
 		head = "Sign-in needed for app " // the scheduler, once per slot
 	case "app_paid_uncounted":
