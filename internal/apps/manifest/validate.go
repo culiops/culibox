@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -281,6 +282,9 @@ func (v *validator) sources() {
 					// What it starts or grants is not bounded by the step's
 					// session policy or lifetime (the broker refuses it too).
 					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is refused for every app step: %s", a, awsscope.IdentityRule)
+				} else if err := awsprobe.AppRead(a); err != nil {
+					// Not a harmless read (the broker refuses it too).
+					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%v", err)
 				}
 			}
 		}

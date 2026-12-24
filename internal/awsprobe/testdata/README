@@ -19,3 +19,8 @@ needs a reviewed NonStandard entry (verbs.go) before the tests pass again.
 
 agent-role-pre392/   guardrail.json.tftpl and boundary.json.tftpl exactly as on main
                      cbef11c8, before the irreversible class (#392); verbatim copies.
+
+appread-not-read-named.txt, appread-credential-named.txt
+                     the actions an app may have through a row of NonStandard
+                     or of HarmlessMinting (appread_pin_test.go), one a line.
+                     Add one only after reviewing it for apps.
