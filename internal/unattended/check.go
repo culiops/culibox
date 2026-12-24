@@ -55,6 +55,10 @@ type Report struct {
 	// Digest names everything a Turn on after this report approves; "" when the
 	// check failed.
 	Digest string `json:"digest,omitempty"`
+	// Changed: it is on, and this is not what was approved, so Turn on accepts it
+	// as it is now. False says that a Turn on would do nothing, or that it is not
+	// on.
+	Changed bool `json:"changed"`
 }
 
 // failure is a step that did not pass. unread says that AWS could not be asked,

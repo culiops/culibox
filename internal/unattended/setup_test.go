@@ -1489,6 +1489,56 @@ func TestAuditOfAFailedUndo(t *testing.T) {
 	}
 }
 
+// The report says whether Turn on would do something on a setup that is on.
+func TestReportChanged(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	if r := g.check("sandbox"); r.OK || r.Changed {
+		t.Errorf("nothing is applied: %+v", r)
+	}
+	g.aws.apply(g.view("sandbox").File)
+	if g.mustPass("sandbox").Changed {
+		t.Error("changed, and it was never on")
+	}
+	g.turnOn("sandbox")
+	r := g.mustPass("sandbox")
+	if b, err := json.Marshal(r); r.Changed || err != nil || !strings.Contains(string(b), `"changed":false`) {
+		t.Errorf("nothing changed: %s, %v", b, err)
+	}
+	onlyFromIs(g, `"203.0.113.7/32"`)
+	if r = g.mustPass("sandbox"); !r.Changed {
+		t.Error("only_from changed, and the report does not say so")
+	}
+	if err := g.s.TurnOn(bg, "sandbox", r.Digest, nil, "web"); err != nil || len(g.rows(ActionOn)) != 2 {
+		t.Errorf("%v, %+v", err, g.rows(ActionOn))
+	}
+	if g.mustPass("sandbox").Changed {
+		t.Error("it was accepted, and is still a change")
+	}
+	for _, after := range []time.Duration{8 * 24 * time.Hour, 5 * time.Minute} {
+		g.now = g.now.Add(after)
+		if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseOn {
+			t.Errorf("%v, %s", err, g.state().Broken)
+		}
+	}
+	g.aws.anchors[0].Enabled = false
+	if r := g.check("sandbox"); r.OK || r.Changed {
+		t.Errorf("a check that fails is nothing to turn on: %+v", r)
+	}
+	g.aws.anchors[0].Enabled = true
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.Check(bg, "sandbox", ""); !errors.Is(err, ErrNotSetUp) {
+		t.Errorf("off: %v", err)
+	}
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	if g.mustPass("sandbox").Changed {
+		t.Error("changed, and it is off")
+	}
+}
+
 // What the check noted when it was turned on has to hold at the weekly check too.
 func TestRecheckComparesTheNotes(t *testing.T) {
 	const week = 8 * 24 * time.Hour

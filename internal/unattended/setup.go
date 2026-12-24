@@ -787,6 +787,7 @@ func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 	}
 	pass(StepSessions, "Each app gets its own role, and another app's certificate is refused.")
 	rep.OK, rep.Unpinned, rep.Notes, rep.Digest = true, f.Unpinned, p.notes(f), p.digest(f)
+	rep.Changed = p.st.Phase == PhaseOn && rep.Digest != p.st.Digest
 	return rep, f
 }
 

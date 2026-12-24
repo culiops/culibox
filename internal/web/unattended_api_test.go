@@ -41,7 +41,7 @@ func (f *fakeUnattended) Start(c, actor string) (unattended.View, error) {
 }
 
 func (f *fakeUnattended) Check(_ context.Context, c, pasted string) (unattended.Report, error) {
-	return unattended.Report{OK: true, Digest: "d"}, f.note("check", c, pasted)
+	return unattended.Report{OK: true, Digest: "d", Changed: true}, f.note("check", c, pasted)
 }
 
 func (f *fakeUnattended) TurnOn(_ context.Context, c, digest string, accept []string, actor string) error {
@@ -120,7 +120,7 @@ func TestUnattendedAPI(t *testing.T) {
 		{"GET", "sandbox", "", "view sandbox", `"phase":"on"`},
 		{"POST", "sandbox/start", "", "start sandbox " + storeActor, `"phase":"on"`},
 		{"POST", "sandbox/check", "", "check sandbox ", `"digest":"d"`},
-		{"POST", "sandbox/check", `{"output":"x"}`, "check sandbox x", `"digest":"d"`},
+		{"POST", "sandbox/check", `{"output":"x"}`, "check sandbox x", `"digest":"d","changed":true`},
 		{"POST", "a%20b/on", `{"digest":"d","accept_unpinned":["r1","r2"]}`, "on a b d r1,r2 " + storeActor, `"phase":"on"`},
 		{"POST", "sandbox/off", "{}", "off sandbox " + storeActor, `"phase":"on"`},
 	} {
