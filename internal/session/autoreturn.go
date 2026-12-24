@@ -247,8 +247,7 @@ func (m *Manager) startAutoReturn(sess *Session) {
 }
 
 // watchTurns polls the session's activity and schedules a return each time a
-// turn ends. It exits, and forgets the session, when the session finalizes or
-// detaches (a recovered session gets a new watcher).
+// turn ends. It exits, and forgets the session, when the session finalizes.
 func (m *Manager) watchTurns(sess *Session) {
 	t := time.NewTicker(autoReturnPoll)
 	defer t.Stop()
@@ -264,9 +263,10 @@ func watchTurnsWith(a *autoReturner, sess *Session, tick <-chan time.Time, worki
 		select {
 		case <-sess.Done():
 			return
-		case <-sess.detachedCh:
-			return
 		case <-tick:
+			if !sess.isLive() { // detached: the turn it was in is judged once it is attached again
+				continue
+			}
 			w := working()
 			if prev && !w && sess.isLive() {
 				a.turnEnded(sess)

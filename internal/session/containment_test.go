@@ -35,8 +35,8 @@ func TestManager_CleanBaseContainsSecrets(t *testing.T) {
 	// Read from before the child started (#415): on macOS a child that prints and
 	// exits at once loses its output to a late reader. Only darwin can show that
 	// loss, so pin the path here, where every platform runs it.
-	if _, ok := s.out.(*ptyrun.Output); !ok {
-		t.Fatalf("the session reads %T, want the reader ptyrun started before the child", s.out)
+	if _, ok := s.client.out.(*ptyrun.Output); !ok {
+		t.Fatalf("the session reads %T, want the reader ptyrun started before the child", s.client.out)
 	}
 
 	out, cancel, _ := s.Subscribe()

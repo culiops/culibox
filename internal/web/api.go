@@ -50,6 +50,9 @@ type SessionService interface {
 	SetReplyable(id string, v bool) error
 	SendMessage(id, text string) error
 	Interrupt(id string) error
+	// Reattach asks for one more attempt to attach to a detached session and
+	// waits for it (see session.Manager.Reattach).
+	Reattach(id string) error
 	Answer(id, choice, askSHA256 string) error
 	Restart(id, actor string) (session.Info, error)
 	// ReopenStopped queues every stopped session for a restart and returns how
@@ -924,6 +927,25 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusTooManyRequests, err.Error())
 		default:
 			writeErr(w, http.StatusGone, "session is gone")
+		}
+		return
+	}
+	// POST /api/sessions/{id}/reattach — one attempt to attach to a detached
+	// session (#484), answered when it is done. No body: it only gives the page
+	// back the terminal of an agent that runs already.
+	if sid, ok := strings.CutSuffix(id, "/reattach"); ok {
+		if !checkMutationGuard(w, r) {
+			return
+		}
+		switch err := a.Sessions.Reattach(sid); {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, session.ErrNoSession):
+			writeErr(w, http.StatusNotFound, "no such session")
+		case errors.Is(err, session.ErrNotLive):
+			writeErrCode(w, http.StatusConflict, "the session has ended", "ended")
+		default:
+			writeErrCode(w, http.StatusServiceUnavailable, session.ErrReattachFailed.Error(), "reattach_failed")
 		}
 		return
 	}
