@@ -56,10 +56,12 @@ type ElevationView struct {
 	Name string `json:"name,omitempty"`
 }
 
-// droppedWin is what a drop leaves behind: the connection whose write
-// credentials were already issued, and the latest Expiration among them.
+// droppedWin is what a drop leaves behind: the connection and the AWS account
+// whose write credentials were already issued, and the latest Expiration among
+// them.
 type droppedWin struct {
 	conn      string
+	account   string
 	lastValid time.Time
 }
 
@@ -535,6 +537,32 @@ func (b *Broker) WriteHold(sid string, adoptedAt time.Time) string {
 	return ""
 }
 
+// WriteOpenIn reports whether any session, a removed one included, holds write
+// credentials of an AWS account, or may be about to: a window, what a dropped
+// one handed out while that is still valid, or a grant in progress, of whatever
+// account. A grant counts here before it asks what SetTrustNeeded installed; so
+// who first makes that answer yes and then asks here misses no window that was
+// granted without the check.
+func (b *Broker) WriteOpenIn(account string) bool {
+	now := b.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.granting) > 0 {
+		return true
+	}
+	for _, e := range b.elev {
+		if e.row.AccountID == account {
+			return true
+		}
+	}
+	for _, d := range b.dropped {
+		if d.account == account && d.lastValid.Add(dropHoldSkew).After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 // elevatedLocked is the one predicate the mint path uses to decide whether a
 // credential may be write-capable (spec §5.2): a window exists, its approval row
 // has been written (not pending), and at least minElevatedRemaining is left.
@@ -562,7 +590,7 @@ func (b *Broker) endLocked(sid string, e *elevation, now time.Time) {
 	delete(b.elev, sid)
 	// Kept through the clock-skew margin too: WriteHold holds the folder for it.
 	if e.lastExp.Add(dropHoldSkew).After(now) {
-		b.dropped[sid] = droppedWin{conn: e.conn, lastValid: e.lastExp}
+		b.dropped[sid] = droppedWin{conn: e.conn, account: e.row.AccountID, lastValid: e.lastExp}
 	}
 }
 

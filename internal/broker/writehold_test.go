@@ -301,3 +301,41 @@ func TestRegrantInsideTheSkewMinuteKeepsTheOldExpiry(t *testing.T) {
 		t.Fatalf("past the margin: %q", why)
 	}
 }
+
+// WriteOpenIn follows a window from before its first check until the last write
+// credential it handed out has expired, also when its session is gone.
+func TestWriteOpenIn(t *testing.T) {
+	b, _, _, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	const other = "111122223333"
+	if b.WriteOpenIn(testAccount) {
+		t.Fatal("no window")
+	}
+	// In the order of turning the feature on: the answer becomes yes, then it
+	// asks here. The grant that did not see the yes has to be seen.
+	seen := false
+	b.SetTrustNeeded(func(string) bool { seen = b.WriteOpenIn(testAccount); return false })
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Error("a grant asks whether the trust is needed before it counts as open")
+	}
+	if !b.WriteOpenIn(testAccount) || b.WriteOpenIn(other) {
+		t.Error("the window is open in its account and in no other")
+	}
+	b.mu.Lock()
+	b.noteElevatedExp("aws-1", now.Add(10*time.Minute))
+	b.mu.Unlock()
+	b.Forget("aws-1")
+	if !b.WriteOpenIn(testAccount) || b.WriteOpenIn(other) {
+		t.Error("its credentials are still valid")
+	}
+	*now = now.Add(11 * time.Minute)
+	if b.WriteOpenIn(testAccount) {
+		t.Error("its credentials have expired")
+	}
+	if _, err := b.Elevate("aws-1", ElevateRequest{Minutes: 7}); err == nil || b.WriteOpenIn(testAccount) {
+		t.Errorf("a refused grant stays open: %v", err)
+	}
+}
