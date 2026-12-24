@@ -63,6 +63,10 @@ const (
 	// appsOffNotRecordedMsg is beside the card of an app that was turned off
 	// with no audit row.
 	appsOffNotRecordedMsg = "The app is off. CuliBox could not write this to the audit log: check the disk."
+	// The two trials a turn on asked for and did not start, beside the card of
+	// an app that is on.
+	appsTrialFailedMsg = "The app is on, but its trial could not be started; the CuliBox log has the reason."
+	appsTrialAgainMsg  = "This app is on already, so this press started nothing."
 	// AppsVMOffText is the card's line for a box VM the person stopped by
 	// hand (founder F5).
 	AppsVMOffText = "Box VM is off: scheduled runs are skipped"
@@ -1086,6 +1090,9 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		c.State, c.StateText = "held", lv.Hold
 	case open:
 		c.State, c.StateText = "approved", "Approved: it runs on its schedule, and Run now works"
+	case why == apps.ReasonNotYet:
+		// The clock is wrong, or was: a trial is refused too, and Renew is the way on.
+		c.State, c.StateText = "held", why
 	case approvalOver(lv.Request, lv.Now):
 		c.State, c.StateText = "ended", why
 	default:

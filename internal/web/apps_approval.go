@@ -161,19 +161,28 @@ func (e *AppsEngine) enable(w http.ResponseWriter, r *http.Request, rt appsRoute
 	if !ok {
 		return
 	}
+	more := map[string]any{}
 	in, err := e.Svc.EnableTerm(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.shown(), term, appsActor)
-	if errors.Is(err, apps.ErrAlreadyEnabled) && e.alreadyThere(rt, req.shown(), func(in store.Instance, q permission.Request) bool {
-		return q.Term == term && sameChoices(in, req.appsConfirmReq)
-	}) {
-		// The same press again: its trial is the first one's.
-		e.writeCard(w, r, rt, http.StatusOK)
-		return
+	if errors.Is(err, apps.ErrAlreadyEnabled) {
+		// The power of these very choices: with others than the app is on with,
+		// what was shown is right and the refusal is that it is on.
+		_, pw, perr := e.Svc.PreviewPower(rt.project, rt.app, req.Picks, req.Acked)
+		if perr != nil || pw.Digest() != req.PowerDigest {
+			err = apps.ErrNeedsChanged
+		} else if there, _ := e.alreadyThere(rt, req.shown(), func(in store.Instance, q permission.Request) bool {
+			return q.Term == term && sameChoices(in, req.appsConfirmReq)
+		}); there {
+			if req.RunTrial { // its trial is the first press's
+				more["trial"] = map[string]any{"started": false, "code": "already_on", "error": appsTrialAgainMsg}
+			}
+			e.writeCardWith(w, r, rt, http.StatusOK, more)
+			return
+		}
 	}
 	if err != nil {
 		writeAppsErr(w, err)
 		return
 	}
-	more := map[string]any{}
 	if req.RunTrial {
 		more["trial"] = e.startTrial(in.ID)
 	}
@@ -186,6 +195,9 @@ func (e *AppsEngine) startTrial(instanceID string) map[string]any {
 	}
 	if err := e.Sched.RunTrial(instanceID, appsActor); err != nil {
 		_, body := appsErrReply(err)
+		if body["code"] == "failed" {
+			body["error"] = appsTrialFailedMsg // the fixed line says that nothing was changed
+		}
 		body["started"] = false
 		return body
 	}
@@ -207,9 +219,17 @@ func (e *AppsEngine) approve(w http.ResponseWriter, r *http.Request, rt appsRout
 	}
 	shown := apps.Shown{NeedsHash: req.NeedsHash, PowerDigest: req.PowerDigest}
 	err := e.Svc.ApproveShown(rt.project, rt.app, req.Run, shown, appsActor)
-	if err != nil && !(errors.Is(err, apps.ErrNotInTrial) && e.alreadyThere(rt, shown, func(in store.Instance, q permission.Request) bool {
-		return q.State == permission.Approved && q.TrialRun == req.Run && in.ApprovedTrialRun == req.Run
-	})) {
+	if errors.Is(err, apps.ErrNotInTrial) {
+		there, current := e.alreadyThere(rt, shown, func(in store.Instance, q permission.Request) bool {
+			return q.State == permission.Approved && q.TrialRun == req.Run && in.ApprovedTrialRun == req.Run
+		})
+		if there {
+			err = nil
+		} else if !current {
+			err = apps.ErrNeedsChanged
+		}
+	}
+	if err != nil {
 		writeAppsErr(w, err)
 		return
 	}
@@ -231,9 +251,17 @@ func (e *AppsEngine) renew(w http.ResponseWriter, r *http.Request, rt appsRoute)
 	}
 	shown := apps.Shown{NeedsHash: req.NeedsHash, PowerDigest: req.PowerDigest}
 	err := e.Svc.Renew(rt.project, rt.app, shown, term, appsActor)
-	if err != nil && !(errors.Is(err, apps.ErrRenewEarly) && e.alreadyThere(rt, shown, func(_ store.Instance, q permission.Request) bool {
-		return q.State == permission.Approved && q.Term == term
-	})) {
+	if errors.Is(err, apps.ErrRenewEarly) {
+		there, current := e.alreadyThere(rt, shown, func(_ store.Instance, q permission.Request) bool {
+			return q.State == permission.Approved && q.Term == term
+		})
+		if there {
+			err = nil
+		} else if !current {
+			err = apps.ErrRenewChanged
+		}
+	}
+	if err != nil {
 		writeAppsErr(w, err)
 		return
 	}
@@ -241,19 +269,25 @@ func (e *AppsEngine) renew(w http.ResponseWriter, r *http.Request, rt appsRoute)
 }
 
 // alreadyThere says whether a refused press asked for the state the app is in, as
-// the second of two clicks does: the app is on, and its record is usable, for the
-// needs and the power that were on screen, and is what the press would have made
-// (same). Any difference leaves the refusal standing.
-func (e *AppsEngine) alreadyThere(rt appsRoute, shown apps.Shown, same func(store.Instance, permission.Request) bool) bool {
+// the second of two clicks does: the app is on and waits for no confirm, and its
+// record is in force for the needs and the power that were on screen, and is what
+// the press would have made (same). current is false when what was on screen is
+// not what the app may do now, or that cannot be read: an approval of it must not
+// be told as taken, though the record is for it.
+func (e *AppsEngine) alreadyThere(rt appsRoute, shown apps.Shown, same func(store.Instance, permission.Request) bool) (there, current bool) {
 	in, err := e.instance(rt)
-	if err != nil || !in.Enabled {
-		return false
+	if err != nil {
+		return false, false
 	}
-	q, err := e.Svc.Request(in.ID)
-	if err != nil || q.Usable(q.State == permission.Trial, e.now()) != nil {
-		return false
+	lv := e.Svc.Live(in)
+	if !lv.PowerKnown || shown.NeedsHash != lv.Hash || shown.PowerDigest != lv.Power.Digest() {
+		return false, false
 	}
-	return shown.NeedsHash == in.NeedsHash && shown.NeedsHash == q.NeedsHash && shown.PowerDigest == q.Power.Digest() && same(in, q)
+	q := lv.Request
+	if !in.Enabled || in.Paused == apps.PausedNeedReconfirm || q == nil || q.Usable(q.State == permission.Trial, lv.Now) != nil {
+		return false, true
+	}
+	return shown.NeedsHash == in.NeedsHash && shown.NeedsHash == q.NeedsHash && shown.PowerDigest == q.Power.Digest() && same(in, *q), true
 }
 
 // sameChoices says whether the choices of a turn on are what the app holds: the
