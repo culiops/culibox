@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -17,6 +18,9 @@ type ConnectionApp struct {
 	Live bool
 	// Role is the role that record names, "" when it signs in another way.
 	Role string
+	// Gone: its project does not exist any more. It cannot run, and nothing else
+	// is said about it.
+	Gone bool
 }
 
 // OnConnection returns the apps that are on and use an AWS connection. An
@@ -25,6 +29,10 @@ type ConnectionApp struct {
 // be read is an error that names it: whoever sets up a sign-in for the apps must
 // not miss one without a word. That is so only in a project that has the
 // connection, or that cannot be read either: in any other the app cannot use it.
+//
+// An app whose project is gone is no such error, or it would keep every
+// connection from being set up and checked. It is Gone, unless its newest record
+// says that it does not use this connection.
 func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,13 +68,17 @@ func (s *Service) OnConnection(connection string) ([]ConnectionApp, error) {
 				a.Role = had.Identity
 			}
 		}
-		var p needs.Project
-		if !approved {
-			if p, err = s.cfg.Project(in.Project); err != nil {
-				return nil, bad(err)
+		p, err := s.cfg.Project(in.Project)
+		if errors.Is(err, ErrNoProject) {
+			if latest == nil || damaged(latest) || targetOf(&latest.Power, connection) != nil {
+				out = append(out, ConnectionApp{Project: in.Project, App: in.App, Gone: true})
 			}
+			continue
 		}
-		if slices.ContainsFunc(p.AWSConnections, func(c needs.AWSConn) bool { return c.Name == connection }) {
+		if err != nil && !approved {
+			return nil, bad(err)
+		}
+		if !approved && slices.ContainsFunc(p.AWSConnections, func(c needs.AWSConn) bool { return c.Name == connection }) {
 			m, err := ConfirmedManifest(in)
 			if err != nil {
 				return nil, bad(err)

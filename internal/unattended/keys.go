@@ -1,11 +1,15 @@
 package unattended
 
 import (
+	"bytes"
+	"context"
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/culiops/culibox/internal/secretstore"
 )
@@ -87,6 +91,38 @@ type securityRun func(stdin string, args ...string) (stdout string, exit int, er
 // security(1) exits with this when the item is not there.
 const keychainNotFound = 44
 
+// securityTime is how long one call of security(1) may take. It waits while macOS
+// asks for a password, and the weekly check and the apps' steps have nobody there
+// to answer.
+const securityTime = 30 * time.Second
+
+var errKeychainSlow = errors.New("the macOS Keychain did not answer in time")
+
+// securityAt runs the program at bin for at most limit. It is built on every
+// platform for the tests.
+func securityAt(bin string, limit time.Duration) securityRun {
+	return func(stdin string, args ...string) (string, int, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		var out bytes.Buffer
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Stdin = strings.NewReader(stdin)
+		cmd.Stdout = &out
+		cmd.WaitDelay = time.Second // for whatever still holds its output
+		err := cmd.Run()
+		var ee *exec.ExitError
+		switch {
+		case err == nil:
+			return out.String(), 0, nil
+		case ctx.Err() != nil:
+			return "", -1, errKeychainSlow
+		case errors.As(err, &ee):
+			return "", ee.ExitCode(), nil
+		}
+		return "", -1, err
+	}
+}
+
 // keychainKeys keeps the keys in the login Keychain. It is built on every
 // platform so that it can be tested on every platform; only macOS uses it.
 type keychainKeys struct {
@@ -123,7 +159,7 @@ func (k keychainKeys) Save(id string, ca *CA) error {
 		return errKeyExists
 	}
 	if runErr != nil || err != nil {
-		return errors.New("the macOS Keychain did not keep the key: unlock the login keychain, then try again")
+		return errors.New("the macOS Keychain did not keep the key: " + unlockKeychain)
 	}
 	return nil
 }
@@ -186,9 +222,14 @@ func (k keychainKeys) Delete(id string) error {
 	return keychainError("deleted", exit, err)
 }
 
+const unlockKeychain = "open the app Keychain Access, unlock the keychain \"login\", and click Allow if macOS asks, then try again"
+
 func keychainError(what string, exit int, err error) error {
+	if errors.Is(err, errKeychainSlow) {
+		return fmt.Errorf("the key could not be %s: %w. It may be waiting for your password: %s", what, err, unlockKeychain)
+	}
 	if err != nil {
 		return fmt.Errorf("the key could not be %s: could not run security: %w", what, err)
 	}
-	return fmt.Errorf("the key could not be %s from the macOS Keychain (security exited %d): unlock the login keychain, or click Allow when macOS asks, then try again", what, exit)
+	return fmt.Errorf("the key could not be %s from the macOS Keychain (security exited %d): %s", what, exit, unlockKeychain)
 }

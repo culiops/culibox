@@ -714,6 +714,13 @@ func TestStateLost(t *testing.T) {
 			err = g.s.TurnOff("sandbox", "web")
 			rows := g.rows(ActionOff)
 			last := rows[len(rows)-1].detail
+			if !c.item {
+				// Nothing says which key it was, so none can be called gone.
+				if err != nil || last != "setup unknown, finished: no, a copy of the key may be left" || g.view("sandbox").Note != noKeyNote {
+					t.Errorf("%v; %q; note %q", err, last, g.view("sandbox").Note)
+				}
+				last = "finished: yes"
+			}
 			if c.item && !c.named {
 				// The key of the damaged setup stays until a press names it.
 				if err == nil || !strings.Contains(err.Error(), "damaged") || !strings.HasSuffix(last, "finished: no") || len(g.secrets()) != keys || g.view("sandbox").Phase != PhaseOff {
@@ -1049,7 +1056,7 @@ func TestKeychainNotAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.s.d.Keys = newKeychainKeys(g.dir, func(string, ...string) (string, int, error) { return "", 36, nil })
-	if yes, why := g.s.TrustNeeded("111122223333"); !yes || !strings.Contains(why, "unlock the login keychain") {
+	if yes, why := g.s.TrustNeeded("111122223333"); !yes || !strings.Contains(why, "Keychain Access") {
 		t.Errorf("%v, %q", yes, why)
 	}
 	if items, err := g.s.Setups(); err == nil || len(items) != 0 {
@@ -1337,5 +1344,500 @@ func TestStateAndKeyLost(t *testing.T) {
 	}
 	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.view("sandbox").Note != "" {
 		t.Errorf("%v, %q", err, g.view("sandbox").Note)
+	}
+}
+
+// Two setups on one Keychain, and the folder of one is gone. The Keychain gives
+// the item of the other, so the lost one is not seen, and Turn off must not say
+// that it is finished.
+func TestLostBesideAnotherOnTheKeychain(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	g := onRig(t)
+	g.conns = append(g.conns, sandbox("other"))
+	g.app("web", "2nd", reads3, permission.Approved)
+	g.records["web/2nd"] = record{state: permission.Approved, target: ssoTarget("other", reads3)}
+	g.start("other")
+	g.turnOn("other")
+	seen, err := g.keys().Any()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := g.s.states.load()
+	if err != nil || len(list) != 2 {
+		t.Fatal(err, list)
+	}
+	gone := list[0]
+	if gone.ID == seen {
+		gone = list[1]
+	}
+	if err := os.RemoveAll(filepath.Join(g.dir, keysFolder, gone.ID)); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	err = g.s.TurnOff(gone.Connection, "web")
+	if err == nil || !strings.Contains(err.Error(), "may still be in the Keychain") || !strings.Contains(err.Error(), "disable the trust anchor") {
+		t.Errorf("%v", err)
+	}
+	rows := g.rows(ActionOff)
+	if len(rows) != 1 || strings.Contains(rows[0].detail, "yes") || len(g.secrets()) != 2 {
+		t.Errorf("%+v, %d keys", rows, len(g.secrets()))
+	}
+	for range 2 {
+		if v := g.view(gone.Connection); v.Phase != PhaseOff || v.Note != noKeyNote {
+			t.Errorf("phase %s, note %q", v.Phase, v.Note)
+		}
+		if err := g.s.TurnOff(gone.Connection, "web"); err != nil { // pressing again mends nothing
+			t.Error(err)
+		}
+	}
+	for _, st := range list {
+		if v := g.view(st.Connection); st.ID == seen && v.Phase != PhaseOn {
+			t.Errorf("the other setup shows %s, %q", v.Phase, v.Broken)
+		}
+	}
+}
+
+// Neither the connection nor the key of a damaged setup is known.
+func TestTurnOffSetupWithoutNameAndKey(t *testing.T) {
+	g := onRig(t)
+	id := g.state().ID
+	dir := filepath.Join(g.dir, keysFolder, id)
+	if err := errors.Join(g.keys().Delete(id), os.Remove(filepath.Join(dir, nameFile)), os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	err := g.s.TurnOffSetup(id, "web")
+	if rows := g.rows(ActionOff); err == nil || err.Error() != noKeyNote || !strings.HasSuffix(rows[0].detail, copyMayBeLeft) {
+		t.Errorf("%v, %+v", err, rows)
+	}
+	if items, err := g.s.Setups(); err != nil || len(items) != 0 {
+		t.Errorf("%v, %+v", err, items)
+	}
+}
+
+// An app whose project is gone is named, and stops nobody else.
+func TestProjectGone(t *testing.T) {
+	g := onRig(t)
+	g.apps[1].Gone = true // idle
+	if v := g.view("sandbox"); v.AppsError != "" || len(v.Apps) != 1 || !strings.Contains(v.AppsGone, "idle in the project web") || strings.Contains(v.File, "app-idle") || strings.Contains(v.AppsGone, "1cost") {
+		t.Errorf("%q, %q, %+v", v.AppsError, v.AppsGone, v.Apps)
+	}
+	// Its role, which was approved, may be there and may be gone.
+	for _, apply := range []bool{false, true} {
+		if apply {
+			g.aws.apply(g.view("sandbox").File)
+		}
+		g.now = g.now.Add(8 * 24 * time.Hour)
+		if err := g.s.Recheck(bg); err != nil || !g.state().CheckedAt.Equal(g.now) || g.state().Phase != PhaseOn {
+			t.Errorf("applied %v: %v, %+v", apply, err, g.view("sandbox"))
+		}
+	}
+	g.turnOn("sandbox")
+	// What was applied is still compared.
+	for arn := range g.aws.trust {
+		g.aws.policies[tfRoleName(arn)] = append(g.aws.policies[tfRoleName(arn)], awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess"})
+	}
+	g.now = g.now.Add(8 * 24 * time.Hour)
+	if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseBroken {
+		t.Errorf("%v, %+v", err, g.view("sandbox"))
+	}
+}
+
+// The audit row of a Turn on that could not be undone says what is left.
+func TestAuditOfAFailedUndo(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	digest := g.mustPass("sandbox").Digest
+	g.alone = "idle"
+	g.after = func(what string) {
+		if what == "resign" { // the approvals are written; from now on none can be
+			g.resErr = errors.New("the store is locked")
+		}
+	}
+	if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); err == nil || !strings.Contains(err.Error(), "the store is locked") {
+		t.Errorf("%v", err)
+	}
+	says := func(n int, actor string) {
+		t.Helper()
+		rows := g.rows(ActionOnUndone)
+		if len(rows) != n || rows[n-1].actor != actor || !strings.Contains(rows[n-1].detail, "not finished") || strings.Contains(rows[n-1].detail, "as they were") {
+			t.Errorf("%+v", rows)
+		}
+	}
+	says(1, "web")
+	if err := g.s.Recover(); err == nil {
+		t.Error("it says that all is put back")
+	}
+	says(2, recoverActor)
+	g.after, g.resErr = func(string) {}, nil
+	if err := g.s.Recover(); err != nil || len(g.rows(ActionRecovered)) != 1 || g.outcome() != "person" {
+		t.Errorf("%v; the steps get %s", err, g.outcome())
+	}
+
+	// The approvals were never written, only the state could not be put back.
+	g = newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	digest = g.mustPass("sandbox").Digest
+	g.resErr = errors.New("the store is locked")
+	g.before = func(what string) { g.blockState(what == "resign") }
+	_ = g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+	if rows := g.rows(ActionOnUndone); len(rows) != 1 || !strings.Contains(rows[0].detail, "as they were") || !strings.Contains(rows[0].detail, "not finished") {
+		t.Errorf("%+v", rows)
+	}
+}
+
+// The page offers a check where one can help, and what to do next never asks for
+// one anywhere else.
+func TestMayCheck(t *testing.T) {
+	change := func(f func(st *State)) func(g *rig) {
+		return func(g *rig) {
+			st := g.state()
+			f(&st)
+			if err := g.s.states.write(st); err != nil {
+				g.t.Fatal(err)
+			}
+		}
+	}
+	stop := change(func(st *State) { st.Phase, st.Broken = PhaseBroken, "why" }) // by the weekly check
+	wait := change(func(st *State) { st.Phase, st.Applied = PhaseWaiting, nil })
+	setting := func(g *rig) { g.enabled = false }
+	key := func(g *rig) {
+		if err := g.keys().Delete(g.state().ID); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	ended := func(g *rig) { g.now = g.state().NotAfter }
+	region := func(g *rig) { g.conns[0].Region = "us-east-1" }
+	unread := func(g *rig) { g.appsErr = errors.New("the needs of web/1cost cannot be read") }
+	none := func(g *rig) { g.apps = nil }
+	damaged := func(g *rig) {
+		if err := os.WriteFile(filepath.Join(g.dir, keysFolder, g.state().ID, stateFile), []byte("{"), 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	open := func(g *rig) { // a key that others can read is not used
+		if err := os.Chmod(filepath.Join(g.dir, keysFolder, g.state().ID, keyFile), 0o644); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	type do = []func(g *rig)
+	for name, c := range map[string]struct {
+		change do
+		phase  Phase
+		next   string
+		may    bool
+	}{
+		"on":                               {nil, PhaseOn, "", true},
+		"on, an app is not covered":        {do{func(g *rig) { g.app("web", "newapp", reads3, permission.Trial) }}, PhaseOn, "press Check and Turn on", true},
+		"on, and no app is left":           {do{none}, PhaseOn, "", false},
+		"on, and the apps are unreadable":  {do{unread}, PhaseOn, "Turn off works", false},
+		"waiting":                          {do{wait}, PhaseWaiting, "then press Check", true},
+		"waiting, and the setting is off":  {do{wait, setting}, PhaseWaiting, "switched off", false},
+		"waiting, and the key is gone":     {do{wait, key}, PhaseWaiting, "Press Turn off, then Set up", false},
+		"waiting, the certificate ended":   {do{wait, ended}, PhaseWaiting, "Press Turn off, then Set up", false},
+		"waiting, another region":          {do{wait, region}, PhaseWaiting, "Press Turn off, then Set up", false},
+		"waiting, and no app is left":      {do{wait, none}, PhaseWaiting, "Turn on an app", false},
+		"stopped":                          {do{stop}, PhaseBroken, "Press Check", true},
+		"stopped, and it may pass":         {do{stop, change(func(st *State) { st.MayPass = true })}, PhaseBroken, "press Check", true},
+		"stopped, and no app is left":      {do{stop, none}, PhaseBroken, "Turn on an app that uses this connection first, or press Turn off", false},
+		"stopped, the apps are unreadable": {do{stop, unread}, PhaseBroken, "or press Turn off", false},
+		"the connection was changed":       {do{func(g *rig) { g.conns[0].Elevate = nil }}, PhaseBroken, "Press Check", true},
+		"the setting is off":               {do{setting}, PhaseBroken, "setting apps_unattended on again, or press Turn off", false},
+		"the setting is off, and stopped":  {do{stop, setting}, PhaseBroken, "setting apps_unattended on again, or press Turn off", false},
+		"the key is gone":                  {do{key}, PhaseBroken, "Press Turn off, then Set up", false},
+		"the key is gone, and stopped":     {do{stop, key}, PhaseBroken, "Press Turn off, then Set up", false},
+		"the certificate ended":            {do{ended}, PhaseBroken, "Press Turn off, then Set up", false},
+		"waiting, the key is unusable":     {do{wait, open}, PhaseWaiting, "Correct that first, or press Turn off", false},
+		"stopped, the key is unusable":     {do{stop, open}, PhaseBroken, "Correct that first, or press Turn off", false},
+		"another region":                   {do{region}, PhaseBroken, "Press Turn off, then Set up", false},
+		"damaged":                          {do{damaged}, PhaseBroken, "Press Turn off", false},
+		"being turned on":                  {do{change(func(st *State) { before := *st; st.Phase, st.Before = PhaseTurningOn, &before })}, PhaseTurningOn, "Wait a moment", false},
+		"turning on is not undone": {do{change(func(st *State) { before := *st; st.Phase, st.Before, st.Undoing = PhaseTurningOn, &before, true })},
+			PhaseBroken, "Press Check", true},
+		"turning off is not finished": {do{change(func(st *State) { st.Phase, st.TurningOff = PhaseBroken, true })},
+			PhaseBroken, "Press Turn off", false},
+		"off": {do{func(g *rig) {
+			if err := g.s.TurnOff("sandbox", "web"); err != nil {
+				g.t.Fatal(err)
+			}
+		}}, PhaseOff, "Set up", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			for _, f := range c.change {
+				f(g)
+			}
+			v := g.view("sandbox")
+			if v.Phase != c.phase || v.MayCheck != c.may || !strings.Contains(v.Next, c.next) || c.next == "" && v.Next != "" {
+				t.Errorf("phase %s, may check %v, %q", v.Phase, v.MayCheck, v.Next)
+			}
+			if !v.MayCheck && strings.Contains(v.Next, "ress Check") {
+				t.Errorf("it asks for a check that is not offered: %q", v.Next)
+			}
+			if b, _ := json.Marshal(v); !strings.Contains(string(b), fmt.Sprintf(`"may_check":%v`, c.may)) {
+				t.Errorf("the page does not get it: %s", b)
+			}
+			// While it is being turned on a check is answered, but helps nobody.
+			if _, err := g.s.Check(bg, "sandbox", ""); (err == nil) != c.may && c.phase != PhaseTurningOn {
+				t.Errorf("a check answers %v", err)
+			}
+		})
+	}
+}
+
+// A report names the apps and the file that its digest is made of, so what the
+// page draws is what Turn on approves.
+func TestReportNamesWhatTheDigestCovers(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	names := func(what string, r Report, want ...string) {
+		t.Helper()
+		var got []string
+		for _, a := range r.Apps {
+			got = append(got, a.Project+"/"+a.App)
+			if len(a.Actions) == 0 {
+				t.Errorf("%s: %s without its actions", what, a.App)
+			}
+		}
+		if !slices.Equal(got, want) || r.File == "" || r.File != g.view("sandbox").File {
+			t.Errorf("%s: apps %q, want %q, the file of now %v", what, got, want, r.File == g.view("sandbox").File)
+		}
+	}
+	names("nothing is applied", g.check("sandbox"), "web/1cost", "web/idle")
+	bad, err := g.s.Check(bg, "sandbox", "not an output")
+	if err != nil || bad.OK {
+		t.Fatalf("%+v, %v", bad, err)
+	}
+	names("a wrong output", bad, "web/1cost", "web/idle")
+	g.aws.apply(g.view("sandbox").File)
+	first := g.mustPass("sandbox")
+	names("passed", first, "web/1cost", "web/idle")
+	if b, _ := json.Marshal(first); !strings.Contains(string(b), `"apps":[{"project":"web","app":"1cost"`) || !strings.Contains(string(b), `"file":"`) {
+		t.Errorf("%s", b)
+	}
+
+	seen := g.view("sandbox") // the page draws this, then an app comes
+	g.app("web", "newapp", reads3, permission.Trial)
+	g.aws.apply(g.view("sandbox").File)
+	second := g.mustPass("sandbox")
+	names("an app came", second, "web/1cost", "web/idle", "web/newapp")
+	if second.Digest == first.Digest || second.File == seen.File {
+		t.Error("one more app, and the digest or the file is the same")
+	}
+	// The same actions in another project: the roles and the file stay.
+	g.app("shop", "1cost", reads3, permission.Trial)
+	var not *NotReadyError
+	if err := g.s.TurnOn(bg, "sandbox", second.Digest, nil, "web"); !errors.As(err, &not) || not.Report.Digest == second.Digest {
+		t.Fatalf("want a refusal with the new list, got %v", err)
+	}
+	names("the refused Turn on", not.Report, "shop/1cost", "web/1cost", "web/idle", "web/newapp")
+
+	// An app that comes while Turn on checks is in neither.
+	n := 0
+	g.after = func(what string) {
+		if n++; what == "audit "+ActionTest && n == 1 {
+			g.app("shop", "idle", reads3, permission.Trial)
+		}
+	}
+	shown := not.Report
+	if err := g.s.TurnOn(bg, "sandbox", shown.Digest, nil, "web"); !errors.As(err, &not) || g.resigns != 0 {
+		t.Fatalf("an app came while it was checked: %v", err)
+	}
+	if not.Report.Digest != shown.Digest || fmt.Sprint(not.Report.Apps) != fmt.Sprint(shown.Apps) {
+		t.Errorf("the digest and the list are not of one moment: %+v", not.Report.Apps)
+	}
+}
+
+// A person's check that finds all as approved is as good as the weekly one.
+func TestCheckCountsAsTheWeeklyLook(t *testing.T) {
+	g := onRig(t)
+	was := g.state()
+	g.now = g.now.Add(8 * 24 * time.Hour)
+	g.aws.deny["anchor"] = errDenied
+	if err := g.s.Recheck(bg); err == nil || g.view("sandbox").CheckLate == "" {
+		t.Fatalf("%v: the case proves nothing", err)
+	}
+	same := func(what string) {
+		t.Helper()
+		if v := g.view("sandbox"); fmt.Sprintf("%+v", g.state()) != fmt.Sprintf("%+v", was) || !strings.Contains(v.CheckLate, "ReadOnlyAccess") {
+			t.Errorf("%s: %+v, %q", what, g.state(), v.CheckLate)
+		}
+	}
+	g.aws.deny = map[string]error{}
+	g.aws.anchors[0].Enabled = false
+	g.check("sandbox")
+	same("a check that fails")
+	g.aws.anchors[0].Enabled = true
+	doc := g.aws.policies
+	g.aws.policies = map[string][]awsprobe.RolePolicy{}
+	for name, p := range doc {
+		g.aws.policies[name] = slices.Clone(p)
+	}
+	onlyFromIs(g, `"203.0.113.7/32"`)
+	g.mustPass("sandbox")
+	same("a check that differs")
+	g.aws.policies = doc
+	g.mustPass("sandbox")
+	if st := g.state(); !st.CheckedAt.Equal(g.now) || g.view("sandbox").CheckLate != "" {
+		t.Errorf("checked %s, %q", st.CheckedAt, g.view("sandbox").CheckLate)
+	}
+	was.CheckedAt = g.now
+	if fmt.Sprintf("%+v", g.state()) != fmt.Sprintf("%+v", was) {
+		t.Errorf("more changed than the time: %+v", g.state())
+	}
+}
+
+// The report says whether Turn on would do something on a setup that is on.
+func TestReportChanged(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	if r := g.check("sandbox"); r.OK || r.Changed {
+		t.Errorf("nothing is applied: %+v", r)
+	}
+	g.aws.apply(g.view("sandbox").File)
+	if g.mustPass("sandbox").Changed {
+		t.Error("changed, and it was never on")
+	}
+	g.turnOn("sandbox")
+	r := g.mustPass("sandbox")
+	if b, err := json.Marshal(r); r.Changed || err != nil || !strings.Contains(string(b), `"changed":false`) {
+		t.Errorf("nothing changed: %s, %v", b, err)
+	}
+	onlyFromIs(g, `"203.0.113.7/32"`)
+	if r = g.mustPass("sandbox"); !r.Changed {
+		t.Error("only_from changed, and the report does not say so")
+	}
+	if err := g.s.TurnOn(bg, "sandbox", r.Digest, nil, "web"); err != nil || len(g.rows(ActionOn)) != 2 {
+		t.Errorf("%v, %+v", err, g.rows(ActionOn))
+	}
+	if g.mustPass("sandbox").Changed {
+		t.Error("it was accepted, and is still a change")
+	}
+	for _, after := range []time.Duration{8 * 24 * time.Hour, 5 * time.Minute} {
+		g.now = g.now.Add(after)
+		if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseOn {
+			t.Errorf("%v, %s", err, g.state().Broken)
+		}
+	}
+	g.aws.anchors[0].Enabled = false
+	if r := g.check("sandbox"); r.OK || r.Changed {
+		t.Errorf("a check that fails is nothing to turn on: %+v", r)
+	}
+	g.aws.anchors[0].Enabled = true
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.Check(bg, "sandbox", ""); !errors.Is(err, ErrNotSetUp) {
+		t.Errorf("off: %v", err)
+	}
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	if g.mustPass("sandbox").Changed {
+		t.Error("changed, and it is off")
+	}
+}
+
+// What the check noted when it was turned on has to hold at the weekly check too.
+func TestRecheckComparesTheNotes(t *testing.T) {
+	const week = 8 * 24 * time.Hour
+	twin := func(g *rig, name string) {
+		g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: name, Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+	}
+	from := func(g *rig, list string) { // "" = no only_from
+		_, n := appRoleOf(g, "1cost")
+		g.aws.policies[n] = []awsprobe.RolePolicy{{Doc: regexp.MustCompile(`,"Condition":.*?\]\}\}`).ReplaceAllString(g.aws.policies[n][0].Doc, "")}}
+		if list != "" {
+			onlyFromIs(g, list)
+		}
+	}
+	const a, b = `"203.0.113.0/24"`, `"198.51.100.7/32"`
+	for name, c := range map[string]struct {
+		before, after func(g *rig)
+		says          []string // "" = it stays on
+		less          bool
+	}{
+		"unchanged":        {func(g *rig) { from(g, a+","+b); twin(g, "copy") }, func(g *rig) { from(g, b+","+a) }, nil, false},
+		"only_from gone":   {func(g *rig) { from(g, a) }, func(g *rig) { from(g, "") }, []string{"1cost", "203.0.113.0/24", "any address", "Turn on"}, false},
+		"other addresses":  {func(g *rig) { from(g, a) }, func(g *rig) { from(g, b) }, []string{"203.0.113.0/24", "198.51.100.7/32"}, false},
+		"more addresses":   {func(g *rig) { from(g, a) }, func(g *rig) { from(g, a+","+b) }, []string{"198.51.100.7/32"}, false},
+		"a wider range":    {func(g *rig) { from(g, a) }, func(g *rig) { from(g, `"203.0.0.0/16"`) }, []string{"203.0.0.0/16"}, false},
+		"fewer addresses":  {func(g *rig) { from(g, a+","+b) }, func(g *rig) { from(g, b) }, []string{"203.0.113.0/24"}, true},
+		"a narrower range": {func(g *rig) { from(g, a) }, func(g *rig) { from(g, `"203.0.113.7"`) }, []string{"203.0.113.7"}, true},
+		"only_from is new": {func(g *rig) {}, func(g *rig) { from(g, a) }, []string{"any address", "203.0.113.0/24"}, true},
+		"a second anchor":  {func(g *rig) {}, func(g *rig) { twin(g, "copy") }, []string{"000000000003 accepts CuliBox's certificate", "Turn on"}, false},
+		"a third anchor":   {func(g *rig) { twin(g, "copy") }, func(g *rig) { twin(g, "again") }, []string{"000000000004 accepts CuliBox's certificate"}, false},
+		"an anchor enabled": {func(g *rig) { twin(g, "copy"); g.aws.anchors[1].Enabled = false }, func(g *rig) { g.aws.anchors[1].Enabled = true },
+			[]string{"000000000003 accepts CuliBox's certificate"}, false},
+		"an anchor gone":                  {func(g *rig) { twin(g, "copy") }, func(g *rig) { g.aws.anchors = g.aws.anchors[:1] }, nil, false},
+		"both, and the wider one is said": {func(g *rig) {}, func(g *rig) { from(g, a); twin(g, "copy") }, []string{"000000000003 accepts CuliBox's certificate"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			c.before(g)
+			if err := g.s.TurnOn(bg, "sandbox", g.mustPass("sandbox").Digest, nil, "web"); err != nil {
+				t.Fatal(err)
+			}
+			look := func(after time.Duration) {
+				t.Helper()
+				g.now = g.now.Add(after)
+				if err := g.s.Recheck(bg); err != nil {
+					t.Error(err)
+				}
+			}
+			g.restart() // what was noted is on the disk
+			if look(week); g.state().Phase != PhaseOn {
+				t.Fatalf("nothing changed: %s", g.state().Broken)
+			}
+			c.after(g)
+			look(week)
+			if first := g.state().Phase; first != PhaseBroken && !c.less && c.says != nil || first != PhaseOn && (c.less || c.says == nil) {
+				t.Errorf("after one look it is %s", first)
+			}
+			look(5 * time.Minute)
+			st := g.state()
+			if c.says == nil {
+				if st.Phase != PhaseOn {
+					t.Errorf("%s", st.Broken)
+				}
+				return
+			}
+			if st.Phase != PhaseBroken || st.MayPass != c.less || g.outcome() != "refused" {
+				t.Errorf("phase %s, may pass %v", st.Phase, st.MayPass)
+			}
+			for _, w := range c.says {
+				if !strings.Contains(st.Broken, w) {
+					t.Errorf("%q does not say %q", st.Broken, w)
+				}
+			}
+			// Turned on again, it is accepted as it is now.
+			if err := g.s.TurnOn(bg, "sandbox", g.mustPass("sandbox").Digest, nil, "web"); err != nil {
+				t.Fatal(err)
+			}
+			look(week)
+			if look(5 * time.Minute); g.state().Phase != PhaseOn || g.outcome() != "role" {
+				t.Errorf("accepted, and then: %s", g.state().Broken)
+			}
+		})
+	}
+
+	// The addresses only change places between two roles: that is another list to
+	// approve, though the sentence of the check stays the same.
+	g := newRig(t)
+	g.apps[1].Actions = []string{"ec2:DescribeInstances"}
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	from(g, a)
+	was := g.mustPass("sandbox")
+	_, n := appRoleOf(g, "1cost")
+	_, other := appRoleOf(g, "idle")
+	from(g, "")
+	g.aws.policies[other][0].Doc = strings.Replace(g.aws.policies[other][0].Doc, `"Resource":"*"`, `"Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":[`+a+`]}}`, 1)
+	if now := g.mustPass("sandbox"); n == other || !slices.Equal(now.Notes, was.Notes) || now.Digest == was.Digest {
+		t.Errorf("%q, %q: the same digest", was.Notes, now.Notes)
 	}
 }
