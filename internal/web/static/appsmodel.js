@@ -627,11 +627,14 @@ function appsCardModel(card, o) {
   const missedOn = c.missed ? appsStr(c.missed.connection) : "";
   const missed = missedOn !== "" && !appsOffOrGone(c) && !(lastMissed && appsOtherSignIn(last)) && !targets.some((t) => t.connection === missedOn && signsItself(t));
   if (missed) lines.push({ kind: "missed", text: APPS_MISSED_TEXT, button: actions.find((a) => a.id === "run") || null, offer: (x.unattended && x.unattended[missedOn]) || null });
-  // The missed run is told once: its own "Last run" line goes, and a later run's stays.
-  const lastTold = (missed && lastMissed) || (!!lost && lost.trigger === "schedule" && !!last && last.class === "skipped_missed");
-  // Said only when it is so on every connection, and only of an app that runs: a trial still waits for the person.
-  const alone = appsObjs(c.unattended);
-  if (own && alone.length && !hasProblem && !readOnly && (state === "approved" || state === "running")) lines.push({ kind: "own", text: APPS_OWN_ON });
+  // The missed run is told once: its own "Last run" line goes, and a later run's stays. So does the row of the slot that could not start.
+  const lostSlot = lost && lost.trigger === "schedule" ? appsStr(lost.slot) : "";
+  const lastTold = (missed && lastMissed) || (lostSlot !== "" && !!last && last.class === "skipped_missed" && last.slot === lostSlot);
+  // Said only when it is so on every connection, and only of an app that is approved and runs (its first trial is "running" too, and still waits
+  // for the person). Not beside a line that says its scheduled runs do not happen.
+  const slotsFail = x.vmOff === true || (!!lost && (lost.trigger === "schedule" || lost.trigger === "catch_up"));
+  const runs = !!approval && approval.state === "approved" && (state === "approved" || state === "running");
+  if (own && runs && appsObjs(c.unattended).length && !hasProblem && !readOnly && !slotsFail) lines.push({ kind: "own", text: APPS_OWN_ON });
   // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
   // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
   if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {

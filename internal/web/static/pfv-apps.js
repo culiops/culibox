@@ -156,6 +156,11 @@ function pfappReadOnly(project) {
   return pfappState.name === project && !!pfappState.list && pfappState.list.read_only === true;
 }
 
+// pfappVMOff: the box VM is off by hand (the list's vm_off_by_hand), for the run page too.
+function pfappVMOff(project) {
+  return pfappState.name === project && !!pfappState.list && pfappState.list.vm_off_by_hand === true;
+}
+
 // pfappAskUnattended: a card that tells of a run missed for a sign-in can offer to run without one: how its connection stands is read once
 // while this project is held (unattended.js keeps the answer).
 function pfappAskUnattended() {

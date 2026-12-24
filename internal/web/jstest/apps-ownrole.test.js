@@ -35,16 +35,24 @@ test("on: one quiet line, and nothing else of the card changes", () => {
 });
 
 test("the line is not said of an app that does not run by itself, or that still waits for a sign-in somewhere", () => {
+  const firstTrial = card([ON], { state: "running", state_text: "Running now", approved: false });
+  firstTrial.approval.state = "trial";
   const none = {
     "in trial": card([ON], { state: "trial", approved: false }), "waiting for approval": card([ON], { state: "waiting_approval" }), held: card([ON], { state: "held" }),
     "another problem": card([ON], { problems: [{ kind: "egress", text: "x", fix: "add_host", host: "a.example.net" }] }),
-    off: card([ON], { state: "off", enabled: false }), "no state from the server": card([ON], { unattended: undefined }),
+    "its first trial runs": firstTrial, off: card([ON], { state: "off", enabled: false }), "no state from the server": card([ON], { unattended: undefined }),
   };
   for (const [name, c] of Object.entries(none)) assert.deepStrictEqual(own(model(c)), [], name);
   const half = card([ON]);
   half.approval.targets.push(target("prod", "per_task"));
   assert.deepStrictEqual(own(model(half)), [], "the other connection needs a sign-in");
   assert.deepStrictEqual(own(model(card([ON]), { readOnly: true })), []);
+});
+
+test("nor beside a line that says its scheduled runs do not happen", () => {
+  assert.deepStrictEqual(own(model(card([ON]), { vmOff: true })), []);
+  const lost = (trigger) => own(model(card([ON], { not_started: { trigger, text: "x" } })));
+  assert.deepStrictEqual([lost("schedule"), lost("catch_up"), lost("now")], [[], [], ["Runs without you."]]);
 });
 
 test("broken, not covered, off, or a state this page does not know: a problem, with Fix and Turn off, and nothing promises a run", () => {
@@ -113,11 +121,15 @@ test("a run that was taken and could not start is told in one line, by what aske
 });
 
 test("the button to try again stays, and a slot that could not start is not also told as slept through", () => {
-  const last_run = { id: "00112233aabbccdd", trigger: "schedule", state: "skipped", class: "skipped_missed", created: "2026-12-21T07:00:00+07:00" };
-  const m = model(card([], { last_run, not_started: { trigger: "schedule", text: "the app is no longer in the catalog" } }));
+  const slot = "2026-12-21T07:00:00+07:00";
+  const last_run = { id: "00112233aabbccdd", trigger: "schedule", state: "skipped", class: "skipped_missed", slot, created: slot };
+  const m = model(card([], { last_run, not_started: { trigger: "schedule", slot, text: "the app is no longer in the catalog" } }));
   assert.ok(kinds(m).includes("notstarted") && !kinds(m).includes("last"));
   assert.deepStrictEqual(m.actions.map((a) => a.id), ["run"]);
-  assert.ok(kinds(model(card([], { last_run, not_started: { trigger: "now", text: "x" } }))).includes("last"));
+  for (const not_started of [{ trigger: "now", text: "x" }, { trigger: "schedule", slot: "2026-12-14T07:00:00+07:00", text: "x" }, { trigger: "schedule", text: "x" }]) {
+    const k = kinds(model(card([], { last_run, not_started })));
+    assert.ok(k.includes("notstarted") && k.includes("last"), JSON.stringify(not_started));
+  }
 });
 
 // ---- the Turn on dialog ----

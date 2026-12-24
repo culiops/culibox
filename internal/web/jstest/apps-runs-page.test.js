@@ -769,6 +769,8 @@ test("the app's own role does not work: said above the report with its buttons, 
   assert.strictEqual(t.doc.activeElement.textContent, "Fix", "the keyboard stays on it");
   t = await openDetail({ card: ownCard("on"), pfappOwnButtons });
   assert.deepStrictEqual([texts(t.body, "apprun-notice"), texts(t.body, "apprun-own")], [[], ["cost-watch now runs without you."]]);
+  t = await openDetail({ card: ownCard("on"), pfappOwnButtons, pfappVMOff: (project) => project === "infra-prod" });
+  assert.deepStrictEqual(texts(t.body, "apprun-own"), [], "the box VM is off: its scheduled runs are skipped");
 });
 
 test("a change of how a connection signs in: the open run page reads its card again", async () => {

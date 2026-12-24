@@ -116,8 +116,8 @@ func TestSlotWithoutAnApprovalInForceIsQuiet(t *testing.T) {
 	}
 }
 
-// A run that was taken and then could not start is kept for the card, in the words of
-// the Activity log, until a run is asked for again.
+// A run that was taken and then could not start is kept for the card until a run is
+// asked for again.
 func TestNotStartedIsKeptUntilTheNextRun(t *testing.T) {
 	r := newRig(t, "catch_up_once", mon7.Add(time.Hour))
 	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
@@ -135,8 +135,8 @@ func TestNotStartedIsKeptUntilTheNextRun(t *testing.T) {
 	if n, ok := r.sch.NotStarted(in.ID); ok {
 		t.Fatalf("nothing was asked for: %+v", n)
 	}
-	press(fmt.Errorf("readying: %w", errors.New("runner: no egress service")))
-	want := NotStart{At: mon7.Add(time.Hour), Trigger: TriggerNow, Text: "readying: no egress service"}
+	press(fmt.Errorf("readying: %w", &runner.Unready{Words: "the box VM is restarting"}))
+	want := NotStart{At: mon7.Add(time.Hour), Trigger: TriggerNow, Text: "the box VM is restarting"}
 	if n, ok := r.sch.NotStarted(in.ID); !ok || !n.At.Equal(want.At) || n.Trigger != want.Trigger || n.Text != want.Text {
 		t.Errorf("%+v, %v; want %+v", n, ok, want)
 	}
@@ -152,6 +152,38 @@ func TestNotStartedIsKeptUntilTheNextRun(t *testing.T) {
 	}
 }
 
+// An error with no words for a person can name a path: the card gets a fixed sentence.
+// What the card says by itself while it lasts (turned off, paused, no approval) is not
+// kept: it would come back when the app is on again. The Activity log keeps its row.
+func TestNotStartedOfAPress(t *testing.T) {
+	const path = "open /srv/data/apps/x.json: permission denied"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"an unknown error": {errors.New(path), reasonUnknown},
+		"another version":  {runner.ErrVersion, "the app's version is not the one confirmed for this project"},
+		"turned off":       {store.ErrNotRunnable, ""},
+		"stopped":          {store.ErrNotApproved, ""},
+		"ended":            {permission.ErrEnded, ""},
+		"another run":      {store.ErrBusy, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, "catch_up_once", mon7.Add(time.Hour))
+			in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+			r.sch.mu.Lock()
+			r.sch.refusedByRunner(&job{instanceID: in.ID, trigger: TriggerNow}, tc.err)
+			r.sch.mu.Unlock()
+			if n, ok := r.sch.NotStarted(in.ID); ok != (tc.want != "") || n.Text != tc.want || !n.Slot.IsZero() {
+				t.Errorf("%+v, %v; want %q", n, ok, tc.want)
+			}
+			if ev := r.audit.events(); len(ev) != 1 || !strings.HasPrefix(ev[0].Detail, "not started: ") {
+				t.Errorf("audit %+v", ev)
+			}
+		})
+	}
+}
+
 // A run of the schedule that could not start is kept too; a slot that stays quiet, or
 // is skipped for what the card says already, is not.
 func TestNotStartedOfASlot(t *testing.T) {
@@ -163,6 +195,8 @@ func TestNotStartedOfASlot(t *testing.T) {
 		"on time":          {mon7, runner.ErrVersion, NotStart{Trigger: TriggerSchedule, Text: "the app's version is not the one confirmed for this project"}},
 		"caught up":        {mon7.Add(time.Hour), runner.ErrVersion, NotStart{Trigger: TriggerCatchUp, Text: "the app's version is not the one confirmed for this project"}},
 		"the VM is off":    {mon7, runner.ErrVMOff, NotStart{}},
+		"unknown":          {mon7, errors.New("open /srv/x: no"), NotStart{Trigger: TriggerSchedule, Text: reasonUnknown}},
+		"unknown, later":   {mon7.Add(time.Hour), errors.New("open /srv/x: no"), NotStart{Trigger: TriggerCatchUp, Text: reasonUnknown}},
 		"no approval":      {mon7, permission.ErrEnded, NotStart{}},
 		"turned off since": {mon7, store.ErrNotRunnable, NotStart{}},
 	} {
@@ -172,8 +206,12 @@ func TestNotStartedOfASlot(t *testing.T) {
 			r.run.err = tc.err
 			r.sch.tick()
 			r.sch.runWG.Wait()
-			if n, ok := r.sch.NotStarted(in.ID); ok != (tc.want.Text != "") || n.Trigger != tc.want.Trigger || n.Text != tc.want.Text {
+			n, ok := r.sch.NotStarted(in.ID)
+			if ok != (tc.want.Text != "") || n.Trigger != tc.want.Trigger || n.Text != tc.want.Text {
 				t.Errorf("%+v, %v; want %+v", n, ok, tc.want)
+			}
+			if ok && !n.Slot.Equal(mon7) {
+				t.Errorf("slot %v", n.Slot)
 			}
 		})
 	}

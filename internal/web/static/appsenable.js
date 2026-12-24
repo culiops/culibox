@@ -161,8 +161,8 @@ const appsEnUnticked = (st, r) => Object.keys(appsEnFps(r)).some((c) => !Object.
 // appsEnNoRole: a connection that the app would open with its own role does not work: a trial would be refused.
 const appsEnNoRole = (r) => appsOwnTroubles(r.unattended).length > 0;
 
-// appsEnRunsTrial: the press turns the app on and runs its trial.
-const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDated(r) && !appsEnKeeps(r) && !appsEnUnticked(st, r) && !appsEnNoRole(r);
+// appsEnRunsTrial: the press turns the app on and runs its trial. Not when the server could not read how the app signs in (an empty digest).
+const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnStr(r.power_digest) !== "" && !appsEnKeeps(r) && !appsEnUnticked(st, r) && !appsEnNoRole(r);
 
 // appsEnOwn: a line for each connection the app gets no access to yet, though it can be turned on or confirmed.
 function appsEnOwn(st, r) {
@@ -310,7 +310,8 @@ function appsEnView(st) {
   } else if (enable && appsEnDated(r) && !appsEnKeeps(r)) v.note = again ? APPS_EN_AGAIN_TICK_NOTE : APPS_EN_TICK_NOTE;
   v.own = appsEnOwn(st, r);
   // The tick's note stays: it says more, and is as true.
-  if (enable && v.own.length && !appsEnUnticked(st, r)) v.note = appsEnKeeps(r) ? APPS_EN_KEEPS_OWN_NOTE : again ? APPS_EN_AGAIN_OWN_NOTE : APPS_EN_OWN_NOTE;
+  const unread = appsEnDated(r) && r.power_digest === "";
+  if (enable && (v.own.length || unread) && !appsEnUnticked(st, r)) v.note = appsEnKeeps(r) ? APPS_EN_KEEPS_OWN_NOTE : again ? APPS_EN_AGAIN_OWN_NOTE : APPS_EN_OWN_NOTE;
   // The answer can take a while (an AWS sign-in is renewed first): the button itself says that the press was taken.
   if (st.posting) v.confirmLabel = enable ? "Turning on…" : "Confirming…";
   const shown = [];

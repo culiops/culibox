@@ -689,7 +689,7 @@ function apprunApproveAction(st) {
 // apprunOwn: the app's own role, as its card says it (appsCardModel): a quiet line where it works, and where it does not the reason with the
 // card's own buttons. The quiet line names the app and says "now": the page is about one past run, which may have used a sign-in.
 function apprunOwn(st) {
-  const v = appsCardModel(st.card, { readOnly: apprunReadOnly(st) });
+  const v = appsCardModel(st.card, { readOnly: apprunReadOnly(st), vmOff: typeof pfappVMOff === "function" && pfappVMOff(st.project) });
   const out = v.lines.filter((l) => l.kind === "own").map(() => apprunMk("p", "apprun-own t-sm muted", st.app + " now runs without you."));
   for (const p of v.problems.filter((x) => x.kind === "own_role")) {
     const line = apprunMk("p", "apprun-notice t-sm", p.text || v.stateText);

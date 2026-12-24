@@ -68,6 +68,9 @@ func TestAppsReady(t *testing.T) {
 	} {
 		var lr logRec
 		err := appsReady(func(context.Context) (bool, error) { return c.started, c.err }, nil, lr.logf)(context.Background(), in, "now")
+		if u := (*runner.Unready)(nil); c.refuse && !errors.As(err, &u) {
+			t.Errorf("%s: no words for a person: %#v", c.name, err)
+		}
 		if c.refuse != (err != nil) || (c.refuse && !errors.Is(err, box.ErrVMRestarting)) {
 			t.Errorf("%s: Ready = %v, refuse %v", c.name, err, c.refuse)
 		}

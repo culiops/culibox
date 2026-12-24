@@ -18,7 +18,7 @@ func TestAppsCardNotStarted(t *testing.T) {
 	g.post("trial", `{}`, 202)
 	g.settle()
 	c := g.card("proj")
-	if c.NotStarted == nil || c.NotStarted.Trigger != store.TriggerTrial || c.NotStarted.Text != "no runs in the web tests" || c.NotStarted.At == "" {
+	if c.NotStarted == nil || c.NotStarted.Trigger != store.TriggerTrial || c.NotStarted.Text != "CuliBox hit an error before the run began. Its server log says which one" || c.NotStarted.At == "" || c.NotStarted.Slot != "" {
 		t.Fatalf("not_started %+v", c.NotStarted)
 	}
 	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, "x"); err != nil {

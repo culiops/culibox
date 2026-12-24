@@ -675,7 +675,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		if stopping {
 			why = "CuliBox stopped before the run started"
 		}
-		s.noteNotStarted(j, why)
+		s.noteNotStarted(j, in, err)
 		s.lostManual(in, j.trigger, why)
 		return
 	}
@@ -686,9 +686,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	if j.trigger != TriggerSchedule {
-		if !stopping && !errors.Is(err, store.ErrBusy) && !errors.Is(err, store.ErrNotRunnable) && !notApproved(err) {
-			s.noteNotStarted(j, notStartedWords(in, err))
-		}
+		s.noteNotStarted(j, in, err)
 		return // a catch_up's slot already has its row
 	}
 	switch {
@@ -705,21 +703,34 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.quiet(in, j.slot) // back in trial since, or it ended: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
-		s.noteNotStarted(j, notStartedWords(in, err))
+		s.noteNotStarted(j, in, err)
 		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+notStartedWords(in, err))
 	}
 }
 
-// NotStart is a run that was taken and then could not start. Text says why, in the
-// words of its row in the Activity log.
+// NotStart is a run that was taken and then could not start. Text says why, for the
+// app's card: a known reason, or reasonUnknown. The server log has the error.
 type NotStart struct {
 	At      time.Time
+	Slot    time.Time // of a scheduled run or its catch-up, else zero
 	Trigger string
 	Text    string
 }
 
-func (s *Scheduler) noteNotStarted(j *job, why string) {
-	s.notStarted[j.instanceID] = NotStart{At: s.cfg.Clock.Now(), Trigger: j.trigger, Text: why}
+// reasonUnknown stands for an error that is not in a person's words, and may name a path.
+const reasonUnknown = "CuliBox hit an error before the run began. Its server log says which one"
+
+// noteNotStarted keeps why j could not start, for the card. Not a reason that the card
+// says by itself while it lasts: it would come back once the app is on again. s.mu held.
+func (s *Scheduler) noteNotStarted(j *job, in store.Instance, err error) {
+	if s.stopped && errors.Is(err, context.Canceled) || errors.Is(err, store.ErrBusy) || errors.Is(err, store.ErrNotRunnable) || notApproved(err) {
+		return
+	}
+	why := knownWords(in, err)
+	if why == "" {
+		why = reasonUnknown
+	}
+	s.notStarted[j.instanceID] = NotStart{At: s.cfg.Clock.Now(), Slot: j.slot, Trigger: j.trigger, Text: why}
 }
 
 // NotStarted is the last run of the instance that could not start, when none was asked
@@ -773,9 +784,22 @@ func notApproved(err error) bool {
 // before its claim, in the words an up-front refusal (manualRun's refuse)
 // uses for the same reason; in is the instance as read after the refusal.
 // Another error keeps its text without the internal prefixes (slice E review
-// m7); the log has the error as it was.
+// m7); the log has the error as it was. For rows only: the card says less
+// (noteNotStarted).
 func notStartedWords(in store.Instance, err error) string {
+	if why := knownWords(in, err); why != "" {
+		return why
+	}
+	return internalPrefixes.Replace(err.Error())
+}
+
+// knownWords is why a run could not start, in a person's words, "" for an error that
+// has none.
+func knownWords(in store.Instance, err error) string {
+	var unready *runner.Unready
 	switch {
+	case errors.As(err, &unready):
+		return unready.Words
 	case errors.Is(err, store.ErrNotRunnable) && !in.Enabled:
 		return "this app is turned off in this project"
 	case errors.Is(err, store.ErrNotRunnable) && in.Paused != "":
@@ -798,7 +822,7 @@ func notStartedWords(in store.Instance, err error) string {
 	case errors.Is(err, runner.ErrVMOff):
 		return reasonVMOff
 	}
-	return internalPrefixes.Replace(err.Error())
+	return ""
 }
 
 // lostManual writes the second row of an accepted Run now or Run trial that

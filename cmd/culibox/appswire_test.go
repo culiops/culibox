@@ -524,6 +524,9 @@ func TestStartAppsWithoutDependencies(t *testing.T) {
 		t.Fatalf("Run without a box layer = %+v, %v", row, err)
 	}
 	// The app's card shows these words: they say what to do.
+	if u := (*runner.Unready)(nil); !errors.As(err, &u) {
+		t.Errorf("no words for a person: %#v", err)
+	}
 	if s := err.Error(); !strings.HasPrefix(s, "apps run in boxes") || !strings.Contains(s, "culibox doctor") {
 		t.Errorf("the card would say %q", s)
 	}

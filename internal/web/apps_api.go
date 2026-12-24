@@ -902,6 +902,7 @@ type appCard struct {
 
 type appNotStarted struct {
 	At      string `json:"at"`
+	Slot    string `json:"slot,omitempty"` // as in last_run
 	Trigger string `json:"trigger"`
 	Text    string `json:"text"`
 }
@@ -1041,7 +1042,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.RunNowLeft = &n
 		}
 		if n, ok := e.Sched.NotStarted(in.ID); ok && in.Enabled && in.Paused == "" {
-			c.NotStarted = &appNotStarted{At: rfc(n.At), Trigger: n.Trigger, Text: n.Text}
+			c.NotStarted = &appNotStarted{At: rfc(n.At), Slot: rfc(n.Slot.Local()), Trigger: n.Trigger, Text: n.Text}
 		}
 	}
 	if b, err := e.Svc.Budget(in.Project, in.App); err == nil && b.HasCeiling {
