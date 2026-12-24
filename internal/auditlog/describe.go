@@ -781,6 +781,7 @@ const (
 	hostBindingsAckAction   = "host_bindings_ack"
 	hostLoginAction         = "host_login"
 	sessionEndNotHomeAction = "session_end_not_home"
+	sessionResumeAction     = "session_resume"
 	linkKind                = "link"
 	linkAnswerAction        = "link_answer"
 	linkAnswerCutAction     = "link_answer_cut"
@@ -804,6 +805,8 @@ func answerParts(r rawRow) []Part {
 			return hostLoginParts(r)
 		case sessionEndNotHomeAction:
 			return sessionEndParts(r)
+		case sessionResumeAction:
+			return sessionResumeParts(r)
 		}
 	case r.b == linkKind:
 		switch r.a {
@@ -928,6 +931,17 @@ func hostAckParts(r rawRow) []Part {
 		p = append(p, txt("; dropped "+strings.ReplaceAll(drops, ",", ", ")))
 	}
 	return mergeText(p)
+}
+
+// sessionResumeParts: "Resumed a past conversation (<conversation id>) in
+// <project>", from "<id> · <conversation id> · <place>".
+func sessionResumeParts(r rawRow) []Part {
+	_, rest, ok := sessionIDAndRest(r.e)
+	conv, _, placed := strings.Cut(rest, " · ")
+	if !ok || !placed || conv == "" || r.c == "" {
+		return nil
+	}
+	return []Part{txt("Resumed a past conversation ("), ident(conv), txt(") in "), ident(r.c)}
 }
 
 // joinWords is "a", "a and b" or "a, b and c".

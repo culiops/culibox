@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 )
 
 // Operator control actions: restart an exited session, interrupt a running
@@ -70,11 +71,14 @@ type resumePlan struct {
 	// its agent says itself that the conversation is gone.
 	Must bool
 	// Expect is what the person saw the conversation could reach: a start that
-	// reaches anything else is refused (errResumeChanged). nil: nobody compared.
+	// reaches anything else is refused (ErrResumeChanged). nil: nobody compared.
 	Expect *LaunchFacts
 	// Reported: a boxed agent named the conversation, and no person picked it. The
 	// start goes on with it, but the host does not vouch for it (Session.givenID).
 	Reported bool
+	// From is the place of a conversation a person picked in the list of past ones
+	// (ResumePast): the start writes a row that says so.
+	From pastsessions.Place
 	// Unseen: nobody ever saw a transcript of the conversation. With none in the
 	// folder the agent will read either, a Host start begins a new one.
 	Unseen bool
@@ -124,12 +128,24 @@ func (m *Manager) Restart(id, actor string) (*Session, error) {
 	return m.restart(id, "", actor)
 }
 
+// restartPick is a Restart that a person asked for by picking a past conversation:
+// it goes on with conversation id under plan, or not at all, and replies are as
+// they were in it.
+type restartPick struct {
+	id      string
+	plan    resumePlan
+	replies *bool
+}
+
+// errRowMoved refuses a restartPick whose row goes on with another conversation.
+var errRowMoved = errors.New("session: the row is on another conversation")
+
 // restart is Restart; a non-empty parentOverride replaces the session's
 // ParentID in the new session's spec (a shell coming back under its restarted
 // parent) and lifts the ErrParentStopped refusal, which only guards a shell
 // restarted by itself.
 func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
-	ns, _, err := m.restartCounted(id, parentOverride, actor)
+	ns, _, err := m.restartCounted(id, parentOverride, actor, nil)
 	return ns, err
 }
 
@@ -138,7 +154,8 @@ func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
 type carried struct{ reopened, failed int }
 
 // restartCounted is restart, also answering for the stopped shells it brought back.
-func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, carried, error) {
+// pick is nil for a plain Restart.
+func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restartPick) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
@@ -214,9 +231,20 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		}
 	}
 	resume := resumeFor(bin, sid)
+	plan := resumePlan{Reported: resume != "" && !s.vouched(resume), Unseen: m.unseen(s, resume)}
+	var replies *bool // nil: the project's default
+	if pick != nil {
+		if !strings.EqualFold(resume, pick.id) || !s.vouched(resume) {
+			s.mu.Lock()
+			s.restarting = false
+			s.mu.Unlock()
+			return nil, carried{}, errRowMoved
+		}
+		plan, replies = pick.plan, pick.replies
+	}
 	ns, err := m.spawnResume(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resume, ParentID: parent, Clone: clone,
+		Resume: resume, ParentID: parent, Clone: clone, Replyable: replies,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
@@ -233,7 +261,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
-	}, resumePlan{Reported: resume != "" && !s.vouched(resume), Unseen: m.unseen(s, resume)})
+	}, plan)
 	if err != nil {
 		s.mu.Lock()
 		s.restarting = false

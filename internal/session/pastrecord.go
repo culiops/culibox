@@ -25,8 +25,9 @@ import (
 //
 // Nothing here can stop a start, but for a resume that expects something.
 
-// errResumeChanged refuses a resume whose project is not what the person saw.
-var errResumeChanged = errors.New("The project changed while the session started. Try again.")
+// ErrResumeChanged refuses a resume whose project is not what the person saw.
+// Nothing was started.
+var ErrResumeChanged = errors.New("The project changed while the session started. Try again.")
 
 // SetPastSessions sets the record; nil records nothing. Before Reconcile.
 func (m *Manager) SetPastSessions(st *pastsessions.Store) {
@@ -80,7 +81,7 @@ func (m *Manager) startFacts(spec launcher.SpawnSpec, plan resumePlan) (*LaunchF
 		m.logNoFacts(spec.Agent)
 		return nil, nil // the start meets the same refusal, or goes on without facts
 	case plan.Expect != nil && !plan.Expect.same(f):
-		return nil, errResumeChanged
+		return nil, ErrResumeChanged
 	}
 	return &f, nil
 }
@@ -92,7 +93,7 @@ func (m *Manager) factsHold(spec launcher.SpawnSpec, plan resumePlan, was *Launc
 		return nil
 	}
 	if now, err := m.launchFacts(spec); err != nil || !now.same(*was) {
-		return errResumeChanged
+		return ErrResumeChanged
 	}
 	return nil
 }

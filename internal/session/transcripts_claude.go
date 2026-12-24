@@ -252,6 +252,58 @@ func hostTranscriptGone(configDir, sid string, cwds []string) string {
 	return cause
 }
 
+// chatElsewhere reports whether sid's transcript is a file in another project
+// folder under projects, a path in configDir: the chat of a session that moved to a
+// worktree is in that one's, and the agent finds an id in any of them (measured
+// with 2.1.357). No link in projects is followed, and none on the way to it leads
+// out of configDir.
+func chatElsewhere(configDir, projects, sid string) bool {
+	if configDir == "" || !sessionIDRe.MatchString(sid) {
+		return false
+	}
+	top, err := os.OpenRoot(configDir)
+	if err != nil {
+		return false
+	}
+	defer top.Close()
+	root, err := top.OpenRoot(projects)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, found := findPastIn(root, "", nil, sid, func(root *os.Root, _, rel string) (pastText, error) {
+		f, _, ok := boxread.OpenIn(root, rel)
+		if !ok {
+			return pastText{}, errNotAFile
+		}
+		return pastText{}, f.Close()
+	})
+	return found == pastThere
+}
+
+var errNotAFile = errors.New("not a file that can be read")
+
+// hostChatGone is hostTranscriptGone for a resume that demands its conversation:
+// one that is only in another project folder of configDir is there.
+func hostChatGone(configDir, sid string, cwds []string) string {
+	cause := hostTranscriptGone(configDir, sid, cwds)
+	// The agent looks in its own folder first: what is wrong there stays wrong. The
+	// person's own projects folder can be a link.
+	if cause == chatMissing && chatElsewhere(filepath.Join(configDir, "projects"), ".", sid) {
+		return ""
+	}
+	return cause
+}
+
+// boxedChatGone is hostChatGone for what a box mounts, tr.
+func boxedChatGone(tr transcriptRoot, sid string, cwds []string) string {
+	cause := boxedTranscriptGone(tr, sid, cwds)
+	if cause == chatMissing && chatElsewhere(tr.dir, tr.rel, sid) {
+		return ""
+	}
+	return cause
+}
+
 // noTranscript reports whether surely nothing under the config folder configDir is
 // named as sid's transcript, in any project folder: a chat that moved to a
 // worktree is in that one's. Whatever cannot be looked at may hold it.
@@ -324,12 +376,12 @@ func (m *Manager) chatGoneEarly(boxes Boxes, cwd, sid, profile string, key box.B
 	}
 	cwds := cwdFormsOf(cwd)
 	dir = box.ConversationsDir(stateDir, ck)
-	cause = boxedTranscriptGone(transcriptRoot{dir, "."}, sid, cwds)
+	cause = boxedChatGone(transcriptRoot{dir, "."}, sid, cwds)
 	if cause == "" || ownBox {
 		return dir, cause
 	}
 	name, err := boxes.BoxName(cwd, key)
-	if err != nil || mayGrant || m.boxInUse(name) || boxedTranscriptPresent(boxTranscriptRoots(stateDir, name, "")[0], sid, cwds) {
+	if err != nil || mayGrant || m.boxInUse(name) || boxedChatGone(boxTranscriptRoots(stateDir, name, "")[0], sid, cwds) == "" {
 		return "", ""
 	}
 	return dir, cause

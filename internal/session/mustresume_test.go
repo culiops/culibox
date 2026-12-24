@@ -203,15 +203,52 @@ func TestMustResumeHostMissing(t *testing.T) {
 	if n := len(r.l.specs); n != 0 {
 		t.Fatalf("the launcher ran %d times for a chat that the early look misses", n)
 	}
-	// Another conversation of the folder, or this one in another folder.
 	writeTx(t, r.home, r.cwd, "other-1", "x", time.Now())
-	writeTx(t, r.home, filepath.Join(r.cwd, "elsewhere"), mustSID, "x", time.Now())
 	r.refuses(t)
 
 	writeTx(t, r.home, r.cwd, mustSID, "x", time.Now())
 	r.resumes(t)
 	if r.rows() == 0 {
 		t.Fatal("this start writes no audit row, so the check above proves nothing")
+	}
+}
+
+// The chat of a session that moved to a worktree is in that one's folder, where the
+// agent finds it. A link there is no chat, nor is one behind what is wrong with the
+// folder of the start itself.
+func TestMustResumeAnotherFolder(t *testing.T) {
+	for _, runtime := range []string{config.RuntimeHost, config.RuntimeBox} {
+		projects := func(t *testing.T, r *mustRig) string {
+			if runtime == config.RuntimeBox {
+				return r.convDir(t)
+			}
+			return filepath.Join(r.home, ".claude", "projects")
+		}
+		t.Run(runtime+" there", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			writeConvTx(t, projects(t, r), "/home/user/worktree", mustSID, "x", time.Now())
+			r.resumes(t)
+		})
+		t.Run(runtime+" linked", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			root := projects(t, r)
+			real := writeConvTx(t, t.TempDir(), "/home/user/worktree", mustSID, "x", time.Now())
+			if err := errors.Join(os.MkdirAll(filepath.Join(root, "one"), 0o700), os.Symlink(real, filepath.Join(root, "one", mustSID+".jsonl")),
+				os.Symlink(filepath.Dir(real), filepath.Join(root, "two"))); err != nil {
+				t.Fatal(err)
+			}
+			r.refuses(t)
+		})
+		t.Run(runtime+" its own is a pipe", func(t *testing.T) {
+			r := newMustRig(t, runtime)
+			root := projects(t, r)
+			writeConvTx(t, root, "/home/user/worktree", mustSID, "x", time.Now())
+			own := filepath.Join(root, projectSlug(r.cwd))
+			if err := errors.Join(os.MkdirAll(own, 0o700), syscall.Mkfifo(filepath.Join(own, mustSID+".jsonl"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			r.refuses(t)
+		})
 	}
 }
 

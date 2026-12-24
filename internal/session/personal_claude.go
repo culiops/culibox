@@ -28,8 +28,9 @@ import (
 
 // ChatsInUse is which chats under configDir (a Claude config folder) live Host
 // sessions hold: the known conversations of every live session that runs in it,
-// those of an ended one being restarted, and what Claude Code's own registry
-// (sessions/<pid>.json) says of any live process, whoever started it. Where a
+// those of an ended one being restarted, those a start goes on with, and what
+// Claude Code's own registry (sessions/<pid>.json) says of any live process,
+// whoever started it. Where a
 // chat cannot be told, every project folder counts as in use, and when those
 // cannot be listed either it is an error: a caller must then move nothing.
 //
@@ -57,6 +58,11 @@ func (m *Manager) ChatsInUse(configDir string) (account.InUse, error) {
 		s.mu.Unlock()
 		if running && (s.Bin == "" || isClaudeBin(s.Bin)) {
 			live = append(live, id)
+		}
+	}
+	for _, c := range m.claims {
+		if !c.moving {
+			u.IDs[c.id] = true // a start goes on with it, and no session says so yet
 		}
 	}
 	m.mu.Unlock()
@@ -172,11 +178,12 @@ func (m *Manager) ChatMoved(sid string) {
 // chatMoveWait bounds how long a Restart waits for its chat to move.
 const chatMoveWait = 20 * time.Second
 
-// moveChatFirst brings the chat a Host restart resumes into the default config
+// moveChatFirst brings the chat a Host start resumes into the default config
 // folder, where that start looks for it, when the restarted session ran in the
-// old one and its chat is still there. An error is the refusal the user reads: a
-// start without the move would open an empty chat. Not under m.mu.
-func (m *Manager) moveChatFirst(sid string) error {
+// old one, or a person picked the chat (picked), and it is still there. held is the
+// start's claim, which must not keep the chat in use. An error is the refusal the
+// user reads: a start without the move would open an empty chat. Not under m.mu.
+func (m *Manager) moveChatFirst(sid string, held *claim, picked bool) error {
 	dir := m.personalDir()
 	if dir == "" || sid == "" {
 		return nil
@@ -193,12 +200,12 @@ func (m *Manager) moveChatFirst(sid string) error {
 		s.mu.Unlock()
 	}
 	m.mu.Unlock()
-	if len(waiting) == 0 {
+	if len(waiting) == 0 && !picked {
 		return nil
 	}
 	left, err := chatsLeft(dir, def, sid)
 	if err == nil && len(left) > 0 {
-		err = m.moveChat(waiting, sid)
+		err = m.moveChat(waiting, held, sid)
 		// The mover leaves a chat in use, or one whose name is taken, without an error.
 		var lookErr error
 		if left, lookErr = chatsLeft(dir, def, sid); lookErr == nil && len(left) == 0 {
@@ -232,8 +239,8 @@ func (m *Manager) moveChatFirst(sid string) error {
 }
 
 // moveChat asks the mover for chat sid. waiting are the restarts that wait for
-// it: they are what would keep the chat in use.
-func (m *Manager) moveChat(waiting []*Session, sid string) error {
+// it, held the claim of this start: they are what would keep the chat in use.
+func (m *Manager) moveChat(waiting []*Session, held *claim, sid string) error {
 	h := m.personal.Load()
 	if h == nil || h.MoveNow == nil {
 		return errors.New("nothing here can move it")
@@ -243,6 +250,11 @@ func (m *Manager) moveChat(waiting []*Session, sid string) error {
 			s.mu.Lock()
 			s.chatMoving = on
 			s.mu.Unlock()
+		}
+		if held != nil {
+			m.mu.Lock()
+			held.moving = on
+			m.mu.Unlock()
 		}
 	}
 	mark(true)

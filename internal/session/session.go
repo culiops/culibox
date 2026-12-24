@@ -2539,6 +2539,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if err != nil {
 		return nil, err
 	}
+	if plan.demands() && asked != "" && runtime != asked {
+		// A person picked a conversation of the other tier: never the one for the other.
+		if asked == config.RuntimeBox {
+			return nil, fmt.Errorf("%w: this conversation ran in a box, and no box can be used now, so it was not started", box.ErrBoxUnavailable)
+		}
+		return nil, ErrResumeChanged
+	}
 	spec.Runtime = runtime
 	st.setRuntime(runtime)
 	// The first look at what the start can reach, before anything below reads the
@@ -2685,10 +2692,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			return nil, err
 		}
 		defer held.release()
+		if plan.From != "" && !held.at(plan.From) {
+			return nil, resumeGone(spec, "", "the project keeps its conversations in another place now")
+		}
 	}
 	if acct.IsDefault && runtime != config.RuntimeBox {
 		// Here, not in Restart: the account is only sure once it is resolved.
-		if err := m.moveChatFirst(spec.Resume); err != nil {
+		if err := m.moveChatFirst(spec.Resume, held, plan.Must); err != nil {
 			return nil, err
 		}
 	}
@@ -2697,7 +2707,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		// now. The one after the last build decides: it has the agent's own env.
 		// Absolute, as the checks below make it: the agent's folder is named after it.
 		if cwd, err := filepath.Abs(spec.Cwd); err == nil && chatDir != "" {
-			if cause := hostTranscriptGone(chatDir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
+			if cause := hostChatGone(chatDir, spec.Resume, cwdFormsOf(cwd)); cause != "" {
 				return nil, resumeGone(spec, chatDir, cause)
 			}
 		}
@@ -3775,12 +3785,24 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if boxName != "" && stateDir != "" {
 				seen = boxTranscriptRoots(stateDir, boxName, transcriptKey)[0]
 			}
-			if !boxedTranscriptPresent(seen, spec.Resume, cwdForms) {
+			mounted := mountPlace(boxName, transcriptKey)
+			var cause string
+			switch {
+			case plan.From != "" && !held.at(mounted):
+				// The box of another project was joined: an id in its folder is that
+				// one's agents' word, not the conversation that was picked.
+				cause = "the box keeps its conversations in another place"
+			case plan.Must:
+				cause = boxedChatGone(seen, spec.Resume, cwdForms)
+			default:
+				cause = boxedTranscriptGone(seen, spec.Resume, cwdForms)
+			}
+			if cause != "" {
 				if plan.Must {
 					// Before the audit rows and the process: with the box given
 					// back, and the deferred clean-ups, nothing is left.
 					m.releaseBoxNamed(boxName)
-					return nil, resumeGone(spec, seen.dir, boxedTranscriptGone(seen, spec.Resume, cwdForms))
+					return nil, resumeGone(spec, seen.dir, cause)
 				}
 				// Drop only on the agent argv's own tail of the wrapped argv: the
 				// wrapper's prefix (docker args, a profile's args) may hold a "--"
@@ -3804,7 +3826,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 				argv = append(out, tail...)
 				resumeSkipped = resumeSkippedNote
 				log.Printf("session %s: resume %s skipped: transcript not in box %s", id, spec.Resume, boxName)
-			} else if err := held.extend(mountPlace(boxName, transcriptKey)); err != nil {
+			} else if err := held.extend(mounted); err != nil {
 				// Another project's session has it, in the box this one joined.
 				m.releaseBoxNamed(boxName)
 				return nil, err
@@ -3901,7 +3923,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		// names: a project can have a HOME or a config folder of its own. A login
 		// shell's rc files can still name another; that is not seen here.
 		dir := agentConfigDir(env, spec.Cwd)
-		cause := hostTranscriptGone(dir, spec.Resume, cwdFormsOf(spec.Cwd))
+		look := hostTranscriptGone
+		if plan.Must {
+			look = hostChatGone
+		}
+		cause := look(dir, spec.Resume, cwdFormsOf(spec.Cwd))
 		if plan.Must && cause != "" {
 			return nil, resumeGone(spec, dir, cause)
 		}
@@ -3960,6 +3986,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		}
 		if err := m.auditSpawnEnv(SpawnEnvRecord{SessionID: id, Profile: spec.Agent, Tier: tier, Actor: ownActor,
 			Env: envNames.Env, Secrets: envNames.Secrets, AccountToken: envNames.AccountToken}); err != nil {
+			m.releaseBoxNamed(boxName)
+			return nil, err
+		}
+	}
+
+	if plan.From != "" {
+		if err := m.auditResume(ResumeRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Place: string(plan.From), AgentSessionID: spec.Resume}); err != nil {
 			m.releaseBoxNamed(boxName)
 			return nil, err
 		}

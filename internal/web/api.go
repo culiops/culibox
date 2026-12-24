@@ -379,6 +379,9 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	case errors.Is(err, session.ErrHostLoginAudit):
 		// Nothing was started: the row that records a login on this machine could not be written (#427).
 		return http.StatusServiceUnavailable, session.ErrHostLoginAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrResumeAudit):
+		// Nothing was started: the row that says a past conversation goes on could not be written.
+		return http.StatusServiceUnavailable, session.ErrResumeAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"

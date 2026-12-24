@@ -38,12 +38,23 @@ func (e *OpenError) Error() string {
 	return "This conversation is open in another window or terminal. End it there, then try again."
 }
 
-// claim is one start's hold on conversation id at places. m.mu guards places and
-// membership in m.claims. A nil claim, a new conversation's, holds nothing.
+// claim is one start's hold on conversation id at places. m.mu guards places,
+// moving and membership in m.claims. A nil claim, a new conversation's, holds nothing.
 type claim struct {
 	m      *Manager
 	id     string
 	places []pastsessions.Place
+	moving bool // its chat is on the way to another folder, for this very start
+}
+
+// at reports whether the claim covers p.
+func (c *claim) at(p pastsessions.Place) bool {
+	if c == nil {
+		return false
+	}
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	return slices.Contains(c.places, p)
 }
 
 // placesOf is every place a conversation of project in cwd can be in under
@@ -149,6 +160,7 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 	if c == nil {
 		return nil
 	}
+	c.m.askAgents(places)
 	c.m.mu.Lock()
 	defer c.m.mu.Unlock()
 	if err := c.m.inUseLocked(places, c.id, c); err != nil {
@@ -159,6 +171,26 @@ func (c *claim) extend(places ...pastsessions.Place) error {
 		c.m.claims = append(c.m.claims, c)
 	}
 	return nil
+}
+
+// askAgents reads what the live sessions at places are on now: an agent moves to
+// another conversation by itself (its own /resume), which is otherwise seen at the
+// next poll only.
+func (m *Manager) askAgents(places []pastsessions.Place) {
+	var live []string
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		s.mu.Lock()
+		at := cmp.Or(s.place(), mountPlace(s.Box, ""))
+		if s.status != statusExited && slices.Contains(places, at) {
+			live = append(live, id)
+		}
+		s.mu.Unlock()
+	}
+	m.mu.Unlock()
+	for _, id := range live {
+		m.locate(id)
+	}
 }
 
 // inUseLocked is why conversation id cannot start at one of places: an OpenError

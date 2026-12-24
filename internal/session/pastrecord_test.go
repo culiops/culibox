@@ -792,8 +792,8 @@ func TestSaveDuringStart(t *testing.T) {
 		if s != nil {
 			_ = r.m.Kill(s.ID)
 		}
-		if !errors.Is(err, errResumeChanged) {
-			t.Fatalf("%s: err %v, want errResumeChanged", what, err)
+		if !errors.Is(err, ErrResumeChanged) {
+			t.Fatalf("%s: err %v, want ErrResumeChanged", what, err)
 		}
 		now, after, _ := r.boxes.counts()
 		if now-was != wraps || after-before != wraps || len(r.m.List()) != 0 || r.rows() != 0 || nClaims(r.m) != 0 {
@@ -845,12 +845,12 @@ func TestSaveDuringHostStart(t *testing.T) {
 		_ = r.m.Kill(s.ID)
 	}
 	rows := r.rows()
-	if _, err := r.m.spawnResume(r.spec(), resumePlan{Must: true, Expect: &seen}); !errors.Is(err, errResumeChanged) || r.rows() != rows {
+	if _, err := r.m.spawnResume(r.spec(), resumePlan{Must: true, Expect: &seen}); !errors.Is(err, ErrResumeChanged) || r.rows() != rows {
 		t.Fatalf("err %v, %d new audit rows", err, r.rows()-rows)
 	}
 	// Facts nobody has are no permission.
-	if _, err := r.m.spawnResume(r.spec(), resumePlan{Must: true, Expect: &LaunchFacts{}}); !errors.Is(err, errResumeChanged) {
-		t.Fatalf("err %v, want errResumeChanged", err)
+	if _, err := r.m.spawnResume(r.spec(), resumePlan{Must: true, Expect: &LaunchFacts{}}); !errors.Is(err, ErrResumeChanged) {
+		t.Fatalf("err %v, want ErrResumeChanged", err)
 	}
 }
 

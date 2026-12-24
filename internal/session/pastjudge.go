@@ -50,6 +50,8 @@ const (
 type pastItem struct {
 	PastRow
 	entry   pastsessions.Entry
+	start   launcher.SpawnSpec // that goes on with it as it was (pastLook.spec); of pastFind only
+	inUse   error              // why no agent can start on it, when State is PastOpen
 	known   bool
 	facts   *LaunchFacts
 	text    pastText
@@ -164,7 +166,7 @@ func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 func (l *pastLook) decide(it *pastItem, found pastFound) {
 	e := it.entry
 	if err := l.inUse(e); err != nil {
-		it.State = PastOpen
+		it.State, it.inUse = PastOpen, err
 		var oe *OpenError
 		if !errors.As(err, &oe) {
 			it.Reason = err.Error() // a start has it, no session yet
@@ -304,9 +306,9 @@ func (l *pastLook) ask(it *pastItem) string {
 // the actor are the caller's.
 func (l *pastLook) spec(e pastsessions.Entry) launcher.SpawnSpec {
 	s := launcher.SpawnSpec{Agent: e.Project, Cwd: e.Cwd, Runtime: e.Runtime, Options: maps.Clone(e.Options), Account: l.accountName(e.Account)}
-	if e.CloneOf == "" {
-		s.Clone = boolPtr(false) // it ran in place: never in a copy the project has by now
-	}
+	// In place, never in a copy the project has by now; or in the copy, and not at
+	// all when the project has none.
+	s.Clone = boolPtr(e.CloneOf != "")
 	if e.Runtime != config.RuntimeBox {
 		if s.HostOwnLogin = l.m.ownLoginStillBound(e.Project, e.HostOwnLogin); len(s.HostOwnLogin) > 0 {
 			s.OwnLoginActor = e.HostOwnActor
@@ -413,6 +415,7 @@ func (m *Manager) pastFind(p pastsessions.Place, id string) (pastItem, error) {
 	if !ok {
 		return pastItem{}, ErrPastNotListed
 	}
+	it.start = l.spec(it.entry)
 	return it, nil
 }
 
