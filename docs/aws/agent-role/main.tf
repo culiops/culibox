@@ -109,11 +109,15 @@ output "write_role_arn" {
 # allow_iam cannot remove them (CuliBoxPoliciesKept, CuliBoxGuardrailAttached,
 # and the session policy's iam:* deny on agentbox-* roles). Unless
 # allow_irreversible_deletes is true it also denies a fixed class of irreversible
-# deletes (#392).
+# deletes (#392). Changes to IAM Roles Anywhere and to agentbox-* roles and
+# policies are denied so that a window cannot change what lets apps run without a
+# sign-in (CuliBoxAppTrustKept, CuliBoxAppRolesKept).
 resource "aws_iam_policy" "write_guardrail" {
   name        = local.guardrail_name
   description = "CuliBox write window: credential, audit, billing, account and data-sharing denies the session policy has no room for."
   policy = templatefile("${path.module}/guardrail.json.tftpl", {
+    partition                  = local.partition
+    account                    = local.account
     guardrail_arn              = local.guardrail_arn
     boundary_arn               = local.boundary_arn
     allow_irreversible_deletes = var.allow_irreversible_deletes
@@ -132,6 +136,8 @@ resource "aws_iam_policy" "workload_boundary" {
   name        = local.boundary_name
   description = "CuliBox permissions boundary for roles and users an agent creates: no credential minting, no audit, billing or account changes, no unbounded roles."
   policy = templatefile("${path.module}/boundary.json.tftpl", {
+    partition                  = local.partition
+    account                    = local.account
     guardrail_arn              = local.guardrail_arn
     boundary_arn               = local.boundary_arn
     allow_irreversible_deletes = var.allow_irreversible_deletes

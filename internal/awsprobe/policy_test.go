@@ -398,3 +398,87 @@ func TestVerdictJSONKeysAreSnakeCase(t *testing.T) {
 		t.Errorf("verdict wire shape = %s", b)
 	}
 }
+
+// denySetOf is the DenySet of one document with the given statements.
+func denySetOf(t *testing.T, statements string) DenySet {
+	t.Helper()
+	ds, err := DenyStatements([]string{`{"Statement":[` + statements + `]}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ds
+}
+
+func TestCoversOn(t *testing.T) {
+	const acct = "arn:aws:iam::123456789012:"
+	deny := func(action, resource string) string {
+		return `{"Effect":"Deny","Action":` + action + `,"Resource":` + resource + `}`
+	}
+	for _, c := range []struct {
+		name, statements, action, resource string
+		want                               bool
+	}{
+		{"the same pattern", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", true},
+		{"a wider action", deny(`["x:Y","iam:*"]`, `"`+acct+`role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", true},
+		{"one action of the pattern", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-*"`), "iam:PutRolePolicy", acct + "role/agentbox-x", true},
+		{"a narrower action", deny(`"iam:PutRole*"`, `"`+acct+`role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"a ? in the action", deny(`"iam:Put?"`, `"`+acct+`role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"wider roles", deny(`"iam:Put*"`, `"`+acct+`role/*"`), "iam:Put*", acct + "role/agentbox-*", true},
+		{"every account", deny(`"iam:Put*"`, `"arn:aws:iam::*:role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", true},
+		{"every resource", deny(`"iam:Put*"`, `"*"`), "iam:Put*", acct + "role/agentbox-*", true},
+		{"NotAction on every resource", `{"Effect":"Deny","NotAction":"s3:*","Resource":"*"}`, "iam:Put*", acct + "role/agentbox-*", true},
+		{"narrower roles", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-app-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"one role", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-x"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"a ? for the *", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-?"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"a ? asked for", deny(`"iam:Put*"`, `"`+acct+`role/agentbox-a"`), "iam:Put*", acct + "role/agentbox-?", false},
+		{"another account", deny(`"iam:Put*"`, `"arn:aws:iam::111122223333:role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"another partition", deny(`"iam:Put*"`, `"arn:aws-cn:iam::123456789012:role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"any partition", deny(`"iam:Put*"`, `"arn:*:iam::123456789012:role/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"policies, not roles", deny(`"iam:Put*"`, `"`+acct+`policy/agentbox-*"`), "iam:Put*", acct + "role/agentbox-*", false},
+		{"an ARN where * is asked", deny(`"iam:Put*"`, `"`+acct+`*"`), "iam:Put*", "*", false},
+		{"* where * is asked", deny(`"iam:Put*"`, `["x","*"]`), "iam:Put*", "*", true},
+		{"not an ARN", deny(`"iam:Put*"`, `"`+acct+`role/*"`), "iam:Put*", "agentbox-*", false},
+		{"any service asked for", deny(`"iam:Put*"`, `"arn:aws:*:*:*"`), "iam:Put*", "arn:aws:*:*:*", false},
+		{"nothing asked for", deny(`"iam:Put*"`, `""`), "iam:Put*", "", false},
+		{"a condition", `{"Effect":"Deny","Action":"iam:Put*","Resource":"*","Condition":{}}`, "iam:Put*", acct + "role/agentbox-*", false},
+		{"an Allow", `{"Effect":"Allow","Action":"iam:Put*","Resource":"*"}`, "iam:Put*", acct + "role/agentbox-*", false},
+	} {
+		if got := denySetOf(t, c.statements).CoversOn(c.action, c.resource); got != c.want {
+			t.Errorf("%s: CoversOn(%s, %s) = %v, want %v", c.name, c.action, c.resource, got, c.want)
+		}
+	}
+}
+
+func TestDeniesDetach(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:policy/agentbox-app-trust-0a1b2c3d"
+	with := func(cond string) string {
+		return `{"Effect":"Deny","Action":"iam:DetachRolePolicy","Resource":"*","Condition":` + cond + `}`
+	}
+	for _, c := range []struct {
+		name, statements string
+		want             bool
+	}{
+		{"named", with(`{"StringEquals":{"iam:PolicyARN":"` + arn + `"}}`), true},
+		{"in a list, key in another case", with(`{"stringEquals":{"iam:policyarn":["x","` + arn + `"]}}`), true},
+		{"a wider action", `{"Effect":"Deny","Action":["iam:Detach*"],"Resource":["*"],"Condition":{"StringEquals":{"iam:PolicyARN":"` + arn + `"}}}`, true},
+		{"no condition", `{"Effect":"Deny","Action":"iam:*","Resource":"*"}`, true},
+		{"another policy", with(`{"StringEquals":{"iam:PolicyARN":"` + arn + `x"}}`), false},
+		{"a pattern", with(`{"StringEquals":{"iam:PolicyARN":"*"}}`), false},
+		{"two keys", with(`{"StringEquals":{"iam:PolicyARN":"` + arn + `","aws:username":"x"}}`), false},
+		{"two operators", with(`{"StringEquals":{"iam:PolicyARN":"` + arn + `"},"Bool":{"aws:SecureTransport":"false"}}`), false},
+		{"the opposite", with(`{"StringNotEquals":{"iam:PolicyARN":"` + arn + `"}}`), false},
+		{"an empty condition", with(`{}`), false},
+		{"a condition that is no object", with(`"x"`), false},
+		{"a value that is no text", with(`{"StringEquals":{"iam:PolicyARN":[1]}}`), false},
+		{"one role", `{"Effect":"Deny","Action":"iam:DetachRolePolicy","Resource":"arn:aws:iam::123456789012:role/w","Condition":{"StringEquals":{"iam:PolicyARN":"` + arn + `"}}}`, false},
+		{"another action", `{"Effect":"Deny","Action":"iam:DetachUserPolicy","Resource":"*","Condition":{"StringEquals":{"iam:PolicyARN":"` + arn + `"}}}`, false},
+		{"an Allow", `{"Effect":"Allow","Action":"iam:DetachRolePolicy","Resource":"*","Condition":{"StringEquals":{"iam:PolicyARN":"` + arn + `"}}}`, false},
+	} {
+		if got := denySetOf(t, c.statements).DeniesDetach(arn); got != c.want {
+			t.Errorf("%s: DeniesDetach = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if denySetOf(t, `{"Effect":"Deny","Action":"iam:*","Resource":"*"}`).DeniesDetach("") {
+		t.Error("no policy at all counts as kept on the role")
+	}
+}

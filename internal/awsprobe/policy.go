@@ -161,6 +161,30 @@ func (s statement) unconditionalAll() bool {
 	return !s.hasCondn && !s.hasNotResource && slices.Contains(s.resource, "*")
 }
 
+// keptPolicies is every policy ARN a Deny keeps on its role: the Deny holds
+// iam:DetachRolePolicy on every resource, and its Condition is StringEquals on
+// iam:PolicyARN and nothing else. Another operator or a second key narrows the
+// Deny or means something this code does not read, so it keeps nothing.
+func (s statement) keptPolicies() []string {
+	if !s.hasCondn || s.hasNotResource || !slices.Contains(s.resource, "*") ||
+		!slices.ContainsFunc(s.action, func(p string) bool { return MatchAction(p, detachRolePolicy) }) {
+		return nil
+	}
+	ops, err := lowerObject(s.condition)
+	if err != nil || len(ops) != 1 {
+		return nil
+	}
+	keys, err := lowerObject(ops["stringequals"])
+	if err != nil || len(keys) != 1 {
+		return nil
+	}
+	arns, _, err := stringOrList(keys, "iam:policyarn")
+	if err != nil {
+		return nil
+	}
+	return arns
+}
+
 // denyCovers reports whether Deny pattern d provably covers every action Allow
 // pattern a can match: d is "*", equal to a, or a single trailing * whose
 // prefix starts a's literal part. Anything else (a broader allow, a deny with
@@ -234,7 +258,12 @@ type DenySet struct {
 	// scoped is every Deny with Action, no Condition, no NotAction and no
 	// NotResource, whatever its Resource: what DeniesResources reads.
 	scoped []scopedDeny
+	// kept is every policy ARN that a Deny of iam:DetachRolePolicy on every
+	// resource names in its only condition: what DeniesDetach reads.
+	kept []string
 }
+
+const detachRolePolicy = "iam:DetachRolePolicy"
 
 type scopedDeny struct{ actions, resources []string }
 
@@ -289,6 +318,33 @@ func (d DenySet) Covers(entry string) bool {
 	return false
 }
 
+// CoversOn reports whether the set provably denies every action the entry can
+// match on every resource the ARN can name; both may hold wildcards. Covers on
+// every resource is enough, and the only proof for resource "*". Otherwise one
+// Deny without Condition, NotAction or NotResource must hold an Action pattern
+// that covers the entry, as in Covers, and a Resource that covers the ARN. When
+// unsure it is not covered.
+func (d DenySet) CoversOn(action, resource string) bool {
+	if d.Covers(action) {
+		return resource != ""
+	}
+	// Each wildcard asked for is any text, which only a "*" can match.
+	covers, ok := arnCover(strings.NewReplacer("*", string(anyPart), "?", string(anyPart)).Replace(resource))
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(d.scoped, func(s scopedDeny) bool {
+		return (DenySet{actions: [][]string{s.actions}}).Covers(action) && slices.ContainsFunc(s.resources, covers)
+	})
+}
+
+// DeniesDetach reports whether the set denies taking the managed policy off
+// every role: iam:DetachRolePolicy denied on every resource, without a condition
+// or with the one condition StringEquals iam:PolicyARN naming policyARN.
+func (d DenySet) DeniesDetach(policyARN string) bool {
+	return policyARN != "" && (d.Denies(detachRolePolicy) || slices.Contains(d.kept, policyARN))
+}
+
 // Denies reports whether a statement in the set denies the concrete action:
 // an Action entry matches it, or a NotAction list is non-empty and no entry
 // matches it. Matching ignores case.
@@ -333,14 +389,9 @@ func (d DenySet) DeniesResources(action, partition string, templates []string) b
 		return false
 	}
 	for _, t := range templates {
-		arn := fillTemplate(t, partition, string(anyPart))
-		seg := strings.SplitN(arn, ":", 4)
-		if len(seg) != 4 || seg[0] != "arn" || seg[2] == "" || strings.ContainsRune(seg[2], anyPart) {
+		covers, ok := arnCover(fillTemplate(t, partition, string(anyPart)))
+		if !ok {
 			return false
-		}
-		prefix := "arn:" + partition + ":" + seg[2] + ":"
-		covers := func(p string) bool {
-			return p == "*" || (strings.HasPrefix(p, prefix) && matchResource(p[len(prefix):], arn[len(prefix):]))
 		}
 		if !slices.ContainsFunc(d.scoped, func(s scopedDeny) bool {
 			return slices.ContainsFunc(s.actions, func(p string) bool { return MatchAction(p, action) }) &&
@@ -350,6 +401,21 @@ func (d DenySet) DeniesResources(action, partition string, templates []string) b
 		}
 	}
 	return true
+}
+
+// arnCover is the test whether a Resource entry covers arn, in which an anyPart
+// stands for any text: the entry is exactly "*", or it starts with arn's literal
+// "arn:<partition>:<service>:" and matchResource matches the rest. ok is false
+// when arn has no such literal start.
+func arnCover(arn string) (covers func(entry string) bool, ok bool) {
+	seg := strings.SplitN(arn, ":", 4)
+	if len(seg) != 4 || seg[0] != "arn" || seg[1] == "" || seg[2] == "" || strings.ContainsRune(seg[1]+seg[2], anyPart) {
+		return nil, false
+	}
+	prefix := "arn:" + seg[1] + ":" + seg[2] + ":"
+	return func(p string) bool {
+		return p == "*" || (strings.HasPrefix(p, prefix) && matchResource(p[len(prefix):], arn[len(prefix):]))
+	}, true
 }
 
 // matchResource reports whether the IAM Resource pattern p matches arn,
@@ -420,6 +486,7 @@ func analyse(docs []string, strictAllow bool) (allows []string, ds DenySet, err 
 				if s.hasAction && !s.hasCondn && !s.hasNotResource {
 					ds.scoped = append(ds.scoped, scopedDeny{actions: s.action, resources: s.resource})
 				}
+				ds.kept = append(ds.kept, s.keptPolicies()...)
 				if !s.unconditionalAll() {
 					continue
 				}

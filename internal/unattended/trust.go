@@ -1,0 +1,136 @@
+package unattended
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+)
+
+// trustDenies are the actions that change IAM Roles Anywhere: whole verbs, so
+// that an action AWS adds under one is denied too. They are denied on every
+// resource, because CreateTrustAnchor, CreateProfile and ImportCrl take none.
+var trustDenies = []string{
+	"rolesanywhere:Create*", "rolesanywhere:Delete*", "rolesanywhere:Disable*", "rolesanywhere:Enable*",
+	"rolesanywhere:Import*", "rolesanywhere:Put*", "rolesanywhere:Reset*", "rolesanywhere:Tag*",
+	"rolesanywhere:Untag*", "rolesanywhere:Update*",
+}
+
+// trustRoleDenies are the actions that change an IAM role or managed policy,
+// denied on those whose name starts with agentbox-.
+var trustRoleDenies = []string{
+	"iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:Put*",
+	"iam:Set*", "iam:Tag*", "iam:Untag*", "iam:Update*",
+}
+
+// TrustDenies are the IAM Roles Anywhere actions no write window may call while
+// apps run without a sign-in. The guardrail and the workload boundary in
+// docs/aws/agent-role hold the same list.
+func TrustDenies() []string { return slices.Clone(trustDenies) }
+
+// TrustNeed says whose trust is to be kept. PolicyARN is the managed policy that
+// is attached to the write role and carries the denies. Its name must start with
+// agentbox-, and it must also deny taking itself off a role.
+type TrustNeed struct {
+	Partition, Account string
+	PolicyARN          string
+}
+
+// arn is the start of every IAM ARN of the account.
+func (n TrustNeed) arn() string { return "arn:" + n.Partition + ":iam::" + n.Account + ":" }
+
+// resources are the two groups of names the IAM half covers.
+func (n TrustNeed) resources() []string {
+	return []string{n.arn() + "role/agentbox-*", n.arn() + "policy/agentbox-*"}
+}
+
+func trustPartitionOK(p string) bool { return p == "aws" || p == "aws-cn" || p == "aws-us-gov" }
+
+// TrustKept reports what a write window could still change of the trust that
+// lets apps run without a sign-in: nothing missing means it is kept.
+//
+// One of docs must hold all three denies: Roles Anywhere changes on every
+// resource, IAM changes on the agentbox-* roles and policies of the account,
+// and taking need.PolicyARN off a role. Denies spread over several documents do
+// not add up, because the one that does not protect itself can be detached. When
+// no document holds everything, missing is what the closest one lacks.
+//
+// The texts do not say which policy they came from. So the caller asks once for
+// each managed policy attached to the write role, with that policy's document
+// and ARN, and one good answer is enough. An inline policy never counts: it has
+// no ARN, and nothing here denies deleting it. For the workload boundary the
+// caller gives its document and the ARN that was good for the write role.
+//
+// It errs on the side of missing: a condition, a narrower resource, another
+// account, a form this code does not know. An error means a document could not
+// be read or need names no account; everything is missing then.
+func TrustKept(docs []string, need TrustNeed) (missing []string, err error) {
+	missing = trustMissing(awsprobe.DenySet{}, need)
+	if !trustPartitionOK(need.Partition) || !tfAccountRE.MatchString(need.Account) {
+		return missing, fmt.Errorf("account %q in partition %q is not an AWS account", need.Account, need.Partition)
+	}
+	closest := missing
+	for i, doc := range docs {
+		ds, err := awsprobe.DenyStatements([]string{doc})
+		if err != nil {
+			return missing, fmt.Errorf("policy %d of %d: %w", i+1, len(docs), err)
+		}
+		if m := trustMissing(ds, need); len(m) < len(closest) {
+			closest = m
+		}
+	}
+	return closest, nil
+}
+
+// trustMissing names every deny that ds does not provably hold.
+func trustMissing(ds awsprobe.DenySet, need TrustNeed) []string {
+	var out []string
+	for _, a := range trustDenies {
+		if !ds.CoversOn(a, "*") {
+			out = append(out, a+" on *")
+		}
+	}
+	for _, r := range need.resources() {
+		for _, a := range trustRoleDenies {
+			if !ds.CoversOn(a, r) {
+				out = append(out, a+" on "+r)
+			}
+		}
+	}
+	switch {
+	case !strings.HasPrefix(need.PolicyARN, need.arn()+"policy/agentbox-"):
+		// Under another name the IAM half does not cover it: a new version of
+		// the policy could drop every deny.
+		out = append(out, "a policy named agentbox-* that holds these denies")
+	case !ds.DeniesDetach(need.PolicyARN):
+		out = append(out, "iam:DetachRolePolicy of "+need.PolicyARN)
+	}
+	return out
+}
+
+// trustPolicyJSON is the policy for a write role: the three denies, the last
+// one naming the policy itself. It is indented to stand in the Terraform file.
+func trustPolicyJSON(need TrustNeed) string {
+	type statement struct {
+		Sid       string
+		Effect    string
+		Action    any
+		Resource  any
+		Condition any `json:",omitempty"`
+	}
+	b, err := json.MarshalIndent(struct {
+		Version   string
+		Statement []statement
+	}{"2012-10-17", []statement{
+		{Sid: "CuliBoxAppTrustKept", Effect: "Deny", Action: trustDenies, Resource: "*"},
+		{Sid: "CuliBoxAppRolesKept", Effect: "Deny", Action: trustRoleDenies, Resource: need.resources()},
+		{Sid: "CuliBoxAppTrustAttached", Effect: "Deny", Action: "iam:DetachRolePolicy", Resource: "*",
+			Condition: map[string]map[string]string{"StringEquals": {"iam:PolicyARN": need.PolicyARN}}},
+	}}, "  ", "  ")
+	if err != nil {
+		panic(err) // strings only
+	}
+	return "  " + string(b)
+}
