@@ -178,7 +178,7 @@ func Gate(ctx context.Context, api GateAPI, account string, now time.Time) GateR
 			passing = append(passing, p)
 		}
 	}
-	mustDeny, unknown := MintingScreen(passing)
+	mustDeny, unknown := sessionScreen(passing)
 	for _, p := range unknown {
 		g.res.Refused = append(g.res.Refused, Verdict{Pattern: p, Why: "is not in the AWS action catalog snapshot (" + CatalogDate +
 			"); update it with `go run ./internal/awsprobe/gencatalog`"})
@@ -433,6 +433,23 @@ func policyDigest(docs []string) string {
 		h.Write([]byte(d))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sessionScreen is MintingScreen for a session's own permission set: an action
+// of ReviewedUnlisted neither refuses nor has to be denied. The answer does not
+// depend on whether the snapshot lists the action yet. The exception is for the
+// exact action, so a wildcard that matches nothing else in the snapshot is still
+// refused: as unknown before the action is listed, as a minting one after.
+func sessionScreen(residual []string) (mustDeny, unknown []string) {
+	reviewed := func(a string) bool { return ReviewedUnlisted[strings.ToLower(a)] != "" }
+	rest := slices.DeleteFunc(slices.Clone(residual), reviewed)
+	mustDeny, unknown = MintingScreen(rest)
+	mustDeny = slices.DeleteFunc(mustDeny, func(a string) bool {
+		return reviewed(a) && !slices.ContainsFunc(rest, func(p string) bool {
+			return MatchAction(p, a) && len(Expand(p)) == 1
+		})
+	})
+	return mustDeny, unknown
 }
 
 // coveringAllow returns the first residual Allow pattern that matches action,
