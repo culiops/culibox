@@ -161,7 +161,7 @@ func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
 	}
 	switch err := r.Usable(false, lv.Now); {
 	case errors.Is(err, permission.ErrEnded):
-		return false, EndedWords(r.EndsAt)
+		return false, EndedWords(endedAt(*r, lv.Now))
 	case errors.Is(err, permission.ErrNotYet):
 		return false, ReasonNotYet
 	case err != nil || !held(in, r, lv.Now):
@@ -215,8 +215,9 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 //   - it ended with every step started: succeeded, or check_failed with every
 //     step run (ErrTrialIncomplete);
 //   - the instance is not waiting for a reconfirm (ErrApproveReconfirm);
-//   - its record is in trial (ErrNotInTrial), for the power the app has now
-//     (ErrTrialOutdated: the trial ran as another role, for example);
+//   - its record is in trial (ErrNotInTrial), trialRun was claimed under that
+//     very record, and it is for the power the app has now (ErrTrialOutdated:
+//     the trial ran before a confirm, or as another role, for example);
 //   - shown is the live needs hash and power now, and that hash is the
 //     confirmed one (ErrNeedsChanged).
 //
@@ -321,6 +322,11 @@ func (s *Service) approveChecks(project, app, trialRun string) (approvable, erro
 	}
 	if latest == nil || latest.State != permission.Trial || latest.NeedsHash != in.NeedsHash {
 		return none, ErrNotInTrial
+	}
+	// The needs hash leaves out who the app signs in as, so an earlier trial can
+	// have the same one and have shown something else.
+	if run.RequestID != latest.ID {
+		return none, ErrTrialOutdated
 	}
 	if live.perr != nil {
 		return none, fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)

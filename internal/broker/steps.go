@@ -110,7 +110,8 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. Only refused changes after AddStep.
+// stepPrincipal is one registered step. Only refused, noted, unread and
+// unnarrowed change after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
@@ -123,10 +124,18 @@ type stepPrincipal struct {
 	// refused is, per connection, why the approval last refused its credential,
 	// until it allows one again ("" for the end of the approval, which does not
 	// come back). stepRegistry.mu guards it.
-	refused map[string]error
+	refused map[string]refusal
+	noted   int   // refusals noted so far; stepRegistry.mu guards it
+	unread  error // why the approval could not be read, when that was the last answer; the same lock
 	// unnarrowed is, per connection, why the last credential could not be the
-	// narrowed one its request asks for. stepRegistry.mu guards it.
+	// narrowed one its request asks for; the same lock.
 	unnarrowed map[string]error
+}
+
+// refusal is a no of the approval, the n-th that was noted of its step.
+type refusal struct {
+	err error
+	n   int
 }
 
 // live reports whether the step may still mint at now: inside its lifetime, and
@@ -153,21 +162,44 @@ func (sp *stepPrincipal) target(c config.AWSConnection, account, identity string
 // is kept for the run (StepRefused). Never call it with a lock held: it reads a
 // store.
 func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
+	b.steps.mu.Lock()
+	before := sp.noted
+	b.steps.mu.Unlock()
 	err := b.askApproval(sp, t)
-	b.noteRefused(sp, t.Connection, err)
-	return err
+	if err != nil {
+		b.noteNo(sp, t.Connection, err)
+		return err
+	}
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	// Requests overlap: this check may have read the approval before a refusal
+	// that came during it, so it takes back only what was refused before it.
+	if sp.refused[t.Connection].n <= before {
+		delete(sp.refused, t.Connection)
+	}
+	sp.unread = nil
+	return nil
 }
 
-// noteRefused keeps why the approval refused sp a credential of connection; nil
-// forgets it. b.mu may be held.
+// noteNo keeps err, an answer of the approvals about connection: that the approval
+// refused, or that it could not be read.
+func (b *Broker) noteNo(sp *stepPrincipal, connection string, err error) {
+	if approvalOutcome(err) == OutcomeDeniedApproval {
+		b.noteRefused(sp, connection, err)
+		return
+	}
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp.unread = err
+}
+
+// noteRefused keeps why the approval refused sp a credential of connection. b.mu
+// may be held.
 func (b *Broker) noteRefused(sp *stepPrincipal, connection string, err error) {
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
-	if err == nil {
-		delete(sp.refused, connection)
-		return
-	}
-	sp.refused[connection] = err
+	sp.noted++
+	sp.refused[connection] = refusal{err, sp.noted}
 }
 
 // noteUnnarrowed keeps why sp got no narrowed credential of connection; nil
@@ -184,26 +216,26 @@ func (b *Broker) noteUnnarrowed(sp *stepPrincipal, connection string, err error)
 
 // StepRefused is why the approval refused the live step id a credential, as the
 // check of the approval said it, or permission.ErrEnded when its end came; else
-// why a credential that must be narrowed was not (*NarrowingError); nil when
-// nothing was refused that was not allowed since. It is for the run, which
-// says it to the person: the box is told nothing. Read it when the box is gone
-// and before RemoveStep, which forgets it.
+// why a credential that must be narrowed was not (*NarrowingError); nil when it was
+// refused nothing that it did not get since. An approval that could not be read is
+// told only when that was the last answer: the step got over any other. It is for
+// the run, which says it to the person: the box is told nothing. Read it when the
+// box is gone and before RemoveStep, which forgets it.
 func (b *Broker) StepRefused(id string) error {
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
 	sp := b.steps.steps[id]
-	if sp == nil {
+	switch {
+	case sp == nil:
 		return nil
+	case len(sp.refused) > 0: // "" is the lowest: what a check said goes before the end known here
+		return sp.refused[slices.Max(slices.Collect(maps.Keys(sp.refused)))].err
+	case sp.unread != nil:
+		return sp.unread
+	case len(sp.unnarrowed) > 0:
+		return sp.unnarrowed[slices.Max(slices.Collect(maps.Keys(sp.unnarrowed)))]
 	}
-	why := sp.refused
-	if len(why) == 0 {
-		why = sp.unnarrowed
-	}
-	if len(why) == 0 {
-		return nil
-	}
-	// "" is the lowest: what a check said goes before the end known here.
-	return why[slices.Max(slices.Collect(maps.Keys(why)))]
+	return nil
 }
 
 // askApproval is the question of allowed.
@@ -337,7 +369,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
 	}
 	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{},
-		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]error{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL)}
+		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL)}
 	for _, sc := range g.Conns {
 		c := sc.Conn
 		if err := c.Validate(); err != nil {

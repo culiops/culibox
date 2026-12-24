@@ -63,7 +63,7 @@ func (b *Broker) narrowingOf(sp *stepPrincipal, connection string) (permission.N
 		return a.Narrowing(sp.approval.RequestID, connection)
 	})
 	if err != nil {
-		b.noteRefused(sp, connection, err)
+		b.noteNo(sp, connection, err)
 	}
 	return n, err
 }

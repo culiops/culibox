@@ -1086,8 +1086,12 @@ func TestTakingHoldsWithoutAudit(t *testing.T) {
 			r := newRig(t, fixtureCatalog(t, nil))
 			in, _ := r.into(t, permission.Approved)
 			r.au.failOn = "*"
-			if err := tc.run(t, r); err == nil {
+			err := tc.run(t, r)
+			if err == nil {
 				t.Error("the missing audit row was not reported")
+			}
+			if got := errors.Is(err, ErrOffNotRecorded); got != (name == "stop") {
+				t.Errorf("%v: turned off, not recorded: %v", err, got)
 			}
 			if q := r.latest(t, in.ID); q.State != tc.want {
 				t.Errorf("record %q, want %q", q.State, tc.want)
@@ -1241,7 +1245,9 @@ func TestApprovalsDoNotWaitForAPress(t *testing.T) {
 // Before a step of a run starts: the record the run was claimed under must still
 // allow it, and what the app signs in with must be what that record says.
 func TestBeforeStep(t *testing.T) {
-	const paused, anyWords = PausedNeedReconfirm, "any"
+	const paused, unpaid = PausedNeedReconfirm, "a paid step was not counted"
+	// What the runner does to its own app, whose other steps go on.
+	waits := func(r *rig, in store.Instance) { r.st.SetPaused(in.ID, paused, unpaid) }
 	for name, tc := range map[string]struct {
 		trial  bool
 		change func(t *testing.T, r *rig, in store.Instance)
@@ -1266,7 +1272,7 @@ func TestBeforeStep(t *testing.T) {
 			if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); err != nil {
 				t.Fatal(err)
 			}
-		}, words: anyWords, state: permission.Approved},
+		}, words: ReasonReplaced, state: permission.Approved},
 		"unknown":             {ask: func(a *broker.StepApproval) { a.RequestID = "none" }, words: ReasonWaitingApproval},
 		"started under other": {ask: func(a *broker.StepApproval) { a.NeedsHash = "other" }, words: ReasonOtherPower},
 		"another role": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole) },
@@ -1277,6 +1283,44 @@ func TestBeforeStep(t *testing.T) {
 			words: ReasonSigningChanged, paused: paused, state: permission.Void},
 		"another role, and no audit log": {change: func(t *testing.T, r *rig, _ store.Instance) { r.signsAs(otherRole); r.au.failOn = "*" },
 			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		// The app waits for a confirm already, for something else.
+		"waiting, and allowed": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in) }, paused: paused},
+		"another role while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.signsAs(otherRole) },
+			words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role while it waits, seen a minute ago": {change: func(t *testing.T, r *rig, in store.Instance) {
+			waits(r, in)
+			r.signsAs(otherRole)
+			r.tick(t)
+			if q := r.latest(t, in.ID); q.State != permission.Void {
+				t.Errorf("after the tick: record %q, want void", q.State)
+			}
+		}, words: ReasonSigningChanged, paused: paused, state: permission.Void},
+		"another role for a moment while it waits": {change: func(t *testing.T, r *rig, in store.Instance) {
+			own := r.proj.AWSConnections[0].Identity
+			waits(r, in)
+			r.signsAs(otherRole)
+			r.tick(t)
+			r.signsAs(own)
+		}, words: unpaid, paused: paused, state: permission.Void},
+		"stopped while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.stop(t) },
+			words: ReasonStopped, paused: paused, state: permission.Stopped},
+		"ended while it waits": {change: func(t *testing.T, r *rig, in store.Instance) { waits(r, in); r.at(ninety(testNow)) },
+			words: EndedWords(ninety(testNow)), paused: paused},
+		"ended while it waits, and then another role": {change: func(t *testing.T, r *rig, in store.Instance) {
+			waits(r, in)
+			r.at(ninety(testNow))
+			r.tick(t)
+			r.signsAs(otherRole)
+		}, words: EndedWords(ninety(testNow)), paused: paused, state: permission.Ended},
+		"ended while the project was read": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			project := r.svc.cfg.Project
+			r.svc.cfg.Project = func(name string) (needs.Project, error) { defer r.at(ninety(testNow)); return project(name) }
+		}, words: EndedWords(ninety(testNow))},
+		"ended before the clock went back": {change: func(t *testing.T, r *rig, _ store.Instance) {
+			r.at(ninety(testNow))
+			r.tick(t)
+			r.at(testNow)
+		}, words: EndedWords(time.Time{}), state: permission.Ended},
 		"another account": {change: func(t *testing.T, r *rig, _ store.Instance) {
 			r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"})
 		}, words: ReasonProjectChanged, paused: paused, state: permission.Void},
@@ -1308,7 +1352,7 @@ func TestBeforeStep(t *testing.T) {
 			for range 2 { // the next step of the run is told the same
 				err := r.svc.BeforeStep(a)
 				var ref *Refusal
-				if tc.words == "" && err != nil || tc.words != "" && (!errors.As(err, &ref) || tc.words != anyWords && ref.Words != tc.words) {
+				if tc.words == "" && err != nil || tc.words != "" && (!errors.As(err, &ref) || ref.Words != tc.words) {
 					t.Fatalf("BeforeStep = %v; want %q", err, tc.words)
 				}
 			}
@@ -1322,6 +1366,19 @@ func TestBeforeStep(t *testing.T) {
 				t.Errorf("record %q, want %q", list[0].State, state)
 			}
 		})
+	}
+}
+
+// The project is read once for a look at it, the account and the identity
+// included: they are of the same moment, and a slow disk is waited for once.
+func TestBeforeStepReadsTheProjectOnce(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	reads, project := 0, r.svc.cfg.Project
+	r.svc.cfg.Project = func(name string) (needs.Project, error) { reads++; return project(name) }
+	r.svc.cfg.Signer = ProjectSigner(r.svc.cfg.Project)
+	if err := r.svc.BeforeStep(broker.StepApproval{RequestID: r.latest(t, in.ID).ID, NeedsHash: in.NeedsHash}); err != nil || reads != 1 {
+		t.Fatalf("BeforeStep = %v, %d reads; want one", err, reads)
 	}
 }
 
@@ -1445,6 +1502,470 @@ func TestResignChangesAllOrNothing(t *testing.T) {
 	}
 	if q := r.latest(t, other.ID); q.State != permission.Trial || q.NeedsHash != other.NeedsHash {
 		t.Errorf("record %+v", q)
+	}
+}
+
+// An approval goes to the role made for the app and back to who it signed in as
+// before, and nowhere else: another identity on the way stays for the person.
+func TestResignBackAndForth(t *testing.T) {
+	const readOnly, admin = "AWSReservedSSO_ReadOnly", "AWSReservedSSO_Admin"
+	sso := needs.AWSConn{Name: "prod", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", Identity: readOnly}
+	resign := func(t *testing.T, r *rig, sg Signer) {
+		t.Helper()
+		r.svc.cfg.Signer = sg
+		if err := r.svc.Resign("prod", "web", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		sso, narrowed bool
+		away          string // who the connection signs in as meanwhile
+		back          bool
+	}{
+		"a role and back":                  {back: true},
+		"another role meanwhile":           {away: otherRole},
+		"an SSO sign-in and back":          {sso: true, back: true},
+		"a narrowed SSO sign-in and back":  {sso: true, narrowed: true, back: true},
+		"another permission set meanwhile": {sso: true, narrowed: true, away: admin},
+	} {
+		for _, state := range []permission.State{permission.Trial, permission.Approved} {
+			t.Run(name+", "+string(state), func(t *testing.T) {
+				r := newRig(t, fixtureCatalog(t, nil))
+				if tc.sso {
+					r.setConns(sso)
+				}
+				in, _ := r.into(t, state)
+				first := r.latest(t, in.ID)
+				if tc.narrowed {
+					if err := r.svc.Approvals().Narrowed(first.ID, "prod"); err != nil {
+						t.Fatal(err)
+					}
+					first = r.latest(t, in.ID)
+				}
+				own := r.svc.cfg.Signer
+				resign(t, r, r.premade())
+				role := r.latest(t, in.ID)
+				if role.State != state || role.Power.Targets[0].Identity != appRole {
+					t.Fatalf("record %+v", role)
+				}
+				if tc.away != "" {
+					r.signsAs(tc.away)
+				}
+				resign(t, r, own)
+				q := r.latest(t, in.ID)
+				if !tc.back {
+					if q.ID != role.ID {
+						t.Errorf("carried to %+v", q.Power.Targets[0])
+					}
+					if ok, _ := r.gate()(r.get(t, in.ID)); ok {
+						t.Error("the gate is open")
+					}
+					r.tick(t)
+					if q := r.latest(t, in.ID); q.State != permission.Void || r.get(t, in.ID).Paused != PausedNeedReconfirm {
+						t.Errorf("record %q, paused %q; want the person asked", q.State, r.get(t, in.ID).Paused)
+					}
+					return
+				}
+				if q.ID == role.ID || q.State != state || q.Power.Digest() != first.Power.Digest() || !q.EndsAt.Equal(first.EndsAt) {
+					t.Errorf("record %+v; want what was approved first", q)
+				}
+				if ok, why := r.gate()(r.get(t, in.ID)); ok != (state == permission.Approved) {
+					t.Errorf("gate %v %q", ok, why)
+				}
+			})
+		}
+	}
+}
+
+// An approval of the role made for the app does not go back to a sign-in that
+// was only tried, or tried and dropped, and never approved.
+func TestResignBackOnlyToWhatWasApproved(t *testing.T) {
+	for name, before := range map[string]func(t *testing.T, r *rig){
+		"only ever a trial": func(t *testing.T, r *rig) { r.turnOn(t, permission.Term90Days) },
+		"approved, then another role only tried": func(t *testing.T, r *rig) {
+			r.into(t, permission.Approved)
+			r.signsAs(otherRole)
+			r.tick(t)
+			r.confirm(t)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			before(t, r)
+			in, err := r.st.FindInstance("proj", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := r.svc.cfg.Signer
+			r.svc.cfg.Signer = r.premade()
+			if err := r.svc.Resign("prod", "web", "test"); err != nil {
+				t.Fatal(err)
+			}
+			r.approve(t, in)
+			role := r.latest(t, in.ID)
+			if role.State != permission.Approved || role.Power.Targets[0].Identity != appRole {
+				t.Fatalf("record %+v", role)
+			}
+			r.svc.cfg.Signer = own
+			if err := r.svc.Resign("prod", "web", "test"); err != nil {
+				t.Fatal(err)
+			}
+			if q := r.latest(t, in.ID); q.ID != role.ID {
+				t.Errorf("carried to %+v", q.Power.Targets[0])
+			}
+			if ok, _ := r.gate()(r.get(t, in.ID)); ok {
+				t.Error("the gate is open")
+			}
+			r.tick(t)
+			if q := r.latest(t, in.ID); q.State != permission.Void || r.get(t, in.ID).Paused != PausedNeedReconfirm {
+				t.Errorf("record %q, paused %q; want the person asked", q.State, r.get(t, in.ID).Paused)
+			}
+		})
+	}
+}
+
+// What AWS narrowed never goes back to the whole permission set by a new way of
+// signing, with this permission set or another.
+func TestResignNeverWidens(t *testing.T) {
+	for name, identity := range map[string]string{"another permission set": "AWSReservedSSO_Admin", "the same": "AWSReservedSSO_ReadOnly"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, fixtureCatalog(t, nil))
+			r.setConns(needs.AWSConn{Name: "prod", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", Identity: "AWSReservedSSO_ReadOnly"})
+			in, _ := r.into(t, permission.Approved)
+			if err := r.svc.Approvals().Narrowed(r.latest(t, in.ID).ID, "prod"); err != nil {
+				t.Fatal(err)
+			}
+			q := r.latest(t, in.ID)
+			r.signsAs(identity)
+			base := r.svc.cfg.Signer
+			r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, _ *permission.Target) (permission.Target, error) {
+				return base.Target(project, connection, app, actions, nil) // it forgot the narrowing
+			})
+			if err := r.svc.Resign("prod", "web", "test"); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.latest(t, in.ID); got.ID != q.ID {
+				t.Errorf("carried to %+v", got.Power.Targets[0])
+			}
+			if ok, _ := r.gate()(r.get(t, in.ID)); ok {
+				t.Error("the gate is open")
+			}
+		})
+	}
+}
+
+// Another account is never a new way of signing, whatever role is in it.
+func TestResignLeavesAnotherAccount(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	q, base := r.latest(t, in.ID), r.premade()
+	r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+		t, err := base.Target(project, connection, app, actions, prev)
+		t.Account = "111122223333"
+		return t, err
+	})
+	if err := r.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.latest(t, in.ID); got.ID != q.ID {
+		t.Errorf("carried to %+v", got.Power.Targets[0])
+	}
+}
+
+// A trial record for other needs than the instance's is not re-signed. Only an
+// app that waits for a confirm still has one after Resign settled it.
+func TestResignLeavesATrialOfOtherNeeds(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Trial)
+	q := r.latest(t, in.ID)
+	r.exec(t, `UPDATE instances SET needs_hash = 'newer', paused = ? WHERE id = ?`, PausedNeedReconfirm, in.ID)
+	r.svc.cfg.Signer = r.premade()
+	if err := r.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.latest(t, in.ID); got.ID != q.ID {
+		t.Errorf("record %+v", got)
+	}
+}
+
+// ---- which trial approves ----
+
+// A trial approves the record it ran under, not one made after it: the needs
+// hash is the same for another role.
+func TestAnOldTrialDoesNotApprove(t *testing.T) {
+	for name, again := range map[string]func(t *testing.T, r *rig){
+		"confirm after a role change": func(t *testing.T, r *rig) { r.signsAs(otherRole); r.tick(t); r.confirm(t) },
+		"stop and turn on after a role change": func(t *testing.T, r *rig) {
+			r.signsAs(otherRole)
+			r.stop(t)
+			r.turnOn(t, permission.Term90Days)
+		},
+	} {
+		for _, state := range []permission.State{permission.Trial, permission.Approved} {
+			t.Run(name+", "+string(state), func(t *testing.T) {
+				r := newRig(t, fixtureCatalog(t, nil))
+				in := r.turnOn(t, permission.Term90Days)
+				run := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+				if state == permission.Approved {
+					if err := r.svc.Approve("proj", "fixture", run.ID, in.NeedsHash, "web"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again(t, r)
+				if got := r.get(t, in.ID); got.NeedsHash != in.NeedsHash {
+					t.Fatal("the hash moved: this test shows nothing")
+				}
+				if _, err := r.svc.Approvable("proj", "fixture", run.ID); !errors.Is(err, ErrTrialOutdated) {
+					t.Errorf("Approvable = %v, want ErrTrialOutdated", err)
+				}
+				if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); !errors.Is(err, ErrTrialOutdated) {
+					t.Errorf("ApproveShown = %v, want ErrTrialOutdated", err)
+				}
+				r.want(t, in.ID, is{state: permission.Trial})
+				// Its own trial approves it.
+				run = r.trialRun(t, r.get(t, in.ID), store.StateSucceeded, "ok", nil)
+				if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+}
+
+// A new way of signing keeps the trial that waits for its approval.
+func TestResignKeepsTheTrialRun(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.turnOn(t, permission.Term90Days)
+	run := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	before := r.card(t, in.ID)
+	r.svc.cfg.Signer = r.premade()
+	if err := r.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.ApproveShown("proj", "fixture", run.ID, before, "web"); !errors.Is(err, ErrNeedsChanged) {
+		t.Errorf("what was on screen before: %v, want ErrNeedsChanged", err)
+	}
+	if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); err != nil {
+		t.Fatal(err)
+	}
+	r.want(t, in.ID, is{state: permission.Approved, start: testNow, end: ninety(testNow), trialRun: run.ID, approved: true, open: true})
+}
+
+// An app that waited for its approval when CuliBox was updated need not run its
+// trial again. That holds for the first record only.
+func TestATrialFromBeforeTheRecords(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.turnOn(t, permission.Term90Days)
+	run := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	r.exec(t, `DELETE FROM permission_requests`)
+	r.exec(t, `UPDATE runs SET request_id = ''`)
+	if err := r.svc.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Approvable("proj", "fixture", run.ID); err != nil {
+		t.Errorf("the trial that waited: %v", err)
+	}
+	// A run an older CuliBox adds beside a record is a trial of none.
+	late := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	r.exec(t, `UPDATE runs SET request_id = '' WHERE id = ?`, late.ID)
+	if err := r.svc.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Approvable("proj", "fixture", late.ID); !errors.Is(err, ErrTrialOutdated) {
+		t.Errorf("a trial beside a record: %v, want ErrTrialOutdated", err)
+	}
+}
+
+// ---- guards ----
+
+// The hash does not see the role, so the confirm looks at the record too.
+func TestConfirmAfterARoleChange(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	if err := r.st.SetPaused(in.ID, PausedNeedReconfirm, ReasonProjectChanged); err != nil {
+		t.Fatal(err)
+	}
+	r.signsAs(otherRole)
+	r.confirm(t)
+	r.want(t, in.ID, is{state: permission.Trial})
+}
+
+// A confirm after the end is a new trial, also before a Tick noted the end.
+func TestConfirmAfterTheEnd(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	if err := r.st.SetPaused(in.ID, PausedNeedReconfirm, ReasonProjectChanged); err != nil {
+		t.Fatal(err)
+	}
+	r.at(ninety(testNow))
+	r.confirm(t)
+	r.want(t, in.ID, is{state: permission.Trial})
+}
+
+// An approval that ended follows no update of an older CuliBox, also before a
+// Tick noted the end.
+func TestReconcileLeavesAnUpdateAfterTheEnd(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	q := r.latest(t, in.ID)
+	r.exec(t, `UPDATE permission_requests SET needs_hash = 'older' WHERE id = ?`, q.ID)
+	r.at(ninety(testNow))
+	if err := r.svc.Reconcile(); err != nil {
+		t.Errorf("Reconcile: %v", err)
+	}
+	if got := r.latest(t, in.ID); got.ID != q.ID || got.NeedsHash != "older" {
+		t.Errorf("record %+v", got)
+	}
+}
+
+// An approval on another trial run than the record's, which an older CuliBox
+// gave, is not that record's to renew, to turn on again or to carry.
+func TestAnotherTrialRunIsAnotherApproval(t *testing.T) {
+	other := func(t *testing.T, r *rig, s permission.State) store.Instance {
+		t.Helper()
+		in, _ := r.into(t, s)
+		r.approvedElsewhere(t, in.ID)
+		return in
+	}
+	t.Run("renew", func(t *testing.T) {
+		r := newRig(t, fixtureCatalog(t, nil))
+		in := other(t, r, permission.Ended)
+		if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); !errors.Is(err, ErrRenewChanged) {
+			t.Errorf("Renew = %v, want ErrRenewChanged", err)
+		}
+	})
+	t.Run("turn on again", func(t *testing.T) {
+		r := newRig(t, fixtureCatalog(t, nil))
+		in := other(t, r, permission.Stopped)
+		r.exec(t, `UPDATE instances SET enabled = 0 WHERE id = ?`, in.ID)
+		r.turnOn(t, permission.Term90Days)
+		r.want(t, in.ID, is{state: permission.Trial})
+	})
+	t.Run("app update", func(t *testing.T) {
+		r := newRig(t, fixtureCatalog(t, nil))
+		in := other(t, r, permission.Ended)
+		r.load(t, retold(t))
+		r.want(t, in.ID, is{state: permission.Trial})
+	})
+}
+
+// The agent account is in the hash and in no power.
+func TestRenewRefusesAChangedProject(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Ended)
+	sh := r.card(t, in.ID)
+	r.pmu.Lock()
+	r.proj.Account = "personal"
+	r.pmu.Unlock()
+	if err := r.svc.Renew("proj", "fixture", sh, permission.Term90Days, "web"); !errors.Is(err, ErrRenewChanged) {
+		t.Errorf("Renew = %v, want ErrRenewChanged", err)
+	}
+}
+
+// A signer that answers another account than the one on screen gives no power.
+func TestPowerOfAnotherAccountIsNotKnown(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	base := r.svc.cfg.Signer
+	r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+		t, err := base.Target(project, connection, app, actions, prev)
+		t.Account = "111122223333"
+		return t, err
+	})
+	if _, _, err := r.svc.PreviewPower("proj", "fixture", nil, nil); !errors.Is(err, ErrPowerUnknown) {
+		t.Errorf("PreviewPower = %v, want ErrPowerUnknown", err)
+	}
+}
+
+// A run that starts while Renew works keeps its record.
+func TestRenewAgainstAStartingRun(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	q := r.latest(t, in.ID)
+	r.at(ninety(testNow).Add(-24 * time.Hour))
+	sh, base, asked := r.card(t, in.ID), r.svc.cfg.Signer, 0
+	r.svc.cfg.Signer = signerFunc(func(project, connection, app string, actions []string, prev *permission.Target) (permission.Target, error) {
+		if asked++; asked == 1 { // Renew has looked for runs already
+			if _, err := r.st.ClaimRun(store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: "now", State: store.StateRunning,
+				AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
+				t.Error(err)
+			}
+		}
+		return base.Target(project, connection, app, actions, prev)
+	})
+	if err := r.svc.Renew("proj", "fixture", sh, permission.Term90Days, "web"); !errors.Is(err, ErrRunning) {
+		t.Errorf("Renew = %v, want ErrRunning", err)
+	}
+	if got := r.latest(t, in.ID); got.ID != q.ID || got.State != permission.Approved {
+		t.Errorf("record %+v", got)
+	}
+}
+
+// The same trial approved again in an older CuliBox, over a record that is void:
+// the app is in trial again, not stuck.
+func TestReconcileAVoidRecordApprovedAgain(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, run := r.into(t, permission.Approved)
+	if err := r.st.ClearApproval(in.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE instances SET approved_hash = needs_hash, approved_trial_run = ? WHERE id = ?`, run, in.ID)
+	for range 2 {
+		if err := r.svc.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		r.want(t, in.ID, is{state: permission.Trial})
+		if n := len(r.records(t, in.ID)); n != 2 {
+			t.Errorf("%d records, want 2", n)
+		}
+	}
+}
+
+// A run whose approval was replaced is told so, and no end to come is said to
+// have been.
+func TestAReplacedApprovalSaysSo(t *testing.T) {
+	words := func(t *testing.T, r *rig, q permission.Request, want string) {
+		t.Helper()
+		c := r.svc.Approvals()
+		_, nerr := c.Narrowing(q.ID, "prod")
+		for _, err := range []error{nerr, c.Check(broker.StepApproval{RequestID: q.ID, NeedsHash: q.NeedsHash}, firstTarget(q), r.clock())} {
+			var ref *Refusal
+			if !errors.As(err, &ref) || ref.Words != want {
+				t.Errorf("%v; want %q", err, want)
+			}
+		}
+	}
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	q := r.latest(t, in.ID)
+	r.at(ninety(testNow).Add(-24 * time.Hour))
+	if err := r.svc.Renew("proj", "fixture", r.card(t, in.ID), permission.Term90Days, "web"); err != nil {
+		t.Fatal(err)
+	}
+	words(t, r, q, ReasonReplaced)
+	q = r.latest(t, in.ID)
+	own := r.svc.cfg.Signer
+	r.svc.cfg.Signer = r.premade()
+	if err := r.svc.Resign("prod", "web", "test"); err != nil {
+		t.Fatal(err)
+	}
+	words(t, r, q, ReasonReplaced)
+	// Nothing took its place: its own words.
+	q = r.latest(t, in.ID)
+	r.stop(t)
+	words(t, r, q, ReasonStopped)
+	r.svc.cfg.Signer = own
+	r.turnOn(t, permission.Term90Days)
+	r.want(t, in.ID, is{state: permission.Trial}) // no next run on it yet
+	words(t, r, q, ReasonStopped)
+
+	// Ended, and then the clock went back.
+	r = newRig(t, fixtureCatalog(t, nil))
+	in, _ = r.into(t, permission.Ended)
+	r.at(testNow.Add(24 * time.Hour))
+	want := EndedWords(time.Time{})
+	words(t, r, r.latest(t, in.ID), want)
+	if ok, why := r.gate()(r.get(t, in.ID)); ok || why != want {
+		t.Errorf("gate %v %q, want %q", ok, why, want)
 	}
 }
 

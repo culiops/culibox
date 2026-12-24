@@ -296,6 +296,13 @@ type Replacement struct {
 	InstanceID, LatestID string
 	Old                  permission.State
 	Request              permission.Request
+	// TakeTrials makes the trial runs of LatestID count as trials of Request,
+	// which is in trial for the same needs as LatestID was. With LatestID "" they
+	// are those of a CuliBox that kept no records.
+	TakeTrials bool
+	// Idle refuses with ErrBusy while a run of the instance is running: it was
+	// claimed under LatestID, and would get no credential any more.
+	Idle bool
 }
 
 // ReplaceRequest makes r the live record of the instance, only while latestID
@@ -344,6 +351,30 @@ func (s *Store) replaceRequest(tx *sql.Tx, p Replacement) error {
 	}
 	if p.Request.NeedsHash != in.NeedsHash {
 		return fmt.Errorf("%w: the app is confirmed for other needs than this record", ErrRequestChanged)
+	}
+	if p.Idle {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE instance_id = ? AND state = ?`, in.ID, StateRunning).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrBusy
+		}
+	}
+	if p.TakeTrials {
+		var hash string
+		if latest != "" {
+			if err := tx.QueryRow(`SELECT needs_hash FROM permission_requests WHERE id = ?`, latest).Scan(&hash); err != nil {
+				return err
+			}
+		}
+		if p.Request.State != permission.Trial || (latest != "" && (state != permission.Trial || hash != p.Request.NeedsHash)) {
+			return fmt.Errorf("%w: its trials are not trials of the new record", ErrRequestChanged)
+		}
+		if _, err := tx.Exec(`UPDATE runs SET request_id = ? WHERE instance_id = ? AND trigger = ? AND request_id = ? AND needs_hash = ?`,
+			p.Request.ID, in.ID, TriggerTrial, latest, p.Request.NeedsHash); err != nil {
+			return err
+		}
 	}
 	old := permission.State("")
 	if state == permission.Trial || state == permission.Approved {
