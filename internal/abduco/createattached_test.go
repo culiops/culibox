@@ -402,7 +402,8 @@ func TestCreateAttachedProgramThatEndsAtOnce(t *testing.T) {
 		argv []string
 		says []string
 	}{
-		{"missing program", []string{"/nonexistent/culibox-no-such-shell"}, []string{"/nonexistent/culibox-no-such-shell", "exit status 127"}},
+		// 127 from dash and a newer bash, 126 from the bash 3.2 that is sh on macOS (CI, #478).
+		{"missing program", []string{"/nonexistent/culibox-no-such-shell"}, []string{"/nonexistent/culibox-no-such-shell", "exit status 12"}},
 		{"ends at once", []string{"sh", "-c", "echo LAST WORDS; exit 3"}, []string{"LAST WORDS\r\n", "exit status 3"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
