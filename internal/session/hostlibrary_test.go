@@ -25,6 +25,7 @@ type hostLibRig struct {
 	libRig
 	home, sidecar string
 	root          string // the Host sessions' Library folder
+	agents        []config.AgentConfig
 }
 
 func newHostLibRig(t *testing.T, prof config.AgentConfig, skills ...string) *hostLibRig {
@@ -55,7 +56,8 @@ func newHostLibRig(t *testing.T, prof config.AgentConfig, skills ...string) *hos
 		r.addSkill(t, s)
 		prof.Library = append(prof.Library, pick("skill", s))
 	}
-	r.m = NewManager(launcher.New([]config.AgentConfig{prof}, &editingSecrets{}, nil), nil, 1<<16, time.Minute)
+	r.agents = []config.AgentConfig{prof}
+	r.m = NewManager(launcher.New(r.agents, &editingSecrets{}, nil), nil, 1<<16, time.Minute)
 	if err := r.m.SetSidecarPath(r.sidecar); err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +265,19 @@ func TestHostSkillsTurnedOff(t *testing.T) {
 }
 
 // The code asks the layout, never whether the agent is a known one.
+// A launch option can be the flag that turns the skills off.
+func TestHostSkillsTurnedOffByAnOption(t *testing.T) {
+	r := newHostLibRig(t, config.AgentConfig{Options: map[string]any{"careful": true}}, "notes")
+	r.m.launcher = launcher.New(r.agents, &editingSecrets{}, []config.OptionDef{
+		{Key: "careful", Label: "Careful", Type: config.OptBool, Flag: "--safe-mode"},
+	})
+	s, args := r.start(t, launcher.SpawnSpec{})
+	want := []bundle.Drop{hostDrop("skill", "notes", "turned_off", "this project's arguments (--safe-mode)")}
+	if in := s.Info(); len(in.LibrarySkills) != 0 || !slices.Equal(in.BundleDrops, want) || slices.Contains(args, "--plugin-dir") {
+		t.Fatalf("info: %+v, %+v, args %q", in.LibrarySkills, in.BundleDrops, args)
+	}
+}
+
 func TestHostAgentThatTakesNoSkills(t *testing.T) {
 	picks := []config.LibraryPick{pick("skill", "notes"), pick("mcp", "docs-kb")}
 	r := newHostLibRig(t, config.AgentConfig{}, "notes")

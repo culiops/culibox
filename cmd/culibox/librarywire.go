@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -370,13 +370,25 @@ func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks se
 	}
 }
 
+// sweepLibraryHost removes the Library folders of the Host sessions that are over.
+// A Host agent that runs on without a session here (its reattach failed) still
+// reads its folder; when nobody knows which agents run, nothing is removed.
+func sweepLibraryHost(hs library.HostSessions, live map[string]bool, known bool) error {
+	if !known {
+		return nil
+	}
+	return hs.Sweep(live)
+}
+
 // libraryHostPreviewFunc answers the same for a Host session (?tier=host), as
 // session.PreviewHostLibrary says it. The settings that can turn the skills off
 // are read in the account's config folder and in the project's folder: a
 // folder typed for one start is known only to that start.
 func libraryHostPreviewFunc(hooks session.LibraryHooks, options []config.OptionDef, defaultCwd string) func(account.Resolved, config.AgentConfig) session.LibraryPreview {
-	// One at a time: it reads every file of the skills, and a page can ask often.
-	var mu sync.Mutex
+	defs := make(map[string]config.OptionDef, len(options))
+	for _, o := range options {
+		defs[o.Key] = o
+	}
 	return func(acct account.Resolved, p config.AgentConfig) session.LibraryPreview {
 		dir := acct.ConfigDir
 		if acct.IsDefault {
@@ -392,9 +404,8 @@ func libraryHostPreviewFunc(hooks session.LibraryHooks, options []config.OptionD
 		if !filepath.IsAbs(cwd) {
 			cwd = ""
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		return session.PreviewHostLibrary(hooks, p.Bin, p.Library, bundle.HostRun{ConfigDir: dir, Cwd: cwd, Args: p.Args,
+		args := append(slices.Clone(p.Args), config.OptionFlags(defs, config.StripBoxOnly(defs, p.Options))...)
+		return session.PreviewHostLibrary(hooks, p.Bin, p.Library, bundle.HostRun{ConfigDir: dir, Cwd: cwd, Args: args,
 			Env: func(name string) string { return launcher.HostEnvValue(p, name) }})
 	}
 }

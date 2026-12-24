@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/bundle"
 )
@@ -133,9 +134,15 @@ func placeHostSkill(root *os.Root, at string, sk SkillCopy, refuse *bundle.HostR
 	return actsAlone(cp, sk, refuse)
 }
 
+// checkHostSkill lets one CheckHostSkill run at a time.
+var checkHostSkill sync.Mutex
+
 // CheckHostSkill is what Write would say of sk, from its stored version and
-// without a copy: nil when it loads. It is for a preview.
+// without a copy: nil when it loads. It is for a preview, which a page can ask
+// for often: it reads every file of the skill, so one runs at a time.
 func CheckHostSkill(sk SkillCopy, refuse *bundle.HostRefusals) *bundle.Drop {
+	checkHostSkill.Lock()
+	defer checkHostSkill.Unlock()
 	if err := copyTree(nil, "", sk.Dir, sk.Inventory); err != nil {
 		return copyDrop(sk.Name, err)
 	}

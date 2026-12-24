@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -663,6 +664,31 @@ func TestLibraryHostSessionsFolder(t *testing.T) {
 	}
 }
 
+func TestSweepLibraryHostNeedsToKnowWhatRuns(t *testing.T) {
+	hs := library.HostSessions{Root: filepath.Join(t.TempDir(), "library-host-sessions")}
+	for _, id := range []string{"p-1", "p-2"} {
+		if err := os.MkdirAll(filepath.Join(hs.Root, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() (names []string) {
+		ents, err := os.ReadDir(hs.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	if err := sweepLibraryHost(hs, nil, false); err != nil || len(left()) != 2 {
+		t.Fatalf("nobody knew what runs: %v, left %v", err, left())
+	}
+	if err := sweepLibraryHost(hs, map[string]bool{"p-1": true}, true); err != nil || !slices.Equal(left(), []string{"p-1"}) {
+		t.Fatalf("one runs: %v, left %v", err, left())
+	}
+}
+
 func TestLibraryHostPreviewReadsTheRightFolders(t *testing.T) {
 	home, cwd, acctDir, other := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
@@ -719,6 +745,16 @@ func TestLibraryHostPreviewReadsTheRightFolders(t *testing.T) {
 	safe.Env = map[string]string{"CLAUDE_CODE_SAFE_MODE": "1"}
 	if got := ask(def, safe, cwd); got != "the environment (CLAUDE_CODE_SAFE_MODE)" {
 		t.Fatalf("safe mode in the project's env: %q", got)
+	}
+	opt := p
+	opt.Options = map[string]any{"careful": true, "other": true}
+	defs := []config.OptionDef{{Key: "careful", Type: config.OptBool, Flag: "--safe-mode"}}
+	if pv := libraryHostPreviewFunc(hooks, defs, cwd)(def, opt); len(pv.LeftOut) != 1 || pv.LeftOut[0].Reason != "this project's arguments (--safe-mode)" {
+		t.Fatalf("a launch option that is the flag: %+v", pv)
+	}
+	defs[0].Tier = config.RuntimeBox
+	if pv := libraryHostPreviewFunc(hooks, defs, cwd)(def, opt); len(pv.Skills) != 1 {
+		t.Fatalf("a box-only option: %+v", pv)
 	}
 	off(filepath.Join(cwd, ".claude"))
 	own := p
