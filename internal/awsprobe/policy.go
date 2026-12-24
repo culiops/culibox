@@ -1,6 +1,7 @@
 package awsprobe
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,15 +121,26 @@ func parseDoc(doc string) ([]statement, error) {
 	return out, nil
 }
 
-// lowerObject unmarshals a JSON object with lowercased keys. Two keys that
-// differ only in case are an error.
+// lowerObject unmarshals a JSON object with lowercased keys. Two keys that are
+// equal, or differ only in case, are an error: encoding/json would keep the last
+// one without a word, and AWS may go by the other.
 func lowerObject(b []byte) (map[string]json.RawMessage, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(b, &m); err != nil || m == nil {
-		return nil, errors.New("not a JSON object")
+	errNot := errors.New("not a JSON object")
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') || !json.Valid(b) {
+		return nil, errNot
 	}
-	out := make(map[string]json.RawMessage, len(m))
-	for k, v := range m {
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return nil, errNot
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, errNot
+		}
 		lk := strings.ToLower(k)
 		if _, dup := out[lk]; dup {
 			return nil, fmt.Errorf("duplicate key %q", k)

@@ -59,8 +59,11 @@ func trustPartitionOK(p string) bool { return p == "aws" || p == "aws-cn" || p =
 // The texts do not say which policy they came from. So the caller asks once for
 // each managed policy attached to the write role, with that policy's document
 // and ARN, and one good answer is enough. An inline policy never counts: it has
-// no ARN, and nothing here denies deleting it. For the workload boundary the
-// caller gives its document and the ARN that was good for the write role.
+// no ARN, and nothing here denies deleting it.
+//
+// For the workload boundary the caller gives its document with any ARN that was
+// good for the write role, and tries each: several policies can be good there,
+// and the boundary of docs/aws/agent-role keeps only the guardrail on its role.
 //
 // It errs on the side of missing: a condition, a narrower resource, another
 // account, a form this code does not know. An error means a document could not
