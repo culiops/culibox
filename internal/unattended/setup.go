@@ -108,6 +108,8 @@ type Deps struct {
 	// project holds itself, with an empty name: its write role counts too.
 	Conns func() []config.AWSConnection
 	Apps  func(connection string) ([]AppsOn, error)
+	// OwnRole reports whether the newest record of any app names a role of its own.
+	OwnRole func() bool
 	// Resign writes a new record for every app on the connection, for how it
 	// signs in now, in one store write. It asks SignIn with resigning set, and
 	// may call Signs, RoleFor and Role, but nothing else of Setup.
@@ -179,6 +181,9 @@ func New(d Deps) *Setup {
 	}
 	if d.AccountOf == nil {
 		d.AccountOf = func(c config.AWSConnection) string { return awsscope.AccountOf(c.RoleARN) }
+	}
+	if d.OwnRole == nil {
+		d.OwnRole = func() bool { return false }
 	}
 	if d.Caller == nil {
 		d.Caller = callerARN
@@ -1424,9 +1429,18 @@ type SetupItem struct {
 // strayErr says that it could not be asked for such a key. It runs a program on
 // macOS, so what an app's step asks (lookup) does not come here: a record without
 // a setup is refused there anyway.
+//
+// With the setting off it is asked only when something here says that there ever
+// was a setup: the folder, usedFile, or an app's record. Who never used this
+// must not lose a write window to a Keychain that fails or is silent, nor read
+// about it. What is missed then is a key whose data folder was replaced whole,
+// until the setting is on.
 func (s *Setup) load() (list []State, damaged []damagedSetup, strayErr, err error) {
 	if list, damaged, err = s.states.load(); err != nil {
 		return nil, nil, nil, err
+	}
+	if !s.d.Enabled() && !s.states.used() && !s.d.OwnRole() {
+		return list, damaged, nil, nil
 	}
 	stray, _, strayErr := s.stray(list, damaged)
 	return list, append(damaged, stray...), strayErr, nil
@@ -1813,7 +1827,8 @@ func (s *Setup) Signs(connection string) (bool, error) {
 // TrustNeeded reports whether a write window in the account must leave the apps'
 // trust alone. The setting does not matter: switched off, the apps stop, but
 // what lets them in is still in AWS. It errs on yes: a state that cannot be read
-// may be of any account. unsure then says what is wrong and what to do; it is ""
+// may be of any account, and so may a key that cannot be looked for (see load for
+// when it is). unsure then says what is wrong and what to do; it is ""
 // when the account is known to have it.
 func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
 	list, damaged, strayErr, err := s.load()

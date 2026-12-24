@@ -638,6 +638,45 @@ func TestUnattendedProjectGone(t *testing.T) {
 	}
 }
 
+// failingKeys is a Keychain that cannot be asked.
+type failingKeys struct {
+	unattended.Keys
+	asked *int
+}
+
+func (k failingKeys) Any() (string, error) { *k.asked++; return "", errors.New("locked") }
+
+// With the setting off, a Keychain that fails refuses no write window, unless
+// something here says that apps ran without a sign-in: here, their records.
+func TestUnattendedOffAsksNoKeychain(t *testing.T) {
+	g := newUnattendedRig(t)
+	asked := 0
+	off := func(when string, needed bool) {
+		t.Helper()
+		g.d.cfg.AppsUnattended = false
+		g.d.keys = failingKeys{g.d.keys, &asked}
+		g.startBare()
+		asked = 0
+		if yes, why := g.wire.TrustNeeded("111122223333"); yes != needed || (asked > 0) != needed {
+			t.Errorf("%s: %v, %q, asked %d times", when, yes, why, asked)
+		}
+	}
+	keys := g.d.keys
+	off("never used", false)
+	g.d.keys, g.d.cfg.AppsUnattended = keys, true
+	g.startBare()
+	if err := g.wire.TurnOn(t.Context(), "main", g.ready(), nil, "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.stop()
+	for _, left := range []string{"unattended", "unattended-used"} {
+		if err := os.RemoveAll(filepath.Join(g.ad.dataDir, left)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	off("only the records are left", true)
+}
+
 // While the projects file cannot be read, a stored project is not known to be
 // gone: nothing says so, nothing is approved or made smaller, and nobody loses an
 // approval. This is the real project manager over a real file.

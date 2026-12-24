@@ -23,6 +23,22 @@ type ConnectionApp struct {
 	Gone bool
 }
 
+// OwnRole reports whether the newest record of any app names an AWS role of its
+// own, whatever became of the app, its project or its approval.
+func (s *Service) OwnRole() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := s.cfg.Store.ListInstances()
+	errs := []error{err}
+	for _, in := range list {
+		r, err := s.latest(in.ID)
+		if errs = append(errs, err); r != nil && slices.ContainsFunc(r.Power.Targets, func(t permission.Target) bool { return t.NarrowedBy == permission.PremadeRole }) {
+			return true, nil
+		}
+	}
+	return false, errors.Join(errs...)
+}
+
 // OnConnection returns the apps that are on and use an AWS connection. An
 // approved app counts with the actions of its approval, any other with those of
 // its confirmed choices as the project gives them now. One of which that cannot

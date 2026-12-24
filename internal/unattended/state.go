@@ -230,6 +230,9 @@ func (s states) name(all *os.Root, id string) string {
 // alone is a setup that lost its state, and a stop in between must not look like
 // one.
 func (s states) create(st State) error {
+	if err := s.markUsed(); err != nil {
+		return fmt.Errorf("note that there is a setup: %w", err)
+	}
 	if err := s.write(st); err != nil {
 		return err
 	}

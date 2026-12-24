@@ -1050,6 +1050,75 @@ func TestOnTheKeychain(t *testing.T) {
 	}
 }
 
+// Who never used this and has the setting off loses no write window to a Keychain
+// that fails or is silent: it is not asked. Any trace of a setup, and it is.
+func TestTrustNeededWithoutATrace(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	setUp := func(g *rig) { g.start("sandbox") }
+	turnedOff := func(g *rig) {
+		g.start("sandbox")
+		if err := g.s.TurnOff("sandbox", "web"); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		on     bool
+		before func(g *rig)
+		asked  bool
+		needed bool
+	}{
+		"off, no trace":       {false, func(*rig) {}, false, false},
+		"on, no trace":        {true, func(*rig) {}, true, true},
+		"off, a setup folder": {false, setUp, true, true},
+		"off, turned off":     {false, turnedOff, true, true},
+		"off, turned off, and then the folder is lost": {false, func(g *rig) {
+			turnedOff(g)
+			if err := os.RemoveAll(filepath.Join(g.dir, keysFolder)); err != nil {
+				g.t.Fatal(err)
+			}
+		}, true, true},
+		"off, a damaged folder": {false, func(g *rig) {
+			setUp(g)
+			if err := os.WriteFile(filepath.Join(g.dir, keysFolder, g.state().ID, stateFile), []byte("{"), 0o600); err != nil {
+				g.t.Fatal(err)
+			}
+		}, true, true},
+		"off, the folder is lost, and a record names a role": {false, func(g *rig) {
+			setUp(g)
+			for _, name := range []string{keysFolder, usedFile} {
+				if err := os.RemoveAll(filepath.Join(g.dir, name)); err != nil {
+					g.t.Fatal(err)
+				}
+			}
+			r := g.records["web/1cost"]
+			r.target.NarrowedBy = permission.PremadeRole
+			g.records["web/1cost"] = r
+		}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.enabled = true
+			c.before(g)
+			g.restart()
+			g.enabled = c.on
+			asked := false
+			g.s.d.Keys = newKeychainKeys(g.dir, func(string, ...string) (string, int, error) { asked = true; return "", 36, nil })
+			g.s.states.keys = g.s.d.Keys
+			if yes, why := g.s.TrustNeeded(tfTestAcct); yes != c.needed || yes != (why != "") {
+				t.Errorf("needed %v, %q", yes, why)
+			}
+			if asked != c.asked {
+				t.Errorf("the Keychain was asked: %v", asked)
+			}
+			asked = false
+			if _, err := g.s.Setups(); asked != c.asked || (err != nil) != c.needed {
+				t.Errorf("the list: asked %v, %v", asked, err)
+			}
+		})
+	}
+}
+
 // The Keychain cannot be asked: that is no "there is no key".
 func TestKeychainNotAsked(t *testing.T) {
 	onKeychain = true
@@ -1701,6 +1770,9 @@ func TestTurnOffThatCouldNotBeWritten(t *testing.T) {
 				t.Errorf("%d rows for one press", n)
 			}
 			g.blockState(false)
+			if st, _, err := g.s.settled("sandbox"); err != nil || c.cut && st.Phase != PhaseTurningOn {
+				t.Errorf("a Turn on was finished or undone before the Turn off: %s, %v", st.Phase, err)
+			}
 			g.keyErr, g.resErr = nil, nil
 			if err := look(5 * time.Minute); err != nil {
 				t.Error(err)

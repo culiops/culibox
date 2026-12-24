@@ -255,6 +255,14 @@ func newRig(t *testing.T) *rig {
 func (g *rig) restart() {
 	g.s = New(Deps{Keys: rigKeys{g.keys(), g}, Dir: g.dir, Enabled: func() bool { return g.enabled },
 		Conns: func() []config.AWSConnection { return g.conns }, Apps: g.appsOn, Resign: g.resign,
+		OwnRole: func() bool {
+			for _, r := range g.records {
+				if r.target.NarrowedBy == permission.PremadeRole {
+					return true
+				}
+			}
+			return false
+		},
 		Account: func(context.Context, config.AWSConnection) (AccountReader, error) {
 			if !g.signedIn {
 				return nil, errors.New("not signed in")
