@@ -40,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -60,6 +61,8 @@ const appsStopWait = 5 * time.Second
 const (
 	appsRetentionEvery = 24 * time.Hour
 	appsStepSweepEvery = 30 * time.Minute
+	// appsIdentityWait bounds one read of the host's AWS config.
+	appsIdentityWait = 2 * time.Second
 )
 
 // errNoBoxLayer refuses every run when serve has no box layer.
@@ -113,6 +116,9 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 // sso_direct connection (its account comes from the host's AWS config) that
 // is AccountUnknown too, which needs turns into an unmet with its own words.
 // The full-access acknowledgement's digest is set only for sso_direct (D4).
+// Identity is who the connection signs in as: the role it assumes, or the
+// person's permission set, read from the host's AWS config too; "" when it
+// cannot be read, and then nothing is approved over it.
 func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 	n := needs.AWSConn{Name: c.Name, Kind: needs.KindAssumeRole, Region: c.Region}
 	if c.SSODirect() {
@@ -120,6 +126,13 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 		if c.FullAccessAck != nil {
 			n.FullAccessAck = c.FullAccessAck.Digest()
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), appsIdentityWait)
+		defer cancel()
+		if id, err := broker.SSOIdentityOf(ctx, c.SourceProfile); err == nil {
+			n.Identity = id
+		}
+	} else {
+		n.Identity = c.RoleARN
 	}
 	id, err := runner.ConnAccount(c)
 	switch {
@@ -221,7 +234,7 @@ func appsWiring(d appsDeps) appsParts {
 		return out, err
 	}
 	var p appsParts
-	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project}
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: apps.ProjectSigner(project)}
 	if d.layer != nil {
 		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
 	}
@@ -241,8 +254,9 @@ func appsWiring(d appsDeps) appsParts {
 }
 
 // appsApprovalLive is the live half of the scheduler's E5 gate (plan §8
-// amendment A2; apps.LiveApproval): the live needs hash, and the words of an
-// sso_direct account that cannot be read. It reads the project through the
+// amendment A2; apps.LiveApproval): the live needs hash, what the app may do
+// now, its newest approval record, and the words of an sso_direct account that
+// cannot be read. It reads the project through the
 // one adapter (R13) but without the headless token check (the token is in no
 // needs hash; it only decides an unmet need, which the runner checks
 // itself). It reads the live project and its bindings (in memory) and, for an
@@ -251,8 +265,9 @@ func appsWiring(d appsDeps) appsParts {
 // (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
-func appsApprovalLive(pj appsProjects) func(store.Instance) apps.Live {
-	return apps.LiveApproval(appsProject(pj, nil))
+func appsApprovalLive(pj appsProjects, latest func(instanceID string) (permission.Request, error)) func(store.Instance) apps.Live {
+	project := appsProject(pj, nil)
+	return apps.LiveApproval(project, apps.ProjectSigner(project), latest, time.Now)
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -264,8 +279,12 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Live:   appsApprovalLive(d.projects),
+		Live:   appsApprovalLive(d.projects, st.LatestRequest),
 		Gate:   apps.ApprovalDecision,
+		// Once a minute the approvals whose end came are ended, and before a
+		// trial the project is compared with what the person confirmed.
+		Tick:        svc.Tick,
+		BeforeTrial: svc.BeforeTrial,
 		// The sign-in ahead of a slot (E4): the lead time is the setting, the
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.
@@ -504,6 +523,11 @@ func startApps(d appsDeps) *appsEngine {
 				logf("apps: the app_paid_uncounted row of instance %s could not be written: %v", id, err)
 			}
 		}
+	}
+	// The approval records first follow what an older CuliBox did on this store:
+	// a new app version is then judged by the record that is right.
+	if err := e.Svc.Reconcile(); err != nil {
+		logf("apps: comparing the approvals with the app instances: %v", err)
 	}
 	if err := e.Svc.OnCatalogLoad(); err != nil {
 		logf("apps: comparing the app instances with the catalog: %v", err)

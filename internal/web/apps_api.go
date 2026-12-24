@@ -690,6 +690,8 @@ func writeAppsErr(w http.ResponseWriter, err error) {
 		{apps.ErrTrialNotNewest, http.StatusConflict, "trial_outdated"}, // before ErrTrialOutdated: it is one
 		{apps.ErrTrialOutdated, http.StatusConflict, "trial_outdated"},
 		{apps.ErrApproveReconfirm, http.StatusConflict, "reconfirm_first"},
+		{apps.ErrNotInTrial, http.StatusConflict, "not_waiting"},
+		{apps.ErrPowerUnknown, http.StatusConflict, "signing_unknown"},
 		{apps.ErrBadTime, http.StatusUnprocessableEntity, "bad_time"},
 		{apps.ErrTimeFixed, http.StatusConflict, "time_fixed"},
 	} {
@@ -978,7 +980,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	}
 	// The live needs (R12: problems are derived on read, so they clear by
 	// themselves) and the E5 gate.
-	var lv apps.Live
+	lv := e.Svc.Live(in)
 	switch m, err := apps.ConfirmedManifest(in); {
 	case perr != nil:
 		log.Printf("apps: project of %s/%s: %v", in.Project, in.App, perr)
@@ -992,12 +994,8 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.Problems = append(c.Problems, AppsProblem{Kind: "stored_choices", Text: apps.ErrStoredChoices.Error()})
 			break
 		}
-		lv.Hash = res.NeedsHash
 		confirm := in.Paused == apps.PausedNeedReconfirm
 		for _, u := range res.Unmet {
-			if u.Kind == needs.UnmetAccountUnread && lv.Hold == "" {
-				lv.Hold = u.Text
-			}
 			confirm = confirm || u.Fix == needs.FixChooseConnection
 			c.Problems = append(c.Problems, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix,
 				Source: u.Source, Host: u.Host, Connection: u.Connection})

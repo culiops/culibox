@@ -928,3 +928,31 @@ func TestMoveReadsNeedsTheApprovalOfTheRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowRequest(t *testing.T) {
+	s, _ := openTemp(t)
+	clockAt(s, reqT0)
+	in := inst("i1", "p", "a")
+	r := permission.Request{ID: "req-i1", InstanceID: in.ID, Project: in.Project, App: in.App, Mode: permission.Reusable, State: permission.Trial,
+		Term: permission.Term90Days, NeedsHash: in.NeedsHash, Power: testPower("ce:Get")}
+	r.Power.Targets[0].NarrowedBy = permission.NotNarrowed
+	conn := r.Power.Targets[0].Connection
+	if err := s.InsertInstanceRequest(in, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{{"none", conn}, {"req-i1", "other"}} {
+		if ok, err := s.NarrowRequest(bad[0], bad[1]); ok || err != nil {
+			t.Errorf("%v: %v %v", bad, ok, err)
+		}
+	}
+	if ok, err := s.NarrowRequest("req-i1", conn); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	r.Power.Targets[0].NarrowedBy = permission.PerTask
+	if got, err := s.GetRequest("req-i1"); err != nil || !reflect.DeepEqual(got.Power, r.Power) || got.State != permission.Trial {
+		t.Errorf("record %+v, %v", got, err)
+	}
+	if ok, err := s.NarrowRequest("req-i1", conn); ok || err != nil {
+		t.Errorf("again: %v %v", ok, err)
+	}
+}
