@@ -1886,7 +1886,7 @@ func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
 		// A setup that is there says itself whether it is on. After a Turn off a
 		// record can still name a role, and the key for it is deleted.
 		if r.Account == account && !slices.ContainsFunc(list, func(st State) bool { return st.Connection == r.Connection && st.Account == account }) {
-			return true, fmt.Sprintf("CuliBox lost the setup of the connection %s, and the app %s in the project %s is still approved for an AWS role of its own. Under Credentials press Turn off for that connection, or turn the app off.", r.Connection, r.App, r.Project)
+			return true, fmt.Sprintf("CuliBox lost the setup of the connection %s, and the app %s in the project %s is still approved for an AWS role of its own. Under Credentials press Turn off for that connection, or turn the app off. What you applied in AWS still lets that app in: also run terraform destroy there, or disable the trust anchor.", r.Connection, r.App, r.Project)
 		}
 	}
 	if err != nil && (len(roles) > 0 || s.states.used()) {
