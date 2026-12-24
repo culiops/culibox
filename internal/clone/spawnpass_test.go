@@ -653,7 +653,9 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 	t.Run("the spawn's deadline runs out", func(t *testing.T) {
 		d.out, d.err, d.hang = frame(0, home, ""), nil, true
 		defer func() { d.hang = false }()
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		// Long enough for the git calls before the pass on a slow machine: the
+		// deadline is to run out in the pass, which hangs.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		ret, ref := ReturnAndRefresh(ctx, time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "timed out" {
