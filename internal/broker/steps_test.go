@@ -64,6 +64,9 @@ type fakeApprovals struct {
 	refuse func(call int) error
 	hook   func() // runs inside Check, without mu held
 	asks   []approvalAsk
+
+	narrowed    int // calls of Narrowed
+	narrowedErr error
 }
 
 func (f *fakeApprovals) Check(a StepApproval, t permission.Target, now time.Time) error {
@@ -88,10 +91,41 @@ func (f *fakeApprovals) Check(a StepApproval, t permission.Target, now time.Time
 	return nil
 }
 
-func (f *fakeApprovals) Narrowing(string, string) (permission.Narrowing, error) {
-	return "", errors.New("not asked for yet")
+// Narrowing is that of the power; with none, not narrowed.
+func (f *fakeApprovals) Narrowing(_, connection string) (permission.Narrowing, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.power == nil {
+		return permission.NotNarrowed, nil
+	}
+	for _, t := range f.power.Targets {
+		if t.Connection == connection {
+			return t.NarrowedBy, nil
+		}
+	}
+	return "", permission.ErrOtherPower
 }
-func (f *fakeApprovals) Narrowed(string, string) error { return errors.New("not asked for yet") }
+
+// Narrowed makes the power per_task, as the record does, and then fails with
+// narrowedErr when that is set.
+func (f *fakeApprovals) Narrowed(_, connection string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.narrowed++
+	f.setNarrowingLocked(connection, permission.PerTask)
+	return f.narrowedErr
+}
+
+func (f *fakeApprovals) setNarrowingLocked(connection string, n permission.Narrowing) {
+	if f.power == nil {
+		return
+	}
+	for i := range f.power.Targets {
+		if f.power.Targets[i].Connection == connection {
+			f.power.Targets[i].NarrowedBy = n
+		}
+	}
+}
 
 // asked is a copy of the checks made so far.
 func (f *fakeApprovals) asked() []approvalAsk {
