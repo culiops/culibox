@@ -15,7 +15,7 @@ func testState() State {
 
 func TestStateFile(t *testing.T) {
 	dir := t.TempDir()
-	s := states{foldersOf(dir)}
+	s := states{foldersOf(dir), NewFileKeys(dir)}
 	if list, damaged, err := s.load(); len(list)+len(damaged) != 0 || err != nil {
 		t.Fatalf("nothing kept: %v %v %v", list, damaged, err)
 	}
@@ -59,7 +59,7 @@ func TestStateDamaged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			s := states{foldersOf(dir)}
+			s := states{foldersOf(dir), NewFileKeys(dir)}
 			if err := s.write(testState()); err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +76,7 @@ func TestStateDamaged(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "unattended")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (states{foldersOf(dir)}).load(); err == nil {
+	if _, _, err := (states{foldersOf(dir), NewFileKeys(dir)}).load(); err == nil {
 		t.Error("the setups were read through a link")
 	}
 }

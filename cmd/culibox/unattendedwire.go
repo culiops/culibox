@@ -34,8 +34,9 @@ const unattendedKind = "unattended"
 const unattendedReadTTL = 15 * time.Minute
 
 // unattendedRecheckEvery is how often it is asked whether a weekly check is due
-// (unattended.Setup.Recheck).
-const unattendedRecheckEvery = time.Hour
+// (unattended.Setup.Recheck). It limits itself; the minutes are for its second
+// look at something odd.
+const unattendedRecheckEvery = 5 * time.Minute
 
 // unattendedDeps is what serve hands the setup. broker is nil when it did not
 // start.

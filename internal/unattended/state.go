@@ -50,6 +50,12 @@ type State struct {
 	Digest string `json:"digest,omitempty"`
 	// Before is the state a Turn on started from, only while it is going on.
 	Before *State `json:"before,omitempty"`
+	// Undoing: that Turn on failed after the approvals were written, and they are
+	// being put back. Until then no app gets a role.
+	Undoing bool `json:"undoing,omitempty"`
+	// MayPass: only the weekly check made the phase broken, and for something
+	// that lets nobody do more than was approved. When it is over, the apps go on.
+	MayPass bool `json:"may_pass,omitempty"`
 	// TurningOff: Turn off was pressed and is not finished; the phase is broken.
 	TurningOff bool `json:"turning_off,omitempty"`
 	// KeyGone: this Turn off deleted the key itself, so not finding one later is
@@ -100,7 +106,10 @@ func (st State) applied(arn string) (AppRole, bool) {
 
 // states keeps the State of every setup in <dataDir>/unattended/<id>/state.json,
 // read as carefully as a key: who can write it can say which role an app gets.
-type states struct{ folders }
+type states struct {
+	folders
+	keys Keys
+}
 
 // damagedSetup is a setup whose state is lost or cannot be trusted. connection is
 // what its name file says, "" when that is lost too. That name is good enough to
@@ -144,8 +153,9 @@ var errFolder = errors.New("the folder of the setups, in CuliBox's data folder, 
 
 var errNoSetup = errors.New("there is no setup here")
 
-// one reads one state. A folder with neither a state nor a key is errNoSetup: a
-// stop can leave one behind.
+// one reads one state. errNoSetup is a folder with neither a state nor a name,
+// which a stop can leave behind, when there is no key of that id either. The key
+// need not be in the folder: on macOS it is in the Keychain, so Keys is asked.
 func (s states) one(all *os.Root, id string) (State, error) {
 	dir, err := s.folder(all, id, false)
 	if err != nil {
@@ -154,9 +164,12 @@ func (s states) one(all *os.Root, id string) (State, error) {
 	defer dir.Close()
 	b, err := s.read(dir, stateFile, maxStateFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		if _, err := dir.Lstat(keyFile); errors.Is(err, fs.ErrNotExist) {
-			return State{}, errNoSetup
+		if _, nameErr := dir.Lstat(nameFile); errors.Is(nameErr, fs.ErrNotExist) {
+			if _, keyErr := s.keys.Load(id); errors.Is(keyErr, ErrNoKey) {
+				return State{}, errNoSetup
+			}
 		}
+		return State{}, errors.New("its state file is gone")
 	}
 	if err != nil {
 		return State{}, err
@@ -196,12 +209,17 @@ func (s states) name(all *os.Root, id string) string {
 	return name
 }
 
-// create keeps a new setup: its name first, so that no state is without one.
+// create keeps a new setup, before it has a key. The state comes first: a name
+// alone is a setup that lost its state, and a stop in between must not look like
+// one.
 func (s states) create(st State) error {
-	if err := s.replace(st.ID, nameFile, []byte(st.Connection+"\n")); err != nil {
-		return fmt.Errorf("keep the setup's name: %w", err)
+	if err := s.write(st); err != nil {
+		return err
 	}
-	return s.write(st)
+	if err := s.replace(st.ID, nameFile, []byte(st.Connection+"\n")); err != nil {
+		return errors.Join(fmt.Errorf("keep the setup's name: %w", err), s.remove(st.ID))
+	}
+	return nil
 }
 
 // write replaces the state whole: after a stop at any moment there is the old
@@ -243,7 +261,8 @@ func (s states) replace(id, name string, text []byte) error {
 	return syncFolder(dir)
 }
 
-// remove forgets a setup whose key is gone.
+// remove forgets a setup whose key is gone. The state goes last, for the same
+// reason as in create.
 func (s states) remove(id string) error {
 	all, err := s.all()
 	if errors.Is(err, fs.ErrNotExist) {
@@ -253,7 +272,7 @@ func (s states) remove(id string) error {
 		return err
 	}
 	defer all.Close()
-	for _, name := range []string{id + "/" + stateFile + newSuffix, id + "/" + stateFile, id + "/" + nameFile + newSuffix, id + "/" + nameFile, id} {
+	for _, name := range []string{id + "/" + nameFile + newSuffix, id + "/" + nameFile, id + "/" + stateFile + newSuffix, id + "/" + stateFile, id} {
 		if err := all.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("forget the setup: %w", err)
 		}

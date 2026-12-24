@@ -1208,6 +1208,7 @@ func TestDescribeUnattendedRows(t *testing.T) {
 		"unattended_on_undone": "Did not turn on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
 		"unattended_off":       "Turned off running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
 		"unattended_broken":    "Stopped running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_mended":    "Started again running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
 		"unattended_recovered": "Cleared up after a stop while turning on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
 	} {
 		got := describe(rawRow{src: srcCred, a: action, b: "unattended", c: "sandbox", d: "web", e: "setup 0a1b2c3d"})

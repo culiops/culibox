@@ -90,3 +90,26 @@ func TestOnConnectionInTrial(t *testing.T) {
 		t.Errorf("%+v, %v", got, err)
 	}
 }
+
+// An app that cannot be read keeps nobody from a connection that its project does
+// not have.
+func TestOnConnectionOfAnotherProject(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	for _, spoil := range []string{
+		`UPDATE instances SET confirmed_needs = '{' WHERE id = ?`,
+		`UPDATE permission_requests SET power = '{' WHERE instance_id = ?`,
+	} {
+		r.exec(t, spoil, in.ID)
+		if got, err := r.svc.OnConnection("another"); err != nil || len(got) != 0 {
+			t.Errorf("%s: %+v, %v", spoil, got, err)
+		}
+		if _, err := r.svc.OnConnection("prod"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
+			t.Errorf("%s: %v", spoil, err)
+		}
+	}
+	r.perr = errors.New("disk")
+	if _, err := r.svc.OnConnection("another"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
+		t.Errorf("whether the project has the connection is not known: %v", err)
+	}
+}

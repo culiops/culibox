@@ -290,7 +290,7 @@ func TestBackupLeavesTheKeyOut(t *testing.T) {
 func TestFileKeysDeleteLeavesTheState(t *testing.T) {
 	dir, _ := savedKey(t)
 	item := filepath.Join(dir, "unattended", testID)
-	for _, name := range []string{"state.json", "ca.pem.new00"} {
+	for _, name := range []string{"state.json", "connection", "ca.pem.new00"} {
 		if err := os.WriteFile(filepath.Join(item, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +299,7 @@ func TestFileKeysDeleteLeavesTheState(t *testing.T) {
 		t.Fatal(err)
 	}
 	ents, err := os.ReadDir(item)
-	if err != nil || len(ents) != 1 || ents[0].Name() != "state.json" {
-		t.Errorf("the folder holds %v (%v), want the state alone", ents, err)
+	if err != nil || len(ents) != 2 || ents[0].Name() != "connection" || ents[1].Name() != "state.json" {
+		t.Errorf("the folder holds %v (%v), want the state and the name", ents, err)
 	}
 }

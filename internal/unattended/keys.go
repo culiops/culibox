@@ -28,6 +28,11 @@ type Keys interface {
 	// After any error, ErrNoKey too, only disabling the trust anchor in AWS
 	// makes sure that the key opens nothing, and the caller must say so.
 	Delete(id string) error
+	// Any is the id of a key that is kept for this data folder, ErrNoKey when
+	// there is none. It is for a key whose folder is gone, so that nothing else
+	// names it, and never reads the key itself. It gives one of several, always
+	// the same: another one shows once that is deleted.
+	Any() (id string, err error)
 }
 
 // ErrNoKey says that no key was found under this id for this data folder.
@@ -143,6 +148,28 @@ func (k keychainKeys) find(id string) (string, error) {
 		return "", ErrNoKey
 	}
 	return "", keychainError("read", exit, err)
+}
+
+// keychainAccount is the line of an item's id in what security(1) prints.
+var keychainAccount = regexp.MustCompile(`(?m)^\s*"acct"<blob>="([0-9a-f]{8})"\s*$`)
+
+// Any asks for an item by its service alone. Without -w and -g security(1)
+// prints the names of the item and not what it holds, so macOS asks nobody. It
+// can only give the first one: a list of all would be of every password that the
+// user has (dump-keychain), which is none of CuliBox's business.
+func (k keychainKeys) Any() (string, error) {
+	out, exit, err := k.run("", "find-generic-password", "-s", k.service)
+	switch {
+	case err == nil && exit == keychainNotFound:
+		return "", ErrNoKey
+	case err != nil || exit != 0:
+		return "", keychainError("looked for", exit, err)
+	}
+	m := keychainAccount.FindStringSubmatch(out)
+	if m == nil {
+		return "", errors.New("the macOS Keychain has a key of CuliBox, and what it says about it cannot be read")
+	}
+	return m[1], nil
 }
 
 func (k keychainKeys) Delete(id string) error {
