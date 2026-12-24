@@ -217,8 +217,8 @@ func TestClaimChecksTheApproval(t *testing.T) {
 	if err := claim("now", "h2"); err != ErrNotApproved {
 		t.Errorf("approval of a replaced hash: %v", err)
 	}
-	if err := claim(TriggerTrial, "h2"); err != nil {
-		t.Errorf("trial after the confirm changed: %v", err)
+	if err := claim(TriggerTrial, "h2"); err != ErrNotApproved {
+		t.Errorf("trial after the confirm changed, with no record for it: %v", err)
 	}
 	s.ClearApproval("i1")
 	h2 := in

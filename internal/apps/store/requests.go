@@ -39,20 +39,34 @@ const requestCols = `id, instance_id, project, app, mode, state, term, needs_has
 // liveRequest is the condition of the permission_requests_one_live index.
 const liveRequest = `mode = 'reusable' AND state IN ('trial', 'approved')`
 
+// scanRequest reads one record. One that cannot be read comes back with its
+// error and only its id, instance, mode and state: enough to end it, and
+// without a power it allows nothing.
 func scanRequest(r scanner) (permission.Request, error) {
+	q, err := readRequest(r)
+	if err != nil {
+		return permission.Request{ID: q.ID, InstanceID: q.InstanceID, Mode: q.Mode, State: q.State}, err
+	}
+	return q, nil
+}
+
+func readRequest(r scanner) (permission.Request, error) {
 	var q permission.Request
 	var power, bound string
 	var created, approved, starts, ends, used int64
 	if err := r.Scan(&q.ID, &q.InstanceID, &q.Project, &q.App, &q.Mode, &q.State, &q.Term, &q.NeedsHash, &q.TrialRun, &power, &bound,
 		&q.Task, &q.Reason, &q.ApprovedBy, &q.ApprovedWhere, &created, &approved, &starts, &ends, &used); err != nil {
-		return permission.Request{}, err
+		if q.ID == "" {
+			return q, err
+		}
+		return q, fmt.Errorf("apps store: the approval record %s cannot be read: %w", q.ID, err)
 	}
 	if err := json.Unmarshal([]byte(power), &q.Power); err != nil {
-		return permission.Request{}, fmt.Errorf("apps store: the power of the approval record %s cannot be read: %w", q.ID, err)
+		return q, fmt.Errorf("apps store: the power of the approval record %s cannot be read: %w", q.ID, err)
 	}
 	if bound != "" {
 		if err := json.Unmarshal([]byte(bound), &q.Bound); err != nil {
-			return permission.Request{}, fmt.Errorf("apps store: what the approval record %s is bound to cannot be read: %w", q.ID, err)
+			return q, fmt.Errorf("apps store: what the approval record %s is bound to cannot be read: %w", q.ID, err)
 		}
 	}
 	q.CreatedAt, q.ApprovedAt, q.StartsAt, q.EndsAt, q.UsedAt = fromSec(created), fromSec(approved), fromSec(starts), fromSec(ends), fromSec(used)
@@ -175,7 +189,10 @@ func oneRequest(row *sql.Row) (permission.Request, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return permission.Request{}, ErrNotFound
 	}
-	return r, err
+	if err != nil {
+		return permission.Request{}, err
+	}
+	return r, nil
 }
 
 // latestRequest goes by the order of insertion, not by the date: a record made
@@ -222,7 +239,9 @@ func (s *Store) GetRequest(id string) (permission.Request, error) {
 }
 
 // ListRequests returns the records of an instance, of either mode, newest
-// first. limit <= 0 means all.
+// first. limit <= 0 means all. Records that cannot be read are in the list too,
+// with only their id, instance, mode and state; the error then names each, and
+// the list is good beside it.
 func (s *Store) ListRequests(instanceID string, limit int) ([]permission.Request, error) {
 	if limit <= 0 {
 		limit = -1 // SQLite: no limit
@@ -232,7 +251,8 @@ func (s *Store) ListRequests(instanceID string, limit int) ([]permission.Request
 
 // DueRequests returns the records, of either mode, that are still approved but
 // past their end at now, oldest first. They allow nothing any more; the caller
-// moves them to ended.
+// moves them to ended. Records that cannot be read come as in ListRequests, so
+// one of them does not keep the others from being ended.
 func (s *Store) DueRequests(now time.Time) ([]permission.Request, error) {
 	return s.requests(`WHERE state = 'approved' AND ends_at <> 0 AND ends_at <= ? ORDER BY rowid`, now.Unix())
 }
@@ -244,14 +264,18 @@ func (s *Store) requests(where string, args ...any) ([]permission.Request, error
 	}
 	defer rows.Close()
 	var out []permission.Request
+	var damaged []error
 	for rows.Next() {
 		r, err := scanRequest(rows)
 		if err != nil {
-			return nil, err
+			damaged = append(damaged, err)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, errors.Join(damaged...)
 }
 
 // Replacement is one new record of ReplaceRequests: LatestID is the newest
@@ -413,15 +437,17 @@ func (s *Store) ApproveTrial(instanceID, version, hash, trialRun string, by, whe
 
 // moveReads brings the approved record of in to the needs hash and the power of
 // an app update that asks for the same or less. in is the instance before that
-// update. The record must be the one in's approval rests on and inside its
-// dates (ErrRequestChanged), and cover p (permission.ErrOtherPower): another
-// account, identity or narrowing is no update.
+// update, which carries in's approval to hash in the same write. The record must
+// be on the trial run in is approved on and inside its dates (ErrRequestChanged),
+// and cover p (permission.ErrOtherPower): another account, identity or narrowing
+// is no update. The record's own needs hash may be behind: an earlier CuliBox
+// moves the instance's hashes with an update and does not know the record.
 func (s *Store) moveReads(tx *sql.Tx, in Instance, hash string, p permission.Power) error {
 	r, err := latestRequest(tx, in.ID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	if err != nil || r.Usable(false, s.now()) != nil || r.NeedsHash != in.NeedsHash || in.ApprovedHash != in.NeedsHash ||
+	if err != nil || r.Usable(false, s.now()) != nil || in.ApprovedHash == "" || in.ApprovedHash != in.NeedsHash ||
 		r.TrialRun != in.ApprovedTrialRun {
 		return fmt.Errorf("%w: there is no approved record to keep", ErrRequestChanged)
 	}
@@ -466,11 +492,15 @@ func (s *Store) claimRequest(tx *sql.Tx, in Instance, r Run) (string, error) {
 	if err := ApprovalRefusal(r.Trigger, r.NeedsHash, in.ApprovedHash, in.NeedsHash); err != nil {
 		return "", err
 	}
-	if same := req.NeedsHash == r.NeedsHash; same == drifted {
+	// An earlier CuliBox changes the instance and does not know the record: one
+	// that still says approved counts only while the instance holds that very
+	// approval, for a drifted trial as for any run.
+	if req.State == permission.Approved && (in.ApprovedHash != in.NeedsHash || req.NeedsHash != in.ApprovedHash ||
+		req.TrialRun != in.ApprovedTrialRun) {
 		return "", ErrNotApproved
 	}
-	if !trial && req.TrialRun != in.ApprovedTrialRun {
-		return "", ErrNotApproved // approved again elsewhere: that approval has no record yet
+	if same := req.NeedsHash == r.NeedsHash; same == drifted {
+		return "", ErrNotApproved
 	}
 	return req.ID, nil
 }
