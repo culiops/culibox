@@ -142,6 +142,8 @@ function appsRunAction(id, label, left) {
 function appsActions(c) {
   switch (c.state) {
     case "trial":
+      // An approval that starts in the future (a wrong clock) is a trial with a renewal: the server refuses a trial there, and Renew is the way on.
+      if ((appsApproval(c) || {}).renew === true) return [];
       return [appsRunAction("trial", "Run trial", c.run_now_left)];
     case "approved":
       return [appsRunAction("run", "Run now", c.run_now_left)];
@@ -236,26 +238,33 @@ function appsTermField(value) {
 const appsIsTerm = (term) => APPS_TERMS.some((t) => t.value === term);
 
 // appsApprovalNotice: the one sentence about an approval that ends soon or has ended, with Renew, for the card and for the run page above the
-// report: {kind: "ends" | "ended", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
+// report: {kind: "ends" | "ended" | "future", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
 // on the card there is none: the problem is said first, and Renew comes when it is fixed. The same for a paused card (the server refuses to renew it).
 // Whether it may be renewed is the server's (approval.renew). The button needs the hash and the digest it posts. An ended
-// card with no Renew keeps the server's sentence, which says what to do. o.readOnly: no Renew, and the block says why.
+// card with no Renew keeps the server's sentence, which says what to do; so does one that was stopped, or whose end is still to come (o.now, ms):
+// its end did not happen. "future": it starts later (a wrong clock), in the server's words. o.readOnly: no Renew, and the block says why.
 function appsApprovalNotice(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const a = appsApproval(c);
   const readOnly = !!(o && o.readOnly === true);
   if (!a || appsOffOrGone(c) || appsHasProblem(c) || c.state === "paused" || appsStr(c.paused) !== "") return null;
+  const now = o && typeof o.now === "number" ? o.now : Date.now();
   const day = appsHostDay(a.ends);
+  const server = appsUp(appsStr(c.state_text));
   let button = null;
   if (!readOnly && a.renew === true && appsStr(c.needs_hash) !== "" && appsStr(a.power_digest) !== "") {
     const off = appsRunning(c);
     button = { id: "renew", label: "Renew", off, why: off ? APPS_RENEW_RUNNING_WHY : "" };
   }
-  if (day === "") return null;
+  // A card held for another reason has a problem of its own, or no renewal.
+  if ((c.state === "held" || c.state === "trial") && a.renew === true && server) return { kind: "future", text: server, button };
   if (c.state === "ended") {
-    const server = button || readOnly ? "" : appsUp(appsStr(c.state_text));
-    return { kind: "ended", text: server || "The approval ended on " + day + ", so it does not run.", button };
+    const past = day !== "" && a.state === "ended" && Date.parse(a.ends) <= now;
+    const own = past ? "The approval ended on " + day + ", so it does not run." : "";
+    const text = own && (button || readOnly) ? own : server || own;
+    return text ? { kind: "ended", text, button } : null;
   }
+  if (day === "") return null;
   if (a.state === "approved" && a.renew === true && !readOnly) return { kind: "ends", text: "This approval ends on " + day + ".", button };
   return null;
 }
@@ -266,7 +275,19 @@ function appsRenewNew(card, o) {
   const n = appsApprovalNotice(card, o);
   if (!n || !n.button || n.button.off) return null;
   const a = appsApproval(card);
-  return { project: appsStr(card.project), app: appsStr(card.app), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest, term: APPS_TERMS[0].value };
+  return { project: appsStr(card.project), app: appsStr(card.app), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest, term: APPS_TERMS[0].value, posting: false, err: "", gone: false };
+}
+
+// appsRenewAgain: the renewal was refused with `msg`, and this is the card as it is now: the dialog shows its list, and keeps the choice and the
+// words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing.
+function appsRenewAgain(st, card, msg, o) {
+  st.posting = false;
+  st.err = appsStr(msg);
+  if (!card) return st;
+  const now = appsRenewNew(card, o);
+  if (now) return Object.assign(now, { term: st.term, err: st.err });
+  st.gone = true;
+  return st;
 }
 
 function appsRenewTerm(st, term) {
@@ -274,7 +295,7 @@ function appsRenewTerm(st, term) {
 }
 
 function appsRenewView(st) {
-  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: "Renew" };
+  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: st.posting ? "Renewing…" : "Renew", ready: !st.posting && !st.gone, err: st.err };
 }
 
 // appsRenewBody: what POST …/renew is sent.
@@ -424,10 +445,10 @@ function appsProblem(p, c, phone) {
   return out;
 }
 
-// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
+// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the words of a fix the phone does not have), now (ms, for the token's end)}.
 //   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text, button?}], see, time, signIn, problems, actions, reportRun, power, del}
 // Lines about the approval carry their one button (null when there is none now): "approval" has See, which opens `see` (appsSeeList) in place;
-// "ends" and "ended" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
+// "ends", "ended" and "future" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
 // can open in this card, whatever the width (button is the desktop's only).
 // o.readOnly (the list's read_only): the apps store cannot be changed, so no run button, no time change and no Turn off/on is offered.
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
@@ -445,9 +466,10 @@ function appsCardModel(card, o) {
   // no next run either; the problem's line and its one fix are the card's way forward.
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
   const approval = appsApproval(c);
-  const mayRead = approval && !appsOffOrGone(c) && state !== "ended" ? appsMayRead(approval) : "";
-  if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   const notice = appsApprovalNotice(c, x);
+  // Only what it may read now: not after the end, and not before an approval that starts later.
+  const mayRead = approval && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
+  if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   if (notice) lines.push(notice);
   const actions = hasProblem || readOnly ? [] : appsActions(c);
   const last = c.last_run && typeof c.last_run === "object" ? c.last_run : null;
@@ -493,6 +515,7 @@ function appsCardModel(card, o) {
   if (state === "approved" && (problems.length || readOnly)) stateText = "";
   // An ended approval is said in one sentence: the notice's, or the problem's when there is one.
   if (state === "ended" && (notice || problems.some((p) => p.text))) stateText = "";
+  if (notice && notice.kind === "future") stateText = "";
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
     state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText,
@@ -571,7 +594,7 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody,
+    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody,
     appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };

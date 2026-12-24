@@ -551,16 +551,18 @@ async function apprunOpenSession(step) {
 
 // apprunApprove: Approve from the run page: exactly the card's run and hash, from this page's signed-in session. Done: back to the card,
 // which the server now says is approved. A refusal's words stay here.
-async function apprunApprove() {
+// act is the card's Approve action as the box was drawn with it (appsmodel.js).
+async function apprunApprove(act) {
   const st = apprunSt;
-  if (!st || st.approving || !appRunCanApprove(st.card, st.run)) return;
+  const body = appsApproveBody(act);
+  if (!st || st.approving || !body || body.run !== st.run) return;
   st.approving = true;
   st.approveErr = "";
   apprunPaint();
   try {
     await api(appRunPath(st.project, st.app, "/approve"), {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run: st.run, needs_hash: st.card.needs_hash }),
+      body: JSON.stringify(body),
     });
   } catch (e) {
     if (st !== apprunSt) return;
@@ -665,18 +667,36 @@ function apprunDetailNodes(st) {
   // The evidence first (what ran, what it reached and spent), then Approve (plan section 8 A2), then the report a step wrote.
   out.push(apprunMapSection(st, d));
   out.push(apprunMeasures(d));
-  if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
+  const act = appRunCanApprove(st.card, st.run) ? apprunApproveAction(st.card) : null;
+  if (act) out.push(apprunApproveBox(st, act));
+  out.push(...apprunNotice(st));
   out.push(apprunReportSection(st, d));
   const fsec = apprunFindingsSection(st);
   if (fsec) out.push(fsec);
   return out;
 }
 
-function apprunApproveBox(st) {
+// apprunApproveAction: the card's Approve, none when the card has a problem to fix first.
+function apprunApproveAction(card) {
+  return appsCardModel(card, {}).actions.find((a) => a.id === "approve") || null;
+}
+
+// apprunNotice: the approval ends soon or has ended, with Renew: the card's own sentence (appsApprovalNotice), above the report. Why Renew
+// waits (a run is going) is a line of its own under it.
+function apprunNotice(st) {
+  const n = appsApprovalNotice(st.card);
+  if (!n) return [];
+  const p = apprunMk("p", "apprun-notice t-sm", n.text);
+  if (!n.button || typeof pfappRenewButton !== "function") return [p];
+  p.append(" ", pfappRenewButton(st.card, n.button, () => { if (st === apprunSt) apprunCardRead(st); }));
+  return n.button.off && n.button.why ? [p, apprunMk("p", "t-sm muted", n.button.why)] : [p];
+}
+
+function apprunApproveBox(st, act) {
   const box = apprunMk("div", "apprun-approve");
-  box.append(apprunMk("p", "t-sm", "This is the trial the app waits on. Approving lets it run on its schedule and with Run now, inside the same limits."));
+  box.append(apprunMk("p", "t-sm", "This is the trial the app waits on. " + appsApproveSentence(st.card, Date.now())));
   const acts = apprunMk("div", "banner-acts");
-  const yes = apprunBtn("Approve this trial", "btn btn-sm btn-primary", () => apprunApprove());
+  const yes = apprunBtn(st.approving ? "Approving…" : "Approve this trial", "btn btn-sm btn-primary", () => apprunApprove(act));
   yes.disabled = st.approving;
   acts.append(yes);
   box.append(acts);

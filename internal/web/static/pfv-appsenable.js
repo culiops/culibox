@@ -5,6 +5,9 @@
 //     project is made) posts POST …/enable;
 //   - confirm again (pfv-apps.js's "confirm" hook: a need_reconfirm or drifted card's "Review and confirm", a gone connection's "Choose a connection")
 //     posts POST …/reconfirm.
+// A third use is the renew dialog (pfv-apps.js's "renew" hook, the card's and the run page's Renew): the list of the approval that ends and how
+// long the new one lasts, from the card it was opened on (appsmodel.js appsRenew*); it posts POST …/renew.
+//
 // It draws the server's preview (POST …/preview with the picks and ticks): the summary, the AWS actions, the sources that are off, what is
 // missing, the founder's SSO line, at most two fields (a connection to pick, the app's settings), the A4 box of each full-access
 // connection, and one confirm. Every pick or tick asks the preview again; the confirm is off until the answer for what is picked and ticked
@@ -23,6 +26,8 @@ const PFAPPEN_CREATE = "Create a project for this app";
 
 // pfappenSt: the open dialog's state (appsEnNew), null while it is closed. An answer for a state that is no longer this one draws nothing.
 let pfappenSt = null;
+// pfappenRe: the open renew dialog: {st: appsRenewNew's state, done}, null while it is closed. One of the two at most is set.
+let pfappenRe = null;
 
 const pfappenPath = (project, app, op) => "/api/projects/" + encodeURIComponent(project) + "/apps/" + encodeURIComponent(app) + "/" + op;
 const pfappenPost = (body) => ({ method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -45,9 +50,9 @@ function pfappenErr(e, what) {
 function pfappenWire(d) {
   if (d.__pfappenWired) return;
   d.__pfappenWired = true;
-  d.addEventListener("close", () => { pfappenSt = null; });
+  d.addEventListener("close", () => { pfappenSt = null; pfappenRe = null; });
   const go = document.getElementById("appen-go");
-  if (go) go.onclick = () => pfappenGo();
+  if (go) go.onclick = () => (pfappenRe ? pfappenRenew() : pfappenGo());
 }
 
 // pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked. true when shown.
@@ -56,6 +61,7 @@ function pfappenOpen(mode, project, app, lead) {
   const d = document.getElementById(PFAPPEN_ID);
   if (!d || typeof project !== "string" || project === "" || typeof app !== "string" || app === "") return false;
   pfappenWire(d);
+  pfappenRe = null;
   pfappenSt = appsEnNew({ mode, project, app, lead });
   pfappenPaint();
   if (!d.open) d.showModal();
@@ -107,20 +113,67 @@ async function pfappenGo() {
   st.posting = true;
   st.err = "";
   pfappenPaint();
+  let reply;
   try {
-    await api(pfappenPath(st.project, st.app, st.mode === "reconfirm" ? "reconfirm" : "enable"), pfappenPost(body));
+    reply = await api(pfappenPath(st.project, st.app, st.mode === "reconfirm" ? "reconfirm" : "enable"), pfappenPost(body));
   } catch (e) {
     st.posting = false;
     if (pfappenSt !== st) return;
     st.err = pfappenErr(e, st.mode === "reconfirm" ? "The app could not be confirmed" : "The app could not be turned on");
     // What it asks for changed under the dialog, or a connection is still to be chosen: read it again; the words stay with the new summary.
-    if (e && (e.code === "needs_changed" || e.code === "needs_pick")) pfappenPreview();
+    // The same when how it signs in could not be read: it may be readable now.
+    if (e && ["needs_changed", "needs_pick", "signing_unknown"].includes(e.code)) pfappenPreview();
     else pfappenPaint();
+    // The app is not in the state this dialog was opened on (turned on in another tab, or gone): the cards behind it are read again.
+    if (e && e.status && typeof pfappReload === "function") pfappReload(st.project);
     return;
   }
   st.posting = false;
-  if (typeof pfappReload === "function") pfappReload(st.project);
+  if (st.mode === "enable" && typeof pfappTurnedOn === "function") pfappTurnedOn(st, reply);
+  else if (typeof pfappReload === "function") pfappReload(st.project);
   if (pfappenSt === st) {
+    const d = document.getElementById(PFAPPEN_ID);
+    if (d && d.open) d.close();
+  }
+}
+
+// --- renew -----------------------------------------------------------------------------------------------------------------------------------
+
+// pfappenOpenRenew: the renew dialog of the card it was pressed on; done runs once the approval is renewed (the run page reads its card again).
+function pfappenOpenRenew(card, done) {
+  if (typeof document === "undefined" || typeof api !== "function") return false;
+  const d = document.getElementById(PFAPPEN_ID);
+  const st = appsRenewNew(card);
+  if (!d || !st) return false;
+  pfappenWire(d);
+  pfappenSt = null;
+  pfappenRe = { st, done };
+  pfappenPaint();
+  if (!d.open) d.showModal();
+  return true;
+}
+
+// pfappenRenew: the press: the hash and the digest of the card the list came from. Refused: the words stay in the dialog with the app as it is
+// now, read again.
+async function pfappenRenew() {
+  const re = pfappenRe;
+  if (!re || !appsRenewView(re.st).ready) return;
+  const { project, app } = re.st;
+  re.st.posting = true;
+  re.st.err = "";
+  pfappenPaint();
+  try {
+    await api(pfappenPath(project, app, "renew"), pfappenPost(appsRenewBody(re.st)));
+  } catch (e) {
+    const card = await api("/api/projects/" + encodeURIComponent(project) + "/apps/" + encodeURIComponent(app), { credentials: "same-origin" }).then((r) => (r && r.app) || null, () => null);
+    re.st = appsRenewAgain(re.st, card, pfappenErr(e, "The approval could not be renewed"));
+    if (typeof pfappReload === "function") pfappReload(project);
+    if (pfappenRe === re) pfappenPaint();
+    return;
+  }
+  if (typeof pfappReload === "function") pfappReload(project);
+  if (typeof re.done === "function") re.done();
+  if (pfappenRe === re) {
     const d = document.getElementById(PFAPPEN_ID);
     if (d && d.open) d.close();
   }
@@ -221,24 +274,73 @@ function pfappenParam(st, f) {
   return wrap;
 }
 
-// pfappenPaint: draw the dialog from its state. The control that had the keyboard has it again after the draw (the same data-k).
-function pfappenPaint() {
-  const st = pfappenSt;
-  if (!st || typeof document === "undefined") return;
-  const v = appsEnView(st);
+// pfappenTerm: how long the approval lasts, one of two (appsTermField); pick takes the choice.
+function pfappenTerm(f, pick, off) {
+  const set = pfappenMk("fieldset", "appen-term");
+  set.append(pfappenMk("legend", "field-label", f.label));
+  for (const o of f.options) {
+    const row = pfappenMk("label", "check");
+    const r = pfappenMk("input", null);
+    r.type = "radio";
+    r.name = "appen-term";
+    r.value = o.value;
+    r.dataset.k = "term:" + o.value;
+    r.checked = o.value === f.value;
+    r.disabled = off;
+    r.onchange = () => { if (r.checked) pick(o.value); };
+    row.append(r, pfappenMk("span", "t-sm", o.label));
+    set.append(row);
+  }
+  return set;
+}
+
+function pfappenErrNode(text) {
+  const err = pfappenMk("p", "dlg-err", text);
+  err.setAttribute("role", "alert");
+  return err;
+}
+
+// pfappenFrame: the title, the one button, and the body's nodes. The control that had the keyboard has it again after the draw (the same
+// data-k).
+function pfappenFrame(o) {
   const title = document.getElementById("appen-title");
-  if (title) title.textContent = v.title;
+  if (title) title.textContent = o.title;
   const go = document.getElementById("appen-go");
   if (go) {
-    go.textContent = v.confirmLabel;
-    go.disabled = !v.ready.ok;
-    if (v.ready.ok) go.removeAttribute("title");
-    else go.setAttribute("title", v.ready.why);
+    go.textContent = o.label;
+    go.disabled = !o.ok;
+    if (o.busy) go.setAttribute("aria-busy", "true");
+    else go.removeAttribute("aria-busy");
+    if (o.why) go.setAttribute("title", o.why);
+    else go.removeAttribute("title");
   }
   const host = document.getElementById("appen-body");
   if (!host) return;
   const at = document.activeElement;
   const key = at && at.dataset && typeof host.contains === "function" && host.contains(at) ? at.dataset.k || "" : "";
+  host.replaceChildren(...o.kids);
+  if (key) {
+    const again = pfappenFind(host, key);
+    if (again && typeof again.focus === "function") again.focus();
+  }
+}
+
+function pfappenPaintRenew(re) {
+  const v = appsRenewView(re.st);
+  const kids = [];
+  if (typeof pfappSeeBox === "function") kids.push(pfappSeeBox(v.see));
+  kids.push(pfappenTerm(v.term, (t) => appsRenewTerm(re.st, t), re.st.posting));
+  if (v.err) kids.push(pfappenErrNode(v.err));
+  pfappenFrame({ title: v.title, label: v.confirmLabel, ok: v.ready, busy: re.st.posting, why: "", kids });
+}
+
+// pfappenPaint: draw the dialog from its state.
+function pfappenPaint() {
+  if (typeof document === "undefined") return;
+  if (pfappenRe) { pfappenPaintRenew(pfappenRe); return; }
+  const st = pfappenSt;
+  if (!st) return;
+  const v = appsEnView(st);
   const kids = [];
   if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
   if (v.wait) kids.push(pfappenMk("p", "appen-wait muted t-sm", v.wait));
@@ -257,6 +359,7 @@ function pfappenPaint() {
     box.append(ul);
     kids.push(box);
   }
+  if (v.term) kids.push(pfappenTerm(v.term, (t) => appsEnTerm(st, t), st.posting));
   for (const f of v.picks) kids.push(pfappenPick(st, f));
   for (const a of v.ack) kids.push(pfappenAck(st, a));
   for (const f of v.params) kids.push(pfappenParam(st, f));
@@ -268,11 +371,7 @@ function pfappenPaint() {
     why.setAttribute("role", "status");
     kids.push(why);
   }
-  if (v.err) {
-    const err = pfappenMk("p", "dlg-err", v.err);
-    err.setAttribute("role", "alert");
-    kids.push(err);
-  }
+  if (v.err) kids.push(pfappenErrNode(v.err));
   if (v.retry) {
     const again = pfappenMk("button", "btn btn-sm", "Try again");
     again.type = "button";
@@ -280,11 +379,7 @@ function pfappenPaint() {
     again.onclick = () => pfappenRetry();
     kids.push(again);
   }
-  host.replaceChildren(...kids);
-  if (key) {
-    const again = pfappenFind(host, key);
-    if (again && typeof again.focus === "function") again.focus();
-  }
+  pfappenFrame({ title: v.title, label: v.confirmLabel, ok: v.ready.ok, busy: st.posting, why: v.ready.ok ? "" : v.ready.why, kids });
 }
 
 function pfappenFind(root, key) {
@@ -345,6 +440,7 @@ async function pfappenCreateProject(app, conn) {
 // by the card model, so the state line leads then.
 if (typeof pfappRegisterHook === "function") {
   pfappRegisterHook("enable", (project, app) => pfappenOpen("enable", project, app, ""));
+  pfappRegisterHook("renew", (card, done) => pfappenOpenRenew(card, done));
   pfappRegisterHook("confirm", (card, problem) => {
     const c = card && typeof card === "object" ? card : {};
     const said = problem && typeof problem.text === "string" ? problem.text : "";

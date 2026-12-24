@@ -139,14 +139,15 @@ function appsEnTerm(st, term) {
   if (appsIsTerm(term)) st.term = term;
 }
 
-// appsEnDigest: the digest of the power on screen, "" from an older server.
-const appsEnDigest = (r) => appsEnStr(r && r.power_digest);
+// appsEnDated: the server ties a press to the power on screen (its preview has a power_digest), so an approval has an end to choose and the
+// trial can run with the press. The digest is "" when how the app signs in cannot be read now; the press is then refused in the server's words.
+const appsEnDated = (r) => !!r && typeof r.power_digest === "string";
 
 // appsEnKeeps: an app that was turned off comes back with its approval, so there is no trial to run.
 const appsEnKeeps = (r) => r.existing === true && r.enabled !== true && r.keeps_approval === true;
 
 // appsEnRunsTrial: the press turns the app on and runs its trial.
-const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDigest(r) !== "" && !appsEnKeeps(r);
+const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDated(r) && !appsEnKeeps(r);
 
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
@@ -165,8 +166,8 @@ function appsEnConfirmBody(st, params) {
   const b = st.shown.body;
   const r = st.shown.reply;
   const out = { picks: Object.assign({}, b.picks), acked: Object.assign({}, b.acked), params: params || {}, needs_hash: appsEnStr(r.needs_hash) };
-  if (appsEnDigest(r) === "") return out;
-  out.power_digest = appsEnDigest(r);
+  if (!appsEnDated(r)) return out;
+  out.power_digest = r.power_digest;
   if (st.mode === "enable") out.term = st.term;
   if (appsEnRunsTrial(st, r)) out.run_trial = true;
   return out;
@@ -177,6 +178,8 @@ function appsEnConfirmBody(st, params) {
 function appsEnResult(st, reply, gen) {
   const t = reply && typeof reply === "object" && reply.trial && typeof reply.trial === "object" ? reply.trial : null;
   if (!t || t.started === true) return { started: !!t, wait: null, err: "" };
+  // The same press sent twice: the app is on from the first one, and its card says how it is.
+  if (t.code === "already_on") return { started: false, wait: null, err: "" };
   const wait = appsWaitNew({ op: "trial", project: st.project, app: st.app, gen, reply: t });
   return { started: false, wait, err: wait ? "" : appsEnCap(appsEnStr(t.error)) || APPS_EN_NO_TRIAL };
 }
@@ -266,11 +269,13 @@ function appsEnView(st) {
   if (!r) return v;
   const again = r.existing === true && r.enabled !== true;
   if (enable) v.note = again ? (appsEnKeeps(r) ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
-  if (enable && appsEnDigest(r) !== "") v.term = appsTermField(st.term);
+  if (enable && appsEnDated(r)) v.term = appsTermField(st.term);
   if (appsEnRunsTrial(st, r)) {
     v.confirmLabel = "Turn on and run a trial";
     v.note = again ? APPS_EN_AGAIN_RUNS_NOTE : APPS_EN_RUNS_NOTE;
   }
+  // The answer can take a while (an AWS sign-in is renewed first): the button itself says that the press was taken.
+  if (st.posting) v.confirmLabel = enable ? "Turning on…" : "Confirming…";
   const shown = [];
   v.ack = appsEnAck(st, r, shown);
   // Cut each shown warning out of the summary before it is split: a connection named with the separator would split its own warning.

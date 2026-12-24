@@ -4,7 +4,7 @@
 // (GET /api/projects/{p}/apps) through appsmodel.js. Read-only in the page's block draw (ruling R18): profileview.js lists the block when
 // pfappInput says there is something to show, profilepage.js's pfvDrawBlock draws its body with pfappDrawRead, and the cards are painted into
 // that body's host (#pfv-apps-host) here, so an answer or a click repaints the cards without drawing the page again. The phone's project
-// editor has its own host (#pf-apps-list in #pf-apps-block), painted the same way; there the sign-in is text only (as spawnpanel.js, #143).
+// editor has its own host (#pf-apps-list in #pf-apps-block), painted the same way, sign-in included.
 //
 // Every change is a POST from this page's signed-in session (credentials same-origin, JSON): Run trial (after a confirm that carries the
 // founder's SSO line), Run now, Approve (after the trial's measurements are shown; it posts the run and hash the server gave) and Raise
@@ -22,7 +22,7 @@
 // A running app, or one just asked to run, is read again this often; "just asked" lasts PFAPP_WATCH_MS (the run may not show at once).
 const PFAPP_POLL_MS = 4000;
 const PFAPP_WATCH_MS = 30000;
-const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs", "report", "delete"];
+const PFAPP_HOOK_NAMES = ["confirm", "enable", "renew", "runDetail", "runs", "report", "delete"];
 
 // pfappState: the project whose apps are held, and the last list answer for it ({apps, vm_off_by_hand, vm_off_text} or {error}); null until read.
 const pfappState = { name: "", list: null };
@@ -37,10 +37,14 @@ let pfappPollPlanned = false;
 let pfappPollTimer = null;
 let pfappWatchUntil = 0;
 // What the person is doing on the cards: busy (app -> the POST in flight), errs (app -> the last refusal's words), approve (the open
-// Approve panel: {app, run, hash, lines}, lines null while the trial is read), sso (profile -> the sign-in flow's state for ssoFlowNodes).
-const pfappUI = { busy: {}, errs: {}, approve: null, sso: new Map(), ssoStarting: new Set(), ssoTimers: new Set() };
+// Approve panel: {app, run, act, lines}, act the Approve action it was opened with, lines null while the trial is read), sso (profile -> the
+// sign-in flow's state for ssoFlowNodes), ssoRun (profile -> {off}, its watch; off ends it), warns (app -> what a change that worked could not
+// do), see (the apps whose list is open), waits (app -> the run or trial that waits for a sign-in, appsWaitNew).
+const pfappUI = { busy: {}, errs: {}, warns: {}, approve: null, see: new Set(), waits: new Map(), sso: new Map(), ssoRun: new Map(), ssoStarting: new Set(), ssoTimers: new Set() };
+// What a pressed button says while its POST is out: an AWS sign-in can be renewed first, which takes a while.
+const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…" };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
-// runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
+// renew(card, done) the renew dialog, runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
 const pfappHooks = {};
 // The hooks already said to be missing on the console (once each, pfappNoHook).
 const pfappHookWarned = new Set();
@@ -71,8 +75,12 @@ function pfappReset(name) {
   pfappGen++;
   pfappUI.busy = {};
   pfappUI.errs = {};
+  pfappUI.warns = {};
   pfappUI.approve = null;
+  pfappUI.see.clear();
+  pfappUI.waits.clear();
   pfappUI.sso.clear();
+  pfappUI.ssoRun.clear();
   pfappUI.ssoStarting.clear();
   if (typeof clearInterval === "function") for (const id of pfappUI.ssoTimers) clearInterval(id);
   pfappUI.ssoTimers.clear();
@@ -130,6 +138,11 @@ async function pfappReload(name) {
 // drilled into a project (app.js editProfile adds "editing", the Back button removes it): a closed editor is not polled.
 function pfappOnScreen(name) {
   if (typeof document !== "undefined" && document.hidden) return false;
+  return pfappShowing(name);
+}
+
+// pfappShowing: pfappOnScreen, whether or not the tab is the one shown: a sign-in opens in a tab of its own, so this one is hidden just when it ends.
+function pfappShowing(name) {
   if (pfappDesk()) return typeof pfvState !== "undefined" && pfvState.name === name;
   if (typeof selectedProfile !== "string" || selectedProfile !== name) return false;
   const dlg = typeof document !== "undefined" ? document.getElementById("settings-modal") : null;
@@ -238,7 +251,12 @@ function pfappCard(c, m, phone) {
   el.append(head);
   if (v.summary) el.append(pfvMk("p", "pfapp-sum t-sm muted", v.summary));
   if (v.stateText) el.append(pfvMk("p", "pfapp-state t-sm", v.stateText));
-  for (const l of v.lines) el.append(pfvMk("p", l.kind === "vm" ? "pfapp-warn t-sm" : "pfapp-line t-sm muted", l.text));
+  const waiting = pfappUI.waits.get(v.app) || null;
+  const flow = waiting ? pfappUI.sso.get(waiting.profile) || null : null;
+  const wait = appsWaitView(waiting, flow);
+  // While a run waits for its sign-in its button is not offered again, except where the page cannot follow the sign-in: there it is the way on.
+  const held = wait && !(flow && flow.state === "cmd");
+  for (const l of v.lines) el.append(...pfappLineNodes(c, v, l, busy, held));
   // F4: the runs of an app that has run at least once (its trial counts).
   const hasRuns = !!(pfappHooks.runs && ((c.last_run && typeof c.last_run === "object") || (c.last_trial && typeof c.last_trial === "object")));
   // Spec 10.7: "Latest report" opens the run page of the newest run that kept one, at its report. Not drawn here: the page is the one
@@ -266,7 +284,8 @@ function pfappCard(c, m, phone) {
     line.append(" ", b);
     el.append(line);
   }
-  if (v.signIn) el.append(...pfappSignInNodes(c, v.signIn, phone));
+  if (wait) el.append(pfappWaitBox(c, wait));
+  else if (v.signIn) el.append(...pfappSignInNodes(c, v.signIn));
   for (const p of v.problems) {
     const fix = pfappFixButton(c, p, phone, busy);
     if (p.text || fix) {
@@ -278,19 +297,15 @@ function pfappCard(c, m, phone) {
     if (p.note) el.append(pfvMk("p", "pfapp-note t-sm muted", p.note));
   }
   const open = pfappUI.approve && pfappUI.approve.app === v.app && v.actions.some((a) => a.id === "approve" && a.run === pfappUI.approve.run) ? pfappUI.approve : null;
-  const shown = v.actions.filter((a) => !(open && a.id === "approve"));
+  // An action that a line above carries (Run now, beside the run that was missed) is drawn once, there.
+  const shown = v.actions.filter((a) => !(open && a.id === "approve") && !(held && (a.id === "run" || a.id === "trial")) && !v.lines.some((l) => l.button === a));
   // Turn off / Turn on (final review B I1): on an off card, Turn on is its one button (F3's dialog; the hook's own refusal-free path).
   const power = v.power && (v.power.id === "off" || pfappHooks.enable) ? v.power : null;
   if (shown.length || power) {
     const acts = pfvMk("div", "pfapp-acts banner-acts");
-    for (const a of shown) {
-      const b = pfappBtn(a.label, "btn btn-sm" + (a.id === "run" ? "" : " btn-primary"), () => pfappAct(c, a));
-      if (a.off) setDisabledReason(b, true, a.why, true);
-      b.disabled = busy;
-      acts.append(b);
-    }
+    for (const a of shown) acts.append(pfappActButton(c, a, busy));
     if (power) {
-      const b = pfappBtn(power.label, power.id === "on" ? "btn btn-sm" : "btn btn-ghost btn-sm", () => pfappPower(c, power));
+      const b = pfappBtn(power.id === "off" && pfappUI.busy[v.app] === "disable" ? PFAPP_BUSY.disable : power.label, power.id === "on" ? "btn btn-sm" : "btn btn-ghost btn-sm", () => pfappPower(c, power));
       b.setAttribute("aria-label", power.label + " " + v.app);
       b.disabled = busy;
       acts.append(b);
@@ -299,6 +314,11 @@ function pfappCard(c, m, phone) {
   }
   if (v.power && v.power.id === "on" && !pfappHooks.enable) el.append(pfappNoHook("enable"));
   if (open) el.append(pfappApprovePanel(c, open, busy));
+  if (pfappUI.warns[v.app]) {
+    const p = pfvMk("p", "pfapp-warned pfapp-warn t-sm", pfappUI.warns[v.app]);
+    p.setAttribute("role", "alert");
+    el.append(p);
+  }
   const err = pfappUI.errs[v.app];
   if (err) {
     const p = pfvMk("p", "pfv-ferr", err);
@@ -322,23 +342,106 @@ function pfappCard(c, m, phone) {
   return el;
 }
 
-function pfappSignInNodes(c, s, phone) {
+// pfappActButton: one of the card's actions (Run trial, Run now, Approve) as its button. While its own POST is out the button says so.
+function pfappActButton(c, a, busy) {
+  const out = pfappUI.busy[c.app] === a.id;
+  const b = pfappBtn(out ? PFAPP_BUSY[a.id] || a.label : a.label, "btn btn-sm" + (a.id === "run" ? "" : " btn-primary"), () => pfappAct(c, a));
+  if (a.off) setDisabledReason(b, true, a.why, true);
+  if (out) b.setAttribute("aria-busy", "true");
+  b.disabled = busy;
+  return b;
+}
+
+// pfappLineNodes: one line of the card, with the one button it carries at its end: See (opens the list under it), Renew, or Run now.
+function pfappLineNodes(c, v, l, busy, held) {
+  const calm = ["next", "last", "findings", "budget"].includes(l.kind);
+  const line = pfvMk("p", "pfapp-line pfapp-k-" + l.kind + " t-sm" + (calm ? " muted" : l.kind === "approval" ? "" : " pfapp-warn"), l.text);
+  const out = [line];
+  const a = l.button;
+  if (!a) return out;
+  if (a.id === "see") {
+    const open = pfappUI.see.has(v.app);
+    const b = pfappBtn(open ? "Hide" : a.label, "btn btn-ghost btn-sm", () => { if (open) pfappUI.see.delete(v.app); else pfappUI.see.add(v.app); pfappRepaint(); pfappFocus("see:" + v.app); });
+    b.setAttribute("aria-label", (open ? "Hide" : "See") + " what " + v.app + " may read");
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+    b.dataset.k = "see:" + v.app;
+    line.append(" ", b);
+    if (open && v.see) out.push(pfappSeeBox(v.see));
+  } else if (a.id === "renew") {
+    if (!pfappHooks.renew) return out.concat(pfappNoHook("renew"));
+    const b = pfappRenewButton(c, a);
+    if (!a.off) b.disabled = busy;
+    line.append(" ", b);
+    if (a.off && a.why) out.push(pfvMk("p", "pfapp-note t-sm muted", a.why));
+  } else if (!held) line.append(" ", pfappActButton(c, a, busy));
+  return out;
+}
+
+// pfappFocus: the keyboard goes back to a button the repaint drew again (its data-k).
+function pfappFocus(key) {
+  const b = typeof document.querySelector === "function" ? document.querySelector('[data-k="' + key + '"]') : null;
+  if (b) b.focus();
+}
+
+// pfappRenewButton: Renew, for the card and for the run page (apprun.js): it opens the renew dialog on this card. done runs once it is renewed.
+function pfappRenewButton(c, a, done) {
+  const b = pfappBtn(a.label, "btn btn-sm", () => pfappHooks.renew(c, done));
+  b.setAttribute("aria-label", "Renew the approval of " + c.app);
+  if (a.off) setDisabledReason(b, true, a.why, true);
+  return b;
+}
+
+// pfappSeeBox: what an approval allows (appsSeeList), for the card and for the renew dialog.
+function pfappSeeBox(see) {
+  const box = pfvMk("div", "appsee");
+  for (const g of see.groups) {
+    const el = pfvMk("div", "appsee-group");
+    const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" ? "" : " mono"));
+    for (const item of g.items) ul.append(pfvMk("li", null, item));
+    el.append(pfvMk("p", "appsee-head t-sm", g.head), ul);
+    if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
+    box.append(el);
+  }
+  if (see.approved) box.append(pfvMk("p", "appsee-when t-sm muted", see.approved));
+  return box;
+}
+
+// pfappWaitBox: a run or a trial that waits for a sign-in (appsWaitView): the sign-in's link and code in the card, and Cancel.
+function pfappWaitBox(c, w) {
+  const box = pfvMk("div", "pfapp-wait-in");
+  box.append(pfvMk("p", "pfapp-warn t-sm", w.text), ...pfappFlowNodes(w.profile), pfvMk("p", "t-sm muted", w.note));
+  const acts = pfvMk("div", "pfapp-acts banner-acts");
+  if (w.signIn) {
+    const b = pfappBtn("Sign in", "btn btn-sm btn-primary", () => pfappSignIn(w.profile));
+    b.disabled = pfappUI.ssoStarting.has(w.profile);
+    acts.append(b);
+  }
+  acts.append(pfappBtn(w.cancelLabel, "btn btn-ghost btn-sm", () => pfappWaitCancel(c.app)));
+  box.append(acts);
+  return box;
+}
+
+// pfappFlowNodes: the sign-in under way for a source profile (credentials.js's ssoFlowNodes): its link, its code, or what to run on the host.
+function pfappFlowNodes(profile) {
+  const f = pfappUI.sso.get(profile);
+  if (!f || typeof ssoFlowNodes !== "function") return [];
+  const flow = pfvMk("div", "pfapp-ssoflow");
+  flow.append(...ssoFlowNodes(f, profile, () => pfappSignIn(profile)));
+  if (f.state === "gone" && f.msg) flow.append(pfvMk("p", "hint", f.msg));
+  return flow.children.length ? [flow] : [];
+}
+
+function pfappSignInNodes(c, s) {
   const line = pfvMk("p", "pfapp-signin pfapp-warn t-sm", s.text);
   const out = [line];
-  if (s.button) {
+  if (s.here) {
     const b = pfappBtn("Sign in", "btn btn-sm", () => pfappSignIn(s.profile));
     b.setAttribute("aria-label", "Sign in to " + s.profile);
     b.disabled = pfappUI.ssoStarting.has(s.profile) || pfappSSOWaiting(s.profile);
     line.append(" ", b);
   }
   if (s.until) out.push(pfvMk("p", "pfapp-until t-sm muted", s.until));
-  const f = pfappUI.sso.get(s.profile);
-  if (f && !phone && typeof ssoFlowNodes === "function") {
-    const flow = pfvMk("div", "pfapp-ssoflow");
-    flow.append(...ssoFlowNodes(f, s.profile, () => pfappSignIn(s.profile)));
-    if (f.state === "gone" && f.msg) flow.append(pfvMk("p", "hint", f.msg));
-    out.push(flow);
-  }
+  out.push(...pfappFlowNodes(s.profile));
   return out;
 }
 
@@ -427,12 +530,15 @@ async function pfappAct(c, a) {
 
 // pfappPost: one change, from this page's signed-in session. The card the server answers with is drawn; a refusal's words stay on the card
 // and the cards are read again (what was refused may have changed under it).
-async function pfappPost(c, op, body) {
+// prev is the wait whose sign-in was just done, when this is the run it waited for.
+async function pfappPost(c, op, body, prev) {
   const key = c.app;
   if (pfappUI.busy[key]) return false;
   const name = pfappState.name;
   pfappUI.busy[key] = op;
   delete pfappUI.errs[key];
+  delete pfappUI.warns[key];
+  if (op === "run" || op === "trial" || op === "disable") pfappUI.waits.delete(key);
   pfappRepaint();
   let ok = true;
   try {
@@ -441,12 +547,17 @@ async function pfappPost(c, op, body) {
     });
     if (pfappState.name !== name) return true;
     if (r && r.app && typeof r.app === "object") pfappPut(r.app);
+    if (r && typeof r.warning === "string" && r.warning !== "") pfappUI.warns[key] = r.warning;
     if (op === "approve") pfappUI.approve = null;
     if (op === "run" || op === "trial") pfappWatchUntil = Date.now() + PFAPP_WATCH_MS;
   } catch (e) {
     ok = false;
     if (pfappState.name !== name) return false;
-    pfappUI.errs[key] = e && e.message ? String(e.message) : "The app could not be changed";
+    // What was on screen in the Approve panel may not be what the app may do now: it is opened again on the card as it is.
+    if (op === "approve") pfappUI.approve = null;
+    const w = appsWaitNew({ op, project: c.project, app: c.app, gen: pfappGen, reply: e && e.body }, prev);
+    if (w) pfappWait(w);
+    else pfappUI.errs[key] = e && e.message ? String(e.message) : "The app could not be changed";
   }
   delete pfappUI.busy[key];
   pfappRepaint();
@@ -455,11 +566,58 @@ async function pfappPost(c, op, body) {
   return ok;
 }
 
+// pfappWait: a run or a trial waits for a sign-in, which opens in the card.
+function pfappWait(w) {
+  pfappUI.waits.set(w.app, w);
+  if (w.start) pfappSignIn(w.profile);
+}
+
+function pfappWaitCancel(app) {
+  const w = pfappUI.waits.get(app);
+  if (!w) return;
+  appsWaitCancel(w);
+  pfappUI.waits.delete(app);
+  // The sign-in on screen goes with it, unless another app waits for the same one.
+  if (![...pfappUI.waits.values()].some((x) => x.profile === w.profile)) {
+    const run = pfappUI.ssoRun.get(w.profile);
+    if (run) run.off = true;
+    pfappUI.sso.delete(w.profile);
+  }
+  pfappRepaint();
+}
+
+// pfappSignedIn: a sign-in is done: each run and trial that waited for it starts, on the page that asked for it only.
+function pfappSignedIn(profile) {
+  const here = { project: pfappShowing(pfappState.name) ? pfappState.name : "", gen: pfappGen };
+  const cards = pfappState.list && Array.isArray(pfappState.list.apps) ? pfappState.list.apps : [];
+  for (const w of [...pfappUI.waits.values()]) {
+    if (w.profile !== profile) continue;
+    const op = appsWaitDone(w, profile, here);
+    pfappUI.waits.delete(w.app);
+    const c = cards.find((x) => x && x.app === w.app);
+    if (op && c) pfappPost(c, op, {}, w);
+  }
+}
+
+// pfappTurnedOn: an app was turned on from its dialog (pfv-appsenable.js): its cards are read again, and what became of its trial is told on
+// its card: it runs, it waits for a sign-in, or it did not start and why. st is the dialog's state, reply the server's answer.
+function pfappTurnedOn(st, reply) {
+  const read = pfappReload(st.project);
+  const r = appsEnResult(st, reply, pfappGen);
+  delete pfappUI.errs[st.app];
+  delete pfappUI.warns[st.app];
+  pfappUI.waits.delete(st.app);
+  if (r.started) pfappWatchUntil = Date.now() + PFAPP_WATCH_MS;
+  if (r.err) pfappUI.errs[st.app] = r.err;
+  if (r.wait) pfappWait(r.wait);
+  return read;
+}
+
 // pfappApproveOpen: Approve shows what the trial really did (the run detail; the card's own summary if that cannot be read) and approves
 // nothing until "Approve this trial" is pressed.
 async function pfappApproveOpen(c, a) {
   const gen = pfappGen;
-  pfappUI.approve = { app: c.app, run: a.run, hash: a.hash, lines: null };
+  pfappUI.approve = { app: c.app, run: a.run, act: a, lines: null };
   pfappRepaint();
   let lines;
   try {
@@ -477,9 +635,9 @@ function pfappApprovePanel(c, open, busy) {
   panel.append(pfvMk("p", "pfapp-approve-title t-sm", "What the trial did"));
   if (open.lines === null) panel.append(pfvMk("p", "pfapp-wait t-sm muted", "Reading the trial…"));
   else for (const l of open.lines) panel.append(pfvMk("p", "pfapp-measure t-sm", l));
-  panel.append(pfvMk("p", "t-sm muted", "Approving lets it run on its schedule and with Run now, inside the same limits."));
+  panel.append(pfvMk("p", "t-sm muted", appsApproveSentence(c, Date.now())));
   const acts = pfvMk("div", "pfapp-acts banner-acts");
-  const yes = pfappBtn("Approve this trial", "btn btn-sm btn-primary", () => pfappPost(c, "approve", { run: open.run, needs_hash: open.hash }));
+  const yes = pfappBtn(pfappUI.busy[c.app] === "approve" ? PFAPP_BUSY.approve : "Approve this trial", "btn btn-sm btn-primary", () => pfappPost(c, "approve", appsApproveBody(open.act)));
   yes.disabled = busy;
   const no = pfappBtn("Cancel", "btn btn-ghost btn-sm", () => { pfappUI.approve = null; pfappRepaint(); });
   acts.append(yes, no);
@@ -524,21 +682,24 @@ async function pfappSignIn(profile) {
   if (typeof ssoSourceStart !== "function" || pfappUI.ssoStarting.has(profile) || pfappSSOWaiting(profile)) return;
   const gen = pfappGen;
   const name = pfappState.name;
+  const run = { off: false };
+  pfappUI.ssoRun.set(profile, run);
   pfappUI.ssoStarting.add(profile);
   pfappRepaint();
   const r = await ssoSourceStart(profile);
   if (gen !== pfappGen) return;
   pfappUI.ssoStarting.delete(profile);
+  if (run.off) { pfappRepaint(); return; } // cancelled while it was starting
   if (r.error) {
     pfappUI.sso.set(profile, { state: "gone", msg: typeof awsErrText === "function" ? awsErrText(r.error) : String(r.error.message || "") });
   } else {
     pfappUI.sso.set(profile, r);
     if (r.st) {
       const id = ssoSourceWatch(profile, {
-        alive: () => gen === pfappGen,
-        onState: (v) => { pfappUI.sso.set(profile, v); pfappRepaint(); },
-        // Signed in: the card is read again, and its sign-in problem clears by itself (derived on read, R12).
-        onEnd: (s) => { if (s === "ok") { pfappUI.sso.delete(profile); pfappReload(name); } },
+        alive: () => gen === pfappGen && !run.off,
+        onState: (v) => { if (!run.off) { pfappUI.sso.set(profile, v); pfappRepaint(); } },
+        // Signed in: what waited for it starts, and the card is read again: its sign-in problem clears by itself (derived on read, R12).
+        onEnd: (s) => { if (s === "ok" && !run.off) { pfappUI.sso.delete(profile); pfappSignedIn(profile); pfappReload(name); } },
         onStop: (t) => pfappUI.ssoTimers.delete(t),
       });
       pfappUI.ssoTimers.add(id);

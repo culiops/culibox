@@ -3219,6 +3219,28 @@
     #app-enable-modal .banner { gap: 8px; }
     #app-enable-modal .banner > p { margin: 0; }
     #app-enable-modal .field { display: flex; flex-direction: column; gap: 6px; }
+    /* How long an approval lasts: a fieldset with none of the browser's frame, one row for each choice. */
+    #app-enable-modal .appen-term { min-width: 0; padding: 0; border: 0; }
+    #app-enable-modal .appen-term legend { padding: 0; margin: 0 0 4px; }
+    #app-enable-modal .appen-term label { align-items: center; padding: 2px 0; cursor: pointer; }
+    #app-enable-modal .appen-term label input { margin: 0; }
+    /* What an approval allows (pfv-apps.js pfappSeeBox), in the card, in the phone's project editor and in the renew dialog. */
+    :is(#pfv, #pf-apps-block, #app-enable-modal) .appsee { display: grid; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); overflow-wrap: anywhere; }
+    :is(#pfv, #pf-apps-block, #app-enable-modal) .appsee-group { display: grid; gap: 2px; min-width: 0; }
+    :is(#pfv, #pf-apps-block, #app-enable-modal) .appsee p { margin: 0; }
+    :is(#pfv, #pf-apps-block, #app-enable-modal) .appsee .appsee-head { font-weight: 500; }
+    :is(#pfv, #pf-apps-block, #app-enable-modal) .appsee .appsee-list { margin: 0; padding-left: 18px; line-height: 1.5; }
+    #app-enable-modal .appsee .pfapp-warn { color: var(--warn); }
+    /* A run that waits for a sign-in (pfv-apps.js pfappWaitBox) and the sign-in itself, whose parts are the Credentials screen's (credentials.js
+       ssoFlowNodes; its rules are scoped to that screen). */
+    :is(#pfv, #pf-apps-block) .pfapp-wait-in { display: grid; gap: 6px; min-width: 0; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow .hint { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow .cmd { font-family: var(--font-mono); font-size: var(--t-sm); color: var(--fg); }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); font-weight: 600; letter-spacing: .12em; color: var(--fg); }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow .l { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow a.lnk { color: var(--accent); text-decoration: underline; }
+    :is(#pfv, #pf-apps-block) .pfapp-ssoflow .bdg.prod { color: var(--red); font-weight: 600; }
     /* Delete an app (apps phase 1, F5; pfv-appsdelete.js): the same chrome as Turn on, as wide as a phone allows, its body scrolling between
        the head and the foot. Delete is the kit's red button (.btn.dgr) in the foot; Export is the one filled button of the body. */
     #app-delete-modal { width: 520px; max-width: calc(100vw - 24px); max-height: calc(100vh - 40px); }
@@ -3301,6 +3323,7 @@
     #app-runs-page .apprun-node-name { font-weight: 600; }
     #app-runs-page .apprun-panel { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     #app-runs-page .apprun-pre { margin: 0; max-height: 24em; overflow: auto; padding: 8px 10px; background: var(--bg); border-radius: var(--r-ctl); font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-notice { color: var(--amber); }
     #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
     #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }
