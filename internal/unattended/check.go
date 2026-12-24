@@ -64,6 +64,9 @@ type Report struct {
 	// as it is now. False says that a Turn on would do nothing, or that it is not
 	// on.
 	Changed bool `json:"changed"`
+	// Stops: it is on, the check failed, and the weekly check would stop the apps
+	// for what AWS has now. False also when that is not known.
+	Stops bool `json:"stops"`
 }
 
 // failure is a step that did not pass. unread says that AWS could not be asked,
@@ -79,6 +82,10 @@ type failure struct {
 }
 
 func (f *failure) onlyLess() *failure { f.less = true; return f }
+
+// stops reports whether the weekly check stops the apps for this: a difference,
+// and not a read that failed. For one that is only less it looks a second time.
+func (f *failure) stops() bool { return f != nil && !f.unread }
 
 func failed(step, format string, args ...any) *failure {
 	return &failure{step: step, text: fmt.Sprintf(format, args...)}

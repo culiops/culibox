@@ -11,7 +11,7 @@ const UNATT_ANCHOR = "If the key may have been copied, disable the trust anchor 
 const UNATT_KIND = "This needs a connection that uses an agent role.";
 // True for every file: one for a connection that cannot write has no such policy.
 const UNATT_ADDS = "It adds roles that only read. If this connection can write, it also adds a policy that stops write windows from changing them.";
-const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check stops the apps until you do.";
+const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check may stop the apps until you do.";
 const UNATT_FINISH = "The check passed. Press Turn on to finish.";
 const UNATT_FINISH_ACCEPT = "The check passed. Accept each role below, then press Turn on to finish.";
 const UNATT_FILE = "You get a Terraform file to apply once, with your own rights in that account.";
@@ -153,13 +153,10 @@ function unattSaid(st) {
   return ("The check failed. " + unattStr(last && last.text)).trim();
 }
 
-// unattDoubt: a check that failed while the apps run without a sign-in. They stop only for what the weekly check finds in AWS: not when that
-// check cannot read AWS either, nor while a new file waits to be applied (the server's next step says so).
+// unattDoubt: a check that failed while the apps run without a sign-in. Whether the weekly check would stop them for it, the report says.
 function unattDoubt(st, v) {
   if (v.phase !== "on" || !st.report || st.report.ok === true) return "";
-  const last = unattObjs(st.report.steps).slice(-1)[0];
-  const stops = unattStr(v.next) === "" && !(last && last.name === "sign_in");
-  return UNATT_GO_ON + (stops ? "; if it is still so at the weekly check, they stop." : ".");
+  return UNATT_GO_ON + (st.report.stops === true ? "; if it is still so at the weekly check, they stop." : ".");
 }
 
 // unattPaste: the box for the file's output, only when a check could not find by name what the file made.

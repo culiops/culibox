@@ -130,7 +130,7 @@ test("with the setting off there is no file: nothing can be checked, only turned
 });
 
 test("on, and what AWS has is not what was turned on: Turn on accepts it, and one line says why it is there", () => {
-  const LINE = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check stops the apps until you do.";
+  const LINE = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check may stop the apps until you do.";
   const v = on({ apps: view().apps.map((a) => ({ ...a, covered: true })) });
   const st = open(v, { report: passed({ changed: true }) });
   assert.strictEqual(U.unattDialog(st).changed, LINE);
@@ -360,13 +360,18 @@ test("before Set up the dialog says what comes; not where it cannot be pressed",
   for (const v of [off({ apps: [] }), off({ enabled: false }), off({ right_kind: false }), view()]) assert.ok(!U.unattDialog(open(v)).next.includes(FILE));
 });
 
-test("a check that failed while it is on says what that means for the apps", () => {
+test("a check that failed while it is on says what that means for the apps: the server says whether the weekly check stops them", () => {
   const GO = "This check did not pass. The apps go on for now";
-  const doubt = (v, report) => U.unattDialog(open(v, { report })).doubt;
-  assert.strictEqual(doubt(on(), failed("anchor", "There is no trust anchor.")), GO + "; if it is still so at the weekly check, they stop.");
-  assert.strictEqual(doubt(on(), failed("sign_in", "CuliBox could not read AWS through this connection.")), GO + ".", "the weekly check could not read AWS either, and stops nothing for that");
-  assert.strictEqual(doubt(on({ next: "Apply the current file, then press Check and Turn on." }), failed("roles", "AWS has no role for 1cost.")), GO + ".", "the applied file is as good for the weekly check");
-  for (const [v, r] of [[on(), null], [on(), passed()], [view(), failed("anchor", "x")], [broken(), failed("anchor", "x")]]) assert.strictEqual(doubt(v, r), "");
+  const doubt = (v, report, stops) => U.unattDialog(open(v, { report: report && Object.assign(report, { stops }) })).doubt;
+  const NEXT = { next: "Apply the current file, then press Check and Turn on." };
+  for (const step of ["sign_in", "anchor", "profile", "roles", "write_windows", "others", "sessions"]) {
+    for (const over of [{}, NEXT]) {
+      assert.strictEqual(doubt(on(over), failed(step, "x"), true), GO + "; if it is still so at the weekly check, they stop.", step);
+      assert.strictEqual(doubt(on(over), failed(step, "x"), false), GO + ".", step);
+    }
+  }
+  for (const older of [undefined, "true", 1]) assert.strictEqual(doubt(on(), failed("anchor", "x"), older), GO + ".", "not said, so not claimed");
+  for (const [v, r] of [[on(), null], [on(), passed()], [view(), failed("anchor", "x")], [broken(), failed("anchor", "x")]]) assert.strictEqual(doubt(v, r, true), "");
 });
 
 test("apps that are left out because their project is gone are named", () => {
