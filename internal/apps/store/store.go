@@ -1256,15 +1256,17 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 	return out, rows.Err()
 }
 
-// NoLimits are the marks of the newest run that was claimed under permission
-// record requestID, in the order of its steps. A skipped slot is claimed under
-// none.
+// NoLimits are the marks of the app's newest run, in the order of its steps, when
+// that run was claimed under permission record requestID. After any newer run,
+// also one of an earlier CuliBox, which names no record, they say nothing any
+// more. A skipped slot is no run.
 func (s *Store) NoLimits(requestID string) ([]NoLimit, error) {
 	if requestID == "" {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`SELECT no_limit FROM steps WHERE no_limit <> '' AND
-  run_id = (SELECT id FROM runs WHERE request_id = ? ORDER BY rowid DESC LIMIT 1) ORDER BY rowid`, requestID)
+  run_id = (SELECT r.id FROM runs r WHERE r.request_id = ? AND NOT EXISTS (SELECT 1 FROM runs n
+    WHERE n.instance_id = r.instance_id AND n.rowid > r.rowid AND n.state <> 'skipped')) ORDER BY rowid`, requestID)
 	if err != nil {
 		return nil, err
 	}

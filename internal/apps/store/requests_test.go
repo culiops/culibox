@@ -202,7 +202,19 @@ func TestNoLimitsOfTheNewestRun(t *testing.T) {
 	}
 	want("req-i1") // what cannot be read says nothing
 	run("r2", lost)
-	run("r3", NoLimit{})
+	// A run of an earlier CuliBox names no record.
+	if _, err := s.db.Exec(`INSERT INTO runs (id, instance_id, trigger, state, app_version, needs_hash, created_at) VALUES ('older', 'i1', 'now', 'succeeded', '1', 'h1', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1")
+	run("r3", lost)
+	want("req-i1", lost)
+	insertTrial(t, s, inst("i2", "p", "b"))
+	if err := s.InsertRun(Run{ID: "other", InstanceID: "i2", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1", lost) // another app's run
+	run("r4", NoLimit{})
 	want("req-i1")
 	if err := s.ReplaceRequest("i1", "req-i1", permission.Void, trialReq("q2", in)); err != nil {
 		t.Fatal(err)
