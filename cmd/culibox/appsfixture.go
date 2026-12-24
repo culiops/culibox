@@ -570,6 +570,11 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 			row.EndedAt = r.at.Add(r.dur)
 		}
 	}
+	if r.trigger == store.TriggerTrial {
+		if q, err := f.st.LatestRequest(in.ID); err == nil {
+			row.RequestID = q.ID // as its claim does
+		}
+	}
 	if err := f.st.InsertRun(row); err != nil {
 		f.fail(fmt.Errorf("run: %w", err))
 		return row

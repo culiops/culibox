@@ -855,8 +855,8 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 // Disable turns the instance off and stops its approval at once. Its data, runs
 // and settings stay; Enable turns it on again where it stopped. An instance that
 // is already off, with no live record, is left alone and nothing is written. It
-// only takes power away, so it holds when its audit row cannot be written; that
-// error is returned.
+// only takes power away, so it holds when its audit row cannot be written; the
+// answer is then ErrOffNotRecorded.
 func (s *Service) Disable(project, app, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -876,7 +876,7 @@ func (s *Service) Disable(project, app, actor string) error {
 		detail += " · stopped request " + latest.ID
 	}
 	if err := s.record(ActionDisable, project, app, actor, detail); err != nil {
-		return fmt.Errorf("apps: the app was turned off, but the audit row could not be written: %w", err)
+		return fmt.Errorf("%w: %w", ErrOffNotRecorded, err)
 	}
 	return nil
 }

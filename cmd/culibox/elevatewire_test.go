@@ -740,7 +740,13 @@ func (m *guardMinter) Mint(_ context.Context, in broker.MintInput) (broker.Creds
 
 type guardDocs []string
 
-func (d guardDocs) PolicyDocs(context.Context, string) ([]string, error) { return d, nil }
+func (d guardDocs) RolePolicies(context.Context, string) ([]awsprobe.RolePolicy, error) {
+	var out []awsprobe.RolePolicy
+	for _, doc := range d {
+		out = append(out, awsprobe.RolePolicy{Doc: doc})
+	}
+	return out, nil
+}
 
 func (d guardDocs) ManagedPolicyDoc(context.Context, string) (string, error) {
 	return "", errors.New("not used")

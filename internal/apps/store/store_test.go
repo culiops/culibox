@@ -401,6 +401,7 @@ func TestRunRoundTripAndUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.PromptVersions, r.Tunnels, r.PaidRequests = "{}", "{}", "{}"
+	r.RequestID = "req-i1" // the claim notes the record
 	if got != r {
 		t.Errorf("round trip:\n got %+v\nwant %+v", got, r)
 	}
