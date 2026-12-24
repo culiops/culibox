@@ -847,6 +847,21 @@ func TestIAMGatePolicyDocsReadsTheDocumentsTogether(t *testing.T) {
 	}
 }
 
+// RolePolicies says which policy each document came from: an inline policy has
+// no ARN, a managed one has its own.
+func TestIAMGateRolePoliciesNamesTheManagedOnes(t *testing.T) {
+	f := newFakeGateIAM(t)
+	got, err := iamGate{iam: f}.RolePolicies(context.Background(), gateRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RolePolicy{{"", f.inlineDocs["AwsSSOInlinePolicy"]}, {"", f.inlineDocs["second"]},
+		{polRO, f.versionDocs[polRO+"@v190"]}, {polView, f.versionDocs[polView+"@v47"]}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %d policies, want the 2 inline and the 2 managed ones in order", len(got))
+	}
+}
+
 // Exactly policyDocsParallel reads are in flight at once, however many policies
 // the role has: each read waits until that many are in flight, so a reader with
 // no bound puts them all in flight (peak above the bound) and one that reads

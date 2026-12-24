@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,36 @@ func TestGuardrailTemplatesRender(t *testing.T) {
 	}
 }
 
+// The renderers of these tests fill every variable they know, so a template
+// could use one that Terraform is never given. This reads what main.tf passes.
+func TestMainPassesEveryTemplateVariable(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", "docs", "aws", "agent-role", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	mainTF := read("main.tf")
+	for _, name := range []string{"guardrail", "boundary"} {
+		_, call, ok := strings.Cut(mainTF, `templatefile("${path.module}/`+name+`.json.tftpl", {`)
+		call, _, ok2 := strings.Cut(call, "})")
+		if !ok || !ok2 {
+			t.Fatalf("main.tf does not render %s", name)
+		}
+		passed, used := map[string]bool{}, map[string]bool{}
+		for _, m := range regexp.MustCompile(`(?m)^\s*(\w+)\s*=`).FindAllStringSubmatch(call, -1) {
+			passed[m[1]] = true
+		}
+		for _, m := range regexp.MustCompile(`\$\{([^}]*)\}|%\{ if (.*?) ~\}`).FindAllStringSubmatch(read(name+".json.tftpl"), -1) {
+			used[m[1]+m[2]] = true
+		}
+		if len(used) == 0 || !reflect.DeepEqual(passed, used) {
+			t.Errorf("%s: main.tf passes %v, the template uses %v", name, passed, used)
+		}
+	}
+}
+
 func TestGuardrailDeniesMatchTemplate(t *testing.T) {
 	g := renderTemplate(t, "guardrail", "aws", testAccount)
 	b := renderTemplate(t, "boundary", "aws", testAccount)
@@ -133,11 +164,12 @@ func TestGuardrailDeniesMatchTemplate(t *testing.T) {
 	bSids, bBy := renderedStatements(t, b)
 
 	wantG := []string{"CuliBoxWindowDenies", "CuliBoxAccountIntegrity", IrreversibleSid, "CuliBoxBoundaryRequired",
-		"CuliBoxBoundaryKept", "CuliBoxPoliciesKept", "CuliBoxGuardrailAttached"}
+		"CuliBoxBoundaryKept", "CuliBoxPoliciesKept", "CuliBoxGuardrailAttached",
+		"CuliBoxAppTrustKept", "CuliBoxAppRolesKept"}
 	if !slices.Equal(gSids, wantG) {
 		t.Fatalf("guardrail statements %v, want %v", gSids, wantG)
 	}
-	if len(bSids) != 7 || !slices.Equal(bSids[1:], wantG[1:]) || bBy[bSids[0]]["Effect"] != "Allow" {
+	if len(bSids) != len(wantG) || !slices.Equal(bSids[1:], wantG[1:]) || bBy[bSids[0]]["Effect"] != "Allow" {
 		t.Fatalf("boundary statements %v: want an Allow, then %v", bSids, wantG[1:])
 	}
 	for _, sid := range wantG[:3] { // statements 1 to 3: unconditional denies on every resource
@@ -289,6 +321,20 @@ func TestGuardrailEvaluatorDeniesEachClass(t *testing.T) {
 		{evalReq{"iam:DetachRolePolicy", "*", map[string]string{"iam:PolicyARN": gr}}, "deny"},
 		{evalReq{"iam:DetachRolePolicy", "*", map[string]string{"iam:PolicyARN": "arn:aws:iam::aws:policy/ReadOnlyAccess"}}, "not deny"},
 	}
+	const appRole = "arn:aws:iam::" + testAccount + ":role/agentbox-app-1cost-0a1b2c3d-1234abcd"
+	boundaryCases = append(boundaryCases, []struct {
+		r    evalReq
+		want string
+	}{
+		{evalReq{"rolesanywhere:CreateTrustAnchor", "*", nil}, "deny"},
+		{evalReq{"rolesanywhere:UpdateProfile", "arn:aws:rolesanywhere:us-east-1:" + testAccount + ":profile/p", nil}, "deny"},
+		{evalReq{"rolesanywhere:ListProfiles", "*", nil}, "not deny"},
+		{evalReq{"iam:UpdateAssumeRolePolicy", appRole, nil}, "deny"},
+		{evalReq{"iam:AttachRolePolicy", appRole, nil}, "deny"},
+		{evalReq{"iam:CreatePolicyVersion", "arn:aws:iam::" + testAccount + ":policy/agentbox-app-trust-0a1b2c3d", nil}, "deny"},
+		{evalReq{"iam:GetRole", appRole, nil}, "not deny"},
+		{evalReq{"iam:AttachRolePolicy", "arn:aws:iam::" + testAccount + ":role/culibox-x", nil}, "not deny"},
+	}...)
 	check := func(name, policy string, r evalReq, want string) {
 		t.Helper()
 		got := evaluate(t, policy, r)
