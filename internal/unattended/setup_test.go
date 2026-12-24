@@ -1488,3 +1488,105 @@ func TestAuditOfAFailedUndo(t *testing.T) {
 		t.Errorf("%+v", rows)
 	}
 }
+
+// What the check noted when it was turned on has to hold at the weekly check too.
+func TestRecheckComparesTheNotes(t *testing.T) {
+	const week = 8 * 24 * time.Hour
+	twin := func(g *rig, name string) {
+		g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: name, Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+	}
+	from := func(g *rig, list string) { // "" = no only_from
+		_, n := appRoleOf(g, "1cost")
+		g.aws.policies[n] = []awsprobe.RolePolicy{{Doc: regexp.MustCompile(`,"Condition":.*?\]\}\}`).ReplaceAllString(g.aws.policies[n][0].Doc, "")}}
+		if list != "" {
+			onlyFromIs(g, list)
+		}
+	}
+	const a, b = `"203.0.113.0/24"`, `"198.51.100.7/32"`
+	for name, c := range map[string]struct {
+		before, after func(g *rig)
+		says          []string // "" = it stays on
+		less          bool
+	}{
+		"unchanged":        {func(g *rig) { from(g, a+","+b); twin(g, "copy") }, func(g *rig) { from(g, b+","+a) }, nil, false},
+		"only_from gone":   {func(g *rig) { from(g, a) }, func(g *rig) { from(g, "") }, []string{"1cost", "203.0.113.0/24", "any address", "Turn on"}, false},
+		"other addresses":  {func(g *rig) { from(g, a) }, func(g *rig) { from(g, b) }, []string{"203.0.113.0/24", "198.51.100.7/32"}, false},
+		"more addresses":   {func(g *rig) { from(g, a) }, func(g *rig) { from(g, a+","+b) }, []string{"198.51.100.7/32"}, false},
+		"a wider range":    {func(g *rig) { from(g, a) }, func(g *rig) { from(g, `"203.0.0.0/16"`) }, []string{"203.0.0.0/16"}, false},
+		"fewer addresses":  {func(g *rig) { from(g, a+","+b) }, func(g *rig) { from(g, b) }, []string{"203.0.113.0/24"}, true},
+		"a narrower range": {func(g *rig) { from(g, a) }, func(g *rig) { from(g, `"203.0.113.7"`) }, []string{"203.0.113.7"}, true},
+		"only_from is new": {func(g *rig) {}, func(g *rig) { from(g, a) }, []string{"any address", "203.0.113.0/24"}, true},
+		"a second anchor":  {func(g *rig) {}, func(g *rig) { twin(g, "copy") }, []string{"000000000003 accepts CuliBox's certificate", "Turn on"}, false},
+		"a third anchor":   {func(g *rig) { twin(g, "copy") }, func(g *rig) { twin(g, "again") }, []string{"000000000004 accepts CuliBox's certificate"}, false},
+		"an anchor enabled": {func(g *rig) { twin(g, "copy"); g.aws.anchors[1].Enabled = false }, func(g *rig) { g.aws.anchors[1].Enabled = true },
+			[]string{"000000000003 accepts CuliBox's certificate"}, false},
+		"an anchor gone":                  {func(g *rig) { twin(g, "copy") }, func(g *rig) { g.aws.anchors = g.aws.anchors[:1] }, nil, false},
+		"both, and the wider one is said": {func(g *rig) {}, func(g *rig) { from(g, a); twin(g, "copy") }, []string{"000000000003 accepts CuliBox's certificate"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.start("sandbox")
+			g.aws.apply(g.view("sandbox").File)
+			c.before(g)
+			if err := g.s.TurnOn(bg, "sandbox", g.mustPass("sandbox").Digest, nil, "web"); err != nil {
+				t.Fatal(err)
+			}
+			look := func(after time.Duration) {
+				t.Helper()
+				g.now = g.now.Add(after)
+				if err := g.s.Recheck(bg); err != nil {
+					t.Error(err)
+				}
+			}
+			g.restart() // what was noted is on the disk
+			if look(week); g.state().Phase != PhaseOn {
+				t.Fatalf("nothing changed: %s", g.state().Broken)
+			}
+			c.after(g)
+			look(week)
+			if first := g.state().Phase; first != PhaseBroken && !c.less && c.says != nil || first != PhaseOn && (c.less || c.says == nil) {
+				t.Errorf("after one look it is %s", first)
+			}
+			look(5 * time.Minute)
+			st := g.state()
+			if c.says == nil {
+				if st.Phase != PhaseOn {
+					t.Errorf("%s", st.Broken)
+				}
+				return
+			}
+			if st.Phase != PhaseBroken || st.MayPass != c.less || g.outcome() != "refused" {
+				t.Errorf("phase %s, may pass %v", st.Phase, st.MayPass)
+			}
+			for _, w := range c.says {
+				if !strings.Contains(st.Broken, w) {
+					t.Errorf("%q does not say %q", st.Broken, w)
+				}
+			}
+			// Turned on again, it is accepted as it is now.
+			if err := g.s.TurnOn(bg, "sandbox", g.mustPass("sandbox").Digest, nil, "web"); err != nil {
+				t.Fatal(err)
+			}
+			look(week)
+			if look(5 * time.Minute); g.state().Phase != PhaseOn || g.outcome() != "role" {
+				t.Errorf("accepted, and then: %s", g.state().Broken)
+			}
+		})
+	}
+
+	// The addresses only change places between two roles: that is another list to
+	// approve, though the sentence of the check stays the same.
+	g := newRig(t)
+	g.apps[1].Actions = []string{"ec2:DescribeInstances"}
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	from(g, a)
+	was := g.mustPass("sandbox")
+	_, n := appRoleOf(g, "1cost")
+	_, other := appRoleOf(g, "idle")
+	from(g, "")
+	g.aws.policies[other][0].Doc = strings.Replace(g.aws.policies[other][0].Doc, `"Resource":"*"`, `"Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":[`+a+`]}}`, 1)
+	if now := g.mustPass("sandbox"); n == other || !slices.Equal(now.Notes, was.Notes) || now.Digest == was.Digest {
+		t.Errorf("%q, %q: the same digest", was.Notes, now.Notes)
+	}
+}

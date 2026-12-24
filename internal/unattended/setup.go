@@ -704,8 +704,9 @@ func (p plan) digest(f found) string {
 		Roles                                                              []string
 		Unpinned                                                           []UnpinnedRole
 		Notes                                                              []string
+		Noted                                                              Noted
 	}{V: "unattended/1", Connection: p.st.Connection, DefHash: defHash(p.conn), ID: p.st.ID, Account: p.st.Account, Region: p.st.Region,
-		File: p.file, Anchor: f.Anchor, Profile: f.Profile, Unpinned: f.Unpinned, Notes: p.notes(f)}
+		File: p.file, Anchor: f.Anchor, Profile: f.Profile, Unpinned: f.Unpinned, Notes: p.notes(f), Noted: f.Noted}
 	for _, a := range p.apps {
 		doc.Apps = append(doc.Apps, app{a.Project, a.App, a.Actions})
 	}
@@ -906,7 +907,7 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	}
 	next := State{ID: before.ID, Connection: connection, DefHash: defHash(now.conn), Region: before.Region, Partition: before.Partition, Account: before.Account,
 		Phase: PhaseTurningOn, AnchorARN: f.Anchor, ProfileARN: f.Profile, Applied: now.roles, NotAfter: before.NotAfter, CheckedAt: s.d.Now(),
-		AcceptedUnpinned: accepted, Digest: rep.Digest, Before: &before}
+		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before}
 	undone := func(err error, left string) error {
 		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", "+left))
 	}
@@ -1464,6 +1465,9 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 				break
 			}
 		}
+	}
+	if bad == nil {
+		bad = st.Noted.changed(st, f.Noted)
 	}
 	if bad != nil && bad.unread {
 		s.setLate(st.ID, bad.text)

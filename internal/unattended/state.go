@@ -45,6 +45,10 @@ type State struct {
 	AcceptedUnpinned []string `json:"accepted_unpinned,omitempty"`
 	Broken           string   `json:"broken,omitempty"` // why the phase is broken, in words
 
+	// Noted is what the check said about AWS beside its steps when this was turned
+	// on. The person accepted that, and no more.
+	Noted Noted `json:"noted,omitzero"`
+
 	// Digest names what was approved at Turn on: the same press again is no
 	// second approval.
 	Digest string `json:"digest,omitempty"`
@@ -63,6 +67,16 @@ type State struct {
 	KeyGone bool `json:"key_gone,omitempty"`
 	// Note is what the person should still know after a Turn off.
 	Note string `json:"note,omitempty"`
+}
+
+// Noted are facts of AWS that no step refuses and that a person has to accept.
+type Noted struct {
+	// From are the addresses that only_from holds a role to, by the role's ARN;
+	// none for a role that works from any.
+	From map[string][]string `json:"only_from,omitempty"`
+	// Anchors are the enabled trust anchors beside the file's own that accept our
+	// certificate too.
+	Anchors []string `json:"other_anchors,omitempty"`
 }
 
 const (
