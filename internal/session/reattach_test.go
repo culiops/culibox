@@ -600,6 +600,19 @@ func ringOf(s *Session) string {
 	return string(s.rb.bytesFrom(s.rb.start))
 }
 
+// A child of the client that keeps the terminal open does not hold the end back.
+func TestLastWordsWaitForNobody(t *testing.T) {
+	b := newCountingBackend()
+	_, s := reattachSession(t, b, fakeLauncher{}, launcher.SpawnSpec{Agent: "bash"}, func(m *Manager) { m.clientSettle = 10 * time.Second })
+	b.set(func(b *countingBackend) { b.argv = []string{"sh", "-c", "trap '' HUP; sleep 8 & sleep 0.2"} })
+	b.crashAttach(s.ID)
+	until(t, "the new client", 3*time.Second, func() bool { return b.attaches() == 2 })
+	b.fakeBackend.mu.Lock()
+	b.alive[s.ID] = false
+	b.fakeBackend.mu.Unlock()
+	waitStatus(t, s, statusExited, 5*time.Second)
+}
+
 // What the agent wrote with no client on it is lost (abduco keeps nothing), so
 // the scrollback says where, after ending a sequence the loss cut in half.
 func TestTheScrollbackMarksTheGap(t *testing.T) {

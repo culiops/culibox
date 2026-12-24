@@ -388,7 +388,7 @@ func (a *Adapter) InnerAlive(id string) bool {
 func (a *Adapter) InnerGone(id string) bool {
 	inner, srv, err := a.readPids(id)
 	if err != nil {
-		return errors.Is(err, os.ErrNotExist) // Kill removes it last
+		return errors.Is(err, os.ErrNotExist) // no record: Kill removes it last, and nothing else does
 	}
 	if errors.Is(a.procs.kill(inner, 0), syscall.ESRCH) {
 		return true

@@ -185,9 +185,16 @@ func lostFor(d time.Duration) string {
 // A client that never reached the session has only its own error to say.
 func (s *Session) lastWords(c *client) {
 	defer c.ptmx.Close()
-	late := time.AfterFunc(time.Second, func() { _ = c.ptmx.Close() })
-	defer late.Stop()
-	b, _ := io.ReadAll(c.out) // ends at once: c has
+	said := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(c.out)
+		said <- b
+	}()
+	var b []byte
+	select {
+	case b = <-said: // at once: c has ended, and abduco's client has no children
+	case <-time.After(time.Second): // something else holds the terminal: the session ends without them
+	}
 	rest, ok := bytes.CutPrefix(b, []byte(attachPreamble))
 	if !ok {
 		return
