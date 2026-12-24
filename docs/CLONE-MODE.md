@@ -51,6 +51,8 @@ Everything else is as in any boxed session: no host home, no Docker socket, egre
 
 ## Memory and docs come home
 
+A conversation you had in the copy can be continued from [Past sessions](FEATURES.md#run-and-steer) (desktop): it runs in the same copy again, not on your repo.
+
 A repo has one Claude Code memory on the host. A boxed session on `default`, or on an account that inherits its config, sees it (for other accounts see below). Every boxed session keeps a writable memory of its own, and what the box learns or writes comes home by itself. There is nothing to copy and no list to review.
 
 **Which memory a box sees.** It follows `bundle_source`: unset, the default Claude config folder; a custom path, that path; `"off"`, no memory crosses at all. A box on `default` sees it whether or not the account's tick is on. A box on another account sees that account's own memory for `clone_of`; when it has none, it sees the default folder's only if the account inherits. An account that inherits the default account's config also shares its memory with host sessions (see [Upgrading](UPGRADING.md#one-memory-per-repo-for-inheriting-accounts)).
