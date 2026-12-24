@@ -264,7 +264,6 @@ func TestHostSkillsTurnedOff(t *testing.T) {
 	}
 }
 
-// The code asks the layout, never whether the agent is a known one.
 // A launch option can be the flag that turns the skills off.
 func TestHostSkillsTurnedOffByAnOption(t *testing.T) {
 	r := newHostLibRig(t, config.AgentConfig{Options: map[string]any{"careful": true}}, "notes")
@@ -278,6 +277,7 @@ func TestHostSkillsTurnedOffByAnOption(t *testing.T) {
 	}
 }
 
+// The code asks the layout, never whether the agent is a known one.
 func TestHostAgentThatTakesNoSkills(t *testing.T) {
 	picks := []config.LibraryPick{pick("skill", "notes"), pick("mcp", "docs-kb")}
 	r := newHostLibRig(t, config.AgentConfig{}, "notes")

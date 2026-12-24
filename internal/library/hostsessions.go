@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -211,11 +212,82 @@ func hostActs(b []byte, refuse *bundle.HostRefusals) string {
 			}
 		}
 	}
-	if refuse.Inline(b) {
+	names, ok := argumentNames(b, fields, refuse.ArgumentNames)
+	if !ok {
+		return bundle.HostActsHeader
+	}
+	if refuse.Inline(b, names) {
 		return bundle.HostActsInline
 	}
 	return ""
 }
+
+// argumentNames is the names the header key gives a skill's placeholders: words,
+// or a list of them. ok is false when they cannot be told for certain: the agent
+// takes any text as a name, a backtick too, and a name not known here can hide a
+// command. So a name is one plain word, quoted or not, and nothing else is read.
+func argumentNames(b []byte, fields map[string]string, key string) (names []string, ok bool) {
+	found := false
+	for k := range fields {
+		found = found || headerKeyIs(k, key)
+	}
+	if !found {
+		return nil, true
+	}
+	blocks, err := headerBlocks(b)
+	if err != nil {
+		return nil, false
+	}
+	for _, bl := range blocks {
+		if !headerKeyIs(bl.key, key) {
+			continue
+		}
+		var items []string
+		v := strings.TrimSpace(bl.val)
+		switch in, list := strings.CutPrefix(v, "["); {
+		case v == "":
+		case list:
+			if in, list = strings.CutSuffix(in, "]"); !list {
+				return nil, false
+			}
+			items = strings.Split(in, ",")
+			if last := len(items) - 1; strings.TrimSpace(items[last]) == "" { // "[]", "[a, ]"
+				items = items[:last]
+			}
+		case strings.HasPrefix(v, "- "):
+			for l := range strings.SplitSeq(v, "\n") {
+				if l = strings.TrimSpace(l); l == "" {
+					continue
+				}
+				item, dash := strings.CutPrefix(l, "- ")
+				if !dash {
+					return nil, false
+				}
+				items = append(items, item)
+			}
+		default:
+			items = strings.Fields(plainWord(v))
+		}
+		for _, it := range items {
+			w := plainWord(strings.TrimSpace(it))
+			if !argumentNameRe.MatchString(w) {
+				return nil, false
+			}
+			names = append(names, w)
+		}
+	}
+	return names, true
+}
+
+// plainWord is s without the one pair of quotes around it.
+func plainWord(s string) string {
+	if n := len(s); n >= 2 && (s[0] == '"' || s[0] == '\'') && s[n-1] == s[0] {
+		return s[1 : n-1]
+	}
+	return s
+}
+
+var argumentNameRe = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{N}_-]*$`)
 
 // readOnly takes the right to write from everything under rel (folders 0500,
 // files 0400, or 0500 for a program), and from rel itself with self.

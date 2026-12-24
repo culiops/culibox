@@ -21,13 +21,96 @@ var claudeInline = []*regexp.Regexp{
 	regexp.MustCompile("(?m)(```|~~~)[ \t]*!"),
 }
 
-func claudeInlineCommand(text []byte) bool {
-	for _, re := range claudeInline {
-		if re.Match(text) {
+// claudeFilled are the forms only a filled-in placeholder makes, in a text where
+// each placeholder is a NUL: one between the characters of a marker, and one just
+// after the backticks of a fence, whose value can be the "!".
+var claudeFilled = []*regexp.Regexp{
+	regexp.MustCompile("!\x00"),
+	regexp.MustCompile("`\x00*`\x00*`[ \t]*[\x00!]"),
+}
+
+// claudeInlineCommand is claude's HostRefusals.Inline. The agent looks for a
+// command after it filled its placeholders in, and versions up to at least
+// 2.1.330 run one that only then is there. A Host session runs the version the
+// user has, so the text is read as written, with every placeholder gone, and with
+// a value where a "!" would make a command. names are the arguments the header
+// names; $other is plain text to the agent.
+func claudeInlineCommand(text []byte, names []string) bool {
+	placeholder := claudePlaceholder(names)
+	gone := text
+	for n := 0; ; n++ {
+		for _, re := range claudeInline {
+			if re.Match(gone) {
+				return true
+			}
+		}
+		next := placeholder.ReplaceAll(gone, nil)
+		if len(next) == len(gone) {
+			break
+		}
+		if n == 8 { // placeholders made of placeholders: nobody writes that
+			return true
+		}
+		gone = next
+	}
+	marked := placeholder.ReplaceAll(text, []byte{0})
+	for _, re := range claudeFilled {
+		if re.Match(marked) {
+			return true
+		}
+	}
+	for line := range bytes.Lines(marked) {
+		if bytes.IndexByte(line, 0) >= 0 && claudeValueOpens(line) {
 			return true
 		}
 	}
 	return false
+}
+
+// claudePlaceholder matches what the agent fills in, and the two characters it
+// marks its work with and takes out at the end.
+func claudePlaceholder(names []string) *regexp.Regexp {
+	names = slices.Clone(names)
+	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) }) // the longest that fits, as the agent does
+	p := `ARGUMENTS\[\d+\]|ARGUMENTS|\d+`
+	for _, n := range names {
+		p += "|" + regexp.QuoteMeta(n)
+	}
+	return regexp.MustCompile(`\$(?:` + p + `)|\$\{[^}\n]*\}|[\x{FFFE}\x{FFFF}\x00]`)
+}
+
+// claudeValueOpens reports whether a line, its placeholders NULs, has one where a
+// value "!" would start a command: before the backticks that open code, or in the
+// line that opens a fence. Backticks are paired from the left, so a placeholder
+// that ends a piece of code ("`git show $1`") is not one; with a piece left open,
+// or closed by another number of backticks, nothing is certain, and any
+// placeholder before a backtick counts.
+func claudeValueOpens(line []byte) bool {
+	// The runs of backticks so far, a NUL before one of them, a run that closes one
+	// of another length, and the length of the last.
+	runs, before, uneven, last := 0, false, false, 0
+	for i := 0; i < len(line); i++ {
+		if line[i] != '`' {
+			continue
+		}
+		if i > 0 && line[i-1] == 0 {
+			if runs%2 == 0 {
+				return true
+			}
+			before = true
+		}
+		start := i
+		for i+1 < len(line) && line[i+1] == '`' {
+			i++
+		}
+		n := i + 1 - start
+		uneven = uneven || runs%2 == 1 && n != last
+		runs, last = runs+1, n
+	}
+	if runs%2 == 0 {
+		return before && uneven
+	}
+	return before || last >= 3 && bytes.IndexByte(line[bytes.LastIndexByte(line, '`'):], 0) >= 0
 }
 
 // claudeSafeMode is the variable that starts claude with every plugin off.

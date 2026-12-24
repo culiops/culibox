@@ -70,7 +70,10 @@ type HostRun struct {
 // nothing would.
 type HostRefusals struct {
 	HeaderKeys []string
-	Inline     func(text []byte) bool
+	// ArgumentNames is the header key that names a skill's own placeholders, and
+	// Inline gets those names: a placeholder can hide a command.
+	ArgumentNames string
+	Inline        func(text []byte, names []string) bool
 }
 
 // HostSkills says how a skill is called on Host, and where the agent keeps its
@@ -169,7 +172,7 @@ var layouts = []Layout{
 		// start and not watched, and the user's skills, plugins, hooks and MCP
 		// servers stay.
 		LibrarySkillsHostFlags: func(pluginDir string) []string { return []string{"--plugin-dir", pluginDir} },
-		LibraryHostRefuses:     &HostRefusals{HeaderKeys: []string{"hooks", "allowed-tools"}, Inline: claudeInlineCommand},
+		LibraryHostRefuses:     &HostRefusals{HeaderKeys: []string{"hooks", "allowed-tools"}, ArgumentNames: "arguments", Inline: claudeInlineCommand},
 		LibrarySkillsOff:       claudeSkillsPluginOff,
 	},
 }

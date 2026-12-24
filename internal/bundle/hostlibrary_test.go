@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -65,14 +66,39 @@ func TestHostRefusesInlineCommands(t *testing.T) {
 		"> ```!\n> x\n> ```\n",
 		"````!bash\nx\n````\n",
 	} {
-		if !r.Inline([]byte(s)) {
+		if !r.Inline([]byte(s), nil) {
+			t.Errorf("%q is let through", s)
+		}
+	}
+	// The agent fills its placeholders in before it looks for a command (measured
+	// on 2.1.300 and 2.1.330; the pinned version breaks such a marker itself).
+	for _, s := range []string{
+		// Filled in with nothing, the marker is there: before, inside, between.
+		"$ARGUMENTS!`x`", "!$ARGUMENTS`x`", "!$ARGUMENTS[0]`x`", "!$0`x`", "!$12`x`", "!$what`x`", "!$a-b`x`", "!$what$0$ARGUMENTS`x`",
+		"!${CLAUDE_EFFORT}`x`", "!${user_config.a}`x`", "!\uFFFE`x`", "!\uFFFF`x`",
+		"!`$ARGUMENTS`", "!$0`$ARGUMENTS`", "!$what`x",
+		"```$ARGUMENTS!\nx\n```\n", "```$what!\nx\n```\n", "```$0 !\nx\n```\n", "``$what`!\nx\n```\n", "`$what``!\nx\n```\n",
+		"`$0`$what`$ARGUMENTS!bash\nx\n```\n",
+		// A placeholder that is there only once another one is gone.
+		"!$$ARGUMENTS[0]1`x`", "!$$whatARGUMENTS`x`", "```$$what-n!\nx\n```\n",
+		// The value can be the marker's "!".
+		"$ARGUMENTS`x`", "$0`x`", "Now: $what`x`\n", "`a` and $0`x` or `b`", "`a $0`x`", "``a $0`x``", "text\n$what`two\nlines`\n",
+		"```$ARGUMENTS\nx\n```\n", "``` $0\nx\n```\n", "```bash $what\nx\n```\n", "> ```$0\r\n> x\r\n> ```\r\n", "```$0 x```",
+		strings.Repeat("$", 40) + strings.Repeat("ARGUMENTS", 40), // it never settles: refused, not followed
+	} {
+		if !r.Inline([]byte(s), []string{"what", "a-b", "n"}) {
 			t.Errorf("%q is let through", s)
 		}
 	}
 	for _, s := range []string{
 		"", "Run `git status` first!\n", "Stop! Then `x`.\n", "```sh\n! true\n```\n", "```\n!x\n```\n", "wow!`", "a ! b `c`",
+		// Placeholders in ordinary text.
+		"Review $ARGUMENTS now!\n", "Look at `gh pr view $ARGUMENTS` and `gh pr diff $0`, then `$what`.\n", "Say $0! Then $what `x`.\n",
+		"```sh\ngh pr view $ARGUMENTS\necho \"${what}\" `date $0`\n```\nThen $0.\n", "Run ${CLAUDE_SKILL_DIR}/scripts/a.sh $0\n", "```gh pr view $0```\n",
+		// Not a placeholder: no such name in the header.
+		"if (!$user) { x(); }\n", "$HOME`x`", "!$other `x`", "costs $5!",
 	} {
-		if r.Inline([]byte(s)) {
+		if r.Inline([]byte(s), []string{"what", "a-b", "n"}) {
 			t.Errorf("%q is refused", s)
 		}
 	}

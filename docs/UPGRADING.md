@@ -228,7 +228,7 @@ Swapping only the binary back (the `.prev` rollback line) runs the older CuliBox
 
 ### Library entries of a Host project
 
-From this version a project on Host can keep Library entries, and its Host sessions load the [skills](FEATURES.md#library-skills-on-host). An older build reads such a project from `profiles.json` and starts its Host sessions without the skills, but it does not save the project again until you set it to Box or take the entries out. In `config.json` it is stricter: an older build does not start while an agent there has `library` with a runtime other than `box` (`library requires runtime: box`). Take `library` out of that agent before you go back.
+From this version a project on Host can keep Library entries, and its Host sessions load the [skills](FEATURES.md#library-skills-on-host). A Box project that already has Library skills on loads them too when you start it on Host: before, a Host session got none, and you turn nothing on for this. An older build reads such a project from `profiles.json` and starts its Host sessions without the skills, but it does not save the project again until you set it to Box or take the entries out. In `config.json` it is stricter: an older build does not start while an agent there has `library` with a runtime other than `box` (`library requires runtime: box`). Take `library` out of that agent before you go back.
 
 ### Kept box folders
 
