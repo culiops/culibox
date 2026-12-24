@@ -124,7 +124,7 @@ func TestAppsRunStartsTheVM(t *testing.T) {
 		t.Fatal("the boot started the box VM")
 	}
 	// Approved (E5): an instance in trial gets no Run now at the claim.
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	ctx := context.Background()
 	if _, err := eng.runner.Run(ctx, runner.Request{InstanceID: "00000000000000f1", Trigger: "now"}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown instance: %v", err)

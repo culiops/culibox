@@ -100,12 +100,23 @@ func newAppsRig(t *testing.T) *appsRig {
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
+		// Who each connection signs in as, which the tests do not name.
+		p.AWSConnections = slices.Clone(p.AWSConnections)
+		for i := range p.AWSConnections {
+			switch c := &p.AWSConnections[i]; {
+			case c.Identity != "" || c.AccountID == "":
+			case c.Kind == needs.KindSSODirect:
+				c.Identity = "AWSReservedSSO_Reader"
+			default:
+				c.Identity = "arn:aws:iam::" + c.AccountID + ":role/reader"
+			}
+		}
 		return p, nil
 	}
 	cat := appsFixture(t)
 	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project})
 	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
-		Live: apps.LiveApproval(project), Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth})
+		Live: svc.Live, Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth})
 	t.Cleanup(sch.Stop)
 	g.e = &AppsEngine{Svc: svc, Sched: sch, Store: st, DataDir: data, Audit: g.rec, Project: project,
 		Now: func() time.Time { return g.now },

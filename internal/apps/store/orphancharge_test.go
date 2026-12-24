@@ -105,7 +105,7 @@ func TestOrphanPaidStepCharged(t *testing.T) {
 // toward the month, never toward the backfill (plan §8 A2).
 func TestOrphanTrialStepChargesTheTrialLedger(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
+	insertTrial(t, s, inst("i1", "p", "a"))
 	if err := s.InsertRun(Run{ID: "trial", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
 		t.Fatal(err)
 	}

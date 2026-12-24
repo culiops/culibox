@@ -5,19 +5,19 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // newTrialRig is a rig whose instance is in trial (never approved).
 func newTrialRig(t *testing.T) *runRig {
 	t.Helper()
 	r := newRunRig(t)
-	if err := r.st.ClearApproval(testInst); err != nil {
-		t.Fatal(err)
-	}
+	putInTrial(t, r.st, testInst)
 	return r
 }
 
@@ -25,9 +25,42 @@ func newTrialRig(t *testing.T) *runRig {
 // after a trial.
 func (r *runRig) approve() {
 	r.t.Helper()
-	in := r.instance()
-	if ok, err := r.st.SetApproval(testInst, in.Version, in.NeedsHash, "trial-run"); !ok || err != nil {
-		r.t.Fatalf("SetApproval = %v %v", ok, err)
+	approveInStore(r.t, r.st, testInst, "trial-run")
+}
+
+// putInTrial gives the instance a new approval record in trial, for the needs
+// it is confirmed with, as a confirm does.
+func putInTrial(t *testing.T, st *store.Store, id string) store.Instance {
+	t.Helper()
+	in, err := st.GetInstance(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := st.LatestRequest(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rid, err := permission.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceRequest(id, last.ID, permission.Void, permission.Request{ID: rid, InstanceID: id, Project: in.Project, App: in.App,
+		Mode: permission.Reusable, State: permission.Trial, NeedsHash: in.NeedsHash, Term: permission.TermUntilStopped,
+		Power: permission.Power{Format: permission.ReadFormat}, CreatedAt: approvedAt}); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// approvedAt is before every clock of the tests.
+var approvedAt = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+// approveInStore puts it in trial and approves that trial until it is stopped.
+func approveInStore(t *testing.T, st *store.Store, id, trialRun string) {
+	t.Helper()
+	in := putInTrial(t, st, id)
+	if ok, err := st.ApproveTrial(id, in.Version, in.NeedsHash, trialRun, "web", "CuliBox", approvedAt); !ok || err != nil {
+		t.Fatalf("ApproveTrial = %v %v", ok, err)
 	}
 }
 
