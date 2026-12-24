@@ -1199,3 +1199,20 @@ func TestDescribeCloneDiscardBoxBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeUnattendedRows(t *testing.T) {
+	for action, want := range map[string]string{
+		"unattended_start":     "Set up running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_test":      "Tried an app's role without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on":        "Turned on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on_undone": "Did not turn on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_off":       "Turned off running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_broken":    "Stopped running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_recovered": "Cleared up after a stop while turning on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+	} {
+		got := describe(rawRow{src: srcCred, a: action, b: "unattended", c: "sandbox", d: "web", e: "setup 0a1b2c3d"})
+		if got.What != want || got.Kind != KindSettings {
+			t.Errorf("%s:\n got %q (%s)\nwant %q", action, got.What, got.Kind, want)
+		}
+	}
+}

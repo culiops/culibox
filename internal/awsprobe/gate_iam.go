@@ -82,6 +82,12 @@ func NewIAMPolicyDocs(ctx context.Context, creds aws.Credentials, region, source
 	return iamGate{iam: iam.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg)}, nil
 }
 
+// ConfigFor is the client config the readers here use, for a caller that reads
+// another AWS service in the same way.
+func ConfigFor(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (aws.Config, error) {
+	return gateConfig(ctx, creds, region, sourceProfile)
+}
+
 // gateConfig loads sourceProfile with creds as a static provider (it wins over
 // any environment or profile credentials) and region. Naming the profile also
 // stops a daemon AWS_PROFILE that names a missing profile from failing the load.

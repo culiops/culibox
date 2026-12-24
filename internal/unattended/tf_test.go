@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/unattended/rafake"
 )
 
 const (
@@ -109,18 +110,16 @@ func TestFileHolds(t *testing.T) {
 	}
 }
 
-// tfRoleTrust is an app role's trust policy as the generated file holds it, with
-// the two values Terraform would fill in.
+// tfRoleTrust is an app role's trust policy as the generated file holds it.
 func tfRoleTrust(t *testing.T, file, anchorARN, app string) string {
 	t.Helper()
-	_, rest, ok := strings.Cut(file, "assume_role_policy = <<-JSON\n")
-	doc, _, ok2 := strings.Cut(rest, "\n  JSON\n")
-	if !ok || !ok2 {
-		t.Fatal("the file holds no trust policy")
+	f, err := rafake.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
 	}
-	doc = strings.NewReplacer("${aws_rolesanywhere_trust_anchor.apps.arn}", anchorARN, "${each.value.app}", app).Replace(doc)
-	if strings.Contains(doc, "${") {
-		t.Fatalf("a value is not filled in: %s", doc)
+	doc, err := f.Trust(anchorARN, app)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return doc
 }

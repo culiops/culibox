@@ -7,93 +7,25 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 )
 
 const (
-	keysFolder = "unattended"
-	keyFile    = "ca.pem"
 	keyFileNew = "ca.pem.new" // and a random part, while it is being written
 	maxKeyFile = 16 << 10
 	saveTakes  = time.Minute // far longer than any save runs
 )
 
 // NewKeys keeps the keys in <dataDir>/unattended/<id>/ca.pem.
-func NewKeys(dataDir string) Keys { return fileKeys{dataDir: dataDir, uid: os.Getuid()} }
+func NewKeys(dataDir string) Keys { return fileKeys{foldersOf(dataDir)} }
 
 // fileKeys keeps each key in a file only this user can read, in a folder only
 // this user can enter. A place that is not so is refused, not repaired: somebody
 // else may have read or put what is in it.
-type fileKeys struct {
-	dataDir string
-	uid     int
-}
-
-// check refuses what another user owns or can reach.
-func (k fileKeys) check(name string, fi fs.FileInfo) error {
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != k.uid {
-		return fmt.Errorf("%s belongs to another user", name)
-	}
-	if p := fi.Mode().Perm(); p&0o077 != 0 {
-		return fmt.Errorf("%s has mode %04o, which lets other users in", name, p)
-	}
-	return nil
-}
-
-// folder opens a folder inside parent, never through a symlink.
-func (k fileKeys) folder(parent *os.Root, name string, create bool) (*os.Root, error) {
-	if create {
-		if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-	}
-	fi, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !fi.IsDir() {
-		return nil, fmt.Errorf("%s is not a folder (a link is refused)", name)
-	}
-	if err := k.check(name, fi); err != nil {
-		return nil, err
-	}
-	dir, err := parent.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	if now, err := dir.Stat("."); err != nil || !os.SameFile(fi, now) {
-		dir.Close()
-		return nil, fmt.Errorf("%s changed while it was opened", name)
-	}
-	return dir, nil
-}
-
-// open returns the folder of one key. A missing one is fs.ErrNotExist.
-func (k fileKeys) open(id string, create bool) (*os.Root, error) {
-	data, err := os.OpenRoot(k.dataDir)
-	if err != nil {
-		return nil, err
-	}
-	defer data.Close()
-	all, err := k.folder(data, keysFolder, create)
-	if err != nil {
-		return nil, err
-	}
-	defer all.Close()
-	dir, err := k.folder(all, id, create)
-	if err == nil && create {
-		if err := errors.Join(syncFolder(all), syncFolder(data)); err != nil {
-			dir.Close()
-			return nil, err
-		}
-	}
-	return dir, err
-}
+type fileKeys struct{ folders }
 
 func (k fileKeys) Save(id string, ca *CA) error {
 	if err := checkID(id); err != nil {
@@ -178,14 +110,6 @@ func sweep(dir *os.Root, now time.Time) error {
 	return nil
 }
 
-func syncFolder(dir *os.Root) error {
-	d, err := dir.Open(".")
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
-}
-
 func (k fileKeys) Load(id string) (*CA, error) {
 	if err := checkID(id); err != nil {
 		return nil, err
@@ -194,7 +118,7 @@ func (k fileKeys) Load(id string) (*CA, error) {
 	if err == nil {
 		defer dir.Close()
 		var text []byte
-		if text, err = k.read(dir); err == nil {
+		if text, err = k.read(dir, keyFile, maxKeyFile); err == nil {
 			return parseCAPEM(text)
 		}
 	}
@@ -202,33 +126,6 @@ func (k fileKeys) Load(id string) (*CA, error) {
 		return nil, ErrNoKey
 	}
 	return nil, fmt.Errorf("the key is not used: %w", err)
-}
-
-func (k fileKeys) read(dir *os.Root) ([]byte, error) {
-	was, err := dir.Lstat(keyFile)
-	if err != nil {
-		return nil, err
-	}
-	if !was.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file (a link is refused)", keyFile)
-	}
-	// A pipe or a link put there after the Lstat must not block or be followed.
-	f, err := dir.OpenFile(keyFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !os.SameFile(was, fi) {
-		return nil, fmt.Errorf("%s changed while it was opened", keyFile)
-	}
-	if err := k.check(keyFile, fi); err != nil {
-		return nil, err
-	}
-	return io.ReadAll(io.LimitReader(f, maxKeyFile))
 }
 
 // Delete does not ask whether the place is safe to read from: getting rid of a
@@ -276,9 +173,7 @@ func (k fileKeys) Delete(id string) error {
 	if fileErr == nil && !file.Mode().IsRegular() {
 		return elsewhere(keyFile)
 	}
-	// The folder goes also when no key was seen in it: a save that was cut off
-	// may have left one under another name.
-	if err := errors.Join(all.RemoveAll(id), syncFolder(all)); err != nil {
+	if err := errors.Join(empty(all, id, fi), syncFolder(all)); err != nil {
 		return deleteError(err)
 	}
 	if errors.Is(fileErr, fs.ErrNotExist) {
@@ -288,6 +183,38 @@ func (k fileKeys) Delete(id string) error {
 		return deleteError(fileErr)
 	}
 	return nil
+}
+
+// empty removes everything in the folder of one key but the state, and then the
+// folder when nothing is left. Everything, because a save that was cut off may
+// have left a key under another name.
+func empty(all *os.Root, id string, was fs.FileInfo) error {
+	dir, err := all.OpenRoot(id)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if now, err := dir.Stat("."); err != nil || !os.SameFile(was, now) {
+		return fmt.Errorf("%s changed while it was opened", id)
+	}
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	stays := false
+	for _, e := range entries {
+		if e.Name() == stateFile {
+			stays = true
+			continue
+		}
+		if err := dir.RemoveAll(e.Name()); err != nil {
+			return err
+		}
+	}
+	if stays {
+		return syncFolder(dir)
+	}
+	return all.Remove(id)
 }
 
 func deleteError(err error) error { return fmt.Errorf("delete the key: %w", err) }

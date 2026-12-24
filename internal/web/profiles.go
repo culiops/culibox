@@ -438,6 +438,23 @@ func (m *ProfileManager) SetAWSConnections(list []config.AWSConnection) {
 	m.mu.Unlock()
 }
 
+// AWSBindings is every AWS access the instance's projects can be given: the
+// named connections, and with an empty name what a project holds itself.
+func (m *ProfileManager) AWSBindings() []config.AWSConnection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]config.AWSConnection, 0, len(m.awsConns))
+	for _, c := range m.awsConns {
+		out = append(out, c.Clone())
+	}
+	for _, p := range m.merged() {
+		if p.AWS != nil {
+			out = append(out, config.AWSConnection{AWSBinding: *p.AWS}.Clone())
+		}
+	}
+	return out
+}
+
 // SetStaticTokens installs the instance's static token entries, which Save
 // checks a profile's tokens and GitHub PAT owners against. Safe to call again on a credential save.
 func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {

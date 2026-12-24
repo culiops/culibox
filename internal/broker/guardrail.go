@@ -321,20 +321,25 @@ func (b *Broker) SetPolicyReader(r PolicyReader) {
 
 // SetTrustNeeded installs the question whether an AWS account lets apps run
 // without a sign-in. While it does, a window on any connection of that account
-// needs a write role that cannot change it. nil, the default, means no account
-// does. f is called without any lock of the broker held.
-func (b *Broker) SetTrustNeeded(f func(account string) bool) {
+// needs a write role that cannot change it. unsure is not "" when f says yes only
+// because it cannot know: what is wrong and what to do, as whole sentences. nil,
+// the default, means no account does. f is called without any lock of the broker
+// held.
+func (b *Broker) SetTrustNeeded(f func(account string) (needed bool, unsure string)) {
 	b.mu.Lock()
 	b.trustNeed = f
 	b.mu.Unlock()
 }
 
 // needsTrust asks the function of SetTrustNeeded. Never call it with b.mu held.
-func (b *Broker) needsTrust(account string) bool {
+func (b *Broker) needsTrust(account string) (needed bool, unsure string) {
 	b.mu.Lock()
 	f := b.trustNeed
 	b.mu.Unlock()
-	return f != nil && f(account)
+	if f == nil {
+		return false, ""
+	}
+	return f(account)
 }
 
 // GuardrailOf is the last guardrail check result for a binding's write role,

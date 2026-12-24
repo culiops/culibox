@@ -1172,10 +1172,10 @@ func TestHostElevatedMintIsAuditedAsHost(t *testing.T) {
 
 // needFor is a SetTrustNeeded function that is true for account. It asks the
 // broker something itself, which would hang if it were called under its lock.
-func needFor(b *Broker, account string) func(string) bool {
-	return func(a string) bool {
+func needFor(b *Broker, account string) func(string) (bool, string) {
+	return func(a string) (bool, string) {
 		b.GrantConflict("aws-1", "")
-		return a == account
+		return a == account, ""
 	}
 }
 
@@ -1283,7 +1283,7 @@ func TestWriteRoleAddedLater(t *testing.T) {
 		t.Fatal("a window without a write role")
 	}
 	sessions["aws-1"] = liveElev()
-	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false) {
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false, "") {
 		t.Fatalf("the new role is bare: %v", err)
 	}
 	fr.attached = pols(guardPolicy(t, older), appTrustPolicy(t))
@@ -1293,10 +1293,30 @@ func TestWriteRoleAddedLater(t *testing.T) {
 	}
 	fr.attached = pols(guardPolicy(t, older))
 	*now = now.Add(5 * time.Minute)
-	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false) {
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("", false, "") {
 		t.Fatalf("the policy was taken off: %v", err)
 	}
 	windowStillOpen(t, b, v)
+}
+
+// The yes of an account nobody can know about comes with its reason, and the
+// refusal is that reason, never a file that would not help.
+func TestTrustNotKnown(t *testing.T) {
+	const why = "The folder has mode 0755: set it to 0700."
+	b, _, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetTrustNeeded(func(string) (bool, string) { return true, why })
+	b.SetPolicyReader((&fakeReader{attached: pols(guardPolicy(t, older))}).reader())
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasSuffix(got, why) || !strings.HasPrefix(got, "CuliBox cannot read whether") || strings.Contains(got, "Apply") {
+		t.Errorf("%q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || !strings.Contains(r.Error, why) {
+		t.Errorf("row %+v", r)
+	}
+	if got := trustRefusal("sandbox", true, why); !strings.HasSuffix(got, why) || strings.Contains(got, "terraform") {
+		t.Errorf("%q", got)
+	}
 }
 
 func TestOtherAccountsUnaffected(t *testing.T) {
