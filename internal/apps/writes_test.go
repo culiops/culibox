@@ -922,6 +922,14 @@ func TestTheServiceVoidsOpenWrites(t *testing.T) {
 			w.svc.SetCatalog(growing(t))
 			return w.svc.OnCatalogLoad()
 		}, "the approval of the app was cleared"},
+		"an update keeps the approval, for other needs": {func(t *testing.T, w *writeRig) error {
+			w.svc.SetCatalog(retold(t))
+			err := w.svc.OnCatalogLoad()
+			if q := w.latest(t, w.in); q.State != permission.Approved {
+				t.Errorf("the app's own approval is %q", q.State)
+			}
+			return err
+		}, "the app was confirmed for something else"},
 		"signs in as somebody else": {func(_ *testing.T, w *writeRig) error {
 			w.signsAs(otherRole)
 			return w.svc.Tick(w.clock())
@@ -1001,6 +1009,29 @@ func TestDeleteSaysWhatWasOpen(t *testing.T) {
 	if e := w.au.events[len(w.au.events)-1]; e.Action != ActionDelete || !strings.HasSuffix(e.Detail, ", 2 open requests for a change") {
 		t.Errorf("row %+v", e)
 	}
+}
+
+// The rows that are still missing are about records that go with the app.
+func TestDeleteWritesTheMissingRowsFirst(t *testing.T) {
+	w := newAppWriteRig(t)
+	w.approved(t)
+	w.au.failOn = ActionWriteVoid
+	if err := w.svc.Disable("proj", "fixture", "web"); !errors.Is(err, ErrOffNotRecorded) {
+		t.Fatal(err)
+	}
+	_, token, err := w.svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.au.events = nil
+	if err := w.svc.Delete("proj", "fixture", token, "web"); err == nil || len(w.au.events) != 0 || len(w.writes(t)) != 1 {
+		t.Fatalf("Delete without the row: %v, rows %v", err, w.au.actions())
+	}
+	w.au.failOn = ""
+	if err := w.svc.Delete("proj", "fixture", token, "web"); err != nil {
+		t.Fatal(err)
+	}
+	w.wantAudit(t, ActionWriteVoid, ActionDelete)
 }
 
 // An approved change that nobody made in its day ends by itself. One that is
