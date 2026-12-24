@@ -248,15 +248,16 @@ type Broker struct {
 	guardTimeout time.Duration // bound of the grant/extend check; New sets guardrailGrantTimeout, tests shrink it
 
 	// App step principals (steps.go), under their own lock.
-	steps stepRegistry
+	steps     stepRegistry
+	approvals Approvals // what every app credential is checked against; set before serving, nil refuses every step
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
 // "" for denied_token (whose claimed id is never trusted). conn is set only for
-// a rate-limited row of a bound connection (at most maxBoundAWSConnections per
-// session), so each connection's row keeps its own entry; refusals of unbound
-// names are never keyed by name, or a client cycling made-up names would flood
-// the audit log.
+// a rate-limited row, or one an approval refused, of a bound connection (at most
+// maxBoundAWSConnections per session), so each connection's row keeps its own
+// entry; refusals of unbound names are never keyed by name, or a client cycling
+// made-up names would flood the audit log.
 type deniedKey struct {
 	outcome Outcome
 	sid     string
@@ -813,7 +814,7 @@ func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Ti
 // summary row the next time the (at most once-a-second) prune runs.
 func (b *Broker) recordDenied(r Row) {
 	key := deniedKey{outcome: r.Outcome, sid: r.SessionID}
-	if r.Outcome == OutcomeRateLimited {
+	if r.Outcome == OutcomeRateLimited || r.Outcome == OutcomeDeniedApproval {
 		key.conn = r.Entry // always a bound connection name, or "" for the legacy binding
 	}
 	var out []Row

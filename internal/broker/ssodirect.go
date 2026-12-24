@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // GateFunc runs the sso_direct read-only gate on freshly fetched permission-set
@@ -35,8 +37,9 @@ func (b *Broker) SetGate(g GateFunc) { b.gate = g }
 const ssoMintTimeout = mintTimeout
 
 // ssoFlightKey names one in-flight sso_direct mint and gate: the cache key
-// (session and connection) of one spawn (nonce) of one definition (scope), so
-// a new spawn or an edited binding never joins an older flight.
+// (session and connection) of one spawn (nonce) of one definition (scope, which
+// for an app step also says who the credential is), so a new spawn or an edited
+// binding never joins an older flight.
 type ssoFlightKey struct {
 	ck           connKey
 	nonce, scope string
@@ -56,6 +59,8 @@ type ssoOutcome struct {
 	status int
 	msg    string
 	row    Row // the minted row, when status is 200
+	// target is what an app step's credential was checked as (status 200).
+	target permission.Target
 }
 
 // boxPending answers a request that ended before its flight did.
@@ -80,9 +85,13 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // refusals need (see ssoStep).
 func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, nonce string, ck connKey, scope string,
 	bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
-	fk := ssoFlightKey{ck, nonce, scope}
+	key := scope
+	if step != nil {
+		key = stepSSOKey(scope, step.planned)
+	}
+	fk := ssoFlightKey{ck, nonce, key}
 	b.mu.Lock()
-	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == scope && c.creds.Expiration.Sub(now) > refreshMargin {
+	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == key && c.creds.Expiration.Sub(now) > refreshMargin {
 		b.eachStatsLocked(ck, func(st *Stats) { st.CacheHits++ })
 		b.mu.Unlock()
 		writeCreds(w, c.creds)
@@ -97,15 +106,16 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 		}
 		if !b.allowMintLocked(ck, now) {
 			b.mu.Unlock()
-			b.recordDenied(Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn,
-				Mode: config.AWSModeSSODirect, Outcome: OutcomeRateLimited})
+			row := ssoRow(ck, agent, scope, step, now)
+			row.Outcome = OutcomeRateLimited
+			b.recordDenied(row)
 			replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("more than %d credential mints in a minute; slow down", mintsPerMinute))
 			return
 		}
 		f = &ssoFlight{done: make(chan struct{})}
 		b.ssoFlights[fk] = f
 		b.ssoWG.Add(1) // under mu while !probeClosing: StopProbes' Wait sees it
-		go b.runSSOFlight(fk, f, agent, bnd, ack, step, now)
+		go b.runSSOFlight(fk, f, agent, scope, bnd, ack, step, now)
 	}
 	f.waiters++
 	b.mu.Unlock()
@@ -132,15 +142,15 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 // removes it); either way every waiting request gets the outcome. The cache
 // write and the removal from the table are one critical section, so a request
 // either joins the flight or finds the cached credential. A step's credential
-// whose principal was removed during the flight is neither cached nor handed
-// out, and is audited as such, like the assume_role path (serveStep).
-func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
+// whose principal was removed, or is over, during the flight is neither cached
+// nor handed out, and is audited as such, like the assume_role path (serveStep).
+func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
 	defer b.ssoWG.Done()
-	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, step, now)
+	out := b.mintAndGate(fk.ck, agent, scope, bnd, ack, step, now)
 	b.mu.Lock()
 	var gone *Row
-	if step != nil && out.status == http.StatusOK && b.stepOf(fk.ck.sid) != step.sp {
-		// RemoveStep won (it unregisters, then forgets): nothing leaves.
+	if step != nil && out.status == http.StatusOK && (b.stepOf(fk.ck.sid) != step.sp || !step.sp.live(b.now())) {
+		// RemoveStep won (it unregisters, then forgets), or the step's time is over: nothing leaves.
 		if b.ssoFlights[fk] == f {
 			delete(b.ssoFlights, fk)
 		}
@@ -151,7 +161,11 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 	} else if b.ssoFlights[fk] == f {
 		delete(b.ssoFlights, fk)
 		if out.status == http.StatusOK {
-			b.cache[fk.ck] = cached{creds: out.creds, nonce: fk.nonce, scopeKey: fk.scope}
+			key := fk.scope
+			if step != nil { // who the credential is, not who it was asked for
+				key = stepSSOKey(scope, out.target)
+			}
+			b.cache[fk.ck] = cached{creds: out.creds, nonce: fk.nonce, scopeKey: key}
 			b.eachStatsLocked(fk.ck, func(st *Stats) {
 				st.Mints++
 				st.LastMint, st.LastError = now, ""
@@ -169,9 +183,11 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 // mintAndGate fetches the permission-set credentials and gates them, on
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
-// whose row cannot be written is withheld.
+// whose row cannot be written is withheld. An app step's credential is checked
+// against its permission request once more after the gate, as the role the gate
+// read.
 func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) ssoOutcome {
-	row := Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
+	row := ssoRow(ck, agent, scope, step, now)
 	// Read from the host file, so every row of a mint names the account; a
 	// failure refuses below, once the mint has said what is wrong with the profile.
 	account, accErr := SSOAccountOf(context.Background(), bnd.SourceProfile)
@@ -252,6 +268,20 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		}
 		return b.refuse(row, OutcomeDeniedNotReadOnly, status, boxMsg, hostMsg)
 	}
+	var target permission.Target
+	if step != nil {
+		acct, identity, ok := gateIdentity(res)
+		why := "the gate did not say which account and permission set the credential is for"
+		if ok {
+			target, why = step.sp.target(step.conn, acct, identity, permission.NotNarrowed), ""
+			if err := b.allowed(step.sp, target); err != nil {
+				why = sanitize(err.Error())
+			}
+		}
+		if why != "" {
+			return b.refuse(row, OutcomeDeniedApproval, http.StatusForbidden, stepDeniedReply, why+whyApprovalMint)
+		}
+	}
 	if adm.UnderAck {
 		row.FullAccess = step.note() + gateRefusal(res) // bounded by maxGateErrLen (the note fits the row's slack); the outcome stays minted
 	}
@@ -265,7 +295,61 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return ssoOutcome{status: http.StatusServiceUnavailable,
 			msg: "CuliBox could not audit this credential, so it was not issued; retry shortly"}
 	}
-	return ssoOutcome{status: http.StatusOK, creds: c, row: row} // no base-role re-probe: there is no agent role to probe
+	return ssoOutcome{status: http.StatusOK, creds: c, row: row, target: target} // no base-role re-probe: there is no agent role to probe
+}
+
+// ssoRow starts a row of an sso_direct request.
+func ssoRow(ck connKey, agent, scope string, step *ssoStep, now time.Time) Row {
+	row := Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
+	if step != nil {
+		row.Request, row.Narrowed = step.sp.approval.RequestID, permission.NotNarrowed
+	}
+	return row
+}
+
+// stepSSOKey is scope plus who an app step's credential is. An sso_direct
+// connection names only a host profile, and the account and permission set
+// behind it can be edited while a step runs: a credential of the old ones is
+// not served to a request that was checked for the new ones.
+func stepSSOKey(scope string, t permission.Target) string {
+	return scope + "/" + t.Account + "/" + t.Identity
+}
+
+// ssoRoleOfSet starts the name of the role IAM Identity Center makes for a
+// permission set; the set's name and _<16 hex> follow.
+const ssoRoleOfSet = "AWSReservedSSO_"
+
+// ssoProfileIdentity is the account and the identity ("AWSReservedSSO_<permission
+// set>") a source profile signs in as: one local read of the host's AWS files.
+func ssoProfileIdentity(ctx context.Context, profile string) (account, identity string, err error) {
+	sc, err := loadProfile(ctx, profile)
+	switch {
+	case err != nil:
+		return "", "", err
+	case sc.SSOAccountID == "":
+		return "", "", fmt.Errorf("profile %q has %w", profile, ErrNoSSOAccount)
+	case sc.SSORoleName == "":
+		return "", "", fmt.Errorf("profile %q has no sso_role_name", profile)
+	}
+	return sc.SSOAccountID, ssoRoleOfSet + sc.SSORoleName, nil
+}
+
+var gateIdentityRe = regexp.MustCompile(`^arn:[a-z0-9-]+:(?:iam::([0-9]{12}):role/(?:[^:]*/)?|sts::([0-9]{12}):assumed-role/)(` +
+	ssoRoleOfSet + `[A-Za-z0-9_+=,.@-]+)_[0-9a-f]{16}$`)
+
+// gateIdentity is ssoProfileIdentity of the credential itself: the account and
+// permission set of the role the gate read, or of its caller when the
+// permission set may not read its own role.
+func gateIdentity(res awsprobe.GateResult) (account, identity string, ok bool) {
+	arn := res.RoleARN
+	if arn == "" {
+		arn = res.Caller
+	}
+	m := gateIdentityRe.FindStringSubmatch(arn)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1] + m[2], m[3], true // one of the two accounts matched
 }
 
 // refuse audits a refused flight (Stats.LastError and the row carry hostMsg)
@@ -314,6 +398,10 @@ type ssoStep struct {
 	// sp is the principal the flight mints for: a flight that ends after it
 	// is no longer the registered one hands nothing out.
 	sp *stepPrincipal
+	// conn is the step's connection; planned is what its permission request was
+	// asked about before the flight, from the host's profile.
+	conn    config.AWSConnection
+	planned permission.Target
 }
 
 // tier is the tier a step's rows carry themselves ("" for a session: the

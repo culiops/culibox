@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/secretstore"
 	_ "modernc.org/sqlite" // pure-Go driver, registered as "sqlite"
 )
@@ -26,6 +27,10 @@ const (
 	// An sso_direct mint the read-only gate did not pass (not read-only, or
 	// unverified): the credential was fetched on the host and never left it.
 	OutcomeDeniedNotReadOnly Outcome = "denied_not_read_only"
+
+	// An app step's credential its permission request does not allow now; Error
+	// has the reason. Nothing was made, or what was made never left the host.
+	OutcomeDeniedApproval Outcome = "denied_approval"
 
 	// A valid token presented from a box other than its session's (or from a
 	// box the broker could not identify, or over the shared socket that boxes
@@ -110,6 +115,12 @@ type Row struct {
 	// FullAccess is set on a minted row whose credential left under a full-access
 	// acknowledgement (#374): the bounded verdict the gate gave. Empty otherwise.
 	FullAccess string `json:"full_access,omitempty"`
+	// Request is the permission request an app step ran under; empty for every
+	// row that is not an app step's.
+	Request string `json:"request,omitempty"`
+	// Narrowed is how the credential of an app step's row is limited to what its
+	// request names; empty when the row is about no credential.
+	Narrowed permission.Narrowing `json:"narrowed,omitempty"`
 }
 
 // Row.Tier values.
@@ -255,6 +266,8 @@ func OpenAudit(path string) (*Audit, error) {
 		{"mode", "TEXT NOT NULL DEFAULT ''"},
 		{"tier", "TEXT NOT NULL DEFAULT ''"},
 		{"full_access", "TEXT NOT NULL DEFAULT ''"},
+		{"request", "TEXT NOT NULL DEFAULT ''"},
+		{"narrowed", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumnIfMissing(db, "credential_audit", c[0], c[1]); err != nil {
 			db.Close()
@@ -316,10 +329,10 @@ func (a *Audit) Record(r Row) error {
 	}
 	_, err := a.db.Exec(`INSERT INTO credential_audit
 		(ts, session_id, profile, account_id, role_arn, source_identity, scope_hash, expires, outcome, error, elevated,
-		 provider, subject, installation, repos, entry, mode, tier, full_access)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 provider, subject, installation, repos, entry, mode, tier, full_access, request, narrowed)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Time.Unix(), r.SessionID, r.Profile, r.AccountID, r.RoleARN, r.SourceIdentity, r.ScopeHash, exp, string(r.Outcome), r.Error, b2i(r.Elevated),
-		provider, r.Subject, r.Installation, r.Repos, r.Entry, r.Mode, r.Tier, sanitizeN(r.FullAccess, maxGateErrLen+64))
+		provider, r.Subject, r.Installation, r.Repos, r.Entry, r.Mode, r.Tier, sanitizeN(r.FullAccess, maxGateErrLen+64), sanitize(r.Request), string(r.Narrowed))
 	return err
 }
 
@@ -583,7 +596,7 @@ func b2i(b bool) int {
 // auditCols is the credential_audit column list every row query selects, in
 // the order queryRows reads it.
 const auditCols = `ts, session_id, profile, account_id, role_arn, source_identity, scope_hash, expires, outcome, error, elevated,
-	provider, subject, installation, repos, entry, mode, tier, full_access`
+	provider, subject, installation, repos, entry, mode, tier, full_access, request, narrowed`
 
 // ForSession returns up to limit rows for a session, newest first.
 func (a *Audit) ForSession(sessionID string, limit int) ([]Row, error) {
@@ -660,7 +673,7 @@ func (a *Audit) queryRows(query string, args ...any) ([]Row, error) {
 		var o string
 		var elevated int
 		if err := rows.Scan(&ts, &r.SessionID, &r.Profile, &r.AccountID, &r.RoleARN, &r.SourceIdentity, &r.ScopeHash, &exp, &o, &r.Error, &elevated,
-			&r.Provider, &r.Subject, &r.Installation, &r.Repos, &r.Entry, &r.Mode, &r.Tier, &r.FullAccess); err != nil {
+			&r.Provider, &r.Subject, &r.Installation, &r.Repos, &r.Entry, &r.Mode, &r.Tier, &r.FullAccess, &r.Request, &r.Narrowed); err != nil {
 			return nil, err
 		}
 		r.Time, r.Outcome, r.Elevated = time.Unix(ts, 0), Outcome(o), elevated != 0

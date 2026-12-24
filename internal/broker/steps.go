@@ -8,9 +8,12 @@ package broker
 // actions those sources declare (awsscope.AllowListPolicy, D3). An sso_direct
 // connection cannot carry a session policy: it mints the permission set's own
 // credentials through the same read-only gate a session gets, and the step
-// row says it was not narrowed. An agent step never has a principal, so no
+// row says it was not narrowed. Every credential is checked against the step's
+// permission request twice: before the cache is read, and once more when it was
+// just made (Approvals). An agent step never has a principal, so no
 // token of a step id mints anything without one. The principal is removed
-// when the step ends (RemoveStep); its TTL is the backstop.
+// when the step ends (RemoveStep); its TTL and the end of the approval are the
+// backstop.
 
 import (
 	"crypto/subtle"
@@ -75,6 +78,10 @@ type Approvals interface {
 	Narrowed(requestID, connection string) error
 }
 
+// SetApprovals installs what every app credential is checked against. Call it
+// before the broker serves; without it every app step is refused.
+func (b *Broker) SetApprovals(a Approvals) { b.approvals = a }
+
 // UnattendedRole is the narrow role of one app that a certificate opens, so
 // that its steps on Connection need nobody signed in.
 type UnattendedRole struct {
@@ -104,7 +111,35 @@ type stepPrincipal struct {
 	policy                map[string]string        // per assume_role connection, its allow-list policy
 	acks                  map[string]*awsprobe.Ack // per sso_direct connection, the instance's acceptance (none: absent)
 	expires               time.Time
+	approval              StepApproval        // the request every credential is checked against
+	actions               map[string][]string // per connection, the declared actions
 }
+
+// live reports whether the step may still mint at now: inside its lifetime, and
+// before its approval ends. The two are not made one time: the lifetime is
+// counted from the start, the approval ends at a date, and after a sleep or a
+// change of the clock the two disagree.
+func (sp *stepPrincipal) live(now time.Time) bool {
+	return now.Before(sp.expires) && (sp.approval.Ends.IsZero() || now.Before(sp.approval.Ends))
+}
+
+// target is a credential of connection c as the permission request sees it: who
+// it is (account, identity), how it is narrowed, and the actions it is for.
+func (sp *stepPrincipal) target(c config.AWSConnection, account, identity string, n permission.Narrowing) permission.Target {
+	return permission.Target{Provider: permission.ProviderAWS, Connection: c.Name, Account: account, Identity: identity,
+		Region: c.Region, NarrowedBy: n, Actions: slices.Clone(sp.actions[c.Name])}
+}
+
+// allowed asks sp's permission request about t, now; any error is a refusal.
+// Never call it with a lock held: it reads a store.
+func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
+	if b.approvals == nil {
+		return errNoApprovals
+	}
+	return b.approvals.Check(sp.approval, t, b.now())
+}
+
+var errNoApprovals = errors.New("there is nothing to check the approval with")
 
 // stepRegistry holds the live step principals under its own lock (never held
 // while b.mu is taken; b.mu may be held while it is taken).
@@ -127,6 +162,9 @@ const (
 	// whyStepNoPolicy: a narrowed connection of a step has no allow-list (never
 	// expected; AddStep builds one for each). Refused rather than minted without.
 	whyStepNoPolicy = "the app step has no session policy for this connection; no credential was issued"
+	// whyApprovalMint follows the reason when the approval stopped allowing a
+	// credential while it was being made.
+	whyApprovalMint = " (after the credential was made; it was not issued)"
 )
 
 // StepActor is the audit actor of an app instance's step credentials.
@@ -135,7 +173,9 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // AddStep registers a step principal and returns its bearer token. It refuses
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
-// exact actions, a TTL), an action the identity class rule refuses
+// exact actions, a TTL, the permission request it runs under), an approval that
+// has ended, a connection to sign for with the app's own role (nothing here can),
+// an action the identity class rule refuses
 // (awsscope.IdentityActionAllowed) or that is no harmless read
 // (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
 // be built (too large, a bad s3_read entry), and an id that is live.
@@ -155,7 +195,19 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if len(g.Conns) == 0 {
 		return "", errors.New("broker: a step principal needs a connection")
 	}
-	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{}}
+	now := b.now()
+	ap := g.Approval
+	ap.Ends = ap.Ends.Round(0) // a date, compared with the clock on the wall
+	switch {
+	case b.approvals == nil:
+		return "", fmt.Errorf("broker: step %s: %w", g.ID, errNoApprovals)
+	case ap.RequestID == "" || ap.NeedsHash == "":
+		return "", fmt.Errorf("broker: step %s names no permission request: %w", g.ID, permission.ErrNotApproved)
+	case !ap.Ends.IsZero() && !now.Before(ap.Ends):
+		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
+	}
+	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{},
+		approval: ap, actions: map[string][]string{}, expires: now.Add(g.TTL)}
 	for _, sc := range g.Conns {
 		c := sc.Conn
 		if err := c.Validate(); err != nil {
@@ -163,6 +215,9 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		}
 		if slices.ContainsFunc(sp.conns, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
 			return "", fmt.Errorf("broker: step connection %q is granted twice", c.Name)
+		}
+		if sc.Unattended != nil {
+			return "", fmt.Errorf("broker: step connection %q signs in with the app's own role, which is not possible yet", c.Name)
 		}
 		if len(sc.Actions) == 0 {
 			return "", fmt.Errorf("broker: step connection %q has no action", c.Name)
@@ -197,17 +252,16 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 			sp.acks[c.Name] = cloneAck(sc.Ack)
 		}
 		c.S3Read = slices.Clone(c.S3Read) // the policy above is built from it; the caller's slice cannot change it
+		sp.actions[c.Name] = slices.Clone(sc.Actions)
 		sp.conns = append(sp.conns, c)
 	}
-	now := b.now()
-	sp.expires = now.Add(g.TTL)
 	var gone []string
 	b.steps.mu.Lock()
 	if b.steps.steps == nil {
 		b.steps.steps = map[string]*stepPrincipal{}
 	}
 	for id, old := range b.steps.steps {
-		if !now.Before(old.expires) {
+		if !old.live(now) {
 			delete(b.steps.steps, id)
 			gone = append(gone, id)
 		}
@@ -250,19 +304,26 @@ func (b *Broker) stepOf(id string) *stepPrincipal {
 // serveStep answers /v1/credentials for a registered step principal; handled
 // is false when sid is none (the session path answers, and refuses a step id
 // it does not know). The step is judged first (live, this grant's nonce, its
-// own box), then the connection (one of its own), then it mints like a
-// session's base role, with the step's allow-list policy.
+// own box), then the connection (one of its own), then the step's permission
+// request (it must allow this very credential now, cached or not), then it mints
+// like a session's base role, with the step's allow-list policy, and the request
+// is asked again before the new credential leaves.
 func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce string, now time.Time) (handled bool) {
 	sp := b.stepOf(sid)
 	if sp == nil {
 		return false
 	}
-	deny := func(o Outcome, why string) {
-		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, Outcome: o, Error: why})
+	// The tier is on every row itself: a row written after RemoveStep (the
+	// recorder's lookup no longer knows the step) still says box.
+	base := Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, Request: sp.approval.RequestID}
+	deny := func(o Outcome, why string) { // base as it is filled by then
+		row := base
+		row.Outcome, row.Error = o, why
+		b.recordDenied(row)
 		replyErr(w, http.StatusForbidden, stepDeniedReply)
 	}
 	switch {
-	case !now.Before(sp.expires):
+	case !sp.live(now):
 		deny(OutcomeDeniedSession, whyNoStep)
 		return true
 	case subtle.ConstantTimeCompare([]byte(nonce), []byte(sp.nonce)) != 1:
@@ -278,36 +339,54 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	c, boxMsg, entry, why := resolveConn(sp.conns, name)
 	if why != "" {
-		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, Outcome: OutcomeDeniedScope, Error: why,
-			Entry: entry, ScopeHash: config.AWSConnsHash(sp.conns)})
+		row := base
+		row.Outcome, row.Error, row.Entry, row.ScopeHash = OutcomeDeniedScope, why, entry, config.AWSConnsHash(sp.conns)
+		b.recordDenied(row)
 		replyErr(w, http.StatusForbidden, boxMsg)
 		return true
 	}
 	bnd, scope, ck := c.AWSBinding, c.DefHash(), connKey{sid, c.Name}
+	base.ScopeHash, base.Entry = scope, c.Name
 	if bnd.SSODirect() {
+		base.Mode, base.Narrowed = config.AWSModeSSODirect, permission.NotNarrowed
+		account, identity, err := ssoProfileIdentity(r.Context(), bnd.SourceProfile)
+		if err != nil {
+			deny(OutcomeDeniedApproval, "it cannot be read which account and permission set the connection uses: "+sanitize(err.Error()))
+			return true
+		}
+		base.AccountID = account
+		planned := sp.target(c, account, identity, permission.NotNarrowed)
+		if err := b.allowed(sp, planned); err != nil {
+			deny(OutcomeDeniedApproval, sanitize(err.Error()))
+			return true
+		}
 		// Only the instance's own acceptance (founder 2026-12-18, F3): the
 		// Credentials screen's acknowledgement covers interactive sessions, so
 		// without the instance's a permission set that is not read-only is
 		// refused, through the gate's own refusal and audit.
 		var ack *awsprobe.Ack
-		step := &ssoStep{credsAck: cloneAck(c.FullAccessAck), sp: sp}
+		step := &ssoStep{credsAck: cloneAck(c.FullAccessAck), sp: sp, conn: c, planned: planned}
 		if a := sp.acks[c.Name]; a != nil {
 			ack, step.ackNote = cloneAck(a), "app acknowledgement "+a.Digest()[:12]+": "
 		}
 		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, step, now)
 		return true
 	}
-	// The tier is on the row itself: a row written after RemoveStep (the
-	// recorder's lookup no longer knows the step) still says box.
-	base := Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, AccountID: awsscope.AccountOf(bnd.RoleARN),
-		RoleARN: bnd.RoleARN, SourceIdentity: awsscope.SessionName(sid), ScopeHash: scope, Entry: c.Name}
+	base.AccountID, base.RoleARN, base.SourceIdentity = awsscope.AccountOf(bnd.RoleARN), bnd.RoleARN, awsscope.SessionName(sid)
 	// Fail closed: outside sso_direct a step never mints without its allow-list.
 	policy := sp.policy[c.Name]
 	if policy == "" {
-		row := base
-		row.Outcome, row.Error = OutcomeDeniedScope, whyStepNoPolicy
-		b.recordDenied(row)
-		replyErr(w, http.StatusForbidden, stepDeniedReply)
+		deny(OutcomeDeniedScope, whyStepNoPolicy)
+		return true
+	}
+	// What is asked of STS, and the same words for the permission request. The
+	// principal never changes, so a cached credential is this target too.
+	in := MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
+		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: policy, Duration: credTTL}
+	base.Narrowed = permission.PerTask
+	leaving := sp.target(c, awsscope.AccountOf(in.RoleARN), in.RoleARN, permission.PerTask)
+	if err := b.allowed(sp, leaving); err != nil {
+		deny(OutcomeDeniedApproval, sanitize(err.Error()))
 		return true
 	}
 
@@ -328,8 +407,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	b.mu.Unlock()
 
-	creds, err := b.minter.Mint(r.Context(), MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
-		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: policy, Duration: credTTL})
+	creds, err := b.minter.Mint(r.Context(), in)
 	if errors.Is(err, ErrSSOExpired) {
 		b.failSSOExpired(w, base, ck, bnd.SourceProfile, err, now)
 		return true
@@ -352,6 +430,11 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		b.clearSSOLocked(key)
 	}
 	b.mu.Unlock()
+	// Asked again: the approval may have ended, or been stopped, during the mint.
+	if err := b.allowed(sp, leaving); err != nil {
+		b.failSplit(w, base, OutcomeDeniedApproval, http.StatusForbidden, stepDeniedReply, sanitize(err.Error())+whyApprovalMint)
+		return true
+	}
 	// The minted row is written before the credential leaves, as for a
 	// session: a credential with no audit row is never handed out or cached.
 	row := base
@@ -363,8 +446,9 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	b.mu.Lock()
 	// Still the live principal: a RemoveStep during the mint wins (it forgets
-	// the cache after it unregisters, so nothing cached here outlives it).
-	if b.stepOf(sid) != sp {
+	// the cache after it unregisters, so nothing cached here outlives it), and so
+	// does the end of its time.
+	if b.stepOf(sid) != sp || !sp.live(b.now()) {
 		b.mu.Unlock()
 		bad := row
 		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint

@@ -153,6 +153,7 @@ func setup(t *testing.T, sessions map[string]SessionView) (*Broker, *fakeMinter,
 	// A write window needs a current guardrail (#392): the shared broker passes
 	// the check. A test that needs no reader calls b.SetPolicyReader(nil).
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	b.SetApprovals(&fakeApprovals{})
 	return b, fm, rec, &now
 }
 

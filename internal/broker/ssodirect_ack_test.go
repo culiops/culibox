@@ -12,6 +12,7 @@ import (
 
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 const ackCaller = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_0123456789abcdef"
@@ -205,13 +206,15 @@ func TestAuditFullAccessColumnMigrates(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if err := a.Record(Row{Time: time.Unix(2, 0), SessionID: "new", Outcome: OutcomeMinted, FullAccess: "not read-only: s3:Put*: x"}); err != nil {
+			if err := a.Record(Row{Time: time.Unix(2, 0), SessionID: "new", Outcome: OutcomeMinted, FullAccess: "not read-only: s3:Put*: x",
+				Request: stepReq, Narrowed: permission.PerTask}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		old, _ := a.ForSession("old", 10)
 		nw, err := a.ForSession("new", 10)
-		if len(old) != 1 || old[0].FullAccess != "" || err != nil || len(nw) != 1 || nw[0].FullAccess != "not read-only: s3:Put*: x" {
+		if len(old) != 1 || old[0].FullAccess != "" || err != nil || len(nw) != 1 || nw[0].FullAccess != "not read-only: s3:Put*: x" ||
+			old[0].Request != "" || old[0].Narrowed != "" || nw[0].Request != stepReq || nw[0].Narrowed != permission.PerTask {
 			t.Fatalf("old %+v new %+v %v", old, nw, err)
 		}
 		a.Close()
