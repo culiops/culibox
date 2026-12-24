@@ -369,11 +369,18 @@
   /* A line that carries a button: the button stands at its end and never falls under the words, whatever they wrap to. */
   #pf-apps-block :is(.pfapp-line, .pfapp-signin):has(> .btn) { display: flex; align-items: center; gap: 8px; }
   #pf-apps-block :is(.pfapp-line, .pfapp-signin) > .btn { flex: none; margin-left: auto; }
+  /* With two buttons there is no room beside the words: they stand under them. */
+  #pf-apps-block .pfapp-line:has(> .btn ~ .btn) { flex-wrap: wrap; gap: 4px 8px; }
+  #pf-apps-block .pfapp-line:has(> .btn ~ .btn) > .btn { margin-left: 0; }
   #pf-apps-block .pfapp-acts { margin-top: 4px; }
   #pf-apps-block .pfapp-app p.pfapp-del { margin-top: 8px; }
   #pf-apps-block .pfapp-app .btn { min-height: var(--tap); }
   #pf-apps-block .pfapp-ssoflow a.lnk { display: inline-flex; align-items: center; min-height: var(--tap); }
   #pf-apps-block .pfapp-approve { display: grid; gap: 4px; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+  /* Run without a sign-in (unattended.js): the dialog, and its lines on Credentials, at the tap height. */
+  #unatt-modal .btn, .unatt-row .btn, .unatt-setup .btn { min-height: var(--tap); }
+  #unatt-modal .unatt-show summary { box-sizing: border-box; min-height: var(--tap); padding: 13px 0; }
+  #unatt-modal .unatt-tick { align-items: center; min-height: var(--tap); }
   /* app.css's phone `.chip` (the terminal chip bar's: 44px tall, bordered) is not scoped to #term-chips, so it reaches the kit chip too; the
      kit chip is restored here, scoped to each block (Library, then Apps: jstest/phone-handback-css.test.js keeps the two the same), as app.css does for #health .chip. */
   #pf-lib-block .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }
@@ -400,6 +407,8 @@
   #app-runs-page .apprun-run { min-height: var(--tap); }
   #app-runs-page .apprun-finding-btns .btn { min-height: var(--tap); }
   #app-runs-page :is(.apprun-notice, .apprun-approve) .btn { min-height: var(--tap); }
+  #app-runs-page .apprun-approve > p:has(> .btn) { display: flex; align-items: center; gap: 8px; }
+  #app-runs-page .apprun-approve > p > .btn { flex: none; margin-left: auto; }
   #app-runs-page .apprun-notice:has(> .btn) { display: flex; align-items: center; gap: 8px; }
   #app-runs-page .apprun-notice > .btn { flex: none; margin-left: auto; }
 }

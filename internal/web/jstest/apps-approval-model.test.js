@@ -488,6 +488,21 @@ test("Renew whose answer was lost: a new approval on the card is told as renewed
   assert.deepStrictEqual([M.appsRenewView(same).said, M.appsRenewView(same).err], ["", "The approval could not be renewed: network"]);
 });
 
+test("Renew refused after the app was confirmed again elsewhere: a new record with the old end is not a renewal", () => {
+  const words = "What this app needs changed since you looked: look again, then renew";
+  const old = due();
+  const soon = old.approval.ends;
+  // The successor keeps the end: refused, as it is, and the renewal is still there to press on what the card shows now.
+  const again = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), due({ needs_hash: "h2", approval: approval({ id: "a2", renew: true, ends: soon }) }), words, { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(again).said, M.appsRenewView(again).err, M.appsRenewView(again).ready, again.hash], ["", words, true, "h2"]);
+  // The same end, and not due by the card: still no renewal.
+  const kept = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), card({ approval: approval({ id: "a2", ends: soon }) }), words, { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(kept).said, M.appsRenewView(kept).err], ["", words]);
+  // Renewed until it is stopped: no end is later than any.
+  const forever = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), card({ approval: approval({ id: "a2", term: "until_stopped", ends: "" }) }), words, { now: NOW });
+  assert.strictEqual(M.appsRenewView(forever).said, "The approval is renewed, until you stop it.");
+});
+
 test("the names are page globals, with no require", () => {
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(__dirname, "../static/appsmodel.js"), "utf8")).runInContext(ctx);

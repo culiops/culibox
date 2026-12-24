@@ -290,6 +290,13 @@ function pfappBtn(label, cls, go, key) {
   return b;
 }
 
+// pfappErrLine: why the last press on an app was refused.
+function pfappErrLine(text) {
+  const p = pfvMk("p", "pfv-ferr", text);
+  p.setAttribute("role", "alert");
+  return p;
+}
+
 // pfappNotOn: a catalog app the project does not have: its name and words, and F3's Turn on when that task has registered it.
 function pfappNotOn(a) {
   const el = pfvMk("div", "pfapp-app pfapp-noton card-row");
@@ -300,9 +307,10 @@ function pfappNotOn(a) {
   if (a.summary) el.append(pfvMk("p", "pfapp-sum t-sm muted", a.summary));
   if (pfappHooks.enable) {
     const acts = pfvMk("div", "pfapp-acts banner-acts");
-    acts.append(pfappBtn("Turn on", "btn btn-sm", () => pfappHooks.enable(pfappState.name, a.app), "power"));
+    acts.append(pfappBtn("Turn on", "btn btn-sm", () => { delete pfappUI.errs[a.app]; pfappHooks.enable(pfappState.name, a.app); }, "turnon"));
     el.append(acts);
   } else el.append(pfappNoHook("enable"));
+  if (pfappUI.errs[a.app]) el.append(pfappErrLine(pfappUI.errs[a.app]));
   return pfappKeys(el, a.app);
 }
 
@@ -376,7 +384,7 @@ function pfappCard(c, m, phone) {
     if (power) {
       const out = power.id === "off" && pfappUI.busy[v.app] === "disable";
       const label = out ? PFAPP_BUSY.disable : power.label;
-      const b = pfappBtn(label, power.id === "on" ? "btn btn-sm" : "btn btn-ghost btn-sm", () => pfappPower(c, power), "power");
+      const b = pfappBtn(label, power.id === "on" ? "btn btn-sm" : "btn btn-ghost btn-sm", () => pfappPower(c, power), power.id === "on" ? "turnon" : "stop");
       b.setAttribute("aria-label", label + " " + v.app);
       if (out) b.setAttribute("aria-busy", "true");
       b.disabled = busy;
@@ -391,12 +399,7 @@ function pfappCard(c, m, phone) {
     p.setAttribute("role", "alert");
     el.append(p);
   }
-  const err = pfappUI.errs[v.app];
-  if (err) {
-    const p = pfvMk("p", "pfv-ferr", err);
-    p.setAttribute("role", "alert");
-    el.append(p);
-  }
+  if (pfappUI.errs[v.app]) el.append(pfappErrLine(pfappUI.errs[v.app]));
   // F5: Delete is the card's last, quiet line: apart from the run buttons, never in their row. The dialog it opens has the export first.
   if (pfappHooks.delete) {
     const del = pfvMk("p", "pfapp-del t-sm");
@@ -732,7 +735,7 @@ function pfappApprovePanel(c, open, busy) {
   panel.append(pfvMk("p", "pfapp-approve-title t-sm", "What the trial did"));
   if (open.lines === null) panel.append(pfvMk("p", "pfapp-wait t-sm muted", "Reading the trial…"));
   else for (const l of open.lines) panel.append(pfvMk("p", "pfapp-measure t-sm", l));
-  const until = pfvMk("p", "t-sm muted", appsApproveSentence(c, Date.now()));
+  const until = pfvMk("p", "pfapp-line t-sm muted", appsApproveSentence(c, Date.now()));
   panel.append(until);
   const see = appsApproveSee(c);
   if (see) {

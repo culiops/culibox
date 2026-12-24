@@ -292,6 +292,20 @@ test("a catalog app that is not on is listed; Turn on is F3's (no button until i
   assert.deepStrictEqual(seen, [["infra-prod", "tag-audit"]]);
 });
 
+test("a Turn on refused after its dialog was gone: the words stand on the row of the app that is not on", async () => {
+  const t = await show({ catalog: [{ app: "tag-audit", summary: "Find untagged resources", version: "1.0.0" }] });
+  t.run("pfappLate")("infra-prod", "tag-audit", "This app is paused");
+  const row = byCls(apps(t), "pfapp-noton")[0];
+  assert.deepStrictEqual(texts(row, "pfv-ferr"), ["This app is paused"]);
+  assert.strictEqual(byCls(row, "pfv-ferr")[0].getAttribute("role"), "alert");
+  // Asked for again: the old refusal is over.
+  t.run("pfappRegisterHook")("enable", () => {});
+  t.run("pfappRepaint")();
+  btn(apps(t), "Turn on").click();
+  t.run("pfappRepaint")();
+  assert.deepStrictEqual(texts(apps(t), "pfv-ferr"), []);
+});
+
 test("the hook registry refuses an unknown name and a second registration", () => {
   const t = page();
   const reg = t.run("pfappRegisterHook");
@@ -887,6 +901,20 @@ test("a pressed button is off while its POST is out, and has the keyboard again 
   release();
   await tick();
   assert.strictEqual(t.box.document.activeElement, btn(cardOf(t, "cost-watch"), "Run now (2 left today)"));
+});
+
+test("after a Stop the keyboard is not on Turn on", async () => {
+  let release;
+  const t = await show({ appsList: list(dated()), postHold: new Promise((r) => { release = r; }), postReply: { app: card({ state: "off", enabled: false }) } });
+  t.run("pfappRegisterHook")("enable", () => {});
+  const b = btn(cardOf(t, "cost-watch"), "Stop");
+  b.focus();
+  b.click();
+  await tick();
+  release();
+  await tick();
+  assert.ok(btn(cardOf(t, "cost-watch"), "Turn on"));
+  assert.notStrictEqual(t.box.document.activeElement, btn(cardOf(t, "cost-watch"), "Turn on"));
 });
 
 test("two apps wait for one sign-in: Cancel on one keeps it for the other, and each starts once when it is done", async () => {

@@ -179,6 +179,9 @@ function appsUntil(a) {
   return a.term === "until_stopped" && a.ends === "" ? "until you stop it" : "";
 }
 
+// appsEnd: the end of an approval, to compare: ms, Infinity for one with no end, NaN (later than nothing) when it cannot be read.
+const appsEnd = (a) => (a.term === "until_stopped" && a.ends === "" ? Infinity : Date.parse(a.ends));
+
 // appsMayRead: 'May read 5 things in account "sandbox", until 24 Mar 2027', only for an approval in force ("" for any other). The count is
 // of different reads (the case of an action does not make another one), over every account the app reads.
 function appsMayRead(a) {
@@ -278,20 +281,21 @@ function appsRenewNew(card, o) {
   if (!n || !n.button || n.button.off) return null;
   const a = appsApproval(card);
   return {
-    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest,
+    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), end: appsEnd(a), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest,
     term: APPS_TERMS[0].value, posting: false, err: "", said: "", gone: false,
   };
 }
 
 // appsRenewAgain: the renewal was refused with `msg`, and this is the card as it is now: the dialog shows its list, and keeps the choice and the
 // words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing. A card with another
-// approval in force was renewed after all (the answer was lost on the way, or another page did it): that is said instead.
+// approval in force that lasts longer was renewed after all (the answer was lost on the way, or another page did it): that is said instead.
+// One with the old end was not: confirming the app again, or another way to sign in, also makes a new approval.
 function appsRenewAgain(st, card, msg, o) {
   st.posting = false;
   st.err = appsStr(msg);
   if (!card) return st;
   const a = appsApproval(card);
-  if (a && a.state === "approved" && st.id !== "" && appsStr(a.id) !== "" && a.id !== st.id) {
+  if (a && a.state === "approved" && st.id !== "" && appsStr(a.id) !== "" && a.id !== st.id && appsEnd(a) > st.end) {
     const until = appsUntil(a);
     return Object.assign(st, { said: "The approval is renewed" + (until ? ", " + until : "") + ".", err: "", gone: true });
   }
