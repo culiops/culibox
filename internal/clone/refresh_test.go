@@ -429,7 +429,9 @@ func TestRefreshFailureIsReported(t *testing.T) {
 func TestRefreshTimeoutIsReported(t *testing.T) {
 	x := newRefreshFx(t)
 	x.dock.hang = true
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// Long enough for the git calls before the container on a slow machine: the
+	// deadline is to run out in the container, which hangs.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	res := Refresh(ctx, x.rec, x.dock, x.req)
 	if res.Refreshed || res.Error != "timed out" {
