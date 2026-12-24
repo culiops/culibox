@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log"
@@ -546,23 +547,27 @@ func validSkillsDir(rel string) bool {
 }
 
 // openRoot opens Root, a real folder (made, 0700, when create).
-func (s Sessions) openRoot(create bool) (*os.Root, error) {
-	if !filepath.IsAbs(s.Root) {
-		return nil, fmt.Errorf("library: the sessions folder %q is not an absolute path", s.Root)
+func (s Sessions) openRoot(create bool) (*os.Root, error) { return openSessionsRoot(s.Root, create) }
+
+// openSessionsRoot opens dir, a real folder that holds sessions' folders (made,
+// 0700, when create).
+func openSessionsRoot(dir string, create bool) (*os.Root, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("library: the sessions folder %q is not an absolute path", dir)
 	}
 	if create {
-		if err := os.MkdirAll(s.Root, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	st, err := os.Lstat(s.Root)
+	st, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
 	if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
-		return nil, fmt.Errorf("library: %s is not a real folder", s.Root)
+		return nil, fmt.Errorf("library: %s is not a real folder", dir)
 	}
-	return os.OpenRoot(s.Root)
+	return os.OpenRoot(dir)
 }
 
 // openBox opens the box's folder (made, 0700, when create): a real folder,
@@ -605,14 +610,17 @@ func openSub(parent *os.Root, name string) (*os.Root, error) {
 // removal may run while this reads; the inventory check catches what changed.
 func openVersion(dir string) (*os.Root, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return nil, fmt.Errorf("the version folder %q is not a clean absolute path", dir)
+		return nil, changedf("the version folder %q is not a clean absolute path", dir)
 	}
 	st, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, changedf("the version folder %s is gone", dir)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
-		return nil, fmt.Errorf("the version folder %s is not a real folder", dir)
+		return nil, changedf("the version folder %s is not a real folder", dir)
 	}
 	slash, err := os.OpenRoot("/")
 	if err != nil {
@@ -626,7 +634,7 @@ func openVersion(dir string) (*os.Root, error) {
 	got, err := r.Stat(".")
 	if err != nil || !sameFolder(dir, st, got) {
 		r.Close()
-		return nil, fmt.Errorf("the version folder %s changed while it was opened", dir)
+		return nil, changedf("the version folder %s changed while it was opened", dir)
 	}
 	return r, nil
 }
@@ -647,21 +655,35 @@ func sameFolder(p string, want, got fs.FileInfo) bool {
 	return a.Same(*b)
 }
 
+// errCopyChanged is a stored version that is not what its inventory says.
+var errCopyChanged = errors.New("library: the stored copy changed")
+
+// changedf is an errCopyChanged saying how.
+func changedf(format string, args ...any) error {
+	return &changedError{fmt.Sprintf(format, args...)}
+}
+
+type changedError struct{ how string }
+
+func (e *changedError) Error() string        { return e.how }
+func (e *changedError) Is(target error) bool { return target == errCopyChanged }
+
 // copyTree copies the version folder dir (a skill's or a plugin's) to rel under
 // dst, checked against its inventory inv. It stops at the first difference; the
-// caller removes rel.
+// caller removes rel. A difference is an errCopyChanged; any other error is the
+// disk's. With a nil dst it only checks.
 func copyTree(dst *os.Root, rel, dir string, inv *Inventory) error {
 	if inv == nil || len(inv.Files) == 0 {
-		return errors.New("the version has no inventory")
+		return changedf("the version has no inventory")
 	}
 	want := make(map[string]FileRec, len(inv.Files))
 	dirs := map[string]bool{}
 	for _, f := range inv.Files {
 		if !fs.ValidPath(f.Path) || f.Path == "." || f.Size < 0 {
-			return fmt.Errorf("the inventory lists %q", f.Path)
+			return changedf("the inventory lists %q", f.Path)
 		}
 		if _, dup := want[f.Path]; dup {
-			return fmt.Errorf("the inventory lists %q twice", f.Path)
+			return changedf("the inventory lists %q twice", f.Path)
 		}
 		want[f.Path] = f
 		for d := path.Dir(f.Path); d != "."; d = path.Dir(d) {
@@ -673,8 +695,16 @@ func copyTree(dst *os.Root, rel, dir string, inv *Inventory) error {
 		return err
 	}
 	defer src.Close()
-	if err := dst.MkdirAll(rel, 0o700); err != nil {
-		return err
+	mkdir := func(p string) error {
+		if dst == nil {
+			return nil
+		}
+		return dst.Mkdir(p, 0o700)
+	}
+	if dst != nil {
+		if err := dst.MkdirAll(rel, 0o700); err != nil {
+			return err
+		}
 	}
 	copied := 0
 	var walk func(dir string) error
@@ -687,25 +717,25 @@ func copyTree(dst *os.Root, rel, dir string, inv *Inventory) error {
 			p := path.Join(dir, e.Name())
 			switch t := e.Type(); {
 			case t.IsDir() && dirs[p]:
-				if err := dst.Mkdir(path.Join(rel, p), 0o700); err != nil {
+				if err := mkdir(path.Join(rel, p)); err != nil {
 					return err
 				}
 				if err := walk(p); err != nil {
 					return err
 				}
 			case t.IsDir():
-				return fmt.Errorf("the folder %s is not in the inventory", p)
+				return changedf("the folder %s is not in the inventory", p)
 			case t.IsRegular():
 				rec, ok := want[p]
 				if !ok {
-					return fmt.Errorf("the file %s is not in the inventory", p)
+					return changedf("the file %s is not in the inventory", p)
 				}
 				if err := copyFile(src, p, dst, path.Join(rel, p), rec); err != nil {
 					return err
 				}
 				copied++
 			default:
-				return fmt.Errorf("%s is not a file or folder", p)
+				return changedf("%s is not a file or folder", p)
 			}
 		}
 		return nil
@@ -714,12 +744,13 @@ func copyTree(dst *os.Root, rel, dir string, inv *Inventory) error {
 		return err
 	}
 	if copied != len(want) {
-		return fmt.Errorf("%d of the inventory's %d files are there", copied, len(want))
+		return changedf("%d of the inventory's %d files are there", copied, len(want))
 	}
 	return nil
 }
 
-// copyFile copies the regular file p of src to dp under dst (a new file) and
+// copyFile copies the regular file p of src to dp under dst (a new file; none
+// with a nil dst) and
 // checks its size and sha256 against rec. It reads at most one byte more than
 // rec says, so a grown file is caught without reading all of it.
 func copyFile(src *os.Root, p string, dst *os.Root, dp string, rec FileRec) error {
@@ -733,13 +764,20 @@ func copyFile(src *os.Root, p string, dst *os.Root, dp string, rec FileRec) erro
 		return err
 	}
 	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", p)
+		return changedf("%s is not a regular file", p)
+	}
+	h := sha256.New()
+	if dst == nil {
+		n, err := io.Copy(h, io.LimitReader(in, rec.Size+1))
+		if err != nil {
+			return err
+		}
+		return matches(p, rec, n, h)
 	}
 	out, err := dst.OpenFile(dp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(in, rec.Size+1))
 	mode := fs.FileMode(0o600)
 	if rec.Exec {
@@ -754,8 +792,14 @@ func copyFile(src *os.Root, p string, dst *os.Root, dp string, rec FileRec) erro
 	if err != nil {
 		return err
 	}
+	return matches(p, rec, n, h)
+}
+
+// matches is an errCopyChanged unless the n bytes h has read are what rec says
+// of p.
+func matches(p string, rec FileRec, n int64, h hash.Hash) error {
 	if n != rec.Size || hex.EncodeToString(h.Sum(nil)) != rec.SHA256 {
-		return fmt.Errorf("%s does not match the inventory", p)
+		return changedf("%s does not match the inventory", p)
 	}
 	return nil
 }

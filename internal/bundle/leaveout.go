@@ -39,6 +39,30 @@ const (
 	CodeUnresolvedVar = "unresolved_var" // a plugin's MCP server uses ${VAR} substitution (Host: the url's host, for a url server)
 )
 
+// Codes of a Library entry a Host session could not get (#485). They also need no
+// box, so none of the words above fits. The reason of CodeActsAlone is what does
+// it (HostActs…), of CodeTurnedOff where that is said (Layout.LibrarySkillsOff).
+const (
+	CodeCopyChanged   = "copy_changed"    // the skill's stored copy is not the one that was added
+	CodeActsAlone     = "acts_alone"      // it can run commands without the agent deciding to
+	CodeNeedsBox      = "needs_box"       // its kind works in box sessions only
+	CodeAgentNoSkills = "agent_no_skills" // the agent takes no Library skills
+	CodeTurnedOff     = "turned_off"      // the user, the folder or the project's arguments turn it off
+	CodeCopyFailed    = "copy_failed"     // CuliBox could not make the session's copy
+)
+
+// What a skill of CodeActsAlone holds, when it is not a header key by name.
+const (
+	HostActsInline = "an inline command"
+	HostActsHeader = "a header CuliBox cannot read"
+)
+
+// HostDrop is the drop of a Library entry a Host session does not get; reason
+// is for the codes that have one.
+func HostDrop(kind, name, code, reason string) Drop {
+	return Drop{Kind: kind, Name: name, Entry: name, Code: code, Reason: reason}
+}
+
 // Codes of a folder of programs a session could not get (Kind "folder"); see
 // FolderDrop.
 const (
