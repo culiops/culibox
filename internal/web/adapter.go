@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"log"
 	"slices"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/pastsessions"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/ssologin"
 )
@@ -25,6 +27,22 @@ func (a ManagerService) MarkSeen() { a.M.MarkSeen() }
 
 func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
 	sess, err := a.M.Spawn(spec)
+	if err != nil {
+		return session.Info{}, err
+	}
+	return sess.Info(), nil
+}
+
+func (a ManagerService) PastSessions(ctx context.Context, q session.PastQuery) (session.PastPage, error) {
+	return a.M.PastSessions(ctx, q)
+}
+
+func (a ManagerService) PastItem(p pastsessions.Place, id string) (session.PastDetail, error) {
+	return a.M.PastItem(p, id)
+}
+
+func (a ManagerService) ResumePast(p pastsessions.Place, id string, form *session.PastChoice, actor string) (session.Info, error) {
+	sess, err := a.M.ResumePast(p, id, form, actor)
 	if err != nil {
 		return session.Info{}, err
 	}

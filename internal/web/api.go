@@ -107,7 +107,8 @@ func sessionsInBox(list []session.Info, box string) []BoxSession {
 // API holds the HTTP handlers for sessions.
 type API struct {
 	Sessions   SessionService
-	DefaultCwd string // used when a spawn request omits cwd (e.g. $HOME)
+	Past       PastService // GET /api/past-sessions, .../item and POST .../resume; nil = 404
+	DefaultCwd string      // used when a spawn request omits cwd (e.g. $HOME)
 	// Home is the user's home directory; the default place of a private copy
 	// (<Home>/box-clones/<name>) in a needs_copy spawn refusal is under it.
 	Home string
@@ -331,6 +332,22 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		return http.StatusConflict, open.Error(), "conversation_open"
 	case errors.Is(err, session.ErrConversationBusy):
 		return http.StatusConflict, session.ErrConversationBusy.Error(), "conversation_busy"
+	case errors.As(err, new(*session.NeedsFormError)):
+		// The error is the reason of the row, in CuliBox's own words. New session opens, filled in.
+		return http.StatusConflict, err.Error(), "needs_form"
+	case errors.Is(err, session.ErrResumeChanged):
+		return http.StatusConflict, session.ErrResumeChanged.Error(), "project_changed"
+	case errors.As(err, new(*session.PastOffError)):
+		return http.StatusGone, err.Error(), "resume_gone"
+	case errors.Is(err, session.ErrResumeGone):
+		// The folder it was looked for in stays in the log.
+		return http.StatusGone, session.ErrResumeGone.Error(), "resume_gone"
+	case errors.Is(err, session.ErrPastNotListed):
+		return http.StatusNotFound, session.ErrPastNotListed.Error(), "not_listed"
+	case errors.Is(err, session.ErrPastSlow):
+		return http.StatusServiceUnavailable, session.ErrPastSlow.Error(), "past_slow"
+	case errors.Is(err, session.ErrPastProject):
+		return http.StatusBadRequest, session.ErrPastProject.Error(), ""
 	case errors.Is(err, launcher.ErrStoreLocked):
 		// The fixed text only: the wrapped error names the secret, which stays in the log.
 		return http.StatusLocked, launcher.ErrStoreLocked.Error(), "store_locked"
