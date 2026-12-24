@@ -139,6 +139,10 @@ func OpenOrReadOnly(path string) (s *Store, parseErr error, err error) {
 	return s, nil, nil
 }
 
+// Unreadable is why the file did not parse, nil when it did. The store is then
+// empty, which says nothing about what the file holds.
+func (s *Store) Unreadable() error { return s.unreadable }
+
 // List returns the stored profiles, sorted by name.
 func (s *Store) List() []config.AgentConfig {
 	s.mu.Lock()

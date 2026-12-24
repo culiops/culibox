@@ -301,6 +301,8 @@ type fxProjects struct {
 
 func (f *fxProjects) SetDeleteGuard(g func(string) error) { f.real.SetDeleteGuard(g) }
 
+func (f *fxProjects) Unreadable() error { return f.real.Unreadable() }
+
 func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
 	p, ok := f.byName[name]
 	if !ok {

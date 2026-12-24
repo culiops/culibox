@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testID = "0a1b2c3d"
@@ -228,6 +229,7 @@ func TestKeychainFailuresAreErrors(t *testing.T) {
 	}
 	for name, run := range map[string]securityRun{
 		"locked":  func(string, ...string) (string, int, error) { return "", 36, nil },
+		"slow":    securityAt("/bin/sleep", 50*time.Millisecond).asleep,
 		"missing": func(string, ...string) (string, int, error) { return "", -1, errors.New("no such program") },
 		"strange": func(_ string, args ...string) (string, int, error) {
 			if slices.Contains(args, "-a") {
@@ -243,12 +245,46 @@ func TestKeychainFailuresAreErrors(t *testing.T) {
 		if _, err := k.Load(testID); err == nil || errors.Is(err, ErrNoKey) {
 			t.Errorf("%s: Load = %v; an unreadable Keychain is not a missing key", name, err)
 		}
-		if err := k.Delete(testID); err == nil {
+		err := k.Delete(testID)
+		if err == nil {
 			t.Errorf("%s: Delete succeeded", name)
+		}
+		if name == "locked" || name == "slow" {
+			_, lerr := k.Load(testID)
+			_, aerr := k.Any()
+			for op, err := range map[string]error{"Save": k.Save(testID, ca), "Load": lerr, "Delete": err, "Any": aerr} {
+				if !strings.Contains(err.Error(), "Keychain Access") {
+					t.Errorf("%s: %s does not say where to unlock it: %v", name, op, err)
+				}
+			}
 		}
 		if _, err := k.Any(); err == nil || errors.Is(err, ErrNoKey) {
 			t.Errorf("%s: Any = %v", name, err)
 		}
+	}
+}
+
+// asleep is a security(1) that waits for a person who is not there.
+func (r securityRun) asleep(string, ...string) (string, int, error) { return r("", "30") }
+
+func TestSecurityHasATimeLimit(t *testing.T) {
+	begin := time.Now()
+	_, exit, err := securityAt("/bin/sleep", 50*time.Millisecond).asleep("")
+	if !errors.Is(err, errKeychainSlow) || exit == 0 {
+		t.Errorf("exit %d, %v", exit, err)
+	}
+	if took := time.Since(begin); took > 10*time.Second {
+		t.Errorf("it took %s", took)
+	}
+	out, exit, err := securityAt("/bin/cat", time.Minute)("the text")
+	if out != "the text" || exit != 0 || err != nil {
+		t.Errorf("%q, %d, %v", out, exit, err)
+	}
+	if out, exit, err = securityAt("/bin/cat", time.Minute)("", "/no/such/file"); out != "" || exit <= 0 || err != nil {
+		t.Errorf("%q, %d, %v", out, exit, err)
+	}
+	if _, _, err = securityAt("/no/such/program", time.Minute)(""); err == nil || errors.Is(err, errKeychainSlow) {
+		t.Errorf("%v", err)
 	}
 }
 

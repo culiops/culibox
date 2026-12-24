@@ -2,6 +2,7 @@ package apps
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -112,4 +113,30 @@ func TestOnConnectionOfAnotherProject(t *testing.T) {
 	if _, err := r.svc.OnConnection("another"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
 		t.Errorf("whether the project has the connection is not known: %v", err)
 	}
+}
+
+// A project that is gone keeps nobody from any connection. Its app is marked for
+// the connections that it may have used.
+func TestOnConnectionOfAGoneProject(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	r.enable(t, "other")
+	delete(r.known, "proj")
+	see := func(connection string, want ...string) {
+		t.Helper()
+		list, err := r.svc.OnConnection(connection)
+		var got []string
+		for _, a := range list {
+			got = append(got, fmt.Sprint(a.Project, " ", a.Gone, " ", len(a.Actions)))
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %v; want %q", connection, got, err, want)
+		}
+	}
+	see("prod", "other false 2", "proj true 0")
+	see("another")
+	r.exec(t, `UPDATE instances SET confirmed_needs = '{' WHERE id = ?`, in.ID)
+	r.exec(t, `UPDATE permission_requests SET power = '{' WHERE instance_id = ?`, in.ID)
+	see("prod", "other false 2", "proj true 0")
+	see("another", "proj true 0") // which connection it used is not known
 }

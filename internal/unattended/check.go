@@ -2,6 +2,7 @@ package unattended
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -52,9 +53,17 @@ type Report struct {
 	// Notes are sentences to show with a check that passed: what it cannot test,
 	// and who else can change what it found. The digest covers them.
 	Notes []string `json:"notes,omitempty"`
+	// Apps and File are what was checked, and what Digest is made of. The page
+	// draws these and not the ones of a View, which is of another moment.
+	Apps []AppView `json:"apps"`
+	File string    `json:"file"`
 	// Digest names everything a Turn on after this report approves; "" when the
 	// check failed.
 	Digest string `json:"digest,omitempty"`
+	// Changed: it is on, and this is not what was approved, so Turn on accepts it
+	// as it is now. False says that a Turn on would do nothing, or that it is not
+	// on.
+	Changed bool `json:"changed"`
 }
 
 // failure is a step that did not pass. unread says that AWS could not be asked,
@@ -112,6 +121,7 @@ type found struct {
 	Anchor, Profile string
 	Unpinned        []UnpinnedRole
 	Notes           []string
+	Noted           Noted
 }
 
 func (e expected) where() string { return "account " + e.st.Account + ", region " + e.st.Region }
@@ -139,11 +149,15 @@ func (e expected) readOnly(ctx context.Context, r AccountReader, pass func(step,
 	}
 	f.Profile = ours.ARN
 	pass(StepProfile, "The profile gives 15 minutes and opens only the roles of the file.")
-	from, fail := e.checkRoles(ctx, r, ours, f.Anchor)
-	if fail != nil {
+	if f.Noted.From, fail = e.checkRoles(ctx, r, ours, f.Anchor); fail != nil {
 		return f, fail
 	}
-	if len(from) > 0 {
+	var from []string
+	for _, list := range f.Noted.From {
+		from = append(from, list...)
+	}
+	slices.Sort(from)
+	if from = slices.Compact(from); len(from) > 0 {
 		f.Notes = append(f.Notes, "The file's only_from lets the apps read only from "+strings.Join(from, ", ")+". CuliBox cannot see which address AWS sees, so this is not tested: if it is wrong, AWS refuses the apps' reads.")
 	}
 	pass(StepRoles, "Each app's role is exactly the one in the file.")
@@ -162,6 +176,7 @@ func (e expected) readOnly(ctx context.Context, r AccountReader, pass func(step,
 		return f, fail
 	}
 	for _, a := range twins {
+		f.Noted.Anchors = append(f.Noted.Anchors, a.ARN)
 		f.Notes = append(f.Notes, "The trust anchor "+printable(a.Name)+" ("+a.ARN+") also accepts CuliBox's certificate, and the file did not make it. Find out who did, and delete it if nobody needs it.")
 	}
 	if len(f.Unpinned) == 0 && len(twins) == 0 {
@@ -287,8 +302,8 @@ func (p Profile) extra() string {
 }
 
 // checkRoles compares every app's role with the file. from are the addresses
-// that only_from holds the roles to.
-func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile, anchor string) (from []string, _ *failure) {
+// that only_from holds each role to, for every role that is there.
+func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile, anchor string) (from map[string][]string, _ *failure) {
 	type answer struct {
 		from    []string
 		missing bool
@@ -348,29 +363,92 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 		slices.Sort(missing)
 		return nil, failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile).onlyLess()
 	}
+	from = map[string][]string{}
 	for i, a := range got {
+		if a.missing {
+			continue
+		}
 		if a.wrong != "" {
 			return nil, changed(i).onlyLess()
 		}
 		if len(a.from) > 0 && !slices.ContainsFunc(a.from, public) {
 			return nil, failed(StepRoles, "The file's only_from holds the app %s to %s. No address there is one that AWS can see, so AWS would refuse every read. Correct only_from in the file. %s", roles[i].App, strings.Join(a.from, ", "), applyFile).onlyLess()
 		}
-		from = append(from, a.from...)
+		from[e.st.roleARN(roles[i])] = a.from
 	}
-	slices.Sort(from)
-	return slices.Compact(from), nil
+	return from, nil
+}
+
+// changed says what of the notes at Turn on does not hold any more. An anchor
+// that went away, and a role that was not applied then, are no change.
+func (n Noted) changed(st State, now Noted) *failure {
+	const accept = ", or press Check and Turn on to accept it as it is."
+	for _, arn := range now.Anchors {
+		if !slices.Contains(n.Anchors, arn) {
+			return failed(StepOthers, "The trust anchor %s accepts CuliBox's certificate, and it did not when this was turned on. Find out who made or enabled it and delete it%s", arn, accept)
+		}
+	}
+	var narrower *failure
+	for _, r := range st.Applied {
+		arn := st.roleARN(r)
+		list, there := now.From[arn]
+		less := within(list, n.From[arn])
+		if !there || less && within(n.From[arn], list) {
+			continue // the same addresses, however they are written
+		}
+		f := failed(StepRoles, "The app %s could read from %s when this was turned on, and now from %s. Correct only_from in the file and apply it%s", r.App, addresses(n.From[arn]), addresses(list), accept)
+		if !less {
+			return f
+		}
+		if narrower == nil {
+			narrower = f.onlyLess()
+		}
+	}
+	return narrower
+}
+
+func addresses(from []string) string {
+	if len(from) == 0 {
+		return "any address"
+	}
+	return strings.Join(from, ", ") + " only"
+}
+
+// within reports whether every address of now is one of was. An empty list is
+// every address.
+func within(now, was []string) bool {
+	if len(was) == 0 || len(now) == 0 {
+		return len(was) == 0
+	}
+	return !slices.ContainsFunc(now, func(n string) bool {
+		return !slices.ContainsFunc(was, func(w string) bool { return n == w || holdsRange(w, n) })
+	})
+}
+
+// holdsRange reports whether the address range outer holds inner.
+func holdsRange(outer, inner string) bool {
+	o, err := addressRange(outer)
+	i, innerErr := addressRange(inner)
+	return err == nil && innerErr == nil && o.Bits() <= i.Bits() && o.Masked().Contains(i.Addr())
+}
+
+func addressRange(s string) (netip.Prefix, error) {
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p, nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
 // public reports whether an address range can hold an address of the internet:
 // the calls come over it, so a range of a private network never matches.
 func public(from string) bool {
-	p, err := netip.ParsePrefix(from)
+	p, err := addressRange(from)
 	if err != nil {
-		a, err := netip.ParseAddr(from)
-		if err != nil {
-			return true // not understood: the note says that it is not tested
-		}
-		p = netip.PrefixFrom(a, a.BitLen())
+		return true // not understood: the note says that it is not tested
 	}
 	for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"} {
 		n := netip.MustParsePrefix(private)
@@ -539,12 +617,15 @@ func (e expected) checkOthers(ctx context.Context, r AccountReader, all []Profil
 	return out, nil
 }
 
-// twins are the enabled anchors beside ours that accept our certificate.
+// twins are the enabled anchors beside ours that accept our certificate, by ARN:
+// AWS lists them in no order that it promises, and the digest covers them.
 func (e expected) twins(all []TrustAnchor, ours string) []TrustAnchor {
-	return slices.DeleteFunc(slices.Clone(all), func(a TrustAnchor) bool {
+	out := slices.DeleteFunc(slices.Clone(all), func(a TrustAnchor) bool {
 		holds, _ := holdsCert(a.Bundle, e.certPEM)
 		return a.ARN == ours || !a.Enabled || !holds
 	})
+	slices.SortFunc(out, func(a, b TrustAnchor) int { return cmp.Compare(a.ARN, b.ARN) })
+	return out
 }
 
 // passes says why a trust policy that accepts this anchor may accept our

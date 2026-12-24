@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +178,7 @@ type row struct{ action, name, actor, detail string }
 // treats as the real one does: only a live trial or approval is rewritten, all
 // in one write.
 type rig struct {
+	loads    atomic.Int32 // calls of Keys.Load
 	t        *testing.T
 	s        *Setup
 	aws      *account
@@ -275,6 +277,16 @@ func (g *rig) restart() {
 type rigKeys struct {
 	Keys
 	g *rig
+}
+
+func (k rigKeys) Any() (string, error) {
+	k.g.before("any")
+	return k.Keys.Any()
+}
+
+func (k rigKeys) Load(id string) (*CA, error) {
+	k.g.loads.Add(1)
+	return k.Keys.Load(id)
 }
 
 func (k rigKeys) Delete(id string) error {

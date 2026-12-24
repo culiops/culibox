@@ -35,6 +35,7 @@ func (f *fakeStore) List() []config.AgentConfig {
 }
 func (f *fakeStore) Get(name string) (config.AgentConfig, bool) { p, ok := f.m[name]; return p, ok }
 func (f *fakeStore) Save(p config.AgentConfig) error            { f.m[p.Name] = p; return nil }
+func (f *fakeStore) Unreadable() error                          { return nil }
 func (f *fakeStore) Delete(name string) error {
 	if _, ok := f.m[name]; !ok {
 		return store.ErrNotFound
