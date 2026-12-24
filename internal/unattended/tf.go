@@ -20,6 +20,14 @@ import (
 // tfMaxRoles bounds one file: more is a mistake, not a set of apps.
 const tfMaxRoles = 40
 
+// IAM takes at most tfMaxInline characters of inline policy on a role, white
+// space not counted. File leaves tfOnlyFromRoom of them for only_from, which a
+// person adds later; Terraform checks the sum before it changes anything.
+const (
+	tfMaxInline    = 10240
+	tfOnlyFromRoom = 1000
+)
+
 var (
 	tfAccountRE = regexp.MustCompile(`^[0-9]{12}$`)
 	// tfRoleNameRE is IAM's own rule for a role name.
@@ -47,6 +55,13 @@ func (r AppRole) sorted() AppRole {
 	slices.Sort(r.Actions)
 	r.Actions = slices.Compact(r.Actions)
 	return r
+}
+
+// policySize is the length of the role's policy without only_from, as Terraform
+// writes it: no white space.
+func (r AppRole) policySize() int {
+	const around = `{"Statement":[{"Action":[],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}`
+	return len(around) + len(`""`)*len(r.Actions) + len(strings.Join(r.Actions, ","))
 }
 
 // FileInput is what the AWS file is made of.
@@ -99,6 +114,9 @@ func (in FileInput) check() ([]tfRole, error) {
 	if err := awsscope.ValidRegion(in.Region); err != nil {
 		return nil, err
 	}
+	if p := tfPartitionOf(in.Region); p != in.Partition {
+		return nil, fmt.Errorf("the region %s is not in the AWS partition %s", in.Region, in.Partition)
+	}
 	if err := tfCheckCert(in.CertPEM); err != nil {
 		return nil, err
 	}
@@ -128,6 +146,10 @@ func (in FileInput) check() ([]tfRole, error) {
 			}
 		}
 		r = r.sorted()
+		if n := r.policySize(); n > tfMaxInline-tfOnlyFromRoom {
+			return nil, fmt.Errorf("the app %s asks for %d AWS actions, which make a policy of %d characters; %d is the most CuliBox puts on one role",
+				r.App, len(r.Actions), n, tfMaxInline-tfOnlyFromRoom)
+		}
 		name := r.Name(in.ID)
 		if have, ok := byName[name]; ok {
 			if have.App != r.App || !slices.Equal(have.Actions, r.Actions) {
@@ -143,6 +165,20 @@ func (in FileInput) check() ([]tfRole, error) {
 	}
 	slices.SortFunc(out, func(a, b tfRole) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// tfPartitionOf is the partition a region belongs to, "" for the isolated ones
+// CuliBox does not work with.
+func tfPartitionOf(region string) string {
+	switch {
+	case strings.HasPrefix(region, "cn-"):
+		return "aws-cn"
+	case strings.HasPrefix(region, "us-gov-"):
+		return "aws-us-gov"
+	case strings.Contains(region, "-iso"):
+		return ""
+	}
+	return "aws"
 }
 
 // tfCheckCert accepts exactly one certificate of an authority and not a byte
@@ -269,23 +305,35 @@ resource "aws_iam_role" "app" {
 
 # The one policy of each role: its list of reads. With only_from set, the list
 # works only from those addresses.
+locals {
+  app_reads = {
+    for name, role in local.app_roles : name => jsonencode({
+      Version = "2012-10-17"
+      Statement = [merge(
+        {
+          Effect   = "Allow"
+          Action   = role.actions
+          Resource = "*"
+        },
+        { for key, value in { Condition = { IpAddress = { "aws:SourceIp" = var.only_from } } } : key => value if length(var.only_from) > 0 },
+      )]
+    })
+  }
+}
+
 resource "aws_iam_role_policy" "app" {
   for_each = local.app_roles
 
-  name = "reads"
-  role = aws_iam_role.app[each.key].name
+  name   = "reads"
+  role   = aws_iam_role.app[each.key].name
+  policy = local.app_reads[each.key]
 
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [merge(
-      {
-        Effect   = "Allow"
-        Action   = each.value.actions
-        Resource = "*"
-      },
-      { for key, value in { Condition = { IpAddress = { "aws:SourceIp" = var.only_from } } } : key => value if length(var.only_from) > 0 },
-    )]
-  })
+  lifecycle {
+    precondition {
+      condition     = length(local.app_reads[each.key]) <= {{.MaxInline}}
+      error_message = "only_from is too long: with it, the policy of ${each.key} passes the {{.MaxInline}} characters AWS takes. Use fewer or wider address ranges."
+    }
+  }
 }
 
 # 3. The profile. A certificate opens a role only through a profile that lists it.
@@ -328,6 +376,9 @@ output "culibox_unattended" {
 func (d tfData) IndentedCert() string {
 	return tfIndent(strings.TrimSuffix(d.CertPEM, "\n"), "      ")
 }
+
+// MaxInline is AWS's limit, for the check Terraform makes.
+func (d tfData) MaxInline() int { return tfMaxInline }
 
 // RoleTrust is the trust policy of the app roles. Terraform fills in the anchor
 // and each role's app.

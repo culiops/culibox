@@ -164,6 +164,20 @@ func TestTrustKept(t *testing.T) {
 	other.Partition = "aws-cn"
 	missing("another partition's ARNs", other, 2*len(trustRoleDenies)+1, "arn:aws-cn:", app)
 
+	// Both policies are on the write role and both are good for it. The current
+	// boundary keeps only the guardrail on its role, so only that ARN is good
+	// for the boundary: a caller must try each.
+	boundary := trustTemplate(t, "boundary", false)
+	for _, arn := range []string{trustGuardARN, trustAppARN} {
+		if got, err := TrustKept([]string{guard, app}, trustNeedOf(arn)); err != nil || len(got) != 0 {
+			t.Errorf("both policies, asked for %s: missing %v, err %v", arn, got, err)
+		}
+	}
+	if got, err := TrustKept([]string{boundary}, trustNeedOf(trustGuardARN)); err != nil || len(got) != 0 {
+		t.Errorf("the boundary, for the guardrail: missing %v, err %v", got, err)
+	}
+	missing("the boundary, for the app trust policy", appNeed, 1, "iam:DetachRolePolicy of "+trustAppARN, boundary)
+
 	// Each half in a policy of its own: the one without the detach deny can be
 	// taken off the role, so together they keep nothing.
 	drop := func(doc, sid string) string {

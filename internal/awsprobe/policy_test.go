@@ -482,3 +482,36 @@ func TestDeniesDetach(t *testing.T) {
 		t.Error("no policy at all counts as kept on the role")
 	}
 }
+
+// encoding/json keeps the last of two equal keys. Which one AWS would go by is
+// not known, so such a document is not read at all.
+func TestDuplicateKeysAreAnError(t *testing.T) {
+	const allow = `{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}`
+	for name, doc := range map[string]string{
+		"Statement":             `{"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}],"Statement":[` + allow + `]}`,
+		"Action":                `{"Statement":[{"Effect":"Allow","Action":"*","Action":"s3:GetObject","Resource":"*"}]}`,
+		"Resource of a Deny":    `{"Statement":[{"Effect":"Deny","Action":"*","Resource":"x","Resource":"*"}]}`,
+		"Effect":                `{"Statement":{"Effect":"Allow","Effect":"Deny","Action":"*","Resource":"*"}}`,
+		"a key written escaped": `{"Statement":[{"Effect":"Deny","Action":"x","\u0041ction":"*","Resource":"*"}]}`,
+		"a key in another case": `{"Statement":[{"Effect":"Deny","Action":"x","action":"*","Resource":"*"}]}`,
+		"a key nobody asks for": `{"Version":"2012-10-17","Version":"2008-10-17","Statement":[` + allow + `]}`,
+		"text after the object": `{"Statement":[` + allow + `]} {}`,
+	} {
+		if _, err := DenyStatements([]string{doc}); err == nil {
+			t.Errorf("%s: DenyStatements read it", name)
+		}
+		if _, err := Residual([]string{doc}); err == nil {
+			t.Errorf("%s: Residual read it", name)
+		}
+	}
+	const arn = "arn:aws:iam::123456789012:policy/agentbox-x"
+	for name, cond := range map[string]string{
+		"operator": `{"StringEquals":{"iam:PolicyARN":"y"},"StringEquals":{"iam:PolicyARN":"` + arn + `"}}`,
+		"key":      `{"StringEquals":{"iam:PolicyARN":"y","iam:PolicyARN":"` + arn + `"}}`,
+	} {
+		ds := denySetOf(t, `{"Effect":"Deny","Action":"iam:DetachRolePolicy","Resource":"*","Condition":`+cond+`}`)
+		if ds.DeniesDetach(arn) {
+			t.Errorf("a condition with its %s twice counts", name)
+		}
+	}
+}
