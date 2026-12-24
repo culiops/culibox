@@ -110,8 +110,8 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. Only refused, noted, unread and
-// unnarrowed change after AddStep.
+// stepPrincipal is one registered step. Only what stepRegistry.mu guards changes
+// after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
@@ -130,6 +130,7 @@ type stepPrincipal struct {
 	// unnarrowed is, per connection, why the last credential could not be the
 	// narrowed one its request asks for; the same lock.
 	unnarrowed map[string]error
+	notLimited bool // a credential left that is not limited to the step's actions; the same lock
 }
 
 // refusal is a no of the approval, the n-th that was noted of its step.
@@ -236,6 +237,25 @@ func (b *Broker) StepRefused(id string) error {
 		return sp.unnarrowed[slices.Max(slices.Collect(maps.Keys(sp.unnarrowed)))]
 	}
 	return nil
+}
+
+// StepNotLimited reports whether the live step id got a credential that was not
+// limited to its actions. Read it when StepRefused is read.
+func (b *Broker) StepNotLimited(id string) bool {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp := b.steps.steps[id]
+	return sp != nil && sp.notLimited
+}
+
+// noteLeaves is called before a credential narrowed as n is handed to sp.
+func (b *Broker) noteLeaves(sp *stepPrincipal, n permission.Narrowing) {
+	if n != permission.NotNarrowed {
+		return
+	}
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp.notLimited = true
 }
 
 // askApproval is the question of allowed.
@@ -717,6 +737,10 @@ func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err er
 
 // StepRefused is why the approval refused step id a credential (Broker.StepRefused).
 func (h Hooks) StepRefused(id string) error { return h.B.StepRefused(id) }
+
+// StepNotLimited: step id got a credential that was not limited to its actions
+// (Broker.StepNotLimited).
+func (h Hooks) StepNotLimited(id string) bool { return h.B.StepNotLimited(id) }
 
 // EndStep removes step id's principal and releases its box's socket. Call it
 // once the box is gone.

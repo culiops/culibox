@@ -96,6 +96,9 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == key && c.creds.Expiration.Sub(now) > refreshMargin {
 		b.eachStatsLocked(ck, func(st *Stats) { st.CacheHits++ })
 		b.mu.Unlock()
+		if step != nil {
+			b.noteLeaves(step.sp, step.planned.NarrowedBy) // what the key says
+		}
 		writeCreds(w, c.creds)
 		return
 	}
@@ -125,6 +128,9 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 	select {
 	case <-f.done:
 		if f.res.status == http.StatusOK {
+			if step != nil {
+				b.noteLeaves(step.sp, f.res.target.NarrowedBy)
+			}
 			writeCreds(w, f.res.creds)
 		} else {
 			replyErr(w, f.res.status, f.res.msg)

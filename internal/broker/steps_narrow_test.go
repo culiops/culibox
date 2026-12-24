@@ -94,6 +94,13 @@ func (r *ssoStepRig) record() permission.Narrowing {
 	return n
 }
 
+// set makes the record say n from now on.
+func (r *ssoStepRig) set(n permission.Narrowing) {
+	r.ap.mu.Lock()
+	defer r.ap.mu.Unlock()
+	r.ap.setNarrowingLocked("ro", n)
+}
+
 func wide(w *httptest.ResponseRecorder) bool { return strings.Contains(w.Body.String(), "ASIAFAKE") }
 func narrow(w *httptest.ResponseRecorder) bool {
 	return strings.Contains(w.Body.String(), "ASIANARROW")
@@ -327,19 +334,14 @@ func TestNarrowingIsInTheCacheKey(t *testing.T) {
 	if w := r.ask(); !wide(w) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	set := func(n permission.Narrowing) {
-		r.ap.mu.Lock()
-		defer r.ap.mu.Unlock()
-		r.ap.setNarrowingLocked("ro", n)
-	}
-	set(permission.PerTask)
+	r.set(permission.PerTask)
 	if w := r.ask(); !narrow(w) || r.fm.callCount() != 2 {
 		t.Fatalf("per task: %d %s, %d mints", w.Code, w.Body, r.fm.callCount())
 	}
 	if w := r.ask(); !narrow(w) || r.fm.callCount() != 2 { // from the cache
 		t.Fatalf("again: %d %s, %d mints", w.Code, w.Body, r.fm.callCount())
 	}
-	set(permission.NotNarrowed)
+	r.set(permission.NotNarrowed)
 	if w := r.ask(); !wide(w) || r.fm.callCount() != 3 {
 		t.Fatalf("not narrowed: %d %s, %d mints", w.Code, w.Body, r.fm.callCount())
 	}
@@ -484,3 +486,158 @@ func TestStepWithTooManyReadsToNarrow(t *testing.T) {
 		}
 	}
 }
+
+// What the step got, for its row: not what its connection could give.
+func TestStepNotLimitedSaysWhatLeft(t *testing.T) {
+	r := newSSOStep(t, permission.PerTask, false)
+	r.aws.answer = func(int, Creds) (Creds, error) { return Creds{}, errScopeDenied }
+	r.withheld(t, r.ask())
+	if r.b.StepNotLimited(stepID) {
+		t.Error("nothing left")
+	}
+	r.aws.answer = nil
+	for range 2 { // made, then from the cache
+		if w := r.ask(); !narrow(w) || r.b.StepNotLimited(stepID) {
+			t.Errorf("limited: %d, not limited %v", w.Code, r.b.StepNotLimited(stepID))
+		}
+	}
+	r.set(permission.NotNarrowed)
+	if w := r.ask(); !wide(w) || !r.b.StepNotLimited(stepID) {
+		t.Errorf("not limited: %d %s", w.Code, w.Body)
+	}
+	r.set(permission.PerTask)
+	if w := r.ask(); !narrow(w) || !r.b.StepNotLimited(stepID) {
+		t.Errorf("one that left stays said: %d", w.Code)
+	}
+	if r.b.StepNotLimited("step-ffffffffffffffff") {
+		t.Error("a step that is not there")
+	}
+	r = newSSOStep(t, permission.NotNarrowed, false)
+	r.b.SetGate((&fakeGate{results: []awsprobe.GateResult{wideResult("s3:Put*")}}).fn)
+	if w := r.ask(); w.Code == 200 || r.b.StepNotLimited(stepID) {
+		t.Errorf("refused by the gate: %d", w.Code)
+	}
+}
+
+// An old reason goes when the record does not ask for a limit any more and the
+// step got its credential.
+func TestReasonGoesWithTheLimit(t *testing.T) {
+	for _, setting := range []bool{false, true} { // not asked, and asked in vain
+		r := newSSOStep(t, permission.PerTask, setting)
+		r.aws.answer = func(int, Creds) (Creds, error) { return Creds{}, errScopeDenied }
+		r.withheld(t, r.ask())
+		if r.b.StepRefused(stepID) == nil {
+			t.Fatal("no reason")
+		}
+		r.set(permission.NotNarrowed)
+		if w := r.ask(); !wide(w) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if err := r.b.StepRefused(stepID); err != nil {
+			t.Errorf("setting %v: %v stays", setting, err)
+		}
+	}
+}
+
+// The same answer again is told apart from a moment's trouble, and trouble with
+// the clock from the rest.
+func TestNarrowingErrorCauses(t *testing.T) {
+	at := func(d time.Duration) func(*ssoStepRig) {
+		return func(r *ssoStepRig) {
+			r.aws.answer = func(_ int, c Creds) (Creds, error) {
+				got := narrowCreds(c)
+				got.Expiration = r.now.Add(d)
+				return got, nil
+			}
+		}
+	}
+	code := func(err error) func(*ssoStepRig) {
+		return func(r *ssoStepRig) { r.aws.answer = func(int, Creds) (Creds, error) { return Creds{}, err } }
+	}
+	for name, tc := range map[string]struct {
+		prep    func(*ssoStepRig)
+		code    string
+		lasting bool
+	}{
+		"not allowed":        {code(errScopeDenied), "AccessDenied", true},
+		"packed too large":   {code(&MintError{Code: CodePackedTooLarge}), CodePackedTooLarge, true},
+		"a hiccup":           {code(errScopeBroken), "Timeout", false},
+		"a short sign-in":    {code(&MintError{Code: CodeSessionTooShort}), CodeSessionTooShort, false},
+		"ended by our clock": {at(-time.Minute), CodeScopeClock, false},
+		"too long by it":     {at(credTTL + scopeClockSkew + time.Minute), CodeScopeClock, false},
+		"not a session":      {func(r *ssoStepRig) { r.aws.answer = func(int, Creds) (Creds, error) { return Creds{}, nil } }, codeScopeAnswer, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSSOStep(t, permission.PerTask, false)
+			tc.prep(r)
+			r.withheld(t, r.ask())
+			var ne *NarrowingError
+			if err := r.b.StepRefused(stepID); !errors.As(err, &ne) || ne.Code != tc.code || ne.Lasting() != tc.lasting {
+				t.Fatalf("%+v; want %s, lasting %v", ne, tc.code, tc.lasting)
+			}
+		})
+	}
+	if !(&NarrowingError{Code: CodeScopeTooLarge}).Lasting() {
+		t.Error("a list that does not fit is no lasting cause")
+	}
+}
+
+// Two requests at once while the record becomes per_task: the first was let start
+// without the limit, and AWS then refuses it one, so its credential is the wide
+// one. Only the second leaves.
+func TestTwoRequestsAcrossTheChange(t *testing.T) {
+	r := newSSOStep(t, permission.NotNarrowed, true)
+	asked, release := make(chan struct{}), make(chan struct{})
+	first := true
+	var mu sync.Mutex
+	r.b.SetScoper(scopeFn(func(c Creds) (Creds, error) {
+		mu.Lock()
+		mine := first
+		first = false
+		mu.Unlock()
+		if !mine {
+			return narrowCreds(c), nil
+		}
+		close(asked)
+		<-release
+		return Creds{}, errScopeDenied
+	}))
+	old := make(chan *httptest.ResponseRecorder, 1)
+	go func() { old <- r.ask() }()
+	<-asked
+	r.set(permission.PerTask)
+	if w := r.ask(); w.Code != 200 || !narrow(w) {
+		t.Errorf("the second: %d %s", w.Code, w.Body)
+	}
+	close(release)
+	refusedPlainly(t, <-old)
+	r.noneWide(t)
+	for _, row := range r.rec.snapshot() {
+		if row.Outcome == OutcomeMinted && row.Narrowed != permission.PerTask {
+			t.Errorf("row %+v", row)
+		}
+	}
+	if r.b.StepNotLimited(stepID) {
+		t.Error("a credential without the limit left")
+	}
+	if w := r.ask(); w.Code != 200 || !narrow(w) {
+		t.Errorf("after both: %d %s", w.Code, w.Body)
+	}
+}
+
+// A record that says the app's own role signs for the connection does not allow
+// the credential of the person's sign-in, limited or not.
+func TestPremadeRoleIsNotTheSignIn(t *testing.T) {
+	for _, setting := range []bool{false, true} {
+		r := newSSOStep(t, permission.PremadeRole, setting)
+		w := r.ask()
+		refusedPlainly(t, w)
+		if r.fm.callCount() != 0 || r.aws.count() != 0 || r.isCached() || !errors.Is(r.b.StepRefused(stepID), permission.ErrOtherPower) {
+			t.Errorf("setting %v: %d mints, %d narrowings, refused %v", setting, r.fm.callCount(), r.aws.count(), r.b.StepRefused(stepID))
+		}
+	}
+}
+
+type scopeFn func(Creds) (Creds, error)
+
+func (f scopeFn) Scope(_ context.Context, c Creds, _, _, _ string) (Creds, error) { return f(c) }

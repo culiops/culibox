@@ -200,9 +200,13 @@ func TestSTSScoperRefusesABadAnswer(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			newScopeServer(t, http.StatusOK, c.body)
 			got, err := STSScoper{}.Scope(context.Background(), c.caller, "ap-southeast-1", scopePolicy, "n")
+			code := codeScopeAnswer
+			if c.name == "already ended" || c.name == "much longer than asked" { // or this computer's clock is wrong
+				code = CodeScopeClock
+			}
 			var me *MintError
-			if got != (Creds{}) || !errors.As(err, &me) || me.Code != codeScopeAnswer || !strings.Contains(me.Detail, c.why) {
-				t.Errorf("%+v, %v; want no credential and %s: ... %s", got, err, codeScopeAnswer, c.why)
+			if got != (Creds{}) || !errors.As(err, &me) || me.Code != code || !strings.Contains(me.Detail, c.why) {
+				t.Errorf("%+v, %v; want no credential and %s: ... %s", got, err, code, c.why)
 			}
 			if errors.Is(err, ErrScopeNotAllowed) {
 				t.Errorf("%v reads as not allowed", err)

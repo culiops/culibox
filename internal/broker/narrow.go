@@ -33,6 +33,10 @@ const (
 	CodeScopeTooLarge  = "ScopeTooLarge"
 	CodePackedTooLarge = "PackedPolicyTooLarge"
 
+	// CodeScopeClock: the credential AWS gave has ended, or lasts too long, by this
+	// computer's clock.
+	CodeScopeClock = "ScopeAnswerClock"
+
 	codeNoScoper = "ScopeUnavailable" // nothing here can ask AWS
 )
 
@@ -43,6 +47,13 @@ type NarrowingError struct {
 	Connection string
 	Code       string // AWS's error code, or one of CuliBox: never AWS's text, which can name the person's sign-in
 	Lost       bool   // AWS does not allow the call (ErrScopeNotAllowed); else it may work the next time
+}
+
+// Lasting reports whether the next try gets the same answer, until a person
+// changes something: AWS does not allow the call, or the list of actions is too
+// long for it.
+func (e *NarrowingError) Lasting() bool {
+	return e.Lost || e.Code == CodeScopeTooLarge || e.Code == CodePackedTooLarge
 }
 
 func (e *NarrowingError) Error() string {
@@ -87,6 +98,7 @@ func (b *Broker) narrowed(step *ssoStep, c Creds, res awsprobe.GateResult) (Cred
 	sp, conn := step.sp, step.conn.Name
 	must := step.planned.NarrowedBy == permission.PerTask
 	if !must && (!sp.mayScope[conn] || b.cannotNarrow(sp, conn) != nil) {
+		b.noteUnnarrowed(sp, conn, nil) // from when the request asked for a limit
 		return c, permission.NotNarrowed, nil
 	}
 	got, err := b.scope(step, c, res)
@@ -97,6 +109,7 @@ func (b *Broker) narrowed(step *ssoStep, c Creds, res awsprobe.GateResult) (Cred
 		var why *NarrowingError
 		errors.As(err, &why)
 		log.Printf("broker: AWS did not limit the credential of app connection %q (%s); it goes on as it was approved, not limited", conn, why.Code)
+		b.noteUnnarrowed(sp, conn, nil)
 		return c, permission.NotNarrowed, nil
 	}
 	b.noteUnnarrowed(sp, conn, err)
@@ -121,13 +134,13 @@ func (b *Broker) scope(step *ssoStep, c Creds, res awsprobe.GateResult) (Creds, 
 		code, _ := mintCode(err)
 		return Creds{}, &NarrowingError{Connection: conn, Code: code, Lost: errors.Is(err, ErrScopeNotAllowed)}
 	}
-	why := scopeAnswerRefusal(got, c, 1, b.now()) // the number of policies is known to the Scoper only
+	code, why := scopeAnswerRefusal(got, c, 1, b.now()) // the number of policies is known to the Scoper only
 	if why == "" && !sameRole(got.Principal, res) {
-		why = "credentials of another role"
+		code, why = codeScopeAnswer, "credentials of another role"
 	}
 	if why != "" {
 		log.Printf("broker: narrowing the credential of app connection %q gave %s", conn, why)
-		return Creds{}, &NarrowingError{Connection: conn, Code: codeScopeAnswer}
+		return Creds{}, &NarrowingError{Connection: conn, Code: code}
 	}
 	return got, nil
 }
