@@ -714,6 +714,13 @@ func TestStateLost(t *testing.T) {
 			err = g.s.TurnOff("sandbox", "web")
 			rows := g.rows(ActionOff)
 			last := rows[len(rows)-1].detail
+			if !c.item {
+				// Nothing says which key it was, so none can be called gone.
+				if err != nil || last != "setup unknown, finished: no, a copy of the key may be left" || g.view("sandbox").Note != noKeyNote {
+					t.Errorf("%v; %q; note %q", err, last, g.view("sandbox").Note)
+				}
+				last = "finished: yes"
+			}
 			if c.item && !c.named {
 				// The key of the damaged setup stays until a press names it.
 				if err == nil || !strings.Contains(err.Error(), "damaged") || !strings.HasSuffix(last, "finished: no") || len(g.secrets()) != keys || g.view("sandbox").Phase != PhaseOff {
@@ -1337,5 +1344,147 @@ func TestStateAndKeyLost(t *testing.T) {
 	}
 	if err := g.s.TurnOff("sandbox", "web"); err != nil || g.view("sandbox").Note != "" {
 		t.Errorf("%v, %q", err, g.view("sandbox").Note)
+	}
+}
+
+// Two setups on one Keychain, and the folder of one is gone. The Keychain gives
+// the item of the other, so the lost one is not seen, and Turn off must not say
+// that it is finished.
+func TestLostBesideAnotherOnTheKeychain(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	g := onRig(t)
+	g.conns = append(g.conns, sandbox("other"))
+	g.app("web", "2nd", reads3, permission.Approved)
+	g.records["web/2nd"] = record{state: permission.Approved, target: ssoTarget("other", reads3)}
+	g.start("other")
+	g.turnOn("other")
+	seen, err := g.keys().Any()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := g.s.states.load()
+	if err != nil || len(list) != 2 {
+		t.Fatal(err, list)
+	}
+	gone := list[0]
+	if gone.ID == seen {
+		gone = list[1]
+	}
+	if err := os.RemoveAll(filepath.Join(g.dir, keysFolder, gone.ID)); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	err = g.s.TurnOff(gone.Connection, "web")
+	if err == nil || !strings.Contains(err.Error(), "may still be in the Keychain") || !strings.Contains(err.Error(), "disable the trust anchor") {
+		t.Errorf("%v", err)
+	}
+	rows := g.rows(ActionOff)
+	if len(rows) != 1 || strings.Contains(rows[0].detail, "yes") || len(g.secrets()) != 2 {
+		t.Errorf("%+v, %d keys", rows, len(g.secrets()))
+	}
+	for range 2 {
+		if v := g.view(gone.Connection); v.Phase != PhaseOff || v.Note != noKeyNote {
+			t.Errorf("phase %s, note %q", v.Phase, v.Note)
+		}
+		if err := g.s.TurnOff(gone.Connection, "web"); err != nil { // pressing again mends nothing
+			t.Error(err)
+		}
+	}
+	for _, st := range list {
+		if v := g.view(st.Connection); st.ID == seen && v.Phase != PhaseOn {
+			t.Errorf("the other setup shows %s, %q", v.Phase, v.Broken)
+		}
+	}
+}
+
+// Neither the connection nor the key of a damaged setup is known.
+func TestTurnOffSetupWithoutNameAndKey(t *testing.T) {
+	g := onRig(t)
+	id := g.state().ID
+	dir := filepath.Join(g.dir, keysFolder, id)
+	if err := errors.Join(g.keys().Delete(id), os.Remove(filepath.Join(dir, nameFile)), os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	err := g.s.TurnOffSetup(id, "web")
+	if rows := g.rows(ActionOff); err == nil || err.Error() != noKeyNote || !strings.HasSuffix(rows[0].detail, copyMayBeLeft) {
+		t.Errorf("%v, %+v", err, rows)
+	}
+	if items, err := g.s.Setups(); err != nil || len(items) != 0 {
+		t.Errorf("%v, %+v", err, items)
+	}
+}
+
+// An app whose project is gone is named, and stops nobody else.
+func TestProjectGone(t *testing.T) {
+	g := onRig(t)
+	g.apps[1].Gone = true // idle
+	if v := g.view("sandbox"); v.AppsError != "" || len(v.Apps) != 1 || !strings.Contains(v.AppsGone, "idle in the project web") || strings.Contains(v.File, "app-idle") || strings.Contains(v.AppsGone, "1cost") {
+		t.Errorf("%q, %q, %+v", v.AppsError, v.AppsGone, v.Apps)
+	}
+	// Its role, which was approved, may be there and may be gone.
+	for _, apply := range []bool{false, true} {
+		if apply {
+			g.aws.apply(g.view("sandbox").File)
+		}
+		g.now = g.now.Add(8 * 24 * time.Hour)
+		if err := g.s.Recheck(bg); err != nil || !g.state().CheckedAt.Equal(g.now) || g.state().Phase != PhaseOn {
+			t.Errorf("applied %v: %v, %+v", apply, err, g.view("sandbox"))
+		}
+	}
+	g.turnOn("sandbox")
+	// What was applied is still compared.
+	for arn := range g.aws.trust {
+		g.aws.policies[tfRoleName(arn)] = append(g.aws.policies[tfRoleName(arn)], awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess"})
+	}
+	g.now = g.now.Add(8 * 24 * time.Hour)
+	if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseBroken {
+		t.Errorf("%v, %+v", err, g.view("sandbox"))
+	}
+}
+
+// The audit row of a Turn on that could not be undone says what is left.
+func TestAuditOfAFailedUndo(t *testing.T) {
+	g := newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	digest := g.mustPass("sandbox").Digest
+	g.alone = "idle"
+	g.after = func(what string) {
+		if what == "resign" { // the approvals are written; from now on none can be
+			g.resErr = errors.New("the store is locked")
+		}
+	}
+	if err := g.s.TurnOn(bg, "sandbox", digest, nil, "web"); err == nil || !strings.Contains(err.Error(), "the store is locked") {
+		t.Errorf("%v", err)
+	}
+	says := func(n int, actor string) {
+		t.Helper()
+		rows := g.rows(ActionOnUndone)
+		if len(rows) != n || rows[n-1].actor != actor || !strings.Contains(rows[n-1].detail, "not finished") || strings.Contains(rows[n-1].detail, "as they were") {
+			t.Errorf("%+v", rows)
+		}
+	}
+	says(1, "web")
+	if err := g.s.Recover(); err == nil {
+		t.Error("it says that all is put back")
+	}
+	says(2, recoverActor)
+	g.after, g.resErr = func(string) {}, nil
+	if err := g.s.Recover(); err != nil || len(g.rows(ActionRecovered)) != 1 || g.outcome() != "person" {
+		t.Errorf("%v; the steps get %s", err, g.outcome())
+	}
+
+	// The approvals were never written, only the state could not be put back.
+	g = newRig(t)
+	g.start("sandbox")
+	g.aws.apply(g.view("sandbox").File)
+	digest = g.mustPass("sandbox").Digest
+	g.resErr = errors.New("the store is locked")
+	g.before = func(what string) { g.blockState(what == "resign") }
+	_ = g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+	if rows := g.rows(ActionOnUndone); len(rows) != 1 || !strings.Contains(rows[0].detail, "as they were") || !strings.Contains(rows[0].detail, "not finished") {
+		t.Errorf("%+v", rows)
 	}
 }

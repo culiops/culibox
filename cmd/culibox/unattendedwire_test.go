@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -606,13 +607,48 @@ func TestUnattendedAppWithoutTheConnection(t *testing.T) {
 	}
 }
 
+// A project that is gone stops neither the setup nor the weekly check of the
+// connection that it used.
+func TestUnattendedProjectGone(t *testing.T) {
+	g := newUnattendedRig(t)
+	g.startBare()
+	g.pj.mu.Lock()
+	delete(g.pj.projects, "shop") // in trial
+	g.pj.mu.Unlock()
+	if err := g.wire.TurnOn(t.Context(), "main", g.ready(), nil, "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.pj.mu.Lock()
+	delete(g.pj.projects, "proj") // approved for its own role
+	g.pj.mu.Unlock()
+	later := time.Now().Add(8 * 24 * time.Hour)
+	g.d.now = func() time.Time { return later }
+	g.startBare()
+	if err := g.wire.Recheck(t.Context()); err != nil {
+		t.Error(err)
+	}
+	v, err := g.wire.View("main")
+	if err != nil || v.Phase != unattended.PhaseOn || !v.CheckedAt.Equal(later) || !strings.Contains(v.AppsGone, "fixture in the project proj") || !strings.Contains(v.AppsGone, "project shop") || strings.Contains(v.AppsGone, "project old") {
+		t.Errorf("%v, phase %s (%s), checked %s, %q", err, v.Phase, v.Broken, v.CheckedAt, v.AppsGone)
+	}
+	if err := g.wire.TurnOff("main", "web"); err != nil || g.phase() != unattended.PhaseOff || g.keys() != 0 {
+		t.Errorf("%v, phase %s, %d keys", err, g.phase(), g.keys())
+	}
+}
+
 // An app whose needs cannot be read is named, and never left out.
 func TestUnattendedAppsUnreadable(t *testing.T) {
 	g := newUnattendedRig(t)
 	g.ready()
-	g.pj.mu.Lock()
-	delete(g.pj.projects, "shop")
-	g.pj.mu.Unlock()
+	// The project is there, and what the app confirmed is damaged.
+	st, err := sql.Open("sqlite", filepath.Join(g.ad.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Exec(`UPDATE instances SET confirmed_needs = '{' WHERE project = 'shop'`); err != nil {
+		t.Fatal(err)
+	}
 	v, err := g.wire.View("main")
 	if err != nil || !strings.Contains(v.AppsError, "fixture in the project shop") || v.File != "" {
 		t.Errorf("%v, %+v", err, v)

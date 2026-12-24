@@ -86,6 +86,9 @@ type AppsOn struct {
 	// Role is the role in that live record, on this connection; "" when it signs
 	// in another way or there is none.
 	Role string
+	// Gone: its project does not exist any more, so it cannot run and what it
+	// needs is not known. It counts for nothing, and is only named.
+	Gone bool
 }
 
 // SignRole is what a step needs to sign in as its app's role. It has the fields
@@ -226,6 +229,26 @@ func lost(apps []AppsOn) bool {
 	return slices.ContainsFunc(apps, func(a AppsOn) bool { return a.Live && a.Role != "" })
 }
 
+// apps are the apps of a connection that count.
+func (s *Setup) apps(connection string) ([]AppsOn, error) {
+	list, err := s.d.Apps(connection)
+	return slices.DeleteFunc(slices.Clone(list), func(a AppsOn) bool { return a.Gone }), err
+}
+
+// appsGone names the others.
+func appsGone(list []AppsOn) string {
+	var names []string
+	for _, a := range sortedApps(list) {
+		if a.Gone {
+			names = append(names, a.App+" in the project "+a.Project)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "These apps are left out, because their project does not exist any more: " + strings.Join(names, ", ") + ". Turn each one off."
+}
+
 func (s *Setup) conn(name string) (config.AWSConnection, bool) {
 	if name == "" {
 		return config.AWSConnection{}, false
@@ -326,6 +349,9 @@ type View struct {
 	// AppsError is why the apps are not listed: one of them, by name, or their
 	// store could not be read. There is no file then, and Turn off still works.
 	AppsError string `json:"apps_error,omitempty"`
+	// AppsGone names the apps that are left out of Apps, because their project
+	// does not exist any more.
+	AppsGone string `json:"apps_gone,omitempty"`
 	// CheckLate says that the weekly look at AWS did not happen, and why.
 	CheckLate string `json:"check_late,omitempty"`
 }
@@ -338,8 +364,9 @@ func (s *Setup) View(connection string) (View, error) {
 	}
 	v := View{Connection: connection, Enabled: s.d.Enabled(), RightKind: !c.SSODirect(), Phase: PhaseOff, Apps: []AppView{},
 		Account: awsscope.AccountOf(c.RoleARN), Region: c.Region}
-	apps, appsErr := s.d.Apps(connection)
-	if appsErr != nil {
+	all, appsErr := s.d.Apps(connection)
+	apps := slices.DeleteFunc(slices.Clone(all), func(a AppsOn) bool { return a.Gone })
+	if v.AppsGone = appsGone(all); appsErr != nil {
 		v.AppsError, apps = capital(appsErr.Error())+".", nil
 	}
 	st, ok, err := s.lookup(connection)
@@ -501,7 +528,7 @@ func (s *Setup) start(connection, actor string) error {
 		return fmt.Errorf("%w; press Turn off first", err)
 	}
 	if !ok {
-		apps, err := s.d.Apps(connection)
+		apps, err := s.apps(connection)
 		if err != nil {
 			return fmt.Errorf("nothing was set up: %w", err)
 		}
@@ -620,7 +647,7 @@ func (s *Setup) plan(connection string) (p plan, err error) {
 	case p.st.moved(p.conn):
 		return p, ErrMoved
 	}
-	apps, err := s.d.Apps(connection)
+	apps, err := s.apps(connection)
 	if err != nil {
 		return p, fmt.Errorf("read the apps of this connection: %w", err)
 	}
@@ -880,11 +907,12 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	next := State{ID: before.ID, Connection: connection, DefHash: defHash(now.conn), Region: before.Region, Partition: before.Partition, Account: before.Account,
 		Phase: PhaseTurningOn, AnchorARN: f.Anchor, ProfileARN: f.Profile, Applied: now.roles, NotAfter: before.NotAfter, CheckedAt: s.d.Now(),
 		AcceptedUnpinned: accepted, Digest: rep.Digest, Before: &before}
-	undone := func(err error) error {
-		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", the approvals are as they were"))
+	undone := func(err error, left string) error {
+		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", "+left))
 	}
+	const asBefore = "the approvals are as they were"
 	if err := s.states.write(next); err != nil {
-		return undone(fmt.Errorf("nothing was turned on: %w", err))
+		return undone(fmt.Errorf("nothing was turned on: %w", err), asBefore)
 	}
 	// From here on TrustNeeded says yes, so a window that opens is a checked one.
 	// One that opened during the check may not be.
@@ -895,10 +923,18 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 		err = fmt.Errorf("nothing was turned on: %w", err)
 	}
 	if err != nil {
-		return undone(errors.Join(err, s.states.write(before)))
+		left, writeErr := asBefore, s.states.write(before)
+		if writeErr != nil {
+			left = "not finished: " + asBefore + ", and the state still says that it is being turned on. The next start corrects that"
+		}
+		return undone(errors.Join(err, writeErr), left)
 	}
 	if err := s.allNamed(next); err != nil {
-		return undone(errors.Join(fmt.Errorf("nothing was turned on: %w", err), s.undo(next, actor)))
+		left, undoErr := asBefore, s.undo(next, actor)
+		if undoErr != nil {
+			left = notUndone
+		}
+		return undone(errors.Join(fmt.Errorf("nothing was turned on: %w", err), undoErr), left)
 	}
 	next.Phase, next.Before = PhaseOn, nil
 	if err := s.states.write(next); err != nil {
@@ -907,6 +943,9 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	s.setDoubt(next.ID, false)
 	return nil
 }
+
+// notUndone is the audit detail of an undo that failed.
+const notUndone = "not finished: some approvals may still name the apps' own roles. The next start, Turn on or Turn off goes on with that"
 
 // undo puts the approvals back after a Turn on that wrote them, then the state
 // before it. st says so first: a state from before beside approvals of the new
@@ -929,7 +968,7 @@ func (s *Setup) undo(st State, actor string) error {
 // role of st: Resign leaves an app alone that it cannot say the sign-in of, and
 // "on" would then not be true for it.
 func (s *Setup) allNamed(st State) error {
-	apps, err := s.d.Apps(st.Connection)
+	apps, err := s.apps(st.Connection)
 	if err != nil {
 		return err
 	}
@@ -949,13 +988,16 @@ func (s *Setup) settle(connection string) error {
 		return nil // plan says what is wrong with it
 	}
 	const undone = "turning on was cut off and is undone"
+	failed := func(err error) error {
+		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, recoverActor, "setup "+st.ID+", "+notUndone))
+	}
 	if st.Undoing {
 		if err := s.undo(st, recoverActor); err != nil {
-			return err
+			return failed(err)
 		}
 		return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+undone)
 	}
-	apps, err := s.d.Apps(connection)
+	apps, err := s.apps(connection)
 	if err != nil {
 		return fmt.Errorf("read the apps of this connection: %w", err)
 	}
@@ -979,19 +1021,19 @@ func (s *Setup) settle(connection string) error {
 		next.Phase, next.Before = PhaseOn, nil
 	}
 	if named && mixed {
-		err = s.undo(st, recoverActor)
-	} else {
-		err = s.states.write(next)
-	}
-	if err != nil {
+		if err := s.undo(st, recoverActor); err != nil {
+			return failed(err)
+		}
+	} else if err := s.states.write(next); err != nil {
 		return err
 	}
 	return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+detail)
 }
 
 const (
-	noKeyNote  = "CuliBox found no key to delete here. If a copy may exist, disable the trust anchor in AWS."
-	unsureNote = "The key may still exist. To be sure, disable the trust anchor in AWS. Correct what is wrong here, then press Turn off again."
+	noKeyNote     = "CuliBox found no key to delete here. If a copy may exist, disable the trust anchor in AWS."
+	copyMayBeLeft = "no, a copy of the key may be left" // for the audit row
+	unsureNote    = "The key may still exist. To be sure, disable the trust anchor in AWS. Correct what is wrong here, then press Turn off again."
 )
 
 // TurnOff takes the power away, whatever else fails: a part that fails is
@@ -1018,7 +1060,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 	}
 	unknown := len(active)+len(damaged) == 0
 	if unknown && loadErr == nil {
-		if apps, err := s.d.Apps(connection); err == nil && !lost(apps) { // it is off
+		if apps, err := s.apps(connection); err == nil && !lost(apps) { // it is off
 			s.setStopping(connection, false)
 			if _, ok := s.conn(connection); !ok && len(mine) == 0 {
 				return ErrNoConnection
@@ -1041,7 +1083,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 	resignErr := s.d.Resign(connection, actor, "the apps use your own sign-in again")
 	if resignErr != nil {
 		errs = append(errs, fmt.Errorf("the apps still wait for a new approval: %w", resignErr))
-	} else if apps, err := s.d.Apps(connection); err == nil {
+	} else if apps, err := s.apps(connection); err == nil {
 		s.setLeft(connection, apps)
 	}
 
@@ -1086,15 +1128,26 @@ func (s *Setup) turnOff(connection, actor string) error {
 	} else {
 		errs = append(errs, early...)
 	}
-	finished := clear && resignErr == nil
+	finished := "yes"
+	if !clear || resignErr != nil {
+		finished = "no"
+	}
 	if unknown && loadErr == nil && (len(all) > 0 || strayErr != nil) {
 		// Whose key those hold is not known, and only a press that names one may
 		// delete it.
-		finished = false
+		finished = "no"
 		if len(all) > 0 {
 			errs = append(errs, errors.New("the apps use your own sign-in again. The key may be in one of the damaged setups: turn that off too"))
 		} else {
-			errs = append(errs, fmt.Errorf("the apps use your own sign-in again. Whether a key is left is not known: %w", strayErr))
+			s.setNoKey(connection, true)
+			errs = append(errs, fmt.Errorf("the apps use your own sign-in again. Whether a key is left is not known: %w", strayErr), errors.New(noKeyNote))
+		}
+	} else if unknown && loadErr == nil {
+		// There was a key, and nothing here says under which id.
+		finished = copyMayBeLeft
+		s.setNoKey(connection, true)
+		if _, err := s.d.Keys.Any(); err == nil { // that of another setup, which can hide this one's
+			errs = append(errs, errors.New("the apps use your own sign-in again. CuliBox lost this setup, and its key may still be in the Keychain"), errors.New(noKeyNote))
 		}
 	}
 	var ids []string
@@ -1108,8 +1161,8 @@ func (s *Setup) turnOff(connection, actor string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Setup) auditOff(connection, actor string, ids []string, finished bool) error {
-	if err := s.d.Audit(ActionOff, connection, actor, "setup "+cmp.Or(strings.Join(ids, " "), "unknown")+", finished: "+map[bool]string{true: "yes", false: "no"}[finished]); err != nil {
+func (s *Setup) auditOff(connection, actor string, ids []string, finished string) error {
+	if err := s.d.Audit(ActionOff, connection, actor, "setup "+cmp.Or(strings.Join(ids, " "), "unknown")+", finished: "+finished); err != nil {
 		return fmt.Errorf("it was turned off, but the audit log could not be written: %w", err)
 	}
 	return nil
@@ -1222,8 +1275,13 @@ func (s *Setup) TurnOffSetup(id, actor string) error {
 	if name != "" && !slices.ContainsFunc(list, func(st State) bool { return st.Connection == name && st.Phase != PhaseOff }) {
 		return s.turnOff(name, actor) // its apps too
 	}
-	_, err = s.drop(id)
-	return errors.Join(err, s.auditOff(cmp.Or(name, "unknown"), actor, []string{id}, err == nil))
+	finished := "yes"
+	if had, dropErr := s.drop(id); dropErr != nil {
+		finished, err = "no", dropErr
+	} else if !had { // no connection's page can show it, so this answer does
+		finished, err = copyMayBeLeft, errors.New(noKeyNote)
+	}
+	return errors.Join(err, s.auditOff(cmp.Or(name, "unknown"), actor, []string{id}, finished))
 }
 
 // setLeft notes the apps whose live approval still names a role of their own
@@ -1373,7 +1431,7 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 	if err != nil {
 		return err
 	}
-	apps, err := s.d.Apps(st.Connection)
+	apps, err := s.apps(st.Connection)
 	if err != nil {
 		s.setLate(st.ID, capital(err.Error())+".")
 		return fmt.Errorf("the weekly check of the connection %s: read its apps: %w", st.Connection, err)
