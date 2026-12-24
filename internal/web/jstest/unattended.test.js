@@ -50,7 +50,7 @@ test("with the setting off a setup keeps its row until it is off, and after that
   const OFF = "Running apps without a sign-in is switched off in this CuliBox's settings.";
   const row = U.unattRow(view({ enabled: false, may_check: false, next: OFF }));
   assert.deepStrictEqual([row.text, row.details, row.buttons.map((b) => b.label)], ["Runs without you: not on yet", [OFF], ["Manage", "Turn off"]], "its key is still here, and AWS trusts it");
-  assert.deepStrictEqual(U.unattRow(broken({ enabled: false, may_check: false })).buttons.map((b) => b.label), ["Manage", "Turn off"], "nothing here can fix a setting");
+  assert.deepStrictEqual(U.unattRow(broken({ enabled: false, may_check: false })).buttons.map((b) => b.label), ["Fix", "Turn off"], "the refusals say Fix, so it is there whatever helps");
   assert.ok(U.unattRow(on({ enabled: false })));
   assert.ok(U.unattRow(view({ enabled: false, phase: "turning_on" })));
   for (const o of [{ enabled: false }, { right_kind: false }]) assert.deepStrictEqual(U.unattRow(off({ ...o, note: "These apps do not run now." })).details, ["These apps do not run now."]);
@@ -230,7 +230,7 @@ test("on: the certificate's end, a late look and a note are the server's words",
   assert.deepStrictEqual(v.warnings, ["It ends on 1 Feb 2027.", "The last time that worked was 1 Dec 2026.", "E.", "N."]);
 });
 
-test("broken: Turn off is always there; Check, the file and Fix only where the server says that a check can help", () => {
+test("broken: Turn off and Fix are always there; Check and the file only where the server says that a check can help", () => {
   assert.deepStrictEqual(ids(U.unattDialog(open(broken()))), ["check", "off"]);
   assert.deepStrictEqual(ids(U.unattDialog(open(broken(), { report: passed() }))), ["on", "check", "off"]);
   assert.strictEqual(U.unattDialog(open(broken())).broken, "The weekly check found a change in AWS.");
@@ -238,7 +238,7 @@ test("broken: Turn off is always there; Check, the file and Fix only where the s
     const v = broken({ may_check }); // with a file, and a next step that names Check
     const d = U.unattDialog(open(v, { report: passed() }));
     assert.deepStrictEqual([ids(d), d.file, d.steps, d.paste], [["off"], null, [], null]);
-    assert.strictEqual(U.unattRow(v).buttons[0].label, "Manage");
+    assert.strictEqual(U.unattRow(v).buttons[0].label, "Fix", "the refusals say to press it, and the dialog says what helps");
   }
 });
 
@@ -827,4 +827,22 @@ test("index.html has the dialog and loads the two scripts before credentials.js 
   for (const want of ['id="unatt-title"', 'id="unatt-x"', 'id="unatt-body"', 'id="unatt-always"', '<p class="sr-only" id="unatt-said" role="status"></p>', 'id="unatt-foot"', 'data-close="unatt-modal"', 'class="dhd"', 'class="dbd pad"', 'class="dft"']) assert.ok(d.includes(want), want);
   assert.ok(html.indexOf('src="/unattended.js"') > html.indexOf('src="/unattmodel.js"') && html.indexOf('src="/unattmodel.js"') > 0);
   assert.deepStrictEqual(plain(Object.keys(U)).includes("unattDialog"), true);
+});
+
+// The app's card and the run page show how the setup stands: a press that changed it has them read again, also one that was refused.
+test("a Set up, Turn on or Turn off has the app's card and the run page read again; a Check does not", async () => {
+  const t = await show(on());
+  let n = 0;
+  t.box.pfappOwnChanged = () => { n++; };
+  t.box.answer = () => passed();
+  await press(t, "Check");
+  assert.strictEqual(n, 0);
+  t.box.answer = (m) => { if (m === "POST") throw refusal(500, { error: "x", code: "failed" }); return on(); };
+  await press(t, "Turn off");
+  await tick();
+  assert.strictEqual(n, 1, "refused: how far it came is not known here");
+  t.box.answer = () => off();
+  await press(t, "Turn off");
+  await tick();
+  assert.strictEqual(n, 2);
 });

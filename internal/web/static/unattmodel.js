@@ -47,7 +47,8 @@ function unattRow(v) {
   // Waiting: what to do next is the dialog's, but not why nothing can be done.
   const next = live || (v.phase !== "off" && !usable);
   const details = [unattSay(v.broken), unattStr(v.ends_soon), unattStr(v.check_late), live ? unattStr(v.apps_error) : "", live ? unattStr(v.apps_gone) : "", unattStr(v.note), next ? unattStr(v.next) : ""].filter(Boolean);
-  const buttons = [{ id: "manage", label: v.phase === "broken" && unattMayCheck(v) ? "Fix" : "Manage" }];
+  // Fix also where only a Turn off helps, which the dialog says: the refusals of the apps say to press Fix.
+  const buttons = [{ id: "manage", label: v.phase === "broken" ? "Fix" : "Manage" }];
   if (v.phase !== "off") buttons.push({ id: "off", label: "Turn off" });
   return { text: "Runs without you: " + (unattUnfinished(v) ? "not finished" : UNATT_PHASE[v.phase] || v.phase), tone: UNATT_TONE[v.phase] || "", details, buttons };
 }

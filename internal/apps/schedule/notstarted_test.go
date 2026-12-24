@@ -115,3 +115,66 @@ func TestSlotWithoutAnApprovalInForceIsQuiet(t *testing.T) {
 		}
 	}
 }
+
+// A run that was taken and then could not start is kept for the card, in the words of
+// the Activity log, until a run is asked for again.
+func TestNotStartedIsKeptUntilTheNextRun(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(time.Hour))
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+	other := r.addInstance("aaaaaaaaaaaaaaa2", "q", mon7.Add(-24*time.Hour))
+	press := func(err error) {
+		t.Helper()
+		r.run.mu.Lock()
+		r.run.err = err
+		r.run.mu.Unlock()
+		if err := r.sch.RunNow(in.ID, "web"); err != nil {
+			t.Fatal(err)
+		}
+		r.sch.runWG.Wait()
+	}
+	if n, ok := r.sch.NotStarted(in.ID); ok {
+		t.Fatalf("nothing was asked for: %+v", n)
+	}
+	press(fmt.Errorf("readying: %w", errors.New("runner: no egress service")))
+	want := NotStart{At: mon7.Add(time.Hour), Trigger: TriggerNow, Text: "readying: no egress service"}
+	if n, ok := r.sch.NotStarted(in.ID); !ok || !n.At.Equal(want.At) || n.Trigger != want.Trigger || n.Text != want.Text {
+		t.Errorf("%+v, %v; want %+v", n, ok, want)
+	}
+	if ev := r.audit.events(); ev[len(ev)-1].Detail != "not started: "+want.Text {
+		t.Errorf("the Activity log says %q", ev[len(ev)-1].Detail)
+	}
+	if n, ok := r.sch.NotStarted(other.ID); ok {
+		t.Errorf("another app: %+v", n)
+	}
+	press(nil)
+	if n, ok := r.sch.NotStarted(in.ID); ok {
+		t.Errorf("a run has started since: %+v", n)
+	}
+}
+
+// A run of the schedule that could not start is kept too; a slot that stays quiet, or
+// is skipped for what the card says already, is not.
+func TestNotStartedOfASlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start time.Time
+		err   error
+		want  NotStart
+	}{
+		"on time":          {mon7, runner.ErrVersion, NotStart{Trigger: TriggerSchedule, Text: "the app's version is not the one confirmed for this project"}},
+		"caught up":        {mon7.Add(time.Hour), runner.ErrVersion, NotStart{Trigger: TriggerCatchUp, Text: "the app's version is not the one confirmed for this project"}},
+		"the VM is off":    {mon7, runner.ErrVMOff, NotStart{}},
+		"no approval":      {mon7, permission.ErrEnded, NotStart{}},
+		"turned off since": {mon7, store.ErrNotRunnable, NotStart{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, "catch_up_once", tc.start)
+			in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+			r.run.err = tc.err
+			r.sch.tick()
+			r.sch.runWG.Wait()
+			if n, ok := r.sch.NotStarted(in.ID); ok != (tc.want.Text != "") || n.Trigger != tc.want.Trigger || n.Text != tc.want.Text {
+				t.Errorf("%+v, %v; want %+v", n, ok, tc.want)
+			}
+		})
+	}
+}

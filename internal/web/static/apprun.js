@@ -671,7 +671,7 @@ function apprunDetailNodes(st) {
   if (act) out.push(apprunApproveBox(st, act));
   // Under the box, not in it: what was refused may have changed the card, and there is no box to approve in any more.
   if (st.approveErr) out.push(apprunAlert(st.approveErr));
-  out.push(...apprunNotice(st));
+  out.push(...apprunOwn(st), ...apprunNotice(st));
   out.push(apprunReportSection(st, d));
   const fsec = apprunFindingsSection(st);
   if (fsec) out.push(fsec);
@@ -684,6 +684,30 @@ const apprunReadOnly = (st) => typeof pfappReadOnly === "function" && pfappReadO
 // apprunApproveAction: the card's Approve, none when the card has a problem to fix first.
 function apprunApproveAction(st) {
   return appsCardModel(st.card, { readOnly: apprunReadOnly(st) }).actions.find((a) => a.id === "approve") || null;
+}
+
+// apprunOwn: the app's own role, as its card says it (appsCardModel): a quiet line where it works, and where it does not the reason with the
+// card's own buttons. The quiet line names the app and says "now": the page is about one past run, which may have used a sign-in.
+function apprunOwn(st) {
+  const v = appsCardModel(st.card, { readOnly: apprunReadOnly(st) });
+  const out = v.lines.filter((l) => l.kind === "own").map(() => apprunMk("p", "apprun-own t-sm muted", st.app + " now runs without you."));
+  for (const p of v.problems.filter((x) => x.kind === "own_role")) {
+    const line = apprunMk("p", "apprun-notice t-sm", p.text || v.stateText);
+    const pair = apprunMk("span", "pfapp-pair");
+    for (const b of typeof pfappOwnButtons === "function" ? pfappOwnButtons(v.app, p) : []) {
+      b.dataset.apprunKey = b.dataset.k;
+      apprunKeyed.set(b.dataset.k, b);
+      pair.append(pair.children.length ? " " : "", b);
+    }
+    if (pair.children.length) line.append(" ", pair);
+    out.push(line);
+  }
+  return out;
+}
+
+// apprunOwnChanged: how a connection's apps sign in was changed (unattended.js): the open page reads its card again.
+function apprunOwnChanged() {
+  if (apprunSt) apprunCardRead(apprunSt);
 }
 
 // apprunNotice: the approval ends soon or has ended, with Renew: the card's own sentence (appsApprovalNotice), above the report. Why Renew

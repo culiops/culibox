@@ -204,6 +204,9 @@ type Scheduler struct {
 	queue   []*job               // waiting for a free place, oldest first
 	active  int                  // runs started and not returned
 	signIns map[string]signInRec // by instance, what the sign-in pre-check did for its next slot
+	// notStarted is, by instance, the last run that was taken and then could not start;
+	// asking for another one clears it.
+	notStarted map[string]NotStart
 	// renewFailed is, by source profile, the end of the token a press could not renew (SignInNow).
 	renewFailed map[string]time.Time
 	started     bool // Start was called
@@ -238,7 +241,7 @@ func New(cfg Config) *Scheduler {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{cfg: cfg, loc: loc, ctx: ctx, cancel: cancel,
 		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{},
-		renewFailed: map[string]time.Time{}}
+		renewFailed: map[string]time.Time{}, notStarted: map[string]NotStart{}}
 }
 
 // ---- slots ----
@@ -391,6 +394,7 @@ func (s *Scheduler) tick() time.Time {
 	for id := range s.last {
 		if !seen[id] {
 			delete(s.last, id) // deleted instance
+			delete(s.notStarted, id)
 		}
 	}
 	return next
@@ -604,6 +608,7 @@ func (s *Scheduler) insertSkipped(in store.Instance, trigger string, slot time.T
 
 // enqueue adds j and starts what fits; s.mu held.
 func (s *Scheduler) enqueue(j *job) {
+	delete(s.notStarted, j.instanceID)
 	s.pending[j.instanceID] = j
 	s.queue = append(s.queue, j)
 	s.dispatch()
@@ -670,6 +675,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		if stopping {
 			why = "CuliBox stopped before the run started"
 		}
+		s.noteNotStarted(j, why)
 		s.lostManual(in, j.trigger, why)
 		return
 	}
@@ -680,6 +686,9 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	if j.trigger != TriggerSchedule {
+		if !stopping && !errors.Is(err, store.ErrBusy) && !errors.Is(err, store.ErrNotRunnable) && !notApproved(err) {
+			s.noteNotStarted(j, notStartedWords(in, err))
+		}
 		return // a catch_up's slot already has its row
 	}
 	switch {
@@ -696,8 +705,30 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.quiet(in, j.slot) // back in trial since, or it ended: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
+		s.noteNotStarted(j, notStartedWords(in, err))
 		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+notStartedWords(in, err))
 	}
+}
+
+// NotStart is a run that was taken and then could not start. Text says why, in the
+// words of its row in the Activity log.
+type NotStart struct {
+	At      time.Time
+	Trigger string
+	Text    string
+}
+
+func (s *Scheduler) noteNotStarted(j *job, why string) {
+	s.notStarted[j.instanceID] = NotStart{At: s.cfg.Clock.Now(), Trigger: j.trigger, Text: why}
+}
+
+// NotStarted is the last run of the instance that could not start, when none was asked
+// for since. It is known only as long as CuliBox runs: no row of the store says it.
+func (s *Scheduler) NotStarted(instanceID string) (NotStart, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, ok := s.notStarted[instanceID]
+	return n, ok
 }
 
 // ---- Run now ----

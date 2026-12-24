@@ -751,6 +751,34 @@ test("an approval that ended is said above the report, with Renew; once renewed 
   assert.strictEqual(t.box.gets.filter(([p]) => p === P).length, n + 1);
 });
 
+test("the app's own role does not work: said above the report with its buttons, and no trial can be approved; one that works is a quiet line", async () => {
+  const ownCard = (state, over) => CARD(Object.assign({ state: "approved", needs_hash: "h1", unattended: [{ connection: "sandbox", state, text: state === "on" ? "" : 'The key for "sandbox" is gone' }],
+    approval: { id: "a", state: "approved", term: "until_stopped", ends: "", renew: false, power_digest: "pd-1", hosts: [], paid: [],
+      targets: [{ provider: "aws", connection: "sandbox", account: "123456789012", narrowed_by: "premade_role", actions: ["ce:GetTags"] }] } }, over));
+  let t = null;
+  const pfappOwnButtons = (app, p) => [p.fix.label, p.off.label].map((l) => { const b = new Node("button", t ? t.doc : {}); b.append(l); b.dataset.k = "own:" + l; return b; });
+  t = await openDetail({ card: ownCard("broken", { state: "waiting_approval", approve_run: "fedcba9876543210" }), pfappOwnButtons });
+  const kids = t.body.children.map((n) => n.className);
+  const at = kids.findIndex((c) => /apprun-notice/.test(c));
+  assert.strictEqual(t.body.children[at].textContent, 'The key for "sandbox" is gone Fix Turn off');
+  assert.ok(at >= 0 && at < kids.findIndex((c) => /apprun-report/.test(c)), kids.join(" | "));
+  assert.strictEqual(btn(t.body, "Approve this trial"), undefined);
+  t.run("apprunPaint")();
+  btn(t.body, "Fix").focus();
+  t.run("apprunPaint")();
+  assert.strictEqual(t.doc.activeElement.textContent, "Fix", "the keyboard stays on it");
+  t = await openDetail({ card: ownCard("on"), pfappOwnButtons });
+  assert.deepStrictEqual([texts(t.body, "apprun-notice"), texts(t.body, "apprun-own")], [[], ["cost-watch now runs without you."]]);
+});
+
+test("a change of how a connection signs in: the open run page reads its card again", async () => {
+  const t = await openDetail({});
+  const n = t.box.gets.filter(([p]) => p === P).length;
+  t.run("apprunOwnChanged")();
+  await tick();
+  assert.strictEqual(t.box.gets.filter(([p]) => p === P).length, n + 1);
+});
+
 test("an Approve refused because the needs changed: its words stay on the page though the box to approve is gone", async () => {
   const card = CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1" });
   const t = await openDetail({ card, postFail: Object.assign(new Error("What this app needs changed since you looked: look again, then approve"), { status: 409, code: "needs_changed" }) });

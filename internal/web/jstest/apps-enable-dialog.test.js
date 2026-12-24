@@ -141,6 +141,17 @@ test("Turn on and the confirm say who the app signs in as, and the confirm who i
   assert.strictEqual(r.box.posts[0].body.power_digest, "d1");
 });
 
+test("an own role that does not work: the first line, as text; the press turns the app on without a trial", async () => {
+  const t = page();
+  await turnOn(t, reply({ power_digest: "d1", targets: [], unattended: [{ connection: "prod", state: "not_covered", text: 'The AWS file does not cover this app on "prod": <b>apply it</b>' }] }));
+  const kids = body(t).children.map((n) => n.className);
+  assert.deepStrictEqual(texts(body(t), "appen-own"), ['The AWS file does not cover this app on "prod": <b>apply it</b>. Until then this app gets no AWS access there, and no trial starts now.']);
+  assert.strictEqual(kids.findIndex((c) => /appen-own/.test(c)), 0, "above the fold on a phone");
+  assert.strictEqual(go(t).textContent, "Turn on");
+  await press(t);
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "d1", term: "90d" });
+});
+
 test("A4: a full-access connection: the warning, the risk, an unticked box, and the source refused until it is ticked", async () => {
   const t = page();
   await turnOn(t, reply({ sources: [ssoSource()], summary: "Reads Cost Explorer of account 1234… · writes nothing · " + WARN }));
