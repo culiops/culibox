@@ -1260,7 +1260,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 	if unknown && loadErr == nil { // whose key is where is not known
 		stray, other, strayErr = s.stray(list, all)
 	}
-	clear := loadErr == nil
+	clear, noKey := loadErr == nil, false
 	for _, st := range active {
 		note := ""
 		if !st.KeyGone {
@@ -1283,6 +1283,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 		if note == "" {
 			note = st.Note
 		}
+		noKey = noKey || note == noKeyNote
 		if err := s.states.write(State{ID: st.ID, Connection: connection, Region: st.Region, Partition: st.Partition, Account: st.Account,
 			AnchorARN: st.AnchorARN, Phase: PhaseOff, Note: note}); err != nil {
 			errs, clear = append(errs, err), false
@@ -1294,6 +1295,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 			errs, clear = append(errs, err), false
 		} else if !had {
 			s.setNoKey(connection, true)
+			noKey = true
 		}
 	}
 	if clear {
@@ -1304,6 +1306,8 @@ func (s *Setup) turnOff(connection, actor string) error {
 	finished := "yes"
 	if !clear || resignErr != nil {
 		finished = "no"
+	} else if noKey { // it may be under another name: a Keychain item has the path of the data folder in it
+		finished = copyMayBeLeft
 	}
 	switch {
 	case !unknown || loadErr != nil:

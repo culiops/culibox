@@ -530,6 +530,41 @@ func TestTurnOffFindsNoKey(t *testing.T) {
 	if v := g.view("sandbox"); v.Phase != PhaseOff || v.Note != noKeyNote || g.outcome() != "person" {
 		t.Errorf("%+v", v)
 	}
+	if rows := g.rows(ActionOff); len(rows) != 1 || !strings.HasSuffix(rows[0].detail, "finished: "+copyMayBeLeft) {
+		t.Errorf("%+v", rows)
+	}
+}
+
+// A Keychain item is named by the data folder's path, so it stays under the old
+// name when that folder is moved. The audit log must not say that it is gone.
+func TestTurnOffAfterAMove(t *testing.T) {
+	onKeychain = true
+	defer func() { onKeychain = false }()
+	for name, failed := range map[string]bool{"one press": false, "the approvals fail first": true} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			moved := filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(g.dir, moved); err != nil {
+				t.Fatal(err)
+			}
+			g.dir = moved
+			g.restart()
+			if failed {
+				g.resErr = errors.New("no")
+				if err := g.s.TurnOff("sandbox", "web"); err == nil {
+					t.Error("it says that all went well")
+				}
+				g.resErr = nil
+			}
+			if err := g.s.TurnOff("sandbox", "web"); err != nil {
+				t.Error(err)
+			}
+			rows := g.rows(ActionOff)
+			if !strings.HasSuffix(rows[len(rows)-1].detail, "finished: "+copyMayBeLeft) || len(g.secrets()) != 1 || g.view("sandbox").Note != noKeyNote {
+				t.Errorf("%+v, %d keys, %q", rows, len(g.secrets()), g.view("sandbox").Note)
+			}
+		})
+	}
 }
 
 func TestRoleIsTheRecordsRole(t *testing.T) {
