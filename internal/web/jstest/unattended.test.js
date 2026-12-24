@@ -116,6 +116,20 @@ test("a check that passed: every note before Turn on, one tick for each role wit
   assert.deepStrictEqual(ids(v), ["on", "check", "off"]);
 });
 
+test("with the setting off there is no file: nothing can be checked, only turned off", () => {
+  const v = U.unattDialog(open(view({ phase: "broken", enabled: false, broken: "it is switched off", file: "terraform {}\n" })));
+  assert.strictEqual(v.file, null);
+  assert.deepStrictEqual(v.buttons.map((b) => b.id), ["off"]);
+});
+
+test("a state with nothing to press has no row of buttons", async () => {
+  const t = await show(view({ phase: "off", enabled: false, next: "Switched off." }));
+  assert.strictEqual(t.foot.hidden, true);
+  t.box.answer = () => view();
+  await t.run("unattReadInto(unattSt)");
+  assert.strictEqual(t.foot.hidden, false);
+});
+
 test("the dialog says that it is on, and the server's reason for an open role is a sentence", () => {
   assert.strictEqual(U.unattDialog(open(view({ phase: "on", next: "" }))).state, "Runs without you: on");
   assert.strictEqual(U.unattDialog(open(view())).state, "");
@@ -389,6 +403,7 @@ test("not_ready: the new list replaces the old one, nothing is posted by itself,
   await press(t, "Turn on");
   assert.strictEqual(posts(t).length, 2);
   assert.deepStrictEqual(texts(t.body, ".dlg-err"), ["AWS changed since the check."]);
+  assert.strictEqual(t.box.scrolled.pop(), all(t.body, ".dlg-err")[0].className, "the refusal is brought into view");
   assert.ok(texts(t.body, ".unatt-steps")[0].includes("A new line."));
   t.box.answer = () => on();
   await press(t, "Turn on");

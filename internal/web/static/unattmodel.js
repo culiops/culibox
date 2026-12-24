@@ -140,7 +140,7 @@ function unattDialog(st) {
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.note].map(unattStr).filter(Boolean);
   out.apps = unattObjs(v.apps).map((a) => unattApp(a, v.phase === "on"));
-  if (unattStr(v.file) !== "") {
+  if (unattStr(v.file) !== "" && unattMayCheck(v)) {
     out.file = { text: v.file, name: "culibox-" + (st.view.connection || st.connection).replace(/[^A-Za-z0-9_-]+/g, "-") + ".tf", note: UNATT_ADDS };
   }
   if (unattMayCheck(v)) {

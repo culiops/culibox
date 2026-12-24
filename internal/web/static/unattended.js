@@ -244,9 +244,10 @@ async function unattSend(st, id) {
   }
   if (st === unattSt) {
     unattPaint();
-    // On a phone what a check found is below the part that shows.
-    const found = id !== "off" ? document.getElementById("unatt-body").querySelector(".unatt-steps") : null;
-    if (found) found.scrollIntoView({ block: "start" });
+    // On a phone the answer is below the part that shows: a refusal's words, or what a check found.
+    const body = document.getElementById("unatt-body");
+    const answer = body.querySelector(st.err !== "" ? ".dlg-err" : ".unatt-steps");
+    if (answer) answer.scrollIntoView({ block: st.err !== "" ? "nearest" : "start" });
   }
   if (read) await unattReadInto(st);
 }
@@ -393,7 +394,9 @@ function unattPaint() {
   const why = v.buttons.map((b) => b.why).filter(Boolean)[0];
   if (why) document.getElementById("unatt-body").append(unattMk("p", "unatt-why muted t-sm", why + "."));
   document.getElementById("unatt-always").textContent = v.always;
-  document.getElementById("unatt-foot").replaceChildren(...unattFoot(st, v));
+  const foot = document.getElementById("unatt-foot");
+  foot.hidden = v.buttons.length === 0;
+  foot.replaceChildren(...unattFoot(st, v));
   const again = key ? d.querySelector('[data-k="' + key + '"]') : null;
   if (again && again.disabled) st.kept = key;
   else if (again) again.focus({ preventScroll: true });
