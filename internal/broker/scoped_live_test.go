@@ -8,7 +8,10 @@ package broker
 // calls and changes nothing. It prints no credential, no session token and no
 // account id.
 //
-//	go test -tags awslive -count=1 -v -run TestLiveScopedCredentials ./internal/broker/
+//	go test -tags awslive -count=1 -v -run 'TestLive(RefusalHelpers|ScopedCredentials)' ./internal/broker/
+//
+// TestLiveRefusalHelpers needs no environment and reaches nothing: it checks
+// how the other tells a refusal from a failed call.
 //
 // Before it runs, the person signs in with AWS SSO to a throwaway account, with
 // a permission set that allows sts:GetScopedCredentials, iam:ListRoles and
@@ -28,17 +31,24 @@ package broker
 // One thing needs waiting: run it again when the SSO sign-in has less than an
 // hour left, and read what fresh_role_credentials_near_the_end_of_a_sign_in
 // logs.
+//
+// Afterwards: delete the throwaway role and object, and the throwaway permission
+// sets if they were made for this.
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +95,20 @@ func liveCode(err error) string {
 	return liveSafe(err)
 }
 
-// liveSignIn is the credential of the profile, checked to be of the account.
+// liveRefused: err is AWS's answer with one of these names. A call that failed
+// another way, or one that succeeded, is not a refusal.
+func liveRefused(err error, codes ...string) bool {
+	return err != nil && slices.Contains(codes, liveCode(err))
+}
+
+// liveObjectRefused: S3 said that the credential may not read the object. It
+// answers 403 also for a wrong signature, clock or key, under other names.
+func liveObjectRefused(status int, code string) bool {
+	return status == http.StatusForbidden && code == "AccessDenied"
+}
+
+// liveSignIn is the credential of the profile, checked to be an SSO sign-in to
+// the account.
 func liveSignIn(t *testing.T, ctx context.Context, profile, account, region string) (Creds, string) {
 	t.Helper()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region), awsconfig.WithSharedConfigProfile(profile))
@@ -105,6 +128,9 @@ func liveSignIn(t *testing.T, ctx context.Context, profile, account, region stri
 	}
 	if aws.ToString(who.Account) != account {
 		t.Fatal("the profile is signed in to another account than CULIBOX_LIVE_ACCOUNT says")
+	}
+	if !strings.Contains(aws.ToString(who.Arn), ":assumed-role/AWSReservedSSO_") {
+		t.Fatal("the profile is no AWS SSO sign-in")
 	}
 	return Creds{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken, Expiration: c.Expires},
 		aws.ToString(who.Arn)
@@ -139,8 +165,9 @@ func liveScope(t *testing.T, ctx context.Context, c Creds, region, policy string
 		SessionToken: aws.ToString(k.SessionToken), Expiration: aws.ToTime(k.Expiration)}, nil
 }
 
-// liveObject reads the first byte of bucket/key and returns the status.
-func liveObject(t *testing.T, ctx context.Context, c Creds, region, object string) int {
+// liveObject reads the first byte of bucket/key and returns the status and, of a
+// refusal, S3's name for it.
+func liveObject(t *testing.T, ctx context.Context, c Creds, region, object string) (status int, code string) {
 	t.Helper()
 	bucket, key, _ := strings.Cut(object, "/")
 	u := url.URL{Scheme: "https", Host: "s3." + region + ".amazonaws.com", Path: "/" + bucket + "/" + key}
@@ -161,8 +188,15 @@ func liveObject(t *testing.T, ctx context.Context, c Creds, region, object strin
 	if err != nil {
 		t.Fatal("S3 did not answer")
 	}
-	resp.Body.Close()
-	return resp.StatusCode
+	defer resp.Body.Close()
+	var said struct {
+		Code string `xml:"Code"`
+	}
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = xml.Unmarshal(b, &said)
+	}
+	return resp.StatusCode, liveSafe(said.Code)
 }
 
 // TestLiveScopedCredentials is what the limit of an app's run is on real AWS.
@@ -199,6 +233,21 @@ func TestLiveScopedCredentials(t *testing.T) {
 		}
 		return v
 	}
+	listRoles := func(t *testing.T, c Creds) error {
+		t.Helper()
+		_, err := iam.NewFromConfig(liveConfig(t, c, region)).ListRoles(ctx, &iam.ListRolesInput{MaxItems: aws.Int32(1)})
+		return err
+	}
+	// working is a limited credential that can do its one read, so that a
+	// refusal of it is about the limit.
+	working := func(t *testing.T) Creds {
+		t.Helper()
+		c := limited(t)
+		if err := listRoles(t, c); err != nil {
+			t.Fatalf("the limited credential cannot do its own read (%s), so a refusal would prove nothing", liveCode(err))
+		}
+		return c
+	}
 	listUsers := func(t *testing.T, c Creds) error {
 		t.Helper()
 		_, err := iam.NewFromConfig(liveConfig(t, c, region)).ListUsers(ctx, &iam.ListUsersInput{MaxItems: aws.Int32(1)})
@@ -222,8 +271,7 @@ func TestLiveScopedCredentials(t *testing.T) {
 	})
 
 	t.Run("an_allowed_read_works", func(t *testing.T) {
-		_, err := iam.NewFromConfig(liveConfig(t, limited(t), region)).ListRoles(ctx, &iam.ListRolesInput{MaxItems: aws.Int32(1)})
-		if err != nil {
+		if err := listRoles(t, limited(t)); err != nil {
 			t.Fatalf("failure means: a limited credential cannot do what the app declares: %s", liveCode(err))
 		}
 	})
@@ -232,18 +280,18 @@ func TestLiveScopedCredentials(t *testing.T) {
 		if err := listUsers(t, caller); err != nil {
 			t.Fatalf("the permission set itself may not list users (%s), so this check would prove nothing", liveCode(err))
 		}
-		if code := liveCode(listUsers(t, limited(t))); code != "AccessDenied" {
-			t.Fatalf("failure means: the limit does not keep a run to the app's reads: the answer was %s", code)
+		if err := listUsers(t, working(t)); !liveRefused(err, "AccessDenied") {
+			t.Fatalf("failure means: the limit does not keep a run to the app's reads: the answer was %s", liveCode(err))
 		}
 	})
 
 	t.Run("an_S3_object_is_refused", func(t *testing.T) {
 		object := need(t, "CULIBOX_LIVE_S3_OBJECT")
-		if status := liveObject(t, ctx, caller, region, object); status != http.StatusOK && status != http.StatusPartialContent {
-			t.Fatalf("the permission set itself cannot read the object (status %d), so this check would prove nothing", status)
+		if status, code := liveObject(t, ctx, caller, region, object); status != http.StatusOK && status != http.StatusPartialContent {
+			t.Fatalf("the permission set itself cannot read the object (status %d %s), so this check would prove nothing", status, code)
 		}
-		if status := liveObject(t, ctx, limited(t), region, object); status != http.StatusForbidden {
-			t.Fatalf("failure means: a limited credential can read stored data: status %d", status)
+		if status, code := liveObject(t, ctx, working(t), region, object); !liveObjectRefused(status, code) {
+			t.Fatalf("failure means: a limited credential can read stored data, or S3 did not judge the call: status %d %s", status, code)
 		}
 	})
 
@@ -257,32 +305,42 @@ func TestLiveScopedCredentials(t *testing.T) {
 		if err := assume(caller); err != nil {
 			t.Fatalf("the permission set itself cannot assume that role (%s), so this check would prove nothing", liveCode(err))
 		}
-		if code := liveCode(assume(limited(t))); code != "AccessDenied" {
-			t.Fatalf("failure means: a limited credential can leave its limit through another role: the answer was %s", code)
+		if err := assume(working(t)); !liveRefused(err, "AccessDenied") {
+			t.Fatalf("failure means: a limited credential can leave its limit through another role: the answer was %s", liveCode(err))
 		}
 	})
+
+	// ends: a time AWS gave, which must be there and not past the caller's.
+	ends := func(t *testing.T, got Creds) {
+		t.Helper()
+		switch {
+		case got.Expiration.IsZero():
+			t.Fatal("AWS did not say when the credential ends, so nothing is known")
+		case got.Expiration.After(caller.Expiration):
+			t.Fatal("failure means: a limited credential can last longer than the sign-in it was made from")
+		}
+		t.Logf("it ends %s before the caller's", caller.Expiration.Sub(got.Expiration).Round(time.Second))
+	}
 
 	t.Run("without_a_duration_the_result_does_not_outlive_the_caller", func(t *testing.T) {
 		got, err := liveScope(t, ctx, caller, region, policy, 0)
 		if err != nil {
-			t.Logf("AWS refused a call without a duration: %s", liveCode(err))
-			return
+			t.Fatalf("no answer to judge: AWS or the network did not give a credential: %s", liveCode(err))
 		}
-		if got.Expiration.After(caller.Expiration) {
-			t.Fatal("failure means: a limited credential can last longer than the sign-in it was made from")
-		}
-		t.Logf("without a duration it ends %s before the caller's", caller.Expiration.Sub(got.Expiration).Round(time.Second))
+		ends(t, got)
 	})
 
 	t.Run("a_longer_duration_than_the_caller_has_left_does_not_outlive_the_caller", func(t *testing.T) {
+		limited(t) // the same call with 15 minutes works, so a refusal below is about the length
 		seconds := min(int32(time.Until(caller.Expiration)/time.Second)+3600, 129600)
 		got, err := liveScope(t, ctx, caller, region, policy, seconds)
-		if err != nil {
+		switch {
+		case liveRefused(err, CodeSessionTooShort, "ValidationError"):
 			t.Logf("AWS refused it: %s", liveCode(err))
-			return
-		}
-		if got.Expiration.After(caller.Expiration) {
-			t.Fatal("failure means: a limited credential can last longer than the sign-in it was made from")
+		case err != nil:
+			t.Fatalf("no answer either way, try again: %s", liveCode(err))
+		default:
+			ends(t, got)
 		}
 	})
 
@@ -323,6 +381,7 @@ func TestLiveScopedCredentials(t *testing.T) {
 
 	t.Run("without_the_permission_the_code_is_AccessDenied", func(t *testing.T) {
 		bare, _ := liveSignIn(t, ctx, need(t, "CULIBOX_LIVE_SSO_PROFILE_BARE"), account, region)
+		limited(t) // the same call works with the set that has the permission
 		_, err := STSScoper{}.Scope(ctx, bare, region, policy, "CuliBox live test")
 		if !errors.Is(err, ErrScopeNotAllowed) {
 			t.Fatalf("failure means: CuliBox does not see that the permission set does not allow the limit: the answer was %s", liveCode(err))
@@ -336,6 +395,52 @@ func TestLiveScopedCredentials(t *testing.T) {
 		}
 		t.Logf("the role credentials of this sign-in end in %s", left.Round(time.Minute))
 	})
+}
+
+// TestLiveRefusalHelpers needs no environment and reaches no AWS: an answer that
+// is not a refusal must never count as one.
+func TestLiveRefusalHelpers(t *testing.T) {
+	api := func(code string) error {
+		return &smithy.GenericAPIError{Code: code, Message: "AccessDenied is named here too"}
+	}
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"access denied":         {api("AccessDenied"), true},
+		"access denied, broker": {&MintError{Code: "AccessDenied", Detail: "x"}, true},
+		"bad request":           {api("ValidationError"), false},
+		"not found":             {api("NoSuchEntity"), false},
+		"too many requests":     {api("Throttling"), false},
+		"server error":          {api("InternalFailure"), false},
+		"expired sign-in":       {api("ExpiredToken"), false},
+		"network error":         {&net.OpError{Op: "dial", Err: errors.New("AccessDenied")}, false},
+		"timeout":               {context.DeadlineExceeded, false},
+		"no error":              {nil, false},
+	} {
+		if liveRefused(c.err, "AccessDenied") != c.want {
+			t.Errorf("%s: a refusal = %v, want %v", name, !c.want, c.want)
+		}
+	}
+	for name, c := range map[string]struct {
+		status int
+		code   string
+		want   bool
+	}{
+		"access denied":     {403, "AccessDenied", true},
+		"wrong signature":   {403, "SignatureDoesNotMatch", false},
+		"wrong clock":       {403, "RequestTimeTooSkewed", false},
+		"bad request":       {400, "InvalidRequest", false},
+		"not found":         {404, "NoSuchKey", false},
+		"too many requests": {429, "SlowDown", false},
+		"server error":      {500, "InternalError", false},
+		"other region":      {301, "PermanentRedirect", false},
+		"read":              {206, "", false},
+	} {
+		if liveObjectRefused(c.status, c.code) != c.want {
+			t.Errorf("S3, %s: a refusal = %v, want %v", name, !c.want, c.want)
+		}
+	}
 }
 
 func cutLast(s, sep string) (before, after string, found bool) {
