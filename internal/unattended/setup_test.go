@@ -1489,6 +1489,91 @@ func TestAuditOfAFailedUndo(t *testing.T) {
 	}
 }
 
+// Where a check is refused or cannot help, the page does not ask for one.
+func TestNextWhereACheckCannotHelp(t *testing.T) {
+	stop := func(g *rig) { // stopped by the weekly check
+		st := g.state()
+		st.Phase, st.Broken = PhaseBroken, "why"
+		if err := g.s.states.write(st); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	setting := func(g *rig) { g.enabled = false }
+	key := func(g *rig) {
+		if err := g.keys().Delete(g.state().ID); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		change []func(g *rig)
+		says   string
+	}{
+		"the setting is off":              {[]func(*rig){setting}, "setting apps_unattended"},
+		"the setting is off, and stopped": {[]func(*rig){stop, setting}, "setting apps_unattended"},
+		"the key is gone":                 {[]func(*rig){key}, "then Set up"},
+		"the key is gone, and stopped":    {[]func(*rig){stop, key}, "then Set up"},
+		"the certificate ended":           {[]func(*rig){func(g *rig) { g.now = g.state().NotAfter }}, "then Set up"},
+		"another region":                  {[]func(*rig){func(g *rig) { g.conns[0].Region = "us-east-1" }}, "then Set up"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			for _, f := range c.change {
+				f(g)
+			}
+			v := g.view("sandbox")
+			if v.Phase != PhaseBroken || !strings.Contains(v.Next, c.says) || !strings.Contains(v.Next, "Turn off") || strings.Contains(v.Next, "Check") {
+				t.Errorf("phase %s, %q", v.Phase, v.Next)
+			}
+			if _, err := g.s.Check(bg, "sandbox", ""); err == nil {
+				t.Error("a check is possible, so the case proves nothing")
+			}
+		})
+	}
+	g := onRig(t)
+	if stop(g); !strings.Contains(g.view("sandbox").Next, "Press Check") {
+		t.Errorf("a check can help here: %q", g.view("sandbox").Next)
+	}
+}
+
+// A person's check that finds all as approved is as good as the weekly one.
+func TestCheckCountsAsTheWeeklyLook(t *testing.T) {
+	g := onRig(t)
+	was := g.state()
+	g.now = g.now.Add(8 * 24 * time.Hour)
+	g.aws.deny["anchor"] = errDenied
+	if err := g.s.Recheck(bg); err == nil || g.view("sandbox").CheckLate == "" {
+		t.Fatalf("%v: the case proves nothing", err)
+	}
+	same := func(what string) {
+		t.Helper()
+		if v := g.view("sandbox"); fmt.Sprintf("%+v", g.state()) != fmt.Sprintf("%+v", was) || !strings.Contains(v.CheckLate, "ReadOnlyAccess") {
+			t.Errorf("%s: %+v, %q", what, g.state(), v.CheckLate)
+		}
+	}
+	g.aws.deny = map[string]error{}
+	g.aws.anchors[0].Enabled = false
+	g.check("sandbox")
+	same("a check that fails")
+	g.aws.anchors[0].Enabled = true
+	doc := g.aws.policies
+	g.aws.policies = map[string][]awsprobe.RolePolicy{}
+	for name, p := range doc {
+		g.aws.policies[name] = slices.Clone(p)
+	}
+	onlyFromIs(g, `"203.0.113.7/32"`)
+	g.mustPass("sandbox")
+	same("a check that differs")
+	g.aws.policies = doc
+	g.mustPass("sandbox")
+	if st := g.state(); !st.CheckedAt.Equal(g.now) || g.view("sandbox").CheckLate != "" {
+		t.Errorf("checked %s, %q", st.CheckedAt, g.view("sandbox").CheckLate)
+	}
+	was.CheckedAt = g.now
+	if fmt.Sprintf("%+v", g.state()) != fmt.Sprintf("%+v", was) {
+		t.Errorf("more changed than the time: %+v", g.state())
+	}
+}
+
 // The report says whether Turn on would do something on a setup that is on.
 func TestReportChanged(t *testing.T) {
 	g := newRig(t)

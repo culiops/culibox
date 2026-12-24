@@ -400,6 +400,11 @@ func (s *Setup) View(connection string) (View, error) {
 		covered = covered && applied
 		v.Apps = append(v.Apps, AppView{Project: a.Project, App: a.App, Actions: a.Actions, Covered: applied})
 	}
+	needsNew := false // only a new setup helps: a check would be refused
+	if ok && v.Phase == PhaseBroken {
+		_, keyErr := s.d.Keys.Load(st.ID)
+		needsNew = st.moved(c) || errors.Is(keyErr, ErrNoKey) || !s.d.Now().Before(st.NotAfter)
+	}
 	fileErr := error(nil)
 	if ok && v.Phase != PhaseOff && !st.TurningOff && !st.moved(c) {
 		if ca, err := s.d.Keys.Load(st.ID); err == nil && len(apps) > 0 {
@@ -415,7 +420,7 @@ func (s *Setup) View(connection string) (View, error) {
 	if running && s.d.Now().Sub(st.CheckedAt) > recheckAfter {
 		v.CheckLate = fmt.Sprintf("CuliBox looks once a week whether AWS still has what you approved. The last time that worked was %s. %s", st.CheckedAt.Format("2 Jan 2006"), s.whyLate(st.ID))
 	}
-	v.Next = s.next(v, st, covered)
+	v.Next = s.next(v, st, covered, needsNew)
 	if errors.Is(err, errFolder) {
 		v.Next = "Correct that first. The apps on this connection do not run until then."
 	}
@@ -429,10 +434,14 @@ func (s *Setup) View(connection string) (View, error) {
 }
 
 // next is what the person does now.
-func (s *Setup) next(v View, st State, covered bool) string {
+func (s *Setup) next(v View, st State, covered, needsNew bool) string {
 	switch {
 	case v.Phase == PhaseBroken && (st.TurningOff || st.ID == "" || s.isStopping(v.Connection)):
 		return "Press Turn off. The apps on this connection do not run until then."
+	case v.Phase == PhaseBroken && needsNew:
+		return "The apps on this connection do not run, and a check cannot change that. Press Turn off, then Set up to get a new file."
+	case v.Phase == PhaseBroken && !v.Enabled:
+		return "The apps on this connection do not run. Turn the setting apps_unattended on again, or press Turn off."
 	case v.Phase == PhaseBroken && st.MayPass:
 		return "The apps on this connection do not run. CuliBox looks again every hour, and they go on when this is over. Or press Check and Turn on, or Turn off."
 	case v.Phase == PhaseBroken:
@@ -725,7 +734,8 @@ func (p plan) digest(f found) string {
 func (p plan) notes(f found) []string { return slices.Concat(p.full, f.Notes) }
 
 // Check finds what the file made, compares every object with the file, and
-// opens one session for each role. It changes no approval. pasted is the file's
+// opens one session for each role. It changes no approval, and only notes the time
+// when all is as approved. pasted is the file's
 // output, "" to find the objects by name.
 //
 // It never waits for a change in AWS to spread: a role that was applied a moment
@@ -750,7 +760,27 @@ func (s *Setup) Check(ctx context.Context, connection, pasted string) (Report, e
 		s.memo.Unlock()
 	}
 	rep, _ := s.check(ctx, p)
+	if rep.OK && p.st.Phase == PhaseOn && !rep.Changed {
+		s.checked(p.st)
+	}
 	return rep, nil
+}
+
+// checked notes that a person's check found all as it was approved in st, which
+// is what the weekly look asks. Should it not be written, that look comes all the
+// same.
+func (s *Setup) checked(st State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now, ok, err := s.lookup(st.Connection)
+	if err != nil || !ok || now.ID != st.ID || now.Phase != PhaseOn || now.Digest != st.Digest {
+		return // somebody turned it off or on in the meantime
+	}
+	now.CheckedAt = s.d.Now()
+	if s.states.write(now) == nil {
+		s.setDoubt(st.ID, false)
+		s.setLate(st.ID, "")
+	}
 }
 
 func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
