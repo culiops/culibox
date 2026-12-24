@@ -13,7 +13,15 @@ package unattended
 // how the others tell a refusal from a failed call.
 //
 // Use a throwaway account. It costs money: every Cost Explorer request is $0.01,
-// and a run makes up to two. Before it runs, the person sets up there:
+// and a run makes up to two.
+//
+// For the check of letter case by hand, below, set elevate.allow_iam on the
+// connection and apply the current docs/aws/agent-role module before step 1 of
+// the setup: set later, it counts as a change of the setup. Or do that check
+// through another connection of the account, whose write role needs the module
+// too.
+//
+// Before it runs, the person sets up there:
 //
 //  1. A CuliBox connection with an app turned on (1cost, for the Cost Explorer
 //     checks), set up without a sign-in, its file applied, and Turn on pressed.

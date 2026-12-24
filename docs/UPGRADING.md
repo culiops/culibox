@@ -4,7 +4,7 @@ What an upgrade keeps, what it may reset, the backup `culibox serve` takes for y
 
 The rule: **rolling back means restoring a snapshot.** Restoring returns the data root to how it was just before the upgrade, and whatever was written after it (new sessions, audit rows, profile edits) is lost. CuliBox does not promise that an older build runs on data a newer build wrote.
 
-To remove CuliBox, or to start from nothing instead of going back one version, see [Start over or remove CuliBox](INSTALL.md#start-over-or-remove-culibox) (on a Mac: [macOS](MACOS.md#start-over-or-remove-culibox-macos)). That deletes the data root, backups included.
+To remove CuliBox, or to start from nothing instead of going back one version, see [Start over or remove CuliBox](INSTALL.md#start-over-or-remove-culibox) (on a Mac: [macOS](MACOS.md#start-over-or-remove-culibox-macos)). That deletes the data root, backups included. If you let apps run without a sign-in, do step 0 there first: deleting the data root removes neither what you applied in AWS nor a key in the macOS Keychain.
 
 ## How to upgrade
 
@@ -57,8 +57,8 @@ Every row is a file or folder CuliBox writes. "Backup" says whether the automati
 | `library-host-sessions/` | Per-session copies of the Library skills a Host session sees. The box VM on macOS does not share it | Not data | An older build ignores the folder; it can be deleted when no Host session runs | No | Yes: as `library-sessions/` |
 | `tools/` | The [tools](FEATURES.md#tools) CuliBox installed: the unpacked versions under `store/`, `state.json` (the version in use and the last failed install), `logs/` and `tmp/` | `state.json`: JSON, `version` 1 | A build without the tool store ignores the folder. A `state.json` that is damaged or from a newer CuliBox is left as it is, and CuliBox then says it cannot read which tools are installed | No | Yes: `tmp/` is emptied at start, a version that is no longer in use goes once no running session has it, and so do the files of an added tool that is not in the Library |
 | `apps/` | The apps store (`apps.db`: which apps are on, their settings, approvals and runs) and each run's folder | SQLite, `user_version` 1; new tables and columns are added at start | An older build ignores what it does not know, which includes the end of an approval: see [Apps and their approvals](#apps-and-their-approvals) | No | Run folders, after `apps_run_retention_days` |
-| `unattended/` | [Apps that run without a sign-in](AWS.md#apps-that-run-without-a-sign-in): a folder per setup with its state and, on Linux, `ca.pem`, the key that lets the apps in. On macOS the key is in the login Keychain, under a name made from the data folder's path, so after that folder moves the key is not found: turn the connection off and set it up again | JSON state and a PEM file, mode 0600 | An older build ignores the folder | No: a key is kept out of the copies. Without it you set the connection up again | No |
-| `unattended-used` | An empty file. The first **Set up** makes it, so that CuliBox still knows there was one if `unattended/` is lost | Empty, mode 0600 | An older build ignores it | No | No |
+| `unattended/` | [Apps that run without a sign-in](AWS.md#apps-that-run-without-a-sign-in): a folder per setup with its state and, on Linux, `ca.pem`, the key that lets the apps in. On macOS the key is in the login Keychain, under a name made from the data folder's path. So press *Turn off* on each such connection before you move that folder, and set it up again after. If the folder has moved already, CuliBox does not find the key, but the old item stays in the Keychain and the key still works: disable the trust anchor `agentbox-apps-<id>` in AWS, delete the item ([step 4](MACOS.md#the-steps), with the old path), then press *Turn off* and *Set up* | JSON state and a PEM file, mode 0600 | An older build ignores the folder | No: a key is kept out of the copies. Without it you set the connection up again | No |
+| `unattended-used` | An empty file. The first **Set up** makes it, so that CuliBox still knows there was one if `unattended/` is lost. When the whole data folder was replaced, this file is gone too: a key left in the Mac Keychain is then not looked for until `apps_unattended` is on | Empty, mode 0600 | An older build ignores it | No | No |
 | `permission.key` | A 32-byte key for requests to change something in a cloud account. Made only when such a request is first made, and nothing in this version makes one | 32 bytes, mode 0600. A file that is not that is left alone and not used | An older build ignores it | No: without it a new one is made, and a change that was asked for has to be asked again | No |
 | `serve.lock`, `desk.lock`, `sessions/pids/`, `abduco/`, `.culibox-move` | Runtime state, and the journal of a data root move | Not data | None | No | Yes |
 
@@ -167,7 +167,12 @@ From this version an approval of an app lasts 90 days, or until you stop it. At 
 - **An app you had approved** keeps running, with an approval that ends **90 days after the upgrade**. Its card says it was approved in an older CuliBox. *Renew* appears 14 days before the end. If you want it to last until you stop it without waiting for *Renew*, press *Stop*, then *Turn on*, and pick that.
 - **An app that waits for your approval** keeps its trial.
 - **An app whose project no longer gives what you approved** is not carried over: confirm it again.
+- **An app that got a new version with this update, while how it signs in to AWS could not be read at the first start,** is not carried over either: it waits for you to confirm it, then starts again with a trial that you approve, not with the 90 days.
 - **An app that was off** starts with a new trial when you turn it on.
+
+## A policy with a key twice
+
+CuliBox no longer reads an AWS policy that holds the same JSON key twice in one object: it refuses instead of guessing which of the two AWS goes by. That holds for sessions too. An `sso_direct` connection whose permission set has such a policy does not pass the read-only check, and a write window is refused when a write role has one. Remove the second key in AWS.
 
 ## The automatic backup
 
@@ -264,7 +269,7 @@ Rolling back with the previous binary (`culibox.prev`) leaves Desk as it is. The
 
 An older CuliBox that has apps does not know that an approval ends. It runs every app that is on and was approved, **also one whose approval ended in the newer CuliBox**, with your sign-in and without the limit to the app's reads. So before you go back, press *Stop* on each app that must not run there. An app you stopped or turned off stays off there.
 
-If a connection lets its apps run without a sign-in, press *Turn off* for it first, and run `terraform destroy` if you do not come back. An older CuliBox does not use or check what you applied in AWS, and leaves the key where it is.
+If a connection lets its apps run without a sign-in, press *Turn off* for it first, and run `terraform destroy` if you do not come back. An older CuliBox does not use or check what you applied in AWS, and leaves the key where it is. It also opens write windows without the check that keeps them from changing what lets the apps in. If you went back without *Turn off*, then, when you come back, press *Manage* and *Check* on each connection that runs apps without a sign-in: the weekly check can be up to a week away. A *Check* that does not pass stops nothing by itself, so press *Turn off* if you cannot fix what it names.
 
 When you come back, an app you turned off in the older CuliBox is off here too.
 
@@ -273,7 +278,7 @@ When you come back, an app you turned off in the older CuliBox is off here too.
 - The data root is on the Mac (`~/.local/share/culibox`), not inside the VM, so the backup and the restore work as on Linux.
 - `vm-shares.json` and `inplace-locks.json` exist only on macOS. The backup includes them when present.
 - Before a rollback, end the in-place boxed sessions under the newer CuliBox, and afterwards check for guarded files left locked: steps 0 and 5 of [Rolling back](#rolling-back).
-- The Keychain item is not copied. A restore into the same path keeps it valid. See "Restore into the same path" above. Deleting the data root does not delete the item: [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos) lists it.
+- The Keychain item is not copied. A restore into the same path keeps it valid. See "Restore into the same path" above. Deleting the data root does not delete the item, nor a key of apps that run without a sign-in: [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos) lists both.
 - Security upgrades that change the box VM: see [macOS](MACOS.md), which says when `box setup -recreate` is needed.
 - The box VM shares one more part of the data folder, `library-sessions`, so a box can read the Library skills of its session. A VM set up by an older build lacks it: until the folder list is applied, boxes start without their Library skills and MCP servers (the session says they were left out and what to do), and `culibox doctor` says the folder list changed. Settings › VM folders then shows "Changes not applied yet" with an Apply button even though your own folders did not change. Apply it there, or run `culibox box share apply` (or `culibox box setup`). If the box VM is stopped when CuliBox next needs it and your own folder list has no pending change, CuliBox adds the folder itself at that start and logs a line: nothing to apply. Otherwise applying is a VM stop and start, not a recreate. The terminal commands refuse while any box runs, or while the box VM reads as stopped, unless you add `-force`, which ends the running boxed sessions.
 - With the tool store, the box VM also shares `tools/store`, read-only. A VM set up by an older build gets it the same way as `library-sessions`; until it does, boxes start without their tools. A build without the tool store lists `tools/store` as a folder you added, about to be removed: that is harmless, do not apply the list. Not yet verified on a Mac.

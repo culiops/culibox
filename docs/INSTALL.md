@@ -224,8 +224,10 @@ Do not delete other folders under the data root by hand: they hold your conversa
 
 CuliBox has no uninstall or reset command, on purpose: nothing in it deletes your conversations or your store for you. This is the manual way, in an order that does not lose work by accident. It covers two goals:
 
-- **Start over.** Keep the `culibox` program and the box images, delete everything else CuliBox stored, then run `culibox init` again. Do steps 1 to 6; in step 4, stop after the containers and the network.
-- **Remove CuliBox.** Do steps 1 to 7, including the images in step 4.
+- **Start over.** Keep the `culibox` program and the box images, delete everything else CuliBox stored on this computer, then run `culibox init` again. Do steps 0 to 6; in step 4, stop after the containers and the network.
+- **Remove CuliBox.** Do steps 0 to 7, including the images in step 4.
+
+What you applied in AWS for apps that run without a sign-in is not on this computer. Only step 0 removes it.
 
 This page is the Linux procedure. On a Mac the order is the same, but the box VM, the Keychain item, the LaunchAgent and the socket folder are different: follow [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos). Upgrading and going back one version is a different job: see [UPGRADING.md](UPGRADING.md).
 
@@ -237,7 +239,7 @@ An instance is one data folder plus the config it reads, and you can have severa
   - *Default:* plain `culibox serve`, with no `CULIBOX_HOME`, no `AGENT_BOX_HOME` (the older name, still honoured) and no `-config`. Its data root is `~/.local/share/culibox`, or on an install from the agent-box days that has no such folder, the real folder `~/.local/share/agent-box`. It reads `~/.config/culibox/config.json` or `~/.config/agent-box/config.json` when the data root holds no `config.json`.
   - *Env root:* `CULIBOX_HOME` or `AGENT_BOX_HOME` is set. That folder is the data root, always, even when `~/.local/share/agent-box` or `~/.local/share/culibox` is a real folder: those belong to another instance, so never touch them. The `~/.config` config files are not read.
   - *`-config FILE`:* that file is the config and the `~/.config` files are not read. Without `data_dir` in the file the state goes to the data root, which is then the default (or env) instance's folder, so a second instance must set `data_dir`; the folder in `data_dir` is the whole instance.
-- **Belongs to one instance, remove only yours:** its data folder and everything in it, its config file, its Docker containers and network (see the next point), and on a Mac its VM, socket folder and Keychain item.
+- **Belongs to one instance, remove only yours:** its data folder and everything in it, its config file, its Docker containers and network (see the next point), and on a Mac its VM, socket folder and Keychain items.
 - **Shared, remove only with the last instance, or after checking:** the service unit (one per user, with a fixed name; it runs whichever instance installed it, so open the unit file and check that the `CULIBOX_HOME` and `-config` it names are the instance you are removing before you uninstall it), the two `~/.config` config files, the binaries, and the box images. Docker tells instances apart only by `env_label`: two instances without different `env_label` values share the label `default`, so step 4 would remove the other one's boxes too and end its sessions. End the other instance's sessions first, or skip step 4.
 - **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox store lock -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance, or on whichever instance the `CULIBOX_HOME` already exported in your shell names; for the default instance run `unset CULIBOX_HOME AGENT_BOX_HOME` first.
 
@@ -269,7 +271,7 @@ Two folders matter. The **data folder** `<R>` holds the state: `data_dir` from `
 | Store key | Wrapped by your passphrase in `<R>/store/identity.age`. Only the unlocked copy lives outside: a kernel keyring entry named `agent-box:store:<hash>`, gone at a reboot or after `store.unlock_ttl` (7 days by default). | 5, 6 |
 | Desk | `~/culibox` for the default instance, `~/culibox-<8 hex characters>` for any instance started with `CULIBOX_HOME` or `-config`, or the folder `<R>/desk.json` names. It is your notes folder, not CuliBox's state: no step deletes it. Only its record, `desk.json`, is in `<R>` | none |
 | Config | `config.json` in the data root; for the default instance also `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set); or the `-config` file | 6 |
-| State | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `service.log`, the abduco socket folder `abduco/`, the clone records, caches | 6 |
+| State | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `apps/`, `unattended/`, `service.log`, the abduco socket folder `abduco/`, the clone records, caches | 6 |
 | Binaries | `~/.local/bin/culibox`, `culibox.prev`, `abduco`, `abduco.prev` (or the `--prefix` you gave `setup.sh`) | 7 |
 
 If `config.json` sets `profiles_path`, `abduco_socket_dir` or `analytics.db_path`, those files and folders are CuliBox's too and can sit outside `<R>`; read the config before you delete it.
@@ -294,6 +296,8 @@ For example, the default instance with no `data_dir`:
     ls -ld "${R:?}" "${ROOT:?}"
 
 Check that what `ls` prints is the instance you mean to remove, and not one you keep.
+
+**0. Only if you let apps run without a sign-in: turn that off first, while CuliBox still runs.** In Settings, Credentials, press *Turn off* on each connection whose line reads "Runs without you:" and anything but "off", and on each setup listed there that no connection shows. If it says the key may still exist, disable the trust anchor in AWS. Then, in the folder of each file you applied, run `AWS_PROFILE=my-profile terraform destroy`, with your own AWS profile for that account (see [Apps that run without a sign-in](AWS.md#apps-that-run-without-a-sign-in)). Without this, AWS goes on trusting CuliBox's certificate for up to two years, with no CuliBox left to tell you.
 
 **1. Bring clone-mode work home. Do this first: a private copy can hold work that never reached your repo.** A box works in a copy of your repo, and only committed branches come home as `box/<branch>`. Uncommitted and untracked files never do, and a branch can be "not home" for a reason. The copy's project page (Settings › Projects) and the session row show "N branches not home" and how many files are not committed. For each branch that is not home, press **Bring work home now**, or run `culibox clone fetch <profile> <branch>` (see [Clone mode](CLONE-MODE.md#bringing-code-home)). For uncommitted files, start a session in the copy and ask the agent to commit them to a branch, then bring that branch home; or copy the files out by hand (check that each is a regular file, not a link a box planted). Do not run `git` or other tools inside a copy yourself: a box may have written hooks there.
 
