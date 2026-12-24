@@ -115,7 +115,8 @@ type Row struct {
 	// named no session).
 	Tier string `json:"tier,omitempty"`
 	// FullAccess is set on a minted row whose credential left under a full-access
-	// acknowledgement (#374): the bounded verdict the gate gave. Empty otherwise.
+	// acknowledgement (#374): the bounded verdict the gate gave. Empty otherwise,
+	// and for one that was narrowed to an app's reads, which has not that access.
 	FullAccess string `json:"full_access,omitempty"`
 	// Request is the permission request an app step ran under; empty for every
 	// row that is not an app step's.

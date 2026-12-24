@@ -770,10 +770,7 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 		if err != nil {
 			return store.Instance{}, err
 		}
-		again := approvedNow(in) && in.ApprovedHash == c.NeedsHash && isClosed(latest) && sameTrial(in, latest) && !grows(in, r.app)
-		if again {
-			again, _ = covers(latest, pw)
-		}
+		again := turnOnKeeps(in, latest, r, pw)
 		var req permission.Request
 		if again {
 			req, err = s.newApproval(in, c.NeedsHash, pw, term, latest.TrialRun, actor, approvedHere, now)
@@ -992,6 +989,72 @@ func projectSideSame(live *needs.Resolution, liveSame bool, next *needs.Resoluti
 	return true
 }
 
+// turnOnKeeps says whether turning in on again for r, which may do pw, goes on
+// with its approval: it was approved for exactly this, and that approval ended
+// or was stopped.
+func turnOnKeeps(in store.Instance, latest *permission.Request, r *resolved, pw permission.Power) bool {
+	if !approvedNow(in) || in.ApprovedHash != r.res.NeedsHash || !isClosed(latest) || !sameTrial(in, latest) || grows(in, r.app) {
+		return false
+	}
+	ok, _ := covers(latest, pw)
+	return ok
+}
+
+// confirmFate is what a confirm does to the approval: carry keeps it, and the
+// rest is why not.
+type confirmFate struct {
+	carry bool
+	grew  bool // the app asks for more
+	same  bool // the project gives what was confirmed
+	over  bool // nothing else changed, but the approval is not in force
+	// unread names what could not be read of what was confirmed: then nothing
+	// proves the project side is the same, and the audit says so (not
+	// "project changed").
+	unread string
+}
+
+// confirmFateOf is the one rule of ReconfirmShown and KeepsApproval.
+func confirmFateOf(in store.Instance, latest *permission.Request, r *resolved, pw permission.Power, now time.Time) confirmFate {
+	f := confirmFate{grew: grows(in, r.app)}
+	var live *needs.Resolution
+	if old, err := ConfirmedManifest(in); err != nil {
+		f.unread = "its confirmed needs could not be read"
+	} else if live, f.same, err = LiveNeeds(old, r.p, in); err != nil {
+		live, f.same, f.unread = nil, false, "its stored choices could not be read"
+	}
+	f.carry = f.unread == "" && !f.grew && projectSideSame(live, f.same, r.res)
+	if ok, _ := covers(latest, pw); !ok {
+		f.carry = false
+	}
+	f.over = f.carry && (!in.Enabled || !held(in, latest, now)) // turning on makes the record of an app that is off
+	f.carry = f.carry && !f.over
+	return f
+}
+
+// KeepsApproval says whether the press these choices are previewed for goes on
+// with the approval the app has: turning it on again, or, for an app that is on,
+// confirming it. False: a new trial. It only reads.
+func (s *Service) KeepsApproval(project, app string, picks, acked map[string]string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.resolve(project, app, picks, acked)
+	if err != nil || r.existing == nil {
+		return false, err
+	}
+	pw, err := s.power(r, project, app)
+	if err != nil {
+		return false, err
+	}
+	latest, err := s.latest(r.existing.ID)
+	if err != nil {
+		return false, err
+	}
+	if !r.existing.Enabled {
+		return turnOnKeeps(*r.existing, latest, r, pw), nil
+	}
+	return confirmFateOf(*r.existing, latest, r, pw, s.cfg.Now()).carry, nil
+}
+
 // ReconfirmAcked is ReconfirmShown for a caller that has no digest of the power
 // on screen: the live one is taken.
 func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) error {
@@ -1058,29 +1121,13 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 	}
 	now := s.cfg.Now()
 	c.ClearPaused = PausedNeedReconfirm
-	grew := grows(in, r.app)
-	var live *needs.Resolution
-	same := false
-	// unread names what could not be read of what was confirmed: then nothing
-	// proves the project side is the same, and the audit says so (not
-	// "project changed").
-	unread := ""
-	if old, err := ConfirmedManifest(in); err != nil {
-		unread = "its confirmed needs could not be read"
-	} else if live, same, err = LiveNeeds(old, r.p, in); err != nil {
-		live, same, unread = nil, false, "its stored choices could not be read"
-	}
-	carry := unread == "" && !grew && projectSideSame(live, same, r.res)
-	if ok, _ := covers(latest, pw); !ok {
-		carry = false
-	}
-	over := carry && (!in.Enabled || !held(in, latest, now)) // turning on makes the record of an app that is off
-	carry = carry && !over
+	f := confirmFateOf(in, latest, r, pw, now)
+	carry := f.carry
 	c.CarryApproval, c.OldRequest = carry, permission.Void
 	what := "v" + in.Version + " to v" + r.app.Version
 	if in.Version == r.app.Version {
 		what = "v" + in.Version + " confirmed again"
-		if !same && unread == "" {
+		if !f.same && f.unread == "" {
 			what = "project changed"
 		}
 	}
@@ -1094,11 +1141,11 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 		switch {
 		case carry:
 			detail = "approval kept · " + detail
-		case unread != "":
-			detail = "back to trial: " + unread + " · " + detail
-		case grew:
+		case f.unread != "":
+			detail = "back to trial: " + f.unread + " · " + detail
+		case f.grew:
 			detail = "back to trial: it asks for more · " + detail
-		case over:
+		case f.over:
 			detail = "back to trial: the approval was over · " + detail
 		default:
 			detail = "back to trial: what it uses changed · " + detail

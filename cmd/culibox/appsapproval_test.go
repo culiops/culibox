@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,6 +16,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
@@ -47,8 +50,15 @@ type noRows struct{}
 func (noRows) Record(broker.Row) error { return nil }
 
 func newApprovalRig(t *testing.T) *approvalRig {
+	return newApprovalRigWith(t, func(*appsDeps, *fakeAppsProjects) {})
+}
+
+// newApprovalRigWith is newApprovalRig with the config and the projects edited
+// before the engine starts.
+func newApprovalRigWith(t *testing.T, edit func(d *appsDeps, pj *fakeAppsProjects)) *approvalRig {
 	t.Helper()
 	d, pj, _ := appsTestDeps(t)
+	edit(&d, pj)
 	net, dir := statefulEgressDocker(t)
 	bin := filepath.Join(dir, "docker-steps")
 	script := `#!/bin/sh
@@ -188,5 +198,66 @@ func TestRunStopsBeforeABoxWhenSigningChanged(t *testing.T) {
 	}
 	if q, err := r.eng.Svc.Request(r.in.ID); err != nil || q.State != permission.Void {
 		t.Fatalf("record %+v, %v", q, err)
+	}
+}
+
+type scoperStub struct{ asked int }
+
+func (s *scoperStub) Scope(context.Context, broker.Creds, string, string, string) (broker.Creds, error) {
+	s.asked++
+	return broker.Creds{AccessKeyID: "limited", SecretAccessKey: "l", SessionToken: "lt", Expiration: time.Now().Add(15 * time.Minute),
+		Principal: "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnly_0123456789abcdef/someone"}, nil
+}
+
+// apps_scoped_sso, from the config to the credential a step's box gets on an SSO
+// connection: off, AWS is not asked; on, it is, and the approval says so after.
+func TestScopedSSOSettingReachesTheStep(t *testing.T) {
+	const start = "https://example.awsapps.com/start"
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			home := t.TempDir()
+			cache := filepath.Join(home, ".aws", "sso", "cache")
+			if err := os.MkdirAll(cache, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for path, text := range map[string]string{
+				filepath.Join(home, ".aws", "config"): "[profile p]\nsso_account_id = 123456789012\nsso_role_name = ReadOnly\nsso_start_url = " + start +
+					"\nsso_region = us-east-1\nregion = us-east-1\n",
+				filepath.Join(cache, fmt.Sprintf("%x.json", sha1.Sum([]byte(start)))): `{"accessToken":"x","expiresAt":"2999-01-01T00:00:00Z"}`,
+			} {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("AWS_CONFIG_FILE", filepath.Join(home, ".aws", "config"))
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, "none"))
+			r := newApprovalRigWith(t, func(d *appsDeps, pj *fakeAppsProjects) {
+				d.cfg.AppsScopedSSO = on
+				pj.conns[0].AWSBinding.RoleARN, pj.conns[0].AWSBinding.Mode = "", config.AWSModeSSODirect
+			})
+			sc := &scoperStub{}
+			r.b.SetScoper(sc)
+			r.b.SetGate(func(context.Context, broker.Creds, string, string, string) awsprobe.GateResult {
+				return awsprobe.GateResult{State: awsprobe.GateReadOnly,
+					RoleARN: "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_ReadOnly_0123456789abcdef"}
+			})
+			tok, ended := r.start()
+			w := r.ask(tok)
+			key, asked, says := `"id"`, 0, permission.NotNarrowed
+			if on {
+				key, asked, says = `"limited"`, 1, permission.PerTask
+			}
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), key) || sc.asked != asked {
+				t.Errorf("%d %s, AWS asked %d times", w.Code, w.Body, sc.asked)
+			}
+			if q, err := r.eng.Svc.Request(r.in.ID); err != nil || q.Power.Targets[0].NarrowedBy != says {
+				t.Errorf("record %+v, %v; want %s", q, err, says)
+			}
+			if err := os.WriteFile(filepath.Join(r.dir, "step.go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			<-ended
+		})
 	}
 }

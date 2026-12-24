@@ -15,7 +15,10 @@ package schedule
 //     the host's token cache and that record. Nothing is stored, so a sign-in
 //     that is fresh again clears it with no step of its own.
 //
-// Neither holds the scheduler's lock while it reads the host's AWS files
+// Beside them, SignInNow is the same question for a run a person starts now, and
+// SignedOut its answer for the card.
+//
+// None of them holds the scheduler's lock while it reads the host's AWS files
 // (the sign-in, the gate's live half) or calls the renew: it reads those
 // first or takes a snapshot under the lock, works outside, and writes the
 // record back.
@@ -191,6 +194,105 @@ func (s *Scheduler) SignInProblem(instanceID string) (Problem, bool) {
 	}
 	return s.problemOf(conns, states, slot, rec)
 }
+
+// ---- now ----
+
+// SignInNeeded is a Run now or Run trial that was not started because an AWS
+// connection the app uses is signed out.
+type SignInNeeded struct{ Problem }
+
+func (e *SignInNeeded) Error() string { return e.Text }
+
+// SignInNow is the sign-in a run started now would stop at, whatever the next
+// slot is: a connection the app uses that is signed out. A renewable sign-in is
+// renewed first, which asks AWS, so it is for a press and never for a read
+// (SignedOut). Problem.Slot is zero. A connection whose state cannot be told is
+// no problem here, as in the step's own check: the run says what is wrong.
+func (s *Scheduler) SignInNow(ctx context.Context, instanceID string) (Problem, bool) {
+	return s.signedOut(ctx, instanceID, true)
+}
+
+// SignedOut is SignInNow for the card, which reads it again and again: nothing
+// is renewed, and a renewable sign-in is signed out only when a press could not
+// renew that very token.
+func (s *Scheduler) SignedOut(ctx context.Context, instanceID string) (Problem, bool) {
+	return s.signedOut(ctx, instanceID, false)
+}
+
+func (s *Scheduler) signedOut(ctx context.Context, instanceID string, renew bool) (Problem, bool) {
+	if s.cfg.SignInConns == nil {
+		return Problem{}, false
+	}
+	in, err := s.cfg.Store.GetInstance(instanceID)
+	if err != nil {
+		return Problem{}, false
+	}
+	conns, err := s.cfg.SignInConns(in)
+	if err != nil {
+		return Problem{}, false // the run says it in its own words
+	}
+	now := s.cfg.Clock.Now()
+	renewed := map[string]bool{} // by source profile: whether this call's renew worked
+	until := map[string]time.Time{}
+	var out []config.AWSConnection
+	for _, c := range conns {
+		st := s.readSignIn(ctx, c, now)
+		gone := st.State == broker.SignInExpired || st.State == broker.SignInNever
+		if st.State == broker.SignInRenewable {
+			if ok, asked := renewed[c.SourceProfile]; asked {
+				gone = !ok
+			} else if renew && s.cfg.SignInRenew != nil {
+				ok = s.renewNow(ctx, in, c, st.Until)
+				renewed[c.SourceProfile], gone = ok, !ok
+			} else {
+				s.mu.Lock()
+				u, failed := s.renewFailed[c.SourceProfile]
+				s.mu.Unlock()
+				gone = failed && u.Equal(st.Until)
+			}
+		}
+		if gone {
+			out, until[c.Name] = append(out, c), st.Until
+		}
+	}
+	if len(out) == 0 {
+		return Problem{}, false
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Name < out[b].Name })
+	p := Problem{Fix: FixSSOLogin, SignInProfile: out[0].SourceProfile, Until: until[out[0].Name]}
+	names := make([]string, len(out))
+	for i, c := range out {
+		p.Connections, names[i] = append(p.Connections, c.Name), fmt.Sprintf("%q", c.Name)
+	}
+	p.Text = "Sign in to AWS for " + strings.Join(names, " and ") + ": this app cannot run without it"
+	return p, true
+}
+
+// renewNow renews the sign-in of c, whose token ended at until, and remembers a
+// renew that failed for that token. One that failed because another press or a
+// run used the token first left a new sign-in behind, which is as good.
+func (s *Scheduler) renewNow(ctx context.Context, in store.Instance, c config.AWSConnection, until time.Time) bool {
+	rctx, cancel := context.WithTimeout(ctx, renewTimeout)
+	err := s.cfg.SignInRenew(rctx, c)
+	cancel()
+	if err != nil {
+		log.Printf("apps: renewing the sign-in of connection %s for %s/%s: %v", c.Name, in.Project, in.App, err)
+		if ctx.Err() == nil && s.readSignIn(ctx, c, s.cfg.Clock.Now()).State == broker.SignedIn {
+			err = nil
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case err == nil:
+		delete(s.renewFailed, c.SourceProfile)
+	case ctx.Err() == nil: // a call that was given up says nothing about the token
+		s.renewFailed[c.SourceProfile] = until
+	}
+	return err == nil
+}
+
+// ---- ahead of a slot ----
 
 // CheckSignIns is one pass of the pre-check over every instance.
 func (s *Scheduler) CheckSignIns(ctx context.Context) {

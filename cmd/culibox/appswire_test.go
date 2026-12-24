@@ -286,11 +286,11 @@ func TestAppsEgressRunsTheStepCheck(t *testing.T) {
 // step is refused (need_unmet), never run without credentials fences.
 func TestAppsBrokerOnlyWithTheBroker(t *testing.T) {
 	pj := &fakeAppsProjects{projects: map[string]config.AgentConfig{}}
-	if appsBroker(nil, pj) != nil {
+	if appsBroker(nil, pj, false) != nil {
 		t.Fatal("a broker seam without a broker")
 	}
 	b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
-	if appsBroker(&brokerService{Hooks: broker.Hooks{B: b, StateRoot: t.TempDir()}}, pj) == nil {
+	if appsBroker(&brokerService{Hooks: broker.Hooks{B: b, StateRoot: t.TempDir()}}, pj, false) == nil {
 		t.Fatal("no broker seam with a running broker")
 	}
 }
