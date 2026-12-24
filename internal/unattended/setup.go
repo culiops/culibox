@@ -52,6 +52,7 @@ var (
 	ErrNoApps       = errors.New("no app uses this connection: turn on an app first")
 	ErrMoved        = errors.New("the connection now points at another account or region: turn this off, then set it up again")
 	ErrStopping     = errors.New("turning off is not finished: press Turn off again")
+	ErrWindowOpen   = errors.New("a write window is open in this account: wait until it ends, or end it, then turn this on")
 )
 
 // Why a step gets no role. They are wrapped with the reason in words.
@@ -102,6 +103,11 @@ type Deps struct {
 	// nobody is signed in.
 	Account func(ctx context.Context, c config.AWSConnection) (AccountReader, error)
 	Client  Client
+	// WindowOpen reports whether a session has, is getting or just had write
+	// credentials for the account: they were given without a look at what lets
+	// the apps in. A grant must ask TrustNeeded after it began to count here.
+	// nil = always open, so nothing can be turned on.
+	WindowOpen func(account string) bool
 	// Caller is who AWS says a session is; nil asks AWS.
 	Caller func(ctx context.Context, c config.AWSConnection, s Session) (string, error)
 	Audit  func(action, name, actor, detail string) error
@@ -134,6 +140,9 @@ func New(d Deps) *Setup {
 	}
 	if d.Enabled == nil {
 		d.Enabled = func() bool { return false }
+	}
+	if d.WindowOpen == nil {
+		d.WindowOpen = func(string) bool { return true }
 	}
 	if d.Caller == nil {
 		d.Caller = callerARN
@@ -714,6 +723,9 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	if err != nil {
 		return err
 	}
+	if s.d.WindowOpen(p.st.Account) {
+		return ErrWindowOpen
+	}
 	rep, f := s.check(ctx, p)
 	if !rep.OK {
 		return &NotReadyError{rep, "the check does not pass any more, so nothing was turned on"}
@@ -759,8 +771,16 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	if err := s.states.write(next); err != nil {
 		return undone(fmt.Errorf("nothing was turned on: %w", err))
 	}
-	if err := s.d.Resign(connection, actor, "the apps run without a sign-in"); err != nil {
-		return undone(errors.Join(fmt.Errorf("nothing was turned on: %w", err), s.states.write(before)))
+	// From here on TrustNeeded says yes, so a window that opens is a checked one.
+	// One that opened during the check may not be.
+	err = nil
+	if s.d.WindowOpen(before.Account) {
+		err = ErrWindowOpen
+	} else if err = s.d.Resign(connection, actor, "the apps run without a sign-in"); err != nil {
+		err = fmt.Errorf("nothing was turned on: %w", err)
+	}
+	if err != nil {
+		return undone(errors.Join(err, s.states.write(before)))
 	}
 	next.Phase, next.Before = PhaseOn, nil
 	if err := s.states.write(next); err != nil {
@@ -1026,8 +1046,9 @@ func (s *Setup) Signs(connection string) bool {
 }
 
 // TrustNeeded reports whether a write window in the account must leave the apps'
-// trust alone. It errs on yes: a state that cannot be read may be of any
-// account.
+// trust alone. The setting does not matter: switched off, the apps stop, but
+// what lets them in is still in AWS. It errs on yes: a state that cannot be read
+// may be of any account.
 func (s *Setup) TrustNeeded(account string) bool {
 	list, damaged, err := s.states.load()
 	if err != nil || len(damaged) > 0 {

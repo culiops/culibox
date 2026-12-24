@@ -274,22 +274,23 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 const (
 	guardrailPolicy = "agentbox-write-guardrail"
 	boundaryPolicy  = "agentbox-workload-boundary"
-	agentRoleFile   = "the current agent-role file (docs/aws/agent-role)"
+	applyAgentRole  = "Run terraform apply in docs/aws/agent-role with its current files, then press Check again. The file on this page does not change that."
 )
 
 // checkWindows asks whether a write window of any connection of this account,
-// or a workload one of them made, could change what lets the apps in. A role
-// that carries the workload boundary counts also when no connection has
-// allow_iam any more: a window may still change that workload's code.
+// or a workload one of them made, could change what lets the apps in. It judges
+// a write role as a grant does (broker.CheckAppTrust), or stricter: a role that
+// passes here gets its windows. A role that carries the workload boundary counts
+// also when no connection has allow_iam any more: a window may still change that
+// workload's code, and no grant looks at it.
 func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 	type writer struct {
-		arn, conn string
-		allowIAM  bool
-		policies  []awsprobe.RolePolicy
-		err       error
+		arn, conn     string
+		allowIAM, own bool // own: the file on the page puts a policy on it
+		policies      []awsprobe.RolePolicy
+		err           error
 	}
 	var writers []writer
-	allowIAM := false
 	for _, c := range e.conns {
 		if c.Elevate == nil || awsscope.AccountOf(c.Elevate.RoleARN) != e.st.Account || awsscope.PartitionOf(c.Elevate.RoleARN) != e.st.Partition {
 			continue
@@ -298,39 +299,53 @@ func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 		if c.Name == "" {
 			conn = "a project with its own AWS settings"
 		}
-		allowIAM = allowIAM || c.Elevate.AllowIAM
-		if i := slices.IndexFunc(writers, func(w writer) bool { return w.arn == c.Elevate.RoleARN }); i >= 0 {
-			writers[i].allowIAM = writers[i].allowIAM || c.Elevate.AllowIAM
-		} else {
-			writers = append(writers, writer{arn: c.Elevate.RoleARN, conn: conn, allowIAM: c.Elevate.AllowIAM})
+		i := slices.IndexFunc(writers, func(w writer) bool { return w.arn == c.Elevate.RoleARN })
+		if i < 0 {
+			i, writers = len(writers), append(writers, writer{arn: c.Elevate.RoleARN, conn: conn})
 		}
+		writers[i].allowIAM = writers[i].allowIAM || c.Elevate.AllowIAM
+		writers[i].own = writers[i].own || c.Name == e.st.Connection
 	}
 	each(len(writers), func(i int) {
 		writers[i].policies, writers[i].err = r.RolePolicies(ctx, tfRoleName(writers[i].arn))
 	})
 
 	base := "arn:" + e.st.Partition + ":iam::" + e.st.Account + ":policy/"
-	boundaries := map[string]bool{base + boundaryPolicy: false} // the value: it has to exist
+	// For each boundary, the lists of policies of which it has to keep one
+	// attached. A boundary that is required has to exist; of the others only one
+	// that somebody carries counts.
+	keep, required := map[string][][]string{base + boundaryPolicy: nil}, map[string]bool{}
 	var goods [][]string
 	for _, w := range writers {
 		if NotFound(w.err) {
-			return failed(StepWindows, "%s names the write role %s, which AWS does not have. Create it with %s, or take it off the connection.", capital(w.conn), w.arn, agentRoleFile)
+			return failed(StepWindows, "%s names the write role %s, which AWS does not have. Take it off the connection, or create it with docs/aws/agent-role.", capital(w.conn), w.arn)
 		} else if w.err != nil {
 			return unread(ctx, StepWindows, "the policies of the write role "+w.arn, w.err)
 		}
 		good, _, _ := TrustPolicies(w.policies, e.st.Partition, e.st.Account)
 		if len(good) == 0 {
-			return failed(StepWindows, "A write window through %s can still change this: its write role %s has no policy that forbids it. Apply this file again if it is this connection's role, else %s for that connection.", w.conn, w.arn, agentRoleFile)
+			fix := applyAgentRole
+			if w.own && !w.allowIAM {
+				fix = applyFile
+			}
+			return failed(StepWindows, "A write window through %s can still change this: its write role %s has no policy that forbids it. %s", w.conn, w.arn, fix)
 		}
 		goods = append(goods, good)
-		docs := make([]string, len(w.policies))
-		for i, p := range w.policies {
-			docs[i] = p.Doc
+		limited := false
+		for _, p := range w.policies {
+			arn, ok := awsprobe.BoundaryRequiredARN([]string{p.Doc})
+			if !ok {
+				continue
+			}
+			keep[arn] = slices.Clip(keep[arn]) // seen, if nothing more
+			// The policy that limits new roles has to be one that keeps itself
+			// attached, and the boundary has to keep that same one.
+			if w.allowIAM && slices.Contains(good, p.ARN) {
+				keep[arn], required[arn], limited = append(keep[arn], []string{p.ARN}), true, true
+			}
 		}
-		if arn, ok := awsprobe.BoundaryRequiredARN(docs); ok {
-			boundaries[arn] = boundaries[arn] || w.allowIAM
-		} else if w.allowIAM {
-			return failed(StepWindows, "%s lets agents change IAM, but its write role %s does not limit the roles they make. Apply %s.", capital(w.conn), w.arn, agentRoleFile)
+		if w.allowIAM && !limited {
+			return failed(StepWindows, "%s lets agents change IAM, but no policy that stays on its write role %s limits the roles they make. %s", capital(w.conn), w.arn, applyAgentRole)
 		}
 	}
 	if len(goods) == 0 {
@@ -338,25 +353,25 @@ func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 		// has to keep the guardrail, the one policy it names.
 		goods = [][]string{{base + guardrailPolicy}}
 	}
-	for _, arn := range sortedKeys(boundaries) {
-		used, err := r.Bounded(ctx, arn)
-		if NotFound(err) && !boundaries[arn] {
-			continue
-		} else if NotFound(err) {
-			return failed(StepWindows, "Agents may change IAM in this account, but the policy %s, which limits the roles they make, does not exist. Apply %s.", arn, agentRoleFile)
-		} else if err != nil {
-			return unread(ctx, StepWindows, "who has the boundary "+arn, err)
-		}
-		if !used && !allowIAM {
-			continue
+	for _, arn := range sortedKeys(keep) {
+		if !required[arn] {
+			used, err := r.Bounded(ctx, arn)
+			if err != nil && !NotFound(err) {
+				return unread(ctx, StepWindows, "who has the boundary "+arn, err)
+			}
+			if !used {
+				continue
+			}
 		}
 		doc, err := r.ManagedPolicyDoc(ctx, arn)
-		if err != nil {
+		if NotFound(err) {
+			return failed(StepWindows, "Agents may change IAM in this account, but the policy %s, which limits the roles they make, does not exist. %s", arn, applyAgentRole)
+		} else if err != nil {
 			return unread(ctx, StepWindows, "the policy "+arn, err)
 		}
-		for _, good := range goods {
+		for _, good := range slices.Concat(goods, keep[arn]) {
 			if missing, err := BoundaryKept(awsprobe.RolePolicy{ARN: arn, Doc: doc}, good, e.st.Partition, e.st.Account); err != nil || len(missing) > 0 {
-				return failed(StepWindows, "Roles that agents made in this account can still change this: the policy %s is an older one. Apply %s.", arn, agentRoleFile)
+				return failed(StepWindows, "Roles that agents made in this account can still change this: the policy %s or the guardrail is an older one. %s", arn, applyAgentRole)
 			}
 		}
 	}
