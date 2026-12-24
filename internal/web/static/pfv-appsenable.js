@@ -12,13 +12,13 @@
 // missing, the founder's SSO line, at most two fields (a connection to pick, the app's settings), the A4 box of each full-access
 // connection, and one confirm. Every pick or tick asks the preview again; the confirm is off until the answer for what is picked and ticked
 // now is on screen, and posts that answer's needs_hash with exactly those picks and ticks (appsenable.js). A refusal's words are drawn as text
-// in the dialog. Done: the dialog closes and the Apps block is read again (pfappReload), so the card shows the trial state the server gives.
+// in the dialog. Done: the dialog closes and the Apps block is read again (pfappAgain), so the card shows the trial state the server gives.
 //
 // A modal of its own (not a panel in the card): the cards are drawn again on every poll and POST, which would take the keyboard out of a
 // field or box mid-choice; and askDialog closes on its OK, so it cannot hold a summary that changes under a tick.
 //
 // Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*) and appsmodel.js are read bare; so are, at call
-// time, pfv-apps.js's pfappRegisterHook, pfappReload and pfappCatalog, profilepage.js's pfvOnPage and pfvLeaveGuard, pfv-new.js's pfvNew,
+// time, pfv-apps.js's pfappRegisterHook, pfappAgain, pfappLate and pfappCatalog, profilepage.js's pfvOnPage and pfvLeaveGuard, pfv-new.js's pfvNew,
 // shell.js's openSettings and app.js's api, profiles and awscEntries.
 
 const PFAPPEN_ID = "app-enable-modal";
@@ -46,10 +46,19 @@ function pfappenErr(e, what) {
   return what + (msg ? ": " + msg : "");
 }
 
+// pfappenOut: a press is out: the dialog is held open until the server has answered, because the answer is shown here.
+const pfappenOut = () => !!(pfappenRe ? pfappenRe.st.posting : pfappenSt && pfappenSt.posting);
+
+// pfappenAgain: the cards behind the dialog are read again, when they are still the ones on screen (pfv-apps.js).
+const pfappenAgain = (project) => { if (typeof pfappAgain === "function") pfappAgain(project); };
+
 // pfappenWire: once per page: closing the dialog (Esc, ✕, Cancel, the backdrop, done) ends its state; the confirm button confirms.
 function pfappenWire(d) {
   if (d.__pfappenWired) return;
   d.__pfappenWired = true;
+  d.addEventListener("cancel", (e) => { if (pfappenOut()) e.preventDefault(); });
+  // Before shell.js's own listener, which closes a dialog on a click beside it.
+  d.addEventListener("click", (e) => { if (e.target === d && pfappenOut()) e.stopImmediatePropagation(); }, true);
   d.addEventListener("close", () => { pfappenSt = null; pfappenRe = null; });
   const go = document.getElementById("appen-go");
   if (go) go.onclick = () => (pfappenRe ? pfappenRenew() : pfappenGo());
@@ -118,19 +127,23 @@ async function pfappenGo() {
     reply = await api(pfappenPath(st.project, st.app, st.mode === "reconfirm" ? "reconfirm" : "enable"), pfappenPost(body));
   } catch (e) {
     st.posting = false;
-    if (pfappenSt !== st) return;
     st.err = pfappenErr(e, st.mode === "reconfirm" ? "The app could not be confirmed" : "The app could not be turned on");
+    if (pfappenSt !== st) {
+      // Closed by a way that cannot be held back (a browser takes a second Esc): the refusal is not dropped, it shows on the card.
+      if (typeof pfappLate === "function") pfappLate(st.project, st.app, st.err);
+      return;
+    }
     // What it asks for changed under the dialog, or a connection is still to be chosen: read it again; the words stay with the new summary.
     // The same when how it signs in could not be read: it may be readable now.
     if (e && ["needs_changed", "needs_pick", "signing_unknown"].includes(e.code)) pfappenPreview();
     else pfappenPaint();
     // The app is not in the state this dialog was opened on (turned on in another tab, or gone): the cards behind it are read again.
-    if (e && e.status && typeof pfappReload === "function") pfappReload(st.project);
+    if (e && e.status) pfappenAgain(st.project);
     return;
   }
   st.posting = false;
   if (st.mode === "enable" && typeof pfappTurnedOn === "function") pfappTurnedOn(st, reply);
-  else if (typeof pfappReload === "function") pfappReload(st.project);
+  else pfappenAgain(st.project);
   if (pfappenSt === st) {
     const d = document.getElementById(PFAPPEN_ID);
     if (d && d.open) d.close();
@@ -139,7 +152,8 @@ async function pfappenGo() {
 
 // --- renew -----------------------------------------------------------------------------------------------------------------------------------
 
-// pfappenOpenRenew: the renew dialog of the card it was pressed on; done runs once the approval is renewed (the run page reads its card again).
+// pfappenOpenRenew: the renew dialog of the card it was pressed on; done runs once the server has answered (the run page reads its card
+// again), also when it refused.
 function pfappenOpenRenew(card, done) {
   if (typeof document === "undefined" || typeof api !== "function") return false;
   const d = document.getElementById(PFAPPEN_ID);
@@ -167,11 +181,14 @@ async function pfappenRenew() {
   } catch (e) {
     const card = await api("/api/projects/" + encodeURIComponent(project) + "/apps/" + encodeURIComponent(app), { credentials: "same-origin" }).then((r) => (r && r.app) || null, () => null);
     re.st = appsRenewAgain(re.st, card, pfappenErr(e, "The approval could not be renewed"));
-    if (typeof pfappReload === "function") pfappReload(project);
+    pfappenAgain(project);
+    if (typeof re.done === "function") re.done();
     if (pfappenRe === re) pfappenPaint();
+    else if (re.st.err && typeof pfappLate === "function") pfappLate(project, app, re.st.err);
     return;
   }
-  if (typeof pfappReload === "function") pfappReload(project);
+  re.st.posting = false;
+  pfappenAgain(project);
   if (typeof re.done === "function") re.done();
   if (pfappenRe === re) {
     const d = document.getElementById(PFAPPEN_ID);
@@ -314,6 +331,11 @@ function pfappenFrame(o) {
     if (o.why) go.setAttribute("title", o.why);
     else go.removeAttribute("title");
   }
+  // Closing is held back while a press is out (pfappenOut).
+  for (const id of ["appen-x", "appen-cancel"]) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = o.busy;
+  }
   const host = document.getElementById("appen-body");
   if (!host) return;
   const at = document.activeElement;
@@ -330,6 +352,11 @@ function pfappenPaintRenew(re) {
   const kids = [];
   if (typeof pfappSeeBox === "function") kids.push(pfappSeeBox(v.see));
   kids.push(pfappenTerm(v.term, (t) => appsRenewTerm(re.st, t), re.st.posting));
+  if (v.said) {
+    const p = pfappenMk("p", "appen-said t-sm", v.said);
+    p.setAttribute("role", "status");
+    kids.push(p);
+  }
   if (v.err) kids.push(pfappenErrNode(v.err));
   pfappenFrame({ title: v.title, label: v.confirmLabel, ok: v.ready, busy: re.st.posting, why: "", kids });
 }

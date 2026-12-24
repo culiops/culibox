@@ -275,15 +275,24 @@ function appsRenewNew(card, o) {
   const n = appsApprovalNotice(card, o);
   if (!n || !n.button || n.button.off) return null;
   const a = appsApproval(card);
-  return { project: appsStr(card.project), app: appsStr(card.app), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest, term: APPS_TERMS[0].value, posting: false, err: "", gone: false };
+  return {
+    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest,
+    term: APPS_TERMS[0].value, posting: false, err: "", said: "", gone: false,
+  };
 }
 
 // appsRenewAgain: the renewal was refused with `msg`, and this is the card as it is now: the dialog shows its list, and keeps the choice and the
-// words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing.
+// words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing. A card with another
+// approval in force was renewed after all (the answer was lost on the way, or another page did it): that is said instead.
 function appsRenewAgain(st, card, msg, o) {
   st.posting = false;
   st.err = appsStr(msg);
   if (!card) return st;
+  const a = appsApproval(card);
+  if (a && a.state === "approved" && st.id !== "" && appsStr(a.id) !== "" && a.id !== st.id) {
+    const until = appsUntil(a);
+    return Object.assign(st, { said: "The approval is renewed" + (until ? ", " + until : "") + ".", err: "", gone: true });
+  }
   const now = appsRenewNew(card, o);
   if (now) return Object.assign(now, { term: st.term, err: st.err });
   st.gone = true;
@@ -295,7 +304,7 @@ function appsRenewTerm(st, term) {
 }
 
 function appsRenewView(st) {
-  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: st.posting ? "Renewing…" : "Renew", ready: !st.posting && !st.gone, err: st.err };
+  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: st.posting ? "Renewing…" : "Renew", ready: !st.posting && !st.gone, err: st.err, said: st.said };
 }
 
 // appsRenewBody: what POST …/renew is sent.
@@ -317,6 +326,13 @@ function appsApproveSentence(card, now) {
   const at = new Date(now + appsHostOffset([trial.ended, trial.created, sch.next], now));
   const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + APPS_TERM_DAYS));
   return lead + " until " + appsHostDay(end.toISOString()) + ".";
+}
+
+// appsApproveSee: what stands behind See where a trial is approved: the press approves exactly this list. null when the card has none.
+function appsApproveSee(card) {
+  const a = appsApproval(card);
+  const see = a ? appsSeeList(a) : null;
+  return see && see.groups.length ? see : null;
 }
 
 // appsHostOffset: the host's offset from UTC in ms, off the first of these times that carries one; none: the browser's own.
@@ -375,6 +391,11 @@ function appsWaitDone(w, profile, here) {
 
 function appsWaitCancel(w) {
   if (w) w.over = true;
+}
+
+// appsWaitMissed: the sign-in is done, and nothing started by itself: the page was elsewhere. The card says what to press.
+function appsWaitMissed(w) {
+  return w.op === "trial" ? "The trial did not start: press Run trial." : "The run did not start: press Run now.";
 }
 
 // appsPower: the card's Turn off (Stop, on a card with an approval) / Turn on (POST …/disable, or F3's Turn on dialog). An instance that is off is turned on again from its
@@ -467,8 +488,9 @@ function appsCardModel(card, o) {
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
   const approval = appsApproval(c);
   const notice = appsApprovalNotice(c, x);
-  // Only what it may read now: not after the end, and not before an approval that starts later.
-  const mayRead = approval && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
+  // Only what it may read now: not after the end, not before an approval that starts later, and not while it waits for a confirm.
+  const waits = appsStr(c.paused) === "need_reconfirm" || appsObjs(c.problems).some((p) => (APPS_FIX[appsStr(p.fix)] || {}).id === "confirm");
+  const mayRead = approval && !waits && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
   if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   if (notice) lines.push(notice);
   const actions = hasProblem || readOnly ? [] : appsActions(c);
@@ -594,8 +616,8 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody,
-    appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel,
+    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
+    appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel, appsWaitMissed,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };
 }

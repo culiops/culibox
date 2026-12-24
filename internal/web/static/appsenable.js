@@ -26,6 +26,8 @@ const APPS_EN_KEEPS_NOTE = "It continues where it stopped: its data and history 
 const APPS_EN_AGAIN_NOTE = "It continues where it stopped: its data and history are kept. It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_RUNS_NOTE = "The trial runs once now. Nothing runs on its schedule until you approve what it did.";
 const APPS_EN_AGAIN_RUNS_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_RUNS_NOTE;
+const APPS_EN_TICK_NOTE = "It starts with a trial, and a trial needs that tick first. Nothing runs on its schedule until you run a trial and approve what it did.";
+const APPS_EN_AGAIN_TICK_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_TICK_NOTE;
 const APPS_EN_NO_TRIAL = "It is on, but its trial did not start";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
@@ -146,8 +148,12 @@ const appsEnDated = (r) => !!r && typeof r.power_digest === "string";
 // appsEnKeeps: an app that was turned off comes back with its approval, so there is no trial to run.
 const appsEnKeeps = (r) => r.existing === true && r.enabled !== true && r.keeps_approval === true;
 
+// appsEnUnticked: a full-access box is on screen and not ticked. The steps that use that connection are refused then, so a trial could only
+// fail, and it would cost one of the day's runs.
+const appsEnUnticked = (st, r) => Object.keys(appsEnFps(r)).some((c) => !Object.prototype.hasOwnProperty.call(st.acked, c));
+
 // appsEnRunsTrial: the press turns the app on and runs its trial.
-const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDated(r) && !appsEnKeeps(r);
+const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDated(r) && !appsEnKeeps(r) && !appsEnUnticked(st, r);
 
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
@@ -273,7 +279,7 @@ function appsEnView(st) {
   if (appsEnRunsTrial(st, r)) {
     v.confirmLabel = "Turn on and run a trial";
     v.note = again ? APPS_EN_AGAIN_RUNS_NOTE : APPS_EN_RUNS_NOTE;
-  }
+  } else if (enable && appsEnDated(r) && !appsEnKeeps(r)) v.note = again ? APPS_EN_AGAIN_TICK_NOTE : APPS_EN_TICK_NOTE;
   // The answer can take a while (an AWS sign-in is renewed first): the button itself says that the press was taken.
   if (st.posting) v.confirmLabel = enable ? "Turning on…" : "Confirming…";
   const shown = [];

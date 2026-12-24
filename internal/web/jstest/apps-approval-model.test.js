@@ -455,6 +455,39 @@ test("refused again for the sign-in that was just done: it does not open by itse
 
 // ---- the page ---------------------------------------------------------------------------------------------------------------------------
 
+test("a sign-in that ends while the page is elsewhere: the wait says that nothing started, and what to press", () => {
+  assert.strictEqual(M.appsWaitMissed(wait()), "The run did not start: press Run now.");
+  assert.strictEqual(M.appsWaitMissed(wait({ op: "trial" })), "The trial did not start: press Run trial.");
+});
+
+test("a paused app that waits for a confirm reads nothing until then, so it has no line of what it may read", () => {
+  const p = card({ state: "paused", state_text: DRIFT.text, paused: "need_reconfirm", problems: [DRIFT] });
+  assert.strictEqual(line(model(p), "approval"), null);
+  assert.strictEqual(model(p).see, null);
+  assert.strictEqual(line(model(Object.assign({}, p, { problems: [] })), "approval"), null, "the pause says it, with or without a problem");
+  // Paused for another reason: what it was allowed still stands.
+  assert.ok(line(model(card({ state: "paused", paused: "failing" })), "approval"));
+});
+
+test("Approve can show what it allows, before it is approved; nothing to show without an approval", () => {
+  const see = M.appsApproveSee(card({ state: "waiting_approval", approval: approval({ state: "trial", ends: "", approved_at: "", approved_where: "" }) }));
+  assert.deepStrictEqual(see.groups[0].items, ACTIONS);
+  assert.strictEqual(see.approved, "");
+  assert.strictEqual(M.appsApproveSee(card({ approval: null })), null);
+  assert.strictEqual(M.appsApproveSee(card({ approval: approval({ targets: [], hosts: [], paid: [] }) })), null);
+});
+
+test("Renew whose answer was lost: a new approval on the card is told as renewed, not as a refusal", () => {
+  const old = ended({ approval: approval({ id: "a1", state: "ended", renew: true, ends: ENDED_AT }) });
+  const st = M.appsRenewNew(old, { now: NOW });
+  const again = M.appsRenewAgain(st, card({ approval: approval({ id: "a2" }) }), "The approval could not be renewed: network", { now: NOW });
+  const v = M.appsRenewView(again);
+  assert.deepStrictEqual([v.said, v.err, v.ready], ["The approval is renewed, until 24 Mar 2027.", "", false]);
+  // The same approval still there: the words of the failure stay.
+  const same = M.appsRenewAgain(M.appsRenewNew(old, { now: NOW }), old, "The approval could not be renewed: network", { now: NOW });
+  assert.deepStrictEqual([M.appsRenewView(same).said, M.appsRenewView(same).err], ["", "The approval could not be renewed: network"]);
+});
+
 test("the names are page globals, with no require", () => {
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(__dirname, "../static/appsmodel.js"), "utf8")).runInContext(ctx);
