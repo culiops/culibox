@@ -239,7 +239,8 @@ func appsWiring(d appsDeps) appsParts {
 		return out, err
 	}
 	var p appsParts
-	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: d.unattended.signer(project), Now: d.now}
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: d.unattended.signer(project),
+		AppRole: d.unattended.role, Now: d.now}
 	if d.layer != nil {
 		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
 	}
@@ -297,7 +298,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.
 		SignInLead:  d.cfg.AppsSignInLead(),
-		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects)),
+		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects), st.LatestRequest),
 		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
 			return broker.RenewSSO(ctx, c.SourceProfile)
 		},
@@ -306,9 +307,12 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 
 // appsSignInConns returns the AWS connections an instance's next run uses: the
 // ones its confirmed choices bind (needs.ResolveConfirmedAcked, as the runner
-// resolves them), read from the live project and its live connections. A
-// project that is gone is apps.ErrNoProject.
-func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error)) func(store.Instance) ([]config.AWSConnection, error) {
+// resolves them), read from the live project and its live connections, but not
+// those its approval (latest) opens with the app's own role: a sign-in changes
+// nothing for them, whether that works now or not. A project that is gone is
+// apps.ErrNoProject.
+func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error),
+	latest func(instanceID string) (permission.Request, error)) func(store.Instance) ([]config.AWSConnection, error) {
 	return func(in store.Instance) ([]config.AWSConnection, error) {
 		m, err := apps.ConfirmedManifest(in)
 		if err != nil {
@@ -326,9 +330,13 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 		if err != nil {
 			return nil, err
 		}
+		var record *permission.Power // one that cannot be read leaves nothing out
+		if r, err := latest(in.ID); err == nil {
+			record = &r.Power
+		}
 		var out []config.AWSConnection
 		for _, st := range res.Sources {
-			if !st.On || !st.AWS {
+			if !st.On || !st.AWS || apps.SignsAsOwnRole(record, st.Connection) {
 				continue
 			}
 			if c, ok := config.AWSConnByName(all, st.Connection); ok && !slices.ContainsFunc(out, func(o config.AWSConnection) bool { return o.Name == c.Name }) {

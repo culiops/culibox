@@ -26,6 +26,7 @@ import (
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/ssologin"
+	"github.com/culiops/culibox/internal/unattended"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -187,7 +188,8 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 		log.Printf("broker: wrote %d terminal audit row(s) for write windows open at the last shutdown", n)
 	}
 	// The same minter and simulator back the credentials screen's base-role
-	// check, so a check is the mint and probe a spawn makes.
+	// check, so a check is the mint and probe a spawn makes. Only an app's step may
+	// have a credential of its own role, so only the broker's minter knows that way.
 	var stsMinter broker.Minter = broker.STSMinter{}
 	var simulator awsprobe.Simulator = awsprobe.IAMSimulator{}
 	tokens := &tokenSet{}
@@ -199,7 +201,7 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 			return broker.SessionView{}, false
 		}
 		return brokerSessionView(s, defined), true
-	}, stsMinter, audit)
+	}, unattendedMinter{Base: stsMinter, Keys: unattended.NewKeys(dataDir)}, audit)
 	brk.SetSimulator(simulator)
 	brk.SetGate(broker.IAMGate)
 	// Always there: apps_scoped_sso says whether an app's connection may be limited
