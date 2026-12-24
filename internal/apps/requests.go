@@ -436,26 +436,13 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 	if err != nil {
 		return err
 	}
-	switch in.Paused {
-	case "":
-	case PausedNeedReconfirm:
-		return ErrApproveReconfirm
-	default:
-		return ErrPaused
-	}
-	if !in.Enabled {
-		return ErrNoInstance
-	}
 	old, err := s.latest(in.ID)
 	if err != nil {
 		return err
 	}
 	now := s.cfg.Now()
-	switch {
-	case damaged(old) || old == nil || (old.State != permission.Approved && !isClosed(old)):
-		return permission.ErrNotApproved
-	case old.State == permission.Approved && !old.RenewDue(now):
-		return ErrRenewEarly
+	if err := renewable(in, old, now); err != nil {
+		return err
 	}
 	running, err := s.cfg.Store.RunningRuns()
 	if err != nil {
@@ -493,6 +480,35 @@ func (s *Service) Renew(project, app string, shown Shown, term permission.Term, 
 		return ErrRunning
 	}
 	return err
+}
+
+// renewable is why the app, or its record, has nothing to renew now.
+func renewable(in store.Instance, old *permission.Request, now time.Time) error {
+	switch {
+	case in.Paused == PausedNeedReconfirm:
+		return ErrApproveReconfirm
+	case in.Paused != "":
+		return ErrPaused
+	case !in.Enabled:
+		return ErrNoInstance
+	case damaged(old) || old == nil || (old.State != permission.Approved && !isClosed(old)):
+		return permission.ErrNotApproved
+	case old.State == permission.Approved && !old.RenewDue(now):
+		return ErrRenewEarly
+	}
+	return nil
+}
+
+// RenewOffered says whether Renew would take a press on the card of in, with lv
+// read for it. It leaves out a run that is going (ErrRunning), which ends by
+// itself.
+func RenewOffered(in store.Instance, lv Live) bool {
+	old := lv.Request
+	if renewable(in, old, lv.Now) != nil || !approvedNow(in) || !sameTrial(in, old) || !sameText(lv.Hash, in.NeedsHash) || !lv.PowerKnown {
+		return false
+	}
+	ok, _ := covers(old, lv.Power)
+	return ok
 }
 
 // LostLimit is a connection that the app's record says AWS limits to the app's
