@@ -78,6 +78,8 @@ const FIXED_WORDS = new Set([
   ". Those projects keep it ticked and show \"Not installed yet.\" until you install it again.",
   // A server's gone tool, in the words of the server side's left-out line ("your Library").
   " is no longer in your Library.",
+  // #485: the line of a skill the agent cannot take, in the words the server side's own line has (the design's section 4).
+  "this agent cannot take Library skills",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
