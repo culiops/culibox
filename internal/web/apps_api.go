@@ -12,9 +12,9 @@ package web
 //     POST is browserOnly (cookie + strict same origin) and a refusal is
 //     audited (app_refused, throttled), because each is a power confirm (§11).
 //   - A confirm is bound to what was shown: enable and reconfirm post the
-//     needs hash of the preview with the same full-access ticks, approve
-//     posts the trial run and the hash the card showed, delete posts the
-//     facts token, the limit raise posts the amount shown.
+//     needs hash and the power digest of the preview with the same full-access
+//     ticks, approve and renew post those the card showed (apps_approval.go),
+//     delete posts the facts token, the limit raise posts the amount shown.
 //   - A run, step or app named in the URL must belong to the project's
 //     instance; another project's run is "no such run".
 //   - Every file read from an instance or run folder goes through an os.Root
@@ -51,6 +51,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/datacompat"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 const (
@@ -59,6 +60,9 @@ const (
 	appsReadOnlyMsg    = "apps are read from the web UI"
 	appsFailedMsg      = "the app could not be changed; the CuliBox log has the reason"
 	appsNoRunMsg       = "no such run of this app"
+	// appsOffNotRecordedMsg is beside the card of an app that was turned off
+	// with no audit row.
+	appsOffNotRecordedMsg = "The app is off. CuliBox could not write this to the audit log: check the disk."
 	// AppsVMOffText is the card's line for a box VM the person stopped by
 	// hand (founder F5).
 	AppsVMOffText = "Box VM is off: scheduled runs are skipped"
@@ -288,6 +292,7 @@ var appsPostOps = map[string]string{
 	"run":       "Run now",
 	"trial":     "Run trial",
 	"approve":   "approve the trial",
+	"renew":     "renew the approval",
 	"ceiling":   "raise the monthly limit",
 	"schedule":  "change the run time",
 	"delete":    "delete with its data",
@@ -476,10 +481,15 @@ func (e *AppsEngine) refusal(r *http.Request, rt appsRoute, what string) {
 // acknowledgement it was ticked for (the preview's ack_fp); a tick counts only
 // for the connection's current one (apps tickedAcks).
 type appsConfirmReq struct {
-	Picks     map[string]string `json:"picks"`
-	Acked     map[string]string `json:"acked"`
-	Params    map[string]any    `json:"params"`
-	NeedsHash string            `json:"needs_hash"`
+	Picks       map[string]string `json:"picks"`
+	Acked       map[string]string `json:"acked"`
+	Params      map[string]any    `json:"params"`
+	NeedsHash   string            `json:"needs_hash"`
+	PowerDigest string            `json:"power_digest"`
+}
+
+func (r appsConfirmReq) shown() apps.Shown {
+	return apps.Shown{NeedsHash: r.NeedsHash, PowerDigest: r.PowerDigest}
 }
 
 // decodeAppsBody decodes one JSON object of at most appsBodyMax bytes with no
@@ -520,25 +530,42 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		if !decodeAppsBody(w, r, &req) {
 			return
 		}
-		res, err := svc.PreviewAcked(rt.project, rt.app, req.Picks, req.Acked)
-		if err != nil {
+		// A power that cannot be read now has no digest, and the list still says
+		// what is in the way; the confirm is then refused with those words.
+		res, pw, err := svc.PreviewPower(rt.project, rt.app, req.Picks, req.Acked)
+		digest := ""
+		switch {
+		case err == nil:
+			digest = pw.Digest()
+		case res == nil || !errors.Is(err, apps.ErrPowerUnknown):
 			writeAppsErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, e.previewView(r.Context(), rt, res))
+		v := e.previewView(r.Context(), rt, res)
+		v.PowerDigest = digest
+		if v.Existing && digest != "" {
+			if v.KeepsApproval, err = svc.KeepsApproval(rt.project, rt.app, req.Picks, req.Acked); err != nil {
+				writeAppsErr(w, err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, v)
 		return
-	case "enable", "reconfirm":
+	case "enable":
+		e.enable(w, r, rt)
+		return
+	case "approve":
+		e.approve(w, r, rt)
+		return
+	case "renew":
+		e.renew(w, r, rt)
+		return
+	case "reconfirm":
 		var req appsConfirmReq
 		if !decodeAppsBody(w, r, &req) {
 			return
 		}
-		var err error
-		if rt.op == "enable" {
-			_, err = svc.EnableAcked(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.NeedsHash, appsActor)
-		} else {
-			err = svc.ReconfirmAcked(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.NeedsHash, appsActor)
-		}
-		if err != nil {
+		if err := svc.ReconfirmShown(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.shown(), appsActor); err != nil {
 			writeAppsErr(w, err)
 			return
 		}
@@ -546,7 +573,13 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		if !decodeAppsBody(w, r, &struct{}{}) {
 			return
 		}
-		if err := svc.Disable(rt.project, rt.app, appsActor); err != nil {
+		err := svc.Disable(rt.project, rt.app, appsActor)
+		if errors.Is(err, apps.ErrOffNotRecorded) {
+			log.Printf("apps: %s/%s: %v", rt.project, rt.app, err)
+			e.writeCardWith(w, r, rt, http.StatusOK, map[string]any{"warning": appsOffNotRecordedMsg})
+			return
+		}
+		if err != nil {
 			writeAppsErr(w, err)
 			return
 		}
@@ -574,22 +607,6 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		}
 		e.writeCard(w, r, rt, http.StatusAccepted)
 		return
-	case "approve":
-		var req struct {
-			Run       string `json:"run"`
-			NeedsHash string `json:"needs_hash"`
-		}
-		if !decodeAppsBody(w, r, &req) {
-			return
-		}
-		if !appRunRe.MatchString(req.Run) {
-			writeAppsErr(w, apps.ErrNotTrialRun)
-			return
-		}
-		if err := svc.Approve(rt.project, rt.app, req.Run, req.NeedsHash, appsActor); err != nil {
-			writeAppsErr(w, err)
-			return
-		}
 	case "ceiling":
 		var req struct {
 			Month string  `json:"month"`
@@ -647,28 +664,48 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 
 // writeCard answers a POST with the app's card as it is now.
 func (e *AppsEngine) writeCard(w http.ResponseWriter, r *http.Request, rt appsRoute, status int) {
+	e.writeCardWith(w, r, rt, status, map[string]any{})
+}
+
+// writeCardWith is writeCard with more beside the card.
+func (e *AppsEngine) writeCardWith(w http.ResponseWriter, r *http.Request, rt appsRoute, status int, more map[string]any) {
 	in, err := e.instance(rt)
 	if err != nil {
 		writeAppsErr(w, err)
 		return
 	}
 	p, perr := e.project(rt.project)
-	writeJSON(w, status, map[string]any{"app": e.card(r.Context(), in, p, perr)})
+	more["app"] = e.card(r.Context(), in, p, perr)
+	writeJSON(w, status, more)
 }
 
-// writeAppsErr maps an engine error to the coded reply the page acts on. The
+// writeAppsErr answers an engine error (appsErrReply).
+func writeAppsErr(w http.ResponseWriter, err error) {
+	status, body := appsErrReply(err)
+	writeJSON(w, status, body)
+}
+
+// appsErrReply maps an engine error to the coded reply the page acts on. The
 // engine's errors are words a person reads; anything else is one fixed line
 // (the text can name a path), logged.
-func writeAppsErr(w http.ResponseWriter, err error) {
+func appsErrReply(err error) (int, map[string]any) {
+	reply := func(status int, msg, code string) (int, map[string]any) {
+		return status, map[string]any{"error": msg, "code": code}
+	}
 	var ref *schedule.Refused
+	var need *schedule.SignInNeeded
 	type code struct {
 		target error
 		status int
 		code   string
 	}
 	if errors.As(err, &ref) {
-		writeErrCode(w, http.StatusConflict, ref.Reason, "refused")
-		return
+		return reply(http.StatusConflict, ref.Reason, "refused")
+	}
+	if errors.As(err, &need) {
+		status, body := reply(http.StatusConflict, need.Text, "sign_in_needed")
+		body["source_profile"], body["connections"] = need.SignInProfile, need.Connections
+		return status, body
 	}
 	for _, c := range []code{
 		{apps.ErrNoProject, http.StatusNotFound, "project_missing"},
@@ -676,6 +713,7 @@ func writeAppsErr(w http.ResponseWriter, err error) {
 		{apps.ErrNoInstance, http.StatusNotFound, "not_on"},
 		{apps.ErrNotTrialRun, http.StatusNotFound, "not_trial_run"},
 		{apps.ErrNeedsChanged, http.StatusConflict, "needs_changed"},
+		{apps.ErrRenewChanged, http.StatusConflict, "needs_changed"},
 		{apps.ErrNeedsPick, http.StatusUnprocessableEntity, "needs_pick"},
 		{apps.ErrAlreadyEnabled, http.StatusConflict, "already_on"},
 		{apps.ErrBadParam, http.StatusUnprocessableEntity, "bad_param"},
@@ -691,33 +729,40 @@ func writeAppsErr(w http.ResponseWriter, err error) {
 		{apps.ErrTrialOutdated, http.StatusConflict, "trial_outdated"},
 		{apps.ErrApproveReconfirm, http.StatusConflict, "reconfirm_first"},
 		{apps.ErrNotInTrial, http.StatusConflict, "not_waiting"},
+		{apps.ErrRenewEarly, http.StatusConflict, "renew_early"},
+		{permission.ErrNotApproved, http.StatusConflict, "not_approved"},
+		{apps.ErrPaused, http.StatusConflict, "paused"},
+		{apps.ErrRunning, http.StatusConflict, "busy"},
 		{apps.ErrPowerUnknown, http.StatusConflict, "signing_unknown"},
 		{apps.ErrBadTime, http.StatusUnprocessableEntity, "bad_time"},
 		{apps.ErrTimeFixed, http.StatusConflict, "time_fixed"},
 	} {
 		if errors.Is(err, c.target) {
 			msg := c.target.Error()
-			if c.target == apps.ErrBadParam {
+			switch c.target {
+			case apps.ErrBadParam:
 				msg = err.Error() // names the setting the request sent
+			case permission.ErrNotApproved: // only a renew ends here
+				msg = "this app has no approval to renew: run a trial, then approve what it did"
 			}
-			writeErrCode(w, c.status, msg, c.code)
-			return
+			return reply(c.status, msg, c.code)
 		}
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeErrCode(w, http.StatusNotFound, apps.ErrNoInstance.Error(), "not_on")
+		return reply(http.StatusNotFound, apps.ErrNoInstance.Error(), "not_on")
 	case errors.Is(err, store.ErrBusy):
-		writeErrCode(w, http.StatusConflict, "this app is running; wait for the run to end", "busy")
+		return reply(http.StatusConflict, "this app is running; wait for the run to end", "busy")
 	case errors.Is(err, datacompat.ErrNewer):
-		writeErrCode(w, http.StatusConflict, "a newer CuliBox made the apps store, so apps can be looked at but not changed", "read_only")
+		return reply(http.StatusConflict, "a newer CuliBox made the apps store, so apps can be looked at but not changed", "read_only")
 	case errors.Is(err, apps.ErrStoredChoices):
 		log.Printf("apps: %v", err)
-		writeErrCode(w, http.StatusInternalServerError, apps.ErrStoredChoices.Error()+" (the CuliBox log has the reason)", "stored_choices")
-	default:
-		log.Printf("apps: %v", err)
-		writeErrCode(w, http.StatusInternalServerError, appsFailedMsg, "failed")
+		return reply(http.StatusInternalServerError, apps.ErrStoredChoices.Error()+" (the CuliBox log has the reason)", "stored_choices")
+	case errors.Is(err, store.ErrRequestChanged):
+		return reply(http.StatusConflict, apps.ErrNeedsChanged.Error(), "needs_changed")
 	}
+	log.Printf("apps: %v", err)
+	return reply(http.StatusInternalServerError, appsFailedMsg, "failed")
 }
 
 // instance is the project's instance of the route's app (ErrNoInstance).
@@ -804,13 +849,18 @@ type appCard struct {
 	Summary        string `json:"summary,omitempty"`
 	Enabled        bool   `json:"enabled"`
 	// State, in the E5 card order: project_missing, off, paused, running,
-	// held, approved, waiting_approval, trial. StateText is its words.
+	// held, approved, ended (its approval ended or was stopped), waiting_approval,
+	// trial. StateText is its words.
 	State       string `json:"state"`
 	StateText   string `json:"state_text"`
 	Paused      string `json:"paused,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
 	Approved    bool   `json:"approved"`
-	// ApproveRun and NeedsHash are what Approve posts (waiting_approval).
+	// Approval is the app's approval record; none: absent.
+	Approval *appApprovalView `json:"approval,omitempty"`
+	Missed   *appMissedView   `json:"missed,omitempty"`
+	// ApproveRun and NeedsHash are what Approve posts (waiting_approval); Renew
+	// posts NeedsHash too (approval.renew).
 	ApproveRun   string           `json:"approve_run,omitempty"`
 	NeedsHash    string           `json:"needs_hash,omitempty"`
 	Running      *appRunView      `json:"running,omitempty"`
@@ -955,6 +1005,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 	}
 	e.forgetAbsent(in.ID, runs)
+	c.Missed = missedRun(runs)
 	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
 	c.ReportRun = e.reportRun(in, runs)
 	if e.Sched != nil {
@@ -981,6 +1032,9 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	// The live needs (R12: problems are derived on read, so they clear by
 	// themselves) and the E5 gate.
 	lv := e.Svc.Live(in)
+	if c.Approval = approvalView(in, lv); c.Approval != nil && c.Approval.Renew {
+		c.NeedsHash = in.NeedsHash
+	}
 	switch m, err := apps.ConfirmedManifest(in); {
 	case perr != nil:
 		log.Printf("apps: project of %s/%s: %v", in.Project, in.App, perr)
@@ -1006,12 +1060,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 		c.SSOConnections = e.ssoConns(ctx, in.Project, res)
 	}
-	if e.Sched != nil && in.Enabled && in.Paused == "" {
-		if pr, ok := e.Sched.SignInProblem(in.ID); ok {
-			c.SignIn = &appSignInView{Text: pr.Text, Fix: pr.Fix, SourceProfile: pr.SignInProfile,
-				Slot: rfc(pr.Slot), Until: rfc(pr.Until), Connections: pr.Connections}
-		}
-	}
+	c.SignIn = e.signInView(ctx, in)
 	open, why := apps.ApprovalDecision(in, lv)
 	c.Approved = open
 	// An approved instance that drifted: its state line already says to
@@ -1037,6 +1086,8 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		c.State, c.StateText = "held", lv.Hold
 	case open:
 		c.State, c.StateText = "approved", "Approved: it runs on its schedule, and Run now works"
+	case approvalOver(lv.Request, lv.Now):
+		c.State, c.StateText = "ended", why
 	default:
 		c.State, c.StateText = "trial", why
 		if trial != nil && trial.State != store.StateRunning {
@@ -1942,12 +1993,14 @@ type appPick struct {
 	Options []string `json:"options"`
 }
 
-// appPreview is the enable / reconfirm summary (F3 reads it). NeedsHash is
-// what enable or reconfirm posts back, with the same acked ticks.
+// appPreview is the enable / reconfirm summary (F3 reads it). NeedsHash and
+// PowerDigest are what enable or reconfirm posts back, with the same acked
+// ticks. PowerDigest is "" when how the app would sign in cannot be read now.
 type appPreview struct {
 	App            string             `json:"app"`
 	Version        string             `json:"version"`
 	NeedsHash      string             `json:"needs_hash"`
+	PowerDigest    string             `json:"power_digest"`
 	Summary        string             `json:"summary"`
 	Sources        []appPreviewSource `json:"sources"`
 	Picks          []appPick          `json:"picks"`
@@ -1962,8 +2015,7 @@ type appPreview struct {
 	Enabled bool   `json:"enabled"`
 	Paused  string `json:"paused,omitempty"`
 	// Existing: the project has an instance of the app (turned off, when Enabled is false); turning it on again continues it. KeepsApproval:
-	// it was approved for exactly these needs (NeedsHash), so turning it on again keeps the approval; any other needs clear it
-	// (Service.EnableAcked), and it starts with a trial again.
+	// the press goes on with the approval it has; without it the app starts with a trial again (Service.KeepsApproval).
 	Existing      bool `json:"existing"`
 	KeepsApproval bool `json:"keeps_approval"`
 }
@@ -1993,7 +2045,7 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 	stored, hhmm := "", ""
 	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
 		stored, hhmm, v.Enabled, v.Paused = in.Params, in.ScheduleHHMM, in.Enabled, in.Paused
-		v.Existing, v.KeepsApproval = true, in.ApprovedHash != "" && in.ApprovedHash == res.NeedsHash
+		v.Existing = true
 	}
 	if cat := e.Svc.Catalog(); cat != nil {
 		if a, ok := cat.Get(rt.app); ok {
