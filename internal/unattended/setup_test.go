@@ -1554,7 +1554,7 @@ func TestMayCheck(t *testing.T) {
 		"stopped, the key is unusable":     {do{stop, open}, PhaseBroken, "Correct that first, or press Turn off", false},
 		"another region":                   {do{region}, PhaseBroken, "Press Turn off, then Set up", false},
 		"damaged":                          {do{damaged}, PhaseBroken, "Press Turn off", false},
-		"being turned on":                  {do{change(func(st *State) { before := *st; st.Phase, st.Before = PhaseTurningOn, &before })}, PhaseTurningOn, "Wait a moment", false},
+		"turning on is not finished":       {do{change(func(st *State) { before := *st; st.Phase, st.Before = PhaseTurningOn, &before })}, PhaseTurningOn, "press Check and Turn on", true},
 		"turning on is not undone": {do{change(func(st *State) { before := *st; st.Phase, st.Before, st.Undoing = PhaseTurningOn, &before, true })},
 			PhaseBroken, "Press Check", true},
 		"turning off is not finished": {do{change(func(st *State) { st.Phase, st.TurningOff = PhaseBroken, true })},
@@ -1580,11 +1580,70 @@ func TestMayCheck(t *testing.T) {
 			if b, _ := json.Marshal(v); !strings.Contains(string(b), fmt.Sprintf(`"may_check":%v`, c.may)) {
 				t.Errorf("the page does not get it: %s", b)
 			}
-			if _, err := g.s.Check(bg, "sandbox", ""); (err == nil) != c.may && c.phase != PhaseTurningOn {
+			if _, err := g.s.Check(bg, "sandbox", ""); (err == nil) != c.may {
 				t.Errorf("a check answers %v", err)
 			}
 		})
 	}
+}
+
+// The last write of a Turn on failed: the apps run, and nobody is pressing any
+// more. It is not "being turned on" for ever: a check helps, and so does the
+// next look, which must not leave out what is new in AWS.
+func TestTurnOnNotFinished(t *testing.T) {
+	cut := func(t *testing.T) *rig {
+		g := newRig(t)
+		g.start("sandbox")
+		g.aws.apply(g.view("sandbox").File)
+		digest := g.mustPass("sandbox").Digest
+		var during View
+		g.before = func(what string) {
+			if what == "resign" {
+				during = g.view("sandbox")
+				if err := g.s.Recheck(bg); err != nil { // it does not wait for the press either
+					t.Error(err)
+				}
+			}
+		}
+		g.after = func(what string) {
+			if what == "resign" {
+				g.blockState(true)
+			}
+		}
+		err := g.s.TurnOn(bg, "sandbox", digest, nil, "web")
+		g.before, g.after = func(string) {}, func(string) {}
+		g.blockState(false)
+		if err == nil || g.state().Phase != PhaseTurningOn || g.outcome() != "role" {
+			t.Fatalf("the case proves nothing: %v, %s, %s", err, g.state().Phase, g.outcome())
+		}
+		if during.Phase != PhaseTurningOn || during.MayCheck || !strings.Contains(during.Next, "Wait a moment") {
+			t.Errorf("while the press runs: %s, may check %v, %q", during.Phase, during.MayCheck, during.Next)
+		}
+		if v := g.view("sandbox"); !v.MayCheck || !strings.Contains(v.Next, "press Check and Turn on") || strings.Contains(v.Next, "Wait") {
+			t.Errorf("after the press: may check %v, %q", v.MayCheck, v.Next)
+		}
+		return g
+	}
+	t.Run("a person", func(t *testing.T) {
+		g := cut(t)
+		if err := g.s.TurnOn(bg, "sandbox", g.mustPass("sandbox").Digest, nil, "web"); err != nil || g.state().Phase != PhaseOn {
+			t.Errorf("%v, %s", err, g.state().Phase)
+		}
+	})
+	t.Run("the next look", func(t *testing.T) {
+		g := cut(t)
+		if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseOn || g.outcome() != "role" {
+			t.Errorf("%v, %s", err, g.state().Phase)
+		}
+	})
+	t.Run("a second certificate", func(t *testing.T) {
+		g := cut(t)
+		g.aws.anchors = append(g.aws.anchors, TrustAnchor{ARN: g.aws.arn("trust-anchor"), Name: "copy", Enabled: true, Bundle: g.aws.anchors[0].Bundle})
+		g.now = g.now.Add(8 * 24 * time.Hour)
+		if err := g.s.Recheck(bg); err != nil || g.state().Phase != PhaseBroken || !strings.Contains(g.state().Broken, "accepts CuliBox's certificate") {
+			t.Errorf("%v, %s, %q", err, g.state().Phase, g.state().Broken)
+		}
+	})
 }
 
 // AWS may list the anchors in any order.

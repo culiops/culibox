@@ -143,6 +143,9 @@ type Setup struct {
 	// stopping are the connections whose Turn off could not even write its
 	// state: off all the same, until the next start.
 	stopping map[string]bool
+	// pressing are the connections whose Turn on is writing now. A state "turning
+	// on" without one is what a write that failed left; settle finishes it.
+	pressing map[string]bool
 	// left are the apps that the last Turn off of a connection could not give
 	// another sign-in. It is gone after a restart; the apps then say themselves
 	// that they wait.
@@ -176,7 +179,7 @@ func New(d Deps) *Setup {
 	if d.Caller == nil {
 		d.Caller = callerARN
 	}
-	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
+	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
 		doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
 		tried: map[string]time.Time{}, late: map[string]string{}}
 }
@@ -261,6 +264,20 @@ func (s *Setup) isStopping(connection string) bool {
 	s.memo.Lock()
 	defer s.memo.Unlock()
 	return s.stopping[connection]
+}
+
+func (s *Setup) isPressing(connection string) bool {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	return s.pressing[connection]
+}
+
+func (s *Setup) setPressing(connection string, yes bool) {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	if delete(s.pressing, connection); yes {
+		s.pressing[connection] = true
+	}
 }
 
 // defHash names what a setup depends on in a connection: the account, how it
@@ -392,7 +409,9 @@ func (s *Setup) View(connection string) (View, error) {
 	if v.AppsGone = appsGone(all); appsErr != nil {
 		v.AppsError, apps = capital(appsErr.Error())+".", nil
 	}
+	pressing := s.isPressing(connection)
 	st, ok, err := s.lookup(connection)
+	pressing = pressing || s.isPressing(connection) // it may have begun or ended in between
 	if err != nil {
 		v.Phase, v.Broken = PhaseBroken, err.Error()
 	} else if ok {
@@ -423,7 +442,7 @@ func (s *Setup) View(connection string) (View, error) {
 	}
 	// What a check would start from says whether it may be asked for.
 	p, planErr := s.plan(connection, key)
-	v.File, v.MayCheck = p.file, planErr == nil && v.Enabled && v.Phase != PhaseTurningOn
+	v.File, v.MayCheck = p.file, planErr == nil && v.Enabled && !(v.Phase == PhaseTurningOn && pressing)
 	if running && covered && len(apps) > 0 {
 		v.SmallerFile = !sameRoles(st, rolesOf(st.ID, apps))
 	}
@@ -487,6 +506,10 @@ func (s *Setup) next(v View, st State, covered, needsNew bool, planErr error) st
 		return "What the last file made is still in AWS, and CuliBox's key for it is deleted. Remove it with terraform destroy, or press Set up for a new file."
 	case v.Phase == PhaseOff:
 		return "Press Set up to get the file for AWS."
+	case v.Phase == PhaseTurningOn && v.MayCheck:
+		return "Turning this on was not finished. CuliBox tries that again by itself. Or press Check and Turn on, or Turn off."
+	case v.Phase == PhaseTurningOn && planErr != nil:
+		return fmt.Sprintf("Turning this on was not finished, and a check cannot be made now: %v. Correct that first, or press Turn off.", planErr)
 	case v.Phase == PhaseTurningOn:
 		return "This is being turned on. Wait a moment, then look again."
 	case v.Phase == PhaseWaiting && needsNew:
@@ -986,6 +1009,8 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	next := State{ID: before.ID, Connection: connection, DefHash: defHash(now.conn), Region: before.Region, Partition: before.Partition, Account: before.Account,
 		Phase: PhaseTurningOn, AnchorARN: f.Anchor, ProfileARN: f.Profile, Applied: now.roles, NotAfter: before.NotAfter, CheckedAt: s.d.Now(),
 		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before}
+	s.setPressing(connection, true)
+	defer s.setPressing(connection, false)
 	undone := func(err error, left string) error {
 		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", "+left))
 	}
@@ -1107,6 +1132,16 @@ func (s *Setup) settle(connection string) error {
 		return err
 	}
 	return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+detail)
+}
+
+// settled is the setup of a connection after settle.
+func (s *Setup) settled(connection string) (State, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.settle(connection); err != nil {
+		return State{}, false, fmt.Errorf("finish turning on the connection %s: %w", connection, err)
+	}
+	return s.lookup(connection)
 }
 
 const (
@@ -1454,7 +1489,8 @@ func (s *Setup) Recover() error {
 }
 
 // Recheck repeats what of Check only reads, for each connection that is on and
-// was not checked for a week. Call it every few minutes; it limits itself. A read
+// was not checked for a week, once a Turn on that was cut off is finished or undone.
+// Call it every few minutes; it limits itself. A read
 // that fails says nothing and is tried again later, as is a connection nobody is
 // signed in to.
 //
@@ -1469,8 +1505,20 @@ func (s *Setup) Recheck(ctx context.Context) error {
 	list, _, err := s.states.load()
 	errs := []error{err}
 	for _, st := range list {
+		tried := false
+		if st.Phase == PhaseTurningOn {
+			if tried = !s.isPressing(st.Connection) && s.mayTry(st.ID); !tried {
+				continue
+			}
+			var ok bool
+			var err error
+			if st, ok, err = s.settled(st.Connection); err != nil || !ok {
+				errs = append(errs, err)
+				continue
+			}
+		}
 		due := st.Phase == PhaseOn && s.d.Now().Sub(st.CheckedAt).Abs() >= recheckAfter || st.Phase == PhaseBroken && st.MayPass
-		if !due || !s.mayTry(st.ID) {
+		if !due || !tried && !s.mayTry(st.ID) {
 			continue
 		}
 		on := st
