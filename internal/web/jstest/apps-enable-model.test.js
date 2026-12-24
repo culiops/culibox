@@ -355,6 +355,82 @@ test("what is missing and what is off, in the server's words", () => {
   assert.deepStrictEqual(v.unmet, ["This project does not allow ce.us-east-1.amazonaws.com"]);
 });
 
+// ---- how long, and the trial with it -------------------------------------------------------------------------------------------------------
+// A server that ties a press to the power on screen sends power_digest with the preview. One that does not takes no other field in a body.
+
+const REPLY = (over) => reply(Object.assign({ power_digest: "p1" }, over));
+
+test("turn on: Allow this for, 90 days preselected; one button turns it on and runs the trial, and the note says so", () => {
+  const st = fresh();
+  round(st, REPLY());
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual(v.term, { label: "Allow this for", value: "90d", options: [{ value: "90d", label: "90 days, then ask me again" }, { value: "until_stopped", label: "Until I stop it" }] });
+  assert.strictEqual(v.confirmLabel, "Turn on and run a trial");
+  assert.strictEqual(v.note, "The trial runs once now. Nothing runs on its schedule until you approve what it did.");
+  assert.ok(v.summary.some((l) => /Cost Explorer fees, at most \$5\.00 a month/.test(l)), "the cost line stays");
+  assert.ok(v.summary.some((l) => /one agent run a week/i.test(l)));
+});
+
+test("the confirm carries the term, run_trial and the digest on screen; the choice asks no new preview", () => {
+  const st = fresh();
+  round(st, REPLY());
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "p1", term: "90d", run_trial: true });
+  M.appsEnTerm(st, "until_stopped");
+  assert.ok(M.appsEnReady(st).ok);
+  assert.strictEqual(M.appsEnView(st).term.value, "until_stopped");
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).term, "until_stopped");
+  M.appsEnTerm(st, "forever");
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).term, "until_stopped");
+  // Read again after a refusal: the newest answer's digest, and the person's choice stays.
+  round(st, REPLY({ needs_hash: "h2", power_digest: "p2" }));
+  const b = M.appsEnConfirmBody(st, {});
+  assert.deepStrictEqual([b.needs_hash, b.power_digest, b.term], ["h2", "p2", "until_stopped"]);
+});
+
+test("confirm again: the digest on screen, no choice and no trial", () => {
+  const st = fresh({ mode: "reconfirm" });
+  round(st, REPLY());
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual([v.term, v.confirmLabel], [null, "Confirm"]);
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1", power_digest: "p1" });
+});
+
+test("turn on again: with its approval kept there is no trial to run; without it the trial runs with the press", () => {
+  const kept = fresh();
+  round(kept, REPLY({ existing: true, enabled: false, keeps_approval: true }));
+  assert.strictEqual(M.appsEnView(kept).confirmLabel, "Turn on");
+  assert.strictEqual(M.appsEnView(kept).note, M.APPS_EN_KEEPS_NOTE);
+  assert.strictEqual(M.appsEnView(kept).term.value, "90d");
+  const body = M.appsEnConfirmBody(kept, {});
+  assert.ok(!("run_trial" in body));
+  assert.strictEqual(body.term, "90d");
+  const again = fresh();
+  round(again, REPLY({ existing: true, enabled: false, keeps_approval: false }));
+  assert.strictEqual(M.appsEnView(again).confirmLabel, "Turn on and run a trial");
+  assert.strictEqual(M.appsEnView(again).note, "It continues where it stopped: its data and history are kept. The trial runs once now. Nothing runs on its schedule until you approve what it did.");
+  assert.strictEqual(M.appsEnConfirmBody(again, {}).run_trial, true);
+});
+
+test("a preview without power_digest (an older server): today's button, note and body", () => {
+  const st = fresh();
+  round(st, reply());
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual([v.term, v.confirmLabel, v.note], [null, "Turn on", M.APPS_EN_TRIAL_NOTE]);
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h1" });
+});
+
+test("turned on: the trial started, waits for a sign-in in the card, or did not start and says why", () => {
+  const st = fresh();
+  assert.deepStrictEqual(M.appsEnResult(st, { app: {}, trial: { started: true } }, 2), { started: true, wait: null, err: "" });
+  const out = M.appsEnResult(st, { app: {}, trial: { started: false, code: "sign_in_needed", error: "your AWS sign-in has expired", source_profile: "corp", connections: ["prod"] } }, 2);
+  assert.deepStrictEqual([out.started, out.err], [false, ""]);
+  assert.deepStrictEqual([out.wait.op, out.wait.project, out.wait.app, out.wait.gen, out.wait.profile, out.wait.start], ["trial", "infra-prod", "cost-watch", 2, "corp", true]);
+  assert.deepStrictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "busy", error: "this app is running" } }, 2), { started: false, wait: null, err: "This app is running" });
+  assert.strictEqual(M.appsEnResult(st, { app: {}, trial: { started: false, code: "failed" } }, 2).err, "It is on, but its trial did not start");
+  // No trial was asked for (an older server, or the approval was kept).
+  assert.deepStrictEqual(M.appsEnResult(st, { app: {} }, 2), { started: false, wait: null, err: "" });
+});
+
 // ---- settings ----------------------------------------------------------------------------------------------------------------------------
 
 test("settings: the stored value, else the default; typed values are kept; numbers are sent as numbers", () => {
@@ -427,7 +503,7 @@ test("appsenable.js defines its names as page globals in a context with no requi
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsmodel.js"), "utf8")).runInContext(ctx);
   new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsenable.js"), "utf8")).runInContext(ctx);
-  for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed", "appsEnStale"]) {
+  for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed", "appsEnStale", "appsEnTerm", "appsEnResult"]) {
     assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
   }
   // The SSO line is appsmodel.js's own constant, read bare.
