@@ -1,7 +1,6 @@
 package unattended
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -111,26 +110,12 @@ func trustMissing(ds awsprobe.DenySet, need TrustNeed) []string {
 }
 
 // trustPolicyJSON is the policy for a write role: the three denies, the last
-// one naming the policy itself. It is indented to stand in the Terraform file.
+// one naming the policy itself.
 func trustPolicyJSON(need TrustNeed) string {
-	type statement struct {
-		Sid       string
-		Effect    string
-		Action    any
-		Resource  any
-		Condition any `json:",omitempty"`
-	}
-	b, err := json.MarshalIndent(struct {
-		Version   string
-		Statement []statement
-	}{"2012-10-17", []statement{
+	return tfJSON([]tfStatement{
 		{Sid: "CuliBoxAppTrustKept", Effect: "Deny", Action: trustDenies, Resource: "*"},
 		{Sid: "CuliBoxAppRolesKept", Effect: "Deny", Action: trustRoleDenies, Resource: need.resources()},
 		{Sid: "CuliBoxAppTrustAttached", Effect: "Deny", Action: "iam:DetachRolePolicy", Resource: "*",
 			Condition: map[string]map[string]string{"StringEquals": {"iam:PolicyARN": need.PolicyARN}}},
-	}}, "  ", "  ")
-	if err != nil {
-		panic(err) // strings only
-	}
-	return "  " + string(b)
+	})
 }

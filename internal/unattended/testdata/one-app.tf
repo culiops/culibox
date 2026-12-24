@@ -85,18 +85,32 @@ resource "aws_iam_role" "app" {
   name        = each.key
   description = "CuliBox app ${each.value.app}, reads only, used when nobody is signed in."
 
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "rolesanywhere.amazonaws.com" }
-      Action    = ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"]
-      Condition = {
-        ArnEquals    = { "aws:SourceArn" = aws_rolesanywhere_trust_anchor.apps.arn }
-        StringEquals = { "aws:PrincipalTag/x509Subject/CN" = "culibox-app-${each.value.app}" }
+  assume_role_policy = <<-JSON
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "rolesanywhere.amazonaws.com"
+        },
+        "Action": [
+          "sts:AssumeRole",
+          "sts:TagSession",
+          "sts:SetSourceIdentity"
+        ],
+        "Condition": {
+          "ArnEquals": {
+            "aws:SourceArn": "${aws_rolesanywhere_trust_anchor.apps.arn}"
+          },
+          "StringEquals": {
+            "aws:PrincipalTag/x509Subject/CN": "culibox-app-${each.value.app}"
+          }
+        }
       }
-    }]
-  })
+    ]
+  }
+  JSON
 }
 
 # The one policy of each role: its list of reads. With only_from set, the list

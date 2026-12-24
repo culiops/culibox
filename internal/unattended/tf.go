@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -20,10 +21,7 @@ import (
 const tfMaxRoles = 40
 
 var (
-	tfIDRE      = regexp.MustCompile(`^[0-9a-f]{8}$`)
 	tfAccountRE = regexp.MustCompile(`^[0-9]{12}$`)
-	// tfAppRE is the rule for an app's name (manifest.NamePattern).
-	tfAppRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 	// tfRoleNameRE is IAM's own rule for a role name.
 	tfRoleNameRE = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}$`)
 )
@@ -89,7 +87,7 @@ func File(in FileInput) (string, error) {
 // check refuses what does not belong in the file, and returns its roles: by
 // name, each once, with their actions in order.
 func (in FileInput) check() ([]tfRole, error) {
-	if !tfIDRE.MatchString(in.ID) {
+	if !idRE.MatchString(in.ID) {
 		return nil, fmt.Errorf("the setup id %q is not 8 hex digits", in.ID)
 	}
 	if !trustPartitionOK(in.Partition) {
@@ -118,7 +116,7 @@ func (in FileInput) check() ([]tfRole, error) {
 	byName := map[string]AppRole{}
 	var out []tfRole
 	for _, r := range in.Roles {
-		if !tfAppRE.MatchString(r.App) {
+		if !appRE.MatchString(r.App) {
 			return nil, fmt.Errorf("%q is not an app name", r.App)
 		}
 		if len(r.Actions) == 0 {
@@ -152,7 +150,7 @@ func (in FileInput) check() ([]tfRole, error) {
 func tfCheckCert(text string) error {
 	bad := errors.New("the certificate is not one PEM certificate of an authority")
 	block, _ := pem.Decode([]byte(text))
-	if block == nil || block.Type != "CERTIFICATE" ||
+	if block == nil || block.Type != certBlock ||
 		string(pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})) != text {
 		return bad
 	}
@@ -264,18 +262,9 @@ resource "aws_iam_role" "app" {
   name        = each.key
   description = "CuliBox app ${each.value.app}, reads only, used when nobody is signed in."
 
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "rolesanywhere.amazonaws.com" }
-      Action    = ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"]
-      Condition = {
-        ArnEquals    = { "aws:SourceArn" = aws_rolesanywhere_trust_anchor.apps.arn }
-        StringEquals = { "aws:PrincipalTag/x509Subject/CN" = "{{.CNPrefix}}${each.value.app}" }
-      }
-    }]
-  })
+  assume_role_policy = <<-JSON
+{{.RoleTrust}}
+  JSON
 }
 
 # The one policy of each role: its list of reads. With only_from set, the list
@@ -340,7 +329,47 @@ func (d tfData) IndentedCert() string {
 	return tfIndent(strings.TrimSuffix(d.CertPEM, "\n"), "      ")
 }
 
-// CNPrefix is what an app's certificate is named, before the app's name.
-func (d tfData) CNPrefix() string { return "culibox-app-" }
+// RoleTrust is the trust policy of the app roles. Terraform fills in the anchor
+// and each role's app.
+func (d tfData) RoleTrust() string {
+	return roleTrustJSON("${aws_rolesanywhere_trust_anchor.apps.arn}", "${each.value.app}")
+}
+
+// roleTrustJSON is who may open an app's role: the Roles Anywhere service, for a
+// certificate of this anchor that is made out to this app. Both conditions are
+// needed: without the first another anchor of the account opens the role, without
+// the second another app does.
+func roleTrustJSON(anchorARN, app string) string {
+	return tfJSON([]tfStatement{{
+		Effect:    "Allow",
+		Principal: map[string]string{"Service": "rolesanywhere.amazonaws.com"},
+		Action:    []string{"sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"},
+		Condition: map[string]map[string]string{
+			"ArnEquals":    {"aws:SourceArn": anchorARN},
+			"StringEquals": {"aws:PrincipalTag/x509Subject/CN": cnPrefix + app},
+		},
+	}})
+}
+
+type tfStatement struct {
+	Sid       string `json:",omitempty"`
+	Effect    string
+	Principal map[string]string `json:",omitempty"`
+	Action    any
+	Resource  any                          `json:",omitempty"`
+	Condition map[string]map[string]string `json:",omitempty"`
+}
+
+// tfJSON is a policy as text, moved in to stand in the Terraform file.
+func tfJSON(statements []tfStatement) string {
+	b, err := json.MarshalIndent(struct {
+		Version   string
+		Statement []tfStatement
+	}{"2012-10-17", statements}, "  ", "  ")
+	if err != nil {
+		panic(err) // texts only
+	}
+	return "  " + string(b)
+}
 
 func tfIndent(s, by string) string { return by + strings.ReplaceAll(s, "\n", "\n"+by) }

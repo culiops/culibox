@@ -1,6 +1,7 @@
 package unattended
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,10 +80,6 @@ func TestFileHolds(t *testing.T) {
 		`allowed_account_ids = ["123456789012"]`,
 		`region              = "ap-southeast-1"`,
 		"duration_seconds = 900\n  role_arns        = [for role in aws_iam_role.app : role.arn]\n",
-		`Service = "rolesanywhere.amazonaws.com"`,
-		`Action    = ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"]`,
-		`ArnEquals    = { "aws:SourceArn" = aws_rolesanywhere_trust_anchor.apps.arn }`,
-		`StringEquals = { "aws:PrincipalTag/x509Subject/CN" = "culibox-app-${each.value.app}" }`,
 		`variable "only_from"`,
 		`output "culibox_unattended"`,
 		`name        = "agentbox-app-trust-0a1b2c3d"`,
@@ -106,6 +103,52 @@ func TestFileHolds(t *testing.T) {
 	}
 	if len(names) != 3 {
 		t.Errorf("two-projects has roles %v, want 3", names)
+	}
+}
+
+// tfRoleTrust is an app role's trust policy as the generated file holds it, with
+// the two values Terraform would fill in.
+func tfRoleTrust(t *testing.T, file, anchorARN, app string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(file, "assume_role_policy = <<-JSON\n")
+	doc, _, ok2 := strings.Cut(rest, "\n  JSON\n")
+	if !ok || !ok2 {
+		t.Fatal("the file holds no trust policy")
+	}
+	doc = strings.NewReplacer("${aws_rolesanywhere_trust_anchor.apps.arn}", anchorARN, "${each.value.app}", app).Replace(doc)
+	if strings.Contains(doc, "${") {
+		t.Fatalf("a value is not filled in: %s", doc)
+	}
+	return doc
+}
+
+// The trust of the file, asked by a real session request: only our anchor, and
+// only the app's own certificate, open the role.
+func TestFileTrustOpensOnlyForItsApp(t *testing.T) {
+	w := newWorld(t)
+	file := tfMustFile(t, tfOneApp(t))
+	w.svc.Roles[demoRole] = tfRoleTrust(t, file, testAnchor, "demo")
+	w.svc.Roles[otherRole] = tfRoleTrust(t, file, testAnchor, "other")
+
+	if _, err := w.client.CreateSession(context.Background(), w.input(t), t0); err != nil {
+		t.Fatalf("the app's own certificate: %v", err)
+	}
+	for name, change := range map[string]func(*SessionInput){
+		"another app's certificate":      func(in *SessionInput) { in.Leaf = newLeaf(t, w.ca, "other", t0) },
+		"an app whose name starts alike": func(in *SessionInput) { in.Leaf = newLeaf(t, w.ca, "demo2", t0) },
+		"another app's role":             func(in *SessionInput) { in.RoleARN = otherRole },
+		// This anchor holds the same certificate: only the role's trust refuses it.
+		"another anchor": func(in *SessionInput) { in.AnchorARN = otherAnchor },
+	} {
+		in := w.input(t)
+		change(&in)
+		_, err := w.client.CreateSession(context.Background(), in, t0)
+		if err == nil || !strings.Contains(err.Error(), "trust policy does not allow") {
+			t.Errorf("%s: err %v, want a refusal by the role's trust", name, err)
+		}
+	}
+	if n := len(w.svc.Issued()); n != 1 {
+		t.Errorf("%d sessions were made, want 1", n)
 	}
 }
 

@@ -483,7 +483,9 @@ in the guardrail, the boundary and that policy:
 The policy also denies detaching itself from any role, as the guardrail does, so it holds for a
 write role with any name. That one file is enough when no connection of the account has `allow_iam`
 on and no role or user carries the workload boundary. Otherwise apply this module again too, so
-that the boundary has the two statements. If you do not use this feature you need not apply
+that the boundary has the two statements. For this feature the denies must be in one managed policy
+whose name starts with `agentbox-`: an inline policy, or one with another name, could be changed in a
+window with `allow_iam` on, so it does not count here. If you do not use this feature you need not apply
 anything again: the check below does not ask for these two statements, and a guardrail without them
 still counts as attached.
 
