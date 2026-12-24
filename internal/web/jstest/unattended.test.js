@@ -342,6 +342,11 @@ test("a check that passed leaves one step, and the first line says it", () => {
   const next = (v, report) => U.unattDialog(open(v, { report })).next;
   assert.strictEqual(next(view(), passed()), FINISH);
   assert.strictEqual(next(broken(), passed()), FINISH);
+  const role = "arn:aws:iam::123456789012:role/ci";
+  const st = open(view(), { report: passed({ unpinned: [{ arn: role, why: "w" }] }) });
+  assert.strictEqual(U.unattDialog(st).next, "The check passed. Accept each role below, then press Turn on to finish.");
+  U.unattTick(st, role, true);
+  assert.strictEqual(U.unattDialog(st).next, FINISH);
   assert.strictEqual(next(view(), null), view().next);
   assert.strictEqual(next(view(), failed("anchor", "There is no trust anchor.")), view().next);
   assert.strictEqual(next(on({ next: "Apply the current file, then press Check and Turn on." }), passed({ changed: true })), FINISH);

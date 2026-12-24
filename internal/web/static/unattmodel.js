@@ -13,6 +13,7 @@ const UNATT_KIND = "This needs a connection that uses an agent role.";
 const UNATT_ADDS = "It adds roles that only read. If this connection can write, it also adds a policy that stops write windows from changing them.";
 const UNATT_CHANGED = "This differs from what you turned on. Press Turn on to accept it as it is now. If something changed in AWS, the weekly check stops the apps until you do.";
 const UNATT_FINISH = "The check passed. Press Turn on to finish.";
+const UNATT_FINISH_ACCEPT = "The check passed. Accept each role below, then press Turn on to finish.";
 const UNATT_FILE = "You get a Terraform file to apply once, with your own rights in that account.";
 const UNATT_GO_ON = "This check did not pass. The apps go on for now";
 const UNATT_PHASE = { off: "off", waiting: "not on yet", turning_on: "turning on", on: "on", broken: "broken" };
@@ -206,7 +207,7 @@ function unattDialog(st) {
   out.doubt = unattDoubt(st, v);
   out.next = unattStr(v.next);
   // The server's step is the one before the check: with that passed, only the press is left.
-  if (ids.includes("on") && (v.phase !== "on" || out.next !== "")) out.next = UNATT_FINISH;
+  if (ids.includes("on") && (v.phase !== "on" || out.next !== "")) out.next = unattUnpinned(st).some((u) => st.ticks[u.arn] !== true) ? UNATT_FINISH_ACCEPT : UNATT_FINISH;
   if (ids.includes("start")) out.next = (out.next + " " + UNATT_FILE).trim();
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.apps_gone, v.note].map(unattStr).filter(Boolean);
