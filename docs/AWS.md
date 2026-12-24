@@ -116,12 +116,15 @@ It works for a connection that uses an agent role, not for `sso_direct`, and nee
 
 ```bash
 terraform init
-terraform apply
+AWS_PROFILE=my-profile terraform apply
 ```
 
+Put the name of your own AWS profile for that account in place of `my-profile`. The file refuses any other account.
+
 4. Keep the folder. Terraform needs its state to change or remove this later.
-5. Press *Check*. If it cannot find what the file made, paste what `terraform output culibox_unattended` prints into the box and press *Check* again. When it lists roles that another IAM Roles Anywhere profile could open with CuliBox's certificate, read them and accept each one, or fix them in AWS first.
-6. Press *Turn on*. It is refused while a write window is open on that account.
+5. If a connection of that account writes through a different write role than this connection does, or has `elevate.allow_iam`, first run `terraform apply` in [docs/aws/agent-role](aws/agent-role/README.md) with its current files. *Check* fails until then.
+6. Press *Check*. If it cannot find what the file made, paste what `terraform output culibox_unattended` prints into the box and press *Check* again. When it lists roles that another IAM Roles Anywhere profile could open with CuliBox's certificate, read them and accept each one, or fix them in AWS first.
+7. Press *Turn on*. It is refused while a write window is open on that account.
 
 **What the file adds** to the account. There is no secret in it.
 
@@ -130,15 +133,21 @@ terraform apply
 - a profile, `agentbox-apps-<id>`, which opens those roles and no other, for 15 minutes at a time;
 - when the connection has a write role, the policy `agentbox-app-trust-<id>` on it, so that a write window cannot change any of this.
 
-The file has a variable, `only_from`. Set it to your public address ranges and the apps' reads work only from there. *Check* does not notice a wrong address: the reads fail when an app runs.
+**Only from your addresses.** The file has a variable, `only_from`. With it set to your public address ranges, the apps' reads work only from there. Put it in `terraform.tfvars` in the same folder, so that the next file keeps it:
+
+```hcl
+only_from = ["203.0.113.7/32"]
+```
+
+Then run `terraform apply`, *Check* and *Turn on*. *Check* lists the addresses while the limit is on, but cannot test them: a wrong address shows when an app's reads fail. When the limit is gone or changed after *Turn on*, the weekly check stops the apps until you press *Check* and *Turn on*.
 
 **When the apps change.** A new app, or one that asks for more reads, needs the new file: apply it in the same folder, then press *Check* and *Turn on*. Until then what the applied file does not cover is refused, and the other apps go on.
 
-**Write windows.** While apps run this way in an account, a write window on any connection of that account opens only when its write role cannot change the above. The current file does that for this connection's write role. For another write role in the account, and for a connection with `elevate.allow_iam`, run `terraform apply` again in [docs/aws/agent-role](aws/agent-role/README.md) with its current files.
+**Write windows.** From *Turn on* to *Turn off*, a write window on any connection of that account opens only when its write role cannot change the above. The file does that for this connection's write role, and step 5 covers the others.
 
-**When something is wrong** the line reads "Runs without you: broken"; press *Fix* or *Manage* to see what to do. The apps on that connection do not run until then. They never go back to your sign-in by themselves; *Turn off* does that.
+**When something is wrong** the line reads "Runs without you: broken"; press *Fix* or *Manage* to see what to do. The apps on that connection do not run until it is mended. Some changes only take something away, for example a trust anchor that was disabled. CuliBox looks at those again about every hour while you are signed in, and when all is as it was, the apps go on without a press. They never go back to your sign-in by themselves; *Turn off* does that.
 
-**A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, `terraform apply`, then *Check* and *Turn on*. Until then the apps need your AWS sign-in.
+**A new certificate.** The certificate is good for two years, and the page warns 60 days before it ends. Press *Turn off*, then *Set up*, replace the old file in the folder with the new one, run `terraform apply` as in step 3, then *Check* and *Turn on*. Until then the apps need your AWS sign-in.
 
 **Removing it all.**
 
@@ -146,10 +155,10 @@ The file has a variable, `only_from`. Set it to your public address ranges and t
 2. In the folder with the file, run:
 
 ```bash
-terraform destroy
+AWS_PROFILE=my-profile terraform destroy
 ```
 
-Until then what the file made stays in AWS. If the key may have been copied, disable or delete the trust anchor in AWS at once: *Turn off* does not end a copy.
+Until then what the file made stays in AWS. If the key may have been copied, disable or delete the trust anchor in AWS at once, and any other trust anchor that holds CuliBox's certificate: *Turn off* does not end a copy.
 
 ## SSO role directly (opt-in)
 

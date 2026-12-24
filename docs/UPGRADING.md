@@ -161,7 +161,7 @@ Before, a repo's Claude Code memory could sit in two places: the default account
 
 ## App approvals now have an end
 
-From this version every approval of an app ends. At the first start:
+From this version an approval of an app lasts 90 days, or until you stop it. At the first start:
 
 - **An app you had approved** keeps running, with an approval that ends **90 days after the upgrade**. Its card says it was approved in an older CuliBox. *Renew* appears 14 days before the end. If you want it to last until you stop it without waiting for *Renew*, press *Stop*, then *Turn on*, and pick that.
 - **An app that waits for your approval** keeps its trial.
