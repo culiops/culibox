@@ -243,17 +243,27 @@ func retryableGuardrail(r awsprobe.GuardrailResult) bool {
 // b.guardTimeout, retrying only while retryableGuardrail. Outside b.mu. A run
 // returns only after all its reads have ended, so cancelling its context
 // leaves nothing behind.
-func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) awsprobe.GuardrailResult {
-	var res awsprobe.GuardrailResult
+func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) (res awsprobe.GuardrailResult, trust appTrust) {
 	for i := 0; i < guardrailGrantAttempts; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), b.guardTimeout)
-		res = b.checkGuardrail(ctx, sid, agent, conn, bnd)
+		res, trust = b.checkGuardrail(ctx, sid, agent, conn, bnd)
 		cancel()
 		if !retryableGuardrail(res) {
 			break
 		}
 	}
-	return res
+	return res, trust
+}
+
+// trustRefusal is why a window on connection conn ("" for the legacy binding) is
+// refused while its account lets apps run without a sign-in, in the words the
+// panel shows. It names where the AWS file is.
+func trustRefusal(conn string) string {
+	where := "Credentials, Manage"
+	if conn != "" {
+		where = "Credentials, " + conn + ", Manage"
+	}
+	return "This account lets apps run without a sign-in, and this write role can still change that. Apply the current AWS file first (" + where + ")."
 }
 
 // guardrailRefusal is why a window may not be granted or extended on r, in the
@@ -365,11 +375,14 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	// up, and retries once when it timed out or failed. An extend whose check
 	// still cannot finish falls back to the result its own window was last
 	// granted or extended on, if that result is at most one window old (the
-	// longest window the connection allows); a first grant never does.
-	live := b.grantGuardrail(sid, sv.Agent, conn, *bnd)
+	// longest window the connection allows); a first grant never does. Nor does
+	// an extend while the account lets apps run without a sign-in: that trust
+	// must be seen to be out of the write role's reach now, not an hour ago.
+	live, trust := b.grantGuardrail(sid, sv.Agent, conn, *bnd)
+	needsTrust := b.needsTrust(awsscope.AccountOf(bnd.Elevate.RoleARN))
 	gres, fallback := live, false
 	var snapGen uint64
-	if gres.State == awsprobe.GuardrailUnverified {
+	if gres.State == awsprobe.GuardrailUnverified && !needsTrust {
 		checkedBy := b.now() // read after the live check, before the lock
 		b.mu.Lock()
 		if old := b.elev[sid]; old.fallbackOK(conn, checkedBy, time.Duration(bnd.Elevate.Max())*time.Minute) {
@@ -381,6 +394,12 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	if msg := guardrailRefusal(gres, bnd.Prod); msg != "" {
 		row.Guardrail = string(gres.State)
 		return refuse(msg) // before any change to b.elev: a refused extend leaves the window as it is
+	}
+	if needsTrust && !trust.kept {
+		log.Printf("broker: no write window on %s: its account lets apps run without a sign-in, and its policies lack: %s",
+			bnd.Elevate.RoleARN, strings.Join(trust.missing, "; "))
+		row.Guardrail = string(gres.State)
+		return refuse(trustRefusal(conn))
 	}
 	guarded := slimWindow(gres, bnd.Elevate)
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -1164,5 +1165,183 @@ func TestHostElevatedMintIsAuditedAsHost(t *testing.T) {
 	r := rec.rows[len(rec.rows)-1]
 	if !r.Elevated || r.RoleARN != writeRole || r.Outcome != OutcomeMinted || r.Tier != TierHost || r.SessionID != "host-1" {
 		t.Fatalf("audit %+v", r)
+	}
+}
+
+// --- accounts that let apps run without a sign-in ----------------------------
+
+// needFor is a SetTrustNeeded function that is true for account. It asks the
+// broker something itself, which would hang if it were called under its lock.
+func needFor(b *Broker, account string) func(string) bool {
+	return func(a string) bool {
+		b.GrantConflict("aws-1", "")
+		return a == account
+	}
+}
+
+func TestGrantNeedsTrustKept(t *testing.T) {
+	for name, c := range trustCases(t) {
+		sv := liveElev()
+		sv.AWS.Elevate.AllowIAM = c.allowIAM
+		b, fm, rec, now := setup(t, map[string]SessionView{"aws-1": sv})
+		withTimers(b)
+		fr := &fakeReader{attached: c.role, boundaryDoc: c.boundary}
+		b.SetPolicyReader(fr.reader())
+
+		// Before the account uses the feature, every one of them gets a window.
+		v, err := b.Elevate("aws-1", cookie(60))
+		if err != nil {
+			t.Errorf("%s: not needed: %v", name, err)
+			continue
+		}
+		reads := len(fr.names) + len(fr.managed)
+
+		// Now it does: extending asks the same as opening one.
+		b.SetTrustNeeded(needFor(b, testAccount))
+		*now = now.Add(5 * time.Minute)
+		_, err = b.Elevate("aws-1", cookie(60))
+		if got := len(fr.names) + len(fr.managed); got != 2*reads {
+			t.Errorf("%s: the check made %d reads, want the %d a grant makes anyway", name, got-reads, reads)
+		}
+		if c.missing == "" {
+			if err != nil {
+				t.Errorf("%s: extend: %v", name, err)
+			}
+			continue
+		}
+		if got := refusalOf(t, err); got != "This account lets apps run without a sign-in, and this write role can still change that. Apply the current AWS file first (Credentials, Manage)." {
+			t.Errorf("%s: extend refused with %q", name, got)
+		}
+		if r := lastApproval(rec); r.Action != ActionRefused || r.Error != trustRefusal("") {
+			t.Errorf("%s: row %+v", name, r)
+		}
+		windowStillOpen(t, b, v)
+
+		b.Drop("aws-1", CredCookie)
+		*now = now.Add(time.Minute)
+		fm.calls = nil
+		if _, err = b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+			t.Errorf("%s: grant refused with %v", name, err)
+		}
+		noWriteMint(t, b, fm)
+	}
+}
+
+// Two connections of one account, each with its own write role: the feature was
+// set up for sandbox, and a window on the other one is held to the same rule.
+func TestSecondConnectionSameAccount(t *testing.T) {
+	conn := func(name, account string) config.AWSConnection {
+		return config.AWSConnection{Name: name, AWSBinding: config.AWSBinding{SourceProfile: "p",
+			RoleARN: "arn:aws:iam::" + account + ":role/agentbox-" + name, Region: "us-east-1",
+			Elevate: &config.AWSElevate{RoleARN: "arn:aws:iam::" + account + ":role/agentbox-" + name + "-write"}}}
+	}
+	sv := liveConns()
+	sv.AWSConns = []config.AWSConnection{conn("sandbox", testAccount), conn("second", testAccount), conn("elsewhere", otherAccount)}
+	b, _, rec, now := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	b.SetTrustNeeded(needFor(b, testAccount))
+	b.SetPolicyReader((&fakeReader{byRole: map[string][]awsprobe.RolePolicy{
+		"agentbox-sandbox-write":   pols(guardPolicy(t, older), appTrustPolicy(t)),
+		"agentbox-second-write":    pols(guardPolicy(t, older)),
+		"agentbox-elsewhere-write": pols(guardPolicy(t, older)),
+	}}).reader())
+
+	_, err := b.Elevate("aws-1", connReq("second", 60))
+	if got := refusalOf(t, err); got != "This account lets apps run without a sign-in, and this write role can still change that. Apply the current AWS file first (Credentials, second, Manage)." {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Entry != "second" || r.AccountID != testAccount {
+		t.Fatalf("row %+v", r)
+	}
+	for _, name := range []string{"sandbox", "elsewhere"} {
+		if _, err := b.Elevate("aws-1", connReq(name, 60)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		b.Drop("aws-1", CredCookie)
+		*now = now.Add(time.Minute)
+	}
+}
+
+// A write role that comes after the feature was turned on, and a person who
+// takes the policy off again.
+func TestWriteRoleAddedLater(t *testing.T) {
+	readOnly := liveElev()
+	readOnly.AWS = binding()
+	sessions := map[string]SessionView{"aws-1": readOnly}
+	b, _, _, now := setup(t, sessions)
+	withTimers(b)
+	b.SetTrustNeeded(needFor(b, testAccount))
+	fr := &fakeReader{attached: pols(guardPolicy(t, older))}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err == nil {
+		t.Fatal("a window without a write role")
+	}
+	sessions["aws-1"] = liveElev()
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+		t.Fatalf("the new role is bare: %v", err)
+	}
+	fr.attached = pols(guardPolicy(t, older), appTrustPolicy(t))
+	v, err := b.Elevate("aws-1", cookie(60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr.attached = pols(guardPolicy(t, older))
+	*now = now.Add(5 * time.Minute)
+	if _, err := b.Elevate("aws-1", cookie(60)); refusalOf(t, err) != trustRefusal("") {
+		t.Fatalf("the policy was taken off: %v", err)
+	}
+	windowStillOpen(t, b, v)
+}
+
+func TestOtherAccountsUnaffected(t *testing.T) {
+	for name, set := range map[string]func(*Broker){
+		"another account": func(b *Broker) { b.SetTrustNeeded(needFor(b, otherAccount)) },
+		"nothing set":     func(b *Broker) {},
+		"set to nil":      func(b *Broker) { b.SetTrustNeeded(nil) },
+	} {
+		b, _, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+		withTimers(b)
+		set(b)
+		b.SetPolicyReader((&fakeReader{attached: pols(guardPolicy(t, older))}).reader())
+		for _, want := range []Action{ActionGranted, ActionExtended} {
+			if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if r := lastApproval(rec); r.Action != want || r.Guardrail != "attached" {
+				t.Errorf("%s: row %+v", name, r)
+			}
+		}
+	}
+}
+
+// Documents that cannot be read: an extend may go ahead on the window's own last
+// check only while the account does not use the feature.
+func TestTrustUnreadable(t *testing.T) {
+	for _, needed := range []bool{false, true} {
+		fr := &fakeReader{attached: pols(guardPolicy(t, current))}
+		b, rec, now, v := grantedWindow(t, liveElev(), fr)
+		if needed {
+			b.SetTrustNeeded(needFor(b, testAccount))
+		}
+		fr.docsErr = errors.New("boom")
+		_, err := b.Elevate("aws-1", cookie(60))
+		if !needed {
+			if err != nil || lastApproval(rec).Guardrail != "attached_last_verified" {
+				t.Fatalf("not needed: %v, row %+v", err, lastApproval(rec))
+			}
+		} else {
+			if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+				t.Fatalf("extend refused with %q", got)
+			}
+			if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+				t.Fatalf("row %+v", r)
+			}
+			windowStillOpen(t, b, v)
+		}
+		b.Drop("aws-1", CredCookie)
+		*now = now.Add(time.Minute)
+		if _, err := b.Elevate("aws-1", cookie(60)); !strings.HasPrefix(refusalOf(t, err), msgGuardrailUnverifiedLead) {
+			t.Fatalf("a first grant, needed %v: %v", needed, err)
+		}
 	}
 }

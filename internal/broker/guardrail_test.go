@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,6 +89,7 @@ type fakeReader struct {
 	mu       sync.Mutex
 	docs     []string
 	attached []awsprobe.RolePolicy
+	byRole   map[string][]awsprobe.RolePolicy // when set, answers instead of docs and attached
 	buildErr error
 	docsErr  error
 	block    chan struct{}
@@ -129,6 +133,9 @@ func (f *fakeReader) RolePolicies(ctx context.Context, roleName string) ([]awspr
 		ps = append(ps, awsprobe.RolePolicy{Doc: d})
 	}
 	ps = append(ps, f.attached...)
+	if f.byRole != nil {
+		ps = f.byRole[roleName]
+	}
 	err, block := f.docsErr, f.block
 	if f.errFirst > 0 {
 		f.errFirst--
@@ -1348,5 +1355,158 @@ func TestKickGuardrailChecksASurvivingSessionsBindings(t *testing.T) {
 	b2.probeWG.Wait()
 	if fm2.callCount() != 0 {
 		t.Fatalf("a check started after StopProbes: %d mints", fm2.callCount())
+	}
+}
+
+// --- the trust of apps that run without a sign-in ----------------------------
+
+const (
+	guardARN     = "arn:aws:iam::123456789012:policy/agentbox-write-guardrail"
+	appTrustARN  = "arn:aws:iam::123456789012:policy/agentbox-app-trust-0a1b2c3d"
+	sidTrust     = "CuliBoxAppTrustKept"
+	sidRoles     = "CuliBoxAppRolesKept"
+	sidAttached  = "CuliBoxGuardrailAttached"
+	testAccount  = "123456789012"
+	otherAccount = "111122223333"
+)
+
+var optOutRE = regexp.MustCompile(`(?s)%\{ if allow_irreversible_deletes ~\}\n.*?%\{ else ~\}\n(.*?)%\{ endif ~\}\n`)
+
+// agentRoleDoc is a policy of docs/aws/agent-role as Terraform renders it for the
+// test account, with only the statements that keep accepts.
+func agentRoleDoc(t *testing.T, name string, keep func(sid string) bool) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/aws/agent-role/" + name + ".json.tftpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.NewReplacer("${guardrail_arn}", guardARN, "${boundary_arn}", boundaryARN,
+		"${partition}", "aws", "${account}", testAccount).Replace(optOutRE.ReplaceAllString(string(raw), "$1"))
+	var d struct {
+		Version   string
+		Statement []map[string]any
+	}
+	if err := json.Unmarshal([]byte(text), &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Statement = slices.DeleteFunc(d.Statement, func(s map[string]any) bool { return !keep(s["Sid"].(string)) })
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func current(string) bool { return true }
+
+// older is a policy from before the denies for apps without a sign-in.
+func older(sid string) bool { return sid != sidTrust && sid != sidRoles }
+
+func guardPolicy(t *testing.T, keep func(string) bool) awsprobe.RolePolicy {
+	return awsprobe.RolePolicy{ARN: guardARN, Doc: agentRoleDoc(t, "guardrail", keep)}
+}
+
+// appTrustPolicy is the policy CuliBox's own file puts on a write role: the
+// denies alone, protecting itself.
+func appTrustPolicy(t *testing.T) awsprobe.RolePolicy {
+	doc := agentRoleDoc(t, "guardrail", func(sid string) bool { return sid == sidTrust || sid == sidRoles || sid == sidAttached })
+	return awsprobe.RolePolicy{ARN: appTrustARN, Doc: strings.ReplaceAll(doc, guardARN, appTrustARN)}
+}
+
+func pols(ps ...awsprobe.RolePolicy) []awsprobe.RolePolicy { return ps }
+
+// trustCases are the write roles a window is and is not opened on while the
+// account lets apps run without a sign-in. Every one passes the guardrail check.
+func trustCases(t *testing.T) map[string]struct {
+	role     []awsprobe.RolePolicy
+	allowIAM bool
+	boundary string
+	missing  string // "" = kept
+} {
+	oldGuard, guard, app := guardPolicy(t, older), guardPolicy(t, current), appTrustPolicy(t)
+	inline := func(p awsprobe.RolePolicy) awsprobe.RolePolicy { p.ARN = ""; return p }
+	renamed := func(p awsprobe.RolePolicy, arn string) awsprobe.RolePolicy {
+		return awsprobe.RolePolicy{ARN: arn, Doc: strings.ReplaceAll(p.Doc, p.ARN, arn)}
+	}
+	power := awsprobe.RolePolicy{ARN: "arn:aws:iam::aws:policy/PowerUserAccess", Doc: powerUserDoc}
+	otherBoundary := awsprobe.RolePolicy{ARN: guardARN,
+		Doc: strings.ReplaceAll(guard.Doc, boundaryARN, "arn:aws:iam::123456789012:policy/team-boundary")}
+	boundary, oldBoundary := agentRoleDoc(t, "boundary", current), agentRoleDoc(t, "boundary", older)
+	return map[string]struct {
+		role     []awsprobe.RolePolicy
+		allowIAM bool
+		boundary string
+		missing  string
+	}{
+		"the current guardrail":                            {role: pols(power, guard)},
+		"an older guardrail and the file's policy":         {role: pols(power, oldGuard, app)},
+		"an older guardrail":                               {role: pols(power, oldGuard), missing: "rolesanywhere:Update* on *"},
+		"the denies in an inline policy":                   {role: pols(power, inline(guard)), missing: "a policy named agentbox-*"},
+		"the denies under a name nothing protects":         {role: pols(renamed(guard, "arn:aws:iam::123456789012:policy/my-guardrail")), missing: "a policy named agentbox-*"},
+		"the denies split over two policies":               {role: pols(guardPolicy(t, func(s string) bool { return s != sidRoles }), renamed(awsprobe.RolePolicy{ARN: guardARN, Doc: agentRoleDoc(t, "guardrail", func(s string) bool { return s == sidRoles })}, appTrustARN)), missing: "rolesanywhere:Update* on *"},
+		"allow_iam, both files current":                    {role: pols(power, guard), allowIAM: true, boundary: boundary},
+		"allow_iam, both policies on the role":             {role: pols(app, guard), allowIAM: true, boundary: boundary},
+		"allow_iam, an older boundary":                     {role: pols(power, guard), allowIAM: true, boundary: oldBoundary, missing: "in the workload boundary: rolesanywhere:Update* on *"},
+		"allow_iam, a boundary with another name":          {role: pols(power, otherBoundary), allowIAM: true, boundary: boundary, missing: "a boundary named agentbox-*"},
+		"allow_iam, the file's policy is not enough":       {role: pols(oldGuard, app), allowIAM: true, boundary: boundary, missing: "the workload boundary"},
+		"allow_iam, the boundary rule in an inline policy": {role: pols(inline(oldGuard), guardPolicy(t, func(s string) bool { return s != "CuliBoxBoundaryRequired" })), allowIAM: true, boundary: boundary, missing: "a rule that a new role must carry"},
+		"no allow_iam, an older boundary":                  {role: pols(guard), boundary: oldBoundary},
+	}
+}
+
+func TestCheckAppTrust(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for name, c := range trustCases(t) {
+		fm := &fakeMinter{now: func() time.Time { return now }}
+		fr := &fakeReader{attached: c.role, boundaryDoc: c.boundary}
+		tg := guardTarget()
+		tg.AllowIAM = c.allowIAM
+		missing, err := CheckAppTrust(context.Background(), fm, fr.reader(), tg, "agentbox-s-1")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if (len(missing) == 0) != (c.missing == "") || !strings.Contains(strings.Join(missing, "\n"), c.missing) {
+			t.Errorf("%s: missing %v, want %q", name, missing, c.missing)
+		}
+		if len(fm.calls) != 1 || fm.calls[0].RoleARN != tg.ReadRoleARN || len(fr.names) != 1 || fr.names[0] != "agentbox-agent-write" {
+			t.Errorf("%s: mints %+v, roles read %v", name, fm.calls, fr.names)
+		}
+		if !c.allowIAM && len(fr.managed) != 0 {
+			t.Errorf("%s: the boundary was read: %v", name, fr.managed)
+		}
+	}
+}
+
+// What cannot be read is an error and never "nothing missing"; the error holds
+// none of AWS's words.
+func TestCheckAppTrustUnread(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "secret detail"}
+	guard := pols(guardPolicy(t, current))
+	bare := guardTarget()
+	bare.WriteRoleARN = ""
+	for name, c := range map[string]struct {
+		m    Minter
+		read PolicyReader
+		t    GuardrailTarget
+	}{
+		"no reader":           {fm, nil, guardTarget()},
+		"no write role":       {fm, (&fakeReader{attached: guard}).reader(), bare},
+		"no sign-in":          {&fakeMinter{now: fm.now, err: fmt.Errorf("secret detail: %w", ErrSSOExpired)}, (&fakeReader{attached: guard}).reader(), guardTarget()},
+		"no reader built":     {fm, (&fakeReader{buildErr: denied}).reader(), guardTarget()},
+		"policies unread":     {fm, (&fakeReader{docsErr: denied}).reader(), guardTarget()},
+		"boundary unread":     {fm, (&fakeReader{attached: guard, boundaryErr: denied}).reader(), iamTarget()},
+		"not a document":      {fm, (&fakeReader{attached: pols(awsprobe.RolePolicy{ARN: guardARN, Doc: "{"})}).reader(), guardTarget()},
+		"boundary not a text": {fm, (&fakeReader{attached: guard, boundaryDoc: "{"}).reader(), iamTarget()},
+	} {
+		missing, err := CheckAppTrust(context.Background(), c.m, c.read, c.t, "n")
+		if err == nil || len(missing) == 0 {
+			t.Errorf("%s: missing %v, err %v", name, missing, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret detail") {
+			t.Errorf("%s: the error holds AWS's words: %v", name, err)
+		}
 	}
 }
