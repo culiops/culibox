@@ -126,8 +126,9 @@ func TestUnattendedWrongAnswer(t *testing.T) {
 					t.Errorf("row %+v", r)
 				}
 			}
-			if s.b.StepRefused(stepID) == nil {
-				t.Error("the run is not told")
+			var why *AppRoleError // refused for what it is, before the approval is asked again
+			if err := s.b.StepRefused(stepID); !errors.As(err, &why) {
+				t.Errorf("the run is told %v", err)
 			}
 		})
 	}

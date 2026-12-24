@@ -235,9 +235,9 @@ func (b *Broker) noteUnnarrowed(sp *stepPrincipal, connection string, err error)
 
 // StepRefused is why the approval refused the live step id a credential, as the
 // check of the approval said it, or permission.ErrEnded when its end came; else
-// why a credential that must be narrowed was not (*NarrowingError), or why the app's
-// own role gave none (*AppRoleError); nil when it was refused nothing that it did not get
-// since. An approval that could not be read is told only when that was the last
+// why a credential that must be narrowed was not (*NarrowingError), or why
+// the app's own role gave none (*AppRoleError); nil when it was refused nothing
+// that it did not get since. An approval that could not be read is told only when that was the last
 // answer: the step got over any other. It is for the run, which says it to the
 // person: the box is told nothing. Read it when the box is gone and before
 // RemoveStep, which forgets it.
@@ -379,8 +379,8 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
 // exact actions, a TTL, the permission request it runs under), an approval that
-// has ended, an app's own role that is not in the connection's account, an action the identity class rule refuses
-// (awsscope.IdentityActionAllowed) or that is no harmless read
+// has ended, an app's own role that is not in the connection's account, an
+// action the identity class rule refuses (awsscope.IdentityActionAllowed) or that is no harmless read
 // (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
 // be built (too large, a bad s3_read entry), and an id that is live. How an
 // sso_direct connection is narrowed is not settled here: the request says it at

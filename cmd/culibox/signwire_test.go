@@ -532,21 +532,29 @@ func TestTurnOffDuringARun(t *testing.T) {
 	}
 }
 
-// One app that the applied file does not cover stops alone, and says that the file
-// has to be applied again, before it is turned on and after.
-func TestOtherAppsGoOn(t *testing.T) {
+// A new app on a connection that is on: the list before it is turned on says that the
+// file has to be applied again, and is no reason against turning it on.
+func TestTurnOnNotCovered(t *testing.T) {
 	o := newOwnRig(t)
 	o.turnOn()
 	_, pw, err := o.eng.Svc.PreviewPower("proj", "second", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const again = "apply the updated file"
-	if list := o.eng.Svc.OwnRoles("second", pw); len(list) != 1 || list[0].State != apps.OwnRoleNotCovered || !strings.Contains(list[0].Text, again) {
-		t.Errorf("before it is on: %+v", list)
+	if list := o.eng.Svc.OwnRoles("second", pw); len(list) != 1 || list[0].State != apps.OwnRoleNotCovered || !strings.Contains(list[0].Text, "apply the updated file") {
+		t.Errorf("%+v", list)
 	}
+	if in := o.second(); !in.Enabled || o.targetOf(in).NarrowedBy != permission.PremadeRole {
+		t.Errorf("turned on: %+v, %+v", in, o.targetOf(in))
+	}
+}
+
+// One app that the applied file does not cover stops alone, until it is applied again.
+func TestOtherAppsGoOn(t *testing.T) {
+	o := newOwnRig(t)
+	o.turnOn()
 	in := o.second()
-	o.refused("not covered", o.scheduled(in, nil), again)
+	o.refused("not covered", o.scheduled(in, nil), "apply the updated file")
 	if row := o.scheduled(o.in, nil); row.State != store.StateSucceeded {
 		t.Errorf("the covered app: run %s/%s (%s)", row.State, row.Class, row.Reason)
 	}

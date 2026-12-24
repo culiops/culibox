@@ -71,8 +71,8 @@ type StepBroker interface {
 	SignedOut(id string) []string
 	// Refused is why the approval refused this principal a credential, or why one
 	// could not be limited as the approval says (*broker.NarrowingError) or made for
-	// the app's own role (*broker.AppRoleError), and it got none since; nil when neither happened. The box is told nothing of it.
-	// Read it when SignedOut is read.
+	// the app's own role (*broker.AppRoleError), and it got none since; nil when
+	// neither happened. The box is told nothing of it. Read it when SignedOut is read.
 	Refused(id string) error
 	// NotLimited says whether this principal got a credential that was not limited
 	// to the step's actions. Read it when SignedOut is read.

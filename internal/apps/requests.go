@@ -1243,8 +1243,10 @@ func narrowingWords(e *broker.NarrowingError) string {
 // Approvals is what the broker asks for every credential of an app's step. It
 // can be asked without a limit, so Check and Narrowing only read the store:
 // they never take s.mu, which a press holds while it reads the project and the
-// host's AWS files. For an app's own role they read its setup too. Every refusal is a *Refusal. It wraps a permission error when
-// the approval says no, and none when the store or the record cannot be read.
+// host's AWS files. Check and AppRole read the setup of an app's own role too, which
+// a press does not keep them from. Every refusal is a *Refusal. It wraps a permission
+// error when the approval says no, and none when the store or the record cannot be
+// read.
 func (s *Service) Approvals() broker.Approvals { return approvals{s} }
 
 type approvals struct{ s *Service }
